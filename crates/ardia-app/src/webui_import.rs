@@ -777,12 +777,14 @@ mod imp {
         }
     }
 
-    fn made_here(dir: &Dir, name: &str, made: &Made) -> bool {
-        dir.kind(name).ok().flatten() == Some(Kind::File)
-            && made.get(name).is_some_and(|(identity, digest)| {
-                dir.identity_of(name).ok().flatten() == Some(*identity)
-                    && digest_of(dir, name).is_ok_and(|found| found.as_ref() == Some(digest))
-            })
+    fn made_here(dir: &Dir, name: &str, made: &Made) -> std::io::Result<bool> {
+        let Some((identity, digest)) = made.get(name) else {
+            return Ok(false);
+        };
+        if dir.kind(name)? != Some(Kind::File) || dir.identity_of(name)? != Some(*identity) {
+            return Ok(false);
+        }
+        Ok(digest_of(dir, name)?.as_ref() == Some(digest))
     }
 
     fn fresh_name(prefix: &str) -> String {
@@ -1031,10 +1033,6 @@ mod imp {
         Ok(digest_of(dir, name)?.as_ref() == Some(digest))
     }
 
-    fn imported_copy(dir: &Dir, name: &str, journal: &Journal) -> bool {
-        imported(dir, name, journal).unwrap_or(false)
-    }
-
     #[derive(Clone, Copy, PartialEq, Eq)]
     enum Checked {
         Removed,
@@ -1046,9 +1044,9 @@ mod imp {
         staging: &Dir,
         checking: &Dir,
         name: &str,
-        verified: &impl Fn(&Dir, &str) -> bool,
+        verified: &impl Fn(&Dir, &str) -> std::io::Result<bool>,
     ) -> std::io::Result<Checked> {
-        if verified(checking, name) {
+        if verified(checking, name)? {
             checking.remove_file(name)?;
             return Ok(Checked::Removed);
         }
@@ -1063,7 +1061,7 @@ mod imp {
         staging_name: &str,
         staging: &Dir,
         candidate: impl Fn(&str) -> bool,
-        verified: impl Fn(&Dir, &str) -> bool,
+        verified: impl Fn(&Dir, &str) -> std::io::Result<bool>,
         notes: Notes<'_>,
     ) -> Result<(), String> {
         let failed =
@@ -1100,7 +1098,6 @@ mod imp {
         }
         let mut checking: Option<(String, Dir)> = None;
         let mut checking_kept = false;
-        let mut in_place = false;
         let names = staging
             .names()
             .map_err(|problem| failed("listing", problem))?;
@@ -1117,20 +1114,13 @@ mod imp {
                 left = true;
                 continue;
             }
-            if checking.is_none() && !in_place {
-                match private_dir(staging, CHECKING_PREFIX) {
-                    Ok(made) => checking = Some(made),
-                    Err(_) => in_place = true,
-                }
+            if checking.is_none() {
+                checking = Some(
+                    private_dir(staging, CHECKING_PREFIX)
+                        .map_err(|problem| failed("making a checking folder", problem))?,
+                );
             }
             let Some((_, private)) = &checking else {
-                if verified(staging, &name) {
-                    staging
-                        .remove_file(&name)
-                        .map_err(|problem| failed(&format!("removing {name}"), problem))?;
-                } else {
-                    left = true;
-                }
                 continue;
             };
             match staging.rename_new(&name, private, &name) {
@@ -1191,7 +1181,7 @@ mod imp {
             &fixed.staging,
             staging,
             |name| fixed.targets.iter().any(|target| target == name),
-            |dir, name| imported_copy(dir, name, &fixed),
+            |dir, name| imported(dir, name, &fixed),
             &mut |within, name, held| record_retiring(data, journal, within, name, held),
         )
     }
@@ -1946,7 +1936,10 @@ mod imp {
 
     pub fn overlap(engine: &Path, data: &Path) -> Option<std::io::Error> {
         let documents = documents_of(engine);
-        let aliased = same_folder_chain(engine, data) || same_folder_chain(&documents, data);
+        let profile = engine.join(HOST_PROFILE);
+        let aliased = same_folder_chain(engine, data)
+            || same_folder_chain(&profile, data)
+            || same_folder_chain(&documents, data);
         (aliased || engine.starts_with(data) || data.starts_with(engine)).then(|| {
             invalid(format!(
                 "{} and {} overlap, so neither can be carried into the other",

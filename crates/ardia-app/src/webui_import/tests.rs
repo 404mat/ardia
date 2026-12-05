@@ -2171,3 +2171,51 @@ fn folders_that_are_one_folder_by_identity_count_as_overlapping() {
     assert!(imp::overlap(&engine, &alias).is_some());
     assert!(imp::overlap(&engine, &elsewhere).is_none());
 }
+
+fn files_named(folder: &Path, name: &str) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            found.extend(files_named(&path, name));
+        } else if path.file_name().is_some_and(|file| file == name) {
+            found.push(path);
+        }
+    }
+    found
+}
+
+#[test]
+fn a_staged_file_that_cant_be_read_keeps_the_journal_until_it_can_be_checked() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let (engine, _) = three_documents();
+    let data = fresh_nightly_start();
+    let crashing = |step: usize| -> std::io::Result<()> {
+        if step == 1 {
+            panic!("the machine lost power before anything was set aside");
+        }
+        Ok(())
+    };
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        imp::import_with(engine.path(), data.path(), 136, &crashing)
+    }));
+    assert!(crashed.is_err());
+    let staging = data.path().join(format!("{STAGING_PREFIX}136"));
+    let staged = staging.join(SESSION);
+    std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(matches!(
+        recover_in(data.path()),
+        Err(Failure::Stranded { .. })
+    ));
+    assert!(data.path().join(JOURNAL_FILE).is_file());
+    let held = files_named(&staging, SESSION);
+    assert_eq!(held.len(), 1);
+    std::fs::set_permissions(&held[0], std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    assert!(!staging.exists());
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+    assert_eq!(read(data.path(), SESSION), "fresh session");
+}

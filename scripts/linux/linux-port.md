@@ -49,10 +49,11 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     `pins-backup-<ms>[-<n>].json`, never `ardia.lock`, the marker, the journal or `Backups`. The data folder is opened
     once with `O_NOFOLLOW` (`DataFolder::open`); its real path comes from that descriptor and must not overlap
     `~/.config/ardia`, itself opened the same way, checked before the instance lock is claimed or any journal
-    replayed, both by path and by device and inode up each folder's chain of parents, so a bind mount that makes one
-    folder appear inside the other is refused too. The lock is opened with `openat` on that descriptor, and recovery
-    and the import work only through the pinned descriptors; every folder below is opened with `openat` and nothing is
-    opened through a link.
+    replayed, both by path prefix and by device and inode: the data folder's identity must not match
+    `~/.config/ardia`, `Default` or `Default/Ardia` or any of their parents, and none of those three may match the
+    data folder or any of its parents, so a bind mount of either folder onto the other or one of those is refused too.
+    The lock is opened with `openat` on that descriptor, and recovery and the import work only through the pinned
+    descriptors; every folder below is opened with `openat` and nothing is opened through a link.
   - The files are copied into a staging folder in `ardia-gpui`, `linux-session.json` becoming `session.json` (same
     schema; a session without `version` is stamped 9, as the web UI read it). Its bytes, read through the staging
     descriptor, must pass the loader's own primary-session check (`usable_session`), or nothing moves.
@@ -80,44 +81,44 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     held file that can't be read stops replay with the journal kept, so a later start checks it; anything else (a
     folder, a changed file) goes back to its name. Before such a file goes back, the journal is rewritten to list it
     as kept, so however often replay is interrupted that name and the original set aside for it are left alone. A
-    checking folder only ever returns files to the staging folder; where one can't be made (a full disk), each
-    staged file is checked and removed in place instead, and when staged files can't be cleared after the journal
-    was written, the journal stays so the next start clears them. Files staged by a failed import are removed only
-    if they are still the files it created, by device, inode and the SHA-256 of what it wrote. Recovery opens the
-    staging folder once and hands that descriptor to rollback and commit. A folder (a holding or checking folder,
-    the staging folder, the set-aside folder or a `Backups` folder the import made) is removed by moving it
-    (exclusively where the filesystem can, otherwise with a plain rename, since nothing can be at that name yet)
-    into a fresh private `.retiring-` folder, checking it is the one opened and empty, and removing it there;
-    otherwise it is moved back or left. A folder with anything in it is never moved, and when a set-aside file can't
-    go back to its name the set-aside folder and `Backups` stay where the journal names them. `Backups` counts as
-    the import's only when its own `mkdir` made it; the journal is rewritten with that folder's device and inode
-    before anything is set aside, and rollback removes it only if it is still that folder. A copy stops at the 64
-    MiB cap without writing past it, so cleanup can check and remove it, and a held file over the cap can't be the
-    imported copy, so replay puts it back rather than stopping. The journal records each staged file's device and
-    inode, and rollback takes a live file out only when it is that very file with the recorded SHA-256, so a file
-    another writer put at a target before the install is never removed. The set-aside folder counts as the import's
-    only once its own `mkdir` made it and, opened right after, it is empty and owned by this user; only then is its
-    identity journaled. Once journaled, rollback requires that very folder: if it is gone or replaced, the journal
-    stays. The journal also records a phase: until right before the first install it is `staging`, and replay in
-    that phase never takes a live file out; in-process rollback takes out only targets this run installed. A
-    committed import is finished without opening `Backups`, even when it has a recorded removal to settle, and
-    rollback opens `Backups` only when the journal records the set-aside folder or a `Backups` the import made. A
-    marker that exists but can't be read or parsed, or isn't a regular file, stops the start with the journal and
-    the folder untouched rather than counting as uncommitted. The journal records the staging folder's identity too.
-    Replay looks at the staging name without following links before opening anything and opens it only when it is a
-    folder with that identity, checking the identity again on the opened folder; anything else there (a file, a
-    link, an unreadable or different folder) is left untouched, so a committed import finishes without it and a
-    rollback stops. When rollback has to make the staging folder again, the journal first marks it pending, and
-    rollback itself uses the folder it made only if it is empty and owned by this user, and the next start adopts a
-    pending folder only on the same terms. A directory listing that fails partway is an error, never a shorter list.
-    Emptiness is judged by raw directory entries, so a name that isn't UTF-8 still counts. A folder being removed is
-    moved into a `.retiring-` folder under its own name, and the journal records that holder, the name and the
-    folder's identity first; replay finishes only that recorded removal (an empty folder that is still the recorded
-    one is removed, anything else goes back, and if it can't go back the journal stays) and never looks at other
-    `.retiring-` folders. The journal write that ends a removal also drops the identity of the set-aside folder or
-    `Backups` it removed, so no crash can leave a journal that requires a folder already gone; a new removal never
-    starts while one is recorded or after an earlier step of the rollback failed. A new set-aside folder, `Backups`
-    and the staging folder are synced, with their parents, before the journal names them. A versionless session that
+    checking folder only ever returns files to the staging folder; if one can't be made (a full disk) or a staged
+    file whose inode matches can't be read, clearing stops with an error, and once the journal has been written it
+    stays so the next start clears them. Files staged by a failed import are removed only if they are still the
+    files it created, by device, inode and the SHA-256 of what it wrote. Recovery opens the staging folder once and
+    hands that descriptor to rollback and commit. A folder (a holding or checking folder, the staging folder, the
+    set-aside folder or a `Backups` folder the import made) is removed by moving it (exclusively where the
+    filesystem can, otherwise with a plain rename, since nothing can be at that name yet) into a fresh private
+    `.retiring-` folder, checking it is the one opened and empty, and removing it there; otherwise it is moved back
+    or left. A folder with anything in it is never moved, and when a set-aside file can't go back to its name the
+    set-aside folder and `Backups` stay where the journal names them. `Backups` counts as the import's only when its
+    own `mkdir` made it; the journal is rewritten with that folder's device and inode before anything is set aside,
+    and rollback removes it only if it is still that folder. A copy stops at the 64 MiB cap without writing past it,
+    so cleanup can check and remove it, and a held file over the cap can't be the imported copy, so replay puts it
+    back rather than stopping. The journal records each staged file's device and inode, and rollback takes a live
+    file out only when it is that very file with the recorded SHA-256, so a file another writer put at a target
+    before the install is never removed. The set-aside folder counts as the import's only once its own `mkdir` made
+    it and, opened right after, it is empty and owned by this user; only then is its identity journaled. Once
+    journaled, rollback requires that very folder: if it is gone or replaced, the journal stays. The journal also
+    records a phase: until right before the first install it is `staging`, and replay in that phase never takes a
+    live file out; in-process rollback takes out only targets this run installed. A committed import is finished
+    without opening `Backups`, even when it has a recorded removal to settle, and rollback opens `Backups` only when
+    the journal records the set-aside folder or a `Backups` the import made. A marker that exists but can't be read
+    or parsed, or isn't a regular file, stops the start with the journal and the folder untouched rather than
+    counting as uncommitted. The journal records the staging folder's identity too. Replay looks at the staging name
+    without following links before opening anything and opens it only when it is a folder with that identity,
+    checking the identity again on the opened folder; anything else there (a file, a link, an unreadable or
+    different folder) is left untouched, so a committed import finishes without it and a rollback stops. When
+    rollback has to make the staging folder again, the journal first marks it pending, and rollback itself uses the
+    folder it made only if it is empty and owned by this user, and the next start adopts a pending folder only on
+    the same terms. A directory listing that fails partway is an error, never a shorter list. Emptiness is judged by
+    raw directory entries, so a name that isn't UTF-8 still counts. A folder being removed is moved into a
+    `.retiring-` folder under its own name, and the journal records that holder, the name and the folder's identity
+    first; replay finishes only that recorded removal (an empty folder that is still the recorded one is removed,
+    anything else goes back, and if it can't go back the journal stays) and never looks at other `.retiring-`
+    folders. The journal write that ends a removal also drops the identity of the set-aside folder or `Backups` it
+    removed, so no crash can leave a journal that requires a folder already gone; a new removal never starts while
+    one is recorded or after an earlier step of the rollback failed. A new set-aside folder, `Backups` and the
+    staging folder are synced, with their parents, before the journal names them. A versionless session that
     stamping would push over the cap is refused before it is written, the stamped copy is recorded for cleanup from
     the moment it is created and its record moves to `session.json` as it is renamed there, and every byte a copy
     writes is hashed as it lands, so a partial copy still matches its digest. Staging folders no journal owns are
