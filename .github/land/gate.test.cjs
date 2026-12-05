@@ -945,8 +945,13 @@ test("a UI PR with before and after screenshots passes", () => {
     `Closes #12\n\n| Before | After |\n| --- | --- |\n| ![before](${MEDIA}/before.png) | ![after](${MEDIA}/after.png) |`,
     `Closes #12\n\n<img src="${MEDIA}/light.png" width="400"> <img src="${MEDIA}/dark.jpeg" width="400">`,
     `Closes #12\n\nBefore and after, side by side: ![compare](${MEDIA}/compare.webp)`,
+    `Closes #12\n\n${MEDIA}/before(1).png ${MEDIA}/after(1).png`,
+    `Closes #12\n\n${MEDIA}/before%281%29.png ${MEDIA}/after%281%29.png`,
+    `Closes #12\n\n![before](${MEDIA}/before(1).png) ![after](${MEDIA}/after(1).png)`,
+    `Closes #12\n\n([before](${MEDIA}/before(1).png) and [after](${MEDIA}/after(1).png))`,
   ];
   for (const body of bodies) assert.equal(verdictOf(uiPull({ body })).state, "success", body);
+  assert.equal(gate.visualProof(`${MEDIA}/shot(1).png ${MEDIA}/shot%281%29.png`), "single");
 });
 
 test("a UI PR with one screenshot and no before/after fails, asking for the other side", () => {

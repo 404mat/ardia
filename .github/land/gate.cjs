@@ -60,10 +60,10 @@ const FENCE_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
 const QUOTE_MARKS = /^(?: {0,3}>[ \t]?)+/;
 const LIST_MARKER = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/;
 const BLOCK_START = /^(?:#{1,6}(?:[ \t]|$)|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$)/;
-const LINK = /https?:\/\/[^\s<>"'()[\]{}|\\^`]+/gi;
+const LINK = /https?:\/\/(?:[^\s<>"'()[\]{}|\\^`]|\([^\s<>"'()[\]{}|\\^`]*\))+/gi;
 const VIDEO_ELEMENT = /<video\b[^<>]*(?:>(?:[^<]|<(?!\/video[\s>]))*(?:<\/video[^<>]*>?)?)?/gi;
 const ELEMENT_SOURCE = /\bsrc[ \t\n]*=[ \t\n]*["']?(https?:\/\/[^\s"'<>]+)/gi;
-const MARKDOWN_IMAGE = /!\[[^[\]\n]*\]\([ \t]*<?(https?:\/\/[^\s<>()]+)[^()\n]*\)?/g;
+const MARKDOWN_IMAGE = /!\[[^[\]\n]*\]\([ \t]*<?(https?:\/\/(?:[^\s<>()]|\([^\s<>()]*\))+)(?:>)?(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)?/g;
 const HTML_IMAGE = /<img\b[^<>]*>?/gi;
 const VIDEO_FILE = /\.(?:mp4|m4v|mov|webm|gif)$/i;
 const IMAGE_FILE = /\.(?:png|jpe?g|webp|avif|heic)$/i;
@@ -479,7 +479,8 @@ function linkedKind(link) {
 function visualProof(body) {
   const media = new Map();
   const note = (link, kind) => {
-    if (kind && media.get(link) !== "video") media.set(link, kind);
+    const key = link.replace(/%28/gi, "(").replace(/%29/gi, ")");
+    if (kind && media.get(key) !== "video") media.set(key, kind);
   };
   let text = visibleText(body);
   text = text.replace(VIDEO_ELEMENT, (element) => {
