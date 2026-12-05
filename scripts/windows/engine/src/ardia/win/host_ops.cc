@@ -498,6 +498,36 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
           std::move(reply).Run(base::Value(base::DictValue().Set("leave", leave)));
         }, std::move(reply)));
   }
+  if (op == "passwordPrompt" || op == "resolvePasswordPrompt") {
+    if (ParentFor(contents) != window || !EngineWindowAttached(window)) {
+      return Fail(std::move(reply), "the password prompt belongs to another window");
+    }
+    auto prompt = ardiacore::linux_page_prompts::OpenPasswordPrompt(contents);
+    if (op == "passwordPrompt") {
+      return std::move(reply).Run(prompt ? base::Value(std::move(*prompt)) : base::Value());
+    }
+    if (args.contains("password")) {
+      return Fail(std::move(reply), "Passwords never travel on the page command route");
+    }
+    const auto* offer = prompt ? prompt->FindString("offer") : nullptr;
+    const auto* action = args.FindString("action");
+    if (!offer || !action) {
+      return Fail(std::move(reply), "invalid password prompt answer");
+    }
+    base::DictValue edits;
+    edits.Set("offer", *offer);
+    if (const auto* username = args.Find("username")) {
+      edits.Set("username", username->Clone());
+    }
+    base::ListValue answer;
+    answer.Append(*action);
+    answer.Append(std::move(edits));
+    auto error = ardiacore::linux_page_prompts::ResolvePasswordPrompt(contents, answer);
+    if (!error.empty()) {
+      return Fail(std::move(reply), error);
+    }
+    return std::move(reply).Run(base::Value(base::DictValue().Set("ok", true)));
+  }
   if (op == "autofillPrompt") {
     auto prompt = ardiacore::linux_page_prompts::OpenAutofillPrompt(contents);
     return std::move(reply).Run(prompt ? base::Value(std::move(*prompt)) : base::Value());
