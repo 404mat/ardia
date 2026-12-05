@@ -1114,12 +1114,12 @@ pub(super) fn apply_layout(window_state: &Rc<Mutex<MacWindowState>>, layout: Lay
                 composited.retire_unplaced(&layout.composited);
                 units
             });
-            window_state.lock().visual_effects = Some(effects);
+            super::restore_visual_effects(window_state, Some(effects));
             units
         }
         (_, effects) => {
             if effects.is_some() {
-                window_state.lock().visual_effects = effects;
+                super::restore_visual_effects(window_state, effects);
             }
             Vec::new()
         }

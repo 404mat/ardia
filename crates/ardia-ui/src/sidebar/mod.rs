@@ -82,7 +82,6 @@ pub const DOCKED_ROW_PAD: f32 = 6.0;
 pub const DOCKED_LIST_PAD: f32 = 24.0;
 pub const TILES_TO_LIST: f32 = 6.0;
 pub const DOCKED_TILES_GAP: f32 = 6.0;
-pub const FIELD_RADIUS: f32 = 10.0;
 pub const FIELD_BORDER: f32 = 0.5;
 pub const FIELD_PLACEHOLDER: &str = "Search or enter address";
 pub const FIELD_CONTROL_BOX: f32 = 24.0;
@@ -410,7 +409,7 @@ fn address_field(c: &Chrome) -> AnyElement {
         .h(px(ARC_FIELD_ROW))
         .mb(px(ARC_FIELD_GAP))
         .relative()
-        .rounded(px(FIELD_RADIUS))
+        .rounded(px(row_look::chrome_radius()))
         .child(crate::window::hover_hold::sidebar_field_probe(
             c.window.id.as_str().to_owned(),
         ))
@@ -426,7 +425,7 @@ fn address_field(c: &Chrome) -> AnyElement {
                 this.group(crate::primitives::glass_states::GLASS_CONTROL_GROUP)
                     .child(crate::primitives::glass_states::stateful_glass(
                         c.look,
-                        FIELD_RADIUS,
+                        row_look::chrome_radius(),
                         states,
                         crate::primitives::glass_states::GlassBacking::Native,
                     ))
@@ -578,7 +577,7 @@ fn field_load(c: &Chrome, tab: &ardia_state::tabs::Tab) -> AnyElement {
             width,
             height: ARC_FIELD_ROW,
             color: crate::content::toolbar::field_load_color(c),
-            radius: FIELD_RADIUS,
+            radius: row_look::chrome_radius(),
         })
         .into_any_element()
 }
@@ -594,7 +593,10 @@ fn field_control(
     let p = c.p;
     crate::primitives::controls::IconButton::new(id, glyph, p)
         .selector(id)
-        .square(FIELD_CONTROL_BOX, FIELD_RADIUS - FIELD_CONTROL_INSET)
+        .square(
+            FIELD_CONTROL_BOX,
+            row_look::concentric(row_look::chrome_radius(), FIELD_CONTROL_INSET),
+        )
         .glyph(13.0)
         .toggled(active.then_some(p.toolbar_pressed))
         .tooltip(tip, p)
