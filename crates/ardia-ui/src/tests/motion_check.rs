@@ -2812,6 +2812,7 @@ fn a_fold_keeping_the_active_tab_is_counted_under_the_consent_it_started_with(
         poster: None,
         continuing: true,
         launch_props: serde_json::Map::new(),
+        io_dir: None,
     });
     let on = ardia_telemetry::consent_now();
     assert!(on.is_some(), "sharing is on for this test");

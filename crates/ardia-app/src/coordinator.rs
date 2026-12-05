@@ -59,6 +59,7 @@ pub struct CoordinatorConfig {
     pub release_notes_launch: Option<ardia_state::ntp_extras::InspectedReleaseNotes>,
     pub release_notes_page: Option<String>,
     pub app_version: Option<String>,
+    pub documents_dir: Option<PathBuf>,
 }
 
 impl Default for CoordinatorConfig {
@@ -79,6 +80,7 @@ impl Default for CoordinatorConfig {
             release_notes_launch: None,
             release_notes_page: None,
             app_version: None,
+            documents_dir: None,
         }
     }
 }
@@ -632,6 +634,13 @@ impl AppCoordinator {
         )
     }
 
+    pub fn documents_dir(&self) -> Option<&std::path::Path> {
+        self.config
+            .documents_dir
+            .as_deref()
+            .or(self.config.data_dir.as_deref())
+    }
+
     pub fn config(&self) -> &CoordinatorConfig {
         &self.config
     }
@@ -687,7 +696,7 @@ impl AppCoordinator {
     }
 
     pub fn rollback_pending_release_notes(&self) -> bool {
-        let Some(dir) = self.config.data_dir.as_deref() else {
+        let Some(dir) = self.documents_dir() else {
             return true;
         };
         ardia_state::ntp_extras::rollback_release_notes_with(
@@ -5325,11 +5334,11 @@ impl UiHost for AppCoordinator {
     }
 
     fn onboarding_record(&self) -> Option<ardia_ui::OnboardingRecord> {
-        crate::onboarding_doc::read(self.config.data_dir.as_deref()?)
+        crate::onboarding_doc::read(self.documents_dir()?)
     }
 
     fn save_onboarding(&self, record: ardia_ui::OnboardingRecord) {
-        if let Some(dir) = self.config.data_dir.clone() {
+        if let Some(dir) = self.documents_dir().map(std::path::Path::to_path_buf) {
             std::thread::spawn(move || crate::onboarding_doc::write(&dir, &record));
         }
     }

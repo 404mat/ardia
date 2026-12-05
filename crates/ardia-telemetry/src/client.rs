@@ -122,6 +122,7 @@ pub struct ClientSession {
 
 pub struct Config {
     pub data_dir: PathBuf,
+    pub io_dir: Option<PathBuf>,
     pub info: AppInfo,
     pub url: Option<String>,
     pub poster: Option<Arc<dyn Poster>>,
@@ -233,6 +234,7 @@ enum Msg {
 
 pub struct Client {
     dir: PathBuf,
+    io_dir: PathBuf,
     info: RwLock<AppInfo>,
     saved: Mutex<Saved>,
     revision: AtomicU64,
@@ -314,10 +316,15 @@ pub fn start(config: Config) -> (Arc<Client>, ClientSession) {
 
 fn build(config: Config) -> (Arc<Client>, Receiver<Msg>) {
     let (tx, rx) = mpsc::sync_channel(CHANNEL_CAPACITY);
-    let saved = Saved::read(&config.data_dir);
+    let io_dir = config
+        .io_dir
+        .clone()
+        .unwrap_or_else(|| config.data_dir.clone());
+    let saved = Saved::read(&io_dir);
     let send = SendRule::new(&config.info, config.url.as_deref());
     let client = Arc::new(Client {
         dir: config.data_dir.clone(),
+        io_dir,
         info: RwLock::new(config.info),
         saved: Mutex::new(saved),
         revision: AtomicU64::new(0),
@@ -651,6 +658,10 @@ impl Client {
         &self.dir
     }
 
+    pub fn io_dir(&self) -> &Path {
+        &self.io_dir
+    }
+
     pub fn info(&self) -> AppInfo {
         self.info.read().clone()
     }
@@ -826,7 +837,7 @@ impl Client {
         if revision <= *written {
             return true;
         }
-        let landed = store::write_atomic(&Saved::path(&self.dir), &bytes).is_ok();
+        let landed = store::write_atomic(&Saved::path(&self.io_dir), &bytes).is_ok();
         if landed {
             *written = revision;
         }
@@ -1369,7 +1380,7 @@ struct Worker {
 impl Worker {
     fn new(client: Arc<Client>, jobs: Sender<Job>) -> Worker {
         let local = LocalStore::new(
-            client.dir.join("Telemetry").join("local"),
+            client.io_dir.join("Telemetry").join("local"),
             client.gate.clone(),
         );
         Worker {
@@ -1391,7 +1402,7 @@ impl Worker {
     }
 
     fn queue_path(&self) -> PathBuf {
-        self.client.dir.join(QUEUE_DOC)
+        self.client.io_dir.join(QUEUE_DOC)
     }
 
     fn sharing(&self) -> bool {
@@ -1891,6 +1902,7 @@ mod tests {
             poster: Some(poster.clone()),
             continuing: false,
             launch_props: Map::new(),
+            io_dir: None,
         });
         client.publish_initial();
         let (job_tx, jobs) = mpsc::channel();
@@ -1948,6 +1960,45 @@ mod tests {
             dispatch(&h.client, job);
         }
         assert_eq!(h.poster.posts.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
+    fn consent_is_read_and_written_through_the_io_folder_while_the_client_keeps_its_profile_folder()
+    {
+        let _serial = consent::TEST_PERIOD.lock();
+        let identity = tempfile::tempdir().expect("identity");
+        let pinned = tempfile::tempdir().expect("pinned");
+        std::fs::write(
+            pinned.path().join("telemetry.json"),
+            json!({"version": 2, "sharing": true, "installId": "11111111-2222-4333-8444-555555555555", "decidedAt": 1, "askDoneAt": 1, "epoch": "period-io"}).to_string(),
+        )
+        .expect("doc");
+        let (client, _messages) = build(Config {
+            data_dir: identity.path().to_path_buf(),
+            info: AppInfo {
+                app_version: "9.9.9".into(),
+                isolated: true,
+                ..AppInfo::default()
+            },
+            url: None,
+            poster: None,
+            continuing: false,
+            launch_props: Map::new(),
+            io_dir: Some(pinned.path().to_path_buf()),
+        });
+        assert!(client.shown().sharing);
+        assert_eq!(client.data_dir(), identity.path());
+        client.set_sharing(false, SharingSource::Settings, None);
+        assert!(client.write_saved());
+        let saved: Value = serde_json::from_slice(
+            &std::fs::read(pinned.path().join("telemetry.json")).expect("saved"),
+        )
+        .expect("json");
+        assert_eq!(saved["sharing"], json!(false));
+        assert!(!identity.path().join("telemetry.json").exists());
+        let (job_tx, _jobs) = mpsc::channel();
+        let worker = Worker::new(client, job_tx);
+        assert!(worker.queue_path().starts_with(pinned.path()));
     }
 
     #[test]

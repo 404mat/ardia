@@ -113,6 +113,7 @@ fn start(dir: &Path, poster: Arc<Capture>) -> ardia_telemetry::ClientSession {
         poster: Some(poster),
         continuing: false,
         launch_props: Map::new(),
+        io_dir: None,
     })
 }
 
@@ -720,6 +721,7 @@ fn a_launch_while_sharing_was_off_is_not_sent_when_the_hardware_probe_finishes_a
             poster: Some(poster.clone()),
             continuing: false,
             launch_props: Map::new(),
+            io_dir: None,
         },
         Box::new(move || {
             let _ = held.recv_timeout(SETTLE);

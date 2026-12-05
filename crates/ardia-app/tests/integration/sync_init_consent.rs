@@ -105,6 +105,7 @@ fn a_cold_sync_start_begun_with_sharing_off_counts_nothing_after_sharing_turns_o
         poster: None,
         continuing: true,
         launch_props: serde_json::Map::new(),
+        io_dir: None,
     });
     assert!(ardia_telemetry::consent_now().is_none());
     let dir = tempfile::tempdir().unwrap();

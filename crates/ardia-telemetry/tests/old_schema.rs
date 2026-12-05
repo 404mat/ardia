@@ -183,6 +183,7 @@ fn a_full_usage_snapshot_carries_every_old_key_the_port_measures() {
         poster: Some(poster.clone()),
         continuing: false,
         launch_props: Map::new(),
+        io_dir: None,
     });
     counts::count("tabs_opened");
     ardia_telemetry::emit_usage(ardia_telemetry::consent_now().as_ref());
