@@ -264,7 +264,7 @@ pub fn field_buttons(inputs: &FieldInputs) -> FieldButtons {
 struct Bar<'a> {
     c: &'a Chrome<'a>,
     ink: ToolbarInk,
-    row: &'static toolbar::ToolbarRow,
+    row: &'a toolbar::ToolbarRow,
     pressed: Option<&'static str>,
 }
 
@@ -1035,12 +1035,20 @@ fn trailing(
         .into_any_element()
 }
 
-pub const SIDEBAR_FIELD_ROW: toolbar::ToolbarRow = toolbar::ToolbarRow {
-    field_button: crate::sidebar::FIELD_CONTROL_BOX,
-    field_button_radius: crate::sidebar::FIELD_RADIUS - crate::sidebar::FIELD_CONTROL_INSET,
-    extension_button: crate::sidebar::FIELD_CONTROL_BOX,
-    ..toolbar::REGULAR
-};
+pub fn sidebar_field_row() -> toolbar::ToolbarRow {
+    let radius = crate::sidebar::row_look::concentric(
+        crate::sidebar::row_look::chrome_radius(),
+        crate::sidebar::FIELD_CONTROL_INSET,
+    );
+    toolbar::ToolbarRow {
+        button_radius: radius,
+        field_button: crate::sidebar::FIELD_CONTROL_BOX,
+        field_button_radius: radius,
+        extension_button: crate::sidebar::FIELD_CONTROL_BOX,
+        ..toolbar::REGULAR
+    }
+}
+
 pub fn sidebar_field_extensions_shown(c: &Chrome, hovered: bool) -> bool {
     c.state.settings.address_bar_buttons == AddressBarButtons::Always
         || hovered
@@ -1069,7 +1077,7 @@ pub fn sidebar_field_accessories(
         .as_ref()
         .zip(tab)
         .is_some_and(|(feed, tab)| feed.casting.contains(&tab.id));
-    let row = &SIDEBAR_FIELD_ROW;
+    let row = &sidebar_field_row();
     let reserved_slots =
         (usize::from(casting) + usize::from(!actions.is_empty())).min(items_fitting(row, room));
     let reserved = reserved_slots as f32 * (row.extension_button + toolbar::ITEM_GAP);
