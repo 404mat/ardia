@@ -501,12 +501,14 @@ mod imp {
         if total > MAX_FILE {
             return Err(invalid(format!("{name} is larger than an import carries")));
         }
-        Ok(hasher
-            .finalize()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect())
+        Ok(hex(&hasher.finalize()))
     }
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    type Made = std::collections::BTreeMap<String, ((u64, u64), String)>;
 
     fn not_found(problem: &std::io::Error) -> bool {
         problem.kind() == std::io::ErrorKind::NotFound
@@ -651,15 +653,12 @@ mod imp {
         }
     }
 
-    fn made_here(
-        dir: &Dir,
-        name: &str,
-        made: &std::collections::BTreeMap<String, (u64, u64)>,
-    ) -> bool {
+    fn made_here(dir: &Dir, name: &str, made: &Made) -> bool {
         dir.kind(name).ok().flatten() == Some(Kind::File)
-            && made
-                .get(name)
-                .is_some_and(|identity| dir.identity_of(name).ok().flatten() == Some(*identity))
+            && made.get(name).is_some_and(|(identity, digest)| {
+                dir.identity_of(name).ok().flatten() == Some(*identity)
+                    && digest_of(dir, name).is_ok_and(|found| &found == digest)
+            })
     }
 
     fn fresh_name(prefix: &str) -> String {
@@ -1228,12 +1227,28 @@ mod imp {
         staging: &Dir,
         to: &str,
         budget: &mut u64,
-        made: &mut std::collections::BTreeMap<String, (u64, u64)>,
+        made: &mut Made,
     ) -> std::io::Result<()> {
+        use sha2::{Digest, Sha256};
         let mut limited = source.read_file(name)?.take(MAX_FILE.min(*budget) + 1);
         let mut copy = staging.create(to)?;
-        made.insert(to.to_owned(), file_identity(&copy)?);
-        let copied = std::io::copy(&mut limited, &mut copy)?;
+        let identity = file_identity(&copy)?;
+        let mut hasher = Sha256::new();
+        let copied = (|| {
+            let mut buffer = vec![0u8; 64 * 1024];
+            let mut copied = 0u64;
+            loop {
+                let read = limited.read(&mut buffer)?;
+                if read == 0 {
+                    return Ok::<u64, std::io::Error>(copied);
+                }
+                copy.write_all(&buffer[..read])?;
+                hasher.update(&buffer[..read]);
+                copied += read as u64;
+            }
+        })();
+        made.insert(to.to_owned(), (identity, hex(&hasher.finalize())));
+        let copied = copied?;
         if copied > MAX_FILE || copied > *budget {
             return Err(invalid(format!("{name} is larger than an import carries")));
         }
@@ -1242,7 +1257,7 @@ mod imp {
         copy.sync_all()
     }
 
-    fn stamped_session(staging: &Dir) -> std::io::Result<Option<(u64, u64)>> {
+    fn stamped_session(staging: &Dir) -> std::io::Result<Option<((u64, u64), String)>> {
         let mut bytes = Vec::new();
         staging
             .read_file(SESSION)?
@@ -1258,7 +1273,10 @@ mod imp {
         }
         fields.insert("version".into(), UNSTAMPED_SESSION_VERSION.into());
         let stamped = serde_json::to_vec(&session)?;
-        write_atomically(staging, STAMPED_SESSION, SESSION, &stamped).map(Some)
+        use sha2::{Digest, Sha256};
+        let digest = hex(&Sha256::digest(&stamped));
+        write_atomically(staging, STAMPED_SESSION, SESSION, &stamped)
+            .map(|identity| Some((identity, digest)))
     }
 
     fn session_loads(staging: &Dir) -> std::io::Result<()> {
@@ -1410,7 +1428,7 @@ mod imp {
             .mkdir(&staging_name)
             .and_then(|()| data.child(&staging_name))
             .map_err(untouched)?;
-        let mut made = std::collections::BTreeMap::new();
+        let mut made = Made::new();
         let staged = (|| {
             let mut budget = MAX_TOTAL;
             for name in &names {
@@ -1423,8 +1441,8 @@ mod imp {
                     &mut made,
                 )?;
             }
-            if let Some(identity) = stamped_session(&staging)? {
-                made.insert(SESSION.to_owned(), identity);
+            if let Some(stamped) = stamped_session(&staging)? {
+                made.insert(SESSION.to_owned(), stamped);
             }
             session_loads(&staging)?;
             staging.sync()?;
