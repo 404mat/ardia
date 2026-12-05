@@ -1092,6 +1092,9 @@ test("an empty video tag, a single uploaded screenshot and status badges are nev
     `<p>Closes #12</p><img alt="shot" src="${SHOT}"><img alt="ci" src="https://img.shields.io/badge/ci-green.png"><video></video>`,
     `<p>Closes #12</p><img alt="shot" src="${SHOT}"><a href="${SHOT}">${SHOT}</a>`,
     `<p>Closes #12</p><a href="https://private-user-images.githubusercontent.com/1597239/720822292-2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d.png?jwt=tok"><img src="https://private-user-images.githubusercontent.com/1597239/720822292-2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d.png?jwt=tok" alt="evidence"></a><a href="${SHOT}">Full size</a>`,
+    `<p>Closes #12</p><img src="https://github-production-user-asset-6210df.s3.amazonaws.com/1597239/720822292-2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d.png?X-Amz-Signature=sig" alt="evidence"><a href="${SHOT}">Full size</a>`,
+    `<p>Closes #12</p><img src="https://objects.githubusercontent.com/github-production-user-asset-6210df/1597239/2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d.png" alt="evidence"><a href="${SHOT}">Full size</a>`,
+    `<p>Closes #12</p><img src="https://github-production-user-asset-6210df.s3.amazonaws.com/1597239/720822292-2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d.png?X-Amz-Signature=sig" alt="evidence">`,
     `<p>Closes #12</p><img src="${SHOT}" alt="evidence"><img src="https://img.shields.io/badge/CI-pass-green" alt="before after">`,
     `<p>Closes #12</p><img src="${MEDIA}/frame.png"><img src="${MEDIA.replace(".com/", ".com:444/")}/frame.png">`,
   ];

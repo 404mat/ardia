@@ -60,7 +60,8 @@ const INLINE_TAGS = new Set(["a", "abbr", "b", "bdi", "bdo", "cite", "data", "de
 const ATTACHMENT_UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const VIDEO_FILE = /\.(?:mp4|m4v|mov|webm|gif)$/i;
 const IMAGE_FILE = /\.(?:png|jpe?g|webp|avif|heic)$/i;
-const ATTACHMENT_HOSTS = new Set(["user-images.githubusercontent.com", "private-user-images.githubusercontent.com"]);
+const ATTACHMENT_HOSTS = new Set(["user-images.githubusercontent.com", "private-user-images.githubusercontent.com", "github-production-user-asset-6210df.s3.amazonaws.com"]);
+const OBJECT_ATTACHMENT_PATH = /^\/github-production-user-asset-[^/]+\//i;
 const USER_ATTACHMENT_PATH = /^\/user-attachments\/assets\/[0-9a-f-]+\/?$/i;
 const REPO_ATTACHMENT_PATH = /^\/([^/]+\/[^/]+)\/assets\/\d+\/[0-9a-f-]+\/?$/i;
 const RAW_MEDIA_PATH = /^\/([^/]+\/[^/]+)\/(?:refs\/heads\/)?media\/.+/i;
@@ -422,12 +423,16 @@ function proofUrl(link) {
   return url && url.protocol === "https:" && !url.port && !isBadge(url) ? url : null;
 }
 
+function isAttachmentCdn(url) {
+  const host = url.hostname.toLowerCase();
+  return ATTACHMENT_HOSTS.has(host) || (host === "objects.githubusercontent.com" && OBJECT_ATTACHMENT_PATH.test(url.pathname));
+}
+
 function embeddedKind(link, repoName) {
   const url = proofUrl(link);
   if (!url) return "";
-  const host = url.hostname.toLowerCase();
   if (isAttachment(url, repoName)) return "image";
-  if (ATTACHMENT_HOSTS.has(host)) return VIDEO_FILE.test(url.pathname) ? "video" : "image";
+  if (isAttachmentCdn(url)) return VIDEO_FILE.test(url.pathname) ? "video" : "image";
   if (isRepoMedia(url, repoName)) {
     if (VIDEO_FILE.test(url.pathname)) return "video";
     if (IMAGE_FILE.test(url.pathname)) return "image";
@@ -438,9 +443,8 @@ function embeddedKind(link, repoName) {
 function linkedKind(link, repoName) {
   const url = proofUrl(link);
   if (!url) return "";
-  const host = url.hostname.toLowerCase();
   if (isAttachment(url, repoName)) return "video";
-  if (ATTACHMENT_HOSTS.has(host)) return VIDEO_FILE.test(url.pathname) ? "video" : "image";
+  if (isAttachmentCdn(url)) return VIDEO_FILE.test(url.pathname) ? "video" : "image";
   if (isRepoMedia(url, repoName)) {
     if (VIDEO_FILE.test(url.pathname)) return "video";
     if (IMAGE_FILE.test(url.pathname)) return "image";
@@ -452,7 +456,7 @@ function mediaKey(link) {
   const url = parsedLink(link);
   if (!url) return link;
   const host = url.hostname.toLowerCase();
-  if (ATTACHMENT_HOSTS.has(host) || (host === "github.com" && (USER_ATTACHMENT_PATH.test(url.pathname) || REPO_ATTACHMENT_PATH.test(url.pathname)))) {
+  if (isAttachmentCdn(url) || (host === "github.com" && (USER_ATTACHMENT_PATH.test(url.pathname) || REPO_ATTACHMENT_PATH.test(url.pathname)))) {
     const uuid = ATTACHMENT_UUID.exec(url.pathname);
     if (uuid) return `attachment:${uuid[0].toLowerCase()}`;
   }
