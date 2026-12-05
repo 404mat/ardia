@@ -278,7 +278,7 @@ object PageLoginScript {
 
     val hasLoginFormScript: String = """
 (() => {
-  const onScreen = (el) => !!el && el.isConnected && !el.disabled && el.getClientRects().length > 0 && !["hidden", "collapse"].includes(getComputedStyle(el).visibility);
+  const onScreen = (el) => !!el && el.isConnected && el.getClientRects().length > 0 && !["hidden", "collapse"].includes(getComputedStyle(el).visibility);
   const oneTimeCode = (el) => (el.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/).includes("one-time-code");
   return Array.from(document.querySelectorAll("input[type=password]")).some((el) => onScreen(el) && !oneTimeCode(el));
 })();

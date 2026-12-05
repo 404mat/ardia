@@ -102,6 +102,7 @@ class PageLoginSaves(
     private val mutableAsk = MutableStateFlow<Ask?>(null)
     val ask: StateFlow<Ask?> = mutableAsk.asStateFlow()
     private var pending: Pending? = null
+    private var inFlight: Pending? = null
     private var documentFinished = false
     private val submits = ArrayDeque<Long>()
     private var budgetToken: String? = null
@@ -110,7 +111,8 @@ class PageLoginSaves(
     private var armedPost: ((String) -> Unit)? = null
     private var deciding = 0L
 
-    val holdsPassword: Boolean get() = pending != null
+    val holdsPassword: Boolean get() = pending != null || inFlight != null
+    internal val inFlightPassword: CharArray? get() = inFlight?.password
 
     fun heard(data: String?, frameOrigin: String, isMainFrame: Boolean, view: Any?, post: (String) -> Unit): Boolean {
         if (!LoginSubmits.isSubmit(data)) return false
@@ -140,7 +142,9 @@ class PageLoginSaves(
         documentFinished = false
         val held = Pending(submission.token, submission.id, origin, submission.username, submission.password, clock())
         pending = held
-        later(WINDOW_MILLIS) { if (pending === held) wipe() }
+        later(WINDOW_MILLIS) {
+            if (pending === held) wipe() else if (inFlight === held) wipeInFlight()
+        }
         return true
     }
 
@@ -174,19 +178,31 @@ class PageLoginSaves(
             waiting.password.fill('\u0000')
             return
         }
+        wipeInFlight()
         val decision = ++deciding
-        host.hasLoginForm(view) { hasForm ->
+        inFlight = waiting
+        var completed = false
+        fun finishFormCheck(hasForm: Boolean) {
+            if (completed) return
+            completed = true
+            if (inFlight === waiting) inFlight = null
             if (hasForm || decision != deciding || isPrivate || clock() - waiting.at > WINDOW_MILLIS || !visible(view) || !host.eligible(origin)) {
                 waiting.password.fill('\u0000')
-                return@hasLoginForm
+                return
             }
-            host.prepare(origin, waiting.username, waiting.password) { prepared ->
-                waiting.password.fill('\u0000')
-                if (prepared == null || decision != deciding || isPrivate || !visible(view) || !host.eligible(origin) || !host.current(prepared)) return@prepare
-                val kind = LoginSaving.decide(waiting.username, prepared.sealed, host.stored(waiting.origin, prepared.owner)) ?: return@prepare
-                mutableAsk.value = Ask(kind, origin, waiting.username, prepared)
-            }
+            runCatching {
+                host.prepare(origin, waiting.username, waiting.password) { prepared ->
+                    waiting.password.fill('\u0000')
+                    if (prepared == null || decision != deciding || isPrivate || !visible(view) || !host.eligible(origin) || !host.current(prepared)) return@prepare
+                    val kind = LoginSaving.decide(waiting.username, prepared.sealed, host.stored(waiting.origin, prepared.owner)) ?: return@prepare
+                    mutableAsk.value = Ask(kind, origin, waiting.username, prepared)
+                }
+            }.onFailure { waiting.password.fill('\u0000') }
         }
+        runCatching {
+            host.hasLoginForm(view) { hasForm -> finishFormCheck(hasForm) }
+        }.onFailure { finishFormCheck(true) }
+        if (!completed) later(FORM_CHECK_TIMEOUT_MILLIS) { finishFormCheck(true) }
     }
 
     fun recheck() {
@@ -201,6 +217,7 @@ class PageLoginSaves(
             wipe()
         }
         pending?.let { waiting -> if (!host.eligible(waiting.origin.serialized)) wipe() }
+        inFlight?.let { waiting -> if (!host.eligible(waiting.origin.serialized)) wipeInFlight() }
         mutableAsk.value?.let { shown -> if (isPrivate || !host.eligible(shown.origin) || !host.current(shown.prepared)) dropAsk() }
     }
 
@@ -236,6 +253,7 @@ class PageLoginSaves(
 
     fun dropAsk() {
         deciding++
+        wipeInFlight()
         mutableAsk.value = null
     }
 
@@ -252,6 +270,14 @@ class PageLoginSaves(
         deciding++
         pending?.password?.fill('\u0000')
         pending = null
+        wipeInFlight()
+    }
+
+    private fun wipeInFlight() {
+        val active = inFlight ?: return
+        deciding++
+        active.password.fill('\u0000')
+        inFlight = null
     }
 
     private fun accepts(token: String): Boolean {
@@ -268,6 +294,7 @@ class PageLoginSaves(
 
     companion object {
         const val WINDOW_MILLIS = 60_000L
+        const val FORM_CHECK_TIMEOUT_MILLIS = 5_000L
         private const val RATE_WINDOW_MILLIS = 10_000L
         private const val MOST_SUBMITS = 5
     }

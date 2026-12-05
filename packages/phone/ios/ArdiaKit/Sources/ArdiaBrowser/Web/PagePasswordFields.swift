@@ -80,7 +80,7 @@ public enum PagePasswordFields {
   public static let hasLoginFormScript = #"""
   if (globalThis.__ardiaPasswordFields?.hasLoginForm) return globalThis.__ardiaPasswordFields.hasLoginForm() === true;
   return Array.from(document.querySelectorAll("input[type=password]")).some(node => {
-    if (!(node instanceof HTMLInputElement) || !node.isConnected || node.disabled || node.getClientRects().length === 0) return false;
+    if (!(node instanceof HTMLInputElement) || !node.isConnected || node.getClientRects().length === 0) return false;
     if (["hidden", "collapse"].includes(getComputedStyle(node).visibility)) return false;
     return !(node.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/).includes("one-time-code");
   });
@@ -190,7 +190,8 @@ public enum PagePasswordFields {
     let armed = null;
     let reported = null;
     let watching = null;
-    const visible = node => node instanceof HTMLInputElement && connected.call(node) && ownerDocument.call(node) === document && !node.disabled && node.getClientRects().length > 0 && !["hidden", "collapse"].includes(getComputedStyle(node).visibility);
+    const displayed = node => node instanceof HTMLInputElement && connected.call(node) && ownerDocument.call(node) === document && node.getClientRects().length > 0 && !["hidden", "collapse"].includes(getComputedStyle(node).visibility);
+    const visible = node => displayed(node) && !node.disabled;
     const notCode = node => !autocomplete(node).includes("one-time-code");
     const named = node => (node.type === "text" || node.type === "email" || node.type === "tel") && notCode(node) && visible(node);
     const escapedBytes = text => {
@@ -237,7 +238,7 @@ public enum PagePasswordFields {
       watching = watch;
       report({ kind: "submit", armed: token, field: id, username, password });
       for (const delay of [1000, 2500, 5000]) setTimeout(() => {
-        if (watching !== watch || armed !== token || visible(watch.field)) return;
+        if (watching !== watch || armed !== token || displayed(watch.field)) return;
         watching = null;
         report({ kind: "gone", armed: token, field: id });
       }, delay);
@@ -261,7 +262,7 @@ public enum PagePasswordFields {
       armed = token;
       return true;
     };
-    const hasLoginForm = () => Array.from(document.querySelectorAll("input[type=password]")).some(input => visible(input) && notCode(input));
+    const hasLoginForm = () => Array.from(document.querySelectorAll("input[type=password]")).some(input => displayed(input) && notCode(input));
     window.addEventListener("pagehide", disarm, true);
     Object.defineProperty(globalThis, "__ardiaPasswordFields", { value: Object.freeze({ prepare, commit, clear, arm, disarm, hasLoginForm }), writable: false, configurable: false });
   })();

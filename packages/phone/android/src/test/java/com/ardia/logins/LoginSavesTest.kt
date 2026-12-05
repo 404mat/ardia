@@ -388,6 +388,42 @@ class LoginSavesTest {
     }
 
     @Test
+    fun aFormCheckThatNeverAnswersWipesThePasswordOnTimeoutOrForget() {
+        val timedOut = Rig().apply { deferFormCheck = true }
+        timedOut.hello()
+        timedOut.submitted(password = "secret")
+        timedOut.navigate()
+        val timedOutChars = timedOut.saves.inFlightPassword!!
+        assertEquals("secret", String(timedOutChars))
+        assertTrue(timedOut.saves.holdsPassword)
+        val timeout = timedOut.timers.last()
+        assertEquals(PageLoginSaves.FORM_CHECK_TIMEOUT_MILLIS, timeout.first)
+        timeout.second.invoke()
+        assertFalse(timedOut.saves.holdsPassword)
+        assertNull(timedOut.saves.inFlightPassword)
+        assertTrue(timedOutChars.all { it == '\u0000' })
+        timedOut.deferredFormChecks.removeFirst().invoke()
+        assertTrue(timedOut.sealedFrom.isEmpty())
+        assertNull(timedOut.saves.ask.value)
+
+        val forgotten = Rig().apply { deferFormCheck = true }
+        forgotten.hello()
+        forgotten.submitted(password = "secret")
+        forgotten.navigate()
+        val forgottenChars = forgotten.saves.inFlightPassword!!
+        assertEquals("secret", String(forgottenChars))
+        assertTrue(forgotten.saves.holdsPassword)
+        forgotten.saves.forget()
+        assertFalse(forgotten.saves.holdsPassword)
+        assertNull(forgotten.saves.inFlightPassword)
+        assertTrue(forgottenChars.all { it == '\u0000' })
+        forgotten.deferredFormChecks.removeFirst().invoke()
+        forgotten.timers.last().second.invoke()
+        assertTrue(forgotten.sealedFrom.isEmpty())
+        assertNull(forgotten.saves.ask.value)
+    }
+
+    @Test
     fun aSubmissionIsOnlyItsTokenIdAndTwoStrings() {
         val parsed = LoginSubmits.parse(message("ada@shop.example", "p\"a\\s/s\n\u2028🔑"))!!
         assertEquals(token, parsed.token)

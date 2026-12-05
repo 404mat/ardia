@@ -6,7 +6,8 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const source = join(dirname(fileURLToPath(import.meta.url)), "../../../packages/phone/android/src/main/java/com/ardia/logins/PageLoginScript.kt");
-const script = readFileSync(source, "utf8")
+const kotlinSource = readFileSync(source, "utf8");
+const script = kotlinSource
   .split('val script: String = """\n')[1]
   .split('\n""".trim()')[0]
   .replaceAll("${'$'}", "$")
@@ -19,6 +20,15 @@ const script = readFileSync(source, "utf8")
   .replaceAll("$LONGEST_PASSWORD_BYTES", "4096")
   .replaceAll("$LONGEST_USERNAME", "512")
   .replaceAll("$SAME_SUBMIT_MILLIS", "2000");
+
+const androidHasLoginFormScript = kotlinSource.split('val hasLoginFormScript: String = """\n')[1].split('\n""".trim()')[0];
+
+const iosSource = readFileSync(
+  join(dirname(fileURLToPath(import.meta.url)), "../../../packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PagePasswordFields.swift"),
+  "utf8",
+);
+const iosHasLoginFormScript = iosSource.split('public static let hasLoginFormScript = #"""\n')[1].split('\n  """#')[0];
+const iosTrackerScript = iosSource.split('public static let tracker = #"""\n')[1].split('\n  """#')[0];
 
 const isSaveMessage = (message) =>
   typeof message === "string" &&
@@ -304,4 +314,115 @@ test("a masked one-time code password input never emits a credential report", ()
   normal.password.value = "hunter2";
   normal.window.dispatchEvent({ type: "submit", target: normal.form, isTrusted: true });
   assert.equal(normal.saveSent.filter((m) => m.startsWith("loginSubmit:")).length, 1);
+});
+
+function hasLoginFormEnv({ disabled = false, connected = true, rects = 1, visibility = "visible", autocomplete = "", installIosTracker = false } = {}) {
+  class Node {}
+  class Element extends Node {}
+  class HTMLInputElement extends Element {
+    constructor() {
+      super();
+      this.tagName = "INPUT";
+      this.type = "password";
+      this.disabled = disabled;
+      this.readOnly = false;
+      this._connected = connected;
+      this._ownerDocument = null;
+      this._autocomplete = autocomplete;
+    }
+    get isConnected() {
+      return this._connected;
+    }
+    get ownerDocument() {
+      return this._ownerDocument;
+    }
+    get autocomplete() {
+      return this._autocomplete;
+    }
+    getAttribute(name) {
+      return name === "autocomplete" ? this._autocomplete || null : null;
+    }
+    getClientRects() {
+      return Array.from({ length: rects }, () => ({}));
+    }
+  }
+  Object.defineProperty(Node.prototype, "isConnected", {
+    get() {
+      return this._connected;
+    },
+    configurable: true,
+  });
+  Object.defineProperty(Node.prototype, "ownerDocument", {
+    get() {
+      return this._ownerDocument;
+    },
+    configurable: true,
+  });
+  Object.defineProperty(HTMLInputElement.prototype, "value", {
+    get() {
+      return "";
+    },
+    set() {},
+    configurable: true,
+  });
+  class HTMLFormElement extends Element {}
+  Object.defineProperty(HTMLFormElement.prototype, "elements", {
+    get() {
+      return [];
+    },
+    configurable: true,
+  });
+  const input = new HTMLInputElement();
+  const document = {
+    querySelectorAll: (selector) => (selector.includes("password") ? [input] : []),
+    addEventListener: () => {},
+  };
+  input._ownerDocument = document;
+  const window = {
+    addEventListener: () => {},
+    document,
+    location: { protocol: "https:", origin: "https://shop.example", href: "https://shop.example/login" },
+    origin: "https://shop.example",
+    Node,
+    Element,
+    HTMLInputElement,
+    HTMLFormElement,
+    TextEncoder,
+    Uint8Array,
+    Array,
+    Object,
+    JSON,
+    URL,
+    Event: class Event {},
+    getComputedStyle: () => ({ visibility }),
+    performance: { now: () => 0 },
+    crypto: { getRandomValues: (a) => a },
+    setTimeout: () => 0,
+  };
+  window.window = window;
+  window.top = window;
+  const context = vm.createContext(window);
+  if (installIosTracker) vm.runInContext(iosTrackerScript, context);
+  return {
+    runAndroid: () => vm.runInContext(androidHasLoginFormScript, context),
+    runIos: () => vm.runInContext(`(() => {\n${iosHasLoginFormScript}\n})()`, context),
+  };
+}
+
+test("hasLoginFormScript counts displayed disabled password inputs on both Android and iOS while excluding OTP and hidden inputs", () => {
+  const runners = [
+    ["android", (opts) => hasLoginFormEnv(opts).runAndroid()],
+    ["ios-fallback", (opts) => hasLoginFormEnv(opts).runIos()],
+    ["ios-tracker", (opts) => hasLoginFormEnv({ ...opts, installIosTracker: true }).runIos()],
+  ];
+  for (const [label, run] of runners) {
+    assert.equal(run({ disabled: true }), true, `${label}: displayed disabled password input`);
+    assert.equal(run({ disabled: false }), true, `${label}: displayed enabled password input`);
+    assert.equal(run({ disabled: true, autocomplete: "one-time-code" }), false, `${label}: disabled OTP input`);
+    assert.equal(run({ disabled: false, autocomplete: "section-2fa one-time-code" }), false, `${label}: sectioned OTP input`);
+    assert.equal(run({ disabled: true, connected: false }), false, `${label}: disconnected disabled password input`);
+    assert.equal(run({ disabled: true, rects: 0 }), false, `${label}: zero-rect disabled password input`);
+    assert.equal(run({ disabled: true, visibility: "hidden" }), false, `${label}: visibility hidden disabled password input`);
+    assert.equal(run({ disabled: true, visibility: "collapse" }), false, `${label}: visibility collapse disabled password input`);
+  }
 });
