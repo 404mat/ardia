@@ -179,6 +179,9 @@ try:
     tab = call("new_tab", {"url": url})["tab"]
     loaded = until("tab " + str(tab) + " to load " + url, lambda: next((item for item in call("list_tabs") if item.get("id") == tab and item.get("title") == "ardia" and item.get("loading") is False), None))
     report("loaded", "Ardia " + str(hello.get("version")) + " loaded " + str(loaded.get("url")))
+    until("the test to start a second launch", lambda: os.path.exists(os.path.join(box, "second")), 300)
+    second = until("the second launch'"'"'s link in this browser", lambda: next((item for item in call("list_tabs") if item.get("title") == "second" and item.get("loading") is False), None))
+    report("handed", "the running Ardia opened " + str(second.get("url")) + " from a second launch")
     until("the test to ask for a quit", lambda: os.path.exists(os.path.join(box, "quit")), 300)
     quit = call("quit")
     if not (quit or {}).get("quitting"):
@@ -193,11 +196,23 @@ for _ in $(seq 1 240); do { [ -e "$box/loaded" ] || [ -e "$box/failed" ]; } && b
 [ -e "$box/loaded" ] || { cat "$box/failed" "$box/control.log" 2>/dev/null || true; tail -40 "$box/run.log" /tmp/run.log 2>/dev/null || true; fail "Ardia did not load a page over its control socket on Xvfb in the Flatpak"; }
 loaded=$(cat "$box/loaded")
 processes=$(ps -eo args)
-renderers=$(grep -c "^/app/lib/ardia/chrome --type=renderer" <<<"$processes" || true)
+renderers=$(grep -c "^/app/lib/ardia/ardia --type=renderer" <<<"$processes" || true)
 [ "$renderers" -gt 0 ] || { tail -40 "$box/run.log" || true; fail "no renderer process"; }
-! grep "^/app/lib/ardia/chrome" <<<"$processes" | grep -- "--no-sandbox" >/dev/null || fail "a Chromium process runs with --no-sandbox"
-grep -q "/app/bin/zypak-helper child .*/app/lib/ardia/chrome --type=zygote" <<<"$processes" || { grep -E "zypak|ardia/chrome" <<<"$processes" | cut -c1-200; fail "Chromium'"'"'s zygote does not run in zypak'"'"'s sandbox"; }
+! grep "^/app/lib/ardia/ardia" <<<"$processes" | grep -- "--no-sandbox" >/dev/null || fail "a Chromium process runs with --no-sandbox"
+grep -q "/app/bin/zypak-helper child .*/app/lib/ardia/ardia --type=zygote" <<<"$processes" || { grep -E "zypak|ardia/ardia" <<<"$processes" | cut -c1-200; fail "Chromium'"'"'s zygote does not run in zypak'"'"'s sandbox"; }
 echo "ok   $loaded on Xvfb over its control socket, with the zygote in zypak'"'"'s sandbox, $renderers renderers, none with --no-sandbox"
+echo "<title>second</title>" >"$box/second.html"
+flatpak run --env=ARDIA_BACKGROUND=1 --env=ARDIA_DATA_DIR="$data" --command=ardia "$app" --ozone-platform=x11 --use-angle=swiftshader "file://$box/second.html" >"$box/second.log" 2>&1 &
+second=$!
+for _ in $(seq 1 60); do kill -0 "$second" 2>/dev/null || break; sleep 0.5; done
+if kill -0 "$second" 2>/dev/null; then kill "$second" 2>/dev/null || true; tail -40 "$box/second.log" || true; fail "a second flatpak run with a link was still running 30 seconds later instead of handing it over"; fi
+second_exit=0
+wait "$second" || second_exit=$?
+[ "$second_exit" = 0 ] || { tail -40 "$box/second.log" || true; fail "a second flatpak run with a link exited $second_exit"; }
+touch "$box/second"
+for _ in $(seq 1 40); do { [ -e "$box/handed" ] || [ -e "$box/failed" ]; } && break; sleep 1; done
+[ -e "$box/handed" ] || { cat "$box/failed" "$box/control.log" 2>/dev/null || true; tail -40 "$box/second.log" "$box/run.log" 2>/dev/null || true; fail "the link from a second flatpak run never reached the running Ardia"; }
+echo "ok   a second flatpak run, in a sandbox of its own, hands its link to the running Ardia and exits 0 ($(cat "$box/handed"))"
 touch "$box/quit"
 for _ in $(seq 1 30); do flatpak ps --columns=application | grep "$app" >/dev/null || break; sleep 1; done
 [ -e "$box/quitting" ] || { cat "$box/failed" "$box/control.log" "$box/exited" 2>/dev/null || true; tail -40 "$box/run.log" || true; fail "Ardia did not take a quit over its control socket"; }

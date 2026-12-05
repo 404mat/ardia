@@ -2,7 +2,7 @@
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { accessSync, chmodSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { accessSync, chmodSync, closeSync, constants, cpSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -12,7 +12,7 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 const USAGE = `usage: node scripts/linux/smoke-gpui.mjs (--app DIR | --package FILE) --out DIR [options]
 
 Verifies a packaged Linux GPUI Ardia build end to end under Xvfb:
-  1. Checks the layout (chrome, libardia_app.so, optional Resources/Extensions/ublock, no retired ardia-ui).
+  1. Checks the layout (the ardia browser binary, chrome in a raw build, libardia_app.so, optional Resources/Extensions/ublock, no retired ardia-ui).
   2. Launches Ardia with ARDIA_BACKGROUND=1 and a scratch ARDIA_DATA_DIR under xvfb-run.
   3. Connects to <data_dir>/ArdiaControl.sock and verifies:
      - hello (protocol 4, app Ardia, optional --expected-version)
@@ -179,34 +179,67 @@ export function unpackPackage(pkgPath, scratch) {
   throw new Error(`unsupported Linux package format: ${name}`);
 }
 
+export const PACKAGED_BROWSER = "ardia";
+export const BUILT_BROWSER = "chrome";
+export const HAND_OFF_MARKER = "Ardia hand-off: ";
+export const PROFILE_IN_USE_EXIT = 21;
+export const PROFILE_IN_USE_LINE = /Ardia hand-off: Another Ardia (\(pid \d+\) )?is using the profile in /;
+
+function fileStartsWith(path, text) {
+  const wanted = Buffer.from(text, "latin1");
+  const head = Buffer.alloc(wanted.length);
+  const fd = openSync(path, "r");
+  try {
+    return readSync(fd, head, 0, head.length, 0) === head.length && head.equals(wanted);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+export function engineHandsOff(binary) {
+  return spawnSync("grep", ["-aqsF", HAND_OFF_MARKER, binary]).status === 0;
+}
+
+function browserIn(runtime) {
+  for (const name of [PACKAGED_BROWSER, BUILT_BROWSER]) {
+    const path = join(runtime, name);
+    if (existsSync(path) && statSync(path).isFile()) return path;
+  }
+  return null;
+}
+
 export function resolveAppLayout(appDir) {
   if (!existsSync(appDir) || !statSync(appDir).isDirectory()) throw new Error(`no app directory at ${appDir}`);
   const systemRuntime = join(appDir, "usr/lib/ardia");
-  if (existsSync(join(systemRuntime, "chrome"))) {
-    const launcher = existsSync(join(systemRuntime, "ardia-launch")) ? join(systemRuntime, "ardia-launch") : join(systemRuntime, "chrome");
+  const systemBrowser = browserIn(systemRuntime);
+  if (systemBrowser) {
+    const launcher = existsSync(join(systemRuntime, "ardia-launch")) ? join(systemRuntime, "ardia-launch") : systemBrowser;
     return { format: "dir", root: appDir, runtime: systemRuntime, launcher };
   }
   const nestedRuntime = join(appDir, "lib/ardia");
-  if (existsSync(join(nestedRuntime, "chrome"))) {
+  const nestedBrowser = browserIn(nestedRuntime);
+  if (nestedBrowser) {
     const launcher = existsSync(join(appDir, "bin/ardia"))
       ? join(appDir, "bin/ardia")
       : existsSync(join(nestedRuntime, "ardia-launch"))
         ? join(nestedRuntime, "ardia-launch")
-        : join(nestedRuntime, "chrome");
+        : nestedBrowser;
     return { format: "dir", root: appDir, runtime: nestedRuntime, launcher };
   }
-  if (existsSync(join(appDir, "chrome"))) {
-    const launcher = existsSync(join(appDir, "ardia-launch")) ? join(appDir, "ardia-launch") : join(appDir, "chrome");
+  if (existsSync(join(appDir, BUILT_BROWSER))) {
+    const launcher = existsSync(join(appDir, "ardia-launch")) ? join(appDir, "ardia-launch") : join(appDir, BUILT_BROWSER);
     return { format: "dir", root: appDir, runtime: appDir, launcher };
   }
-  throw new Error(`'${appDir}' has no chrome, lib/ardia/chrome or usr/lib/ardia/chrome`);
+  throw new Error(`'${appDir}' has no chrome, lib/ardia/ardia or usr/lib/ardia/ardia`);
 }
 
 export function checkLayout(layout, { requireUbo = false } = {}) {
-  const chrome = join(layout.runtime, "chrome");
+  const found = layout.format === "dir" ? browserIn(layout.runtime) : null;
+  const browserName = found ? basename(found) : PACKAGED_BROWSER;
+  const chrome = join(layout.runtime, browserName);
   const appLib = join(layout.runtime, "libardia_app.so");
   const legacyUi = join(layout.runtime, "ardia-ui");
-  for (const [path, name] of [[chrome, "chrome"], [appLib, "libardia_app.so"]]) {
+  for (const [path, name] of [[chrome, browserName], [appLib, "libardia_app.so"]]) {
     if (!existsSync(path)) throw new Error(`'${layout.runtime}' has no ${name}`);
     if (!statSync(path).isFile()) throw new Error(`'${layout.runtime}' has ${name}, but it is not a file`);
   }
@@ -223,6 +256,22 @@ export function checkLayout(layout, { requireUbo = false } = {}) {
     } catch {
       throw new Error(`the ${layout.format} package's launcher ${layout.launcher} is not executable`);
     }
+    const relaunch = join(layout.runtime, BUILT_BROWSER);
+    if (!existsSync(relaunch) || !statSync(relaunch).isFile()) {
+      throw new Error(`the ${layout.format} package has no ${relaunch}, the path a browser from before the rename relaunches through`);
+    }
+    try {
+      accessSync(relaunch, constants.X_OK);
+    } catch {
+      throw new Error(`the ${layout.format} package's ${relaunch} is not executable`);
+    }
+    if (!fileStartsWith(relaunch, `#!/bin/sh\nexec `)) {
+      throw new Error(`the ${layout.format} package's ${relaunch} is not the script that runs ${PACKAGED_BROWSER}`);
+    }
+  }
+  const handsOff = engineHandsOff(chrome);
+  if (layout.format !== "dir" && !handsOff) {
+    throw new Error(`the ${layout.format} package's engine has no second-launch hand-off ('${HAND_OFF_MARKER.trim()}'), which a browser named ${PACKAGED_BROWSER} needs: Chromium's singleton only recognises a running browser named chrome`);
   }
   const uboManifest = join(layout.runtime, "Resources/Extensions/ublock/manifest.json");
   if (requireUbo && !existsSync(uboManifest)) {
@@ -233,6 +282,7 @@ export function checkLayout(layout, { requireUbo = false } = {}) {
     appLib,
     hasUbo: existsSync(uboManifest),
     hasPluginHost: existsSync(join(layout.runtime, "ardia-plugin-host")),
+    handsOff,
   };
 }
 
@@ -654,6 +704,29 @@ export function tabLoaded(tab, url, hits) {
   return Boolean(tab && hits >= 1 && tab.url === url && tab.title === SMOKE_TITLE && tab.loading === false);
 }
 
+function runLaunch(command, args, cwd, env, timeoutMs) {
+  return new Promise((resolveLaunch) => {
+    const child = spawn(command, args, { cwd, env, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.setEncoding("utf8");
+    child.stderr.setEncoding("utf8");
+    child.stdout.on("data", (chunk) => { output += chunk; });
+    child.stderr.on("data", (chunk) => { output += chunk; });
+    const timer = setTimeout(() => {
+      child.kill("SIGKILL");
+      output += `\n(killed after ${timeoutMs / 1000} s)`;
+    }, timeoutMs);
+    child.on("error", (error) => {
+      clearTimeout(timer);
+      resolveLaunch({ code: null, signal: null, output: `${output}${error.message}` });
+    });
+    child.on("close", (code, signal) => {
+      clearTimeout(timer);
+      resolveLaunch({ code, signal, output });
+    });
+  });
+}
+
 function waitTick(ms) {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
@@ -869,6 +942,47 @@ export async function runSmoke(options) {
     const paint = await waitForPaint(display, options.sampleScreen ?? sampleScreenWithX11, Date.now() + (options.paintSeconds ?? 30) * 1000);
     if (exitInfo) throw new Error(`Ardia exited early (code=${exitInfo.code}, signal=${exitInfo.signal}) while the smoke checked its page painted`);
     results.push(paintVerdict(paint, options.allowUnpainted));
+
+    if (info.handsOff && basename(info.chrome) === PACKAGED_BROWSER) {
+      rmSync(join(dataDir, "Chromium", "SingletonSocket"), { force: true });
+      const handOff = async (label, url) => {
+        const launch = await runLaunch(layout.launcher, [...ardiaArgs, url], layout.runtime, env, 45_000);
+        if (launch.code !== 0) throw new Error(`a ${label} exited ${launch.code ?? launch.signal}: ${launch.output.trim().slice(-600)}`);
+        if (!launch.output.includes(HAND_OFF_MARKER)) throw new Error(`a ${label} never handed off: ${launch.output.trim().slice(-600)}`);
+        const handDeadline = Date.now() + 30_000;
+        while (Date.now() < handDeadline) {
+          if (exitInfo) throw new Error(`Ardia exited (code=${exitInfo.code}) after a ${label} handed it ${url}`);
+          tabs = await client.request(reqId, "list_tabs", {});
+          reqId += 1;
+          const handed = Array.isArray(tabs) ? tabs.find((item) => item.url === url) : null;
+          if (handed) return handed;
+          await waitTick(150);
+        }
+        throw new Error(`a ${label} handed off but ${url} never opened in the running Ardia`);
+      };
+      const secondUrl = `${server.url}?second-launch`;
+      const second = await handOff("second launch with the singleton socket gone", secondUrl);
+      results.push(`PASS  second launch with the singleton socket gone -> handed ${secondUrl} to the running Ardia (${second.id}), exit 0`);
+      const thirdUrl = `${server.url}?third-launch`;
+      const third = await handOff("third launch after the hand-off released the singleton", thirdUrl);
+      results.push(`PASS  third launch after the hand-off released the singleton -> handed ${thirdUrl} to the running Ardia (${third.id}), exit 0`);
+      const bare = await runLaunch(layout.launcher, ardiaArgs, layout.runtime, env, 45_000);
+      if (bare.code !== 0 || !bare.output.includes(HAND_OFF_MARKER)) {
+        throw new Error(`a launch without a link after the hand-off released the singleton exited ${bare.code ?? bare.signal}: ${bare.output.trim().slice(-600)}`);
+      }
+      if (exitInfo) throw new Error(`Ardia exited (code=${exitInfo.code}) after a launch without a link`);
+      results.push("PASS  launch without a link after the hand-off released the singleton -> reported the running Ardia, exit 0");
+      const headlessArgs = ["--headless=new", `--user-data-dir=${join(dataDir, "Chromium")}`, ...(options.noSandbox ? ["--no-sandbox"] : []), "about:blank"];
+      const headless = await runLaunch(info.chrome, headlessArgs, layout.runtime, env, 45_000);
+      if (headless.code !== PROFILE_IN_USE_EXIT || !PROFILE_IN_USE_LINE.test(headless.output)) {
+        throw new Error(`a headless launch on the running Ardia's profile exited ${headless.code ?? headless.signal} instead of refusing it: ${headless.output.trim().slice(-600)}`);
+      }
+      if (exitInfo) throw new Error(`Ardia exited (code=${exitInfo.code}) after a headless launch on its profile`);
+      results.push(`PASS  headless launch on the running Ardia's profile -> refused with exit ${PROFILE_IN_USE_EXIT}, the running Ardia kept it`);
+    } else {
+      const why = info.handsOff ? `the browser is named ${basename(info.chrome)}, and Chromium kills a running chrome whose singleton socket is gone` : "the engine has no second-launch hand-off";
+      results.push(`SKIP  hand-off launches (second, third, without a link, headless) -> ${why}`);
+    }
 
     quitSent = true;
     const quit = await client.request(reqId, "quit", {});

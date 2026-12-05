@@ -517,9 +517,9 @@ Command-line switches win over it.
 | `ARDIA_CLI_HOME`, `ARDIA_CLI_BIN_DIR`, `ARDIA_CLI_URL` | Passed to the `ardia` command's installer (absolute paths only for the first two). |
 | `XDG_DATA_HOME`, `HOME` | Give the default CLI home, `${XDG_DATA_HOME:-$HOME/.local/share}/ardia/cli`. |
 | `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_DATA_DIRS`, `HOME`, `PATH`, `XDG_CURRENT_DESKTOP` | Give the desktop folders (`LinuxDesktop()`): the autostart folder `${XDG_CONFIG_HOME:-$HOME/.config}/autostart`, the `applications` folders searched for `ardia.desktop` (the user's, then each of `${XDG_DATA_DIRS:-/usr/local/share:/usr/share}`), the folders searched for `xdg-settings`, `xdg-mime`, `env` and a link router's resolver (`omarchy-cmd-default-browser`), and the desktop names that pick how `xdg-settings` is run. Relative entries are dropped. |
-| `ARDIA_PACKAGE_DIR` | Only with an explicit `--user-data-dir`: the folder read for `VERSION` and `cli/` instead of the one holding `chrome`. For tests of a raw build tree. |
+| `ARDIA_PACKAGE_DIR` | Only with an explicit `--user-data-dir`: the folder read for `VERSION` and `cli/` instead of the one holding the browser binary. For tests of a raw build tree. |
 
-It also reads `VERSION` beside `chrome` and appends `DevToolsAcceptDebuggingConnections` to `--disable-features`, as
+It also reads `VERSION` beside the browser binary and appends `DevToolsAcceptDebuggingConnections` to `--disable-features`, as
 the Mac app does: chrome://inspect's approval mode would replace the process's one DevTools handler, the `ardia`
 command's token server.
 
@@ -723,8 +723,8 @@ python3 scripts/linux/package.py \
   the same tree. The Flatpak is built from the finished tarball (`linux_formats.py from-tarball --flatpak <path>`).
   `release.sh` builds all five and smoke-tests the tarball, the `.deb`, the `.rpm` and the AppImage.
 - **Launcher.** Every format starts through `lib/ardia/ardia-launch`, which decides the sandbox before it runs
-  `chrome`: user namespaces when the kernel allows them and AppArmor doesn't restrict them (or a profile grants
-  `userns` to this `chrome`), else the setuid-root `chrome-sandbox` beside it on a mount without `nosuid`. Otherwise it
+  `ardia`: user namespaces when the kernel allows them and AppArmor doesn't restrict them (or a profile grants
+  `userns` to this `ardia`), else the setuid-root `chrome-sandbox` beside it on a mount without `nosuid`. Otherwise it
   says why on stderr and exits 1, whatever the format: Ardia never runs without the sandbox on its own. A tarball run
   in place points at `sudo install.sh` or the `.deb`; an AppImage points at the `.deb` (the sandbox helper and the
   AppArmor profile) or at the `sysctl` that allows user namespaces for the reason it found. Only a user who passes
@@ -759,7 +759,11 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
 - **Compression.** package.py streams the tar through `xz -T0 -6`, every core at once.
 - **Archive contents.**
   - `bin/ardia`;
-  - `lib/ardia/chrome` and the Chromium runtime files from the allowlist in `scripts/linux/runtime_files.py`;
+  - `lib/ardia/ardia`, the engine's `chrome` renamed so the browser's processes are named `ardia`, and the Chromium
+    runtime files from the allowlist in `scripts/linux/runtime_files.py`;
+  - `lib/ardia/chrome`, a script that runs `ardia`, so a browser started before the rename finds its own path when it
+    restarts after an update. It can go once no supported release predates the rename. Chromium's singleton and Mesa's
+    per-application defaults still expect the name `chrome` ([known issue](../../spec/known-issues/linux-binary-name.md));
   - `lib/ardia/libardia_app.so`, and `lib/ardia/ardia-plugin-host` with `--plugin-host`;
   - `lib/ardia/Resources/Extensions/ublock` and `Resources/Extensions/ublock.fingerprint`;
   - `lib/ardia/VERSION` (with `--version`), one line with the Ardia version (`0.2.44`, `0.2.44-nightly.3`);
@@ -781,7 +785,7 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   checks the layout, starts it under Xvfb and drives it over `ArdiaControl.sock`.
   Test with a throwaway `--user-data-dir` and keep the sandbox on. The tarball has no setuid sandbox helper and the
   installed AppArmor profile does not cover a temporary extraction path, so the smoke run needs a host that lets the
-  extracted `chrome` create unprivileged user namespaces. On Ubuntu 23.10 and later that means
+  extracted `ardia` create unprivileged user namespaces. On Ubuntu 23.10 and later that means
   `kernel.apparmor_restrict_unprivileged_userns=0` (as the Linux workflow sets); otherwise the launcher refuses to
   start before `hello`.
 - **Installing.** `sudo ./ardia/install.sh` installs under `/usr`. It also accepts `--prefix /opt/ardia` and
@@ -825,7 +829,9 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
     deconfigure that dpkg rolls back keeps an admin's choice, and `postrm` unloads and deletes the profile (and its cache) on remove and purge.
 
   `scripts/linux/deb-install-test.sh <deb>` installs it with apt in `debian:13` and `ubuntu:24.04` containers (Ubuntu
-  with the apparmor package): the dependencies resolve, `ldd` finds every library, `ardia --version` runs,
+  with the apparmor package): the dependencies resolve, a build from before the rename (this `.deb` with the browser
+  moved back to `lib/ardia/chrome` and the profile attached there) upgrades to it while its browser runs, and that
+  browser relaunches through `lib/ardia/chrome` into `lib/ardia/ardia`, `ldd` finds every library, `ardia --version` runs,
   `chrome-sandbox` is setuid root, the browser alternatives and `curl` are there, the profile appears only with the
   4.0 ABI, and `apt purge` leaves the file system as it was before the install. apt retries each download and each
   image pull is retried, so a network flake doesn't fail it.
@@ -852,8 +858,9 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   `scripts/linux/rpm-install-test.sh <rpm>` installs it in `fedora:43` and `almalinux:9` with dnf (AlmaLinux
   keeps its `curl-minimal`, so a `curl` requirement would conflict there) and `opensuse/tumbleweed` with
   zypper (Tumbleweed with AppArmor's parser and ABI files, so its run covers the profile): the dependencies resolve,
-  an older build made from this one (`--older`, by default the version before it with a file only it carries)
-  upgrades to it and its own file goes, `rpm --verify` passes, `ldd` finds every library, `ardia --version` runs,
+  an older build made from this one (`--older`, by default the version before it with a file only it carries, and the
+  browser at `lib/ardia/chrome` with the profile attached there, as before the rename) upgrades to it, its own file
+  goes and `lib/ardia/chrome` becomes the relaunch script, `rpm --verify` passes, `ldd` finds every library, `ardia --version` runs,
   `chrome-sandbox` is setuid root, the desktop entries validate, the policy has no update action, `ardia-update kind`
   is `managed`, and removing it leaves the file system as it was (the desktop and icon caches the distribution
   regenerates aside).
@@ -868,7 +875,7 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
     `linux_formats.py flathub --version <version> --sha256 <tarball sha256> --out <folder>` writes the same manifest
     with the published tarball's URL, its metainfo and `cobalt.ini`: the files a Flathub submission needs.
   - **Sandbox.** In a Flatpak (`/.flatpak-info` and `FLATPAK_ID`), `ardia-launch` execs `cobalt`, the BaseApp's
-    launcher, which starts `/app/lib/ardia/chrome` through `zypak-wrapper.sh`: zypak stands in for the setuid
+    launcher, which starts `/app/lib/ardia/ardia` through `zypak-wrapper.sh`: zypak stands in for the setuid
     `chrome-sandbox` (kept, not setuid) with Flatpak's own sandbox. cobalt reads extra switches from
     `~/.var/app/dev.ardia.Ardia/config/ardia-flags.conf`, one per line. `ExposePids` is optional, so a host without
     Flatpak's expose-pids still starts without a dialog.
@@ -916,14 +923,14 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   `makepkg -si`. `pkaction --action-id dev.ardia.linux.reauthenticate` then lists the polkit action.
 - **Ubuntu.** On a host whose AppArmor reads the 4.0 ABI (`/etc/apparmor.d/abi/4.0`, Ubuntu 24.04 and later), an
   install without `--destdir` also writes `/etc/apparmor.d/ardia` and loads it with `apparmor_parser -r`. The profile
-  leaves `<prefix>/lib/ardia/chrome` unconfined and allows it user namespaces, which Ubuntu denies to unprivileged
+  leaves `<prefix>/lib/ardia/ardia` unconfined and allows it user namespaces, which Ubuntu denies to unprivileged
   programs and Chromium's sandbox needs. A staged install writes no profile, and an older AppArmor never gets the
   file, which it couldn't parse.
 
 - **Self-update helper.** `lib/ardia/ardia-update` (`scripts/linux/ardia-update`, bash) installs a release the
   browser downloaded. `ardia-update kind` prints one line: `appimage` (`$APPIMAGE` names a file whose folder the user
   can write, and when `$APPDIR` is set the helper runs from it), `managed` (inside a Flatpak, or pacman or rpm owns
-  `lib/ardia/chrome`, or a dpkg package other than `ardia`), `deb` (dpkg's `ardia` owns it), `tarball`, or
+  `lib/ardia/ardia`, or a dpkg package other than `ardia`), `deb` (dpkg's `ardia` owns it), `tarball`, or
   `unsupported <reason>`: `noVerifier` (no `lib/ardia/ardia-update-verify` that runs here), `noVersion`, `noKey`, and
   for deb and tarball `noPkexec` (no setuid pkexec) and
   `noPolicy` (the installed policy's update action doesn't name this helper, as for a tarball run in place).
@@ -1833,7 +1840,7 @@ Linux reads calendars from Evolution Data Server, which GNOME Online Accounts, G
 
   Hosts installed for Chrome or Chromium, such as Bitwarden and KeePassXC, are found without changes, because Web
   Store installs keep their Chrome ids for `allowed_origins`. Two exceptions:
-  - 1Password talks only to browsers it knows, so add Ardia's binary to `/etc/1password/custom_allowed_browsers`;
+  - 1Password talks only to browsers it knows, so add Ardia's binary, `ardia`, to `/etc/1password/custom_allowed_browsers`;
   - Flatpak and Snap installs write manifests inside their sandbox, where Ardia doesn't look.
 
 ### Live folders
@@ -2131,12 +2138,12 @@ It works as on the Mac ([cli.md](../../spec/cli.md), [automation.md](../../spec/
   one (`minidump.ts`) and keeps the newest five of the browser and five of the other processes, as the Mac does. A
   report carries the process kind (from Chromium's `ptype` annotation), the signal and its code (`SIGSEGV`,
   `SEGV_MAPERR`), the engine version (Ardia's own version for a browser crash, from the `ardia-ver` annotation the
-  engine sets at startup from `VERSION`), the process's uptime, the build IDs of the files beside `chrome`, and the
+  engine sets at startup from `VERSION`), the process's uptime, the build IDs of the files beside the browser binary, and the
   crashing thread's frames as file plus offset: a frame-pointer walk from the signal's registers (Linux builds keep
   frame pointers), and when libc reused the frame pointer, from the first frame record on the stack. A dump written
   without a crash (`DumpWithoutCrashing`) is skipped. Nothing else from the dump leaves the shell: it holds stack
   memory, which can hold page content. The shared client sends it under the same consent as the Mac (sharing on only);
-  `chrome` is stripped, so its frames are offsets, named later against the engine's symbols by build ID.
+  the browser binary is stripped, so its frames are offsets, named later against the engine's symbols by build ID.
 - **One owner for the choice.** A window that isn't the telemetry owner (Settings, a second browser window) doesn't
   write `telemetry.json`. Turning sharing on or off, dismissing the new-tab question, starting or stopping a report's
   14-day watch and making the first anonymous ID are `choice` requests the owner runs (`telemetryChoice.ts`,
@@ -2177,9 +2184,9 @@ It works as on the Mac ([cli.md](../../spec/cli.md), [automation.md](../../spec/
 `xdg-settings` process and the replies. The file and process work runs on one thread-pool sequence, never on the UI
 thread. The reply shapes are the Mac's (`packages/shell/ios/SystemModule.swift`, `AppModule.swift`).
 
-- **This copy of Ardia.** The launcher is `<prefix>/bin/ardia`, found from the running `chrome`
-  (`<prefix>/lib/ardia/chrome`). A desktop entry counts only when its `Exec` program resolves to that launcher or to
-  `chrome` itself (symlinks followed; a bare name is looked up in `PATH`).
+- **This copy of Ardia.** The launcher is `<prefix>/bin/ardia`, found from the running `ardia`
+  (`<prefix>/lib/ardia/ardia`). A desktop entry counts only when its `Exec` program resolves to that launcher or to
+  `ardia` itself (symlinks followed; a bare name is looked up in `PATH`).
 - **The installed entry.** The first `ardia.desktop` in the `applications` folders, in XDG order, the one
   `scripts/linux/package.py` writes and `install.sh` installs with an absolute `Exec`. It must be `Type=Application`,
   not `Hidden`, start this copy and list `x-scheme-handler/http` and `x-scheme-handler/https` in `MimeType`. At most

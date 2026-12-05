@@ -419,6 +419,7 @@ class PackagedVerifierTests(unittest.TestCase):
                 (output / required / 'en-US.pak').write_bytes(b'locale')
             else:
                 (output / required).write_bytes(b'runtime')
+        (output / 'chrome').write_bytes(b'runtime ' + self.packaging.HAND_OFF_MARKER)
         (output / 'chrome').chmod(0o755)
         app_lib.write_bytes(app_library())
         return root, output, app_lib

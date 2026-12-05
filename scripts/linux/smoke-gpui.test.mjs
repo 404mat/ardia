@@ -36,14 +36,34 @@ function killRecorded(pidFile) {
   } catch {}
 }
 
-function fakeApp(quitExit = 0, { replyToQuit = true, quitting = "true" } = {}) {
+function fakeApp(quitExit = 0, { replyToQuit = true, quitting = "true", handOff = null, headlessExit = 21, headlessLine = "Another Ardia (pid 7) is using the profile in " } = {}) {
   return `#!/usr/bin/env node
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { join } from "node:path";
 
 const dataDir = process.env.ARDIA_DATA_DIR;
+${handOff === null ? "" : `if (process.argv.includes("--headless=new") && existsSync(join(dataDir, "ArdiaControl.sock"))) {
+  console.error("Ardia hand-off: " + ${JSON.stringify(headlessLine)} + process.argv.find((arg) => arg.startsWith("--user-data-dir=")));
+  process.exit(${headlessExit});
+}
+if (existsSync(join(dataDir, "ArdiaControl.sock"))) {
+  const url = process.argv.slice(2).find((arg) => arg.startsWith("http"));
+  if (!url) {
+    console.log("Ardia hand-off: Another Ardia is already running");
+    process.exit(${handOff});
+  }
+  const reply = await new Promise((done) => {
+    const peer = net.connect(join(dataDir, "ArdiaControl.sock"), () => peer.write(JSON.stringify({ id: 1, method: "open_url", params: { url } }) + "\\n"));
+    let text = "";
+    peer.setEncoding("utf8");
+    peer.on("data", (chunk) => { text += chunk; if (text.includes("\\n")) { peer.end(); done(text); } });
+    peer.on("error", () => done(""));
+  });
+  console.log("Ardia hand-off: " + reply.trim());
+  process.exit(${handOff});
+}`}
 const session = JSON.parse(readFileSync(join(dataDir, "session.json"), "utf8"));
 if (!session.settings.cliControl) process.exit(2);
 const tabs = [];
@@ -75,6 +95,9 @@ const server = net.createServer((socket) => {
           });
         });
         socket.write(JSON.stringify({ id: req.id, result: { tab: tab.id } }) + "\\n");
+      } else if (req.method === "open_url") {
+        tabs.push({ id: "tab-" + (tabs.length + 1), url: req.params.url, title: "", loading: false });
+        socket.write(JSON.stringify({ id: req.id, result: { opened: true } }) + "\\n");
       } else if (req.method === "list_tabs") {
         socket.write(JSON.stringify({ id: req.id, result: tabs }) + "\\n");
       } else if (req.method === "quit") {
@@ -163,6 +186,55 @@ test("runSmoke exercises hello, status, new_tab, list_tabs and quit over ArdiaCo
   assert.match(summary, /title='Ardia GPUI Smoke'/);
   assert.match(summary, /page painted -> 40001 px of rgb\(31,161,91\) on the 1280x1024 screen/);
   assert.match(summary, /quit -> exited cleanly with code 0/);
+  assert.doesNotMatch(summary, /second launch/);
+});
+
+function handingOffApp(dir, secondExit, name = "ardia", headlessExit = 21, headlessLine = undefined) {
+  const runtime = join(dir, "app/lib/ardia");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeFileSync(join(runtime, name), fakeApp(0, { handOff: secondExit, headlessExit, headlessLine }), "utf8");
+  chmodSync(join(runtime, name), 0o755);
+  return join(dir, "app");
+}
+
+test("an engine with the hand-off gets a second launch, with the singleton socket gone, that must hand its link to the running Ardia", async (t) => {
+  const dir = makeTempDir(t);
+  const out = join(dir, "out");
+  const res = await runSmoke(crashOptions(handingOffApp(dir, 0), out, join(dir, "no-gdb")));
+  assert.equal(res.ok, true);
+  assert.ok(res.results.some((line) => /PASS {2}second launch with the singleton socket gone -> handed http:\/\/127\.0\.0\.1:\d+\/\S*\?second-launch to the running Ardia \(tab-2\), exit 0/.test(line)), res.results.join("\n"));
+  assert.ok(res.results.some((line) => /PASS {2}third launch after the hand-off released the singleton -> handed http:\/\/127\.0\.0\.1:\d+\/\S*\?third-launch to the running Ardia \(tab-3\), exit 0/.test(line)), res.results.join("\n"));
+  assert.ok(res.results.some((line) => /PASS {2}launch without a link after the hand-off released the singleton -> reported the running Ardia, exit 0/.test(line)), res.results.join("\n"));
+  assert.ok(res.results.some((line) => /PASS {2}headless launch on the running Ardia's profile -> refused with exit 21/.test(line)), res.results.join("\n"));
+});
+
+test("a headless launch that opens the running Ardia's profile instead of refusing it fails the smoke", async (t) => {
+  const dir = makeTempDir(t);
+  const out = join(dir, "out");
+  await assert.rejects(runSmoke(crashOptions(handingOffApp(dir, 0, "ardia", 0), out, join(dir, "no-gdb"))), /a headless launch on the running Ardia's profile exited 0 instead of refusing it/);
+});
+
+test("a headless launch that exits 21 for any reason but the running Ardia's profile fails the smoke", async (t) => {
+  const dir = makeTempDir(t);
+  const out = join(dir, "out");
+  const failedHandOff = handingOffApp(dir, 0, "ardia", 21, "Ardia didn't start because its control socket couldn't be reached, ");
+  await assert.rejects(runSmoke(crashOptions(failedHandOff, out, join(dir, "no-gdb"))), /a headless launch on the running Ardia's profile exited 21 instead of refusing it/);
+});
+
+test("a raw build still named chrome gets no second launch, since Chromium would kill a chrome that left its singleton", async (t) => {
+  const dir = makeTempDir(t);
+  const out = join(dir, "out");
+  const res = await runSmoke(crashOptions(handingOffApp(dir, 0, "chrome"), out, join(dir, "no-gdb")));
+  assert.equal(res.ok, true);
+  assert.ok(!res.results.some((line) => /PASS.*second launch/.test(line)), res.results.join("\n"));
+  assert.ok(res.results.some((line) => /^SKIP {2}hand-off launches .* -> the browser is named chrome, and Chromium kills a running chrome/.test(line)), res.results.join("\n"));
+});
+
+test("a second launch that fails to hand off fails the smoke", async (t) => {
+  const dir = makeTempDir(t);
+  const out = join(dir, "out");
+  await assert.rejects(runSmoke(crashOptions(handingOffApp(dir, 21), out, join(dir, "no-gdb"))), /second launch with the singleton socket gone exited 21/);
 });
 
 function smokeApp(dir) {
@@ -532,7 +604,7 @@ test("a tab is only loaded once list_tabs says loading is false", () => {
   assert.equal(tabLoaded({ url, title: "Ardia GPUI Smoke", loading: false }, url, 1), true);
 });
 
-test("a package without its launcher fails the layout check while a raw app directory keeps the chrome fallback", (t) => {
+test("a package without the ardia binary or its launcher fails the layout check while a raw app directory keeps the chrome fallback", (t) => {
   const dir = makeTempDir(t);
   const root = join(dir, "ardia");
   const runtime = join(root, "lib/ardia");
@@ -541,14 +613,28 @@ test("a package without its launcher fails the layout check while a raw app dire
   writeFileSync(join(runtime, "libardia_app.so"), "so");
   writeFileSync(join(root, "install.sh"), "#!/bin/sh\n");
   const packaged = { format: "tar.xz", root, runtime, launcher: join(root, "bin/ardia") };
+  assert.throws(() => checkLayout(packaged), /lib\/ardia' has no ardia$/);
+  writeFileSync(join(runtime, "ardia"), "bin");
   assert.throws(() => checkLayout(packaged), /tar\.xz package has no launcher at .*bin\/ardia/);
   mkdirSync(join(root, "bin"));
   writeFileSync(join(root, "bin/ardia"), "#!/bin/sh\n");
   chmodSync(join(root, "bin/ardia"), 0o644);
   assert.throws(() => checkLayout(packaged), /launcher .*bin\/ardia is not executable/);
   chmodSync(join(root, "bin/ardia"), 0o755);
+  assert.throws(() => checkLayout(packaged), /lib\/ardia\/chrome is not executable/);
+  chmodSync(join(runtime, "chrome"), 0o755);
+  assert.throws(() => checkLayout(packaged), /lib\/ardia\/chrome is not the script that runs ardia/);
+  writeFileSync(join(runtime, "chrome"), '#!/bin/sh\nexec "$(dirname -- "$(readlink -f -- "$0")")/ardia" "$@"\n');
+  assert.throws(() => checkLayout(packaged), /engine has no second-launch hand-off/);
+  writeFileSync(join(runtime, "ardia"), "bin Ardia hand-off: bin");
   assert.equal(checkLayout(packaged).hasUbo, false);
+  assert.equal(checkLayout(packaged).handsOff, true);
+  rmSync(join(runtime, "chrome"));
+  assert.throws(() => checkLayout(packaged), /has no .*lib\/ardia\/chrome, the path a browser from before the rename relaunches through/);
+  writeFileSync(join(runtime, "chrome"), "bin");
   rmSync(join(root, "bin"), { recursive: true });
+  assert.equal(resolveAppLayout(root).launcher, join(runtime, "ardia"));
+  rmSync(join(runtime, "ardia"));
   assert.equal(resolveAppLayout(root).launcher, join(runtime, "chrome"));
   assert.equal(checkLayout(resolveAppLayout(root)).hasUbo, false);
 });

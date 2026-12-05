@@ -66,6 +66,8 @@ def fake_runtime(directory, junk=True, elf=False):
     if elf:
         shutil.copyfile(ELF, directory / 'chrome')
         shutil.copyfile(ELF, directory / 'libEGL.so')
+    with open(directory / 'chrome', 'ab') as engine:
+        engine.write(b'Ardia hand-off: ')
     (directory / 'chrome').chmod(0o755)
     if junk:
         for name in ('libEGL.so.TOC', 'libVkICD_mock_icd.so', 'libVkLayer_khronos_validation.so', 'chrome.debug', 'args.gn', 'build.ninja'):
@@ -326,7 +328,7 @@ class RuntimeSelectionTests(unittest.TestCase):
             with tarfile.open(archive) as packed:
                 names = packed.getnames()
             self.assertIn('ardia/lib/ardia/manifest.json', names)
-            self.assertIn('ardia/lib/ardia/chrome', names)
+            self.assertIn('ardia/lib/ardia/ardia', names)
             self.assertIn('ardia/lib/ardia/libardia_app.so', names)
             self.assertIn('ardia/lib/ardia/locales/en-US.pak', names)
             self.assertNotIn('ardia/lib/ardia/.complete', names)

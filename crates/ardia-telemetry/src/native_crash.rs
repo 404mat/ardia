@@ -83,7 +83,7 @@ macro_rules! pattern {
 
 pattern!(
     our_images,
-    r"^(Ardia|ArdiaCore|ArdiaShell|Chromium Framework|Expo|ExpoModulesCore|React|hermes|RCT|Sparkle|chrome$|chrome_crashpad_handler$|lib(?:EGL|GLESv2|vk_swiftshader|vulkan|qt5_shim|qt6_shim)\.so)"
+    r"^(Ardia|ArdiaCore|ArdiaShell|Chromium Framework|Expo|ExpoModulesCore|React|hermes|RCT|Sparkle|ardia$|chrome$|chrome_crashpad_handler$|lib(?:EGL|GLESv2|vk_swiftshader|vulkan|qt5_shim|qt6_shim)\.so)"
 );
 pattern!(
     system_path,
@@ -1393,6 +1393,30 @@ mod tests {
         assert_eq!(frames[2]["module"], "third party");
         assert_eq!(frames[1]["function"], "ardia_app::run");
         assert_eq!(frames[0]["module"], "third party");
+    }
+
+    #[test]
+    fn the_linux_browser_binary_is_ours_under_its_packaged_and_built_names() {
+        let id = "0123456789abcdef0123456789abcdef01234567";
+        let images = native_images(&[
+            ("ardia".into(), id.into()),
+            ("chrome".into(), id.into()),
+            ("ardia-helper".into(), id.into()),
+            ("libfoo.so".into(), id.into()),
+        ]);
+        let names: Vec<&str> = images.iter().filter_map(|i| i["name"].as_str()).collect();
+        assert_eq!(names, ["ardia", "chrome"]);
+    }
+
+    #[test]
+    fn the_shell_sanitizer_counts_the_same_images_as_ours() {
+        let shell = include_str!("../../../apps/browser/src/state/telemetry/sanitize.ts");
+        let shell_images = shell
+            .split_once("const OUR_IMAGES = /")
+            .and_then(|(_, rest)| rest.split_once("/;\n"))
+            .map(|(pattern, _)| pattern)
+            .expect("sanitize.ts declares OUR_IMAGES as a regex literal");
+        assert_eq!(shell_images, our_images().as_str());
     }
 
     #[test]
