@@ -11,7 +11,9 @@ pub const CHROME_SYSTEM_DIR: &str = "/Library/Google/Chrome/NativeMessagingHosts
 pub const HOSTS_DIR: &str = "NativeMessagingHosts";
 pub const MANAGED_LIST: &str = ".ardia-managed.json";
 pub const MANAGED_DIGESTS: &str = ".ardia-managed-digests.json";
+pub const SYNC_STAMP: &str = ".ardia-native-messaging-stamp.json";
 pub const ACTIVATION_RESYNC_DELAY: Duration = Duration::from_secs(2);
+const STAMP_VERSION: u32 = 1;
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_COUNTED: usize = 16;
 
@@ -113,7 +115,7 @@ impl Default for Places {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Probe {
     pub found: usize,
     pub registered: usize,
@@ -330,10 +332,21 @@ fn open_private_folder(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(dir)
 }
 
-fn usable_system_manifest(system_dir: &Path, name: &str) -> Option<Vec<u8>> {
-    let bytes = read_capped(&manifest_path(system_dir, name))?;
-    let manifest: Value = serde_json::from_slice(&bytes).ok()?;
-    is_usable(&manifest, name).then_some(bytes)
+fn inspect_system_manifest(system_dir: &Path, name: &str) -> (Option<Vec<u8>>, Option<String>) {
+    let Some(bytes) = read_capped(&manifest_path(system_dir, name)) else {
+        return (None, None);
+    };
+    let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) else {
+        return (None, None);
+    };
+    let referenced_path = manifest
+        .as_object()
+        .and_then(|fields| fields.get("path"))
+        .and_then(Value::as_str)
+        .filter(|path| Path::new(path).is_absolute())
+        .map(str::to_owned);
+    let usable = is_usable(&manifest, name).then_some(bytes);
+    (usable, referenced_path)
 }
 
 fn app_bundle_of(path: &str) -> Option<&str> {
@@ -350,12 +363,20 @@ pub fn built_in_manifest(host: &KnownHost) -> Value {
     })
 }
 
-pub fn installed_hosts(places: &Places) -> (BTreeMap<String, Vec<u8>>, usize) {
+fn installed_hosts_with_refs(places: &Places) -> (BTreeMap<String, Vec<u8>>, usize, Vec<String>) {
     let mut hosts = BTreeMap::new();
     let mut unusable = 0;
+    let known_paths: BTreeSet<&str> = places.known.iter().map(|host| host.path.as_str()).collect();
+    let mut referenced_helpers = BTreeSet::new();
     for host in &places.known {
         let built_in = built_in_manifest(host);
-        if let Some(system) = usable_system_manifest(&places.system_dir, &host.name) {
+        let (system, referenced_path) = inspect_system_manifest(&places.system_dir, &host.name);
+        if let Some(path) = referenced_path
+            && !known_paths.contains(path.as_str())
+        {
+            referenced_helpers.insert(path);
+        }
+        if let Some(system) = system {
             hosts.insert(host.name.clone(), system);
         } else if is_usable(&built_in, &host.name) {
             if let Ok(bytes) = serde_json::to_vec_pretty(&built_in) {
@@ -366,10 +387,21 @@ pub fn installed_hosts(places: &Places) -> (BTreeMap<String, Vec<u8>>, usize) {
         }
     }
     for name in &places.system_registered {
-        if let Some(system) = usable_system_manifest(&places.system_dir, name) {
+        let (system, referenced_path) = inspect_system_manifest(&places.system_dir, name);
+        if let Some(path) = referenced_path
+            && !known_paths.contains(path.as_str())
+        {
+            referenced_helpers.insert(path);
+        }
+        if let Some(system) = system {
             hosts.insert(name.clone(), system);
         }
     }
+    (hosts, unusable, referenced_helpers.into_iter().collect())
+}
+
+pub fn installed_hosts(places: &Places) -> (BTreeMap<String, Vec<u8>>, usize) {
+    let (hosts, unusable, _) = installed_hosts_with_refs(places);
     (hosts, unusable)
 }
 
@@ -469,9 +501,272 @@ fn still_ours(path: &Path, recorded: Option<&BTreeSet<String>>, legacy: bool) ->
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct FileStamp {
+    dev: u64,
+    ino: u64,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    size: u64,
+    mtime_sec: i64,
+    mtime_nsec: i64,
+    ctime_sec: i64,
+    ctime_nsec: i64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct HelperStamp {
+    path: String,
+    stat: Option<FileStamp>,
+    executable: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct LaunchFingerprint {
+    system_dir: Option<FileStamp>,
+    system_manifests: BTreeMap<String, Option<FileStamp>>,
+    known_helpers: Vec<HelperStamp>,
+    known_bundles: Vec<Option<FileStamp>>,
+    referenced_helpers: Vec<HelperStamp>,
+    hosts_dir: FileStamp,
+    managed_list: Option<FileStamp>,
+    managed_digests: Option<FileStamp>,
+    target_manifests: BTreeMap<String, Option<FileStamp>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct SyncStamp {
+    version: u32,
+    places_digest: String,
+    fingerprint: LaunchFingerprint,
+    probe: Probe,
+}
+
+fn stamp_path(user_data_dir: &Path) -> PathBuf {
+    user_data_dir.join(SYNC_STAMP)
+}
+
+fn file_stamp(meta: &std::fs::Metadata) -> FileStamp {
+    use std::os::unix::fs::MetadataExt;
+    FileStamp {
+        dev: meta.dev(),
+        ino: meta.ino(),
+        mode: meta.mode(),
+        uid: meta.uid(),
+        gid: meta.gid(),
+        size: meta.size(),
+        mtime_sec: meta.mtime(),
+        mtime_nsec: meta.mtime_nsec(),
+        ctime_sec: meta.ctime(),
+        ctime_nsec: meta.ctime_nsec(),
+    }
+}
+
+fn stat_followed(path: &Path) -> Option<FileStamp> {
+    std::fs::metadata(path).ok().as_ref().map(file_stamp)
+}
+
+fn stat_entry(path: &Path) -> Option<FileStamp> {
+    std::fs::symlink_metadata(path)
+        .ok()
+        .as_ref()
+        .map(file_stamp)
+}
+
+fn helper_stamp(path: &str) -> HelperStamp {
+    HelperStamp {
+        path: path.to_owned(),
+        stat: stat_followed(Path::new(path)),
+        executable: is_executable(path),
+    }
+}
+
+fn private_hosts_dir_stamp(dir: &Path) -> Option<FileStamp> {
+    let meta = std::fs::symlink_metadata(dir).ok()?;
+    if !meta.file_type().is_dir() {
+        return None;
+    }
+    let stamp = file_stamp(&meta);
+    let uid = unsafe { libc::geteuid() };
+    (stamp.uid == uid && stamp.mode & 0o022 == 0).then_some(stamp)
+}
+
+fn watched_host_names(places: &Places) -> BTreeSet<String> {
+    places
+        .known
+        .iter()
+        .map(|host| host.name.clone())
+        .chain(places.system_registered.iter().cloned())
+        .collect()
+}
+
+fn places_digest(places: &Places) -> String {
+    use sha2::Digest;
+    use std::os::unix::ffi::OsStrExt;
+
+    let mut hasher = sha2::Sha256::new();
+    let push_bytes = |hasher: &mut sha2::Sha256, bytes: &[u8]| {
+        hasher.update((bytes.len() as u64).to_le_bytes());
+        hasher.update(bytes);
+    };
+    hasher.update(STAMP_VERSION.to_le_bytes());
+    push_bytes(&mut hasher, places.system_dir.as_os_str().as_bytes());
+    hasher.update((places.known.len() as u64).to_le_bytes());
+    for host in &places.known {
+        push_bytes(&mut hasher, host.name.as_bytes());
+        push_bytes(&mut hasher, host.description.as_bytes());
+        push_bytes(&mut hasher, host.path.as_bytes());
+        hasher.update((host.origins.len() as u64).to_le_bytes());
+        for origin in &host.origins {
+            push_bytes(&mut hasher, origin.as_bytes());
+        }
+    }
+    hasher.update((places.system_registered.len() as u64).to_le_bytes());
+    for name in &places.system_registered {
+        push_bytes(&mut hasher, name.as_bytes());
+    }
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+fn capture_fingerprint(
+    user_data_dir: &Path,
+    places: &Places,
+    referenced_helper_paths: &[String],
+) -> Option<LaunchFingerprint> {
+    let dir = hosts_dir(user_data_dir);
+    let hosts_dir = private_hosts_dir_stamp(&dir)?;
+    let watched = watched_host_names(places);
+    let system_dir = stat_followed(&places.system_dir);
+    let system_manifests = if system_dir.is_some() {
+        watched
+            .iter()
+            .map(|name| {
+                let stat = stat_followed(&manifest_path(&places.system_dir, name));
+                (name.clone(), stat)
+            })
+            .collect()
+    } else {
+        BTreeMap::new()
+    };
+    let known_helpers = places
+        .known
+        .iter()
+        .map(|host| helper_stamp(&host.path))
+        .collect();
+    let known_bundles = places
+        .known
+        .iter()
+        .map(|host| app_bundle_of(&host.path).and_then(|bundle| stat_followed(Path::new(bundle))))
+        .collect();
+    let referenced_helpers = referenced_helper_paths
+        .iter()
+        .map(|path| helper_stamp(path))
+        .collect();
+    let managed_list = stat_entry(&dir.join(MANAGED_LIST));
+    let managed_digests = stat_entry(&dir.join(MANAGED_DIGESTS));
+    let target_manifests = watched
+        .into_iter()
+        .map(|name| {
+            let stat = stat_entry(&manifest_path(&dir, &name));
+            (name, stat)
+        })
+        .collect();
+    Some(LaunchFingerprint {
+        system_dir,
+        system_manifests,
+        known_helpers,
+        known_bundles,
+        referenced_helpers,
+        hosts_dir,
+        managed_list,
+        managed_digests,
+        target_manifests,
+    })
+}
+
+fn clear_sync_stamp(user_data_dir: &Path) {
+    let _ = std::fs::remove_file(stamp_path(user_data_dir));
+}
+
+fn save_sync_stamp(
+    user_data_dir: &Path,
+    places: &Places,
+    referenced_helpers: &[String],
+    probe: Probe,
+) {
+    let Some(fingerprint) = capture_fingerprint(user_data_dir, places, referenced_helpers) else {
+        clear_sync_stamp(user_data_dir);
+        return;
+    };
+    let stamp = SyncStamp {
+        version: STAMP_VERSION,
+        places_digest: places_digest(places),
+        fingerprint,
+        probe,
+    };
+    let saved = serde_json::to_vec(&stamp)
+        .is_ok_and(|bytes| write_atomically(&stamp_path(user_data_dir), &bytes));
+    if !saved {
+        clear_sync_stamp(user_data_dir);
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn warm_launch_probe(user_data_dir: &Path, places: &Places) -> Option<Probe> {
+    let bytes = read_own(&stamp_path(user_data_dir))?;
+    let stamp: SyncStamp = serde_json::from_slice(&bytes).ok()?;
+    if stamp.version != STAMP_VERSION || stamp.places_digest != places_digest(places) {
+        return None;
+    }
+    let max_refs = watched_host_names(places).len();
+    if stamp.fingerprint.referenced_helpers.len() > max_refs {
+        return None;
+    }
+    let referenced_paths: Vec<String> = stamp
+        .fingerprint
+        .referenced_helpers
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect();
+    if referenced_paths
+        .iter()
+        .any(|path| !Path::new(path).is_absolute())
+    {
+        return None;
+    }
+    let current = capture_fingerprint(user_data_dir, places, &referenced_paths)?;
+    (current == stamp.fingerprint).then_some(stamp.probe)
+}
+
+#[cfg(any(target_os = "macos", test))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LaunchSyncOutcome {
+    WarmStampHit,
+    Synced,
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn sync_hosts_if_stale(user_data_dir: &Path, places: &Places) -> (Probe, LaunchSyncOutcome) {
+    if let Some(probe) = warm_launch_probe(user_data_dir, places) {
+        return (probe, LaunchSyncOutcome::WarmStampHit);
+    }
+    (sync_hosts(user_data_dir, places), LaunchSyncOutcome::Synced)
+}
+
 pub fn sync_hosts(user_data_dir: &Path, places: &Places) -> Probe {
-    let (hosts, unusable) = installed_hosts(places);
-    sync_manifests(user_data_dir, hosts, unusable, &BTreeSet::new())
+    let (hosts, unusable, referenced_helpers) = installed_hosts_with_refs(places);
+    let (probe, complete) = sync_manifests(user_data_dir, hosts, unusable, &BTreeSet::new());
+    if complete && probe.missing == 0 {
+        save_sync_stamp(user_data_dir, places, &referenced_helpers, probe);
+    } else {
+        clear_sync_stamp(user_data_dir);
+    }
+    probe
 }
 
 fn sync_manifests(
@@ -479,7 +774,7 @@ fn sync_manifests(
     hosts: BTreeMap<String, Vec<u8>>,
     unusable: usize,
     unreadable: &BTreeSet<String>,
-) -> Probe {
+) -> (Probe, bool) {
     let dir = hosts_dir(user_data_dir);
     #[cfg(target_os = "linux")]
     let dir_fd = {
@@ -487,12 +782,15 @@ fn sync_manifests(
             Ok(dir_fd) => dir_fd,
             Err(error) => {
                 log::warn!("Couldn't open Ardia's native messaging directory: {error}");
-                return Probe {
-                    found: hosts.len(),
-                    missing: hosts.len(),
-                    unusable,
-                    ..Probe::default()
-                };
+                return (
+                    Probe {
+                        found: hosts.len(),
+                        missing: hosts.len(),
+                        unusable,
+                        ..Probe::default()
+                    },
+                    false,
+                );
             }
         }
     };
@@ -503,7 +801,7 @@ fn sync_manifests(
     };
     #[cfg(not(target_os = "linux"))]
     if !private_folder(&dir) {
-        return probe(&dir, &hosts, unusable);
+        return (probe(&dir, &hosts, unusable), false);
     }
     let managed = read_managed(&dir);
     let digests = read_digests(&dir);
@@ -511,6 +809,7 @@ fn sync_manifests(
     let mut now_managed = BTreeSet::new();
     let mut now_digests = Digests::new();
     let mut to_write: Vec<(&String, &Vec<u8>, bool)> = Vec::new();
+    let mut complete = true;
     for (name, bytes) in &hosts {
         let path = manifest_path(&dir, name);
         let recorded = digests.get(name);
@@ -538,16 +837,22 @@ fn sync_manifests(
     }
     let saved_ahead = !to_write.is_empty() && ahead != digests && save_digests(&dir, &ahead);
     let recorded_ahead = to_write.is_empty() || ahead == digests || saved_ahead;
+    if !recorded_ahead {
+        complete = false;
+    }
     let on_disk = if saved_ahead { &ahead } else { &digests };
     for (name, bytes, ours) in to_write {
         if recorded_ahead && write_atomically(&manifest_path(&dir, name), bytes) {
             now_managed.insert(name.clone());
             now_digests.insert(name.clone(), BTreeSet::from([digest(bytes)]));
-        } else if ours {
-            now_managed.insert(name.clone());
-            let kept = current_digests(&manifest_path(&dir, name), digests.get(name));
-            if !kept.is_empty() {
-                now_digests.insert(name.clone(), kept);
+        } else {
+            complete = false;
+            if ours {
+                now_managed.insert(name.clone());
+                let kept = current_digests(&manifest_path(&dir, name), digests.get(name));
+                if !kept.is_empty() {
+                    now_digests.insert(name.clone(), kept);
+                }
             }
         }
     }
@@ -562,6 +867,7 @@ fn sync_manifests(
             && still_ours(&path, digests.get(&name), legacy)
             && (unreadable.contains(&name) || !remove_own(&path))
         {
+            complete = false;
             let kept = current_digests(&path, digests.get(&name));
             now_managed.insert(name.clone());
             if !kept.is_empty() {
@@ -570,13 +876,18 @@ fn sync_manifests(
         }
     }
     let digests_saved = now_digests == *on_disk || save_digests(&dir, &now_digests);
+    if !digests_saved {
+        complete = false;
+    }
     if digests_saved && now_managed != managed {
         let names: Vec<&String> = now_managed.iter().collect();
-        if let Ok(bytes) = serde_json::to_vec(&names) {
-            write_atomically(&dir.join(MANAGED_LIST), &bytes);
+        let managed_saved = serde_json::to_vec(&names)
+            .is_ok_and(|bytes| write_atomically(&dir.join(MANAGED_LIST), &bytes));
+        if !managed_saved {
+            complete = false;
         }
     }
-    probe(&dir, &hosts, unusable)
+    (probe(&dir, &hosts, unusable), complete)
 }
 
 fn probe(dir: &Path, hosts: &BTreeMap<String, Vec<u8>>, unusable: usize) -> Probe {
@@ -599,82 +910,13 @@ fn probe(dir: &Path, hosts: &BTreeMap<String, Vec<u8>>, unusable: usize) -> Prob
     probe
 }
 
-const LAUNCH_PROBE_WAIT: Duration = Duration::from_secs(5);
-
-struct LaunchProbeState {
-    probe: Option<Probe>,
-    in_flight: usize,
-}
-
-static LAUNCH_PROBE: (Mutex<LaunchProbeState>, parking_lot::Condvar) = (
-    Mutex::new(LaunchProbeState {
-        probe: None,
-        in_flight: 0,
-    }),
-    parking_lot::Condvar::new(),
-);
-
-fn record_launch_probe(probe: Probe) {
-    let (lock, ready) = &LAUNCH_PROBE;
-    lock.lock().probe = Some(probe);
-    ready.notify_all();
-}
-
-#[cfg(target_os = "macos")]
-struct LaunchSyncGuard {
-    done: bool,
-}
-
-#[cfg(target_os = "macos")]
-impl LaunchSyncGuard {
-    fn begin() -> Self {
-        let (lock, _) = &LAUNCH_PROBE;
-        lock.lock().in_flight += 1;
-        Self { done: false }
-    }
-
-    fn complete(mut self, probe: Probe) {
-        let (lock, ready) = &LAUNCH_PROBE;
-        let mut state = lock.lock();
-        state.probe = Some(probe);
-        state.in_flight = state.in_flight.saturating_sub(1);
-        self.done = true;
-        ready.notify_all();
-    }
-}
-
-#[cfg(target_os = "macos")]
-impl Drop for LaunchSyncGuard {
-    fn drop(&mut self) {
-        if !self.done {
-            let (lock, ready) = &LAUNCH_PROBE;
-            let mut state = lock.lock();
-            state.in_flight = state.in_flight.saturating_sub(1);
-            ready.notify_all();
-        }
-    }
-}
+static LAUNCH_PROBE: Mutex<Option<Probe>> = Mutex::new(None);
 
 pub fn launch_props() -> Map<String, Value> {
     LAUNCH_PROBE
-        .0
         .lock()
-        .probe
         .map(|probe| probe.props())
         .unwrap_or_default()
-}
-
-pub fn wait_launch_props() -> Map<String, Value> {
-    wait_launch_props_within(LAUNCH_PROBE_WAIT)
-}
-
-fn wait_launch_props_within(timeout: Duration) -> Map<String, Value> {
-    let (lock, ready) = &LAUNCH_PROBE;
-    let mut state = lock.lock();
-    if state.in_flight > 0 {
-        let _ = ready.wait_while_for(&mut state, |state| state.in_flight > 0, timeout);
-    }
-    state.probe.map(|probe| probe.props()).unwrap_or_default()
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -761,7 +1003,7 @@ fn sync_linux_hosts(user_data_dir: &Path, config_root: Option<&Path>) -> Probe {
             return Probe::default();
         }
     }
-    sync_manifests(user_data_dir, hosts, unusable, &unreadable)
+    sync_manifests(user_data_dir, hosts, unusable, &unreadable).0
 }
 
 #[cfg(target_os = "linux")]
@@ -801,7 +1043,7 @@ pub fn sync_at_launch(user_data_dir: &Path) -> Option<LinuxHostWatch> {
         }
     }));
     watcher.watch_paths(paths);
-    record_launch_probe(sync_linux_hosts(user_data_dir, Some(&root)));
+    *LAUNCH_PROBE.lock() = Some(sync_linux_hosts(user_data_dir, Some(&root)));
     drop(initial);
     Some(LinuxHostWatch { watcher, active })
 }
@@ -815,36 +1057,24 @@ static WATCHED: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 #[cfg(target_os = "macos")]
 pub fn sync_at_launch(user_data_dir: &Path) {
-    sync_at_launch_with(user_data_dir, Places::default(), true);
+    sync_at_launch_with(user_data_dir, &Places::default(), true);
 }
 
 #[cfg(target_os = "macos")]
-fn sync_at_launch_with(user_data_dir: &Path, places: Places, observe: bool) {
-    let dir = user_data_dir.to_path_buf();
-    let first = WATCHED.lock().replace(dir.clone()).is_none();
+fn sync_at_launch_with(user_data_dir: &Path, places: &Places, observe: bool) -> LaunchSyncOutcome {
+    let (probe, outcome) = {
+        let _one_at_a_time = SYNCING.lock();
+        sync_hosts_if_stale(user_data_dir, places)
+    };
+    *LAUNCH_PROBE.lock() = Some(probe);
+    let first = WATCHED
+        .lock()
+        .replace(user_data_dir.to_path_buf())
+        .is_none();
     if observe && first {
         platform::observe_activation(resync_after_activation);
     }
-    let finish = LaunchSyncGuard::begin();
-    let carried = crate::counted::carried();
-    let thread_places = places.clone();
-    let spawned = std::thread::Builder::new()
-        .name("ardia-native-messaging-launch".into())
-        .spawn(move || {
-            let _counting = carried.enter();
-            let probe = {
-                let _one_at_a_time = SYNCING.lock();
-                sync_hosts(&dir, &thread_places)
-            };
-            finish.complete(probe);
-        });
-    if spawned.is_err() {
-        let probe = {
-            let _one_at_a_time = SYNCING.lock();
-            sync_hosts(user_data_dir, &places)
-        };
-        record_launch_probe(probe);
-    }
+    outcome
 }
 
 #[cfg(target_os = "macos")]
