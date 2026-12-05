@@ -5,9 +5,9 @@
 #   publish-release-branch.sh --platform mac-arm64|linux-x64 --dest <dir> [--framework <Chromium Framework.framework>]
 #   publish-release-branch.sh --platform mac-arm64|linux-x64 --dest <dir> --check-only
 #
-# --check-only checks <dest> against this checkout and stops: its engine-key is the checkout's key, every asset is
-# there, and each .sha256 is the one line `<SHA-256>  <the file's own name>` for its file. Run it before unpacking an
-# archive from <dest>; a full run checks the same again.
+# --check-only checks <dest> against this checkout and stops: its engine-key is the checkout's key, it holds exactly
+# engine-key and the platform's assets, and each .sha256 is byte for byte the line `<SHA-256>  <the file's own name>`
+# for its file. Run it before unpacking an archive from <dest>; a full run checks the same again.
 # The engine-<key:12> prerelease is created at this commit when it doesn't exist yet. Its assets are uploaded without
 # --clobber: an asset already there must be the same bytes, or the publish stops for a maintainer to look at. Before
 # the upload every .sha256 must name its file, and a Mac framework's UUIDs (--framework, the packed one will do: strip
@@ -58,13 +58,16 @@ fi
 for name in "${names[@]}"; do
   [ -s "$dest/$name" ] || die "tree.sh package left no $name in $dest"
 done
+listed=$(cd "$dest" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort)
+wanted=$(printf '%s\n' engine-key "${names[@]}" | LC_ALL=C sort)
+[ "$listed" = "$wanted" ] || die "$dest holds other files than engine-key and $platform's assets: $(comm -23 <(printf '%s\n' "$listed") <(printf '%s\n' "$wanted") | tr '\n' ' ')"
 sha=$(shasum -a 256 "$dest/$asset" | awk '{ print $1 }')
 for name in "${names[@]}"; do
   case "$name" in
     *.sha256)
       target=${name%.sha256}
       expected="$(shasum -a 256 "$dest/$target" | awk '{ print $1 }')  $target"
-      [ "$(wc -l <"$dest/$name" | tr -d ' ')" = 1 ] && [ "$(cat "$dest/$name")" = "$expected" ] ||
+      cmp -s "$dest/$name" <(printf '%s\n' "$expected") ||
         die "$name isn't the one line '$expected'" ;;
   esac
 done

@@ -198,10 +198,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          row=$(scripts/engine/ci/publish-series-base.sh --dir "$RUNNER_TEMP/series-base")
-          tab=$(printf '\t')
-          pattern="^row=.+${tab}series-base-[^${tab}]+\\.tar\\.xz${tab}[0-9a-f]{64}\$"
-          [[ "$row" =~ $pattern ]] || { echo "::error::the series base publish printed no series-bases.tsv row"; exit 1; }
+          row=$(scripts/engine/ci/publish-series-base.sh --dir "$RUNNER_TEMP/series-base" --platform mac --cpu arm64)
+          archive=$(cd "$RUNNER_TEMP/series-base" && ls series-base-*.tar.xz)
+          sha=$(shasum -a 256 "$RUNNER_TEMP/series-base/$archive" | awk '{ print $1 }')
+          chromium=$(sed -n 's/^export CHROMIUM_VERSION=//p' engine/patches/build/env.sh)
+          IFS=$'\t' read -r -a fields <<<"${row#row=}"
+          [ "${row%%=*}" = row ] && [ "${#fields[@]}" = 9 ] &&
+            [ "${fields[0]}" = mac ] && [ "${fields[1]}" = arm64 ] && [ "${fields[2]}" = "$chromium" ] &&
+            [[ "${fields[3]}" =~ ^[0-9a-f]{40}$ ]] && [[ "${fields[4]}" =~ ^[0-9a-f]{40}$ ]] && [[ "${fields[5]}" =~ ^[0-9a-f]{64}$ ]] &&
+            [ "${fields[6]}" = "series-base-$chromium-${fields[3]:0:12}" ] && [ "${fields[7]}" = "$archive" ] && [ "${fields[8]}" = "$sha" ] ||
+            { echo "::error::the series base publish printed no valid series-bases.tsv row for mac/arm64: $row"; exit 1; }
           echo "$row" >> "$GITHUB_OUTPUT"
 
   publish-linux:
@@ -246,10 +252,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          row=$(scripts/engine/ci/publish-series-base.sh --dir "$RUNNER_TEMP/series-base")
-          tab=$(printf '\t')
-          pattern="^row=.+${tab}series-base-[^${tab}]+\\.tar\\.xz${tab}[0-9a-f]{64}\$"
-          [[ "$row" =~ $pattern ]] || { echo "::error::the series base publish printed no series-bases.tsv row"; exit 1; }
+          row=$(scripts/engine/ci/publish-series-base.sh --dir "$RUNNER_TEMP/series-base" --platform linux --cpu x64)
+          archive=$(cd "$RUNNER_TEMP/series-base" && ls series-base-*.tar.xz)
+          sha=$(shasum -a 256 "$RUNNER_TEMP/series-base/$archive" | awk '{ print $1 }')
+          chromium=$(sed -n 's/^export CHROMIUM_VERSION=//p' engine/patches/build/env.sh)
+          IFS=$'\t' read -r -a fields <<<"${row#row=}"
+          [ "${row%%=*}" = row ] && [ "${#fields[@]}" = 9 ] &&
+            [ "${fields[0]}" = linux ] && [ "${fields[1]}" = x64 ] && [ "${fields[2]}" = "$chromium" ] &&
+            [[ "${fields[3]}" =~ ^[0-9a-f]{40}$ ]] && [[ "${fields[4]}" =~ ^[0-9a-f]{40}$ ]] && [[ "${fields[5]}" =~ ^[0-9a-f]{64}$ ]] &&
+            [ "${fields[6]}" = "series-base-$chromium-${fields[3]:0:12}" ] && [ "${fields[7]}" = "$archive" ] && [ "${fields[8]}" = "$sha" ] ||
+            { echo "::error::the series base publish printed no valid series-bases.tsv row for linux/x64: $row"; exit 1; }
           echo "$row" >> "$GITHUB_OUTPUT"
 
   rows:
