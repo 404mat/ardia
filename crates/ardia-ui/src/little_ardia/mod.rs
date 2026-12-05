@@ -69,6 +69,9 @@ pub struct LittleArdiaWindowView {
     swipe_closing: bool,
     leaving: bool,
     menu: Option<(crate::msg::MenuTarget, gpui::Point<gpui::Pixels>)>,
+    toast_timers: crate::popovers::toast::ToastTimers,
+    toast_hold: crate::popovers::toast::ToastHold,
+    toast_stack: crate::popovers::toast::ToastStack,
     _store: StoreLink,
     _page_swipes: crate::host_data::HostLink,
     full_screen_counts: crate::window::page_full_screen::EntryCounts,
@@ -160,6 +163,9 @@ impl LittleArdiaWindowView {
             swipe_closing: false,
             leaving: false,
             menu: None,
+            toast_timers: Default::default(),
+            toast_hold: Default::default(),
+            toast_stack: crate::popovers::toast::ToastStack::bottom(),
             _store: store,
             _page_swipes: page_swipes,
             full_screen_counts: Default::default(),
@@ -217,6 +223,7 @@ impl LittleArdiaWindowView {
             window.remove_window();
             return;
         };
+        self.schedule_toasts(cx);
         let full_page = self
             .state
             .fullscreen_tab(self.window_id.as_str())
@@ -660,6 +667,28 @@ impl LittleArdiaWindowView {
             Msg::Command(id) => self.run_command(&id, window, cx),
             Msg::Find(find) | Msg::FindIn(_, find) => self.find(find, window, cx),
             Msg::Navigate { tab, input } => self.host.navigate(self.window_id.clone(), tab, input),
+            Msg::DismissToast(id) => self.dismiss_toast(id),
+            Msg::ToastHeld { id, by, held } => {
+                if held {
+                    self.toast_stack.stop_leaving(id);
+                }
+                let mut hold = self.toast_hold;
+                hold.press(id, by, held, ardia_state::store::now_ms());
+                if hold != self.toast_hold {
+                    self.toast_hold = hold;
+                    self.toast_timers.forget(id);
+                    self.schedule_toasts(cx);
+                    cx.notify();
+                }
+            }
+            Msg::ToastAction { id, command } => {
+                self.dismiss_toast(id);
+                match crate::popovers::toast::reveal_target(&command) {
+                    Some(path) => self.host.reveal_path(path.to_owned()),
+                    None if self.host.toast_command(&command) => {}
+                    None => self.run_command(&command, window, cx),
+                }
+            }
             _ => {}
         }
     }
@@ -714,15 +743,7 @@ impl LittleArdiaWindowView {
             }
             "littleArdia:copyLink" => self.copy_link(cx),
             "littleArdia:profileMenu" => {}
-            "copyUrl" => {
-                if let Some(url) = self
-                    .state
-                    .active_tab(self.window_id.as_str())
-                    .map(|t| t.url.clone())
-                {
-                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(url));
-                }
-            }
+            "copyUrl" => self.copy_url(cx),
             "reload" | "forceReload" => {
                 if let Some(tab) = tab {
                     self.host.reload(tab, id == "forceReload");
@@ -790,6 +811,87 @@ impl LittleArdiaWindowView {
             }
         }
         self.sync(Topics::ALL, window, cx);
+    }
+
+    fn schedule_toasts(&mut self, cx: &mut Context<Self>) {
+        let Some(little) = self.state.window(self.window_id.as_str()) else {
+            return;
+        };
+        let toasts = little.chrome.toasts.clone();
+        self.toast_timers.schedule(
+            &self.state,
+            &self.host,
+            &self.window_id,
+            &toasts,
+            &mut self.toast_hold,
+            &mut self.toast_stack,
+            Self::toast_deadline_reached,
+            cx,
+        );
+    }
+
+    fn toast_deadline_reached(&mut self, window: WindowId, id: u64, cx: &mut Context<Self>) {
+        self.toast_timers.deadline_reached(
+            &self.state,
+            &self.host,
+            window,
+            id,
+            &mut self.toast_hold,
+            &mut self.toast_stack,
+            Self::toast_deadline_reached,
+            Self::toast_left,
+            cx,
+        );
+    }
+
+    fn toast_left(&mut self, window: WindowId, id: u64, cx: &mut Context<Self>) {
+        self.toast_timers.left(
+            &self.state,
+            &self.host,
+            window,
+            id,
+            &mut self.toast_hold,
+            &mut self.toast_stack,
+            Self::toast_deadline_reached,
+            cx,
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn toast_leaving_since(&self, id: u64) -> Option<i64> {
+        self.toast_stack.leaving_since(id)
+    }
+
+    fn dismiss_toast(&self, id: u64) {
+        self.host.dispatch(Action::DismissToast {
+            window: self.window_id.clone(),
+            id,
+        });
+    }
+
+    fn copy_url(&mut self, cx: &mut Context<Self>) {
+        let Some(tab) = self.state.active_tab(self.window_id.as_str()).cloned() else {
+            return;
+        };
+        let Some(text) = crate::popovers::menu_items::link_text(&[tab.as_ref()], false) else {
+            return;
+        };
+        cx.write_to_clipboard(gpui::ClipboardItem::new_string(text));
+        ardia_telemetry::counts::count("url_copies");
+        ardia_telemetry::counts::count("little_ardia_url_copies");
+        if ardia_state::omnibox::url::clean_url(&tab.url) != tab.url {
+            ardia_telemetry::counts::count("url_copies_cleaned");
+        }
+        let message = crate::popovers::menu_items::copied_link_message(&tab.url);
+        if !self
+            .host
+            .toast_copied_url(tab.id.clone(), message.to_owned())
+        {
+            self.host.dispatch(Action::PushToast {
+                window: self.window_id.clone(),
+                toast: crate::popovers::toast::copied(message, ardia_state::store::now_ms()),
+            });
+        }
     }
 
     fn copy_link(&mut self, cx: &mut Context<Self>) {
@@ -1048,6 +1150,44 @@ impl LittleArdiaWindowView {
         if self.history_swipe.animating(now) {
             window.request_animation_frame();
         }
+        let still = cx.reduce_motion() || crate::sidebar::motion_clock::still();
+        let shown_toasts: Vec<&ardia_state::windows::Toast> =
+            crate::popovers::toast::shown_toasts(&state, &browser).collect();
+        let toast_ids: Vec<u64> = shown_toasts.iter().map(|toast| toast.id).collect();
+        let toasts_sliding =
+            self.toast_stack
+                .sync(&toast_ids, still, crate::sidebar::motion_clock::now());
+        let toasts_now = crate::sidebar::motion_clock::now_ms();
+        let first_painted = self
+            .toast_stack
+            .note_painted(&shown_toasts, toasts_now, still);
+        if !first_painted.is_empty() {
+            for id in &first_painted {
+                self.toast_timers.forget(*id);
+            }
+            self.schedule_toasts(cx);
+        }
+        let toast_motion =
+            self.toast_stack
+                .moving(&shown_toasts, toasts_now, still, toasts_sliding);
+        let finished_leaving =
+            self.toast_stack
+                .finished_leaving(&shown_toasts, &self.toast_hold, toasts_now);
+        if !finished_leaving.is_empty() {
+            let host = Arc::clone(&self.host);
+            let window = self.window_id.clone();
+            cx.defer(move |_| {
+                for id in finished_leaving {
+                    host.dispatch(Action::DismissToast {
+                        window: window.clone(),
+                        id,
+                    });
+                }
+            });
+        }
+        if toast_motion {
+            window.request_animation_frame();
+        }
         let history_back_closes = crate::window::swipe_overlay::back_closes(
             &state,
             self.host.as_ref(),
@@ -1175,6 +1315,7 @@ impl LittleArdiaWindowView {
         }
         let ui = ChromeUi {
             profile_alpha: 1.0,
+            toast_hold: self.toast_hold,
             ..ChromeUi::default()
         };
         let native_menu = if self.host.native_menus() {
@@ -1237,6 +1378,12 @@ impl LittleArdiaWindowView {
                 crate::window::layout::Rect::new(card.x, card.y, card.w, card.h),
             )
         });
+        let toast_layer = crate::popovers::toast::toasts_bottom(
+            &chrome,
+            crate::window::layout::Rect::new(card.x, card.y, card.w, card.h),
+            height,
+            &self.toast_stack,
+        );
         let history_menu = self.history_menu.render_history_under(
             &chrome,
             crate::window::layout::Rect::new(0.0, card.y, width, card.h),
@@ -1354,6 +1501,9 @@ impl LittleArdiaWindowView {
             })
             .when_some(panel_layer, |this, layer| {
                 this.child(deferred(layer).with_priority(2))
+            })
+            .when_some(toast_layer, |this, toasts| {
+                this.child(deferred(toasts).with_priority(2))
             })
             .into_any_element()
     }
