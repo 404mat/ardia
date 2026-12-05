@@ -16,6 +16,7 @@ p=argparse.ArgumentParser()
 p.add_argument('--app',required=True)
 p.add_argument('--out',required=True)
 p.add_argument('--settings-only-shutdown',action='store_true')
+p.add_argument('--shortcuts-only',action='store_true')
 p.add_argument('--visible-isolated',action='store_true')
 p.add_argument('--focused-prompts',action='store_true')
 p.add_argument('--modal',choices=['escape','escape-safe','space','replace','tab-space','tab-enter','close','close-window'])
@@ -409,6 +410,7 @@ try:
  except Blocked:pass
  rpc('new_tab',{'window':main,'url':'about:blank'})
  if a.settings_only_shutdown:case('settings-only-shutdown',settings_only_shutdown)
+ elif a.shortcuts_only:case('ordinary-shortcuts-list-and-rebind',shortcuts)
  elif a.modal:
   rpc('settings.set',{'values':{'shortcuts':{'importBrowserData':'f8'}}})
   case('normal-window-Cancel-and-Escape' if a.modal=='close-window' else 'import-clash-'+a.modal,close_dismissal if a.modal=='close-window' else lambda:clash(a.modal))
@@ -426,7 +428,8 @@ try:
   case('close-confirmation-Escape-keeps-window',close_dismissal)
 except Exception as e:
  names=['settings-only-shutdown'] if a.settings_only_shutdown else ['ordinary-shortcuts-list-and-rebind','close-confirmation-Escape-keeps-window','synthetic-firefox-import','synthetic-zen-import','import-clash-safe-dismissal','import-clash-explicit-replace','import-clash-close-cancels-run']
- if a.modal:names=['normal-window-Cancel-and-Escape' if a.modal=='close-window' else 'import-clash-'+a.modal]
+ if a.shortcuts_only:names=['ordinary-shortcuts-list-and-rebind']
+ elif a.modal:names=['normal-window-Cancel-and-Escape' if a.modal=='close-window' else 'import-clash-'+a.modal]
  elif a.focused_prompts:
   names=[n for n in names if n!='synthetic-zen-import']+['import-clash-immediate-Space-is-safe','import-clash-Tab-Space-replaces','import-clash-Tab-Enter-replaces']
  for name in names:
@@ -453,7 +456,7 @@ finally:
    favicon_pages.extend(x[0] for x in mappings);favicon_bitmaps+=count
    save('favicons-'+hashlib.sha256(str(db).encode()).hexdigest()[:8],{'path':str(db),'pages':mappings,'bitmaps':count})
   except Exception as e:save('favicon-read-error',repr(e))
- expected_icons=[] if a.settings_only_shutdown or a.modal else [('firefox','https://www.mozilla.example/')]+([] if a.focused_prompts else [('zen','https://chat.example/room')])
+ expected_icons=[] if a.settings_only_shutdown or a.shortcuts_only or a.modal else [('firefox','https://www.mozilla.example/')]+([] if a.focused_prompts else [('zen','https://chat.example/room')])
  for browser,expected in expected_icons:
   imported=any(r['name']=='synthetic-'+browser+'-import' and r['status']=='PASS' for r in rows)
   rows.append({'name':browser+'-import-favicons','status':('PASS' if expected in favicon_pages and favicon_bitmaps>0 else 'FAIL') if imported else 'BLOCKED','detail':{'expectedPage':expected,'storedPages':favicon_pages,'bitmaps':favicon_bitmaps}})

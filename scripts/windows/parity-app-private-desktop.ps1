@@ -1,4 +1,4 @@
-param([string]$App,[string]$Out,[string]$SourceLabel='portable-app-cc800aa82b724fd2e3ed7caf4fea25300c84faf1',[switch]$SettingsOnly,[switch]$FeaturesOnly)
+param([string]$App,[string]$Out,[string]$SourceLabel='portable-app-cc800aa82b724fd2e3ed7caf4fea25300c84faf1',[switch]$SettingsOnly,[switch]$FeaturesOnly,[switch]$ShortcutsOnly)
 $ErrorActionPreference='Stop'
 New-Item -ItemType Directory -Path $Out -Force | Out-Null
 $python=(Get-Command python).Source
@@ -53,6 +53,7 @@ function Invoke-Proof([string]$CaseOut,[bool]$SettingsOnly,[string]$Modal='') {
  if($SettingsOnly){$arguments+='--settings-only-shutdown'}
  else{$arguments+='--focused-prompts'}
  if($Modal){$arguments+=@('--modal',$Modal)}
+ if($ShortcutsOnly){$arguments+='--shortcuts-only'}
  if(-not $isolated){
   & $python @($arguments | Select-Object -Skip 1) | ForEach-Object {Write-Host $_}
   return [int]$LASTEXITCODE
@@ -103,6 +104,7 @@ try {
  $cases=@(@{name='results';settings=$false},@{name='settings-shutdown';settings=$true})
  if($SettingsOnly){$cases=@(@{name='settings-shutdown';settings=$true})}
  if($FeaturesOnly){$cases=@('escape','escape-safe','space','replace','tab-space','tab-enter','close','close-window') | ForEach-Object {@{name="results/$_";settings=$false;modal=$_}}}
+ if($ShortcutsOnly){$cases=@(@{name='results';settings=$false})}
  foreach($item in $cases){
   $code=Invoke-Proof (Join-Path $Out $item.name) $item.settings $item.modal
   $state.runs+=@{name=$item.name;exitCode=$code}
