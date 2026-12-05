@@ -1148,6 +1148,14 @@ impl AppCoordinator {
             return WindowTabs::Waiting;
         };
         let Some(profile) = self.resolve_profile(&window.profile_id) else {
+            if engine.app_owns_windows() && self.profile_deletion_pending(&window.profile_id) {
+                let bound = shown_tabs(state, window)
+                    .into_iter()
+                    .filter_map(|tab| self.engine_tab(&tab).map(|native| (tab, native)))
+                    .collect::<Vec<_>>();
+                self.reconcile_page_slots(&window.id, engine_window, &bound, engine.as_ref());
+                return WindowTabs::Waiting;
+            }
             return if self.profile_unreachable(state, &window.profile_id) {
                 WindowTabs::Unreachable
             } else {
@@ -4163,7 +4171,7 @@ mod tests {
             .fail_shows
             .lock()
             .push_back("failure after the quit was cancelled".into());
-        app.page_slots(window.clone(), vec![(tab, after_cancel)]);
+        app.page_slots(window.clone(), vec![(tab.clone(), after_cancel)]);
         pump_all();
         let deadline = Instant::now() + Duration::from_secs(2);
         while Instant::now() < deadline && show_calls().len() < shown_before_quit + 3 {
@@ -4174,6 +4182,21 @@ mod tests {
         assert_eq!(shows.len(), shown_before_quit + 3);
         assert_eq!(shows[shown_before_quit + 2]["width"], json!(780.0));
         assert!(!app.bridge.lock().page_slot_retries.contains_key(&window));
+
+        let profile = app.store().snapshot().tabs[&tab].profile_id.clone();
+        app.bridge
+            .lock()
+            .profile_deletions
+            .entry(profile)
+            .or_default();
+        app.page_slots(window.clone(), Vec::new());
+        pump_all();
+        app.page_slots(window, vec![(tab, frame)]);
+        pump_all();
+        let calls = show_calls();
+        assert_eq!(calls.len(), shows.len() + 2);
+        assert_eq!(calls[shows.len()]["visible"], json!(false));
+        assert_eq!(calls[shows.len() + 1]["visible"], json!(true));
     }
 
     #[test]
