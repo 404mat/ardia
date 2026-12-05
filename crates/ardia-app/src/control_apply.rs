@@ -1256,6 +1256,7 @@ impl<'a> Runner<'a> {
                         url: Some(url.clone()).filter(|u| !u.is_empty()),
                         profile: Some(to.profile.clone()),
                         background: true,
+                        after: ids.last().cloned(),
                         ..NewTab::default()
                     },
                 })
@@ -1275,29 +1276,6 @@ impl<'a> Runner<'a> {
             };
             ids.push(id.clone());
             created.push(id);
-        }
-        if ids.len() > 1 {
-            let state = self.s();
-            let order = state
-                .window(to.window.as_str())
-                .map(|w| w.tab_ids.clone())
-                .unwrap_or_default();
-            let from = ids
-                .iter()
-                .filter_map(|id| order.iter().position(|t| t == id))
-                .min()
-                .unwrap_or(0);
-            let skip: HashSet<TabId> = ids.iter().cloned().collect();
-            let before = next_outside(&state, &to.window, &to.profile, from, &skip);
-            self.place_each(
-                &ids,
-                &Placement {
-                    pinned: false,
-                    row: None,
-                    group: Some(None),
-                    before,
-                },
-            );
         }
         Ok(ids)
     }
@@ -2072,6 +2050,7 @@ impl<'a> Runner<'a> {
             group: g.id.clone(),
             profile: profile.clone(),
             background: true,
+            place: None,
         })
         .and_then(|o| o.group)
         .filter(|id| self.s().group(id.as_str()).is_some())

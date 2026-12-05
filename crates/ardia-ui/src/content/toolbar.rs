@@ -117,7 +117,7 @@ pub fn ink_for(c: &Chrome, tab: Option<&Tab>) -> ToolbarInk {
 }
 
 pub fn is_new_tab_page(tab: Option<&Tab>) -> bool {
-    tab.is_none_or(|tab| tab.url.is_empty() || tab.url.starts_with("ardia://newtab"))
+    tab.is_none_or(|tab| ardia_state::tabs::is_new_tab_url(&tab.url))
 }
 
 pub fn split_url(url: &str) -> (String, String) {
@@ -264,7 +264,7 @@ pub fn field_buttons(inputs: &FieldInputs) -> FieldButtons {
 struct Bar<'a> {
     c: &'a Chrome<'a>,
     ink: ToolbarInk,
-    row: &'static toolbar::ToolbarRow,
+    row: &'a toolbar::ToolbarRow,
     pressed: Option<&'static str>,
 }
 
@@ -360,6 +360,7 @@ impl Bar<'_> {
         let row = self.row;
         let ink = &self.ink;
         IconButton::new(id, glyph, self.c.p)
+            .selector(id)
             .square(row.field_button, row.field_button_radius)
             .glyph(FIELD_GLYPH)
             .color(ink.icon)
@@ -524,6 +525,7 @@ fn field_text(c: &Chrome, ink: &ToolbarInk, tab: &Tab, hovered: bool) -> AnyElem
         .when(!trail.is_empty(), |this| {
             this.child(
                 div()
+                    .debug_selector(|| "url-trail-shown".into())
                     .min_w_0()
                     .truncate()
                     .text_color(ink.secondary)
@@ -616,7 +618,7 @@ fn address(
     let ink = &bar.ink;
     let row = bar.row;
     let site_open = popover_is(c, &Popover::SiteControls);
-    let hovered = c.ui.url_hover || site_open;
+    let hovered = crate::window::hover_hold::address_field_hovered(c);
     let insecure = matches!(
         tab.live.security,
         SecurityState::Insecure | SecurityState::Dangerous
@@ -671,6 +673,10 @@ fn address(
         .a11y_button("Edit Address")
         .aria_value(tab.url.clone())
         .debug_selector(|| "url-field".into())
+        .child(crate::window::hover_hold::toolbar_field_probe(
+            c.window.id.as_str().to_owned(),
+            tab.id.clone(),
+        ))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .absolute()
         .left(px(left))
@@ -915,8 +921,10 @@ fn action_button(
         )
         .into_any_element(),
     };
+    let action_selector = format!("toolbar-action:{}", action.id);
     div()
-        .id(SharedString::from(format!("toolbar-action:{}", action.id)))
+        .id(SharedString::from(action_selector.clone()))
+        .debug_selector(move || action_selector)
         .a11y_button(action.title.clone())
         .aria_disabled(!action.enabled)
         .relative()
@@ -1027,12 +1035,20 @@ fn trailing(
         .into_any_element()
 }
 
-pub const SIDEBAR_FIELD_ROW: toolbar::ToolbarRow = toolbar::ToolbarRow {
-    field_button: crate::sidebar::FIELD_CONTROL_BOX,
-    field_button_radius: crate::sidebar::FIELD_RADIUS - crate::sidebar::FIELD_CONTROL_INSET,
-    extension_button: crate::sidebar::FIELD_CONTROL_BOX,
-    ..toolbar::REGULAR
-};
+pub fn sidebar_field_row() -> toolbar::ToolbarRow {
+    let radius = crate::sidebar::row_look::concentric(
+        crate::sidebar::row_look::chrome_radius(),
+        crate::sidebar::FIELD_CONTROL_INSET,
+    );
+    toolbar::ToolbarRow {
+        button_radius: radius,
+        field_button: crate::sidebar::FIELD_CONTROL_BOX,
+        field_button_radius: radius,
+        extension_button: crate::sidebar::FIELD_CONTROL_BOX,
+        ..toolbar::REGULAR
+    }
+}
+
 pub fn sidebar_field_extensions_shown(c: &Chrome, hovered: bool) -> bool {
     c.state.settings.address_bar_buttons == AddressBarButtons::Always
         || hovered
@@ -1061,7 +1077,7 @@ pub fn sidebar_field_accessories(
         .as_ref()
         .zip(tab)
         .is_some_and(|(feed, tab)| feed.casting.contains(&tab.id));
-    let row = &SIDEBAR_FIELD_ROW;
+    let row = &sidebar_field_row();
     let reserved_slots =
         (usize::from(casting) + usize::from(!actions.is_empty())).min(items_fitting(row, room));
     let reserved = reserved_slots as f32 * (row.extension_button + toolbar::ITEM_GAP);
@@ -1122,6 +1138,7 @@ fn trailing_row(
                     })
                     .child(
                         IconButton::new("toolbar-cast", Icon::TvMedia, c.p)
+                            .selector("toolbar-cast")
                             .square(row.extension_button, row.button_radius)
                             .glyph(EXTENSION_GLYPH)
                             .color(c.p.accent)
@@ -1174,6 +1191,7 @@ fn trailing_row(
         .when(items.overflow, |this| {
             this.child(
                 IconButton::new("toolbar-extensions", Icon::PuzzleExtension, c.p)
+                    .selector("toolbar-extensions")
                     .square(row.extension_button, row.button_radius)
                     .glyph(EXTENSION_GLYPH)
                     .color(ink.icon)
@@ -1952,6 +1970,27 @@ mod tests {
     #[test]
     fn empty_urls_are_the_new_tab_page() {
         assert!(is_new_tab_page(None));
+        let at = |url: &str| {
+            let mut tab = Tab::new(
+                ardia_state::TabId::new("t"),
+                ardia_state::WindowId::new("w"),
+                ardia_state::ProfileId::default_profile(),
+                "",
+                0,
+            );
+            tab.url = url.into();
+            tab
+        };
+        for url in ["", "ardia://newtab", "chrome://newtab/", "CHROME://NEWTAB"] {
+            assert!(is_new_tab_page(Some(&at(url))), "{url}");
+        }
+        for url in [
+            "chrome://newtab-page/",
+            "ardia://newtab-page",
+            "https://a.example/",
+        ] {
+            assert!(!is_new_tab_page(Some(&at(url))), "{url}");
+        }
     }
 
     #[test]

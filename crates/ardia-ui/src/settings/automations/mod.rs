@@ -169,6 +169,23 @@ impl Automations {
         }
     }
 
+    pub fn set_style(&self, style: InputStyle, cx: &mut Context<SettingsWindowView>) {
+        for field in [
+            Field::TestLink,
+            Field::RuleApp,
+            Field::RuleText,
+            Field::Token,
+            Field::User,
+            Field::Site,
+            Field::ClientId,
+            Field::Secret,
+        ] {
+            self.fields
+                .get(field)
+                .update(cx, |input, cx| input.set_style(style, cx));
+        }
+    }
+
     pub fn has_sheet(&self) -> bool {
         self.rule_sheet.is_some() || self.connect_sheet.is_some()
     }

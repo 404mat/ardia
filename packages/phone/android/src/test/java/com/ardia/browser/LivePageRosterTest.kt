@@ -30,6 +30,47 @@ class LivePageRosterTest {
     }
 
     @Test
+    fun pagesKeptForTheirMediaAreBoundedAndLeaveWhenTheirClaimLapses() {
+        var now = 0L
+        val keeper = PageMediaKeeper()
+        val roster = LivePageRoster<FakePage>(6) { keeper.kept(now) }
+        val pages = List(12) { FakePage().also { page -> roster.register(page, "t$it") } }
+        for (index in 0 until 8) {
+            roster.activate("t$index")
+            keeper.claim("t$index", PageMediaKeeper.Claim(playing = true, hasVideo = true, startedAt = index.toLong(), pausedAt = null), now)
+        }
+        for (index in 8 until 12) roster.activate("t$index")
+        assertEquals(6, roster.liveIds.size)
+        assertTrue(pages[6].isLive)
+        assertTrue(pages[7].isLive)
+        assertFalse(pages[0].isLive)
+        roster.discardAll(except = "t11")
+        assertEquals(listOf("t7", "t11"), roster.liveIds)
+        assertEquals(1, pages[6].discarded)
+        now = PageMediaKeeper.CLAIM_LIFETIME_MS
+        roster.discardAll(except = "t11")
+        assertEquals(listOf("t11"), roster.liveIds)
+    }
+
+    @Test
+    fun aPausedPageKeptPastTheLimitIsDroppedWhenItsTenMinutesEndWithoutATabChange() {
+        var now = 0L
+        val keeper = PageMediaKeeper()
+        val roster = LivePageRoster<FakePage>(2) { keeper.kept(now) }
+        val pages = List(3) { FakePage().also { page -> roster.register(page, "t$it") } }
+        keeper.claim("t0", PageMediaKeeper.Claim(playing = false, hasVideo = false, startedAt = 0, pausedAt = 0), now)
+        keeper.claim("t1", PageMediaKeeper.Claim(playing = false, hasVideo = false, startedAt = 0, pausedAt = 10), now)
+        for (index in 0 until 3) roster.activate("t$index")
+        assertEquals(listOf("t0", "t1", "t2"), roster.liveIds)
+        now = keeper.nextCheckAt(now)!!
+        assertEquals(PageMediaKeeper.PAUSED_FOR_MS, now)
+        roster.retrim()
+        assertEquals(listOf("t1", "t2"), roster.liveIds)
+        assertEquals(1, pages[0].discarded)
+        assertEquals(10 + PageMediaKeeper.PAUSED_FOR_MS, keeper.nextCheckAt(now))
+    }
+
+    @Test
     fun registeringDoesNotMakeAPageLive() {
         val (roster, pages) = roster(limit = 2, count = 3)
         assertTrue(pages.none { it.isLive })

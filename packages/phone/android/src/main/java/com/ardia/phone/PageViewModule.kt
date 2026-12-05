@@ -142,7 +142,7 @@ class PageViewModule : Module() {
         }
 
         AsyncFunction("openPage") { pageId: String, setup: PageSetupRecord ->
-            PhonePages.open(context, pageId, PhonePages.setup(setup.url, setup.title, setup.isPrivate, setup.savedState))
+            PhonePages.open(context, pageId, setup.url, setup.title, setup.isPrivate, setup.savedState)
             Unit
         }.runOnQueue(Queues.MAIN)
 
@@ -205,6 +205,11 @@ class PageViewModule : Module() {
             val page = PhonePages.page(pageId) ?: throw CodedException("ERR_NO_PAGE", "No page is open with id $pageId", null)
             PagePrinting.print(activity, page).also { shown -> if (PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB print ${if (shown) "sheet shown" else "refused"} for page $pageId") }
         }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("addToHomeScreen") Coroutine { pageId: String, url: String ->
+            val page = withContext(Dispatchers.Main) { PhonePages.page(pageId) } ?: throw CodedException("ERR_NO_PAGE", "No page is open with id $pageId", null)
+            PageShortcuts.pin(context, page, url).also { asked -> if (PhoneLab.isOn) android.util.Log.i("PAGELAB", "PAGELAB home screen shortcut ${if (asked) "requested" else "refused"} for page $pageId") }
+        }
 
         AsyncFunction("summarizePage") { pageId: String -> PhonePages.summarize(pageId) }.runOnQueue(Queues.MAIN)
 
@@ -272,6 +277,12 @@ class PageViewModule : Module() {
         AsyncFunction("livePageIds") { -> PhonePages.livePageIds() }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("setShownPage") { pageId: String? -> PhonePages.setShownPage(pageId) }.runOnQueue(Queues.MAIN)
+
+        AsyncFunction("mediaCommand") { pageId: String, command: String, seconds: Double? -> PhonePages.mediaCommand(pageId, command, seconds) }.runOnQueue(Queues.MAIN)
+
+        Function("pictureInPictureSupported") { -> PictureInPicture.supported(context) }
+
+        AsyncFunction("setMediaSettings") { settings: Map<String, Any?> -> PhonePages.setMediaSettings(context, settings).also { PictureInPicture.settingsChanged() } }.runOnQueue(Queues.MAIN)
 
         AsyncFunction("saveState") { pageId: String -> PhonePages.saveState(pageId) }.runOnQueue(Queues.MAIN)
 
@@ -427,13 +438,18 @@ class PageViewModule : Module() {
 
             Prop("savedState") { view: PageView, savedState: String? -> view.savedState = savedState }
 
+            Prop("waitForSavedState") { view: PageView, wait: Boolean? -> view.waitForSavedState = wait == true }
+
             Prop("toneInsets") { view: PageView, insets: List<Double>? ->
                 view.toneInsets = insets?.takeIf { it.size == 2 }?.let { it[0] to it[1] } ?: (0.0 to 0.0)
             }
 
+            Prop("toneSamplingPaused") { view: PageView, paused: Boolean? -> view.toneSamplingPaused = paused == true }
+
             Prop("bottomInsetTransitionMs") { view: PageView, millis: Int? -> view.bottomInsetTransitionMs = (millis ?: 0).coerceIn(0, 300) }
 
             Prop("summaryBottomInset") { view: PageView, inset: Double? -> view.summaryBottomInset = (inset ?: 0.0).coerceAtLeast(0.0) }
+            Prop("floatingBottomRoom") { view: PageView, room: Double? -> view.floatingBottomRoom = (room ?: 0.0).coerceAtLeast(0.0) }
 
             Prop("obscuredInsets") { view: PageView, insets: List<Double>? ->
                 view.obscuredInsets = insets?.takeIf { it.size == 2 }?.let { it[0].coerceAtLeast(0.0) to it[1].coerceAtLeast(0.0) } ?: (0.0 to 0.0)

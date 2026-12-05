@@ -445,17 +445,7 @@ bool Host::Keeps(const BrowserWindowInterface* browser) const {
   return false;
 }
 
-int Host::BrowsersOf(Profile* profile) const {
-  int count = 0;
-  GlobalBrowserCollection::GetInstance()->ForEach(
-      [&](BrowserWindowInterface* browser) {
-        count += browser->GetProfile() == profile;
-        return true;
-      });
-  return count;
-}
-
-int Host::CloseBrowsersOf(Profile* profile) {
+void Host::CloseBrowsersOf(Profile* profile) {
   std::vector<base::WeakPtr<BrowserWindowInterface>> found;
   GlobalBrowserCollection::GetInstance()->ForEach(
       [&](BrowserWindowInterface* browser) {
@@ -492,7 +482,6 @@ int Host::CloseBrowsersOf(Profile* profile) {
         true);
     browser->GetWindow()->Close();
   }
-  return static_cast<int>(found.size());
 }
 
 void Host::ForgetProfile(Profile* profile) {

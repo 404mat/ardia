@@ -1,12 +1,12 @@
 pub(crate) mod folder_art;
 pub(crate) mod glyphs;
 pub(crate) mod motion;
-mod panel;
+pub(crate) mod panel;
 
 use std::sync::Arc;
 
 use crate::primitives::a11y::Accessible;
-use crate::scale::px;
+use crate::scale::{px, snap_to_device};
 use ardia_state::group_names::{Member, group_label};
 use ardia_state::groups::{self, GroupColor, TabGroup};
 use ardia_state::{Action, GroupId, GroupPatch, TabId};
@@ -306,12 +306,15 @@ fn hover_slot(c: &Chrome, group: &TabGroup, renaming: bool) -> AnyElement {
                 CloseControl::Unload => (
                     Icon::Minus,
                     "Unload Tabs",
-                    Msg::Store(Action::SleepTabs {
-                        tabs: open_members(c, group),
-                    }),
+                    Msg::Stores(ardia_state::group_unload::unload_group(
+                        c.state,
+                        &group.id,
+                        ardia_state::group_unload::Minus::ShownWhenFolded,
+                    )),
                 ),
             };
             IconButton::new(row_id("group-close", group.id.as_str()), glyph, c.p)
+                .selector("group-close")
                 .glyph(10.)
                 .square(HOVER_SLOT, 6.)
                 .color(c.p.icon)
@@ -1277,10 +1280,6 @@ pub(crate) fn glide_shares(
             }
         })
         .collect()
-}
-
-fn snap_to_device(points: f32, device: f32) -> f32 {
-    ((points * device).abs() - 0.5).ceil().copysign(points) / device
 }
 
 #[derive(IntoElement)]

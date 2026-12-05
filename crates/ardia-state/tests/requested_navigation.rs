@@ -53,7 +53,10 @@ fn a_copy_of_a_chromium_page_keeps_the_address_its_source_asked_for() {
     let tab = w.open_tab(&win, "chrome://extensions/");
     assert_eq!(tab_engine(&w.state, tab.as_str()), PageEngine::Chromium);
     let copy = w
-        .act(Action::DuplicateTab { tab: tab.clone() })
+        .act(Action::DuplicateTab {
+            tab: tab.clone(),
+            background: false,
+        })
         .tab
         .expect("a copy");
     assert_eq!(
@@ -93,5 +96,28 @@ fn the_engine_a_page_made_a_tab_in_lasts_only_as_long_as_that_page() {
     assert_eq!(
         w.state.tabs[&tab].page.made_by, None,
         "a move replaces the page"
+    );
+}
+
+#[test]
+fn a_copy_runs_in_the_engine_its_source_page_runs_in() {
+    let mut w = World::new();
+    let win = w.open();
+    let tab = w.open_tab(&win, "https://a.test/");
+    w.act(Action::MarkPageMade {
+        tab: tab.clone(),
+        engine: Some(PageEngine::Webkit),
+    });
+    let copy = w
+        .act(Action::DuplicateTab {
+            tab,
+            background: false,
+        })
+        .tab
+        .expect("a copy");
+    assert_eq!(tab_engine(&w.state, copy.as_str()), PageEngine::Webkit);
+    assert_eq!(
+        w.state.tabs[&copy].engine, None,
+        "the copy saves no engine its source didn't"
     );
 }

@@ -982,6 +982,8 @@ pub enum ServiceTopic {
     BookmarksChanged,
     HistoryChanged,
     ExtensionsChanged,
+    ExtensionInstalled,
+    ExtensionInstallInvalidated,
     ExtensionsAction,
     ExtensionsSync,
     ContentBlockerChanged,
@@ -998,6 +1000,8 @@ impl ServiceEvent {
             "bookmarks.changed" => ServiceTopic::BookmarksChanged,
             "history.changed" => ServiceTopic::HistoryChanged,
             "extensions.changed" => ServiceTopic::ExtensionsChanged,
+            "extensionInstalled" => ServiceTopic::ExtensionInstalled,
+            "extensionInstallInvalidated" => ServiceTopic::ExtensionInstallInvalidated,
             "extensions.action" => ServiceTopic::ExtensionsAction,
             "extensions.sync" => ServiceTopic::ExtensionsSync,
             "contentBlocker.changed" => ServiceTopic::ContentBlockerChanged,
@@ -1070,6 +1074,27 @@ pub(crate) fn decode<T: for<'de> Deserialize<'de> + Default>(value: Option<&Valu
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_macos_bridge_reports_every_tab_info_field() {
+        let bridge = include_str!("macos/bridge.mm");
+        let start = bridge
+            .find("NSDictionary *TabInfo(ArdiaCoreTab *tab) {")
+            .expect("the bridge builds TabInfo");
+        let end = start + bridge[start..].find("\n}\n").expect("TabInfo ends");
+        let block = &bridge[start..end];
+        let fields = serde_json::to_value(TabInfo::default()).expect("TabInfo serializes");
+        let missing: Vec<&String> = fields
+            .as_object()
+            .expect("TabInfo is an object")
+            .keys()
+            .filter(|key| !block.contains(&format!("@\"{key}\" :")))
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the macOS bridge leaves out {missing:?}"
+        );
+    }
 
     #[test]
     fn shift_tab_from_a_page_matches_the_back_tab_shortcut() {

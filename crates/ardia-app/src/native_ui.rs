@@ -3,18 +3,76 @@ use ardia_ui::NativeMenuItem;
 #[cfg(target_os = "macos")]
 mod mac {
     use std::cell::{Cell, RefCell};
+    use std::sync::{Arc, Weak};
     use std::time::Duration;
 
+    use ardia_state::WindowId;
     use ardia_ui::NativeMenuItem;
     use objc2::rc::Retained;
     use objc2::runtime::{AnyObject, NSObject};
-    use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
+    use objc2::{DefinedClass, MainThreadMarker, MainThreadOnly, define_class, msg_send, sel};
     use objc2_app_kit::{
         NSBitmapImageFileType, NSBitmapImageRep, NSControlStateValueOff, NSControlStateValueOn,
-        NSEvent, NSEventModifierFlags, NSImage, NSMenu, NSMenuItem, NSWorkspace,
+        NSEvent, NSEventModifierFlags, NSImage, NSMenu, NSMenuItem, NSWindow, NSWindowButton,
+        NSWorkspace,
     };
     use objc2_foundation::{NSDictionary, NSFileManager, NSSize, NSString, NSURL};
     use objc2_uniform_type_identifiers::UTType;
+
+    use crate::AppCoordinator;
+
+    pub struct LittleZoomIvars {
+        coordinator: Weak<AppCoordinator>,
+        window: WindowId,
+    }
+
+    define_class!(
+        #[unsafe(super(NSObject))]
+        #[thread_kind = MainThreadOnly]
+        #[name = "ArdiaGpuiLittleZoom"]
+        #[ivars = LittleZoomIvars]
+        pub struct LittleZoom;
+
+        impl LittleZoom {
+            #[unsafe(method(promoteLittleArdia:))]
+            fn promote(&self, _sender: &AnyObject) {
+                let Some(coordinator) = self.ivars().coordinator.upgrade() else {
+                    return;
+                };
+                let window = self.ivars().window.clone();
+                coordinator.post(move |coordinator| {
+                    ardia_ui::UiHost::open_little_ardia_in_main(coordinator, window);
+                });
+            }
+        }
+    );
+
+    static LITTLE_ZOOM_KEY: u8 = 0;
+
+    pub(super) fn route_little_zoom(
+        window: &NSWindow,
+        coordinator: &Arc<AppCoordinator>,
+        id: &WindowId,
+    ) {
+        let Some(button) = window.standardWindowButton(NSWindowButton::ZoomButton) else {
+            return;
+        };
+        let target = LittleZoom::alloc(window.mtm()).set_ivars(LittleZoomIvars {
+            coordinator: Arc::downgrade(coordinator),
+            window: id.clone(),
+        });
+        let target: Retained<LittleZoom> = unsafe { msg_send![super(target), init] };
+        unsafe {
+            objc2::ffi::objc_setAssociatedObject(
+                Retained::as_ptr(&button).cast::<AnyObject>().cast_mut(),
+                std::ptr::addr_of!(LITTLE_ZOOM_KEY).cast(),
+                Retained::as_ptr(&target).cast::<AnyObject>().cast_mut(),
+                objc2::ffi::OBJC_ASSOCIATION_RETAIN_NONATOMIC,
+            );
+            button.setTarget(Some(&target));
+            button.setAction(Some(sel!(promoteLittleArdia:)));
+        }
+    }
 
     thread_local! {
         static CHOSEN: Cell<isize> = const { Cell::new(-1) };
@@ -207,6 +265,16 @@ mod mac {
                 .map(|path| path.to_string()),
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+pub(crate) fn route_little_zoom(
+    native: ardia_engine::NativeWindowHandle,
+    coordinator: &std::sync::Arc<crate::AppCoordinator>,
+    window: &ardia_state::WindowId,
+) {
+    let native = unsafe { &*native.0.cast::<objc2_app_kit::NSWindow>() };
+    mac::route_little_zoom(native, coordinator, window);
 }
 
 pub const PICKS_AFTER_CLOSE: &str = "menu_picks_after_close";

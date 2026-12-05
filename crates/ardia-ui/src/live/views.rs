@@ -927,7 +927,10 @@ mod tests {
         view.access = CalendarAccess::Fixture;
         view.loading = true;
         assert_eq!(preview_body(&view, 0), PreviewBody::Empty("Loading events"));
-        let now = Local::now().timestamp_millis();
+        let now = Local
+            .with_ymd_and_hms(2026, 12, 2, 12, 0, 0)
+            .unwrap()
+            .timestamp_millis();
         view.loading = false;
         view.last_fetch = Some(now);
         assert_eq!(

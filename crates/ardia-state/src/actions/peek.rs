@@ -126,7 +126,11 @@ impl Tx<'_> {
         Ok(())
     }
 
-    pub(super) fn promote_peek(&mut self, window: &WindowId) -> Result<TabId, ActionError> {
+    pub(super) fn promote_peek(
+        &mut self,
+        window: &WindowId,
+        behind: bool,
+    ) -> Result<TabId, ActionError> {
         let w = self.require_window(window)?;
         let peek = w
             .chrome
@@ -140,8 +144,15 @@ impl Tx<'_> {
             .filter(|s| w.tab_ids.contains(*s))
             .map(|s| self.after_panes(&w, s))
             .unwrap_or_else(|| self.insertion_index(&w, &tab, false));
+        let shown_top_app = w
+            .active_tab_ids
+            .get(&tab.profile_id)
+            .filter(|_| !behind)
+            .and_then(|id| self.shown_top_app(id));
         if let Some(t) = self.tab_mut(&peek.tab_id) {
             t.live.peek = false;
+            t.unseen = behind;
+            t.close_return_to = shown_top_app;
         }
         if let Some(w) = self.window_mut(window) {
             w.chrome.peek = None;
@@ -149,7 +160,9 @@ impl Tx<'_> {
             w.tab_ids.insert(at, peek.tab_id.clone());
         }
         self.reorder_window(window);
-        self.activate(&peek.tab_id);
+        if !behind {
+            self.activate(&peek.tab_id);
+        }
         Ok(peek.tab_id)
     }
 }

@@ -189,6 +189,14 @@ pub fn holder_of<'a>(s: &'a BrowserState, id: &TabId) -> Option<&'a Arc<Tab>> {
     best
 }
 
+pub fn live_page_of(s: &BrowserState, id: &TabId) -> TabId {
+    s.tabs
+        .get(id)
+        .filter(|t| is_frozen(t))
+        .and_then(|_| holder_of(s, id))
+        .map_or_else(|| id.clone(), |holder| holder.id.clone())
+}
+
 pub fn is_page_unloaded(s: &BrowserState, id: &TabId) -> bool {
     let Some(t) = s.tabs.get(id) else {
         return false;
@@ -359,33 +367,36 @@ pub fn swap_pin_page(s: &BrowserState, id: &TabId) -> Option<Swapped> {
         let tabs = Arc::make_mut(&mut next.tabs);
         let mut moved = (*holder).clone();
         moved.window_id = to.clone();
-        moved.profile_id = copy.profile_id.clone();
+        moved.move_to_profile(copy.profile_id.clone());
         tabs.insert(a.clone(), Arc::new(moved));
         let mut frozen = (*copy).clone();
         take_shown_fields(&mut frozen, &holder);
         frozen.window_id = from.clone();
-        frozen.profile_id = holder.profile_id.clone();
+        frozen.move_to_profile(holder.profile_id.clone());
         frozen.page = frozen_on(&copy, &a);
         tabs.insert(b.clone(), Arc::new(frozen));
         for t in s.tabs.values() {
             if t.id == a || t.id == b {
                 continue;
             }
-            let Some(opener) = t.opener_id.as_ref() else {
+            let swapped = |id: &TabId| {
+                if holder_side(&t.window_id, &t.profile_id) && *id == a {
+                    Some(b.clone())
+                } else if copy_side(&t.window_id, &t.profile_id) && *id == b {
+                    Some(a.clone())
+                } else {
+                    None
+                }
+            };
+            let opener = t.opener_id.as_ref().and_then(swapped);
+            let close_return_to = t.close_return_to.as_ref().and_then(swapped);
+            if opener.is_none() && close_return_to.is_none() {
                 continue;
-            };
-            let swapped = if holder_side(&t.window_id, &t.profile_id) && *opener == a {
-                Some(b.clone())
-            } else if copy_side(&t.window_id, &t.profile_id) && *opener == b {
-                Some(a.clone())
-            } else {
-                None
-            };
-            if let Some(opener) = swapped {
-                let mut edited = (**t).clone();
-                edited.opener_id = Some(opener);
-                tabs.insert(t.id.clone(), Arc::new(edited));
             }
+            let mut edited = (**t).clone();
+            edited.opener_id = opener.or(edited.opener_id);
+            edited.close_return_to = close_return_to.or(edited.close_return_to);
+            tabs.insert(t.id.clone(), Arc::new(edited));
         }
     }
     let mut groups = None;
