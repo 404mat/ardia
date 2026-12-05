@@ -463,9 +463,6 @@ pub struct AppCoordinator {
     pub(crate) launch_config_pending: AtomicBool,
     release_notes_launch:
         Mutex<Option<crate::counted::Counted<ardia_state::ntp_extras::InspectedReleaseNotes>>>,
-    release_notes_rollback: Mutex<Option<crate::app_commands::PendingReleaseNotesRollback>>,
-    release_notes_io_pending: std::sync::atomic::AtomicUsize,
-    standalone_release_notes_rollback: AtomicBool,
     pending_urls: Mutex<Vec<crate::counted::Counted<(String, Batch)>>>,
     link_batches: Mutex<crate::links::LinkBatches>,
     next_link_batch: std::sync::atomic::AtomicU64,
@@ -593,9 +590,6 @@ impl AppCoordinator {
             launch_window_up: AtomicBool::new(false),
             launch_config_pending: AtomicBool::new(reads_config_at_launch),
             release_notes_launch: Mutex::new(release_notes_launch),
-            release_notes_rollback: Mutex::new(None),
-            release_notes_io_pending: std::sync::atomic::AtomicUsize::new(0),
-            standalone_release_notes_rollback: AtomicBool::new(false),
             pending_urls: Mutex::new(Vec::new()),
             link_batches: Mutex::new(crate::links::LinkBatches::default()),
             next_link_batch: std::sync::atomic::AtomicU64::new(1),
@@ -673,78 +667,6 @@ impl AppCoordinator {
         &self,
     ) -> Option<crate::counted::Counted<ardia_state::ntp_extras::InspectedReleaseNotes>> {
         self.release_notes_launch.lock().take()
-    }
-
-    pub(crate) fn arm_release_notes_rollback(
-        &self,
-        entry: crate::app_commands::PendingReleaseNotesRollback,
-    ) {
-        *self.release_notes_rollback.lock() = Some(entry);
-    }
-
-    pub(crate) fn arm_release_notes_rollback_if_empty(
-        &self,
-        entry: crate::app_commands::PendingReleaseNotesRollback,
-    ) {
-        let mut slot = self.release_notes_rollback.lock();
-        if slot.is_none() {
-            *slot = Some(entry);
-        }
-    }
-
-    pub(crate) fn has_release_notes_rollback(&self) -> bool {
-        self.release_notes_rollback.lock().is_some()
-    }
-
-    fn peek_release_notes_rollback(
-        &self,
-    ) -> Option<(
-        ardia_state::ntp_extras::ReleaseNotesDoc,
-        Option<ardia_state::ntp_extras::ReleaseNotesDoc>,
-    )> {
-        self.release_notes_rollback
-            .lock()
-            .as_ref()
-            .map(|entry| (entry.written.clone(), entry.previous.clone()))
-    }
-
-    pub(crate) fn clear_release_notes_rollback(&self) {
-        *self.release_notes_rollback.lock() = None;
-    }
-
-    pub fn rollback_pending_release_notes(&self) -> bool {
-        let Some(dir) = self.documents_dir() else {
-            return true;
-        };
-        ardia_state::ntp_extras::rollback_release_notes_with(
-            &ardia_state::DataDir::new(dir),
-            || self.peek_release_notes_rollback(),
-            || self.clear_release_notes_rollback(),
-        )
-    }
-
-    pub(crate) fn claim_standalone_release_notes_rollback(&self) -> bool {
-        !self
-            .standalone_release_notes_rollback
-            .swap(true, Ordering::AcqRel)
-    }
-
-    pub(crate) fn release_standalone_release_notes_rollback(&self) {
-        self.standalone_release_notes_rollback
-            .store(false, Ordering::Release);
-    }
-
-    pub(crate) fn begin_release_notes_io(&self) {
-        self.release_notes_io_pending.fetch_add(1, Ordering::AcqRel);
-    }
-
-    pub(crate) fn end_release_notes_io(&self) {
-        self.release_notes_io_pending.fetch_sub(1, Ordering::AcqRel);
-    }
-
-    #[cfg(test)]
-    pub(crate) fn release_notes_io_pending(&self) -> usize {
-        self.release_notes_io_pending.load(Ordering::Acquire)
     }
 
     pub fn engine(&self) -> Option<Arc<dyn BrowserEngine>> {
