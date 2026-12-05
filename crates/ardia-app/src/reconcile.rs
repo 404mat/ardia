@@ -2619,6 +2619,7 @@ impl AppCoordinator {
         if replaced {
             self.end_upload_arms_for_unbound_tab(tab);
             self.clear_page_media(tab);
+            self.drop_page_requests(tab, false);
         }
         if let Some(engine) = engine.as_ref()
             && self.backend() == EngineBackend::Mac
@@ -2733,6 +2734,7 @@ impl AppCoordinator {
         };
         if engine_tab.is_some() {
             self.clear_page_media(tab);
+            self.drop_page_requests(tab, false);
         }
         self.end_captures_of_tab(tab);
         if let Some(engine_tab) = engine_tab {
