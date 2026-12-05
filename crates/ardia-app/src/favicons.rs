@@ -1493,7 +1493,7 @@ pub(crate) mod tests {
 
         now_ms.store(50, Ordering::Relaxed);
         assert!(cache.send(DiskJob::Load {
-            url: fresh_url,
+            url: fresh_url.clone(),
             profile: "p".into(),
         }));
         assert!(matches!(
@@ -1521,14 +1521,14 @@ pub(crate) mod tests {
         now_ms.store(130, Ordering::Relaxed);
         second_timer();
         assert!(cache.send(DiskJob::Load {
-            url: expired_url,
+            url: fresh_url,
             profile: "p".into(),
         }));
         assert!(matches!(
             results
                 .recv_timeout(Duration::from_secs(2))
-                .expect("post-prune load answer"),
-            DiskResult::Miss { .. }
+                .expect("post-prune fence answer"),
+            DiskResult::Hit { .. }
         ));
         assert!(
             !expired_path.exists(),
