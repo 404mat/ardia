@@ -1562,8 +1562,8 @@
     const hostnameOf = getter(URL.prototype, "hostname");
     const urlHref = getter(URL.prototype, "href");
     const querySelectorAll = Document.prototype.querySelectorAll;
-    const nodeListLength = getter(NodeList.prototype, "length");
-    const nodeListItem = NodeList.prototype.item;
+    const nodeListLength = typeof NodeList === "function" ? getter(NodeList.prototype, "length") : (list) => list.length;
+    const nodeListItem = typeof NodeList === "function" ? NodeList.prototype.item : function (i) { return this[i] ?? null; };
     const selectionOf = Document.prototype.getSelection;
     const collapsed = getter(Selection.prototype, "isCollapsed");
     const now = () => apply(dateNow, Date, []);

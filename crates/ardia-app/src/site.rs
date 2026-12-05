@@ -307,12 +307,12 @@ impl AppCoordinator {
                         permissions,
                     })
                 }
-                PromptEntry::ExternalApp { request, .. } if page.external_app.is_none() => {
+                PromptEntry::ExternalApp { request, .. } => {
                     page.external_app = external_app_ask(&request)
                 }
                 PromptEntry::Password { prompt, .. } => page.password = Some(password_ask(&prompt)),
                 PromptEntry::Autofill { prompt, .. } => page.autofill = Some(autofill_ask(&prompt)),
-                PromptEntry::Permission { .. } | PromptEntry::ExternalApp { .. } => {}
+                PromptEntry::Permission { .. } => {}
             }
         }
         page.device = self.chooser_for(tab).map(|chooser| device_ask(&chooser));

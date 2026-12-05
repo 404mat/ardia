@@ -752,7 +752,7 @@ impl AppCoordinator {
                             },
                         );
                     }
-                    None => self.bridge.lock().prompts.hold_unbound_ask(event.clone()),
+                    None => self.bridge.lock().prompts.hold(event.clone()),
                 }
             }
             EngineEvent::PermissionDismissed { request_id } => {
