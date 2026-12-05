@@ -259,7 +259,7 @@ impl BookmarkTree {
         let nodes = std::sync::Arc::make_mut(&mut self.nodes);
         for (root, title) in [(BAR_ROOT, "Bookmarks Bar"), (OTHER_ROOT, "Other Bookmarks")] {
             let id = root_id(root, &self.engine_profile);
-            nodes.entry(id.clone()).or_insert(BookmarkNode::Folder {
+            let stored = nodes.entry(id.clone()).or_insert(BookmarkNode::Folder {
                 id,
                 parent_id: None,
                 title: title.into(),
@@ -267,10 +267,49 @@ impl BookmarkTree {
                 added_at: now,
                 sync_key: None,
             });
+            if let BookmarkNode::Folder { parent_id, .. } = stored {
+                *parent_id = None;
+            }
         }
     }
 
     fn repair(&mut self) {
+        let mut cut: Vec<BookmarkId> = Vec::new();
+        let mut walked: std::collections::HashMap<&str, usize> =
+            std::collections::HashMap::with_capacity(self.nodes.len());
+        for (walk, start) in self.nodes.keys().enumerate() {
+            let mut at = Some(start);
+            while let Some(id) = at {
+                if let Some(&seen) = walked.get(id.as_str()) {
+                    if seen == walk {
+                        cut.push(id.clone());
+                    }
+                    break;
+                }
+                walked.insert(id.as_str(), walk);
+                at = self.nodes.get(id).and_then(BookmarkNode::parent);
+            }
+        }
+        let home = [self.other(), self.bar()].into_iter().find(|root| {
+            matches!(
+                self.nodes.get(root),
+                Some(BookmarkNode::Folder {
+                    parent_id: None,
+                    ..
+                })
+            )
+        });
+        if let Some(home) = home.filter(|_| !cut.is_empty()) {
+            let nodes = std::sync::Arc::make_mut(&mut self.nodes);
+            for id in &cut {
+                if let Some(node) = nodes.get_mut(id) {
+                    node.set_parent(home.clone());
+                }
+            }
+            if let Some(BookmarkNode::Folder { children, .. }) = nodes.get_mut(&home) {
+                children.extend(cut);
+            }
+        }
         let mut fixes: Vec<(BookmarkId, Vec<BookmarkId>)> = Vec::new();
         let mut seen: std::collections::HashSet<&str> = std::collections::HashSet::new();
         for (id, node) in self.nodes.iter() {
@@ -294,12 +333,12 @@ impl BookmarkTree {
             if parents_ok && unique_ok {
                 continue;
             }
-            seen.clear();
+            let mut kept: std::collections::HashSet<&str> = std::collections::HashSet::new();
             let unique: Vec<BookmarkId> = children
                 .iter()
                 .filter(|c| {
                     self.nodes.get(*c).is_some_and(|n| n.parent() == Some(id))
-                        && seen.insert(c.as_str())
+                        && kept.insert(c.as_str())
                 })
                 .cloned()
                 .collect();
@@ -622,6 +661,7 @@ pub struct BookmarkPlace {
 pub struct RemovedBookmarks {
     pub nodes: Vec<BookmarkNode>,
     pub places: Vec<BookmarkPlace>,
+    pub looks: Vec<(BookmarkId, crate::groups::FolderLook)>,
 }
 
 impl BookmarkTree {
@@ -866,6 +906,26 @@ mod tests {
     }
 
     #[test]
+    fn stored_parent_cycles_are_cut_into_a_root_folder() {
+        let load =
+            |rows: Value| BookmarkTree::from_nodes("", serde_json::from_value(rows).unwrap(), 0);
+        let folder = |id: &str, parent: &str, kids: &[&str]| json!({"kind": "folder", "id": id, "parentId": parent, "title": id, "children": kids, "addedAt": 1});
+        let t = load(json!([
+            folder("bar@default", "a", &[]),
+            folder("a", "b", &["b"]),
+            folder("b", "a", &["a"])
+        ]));
+        assert_eq!(t.children("other@default"), &[BookmarkId::new("a")]);
+        assert_eq!(t.get("bar@default").and_then(BookmarkNode::parent), None);
+        let t = load(json!([
+            {"kind": "url", "id": "other@default", "parentId": "a", "title": "O", "url": "https://o.example/", "favicon": null, "addedAt": 1},
+            folder("a", "b", &["b", "other@default"]),
+            folder("b", "a", &["a"])
+        ]));
+        assert_eq!(t.children("bar@default"), &[BookmarkId::new("a")]);
+    }
+
+    #[test]
     fn moves_refuse_cycles_and_roots() {
         let mut t = tree();
         assert_eq!(
@@ -982,6 +1042,7 @@ mod tests {
                 parent: BookmarkId::new("gone-folder"),
                 index: 0,
             }],
+            looks: Vec::new(),
         };
         assert_eq!(shared.restore_removed(&removed), 0);
         assert!(std::sync::Arc::ptr_eq(&shared.nodes, &cleaned.nodes));
