@@ -23,6 +23,7 @@ string_enum!(Command {
     HideElement = "hideElement",
     ShowHiddenElements = "showHiddenElements",
     Capture = "capture",
+    CaptureVisiblePage = "captureVisiblePage",
     CaptureFullPage = "captureFullPage",
     SetAppearance = "setAppearance",
     Reload = "reload",
@@ -461,6 +462,10 @@ pub const COMMANDS: &[CommandSpec] = &[
         .symbol("camera.viewfinder")
         .keys(&["⇧⌘2", "⌘@"])
         .page(),
+    spec(Command::CaptureVisiblePage, "Capture Visible Page")
+        .symbol("camera.viewfinder")
+        .keys(&["⇧⌘1", "⌘!"])
+        .page(),
     spec(Command::CaptureFullPage, "Capture Full Page")
         .symbol("camera.viewfinder")
         .page(),
@@ -835,6 +840,11 @@ impl Command {
                 | Command::SavePage
                 | Command::PrintWithSystemDialog
                 | Command::ToggleReader
+                | Command::FindInPage
+                | Command::FindAndReplace
+                | Command::UseSelectionForFind
+                | Command::FindNext
+                | Command::FindPrevious
         )
     }
 

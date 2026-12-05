@@ -95,6 +95,7 @@ pub struct Tab {
     pub profile_id: ProfileId,
     #[serde(skip)]
     pub profile_generation: u64,
+    #[serde(deserialize_with = "url_from_disk")]
     pub url: String,
     #[serde(default, deserialize_with = "json::lenient")]
     pub title: String,
@@ -120,7 +121,7 @@ pub struct Tab {
         deserialize_with = "json::lenient"
     )]
     pub tile_letters: Option<String>,
-    #[serde(default, deserialize_with = "json::lenient")]
+    #[serde(default, deserialize_with = "pinned_url_from_disk")]
     pub pinned_url: Option<String>,
     #[serde(
         default,
@@ -255,7 +256,7 @@ impl Tab {
         url: impl Into<String>,
         now: Millis,
     ) -> Self {
-        let url = url.into();
+        let url = app_new_tab_address(url.into());
         let page = if url.is_empty() {
             TabPage::IDLE
         } else {
@@ -459,6 +460,7 @@ impl Tab {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TabSnapshot {
+    #[serde(deserialize_with = "url_from_disk")]
     pub url: String,
     #[serde(default, deserialize_with = "json::lenient")]
     pub title: String,
@@ -478,7 +480,7 @@ pub struct TabSnapshot {
     pub custom_title: Option<String>,
     #[serde(default, deserialize_with = "json::lenient")]
     pub custom_icon: Option<String>,
-    #[serde(default, deserialize_with = "json::lenient")]
+    #[serde(default, deserialize_with = "pinned_url_from_disk")]
     pub pinned_url: Option<String>,
     #[serde(
         default,
@@ -523,8 +525,52 @@ pub fn is_blank_address(url: &str) -> bool {
     url.is_empty() || url == BLANK_ADDRESS
 }
 
+const NEW_TAB_SCHEMES: [&str; 3] = ["ardia://", "chrome://", "chrome-native://"];
+const NEW_TAB_HOST: &str = "newtab";
+
+pub fn is_new_tab_address(url: &str) -> bool {
+    let url = url.trim();
+    NEW_TAB_SCHEMES.iter().any(|scheme| {
+        let Some(rest) = url
+            .get(..scheme.len())
+            .filter(|given| given.eq_ignore_ascii_case(scheme))
+            .and_then(|_| url.get(scheme.len()..))
+        else {
+            return false;
+        };
+        rest.get(..NEW_TAB_HOST.len())
+            .is_some_and(|host| host.eq_ignore_ascii_case(NEW_TAB_HOST))
+            && matches!(
+                rest[NEW_TAB_HOST.len()..].chars().next(),
+                None | Some('/' | '?' | '#')
+            )
+    })
+}
+
+pub fn is_new_tab_url(url: &str) -> bool {
+    url.is_empty() || is_new_tab_address(url)
+}
+
+pub fn app_new_tab_address(url: String) -> String {
+    if is_new_tab_address(&url) {
+        NEW_TAB_ADDRESS.to_owned()
+    } else {
+        url
+    }
+}
+
+fn url_from_disk<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    String::deserialize(deserializer).map(app_new_tab_address)
+}
+
+fn pinned_url_from_disk<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    json::lenient::<D, Option<String>>(deserializer).map(|url| url.map(app_new_tab_address))
+}
+
 pub fn is_placeholder_title(title: &str, url: &str) -> bool {
-    title == BLANK_ADDRESS && (is_blank_address(url) || url.eq_ignore_ascii_case(NEW_TAB_ADDRESS))
+    title == BLANK_ADDRESS && (is_blank_address(url) || is_new_tab_address(url))
 }
 
 #[cfg(test)]
@@ -565,6 +611,119 @@ mod tests {
         assert!(is_blank_address(""));
         assert!(is_blank_address("about:blank"));
         assert!(!is_blank_address("https://example.com/"));
+    }
+
+    #[test]
+    fn every_spelling_of_the_new_tab_address_is_ardias_new_tab_page() {
+        for url in [
+            "ardia://newtab",
+            "ardia://newtab/",
+            "ARDIA://NewTab?from=menu",
+            "chrome://newtab",
+            "chrome://newtab/",
+            "CHROME://NEWTAB/",
+            "chrome://newtab/#most-visited",
+            "chrome-native://newtab/",
+            " chrome://newtab/ ",
+        ] {
+            assert!(is_new_tab_address(url), "{url}");
+            assert!(is_new_tab_url(url), "{url}");
+            assert_eq!(
+                app_new_tab_address(url.to_owned()),
+                NEW_TAB_ADDRESS,
+                "{url}"
+            );
+        }
+        for url in [
+            "about:blank",
+            "chrome://newtab-page/",
+            "chrome://newtabs",
+            "ardia://newtab-footer",
+            "chrome://new-tab-page/",
+            "chrome://history/",
+            "chrome:newtab",
+            "chrome://newtabé",
+            "https://newtab.example/",
+            "chrome-extension://abc/newtab.html",
+        ] {
+            assert!(!is_new_tab_address(url), "{url}");
+            assert!(!is_new_tab_url(url), "{url}");
+            assert_eq!(app_new_tab_address(url.to_owned()), url);
+        }
+        assert!(is_new_tab_url(""));
+        assert!(!is_new_tab_address(""));
+        assert!(is_placeholder_title("about:blank", "chrome://newtab/"));
+    }
+
+    #[test]
+    fn a_saved_chromium_new_tab_row_loads_as_ardias_new_tab_page() {
+        let mut row = real_tab();
+        row["url"] = json!("chrome://newtab/");
+        row["pinnedUrl"] = json!("chrome-native://newtab");
+        let tab: Tab = serde_json::from_value(row).unwrap();
+        assert_eq!(tab.url, NEW_TAB_ADDRESS);
+        assert_eq!(tab.pinned_url.as_deref(), Some(NEW_TAB_ADDRESS));
+        let snapshot: TabSnapshot = serde_json::from_value(json!({
+            "url": "CHROME://NEWTAB", "title": "New Tab", "profileId": "default",
+            "pinnedUrl": "chrome://newtab/"
+        }))
+        .unwrap();
+        assert_eq!(snapshot.url, NEW_TAB_ADDRESS);
+        assert_eq!(snapshot.pinned_url.as_deref(), Some(NEW_TAB_ADDRESS));
+        let kept: Tab = serde_json::from_value(real_tab()).unwrap();
+        assert_eq!(kept.url, "https://mail.example/inbox");
+        assert_eq!(kept.pinned_url.as_deref(), Some("https://mail.example/"));
+        let mut odd = real_tab();
+        odd["pinnedUrl"] = json!(7);
+        let odd: Tab = serde_json::from_value(odd).unwrap();
+        assert_eq!(odd.pinned_url, None);
+    }
+
+    #[test]
+    fn an_engine_new_tab_address_settles_as_ardias_new_tab_page() {
+        use crate::actions::{Action, NewTab, PageUpdate};
+        let store = crate::BrowserStore::in_memory(
+            crate::BrowserState::default(),
+            crate::ids::IdGen::with_launch("ntp"),
+        );
+        store
+            .dispatch(Action::OpenWindow {
+                kind: crate::windows::WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .expect("a window");
+        let window = store
+            .read(|state| state.windows.keys().next().cloned())
+            .expect("a window");
+        let opened = |url: &str| {
+            store
+                .dispatch(Action::NewTab {
+                    window: window.clone(),
+                    tab: NewTab {
+                        url: Some(url.to_owned()),
+                        ..NewTab::default()
+                    },
+                })
+                .expect("a tab")
+                .tab
+                .expect("a new tab")
+        };
+        let url_of = |tab: &TabId| store.snapshot().tab(tab.as_str()).unwrap().url.clone();
+        let page = opened("https://example.com/");
+        store
+            .dispatch(Action::UpdatePage {
+                tab: page.clone(),
+                update: PageUpdate {
+                    url: Some("chrome://newtab/".into()),
+                    ..PageUpdate::default()
+                },
+            })
+            .expect("updated");
+        assert_eq!(url_of(&page), NEW_TAB_ADDRESS);
+        assert_eq!(url_of(&opened("chrome://newtab/")), NEW_TAB_ADDRESS);
+        assert_eq!(url_of(&opened("chrome-native://newtab")), NEW_TAB_ADDRESS);
     }
 
     #[test]

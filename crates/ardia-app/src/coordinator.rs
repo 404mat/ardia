@@ -168,6 +168,7 @@ pub enum ShellEffect {
     },
     Confirm(crate::webkit::tabs::ConfirmRequest),
     SystemContrast(bool),
+    SystemReduceMotion(bool),
     ScreenLocked,
     ToggleKeepOnTop {
         window: WindowId,
@@ -325,6 +326,7 @@ pub struct Bridge {
     pub scrolled_down: HashSet<TabId>,
     pub back_to_new_tab: HashSet<TabId>,
     pub new_tab_shown: HashMap<TabId, (String, String, Option<String>)>,
+    pub engine_new_tabs: HashSet<TabId>,
     pub new_tab_pages: crate::new_tab_pages::NewTabPages,
     pub import: Option<ImportProgress>,
     pub import_runs: u64,
@@ -2398,6 +2400,7 @@ impl AppCoordinator {
         if url.is_empty() {
             return;
         }
+        self.bridge.lock().engine_new_tabs.remove(tab);
         if let Some(page) = ardia_ui::InternalPage::of(url) {
             self.show_internal_page(tab, &page);
             return;

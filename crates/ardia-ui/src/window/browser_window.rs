@@ -498,6 +498,16 @@ impl BrowserWindowView {
         self.state.active_tab(self.window_id.as_str()).cloned()
     }
 
+    fn shown_peek_tab(&self) -> Option<Arc<Tab>> {
+        self.state
+            .shown_peek(self.window_id.as_str())
+            .and_then(|peek| self.state.tab(peek.tab_id.as_str()).cloned())
+    }
+
+    pub(crate) fn find_target(&self) -> Option<Arc<Tab>> {
+        self.shown_peek_tab().or_else(|| self.active_tab())
+    }
+
     pub(crate) fn reduce_motion(&self, cx: &App) -> bool {
         cx.reduce_motion()
     }
@@ -941,7 +951,7 @@ impl BrowserWindowView {
     }
 
     fn settle_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let find_open = self.active_tab().is_some_and(|t| t.live.find.open);
+        let find_open = self.find_target().is_some_and(|t| t.live.find.open);
         let stranded = (self.find_input.focus_handle(cx).is_focused(window) && !find_open)
             || (self.replace_input.focus_handle(cx).is_focused(window) && !find_open)
             || (self.panel.input.focus_handle(cx).is_focused(window) && !self.panel.is_open())
@@ -991,10 +1001,33 @@ impl BrowserWindowView {
             .collect()
     }
 
+    fn find_bar_on(&self, chrome: &Chrome, tab: &Tab, rect: Rect, live: bool) -> AnyElement {
+        let replace = crate::content::find_bar::ReplaceRow {
+            input: &self.replace_input,
+            draft: self.replace_drafts.draft(&tab.id),
+            note: self.host.replace_note(&tab.id),
+        };
+        find_bar(
+            chrome,
+            crate::content::find_bar::FindPane {
+                tab: &tab.id,
+                rect,
+                input: live.then_some(&self.find_input),
+            },
+            &tab.live.find,
+            Some(replace),
+        )
+    }
+
     fn sync_replace_drafts(&mut self, cx: &mut Context<Self>) {
-        let shown: Vec<TabId> = self.find_panes().iter().map(|tab| tab.id.clone()).collect();
+        let shown: Vec<TabId> = self
+            .find_panes()
+            .into_iter()
+            .chain(self.shown_peek_tab().filter(|tab| tab.live.find.open))
+            .map(|tab| tab.id.clone())
+            .collect();
         let live = self
-            .active_tab()
+            .find_target()
             .map(|tab| tab.id.clone())
             .filter(|tab| shown.contains(tab));
         let text = self.replace_input.read(cx).text().to_owned();
@@ -1006,7 +1039,7 @@ impl BrowserWindowView {
 
     fn sync_find(&mut self, cx: &mut Context<Self>) {
         self.sync_replace_drafts(cx);
-        let Some(active) = self.active_tab() else {
+        let Some(active) = self.find_target() else {
             return;
         };
         if !active.live.find.open || self.find_tab.as_ref() == Some(&active.id) {
@@ -2066,12 +2099,12 @@ impl BrowserWindowView {
     }
 
     fn find_state(&self) -> Option<(TabId, FindState)> {
-        let tab = self.active_tab()?;
+        let tab = self.find_target()?;
         Some((tab.id.clone(), tab.live.find.clone()))
     }
 
     fn find(&mut self, find: FindMsg, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(tab) = self.active_tab().map(|t| t.id.clone()) {
+        if let Some(tab) = self.find_target().map(|t| t.id.clone()) {
             self.find_in(tab, find, window, cx);
         }
     }
@@ -2747,7 +2780,11 @@ impl BrowserWindowView {
         if self.focus_split_empty(&tab, window, cx) {
             return;
         }
-        let attached = self.natives.focus(&tab, window, cx);
+        let current = self.shows_current_page(&tab);
+        if !current && self.natives.focus_handle(&tab, cx).is_some() {
+            ardia_telemetry::counts::count("page_focus_skipped_replaced_views");
+        }
+        let attached = current && self.natives.focus(&tab, window, cx);
         log::debug!("refocus page {tab}: native view attached {attached}");
         if attached {
             self.focus_engine_page(tab, restore, window, cx);
@@ -2817,15 +2854,22 @@ impl BrowserWindowView {
         window.refresh();
     }
 
+    fn current_page_view(&self, tab: &TabId) -> Option<ardia_engine::NativeViewHandle> {
+        self.host
+            .tab_native_views(tab.clone())
+            .and_then(|views| views.page_view)
+    }
+
+    fn shows_current_page(&self, tab: &TabId) -> bool {
+        self.natives.shows_page(tab, self.current_page_view(tab))
+    }
+
     fn ask_to_attach_a_ready_page(&mut self, cx: &mut Context<Self>) {
         let Some((tab, _)) = &self.pending_page_focus else {
             return;
         };
-        let ready = self.natives.focus_handle(tab, cx).is_none()
-            && self
-                .host
-                .tab_native_views(tab.clone())
-                .is_some_and(|views| views.page_view.is_some());
+        let page = self.current_page_view(tab);
+        let ready = page.is_some() && !self.natives.shows_page(tab, page);
         if ready && !std::mem::replace(&mut self.page_focus_attach_asked, true) {
             cx.notify();
         }
@@ -2843,7 +2887,8 @@ impl BrowserWindowView {
         let Some((tab, since)) = self.pending_page_focus.take() else {
             return;
         };
-        let moved_on = self.page_focus_target().map(|t| t.id.clone()) != Some(tab.clone());
+        let moved_on = self.page_focus_target().map(|t| t.id.clone()) != Some(tab.clone())
+            || self.natives.holds_focus(window, cx);
         let late = !moved_on && since.elapsed() > PAGE_FOCUS_RESTORE_WINDOW;
         if moved_on || late || !self.chrome_free_for_page(window, cx) {
             if let Some(consent) = self.webkit_focus_restore.take()
@@ -2858,7 +2903,7 @@ impl BrowserWindowView {
             }
             return;
         }
-        if self.natives.focus(&tab, window, cx) {
+        if self.shows_current_page(&tab) && self.natives.focus(&tab, window, cx) {
             if let Some(consent) = self.page_focus_consent.take() {
                 ardia_telemetry::counts::add_for(consent.as_ref(), "page_focus_waits_landed", 1);
             }
@@ -2924,7 +2969,10 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if !self.switcher_took_page_focus && self.natives.holds_focus(window, cx) {
+        if !self.switcher_took_page_focus
+            && (self.natives.holds_focus(window, cx)
+                || (self.pending_page_focus.is_some() && self.focus.is_focused(window)))
+        {
             self.switcher_took_page_focus = true;
             window.focus(&self.focus, cx);
         }
@@ -3684,6 +3732,7 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> HashMap<TabId, (Option<NativeView>, Option<NativeView>)> {
+        let page_had_focus = self.natives.page_holds_focus(window, cx);
         for pointer in self.natives.release_retired(self.gpui_window, cx) {
             self.focus_watch.remove(&pointer);
         }
@@ -3830,6 +3879,10 @@ impl BrowserWindowView {
                 );
             }
             out.insert(tab.id.clone(), (page, devtools));
+        }
+        if page_had_focus && !self.natives.page_holds_focus(window, cx) {
+            ardia_telemetry::counts::count("page_focus_returns_after_view_replaced");
+            self.refocus_page(window, cx);
         }
         out
     }
@@ -4563,12 +4616,13 @@ impl BrowserWindowView {
         if self.downloads_motion.running(downloads_now) {
             window.request_animation_frame();
         }
+        let find_target = self.find_target().map(|tab| tab.id.clone());
         let finds: Vec<(Arc<Tab>, Rect, bool)> = self
             .find_panes()
             .into_iter()
             .map(|tab| {
                 let rect = self.active_pane(page, &tab.id);
-                let live = active.as_ref().is_some_and(|a| a.id == tab.id);
+                let live = find_target.as_ref() == Some(&tab.id);
                 (tab, rect, live)
             })
             .collect();
@@ -4818,23 +4872,11 @@ impl BrowserWindowView {
                     panel_motion.appear,
                 ))
             })
-            .children(finds.iter().map(|(tab, rect, live)| {
-                let replace = crate::content::find_bar::ReplaceRow {
-                    input: &self.replace_input,
-                    draft: self.replace_drafts.draft(&tab.id),
-                    note: self.host.replace_note(&tab.id),
-                };
-                find_bar(
-                    &chrome,
-                    crate::content::find_bar::FindPane {
-                        tab: &tab.id,
-                        rect: *rect,
-                        input: live.then_some(&self.find_input),
-                    },
-                    &tab.live.find,
-                    Some(replace),
-                )
-            }))
+            .children(
+                finds
+                    .iter()
+                    .map(|(tab, rect, live)| self.find_bar_on(&chrome, tab, *rect, *live)),
+            )
             .when_some(
                 active.as_ref().and_then(|tab| {
                     crate::site::render::page_layer(
@@ -4886,7 +4928,16 @@ impl BrowserWindowView {
                         peek_page_of(page, peek_lift),
                     )
                 });
-                this.child(peek_overlay(&chrome, tab, body, shown))
+                let stage_page = shown.geometry.page;
+                let body = div()
+                    .size_full()
+                    .child(body)
+                    .when(tab.live.find.open, |this| {
+                        let live = find_target.as_ref() == Some(&tab.id);
+                        let rect = Rect::new(0.0, 0.0, stage_page.w, stage_page.h);
+                        this.child(self.find_bar_on(&chrome, tab, rect, live))
+                    });
+                this.child(peek_overlay(&chrome, tab, body.into_any_element(), shown))
             })
             .children(sidebar_edge)
             .when_some(layout.peek, |this, rect| {

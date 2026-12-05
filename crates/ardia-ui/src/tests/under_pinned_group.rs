@@ -337,7 +337,7 @@ fn drag_from(
 }
 
 #[gpui::test]
-fn a_pinned_group_dragged_down_above_a_list_group_aims_as_on_main(cx: &mut TestAppContext) {
+fn a_pinned_group_dragged_down_into_a_list_group_nests_between_its_rows(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let t: Vec<TabId> = (0..6)
         .map(|i| browser.new_tab(cx, &format!("https://g{i}.test/")))
@@ -358,8 +358,8 @@ fn a_pinned_group_dragged_down_above_a_list_group_aims_as_on_main(cx: &mut TestA
     let state = browser.state();
     assert_eq!(
         aimed,
-        Some(DropSpot::AfterRow(t[2].clone())),
-        "the same slot as main"
+        Some(DropSpot::BeforeRow(t[3].clone())),
+        "between the list group's rows"
     );
     assert!(!state.groups[&pinned].pinned, "it leaves the pinned rows");
     assert_eq!(state.groups[&pinned].parent_id, Some(listed));
@@ -412,6 +412,42 @@ fn a_list_group_dragged_up_under_the_last_pinned_group_lands_pinned_after_it(
         at(&order, &t[3]) > at(&order, &t[2]),
         "after the pinned group"
     );
+}
+
+#[gpui::test]
+fn a_pinned_group_dragged_under_the_tab_list_leaves_the_pinned_rows(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let t: Vec<TabId> = (0..2)
+        .map(|i| browser.new_tab(cx, &format!("https://p{i}.test/")))
+        .collect();
+    browser.settle_rows(cx);
+    let pinned = group_of(&browser, cx, &[&t[0], &t[1]], true);
+    let old_list_top = list_edge(&browser);
+    let row_height = f32::from(row(&browser, cx, &t[0]).size.height);
+    let header = header_of(&browser, cx, &t[0]);
+    let lifted = header + point(px(0.), px(24.));
+    let mut visual = press(&browser, cx, header);
+    creep(&mut visual, header, lifted);
+    let list_row_top = with_drag(browser.window.as_str(), |s| {
+        assert_eq!(s.frames.len(), 1, "only the list tab is left to aim at");
+        s.frames[0].top
+    });
+    let list_bottom = list_row_top + row_height * 2.0 + 12.0;
+    assert!(
+        list_bottom < old_list_top,
+        "under the list and its opened gap, above its old top"
+    );
+    let under = point(header.x, px(list_bottom));
+    creep(&mut visual, lifted, under);
+    to(&mut visual, under);
+    let aimed = spot(&browser);
+    release(&mut visual, under);
+    browser.settle_rows(cx);
+    assert_eq!(aimed, Some(DropSpot::RowsEnd), "the tab list's end");
+    let state = browser.state();
+    assert!(!state.groups[&pinned].pinned, "it leaves the pinned rows");
+    let order = order(&browser);
+    assert_eq!(order.last(), Some(&t[1]), "at the end of the tab list");
 }
 
 fn let_the_room_open(browser: &Browser, cx: &mut TestAppContext) {

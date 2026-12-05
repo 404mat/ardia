@@ -143,6 +143,29 @@ fn a_find_aimed_at_a_background_tab_names_that_tab() {
         Some(Popover::Custom("command:findInPage".into())),
         "a find aimed at the tab in front runs as the menu's own"
     );
+    h.app
+        .dispatch_action(Action::OpenPeek {
+            window: window.clone(),
+            url: "https://peeked.example/".into(),
+            source: Some(front.clone()),
+        })
+        .unwrap();
+    h.pump();
+    h.app
+        .answer_control(
+            "run",
+            &json!({ "command": "findInPage", "tab": front.as_str() }),
+        )
+        .unwrap();
+    h.pump();
+    assert_eq!(
+        h.popover(&window),
+        Some(Popover::Custom(format!(
+            "command:findInPage:{}",
+            front.as_str()
+        ))),
+        "a find aimed at the tab under a Peek keeps that tab"
+    );
 }
 
 #[test]

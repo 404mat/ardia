@@ -130,7 +130,7 @@ fn copy_url_in_little_ardia_shows_a_toast_that_expires(cx: &mut TestAppContext) 
         .read_with(cx, |view, _| view.window_id().clone())
         .expect("open");
     let _ = ardia_telemetry::counts::take(sharing.on.as_ref());
-    cx.simulate_keystrokes(handle.into(), "shift-cmd-c");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("shift-cmd-c"));
     cx.run_until_parked();
     let toasts = |host: &MockUiHost| {
         host.store()
@@ -143,6 +143,7 @@ fn copy_url_in_little_ardia_shows_a_toast_that_expires(cx: &mut TestAppContext) 
     };
     let shown = toasts(&host);
     assert_eq!(shown.len(), 1);
+    let copied_id = shown[0].id;
     assert_eq!(shown[0].message, "Copied Current URL");
     assert_eq!(
         cx.read_from_clipboard()
@@ -152,13 +153,32 @@ fn copy_url_in_little_ardia_shows_a_toast_that_expires(cx: &mut TestAppContext) 
     );
     let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
     visual.run_until_parked();
-    assert!(visual.debug_bounds("toasts").is_some());
-    assert_eq!(taken(&sharing)("little_ardia_url_copies"), 1);
-    visual.executor().advance_clock(
-        std::time::Duration::from_millis(crate::popovers::toast::TOAST_MS as u64)
-            + crate::primitives::sheets::TOAST_FADE_OUT.0
-            + std::time::Duration::from_millis(100),
+    let bounds = visual.debug_bounds("toasts").expect("toasts layer");
+    let viewport = visual.update(|window, _| window.viewport_size());
+    assert!(
+        f32::from(bounds.top()) > f32::from(viewport.height) * 0.5,
+        "toasts should anchor at the bottom of the card, got top={:?} in height={:?}",
+        bounds.top(),
+        viewport.height
     );
+    assert_eq!(taken(&sharing)("little_ardia_url_copies"), 1);
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(
+            crate::popovers::toast::TOAST_MS as u64 + 1,
+        ));
+    visual.run_until_parked();
+    assert!(
+        handle
+            .read_with(&visual, |view, _| view.toast_leaving_since(copied_id))
+            .expect("open")
+            .is_some()
+    );
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(
+            crate::popovers::toast_motion::LEAVE_MS as u64 + 100,
+        ));
     visual.run_until_parked();
     assert!(toasts(&host).is_empty());
 
@@ -173,6 +193,9 @@ fn copy_url_in_little_ardia_shows_a_toast_that_expires(cx: &mut TestAppContext) 
         ),
     });
     visual.run_until_parked();
+    visual.simulate_keystrokes(&crate::tests::support::chord("shift-cmd-c"));
+    visual.run_until_parked();
+    assert_eq!(toasts(&host).len(), 2);
     let button = visual
         .debug_bounds("toast-action")
         .expect("the toast's button");
@@ -183,7 +206,66 @@ fn copy_url_in_little_ardia_shows_a_toast_that_expires(cx: &mut TestAppContext) 
         host.calls()
             .contains(&crate::mock::HostCall::Reveal("/tmp/report.pdf".into()))
     );
-    assert!(toasts(&host).is_empty());
+    assert_eq!(toasts(&host).len(), 1);
+    assert_eq!(toasts(&host)[0].message, "Copied Current URL");
+}
+
+#[gpui::test]
+fn little_ardia_toast_rearms_expiry_from_first_paint(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let (handle, _) = little_ardia(cx, &host, false);
+    let window = handle
+        .read_with(cx, |view, _| view.window_id().clone())
+        .expect("open");
+    let created = ardia_state::store::now_ms() - 2_000;
+    let delayed = crate::popovers::toast::toast(
+        "Delayed toast",
+        ardia_state::windows::ToastKind::Info,
+        None,
+        created,
+    );
+    let delayed_id = delayed.id;
+    host.dispatch(Action::PushToast {
+        window: window.clone(),
+        toast: delayed,
+    });
+    let visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    visual.run_until_parked();
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(1_000));
+    visual.run_until_parked();
+    let live = host
+        .store()
+        .snapshot()
+        .window(window.as_str())
+        .expect("window")
+        .chrome
+        .toasts
+        .iter()
+        .any(|toast| toast.id == delayed_id);
+    assert!(live, "first paint should rearm the full toast lifetime");
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(
+            crate::popovers::toast::TOAST_MS as u64,
+        ));
+    visual.run_until_parked();
+    visual
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(
+            crate::popovers::toast_motion::LEAVE_MS as u64 + 100,
+        ));
+    visual.run_until_parked();
+    assert!(
+        host.store()
+            .snapshot()
+            .window(window.as_str())
+            .expect("window")
+            .chrome
+            .toasts
+            .is_empty()
+    );
 }
 
 #[gpui::test]

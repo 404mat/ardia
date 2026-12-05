@@ -381,32 +381,38 @@ impl ToastHold {
 }
 
 #[derive(Default)]
-pub struct ToastTimers(std::collections::HashMap<u64, gpui::Task<()>>);
+pub struct ToastTimers {
+    timers: std::collections::HashMap<u64, gpui::Task<()>>,
+    armed: std::collections::HashMap<u64, i64>,
+}
 
 impl ToastTimers {
     pub fn forget(&mut self, id: u64) {
-        self.0.remove(&id);
+        self.timers.remove(&id);
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn schedule<V: 'static>(
         &mut self,
+        state: &ardia_state::BrowserState,
         host: &std::sync::Arc<dyn crate::host::UiHost>,
         window: &ardia_state::WindowId,
         toasts: &std::collections::VecDeque<Toast>,
         hold: &mut ToastHold,
+        stack: &mut ToastStack,
+        on_deadline: fn(&mut V, ardia_state::WindowId, u64, &mut gpui::Context<V>),
         cx: &mut gpui::Context<V>,
     ) {
-        let shown = toasts.back().map(|toast| toast.id);
-        let replaced: Vec<u64> = toasts
+        forget_withdrawn(state);
+        let (live, withdrawn): (Vec<&Toast>, Vec<&Toast>) = toasts
             .iter()
-            .map(|toast| toast.id)
-            .filter(|id| Some(*id) != shown)
-            .collect();
-        if !replaced.is_empty() {
+            .partition(|toast| still_shown(state, window, toast));
+        if !withdrawn.is_empty() {
             let host = std::sync::Arc::clone(host);
             let window = window.clone();
+            let ids: Vec<u64> = withdrawn.iter().map(|toast| toast.id).collect();
             cx.defer(move |_| {
-                for id in replaced {
+                for id in ids {
                     host.dispatch(ardia_state::Action::DismissToast {
                         window: window.clone(),
                         id,
@@ -414,31 +420,126 @@ impl ToastTimers {
                 }
             });
         }
-        self.0.retain(|id, _| Some(*id) == shown);
-        hold.forget(|id| Some(id) == shown);
-        let Some(toast) = toasts.back() else {
+        let alive = |id: u64| live.iter().any(|toast| toast.id == id);
+        self.timers.retain(|id, _| alive(*id));
+        self.armed.retain(|id, _| alive(*id));
+        hold.forget(alive);
+        let now = motion_clock::now_ms();
+        for toast in live {
+            let toast = &stack.as_shown(toast);
+            let Some(expires) = hold.deadline(toast) else {
+                self.timers.remove(&toast.id);
+                self.armed.remove(&toast.id);
+                stack.stop_leaving(toast.id);
+                continue;
+            };
+            if self
+                .armed
+                .get(&toast.id)
+                .is_some_and(|armed| *armed != expires)
+            {
+                self.timers.remove(&toast.id);
+                stack.stop_leaving(toast.id);
+            }
+            if self.timers.contains_key(&toast.id) {
+                continue;
+            }
+            let to_deadline = Duration::from_millis(expires.saturating_sub(now).max(0) as u64);
+            let id = toast.id;
+            let window = window.clone();
+            let task = cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(to_deadline).await;
+                let _ = this.update(cx, |view, cx| on_deadline(view, window, id, cx));
+            });
+            self.timers.insert(id, task);
+            self.armed.insert(id, expires);
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn deadline_reached<V: 'static>(
+        &mut self,
+        state: &ardia_state::BrowserState,
+        host: &std::sync::Arc<dyn crate::host::UiHost>,
+        window: ardia_state::WindowId,
+        id: u64,
+        hold: &mut ToastHold,
+        stack: &mut ToastStack,
+        on_deadline: fn(&mut V, ardia_state::WindowId, u64, &mut gpui::Context<V>),
+        on_left: fn(&mut V, ardia_state::WindowId, u64, &mut gpui::Context<V>),
+        cx: &mut gpui::Context<V>,
+    ) {
+        self.timers.remove(&id);
+        let Some(toasts) = state
+            .window(window.as_str())
+            .map(|w| w.chrome.toasts.clone())
+        else {
             return;
         };
-        let Some(expires) = hold.deadline(toast) else {
-            self.0.remove(&toast.id);
+        let Some(toast) = toasts.iter().find(|toast| toast.id == id) else {
             return;
         };
-        if self.0.contains_key(&toast.id) {
+        let armed = self.armed.remove(&id);
+        let deadline = hold.deadline(&stack.as_shown(toast));
+        let now = motion_clock::now_ms();
+        let deadline = match deadline {
+            Some(deadline) if deadline <= now || armed.is_some_and(|armed| deadline <= armed) => {
+                deadline
+            }
+            _ => {
+                stack.stop_leaving(id);
+                self.schedule(state, host, &window, &toasts, hold, stack, on_deadline, cx);
+                cx.notify();
+                return;
+            }
+        };
+        if cx.reduce_motion() || !stack.painted(toast) {
+            stack.stop_leaving(id);
+            host.dispatch(ardia_state::Action::DismissToast { window, id });
+            cx.notify();
             return;
         }
-        let now = ardia_state::store::now_ms();
-        let wait = Duration::from_millis(expires.saturating_sub(now).max(0) as u64)
-            + Duration::from_millis(toast_motion::LEAVE_MS as u64);
-        let id = toast.id;
-        let host = std::sync::Arc::clone(host);
-        let window = window.clone();
+        stack.start_leaving(toast, deadline, now);
+        self.armed.insert(id, deadline);
+        let leave = Duration::from_millis(toast_motion::LEAVE_MS as u64);
         let task = cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(wait).await;
-            let _ = this.update(cx, |_, _| {
-                host.dispatch(ardia_state::Action::DismissToast { window, id });
-            });
+            cx.background_executor().timer(leave).await;
+            let _ = this.update(cx, |view, cx| on_left(view, window, id, cx));
         });
-        self.0.insert(id, task);
+        self.timers.insert(id, task);
+        cx.notify();
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn left<V: 'static>(
+        &mut self,
+        state: &ardia_state::BrowserState,
+        host: &std::sync::Arc<dyn crate::host::UiHost>,
+        window: ardia_state::WindowId,
+        id: u64,
+        hold: &mut ToastHold,
+        stack: &mut ToastStack,
+        on_deadline: fn(&mut V, ardia_state::WindowId, u64, &mut gpui::Context<V>),
+        cx: &mut gpui::Context<V>,
+    ) {
+        self.timers.remove(&id);
+        let Some(toasts) = state
+            .window(window.as_str())
+            .map(|w| w.chrome.toasts.clone())
+        else {
+            return;
+        };
+        let Some(toast) = toasts.iter().find(|toast| toast.id == id) else {
+            return;
+        };
+        if stack.leave_still_due(toast, hold) {
+            host.dispatch(ardia_state::Action::DismissToast { window, id });
+        } else {
+            stack.stop_leaving(id);
+            self.armed.remove(&id);
+            self.schedule(state, host, &window, &toasts, hold, stack, on_deadline, cx);
+        }
+        cx.notify();
     }
 }
 
@@ -1081,6 +1182,25 @@ impl ToastStack {
 }
 
 pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> {
+    toasts_anchored(c, page, None, stack)
+}
+
+pub fn toasts_bottom(
+    c: &Chrome,
+    page: Rect,
+    viewport_height: f32,
+    stack: &ToastStack,
+) -> Option<AnyElement> {
+    let bottom_inset = (viewport_height - (page.y + page.h)).max(0.0) + panel::POPOVER_MARGIN;
+    toasts_anchored(c, page, Some(bottom_inset), stack)
+}
+
+fn toasts_anchored(
+    c: &Chrome,
+    page: Rect,
+    bottom_inset: Option<f32>,
+    stack: &ToastStack,
+) -> Option<AnyElement> {
     let shown: Vec<&Toast> = shown_toasts(c.state, c.window).collect();
     if shown.is_empty() {
         return None;
@@ -1096,7 +1216,10 @@ pub fn toasts(c: &Chrome, page: Rect, stack: &ToastStack) -> Option<AnyElement> 
             .absolute()
             .left(px(page.x))
             .w(px(page.w))
-            .top(px(page.y + panel::POPOVER_MARGIN))
+            .when_some(bottom_inset, |this, inset| this.bottom(px(inset)))
+            .when(bottom_inset.is_none(), |this| {
+                this.top(px(page.y + panel::POPOVER_MARGIN))
+            })
             .flex()
             .flex_col()
             .items_center()

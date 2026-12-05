@@ -1031,7 +1031,6 @@ fn tuck_target(c: &Chrome, group: &GroupId) -> Option<TabId> {
 
 thread_local! {
     static FLOATING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    static STILL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
 fn floating() -> bool {
@@ -1039,7 +1038,7 @@ fn floating() -> bool {
 }
 
 fn strip_still() -> bool {
-    STILL.with(|f| f.get())
+    crate::sidebar::motion_clock::still()
 }
 
 fn tab_chip_tucked(c: &Chrome, tab: &Tab, width: f32, tuck: Option<TabId>) -> AnyElement {
@@ -2651,7 +2650,7 @@ fn incoming_gap(width: f32) -> AnyElement {
 
 fn bounds_probe(window: WindowId, order: std::sync::Arc<Vec<WindowId>>) -> AnyElement {
     canvas(
-        move |_, w, cx| {
+        move |_, w, _cx| {
             let b = w.bounds();
             crate::sidebar::strip_drag::note_window_order(order.clone());
             crate::sidebar::strip_drag::note_bounds(
@@ -2663,7 +2662,6 @@ fn bounds_probe(window: WindowId, order: std::sync::Arc<Vec<WindowId>>) -> AnyEl
                     h: crate::scale::points(b.size.height),
                 },
             );
-            STILL.with(|f| f.set(cx.reduce_motion()));
         },
         |_, _, _, _| {},
     )
