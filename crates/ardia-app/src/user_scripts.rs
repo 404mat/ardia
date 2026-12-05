@@ -3299,7 +3299,7 @@ mod tests {
 
     #[test]
     fn a_watcher_that_fails_to_start_is_retried_then_reconciles_without_it() {
-        for (refusals, live) in [(2, true), (1_000, false)] {
+        for (refusals, live, spent) in [(2, true, false), (1_000, false, false), (2, true, true)] {
             let dir = tempfile::tempdir().unwrap();
             let rig = rig(dir.path(), true);
             write_generation(dir.path(), 1, "one");
@@ -3315,7 +3315,14 @@ mod tests {
                 scripts.shared.inner.lock().stream_live && status_generation(dir.path()) == Some(1)
             });
             pump_until(&rig.app, "settled", || settled(&scripts));
-            scripts.shared.inner.lock().stream_live = false;
+            {
+                let mut inner = scripts.shared.inner.lock();
+                if spent {
+                    inner.attempts = RETRIES;
+                } else {
+                    inner.stream_live = false;
+                }
+            }
             scripts
                 .shared
                 .refuse_streams
