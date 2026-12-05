@@ -2191,3 +2191,44 @@ fn bytes_limit_scales_with_snapshot_size_after_compaction_and_reopen() {
     reopened.unlock(keys()).unwrap();
     assert_eq!(reopened.bytes_limit(), scaled);
 }
+
+#[test]
+fn compact_reuses_head_arcs_and_preserves_state_across_reopen() {
+    let at = tempfile::tempdir().unwrap();
+    let fs: Arc<dyn Durable> = Arc::new(RealFs);
+    let mut store = SyncStore::open(at.path(), fs.clone()).unwrap();
+    store
+        .install(Generation {
+            setup: Some("su-1".into()),
+            device: Some("DEV1".into()),
+            doc: on_doc(),
+            scopes: Scopes::new(),
+            sgens: BTreeMap::new(),
+            clock: None,
+            effects: Vec::new(),
+            carry_effects: false,
+            keys: Some(keys()),
+        })
+        .unwrap();
+    let scope = bulky_scope("a", 50);
+    commit_scope(&mut store, "a", &scope).unwrap();
+    let before_doc = Arc::clone(&store.head().doc);
+    let before_scopes = Arc::clone(&store.head().scopes);
+    let before_sgens = Arc::clone(&store.head().sgens);
+    let before_clock = store.head().clock.clone();
+    let base = store.head().id;
+    let compacted = store.compact(base).unwrap();
+    assert_eq!(compacted.generation, base.generation + 1);
+    assert_eq!(compacted.n, 0);
+    assert!(Arc::ptr_eq(&before_doc, &store.head().doc));
+    assert!(Arc::ptr_eq(&before_scopes, &store.head().scopes));
+    assert!(Arc::ptr_eq(&before_sgens, &store.head().sgens));
+    assert_eq!(store.head().clock, before_clock);
+    drop(store);
+    let mut reopened = SyncStore::open(at.path(), fs).unwrap();
+    reopened.unlock(keys()).unwrap();
+    assert_eq!(*reopened.head().doc, *before_doc);
+    assert_eq!(*reopened.head().scopes, *before_scopes);
+    assert_eq!(*reopened.head().sgens, *before_sgens);
+    assert_eq!(reopened.head().clock, before_clock);
+}
