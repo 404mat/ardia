@@ -1290,10 +1290,7 @@ fn an_unloaded_top_app_takes_the_theme_of_its_page_icon() {
         "the tile draws the page icon from history"
     );
     assert!(
-        matches!(
-            h.app.icon_theme_for(calendar.clone()),
-            Some(IconTheme::Blur { .. })
-        ),
+        matches!(h.app.icon_theme_for(calendar), Some(IconTheme::Blur { .. })),
         "the tile's ring follows the page icon it draws"
     );
 }

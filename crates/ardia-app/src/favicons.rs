@@ -639,7 +639,7 @@ pub(crate) mod tests {
         let mut themes = DataIconThemes::default();
         let red = data_url(&png(16, 16, |_, _| [220, 20, 20, 255]));
         let key = DataIconThemes::key(&red);
-        assert_eq!(key, DataIconThemes::key(&red.clone()));
+        assert_eq!(key, DataIconThemes::key(&red));
         assert_eq!(themes.get(key), None);
         let theme = theme_for_data_url(&red);
         assert!(matches!(theme, IconTheme::Template { .. }));

@@ -292,10 +292,7 @@ mod tests {
             Some(entry(|_| [20, 20, 20, 255])),
         );
         assert!(
-            matches!(
-                app.icon_theme_for(tab.clone()),
-                Some(IconTheme::Template { .. })
-            ),
+            matches!(app.icon_theme_for(tab), Some(IconTheme::Template { .. })),
             "an unloaded tab draws its page icon, so it takes that icon's theme"
         );
     }
