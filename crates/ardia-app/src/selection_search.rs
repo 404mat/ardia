@@ -48,8 +48,27 @@ fn flag(modifiers: &Value, key: &str) -> bool {
 }
 
 impl AppCoordinator {
-    pub fn context_menu_items_for(&self, target: &ContextMenuTarget) -> Vec<ContextMenuItem> {
-        selection_items(&self.store().snapshot(), target)
+    pub fn context_menu_items_for(
+        &self,
+        tab: EngineTabId,
+        target: &ContextMenuTarget,
+    ) -> Vec<ContextMenuItem> {
+        match target {
+            ContextMenuTarget::Page(_) => self.page_menu_items(tab),
+            ContextMenuTarget::Selection(_) => selection_items(&self.store().snapshot(), target),
+        }
+    }
+
+    fn page_menu_items(&self, tab: EngineTabId) -> Vec<ContextMenuItem> {
+        self.state_tab(tab)
+            .and_then(|tab| self.translate_page_menu_item(&tab))
+            .map(|(id, title)| ContextMenuItem {
+                id: id.to_owned(),
+                title,
+                replaces: None,
+            })
+            .into_iter()
+            .collect()
     }
 
     pub(crate) fn context_menu_command(
@@ -59,6 +78,12 @@ impl AppCoordinator {
         text: &str,
         modifiers: &Value,
     ) {
+        if let Some(state_tab) = self.state_tab(tab)
+            && let Some(me) = self.weak().upgrade()
+            && me.translate_page_menu_command(state_tab, item)
+        {
+            return;
+        }
         if item != SEARCH_ITEM {
             return;
         }
