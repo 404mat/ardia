@@ -959,13 +959,15 @@ fn group_drop(
 ) -> impl Fn(&TabDrag, &mut gpui::Window, &mut gpui::App) + 'static {
     let emit = c.emit.clone();
     let window_id = c.window.id.clone();
-    let first = c.state.window(c.window.id.as_str()).and_then(|w| {
-        let members = c.state.group(group.as_str())?;
-        w.tab_ids
-            .iter()
-            .find(|t| members.tab_ids.contains(t))
-            .cloned()
-    });
+    let (first, next) = c
+        .state
+        .window(c.window.id.as_str())
+        .and_then(|w| {
+            let members = c.state.group(group.as_str())?;
+            let at = w.tab_ids.iter().position(|t| members.tab_ids.contains(t))?;
+            Some((w.tab_ids.get(at).cloned(), w.tab_ids.get(at + 1).cloned()))
+        })
+        .unwrap_or_default();
     move |drag: &TabDrag, window, cx| {
         if local_commit(&window_id, &emit, window, cx) {
             return;
@@ -975,7 +977,11 @@ fn group_drop(
             &window_id,
             &drag.tab,
             StripDrop::Beside {
-                before: first.clone().filter(|t| *t != drag.tab),
+                before: if first.as_ref() == Some(&drag.tab) {
+                    next.clone()
+                } else {
+                    first.clone()
+                },
             },
             window,
             cx,

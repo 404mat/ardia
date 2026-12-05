@@ -2814,9 +2814,7 @@ fn note_drop_counts(state: &DragState, messages: &[Msg]) {
         Some(spot @ (DropSpot::BeforeRow(key) | DropSpot::AfterRow(key)))
             if !messages.is_empty() =>
         {
-            let tab_before = matches!(spot, DropSpot::BeforeRow(_))
-                && state.group.is_none()
-                && state.folder.is_none();
+            let plain_tab = state.group.is_none() && state.folder.is_none();
             match state
                 .lanes
                 .as_ref()
@@ -2824,8 +2822,11 @@ fn note_drop_counts(state: &DragState, messages: &[Msg]) {
                 .map(|head| head.collapsed)
             {
                 Some(true) => ardia_telemetry::counts::count("tab_drops_beside_folded_group"),
-                Some(false) if tab_before => {
+                Some(false) if plain_tab && matches!(spot, DropSpot::BeforeRow(_)) => {
                     ardia_telemetry::counts::count("tab_drops_before_open_group")
+                }
+                Some(false) if plain_tab && matches!(spot, DropSpot::AfterRow(_)) => {
+                    ardia_telemetry::counts::count("tab_drops_after_open_group")
                 }
                 _ => {}
             }
