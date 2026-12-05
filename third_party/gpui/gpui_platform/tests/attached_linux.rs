@@ -885,12 +885,17 @@ mod linux_host {
             .reply()
             .unwrap()
             .atom;
-        check != x11rb::NONE
-            && engine
-                .get_property(false, root, check, xproto::AtomEnum::WINDOW, 0, 1)
-                .unwrap()
+        let supporting = |window: xproto::Window| -> Option<xproto::Window> {
+            engine
+                .get_property(false, window, check, xproto::AtomEnum::WINDOW, 0, 1)
+                .ok()?
                 .reply()
-                .is_ok_and(|reply| reply.value_len > 0)
+                .ok()?
+                .value32()?
+                .next()
+        };
+        check != x11rb::NONE
+            && supporting(root).is_some_and(|manager| supporting(manager) == Some(manager))
     }
 
     fn device_bounds(window: &dyn PlatformWindow) -> [i32; 4] {

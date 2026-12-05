@@ -68408,10 +68408,10 @@ index 0b2dde5296d851710eaeb8b9b457606b74b50fb1..3cd522fda458669b821cea087cf6fb7d
  /// It starts windowed in the process's own environment, or headless if that names no allowed
 diff --git a/third_party/gpui/gpui_platform/tests/attached_linux.rs b/third_party/gpui/gpui_platform/tests/attached_linux.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..bf463731ef80b7ac6599288ab1b74c0807c7d282
+index 0000000000000000000000000000000000000000..f5d8ed37e321d0eec303980c096a564cae807ef0
 --- /dev/null
 +++ b/third_party/gpui/gpui_platform/tests/attached_linux.rs
-@@ -0,0 +1,1054 @@
+@@ -0,0 +1,1059 @@
 +#[cfg(not(target_os = "linux"))]
 +fn main() {}
 +
@@ -69299,12 +69299,17 @@ index 0000000000000000000000000000000000000000..bf463731ef80b7ac6599288ab1b74c08
 +            .reply()
 +            .unwrap()
 +            .atom;
-+        check != x11rb::NONE
-+            && engine
-+                .get_property(false, root, check, xproto::AtomEnum::WINDOW, 0, 1)
-+                .unwrap()
++        let supporting = |window: xproto::Window| -> Option<xproto::Window> {
++            engine
++                .get_property(false, window, check, xproto::AtomEnum::WINDOW, 0, 1)
++                .ok()?
 +                .reply()
-+                .is_ok_and(|reply| reply.value_len > 0)
++                .ok()?
++                .value32()?
++                .next()
++        };
++        check != x11rb::NONE
++            && supporting(root).is_some_and(|manager| supporting(manager) == Some(manager))
 +    }
 +
 +    fn device_bounds(window: &dyn PlatformWindow) -> [i32; 4] {
