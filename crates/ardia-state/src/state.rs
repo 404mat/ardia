@@ -77,6 +77,34 @@ fn to_json<T: serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
 }
 
+pub fn changed_tab_ids(now: &TabMap, was: &TabMap) -> Vec<TabId> {
+    if now.len() == was.len() {
+        let mut changed = Vec::new();
+        let aligned = now
+            .iter()
+            .zip(was.iter())
+            .all(|((id, tab), (was_id, before))| {
+                if id != was_id {
+                    return false;
+                }
+                if !Arc::ptr_eq(tab, before) {
+                    changed.push(id.clone());
+                }
+                true
+            });
+        if aligned {
+            return changed;
+        }
+    }
+    let mut changed: Vec<TabId> = now
+        .iter()
+        .filter(|(id, tab)| was.get(*id).is_none_or(|before| !Arc::ptr_eq(tab, before)))
+        .map(|(id, _)| id.clone())
+        .collect();
+    changed.extend(was.keys().filter(|id| !now.contains_key(*id)).cloned());
+    changed
+}
+
 pub fn section_rank(tab: &Tab, pinned_members: &HashSet<TabId>) -> u8 {
     match &tab.pin {
         Some(TabPin::Tile { .. }) => 0,
