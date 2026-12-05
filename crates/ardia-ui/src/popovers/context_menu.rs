@@ -1191,6 +1191,10 @@ fn hovers_and_moves(
         })
 }
 
+fn settled_scroll(offset: f32, max: f32) -> f32 {
+    offset.clamp(-max.max(0.0), 0.0)
+}
+
 fn scrolled_offsets(offsets: &[f32], parent_scrolls: &[f32]) -> Vec<f32> {
     offsets
         .iter()
@@ -1535,7 +1539,12 @@ impl RenderOnce for MenuList {
             .read(cx)
             .scrolls
             .iter()
-            .map(|(_, scroll)| f32::from(scroll.offset().y) / scale)
+            .map(|(_, scroll)| {
+                settled_scroll(
+                    f32::from(scroll.offset().y),
+                    f32::from(scroll.max_offset().y),
+                ) / scale
+            })
             .collect();
         let offsets = below_back_rows(
             &scrolled_offsets(
@@ -2334,6 +2343,18 @@ mod key_tests {
             vec![180.0, 30.0]
         );
         assert_eq!(scrolled_offsets(&[300.0], &[]), vec![300.0]);
+        assert_eq!(
+            settled_scroll(-500.0, 120.0),
+            -120.0,
+            "a wheel past the end of the parent moves its submenu no further than the parent scrolls"
+        );
+        assert_eq!(settled_scroll(40.0, 120.0), 0.0, "nor past its top");
+        assert_eq!(settled_scroll(-60.0, 120.0), -60.0);
+        assert_eq!(
+            settled_scroll(-60.0, 0.0),
+            0.0,
+            "a parent that cannot scroll never moves it"
+        );
     }
 
     #[test]

@@ -1169,6 +1169,13 @@ impl LittleArdiaWindowView {
             &p,
             ardia_state::shortcuts::Platform::current(),
             window.is_maximized(),
+            {
+                let host = Arc::clone(&self.host);
+                let window_id = self.window_id.clone();
+                std::rc::Rc::new(move |_: &mut Window, _: &mut App| {
+                    host.request_window_close(window_id.clone())
+                })
+            },
         ));
         let page_slots = PageSlots::collect(&self.host, &self.window_id, window, cx);
         let content = match &active {

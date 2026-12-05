@@ -416,3 +416,38 @@ fn assistive_tech_closes_the_window_with_its_close_caption_button(cx: &mut TestA
         "pressing Close the way a screen reader does closes the window: {calls:?}"
     );
 }
+
+#[gpui::test]
+#[cfg(target_os = "windows")]
+fn assistive_tech_close_on_little_ardia_asks_before_the_window_goes(cx: &mut TestAppContext) {
+    cx.update(bind_global_keybindings);
+    let host = MockUiHost::fresh();
+    let id = host
+        .open_window(WindowKind::LittleArdia, Some("https://news.example/story"))
+        .expect("a little window");
+    let shared: Arc<dyn UiHost> = host.clone();
+    let handle = cx
+        .update(|cx| {
+            crate::open_little_ardia_window(
+                shared,
+                crate::OpenWindowTarget {
+                    window_id: id.clone(),
+                    ..crate::OpenWindowTarget::default()
+                },
+                cx,
+            )
+        })
+        .expect("little ardia opens");
+    cx.run_until_parked();
+    let tree = spoken(cx, handle);
+    let close = find(&tree, Role::Button, "Close").node;
+    host.take_calls();
+    press(cx, handle, close);
+    let calls = host.take_calls();
+    assert!(
+        calls.iter().any(
+            |call| matches!(call, crate::mock::HostCall::CloseWindow(window) if window == &id)
+        ),
+        "Close asks the host, which can hold the window while a page asks to leave: {calls:?}"
+    );
+}

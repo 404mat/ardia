@@ -43955,7 +43955,7 @@ index 0000000000000000000000000000000000000000..3394d0d12fe3da61f3503d56794a065f
 +    }
 +}
 diff --git a/third_party/gpui/gpui_linux/src/linux/x11/window.rs b/third_party/gpui/gpui_linux/src/linux/x11/window.rs
-index fc280b8057d8fff05d43f72daa82f0d549096f89..047c52e836f4e66e426d7c3e4a14e42c3f95836d 100644
+index fc280b8057d8fff05d43f72daa82f0d549096f89..0302b9fbfc4b5c1470c8ff13a6a6667cdb704fb7 100644
 --- a/third_party/gpui/gpui_linux/src/linux/x11/window.rs
 +++ b/third_party/gpui/gpui_linux/src/linux/x11/window.rs
 @@ -318,6 +318,7 @@ pub(crate) struct X11WindowStatePtr {
@@ -43974,7 +43974,7 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..047c52e836f4e66e426d7c3e4a14e42c
          let mut state = self.0.state.borrow_mut();
  
          if let Some(parent) = state.parent.as_ref() {
-@@ -916,12 +918,21 @@ impl Drop for X11Window {
+@@ -916,12 +918,20 @@ impl Drop for X11Window {
      }
  }
  
@@ -43982,14 +43982,13 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..047c52e836f4e66e426d7c3e4a14e42c
  enum WmHintPropertyState {
 -    // Remove = 0,
 -    // Add = 1,
-+    Remove = 0,
 +    Add = 1,
      Toggle = 2,
  }
  
 +fn zoom_hint(maximized_vertical: bool, maximized_horizontal: bool) -> WmHintPropertyState {
-+    if maximized_vertical && maximized_horizontal {
-+        WmHintPropertyState::Remove
++    if maximized_vertical == maximized_horizontal {
++        WmHintPropertyState::Toggle
 +    } else {
 +        WmHintPropertyState::Add
 +    }
@@ -43998,7 +43997,7 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..047c52e836f4e66e426d7c3e4a14e42c
  impl X11Window {
      pub fn new(
          handle: AnyWindowHandle,
-@@ -963,6 +974,7 @@ impl X11Window {
+@@ -963,6 +973,7 @@ impl X11Window {
              callbacks: Rc::new(RefCell::new(Callbacks::default())),
              xcb: xcb.clone(),
              x_window,
@@ -44006,7 +44005,7 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..047c52e836f4e66e426d7c3e4a14e42c
          };
  
          let state = ptr.state.borrow_mut();
-@@ -1418,6 +1430,43 @@ impl X11WindowStatePtr {
+@@ -1418,6 +1429,43 @@ impl X11WindowStatePtr {
      }
  }
  
@@ -44050,7 +44049,7 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..047c52e836f4e66e426d7c3e4a14e42c
  impl PlatformWindow for X11Window {
      fn bounds(&self) -> Bounds<Pixels> {
          self.0.state.borrow().bounds
-@@ -1702,11 +1751,17 @@ impl PlatformWindow for X11Window {
+@@ -1702,11 +1750,17 @@ impl PlatformWindow for X11Window {
          .log_err();
      }
  
@@ -44069,7 +44068,7 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..047c52e836f4e66e426d7c3e4a14e42c
              state.atoms._NET_WM_STATE_MAXIMIZED_VERT,
              state.atoms._NET_WM_STATE_MAXIMIZED_HORZ,
          )
-@@ -1779,38 +1834,33 @@ impl PlatformWindow for X11Window {
+@@ -1779,38 +1833,33 @@ impl PlatformWindow for X11Window {
          self.0.callbacks.borrow_mut().button_layout_changed = Some(callback);
      }
  
@@ -44131,7 +44130,7 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..047c52e836f4e66e426d7c3e4a14e42c
      }
  
      fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
-@@ -2096,3 +2146,20 @@ impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
+@@ -2096,3 +2145,24 @@ impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
          (self.callback)();
      }
  }
@@ -44141,9 +44140,13 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..047c52e836f4e66e426d7c3e4a14e42c
 +    use super::*;
 +
 +    #[test]
-+    fn zoom_maximizes_both_axes_unless_both_are_already_maximized() {
-+        assert_eq!(zoom_hint(true, true), WmHintPropertyState::Remove);
-+        assert_eq!(zoom_hint(false, false), WmHintPropertyState::Add);
++    fn zoom_toggles_when_both_axes_agree_and_fills_a_half_maximized_window() {
++        assert_eq!(zoom_hint(true, true), WmHintPropertyState::Toggle);
++        assert_eq!(
++            zoom_hint(false, false),
++            WmHintPropertyState::Toggle,
++            "a second zoom before the state arrives still flips back server side"
++        );
 +        assert_eq!(
 +            zoom_hint(true, false),
 +            WmHintPropertyState::Add,
@@ -79200,7 +79203,7 @@ index e849773b1095d1f997058c473fe5587aa7ff3887..c01e22e5551445e74b7f962eb2902201
 +    return float4(0., 0., 0., input.opacity);
 +}
 diff --git a/third_party/gpui/gpui_windows/src/window.rs b/third_party/gpui/gpui_windows/src/window.rs
-index 34181383bc3016ccfb3c05441581c12fcb00f7a7..832668e177a085e212ee6ba59bc6c37b1ba35b6d 100644
+index 34181383bc3016ccfb3c05441581c12fcb00f7a7..d284bbb977d3e8b3d9eb7d264db6d0f6ebdcbacf 100644
 --- a/third_party/gpui/gpui_windows/src/window.rs
 +++ b/third_party/gpui/gpui_windows/src/window.rs
 @@ -109,6 +109,7 @@ pub(crate) struct WindowsWindowInner {
@@ -79238,7 +79241,7 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..832668e177a085e212ee6ba59bc6c37b
          unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
          // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
          // resulting visibility report has nothing to notify.
-@@ -622,15 +629,34 @@ impl Drop for WindowsWindow {
+@@ -622,15 +629,38 @@ impl Drop for WindowsWindow {
              .spawn(async move {
                  this.dialog_owner.when_idle().await;
                  let handle = this.hwnd;
@@ -79254,6 +79257,10 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..832668e177a085e212ee6ba59bc6c37b
      }
  }
  
++fn zoom_show_command(is_maximized: bool) -> SHOW_WINDOW_CMD {
++    if is_maximized { SW_NORMAL } else { SW_MAXIMIZE }
++}
++
 +fn window_move_command(is_movable: bool, is_fullscreen: bool) -> Option<u32> {
 +    (is_movable && !is_fullscreen).then_some(SC_MOVE | HTCAPTION)
 +}
@@ -79276,7 +79283,7 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..832668e177a085e212ee6ba59bc6c37b
  impl PlatformWindow for WindowsWindow {
      fn bounds(&self) -> Bounds<Pixels> {
          self.state.bounds()
-@@ -937,6 +963,11 @@ impl PlatformWindow for WindowsWindow {
+@@ -937,6 +967,11 @@ impl PlatformWindow for WindowsWindow {
                  // DWMSBT_TABBEDWINDOW => MicaAlt
                  dwm_set_window_composition_attribute(hwnd, 4);
              }
@@ -79288,7 +79295,18 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..832668e177a085e212ee6ba59bc6c37b
          }
      }
  
-@@ -955,6 +986,39 @@ impl PlatformWindow for WindowsWindow {
+@@ -947,7 +982,9 @@ impl PlatformWindow for WindowsWindow {
+     fn zoom(&self) {
+         unsafe {
+             if IsWindowVisible(self.0.hwnd).as_bool() {
+-                ShowWindowAsync(self.0.hwnd, SW_MAXIMIZE).ok().log_err();
++                ShowWindowAsync(self.0.hwnd, zoom_show_command(self.state.is_maximized()))
++                    .ok()
++                    .log_err();
+             } else if let Some(mut status) = self.state.initial_placement.take() {
+                 status.state = WindowOpenState::Maximized;
+                 self.state.initial_placement.set(Some(status));
+@@ -955,6 +992,39 @@ impl PlatformWindow for WindowsWindow {
          }
      }
  
@@ -79328,7 +79346,7 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..832668e177a085e212ee6ba59bc6c37b
      fn toggle_fullscreen(&self) {
          if unsafe { IsWindowVisible(self.0.hwnd).as_bool() } {
              self.0.toggle_fullscreen();
-@@ -1033,20 +1097,81 @@ impl PlatformWindow for WindowsWindow {
+@@ -1033,20 +1103,81 @@ impl PlatformWindow for WindowsWindow {
              .set(Some(callback));
      }
  
@@ -79416,7 +79434,7 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..832668e177a085e212ee6ba59bc6c37b
      }
  
      fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
-@@ -1601,27 +1726,24 @@ fn retrieve_window_placement(
+@@ -1601,27 +1732,24 @@ fn retrieve_window_placement(
      Ok(placement)
  }
  
@@ -79449,19 +79467,23 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..832668e177a085e212ee6ba59bc6c37b
      }
  }
  
-@@ -1705,9 +1827,10 @@ fn is_cloaked(hwnd: HWND) -> bool {
+@@ -1705,9 +1833,14 @@ fn is_cloaked(hwnd: HWND) -> bool {
  
  #[cfg(test)]
  mod tests {
 -    use super::ClickState;
-+    use super::{ClickState, titlebar_double_click_command, window_move_command};
++    use super::{
++        ClickState, titlebar_double_click_command, window_move_command, zoom_show_command,
++    };
      use gpui::{DevicePixels, MouseButton, point};
      use std::time::Duration;
-+    use windows::Win32::UI::WindowsAndMessaging::{HTCAPTION, SC_MAXIMIZE, SC_MOVE, SC_RESTORE};
++    use windows::Win32::UI::WindowsAndMessaging::{
++        HTCAPTION, SC_MAXIMIZE, SC_MOVE, SC_RESTORE, SW_MAXIMIZE, SW_NORMAL,
++    };
  
      #[test]
      fn test_double_click_interval() {
-@@ -1757,4 +1880,25 @@ mod tests {
+@@ -1757,4 +1890,31 @@ mod tests {
              1
          );
      }
@@ -79485,5 +79507,11 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..832668e177a085e212ee6ba59bc6c37b
 +        );
 +        assert_eq!(titlebar_double_click_command(false, false, false), None);
 +        assert_eq!(titlebar_double_click_command(true, true, false), None);
++    }
++
++    #[test]
++    fn zoom_restores_a_maximized_window_and_maximizes_any_other() {
++        assert_eq!(zoom_show_command(true), SW_NORMAL);
++        assert_eq!(zoom_show_command(false), SW_MAXIMIZE);
 +    }
  }

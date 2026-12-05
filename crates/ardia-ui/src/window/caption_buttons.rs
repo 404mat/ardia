@@ -196,6 +196,7 @@ pub fn caption_buttons(
     p: &Palette,
     platform: Platform,
     maximized: bool,
+    close: CloseWith,
 ) -> Vec<AnyElement> {
     captions(platform, maximized, false)
         .into_iter()
@@ -205,7 +206,7 @@ pub fn caption_buttons(
                 control,
                 control_center(first_light, index),
                 p,
-                removes_the_window(),
+                std::rc::Rc::clone(&close),
             )
         })
         .collect()

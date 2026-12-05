@@ -920,14 +920,13 @@ impl Drop for X11Window {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WmHintPropertyState {
-    Remove = 0,
     Add = 1,
     Toggle = 2,
 }
 
 fn zoom_hint(maximized_vertical: bool, maximized_horizontal: bool) -> WmHintPropertyState {
-    if maximized_vertical && maximized_horizontal {
-        WmHintPropertyState::Remove
+    if maximized_vertical == maximized_horizontal {
+        WmHintPropertyState::Toggle
     } else {
         WmHintPropertyState::Add
     }
@@ -2152,9 +2151,13 @@ mod zoom_tests {
     use super::*;
 
     #[test]
-    fn zoom_maximizes_both_axes_unless_both_are_already_maximized() {
-        assert_eq!(zoom_hint(true, true), WmHintPropertyState::Remove);
-        assert_eq!(zoom_hint(false, false), WmHintPropertyState::Add);
+    fn zoom_toggles_when_both_axes_agree_and_fills_a_half_maximized_window() {
+        assert_eq!(zoom_hint(true, true), WmHintPropertyState::Toggle);
+        assert_eq!(
+            zoom_hint(false, false),
+            WmHintPropertyState::Toggle,
+            "a second zoom before the state arrives still flips back server side"
+        );
         assert_eq!(
             zoom_hint(true, false),
             WmHintPropertyState::Add,

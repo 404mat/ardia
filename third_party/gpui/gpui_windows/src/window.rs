@@ -638,6 +638,10 @@ impl Drop for WindowsWindow {
     }
 }
 
+fn zoom_show_command(is_maximized: bool) -> SHOW_WINDOW_CMD {
+    if is_maximized { SW_NORMAL } else { SW_MAXIMIZE }
+}
+
 fn window_move_command(is_movable: bool, is_fullscreen: bool) -> Option<u32> {
     (is_movable && !is_fullscreen).then_some(SC_MOVE | HTCAPTION)
 }
@@ -978,7 +982,9 @@ impl PlatformWindow for WindowsWindow {
     fn zoom(&self) {
         unsafe {
             if IsWindowVisible(self.0.hwnd).as_bool() {
-                ShowWindowAsync(self.0.hwnd, SW_MAXIMIZE).ok().log_err();
+                ShowWindowAsync(self.0.hwnd, zoom_show_command(self.state.is_maximized()))
+                    .ok()
+                    .log_err();
             } else if let Some(mut status) = self.state.initial_placement.take() {
                 status.state = WindowOpenState::Maximized;
                 self.state.initial_placement.set(Some(status));
@@ -1827,10 +1833,14 @@ fn is_cloaked(hwnd: HWND) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{ClickState, titlebar_double_click_command, window_move_command};
+    use super::{
+        ClickState, titlebar_double_click_command, window_move_command, zoom_show_command,
+    };
     use gpui::{DevicePixels, MouseButton, point};
     use std::time::Duration;
-    use windows::Win32::UI::WindowsAndMessaging::{HTCAPTION, SC_MAXIMIZE, SC_MOVE, SC_RESTORE};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        HTCAPTION, SC_MAXIMIZE, SC_MOVE, SC_RESTORE, SW_MAXIMIZE, SW_NORMAL,
+    };
 
     #[test]
     fn test_double_click_interval() {
@@ -1900,5 +1910,11 @@ mod tests {
         );
         assert_eq!(titlebar_double_click_command(false, false, false), None);
         assert_eq!(titlebar_double_click_command(true, true, false), None);
+    }
+
+    #[test]
+    fn zoom_restores_a_maximized_window_and_maximizes_any_other() {
+        assert_eq!(zoom_show_command(true), SW_NORMAL);
+        assert_eq!(zoom_show_command(false), SW_MAXIMIZE);
     }
 }
