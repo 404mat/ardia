@@ -1184,18 +1184,11 @@ fn folder_in_the_way() -> tempfile::TempDir {
 fn a_folder_in_the_way_is_never_moved_where_it_couldnt_be_moved_back_without_replacing() {
     let (engine, _) = three_documents();
     let data = folder_in_the_way();
-    let before = snapshot_outside_staging(data.path());
+    let before = snapshot(data.path());
     let result = at::without_exclusive_rename(|| import(engine.path(), data.path(), 98));
     assert!(matches!(result, Err(Failure::Untouched(_))), "{result:?}");
-    assert_eq!(snapshot_outside_staging(data.path()), before);
+    assert_eq!(snapshot(data.path()), before);
     assert!(!data.path().join(JOURNAL_FILE).exists());
-}
-
-fn snapshot_outside_staging(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
-    snapshot(dir)
-        .into_iter()
-        .filter(|(name, _)| !name.starts_with(STAGING_PREFIX))
-        .collect()
 }
 
 #[test]

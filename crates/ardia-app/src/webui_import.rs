@@ -467,6 +467,7 @@ mod imp {
     pub const HOLDING_PREFIX: &str = ".holding-";
     pub const CHECKING_PREFIX: &str = ".checking-";
     const RETIRING_PREFIX: &str = ".retiring-";
+    const PROBING_PREFIX: &str = ".linux-webui-import-probe-";
     pub const STAMPED_SESSION: &str = "session.json.stamped";
 
     #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -679,6 +680,22 @@ mod imp {
         parent.mkdir(&name)?;
         let private = parent.child(&name)?;
         Ok((name, private))
+    }
+
+    fn exclusive_moves_work(data: &Dir) -> std::io::Result<bool> {
+        let (probe_name, probe) = private_dir(data, PROBING_PREFIX)?;
+        let worked = probe
+            .create("before")
+            .and_then(|_| probe.rename_new("before", &probe, "after"));
+        let cleared = quietly(probe.remove_file("before"))
+            .and_then(|()| quietly(probe.remove_file("after")))
+            .and_then(|()| data.remove_dir(&probe_name));
+        let outcome = match worked {
+            Ok(()) => Ok(true),
+            Err(problem) if Dir::unsupported_move(&problem) => Ok(false),
+            Err(problem) => Err(problem),
+        };
+        cleared.and(outcome)
     }
 
     fn retire_dir(parent: &Dir, name: &str, opened: &Dir) -> std::io::Result<()> {
@@ -1423,6 +1440,11 @@ mod imp {
             return Ok(Imported::NothingToImport);
         }
         let names = listing(&source).map_err(untouched)?;
+        if !exclusive_moves_work(data).map_err(untouched)? {
+            return Err(Failure::Untouched(invalid(
+                "this filesystem can't move a file without risking replacing one already at its name, so nothing is carried over",
+            )));
+        }
         let staging_name = format!("{STAGING_PREFIX}{stamp}");
         let staging = data
             .mkdir(&staging_name)
