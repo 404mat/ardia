@@ -2,9 +2,9 @@ use ardia_import_core::{
     Limits, ProfileFile, chromium_bookmarks_with, from_webkit, netscape_bookmarks_with,
 };
 use ardia_shell_migration::credentials::{
-    account_in, chunk_count, chunk_shaped, chunk_target, generation_of,
+    Assembled, CHUNK_BYTES, account_in, assemble, chunk_count, chunk_shaped, generation_of,
+    rnw_layout,
 };
-use ardia_shell_migration::{Layout, migrate};
 use ardia_sync_core::phrase::{ENTROPY_BYTES, entropy, phrase, words};
 use ardia_sync_core::vault::{Name, classify, file_name};
 use ardia_sync_core::{SyncKeys, base32_encode, is_tag};
@@ -152,17 +152,38 @@ proptest! {
 
     #[test]
     fn shell_migration_credential_chunk_naming_and_generation_roundtrip(
-        base in "[a-zA-Z0-9._-]{1,20}",
-        generation in 0usize..20,
-        index in 0usize..16,
+        account in "[a-zA-Z0-9._-]{1,20}",
+        generation in 0usize..=2,
+        extra_chunks in 0usize..4,
+        tail_len in 1usize..64,
+        fill in any::<u8>(),
     ) {
-        let target = chunk_target(&base, generation, index);
-        prop_assert!(chunk_shaped(&target));
-        let prefix = format!("{base}:");
-        let _ = account_in(&prefix, &target);
-        let _ = generation_of(Some(&format!("gen={generation};chunks={index}")));
-        let _ = chunk_count(Some(&format!("gen={generation};chunks={index}")));
-        let _ = std::mem::size_of::<Layout>();
-        let _ = migrate as fn(_, _, _, _) -> _;
+        let prefix = "Ardia:";
+        let total_len = extra_chunks * CHUNK_BYTES + tail_len;
+        let secret: Vec<u8> = (0..total_len)
+            .map(|i| fill.wrapping_add((i % 251) as u8))
+            .collect();
+        let expected_chunks = extra_chunks + 1;
+        let stored = rnw_layout(prefix, &account, &secret, generation);
+        prop_assert_eq!(stored.len(), expected_chunks);
+        let base = stored.last().unwrap();
+        prop_assert_eq!(account_in(prefix, &base.target), Some(account.as_str()));
+        prop_assert_eq!(generation_of(base.comment.as_deref()), generation);
+        prop_assert_eq!(chunk_count(base.comment.as_deref()), expected_chunks);
+        for chunk in &stored[..stored.len() - 1] {
+            prop_assert!(chunk_shaped(&chunk.target));
+        }
+        let recovered = assemble(prefix, stored);
+        prop_assert_eq!(recovered.len(), 1);
+        match &recovered[0] {
+            Assembled::Secret {
+                account: got_account,
+                secret: got_secret,
+            } => {
+                prop_assert_eq!(got_account.as_str(), account.as_str());
+                prop_assert_eq!(got_secret.as_slice(), secret.as_slice());
+            }
+            _ => prop_assert!(false, "expected assembled secret"),
+        }
     }
 }

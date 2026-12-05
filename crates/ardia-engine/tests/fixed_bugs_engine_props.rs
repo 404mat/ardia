@@ -1,7 +1,7 @@
 use ardia_engine::events::{EngineEvent, EventBus};
 use ardia_engine::launch::{
     ENERGY_SAVER_KEEPS_FULL_FRAME_RATE, LaunchOptions, drop_malformed_enables, instance_flag,
-    is_auto_accept_switch, merge_feature_lists,
+    is_auto_accept_switch, merge_feature_lists, well_formed_enable_entry,
 };
 use ardia_engine::types::{DownloadEvent, DownloadItem, EngineTabId, EngineWindowId};
 use proptest::prelude::*;
@@ -61,19 +61,43 @@ proptest! {
 
     #[test]
     fn feature_list_merging_and_malformed_enables_filter_never_emit_empty_or_invalid_entries(
-        features in proptest::collection::vec("[A-Za-z0-9:./,_-]{0,20}", 0..10),
+        features in proptest::collection::vec(
+            prop_oneof![
+                2 => "[A-Za-z0-9:./,_-]{0,20}",
+                1 => Just("A:b:c".to_owned()),
+                1 => Just("A<S<T".to_owned()),
+                1 => Just("A.B.C".to_owned()),
+                1 => Just(":p/v".to_owned()),
+                1 => Just("Café".to_owned()),
+                1 => Just("GoodFeature".to_owned()),
+                1 => Just("GoodFeature<Study.Group:k/v".to_owned()),
+            ],
+            1..10,
+        ),
     ) {
-        let args: Vec<String> = features
+        let mut args: Vec<String> = features
             .iter()
             .map(|f| format!("--enable-features={f}"))
             .collect();
+        args.push("--enable-features=AlwaysValid,Bad:one:two".into());
         let cleaned = drop_malformed_enables(args);
         let merged = merge_feature_lists(&cleaned);
-        let enable_count = merged
+        let enable_flags: Vec<&str> = merged
             .iter()
-            .filter(|a| a.starts_with("--enable-features="))
-            .count();
-        prop_assert!(enable_count <= 1, "multiple --enable-features flags after merge: {merged:?}");
+            .filter_map(|a| a.strip_prefix("--enable-features="))
+            .collect();
+        prop_assert_eq!(enable_flags.len(), 1, "expected one --enable-features flag: {:?}", merged);
+        let entries: Vec<&str> = enable_flags[0].split(',').collect();
+        prop_assert!(entries.contains(&"AlwaysValid"));
+        prop_assert!(!entries.contains(&"Bad:one:two"));
+        for entry in entries {
+            prop_assert!(!entry.is_empty(), "empty feature entry in {:?}", enable_flags);
+            prop_assert!(
+                well_formed_enable_entry(entry),
+                "malformed feature entry survived: {:?}",
+                entry
+            );
+        }
     }
 
     #[test]

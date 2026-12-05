@@ -814,8 +814,24 @@ proptest! {
             list.upsert(dl);
         }
         let saved = list.saved();
+        for pair in list.items().windows(2) {
+            prop_assert!(
+                pair[0].start_time >= pair[1].start_time,
+                "live download list not newest-first: {:?} < {:?}",
+                pair[0].start_time,
+                pair[1].start_time
+            );
+        }
         let reloaded_list = DownloadList::from_saved(saved);
         prop_assert_eq!(reloaded_list.len(), starts.len());
+        for pair in reloaded_list.items().windows(2) {
+            prop_assert!(
+                pair[0].start_time >= pair[1].start_time,
+                "reloaded download list not newest-first: {:?} < {:?}",
+                pair[0].start_time,
+                pair[1].start_time
+            );
+        }
         for item in reloaded_list.items() {
             prop_assert_ne!(item.state, DownloadState::Downloading);
         }
