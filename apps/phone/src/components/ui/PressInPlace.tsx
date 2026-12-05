@@ -92,13 +92,16 @@ export function PressInPlace({ label, hint, value, longPressLabel, actions, onPr
   if (keyboardFocused && !tracksRoundFocus) setKeyboardFocused(false);
   const { held, touch } = usePressTouch(`pressInPlace:${label}`, disabled, reduceMotion);
   const dimsButton = dims === "button";
+  const callerTransform = StyleSheet.flatten(style)?.transform;
   const rowLook = useAnimatedStyle(() => (dimsButton && kind === "row" ? { backgroundColor: !disabled && held.value > 0 ? rowPressed : ink.clear } : {}), [disabled, dimsButton, kind, rowPressed]);
   const buttonLook = useAnimatedStyle(() => {
     if (kind === "row") return {};
     const down = disabled ? 0 : held.value;
-    if (!dimsButton) return { transform: [{ scale: pressedScale("glyph", down, reduceMotion) }] };
-    return { opacity: pressedOpacity(kind, down), transform: [{ scale: pressedScale(kind, down, reduceMotion) }] };
-  }, [disabled, dimsButton, kind, reduceMotion]);
+    const scale = pressedScale(dimsButton ? kind : "glyph", down, reduceMotion);
+    const transform = Array.isArray(callerTransform) ? [...callerTransform, { scale }] : [{ scale }];
+    if (!dimsButton) return { transform };
+    return { opacity: pressedOpacity(kind, down), transform };
+  }, [disabled, dimsButton, kind, reduceMotion, callerTransform]);
   const exposed = actions
     ? screenReaderActions([{ name: "activate", run: onPress }, ...(onLongPress ? [{ name: "longpress", label: longPressLabel, run: onLongPress }] : []), ...actions])
     : {};

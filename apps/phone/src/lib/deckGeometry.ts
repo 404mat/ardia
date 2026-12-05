@@ -347,6 +347,11 @@ export function deckCloseReveal(available: number): number {
   return Math.min(Math.max((available - DECK_HEADER.closeShownFrom) / DECK_HEADER.iconFade + 1, 0), 1);
 }
 
+export function deckCloseReserve(available: number): number {
+  "worklet";
+  return (DECK_HEADER.closeSize + DECK_HEADER.closeGap) * deckCloseReveal(available);
+}
+
 export function deckCloseCenter(g: DeckGeometry, relative: number, isLast: boolean, headerGap: number, headerHeight: number): { x: number; y: number; available: number } {
   "worklet";
   const scale = deckPileScale(g, relative);
@@ -365,13 +370,27 @@ export function deckCloseHit(g: DeckGeometry, relative: number, isLast: boolean,
   "worklet";
   const close = deckCloseCenter(g, relative, isLast, headerGap, headerHeight);
   const half = DECK_HEADER.closeHit / 2;
-  return close.available >= DECK_HEADER.closeShownFrom && Math.abs(x - close.x) <= half && Math.abs(y - close.y) <= half;
+  return deckCloseReveal(close.available) > 0 && Math.abs(x - close.x) <= half && Math.abs(y - close.y) <= half;
 }
 
-export function deckCloseAt(g: DeckGeometry, count: number, scroll: number, headerGap: number, headerHeight: number, x: number, y: number): number {
+export function deckCloseAt(
+  g: DeckGeometry,
+  count: number,
+  ids: readonly string[],
+  from: DeckSlots,
+  shift: number,
+  gap: number,
+  scroll: number,
+  headerGap: number,
+  headerHeight: number,
+  x: number,
+  y: number,
+): number {
   "worklet";
   for (let index = count - 1; index >= 0; index--) {
-    if (deckCloseHit(g, index - scroll, index === count - 1, headerGap, headerHeight, x, y)) return index;
+    const id = ids[index];
+    const relative = (id !== undefined ? deckSlot(id, index, from, shift, gap) : index) - scroll;
+    if (deckCloseHit(g, relative, index === count - 1, headerGap, headerHeight, x, y)) return index;
   }
   return -1;
 }

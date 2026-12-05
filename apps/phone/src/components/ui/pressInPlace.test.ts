@@ -135,6 +135,7 @@ function createReactNativeStub(os: "android" | "ios") {
   const View = Symbol("View");
   const StyleSheet = {
     create: <T extends Record<string, unknown>>(styles: T): T => styles,
+    flatten: flattenStyle,
     absoluteFill: ABSOLUTE_FILL,
     hairlineWidth: 0.5,
   };
@@ -719,4 +720,18 @@ test("all glass bar button consumers wire round={true} to PressInPlace and activ
     assert.deepEqual(findElements(blurred, (el) => el.props.testID === "pressInPlaceRoundFocus"), [], `${consumer.name} clears overlay on blur`);
   }
   assert.equal(pageMenuOpens.count, 1);
+});
+
+test("PressInPlace composes caller transforms with press scale instead of replacing them", () => {
+  const harness = createPressInPlaceHarness("ios");
+  const tree = harness.runtime.render(harness.PressInPlace, {
+    label: "Back",
+    onPress: () => undefined,
+    style: [{ opacity: 0.9 }, { transform: [{ translateX: 12 }, { rotate: "90deg" }] }],
+    children: "icon",
+  });
+  const face = findElements(tree, (el) => el.props.testID === "pressInPlaceFace")[0];
+  assert.ok(face, "renders pressInPlaceFace");
+  const flat = flattenStyle(face.props.style);
+  assert.deepEqual(flat.transform, [{ translateX: 12 }, { rotate: "90deg" }, { scale: 1 }]);
 });

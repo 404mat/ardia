@@ -319,7 +319,7 @@ export function FloatingBar({ tab, preview = null, standsIn = false, privateLook
         <Animated.View testID="floatingBarAddressStack" collapsable={false} style={[styles.addressStack, landedHere, previewHides]} pointerEvents="box-none">
           <AddressMenuTrigger tab={tab} onMore={() => openPageMenuFrom(() => menuButton.current, onMore)} style={styles.addressStack}>
             {({ onLongPress, screenReaderActions }) => (
-              <AddressFace address={address} testIDPrefix="floatingBar" style={styles.addressHit} onPress={onAddress} onLongPress={onLongPress} onPressIn={haptics.barPress} actions={screenReaderActions} pressRef={addressButton} spoken={SPEAKS_LANDED_ADDRESS && tabSwitchCuts() ? spoken : undefined} />
+              <AddressFace address={address} testIDPrefix="floatingBar" style={styles.addressHit} onPress={onAddress} onLongPress={onLongPress} onPressIn={haptics.barPress} actions={screenReaderActions} hasMenu pressRef={addressButton} spoken={SPEAKS_LANDED_ADDRESS && tabSwitchCuts() ? spoken : undefined} />
             )}
           </AddressMenuTrigger>
         </Animated.View>

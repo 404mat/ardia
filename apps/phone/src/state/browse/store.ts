@@ -66,7 +66,7 @@ import { noteViewMoved, noteWarmPicture } from "../tabs/warmPictures";
 import { deckOrder, findTab, isPrivateOnScreen, isPrivateTab, selectedTab, tabBefore } from "../tabs/tabsState";
 import { setHidesFromRecents } from "../../platform/links";
 import { copyText, pasteForGo } from "../../platform/system";
-import { pasteTap } from "../search/pasteRow";
+import { canCompleteCurrentTabPaste, pasteTap } from "../search/pasteRow";
 import { anyPicturePainted, noteSnapshotPageTop, noteSnapshotShown, pictureKey, picturePainted } from "../../lib/shownSnapshots";
 import { DECK_PULL } from "../../lib/deckPull";
 import { tabWords } from "../../lib/sharedWords";
@@ -253,6 +253,7 @@ export function pasteAndGoCurrentTab() {
     const target = enterTarget(tap.go);
     if (!target) return;
     const current = tab ? findTab(currentTabs(), tab.id) : null;
+    if (!canCompleteCurrentTabPaste(tab, current, startedIncognito, useTabs.getState().incognito)) return;
     const handle = current ? pageHandle(current.id) : null;
     if (handle) {
       if (target.origin === "search" && !current!.isPrivate) countUsage("searches");

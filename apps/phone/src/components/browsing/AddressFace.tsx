@@ -17,6 +17,7 @@ type Props = {
   onLongPress?: (event?: GestureResponderEvent) => void;
   onPressIn?: () => void;
   actions?: { name: string; label: string; run: () => void }[];
+  hasMenu?: boolean;
   pressRef?: Ref<ViewInstance>;
 };
 
@@ -30,12 +31,12 @@ function PressableWithPressStyle({ pressStyle, style: _animatedStyle, ...rest }:
 
 const AnimatedPressable = Animated.createAnimatedComponent(PressableWithPressStyle);
 
-export function AddressFace({ address, testIDPrefix, style, onPress, onLongPress, onPressIn, actions, pressRef, spoken }: Props & { spoken?: SpokenValue }) {
+export function AddressFace({ address, testIDPrefix, style, onPress, onLongPress, onPressIn, actions, hasMenu = false, pressRef, spoken }: Props & { spoken?: SpokenValue }) {
   const ink = useSurfaceInk().chrome;
   const pressStyle = usePressStyle("text", { style });
   const busy = usePageBusy(address?.tabId ?? null);
   const exposed = actions && actions.length > 0 ? screenReaderActions([{ name: "activate", run: onPress }, ...actions]) : {};
-  const hint = "Opens search with this page’s address. Touch and hold for link options.";
+  const hint = hasMenu ? "Opens search with this page’s address. Touch and hold for link options." : "Opens search with this page’s address.";
   const glyphs = <AddressGlyphs address={address} ink={ink} testIDPrefix={testIDPrefix} />;
   if (spoken)
     return (
