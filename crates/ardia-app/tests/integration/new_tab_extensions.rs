@@ -623,8 +623,13 @@ fn an_extension_override_reached_through_history_shows_the_extensions_page() {
         url: "https://a.example/".into(),
     });
     h.pump_until(|h| h.url(&tab) == "https://a.example/");
+    h.engine.emit(EngineEvent::TitleChanged {
+        tab: engine_tab,
+        title: "A".into(),
+    });
+    h.pump_until(|h| h.live(&tab).title == "A");
     h.engine
-        .set_page(engine_tab, "chrome://newtab/", false)
+        .set_page(engine_tab, "chrome://newtab/", true)
         .expect("page");
     h.engine.emit(EngineEvent::UrlChanged {
         tab: engine_tab,
@@ -632,6 +637,9 @@ fn an_extension_override_reached_through_history_shows_the_extensions_page() {
     });
     h.pump_until(|h| h.url(&tab) != "https://a.example/");
     assert_eq!(h.url(&tab), dial_page());
+    let shown = h.live(&tab);
+    assert_eq!(shown.title, SPEED_DIAL, "the extension page's own title");
+    assert!(shown.live.loading, "the engine's loading state");
 }
 
 #[test]
@@ -860,4 +868,37 @@ fn a_late_extension_list_reaches_a_new_tab_shown_at_ardias_address() {
     h.settle();
     h.arrive(true, true);
     h.pump_until(|h| h.url(&tab) == dial_page());
+}
+
+#[test]
+fn leaving_chromiums_new_tab_page_keeps_the_same_batchs_history_flags() {
+    let h = Harness::new();
+    h.list(false, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("https://a.example/");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", false)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.pump_until(|h| h.url(&tab) == ardia_state::tabs::NEW_TAB_ADDRESS);
+    h.settle();
+    assert!(!h.live(&tab).live.can_go_back);
+    h.engine
+        .set_page(engine_tab, "https://b.example/", false)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "https://b.example/".into(),
+    });
+    h.engine.emit(EngineEvent::NavigationStateChanged {
+        tab: engine_tab,
+        can_go_back: true,
+        can_go_forward: false,
+    });
+    h.settle();
+    assert_eq!(h.url(&tab), "https://b.example/");
+    assert!(h.live(&tab).live.can_go_back, "the same batch's flags land");
 }

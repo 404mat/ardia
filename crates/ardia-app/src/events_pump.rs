@@ -490,11 +490,13 @@ impl AppCoordinator {
                 }
                 true
             }
-            EngineEvent::UrlChanged { .. } => {
-                if on_new_tab {
-                    self.bridge.lock().engine_new_tabs.remove(&tab);
+            EngineEvent::UrlChanged { .. } if on_new_tab => {
+                if let Some((listed, update)) = self.page_update_for(event, batch) {
+                    batch.add(listed, update);
                 }
-                false
+                self.flush_pages(batch);
+                self.bridge.lock().engine_new_tabs.remove(&tab);
+                true
             }
             EngineEvent::ShownTitleChanged { url, .. } => {
                 on_new_tab || ardia_state::tabs::is_new_tab_address(url)
@@ -522,6 +524,8 @@ impl AppCoordinator {
                 tab: tab.clone(),
                 update: PageUpdate {
                     url: Some(info.committed_url.clone()),
+                    title: (!info.title.is_empty()).then(|| info.title.clone()),
+                    loading: Some(info.loading),
                     can_go_back: Some(info.can_go_back),
                     can_go_forward: Some(info.can_go_forward),
                     ..PageUpdate::default()
