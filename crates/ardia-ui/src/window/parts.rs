@@ -164,6 +164,10 @@ pub(crate) fn drew_a_hole(part: EntityId) -> bool {
     take_holed_part(part)
 }
 
+pub(crate) fn reuses_cache(reshaped: bool, live: bool, was_live: bool, holed: bool) -> bool {
+    !reshaped && !live && !was_live && !holed
+}
+
 fn take_holed_part(part: EntityId) -> bool {
     HOLED_PARTS.with_borrow_mut(|holed| holed.remove(&part))
 }
@@ -401,7 +405,7 @@ impl Element for PartElement {
             let was_live = std::mem::replace(&mut part.live, live);
             let cached_size = part
                 .size
-                .filter(|_| !reshaped && !live && !was_live && !holed);
+                .filter(|_| reuses_cache(reshaped, live, was_live, holed));
             (cached_size, part.renders)
         });
         let mut element = match cached_size {

@@ -965,13 +965,15 @@ mod tests {
             !mock.measured_page_holes().is_empty(),
             "the deferred card cuts its hole"
         );
+        let pane_holed = crate::window::panes::drew_a_hole(pane);
         assert!(
-            crate::window::panes::drew_a_hole(pane),
-            "the pane the card was built in is drawn fresh next frame, though its hole was drawn in the deferred pass"
+            crate::window::panes::draws_fresh(false, false, pane_holed, false, false),
+            "the idle, unchanged pane the card was built in is drawn fresh next frame, though its hole was drawn in the deferred pass"
         );
+        let part_holed = crate::window::parts::drew_a_hole(part);
         assert!(
-            crate::window::parts::drew_a_hole(part),
-            "and so is the part"
+            !crate::window::parts::reuses_cache(false, false, false, part_holed),
+            "and the part it was built in is not reused from its cache"
         );
     }
 

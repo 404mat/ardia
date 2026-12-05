@@ -336,7 +336,13 @@ fn take_holed(pane: EntityId) -> bool {
     HOLED.with(|holed| holed.borrow_mut().remove(&pane))
 }
 
-fn draws_fresh(live: bool, stirred: bool, holed: bool, changed: bool, notified: bool) -> bool {
+pub(crate) fn draws_fresh(
+    live: bool,
+    stirred: bool,
+    holed: bool,
+    changed: bool,
+    notified: bool,
+) -> bool {
     live || stirred || holed || (changed && !notified)
 }
 
