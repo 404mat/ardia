@@ -483,9 +483,11 @@ mod imp {
         pub digests: std::collections::BTreeMap<String, String>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         pub kept: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub backups_identity: Option<(u64, u64)>,
     }
 
-    fn digest_of(dir: &Dir, name: &str) -> std::io::Result<String> {
+    fn digest_of(dir: &Dir, name: &str) -> std::io::Result<Option<String>> {
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
         let mut reader = dir.read_file(name)?.take(MAX_FILE + 1);
@@ -497,12 +499,12 @@ mod imp {
                 break;
             }
             total += read as u64;
+            if total > MAX_FILE {
+                return Ok(None);
+            }
             hasher.update(&buffer[..read]);
         }
-        if total > MAX_FILE {
-            return Err(invalid(format!("{name} is larger than an import carries")));
-        }
-        Ok(hex(&hasher.finalize()))
+        Ok(Some(hex(&hasher.finalize())))
     }
 
     fn hex(bytes: &[u8]) -> String {
@@ -630,6 +632,9 @@ mod imp {
         {
             return Some("files set aside that it didn't carry");
         }
+        if journal.backups_made != journal.backups_identity.is_some() {
+            return Some("a backup folder it made without knowing which");
+        }
         if !unique(&journal.kept)
             || !journal
                 .kept
@@ -658,7 +663,7 @@ mod imp {
         dir.kind(name).ok().flatten() == Some(Kind::File)
             && made.get(name).is_some_and(|(identity, digest)| {
                 dir.identity_of(name).ok().flatten() == Some(*identity)
-                    && digest_of(dir, name).is_ok_and(|found| &found == digest)
+                    && digest_of(dir, name).is_ok_and(|found| found.as_ref() == Some(digest))
             })
     }
 
@@ -687,9 +692,16 @@ mod imp {
         let worked = probe
             .create("before")
             .and_then(|_| probe.rename_new("before", &probe, "after"));
+        let identity = probe.identity()?;
         let cleared = quietly(probe.remove_file("before"))
             .and_then(|()| quietly(probe.remove_file("after")))
-            .and_then(|()| data.remove_dir(&probe_name));
+            .and_then(|()| match &worked {
+                Ok(()) => retire_dir(data, &probe_name, &probe),
+                Err(_) if data.identity_of(&probe_name)? == Some(identity) => {
+                    quietly(data.remove_dir(&probe_name))
+                }
+                Err(_) => Ok(()),
+            });
         let outcome = match worked {
             Ok(()) => Ok(true),
             Err(problem) if Dir::unsupported_move(&problem) => Ok(false),
@@ -698,8 +710,11 @@ mod imp {
         cleared.and(outcome)
     }
 
-    fn retire_dir(parent: &Dir, name: &str, opened: &Dir) -> std::io::Result<()> {
+    pub fn retire_dir(parent: &Dir, name: &str, opened: &Dir) -> std::io::Result<()> {
         const INSIDE: &str = "retired";
+        if !opened.names()?.is_empty() {
+            return Ok(());
+        }
         let identity = opened.identity()?;
         let (retiring_name, retiring) = private_dir(parent, RETIRING_PREFIX)?;
         let outcome = match parent.rename_new(name, &retiring, INSIDE) {
@@ -728,7 +743,7 @@ mod imp {
         let Some(digest) = journal.digests.get(name) else {
             return Ok(false);
         };
-        Ok(&digest_of(dir, name)? == digest)
+        Ok(digest_of(dir, name)?.as_ref() == Some(digest))
     }
 
     fn imported_copy(dir: &Dir, name: &str, journal: &Journal) -> bool {
@@ -1067,6 +1082,7 @@ mod imp {
             data.remove_file(&format!("{STAGING_PREFIX}marker")),
         );
         let mut held_back = Vec::new();
+        let mut restore_failed = false;
         let targets = journal.targets.clone();
         for name in &targets {
             if let Some((holding_name, private)) = &holding
@@ -1115,10 +1131,9 @@ mod imp {
                 && kept_names.contains(name)
                 && !journal.kept.contains(name)
             {
-                step(
-                    format!("putting {name} back"),
-                    aside.rename_new(name, data, name),
-                );
+                let put_back = aside.rename_new(name, data, name);
+                restore_failed |= put_back.is_err();
+                step(format!("putting {name} back"), put_back);
             }
         }
         if let (Some((holding_name, private)), Some(staging)) = (&holding, &staging)
@@ -1136,7 +1151,7 @@ mod imp {
             .iter()
             .chain(&journal.kept)
             .any(|name| journal.in_the_way.contains(name));
-        if !aside_kept {
+        if !aside_kept && !restore_failed {
             if let (Some(backups), Some(aside_name), Some(aside)) =
                 (&backups, journal.aside.as_deref(), &aside)
             {
@@ -1151,6 +1166,7 @@ mod imp {
             }
             if journal.backups_made
                 && let Some(backups) = &backups
+                && backups.identity().ok() == journal.backups_identity
             {
                 step(
                     format!("removing {}", crate::adopt::BACKUPS_DIR),
@@ -1247,7 +1263,8 @@ mod imp {
         made: &mut Made,
     ) -> std::io::Result<()> {
         use sha2::{Digest, Sha256};
-        let mut limited = source.read_file(name)?.take(MAX_FILE.min(*budget) + 1);
+        let cap = MAX_FILE.min(*budget);
+        let mut limited = source.read_file(name)?.take(cap + 1);
         let mut copy = staging.create(to)?;
         let identity = file_identity(&copy)?;
         let mut hasher = Sha256::new();
@@ -1257,18 +1274,22 @@ mod imp {
             loop {
                 let read = limited.read(&mut buffer)?;
                 if read == 0 {
-                    return Ok::<u64, std::io::Error>(copied);
+                    return Ok::<Option<u64>, std::io::Error>(Some(copied));
                 }
-                copy.write_all(&buffer[..read])?;
-                hasher.update(&buffer[..read]);
-                copied += read as u64;
+                let room = usize::try_from(cap - copied).unwrap_or(usize::MAX);
+                let kept = read.min(room);
+                copy.write_all(&buffer[..kept])?;
+                hasher.update(&buffer[..kept]);
+                copied += kept as u64;
+                if kept < read {
+                    return Ok(None);
+                }
             }
         })();
         made.insert(to.to_owned(), (identity, hex(&hasher.finalize())));
-        let copied = copied?;
-        if copied > MAX_FILE || copied > *budget {
+        let Some(copied) = copied? else {
             return Err(invalid(format!("{name} is larger than an import carries")));
-        }
+        };
         *budget -= copied;
         copy.flush()?;
         copy.sync_all()
@@ -1314,7 +1335,7 @@ mod imp {
     fn apply(
         data: &Dir,
         staging: &Dir,
-        journal: &Journal,
+        journal: &mut Journal,
         source: &Path,
         hook: Hook<'_>,
     ) -> std::io::Result<()> {
@@ -1323,11 +1344,19 @@ mod imp {
             *moves += 1;
             hook(*moves)
         };
-        if let Some(aside_name) = &journal.aside {
-            if journal.backups_made {
-                data.mkdir(crate::adopt::BACKUPS_DIR)?;
+        if let Some(aside_name) = journal.aside.clone() {
+            match data.mkdir(crate::adopt::BACKUPS_DIR) {
+                Ok(()) => {
+                    let made = data.child(crate::adopt::BACKUPS_DIR)?;
+                    journal.backups_made = true;
+                    journal.backups_identity = Some(made.identity()?);
+                    rewrite_journal(data, journal)?;
+                }
+                Err(problem) if problem.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(problem) => return Err(problem),
             }
             let backups = data.child(crate::adopt::BACKUPS_DIR)?;
+            let aside_name = aside_name.as_str();
             backups.mkdir(aside_name)?;
             let aside = backups.child(aside_name)?;
             for name in &journal.in_the_way {
@@ -1472,7 +1501,9 @@ mod imp {
             let mut digests = std::collections::BTreeMap::new();
             for name in &names {
                 let target = target_name(name);
-                digests.insert(target.to_owned(), digest_of(&staging, target)?);
+                let digest = digest_of(&staging, target)?
+                    .ok_or_else(|| invalid(format!("{target} is larger than an import carries")))?;
+                digests.insert(target.to_owned(), digest);
             }
             Ok::<std::collections::BTreeMap<String, String>, std::io::Error>(digests)
         })();
@@ -1499,18 +1530,14 @@ mod imp {
                 in_the_way.push(name.clone());
             }
         }
-        let backups_made = !in_the_way.is_empty()
-            && data
-                .kind(crate::adopt::BACKUPS_DIR)
-                .map_err(untouched)?
-                .is_none();
-        let journal = Journal {
+        let mut journal = Journal {
             kept: Vec::new(),
+            backups_identity: None,
             version: 1,
             stamp: stamp as u64,
             staging: staging_name.clone(),
             aside: (!in_the_way.is_empty()).then(|| format!("{KEPT_ASIDE_PREFIX}{stamp}")),
-            backups_made,
+            backups_made: false,
             targets: targets.clone(),
             in_the_way,
             digests,
@@ -1550,7 +1577,7 @@ mod imp {
             });
         }
         let source_path = engine_path.join(HOST_PROFILE).join(DOCUMENTS_DIR);
-        if let Err(problem) = apply(data, &staging, &journal, &source_path, hook) {
+        if let Err(problem) = apply(data, &staging, &mut journal, &source_path, hook) {
             if marker_stamp(data) == Some(journal.stamp) {
                 return Err(Failure::Stranded {
                     problem,

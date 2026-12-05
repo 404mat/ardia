@@ -522,6 +522,7 @@ fn journal_with(edit: impl FnOnce(&mut serde_json::Value)) -> String {
         "staging": format!("{STAGING_PREFIX}5"),
         "aside": format!("{KEPT_ASIDE_PREFIX}5"),
         "backupsMade": true,
+        "backupsIdentity": [1, 2],
         "targets": [SESSION, "onboarding.json"],
         "inTheWay": [SESSION],
         "digests": { SESSION: "a".repeat(64), "onboarding.json": "b".repeat(64) },
@@ -561,7 +562,12 @@ fn a_journal_must_name_exactly_what_its_own_import_could_have_written() {
             journal_with(|j| {
                 j["aside"] = serde_json::Value::Null;
                 j["backupsMade"] = false.into();
+                j["backupsIdentity"] = serde_json::Value::Null;
             }),
+        ),
+        (
+            "backups made without knowing which folder",
+            journal_with(|j| j["backupsIdentity"] = serde_json::Value::Null),
         ),
         (
             "duplicate target",
@@ -590,6 +596,7 @@ fn a_journal_must_name_exactly_what_its_own_import_could_have_written() {
                 j["inTheWay"] = serde_json::json!([]);
                 j["aside"] = serde_json::Value::Null;
                 j["backupsMade"] = false.into();
+                j["backupsIdentity"] = serde_json::Value::Null;
             }),
         ),
         (
@@ -603,6 +610,7 @@ fn a_journal_must_name_exactly_what_its_own_import_could_have_written() {
                 j["inTheWay"] = serde_json::json!([]);
                 j["aside"] = serde_json::Value::Null;
                 j["backupsMade"] = false.into();
+                j["backupsIdentity"] = serde_json::Value::Null;
                 j["digests"] = serde_json::json!({ "onboarding.json": "b".repeat(64) });
             }),
         ),
@@ -619,6 +627,7 @@ fn a_journal_must_name_exactly_what_its_own_import_could_have_written() {
                 j["inTheWay"] = serde_json::json!([]);
                 j["aside"] = serde_json::Value::Null;
                 j["backupsMade"] = false.into();
+                j["backupsIdentity"] = serde_json::Value::Null;
                 j["digests"] = serde_json::Value::Object(digests);
             }),
         ),
@@ -721,12 +730,14 @@ fn a_forged_journal_never_deletes_documents_the_import_didnt_put_there() {
             j["inTheWay"] = serde_json::json!([]);
             j["aside"] = serde_json::Value::Null;
             j["backupsMade"] = false.into();
+            j["backupsIdentity"] = serde_json::Value::Null;
             j["digests"] = serde_json::json!({ "onboarding.json": "b".repeat(64) });
         }),
         journal_with(|j| {
             j["inTheWay"] = serde_json::json!([]);
             j["aside"] = serde_json::Value::Null;
             j["backupsMade"] = false.into();
+            j["backupsIdentity"] = serde_json::Value::Null;
         }),
     ] {
         let before = snapshot(data.path());
@@ -778,6 +789,7 @@ fn a_data_folder_inside_the_earlier_profile_is_refused_before_any_journal_is_rep
             j["inTheWay"] = serde_json::json!([]);
             j["aside"] = serde_json::Value::Null;
             j["backupsMade"] = false.into();
+            j["backupsIdentity"] = serde_json::Value::Null;
         }),
     )
     .unwrap();
@@ -862,12 +874,14 @@ fn an_original_already_put_back_survives_a_crash_before_the_journal_was_cleared(
     std::fs::write(data.path().join(SESSION), &current).unwrap();
     let aside = format!("{KEPT_ASIDE_PREFIX}61");
     std::fs::create_dir_all(data.path().join(crate::adopt::BACKUPS_DIR).join(&aside)).unwrap();
+    let backups = std::fs::metadata(data.path().join(crate::adopt::BACKUPS_DIR)).unwrap();
     let journal = serde_json::json!({
         "version": 1,
         "stamp": 61,
         "staging": format!("{STAGING_PREFIX}61"),
         "aside": aside,
         "backupsMade": true,
+        "backupsIdentity": [backups.dev(), backups.ino()],
         "targets": [SESSION],
         "inTheWay": [SESSION],
         "digests": { SESSION: sha256_hex(current.as_bytes()) },
@@ -1445,6 +1459,116 @@ fn an_imported_file_that_cant_be_read_keeps_the_journal_until_it_can_be_checked(
     std::fs::set_permissions(&imported_file, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
     assert!(!imported_file.exists());
+    assert_eq!(read(data.path(), SESSION), "fresh session");
+    assert_eq!(read(data.path(), "onboarding.json"), "fresh onboarding");
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+fn oversized(path: &Path) {
+    let file = std::fs::File::create(path).unwrap();
+    file.set_len(MAX_FILE + 1).unwrap();
+}
+
+#[test]
+fn a_held_file_too_large_to_be_the_imported_copy_goes_back_and_the_rollback_finishes() {
+    let (_engine, data) = crashed_before_the_marker(109);
+    let staging = data.path().join(format!("{STAGING_PREFIX}109"));
+    std::fs::remove_file(data.path().join("sync-state.nns")).unwrap();
+    oversized(&holding_in(&staging).join("sync-state.nns"));
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    assert_eq!(
+        std::fs::metadata(data.path().join("sync-state.nns"))
+            .unwrap()
+            .len(),
+        MAX_FILE + 1
+    );
+    assert_eq!(read(data.path(), SESSION), "fresh session");
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
+fn a_set_aside_folder_stays_at_its_journaled_name_when_a_file_in_it_cant_go_back() {
+    let (_engine, data) = crashed_before_the_marker(110);
+    let aside = set_aside(data.path(), 110);
+    std::fs::remove_file(data.path().join("onboarding.json")).unwrap();
+    let written = std::cell::Cell::new(false);
+    let writing = |step: usize| -> std::io::Result<()> {
+        if step == imp::ROLLBACK_TAKING && !written.get() {
+            written.set(true);
+            std::fs::write(data.path().join("onboarding.json"), "written meanwhile")?;
+        }
+        Ok(())
+    };
+    let (dir, _) = imp::open_folder(data.path()).unwrap();
+    assert!(matches!(
+        imp::recover_with(&dir, &writing),
+        Err(Failure::Stranded { .. })
+    ));
+    assert!(written.get());
+    assert_eq!(read(&aside, "onboarding.json"), "fresh onboarding");
+    assert_eq!(read(data.path(), "onboarding.json"), "written meanwhile");
+    assert!(data.path().join(JOURNAL_FILE).is_file());
+    for folder in [
+        data.path().to_path_buf(),
+        data.path().join(crate::adopt::BACKUPS_DIR),
+    ] {
+        assert!(
+            std::fs::read_dir(&folder).unwrap().all(|entry| !entry
+                .unwrap()
+                .file_name()
+                .to_string_lossy()
+                .starts_with(".retiring-")),
+            "{folder:?}"
+        );
+    }
+}
+
+#[test]
+fn a_folder_with_anything_in_it_is_never_moved_aside_to_be_removed() {
+    let data = tempfile::tempdir().unwrap();
+    let (dir, _) = imp::open_folder(data.path()).unwrap();
+    std::fs::create_dir(data.path().join("full")).unwrap();
+    std::fs::write(data.path().join("full").join("kept"), "kept").unwrap();
+    let full = dir.child("full").unwrap();
+    imp::retire_dir(&dir, "full", &full).unwrap();
+    assert_eq!(read(&data.path().join("full"), "kept"), "kept");
+    assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_document_too_large_to_carry_leaves_no_staged_copy_behind() {
+    let current = session(Some(11));
+    let engine = webui_profile(&[(WEBUI_SESSION, &current)]);
+    oversized(&documents_of(engine.path()).join("onboarding.json"));
+    let data = fresh_nightly_start();
+    let before = snapshot(data.path());
+    let result = import(engine.path(), data.path(), 111);
+    assert!(matches!(result, Err(Failure::Untouched(_))), "{result:?}");
+    assert_eq!(snapshot(data.path()), before);
+}
+
+#[test]
+fn a_backups_folder_made_by_someone_else_after_the_check_is_never_removed() {
+    let (engine, _) = three_documents();
+    let data = fresh_nightly_start();
+    let backups = data.path().join(crate::adopt::BACKUPS_DIR);
+    let racing = |step: usize| -> std::io::Result<()> {
+        if step == imp::JOURNAL_WRITTEN {
+            std::fs::create_dir(&backups)?;
+        }
+        if step == MARKER_STEP {
+            panic!("the machine lost power before the marker");
+        }
+        Ok(())
+    };
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        imp::import_with(engine.path(), data.path(), 112, &racing)
+    }));
+    if data.path().join(JOURNAL_FILE).exists() {
+        assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    }
+    assert!(backups.is_dir());
+    assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 0);
     assert_eq!(read(data.path(), SESSION), "fresh session");
     assert_eq!(read(data.path(), "onboarding.json"), "fresh onboarding");
     assert!(!data.path().join(JOURNAL_FILE).exists());

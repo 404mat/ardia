@@ -81,7 +81,12 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     staging folder once and hands that descriptor to rollback and commit. A folder (a holding or checking folder, the staging folder, the set-aside
     folder or a `Backups` folder the import made) is removed by moving it, exclusively, into a fresh private
     `.retiring-` folder, checking it is the one opened and empty, and removing it there; otherwise it is moved back or
-    left.
+    left. A folder with anything in it is never moved, and when a set-aside file can't go back to its name the
+    set-aside folder and `Backups` stay where the journal names them. `Backups` counts as the import's only when its
+    own `mkdir` made it; the journal is rewritten with that folder's device and inode before anything is set aside,
+    and rollback removes it only if it is still that folder. A copy stops at the 64 MiB cap without writing past it,
+    so cleanup can check and remove it, and a held file over the cap can't be the imported copy, so replay puts it
+    back rather than stopping.
     Staging folders no journal owns are never swept.
     A marker that isn't yet synced to disk, or a journal that can't be cleared, stops the start; the next start
     finishes the import.
