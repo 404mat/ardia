@@ -88,7 +88,8 @@ def matching(text, start, opening, closing):
 
 
 def template_close(text, opening):
-    if opening == 0 or not (text[opening - 1].isalnum() or text[opening - 1] == '_'):
+    before = text[:opening].rstrip()
+    if not before or not (before[-1].isalnum() or before[-1] == '_'):
         return -1
     angles = 0
     depth = 0
@@ -100,7 +101,7 @@ def template_close(text, opening):
             if depth == 0:
                 return -1
             depth -= 1
-        elif char == ';':
+        elif char == ';' or (depth == 0 and char == '='):
             return -1
         elif depth == 0 and char == '<':
             angles += 1
@@ -380,6 +381,12 @@ class TrapParserTest(unittest.TestCase):
         self.assertEqual(signature('int x = a<b, int y', ''), '(int,int)')
         self.assertEqual(signature('int x = a < b, int y', ''), '(int,int)')
         self.assertEqual(signature('bool small = width<limit, int count = 3', ''), '(bool,int)')
+
+    def test_a_comparison_pair_across_two_defaults_isnt_a_template_and_spacing_doesnt_hide_one(self):
+        self.assertEqual(signature('bool small = width<limit, bool large = height>(threshold)', ''), '(bool,bool)')
+        self.assertEqual(signature('bool small = width < limit, bool large = height > (threshold)', ''), '(bool,bool)')
+        self.assertEqual(signature('int edge = Pick <int, bool>(), int flags = 0', ''), '(int,int)')
+        self.assertEqual(signature('int edge = Pick <int, bool>(), int flags = 0', ''), signature('int edge, int flags', ''))
 
     def test_a_leading_dot_float_separator_is_not_a_character_literal(self):
         text = (
