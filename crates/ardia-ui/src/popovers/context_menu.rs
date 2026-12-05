@@ -1081,6 +1081,18 @@ struct MenuKeys {
     path: Vec<usize>,
     focused: bool,
     blur: Option<gpui::Subscription>,
+    scrolls: Vec<gpui::ScrollHandle>,
+}
+
+fn menu_depth(entries: &[MenuEntry]) -> usize {
+    1 + entries
+        .iter()
+        .filter_map(|entry| match entry {
+            MenuEntry::Submenu(sub) => Some(menu_depth(&sub.children)),
+            _ => None,
+        })
+        .max()
+        .unwrap_or(0)
 }
 
 const NO_ROW: usize = usize::MAX;
@@ -1166,44 +1178,25 @@ fn submenu_lefts(anchor_x: f32, viewport: f32, scale: f32, depths: usize) -> Vec
     let root_left = anchor_x.clamp(lo, hi);
     let step = (MENU_WIDTH - panel::ROW_INSET - SUBMENU_OVERLAP) * scale;
     let fits = |left: f32| left >= lo && left <= hi;
-    let mut placed = vec![root_left];
-    let mut leftward = false;
+    let mut parent = root_left;
+    let mut leftward: Option<bool> = None;
     let mut lefts = Vec::with_capacity(depths);
     for _ in 0..depths {
-        let parent = placed[placed.len() - 1];
-        let clear = |left: f32| {
-            placed
-                .iter()
-                .all(|drawn| (left - drawn).abs() >= step - 0.5)
-        };
-        let (ahead, back) = if leftward {
-            (parent - step, parent + step)
+        let going_left = *leftward.get_or_insert_with(|| {
+            if fits(parent + step) {
+                false
+            } else if fits(parent - step) {
+                true
+            } else {
+                parent - lo > hi - parent
+            }
+        });
+        let left = if going_left {
+            (parent - step).clamp(lo, parent.max(lo))
         } else {
-            (parent + step, parent - step)
+            (parent + step).clamp(parent.min(hi), hi)
         };
-        let left = if fits(ahead) && clear(ahead) {
-            ahead
-        } else if fits(back) && clear(back) {
-            leftward = !leftward;
-            back
-        } else {
-            let mut sorted = placed.clone();
-            sorted.sort_by(f32::total_cmp);
-            let spread = |left: f32| {
-                placed
-                    .iter()
-                    .map(|drawn| (left - drawn).abs())
-                    .fold(f32::INFINITY, f32::min)
-            };
-            let best = [lo, hi]
-                .into_iter()
-                .chain(sorted.windows(2).map(|pair| (pair[0] + pair[1]) / 2.0))
-                .max_by(|a, b| spread(*a).total_cmp(&spread(*b)))
-                .unwrap_or(lo);
-            leftward = best < parent;
-            best
-        };
-        placed.push(left);
+        parent = left;
         lefts.push((left - root_left) / scale);
     }
     lefts
@@ -1270,8 +1263,15 @@ impl RenderOnce for MenuList {
                 path: Vec::new(),
                 focused: false,
                 blur: None,
+                scrolls: Vec::new(),
             },
         );
+        let depth = menu_depth(&self.entries);
+        if keys.read(cx).scrolls.len() < depth {
+            keys.update(cx, |keys, _| {
+                keys.scrolls.resize_with(depth, gpui::ScrollHandle::new);
+            });
+        }
         if self.takes_focus && !keys.read(cx).focused {
             let restore = window.focused(cx);
             let focus = keys.read(cx).focus.clone();
@@ -1323,6 +1323,12 @@ impl RenderOnce for MenuList {
                             open.0 = opened;
                             cx.notify();
                         });
+                        if let Some(&row) = next.last()
+                            && row != NO_ROW
+                            && let Some(scroll) = keys.read(cx).scrolls.get(next.len() - 1)
+                        {
+                            scroll.scroll_to_item(row);
+                        }
                         keys.update(cx, |keys, _| keys.path = next);
                         window.refresh();
                     }
@@ -1386,6 +1392,7 @@ impl RenderOnce for MenuList {
             open,
             alternates,
             highlight,
+            scrolls: keys.read(cx).scrolls.clone(),
             keys: keys.clone(),
             parents,
             room,
@@ -1441,6 +1448,7 @@ struct MenuCtx {
     keys: gpui::Entity<MenuKeys>,
     parents: Vec<usize>,
     room: f32,
+    scrolls: Vec<gpui::ScrollHandle>,
 }
 
 impl MenuCtx {
@@ -1484,6 +1492,9 @@ fn level(
             .flex_col()
             .max_h(px(ctx.room))
             .overflow_y_scroll()
+            .when_some(ctx.scrolls.get(depth), |rows, scroll| {
+                rows.track_scroll(scroll)
+            })
             .children(level_rows(ctx, entries, depth)),
     )
 }
@@ -1865,7 +1876,7 @@ mod key_tests {
     }
 
     #[test]
-    fn narrow_windows_keep_every_submenu_inside_and_off_its_ancestors() {
+    fn narrow_windows_keep_every_submenu_inside_and_cascading_one_way() {
         for scale in [1.0, 1.25] {
             let viewport: f32 = 500.0;
             let width = MENU_WIDTH * scale;
@@ -1873,23 +1884,35 @@ mod key_tests {
             let hi = (viewport - margin - width).max(margin);
             let root_left = (viewport - 30.0).clamp(margin, hi);
             let mut drawn = vec![root_left];
-            for left in submenu_lefts(viewport - 30.0, viewport, scale, 2) {
+            for left in submenu_lefts(viewport - 30.0, viewport, scale, 3) {
                 let x = root_left + left * scale;
                 assert!(
                     x >= margin - 0.01 && x + width <= viewport - margin + 0.01,
                     "a submenu at {x} spills out of a {viewport} window at scale {scale}"
                 );
-                let nearest = drawn
-                    .iter()
-                    .map(|other| (x - other).abs())
-                    .fold(f32::INFINITY, f32::min);
-                assert!(
-                    nearest >= width / 4.0,
-                    "a submenu at {x} sits on a menu it opened from {drawn:?} at scale {scale}"
-                );
                 drawn.push(x);
             }
+            assert!(
+                drawn[1] < drawn[0],
+                "against the right edge the cascade turns left at scale {scale}: {drawn:?}"
+            );
+            assert!(
+                drawn.windows(2).all(|pair| pair[1] <= pair[0]),
+                "once it turns left it never comes back over the menus it opened from at scale {scale}: {drawn:?}"
+            );
         }
+        let viewport: f32 = 500.0;
+        let mut drawn = vec![MENU_MARGIN];
+        for left in submenu_lefts(0.0, viewport, 1.0, 3) {
+            drawn.push(MENU_MARGIN + left);
+        }
+        assert!(
+            drawn.windows(2).all(|pair| pair[1] >= pair[0])
+                && drawn
+                    .iter()
+                    .all(|x| x + MENU_WIDTH <= viewport - MENU_MARGIN + 0.01),
+            "from the left edge it cascades right and stops at the window: {drawn:?}"
+        );
     }
 
     #[test]
@@ -2129,6 +2152,41 @@ mod menu_window_tests {
         assert!(
             help.top() >= gpui::px(0.0) && help.bottom() <= gpui::px(400.0),
             "Help {help:?} fits a 400 px window"
+        );
+    }
+
+    #[gpui::test]
+    fn arrows_scroll_a_hidden_row_into_view_in_a_short_window(cx: &mut TestAppContext) {
+        let browser = Browser::open(cx);
+        let width = browser
+            .handle
+            .update(cx, |_, window, _| window.viewport_size().width)
+            .expect("the window is open");
+        let visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_resize(gpui::size(width, gpui::px(400.0)));
+        browser.redraw(cx);
+        open_app_menu(&browser, cx, gpui::point(gpui::px(40.0), gpui::px(40.0)));
+        let menu = browser
+            .bounds(cx, "context-menu")
+            .expect("the app menu is drawn");
+        let quit = browser
+            .bounds(cx, "menu-std:quit:")
+            .expect("the app menu lists Quit");
+        assert!(
+            quit.bottom() > menu.bottom(),
+            "Quit {quit:?} starts below the scrolled-off end of {menu:?}"
+        );
+        browser.keys(cx, "up");
+        browser.redraw(cx);
+        let quit = browser
+            .bounds(cx, "menu-std:quit:")
+            .expect("the app menu lists Quit");
+        let menu = browser
+            .bounds(cx, "context-menu")
+            .expect("the app menu is drawn");
+        assert!(
+            quit.top() >= menu.top() && quit.bottom() <= menu.bottom(),
+            "Up scrolls the selected Quit {quit:?} into the menu {menu:?}"
         );
     }
 
