@@ -750,6 +750,7 @@ struct DesktopTab {
     slot_holes: Vec<PageHole>,
     app_places: bool,
     slot_shown: bool,
+    slot_generation: u64,
     opener: Option<EngineTabId>,
     disposition: String,
     host_documents: u64,
@@ -759,6 +760,13 @@ struct DesktopTab {
     password_prompt: Option<PasswordPrompt>,
     password_prompts_seen: u64,
     autofill_prompt: Option<AutofillPrompt>,
+}
+
+impl DesktopTab {
+    pub(super) fn invalidate_slot_shown(&mut self) {
+        self.slot_shown = false;
+        self.slot_generation = self.slot_generation.wrapping_add(1);
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -1387,17 +1395,26 @@ impl DesktopShared {
                 drop(state);
                 return self.reject("a tab offer whose opener is in another profile");
             }
-            if flag("foreground")
-                && let Some(window) = opener
+            if flag("foreground") {
+                let target_window = opener
                     .and_then(|tab| state.tabs.get(&tab))
                     .and_then(|tab| tab.window)
-            {
-                for tab in state
-                    .tabs
-                    .values_mut()
-                    .filter(|tab| tab.window == Some(window))
-                {
-                    tab.slot_shown = false;
+                    .or_else(|| {
+                        let parent = text("parent").parse::<u64>().ok().filter(|id| *id != 0)?;
+                        state
+                            .windows
+                            .iter()
+                            .find(|(_, entry)| entry.native == parent)
+                            .map(|(window, _)| *window)
+                    });
+                if let Some(window) = target_window {
+                    for tab in state
+                        .tabs
+                        .values_mut()
+                        .filter(|tab| tab.window == Some(window))
+                    {
+                        tab.invalidate_slot_shown();
+                    }
                 }
             }
             opener
@@ -1740,7 +1757,7 @@ impl DesktopShared {
                 return;
             }
             if !visible && let Some(entry) = state.tabs.get_mut(&tab) {
-                entry.slot_shown = false;
+                entry.invalidate_slot_shown();
             }
             let Some(window) = state.tabs.get(&tab).and_then(|entry| entry.window) else {
                 return;
@@ -1977,6 +1994,9 @@ impl<T: DesktopTransport> DesktopEngine<T> {
                 .request_visibility(tab, frame.is_some())
                 .expect("checked above");
             let entry = state.tabs.get_mut(&tab).expect("checked above");
+            if frame.is_none() {
+                entry.invalidate_slot_shown();
+            }
             if let Phase::Opening { close, .. } = entry.phase {
                 if frame.is_some() {
                     entry.pending_frame = frame;
@@ -2787,7 +2807,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         if let Some(entry) = self.shared.state.lock().tabs.get_mut(&tab) {
             entry.moving_to = Some(window);
             entry.app_places = false;
-            entry.slot_shown = false;
+            entry.invalidate_slot_shown();
         }
         let moved = self.sync("tab.create", json!({ "key": key }), native);
         if let Some(entry) = self.shared.state.lock().tabs.get_mut(&tab) {
@@ -2841,7 +2861,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 entry.slot_frame = None;
                 entry.slot_holes.clear();
                 entry.app_places = false;
-                entry.slot_shown = false;
+                entry.invalidate_slot_shown();
             }
             state.request_visibility(tab, false);
             if let Some(entry) = state.windows.get_mut(&window) {
@@ -3060,7 +3080,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                                 .map_or(0, |w| w.native)
                         };
                         let entry = state.tabs.get_mut(&tab).expect("checked above");
-                        entry.slot_shown = false;
+                        entry.invalidate_slot_shown();
                         if let Phase::Opening { close, .. } = entry.phase {
                             entry.phase = Phase::Opening { close, show: false };
                             return Ok(());
@@ -3195,7 +3215,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 "the page slot must be finite and nonempty",
             ));
         }
-        let (key, native) = {
+        let (key, native, generation) = {
             let mut state = self.shared.state.lock();
             let entry = state.live_tab(tab)?;
             if entry.window != Some(window) {
@@ -3207,6 +3227,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 && entry.slot_frame.is_some()
                 && entry.slot_holes == holes;
             let key = entry.key.clone();
+            let generation = entry.slot_generation;
             let native = state.window(window)?.native;
             if only_moved {
                 if let Some(entry) = state.tabs.get_mut(&tab) {
@@ -3214,7 +3235,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 }
                 return Ok(());
             }
-            (key, native)
+            (key, native, generation)
         };
         let answer = self.sync("tab.show", slot_args(&key, frame, holes), native)?;
         acknowledged("tab.show", &answer)?;
@@ -3225,12 +3246,15 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             .filter(|entry| entry.window == Some(window))
         {
             entry.slot_frame = frame;
-            entry.slot_shown = frame.is_some();
-            entry.slot_holes = if frame.is_some() {
-                holes.to_vec()
+            if frame.is_some() {
+                if entry.slot_generation == generation {
+                    entry.slot_shown = true;
+                }
+                entry.slot_holes = holes.to_vec();
             } else {
-                Vec::new()
-            };
+                entry.invalidate_slot_shown();
+                entry.slot_holes = Vec::new();
+            }
         }
         if frame.is_none()
             && let Some(window) = state.windows.get_mut(&window)
@@ -3357,6 +3381,7 @@ mod tests {
         bad_replies: Mutex<Vec<String>>,
         replies_once: Mutex<Vec<(String, Value)>>,
         during: Mutex<Option<(String, Value)>>,
+        during_topic: Mutex<Option<(String, String, Value)>>,
         linux: Mutex<bool>,
         v2: Mutex<bool>,
     }
@@ -3428,6 +3453,18 @@ mod tests {
             if let Some((_, event)) = during {
                 let sink = self.0.sink.lock().clone().unwrap();
                 sink("bridge", HostPayload::Json(&event.to_string()));
+            }
+            let during_topic = {
+                let mut during = self.0.during_topic.lock();
+                during
+                    .as_ref()
+                    .is_some_and(|(on, _, _)| on == verb)
+                    .then(|| during.take())
+                    .flatten()
+            };
+            if let Some((_, topic, event)) = during_topic {
+                let sink = self.0.sink.lock().clone().unwrap();
+                sink(&topic, HostPayload::Json(&event.to_string()));
             }
             let bad = {
                 let mut bad = self.0.bad_replies.lock();
@@ -5489,6 +5526,74 @@ mod tests {
             shows(),
             before + 1,
             "after a move that was put back, the next slot asks the engine to show the page"
+        );
+    }
+
+    #[test]
+    fn a_foreground_offer_during_tab_show_keeps_the_next_slot_from_skipping() {
+        let (engine, host, window, profile) = desktop();
+        *host.linux.lock() = true;
+        *host.v2.lock() = true;
+        host.replies
+            .lock()
+            .insert("tab.op:".into(), json!({ "handle": "4660" }));
+        let tab = open(&engine, window, profile, true);
+        engine.native_view_handle(tab).unwrap();
+        *host.during_topic.lock() = Some((
+            "tab.show".into(),
+            "tab.opened".into(),
+            json!({
+                "adopt": "offered:88",
+                "url": "https://linked.test/",
+                "foreground": true,
+                "opener": key_of(&engine, tab),
+            }),
+        ));
+        engine
+            .set_tab_slot(window, tab, Some(Rect::new(0.0, 0.0, 400.0, 600.0)), &[])
+            .unwrap();
+        let shows = || {
+            host.calls
+                .lock()
+                .iter()
+                .filter(|(verb, _, _)| verb == "tab.show")
+                .count()
+        };
+        let after_first = shows();
+        engine
+            .set_tab_slot(window, tab, Some(Rect::new(10.0, 0.0, 390.0, 600.0)), &[])
+            .unwrap();
+        assert_eq!(
+            shows(),
+            after_first + 1,
+            "an offer that arrived during tab.show must not be overwritten by its acknowledgement"
+        );
+        let after_recovery = shows();
+        engine
+            .set_tab_slot(window, tab, Some(Rect::new(20.0, 0.0, 380.0, 600.0)), &[])
+            .unwrap();
+        assert_eq!(
+            shows(),
+            after_recovery,
+            "once a clean tab.show completes, frame-only moves skip again"
+        );
+        send(
+            &host,
+            "tab.opened",
+            json!({
+                "adopt": "offered:89",
+                "url": "https://parent-only.test/",
+                "foreground": true,
+                "parent": "20480",
+            }),
+        );
+        engine
+            .set_tab_slot(window, tab, Some(Rect::new(24.0, 0.0, 376.0, 600.0)), &[])
+            .unwrap();
+        assert_eq!(
+            shows(),
+            after_recovery + 1,
+            "a foreground offer matched by parent window also ends the frame-only skip"
         );
     }
 

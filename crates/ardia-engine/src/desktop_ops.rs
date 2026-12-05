@@ -819,7 +819,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
                 .filter(|tab| tab.window == Some(window))
             {
                 tab.app_places = false;
-                tab.slot_shown = false;
+                tab.invalidate_slot_shown();
             }
             match state.windows.get_mut(&window) {
                 Some(entry) if entry.attached => {
