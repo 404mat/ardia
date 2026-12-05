@@ -541,6 +541,7 @@ pub struct InstanceLock {
     _file: File,
     path: PathBuf,
     folder: Option<(u64, u64)>,
+    pinned: Option<crate::webui_import::DataFolder>,
 }
 
 impl InstanceLock {
@@ -550,6 +551,11 @@ impl InstanceLock {
 
     pub fn bound_to(mut self, folder: (u64, u64)) -> Self {
         self.folder = Some(folder);
+        self
+    }
+
+    pub fn pinning(mut self, folder: crate::webui_import::DataFolder) -> Self {
+        self.pinned = Some(folder);
         self
     }
 
@@ -633,6 +639,7 @@ pub fn claim_file(mut file: File, path: PathBuf) -> io::Result<Claim> {
                 _file: file,
                 path,
                 folder: None,
+                pinned: None,
             }))
         }
         Err(TryLockError::WouldBlock) => {
@@ -1672,6 +1679,7 @@ mod tests {
             ipc: true,
             force_release_notes: false,
             kept_engine_dir: None,
+            store_dir: None,
         };
         assert_eq!(
             leave_for_later(&config(&["https://example.com/a"]), Some(&queue), "Ardia"),

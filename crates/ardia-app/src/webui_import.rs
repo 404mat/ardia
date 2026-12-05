@@ -122,6 +122,7 @@ mod at {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
     use std::path::Path;
 
+    #[derive(Debug)]
     pub struct Dir {
         fd: OwnedFd,
     }
@@ -202,6 +203,10 @@ mod at {
 
         fn raw(&self) -> libc::c_int {
             self.fd.as_raw_fd()
+        }
+
+        pub fn raw_fd(&self) -> libc::c_int {
+            self.raw()
         }
 
         pub fn child(&self, name: &str) -> std::io::Result<Dir> {
@@ -309,6 +314,14 @@ mod at {
             Ok(file)
         }
 
+        pub fn link(&self, from: &str, to_dir: &Dir, to: &str) -> std::io::Result<()> {
+            let (from, to) = (name_of(from)?, name_of(to)?);
+            checked(unsafe {
+                libc::linkat(self.raw(), from.as_ptr(), to_dir.raw(), to.as_ptr(), 0)
+            })
+            .map(drop)
+        }
+
         pub fn rename(&self, from: &str, to_dir: &Dir, to: &str) -> std::io::Result<()> {
             let (from, to) = (name_of(from)?, name_of(to)?);
             checked(unsafe { libc::renameat(self.raw(), from.as_ptr(), to_dir.raw(), to.as_ptr()) })
@@ -378,6 +391,8 @@ mod imp {
     pub type Hook<'a> = &'a dyn Fn(usize) -> std::io::Result<()>;
     pub const JOURNAL_WRITTEN: usize = 0;
     pub const JOURNAL_CLEARED: usize = usize::MAX;
+    pub const ROLLBACK_TAKING: usize = usize::MAX - 1;
+    pub const HELD_SUFFIX: &str = ".rolled-back";
 
     #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -538,7 +553,7 @@ mod imp {
         }
     }
 
-    pub fn roll_back(data: &Dir, journal: &Journal) -> Result<(), String> {
+    pub fn roll_back(data: &Dir, journal: &Journal, hook: Hook<'_>) -> Result<(), String> {
         let backups = present(data, crate::adopt::BACKUPS_DIR)?;
         let aside = match (&backups, journal.aside.as_deref()) {
             (Some(backups), Some(name)) => present(backups, name)?,
@@ -595,16 +610,75 @@ mod imp {
             "removing the marker's staging file".into(),
             data.remove_file(&format!("{STAGING_PREFIX}marker")),
         );
+        let holding = if ours.is_empty() {
+            None
+        } else {
+            let made = match data.kind(&journal.staging) {
+                Ok(Some(Kind::Dir)) => Ok(()),
+                Ok(None) => data.mkdir(&journal.staging),
+                Ok(Some(_)) => Err(invalid(format!("{} isn't a folder", journal.staging))),
+                Err(problem) => Err(problem),
+            };
+            match made.and_then(|()| data.child(&journal.staging)) {
+                Ok(holding) => Some(holding),
+                Err(problem) => {
+                    return Err(format!(
+                        "opening {} to hold what rollback takes out: {problem}",
+                        journal.staging
+                    ));
+                }
+            }
+        };
+        let mut kept_back = false;
+        let mut held_back = Vec::new();
         for name in &journal.targets {
-            if ours.contains(name) {
-                step(format!("taking {name} back out"), data.remove_file(name));
+            if let Some(holding) = &holding
+                && ours.contains(name)
+            {
+                step(
+                    format!("checking before taking {name} out"),
+                    hook(ROLLBACK_TAKING),
+                );
+                let held = format!("{name}{HELD_SUFFIX}");
+                if !matches!(holding.kind(&held), Ok(None)) {
+                    kept_back = true;
+                    held_back.push(format!(
+                        "an earlier rollback kept {}/{held}, so {name} stays where it is",
+                        journal.staging
+                    ));
+                    continue;
+                }
+                step(
+                    format!("taking {name} back out"),
+                    data.rename(name, holding, &held),
+                );
+                if matches!(holding.kind(&held), Ok(Some(Kind::File))) {
+                    let still_ours = digest_of(holding, &held)
+                        .is_ok_and(|digest| digest == journal.digests[name]);
+                    if still_ours {
+                        step(format!("dropping {held}"), holding.remove_file(&held));
+                    } else {
+                        match holding.link(&held, data, name) {
+                            Ok(()) => step(format!("dropping {held}"), holding.remove_file(&held)),
+                            Err(problem) => {
+                                kept_back = true;
+                                held_back.push(format!(
+                                    "{name} changed while rollback took it out and can't go back ({problem}); it is kept in {}/{held}",
+                                    journal.staging
+                                ));
+                            }
+                        }
+                    }
+                }
             }
             if let Some(aside) = &aside
                 && kept_names.contains(name)
             {
                 step(
                     format!("putting {name} back"),
-                    aside.rename(name, data, name),
+                    aside
+                        .link(name, data, name)
+                        .and_then(|()| aside.remove_file(name)),
                 );
             }
         }
@@ -627,11 +701,28 @@ mod imp {
                 data.remove_dir(crate::adopt::BACKUPS_DIR),
             );
         }
-        step(
-            format!("removing {}", journal.staging),
-            data.remove_tree(&journal.staging),
-        );
+        let leftover = match data.child(&journal.staging) {
+            Ok(staging) => staging
+                .names()
+                .map(|names| names.iter().any(|name| name.ends_with(HELD_SUFFIX)))
+                .unwrap_or(true),
+            Err(_) => false,
+        };
+        if leftover && !kept_back {
+            kept_back = true;
+            held_back.push(format!(
+                "{} still holds a file an earlier rollback couldn't put back",
+                journal.staging
+            ));
+        }
+        if !kept_back {
+            step(
+                format!("removing {}", journal.staging),
+                data.remove_tree(&journal.staging),
+            );
+        }
         step("syncing the data folder".into(), data.sync());
+        problems.extend(held_back);
         if !problems.is_empty() {
             return Err(problems.join("; "));
         }
@@ -648,6 +739,10 @@ mod imp {
     }
 
     pub fn recover(data: &Dir) -> Result<Recovered, Failure> {
+        recover_with(data, &|_| Ok(()))
+    }
+
+    pub fn recover_with(data: &Dir, hook: Hook<'_>) -> Result<Recovered, Failure> {
         let journal = match journal(data) {
             Ok(Some(journal)) => journal,
             Ok(None) => return Ok(Recovered::Nothing),
@@ -666,7 +761,7 @@ mod imp {
                     undo: "finishing a committed import".into(),
                 });
         }
-        roll_back(data, &journal)
+        roll_back(data, &journal, hook)
             .map(|()| Recovered::RolledBack)
             .map_err(|undo| Failure::Stranded {
                 problem: std::io::Error::other("an interrupted import was found"),
@@ -969,7 +1064,7 @@ mod imp {
                     undo: "the marker is in place but not known to be on disk, so the journal stays and the next start finishes the import".into(),
                 });
             }
-            return match roll_back(data, &journal) {
+            return match roll_back(data, &journal, hook) {
                 Ok(()) => Err(Failure::Untouched(problem)),
                 Err(undo) => Err(Failure::Stranded { problem, undo }),
             };
@@ -1023,6 +1118,7 @@ pub fn imported(data_dir: &Path) -> bool {
 }
 
 #[cfg(unix)]
+#[derive(Debug)]
 pub struct DataFolder {
     dir: at::Dir,
     real: PathBuf,
@@ -1031,6 +1127,7 @@ pub struct DataFolder {
 }
 
 #[cfg(not(unix))]
+#[derive(Debug)]
 pub struct DataFolder {
     path: PathBuf,
 }
@@ -1101,6 +1198,19 @@ impl DataFolder {
     #[cfg(not(unix))]
     pub fn claim(&self) -> std::io::Result<crate::instance::Claim> {
         crate::instance::claim(&self.path)
+    }
+
+    #[cfg(target_os = "linux")]
+    pub fn pinned_path(&self) -> Option<PathBuf> {
+        Some(PathBuf::from(format!(
+            "/proc/self/fd/{}",
+            self.dir.raw_fd()
+        )))
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    pub fn pinned_path(&self) -> Option<PathBuf> {
+        None
     }
 
     #[cfg(unix)]

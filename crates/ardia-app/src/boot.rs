@@ -110,8 +110,9 @@ impl OwnerWrites {
 }
 
 pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, bool, OwnerWrites)> {
-    std::fs::create_dir_all(&config.data_dir)?;
-    let dir = DataDir::new(&config.data_dir);
+    let store_dir = config.store_dir.as_deref().unwrap_or(&config.data_dir);
+    std::fs::create_dir_all(store_dir)?;
+    let dir = DataDir::new(store_dir);
     let saved = documents::load_onboarding(&dir);
     let mut onboarding = config.onboarding && saved.as_ref().is_none_or(|doc| !doc.completed());
     let (store, report) = {
@@ -157,7 +158,7 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
         Arc::new(store),
         onboarding,
         OwnerWrites {
-            data_dir: config.data_dir.clone(),
+            data_dir: store_dir.to_path_buf(),
             mark_onboarding,
             has_saved_session,
         },
@@ -1220,7 +1221,27 @@ mod launch_session_counts {
             ipc: false,
             force_release_notes: false,
             kept_engine_dir: None,
+            store_dir: None,
         }
+    }
+
+    #[test]
+    fn the_store_opens_from_store_dir_when_one_is_given() {
+        let data = tempfile::tempdir().expect("data");
+        let pinned = tempfile::tempdir().expect("pinned");
+        std::fs::write(
+            pinned.path().join("session.json"),
+            include_str!("../../ardia-state/tests/fixtures/session-v11.json"),
+        )
+        .expect("session");
+        let mut config = launch_config(data.path());
+        let (_, _, by_path) = super::open_store(&config).expect("store by path");
+        assert!(!by_path.has_saved_session);
+        config.store_dir = Some(pinned.path().to_path_buf());
+        let (_, _, pinned_writes) = super::open_store(&config).expect("store by pinned folder");
+        assert!(pinned_writes.has_saved_session);
+        assert_eq!(pinned_writes.data_dir, pinned.path());
+        assert!(!data.path().join("session.json").exists());
     }
 
     #[test]

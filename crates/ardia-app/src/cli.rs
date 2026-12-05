@@ -52,6 +52,7 @@ pub struct LaunchConfig {
     pub ipc: bool,
     pub force_release_notes: bool,
     pub kept_engine_dir: Option<PathBuf>,
+    pub store_dir: Option<PathBuf>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -664,6 +665,7 @@ pub fn parse(
         ipc,
         force_release_notes,
         kept_engine_dir,
+        store_dir: None,
     }))
 }
 

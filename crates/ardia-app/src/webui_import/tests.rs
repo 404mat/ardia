@@ -934,3 +934,91 @@ fn the_lock_knows_the_folder_it_locked_after_the_path_moves() {
     assert!(!lock.holds(&data_dir));
     assert!(lock.holds(&moved));
 }
+
+#[test]
+fn a_file_replaced_while_rollback_takes_it_out_is_put_back_not_lost() {
+    let (engine, _) = three_documents();
+    let data = fresh_nightly_start();
+    let crashing = |step: usize| -> std::io::Result<()> {
+        if step == MARKER_STEP {
+            panic!("the machine lost power before the marker");
+        }
+        Ok(())
+    };
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        imp::import_with(engine.path(), data.path(), 81, &crashing)
+    }));
+    assert!(crashed.is_err());
+    let replaced = std::cell::Cell::new(false);
+    let replacing = |step: usize| -> std::io::Result<()> {
+        if step == imp::ROLLBACK_TAKING && !replaced.get() {
+            replaced.set(true);
+            std::fs::write(
+                data.path().join("sync-state.nns"),
+                "written by the user meanwhile",
+            )?;
+        }
+        Ok(())
+    };
+    let (dir, _) = imp::open_folder(data.path()).unwrap();
+    assert_eq!(
+        imp::recover_with(&dir, &replacing).unwrap(),
+        Recovered::RolledBack
+    );
+    assert!(replaced.get());
+    assert_eq!(
+        read(data.path(), "sync-state.nns"),
+        "written by the user meanwhile"
+    );
+    assert_eq!(read(data.path(), SESSION), "fresh session");
+    assert_eq!(read(data.path(), "onboarding.json"), "fresh onboarding");
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
+fn a_held_file_from_an_earlier_rollback_is_never_cleared() {
+    let (engine, _) = three_documents();
+    let data = fresh_nightly_start();
+    let crashing = |step: usize| -> std::io::Result<()> {
+        if step == MARKER_STEP {
+            panic!("the machine lost power before the marker");
+        }
+        Ok(())
+    };
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        imp::import_with(engine.path(), data.path(), 82, &crashing)
+    }));
+    assert!(crashed.is_err());
+    let staging = data.path().join(format!("{STAGING_PREFIX}82"));
+    std::fs::create_dir_all(&staging).unwrap();
+    let held = staging.join(format!("sync-state.nns{}", imp::HELD_SUFFIX));
+    std::fs::write(&held, "kept by an earlier rollback").unwrap();
+    assert!(matches!(
+        recover_in(data.path()),
+        Err(Failure::Stranded { .. })
+    ));
+    assert_eq!(
+        std::fs::read_to_string(&held).unwrap(),
+        "kept by an earlier rollback"
+    );
+    assert!(data.path().join(JOURNAL_FILE).exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn the_store_path_keeps_reaching_the_locked_folder_after_the_path_is_swapped() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("ardia-gpui");
+    std::fs::create_dir(&data_dir).unwrap();
+    let folder = DataFolder::open_at(&data_dir, None).unwrap();
+    let pinned = folder.pinned_path().unwrap();
+    let moved = root.path().join("moved");
+    std::fs::rename(&data_dir, &moved).unwrap();
+    std::fs::create_dir(&data_dir).unwrap();
+    std::fs::write(pinned.join(SESSION), "through the pinned folder").unwrap();
+    assert_eq!(
+        std::fs::read_to_string(moved.join(SESSION)).unwrap(),
+        "through the pinned folder"
+    );
+    assert!(!data_dir.join(SESSION).exists());
+}

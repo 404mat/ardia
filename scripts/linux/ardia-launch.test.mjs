@@ -227,3 +227,16 @@ test("a bare - after --data-dir is a folder named -, as the engine and the app r
   assert.ok(!lines.some((line) => line.startsWith("browser --user-data-dir=ROOT/home")), lines.join(" | "));
   assert.deepEqual(lines, ["browser --ozone-platform=x11", "browser --data-dir", "browser -"]);
 });
+
+test("the folder after --data-dir is taken as the engine reads it, a single-dash name included, while excluded switches still count", (t) => {
+  const installed = (root) => {
+    earlierProfile()(root);
+    mkdirSync(join(root, "data/ardia-gpui"), { recursive: true });
+  };
+  const adopted = (lines) => lines.some((line) => line.startsWith("browser --user-data-dir=ROOT/home"));
+  assert.ok(!adopted(launch(t, ["--data-dir", "-scratch"], { appLibrary: true, setup: installed })));
+  assert.ok(!adopted(launch(t, ["--data-dir", "-headless", "--data-dir", "ROOT/data/ardia-gpui"], { appLibrary: true, setup: installed })));
+  assert.ok(!adopted(launch(t, ["--data-dir", "-user-data-dir=ROOT/mine"], { appLibrary: true, setup: installed })));
+  assert.ok(adopted(launch(t, ["--data-dir", "ROOT/data/ardia-gpui"], { appLibrary: true, setup: installed })));
+  assert.ok(adopted(launch(t, ["--data-dir", "-scratch", "--data-dir", "ROOT/data/ardia-gpui"], { appLibrary: true, setup: installed })));
+});
