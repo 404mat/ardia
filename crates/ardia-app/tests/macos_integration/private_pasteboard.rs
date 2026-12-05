@@ -1,5 +1,3 @@
-#![cfg(target_os = "macos")]
-
 use ardia_app::private_pasteboard::{GENERAL_NAME, isolate, private_name};
 use objc2::runtime::AnyObject;
 use objc2::{class, msg_send};

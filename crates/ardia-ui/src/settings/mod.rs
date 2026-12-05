@@ -233,7 +233,7 @@ pub struct SettingsWindowView {
     flash_task: Option<gpui::Task<()>>,
     pub(crate) scroll: gpui::ScrollHandle,
     restoring_scroll: Option<(gpui::Pixels, Option<ardia_telemetry::Consent>)>,
-    backdrop: BackdropDriver,
+    pub(crate) backdrop: BackdropDriver,
     window_active: bool,
     holding_theme_key_look: bool,
     interceptor: Option<Subscription>,
@@ -2461,6 +2461,7 @@ impl SettingsWindowView {
         let blocks = panes::content(self);
         div()
             .id("settings-window")
+            .children(self.backdrop.fallback(window))
             .key_context("ArdiaWindow SettingsWindow")
             .track_focus(&self.focus)
             .size_full()

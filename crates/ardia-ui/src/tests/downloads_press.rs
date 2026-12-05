@@ -1,5 +1,6 @@
 use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 
+use super::support::MacGlass;
 use crate::mock::HostCall;
 use crate::msg::{MenuTarget, Msg};
 use crate::site::SitePage;
@@ -358,7 +359,7 @@ fn downloads_surfaces(cx: &mut TestAppContext, glass: bool) -> Vec<Surface> {
     let browser = Browser::open(cx);
     let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
     visual.set_composites_visual_effects(true);
-    visual.set_composites_liquid_glass(glass);
+    visual.composite_mac_glass(glass);
     crate::look::note_liquid_glass_available(glass);
     browser.act(
         cx,

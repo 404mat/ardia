@@ -12,6 +12,7 @@ use gpui::{
 };
 
 use super::support::Browser;
+use super::support::MacGlass;
 use crate::msg::Msg;
 use crate::sidebar::list_motion;
 use crate::sidebar::motion_clock;
@@ -2131,7 +2132,7 @@ fn send(stage: &Stage, cx: &mut TestAppContext, msg: Msg) {
 
 fn composited(stage: Stage, cx: &mut TestAppContext) -> Stage {
     let mut visual = VisualTestContext::from_window(stage.browser.handle.into(), cx);
-    visual.set_composites_liquid_glass(true);
+    visual.composite_mac_glass(true);
     visual.set_composites_visual_effects(true);
     crate::look::note_liquid_glass_available(true);
     stage.browser.act(

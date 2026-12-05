@@ -624,6 +624,19 @@ fn search_by_keys_filters_the_shortcut_list_to_that_combo(cx: &mut TestAppContex
     );
     assert!(bounds(cx, handle.into(), "shortcut:newTab").is_some());
     assert!(bounds(cx, handle.into(), "shortcut:newWindow").is_none());
+    click(cx, handle.into(), "shortcuts-key-search");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-shift-l"));
+    cx.run_until_parked();
+    assert!(bounds(cx, handle.into(), "shortcut:toggleSidebar").is_some());
+    let also = handle
+        .read_with(cx, |view, _| {
+            crate::settings::panes::shortcut_entries(view)
+                .into_iter()
+                .find(|entry| entry.id == "toggleSidebar")
+                .map(|entry| entry.also)
+        })
+        .expect("open");
+    assert_eq!(also, Some(vec!["⇧⌘L".to_owned(), "⇧⌘F".to_owned()]));
 }
 
 #[gpui::test]
