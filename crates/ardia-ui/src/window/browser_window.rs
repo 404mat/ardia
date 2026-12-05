@@ -1799,7 +1799,11 @@ impl BrowserWindowView {
             self.close_panel(window, cx);
             return;
         }
-        let hero = crate::omnibox::hero::hero_shown(&self.state, self.window_id.as_str());
+        let host = self.host.clone();
+        let hero =
+            crate::omnibox::hero::hero_shown_beside(&self.state, self.window_id.as_str(), |tab| {
+                host.new_tab_shown(tab)
+            });
         if !new_tab && hero.is_some() {
             if open_bar {
                 self.close_panel(window, cx);
