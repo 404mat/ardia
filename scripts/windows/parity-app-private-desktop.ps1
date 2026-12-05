@@ -48,7 +48,7 @@ $isolated=$false
 $state=@{privateDesktop=$false;desktop=$null;initialWindows=$null;restored=$false;runs=@()}
 $exitCode=0
 function Invoke-Proof([string]$CaseOut,[bool]$SettingsOnly) {
- $arguments=@($python,$proof,'--app',$App,'--out',$CaseOut,'--source-label',$SourceLabel)
+ $arguments=@($python,$proof,'--app',$App,'--out',$CaseOut,'--source-label',$SourceLabel,'--phase',$script:phase)
  if($isolated){$arguments+='--visible-isolated'}
  if($SettingsOnly){$arguments+='--settings-only-shutdown'}
  else{$arguments+='--focused-prompts'}
@@ -99,10 +99,11 @@ try {
   $state.isolationFailure=$_.Exception.Message
   Write-Output 'Private desktop unavailable; retaining background-only proof'
  }
- $cases=@(@{name='results';settings=$false},@{name='settings-shutdown';settings=$true})
+ $cases=@('password-save','password-decline','address-xhr-save','address-xhr-decline','address-post-save','address-post-decline') | ForEach-Object {@{name=$_;settings=$false}}
  if($SettingsOnly){$cases=@(@{name='settings-shutdown';settings=$true})}
  if($FeaturesOnly){$cases=@(@{name='results';settings=$false})}
  foreach($item in $cases){
+  $script:phase=$item.name
   $code=Invoke-Proof (Join-Path $Out $item.name) $item.settings
   $state.runs+=@{name=$item.name;exitCode=$code}
   if($code -ne 0){$exitCode=1}

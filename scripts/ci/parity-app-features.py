@@ -3,6 +3,11 @@ import hashlib
 import json
 import os
 from pathlib import Path
+from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+from urllib.parse import parse_qs,urlsplit
+import ctypes
+from ctypes import wintypes
+from PIL import ImageGrab,Image
 import queue
 import shutil
 import signal
@@ -14,6 +19,7 @@ import time
 
 p=argparse.ArgumentParser()
 p.add_argument('--app',required=True)
+p.add_argument('--phase',required=True)
 p.add_argument('--out',required=True)
 p.add_argument('--settings-only-shutdown',action='store_true')
 p.add_argument('--visible-isolated',action='store_true')
@@ -77,7 +83,7 @@ def ui(action='dump',node=None):
  if windows:
   command=['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action',action]
   if node:command+=['-Node',node]
-  r=subprocess.run(command,capture_output=True,text=True,timeout=12)
+  r=subprocess.run(command,capture_output=True,text=True,encoding='utf-8-sig',timeout=12)
   if r.returncode:raise Blocked('Windows UIA unavailable: '+r.stderr[-500:])
   return json.loads(r.stdout or '[]')
  import pyatspi
@@ -109,19 +115,16 @@ def ui(action='dump',node=None):
  return nodes
 
 def shot(name):
- try:
-  if windows and not visible:raise Blocked('desktop screenshots require verified private Windows isolation')
-  if windows:subprocess.run(['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','shot','-Out',str(out/(name+'.png'))],check=True,timeout=12,capture_output=True)
-  else:subprocess.run(['import','-window','root',str(out/(name+'.png'))],check=True,timeout=12,capture_output=True)
- except Exception as e:save(name+'-capture-error',str(e))
- try:save(name+'-ui',ui())
- except Exception as e:save(name+'-ui-error',str(e))
+ if not visible:raise Blocked('Screenshot needs verified isolated desktop')
+ ImageGrab.grab(all_screens=True).save(out/(name+'.png'))
+ return out/(name+'.png')
+
 def pointer(window,x,y):
  if windows:
-  r=subprocess.run(['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','click','-Node',window,'-X',str(x),'-Y',str(y)],capture_output=True,text=True,timeout=10)
+  r=subprocess.run(['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','click','-Node',window,'-X',str(x),'-Y',str(y)],capture_output=True,text=True,encoding='utf-8-sig',timeout=10)
   if r.returncode:raise Blocked(r.stderr[-500:])
  else:
-  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name',window],capture_output=True,text=True,timeout=5)
+  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name',window],capture_output=True,text=True,encoding='utf-8-sig',timeout=5)
   ids=r.stdout.split()
   if not ids:raise Blocked('ordinary native utility window unavailable: '+window)
   subprocess.run(['xdotool','mousemove','--window',ids[-1],str(x),str(y),'click','1'],check=True,timeout=5)
@@ -130,10 +133,10 @@ def import_native(action):
  if windows:
   command=['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','close' if action=='close' else 'key','-Node','Import']
   if action!='close':command+=['-Key',action]
-  r=subprocess.run(command,capture_output=True,text=True,timeout=10)
+  r=subprocess.run(command,capture_output=True,text=True,encoding='utf-8-sig',timeout=10)
   if r.returncode:raise Blocked(r.stderr[-500:])
  else:
-  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','Import'],capture_output=True,text=True,timeout=5)
+  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','Import'],capture_output=True,text=True,encoding='utf-8-sig',timeout=5)
   ids=r.stdout.split()
   if not ids:raise Blocked('normal Import window unavailable for '+action)
   if action!='close':subprocess.run(['xdotool','key','--window',ids[-1],{'escape':'Escape','tab':'Tab','space':'space','enter':'Return'}[action]],check=True,timeout=5)
@@ -167,260 +170,171 @@ def find(name,window=None):
 def act(name,window=None):
  n=find(name,window);ui('act',n['id']);time.sleep(.5)
 
-def shortcuts():
- rpc('settings.set',{'values':{'shortcuts':{'openSettings':'f6','importBrowserData':'f8','closeTab':'f10'}}});key('f6');time.sleep(.7);shot('00-settings-general')
- rpc('input',{'window':'settings','actions':[{'type':'click','x':80,'y':308}]});time.sleep(.5)
- shot('01-settings-shortcuts')
- nodes=ui();names=[n['name'] for n in nodes]
- matches=[n for n in nodes if n['name'].replace(' ','').lower() in ['shortcutctrl+t','shortcutcontrol+t']]
- if not matches:raise Blocked('shortcut list screenshot captured; New Tab keycap absent from ordinary accessibility tree')
- ui('act',matches[0]['id']);key('f7','settings');shot('02-rebound-shortcut')
- s=rpc('settings.get',{'keys':['shortcuts']});save('shortcuts-readback',s)
- assert 'newTab' in json.dumps(s) and ('f7' in json.dumps(s).lower() or '\uf70a' in json.dumps(s,ensure_ascii=False)),'ordinary shortcut editor did not persist F7'
- before=rpc('list_tabs');key('escape','settings');key('f7');after=rpc('list_tabs')
- assert len(after)>len(before),'rebound New Tab shortcut did not create a tab'
- return {'list':names,'persisted':s,'tabsBefore':len(before),'tabsAfter':len(after)}
-def close_dismissal():
- clear_import()
- rpc('settings.set',{'values':{'warnBeforeClosingWindow':True}})
- target=rpc('windows.create',{'url':'ardia://history'})['id']
- rpc('new_tab',{'window':target,'url':'ardia://bookmarks'})
- time.sleep(.5);before=rpc('windows');key('ctrl-shift-w',target)
- def browser_cancel():return next((n for n in ui() if n['name']=='Cancel' and 'Import' not in n['window'] and 'Settings' not in n['window']),None)
- cancel=until(browser_cancel,10);shot('03-close-warning')
- ui('act',cancel['id']);until(lambda:not browser_cancel(),10);after_cancel=rpc('windows')
- assert target in json.dumps(after_cancel),'Cancel removed the browser window'
- key('ctrl-shift-w',target);until(browser_cancel,10)
- key('escape',target);until(lambda:not browser_cancel(),10);after=rpc('windows');shot('04-close-dismissed')
- assert target in json.dumps(after),'Escape removed the browser window'
- return {'before':before,'afterCancel':after_cancel,'afterEscape':after,'target':target}
-def select_profiles(browser):
- nodes=ui();checkboxes=[n for n in nodes if 'Import' in n.get('window','') and 'check' in n.get('role','').lower()]
- if browser=='firefox' and not checkboxes:
-  pointer('Import',54,256)
- for node in checkboxes:
-  if 'Import' in node.get('window','') and 'check' in node.get('role','').lower() and node.get('checked') is False:
-   ui('act',node['id']);time.sleep(.2)
-def settings_only_shutdown():
- global quit_requested
- rpc('settings.set',{'values':{'shortcuts':{'openSettings':'f6'}}});key('f6');time.sleep(.5);shot('settings-before-browser-close')
- def settings_visible():
-  if windows:return any('Settings' in n.get('window','') for n in ui())
-  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','^Settings$'],capture_output=True,text=True,timeout=5)
-  return r.returncode==0 and bool(r.stdout.strip())
- until(settings_visible,10)
- rpc('windows.close',{'window':main});shot('settings-only-after-browser-close')
- def browser_windows_closed():
-  remaining=rpc('windows')
-  return {'windows':remaining} if not remaining else False
- remaining=until(browser_windows_closed,10)
- assert settings_visible(),'Settings disappeared before normal quit'
- save('settings-only-windows',remaining)
- rpc('quit');quit_requested=True
- proc.wait(timeout=15)
- text=(out/'stderr.log').read_text(errors='replace')
- assert proc.returncode==0,'Settings-only shutdown returned '+str(proc.returncode)
- assert 'panicked at' not in text,'Settings-only shutdown logged a Rust panic'
- return {'exitCode':proc.returncode,'remainingWindowsBeforeQuit':remaining,'settingsVisible':True}
-def import_browser(browser):
- clear_import()
- key('f8');time.sleep(1);shot('05-'+browser+'-import-choose')
- try:act('Firefox' if browser=='firefox' else 'Zen')
- except Blocked:pointer('Import',200,170 if browser=='firefox' else 230)
- for label in ['History','Bookmarks','Favorites','Pinned Tabs']:
-  try:
-   n=find(label);role=n['role'].lower()
-   if 'check' in role:
-    save(browser+'-'+label+'-checkbox',n)
-    if n.get('checked') is False:ui('act',n['id'])
-  except Blocked:pass
- act('Continue')
- picked=False
- for i in range(4):
-  time.sleep(.8);shot('06-'+browser+'-stage-'+str(i));nodes=ui();names=[n['name'] for n in nodes]
-  if any(x in names for x in ['Done','Import Complete','Import complete','Finish importing']):break
-  if 'Continue' in names:
-   if not picked:select_profiles(browser);picked=True
-   act('Continue');continue
-  if 'Import' in names:act('Import');continue
-  if 'Replace this profile' in names:
-   import_native('escape');continue
-  break
- time.sleep(1);save(browser+'-profiles',rpc('profiles.list'));save(browser+'-history',rpc('history.search',{'query':'example','limit':100}))
- if not any(n['name'] in ['Done','Import Complete','Import complete','Finish importing'] for n in ui()):raise Blocked('import entered through ordinary UI but completion not observed')
- history=rpc('history.search',{'query':'example','limit':100})
- expected={'https://in-wal.example/','https://developer.mozilla.example/docs','https://www.mozilla.example/','https://tagged.example/'}
- assert expected<={r['url'] for r in history.get('items',[])},'import finished without all four synthetic history URLs'
- act('Finish importing' if any(n['name']=='Finish importing' for n in ui()) else 'Done')
- return {'history':history,'completion':'ordinary import Done observed','favicons':'checked independently after quit'}
-def prompt_state():
- nodes=ui();safe='Import as new profile';replace='Replace this profile'
- choices=[n for n in nodes if n['name'] in [safe,replace] and 'button' in n['role'].lower()]
- if len(choices)!=2:raise Blocked('actual prompt choices are not both exposed')
- cards=[n for n in nodes if n['name']=='Import as new profile?' and ('dialog' in n['role'].lower() or 'window' in n['role'].lower())]
- owners=[n for n in nodes if n['name']=='Import from Another Browser' and any(k in n['role'].lower() for k in ['frame','window'])]
- message='Import this data as a new profile to avoid data loss. If you replace a profile, your passwords, cookies, and payment info will be replaced, while your bookmarks and history will be combined.'
- details=[n for n in nodes if n['name']==message]
- if not cards or not owners or not details:raise Blocked('actual prompt dialog, owner or complete warning is absent from accessibility')
- def inside(outer,inner):
-  if outer is None or inner is None:raise Blocked('ordinary accessibility bounds unavailable')
-  x,y,w,h=outer;a,b,c,d=inner
-  return w>0 and h>0 and c>0 and d>0 and x-1<=a and y-1<=b and a+c<=x+w+1 and b+d<=y+h+1
- card=cards[0];owner=owners[0];detail=details[0]
- assert inside(owner['bounds'],card['bounds']),'popup card is outside its Import window'
- assert inside(card['bounds'],detail['bounds']),'warning text is outside the popup card'
- assert detail['bounds'][3]>20,'replacement warning did not wrap into readable lines'
- assert all(inside(card['bounds'],n['bounds']) for n in choices),'a prompt button is clipped'
- focused=[n['name'] for n in nodes if n.get('focused') and 'Import' in n.get('window','')]
- assert len(focused)==1 and focused[0] in [safe,replace],'focus escaped the active prompt: '+repr(focused)
- return {'card':card,'owner':owner,'detail':detail,'choices':choices,'focused':focused[0]}
-def clash(choice):
- clear_import()
- before=rpc('profiles.list');tabs_before=rpc('list_tabs')
- if len(before)<2:raise Blocked('no secondary imported profile exists for an actual name clash')
- key('f8');time.sleep(.7)
- try:act('Firefox')
- except Blocked:pointer('Import',200,170)
- act('Continue');time.sleep(.8);picked=False
- for attempt in range(4):
-  names=[n['name'] for n in ui()]
-  if 'Replace this profile' in names:break
-  if 'Continue' in names:
-   if not picked:select_profiles('firefox');picked=True
-   act('Continue');time.sleep(.6)
-  else:break
- try:until(lambda:any(n['name']=='Replace this profile' for n in ui()),10)
- except Blocked:raise Blocked('fixture import did not produce an ordinary clash prompt; safe dismissal remains unverified')
- shot('07-import-clash-'+choice)
- state=prompt_state();save('prompt-'+choice,state)
- assert state['focused']=='Import as new profile','initial focus selected the destructive replacement'
- if choice=='escape':
-  focus=[]
-  for expected in ['Replace this profile','Import as new profile','Replace this profile']:
-   import_native('tab');current=prompt_state();focus.append(current['focused'])
-   assert current['focused']==expected,'Tab did not stay inside the prompt choices'
-  owner=state['owner']['bounds'];pointer('Import',int(owner[2]-50),int(owner[3]-28))
-  current=prompt_state();assert current['focused']=='Replace this profile','backdrop click moved keyboard focus out of the active choice'
-  assert {x['id'] for x in rpc('profiles.list')}=={x['id'] for x in before},'backdrop click applied an import'
-  save('prompt-focus-and-backdrop',{'focusAfterTabs':focus,'afterBackdrop':current,'profilesUnchanged':True});shot('07-import-focus-contained')
- if choice=='close':
-  import_native('close');time.sleep(1)
-  until(lambda:not any(n['name']=='Import from Another Browser' and any(k in n['role'].lower() for k in ['frame','window']) for n in ui()),10)
-  after=rpc('profiles.list');tabs_after=rpc('list_tabs');shot('08-import-clash-closed')
-  assert {x['id'] for x in before}=={x['id'] for x in after},'closing Import applied a cancelled profile import'
-  assert {x['id'] for x in tabs_before}=={x['id'] for x in tabs_after},'closing Import applied cancelled tabs'
-  key('f8');until(lambda:any(n['name']=='Continue' and 'Import' in n['window'] for n in ui()),10)
-  shot('08-import-owner-reopened');clear_import()
-  return {'before':before,'after':after,'tabsUnchanged':True,'freshOwnerOpened':True}
- if choice=='replace':
-  button=next(n for n in state['choices'] if n['name']=='Replace this profile')['bounds'];owner=state['owner']['bounds']
-  pointer('Import',int(button[0]+button[2]/2-owner[0]),int(button[1]+button[3]/2-owner[1]))
- elif choice in ['tab-space','tab-enter']:
-  import_native('tab');assert prompt_state()['focused']=='Replace this profile','Tab did not focus Replace'
-  import_native('space' if choice=='tab-space' else 'enter')
- else:import_native(choice)
- until(lambda:any(n['name']=='Finish importing' for n in ui()),20)
- act('Finish importing');after=rpc('profiles.list');shot('08-import-clash-'+choice)
- before_ids={x['id'] for x in before};after_ids={x['id'] for x in after}
- if choice in ['replace','tab-space','tab-enter']:assert before_ids==after_ids,'explicit Replace created or removed a logical profile'
- else:assert before_ids<after_ids,'Escape did not retain every profile and import the clash as a new profile'
- return {'before':before,'after':after,'input':choice,'prompt':state}
+submissions=[];events=[]
+class Fixture(BaseHTTPRequestHandler):
+ def log_message(self,*args):pass
+ def do_GET(self):
+  path=urlsplit(self.path).path
+  if path=='/event':
+   events.append({'at':time.time(),**{k:v[0] for k,v in parse_qs(urlsplit(self.path).query).items()}});save('page-events',events)
+   self.send_response(204);self.end_headers();return
+  if path=='/favicon.ico':self.send_response(204);self.end_headers();return
+  body='''<!doctype html><html><head><title>Windows ordinary form fixture</title><style>body{margin:20px;background:#e0f0ff;color:#102238;font:20px sans-serif;border:8px solid #369;padding:16px}h1{font-size:24px;margin:0 0 12px}input,button{display:block;margin:8px 0;padding:8px;font:20px sans-serif}input{width:350px}button{min-width:180px}#restored{background:#e2ffe2}</style></head><body><h1>Windows 5077 synthetic fixture</h1>'''
+  if path=='/forms':body+='''<form method="post" action="/submit"><input name="username" autocomplete="username" placeholder="Synthetic user"><input name="password" type="password" autocomplete="current-password" placeholder="Synthetic password"><button>Sign in</button></form>'''
+  elif path in ['/address','/address-xhr']:
+   body+='''<form method="post" action="/submit"><input name="name" autocomplete="name" placeholder="Name"><input name="street" autocomplete="street-address" placeholder="Street"><input name="city" autocomplete="address-level2" placeholder="City"><input name="state" autocomplete="address-level1" placeholder="State"><input name="zip" autocomplete="postal-code" placeholder="Postal"><input name="country" autocomplete="country-name" placeholder="Country"><button>Save address</button></form>'''
+   if path=='/address-xhr':body+='''<script>document.querySelector('form').addEventListener('submit',async event=>{event.preventDefault();const form=event.target;fetch('/event?kind=submit&trusted='+event.isTrusted);const response=await fetch('/submit?xhr=1',{method:'POST',body:new URLSearchParams(new FormData(form))});if(response.ok){form.remove();const confirmation=document.createElement('h2');confirmation.textContent='Order placed: thank you';document.body.prepend(confirmation);fetch('/event?kind=confirmed');}});</script>'''
+  else:body+='<h2>Order placed: thank you</h2>'
+  body+='''<button id="restored" onclick="this.textContent='Page restored';fetch('/event?kind=restored&trusted='+event.isTrusted)">Restored page</button><script>for(const type of ['click','input','submit'])addEventListener(type,event=>{fetch('/event?kind='+type+'&trusted='+event.isTrusted+'&target='+encodeURIComponent(event.target.name||event.target.textContent.slice(0,40)));});</script></body></html>'''
+  self.send_response(200);self.send_header('Content-Type','text/html');self.end_headers();self.wfile.write(body.encode())
+ def do_POST(self):
+  fields={k:v[0] for k,v in parse_qs(self.rfile.read(int(self.headers.get('Content-Length',0))).decode(),keep_blank_values=True).items()}
+  if 'password' in fields:fields['passwordLength']=len(fields.pop('password'))
+  submissions.append({'at':time.time(),'fields':fields});save('form-submissions',submissions)
+  if 'xhr=1' in self.path:self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(b'{"ok":true}')
+  else:self.send_response(303);self.send_header('Location','/saved');self.end_headers()
+server=ThreadingHTTPServer(('127.0.0.1',0),Fixture)
+threading.Thread(target=server.serve_forever,daemon=True).start()
+origin='http://localhost:'+str(server.server_port)
+native_ui=ctypes.WinDLL('user32',use_last_error=True);native_kernel=ctypes.WinDLL('kernel32',use_last_error=True)
+callback=ctypes.WINFUNCTYPE(wintypes.BOOL,wintypes.HWND,wintypes.LPARAM)
+for fn,args,ret in [('GetWindowThreadProcessId',[wintypes.HWND,ctypes.POINTER(wintypes.DWORD)],wintypes.DWORD),('IsWindowVisible',[wintypes.HWND],wintypes.BOOL),('GetClassNameW',[wintypes.HWND,wintypes.LPWSTR,ctypes.c_int],ctypes.c_int),('GetClientRect',[wintypes.HWND,ctypes.POINTER(wintypes.RECT)],wintypes.BOOL),('ClientToScreen',[wintypes.HWND,ctypes.POINTER(wintypes.POINT)],wintypes.BOOL),('GetWindowRect',[wintypes.HWND,ctypes.POINTER(wintypes.RECT)],wintypes.BOOL),('SetForegroundWindow',[wintypes.HWND],wintypes.BOOL),('GetThreadDesktop',[wintypes.DWORD],wintypes.HANDLE)]:
+ f=getattr(native_ui,fn);f.argtypes=args;f.restype=ret
+native_ui.EnumWindows.argtypes=[callback,wintypes.LPARAM];native_ui.EnumChildWindows.argtypes=[wintypes.HWND,callback,wintypes.LPARAM]
+native_ui.GetUserObjectInformationW.argtypes=[wintypes.HANDLE,ctypes.c_int,ctypes.c_void_p,wintypes.DWORD,ctypes.POINTER(wintypes.DWORD)]
+native_ui.SetCursorPos.argtypes=[ctypes.c_int,ctypes.c_int];native_ui.SetCursorPos.restype=wintypes.BOOL
+native_ui.mouse_event.argtypes=[wintypes.DWORD,wintypes.DWORD,wintypes.DWORD,wintypes.DWORD,ctypes.c_size_t]
+class MouseInput(ctypes.Structure):_fields_=[('dx',wintypes.LONG),('dy',wintypes.LONG),('mouseData',wintypes.DWORD),('flags',wintypes.DWORD),('time',wintypes.DWORD),('extra',ctypes.c_size_t)]
+class KeyboardInput(ctypes.Structure):_fields_=[('vk',wintypes.WORD),('scan',wintypes.WORD),('flags',wintypes.DWORD),('time',wintypes.DWORD),('extra',ctypes.c_size_t)]
+class InputValue(ctypes.Union):_fields_=[('mi',MouseInput),('ki',KeyboardInput)]
+class NativeInput(ctypes.Structure):_fields_=[('type',wintypes.DWORD),('value',InputValue)]
+native_ui.SendInput.argtypes=[wintypes.UINT,ctypes.POINTER(NativeInput),ctypes.c_int];native_ui.SendInput.restype=wintypes.UINT
+try:native_ui.SetProcessDpiAwarenessContext(ctypes.c_void_p(-4))
+except Exception:pass
 
-env=os.environ.copy();fixtures=root/'packages/import/fixtures/home/Library/Application Support'
-for browser,source in [('firefox','Firefox'),('zen','zen')]:
- base=out/'sources'/('Mozilla/Firefox' if browser=='firefox' and windows else 'mozilla/firefox' if browser=='firefox' else 'zen')
- base.mkdir(parents=True);source_profile=fixtures/source/'Profiles'/('abcd1234.default-release' if browser=='firefox' else 'zen12345.Default (release)')
- shutil.copytree(source_profile,base/'Profiles'/'synthetic')
- (base/'profiles.ini').write_text('[Profile0]\nName=Synthetic '+source+'\nIsRelative=1\nPath=Profiles/synthetic\nDefault=1\n')
- if browser=='firefox':
-  shutil.copytree(source_profile,base/'Profiles'/'secondary')
-  with (base/'profiles.ini').open('a') as f:f.write('\n[Profile1]\nName=Synthetic Firefox secondary\nIsRelative=1\nPath=Profiles/secondary\nDefault=0\n')
-for k in ['APPDATA' if windows else 'XDG_CONFIG_HOME']:env[k]=str(out/'sources')
-seed={'version':2,'profiles':{'default':{'id':'default','name':'Personal','color':'#007AFF','createdAt':1}},'profileOrder':['default'],'windows':[{'id':'app-features-w1','profileId':'default','incognito':False,'sidebarOpen':True,'frame':[80,80,1080,720],'createdAt':1,'tabIds':[],'activeTabIds':{}}],'windowOrder':['app-features-w1'],'focusedWindowId':'app-features-w1','tabs':[],'groups':[],'splits':[],'closedTabs':[],'closedWindows':[],'closedGroups':[],'cleanedTabs':[],'settings':{'defaultProfileId':'default','onboardingCompleted':True,'cliControl':True,'restoreSession':True,'warnBeforeQuitting':False,'warnBeforeClosingWindow':False,'warnBeforeClosingLastTab':False}}
+def native_windows():
+ result=[]
+ def add(hwnd,state):
+  pid=wintypes.DWORD();native_ui.GetWindowThreadProcessId(hwnd,ctypes.byref(pid))
+  if pid.value!=proc.pid:return True
+  kind=ctypes.create_unicode_buffer(256);native_ui.GetClassNameW(hwnd,kind,256)
+  rect=wintypes.RECT();native_ui.GetWindowRect(hwnd,ctypes.byref(rect));point=wintypes.POINT();native_ui.ClientToScreen(hwnd,ctypes.byref(point));client=wintypes.RECT();native_ui.GetClientRect(hwnd,ctypes.byref(client))
+  result.append({'handle':int(hwnd),'kind':kind.value,'visible':bool(native_ui.IsWindowVisible(hwnd)),'rect':[rect.left,rect.top,rect.right-rect.left,rect.bottom-rect.top],'client':[point.x,point.y,client.right,client.bottom]})
+  return True
+ cb=callback(add)
+ tops=[]
+ def top(hwnd,state):
+  pid=wintypes.DWORD();native_ui.GetWindowThreadProcessId(hwnd,ctypes.byref(pid))
+  if pid.value==proc.pid:tops.append(hwnd);add(hwnd,state)
+  return True
+ native_ui.EnumWindows(callback(top),0)
+ for hwnd in tops:native_ui.EnumChildWindows(hwnd,cb,0)
+ return result
+
+def physical_click(x,y):
+ assert visible
+ assert native_ui.SetCursorPos(round(x),round(y))
+ native_ui.mouse_event(2,0,0,0,0);native_ui.mouse_event(4,0,0,0,0);time.sleep(.18)
+
+def type_synthetic(text):
+ for char in text:
+  inputs=(NativeInput*2)()
+  for index,flags in enumerate([4,6]):inputs[index].type=1;inputs[index].value.ki=KeyboardInput(0,ord(char),flags,0,0)
+  assert native_ui.SendInput(2,inputs,ctypes.sizeof(NativeInput))==2
+  time.sleep(.006)
+ time.sleep(.12)
+
+def page_snapshot():return rpc('tabs.snapshot',{'tab':tab})
+def click_fixture(name):
+ snapshot=page_snapshot();ref=next((item for item in snapshot['refs'] if item.get('name')==name and item.get('box')),None)
+ assert ref,'Missing visible fixture '+name
+ windows=native_windows();save('native-windows',windows)
+ matches=[w for w in windows if w['kind']=='Chrome_RenderWidgetHostHWND' and w['visible'] and w['client'][2]>200]
+ assert len(matches)==1,'Expected one visible native page'
+ host=matches[0];x,y,w,h=ref['box'];cx,cy,cw,ch=host['client'];viewport=snapshot['viewport'];sx=cw/viewport['width'];sy=ch/viewport['height']
+ assert .8<sx<2 and .8<sy<2
+ physical_click(cx+(x+w/2)*sx,cy+(y+h/2)*sy)
+ save('last-fixture-click',{'name':name,'ref':ref,'native':host})
+ if ref.get('role')=='textbox':
+  def focused():
+   state=page_snapshot();return any(item.get('ref')==state.get('focused') and item.get('name')==name for item in state['refs'])
+  until(focused,4)
+
+def popup_click(label):
+ def target():
+  nodes=ui();save('offer-ui',nodes)
+  return next((n for n in nodes if n.get('name','').casefold()==label.casefold() and n.get('enabled') and n.get('role')=='ControlType.Button' and n.get('bounds',[0,0,0,0])[2]>0),None)
+ button=until(target,12);shot('offer-visible');save('choice',{'label':label,'button':button,'prompts':rpc(prompt_method)})
+ x,y,w,h=button['bounds'];physical_click(x+w/2,y+h/2);shot('choice-after')
+
+def form_case():
+ global tab
+ address=a.phase.startswith('address-');accept=a.phase.endswith('save');xhr='xhr' in a.phase
+ path='/address-xhr' if xhr else '/address' if address else '/forms'
+ save('initial-store',rpc(store_method))
+ page=rpc('new_tab',{'window':main,'url':origin+path});tab=page['tab'];rpc('activate_tab',{'tab':tab})
+ until(lambda:any(t['id']==tab and t['url']==origin+path and not t['loading'] for t in rpc('list_tabs')),30)
+ until(lambda:len(page_snapshot().get('refs',[]))>2,20)
+ root_window=next(w for w in native_windows() if w['kind']=='Zed::Window' and w['visible']);native_ui.SetForegroundWindow(root_window['handle']);time.sleep(.3)
+ fields=[('Name','Synthetic Person'),('Street','123 Test Street'),('City','San Francisco'),('State','CA'),('Postal','94105'),('Country','United States')] if address else [('Synthetic user',username),('Synthetic password','SyntheticParity5077')]
+ for name,value in fields:click_fixture(name);type_synthetic(value)
+ save('filled-page',page_snapshot());shot('filled-form');click_fixture('Save address' if address else 'Sign in')
+ until(lambda:bool(submissions),15)
+ expected={'name':'Synthetic Person','street':'123 Test Street','city':'San Francisco','state':'CA','zip':'94105','country':'United States'} if address else {'username':username,'passwordLength':19}
+ save('expected-submission',expected);assert submissions[-1]['fields']==expected,submissions
+ if xhr:until(lambda:any(e.get('kind')=='confirmed' for e in events),10)
+ else:until(lambda:any(t['id']==tab and t['url']==origin+'/saved' and not t['loading'] for t in rpc('list_tabs')),20)
+ timeline=[];end=time.monotonic()+10;prompts=[]
+ while time.monotonic()<end:
+  prompts=rpc(prompt_method);timeline.append({'at':time.time(),'prompts':prompts})
+  if prompts:break
+  time.sleep(.1)
+ save('offer-timeline',timeline);save('offers',prompts);shot('submitted-page')
+ if not prompts:save('unoffered-store',rpc(store_method));raise Blocked('No ordinary prompt after validated synthetic submission')
+ assert any(p.get('tab')==tab for p in prompts)
+ popup_click('Save' if accept else 'No thanks' if address else 'Not Now')
+ until(lambda:not rpc(prompt_method),10);save('dismissed-offers',rpc(prompt_method))
+ def observed_store():
+  store=rpc(store_method)
+  found='123 Test Street' in json.dumps(store.get('addresses',[])) if address else any(p.get('username')==username for p in store)
+  return {'value':store} if found==accept else None
+ store=until(observed_store,15)['value'];save('final-store',store)
+ time.sleep(.6);snapshot=page_snapshot();save('restored-page',snapshot);file=shot('restored-page');image=Image.open(file).convert('RGB');counts=image.getcolors(image.width*image.height) or [];pixels=sum(n for n,color in counts if color in [(51,102,153),(226,255,226)])
+ save('restored-pixels',{'fixturePixels':pixels,'width':image.width,'height':image.height});assert pixels>100
+ click_fixture('Restored page');until(lambda:any(e.get('kind')=='restored' and e.get('trusted')=='true' for e in events),5);shot('restored-input-confirmed')
+ return {'choice':'Save' if accept else 'No thanks' if address else 'Not Now','nativeInput':True,'validatedSubmission':True,'storeMatched':True,'pageRestored':True,'fixturePixels':pixels}
+
+env=os.environ.copy()
+seed={'version':2,'profiles':{'default':{'id':'default','name':'Personal','color':'#007AFF','createdAt':1}},'profileOrder':['default'],'windows':[{'id':'forms-w1','profileId':'default','incognito':False,'sidebarOpen':True,'frame':[30,30,1080,850],'createdAt':1,'tabIds':[],'activeTabIds':{}}],'windowOrder':['forms-w1'],'focusedWindowId':'forms-w1','tabs':[],'groups':[],'splits':[],'closedTabs':[],'closedWindows':[],'closedGroups':[],'cleanedTabs':[],'settings':{'defaultProfileId':'default','onboardingCompleted':True,'cliControl':True,'restoreSession':True,'warnBeforeQuitting':False,'warnBeforeClosingWindow':False,'warnBeforeClosingLastTab':False}}
 (data/'session.json').write_text(json.dumps(seed))
-desktop_name=None
-if windows:
- import ctypes
- from ctypes import wintypes
- native_ui=ctypes.WinDLL('user32',use_last_error=True);native_kernel=ctypes.WinDLL('kernel32',use_last_error=True)
- native_ui.GetThreadDesktop.argtypes=[wintypes.DWORD];native_ui.GetThreadDesktop.restype=wintypes.HANDLE
- native_ui.GetUserObjectInformationW.argtypes=[wintypes.HANDLE,ctypes.c_int,ctypes.c_void_p,wintypes.DWORD,ctypes.POINTER(wintypes.DWORD)]
- name=ctypes.create_unicode_buffer(256);needed=wintypes.DWORD()
- desktop=native_ui.GetThreadDesktop(native_kernel.GetCurrentThreadId())
- if native_ui.GetUserObjectInformationW(desktop,2,ctypes.byref(name),ctypes.sizeof(name),ctypes.byref(needed)):desktop_name=name.value
-visible=a.visible_isolated and (not windows or bool(desktop_name and desktop_name==env.get('ARDIA_FEATURE_PRIVATE_DESKTOP')))
-save('ui-isolation',{'visible':visible,'privateDesktop':desktop_name if windows else None,'privateXvfb':visible and not windows})
-env.update(ARDIA_BACKGROUND='0' if visible else '1',ARDIA_DATA_DIR=str(data),ARDIA_TEST_INPUT='1',ARDIA_LOG='info,ardia_app=debug',RUST_BACKTRACE='1')
-exe=Path(a.app)/('Ardia.exe' if windows else 'chrome')
-stdout=open(out/'stdout.log','w');stderr=open(out/'stderr.log','w')
+name=ctypes.create_unicode_buffer(256);needed=wintypes.DWORD();desktop=native_ui.GetThreadDesktop(native_kernel.GetCurrentThreadId())
+assert native_ui.GetUserObjectInformationW(desktop,2,ctypes.byref(name),ctypes.sizeof(name),ctypes.byref(needed))
+visible=a.visible_isolated and name.value==env.get('ARDIA_FEATURE_PRIVATE_DESKTOP')
+save('ui-isolation',{'visible':visible,'desktop':name.value});assert visible,'Private desktop required'
+env.update(ARDIA_BACKGROUND='0',ARDIA_DATA_DIR=str(data),ARDIA_TEST_INPUT='1',ARDIA_LOG='info,ardia_app=debug',RUST_BACKTRACE='1')
+exe=Path(a.app)/'Ardia.exe';stdout=open(out/'stdout.log','w');stderr=open(out/'stderr.log','w')
+username=('save' if a.phase.endswith('save') else 'decline')+'-win@example.test'
+prompt_method='autofill.prompts' if a.phase.startswith('address-') else 'passwords.prompts';store_method='autofill.list' if a.phase.startswith('address-') else 'passwords.list'
 try:
- if not windows:
-  import dbus
-  bus=dbus.SessionBus();status=bus.get_object('org.a11y.Bus','/org/a11y/bus')
-  dbus.Interface(status,'org.freedesktop.DBus.Properties').Set('org.a11y.Status','IsEnabled',dbus.Boolean(True))
-  import pyatspi
-  pyatspi.Registry.getDesktop(0)
- proc=subprocess.Popen([str(exe),'--no-onboarding']+([] if windows else ['--ozone-platform=x11']),cwd=str(exe.parent),env=env,stdout=stdout,stderr=stderr,start_new_session=not windows)
+ proc=subprocess.Popen([str(exe),'--no-onboarding'],cwd=str(exe.parent),env=env,stdout=stdout,stderr=stderr)
  def ready():
   global connection
   try:connection=connect();return True
   except Exception:return False
- until(ready,120)
- def hello_ready():
-  try:return rpc('hello',{'protocol':4})
-  except Blocked as e:
-   if "didn't answer in time" in str(e):return False
-   raise
- until(hello_ready,60);status=rpc('status');save('startup-status',status);save('commands',rpc('commands'));main=status.get('focusedWindow')
- if not main:raise Blocked('no restored ordinary browser window')
- if windows and not visible:raise Blocked('ordinary Windows UI requires a verified private desktop; background mode retained')
- ui();time.sleep(.3)
- try:act('Not now')
- except Blocked:pass
- rpc('new_tab',{'window':main,'url':'about:blank'})
- if a.settings_only_shutdown:case('settings-only-shutdown',settings_only_shutdown)
- else:
-  case('ordinary-shortcuts-list-and-rebind',shortcuts)
-  case('synthetic-firefox-import',lambda:import_browser('firefox'))
-  if not a.focused_prompts:case('synthetic-zen-import',lambda:import_browser('zen'))
-  case('import-clash-safe-dismissal',lambda:clash('escape'))
-  if a.focused_prompts:case('import-clash-immediate-Space-is-safe',lambda:clash('space'))
-  case('import-clash-explicit-replace',lambda:clash('replace'))
-  if a.focused_prompts:
-   case('import-clash-Tab-Space-replaces',lambda:clash('tab-space'))
-   case('import-clash-Tab-Enter-replaces',lambda:clash('tab-enter'))
-  case('import-clash-close-cancels-run',lambda:clash('close'))
-  case('close-confirmation-Escape-keeps-window',close_dismissal)
-except Exception as e:
- names=['settings-only-shutdown'] if a.settings_only_shutdown else ['ordinary-shortcuts-list-and-rebind','close-confirmation-Escape-keeps-window','synthetic-firefox-import','synthetic-zen-import','import-clash-safe-dismissal','import-clash-explicit-replace','import-clash-close-cancels-run']
- if a.focused_prompts:
-  names=[n for n in names if n!='synthetic-zen-import']+['import-clash-immediate-Space-is-safe','import-clash-Tab-Space-replaces','import-clash-Tab-Enter-replaces']
- for name in names:
-  if not any(r['name']==name for r in rows):rows.append({'name':name,'status':'BLOCKED','detail':'startup/control: '+repr(e)})
- shot('startup-blocker')
+ until(ready,100);until(lambda:rpc('hello',{'protocol':4}),40);status=rpc('status');save('startup-status',status);main=status.get('focusedWindow');assert main
+ case(a.phase,form_case)
+except Exception as error:rows.append({'name':a.phase,'status':'BLOCKED','detail':repr(error)});shot('startup-blocker')
 finally:
  if connection:
-  try:
-   if not quit_requested:rpc('quit')
-  except Exception:pass
+  try:rpc('quit');quit_requested=True
+  except Exception as error:save('quit-error',repr(error))
   try:connection.close()
   except Exception:pass
  if proc:
-  try:proc.wait(timeout=10)
-  except subprocess.TimeoutExpired:
-   if windows:subprocess.run(['taskkill','/PID',str(proc.pid),'/T','/F'],capture_output=True)
-   else:os.killpg(proc.pid,signal.SIGKILL)
- favicon_pages=[];favicon_bitmaps=0
- for db in data.rglob('Favicons'):
-  try:
-   c=sqlite3.connect('file:'+db.as_posix()+'?mode=ro',uri=True)
-   mappings=c.execute('select page_url from icon_mapping').fetchall();count=c.execute('select count(*) from favicon_bitmaps where length(image_data)>0').fetchone()[0];c.close()
-   favicon_pages.extend(x[0] for x in mappings);favicon_bitmaps+=count
-   save('favicons-'+hashlib.sha256(str(db).encode()).hexdigest()[:8],{'path':str(db),'pages':mappings,'bitmaps':count})
-  except Exception as e:save('favicon-read-error',repr(e))
- expected_icons=[] if a.settings_only_shutdown else [('firefox','https://www.mozilla.example/')]+([] if a.focused_prompts else [('zen','https://chat.example/room')])
- for browser,expected in expected_icons:
-  imported=any(r['name']=='synthetic-'+browser+'-import' and r['status']=='PASS' for r in rows)
-  rows.append({'name':browser+'-import-favicons','status':('PASS' if expected in favicon_pages and favicon_bitmaps>0 else 'FAIL') if imported else 'BLOCKED','detail':{'expectedPage':expected,'storedPages':favicon_pages,'bitmaps':favicon_bitmaps}})
+  try:proc.wait(timeout=20)
+  except subprocess.TimeoutExpired:subprocess.run(['taskkill','/PID',str(proc.pid),'/T','/F'],capture_output=True)
+ stdout.close();stderr.close();server.shutdown()
+ panic='panicked at' in (out/'stderr.log').read_text(errors='replace')
+ rows.append({'name':'normal-quit','status':'PASS' if proc and proc.returncode==0 and quit_requested and not panic else 'FAIL','detail':{'exitCode':proc.returncode if proc else None,'quitReply':quit_requested,'panic':panic}})
  report()
-raise SystemExit(1 if any(r['status']=='FAIL' for r in rows) else 0)
+raise SystemExit(1 if any(r['status']!='PASS' for r in rows) else 0)
