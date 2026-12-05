@@ -57,6 +57,7 @@ pub struct LittleArdiaWindowView {
     natives: NativeViews,
     pub(crate) backdrop: BackdropDriver,
     removed: bool,
+    page_focus_parked: bool,
     gpui_window: gpui::WindowId,
     last_bar: Option<CommandBarState>,
     copied: Option<gpui::Task<()>>,
@@ -147,6 +148,7 @@ impl LittleArdiaWindowView {
             natives: NativeViews::default(),
             backdrop: BackdropDriver::default(),
             removed: false,
+            page_focus_parked: false,
             gpui_window: window.window_handle().window_id(),
             last_bar: None,
             copied: None,
@@ -226,7 +228,7 @@ impl LittleArdiaWindowView {
         let attached = self
             .state
             .active_tab(self.window_id.as_str())
-            .is_some_and(|tab| self.natives.focus_handle(&tab.id, cx).is_some());
+            .is_some_and(|tab| self.shows_current_page(&tab.id));
         if attached && self.focus.is_focused(window) {
             self.return_focus_to_page(window, cx);
         }
@@ -343,6 +345,14 @@ impl LittleArdiaWindowView {
         }
     }
 
+    fn shows_current_page(&self, tab: &ardia_state::TabId) -> bool {
+        let page = self
+            .host
+            .tab_native_views(tab.clone())
+            .and_then(|views| views.page_view);
+        self.natives.shows_page(tab, page)
+    }
+
     fn refocus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let tab = self
             .state
@@ -350,7 +360,7 @@ impl LittleArdiaWindowView {
             .filter(|t| !t.url.is_empty())
             .map(|t| t.id.clone());
         match tab {
-            Some(tab) if self.natives.focus(&tab, window, cx) => {
+            Some(tab) if self.shows_current_page(&tab) && self.natives.focus(&tab, window, cx) => {
                 let host = Arc::clone(&self.host);
                 let page_focus = self.natives.focus_handle(&tab, cx);
                 window.on_next_frame(move |window, _| {
@@ -1085,6 +1095,7 @@ impl LittleArdiaWindowView {
         self.history_menu
             .close_history_of(active.as_ref().map(|tab| &tab.id));
         let background = self.look.p.card;
+        let page_had_focus = self.natives.page_holds_focus(window, cx);
         let (page, devtools, dt_layout) = match &active {
             Some(tab) => {
                 let views = self.host.tab_native_views(tab.id.clone());
@@ -1154,6 +1165,14 @@ impl LittleArdiaWindowView {
             }
             None => (None, None, None),
         };
+        if page_had_focus && !self.natives.page_holds_focus(window, cx) {
+            ardia_telemetry::counts::count("page_focus_returns_after_view_replaced");
+            self.page_focus_parked = true;
+            self.refocus_page(window, cx);
+        } else if self.page_focus_parked && page.is_some() {
+            self.page_focus_parked = false;
+            self.return_focus_to_page(window, cx);
+        }
         let ui = ChromeUi {
             profile_alpha: 1.0,
             ..ChromeUi::default()
