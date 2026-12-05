@@ -1278,12 +1278,13 @@ mod tests {
                 .is_some_and(|record| record.completed)
         );
         assert!(app.rollback_pending_release_notes());
-        assert_eq!(
-            std::fs::read_dir(identity.path())
-                .expect("identity")
-                .count(),
-            0
+        assert!(
+            ardia_state::ntp_extras::load_release_notes(&ardia_state::DataDir::new(
+                identity.path()
+            ))
+            .is_none()
         );
+        assert!(crate::onboarding_doc::read(identity.path()).is_none());
     }
 
     #[test]
