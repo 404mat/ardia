@@ -1,7 +1,8 @@
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::io::{self, Cursor};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, mpsc};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Weak, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 use ardia_theme::{IconPixels, IconTheme, classify_icon};
@@ -564,8 +565,64 @@ pub fn run_disk_job(dir: &Path, job: DiskJob) -> DiskResult {
     }
 }
 
+enum DiskMessage {
+    Job(DiskJob),
+    Prune,
+}
+
+type DiskQueueSender = mpsc::SyncSender<crate::counted::Counted<DiskMessage>>;
+
+fn schedule_initial_prune(
+    jobs: Weak<DiskQueueSender>,
+    started_at: Instant,
+    last_activity_ms: Arc<AtomicU64>,
+    pruned: Arc<AtomicBool>,
+    prune_idle: Duration,
+    delay: Duration,
+) {
+    crate::counted::schedule_under("favicon-initial-prune", delay, move || {
+        if pruned.load(Ordering::Relaxed) {
+            return;
+        }
+        let Some(sender) = jobs.upgrade() else {
+            return;
+        };
+        let now_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let last_ms = last_activity_ms.load(Ordering::Relaxed);
+        let idle = Duration::from_millis(now_ms.saturating_sub(last_ms));
+        if let Some(remaining) = prune_idle.checked_sub(idle)
+            && !remaining.is_zero()
+        {
+            schedule_initial_prune(
+                jobs,
+                started_at,
+                last_activity_ms,
+                pruned,
+                prune_idle,
+                remaining,
+            );
+            return;
+        }
+        match sender.try_send(crate::counted::Counted::new(DiskMessage::Prune)) {
+            Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => {}
+            Err(mpsc::TrySendError::Full(_)) => {
+                schedule_initial_prune(
+                    jobs,
+                    started_at,
+                    last_activity_ms,
+                    pruned,
+                    prune_idle,
+                    prune_idle,
+                );
+            }
+        }
+    });
+}
+
 pub struct DiskCache {
-    jobs: mpsc::SyncSender<(DiskJob, crate::counted::Carried)>,
+    jobs: Arc<DiskQueueSender>,
+    started_at: Instant,
+    last_activity_ms: Arc<AtomicU64>,
 }
 
 impl DiskCache {
@@ -578,44 +635,54 @@ impl DiskCache {
         prune_idle: Duration,
         deliver: impl Fn(DiskResult) + Send + 'static,
     ) -> Option<Self> {
-        let (jobs, inbox) = mpsc::sync_channel::<(DiskJob, crate::counted::Carried)>(MAX_DISK_JOBS);
+        let (jobs, inbox) =
+            mpsc::sync_channel::<crate::counted::Counted<DiskMessage>>(MAX_DISK_JOBS);
+        let jobs = Arc::new(jobs);
+        let started_at = Instant::now();
+        let last_activity_ms = Arc::new(AtomicU64::new(0));
+        let pruned = Arc::new(AtomicBool::new(false));
+        let worker_pruned = Arc::clone(&pruned);
         let spawned = std::thread::Builder::new()
             .name("ardia-favicons".into())
             .spawn(move || {
                 let mut stores = 0u32;
-                let mut initial_pruned = false;
-                loop {
-                    let received = if !initial_pruned {
-                        match inbox.recv_timeout(prune_idle) {
-                            Ok(item) => item,
-                            Err(mpsc::RecvTimeoutError::Timeout) => {
-                                prune_disk(&dir, DISK_ICON_BUDGET, SystemTime::now());
-                                initial_pruned = true;
-                                continue;
+                for message in inbox {
+                    message.run(|message| match message {
+                        DiskMessage::Job(job) => {
+                            let stored = matches!(job, DiskJob::Store { .. });
+                            deliver(run_disk_job(&dir, job));
+                            if stored {
+                                stores += 1;
+                                if stores.is_multiple_of(PRUNE_EVERY_STORES) {
+                                    prune_disk(&dir, DISK_ICON_BUDGET, SystemTime::now());
+                                    worker_pruned.store(true, Ordering::Relaxed);
+                                }
                             }
-                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
                         }
-                    } else {
-                        match inbox.recv() {
-                            Ok(item) => item,
-                            Err(_) => break,
+                        DiskMessage::Prune => {
+                            if !worker_pruned.swap(true, Ordering::Relaxed) {
+                                prune_disk(&dir, DISK_ICON_BUDGET, SystemTime::now());
+                            }
                         }
-                    };
-                    let (job, carried) = received;
-                    let _counting = carried.enter();
-                    let stored = matches!(job, DiskJob::Store { .. });
-                    deliver(run_disk_job(&dir, job));
-                    if stored {
-                        stores += 1;
-                        if stores.is_multiple_of(PRUNE_EVERY_STORES) {
-                            prune_disk(&dir, DISK_ICON_BUDGET, SystemTime::now());
-                            initial_pruned = true;
-                        }
-                    }
+                    });
                 }
             });
         match spawned {
-            Ok(_) => Some(Self { jobs }),
+            Ok(_) => {
+                schedule_initial_prune(
+                    Arc::downgrade(&jobs),
+                    started_at,
+                    Arc::clone(&last_activity_ms),
+                    pruned,
+                    prune_idle,
+                    prune_idle,
+                );
+                Some(Self {
+                    jobs,
+                    started_at,
+                    last_activity_ms,
+                })
+            }
             Err(problem) => {
                 log::warn!("favicons won't be cached on disk: {problem}");
                 None
@@ -624,7 +691,11 @@ impl DiskCache {
     }
 
     pub fn send(&self, job: DiskJob) -> bool {
-        self.jobs.try_send((job, crate::counted::carried())).is_ok()
+        let elapsed_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        self.last_activity_ms.store(elapsed_ms, Ordering::Relaxed);
+        self.jobs
+            .try_send(crate::counted::Counted::new(DiskMessage::Job(job)))
+            .is_ok()
     }
 }
 

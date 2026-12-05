@@ -6,7 +6,6 @@ use ardia_state::ProfileId;
 use ardia_theme::IconTheme;
 use base64::Engine as _;
 use gpui::Image;
-use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use crate::coordinator::{AppCoordinator, Bridge};
@@ -15,6 +14,7 @@ use crate::favicons;
 pub const PAGE_ICON_BATCH: usize = 100;
 pub const PAGE_ICON_SIZE: u32 = 32;
 pub const MAX_PAGE_ICONS: usize = 4096;
+pub const MAX_PAGE_ICON_JOBS: usize = 16;
 
 struct PageIconJob {
     coordinator: Weak<AppCoordinator>,
@@ -32,13 +32,14 @@ fn prepare_page_icons(
         .collect()
 }
 
-type PageIconSender = Mutex<mpsc::Sender<crate::counted::Counted<PageIconJob>>>;
+type PageIconSender = mpsc::SyncSender<crate::counted::Counted<PageIconJob>>;
 
 fn page_icon_worker() -> Option<&'static PageIconSender> {
     static WORKER: OnceLock<Option<PageIconSender>> = OnceLock::new();
     WORKER
         .get_or_init(|| {
-            let (sender, inbox) = mpsc::channel::<crate::counted::Counted<PageIconJob>>();
+            let (sender, inbox) =
+                mpsc::sync_channel::<crate::counted::Counted<PageIconJob>>(MAX_PAGE_ICON_JOBS);
             match crate::counted::thread_under("ardia-page-icons", None, move || {
                 for job in inbox {
                     job.run(|job| {
@@ -57,7 +58,7 @@ fn page_icon_worker() -> Option<&'static PageIconSender> {
                     });
                 }
             }) {
-                Ok(()) => Some(Mutex::new(sender)),
+                Ok(()) => Some(sender),
                 Err(problem) => {
                     log::warn!("page icon decoder worker didn't start: {problem}");
                     None
@@ -65,6 +66,38 @@ fn page_icon_worker() -> Option<&'static PageIconSender> {
             }
         })
         .as_ref()
+}
+
+fn enqueue_page_icon_job(
+    worker: Option<&PageIconSender>,
+    coordinator: &AppCoordinator,
+    profile: &ProfileId,
+    asked: &[String],
+    answer: Value,
+) -> bool {
+    let job = crate::counted::Counted::new(PageIconJob {
+        coordinator: coordinator.weak(),
+        profile: profile.clone(),
+        answer,
+    });
+    let queued = match worker {
+        Some(sender) => match sender.try_send(job) {
+            Ok(()) => true,
+            Err(mpsc::TrySendError::Full(_)) => {
+                log::debug!(
+                    "page icon decoder queue full, deferring {} pages",
+                    asked.len()
+                );
+                false
+            }
+            Err(mpsc::TrySendError::Disconnected(_)) => false,
+        },
+        None => false,
+    };
+    if !queued {
+        coordinator.forget_unanswered_page_icons(profile, asked);
+    }
+    queued
 }
 
 pub(crate) struct PageIcon {
@@ -261,16 +294,7 @@ impl AppCoordinator {
                     let Some(me_live) = me.upgrade() else {
                         return;
                     };
-                    let job = crate::counted::Counted::new(PageIconJob {
-                        coordinator: me,
-                        profile: profile.clone(),
-                        answer,
-                    });
-                    let queued =
-                        page_icon_worker().is_some_and(|worker| worker.lock().send(job).is_ok());
-                    if !queued {
-                        me_live.forget_unanswered_page_icons(&profile, &asked);
-                    }
+                    enqueue_page_icon_job(page_icon_worker(), &me_live, &profile, &asked, answer);
                 });
             }
         }
@@ -482,5 +506,90 @@ mod tests {
         }
         let image = loaded.expect("worker thread must decode and deliver page icon");
         assert_eq!(image.bytes, png);
+    }
+
+    #[test]
+    fn full_page_icon_queue_drops_overflow_and_clears_unanswered_placeholders() {
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_ui::mock::fresh_state(),
+            ardia_state::ids::IdGen::with_launch("page-icons-bounded"),
+        ));
+        let coordinator = AppCoordinator::new(
+            store,
+            Arc::new(ardia_engine::MockBrowserEngine::started()),
+            crate::coordinator::CoordinatorConfig::default(),
+        );
+        let profile = ProfileId::default_profile();
+        let kept_page = "https://kept.example/".to_owned();
+        let queued_page = "https://queued.example/".to_owned();
+        let overflow_page = "https://overflow.example/".to_owned();
+
+        let existing = page_icon_fixture([240, 40, 40, 255], [40, 80, 240, 255]);
+        let existing_image = Arc::clone(&existing.image);
+        {
+            let mut bridge = coordinator.bridge.lock();
+            bridge.remember_page_icon(page_icon_key(&profile, &kept_page), Some(existing));
+        }
+
+        assert!(coordinator.page_favicon(&profile, &queued_page).is_none());
+        assert!(coordinator.page_favicon(&profile, &overflow_page).is_none());
+        assert!(
+            coordinator
+                .bridge
+                .lock()
+                .page_icons
+                .contains_key(&page_icon_key(&profile, &overflow_page))
+        );
+
+        let (sender, _inbox) = mpsc::sync_channel(1);
+        assert!(enqueue_page_icon_job(
+            Some(&sender),
+            coordinator.as_ref(),
+            &profile,
+            std::slice::from_ref(&queued_page),
+            json!({ "pages": { "https://queued.example/": { "png": "" } } }),
+        ));
+        assert!(!enqueue_page_icon_job(
+            Some(&sender),
+            coordinator.as_ref(),
+            &profile,
+            &[overflow_page.clone(), kept_page.clone()],
+            json!({ "pages": { "https://overflow.example/": { "png": "" } } }),
+        ));
+
+        {
+            let bridge = coordinator.bridge.lock();
+            assert!(
+                bridge
+                    .page_icons
+                    .contains_key(&page_icon_key(&profile, &queued_page)),
+                "accepted batch must keep its placeholder while awaiting decoding"
+            );
+            assert!(
+                !bridge
+                    .page_icons
+                    .contains_key(&page_icon_key(&profile, &overflow_page)),
+                "rejected overflow batch must clear unanswered placeholders so they can retry"
+            );
+            let kept = bridge
+                .page_icons
+                .get(&page_icon_key(&profile, &kept_page))
+                .and_then(Option::as_ref)
+                .expect("already-decoded icon must not be cleared on overflow");
+            assert!(Arc::ptr_eq(&kept.image, &existing_image));
+        }
+
+        coordinator.bridge.lock().page_icon_queue.clear();
+        assert!(coordinator.page_favicon(&profile, &overflow_page).is_none());
+        assert_eq!(
+            coordinator
+                .bridge
+                .lock()
+                .page_icon_queue
+                .get(&profile)
+                .map(Vec::as_slice),
+            Some(std::slice::from_ref(&overflow_page)),
+            "cleared overflow page must be re-queued on the next lookup"
+        );
     }
 }
