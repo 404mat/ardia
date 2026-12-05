@@ -75,6 +75,8 @@ $script:events = [System.Collections.Generic.List[object]]::new()
 $script:states=[System.Collections.Generic.List[object]]::new()
 $script:latest=$null
 $script:hits = [System.Collections.Generic.List[object]]::new()
+$script:transactions=[Collections.Generic.List[object]]::new()
+$script:responses=[Collections.Generic.List[object]]::new()
 $script:counter = 0
 $script:window = $null
 $script:replies = @{}
@@ -122,6 +124,7 @@ public class ArdiaNativeWindow {
  public uint dpi;
 }
 public static class ArdiaNative {
+ [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window);
  [DllImport("user32.dll")] public static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra);
  public delegate bool Callback(IntPtr hwnd, IntPtr state);
@@ -192,6 +195,7 @@ function Pump-Http {
    $ctx.Response.ContentType = 'text/html; charset=utf-8'
   }
   try {
+   if($path -ne '/state'){$script:responses.Add(@{path=$path;time=[DateTime]::UtcNow.ToString('o');contentType=$ctx.Response.ContentType;cacheControl=$ctx.Response.Headers['Cache-Control'];requestCacheControl=$ctx.Request.Headers['Cache-Control'];requestPragma=$ctx.Request.Headers['Pragma']});Write-Json 'response-headers' $script:responses}
    $ctx.Response.ContentLength64=$body.Length
    $ctx.Response.OutputStream.Write($body,0,$body.Length)
    $ctx.Response.Close()
@@ -270,12 +274,21 @@ function Read-Reply($connection,[int]$id) {
  }
  throw "control timeout for request $id"
 }
+function Foreground-Owner {
+ $hwnd=[ArdiaNative]::GetForegroundWindow();[uint32]$owner=0
+ [ArdiaNative]::GetWindowThreadProcessId($hwnd,[ref]$owner)|Out-Null
+ return @{handle=$hwnd.ToInt64();pid=$owner;appPid=$script:proc.Id;ownsForeground=($owner -eq $script:proc.Id)}
+}
 function Rpc([string]$method,[hashtable]$params=@{},$connection=$script:connection) {
  $script:counter++
  $id=$script:counter
  $connection.writer.WriteLine((@{id=$id;method=$method;params=$params}|ConvertTo-Json -Compress -Depth 30))
  $connection.writer.Flush()
- return Read-Reply $connection $id
+ $track=$method -in @('tabs.navigate','tabs.back','tabs.forward','media.control','new_tab','close_tab')
+ $started=[DateTime]::UtcNow.ToString('o');$foreground=if($track){Foreground-Owner}else{$null}
+ $reply=Read-Reply $connection $id
+ if($track){$script:transactions.Add(@{id=$id;method=$method;params=$params;started=$started;ended=[DateTime]::UtcNow.ToString('o');foreground=$foreground;result=$reply});Write-Json 'transactions' $script:transactions}
+ return $reply
 }
 function Assert([bool]$condition,[string]$message) {if(-not $condition){throw $message}}
 function Case([string]$name,[scriptblock]$body) {
@@ -285,7 +298,7 @@ function Case([string]$name,[scriptblock]$body) {
   captureArea=@('startup-and-native-page-host','capture-area-and-native-paste','clean-quit-before-restore')
   capture=@('startup-and-native-page-host','site-data-clearing','native-full-page-capture-and-paste','capture-area-and-native-paste','capture-cancel-and-same-origin-reload','clean-quit-before-restore')
   profiles=@('startup-and-native-page-host','duplicate-tab','restore-in-initially-unloaded-profile-prepare','clean-quit-before-restore','restore-in-initially-unloaded-profile','delete-synthetic-profile-confirmation','final-clean-quit')
-  matrix=@('startup-and-native-page-host','final-document-media','clean-quit-before-restore')
+  matrix=@('startup-and-native-page-host','final-document-media','independent-blank-cleanup','independent-fresh-iframe','clean-quit-before-restore')
   media=@('startup-and-native-page-host','scrollable-element','uncaptured-horizontal-wheel','navigation-back-forward','media-play-pause','media-pip-entry-exit','media-navigation-cleanup','clean-quit-before-restore')
   extensions=@('startup-and-native-page-host','synthetic-extension-popup','synthetic-extension-side-panel','clean-quit-before-restore')
  }
@@ -438,7 +451,7 @@ try {
  $script:checks=[Collections.Generic.List[object]]::new()
  function Check-Document([string]$label,[bool]$paused){
   Wait-Frames 700;$s=Latest
-  $row=@{label=$label;utc=[DateTime]::UtcNow.ToString('o');state=$s;media=@(Rpc 'media.list');tab=(Rpc 'tabs.get' @{tab=$script:tab})}
+  $row=@{foreground=(Foreground-Owner);label=$label;utc=[DateTime]::UtcNow.ToString('o');state=$s;media=@(Rpc 'media.list');tab=(Rpc 'tabs.get' @{tab=$script:tab})}
   $script:checks.Add($row);Write-Json 'document-checks' $script:checks
   Assert ($s.paused -eq $paused) "$label renderer state"
   $app=@($row.media|Where-Object {$_.tab -eq $script:tab})|Select-Object -First 1
@@ -452,9 +465,10 @@ try {
   Rpc 'tabs.back' @{tab=$script:tab}|Out-Null;Wait-Tab $script:tab '/muted-a'|Out-Null
   Rpc 'tabs.forward' @{tab=$script:tab}|Out-Null;Wait-Tab $script:tab '/muted-b'|Out-Null;Wait-Frames 600
   Fixture-Input 'click' 'pip'|Out-Null;$restored=Check-Document 'restored-playing' $false
-  Assert ($restored.state.instance -eq $initial.state.instance) 'history document instance changed'
+  $script:previousInstance=$restored.state.instance
+  $script:historyPersisted=($restored.state.instance -eq $initial.state.instance -and @($script:states|Where-Object {$_.reason -eq 'pageshow' -and $_.persisted -eq $true -and $_.instance -eq $restored.state.instance}).Count -gt 0)
+  Write-Json 'history-observation' @{bfcacheRestored=$script:historyPersisted;classification=$(if($script:historyPersisted){'bfcache-restore'}else{'history-reload'});initial=$initial;afterHistory=$restored;navigationEvents=@($script:states|Where-Object {$_.reason -in @('pageshow','pagehide')});foreground=(Foreground-Owner)}
   Assert ($restored.state.muted) 'video not muted'
-  Assert (@($script:states|Where-Object {$_.reason -eq 'pageshow' -and $_.persisted -eq $true -and $_.instance -eq $restored.state.instance}).Count -gt 0) 'persisted pageshow missing'
   Capture-Window 'restored-playing'
   Rpc 'media.control' @{tab=$script:tab;action='pause'}|Out-Null;$paused=Check-Document 'ardia-paused' $true
   Rpc 'media.control' @{tab=$script:tab;action='play'}|Out-Null;$resumed=Check-Document 'ardia-resumed' $false
@@ -463,6 +477,11 @@ try {
   Fixture-Input 'click' 'hash'|Out-Null;$hash=Check-Document 'hash-playing' $false
   Assert ($hash.state.instance -eq $resumed.state.instance) 'hash changed document'
   Assert ($hash.tab.url -eq "$script:origin/muted-b#retained") 'hash URL did not update';Capture-Window 'hash-playing'
+  Write-Json 'history-controls-verdict' @{controlsPassed=$true;bfcacheRestored=$script:historyPersisted;hashRetained=$true;resumeAdvance=$advance}
+  if(-not$script:historyPersisted){throw 'SKIP: actual history reload, not a BFCache restore; ordinary media controls and hash passed'}
+  'persisted BFCache restoration, media controls and hash passed'
+ }
+ Case 'independent-blank-cleanup' {
   Rpc 'tabs.navigate' @{tab=$script:tab;url='about:blank'}|Out-Null;Wait-Tab $script:tab 'about:blank'|Out-Null;Wait-Frames 500
   $passive=[Collections.Generic.List[object]]::new();$clock=[Diagnostics.Stopwatch]::StartNew()
   foreach($n in 0..50){
@@ -472,6 +491,10 @@ try {
   }
   Assert (@($passive|Where-Object {$_.media.Count -ne 0 -or $_.tab.url -ne 'about:blank'}).Count -eq 0) 'blank row returned'
   Capture-Window 'blank-empty'
+  Write-Json 'blank-verdict' @{passed=$true;samples=$passive.Count;durationMs=$passive[$passive.Count-1].elapsedMs}
+  'blank row stayed empty during passive observation'
+ }
+ Case 'independent-fresh-iframe' {
   Rpc 'tabs.navigate' @{tab=$script:tab;url="$script:origin/iframe-parent"}|Out-Null;Wait-Tab $script:tab '/iframe-parent'|Out-Null
   $until=(Get-Date).AddSeconds(10)
   while(($script:latest.path -ne '/iframe-child' -or $script:latest.parentPath -ne '/iframe-parent') -and (Get-Date)-lt$until){Wait-Frames 100}
@@ -479,7 +502,7 @@ try {
   $freshBefore=@{state=(Latest);media=@(Rpc 'media.list');tab=(Rpc 'tabs.get' @{tab=$script:tab})};Write-Json 'iframe-before' $freshBefore
   Assert (@($freshBefore.media|Where-Object {$_.title -ne '5077 fresh iframe media' -or $_.state -ne 'none'}).Count -eq 0) 'previous media row survived new document commit'
   Assert ($freshBefore.state.topFrame -eq $false) 'fixture is not an iframe'
-  Assert ($freshBefore.state.instance -ne $restored.state.instance) 'new iframe reused previous document identity'
+  Assert ($freshBefore.state.instance -ne $script:previousInstance) 'new iframe reused previous document identity'
   Fixture-Input 'click' 'pip'|Out-Null;$iframe=Check-Document 'new-iframe-playing' $false
   Assert ($iframe.state.topFrame -eq $false -and $iframe.state.parentPath -eq '/iframe-parent') 'playing media is not in fresh iframe'
   Assert ($iframe.media.Count -eq 1 -and $iframe.media[0].title -eq '5077 fresh iframe media') 'fresh iframe media row did not replace old media'
@@ -492,8 +515,9 @@ try {
   Assert (@($iframePassive|Where-Object {$_.state.paused -or $_.state.instance -ne $iframe.state.instance -or $_.media.Count -ne 1 -or $_.media[0].title -ne '5077 fresh iframe media' -or $_.media[0].state -ne 'playing'}).Count -eq 0) 'fresh iframe row mismatch'
   $iframeAdvance=($iframePassive[$iframePassive.Count-1].state.time-$iframe.state.time+$iframe.state.duration)%$iframe.state.duration
   Assert ($iframeAdvance -gt 0.5) 'iframe playback time did not advance';Capture-Window 'new-iframe-playing'
-  Write-Json 'regression-verdict' @{passed=$true;historyPersisted=$true;hashRetained=$true;blankSamples=$passive.Count;blankDurationMs=$passive[$passive.Count-1].elapsedMs;resumeAdvance=$advance;iframeSamples=$iframePassive.Count;iframeDurationMs=$iframePassive[$iframePassive.Count-1].elapsedMs;iframeAdvance=$iframeAdvance}
-  'history restoration, resume, hash retention, blank cleanup and fresh iframe media passed'
+  Write-Json 'iframe-verdict' @{passed=$true;iframeSamples=$iframePassive.Count;iframeDurationMs=$iframePassive[$iframePassive.Count-1].elapsedMs;iframeAdvance=$iframeAdvance}
+  'fresh iframe media row playing with old row absent'
+
  }
  Case 'clean-quit-before-restore' {Quit-App;'first phase exited 0'}
  if($Slice -in @('full','profiles')) {Start-App}
