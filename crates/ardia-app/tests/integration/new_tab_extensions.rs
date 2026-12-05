@@ -1002,3 +1002,93 @@ fn an_extension_page_left_for_chromiums_new_tab_page_waits_for_the_next_commit()
         Some(ardia_ui::InternalPage::NewTab)
     );
 }
+
+#[test]
+fn an_extension_new_tab_committed_before_chromiums_address_keeps_its_updates() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("https://a.example/");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", true)
+        .expect("page");
+    h.engine
+        .set_committed_page(engine_tab, &dial_page())
+        .expect("committed");
+    h.engine
+        .emit(EngineEvent::DocumentCommitted { tab: engine_tab });
+    h.pump_until(|h| h.url(&tab) == dial_page());
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.settle();
+    assert_eq!(h.url(&tab), dial_page());
+    let icon = format!("chrome-extension://{SPEED_DIAL}/icon.png");
+    h.engine.emit(EngineEvent::TitleChanged {
+        tab: engine_tab,
+        title: "Speed Dial".into(),
+    });
+    h.engine.emit(EngineEvent::FaviconChanged {
+        tab: engine_tab,
+        url: Some(icon.clone()),
+    });
+    h.engine.emit(EngineEvent::ThemeColorChanged {
+        tab: engine_tab,
+        color: Some("#0000ff".into()),
+    });
+    h.engine.emit(EngineEvent::LoadingChanged {
+        tab: engine_tab,
+        loading: true,
+    });
+    h.engine.emit(EngineEvent::ProgressChanged {
+        tab: engine_tab,
+        progress: 0.5,
+    });
+    h.pump_until(|h| h.live(&tab).title == "Speed Dial");
+    h.settle();
+    let shown = h.live(&tab);
+    assert_eq!(shown.url, dial_page());
+    assert_eq!(shown.favicon.as_deref(), Some(icon.as_str()));
+    assert!(shown.live.theme_color.is_some());
+    assert!(shown.live.loading);
+    assert!((shown.live.progress - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn an_extension_page_left_for_another_extensions_new_tab_shows_that_page() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let options = format!("chrome-extension://{CADRAN}/options.html");
+    let (tab, engine_tab) = h.engine_opens(&options);
+    h.app
+        .store()
+        .dispatch(Action::UpdatePage {
+            tab: tab.clone(),
+            update: ardia_state::actions::PageUpdate {
+                favicon: Some(Some(format!("chrome-extension://{CADRAN}/icon.png"))),
+                theme_color: Some(ardia_theme::RgbaColor::parse("#ff0000")),
+                ..Default::default()
+            },
+        })
+        .expect("the options page's look");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", true)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.settle();
+    assert_eq!(h.url(&tab), options);
+    h.engine
+        .set_committed_page(engine_tab, &dial_page())
+        .expect("committed");
+    h.engine
+        .emit(EngineEvent::DocumentCommitted { tab: engine_tab });
+    h.pump_until(|h| h.url(&tab) == dial_page());
+    let shown = h.live(&tab);
+    assert_eq!(shown.favicon, None);
+    assert_eq!(shown.live.theme_color, None);
+}
