@@ -1,3 +1,4 @@
+import { isJavaScriptUrl } from "@ardia/core";
 import { confirm } from "../../platform/dialogs";
 import { create } from "zustand";
 import { focus, openWindow } from "../browser/actions";
@@ -19,6 +20,7 @@ export function openModeFor(e: { metaKey?: boolean; shiftKey?: boolean; altKey?:
 
 export function openUrl(url: string, windowId: string | null | undefined, mode: OpenMode) {
   if (isBookmarklet(url)) return void runBookmarklet(url, windowId);
+  if (isJavaScriptUrl(url)) return;
   const s = useBrowser.getState();
   const id = resolveWindowId(s, windowId);
   const w = id ? s.windows[id] : undefined;
@@ -47,7 +49,7 @@ export function openFolder(folderId: string, windowId: string | null | undefined
 
 export async function openLinks(given: { url: string }[], windowId: string | null | undefined, mode: OpenAllMode = "tabs", manyMessage = "That's a lot of pages.") {
   const s = useBrowser.getState();
-  const links = given.filter((link) => !isBookmarklet(link.url));
+  const links = given.filter((link) => !isBookmarklet(link.url) && !isJavaScriptUrl(link.url));
   if (!links.length) return;
   if (links.length > 15) {
     const { confirmed } = await confirm({

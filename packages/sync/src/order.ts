@@ -21,7 +21,7 @@ export function assignPositions(existing: (string | undefined)[]): string[] {
   const tails: number[] = [];
   const previous = new Array<number>(existing.length).fill(-1);
   existing.forEach((p, i) => {
-    if (p === undefined || !BASE62.test(p) || p.endsWith("0")) return;
+    if (typeof p !== "string" || !BASE62.test(p) || p.endsWith("0")) return;
     let lo = 0;
     let hi = tails.length;
     while (lo < hi) {

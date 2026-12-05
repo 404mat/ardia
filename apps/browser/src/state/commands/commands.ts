@@ -3,7 +3,7 @@ import { copyLink } from "../../platform/clipboard";
 import { openExternalURL } from "../../platform/app";
 import { pickFiles, prompt } from "../../platform/dialogs";
 import type { CommandEvent } from "../../platform/commands";
-import { cleanLinkTitle, cleanUrl, cleanUrlReport, markdownLink, type CleanedTitle, type CleanedUrl } from "@ardia/core";
+import { cleanLinkTitle, cleanUrl, cleanUrlReport, isJavaScriptUrl, markdownLink, type CleanedTitle, type CleanedUrl } from "@ardia/core";
 import { useBrowser } from "../browser/store";
 import { requestCreateProfile } from "../profiles/createProfileRequest";
 import { activeTabId, bookmarkProfileId, isPinnedRow, resolveWindowId, tabLayoutOf } from "../browser/model";
@@ -321,6 +321,7 @@ export function runCommand({ command, arg, windowId: given }: CommandEvent, { st
     case "openBookmark": {
       const node = arg ? s.bookmarks.nodes[arg] : undefined;
       if (node?.kind === "url" && isBookmarklet(node.url)) return void runBookmarklet(node.url, windowId, tabId);
+      if (node?.kind === "url" && isJavaScriptUrl(node.url)) return undefined;
       return node?.kind === "url" && tab ? s.navigate(tab.id, node.url) : undefined;
     }
     case "togglePageEngine":

@@ -1,11 +1,11 @@
-import { isJavaScriptUrl, resolveInput } from "@ardia/core";
+import { isBookmarkletUrl, resolveInput } from "@ardia/core";
 import { webviews } from "../../platform/webviews";
 import { useBrowser } from "../browser/store";
 import { activeTabId, resolveWindowId } from "../browser/model";
 import { isWebPageUrl } from "../../lib/url";
 import { noteBookmarkletRun } from "../telemetry/bookmarkletCounts";
 
-export const isBookmarklet = (url: string) => isJavaScriptUrl(url);
+export const isBookmarklet = (url: string) => isBookmarkletUrl(url);
 
 export function bookmarkUrlFrom(text: string, searchUrlPrefix: string): string {
   const typed = text.trim();
@@ -13,6 +13,10 @@ export function bookmarkUrlFrom(text: string, searchUrlPrefix: string): string {
 }
 
 export function runBookmarklet(url: string, windowId: string | null | undefined, onTab?: string | null): boolean {
+  if (!isBookmarklet(url)) {
+    noteBookmarkletRun(false);
+    return false;
+  }
   const s = useBrowser.getState();
   const id = resolveWindowId(s, windowId);
   const tabId = onTab ?? (id ? activeTabId(s, id) : undefined);

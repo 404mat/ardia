@@ -19,6 +19,7 @@ libc = "0.2"
 serde_json.workspace = true
 
 [dev-dependencies]
+proptest = "1"
 tempfile = "3"
 
 [lints]

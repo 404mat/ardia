@@ -1,4 +1,4 @@
-import { displayUrl, asksForBackspace, keywordBySpace, resolveInput, searchUrl, scopedSearchUrl, suggestionKey, type Suggestion } from "@ardia/core";
+import { displayUrl, asksForBackspace, keywordBySpace, pageSuggestionAction, resolveInput, searchUrl, scopedSearchUrl, suggestionKey, type Suggestion } from "@ardia/core";
 import { Symbol, useTheme } from "../ui";
 import { copyText, pickFiles } from "../../state/app/system";
 import { barBlurred, barRefocused, useHeldBarCancel } from "../../state/omnibox/barKeyLoss";
@@ -20,7 +20,7 @@ import { registerHeroBar, saveNtpQuery, type BarDismissal, type BarSnapshot, typ
 import { cancelLateNewTabOverride } from "../../state/tabs/newTabHome";
 import { barSplitsFrom, openFromBar, otherOpenTabs, switchFromBar, type Disposition } from "../../state/omnibox/openFromBar";
 import { openFromNewTabBar } from "../../state/omnibox/newTabBar";
-import { isBookmarklet, runBookmarklet } from "../../state/bookmarks/bookmarklets";
+import { runBookmarklet } from "../../state/bookmarks/bookmarklets";
 import type { NewTabTarget } from "../../state/browser/types";
 import { showFieldMenu } from "../../state/omnibox/paste";
 import { SuggestionIcon, SuggestionList, isRemovable, type RowActions } from "./SuggestionRow";
@@ -174,17 +174,13 @@ export function Omnibox({
       return go(resolveInput(text, engine.url), disposition);
     }
     switch (s.kind) {
-      case "page":
-        if (s.tabId && !(opensTab && disposition === "newTab")) {
-          switchFromBar(s.tabId, s.url, tabId, disposition);
-          if (hero && disposition === "current") reset();
-          return;
-        }
-        if (isBookmarklet(s.url)) {
-          dismiss();
-          return void runBookmarklet(s.url, windowId, tabId);
-        }
+      case "page": {
+        const action = pageSuggestionAction(s.url, s.tabId, !!opensTab && disposition === "newTab");
+        if (action === "block") return dismiss();
+        if (action === "switch") return (switchFromBar(s.tabId!, s.url, tabId, disposition), hero && disposition === "current" ? reset() : undefined);
+        if (action === "bookmarklet") return (dismiss(), void runBookmarklet(s.url, windowId, tabId));
         return go(s.url, disposition);
+      }
       case "search":
       case "create":
       case "provider":

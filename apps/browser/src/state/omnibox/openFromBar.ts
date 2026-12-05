@@ -1,3 +1,4 @@
+import { isJavaScriptUrl } from "@ardia/core";
 import { openWindow, switchToTab } from "../browser/actions";
 import { useBrowser } from "../browser/store";
 import { activeTabId, viewTabIds } from "../browser/model";
@@ -23,7 +24,7 @@ export function dispositionFor(mods: { metaKey?: boolean; altKey?: boolean; shif
 export function openFromBar(url: string, tabId: string, disposition: Disposition) {
   const s = useBrowser.getState();
   const tab = s.tabs[tabId];
-  if (!url || !tab) return;
+  if (!url || !tab || isJavaScriptUrl(url)) return;
   const w = s.windows[tab.windowId];
   if (disposition === "current") {
     const start = typedLoadStart(tabId);
