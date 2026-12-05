@@ -5,7 +5,10 @@ pub mod after_update;
 pub mod after_update;
 #[cfg(unix)]
 pub mod beneath;
-#[cfg(not(unix))]
+#[cfg(windows)]
+#[path = "beneath_windows.rs"]
+pub mod beneath;
+#[cfg(not(any(unix, windows)))]
 #[path = "beneath_unsupported.rs"]
 pub mod beneath;
 pub mod consent;
@@ -213,6 +216,12 @@ impl PluginEnv for CoordinatorEnv {
         self.with(|c| c.restore_control_at_launch(ardia_telemetry::counts::consent_in_scope()));
     }
 
+    fn ensure_control_socket(&self) {
+        if let Some(coordinator) = self.coordinator.upgrade() {
+            coordinator.ensure_control_socket();
+        }
+    }
+
     fn open_plugin_settings(&self, name: &str) {
         let name = name.to_owned();
         self.with(|c| c.effect(crate::coordinator::ShellEffect::OpenPluginSettings(name)));
@@ -369,7 +378,7 @@ pub fn create(
     data_dir: &Path,
     scratch: bool,
 ) -> Arc<PluginService> {
-    let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+    let home = folders::home_dir();
     let config = folders::config_dir_for(data_dir, scratch, home.as_deref());
     let secrets = if scratch {
         secrets::PluginSecrets::isolated(data_dir.to_path_buf())

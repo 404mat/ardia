@@ -202,6 +202,10 @@ fragment float4 quad_fragment(QuadFragmentInput input [[stage_in]],
   } else if (is_beyond_inner_straight_border) {
     // Fast path for points that must be outside the inner edge
     inner_sdf = -1.0;
+  } else if (quad.border_style == 2) {
+    float width = dot(reduced_border, corner_center_to_point) /
+                  (corner_center_to_point.x + corner_center_to_point.y);
+    inner_sdf = -(outer_sdf + width);
   } else if (reduced_border.x == reduced_border.y) {
     // Fast path for circular inner edge.
     inner_sdf = -(outer_sdf + reduced_border.x);

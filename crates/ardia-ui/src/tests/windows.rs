@@ -340,7 +340,7 @@ fn the_custom_clean_up_sheet_checks_and_saves_its_time(cx: &mut TestAppContext) 
         .expect("open");
     cx.run_until_parked();
     click(cx, handle.into(), "clean-up-amount");
-    cx.simulate_keystrokes(handle.into(), "cmd-a");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-a"));
     cx.simulate_input(handle.into(), "0");
     let typed = handle
         .read_with(cx, |view, cx| {
@@ -365,7 +365,7 @@ fn the_custom_clean_up_sheet_checks_and_saves_its_time(cx: &mut TestAppContext) 
             .is_none()
     );
     click(cx, handle.into(), "clean-up-amount");
-    cx.simulate_keystrokes(handle.into(), "cmd-a");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-a"));
     cx.simulate_input(handle.into(), "3");
     click(cx, handle.into(), "clean-up-save");
     assert_eq!(
@@ -392,7 +392,7 @@ fn the_profile_name_field_shows_and_renames_the_profile(cx: &mut TestAppContext)
         .expect("profile");
     assert_eq!(shown, profile.name);
     click(cx, handle.into(), "profile-name");
-    cx.simulate_keystrokes(handle.into(), "cmd-a");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-a"));
     cx.simulate_input(handle.into(), "Work");
     cx.simulate_keystrokes(handle.into(), "enter");
     cx.run_until_parked();
@@ -423,7 +423,7 @@ fn type_profile_name(
 ) {
     click(cx, handle.into(), "settings-pane:Profiles");
     click(cx, handle.into(), "profile-name");
-    cx.simulate_keystrokes(handle.into(), "cmd-a");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-a"));
     cx.simulate_input(handle.into(), name);
     cx.run_until_parked();
 }
@@ -609,7 +609,7 @@ fn search_by_keys_filters_the_shortcut_list_to_that_combo(cx: &mut TestAppContex
             .read_with(cx, |view, _| view.key_searching)
             .expect("open")
     );
-    cx.simulate_keystrokes(handle.into(), "cmd-t");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-t"));
     cx.run_until_parked();
     assert!(
         handle
@@ -679,7 +679,7 @@ fn settings_search_lists_results_in_the_sidebar_and_reveals_one(cx: &mut TestApp
     cx.simulate_keystrokes(handle.into(), "escape");
     cx.run_until_parked();
     assert!(bounds(cx, handle.into(), "settings-pane:General").is_some());
-    cx.simulate_keystrokes(handle.into(), "cmd-f");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-f"));
     cx.simulate_input(handle.into(), "zzzz");
     cx.run_until_parked();
     assert!(bounds(cx, handle.into(), "settings-no-results").is_some());
@@ -747,7 +747,7 @@ fn the_shortcut_recorder_rebinds_a_command(cx: &mut TestAppContext) {
             .as_deref(),
         Some("newTab")
     );
-    cx.simulate_keystrokes(handle.into(), "cmd-shift-y");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-shift-y"));
     cx.run_until_parked();
     let state = host.store().snapshot();
     let map = state.shortcut_map(ardia_state::shortcuts::Platform::current());
@@ -1052,7 +1052,7 @@ fn the_recorder_only_listens_to_its_own_window(cx: &mut TestAppContext) {
         })
         .expect("browser opens");
     cx.run_until_parked();
-    cx.simulate_keystrokes(browser, "cmd-shift-y");
+    cx.simulate_keystrokes(browser, &crate::tests::support::chord("cmd-shift-y"));
     cx.run_until_parked();
     let state = host.store().snapshot();
     let map = state.shortcut_map(ardia_state::shortcuts::Platform::current());

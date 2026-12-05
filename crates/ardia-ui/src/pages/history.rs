@@ -742,11 +742,17 @@ fn list_key(ctx: &Ctx, event: &KeyDownEvent, _: &mut Window, cx: &mut App) {
             ui.selection = toggled_cursor(&urls, &ui.selection);
             cx.notify();
         }),
-        "a" if modifiers.platform => ctx.ui.update(cx, |ui, cx| {
-            let urls = ui.urls();
-            ui.selection = all_rows(&urls, &ui.selection);
-            cx.notify();
-        }),
+        "a" if crate::keybindings::primary_modifier_on(
+            ardia_state::shortcuts::Platform::current(),
+            &modifiers,
+        ) =>
+        {
+            ctx.ui.update(cx, |ui, cx| {
+                let urls = ui.urls();
+                ui.selection = all_rows(&urls, &ui.selection);
+                cx.notify();
+            })
+        }
         "backspace" | "delete" => ctx.delete_selected(true, cx),
         "escape" => {
             if ctx.ui.read(cx).selection.selected.is_empty() {

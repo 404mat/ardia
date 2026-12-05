@@ -1515,9 +1515,17 @@ pub enum BorderStyle {
 
 impl BorderStyle {
     #[allow(missing_docs)]
-    pub const CONTINUOUS_EXTENT: f32 = 1.528;
+    pub const CONTINUOUS_EXTENT: f32 = if cfg!(target_vendor = "apple") {
+        1.528
+    } else {
+        1.
+    };
     #[allow(missing_docs)]
-    pub const CONTINUOUS_EXPONENT: f32 = 3.25;
+    pub const CONTINUOUS_EXPONENT: f32 = if cfg!(target_vendor = "apple") {
+        3.25
+    } else {
+        2.
+    };
 }
 
 /// A data type representing a 2 dimensional transformation that can be applied to an element.
@@ -1800,6 +1808,8 @@ pub struct PaintNativeView {
     pub scales_by_layer: bool,
     #[allow(missing_docs)]
     pub hole_corner_radii: Corners<ScaledPixels>,
+    #[allow(missing_docs)]
+    pub round_visible_clip: bool,
 }
 
 impl PaintNativeView {
@@ -1824,6 +1834,7 @@ impl PaintNativeView {
             opacity: 1.,
             scales_by_layer: false,
             hole_corner_radii: Corners::default(),
+            round_visible_clip: false,
         }
     }
 

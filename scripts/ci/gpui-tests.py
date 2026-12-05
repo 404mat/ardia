@@ -56,6 +56,7 @@ MACOS_CASES = {
         "tests::a11y_coverage::old_labels_in_the_sidebar",
         "tests::browser::closing_and_reopening_tabs_from_the_keyboard",
         "tests::browser::command_s_hides_the_sidebar_and_the_edge_peeks_it_back",
+        "tests::browser::control_n_and_p_walk_the_command_bar_suggestions",
         "tests::browser::switching_profiles_repaints_the_backdrop_and_the_tabs",
         "tests::browser::the_rename_field_takes_option_backspace_and_line_deletes",
         "tests::load_and_drag_counts::an_address_opened_in_place_from_the_bar_is_a_bar_load_and_one_in_a_new_tab_is_not",

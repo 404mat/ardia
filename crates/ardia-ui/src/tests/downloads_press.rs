@@ -368,6 +368,8 @@ fn downloads_surfaces(cx: &mut TestAppContext, glass: bool) -> Vec<Surface> {
         },
     );
     open_downloads_as_a_download_does(&browser, cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(150));
     cx.update_window(browser.handle.into(), |_, window, cx| {
         window.refresh();
         window.draw(cx).clear(cx);

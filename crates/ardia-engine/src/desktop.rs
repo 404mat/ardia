@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::{c_char, c_void};
+use std::ffi::{CString, c_char, c_void};
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,7 +11,9 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 
 use crate::BrowserEngine;
-use crate::abi::{self, AcEngineDispatch, AcEngineSetEventSink, ServiceRoute, c_string, text_of};
+use crate::abi::{
+    self, AcEngineDispatch, AcEngineReply, AcEngineSetEventSink, ServiceRoute, c_string, text_of,
+};
 use crate::bridge_event::{
     APP_OWNED_EVENTS, DECIMAL_ID_FIELDS, MAC_ONLY_EVENTS, TAB_TOPIC_EVENTS, decode_bridge_value,
 };
@@ -46,6 +48,7 @@ pub enum HostPayload<'a> {
 }
 
 pub type Sink = Arc<dyn Fn(&str, HostPayload<'_>) + Send + Sync>;
+pub type Questions = Arc<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
 
 pub const MAX_HOST_EVENT_BYTES: usize = 4 * 1024 * 1024;
 pub const PENDING_CONFIRMATION_LIMIT: usize = 16;
@@ -167,6 +170,8 @@ pub trait DesktopTransport: Send + Sync + 'static {
     ) -> Reply<SecretValue>;
     fn install_sink(&self, sink: Sink) -> EngineResult<()>;
     fn remove_sink(&self) {}
+    fn install_questions(&self, _questions: Questions) {}
+    fn remove_questions(&self) {}
     fn abandon_host_calls(&self);
     fn cancel_service_calls(&self);
     fn attach_surface(&self, _window_handle: u64) -> EngineResult<()> {
@@ -195,9 +200,18 @@ pub fn surface_status(status: i32) -> EngineResult<()> {
 }
 
 static ATTACHMENT: Mutex<Option<(u64, Sink)>> = Mutex::new(None);
+static QUESTIONER: Mutex<Option<(u64, Questions)>> = Mutex::new(None);
 static NEXT_ATTACHMENT: AtomicU64 = AtomicU64::new(1);
 static NEXT_TAB_KEY: AtomicU64 = AtomicU64::new(1);
 static NEXT_TRANSPORT: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static ANSWERING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn answering_a_question() -> bool {
+    ANSWERING.with(|depth| depth.get() > 0)
+}
 
 pub fn wire_profile_name(folder: &str) -> &str {
     if folder == "Default" {
@@ -266,6 +280,43 @@ unsafe extern "C" fn desktop_event(
     }));
 }
 
+unsafe extern "C" fn desktop_ask(
+    context: *mut c_void,
+    question: *const c_char,
+    answer: AcEngineReply,
+    answer_context: *mut c_void,
+) {
+    if question.is_null() {
+        return;
+    }
+    let installed = context as usize as u64;
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let questions = QUESTIONER
+            .lock()
+            .as_ref()
+            .filter(|(current, _)| *current == installed)
+            .map(|(_, questions)| questions.clone());
+        let Some(questions) = questions else {
+            return;
+        };
+        let Some(length) = length_within(question, MAX_HOST_EVENT_BYTES) else {
+            return;
+        };
+        let bytes = unsafe { std::slice::from_raw_parts(question.cast::<u8>(), length) };
+        let Ok(question) = serde_json::from_slice::<Value>(bytes) else {
+            return;
+        };
+        ANSWERING.with(|depth| depth.set(depth.get() + 1));
+        let answered = Finally::new(|| ANSWERING.with(|depth| depth.set(depth.get() - 1)));
+        let reply = questions(&question);
+        drop(answered);
+        let Some(reply) = reply.and_then(|reply| CString::new(reply.to_string()).ok()) else {
+            return;
+        };
+        unsafe { answer(answer_context, reply.as_ptr()) };
+    }));
+}
+
 struct NativeLink {
     owner: ThreadId,
     set_sink: SetSinkFn,
@@ -310,7 +361,7 @@ impl NativeLink {
         if id == 0 {
             return;
         }
-        if self.check().is_ok() {
+        if self.check().is_ok() && !answering_a_question() {
             unsafe { (self.set_sink)(None, std::ptr::null_mut()) };
         }
         let mut slot = ATTACHMENT.lock();
@@ -325,6 +376,7 @@ pub struct ApiTransport {
     backend: EngineBackend,
     link: NativeLink,
     instance: u64,
+    questioner: AtomicU64,
     stopped: std::sync::atomic::AtomicBool,
 }
 
@@ -384,13 +436,18 @@ impl ApiTransport {
             backend,
             link: NativeLink::here(set_sink),
             instance: NEXT_TRANSPORT.fetch_add(1, Ordering::Relaxed),
+            questioner: AtomicU64::new(0),
             stopped: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
     fn usable(&self) -> EngineResult<()> {
         self.link.check()?;
-        if self.stopped.load(Ordering::Acquire) {
+        if answering_a_question() {
+            Err(EngineError::failed(
+                "the app called the engine while answering one of its questions",
+            ))
+        } else if self.stopped.load(Ordering::Acquire) {
             Err(EngineError::NotStarted)
         } else {
             Ok(())
@@ -406,6 +463,7 @@ impl ApiTransport {
 
 impl Drop for ApiTransport {
     fn drop(&mut self) {
+        self.remove_questions();
         self.link.detach();
         abi::abandon_host_calls(self.instance);
         abi::cancel_service_calls(self.instance);
@@ -494,6 +552,45 @@ impl DesktopTransport for ApiTransport {
 
     fn remove_sink(&self) {
         self.link.detach();
+    }
+
+    fn install_questions(&self, questions: Questions) {
+        let Some(set_handler) = self.api.set_question_handler else {
+            return;
+        };
+        if self.usable().is_err() {
+            return;
+        }
+        let installed = NEXT_ATTACHMENT.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut slot = QUESTIONER.lock();
+            if slot.is_some() {
+                return;
+            }
+            *slot = Some((installed, questions));
+        }
+        self.questioner.store(installed, Ordering::Release);
+        unsafe { set_handler(Some(desktop_ask), installed as usize as *mut c_void) };
+    }
+
+    fn remove_questions(&self) {
+        let installed = self.questioner.swap(0, Ordering::AcqRel);
+        if installed == 0 {
+            return;
+        }
+        if self.link.check().is_ok()
+            && !answering_a_question()
+            && let Some(set_handler) = self.api.set_question_handler
+        {
+            unsafe { set_handler(None, std::ptr::null_mut()) };
+        }
+        let mut slot = QUESTIONER.lock();
+        if slot
+            .as_ref()
+            .is_some_and(|(current, _)| *current == installed)
+        {
+            *slot = None;
+        }
     }
 
     fn abandon_host_calls(&self) {
@@ -956,6 +1053,46 @@ impl DesktopShared {
             counter();
         }
         log::debug!("dropped a message from the desktop host: {why}");
+    }
+
+    fn answer(&self, question: &Value) -> Option<Value> {
+        let Value::Object(question) = question else {
+            return None;
+        };
+        if question.get("question").and_then(Value::as_str) == Some("holdsTerminate") {
+            return None;
+        }
+        let mut question = question.clone();
+        {
+            let state = self.state.try_lock()?;
+            let tab = match question.remove("tab") {
+                None | Some(Value::Null) => None,
+                Some(key) => Some(*state.keys.get(key.as_str()?)?),
+            };
+            let window = match question.remove("window") {
+                None | Some(Value::Null) => None,
+                Some(handle) => {
+                    let native = handle.as_str()?.parse::<u64>().ok()?;
+                    let (id, _) = state
+                        .windows
+                        .iter()
+                        .find(|(_, window)| window.native == native)?;
+                    Some(*id)
+                }
+            };
+            if let Some(tab) = tab {
+                question.insert("tab".into(), json!(tab.get()));
+            }
+            if let Some(window) = window {
+                question.insert("window".into(), json!(window.get()));
+            }
+        }
+        let policy = self.policy.read().clone();
+        crate::policy::answer(
+            &*policy,
+            &|| self.bus.has_subscribers(),
+            &Value::Object(question),
+        )
     }
 
     fn deliver(&self, topic: &str, payload: HostPayload<'_>) {
@@ -1606,6 +1743,7 @@ impl<T: DesktopTransport> Drop for DesktopEngine<T> {
         let _abandoned = Finally::new(|| self.transport.abandon_host_calls());
         if self.on_owner().is_ok() {
             let _detached = Finally::new(|| self.transport.remove_sink());
+            let _unasked = Finally::new(|| self.transport.remove_questions());
             let open: Vec<(String, u64)> = {
                 let mut state = self.shared.state.lock();
                 state.keys.clear();
@@ -1670,6 +1808,14 @@ impl<T: DesktopTransport> DesktopEngine<T> {
                 shared.deliver(topic, payload);
             }
         }))?;
+        let weak: Weak<DesktopShared> = Arc::downgrade(&shared);
+        let owner = std::thread::current().id();
+        transport.install_questions(Arc::new(move |question| {
+            if std::thread::current().id() != owner {
+                return None;
+            }
+            weak.upgrade()?.answer(question)
+        }));
         Ok(Self {
             shared,
             transport: Arc::new(transport),
@@ -1706,6 +1852,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         if self.on_owner().is_err() {
             return;
         }
+        self.transport.remove_questions();
         self.transport.remove_sink();
         let attached: Vec<u64> = {
             let mut state = self.shared.state.lock();

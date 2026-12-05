@@ -126,7 +126,7 @@ fn escape_from_the_page_counts_a_page_close(cx: &mut TestAppContext) {
     let sharing = sharing_on("little-escape-page");
     let host = MockUiHost::fresh();
     let (handle, tab) = little_ardia(cx, &host, true);
-    cx.simulate_keystrokes(handle.into(), "cmd-l");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-l"));
     cx.run_until_parked();
     cx.simulate_keystrokes(handle.into(), "escape");
     cx.run_until_parked();
@@ -173,7 +173,7 @@ fn a_little_ardia_fitted_below_its_saved_size_is_counted(cx: &mut TestAppContext
 fn a_press_on_the_bar_leaves_keyboard_focus_on_the_page(cx: &mut TestAppContext) {
     let host = MockUiHost::fresh();
     let (handle, tab) = little_ardia(cx, &host, true);
-    cx.simulate_keystrokes(handle.into(), "cmd-l");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-l"));
     cx.run_until_parked();
     cx.simulate_keystrokes(handle.into(), "escape");
     cx.run_until_parked();

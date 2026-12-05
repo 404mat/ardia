@@ -1695,7 +1695,6 @@ fn dragging_a_split_row_into_a_group_brings_both_panes(cx: &mut TestAppContext) 
     assert!(state.split_of(a.as_str()).is_some());
 }
 
-#[cfg(target_os = "macos")]
 #[gpui::test]
 fn pinned_tiles_are_painted_with_continuous_corners(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
@@ -1731,7 +1730,12 @@ fn pinned_tiles_are_painted_with_continuous_corners(cx: &mut TestAppContext) {
         * gpui::BorderStyle::CONTINUOUS_EXTENT
         * scale;
     for quad in on_the_tile {
-        assert_eq!(quad.border_style, gpui::BorderStyle::Continuous);
+        let drawn = if cfg!(target_vendor = "apple") {
+            gpui::BorderStyle::Continuous
+        } else {
+            gpui::BorderStyle::Solid
+        };
+        assert_eq!(quad.border_style, drawn);
         assert!((quad.corner_radii.top_left.0 - reach).abs() < 0.01);
     }
 }
