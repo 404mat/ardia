@@ -458,6 +458,14 @@ pub struct AppCoordinator {
     #[cfg(any(unix, windows))]
     control_socket: Mutex<ControlSocketSlot>,
     pub(crate) file_arms: Arc<crate::file_arms::FileArms>,
+    pub(crate) retiring_owner: u64,
+}
+
+impl Drop for AppCoordinator {
+    fn drop(&mut self) {
+        crate::webkit::swap::drain_swaps(self.retiring_owner);
+        crate::webkit::retiring::drain_owner(self.retiring_owner, self.side.owner());
+    }
 }
 
 impl std::fmt::Debug for AppCoordinator {
@@ -511,6 +519,7 @@ impl AppCoordinator {
                 })
             }),
             me: me.clone(),
+            retiring_owner: crate::webkit::retiring::next_owner(),
             store,
             backend,
             config,
@@ -1328,6 +1337,7 @@ impl AppCoordinator {
         self.prewarm_automation_rules();
         self.recover_download_moves_at_launch();
         self.reclaim_dropped_crx_at_launch();
+        crate::app_icon_choice::note_instance(self.config.scratch);
         self.after_first_windows(|_| crate::app_icon_choice::restore());
         crate::system_probe::prewarm_login_item();
         let launch_consent = crate::counted::token();

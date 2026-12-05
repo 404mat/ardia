@@ -248,7 +248,10 @@ impl BrowserState {
                 None => discarded += before.tab_ids.len() + 1,
             }
         }
-        let groups = nested;
+        let mut groups = nested;
+        for w in windows.values() {
+            groups::sync_group_order(&mut groups, &w.id, &w.tab_ids);
+        }
         let (splits, split_losses) = sanitized_splits(data.splits, &tabs);
         discarded += split_losses;
         let mut profile_order: Vec<ProfileId> = Vec::with_capacity(profiles.len());

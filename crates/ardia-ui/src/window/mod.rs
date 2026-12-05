@@ -21,6 +21,7 @@ pub mod peek_stage;
 pub mod profile_pager;
 pub mod retiring_page;
 pub mod sidebar_peek;
+pub mod slide_frames;
 pub mod swipe_overlay;
 pub mod swipe_tracker;
 pub mod switch_hold;
