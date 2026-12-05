@@ -248,7 +248,10 @@ impl BrowserState {
                 None => discarded += before.tab_ids.len() + 1,
             }
         }
-        let groups = nested;
+        let mut groups = nested;
+        for w in windows.values() {
+            groups::sync_group_order(&mut groups, &w.id, &w.tab_ids);
+        }
         let (splits, split_losses) = sanitized_splits(data.splits, &tabs);
         discarded += split_losses;
         let mut profile_order: Vec<ProfileId> = Vec::with_capacity(profiles.len());
@@ -660,10 +663,20 @@ impl BrowserState {
     }
 
     pub fn page_frame_inset_in(&self, window: &str, full_screen: bool) -> f32 {
+        self.page_frame_inset_under_menu_bar(window, full_screen, false)
+    }
+
+    pub fn page_frame_inset_under_menu_bar(
+        &self,
+        window: &str,
+        full_screen: bool,
+        menu_bar_shown: bool,
+    ) -> f32 {
         let mut rules = self
             .settings
             .frame_rules(full_screen, self.auto_hides_tabs(window));
         rules.borderless_mode |= self.minimalism_in(window);
+        rules.menu_bar_shown = menu_bar_shown;
         ardia_theme::layout::page_frame_inset(self.settings.page_frame as f32, rules)
     }
 

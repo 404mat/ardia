@@ -682,6 +682,7 @@ class AppTabObserver
   friend class content::WebContentsUserData<AppTabObserver>;
 
   void ObserveHelpers();
+  blocked_content::PopupBlockerTabHelper* LivePopups();
   void SendNavigation();
   void CheckSecurity();
   void OnRecentlyAudibleChanged(bool was_recently_audible);
@@ -730,7 +731,8 @@ class AppTabObserver
   std::string last_security_json_;
   raw_ptr<find_in_page::FindTabHelper> find_helper_ = nullptr;
   raw_ptr<zoom::ZoomController> zoom_ = nullptr;
-  raw_ptr<blocked_content::PopupBlockerTabHelper> popups_ = nullptr;
+  raw_ptr<blocked_content::PopupBlockerTabHelper, DisableDanglingPtrDetection> popups_ =
+      nullptr;
   base::CallbackListSubscription audible_subscription_;
   base::ScopedObservation<favicon::FaviconDriver, favicon::FaviconDriverObserver>
       favicon_observation_{this};
@@ -852,6 +854,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   void StopLibrary() {
+    if (std::exchange(library_stopped_, true)) {
+      return;
+    }
     closing_all_browsers_subscription_ = {};
     terminate_check_timer_.Stop();
     pending_terminate_attempt_.reset();
@@ -870,10 +875,19 @@ class LinuxAppHost : public BrowserCollectionObserver,
     display_dispatch_ = nullptr;
     display_dispatch_context_ = nullptr;
     DetachAllWindows();
-    browser_observation_.Reset();
+    StopWatchingBrowsers();
+    weak_factory_.InvalidateWeakPtrs();
     keep_alive_.reset();
     g_ardia_linux_defer_quit = nullptr;
     g_ardia_linux_before_shutdown = nullptr;
+  }
+
+  void StopWatchingBrowsers() {
+    TabStripModelObserver::StopObservingAll(this);
+    hosted_.clear();
+    foreign_.clear();
+    popup_browsers_.clear();
+    browser_observation_.Reset();
   }
 
   void SetEventSink(ArdiaEngineEventSink sink, void* context) {
@@ -1407,7 +1421,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
     pending_terminate_attempt_.reset();
     quit_committed_ = true;
     TheLifecycle().FinishStop();
-    browser_observation_.Reset();
+    DetachAllWindows();
+    StopWatchingBrowsers();
+    weak_factory_.InvalidateWeakPtrs();
     keep_alive_.reset();
     g_ardia_linux_defer_quit = nullptr;
     g_ardia_linux_before_shutdown = nullptr;
@@ -1781,6 +1797,10 @@ class LinuxAppHost : public BrowserCollectionObserver,
                        uint64_t parent,
                        AppReply reply,
                        Profile* profile) {
+    if (library_stopped_ || quit_committed_) {
+      reply.SendError("Ardia is quitting");
+      return;
+    }
     if (!profile) {
       reply.SendError("profile not loaded");
       return;
@@ -2795,6 +2815,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
   void* display_dispatch_context_ = nullptr;
   bool ask_before_terminating_ = false;
   bool quit_committed_ = false;
+  bool library_stopped_ = false;
   bool creating_browser_ = false;
   bool creating_tab_ = false;
   bool moving_tab_ = false;
@@ -2962,10 +2983,11 @@ void AppTabObserver::ObserveHelpers() {
       zoom_->AddObserver(this);
     }
   }
-  if (!popups_) {
-    popups_ = blocked_content::PopupBlockerTabHelper::FromWebContents(contents);
-    if (popups_) {
-      popups_->manager()->AddObserver(this);
+  if (!LivePopups()) {
+    if (auto* popups =
+            blocked_content::PopupBlockerTabHelper::FromWebContents(contents)) {
+      popups->manager()->AddObserver(this);
+      popups_ = popups;
     }
   }
   if (!audible_subscription_) {
@@ -2975,6 +2997,15 @@ void AppTabObserver::ObserveHelpers() {
                               base::Unretained(this)));
     }
   }
+}
+
+blocked_content::PopupBlockerTabHelper* AppTabObserver::LivePopups() {
+  if (popups_ && (!web_contents() ||
+                  popups_ != blocked_content::PopupBlockerTabHelper::FromWebContents(
+                                 web_contents()))) {
+    popups_ = nullptr;
+  }
+  return popups_;
 }
 
 void AppTabObserver::CheckSecurity() {
@@ -2995,7 +3026,8 @@ void AppTabObserver::OnRecentlyAudibleChanged(bool) {
 }
 
 void AppTabObserver::SendBlockedPopup(int32_t popup_id, base::DictValue popup) {
-  if (!popups_ || !popups_->GetBlockedPopupRequests().contains(popup_id)) {
+  auto* popups = LivePopups();
+  if (!popups || !popups->GetBlockedPopupRequests().contains(popup_id)) {
     return;
   }
   Send("popupBlocked", std::move(popup));
@@ -3133,10 +3165,10 @@ void AppTabObserver::DidToggleFullscreenModeForTab(bool entered_fullscreen,
 void AppTabObserver::WebContentsDestroyed() {
   audible_subscription_ = {};
   favicon_observation_.Reset();
-  if (popups_) {
-    popups_->manager()->RemoveObserver(this);
-    popups_ = nullptr;
+  if (auto* popups = LivePopups()) {
+    popups->manager()->RemoveObserver(this);
   }
+  popups_ = nullptr;
   if (zoom_) {
     zoom_->RemoveObserver(this);
     zoom_ = nullptr;

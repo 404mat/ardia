@@ -39,6 +39,7 @@ pub struct LaunchConfig {
     pub program: String,
     pub data_dir: PathBuf,
     pub scratch: bool,
+    pub force_low_power: bool,
     pub data_dir_from_env: bool,
     pub engine: EngineChoice,
     pub background: bool,
@@ -263,6 +264,23 @@ pub fn current_app_version() -> String {
 
 pub fn prewarm_only(env: &dyn Fn(&str) -> Option<String>) -> bool {
     env(PREWARM_ENV).is_some_and(|value| !value.is_empty())
+}
+
+pub fn prewarm_env_at_launch() -> crate::update_prewarm::PrewarmEnv {
+    prewarm_env(&|name| std::env::var(name).ok(), std::env::vars_os())
+}
+
+pub fn prewarm_env(
+    env: &dyn Fn(&str) -> Option<String>,
+    vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> crate::update_prewarm::PrewarmEnv {
+    crate::update_prewarm::PrewarmEnv {
+        disabled: env(crate::update_prewarm::DISABLE_ENV).is_some_and(|value| value == "1"),
+        caches: env("HOME")
+            .filter(|home| !home.is_empty())
+            .map(|home| PathBuf::from(home).join("Library").join("Caches")),
+        child_env: crate::update_prewarm::sanitized_env(vars),
+    }
 }
 
 pub fn same_folder(a: &Path, b: &Path) -> bool {
@@ -504,6 +522,10 @@ pub fn parse(
         program,
         data_dir,
         scratch,
+        force_low_power: crate::system_state::low_power_forced(
+            scratch,
+            env(crate::control_peer::TEST_ENV).as_deref(),
+        ),
         data_dir_from_env,
         engine: if mock {
             EngineChoice::Mock
@@ -575,6 +597,36 @@ impl LaunchConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn prewarm_env_is_read_once_from_the_launch_environment() {
+        let captured = prewarm_env(
+            &|name| match name {
+                "HOME" => Some("/Users/x".to_owned()),
+                crate::update_prewarm::DISABLE_ENV => Some("1".to_owned()),
+                _ => None,
+            },
+            [
+                ("PATH".into(), "/usr/bin".into()),
+                ("DYLD_INSERT_LIBRARIES".into(), "/tmp/x.dylib".into()),
+            ],
+        );
+        assert!(captured.disabled);
+        assert_eq!(
+            captured.caches.as_deref(),
+            Some(Path::new("/Users/x/Library/Caches"))
+        );
+        assert!(captured.child_env.iter().any(|(key, _)| key == "PATH"));
+        assert!(
+            captured
+                .child_env
+                .iter()
+                .all(|(key, _)| !key.to_string_lossy().starts_with("DYLD_"))
+        );
+        let enabled = prewarm_env(&|_| None, std::iter::empty());
+        assert!(!enabled.disabled);
+        assert_eq!(enabled.caches, None);
+    }
     use std::collections::HashMap;
 
     fn run(args: &[&str], vars: &[(&str, &str)]) -> CliOutcome {
@@ -1252,5 +1304,26 @@ mod tests {
             run(&["--single-argument", "--remote-debugging-port=9222"], &[]),
             CliOutcome::Exit { code: 2, .. }
         ));
+    }
+
+    #[test]
+    fn energy_saver_fps_limit_from_argv_overrides_the_default_uncapped_switch() {
+        for argv in [
+            vec!["--energy-saver-fps-limit=30"],
+            vec!["--", "--energy-saver-fps-limit=30"],
+        ] {
+            let launch = config(&argv, &[("ARDIA_DATA_DIR", "/tmp/a")]);
+            assert_eq!(launch.switches, ["--energy-saver-fps-limit=30"]);
+            let args = launch.launch_options().to_args();
+            let default_pos = args
+                .iter()
+                .position(|arg| arg == ardia_engine::launch::ENERGY_SAVER_KEEPS_FULL_FRAME_RATE)
+                .expect("default uncapped switch");
+            let override_pos = args
+                .iter()
+                .position(|arg| arg == "--energy-saver-fps-limit=30")
+                .expect("argv override switch");
+            assert!(default_pos < override_pos, "{args:?}");
+        }
     }
 }

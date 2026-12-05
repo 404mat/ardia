@@ -55,6 +55,63 @@ impl SlotStats {
 pub(crate) static SLOTS: [SlotStats; FrameSlot::COUNT] =
     [const { SlotStats::new() }; FrameSlot::COUNT];
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct FrameCounts {
+    pub frames: u64,
+    pub late: u64,
+    pub dropped: u64,
+}
+
+impl FrameCounts {
+    pub fn since(self, earlier: FrameCounts) -> FrameCounts {
+        FrameCounts {
+            frames: self.frames.saturating_sub(earlier.frames),
+            late: self.late.saturating_sub(earlier.late),
+            dropped: self.dropped.saturating_sub(earlier.dropped),
+        }
+    }
+}
+
+pub fn window_frame_counts(window: u64) -> FrameCounts {
+    with_window(window, None, |entry| entry.counts).unwrap_or_default()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WindowFrameMark {
+    window: u64,
+    generation: Option<u64>,
+    counts: FrameCounts,
+}
+
+pub fn window_frame_mark(window: u64) -> WindowFrameMark {
+    let (generation, counts) = with_window(window, None, |entry| (entry.generation, entry.counts))
+        .map_or((None, FrameCounts::default()), |(generation, counts)| {
+            (Some(generation), counts)
+        });
+    WindowFrameMark {
+        window,
+        generation,
+        counts,
+    }
+}
+
+pub fn window_frames_since(mark: WindowFrameMark) -> Option<FrameCounts> {
+    let generation = mark.generation?;
+    with_window(mark.window, None, |entry| {
+        (entry.generation == generation).then(|| entry.counts.since(mark.counts))
+    })
+    .flatten()
+}
+
+pub fn frame_counts(slot: FrameSlot) -> FrameCounts {
+    let stats = &SLOTS[slot as usize];
+    FrameCounts {
+        frames: stats.frames.load(Relaxed),
+        late: stats.late.load(Relaxed),
+        dropped: stats.dropped.load(Relaxed),
+    }
+}
+
 pub(crate) struct InputStats {
     pub late: AtomicU64,
     pub bands: [AtomicU64; LATENCY_BAND_NAMES.len()],
@@ -683,7 +740,11 @@ struct WindowEntry {
     input_ns: u64,
     input_period: u64,
     used_ns: u64,
+    counts: FrameCounts,
+    generation: u64,
 }
+
+static NEXT_WINDOW_GENERATION: AtomicU64 = AtomicU64::new(1);
 
 static WINDOWS: Mutex<Vec<WindowEntry>> = Mutex::new(Vec::new());
 
@@ -713,6 +774,8 @@ fn with_window<R>(
                 input_ns: 0,
                 input_period: 0,
                 used_ns: now,
+                counts: FrameCounts::default(),
+                generation: NEXT_WINDOW_GENERATION.fetch_add(1, Relaxed),
             });
             windows.len() - 1
         }
@@ -763,7 +826,13 @@ pub(crate) fn record_frame(slot: FrameSlot, window: u64, frame: &PresentedFrame,
     let (input, input_period) = if window == 0 {
         (0, 0)
     } else {
+        let counted = began_this_period(ns_at(frame.draw_start));
         with_window(window, Some(slot), |entry| {
+            if counted {
+                entry.counts.frames += 1;
+                entry.counts.late += u64::from(frame.late());
+                entry.counts.dropped += dropped;
+            }
             (std::mem::take(&mut entry.input_ns), entry.input_period)
         })
         .unwrap_or((0, 0))

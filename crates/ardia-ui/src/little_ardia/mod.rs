@@ -54,7 +54,7 @@ pub struct LittleArdiaWindowView {
     focus: FocusHandle,
     rename: Entity<TextInput>,
     natives: NativeViews,
-    backdrop: BackdropDriver,
+    pub(crate) backdrop: BackdropDriver,
     removed: bool,
     gpui_window: gpui::WindowId,
     last_bar: Option<CommandBarState>,
@@ -1194,6 +1194,7 @@ impl LittleArdiaWindowView {
         let page_full = self.state.fullscreen_tab(self.window_id.as_str()).is_some();
         div()
             .id("little-ardia")
+            .children(self.backdrop.fallback(window))
             .key_context(if page_full {
                 "ArdiaWindow LittleArdia PageFullScreen"
             } else {

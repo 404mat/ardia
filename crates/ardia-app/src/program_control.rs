@@ -840,6 +840,9 @@ impl AppCoordinator {
         let on = self.program_control_on();
         let show_pill = self.store().snapshot().settings.show_cli_pill;
         self.with_program_control(|book| book.settings_seen(on, show_pill));
+        if on && let Some(me) = self.weak().upgrade() {
+            let _ = me.ensure_control_socket();
+        }
         if !self.on_main_thread() {
             self.post(|coordinator| coordinator.sync_control_server());
             return;

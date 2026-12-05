@@ -50,41 +50,22 @@ while read -r from url length signature; do
   delta="$dist/$name"
   [ "$url" = "$REPO_URL/releases/download/v$version/$name" ] || die "$version's delta from build $from points at $url, not at v$version's release"
   [ -f "$delta" ] || die "no $delta: the appcast lists it (in CI the sign job's release artifact carries the .delta files)"
-  [ "$length" = "$(stat -f %z "$delta")" ] || die "the appcast's length for $name is $length, the file is $(stat -f %z "$delta")"
+  [ "$length" = "$(wc -c < "$delta" | tr -d ' ')" ] || die "the appcast's length for $name is $length, the file is $(wc -c < "$delta" | tr -d ' ')"
   assets+=("$delta")
   deltas=$((deltas + 1))
 done <<<"$delta_lines"
 echo "PASS  $deltas Sparkle delta(s) join the release"
-"$root/scripts/release/check-packages.sh" "$dist" "$version" || die "the update zip or the DMG isn't laid out as installs expect (scripts/release/check-packages.sh)"
+if [ "${PUBLISH_PACKAGES_CHECKED:-0}" != 1 ]; then
+  "$root/scripts/release/check-packages.sh" "$dist" "$version" || die "the update zip or the DMG isn't laid out as installs expect (scripts/release/check-packages.sh)"
+fi
 linux="$dist/linux"
 if [ -d "$linux" ]; then
-  linux_package="$linux/Ardia-$version-linux-x64.tar.xz"
-  linux_cli="$linux/ardia-cli-$version-linux-x64.tar.gz"
-  linux_appimage="$linux/Ardia-$version-linux-x64.AppImage"
-  linux_arch="$linux/ardia-bin-$version.src.tar.gz"
-  provenance="$linux/provenance.txt"
-  [ -f "$provenance" ] || die "$linux has no provenance.txt"
-  grep -q '^engine key [0-9a-f]\{40\} (exact[,)]' "$provenance" && ! grep -q 'uncommitted changes' "$provenance" \
-    || die "$linux is a Linux test build (an inexact engine or uncommitted changes, $provenance), not a release"
-  linux_files=("$linux_package" "$linux_appimage" "$linux_arch" "$linux_cli")
-  for format in deb rpm flatpak; do
-    if grep -q "^$format dropped" "$provenance"; then
-      echo "note: $(grep -m1 "^$format dropped" "$provenance"): the release ships without the .$format"
-    else
-      linux_files+=("$linux/Ardia-$version-linux-x64.$format")
-    fi
-  done
-  linux_sums=()
-  for file in "${linux_files[@]}"; do
-    for asset in "$file" "$file.sha256"; do
-      [ -f "$asset" ] || die "$linux has no $(basename "$asset") (build from release/legacy-desktop first, or remove $linux to publish without Linux)"
-      assets+=("$asset")
-    done
-    linux_sums+=("${file##*/}.sha256")
-  done
-  (cd "$linux" && shasum -a 256 -c --quiet "${linux_sums[@]}") \
-    || die "the Linux assets in $linux don't match their .sha256 files"
-  echo "PASS  the Linux assets join the release: ${linux_files[*]##*/}"
+  linux_assets="$("$root/scripts/linux/release-assets.sh" "$linux" "$version")" \
+    || die "the Linux build in $linux can't ship as $version (above)"
+  while IFS= read -r asset; do
+    [ -n "$asset" ] && assets+=("$asset")
+  done <<<"$linux_assets"
+  echo "PASS  the Linux assets join the release"
   linux_update="$linux/Ardia-$version-linux-update.txt"
   if [ -f "$linux_update" ] && [ -f "$linux_update.sig" ]; then
     assets+=("$linux_update" "$linux_update.sig")
@@ -113,7 +94,14 @@ if [ -d "$windows" ]; then
   stamped_version="$(python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$windows/Ardia.build.json" 2>/dev/null)" \
     || die "$windows has no readable Ardia.build.json"
   [ "$stamped_version" = "$version" ] || die "the Windows installers in $windows are Ardia $stamped_version, not $version"
-  (cd "$windows" && for file in "${windows_assets[@]}"; do shasum -a 256 -c --quiet "$file.sha256" || exit 1; done) \
+  check_sha256() {
+    if command -v sha256sum >/dev/null 2>&1; then
+      sha256sum -c --quiet "$1"
+    else
+      shasum -a 256 -c --quiet "$1"
+    fi
+  }
+  (cd "$windows" && for file in "${windows_assets[@]}"; do check_sha256 "$file.sha256" || exit 1; done) \
     || die "the Windows files in $windows don't match their .sha256 files"
   for file in "${windows_assets[@]}"; do assets+=("$windows/$file" "$windows/$file.sha256"); done
   echo "PASS  the Windows installers and their engine's source join the release"
@@ -165,7 +153,7 @@ if [ "$channel" = nightly ]; then
   if ! gh release view nightly -R "$REPO" >/dev/null 2>&1; then
     run gh release create nightly -R "$REPO" --prerelease --latest=false --title "Ardia Nightly" --notes "$nightly_notes"
   fi
-  cp -c "$dmg" "$work/Ardia-Nightly.dmg"
+  cp -c "$dmg" "$work/Ardia-Nightly.dmg" 2>/dev/null || cp "$dmg" "$work/Ardia-Nightly.dmg"
   run gh release upload nightly -R "$REPO" --clobber "$work/Ardia-Nightly.dmg"
   run gh release edit nightly -R "$REPO" --notes "$nightly_notes"
   run gh release upload "$stable_tag" -R "$REPO" --clobber "$merged"
@@ -186,8 +174,8 @@ done
 if [ "$channel" = nightly ]; then
   url="$NIGHTLY_DMG_URL"
   size="$(curl -fsSLI --max-time 30 "$url" | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }')"
-  [ "$size" = "$(stat -f %z "$dmg")" ] && echo "PASS  $url is $version's DMG" \
-    || { echo "FAIL  $url is $version's DMG (size $size, expected $(stat -f %z "$dmg"))"; status=1; }
+  [ "$size" = "$(wc -c < "$dmg" | tr -d ' ')" ] && echo "PASS  $url is $version's DMG" \
+    || { echo "FAIL  $url is $version's DMG (size $size, expected $(wc -c < "$dmg" | tr -d ' '))"; status=1; }
   to="$(curl -s -o /dev/null --max-time 15 -w '%{redirect_url}' https://ardia.dev/nightly || true)"
   legacy_nightly_dmg_url="https://github.com/mantrakp04/ardia/releases/download/nightly/Ardia-Nightly.dmg"
   [ "$to" = "$legacy_nightly_dmg_url" ] && to="$(curl -s -o /dev/null --max-time 15 -w '%{redirect_url}' "$legacy_nightly_dmg_url" || true)"

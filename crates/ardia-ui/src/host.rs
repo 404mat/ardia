@@ -110,6 +110,7 @@ pub trait UiHost: Send + Sync + 'static {
     fn register_gpui_window(&self, window_id: WindowId, handle: AnyWindowHandle);
     fn unregister_gpui_window(&self, window_id: WindowId);
     fn raise_window(&self, _window_id: WindowId) {}
+    fn settings_pane_shown(&self, _pane: Option<&'static str>) {}
 
     fn replace_in_page(&self, _tab_id: TabId, _query: String, _replacement: String, _all: bool) {}
 
@@ -216,6 +217,10 @@ pub trait UiHost: Send + Sync + 'static {
     fn dismiss_player(&self, _tab_id: TabId) {}
 
     fn hover_player_waits_for_playback(&self, _tab_id: &TabId) -> bool {
+        false
+    }
+
+    fn menu_bar_shown_over(&self, _window: &gpui::Window) -> bool {
         false
     }
 
@@ -775,6 +780,14 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn remember_tab_picture(&self, _tab_id: &TabId) {}
 
+    fn has_retired_tab_pictures(&self) -> bool {
+        false
+    }
+
+    fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {
+        Vec::new()
+    }
+
     fn tab_switch_ticket(&self, _window_id: &WindowId, _tab_id: &TabId) -> u64 {
         0
     }
@@ -826,14 +839,6 @@ pub trait UiHost: Send + Sync + 'static {
     fn page_overlay(&self, tab_id: &TabId) -> crate::window::page_overlays::PageOverlay {
         let _ = tab_id;
         crate::window::page_overlays::PageOverlay::default()
-    }
-
-    fn new_tab_notice(
-        &self,
-        window_id: &WindowId,
-    ) -> Option<crate::window::page_overlays::NewTabNotice> {
-        let _ = window_id;
-        None
     }
 
     fn navigation_steps(

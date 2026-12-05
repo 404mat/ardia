@@ -836,6 +836,23 @@ impl PlatformWindow for TestWindow {
         self.0.lock().key_down_before_native_view_callback = Some(callback);
     }
 
+    fn set_deep_color(&self, deep_color: bool) {
+        let deep_color = cfg!(target_os = "macos") && deep_color;
+        let mut state = self.0.lock();
+        if state.deep_color == deep_color {
+            return;
+        }
+        if let Some(renderer) = &mut state.renderer
+            && let Err(error) = renderer.set_deep_color(deep_color)
+        {
+            log::error!(
+                "failed to switch the test renderer's deep color to {deep_color}: {error:#}"
+            );
+            return;
+        }
+        state.deep_color = deep_color;
+    }
+
     fn on_hit_test_native_view(
         &self,
         callback: Box<dyn FnMut(Point<Pixels>) -> Option<NativeViewId>>,

@@ -2,6 +2,7 @@ use std::path::{Component, Path, PathBuf};
 
 #[cfg(not(target_os = "macos"))]
 use ardia_engine::NativeViewHandle;
+use ardia_engine::Rgba;
 use ardia_state::TabId;
 use sha2::{Digest, Sha256};
 
@@ -28,6 +29,8 @@ pub struct PageSpec {
     pub zoom: f64,
     pub muted: bool,
     pub inspectable: bool,
+    pub hidden_until_painted: bool,
+    pub backdrop: Option<Rgba>,
     pub generation: u64,
     pub sink: WebKitSink,
 }
@@ -1016,7 +1019,7 @@ mod mac {
         }
 
         fn reveal_after_first_paint(&self, web: &WKWebView) {
-            if web.alphaValue() != 0.0 {
+            if web.alphaValue() != 0.0 && !has_backdrop(web) {
                 return;
             }
             if !responds(web, sel!(_doAfterNextPresentationUpdate:)) {
@@ -1067,6 +1070,7 @@ mod mac {
             self.ivars().committed_document.set(next);
             *self.ivars().committed_origin.borrow_mut() =
                 crate::webkit::site_settings::origin_of(&url);
+            forget_external_asks_for_delegate(self);
             if let Some(tab) = self.ivars().tab.borrow().as_ref() {
                 crate::webkit::services::forget_frames(tab);
                 drop_capture_requests(tab);
@@ -2049,8 +2053,113 @@ mod mac {
     }
 
     fn reveal_initial_page(web: &WKWebView) {
+        show_hidden(web);
+        lift_backdrop(web);
+    }
+
+    fn show_hidden(web: &WKWebView) {
         if web.alphaValue() == 0.0 {
             web.setAlphaValue(1.0);
+        }
+    }
+
+    const BACKDROP_LAYER: &str = "ardia.unpaintedBackdrop";
+    const LAYER_FILLS_WIDTH_AND_HEIGHT: u32 = 2 | 16;
+
+    fn paint_backdrop(backdrop: &AnyObject, wanted: Rgba) {
+        if backdrop_color(backdrop).is_some_and(|shown| {
+            [shown.r - wanted.r, shown.g - wanted.g, shown.b - wanted.b]
+                .iter()
+                .all(|gap| gap.abs() < 1e-3)
+        }) {
+            return;
+        }
+        unsafe {
+            let color: Retained<AnyObject> = msg_send![
+                objc2::class!(NSColor),
+                colorWithSRGBRed: wanted.r,
+                green: wanted.g,
+                blue: wanted.b,
+                alpha: 1.0f64
+            ];
+            let cg: *const objc2_core_graphics::CGColor = msg_send![&*color, CGColor];
+            let _: () = msg_send![backdrop, setBackgroundColor: cg];
+        }
+    }
+
+    fn backdrop_color(backdrop: &AnyObject) -> Option<Rgba> {
+        unsafe {
+            let cg: *const objc2_core_graphics::CGColor = msg_send![backdrop, backgroundColor];
+            if cg.is_null() {
+                return None;
+            }
+            let color: Option<Retained<AnyObject>> =
+                msg_send![objc2::class!(NSColor), colorWithCGColor: cg];
+            let color: Option<Retained<AnyObject>> =
+                msg_send![&*color?, colorUsingColorSpace: &*srgb()];
+            let color = color?;
+            Some(Rgba {
+                r: msg_send![&*color, redComponent],
+                g: msg_send![&*color, greenComponent],
+                b: msg_send![&*color, blueComponent],
+                a: msg_send![&*color, alphaComponent],
+            })
+        }
+    }
+
+    fn srgb() -> Retained<AnyObject> {
+        unsafe { msg_send![objc2::class!(NSColorSpace), sRGBColorSpace] }
+    }
+
+    fn lay_backdrop(web: &WKWebView, color: Rgba) {
+        let layer: Option<Retained<AnyObject>> = unsafe {
+            let _: () = msg_send![web, setWantsLayer: true];
+            msg_send![web, layer]
+        };
+        let Some(layer) = layer else {
+            return;
+        };
+        unsafe {
+            let backdrop: Retained<AnyObject> = msg_send![objc2::class!(CALayer), layer];
+            let _: () = msg_send![&*backdrop, setName: &*NSString::from_str(BACKDROP_LAYER)];
+            paint_backdrop(&backdrop, color);
+            let bounds: NSRect = msg_send![&*layer, bounds];
+            let _: () = msg_send![&*backdrop, setFrame: bounds];
+            let _: () = msg_send![&*backdrop, setAutoresizingMask: LAYER_FILLS_WIDTH_AND_HEIGHT];
+            let _: () = msg_send![&*layer, insertSublayer: &*backdrop, atIndex: 0u32];
+        }
+    }
+
+    fn backdrops(web: &WKWebView) -> Vec<Retained<AnyObject>> {
+        let layer: Option<Retained<AnyObject>> = unsafe { msg_send![web, layer] };
+        let Some(layer) = layer else {
+            return Vec::new();
+        };
+        unsafe {
+            let sublayers: Option<Retained<AnyObject>> = msg_send![&*layer, sublayers];
+            let Some(sublayers) = sublayers else {
+                return Vec::new();
+            };
+            let count: usize = msg_send![&*sublayers, count];
+            (0..count)
+                .filter_map(|index| {
+                    let sublayer: Retained<AnyObject> =
+                        msg_send![&*sublayers, objectAtIndex: index];
+                    let name: Option<Retained<NSString>> = msg_send![&*sublayer, name];
+                    name.is_some_and(|name| name.to_string() == BACKDROP_LAYER)
+                        .then_some(sublayer)
+                })
+                .collect()
+        }
+    }
+
+    fn has_backdrop(web: &WKWebView) -> bool {
+        !backdrops(web).is_empty()
+    }
+
+    fn lift_backdrop(web: &WKWebView) {
+        for backdrop in backdrops(web) {
+            let _: () = unsafe { msg_send![&*backdrop, removeFromSuperlayer] };
         }
     }
 
@@ -2095,7 +2204,10 @@ mod mac {
         let mtm = MainThreadMarker::new()?;
         let config = configuration(mtm, &spec.profile, spec.private);
         let web = make_view(mtm, &config);
-        if !spec.url.is_empty() {
+        if let Some(color) = spec.backdrop.filter(|_| !spec.url.is_empty()) {
+            lay_backdrop(&web, color);
+        }
+        if spec.hidden_until_painted && !spec.url.is_empty() {
             web.setAlphaValue(0.0);
             ardia_telemetry::counts::count("tab_loading_backdrops_applied");
         }
@@ -2237,6 +2349,7 @@ mod mac {
         cancel_history_save(&page.delegate);
         save_history_now(&page.delegate);
         forget_safety(&page.delegate);
+        forget_external_asks_for_delegate(&page.delegate);
         ardia_ui::window::native_views::set_held_elsewhere(handle_of(&page.web), false);
         ardia_ui::window::native_views::page_retired(handle_of(&page.web));
         if let Some(tab) = page.delegate.ivars().tab.borrow().as_ref() {
@@ -2575,6 +2688,7 @@ mod mac {
 
     pub fn hold_retiring(tab: &TabId) -> Option<NativeViewHandle> {
         let page = PAGES.with(|pages| pages.borrow_mut().remove(tab))?;
+        forget_external_asks_for_delegate(&page.delegate);
         *page.delegate.ivars().sink.borrow_mut() = None;
         let handle = handle_of(&page.web);
         if let Some(old) = RETIRING.with(|r| r.borrow_mut().insert(tab.clone(), page)) {
@@ -2587,10 +2701,28 @@ mod mac {
         RETIRING.with(|r| r.borrow().get(tab).map(|page| handle_of(&page.web)))
     }
 
+    pub fn retiring_tabs() -> Vec<TabId> {
+        RETIRING.with(|r| r.borrow().keys().cloned().collect())
+    }
+
     pub fn release_retiring(tab: &TabId) {
         if let Some(page) = RETIRING.with(|r| r.borrow_mut().remove(tab)) {
             retire(page);
         }
+    }
+
+    pub fn show_unpainted(tab: &TabId) {
+        with_page(tab, |page| show_hidden(&page.web));
+    }
+
+    pub fn recolor_backdrop(tab: &TabId, color: Rgba) {
+        let recolor = |page: &Page| {
+            for backdrop in backdrops(&page.web) {
+                paint_backdrop(&backdrop, color);
+            }
+        };
+        RETIRING.with(|retiring| retiring.borrow().get(tab).map(&recolor));
+        with_page(tab, recolor);
     }
 
     pub fn load(tab: &TabId, url: &str) {
@@ -3077,7 +3209,10 @@ pub use mac::{
     web_of,
 };
 #[cfg(target_os = "macos")]
-pub use mac::{clear_browsing_data, hold_retiring, release_retiring, retiring_view};
+pub use mac::{
+    clear_browsing_data, hold_retiring, recolor_backdrop, release_retiring, retiring_tabs,
+    retiring_view, show_unpainted,
+};
 #[cfg(target_os = "macos")]
 pub use mac::{
     committed_document, document_count, exit_fullscreen, focus_fullscreen_window,
@@ -3109,8 +3244,20 @@ mod stub {
         None
     }
 
+    pub fn retiring_tabs() -> Vec<TabId> {
+        Vec::new()
+    }
+
     pub fn release_retiring(tab: &TabId) {
         let _ = tab;
+    }
+
+    pub fn show_unpainted(tab: &TabId) {
+        let _ = tab;
+    }
+
+    pub fn recolor_backdrop(tab: &TabId, color: Rgba) {
+        let _ = (tab, color);
     }
 
     pub fn drop_held(held: &str) {
@@ -3300,8 +3447,13 @@ pub use stub::*;
 
 #[cfg(target_os = "macos")]
 pub use mac::{
-    capture_history, close_main_pump, flush_history, history_saved_by, open_blocked,
-    resolve_external, set_history_dir,
+    capture_history, close_main_pump, copy_history, flush_history, forget_external_asks,
+    history_saved_by, keep_copied_history, open_blocked, resolve_external, set_history_dir,
+};
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use mac::{
+    has_external_grant_for_test, has_pending_external_for_test, seed_external_ask_for_test,
 };
 
 #[cfg(not(target_os = "macos"))]
@@ -3313,6 +3465,9 @@ pub fn open_blocked(_: &TabId, _: &str, _: bool) -> bool {
 pub fn resolve_external(_: &str, _: bool, _: bool) {}
 
 #[cfg(not(target_os = "macos"))]
+pub fn forget_external_asks(_: &TabId) {}
+
+#[cfg(not(target_os = "macos"))]
 pub fn set_history_dir(_: Option<PathBuf>) {}
 
 #[cfg(not(target_os = "macos"))]
@@ -3320,6 +3475,12 @@ pub fn flush_history() {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn capture_history() {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn copy_history(_: &TabId, _: &TabId, _: &str) {}
+
+#[cfg(not(target_os = "macos"))]
+pub fn keep_copied_history(_: impl Fn(&TabId) -> bool) {}
 
 #[cfg(not(target_os = "macos"))]
 pub fn close_main_pump() {}

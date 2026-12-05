@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
@@ -42,6 +43,14 @@ const STORAGE_KEYS: usize = 1000;
 const MAX_OPEN_URLS: usize = 10;
 pub const PANEL_PARAM: &str = "ardiaPanel";
 
+pub(crate) struct DiscoveryRelease<'a>(pub(crate) &'a PluginService);
+
+impl Drop for DiscoveryRelease<'_> {
+    fn drop(&mut self) {
+        self.0.finish_discovery();
+    }
+}
+
 pub trait PluginEnv: Send + Sync {
     fn notify(&self);
     fn window_eligible(&self, window: &WindowId) -> bool;
@@ -80,6 +89,7 @@ pub trait PluginEnv: Send + Sync {
         false
     }
     fn restore_control_at_launch(&self) {}
+    fn ensure_control_socket(&self) {}
     fn open_plugin_settings(&self, name: &str);
     fn confirm(
         &self,
@@ -116,6 +126,9 @@ pub trait PluginEnv: Send + Sync {
     }
     fn events_closed(&self, connection: u64) {
         let _ = connection;
+    }
+    fn discovery_finished(&self) {
+        self.notify();
     }
 }
 
@@ -205,6 +218,43 @@ struct PageCommit {
     consent: Option<ardia_telemetry::Consent>,
 }
 
+fn host_arguments(entry: &str, memory_mb: u32, digest: Option<String>) -> Vec<String> {
+    let mut arguments = vec![
+        "host".into(),
+        "--entry".into(),
+        entry.to_owned(),
+        "--memory-mb".into(),
+        memory_mb.to_string(),
+    ];
+    if let Some(digest) = digest {
+        arguments.push("--entry-sha256".into());
+        arguments.push(digest);
+    }
+    arguments
+}
+
+fn take_run(state: &mut State, name: &str, run: u64) -> Vec<(String, Call)> {
+    let (gone, kept): (HashMap<String, Call>, HashMap<String, Call>) =
+        std::mem::take(&mut state.calls)
+            .into_iter()
+            .partition(|(_, c)| {
+                (c.plugin == name && c.run == run)
+                    || c.asking
+                        .as_ref()
+                        .is_some_and(|(a, r)| a == name && *r == run)
+            });
+    state.calls = kept;
+    let calls: Vec<(String, Call)> = gone.into_iter().collect();
+    hooks::note_unsent(state, &calls);
+    for mounted in state.mounted.values_mut().filter(|m| m.plugin == name) {
+        mounted.sent_run = None;
+    }
+    state
+        .subscriptions
+        .retain(|(plugin, of), _| !(plugin == name && *of == run));
+    calls
+}
+
 const MAX_LOGGED_COMMITS: usize = 5000;
 const MAX_KNOWN_DOCUMENTS: usize = 2000;
 
@@ -272,6 +322,7 @@ struct State {
     next_generation: u64,
     next_consent: u64,
     stopped: bool,
+    discovery_waiters: Vec<futures::channel::oneshot::Sender<()>>,
     isolated: bool,
     candidates: BTreeMap<String, Listing>,
     unsaved: Option<String>,
@@ -305,6 +356,7 @@ pub struct PluginService {
     folders: PluginFolders,
     env: Arc<dyn PluginEnv>,
     secrets: PluginSecrets,
+    discovering: AtomicBool,
     state: Mutex<State>,
     popovers: Mutex<Popovers>,
     storage_ops: Mutex<()>,
@@ -465,6 +517,7 @@ impl PluginService {
             folders,
             env,
             secrets,
+            discovering: AtomicBool::new(false),
             state: Mutex::new(State::default()),
             popovers: Mutex::new(Popovers::default()),
             storage_ops: Mutex::new(()),
@@ -499,11 +552,68 @@ impl PluginService {
         self.state.lock().refuses_removal = refuses;
     }
 
+    pub fn begin_async_start(&self) {
+        let state = self.state.lock();
+        if !state.stopped {
+            self.discovering.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn is_discovering(&self) -> bool {
+        self.discovering.load(Ordering::Acquire)
+    }
+
+    pub fn when_discovered(&self) -> Option<futures::channel::oneshot::Receiver<()>> {
+        if !self.is_discovering() {
+            return None;
+        }
+        let mut state = self.state.lock();
+        if !self.discovering.load(Ordering::Acquire) {
+            return None;
+        }
+        let (tx, rx) = futures::channel::oneshot::channel();
+        state.discovery_waiters.push(tx);
+        Some(rx)
+    }
+
+    pub(crate) fn finish_discovery(&self) {
+        let (waiters, stopped, changed) = {
+            let mut state = self.state.lock();
+            let changed = self.discovering.swap(false, Ordering::AcqRel);
+            (
+                std::mem::take(&mut state.discovery_waiters),
+                state.stopped,
+                changed,
+            )
+        };
+        for waiter in waiters {
+            let _ = waiter.send(());
+        }
+        if changed && !stopped {
+            self.env.discovery_finished();
+        }
+    }
+
     pub fn start(&self) {
+        self.start_inner(false);
+    }
+
+    pub fn start_if_running(&self) -> bool {
+        self.start_inner(true)
+    }
+
+    fn start_inner(&self, respect_stopped: bool) -> bool {
+        let _release = DiscoveryRelease(self);
+        if respect_stopped && self.state.lock().stopped {
+            return false;
+        }
         let listings = self.folders.list();
         let records = read_records(&self.folders.data_dir);
         let eager: Vec<String> = {
             let mut state = self.state.lock();
+            if respect_stopped && state.stopped {
+                return false;
+            }
             state.listings = listings.into_iter().map(|l| (l.name.clone(), l)).collect();
             state.records = records;
             state.stopped = false;
@@ -514,11 +624,25 @@ impl PluginService {
                 .collect()
         };
         for name in eager {
+            if respect_stopped && self.state.lock().stopped {
+                return false;
+            }
             self.supervise(&name);
         }
+        self.finish_discovery();
+        if respect_stopped && self.state.lock().stopped {
+            return false;
+        }
         self.reconcile_programs();
+        if respect_stopped && self.state.lock().stopped {
+            return false;
+        }
         self.reconcile_official();
+        if respect_stopped && self.state.lock().stopped {
+            return false;
+        }
         self.env.notify();
+        true
     }
 
     pub fn rescan(&self) {
@@ -582,12 +706,22 @@ impl PluginService {
     }
 
     pub fn stop_all(&self) {
-        self.stop_watching_folders();
-        let names: Vec<String> = {
+        let (watcher, names, waiters) = {
             let mut state = self.state.lock();
             state.stopped = true;
-            state.supervised.keys().cloned().collect()
+            self.discovering.store(false, Ordering::Release);
+            (
+                state.folder_watch.take(),
+                state.supervised.keys().cloned().collect::<Vec<_>>(),
+                std::mem::take(&mut state.discovery_waiters),
+            )
         };
+        if let Some(watcher) = watcher {
+            watcher.stop();
+        }
+        for waiter in waiters {
+            let _ = waiter.send(());
+        }
         for name in names {
             self.stop_process(&name);
         }
@@ -622,16 +756,25 @@ impl PluginService {
         manifest: &PluginManifest,
         approved: &str,
     ) -> Result<Launch, String> {
-        let (folder, verified) = self.folders.launch_folder(listing, approved)?;
+        let (folder, verified, pinned) = self.folders.launch_folder(listing, approved)?;
+        let folder = process::strip_verbatim_path(folder);
         let data = self
             .folders
             .data_folder(&listing.name)
+            .map(process::strip_verbatim_path)
             .ok_or("its data folder couldn't be made")?;
+        let sidecar_in_plugin = manifest
+            .main
+            .is_none()
+            .then_some(manifest.sidecar.as_ref())
+            .flatten()
+            .and_then(|sidecar| process::sidecar_in_plugin(&sidecar.run[0]));
         let resolve = |p: &std::path::Path| {
-            process::resolved(p).unwrap_or_else(|| p.to_string_lossy().into_owned())
+            process::resolved(p)
+                .unwrap_or_else(|| process::strip_verbatim_str(&p.to_string_lossy()))
         };
         let plugin = match &verified {
-            Some(_) => folder.to_string_lossy().into_owned(),
+            Some(_) => process::strip_verbatim_str(&folder.to_string_lossy()),
             None => resolve(&folder),
         };
         let pinned_entry = |relative: &str| {
@@ -655,36 +798,15 @@ impl PluginService {
                 ));
             }
             let host = host.to_string_lossy().into_owned();
-            (
-                host.clone(),
-                host,
-                vec![
-                    "host".into(),
-                    "--entry".into(),
-                    main.entry.clone(),
-                    "--memory-mb".into(),
-                    main.memory_mb.to_string(),
-                ],
-                Kind::Script,
-                false,
-            )
+            let digest = verified
+                .as_ref()
+                .and_then(|copy| copy.pinned.file(&main.entry))
+                .map(|file| file.digest.clone());
+            let arguments = host_arguments(&main.entry, main.memory_mb, digest);
+            (host.clone(), host, arguments, Kind::Script, false)
         } else if let Some(sidecar) = &manifest.sidecar {
-            let first = &sidecar.run[0];
-            let local = !first.starts_with('/') && first.contains('/');
-            let checked = if local { pinned_entry(first)? } else { None };
-            let launched = match &checked {
-                Some(path) => path.to_string_lossy().into_owned(),
-                None => process::local_program(first, &folder).ok_or_else(|| {
-                    format!(
-                        "{first} wasn't found, or isn't a program file inside the plugin's folder"
-                    )
-                })?,
-            };
-            let program = match &checked {
-                Some(_) => launched.clone(),
-                None if local => folder.join(first).to_string_lossy().into_owned(),
-                None => launched.clone(),
-            };
+            let (launched, program) =
+                process::sidecar_program(&sidecar.run[0], &folder, pinned_entry)?;
             (
                 launched,
                 program,
@@ -695,9 +817,9 @@ impl PluginService {
         } else {
             return Err("it names no program".into());
         };
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("/"));
+        let home = super::folders::home_dir().ok_or(
+            "Ardia couldn't find your home folder, so it won't start the plugin without protecting it",
+        )?;
         let data_path = resolve(&data);
         Ok(Launch {
             name: listing.name.clone(),
@@ -716,6 +838,9 @@ impl PluginService {
             cwd: folder,
             env: process::helper_environment(&listing.name, &data),
             log: data.join("plugin.log"),
+            plugin_identity: listing.identity.clone(),
+            plugin_folder: Some(Arc::new(pinned)),
+            sidecar_in_plugin,
         })
     }
 
@@ -823,11 +948,17 @@ impl PluginService {
                 else {
                     return;
                 };
+                entry.state = ProcessState::Failed(reason);
                 if published {
                     entry.run = None;
                     entry.running = None;
+                    entry.ready = false;
+                    let calls = take_run(&mut state, name, run);
+                    drop(state);
+                    self.finish_dropped(name, calls);
+                    self.drop_waiters_asked_by(name, Some(run));
+                    self.close_hook_connections(name, Some(run));
                 }
-                entry.state = ProcessState::Failed(reason);
             }
         }
         if sidecar_ready {
@@ -875,24 +1006,7 @@ impl PluginService {
                     restart = Some((entry.token, Duration::from_millis(delay)));
                 }
             }
-            let (gone, kept): (HashMap<String, Call>, HashMap<String, Call>) =
-                std::mem::take(&mut state.calls)
-                    .into_iter()
-                    .partition(|(_, c)| {
-                        (c.plugin == name && c.run == run)
-                            || c.asking
-                                .as_ref()
-                                .is_some_and(|(a, r)| a == name && *r == run)
-                    });
-            state.calls = kept;
-            let calls: Vec<(String, Call)> = gone.into_iter().collect();
-            hooks::note_unsent(&mut state, &calls);
-            for mounted in state.mounted.values_mut().filter(|m| m.plugin == name) {
-                mounted.sent_run = None;
-            }
-            state
-                .subscriptions
-                .retain(|(plugin, of), _| !(plugin == name && *of == run));
+            let calls = take_run(&mut state, name, run);
             drop(state);
             self.finish_dropped(name, calls);
             self.drop_waiters_asked_by(name, Some(run));
@@ -4098,6 +4212,7 @@ impl PluginHost for PluginService {
         }
         self.state.lock().consent = None;
         self.env.notify();
+        self.retry_later(std::time::Duration::ZERO);
         self.close_install_consent(
             &asked.name,
             if confirm {
