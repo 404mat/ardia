@@ -136,6 +136,7 @@ pub fn legacy_root_for(
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
 enum LockState {
     Acquired(os::Lock),
     Busy(Option<os::Lock>),
@@ -553,6 +554,7 @@ mod os {
 }
 
 #[cfg(not(unix))]
+#[allow(dead_code)]
 mod os {
     use std::path::Path;
 
