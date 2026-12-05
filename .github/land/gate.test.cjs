@@ -265,7 +265,8 @@ const linkedNode = { __typename: "CheckRun", databaseId: 4, name: "linked-issue"
 const failedNode = { __typename: "CheckRun", databaseId: 40, name: "late", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { databaseId: 41, app: { slug: "github-actions" }, workflowRun: { databaseId: 400, event: "pull_request", workflow: { name: "Mac" } } } };
 const gateNode = (status, conclusion, title, id = 9) => ({ __typename: "CheckRun", databaseId: id, name: gate.GATE, status, conclusion, title, checkSuite: { databaseId: 90, app: { slug: "github-actions" }, workflowRun: null } });
 
-function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(number), labels = [], contexts = [conventionsNode, greptileNode], hasNextPage = false, oid, updatedAt = new Date().toISOString(), suites = [], autoMerge = false, base = "main", body = "Closes #12", closing = [12], closingTotal, author = { __typename: "User", login: "someone" }, files = ["crates/ardia-state/src/lib.rs"], moreFiles = false, fileCursor = "f1" } = {}) {
+function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(number), labels = [], defaultLabels = ["vouch:trusted", "land"], contexts = [conventionsNode, greptileNode], hasNextPage = false, oid, updatedAt = new Date().toISOString(), suites = [], autoMerge = false, base = "main", repoName = "o/r", body = "Closes #12", closing = [12], closingTotal, author = { __typename: "User", login: "someone" }, files = ["crates/ardia-state/src/lib.rs"], moreFiles = false, fileCursor = "f1" } = {}) {
+  const allLabels = [...defaultLabels, ...labels];
   return {
     number,
     updatedAt,
@@ -275,11 +276,11 @@ function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(num
     baseRefName: base,
     body,
     author,
-    baseRepository: { nameWithOwner: "o/r", defaultBranchRef: { name: "main" } },
-    closingIssuesReferences: { totalCount: closingTotal === undefined ? closing.length : closingTotal, nodes: closing.map((issue) => (typeof issue === "number" ? { number: issue, repository: { nameWithOwner: "o/r" } } : issue)) },
+    baseRepository: { nameWithOwner: repoName, defaultBranchRef: { name: "main" } },
+    closingIssuesReferences: { totalCount: closingTotal === undefined ? closing.length : closingTotal, nodes: closing.map((issue) => (typeof issue === "number" ? { number: issue, repository: { nameWithOwner: repoName } } : issue)) },
     files: { totalCount: files.length + (moreFiles ? 1 : 0), pageInfo: { hasNextPage: moreFiles, endCursor: moreFiles ? fileCursor : null }, nodes: files.map((file) => ({ path: file })) },
     autoMergeRequest: autoMerge ? { enabledAt: updatedAt } : null,
-    labels: { totalCount: labels.length + 2, nodes: ["vouch:trusted", "land", ...labels].map((name) => ({ name })) },
+    labels: { totalCount: allLabels.length, nodes: allLabels.map((name) => ({ name })) },
     commits: { nodes: [{ commit: { oid: oid || head, checkSuites: { totalCount: suites.length, nodes: suites }, statusCheckRollup: { contexts: { pageInfo: { hasNextPage, endCursor: "c" }, nodes: contexts } } } }] },
   };
 }
@@ -909,7 +910,7 @@ const UI_FILE = "crates/ardia-ui/src/sidebar/row.rs";
 const MEDIA = "https://raw.githubusercontent.com/ardia-browser/ardia/media/6859-sidebar";
 const ATTACHMENT = "https://github.com/user-attachments/assets/1f0c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f";
 const SHOT = "https://github.com/user-attachments/assets/2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d";
-const uiPull = ({ body = "Closes #12", files = [UI_FILE], labels = [], author } = {}) => gate.toPull(graphNode({ body, files, labels, author }), [conventionsNode, greptileNode].map(gate.normalizeContext), true);
+const uiPull = ({ body = "Closes #12", files = [UI_FILE], labels = [], author, repoName = "ardia-browser/ardia" } = {}) => gate.toPull(graphNode({ body, files, labels, author, repoName }), [conventionsNode, greptileNode].map(gate.normalizeContext), true);
 const verdictOf = (pull) => gate.evaluate(pull);
 
 test("a UI PR with no screenshot or video in its description fails the gate and says what to add", () => {
@@ -1165,4 +1166,69 @@ test("snapshot images and Android config XML aren't UI changes, while Android re
   for (const file of ["apps/phone/android/app/src/main/res/layout-land/bar.xml", "apps/phone/android/app/src/main/res/drawable-v24/splash.xml", "apps/phone/android/app/src/main/res/values-night/colors.xml", "apps/phone/android/app/src/main/res/color/tint.xml", "apps/phone/android/app/src/main/res/anim/slide.xml", "apps/phone/android/app/src/main/res/menu/tabs.xml", "apps/phone/android/app/src/main/res/navigation/graph.xml", "apps/phone/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml"]) {
     assert.equal(gate.isUiFile(file), true, file);
   }
+});
+
+test("arbitrary external hosts, non-media branches and other repositories never count as visual proof", () => {
+  const rejected = [
+    "Closes #12\n\nhttps://example.invalid/1.png https://example.invalid/2.png",
+    "Closes #12\n\n![before](https://example.invalid/before.png) ![after](https://example.invalid/after.png)",
+    "Closes #12\n\n<video src=\"https://example.invalid/fake.mp4\"></video>",
+    "Closes #12\n\nhttps://raw.githubusercontent.com/ardia-browser/ardia/main/assets/before.png https://raw.githubusercontent.com/ardia-browser/ardia/main/assets/after.png",
+    "Closes #12\n\nhttps://raw.githubusercontent.com/ardia-browser/ardia/media/../main/before.mp4",
+    "Closes #12\n\nhttps://raw.githubusercontent.com/other/repo/media/demo/before.mp4",
+    "Closes #12\n\nhttps://github.com/other/repo/assets/123456/1f0c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f",
+    "Closes #12\n\nhttp://raw.githubusercontent.com/ardia-browser/ardia/media/demo/before.mp4",
+  ];
+  for (const body of rejected) {
+    assert.equal(gate.visualProof(body, "ardia-browser/ardia"), "none", body);
+    assert.equal(verdictOf(uiPull({ body })).state, "failure", body);
+  }
+  const accepted = [
+    "Closes #12\n\nhttps://raw.githubusercontent.com/ardia-browser/ardia/refs/heads/media/demo/before.mp4",
+    "Closes #12\n\nhttps://github.com/ardia-browser/ardia/raw/media/demo/before.mp4",
+    "Closes #12\n\nhttps://github.com/ardia-browser/ardia/assets/123456/1f0c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f",
+  ];
+  for (const body of accepted) {
+    assert.equal(gate.visualProof(body, "ardia-browser/ardia"), "shown", body);
+    assert.equal(verdictOf(uiPull({ body })).state, "success", body);
+  }
+});
+
+test("UI file names with backticks or newlines cannot inject Markdown into gate output", () => {
+  const crafted = "apps/site/src/x` [click](https://phish.example)\n.png";
+  const verdict = verdictOf(uiPull({ files: [crafted] }));
+  assert.equal(verdict.state, "failure");
+  const [reason] = verdict.reasons;
+  assert.ok(!reason.includes("\n"), reason);
+  assert.ok(reason.includes("`apps/site/src/x  [click](https://phish.example) .png`"), reason);
+});
+
+test("unvouched, draft, held or unqueued large PRs never page extra files, and cached heads avoid re-paging", async () => {
+  const skipped = [
+    { defaultLabels: ["vouch:unvouched", "land"] },
+    { defaultLabels: ["vouch:trusted"] },
+    { defaultLabels: ["vouch:trusted", "land", "hold"] },
+    { isDraft: true },
+  ];
+  for (const options of skipped) {
+    const github = fakeGithub({ pulls: { 1: graphNode({ files: ["scripts/a.sh"], moreFiles: true, ...options }) } });
+    const pull = await gate.readPull(github, REPO, 1);
+    assert.equal(pull.visual.state, "unknown");
+    assert.equal(github.calls.filter((call) => call.query && call.query.includes("headRefOid files(")).length, 0);
+  }
+  const cache = {};
+  const first = fakeGithub({ pulls: { 1: graphNode({ files: ["scripts/a.sh"], moreFiles: true }) }, filePages: { 1: { f1: [sha(1), [UI_FILE], false] } } });
+  const pull1 = await gate.readPull(first, REPO, 1, undefined, cache);
+  assert.equal(pull1.visual.state, "none");
+  assert.equal(first.calls.filter((call) => call.query && call.query.includes("headRefOid files(")).length, 1);
+
+  const second = fakeGithub({ pulls: { 1: graphNode({ body: `Closes #12\n\n![one](${SHOT})`, files: ["scripts/a.sh"], moreFiles: true }) } });
+  const pull2 = await gate.readPull(second, REPO, 1, undefined, cache);
+  assert.equal(pull2.visual.state, "single");
+  assert.equal(second.calls.filter((call) => call.query && call.query.includes("headRefOid files(")).length, 0);
+
+  const moved = fakeGithub({ pulls: { 1: graphNode({ head: sha(2), files: ["scripts/a.sh"], moreFiles: true }) }, filePages: { 1: { f1: [sha(2), ["docs/a.md"], false] } } });
+  const pull3 = await gate.readPull(moved, REPO, 1, undefined, cache);
+  assert.equal(pull3.visual.state, "unneeded");
+  assert.equal(moved.calls.filter((call) => call.query && call.query.includes("headRefOid files(")).length, 1);
 });

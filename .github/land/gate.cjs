@@ -42,7 +42,7 @@ const ONE_SIDE = "Only one screenshot for UI changes";
 const PROOF_UNCHECKED = "Couldn't check whether it changes UI files";
 const UNPAGED = "GitHub said more changed files follow but gave no cursor that reaches them";
 const FILE_PAGE = 100;
-const FILE_PAGES = 30;
+const FILE_PAGES = 10;
 const NAMED_FILES = 3;
 const UI_AREAS = [
   { prefix: "crates/ardia-ui/src/", kinds: /\.rs$/ },
@@ -68,7 +68,11 @@ const HTML_IMAGE = /<img\b[^<>]*>?/gi;
 const VIDEO_FILE = /\.(?:mp4|m4v|mov|webm|gif)$/i;
 const IMAGE_FILE = /\.(?:png|jpe?g|webp|avif|heic)$/i;
 const ATTACHMENT_HOSTS = new Set(["user-images.githubusercontent.com", "private-user-images.githubusercontent.com"]);
-const ATTACHMENT_PATH = /^\/user-attachments\/assets\/[0-9a-f-]+\/?$|^\/[^/]+\/[^/]+\/assets\/\d+\/[0-9a-f-]+\/?$/i;
+const USER_ATTACHMENT_PATH = /^\/user-attachments\/assets\/[0-9a-f-]+\/?$/i;
+const REPO_ATTACHMENT_PATH = /^\/([^/]+\/[^/]+)\/assets\/\d+\/[0-9a-f-]+\/?$/i;
+const RAW_MEDIA_PATH = /^\/([^/]+\/[^/]+)\/(?:refs\/heads\/)?media\/.+/i;
+const GITHUB_MEDIA_PATH = /^\/([^/]+\/[^/]+)\/(?:raw|blob)\/media\/.+/i;
+const LFS_MEDIA_PATH = /^\/media\/([^/]+\/[^/]+)\/media\/.+/i;
 const BADGE_HOSTS = new Set(["img.shields.io", "shields.io", "badgen.net", "badge.fury.io", "codecov.io", "app.codecov.io", "coveralls.io", "api.netlify.com", "sonarcloud.io", "app.codacy.com", "api.codacy.com", "snyk.io", "deepscan.io", "circleci.com", "dl.circleci.com", "travis-ci.com", "travis-ci.org", "api.securityscorecards.dev", "www.bestpractices.dev", "bestpractices.coreinfrastructure.org", "deploy.workers.cloudflare.com", "gitpod.io", "api.star-history.com", "contrib.rocks"]);
 const BADGE_PATH = /(?:^|\/)badges?(?:\.[a-z]+)?(?:\/|$)/i;
 const REVIEW_BOT_ASSETS = /^\/(?:coderabbit|greptile)/i;
@@ -456,27 +460,62 @@ function isBadge(url) {
   return BADGE_PATH.test(url.pathname);
 }
 
-function isAttachment(url) {
-  return url.hostname.toLowerCase() === "github.com" && ATTACHMENT_PATH.test(url.pathname);
+function sameRepo(found, repoName) {
+  return !repoName || found.toLowerCase() === repoName.toLowerCase();
 }
 
-function embeddedKind(link) {
+function isAttachment(url, repoName) {
+  if (url.hostname.toLowerCase() !== "github.com") return false;
+  if (USER_ATTACHMENT_PATH.test(url.pathname)) return true;
+  const match = REPO_ATTACHMENT_PATH.exec(url.pathname);
+  return Boolean(match && sameRepo(match[1], repoName));
+}
+
+function isRepoMedia(url, repoName) {
+  const host = url.hostname.toLowerCase();
+  const match =
+    host === "raw.githubusercontent.com"
+      ? RAW_MEDIA_PATH.exec(url.pathname)
+      : host === "github.com"
+        ? GITHUB_MEDIA_PATH.exec(url.pathname)
+        : host === "media.githubusercontent.com"
+          ? LFS_MEDIA_PATH.exec(url.pathname)
+          : null;
+  return Boolean(match && sameRepo(match[1], repoName));
+}
+
+function proofUrl(link) {
   const url = parsedLink(link);
-  if (!url || isBadge(url)) return "";
-  if (VIDEO_FILE.test(url.pathname)) return "video";
-  if (isAttachment(url) || IMAGE_FILE.test(url.pathname) || ATTACHMENT_HOSTS.has(url.hostname.toLowerCase())) return "image";
+  return url && url.protocol === "https:" && !isBadge(url) ? url : null;
+}
+
+function embeddedKind(link, repoName) {
+  const url = proofUrl(link);
+  if (!url) return "";
+  const host = url.hostname.toLowerCase();
+  if (isAttachment(url, repoName)) return "image";
+  if (ATTACHMENT_HOSTS.has(host)) return VIDEO_FILE.test(url.pathname) ? "video" : "image";
+  if (isRepoMedia(url, repoName)) {
+    if (VIDEO_FILE.test(url.pathname)) return "video";
+    if (IMAGE_FILE.test(url.pathname)) return "image";
+  }
   return "";
 }
 
-function linkedKind(link) {
-  const url = parsedLink(link);
-  if (!url || isBadge(url)) return "";
-  if (isAttachment(url) || VIDEO_FILE.test(url.pathname)) return "video";
-  if (IMAGE_FILE.test(url.pathname) || ATTACHMENT_HOSTS.has(url.hostname.toLowerCase())) return "image";
+function linkedKind(link, repoName) {
+  const url = proofUrl(link);
+  if (!url) return "";
+  const host = url.hostname.toLowerCase();
+  if (isAttachment(url, repoName)) return "video";
+  if (ATTACHMENT_HOSTS.has(host)) return VIDEO_FILE.test(url.pathname) ? "video" : "image";
+  if (isRepoMedia(url, repoName)) {
+    if (VIDEO_FILE.test(url.pathname)) return "video";
+    if (IMAGE_FILE.test(url.pathname)) return "image";
+  }
   return "";
 }
 
-function visualProof(body) {
+function visualProof(body, repoName = "") {
   const media = new Map();
   const note = (link, kind) => {
     const key = link.replace(/%28/gi, "(").replace(/%29/gi, ")");
@@ -485,19 +524,18 @@ function visualProof(body) {
   let text = visibleText(body);
   text = text.replace(VIDEO_ELEMENT, (element) => {
     for (const [, link] of element.matchAll(ELEMENT_SOURCE)) {
-      const url = parsedLink(link);
-      if (url && url.protocol === "https:" && !isBadge(url)) note(link, "video");
+      if (linkedKind(link, repoName) === "video") note(link, "video");
     }
     return " ";
   });
-  text = text.replace(MARKDOWN_IMAGE, (_, link) => (note(link, embeddedKind(link)), " "));
+  text = text.replace(MARKDOWN_IMAGE, (_, link) => (note(link, embeddedKind(link, repoName)), " "));
   text = text.replace(HTML_IMAGE, (element) => {
-    for (const [, link] of element.matchAll(ELEMENT_SOURCE)) note(link, embeddedKind(link));
+    for (const [, link] of element.matchAll(ELEMENT_SOURCE)) note(link, embeddedKind(link, repoName));
     return " ";
   });
   for (const [found] of text.matchAll(LINK)) {
     const link = found.replace(/[.,;:!?*_~]+$/, "");
-    note(link, linkedKind(link));
+    note(link, linkedKind(link, repoName));
   }
   const kinds = [...media.values()];
   if (kinds.includes("video") || kinds.length >= 2) return "shown";
@@ -524,7 +562,8 @@ function visualFacts(node) {
   if (isVisualExempt(node)) return { state: "exempt" };
   if (labelNames(node).includes(VISUAL_PROOF_WAIVED)) return { state: "waived" };
   if (!node || typeof node.body !== "string") return { state: "unknown", detail: "its description wasn't read" };
-  const proof = visualProof(node.body);
+  const repoName = (node.baseRepository && node.baseRepository.nameWithOwner) || "";
+  const proof = visualProof(node.body, repoName);
   if (proof === "shown") return { state: "shown" };
   const files = node.files;
   if (!files || !Array.isArray(files.nodes)) return { state: "unknown", detail: "its changed files weren't read" };
@@ -537,11 +576,37 @@ function visualFacts(node) {
   return { state: "lookup", proof, after: info.endCursor };
 }
 
-async function resolveVisual(github, repo, pull) {
+function shouldPageVisual(pull) {
+  const labels = labelNames(pull);
+  return !pull.isDraft && labels.includes(TRUSTED) && labels.includes(LAND) && !labels.includes(HOLD) && !labels.includes(UNVOUCHED) && !labels.includes(DENOUNCED);
+}
+
+function cachedVisual(cache, key, proof) {
+  if (!cache || !key) return null;
+  const entry = cache instanceof Map ? cache.get(key) : Object.hasOwn(cache, key) ? cache[key] : null;
+  if (!entry) return null;
+  if (entry.state === "unneeded") return { state: "unneeded" };
+  if (entry.state === "ui") return { state: proof, files: entry.files, more: Boolean(entry.more) };
+  if (entry.state === "overLimit") return { state: "unknown", detail: entry.detail };
+  return null;
+}
+
+function storeVisual(cache, key, entry) {
+  if (!cache || !key) return;
+  if (cache instanceof Map) cache.set(key, entry);
+  else cache[key] = entry;
+}
+
+async function resolveVisual(github, repo, pull, visualCache) {
   if (!pull || !pull.visual || pull.visual.state !== "lookup") return pull;
   if (isVisualExempt(pull)) return { ...pull, visual: { state: "exempt" } };
   if (labelNames(pull).includes(VISUAL_PROOF_WAIVED)) return { ...pull, visual: { state: "waived" } };
+  if (!shouldPageVisual(pull)) return { ...pull, visual: { state: "unknown", detail: "its changed files past the first page wait until it is vouched and ready to land" } };
   const { proof } = pull.visual;
+  const base = pull.base || pull.baseRefName || "";
+  const cacheKey = pull.head ? `${pull.number}:${pull.head}:${base}` : "";
+  const hit = cachedVisual(visualCache, cacheKey, proof);
+  if (hit) return { ...pull, visual: hit };
   let after = pull.visual.after;
   const seen = new Set([after]);
   try {
@@ -552,10 +617,17 @@ async function resolveVisual(github, repo, pull) {
       if (!files || !Array.isArray(files.nodes)) return { ...pull, visual: { state: "unknown", detail: "its changed files weren't read" } };
       if (pull.head && node.headRefOid !== pull.head) return { ...pull, visual: { state: "unknown", detail: "its head moved while its changed files were read" } };
       const ui = uiFiles(files.nodes);
-      if (ui.length) return { ...pull, visual: { state: proof, files: ui.slice(0, NAMED_FILES), more: true } };
+      if (ui.length) {
+        const listed = ui.slice(0, NAMED_FILES);
+        storeVisual(visualCache, cacheKey, { state: "ui", files: listed, more: true });
+        return { ...pull, visual: { state: proof, files: listed, more: true } };
+      }
       const info = files.pageInfo;
       if (!info) return { ...pull, visual: { state: "unknown", detail: "a page of its changed files came back without paging info" } };
-      if (!info.hasNextPage) return { ...pull, visual: { state: "unneeded" } };
+      if (!info.hasNextPage) {
+        storeVisual(visualCache, cacheKey, { state: "unneeded" });
+        return { ...pull, visual: { state: "unneeded" } };
+      }
       if (typeof info.endCursor !== "string" || !info.endCursor || seen.has(info.endCursor)) return { ...pull, visual: { state: "unknown", detail: UNPAGED } };
       seen.add(info.endCursor);
       after = info.endCursor;
@@ -563,11 +635,17 @@ async function resolveVisual(github, repo, pull) {
   } catch (error) {
     return { ...pull, visual: { state: "unknown", detail: String((error && error.message) || error).slice(0, 200) } };
   }
-  return { ...pull, visual: { state: "unknown", detail: `it changes more than ${FILE_PAGE * FILE_PAGES} files` } };
+  const detail = `it changes more than ${FILE_PAGE * FILE_PAGES} files`;
+  storeVisual(visualCache, cacheKey, { state: "overLimit", detail });
+  return { ...pull, visual: { state: "unknown", detail } };
 }
 
-async function resolveFacts(github, repo, pull, issueCache) {
-  return resolveVisual(github, repo, await resolveIssue(github, repo, pull, issueCache));
+async function resolveFacts(github, repo, pull, issueCache, visualCache) {
+  return resolveVisual(github, repo, await resolveIssue(github, repo, pull, issueCache), visualCache);
+}
+
+function safeCode(text) {
+  return `\`${String(text).replace(/[\r\n\t\x00-\x1f\x7f`]/g, " ")}\``;
 }
 
 function visualReason(visual, waived) {
@@ -577,7 +655,7 @@ function visualReason(visual, waived) {
     const detail = visual && visual.state === "unknown" ? visual.detail : "its changed files past the first page weren't read";
     return { wait: `${PROOF_UNCHECKED}: ${detail} (attach a video/screenshots in the PR body, or ${waiver})` };
   }
-  const named = (visual.files || []).map((file) => `\`${file}\``).join(", ");
+  const named = (visual.files || []).map(safeCode).join(", ");
   const changes = named ? `: it changes ${named}${visual.more ? " and more" : ""}` : "";
   if (visual.state === "single") return { fail: `${ONE_SIDE}: show before and after with a second screenshot, a video, or Before/After labels in the PR body, or ${waiver}${changes}` };
   return { fail: `${NO_PROOF} (attach a video/screenshots in the PR body or ${waiver})${changes}` };
@@ -730,8 +808,8 @@ function pullFromSweepNode(node) {
   return toPull(node, connection.nodes.map(normalizeContext), true);
 }
 
-async function readPull(github, repo, number, issueCache) {
-  return resolveFacts(github, repo, await readPullContexts(github, repo, number), issueCache);
+async function readPull(github, repo, number, issueCache, visualCache) {
+  return resolveFacts(github, repo, await readPullContexts(github, repo, number), issueCache, visualCache);
 }
 
 async function readPullContexts(github, repo, number) {
@@ -830,9 +908,10 @@ async function sweep(github, repo, core, { now = Date.now(), dispatch }) {
     }
   };
   const issueCache = new Map();
+  const visualCache = new Map();
   const unchanged = async (pull) => {
     if (!pull) return false;
-    const resolved = await resolveFacts(github, repo, pull, issueCache);
+    const resolved = await resolveFacts(github, repo, pull, issueCache, visualCache);
     return gatePlan(evaluate(resolved), latestGateRun(resolved.contexts)).action === "none";
   };
   let cursor = null;
@@ -866,7 +945,7 @@ async function sweep(github, repo, core, { now = Date.now(), dispatch }) {
       if (!node.autoMergeRequest || seenHeads.has(node.headRefOid)) continue;
       seenHeads.add(node.headRefOid);
       try {
-        if (await unchanged(await readPull(github, repo, node.number, issueCache))) continue;
+        if (await unchanged(await readPull(github, repo, node.number, issueCache, visualCache))) continue;
       } catch (error) {
         if (core) core.warning(`#${node.number} couldn't be read (${error.message}), so its own run reads it again`);
       }
