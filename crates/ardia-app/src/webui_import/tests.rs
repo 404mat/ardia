@@ -1389,3 +1389,26 @@ fn a_failed_import_removes_only_the_staged_files_it_made_itself() {
     assert!(!staging.join("sync-state.nns").exists());
     assert!(!data.path().join(JOURNAL_FILE).exists());
 }
+
+#[test]
+fn an_imported_file_that_cant_be_read_keeps_the_journal_until_it_can_be_checked() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let (_engine, data) = crashed_before_the_marker(107);
+    let imported_file = data.path().join("sync-state.nns");
+    std::fs::set_permissions(&imported_file, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(matches!(
+        recover_in(data.path()),
+        Err(Failure::Stranded { .. })
+    ));
+    assert!(data.path().join(JOURNAL_FILE).is_file());
+    assert!(imported_file.exists());
+    std::fs::set_permissions(&imported_file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    assert!(!imported_file.exists());
+    assert_eq!(read(data.path(), SESSION), "fresh session");
+    assert_eq!(read(data.path(), "onboarding.json"), "fresh onboarding");
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}

@@ -705,12 +705,18 @@ mod imp {
         outcome
     }
 
+    fn imported(dir: &Dir, name: &str, journal: &Journal) -> std::io::Result<bool> {
+        if dir.kind(name)? != Some(Kind::File) {
+            return Ok(false);
+        }
+        let Some(digest) = journal.digests.get(name) else {
+            return Ok(false);
+        };
+        Ok(&digest_of(dir, name)? == digest)
+    }
+
     fn imported_copy(dir: &Dir, name: &str, journal: &Journal) -> bool {
-        dir.kind(name).ok().flatten() == Some(Kind::File)
-            && journal
-                .digests
-                .get(name)
-                .is_some_and(|digest| digest_of(dir, name).is_ok_and(|found| &found == digest))
+        imported(dir, name, journal).unwrap_or(false)
     }
 
     #[derive(Clone, Copy, PartialEq, Eq)]
@@ -994,7 +1000,10 @@ mod imp {
             if here.is_none() {
                 continue;
             }
-            if imported_copy(data, name, &journal) {
+            let ours_here = imported(data, name, &journal).map_err(|problem| {
+                format!("{name} can't be read to tell whether the import put it there ({problem}), so the journal stays for a later start")
+            })?;
+            if ours_here {
                 ours.push(name.clone());
             } else if existed {
                 return Err(format!(
@@ -1050,10 +1059,23 @@ mod imp {
                 match data.rename_new(name, private, name) {
                     Err(problem) if not_found(&problem) => {}
                     Err(problem) => step(format!("taking {name} back out"), Err(problem)),
-                    Ok(()) => {
-                        if imported_copy(private, name, &journal) {
+                    Ok(()) => match imported(private, name, &journal) {
+                        Ok(true) => {
                             step(format!("dropping {name}"), private.remove_file(name));
-                        } else {
+                        }
+                        Err(unreadable) => {
+                            let put_back = private.rename_new(name, data, name);
+                            held_back.push(match put_back {
+                                Ok(()) => format!(
+                                    "{name} couldn't be read once taken out ({unreadable}), so it went back and the journal stays for a later start"
+                                ),
+                                Err(problem) => format!(
+                                    "{name} couldn't be read once taken out ({unreadable}) and can't go back ({problem}); it is kept in {}/{holding_name}/{name}",
+                                    journal.staging
+                                ),
+                            });
+                        }
+                        Ok(false) => {
                             let put_back = remember_kept(data, &mut journal, name).and_then(|()| {
                                 private
                                     .rename_new(name, data, name)
@@ -1066,7 +1088,7 @@ mod imp {
                                 ));
                             }
                         }
-                    }
+                    },
                 }
             }
             if let Some(aside) = &aside
