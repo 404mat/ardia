@@ -77,6 +77,34 @@ fn to_json<T: serde::Serialize>(value: &T) -> Value {
     serde_json::to_value(value).unwrap_or(Value::Null)
 }
 
+pub fn changed_tab_ids(now: &TabMap, was: &TabMap) -> Vec<TabId> {
+    if now.len() == was.len() {
+        let mut changed = Vec::new();
+        let aligned = now
+            .iter()
+            .zip(was.iter())
+            .all(|((id, tab), (was_id, before))| {
+                if id != was_id {
+                    return false;
+                }
+                if !Arc::ptr_eq(tab, before) {
+                    changed.push(id.clone());
+                }
+                true
+            });
+        if aligned {
+            return changed;
+        }
+    }
+    let mut changed: Vec<TabId> = now
+        .iter()
+        .filter(|(id, tab)| was.get(*id).is_none_or(|before| !Arc::ptr_eq(tab, before)))
+        .map(|(id, _)| id.clone())
+        .collect();
+    changed.extend(was.keys().filter(|id| !now.contains_key(*id)).cloned());
+    changed
+}
+
 pub fn section_rank(tab: &Tab, pinned_members: &HashSet<TabId>) -> u8 {
     match &tab.pin {
         Some(TabPin::Tile { .. }) => 0,
@@ -1229,5 +1257,94 @@ impl BrowserState {
             }
         }
         None
+    }
+}
+
+#[cfg(test)]
+mod changed_tab_ids_tests {
+    use super::*;
+
+    fn tab(id: &str, url: &str) -> Arc<Tab> {
+        Arc::new(Tab::new(
+            TabId::new(id),
+            WindowId::new("w-1"),
+            ProfileId::new("p-1"),
+            url,
+            0,
+        ))
+    }
+
+    fn map(tabs: &[&Arc<Tab>]) -> TabMap {
+        tabs.iter().map(|t| (t.id.clone(), Arc::clone(t))).collect()
+    }
+
+    fn ids(now: &TabMap, was: &TabMap) -> Vec<String> {
+        changed_tab_ids(now, was)
+            .iter()
+            .map(|id| id.as_str().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn aligned_maps_report_only_replaced_tabs() {
+        let (a, b, c) = (
+            tab("a", "https://a.test/"),
+            tab("b", "https://b.test/"),
+            tab("c", "https://c.test/"),
+        );
+        let edited = tab("b", "https://b.test/next");
+        let was = map(&[&a, &b, &c]);
+        assert!(ids(&was.clone(), &was).is_empty());
+        assert_eq!(ids(&map(&[&a, &edited, &c]), &was), ["b"]);
+    }
+
+    #[test]
+    fn reordered_keys_report_only_replaced_tabs() {
+        let (a, b, c) = (
+            tab("a", "https://a.test/"),
+            tab("b", "https://b.test/"),
+            tab("c", "https://c.test/"),
+        );
+        let edited = tab("c", "https://c.test/next");
+        let was = map(&[&a, &b, &c]);
+        assert!(ids(&map(&[&c, &a, &b]), &was).is_empty());
+        assert_eq!(ids(&map(&[&edited, &b, &a]), &was), ["c"]);
+    }
+
+    #[test]
+    fn additions_and_removals_list_new_ids_then_removed_ids() {
+        let (a, b, c) = (
+            tab("a", "https://a.test/"),
+            tab("b", "https://b.test/"),
+            tab("c", "https://c.test/"),
+        );
+        let was = map(&[&a, &b]);
+        assert_eq!(ids(&map(&[&a, &b, &c]), &was), ["c"]);
+        assert_eq!(ids(&map(&[&a]), &was), ["b"]);
+        assert_eq!(ids(&map(&[&c, &a]), &was), ["c", "b"]);
+    }
+
+    #[test]
+    fn equal_length_replacement_lists_added_and_removed_ids() {
+        let (a, b, c) = (
+            tab("a", "https://a.test/"),
+            tab("b", "https://b.test/"),
+            tab("c", "https://c.test/"),
+        );
+        assert_eq!(ids(&map(&[&a, &c]), &map(&[&a, &b])), ["c", "b"]);
+    }
+
+    #[test]
+    fn key_mismatch_after_a_changed_entry_discards_the_partial_fast_path() {
+        let (a, b, c) = (
+            tab("a", "https://a.test/"),
+            tab("b", "https://b.test/"),
+            tab("c", "https://c.test/"),
+        );
+        let edited = tab("a", "https://a.test/next");
+        let was = map(&[&a, &b, &c]);
+        assert_eq!(ids(&map(&[&edited, &c, &b]), &was), ["a"]);
+        let gone = map(&[&edited, &b, &tab("d", "https://d.test/")]);
+        assert_eq!(ids(&gone, &was), ["a", "d", "c"]);
     }
 }
