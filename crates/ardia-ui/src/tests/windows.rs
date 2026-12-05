@@ -118,6 +118,11 @@ fn the_shortcuts_list_keeps_a_row_found_by_its_press(cx: &mut TestAppContext) {
         "⇧⌘[ is the press Downloads' ⌘{{ makes on US"
     );
     bind("downloads", "⌘/");
+    cx.run_until_parked();
+    assert!(
+        !listed(cx, "⇧⌘7").contains(&"downloads"),
+        "on US ⌘/ isn't the ⇧⌘7 press"
+    );
     let norwegian = ShiftLayer::from_keys([('7', '/'), ('0', '='), ('+', '?')]);
     cx.update(|cx| crate::keybindings::set_shift_layer(norwegian, cx));
     cx.run_until_parked();

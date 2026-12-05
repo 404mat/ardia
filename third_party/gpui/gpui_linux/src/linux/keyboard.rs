@@ -64,14 +64,7 @@ pub(crate) fn shifted_symbols(
         let Some(base) = level(0) else {
             continue;
         };
-        let shifted = if keymap.num_levels_for_key(key, layout) == 1 {
-            Some(base)
-        } else {
-            level(1)
-        };
-        let Some(shifted) = shifted else {
-            continue;
-        };
+        let shifted = level(1).unwrap_or(base);
         if base.is_keypad_key() || shifted.is_keypad_key() {
             continue;
         }
@@ -117,43 +110,55 @@ mod tests {
         assert!(!norwegian.contains(&('7', '&')), "{norwegian:?}");
     }
 
-    #[test]
-    fn a_one_level_key_counts_and_a_level_of_several_keysyms_does_not() {
-        let text = r#"xkb_keymap {
-            xkb_keycodes "t" {
-                minimum = 8;
-                maximum = 255;
-                <AE12> = 21;
-                <PLUS> = 22;
-                <AD11> = 34;
-            };
-            xkb_types "t" {
-                type "ONE_LEVEL" {
-                    modifiers = none;
-                    level_name[Level1] = "Any";
-                };
-                type "TWO_LEVEL" {
-                    modifiers = Shift;
-                    map[Shift] = Level2;
-                    level_name[Level1] = "Base";
-                    level_name[Level2] = "Shift";
-                };
-            };
-            xkb_compat "t" { };
-            xkb_symbols "t" {
-                key <AE12> { type = "TWO_LEVEL", [ equal, plus ] };
-                key <PLUS> { type = "ONE_LEVEL", [ plus ] };
-                key <AD11> { type = "TWO_LEVEL", [ bracketleft, { braceleft, braceright } ] };
-            };
-        };"#;
+    fn text_keymap(keys: &[(&str, u32, &str)]) -> xkb::Keymap {
+        let keycodes: String = keys
+            .iter()
+            .map(|(name, code, _)| format!("<{name}> = {code};\n"))
+            .collect();
+        let symbols: String = keys
+            .iter()
+            .map(|(name, _, symbols)| format!("key <{name}> {{ {symbols} }};\n"))
+            .collect();
+        let text = format!(
+            r#"xkb_keymap {{
+                xkb_keycodes "t" {{ minimum = 8; maximum = 255; {keycodes} }};
+                xkb_types "t" {{
+                    type "ONE_LEVEL" {{
+                        modifiers = none;
+                        level_name[Level1] = "Any";
+                    }};
+                    type "TWO_LEVEL" {{
+                        modifiers = Shift;
+                        map[Shift] = Level2;
+                        level_name[Level1] = "Base";
+                        level_name[Level2] = "Shift";
+                    }};
+                }};
+                xkb_compat "t" {{ }};
+                xkb_symbols "t" {{ {symbols} }};
+            }};"#
+        );
         let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
-        let keymap = xkb::Keymap::new_from_string(
+        xkb::Keymap::new_from_string(
             &context,
-            text.to_owned(),
+            text,
             xkb::KEYMAP_FORMAT_TEXT_V1,
             xkb::KEYMAP_COMPILE_NO_FLAGS,
         )
-        .expect("the keymap compiles");
+        .expect("the keymap compiles")
+    }
+
+    #[test]
+    fn a_one_level_key_counts_and_a_level_of_several_keysyms_does_not() {
+        let keymap = text_keymap(&[
+            ("AE12", 21, r#"type = "TWO_LEVEL", [ equal, plus ]"#),
+            ("PLUS", 22, r#"type = "ONE_LEVEL", [ plus ]"#),
+            (
+                "AD11",
+                34,
+                r#"type = "TWO_LEVEL", [ bracketleft, { braceleft, braceright } ]"#,
+            ),
+        ]);
         let pairs = shifted_symbols(&keymap, 0);
         assert!(pairs.contains(&('=', '+')), "{pairs:?}");
         assert!(
@@ -161,8 +166,28 @@ mod tests {
             "a one-level + key types + without Shift: {pairs:?}"
         );
         assert!(
-            !pairs.iter().any(|(base, _)| *base == '['),
+            !pairs.contains(&('[', '{')),
             "a Shift level of two keysyms isn't one symbol: {pairs:?}"
         );
+        assert!(pairs.contains(&('[', '[')), "{pairs:?}");
+    }
+
+    #[test]
+    fn a_base_key_counts_when_its_shift_level_has_several_keysyms() {
+        let keymap = text_keymap(&[
+            ("AE12", 21, r#"type = "TWO_LEVEL", [ equal, plus ]"#),
+            (
+                "PLUS",
+                22,
+                r#"type = "TWO_LEVEL", [ plus, { asterisk, minus } ]"#,
+            ),
+        ]);
+        let pairs = shifted_symbols(&keymap, 0);
+        assert!(pairs.contains(&('=', '+')), "{pairs:?}");
+        assert!(
+            pairs.contains(&('+', '+')),
+            "+ is typed without Shift although its Shift level has two keysyms: {pairs:?}"
+        );
+        assert!(!pairs.contains(&('+', '*')), "{pairs:?}");
     }
 }
