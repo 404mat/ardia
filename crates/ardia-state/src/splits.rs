@@ -82,7 +82,10 @@ impl SplitSlot {
     }
 
     pub fn holds(&self, tab: &str) -> bool {
-        self.tab_ids().iter().any(|t| t.as_str() == tab)
+        match self {
+            SplitSlot::Pane { tab_id, .. } => tab_id.as_str() == tab,
+            SplitSlot::Stack { stack, .. } => stack[0].as_str() == tab || stack[1].as_str() == tab,
+        }
     }
 
     pub fn is_stack(&self) -> bool {
@@ -259,10 +262,17 @@ impl SplitView {
     }
 
     pub fn tab_ids(&self) -> Vec<TabId> {
-        self.slots
-            .iter()
-            .flat_map(|s| s.tab_ids().into_iter().cloned())
-            .collect()
+        let mut out = Vec::with_capacity(self.pane_count());
+        for slot in &self.slots {
+            match slot {
+                SplitSlot::Pane { tab_id, .. } => out.push(tab_id.clone()),
+                SplitSlot::Stack { stack, .. } => {
+                    out.push(stack[0].clone());
+                    out.push(stack[1].clone());
+                }
+            }
+        }
+        out
     }
 
     pub fn contains(&self, tab: &str) -> bool {
@@ -270,7 +280,13 @@ impl SplitView {
     }
 
     pub fn pane_count(&self) -> usize {
-        self.slots.iter().map(|s| s.tab_ids().len()).sum()
+        self.slots
+            .iter()
+            .map(|s| match s {
+                SplitSlot::Pane { .. } => 1,
+                SplitSlot::Stack { .. } => 2,
+            })
+            .sum()
     }
 
     pub fn is_stacked(&self, tab: &str) -> bool {

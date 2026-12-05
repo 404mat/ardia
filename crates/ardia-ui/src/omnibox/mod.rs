@@ -784,6 +784,7 @@ impl CommandPanel {
                 engines: &engines,
                 hosts: &hosts,
                 providers: &keywords,
+                hosts_sorted: true,
             };
             if let Some(scope) = keyword_scope(&by_space.keyword, &sources) {
                 self.scope = Some(scope);
@@ -832,6 +833,7 @@ impl CommandPanel {
                 engines: &engines,
                 hosts: &hosts,
                 providers: &keywords,
+                hosts_sorted: true,
             };
             offered_site_search(&self.typed, &completion, &sources)
         } else {
