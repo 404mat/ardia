@@ -1,7 +1,7 @@
 package com.ardia.browser
 
 class PageMediaIntake<R : Any> {
-    data class Heard<R>(val publish: Boolean, val renewed: Boolean, val frame: PageMediaFrames.Frame<R>?)
+    data class Heard<R>(val publish: Boolean, val renewed: Boolean, val frame: PageMediaFrames.Frame<R>?, val message: PageMediaMessage? = null, val resumeUntil: Long? = null)
 
     val frames = PageMediaFrames<R>()
     private val budget = PageMediaBudget<R>(frames::holds)
@@ -36,7 +36,8 @@ class PageMediaIntake<R : Any> {
             owed -= sender
             unheard -= sender
         }
-        return heard(message is PageMediaMessage.Report && frames.best()?.reply == sender, now < answeredUntil)
+        val owned = message.takeIf { frames.owns(sender, it.token) }
+        return heard(message is PageMediaMessage.Report && frames.best()?.reply == sender, now < answeredUntil).copy(message = owned)
     }
 
     fun settle(now: Long): Heard<R>? = if (frames.settle(now)) heard(renewed = false, answering = false) else null
@@ -62,6 +63,14 @@ class PageMediaIntake<R : Any> {
         frames.clear()
         owed.clear()
         unheard.clear()
+        answeredUntil = Long.MIN_VALUE
+        return heard(renewed = false, answering = false)
+    }
+
+    fun forget(sender: R): Heard<R> {
+        frames.forget(sender)
+        owed -= sender
+        unheard -= sender
         return heard(renewed = false, answering = false)
     }
 

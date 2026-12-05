@@ -1036,6 +1036,10 @@ pub fn forget_permission(request_id: &str) {
     }
 }
 
+pub fn permission_being_decided(request_id: &str) -> bool {
+    PERMISSIONS.with(|asked| asked.contains_key(request_id))
+}
+
 fn permission_still_asked(request_id: &str, id: &str) -> bool {
     PERMISSIONS.with(|asked| {
         if asked.get(request_id).map(String::as_str) == Some(id) {
@@ -1543,6 +1547,7 @@ pub fn passing_gate<R>(run: impl FnOnce() -> R) -> R {
 pub enum Gated {
     Proceed(Action),
     Done(Outcome),
+    Fail(ardia_state::ActionError),
 }
 
 type Settled = std::rc::Rc<std::cell::RefCell<Option<Option<Opening>>>>;
@@ -1675,10 +1680,13 @@ impl AppCoordinator {
                             window,
                             tab: NewTab { url: None, ..tab },
                         };
-                        let outcome =
-                            passing_gate(|| self.dispatch_action(blank)).unwrap_or_default();
-                        *opened.borrow_mut() = outcome.tab.clone();
-                        Gated::Done(outcome)
+                        match passing_gate(|| self.dispatch_action(blank)) {
+                            Ok(outcome) => {
+                                *opened.borrow_mut() = outcome.tab.clone();
+                                Gated::Done(outcome)
+                            }
+                            Err(err) => Gated::Fail(err),
+                        }
                     }
                 }
             }
@@ -1748,12 +1756,13 @@ impl AppCoordinator {
             Some(Some(Opening::Cancel)) => Gated::Proceed(window(None)),
             Some(Some(Opening::Url(target))) => Gated::Proceed(window(Some(target))),
             Some(None) => Gated::Proceed(window(Some(url))),
-            None => {
-                let outcome =
-                    passing_gate(|| self.dispatch_action(window(None))).unwrap_or_default();
-                *opened.borrow_mut() = outcome.tab.clone();
-                Gated::Done(outcome)
-            }
+            None => match passing_gate(|| self.dispatch_action(window(None))) {
+                Ok(outcome) => {
+                    *opened.borrow_mut() = outcome.tab.clone();
+                    Gated::Done(outcome)
+                }
+                Err(err) => Gated::Fail(err),
+            },
         }
     }
 }
