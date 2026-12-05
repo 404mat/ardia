@@ -1147,20 +1147,10 @@ mod tests {
     }
 
     #[crate::test]
-    fn paint_a_fading_glass_cannot_see_leaves_it_native(cx: &mut TestAppContext) {
-        let tile = PaintLiquidGlass {
-            corner_radius: px(20.),
-            ..glass_at(1, 100., 200., 1.)
-        };
+    fn clear_paint_under_a_fading_glass_leaves_it_native(cx: &mut TestAppContext) {
+        let tile = glass_at(1, 100., 200., 1.);
         let fading = faded_card(cx, move |_, window| {
             window.with_opacity(Some(0.5), true, |window| {
-                window.paint_quad(crate::fill(
-                    Bounds {
-                        origin: point(px(100.), px(0.)),
-                        size: size(px(4.), px(4.)),
-                    },
-                    rgb(0x262626),
-                ));
                 let mut clear = crate::PathBuilder::fill();
                 clear.move_to(point(px(100.), px(0.)));
                 clear.line_to(point(px(200.), px(0.)));

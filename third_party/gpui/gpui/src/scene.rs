@@ -486,7 +486,7 @@ impl Scene {
             let visible = region.visible_bounds();
             let frost = group_frost.as_ref().or(fallback.as_ref());
             let beneath = self
-                .frost_over_group_paint(&underlay::GlassShape::of(&region), frost)
+                .frost_over_group_paint(visible, frost)
                 .or_else(|| self.fallback_beneath_group(region.alpha, visible, fallback.as_ref()));
             self.insert_native_into_group(beneath, |scene| {
                 scene.insert_liquid_glass_or(region, None, None)
@@ -2054,7 +2054,6 @@ pub struct PaintedPath {
     order: DrawOrder,
     bounds: Bounds<ScaledPixels>,
     tiles: Rc<PathTiles>,
-    outline: Option<std::sync::Arc<[PathCurve]>>,
     paint: PathPaint,
 }
 
@@ -2099,7 +2098,6 @@ impl PaintedPath {
             order: 0,
             bounds: tiles.painted_bounds(),
             tiles: Rc::new(tiles),
-            outline: Some(crate::device_outline(path.curves(), scale_factor)),
             paint,
         }
     }
@@ -2121,10 +2119,6 @@ impl PaintedPath {
         self.paint.bounds = tiles.bounds();
         self.paint.content_mask = content_mask;
         self.tiles = Rc::new(tiles);
-        self.outline = self
-            .outline
-            .as_deref()
-            .and_then(|curves| crate::moved_outline(curves, scale, translation));
         self
     }
 
