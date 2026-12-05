@@ -1063,9 +1063,11 @@ mod chromium {
                     *acquired.borrow_mut() = Acquired::Refused(refusal);
                     return PROFILE_REFUSED_EXIT;
                 }
-                match own_profile(&config, &engine_for_profile) {
+                let owned = crate::native_messaging::sync_during_launch(user_data_dir, || {
+                    own_profile(&config, &engine_for_profile)
+                });
+                match owned {
                     Ok((coordinator, booted)) => {
-                        crate::native_messaging::sync_at_launch(user_data_dir);
                         let drained = coordinator.clone();
                         engine_for_profile.on_shutdown_will_begin(|session_ending| {
                             super::arm_shutdown_watchdog(super::drain_budget(session_ending));

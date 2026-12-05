@@ -959,3 +959,104 @@ fn launch_sync_guard_clears_in_flight_even_if_worker_panics() {
         "guard must release waiters even after a worker panic"
     );
 }
+
+#[test]
+fn launch_sync_overlaps_startup_work_and_fences_built_in_manifest_before_profile_load() {
+    let _serial = LAUNCH_SYNC_TEST_LOCK.lock();
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+    let (sync_started_tx, sync_started_rx) = std::sync::mpsc::channel();
+    let (release_sync_tx, release_sync_rx) = std::sync::mpsc::channel();
+    let (work_done_tx, work_done_rx) = std::sync::mpsc::channel();
+    let (fenced_tx, fenced_rx) = std::sync::mpsc::channel();
+    let data = s.data.clone();
+    let places = s.places.clone();
+    let runner = std::thread::spawn(move || {
+        let result = run_with_launch_sync(
+            move || {
+                start_launch_sync(move || {
+                    let _ = sync_started_tx.send(());
+                    let _ = release_sync_rx.recv_timeout(Duration::from_secs(5));
+                    Some(sync_hosts(&data, &places))
+                });
+            },
+            move || {
+                sync_started_rx
+                    .recv_timeout(Duration::from_secs(5))
+                    .expect("launch sync started asynchronously before startup work finished");
+                let _ = work_done_tx.send(());
+                "profile-owned"
+            },
+            Duration::from_secs(5),
+        );
+        let _ = fenced_tx.send(result);
+    });
+    work_done_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("startup work completed while launch sync was in flight");
+    assert_eq!(manifest(&s, "com.vault.one"), None);
+    assert!(
+        fenced_rx.recv_timeout(Duration::from_millis(20)).is_err(),
+        "launch fence must hold before profile load while built-in manifest is still syncing"
+    );
+    release_sync_tx.send(()).unwrap();
+    let (outcome, settled) = fenced_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("launch fence released once sync finished");
+    runner.join().unwrap();
+    assert_eq!(outcome, "profile-owned");
+    assert!(settled);
+    assert_eq!(
+        manifest(&s, "com.vault.one"),
+        Some(built_in_manifest(&s.places.known[0]))
+    );
+    assert_eq!(launch_props()["native_messaging_registered"], 1);
+}
+
+#[test]
+fn launch_sync_fence_still_waits_when_startup_work_unwinds() {
+    let _serial = LAUNCH_SYNC_TEST_LOCK.lock();
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+    let (sync_started_tx, sync_started_rx) = std::sync::mpsc::channel();
+    let (release_sync_tx, release_sync_rx) = std::sync::mpsc::channel();
+    let (unwound_tx, unwound_rx) = std::sync::mpsc::channel();
+    let data = s.data.clone();
+    let places = s.places.clone();
+    let runner = std::thread::spawn(move || {
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+            run_with_launch_sync(
+                move || {
+                    start_launch_sync(move || {
+                        let _ = sync_started_tx.send(());
+                        let _ = release_sync_rx.recv_timeout(Duration::from_secs(5));
+                        Some(sync_hosts(&data, &places))
+                    });
+                },
+                || -> () {
+                    panic!("simulated startup failure");
+                },
+                Duration::from_secs(5),
+            )
+        }));
+        let _ = unwound_tx.send(caught.is_err());
+    });
+    sync_started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker started");
+    assert!(
+        unwound_rx.recv_timeout(Duration::from_millis(20)).is_err(),
+        "fence drop guard must wait for in-flight sync even when startup work unwinds"
+    );
+    release_sync_tx.send(()).unwrap();
+    assert!(
+        unwound_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("unwind completed after sync drained")
+    );
+    runner.join().unwrap();
+    assert_eq!(
+        manifest(&s, "com.vault.one"),
+        Some(built_in_manifest(&s.places.known[0]))
+    );
+}

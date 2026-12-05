@@ -12,6 +12,7 @@ pub const HOSTS_DIR: &str = "NativeMessagingHosts";
 pub const MANAGED_LIST: &str = ".ardia-managed.json";
 pub const MANAGED_DIGESTS: &str = ".ardia-managed-digests.json";
 pub const ACTIVATION_RESYNC_DELAY: Duration = Duration::from_secs(2);
+pub const LAUNCH_SYNC_FENCE: Duration = Duration::from_secs(5);
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_COUNTED: usize = 16;
 
@@ -693,6 +694,43 @@ pub fn wait_for_launch_sync_by(deadline: std::time::Instant) -> bool {
     state.in_flight == 0
 }
 
+#[cfg(any(target_os = "macos", test))]
+struct LaunchSyncFence {
+    wait: Duration,
+    settled: bool,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl LaunchSyncFence {
+    fn finish(mut self) -> bool {
+        self.settled = true;
+        wait_for_launch_sync_by(std::time::Instant::now() + self.wait)
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl Drop for LaunchSyncFence {
+    fn drop(&mut self) {
+        if !self.settled {
+            let _ = wait_for_launch_sync_by(std::time::Instant::now() + self.wait);
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn run_with_launch_sync<W, T>(start: impl FnOnce(), work: W, fence: Duration) -> (T, bool)
+where
+    W: FnOnce() -> T,
+{
+    start();
+    let guard = LaunchSyncFence {
+        wait: fence,
+        settled: false,
+    };
+    let outcome = work();
+    (outcome, guard.finish())
+}
+
 #[cfg(any(target_os = "linux", test))]
 fn linux_config_root(
     mut environment: impl FnMut(&str) -> Option<std::ffi::OsString>,
@@ -846,6 +884,16 @@ pub fn sync_at_launch(user_data_dir: &Path) {
         let _one_at_a_time = SYNCING.lock();
         Some(sync_hosts(&dir, &Places::default()))
     });
+}
+
+#[cfg(target_os = "macos")]
+pub fn sync_during_launch<T>(user_data_dir: &Path, work: impl FnOnce() -> T) -> T {
+    let (outcome, settled) =
+        run_with_launch_sync(|| sync_at_launch(user_data_dir), work, LAUNCH_SYNC_FENCE);
+    if !settled {
+        log::warn!("native messaging launch sync was still running before profile load");
+    }
+    outcome
 }
 
 #[cfg(target_os = "macos")]
