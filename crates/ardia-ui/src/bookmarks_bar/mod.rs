@@ -451,7 +451,27 @@ pub fn open_bookmark_url(host: &Arc<dyn UiHost>, window: &WindowId, url: &str, m
         }
         return;
     }
+    if keeps_pinned_page(&host.store().snapshot(), window, mode) {
+        return open_beside_pinned_tab(host, window, url);
+    }
     open::open_url(host, window, url, mode);
+}
+
+pub fn keeps_pinned_page(state: &BrowserState, window: &WindowId, mode: OpenMode) -> bool {
+    mode == OpenMode::Current
+        && state
+            .active_tab(window.as_str())
+            .is_some_and(|tab| state.in_pinned_container(tab.id.as_str()))
+}
+
+fn open_beside_pinned_tab(host: &Arc<dyn UiHost>, window: &WindowId, url: &str) {
+    let tabs_in =
+        |state: &BrowserState| state.window(window.as_str()).map_or(0, |w| w.tab_ids.len());
+    let before = tabs_in(&host.store().snapshot());
+    open::open_url(host, window, url, OpenMode::Foreground);
+    if tabs_in(&host.store().snapshot()) > before {
+        ardia_telemetry::counts::count("bookmarks_kept_pinned_tab");
+    }
 }
 
 pub fn copy_links(links: &[(String, String)], markdown: bool, cx: &mut App) {
@@ -2013,6 +2033,8 @@ pub fn run_command(
             if let (Some(url), Some(tab)) = (url, active) {
                 if is_bookmarklet(&url) {
                     ctx.host.run_bookmarklet(tab, url);
+                } else if keeps_pinned_page(&state, &ctx.window, OpenMode::Current) {
+                    open_beside_pinned_tab(&ctx.host, &ctx.window, &url);
                 } else {
                     ctx.host.navigate(ctx.window.clone(), tab, url);
                 }

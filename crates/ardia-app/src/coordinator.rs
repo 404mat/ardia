@@ -168,6 +168,7 @@ pub enum ShellEffect {
     },
     Confirm(crate::webkit::tabs::ConfirmRequest),
     SystemContrast(bool),
+    SystemReduceMotion(bool),
     ScreenLocked,
     ToggleKeepOnTop {
         window: WindowId,

@@ -54,6 +54,7 @@ pub struct NewTab {
     pub pin: Option<TabPin>,
     pub snapshot: Option<Box<TabSnapshot>>,
     pub require_profile: Option<ProfileId>,
+    pub opens_split: bool,
 }
 
 impl NewTab {
@@ -409,6 +410,10 @@ pub enum Action {
         tab: TabId,
         anchor: TabId,
         side: SplitSide,
+    },
+    SplitLinkTab {
+        tab: TabId,
+        page: TabId,
     },
     MoveGroup {
         group: GroupId,

@@ -530,6 +530,7 @@ impl Shell {
             }
             ShellEffect::DismissControlPeer { ask } => crate::control_doorbell::dismiss(ask, cx),
             ShellEffect::SystemContrast(on) => ardia_ui::look::set_system_increase_contrast(on, cx),
+            ShellEffect::SystemReduceMotion(on) => cx.set_reduce_motion(on),
             ShellEffect::ScreenLocked => crate::screen_lock::locked(&self.coordinator, cx),
             ShellEffect::ToggleKeepOnTop { window } => {
                 #[cfg(target_os = "macos")]
