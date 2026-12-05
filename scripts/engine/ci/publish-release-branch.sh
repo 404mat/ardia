@@ -50,13 +50,13 @@ case "$platform" in
   *) die "unknown platform ${platform:-none}" ;;
 esac
 tag=engine-$k
-[ "$(cat "$dest/engine-key" 2>/dev/null)" = "$key" ] || die "$dest/engine-key isn't this checkout's $platform key $key"
+[ -f "$dest/engine-key" ] && [ "$(cat "$dest/engine-key")" = "$key" ] || die "$dest/engine-key isn't this checkout's $platform key $key"
 if [ "$check_only" = 0 ] && awk -v k="$key" '$1 == k { found = 1 } END { exit !found }' "$table"; then
   echo "publish-release-branch: $(basename "$table") already pins $key; nothing to publish" >&2
   exit 0
 fi
 for name in "${names[@]}"; do
-  [ -s "$dest/$name" ] || die "tree.sh package left no $name in $dest"
+  [ -f "$dest/$name" ] && [ -s "$dest/$name" ] || die "tree.sh package left no $name in $dest as a non-empty file"
 done
 listed=$(cd "$dest" && find . -mindepth 1 -maxdepth 1 | sed 's|^\./||' | LC_ALL=C sort)
 wanted=$(printf '%s\n' engine-key "${names[@]}" | LC_ALL=C sort)
