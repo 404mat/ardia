@@ -1801,9 +1801,11 @@ impl Shared {
             Some(work) => {
                 let jobs = self.plan(&targets, generation, &work, &folder.token, &mut outcomes);
                 if !jobs.is_empty() {
+                    let asked = jobs.len();
                     let Some(results) = self.run_engine(coordinator, jobs) else {
                         return;
                     };
+                    let cut_short = results.len() < asked;
                     transient = self.record(
                         results,
                         &targets,
@@ -1812,6 +1814,9 @@ impl Shared {
                         &folder.token,
                         &mut outcomes,
                     );
+                    if cut_short {
+                        return;
+                    }
                 }
             }
         }
@@ -1963,8 +1968,12 @@ fn worker(shared: Arc<Shared>, watcher: Arc<FolderWatcher>, coordinator: Weak<Ap
                 let live = start_stream(&shared, &watcher);
                 let mut inner = shared.inner.lock();
                 inner.stream_live = live;
-                inner.armed &= live;
                 inner.dirty = true;
+                if !live {
+                    inner.armed = false;
+                    inner.attempts = 0;
+                    inner.retry_at = None;
+                }
             }
             Step::Rearm => {}
             Step::Pass => {
@@ -3326,5 +3335,36 @@ mod tests {
             });
             scripts.stop();
         }
+    }
+
+    #[test]
+    fn turning_control_off_mid_install_publishes_no_partial_status() {
+        let dir = tempfile::tempdir().unwrap();
+        let rig = rig(dir.path(), true);
+        write_generation(dir.path(), 1, "one");
+        {
+            let app = Arc::downgrade(&rig.app);
+            let installs = Arc::clone(&rig.installs);
+            rig.engine
+                .set_service_handler("ac_extensions_install", move |_, _| {
+                    installs.fetch_add(1, Ordering::SeqCst);
+                    if let Some(app) = app.upgrade() {
+                        app.dispatch_action(ardia_state::Action::UpdateSettings {
+                            patch: ardia_state::settings::SettingsPatch::new()
+                                .set("cliControl", false),
+                            from_sync: false,
+                        })
+                        .unwrap();
+                    }
+                    Ok(json!({ "id": "scripts-ext-id" }))
+                });
+        }
+        let scripts = UserScripts::start_with_options(&rig.app, dir.path().to_path_buf(), FAST);
+        pump_until(&rig.app, "the install that turns control off", || {
+            rig.installs.load(Ordering::SeqCst) == 1 && settled(&scripts)
+        });
+        pump_for(&rig.app, Duration::from_millis(100));
+        assert_eq!(read_status(dir.path()), None);
+        scripts.stop();
     }
 }
