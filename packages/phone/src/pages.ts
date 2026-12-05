@@ -55,6 +55,7 @@ type PagesNative = {
   launchOptions(): { pageLab: boolean; syncDemo?: boolean; lab?: boolean; arguments?: Record<string, LaunchArgumentValue> } | null;
   appRelease?(): AppRelease | null;
   captureOffscreen?(url: string, pageId: string): Promise<OffscreenCapture | null>;
+  prepareNewPage?(): Promise<void>;
   openPage(pageId: string, setup: PageSetup): Promise<void>;
   closePage(pageId: string): Promise<void>;
   pageIds(): Promise<string[]>;
@@ -151,6 +152,7 @@ export const pages = {
     const options = native().launchOptions();
     return options ? { pageLab: options.pageLab, syncDemo: options.syncDemo ?? false, lab: options.lab ?? false, arguments: options.arguments ?? {} } : null;
   },
+  prepareNewPage: () => native().prepareNewPage?.(),
   open: (pageId: string, setup: PageSetup = {}) => native().openPage(pageId, setup),
   close: (pageId: string) => native().closePage(pageId),
   ids: () => native().pageIds(),
