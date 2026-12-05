@@ -146,6 +146,12 @@ pub async fn read_new_tab_candidates(
     read.await.ok()
 }
 
+fn shows_bare_new_tab(tab: &ardia_state::tabs::Tab) -> bool {
+    ardia_state::tabs::is_new_tab_url(&tab.url)
+        && tab.live.navigation.is_none()
+        && tab.page.pending_restore().is_none()
+}
+
 fn home_window_profile(state: &BrowserState, profile: Option<ProfileId>) -> ProfileId {
     let focused = state
         .focus_order
@@ -246,11 +252,10 @@ impl AppCoordinator {
 
     pub(crate) fn open_new_tab_home_in(&self, tab: &TabId) {
         let state = self.store().snapshot();
-        let Some(listed) = state.tab(tab.as_str()).filter(|listed| {
-            ardia_state::tabs::is_new_tab_url(&listed.url)
-                && listed.live.navigation.is_none()
-                && listed.page.pending_restore().is_none()
-        }) else {
+        let Some(listed) = state
+            .tab(tab.as_str())
+            .filter(|listed| shows_bare_new_tab(listed))
+        else {
             return;
         };
         let window = listed.window_id.clone();
@@ -344,7 +349,7 @@ impl AppCoordinator {
             .window(tab.window_id.as_str())
             .is_some_and(|w| w.chrome.command_bar.open);
         if tab.profile_id != late.profile
-            || !crate::tab_lifecycle::is_blank_new_tab(tab)
+            || !shows_bare_new_tab(tab)
             || crate::control_decide::typed_opening_waits(&late.tab)
             || bar_open
         {

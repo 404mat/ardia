@@ -787,3 +787,77 @@ fn a_page_opened_tab_that_lands_on_chromiums_new_tab_page_opens_the_extensions_p
     let tab = h.listed_as(link).expect("listed");
     h.pump_until(|h| h.url(&tab) == dial_page());
 }
+
+#[test]
+fn history_opened_over_chromiums_new_tab_page_stays_through_resync_and_url_events() {
+    let h = Harness::new();
+    h.list(false, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("chrome://newtab/");
+    h.settle();
+    h.app
+        .dispatch_action(Action::Navigate {
+            tab: tab.clone(),
+            input: "ardia://history".into(),
+        })
+        .expect("history");
+    h.pump_until(|h| h.url(&tab) == "ardia://history");
+    h.engine.emit(EngineEvent::EventsDropped {
+        count: 1,
+        resync: true,
+    });
+    h.settle();
+    assert_eq!(h.url(&tab), "ardia://history", "a resync keeps History");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.settle();
+    assert_eq!(
+        h.url(&tab),
+        "ardia://history",
+        "a New Tab event keeps History"
+    );
+}
+
+#[test]
+fn a_blank_engine_tab_that_reaches_chromiums_new_tab_page_opens_the_extensions_page() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("");
+    h.settle();
+    assert_eq!(h.url(&tab), "");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", false)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.pump_until(|h| h.url(&tab) == dial_page());
+}
+
+#[test]
+fn a_late_extension_list_reaches_a_new_tab_shown_at_ardias_address() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h
+        .app
+        .dispatch_action(Action::NewTab {
+            window: window.clone(),
+            tab: NewTab {
+                url: Some("chrome://newtab/".into()),
+                ..NewTab::default()
+            },
+        })
+        .expect("new tab")
+        .tab
+        .expect("a tab");
+    h.settle();
+    assert_eq!(h.url(&tab), ardia_state::tabs::NEW_TAB_ADDRESS);
+    h.app.settle_new_tab_home(&window, &tab);
+    h.settle();
+    h.arrive(true, true);
+    h.pump_until(|h| h.url(&tab) == dial_page());
+}

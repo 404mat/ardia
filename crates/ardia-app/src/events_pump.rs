@@ -478,7 +478,16 @@ impl AppCoordinator {
                     .engine()
                     .and_then(|engine| engine.tab_info(engine_tab).ok())
                     .unwrap_or_default();
+                let fresh = !on_new_tab
+                    && self
+                        .store
+                        .snapshot()
+                        .tab(tab.as_str())
+                        .is_some_and(|listed| listed.url.is_empty());
                 self.land_on_engine_new_tab(&tab, &info);
+                if fresh {
+                    self.open_new_tab_home_in(&tab);
+                }
                 true
             }
             EngineEvent::UrlChanged { .. } => {
@@ -500,6 +509,13 @@ impl AppCoordinator {
     }
 
     pub(crate) fn land_on_engine_new_tab(&self, tab: &TabId, info: &TabInfo) {
+        let other_page = self.shows_plugin_page(tab)
+            || self
+                .internal_page_of(tab)
+                .is_some_and(|page| page != ardia_ui::InternalPage::NewTab);
+        if other_page {
+            return;
+        }
         if is_extension_page(&info.committed_url) {
             self.bridge.lock().engine_new_tabs.remove(tab);
             self.dispatch_quietly(Action::UpdatePage {
