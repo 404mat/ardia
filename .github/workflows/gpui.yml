@@ -312,6 +312,43 @@ jobs:
           key_prefix: ${{ steps.env.outputs.key_prefix }}
           cache_hit: ${{ steps.env.outputs.cache_hit }}
 
+  windows-lint:
+    name: GPUI lint (Windows)
+    needs: plan
+    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.desktop == 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      CARGO_TERM_COLOR: never
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      GPUI_CRATES: ${{ needs.plan.outputs.crates_csv }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Line endings as committed
+        run: git config --global core.autocrlf false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - id: env
+        uses: ./.github/actions/rust-env
+        with:
+          cache_prefix: gpui-lint-windows-v1
+          lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          components: clippy
+          use_lld: "true"
+      - name: Check workspace
+        if: needs.plan.outputs.full == 'true'
+        run: scripts/gpui-checks.sh check
+      - name: Clippy
+        run: scripts/gpui-checks.sh --crates "$GPUI_CRATES" clippy
+      - uses: ./.github/actions/rust-cache-save
+        with:
+          key_prefix: ${{ steps.env.outputs.key_prefix }}
+          cache_hit: ${{ steps.env.outputs.cache_hit }}
+
   windows:
     name: GPUI Windows (x64)
     needs: plan
@@ -323,7 +360,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
+      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
       GPUI_CRATES: ${{ needs.plan.outputs.crates_csv }}
     defaults:
       run:
@@ -339,14 +376,7 @@ jobs:
         with:
           cache_prefix: gpui-windows-v2
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          components: clippy
-          nextest: "true"
           use_lld: "true"
-      - name: Check workspace
-        if: needs.plan.outputs.full == 'true'
-        run: scripts/gpui-checks.sh check
-      - name: Clippy
-        run: scripts/gpui-checks.sh --crates "$GPUI_CRATES" clippy
       - name: Windows plugin host
         if: contains(fromJSON(needs.plan.outputs.crates), 'ardia-app') || needs.plan.outputs.plugin_host == 'true'
         run: |

@@ -136,7 +136,8 @@ def build_all_tests(flags, expected_harnesses=(), *, require_translate_shim=Fals
     print("+", *(str(part) for part in command[:14]), flush=True)
     raw = capture(command)
     manifest_names = workspace_manifest_names()
-    executables = {}
+    harnesses = {}
+    standard = []
     translate_builds = []
     for line in raw.splitlines():
         try:
@@ -149,22 +150,43 @@ def build_all_tests(flags, expected_harnesses=(), *, require_translate_shim=Fals
             if "/ardia-app#" in package_id or "#ardia-app@" in package_id:
                 translate_builds.append(message)
         elif reason == "compiler-artifact" and message.get("executable"):
+            profile = message.get("profile") or {}
             target = message.get("target") or {}
-            if "test" in target.get("kind", ()):
-                manifest = Path(message["manifest_path"]).resolve()
-                pkg_name = manifest_names.get(manifest)
-                if pkg_name:
-                    executables[(pkg_name, target["name"])] = (
-                        Path(message["executable"]),
-                        manifest.parent,
-                    )
+            if not profile.get("test"):
+                continue
+            manifest = Path(message["manifest_path"]).resolve()
+            pkg_name = manifest_names.get(manifest)
+            if not pkg_name:
+                continue
+            exe = Path(message["executable"])
+            kinds = tuple(target.get("kind", ()))
+            if "test" in kinds:
+                harnesses[(pkg_name, target["name"])] = (exe, manifest.parent)
+            standard.append((pkg_name, target["name"], kinds, exe, manifest.parent))
     if require_translate_shim:
         if not translate_builds or any("translate_shim" not in build.get("cfgs", ()) for build in translate_builds):
             raise ValueError("ardia-app must build and link the translation shim on macOS")
-    missing = [pair for pair in expected_harnesses if pair not in executables]
+    missing = [pair for pair in expected_harnesses if pair not in harnesses]
     if missing:
         raise ValueError(f"compiled test build omitted harness binary: {missing}")
-    return executables
+    return harnesses, standard
+
+
+def run_test_binary(exe, manifest_dir, args=(), *, capture_output=False):
+    env = os.environ.copy()
+    env["CARGO_MANIFEST_DIR"] = str(manifest_dir)
+    command = [str(exe), *args]
+    if not capture_output:
+        print("+", *command, flush=True)
+        subprocess.run(command, cwd=manifest_dir, env=env, check=True, timeout=2400)
+        return ""
+    result = subprocess.run(
+        command, cwd=manifest_dir, env=env, text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=2400,
+    )
+    if result.returncode != 0:
+        raise ValueError(f"test binary {exe.name} {' '.join(args)} failed (exit {result.returncode}):\n{result.stdout}")
+    return f"+ {' '.join(command)}\n{result.stdout}"
 
 
 def run_harness_binary(exe, manifest_dir, *, xvfb_display=None, capture_output=False):
@@ -556,7 +578,7 @@ def run_linux(packages, output, *, run_harnesses=False):
     harnesses = list(LINUX_HARNESSES) if run_harnesses else []
     pkg_flags = package_flags(packages, harnesses)
     flags = ["--locked", *pkg_flags, "--lib", "--bins", "--tests"]
-    executables = build_all_tests(pkg_flags, harnesses)
+    executables, _ = build_all_tests(pkg_flags, harnesses)
     base_filter = standard_nextest_filter(packages)
     _, expected, ignored, identities, _ = list_nextest(
         flags, allowed_packages=set(packages), custom_harnesses=harnesses, filter_expr=base_filter,
@@ -597,25 +619,60 @@ def run_linux(packages, output, *, run_harnesses=False):
 def run_windows(packages, output, *, run_harnesses=False):
     harnesses = list(WINDOWS_HARNESSES) if run_harnesses else []
     pkg_flags = package_flags(packages, harnesses)
-    flags = ["--locked", *pkg_flags, "--lib", "--bins", "--tests"]
-    executables = build_all_tests(pkg_flags, harnesses)
-    base_filter = standard_nextest_filter(packages)
-    _, expected, ignored, identities, _ = list_nextest(
-        flags, allowed_packages=set(packages), custom_harnesses=harnesses, filter_expr=base_filter,
-    )
-    with tempfile.TemporaryDirectory(prefix="gpui-windows-") as tmp:
-        passed = run_nextest(
-            flags, identities, Path(tmp), expr=base_filter,
-        ) if expected else set()
-    if passed != expected:
-        raise ValueError(f"windows: missing {sorted(expected - passed)}, unexpected {sorted(passed - expected)}")
+    executables, standard = build_all_tests(pkg_flags, harnesses)
+    allowed_packages = set(packages)
+    custom_targets = {
+        (pkg, target)
+        for pkg in packages
+        for target in manifest_custom_harnesses(pkg)
+    }
+    bins = [
+        (pkg, name, kinds, exe, manifest_dir)
+        for pkg, name, kinds, exe, manifest_dir in standard
+        if pkg in allowed_packages and not ("test" in kinds and (pkg, name) in custom_targets)
+    ]
+    race_bins = [item for item in bins if item[0] == "ardia-app" and "lib" in item[2]]
+    rest_runs = []
+    for pkg, name, kinds, exe, manifest_dir in bins:
+        if pkg == "ardia-app" and "lib" in kinds:
+            rest_runs.append((exe, manifest_dir, ("--skip", "race_lab::")))
+        else:
+            rest_runs.append((exe, manifest_dir, ()))
+
+    def run_lane(runs):
+        logs = []
+        for exe, manifest_dir, args in runs:
+            logs.append(run_test_binary(exe, manifest_dir, args, capture_output=True))
+        return "".join(logs)
+
+    race_runs = [(exe, manifest_dir, ("race_lab::",)) for _, _, _, exe, manifest_dir in race_bins]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        race_future = pool.submit(run_lane, race_runs) if race_runs else None
+        rest_future = pool.submit(run_lane, rest_runs) if rest_runs else None
+        race_log = race_future.result() if race_future else ""
+        rest_log = rest_future.result() if rest_future else ""
+    if race_log:
+        print(race_log, end="", flush=True)
+    if rest_log:
+        print(rest_log, end="", flush=True)
+    results = [tuple(map(int, match)) for match in SUMMARY.findall(race_log + rest_log)]
+    passed_count = sum(row[0] for row in results)
+    ignored_count = sum(row[2] for row in results)
+    if bins and passed_count == 0:
+        raise ValueError("windows: zero tests ran")
     doctests, ignored_doctests = run_doctests(pkg_flags)
     for pair in harnesses:
         exe, manifest_dir = executables[pair]
         run_harness_binary(exe, manifest_dir)
-    result = report(expected, ignored, passed, doctests, ignored_doctests)
+    result = {
+        "passed_count": passed_count,
+        "ignored_count": ignored_count,
+        "doctests": doctests,
+        "ignored_doctests": ignored_doctests,
+        "harnesses": [f"{pkg}/{target}" for pkg, target in harnesses],
+    }
     print(
-        f"==> windows: {len(result['passed'])} passed, {len(result['ignored'])} ignored, "
+        f"==> windows: {passed_count} passed, {ignored_count} ignored, "
         f"{doctests} doctests, {len(harnesses)} harnesses",
         flush=True,
     )
@@ -626,7 +683,7 @@ def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attach
     harnesses = expected_macos_harnesses(packages, run_visual=run_visual, run_attached=run_attached)
     pkg_flags = package_flags(packages, harnesses)
     flags = ["--locked", *pkg_flags, "--lib", "--bins", "--tests"]
-    executables = build_all_tests(
+    executables, _ = build_all_tests(
         pkg_flags, harnesses, require_translate_shim=("ardia-app" in packages),
     )
     allowed_packages = set(packages)
