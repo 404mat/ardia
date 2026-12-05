@@ -3524,6 +3524,7 @@ NSWindowLevel (*gLevel)(id, SEL) = nullptr;
 void (*gSetLevel)(id, SEL, NSWindowLevel) = nullptr;
 const void *const kAskedLevelKey = &kAskedLevelKey;
 bool gSettingLevel = false;
+bool gHideAsked = false;
 
 bool Owns(Class cls, SEL selector) {
   unsigned int count = 0;
@@ -3649,6 +3650,33 @@ void InstallActivation() {
   Replace(app, @selector(unhide:), ^(NSApplication *self_, id) {
     [self_ unhideWithoutActivation];
   });
+  {
+    SEL selector = @selector(hide:);
+    __block IMP original = nullptr;
+    original = Replace(app, selector, ^(NSApplication *self_, id sender) {
+      gHideAsked = true;
+      ((void (*)(id, SEL, id))original)(self_, selector, sender);
+      if (!self_.isHidden) gHideAsked = false;
+    });
+  }
+  [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidUnhideNotification
+                                                  object:nil
+                                                   queue:nil
+                                              usingBlock:^(NSNotification *note) {
+                                                if (!NSApp || note.object != NSApp) return;
+                                                gHideAsked = false;
+                                              }];
+  [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidHideNotification
+                                                  object:nil
+                                                   queue:nil
+                                              usingBlock:^(NSNotification *note) {
+                                                if (!NSApp || note.object != NSApp || gHideAsked) return;
+                                                dispatch_async(dispatch_get_main_queue(), ^{
+                                                  if (gHideAsked || !NSApp.isHidden) return;
+                                                  NSLog(@"[ardia-engine] background: macOS hid the app, unhid it without activating");
+                                                  [NSApp unhideWithoutActivation];
+                                                });
+                                              }];
   {
     SEL selector = @selector(activateWithOptions:);
     __block IMP original = nullptr;
