@@ -451,3 +451,43 @@ fn assistive_tech_close_on_little_ardia_asks_before_the_window_goes(cx: &mut Tes
         "Close asks the host, which can hold the window while a page asks to leave: {calls:?}"
     );
 }
+
+#[gpui::test]
+fn enter_on_a_focused_menu_row_runs_that_row(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(
+                crate::msg::Msg::Menu(Some((
+                    crate::msg::MenuTarget::App,
+                    gpui::point(gpui::px(40.0), gpui::px(40.0)),
+                ))),
+                window,
+                cx,
+            )
+        })
+        .expect("the window is open");
+    browser.redraw(cx);
+    let tree = spoken(cx, browser.handle.into());
+    let settings = find(&tree, Role::MenuItem, "Settings…").node;
+    browser
+        .handle
+        .update(cx, |_, window, cx| {
+            window.perform_a11y_action_for_tests(settings, A11yAction::Focus, cx)
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    browser.host.take_calls();
+    browser.keys(cx, "enter");
+    let calls = browser.host.take_calls();
+    assert!(
+        calls.iter().any(|call| matches!(
+            call,
+            crate::mock::HostCall::Utility(crate::UtilityWindowKind::Settings)
+        )),
+        "Enter on the focused Settings row opens Settings: {calls:?}"
+    );
+    let menu = browser.view(cx, |view| view.ui.menu.clone());
+    assert!(menu.is_none(), "and closes the menu: {menu:?}");
+}
