@@ -376,6 +376,8 @@ mod imp {
     use std::io::{Read, Write};
 
     pub type Hook<'a> = &'a dyn Fn(usize) -> std::io::Result<()>;
+    pub const JOURNAL_WRITTEN: usize = 0;
+    pub const JOURNAL_CLEARED: usize = usize::MAX;
 
     #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
     #[serde(rename_all = "camelCase")]
@@ -556,6 +558,10 @@ mod imp {
         }
         let mut ours = Vec::new();
         for name in &journal.targets {
+            let existed = journal.in_the_way.contains(name);
+            if existed && !kept_names.contains(name) {
+                continue;
+            }
             let here = data
                 .kind(name)
                 .map_err(|problem| format!("looking for {name}: {problem}"))?;
@@ -567,7 +573,7 @@ mod imp {
                     == journal.digests[name];
             if imported {
                 ours.push(name.clone());
-            } else if kept_names.contains(name) {
+            } else if existed {
                 return Err(format!(
                     "{name} here isn't the copy the import put in, so the one it set aside can't go back over it"
                 ));
@@ -927,20 +933,33 @@ mod imp {
             in_the_way,
             digests,
         };
-        let journaled = serde_json::to_vec_pretty(&journal)
-            .map_err(std::io::Error::from)
-            .and_then(|bytes| {
-                write_atomically(
-                    data,
-                    &format!("{STAGING_PREFIX}journal"),
-                    JOURNAL_FILE,
-                    &bytes,
-                )
-            });
+        let journaled = (|| {
+            let bytes = serde_json::to_vec_pretty(&journal)?;
+            let temp = format!("{STAGING_PREFIX}journal");
+            quietly(data.remove_file(&temp))?;
+            {
+                let mut file = data.create(&temp)?;
+                file.write_all(&bytes)?;
+                file.sync_all()?;
+            }
+            data.rename(&temp, data, JOURNAL_FILE)?;
+            hook(JOURNAL_WRITTEN)?;
+            data.sync()
+        })();
         if let Err(problem) = journaled {
             let _ = data.remove_tree(&staging_name);
-            let _ = data.remove_file(JOURNAL_FILE);
-            return Err(Failure::Untouched(problem));
+            let cleared = hook(JOURNAL_CLEARED)
+                .and_then(|()| quietly(data.remove_file(JOURNAL_FILE)))
+                .and_then(|()| data.sync());
+            return Err(match cleared {
+                Ok(()) => Failure::Untouched(problem),
+                Err(undo) => Failure::Stranded {
+                    problem,
+                    undo: format!(
+                        "the journal couldn't be cleared, so the next start replays it: {undo}"
+                    ),
+                },
+            });
         }
         let source_path = engine_path.join(HOST_PROFILE).join(DOCUMENTS_DIR);
         if let Err(problem) = apply(data, &staging, &journal, &source_path, hook) {
@@ -1069,7 +1088,14 @@ impl DataFolder {
     #[cfg(unix)]
     pub fn claim(&self) -> std::io::Result<crate::instance::Claim> {
         let file = self.dir.open_lock(crate::instance::LOCK_FILE)?;
-        crate::instance::claim_file(file, self.real.join(crate::instance::LOCK_FILE))
+        Ok(
+            match crate::instance::claim_file(file, self.real.join(crate::instance::LOCK_FILE))? {
+                crate::instance::Claim::Ours(lock) => {
+                    crate::instance::Claim::Ours(lock.bound_to(self.identity))
+                }
+                taken => taken,
+            },
+        )
     }
 
     #[cfg(not(unix))]

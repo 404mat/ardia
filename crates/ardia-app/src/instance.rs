@@ -540,11 +540,30 @@ pub fn deliver_queued(
 pub struct InstanceLock {
     _file: File,
     path: PathBuf,
+    folder: Option<(u64, u64)>,
 }
 
 impl InstanceLock {
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    pub fn bound_to(mut self, folder: (u64, u64)) -> Self {
+        self.folder = Some(folder);
+        self
+    }
+
+    #[cfg(unix)]
+    pub fn holds(&self, data_dir: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        self.folder.is_none_or(|folder| {
+            std::fs::metadata(data_dir).is_ok_and(|meta| (meta.dev(), meta.ino()) == folder)
+        })
+    }
+
+    #[cfg(not(unix))]
+    pub fn holds(&self, _: &Path) -> bool {
+        true
     }
 }
 
@@ -610,7 +629,11 @@ pub fn claim_file(mut file: File, path: PathBuf) -> io::Result<Claim> {
             file.flush()?;
             #[cfg(windows)]
             write_pid_beside(&path);
-            Ok(Claim::Ours(InstanceLock { _file: file, path }))
+            Ok(Claim::Ours(InstanceLock {
+                _file: file,
+                path,
+                folder: None,
+            }))
         }
         Err(TryLockError::WouldBlock) => {
             let mut text = String::new();

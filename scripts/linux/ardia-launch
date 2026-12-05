@@ -104,7 +104,7 @@ earlier_linux_profile() {
     argument=$(ascii_trimmed "$raw")
     if [[ -n "$wanted" ]]; then
       wanted=""
-      [[ -n "$argument" && "$argument" != -* ]] && named=$raw && continue
+      [[ -n "$argument" && "$argument" != -?* ]] && named=$raw && continue
     fi
     [[ "$argument" == -- ]] && break
     [[ "$argument" == --user-data-dir || "$argument" == --user-data-dir=* ]] && return 1

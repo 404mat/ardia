@@ -823,3 +823,114 @@ fn the_lock_is_taken_through_the_opened_data_folder() {
     assert!(first.is(data.path()));
     assert!(!first.is(elsewhere.path()));
 }
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[test]
+fn an_original_with_the_imported_content_is_never_taken_for_the_imported_copy() {
+    let current = session(Some(11));
+    let engine = webui_profile(&[(WEBUI_SESSION, &current), ("onboarding.json", "theirs")]);
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(data.path().join(SESSION), &current).unwrap();
+    std::fs::write(data.path().join("onboarding.json"), "theirs").unwrap();
+    let before = snapshot(data.path());
+    let hook = |step: usize| -> std::io::Result<()> {
+        if step == 1 {
+            panic!("the machine lost power before anything was set aside");
+        }
+        Ok(())
+    };
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        imp::import_with(engine.path(), data.path(), 51, &hook)
+    }));
+    assert!(crashed.is_err());
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    assert_eq!(snapshot(data.path()), before);
+    assert_eq!(read(data.path(), SESSION), current);
+}
+
+#[test]
+fn an_original_already_put_back_survives_a_crash_before_the_journal_was_cleared() {
+    let current = session(Some(11));
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(data.path().join(SESSION), &current).unwrap();
+    let aside = format!("{KEPT_ASIDE_PREFIX}61");
+    std::fs::create_dir_all(data.path().join(crate::adopt::BACKUPS_DIR).join(&aside)).unwrap();
+    let journal = serde_json::json!({
+        "version": 1,
+        "stamp": 61,
+        "staging": format!("{STAGING_PREFIX}61"),
+        "aside": aside,
+        "backupsMade": true,
+        "targets": [SESSION],
+        "inTheWay": [SESSION],
+        "digests": { SESSION: sha256_hex(current.as_bytes()) },
+    });
+    std::fs::write(data.path().join(JOURNAL_FILE), journal.to_string()).unwrap();
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    assert_eq!(read(data.path(), SESSION), current);
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+    assert!(!data.path().join(crate::adopt::BACKUPS_DIR).exists());
+}
+
+#[test]
+fn a_journal_that_isnt_on_disk_is_cleared_before_the_start_goes_on_or_the_start_stops() {
+    let (engine, current) = three_documents();
+    let data = fresh_nightly_start();
+    let before = snapshot(data.path());
+    let unsynced = |step: usize| {
+        if step == imp::JOURNAL_WRITTEN {
+            Err(std::io::Error::other("syncing the journal failed"))
+        } else {
+            Ok(())
+        }
+    };
+    let result = imp::import_with(engine.path(), data.path(), 71, &unsynced);
+    assert!(matches!(result, Err(Failure::Untouched(_))), "{result:?}");
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+    assert_eq!(snapshot(data.path()), before);
+
+    let uncleared = |step: usize| {
+        if step == imp::JOURNAL_WRITTEN || step == imp::JOURNAL_CLEARED {
+            Err(std::io::Error::other("the folder went read-only"))
+        } else {
+            Ok(())
+        }
+    };
+    let result = imp::import_with(engine.path(), data.path(), 72, &uncleared);
+    assert!(
+        matches!(result, Err(Failure::Stranded { .. })),
+        "{result:?}"
+    );
+    assert!(data.path().join(JOURNAL_FILE).is_file());
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    assert_eq!(snapshot(data.path()), before);
+    assert!(matches!(
+        import(engine.path(), data.path(), 73).unwrap(),
+        Imported::Done { files: 3, .. }
+    ));
+    assert_eq!(read(data.path(), SESSION), current);
+}
+
+#[test]
+fn the_lock_knows_the_folder_it_locked_after_the_path_moves() {
+    let root = tempfile::tempdir().unwrap();
+    let data_dir = root.path().join("ardia-gpui");
+    std::fs::create_dir(&data_dir).unwrap();
+    let folder = DataFolder::open_at(&data_dir, None).unwrap();
+    let crate::instance::Claim::Ours(lock) = folder.claim().unwrap() else {
+        panic!("the claim must win");
+    };
+    assert!(lock.holds(&data_dir));
+    let moved = root.path().join("moved");
+    std::fs::rename(&data_dir, &moved).unwrap();
+    std::fs::create_dir(&data_dir).unwrap();
+    assert!(!lock.holds(&data_dir));
+    assert!(lock.holds(&moved));
+}

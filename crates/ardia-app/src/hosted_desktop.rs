@@ -105,7 +105,20 @@ pub fn start(
     let HostedBoot {
         coordinator,
         once_owned,
-    } = hosted_coordinator(&config, engine, false, Vec::new())?;
+    } = {
+        anyhow::ensure!(
+            instance.holds(&config.data_dir),
+            "Ardia didn't start because {} no longer names the folder it locked",
+            config.data_dir.display()
+        );
+        let booted = hosted_coordinator(&config, engine, false, Vec::new())?;
+        anyhow::ensure!(
+            instance.holds(&config.data_dir),
+            "Ardia didn't start because {} changed while its store opened",
+            config.data_dir.display()
+        );
+        booted
+    };
     let (sender, wakes) = unbounded();
     coordinator.set_waker(move || {
         let _ = sender.unbounded_send(());

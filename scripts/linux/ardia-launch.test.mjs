@@ -217,3 +217,13 @@ test("a data folder whose name ends in a newline isn't the installed one", (t) =
   }
   assert.ok(launch(t, ["--data-dir=ROOT/data/ardia-gpui"], { appLibrary: true, setup: both }).some((line) => line.startsWith("browser --user-data-dir=ROOT/home")));
 });
+
+test("a bare - after --data-dir is a folder named -, as the engine and the app read it", (t) => {
+  const installed = (root) => {
+    earlierProfile()(root);
+    mkdirSync(join(root, "data/ardia-gpui"), { recursive: true });
+  };
+  const lines = launch(t, ["--data-dir", "-"], { appLibrary: true, setup: installed });
+  assert.ok(!lines.some((line) => line.startsWith("browser --user-data-dir=ROOT/home")), lines.join(" | "));
+  assert.deepEqual(lines, ["browser --ozone-platform=x11", "browser --data-dir", "browser -"]);
+});
