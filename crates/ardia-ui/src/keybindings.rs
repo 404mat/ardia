@@ -839,6 +839,34 @@ mod tests {
     }
 
     #[test]
+    fn a_desktop_override_of_shift_and_equals_takes_zoom_ins_plus() {
+        let glyph = |text: &str| Shortcut::parse_glyphs(text).expect("keys");
+        let us = ShiftLayer::from_keys([('=', '+'), ('[', '{'), (']', '}')]);
+        let print = ("print".to_owned(), glyph("⇧⌘=").to_stored());
+        for platform in [Platform::Windows, Platform::Linux] {
+            let sources = default_sources(platform, &[]);
+            let map = resolve_bindings_on(&sources, [(&print.0, &print.1)], &us);
+            assert!(
+                !map.bindings("zoomIn").contains(&glyph("⌘+")),
+                "Print's Ctrl+Shift+= is Zoom In's Ctrl++ on a US {platform:?} layout"
+            );
+            assert!(map.bindings("zoomIn").contains(&glyph("⌘=")));
+            assert_eq!(map.command_for(&glyph("⌘+")), Some("print"));
+            assert!(
+                keystrokes_on(platform, &glyph("⇧⌘="), map.layer()).contains(&"ctrl-+".to_owned()),
+                "Print binds the ctrl-+ GPUI reports"
+            );
+            assert!(
+                map.bindings("zoomIn")
+                    .iter()
+                    .all(|key| !keystrokes_on(platform, key, map.layer())
+                        .contains(&"ctrl-+".to_owned())),
+                "Zoom In keeps no binding on ctrl-+"
+            );
+        }
+    }
+
+    #[test]
     fn a_shifted_key_binds_its_symbol_only_where_the_layout_is_known() {
         let glyph = |text: &str| Shortcut::parse_glyphs(text).expect("keys");
         for platform in [Platform::Windows, Platform::Linux] {
