@@ -2561,6 +2561,7 @@ impl SettingsWindowView {
                 &p,
                 ardia_state::shortcuts::Platform::current(),
                 window.is_maximized(),
+                window.is_fullscreen(),
                 crate::window::caption_buttons::removes_the_window(),
             ))
             .children(subpages::sheet(self, cx))

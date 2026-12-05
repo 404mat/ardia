@@ -196,9 +196,10 @@ pub fn caption_buttons(
     p: &Palette,
     platform: Platform,
     maximized: bool,
+    full_screen: bool,
     close: CloseWith,
 ) -> Vec<AnyElement> {
-    captions(platform, maximized, false)
+    captions(platform, maximized, full_screen)
         .into_iter()
         .enumerate()
         .map(|(index, control)| {
@@ -467,6 +468,32 @@ mod tests {
     }
 
     #[test]
+    fn a_full_screen_utility_window_draws_no_caption_buttons() {
+        let look = crate::look::Look::new(
+            &ardia_state::BrowserState::default(),
+            "utility",
+            gpui::WindowAppearance::Light,
+        );
+        let drawn = |full_screen: bool| {
+            caption_buttons(
+                [0.0, 0.0],
+                &look.p,
+                Platform::Windows,
+                false,
+                full_screen,
+                removes_the_window(),
+            )
+            .len()
+        };
+        assert_eq!(drawn(false), 3);
+        assert_eq!(
+            drawn(true),
+            0,
+            "full screen hides minimize, maximize and close"
+        );
+    }
+
+    #[test]
     fn a_hovered_or_pressed_close_button_shows_a_white_glyph_at_readable_contrast() {
         assert!(contrast(gpui::white(), close_hover_fill()) >= 4.5);
         assert!(contrast(gpui::white(), close_pressed_fill()) >= 4.5);
@@ -536,6 +563,32 @@ mod tests {
                 .expect("the window is open");
             browser.redraw(cx);
         }
+    }
+
+    #[gpui::test]
+    #[cfg(not(target_os = "macos"))]
+    fn escape_from_the_menu_button_returns_focus_to_the_page(cx: &mut gpui::TestAppContext) {
+        let browser = crate::tests::support::Browser::open(cx);
+        browser.redraw(cx);
+        browser
+            .handle
+            .update(cx, |view, window, cx| window.focus(&view.focus, cx))
+            .expect("the window is open");
+        cx.run_until_parked();
+        browser.keys(cx, "tab");
+        let on_root = browser
+            .handle
+            .update(cx, |view, window, cx| {
+                window.focused(cx) == Some(view.focus.clone())
+            })
+            .expect("the window is open");
+        assert!(!on_root, "Tab moves focus onto a chrome control");
+        let sharing = crate::tests::sharing::on("escape-from-chrome");
+        browser.keys(cx, "escape");
+        assert!(
+            sharing.taken("page_focus_returns_to_page") >= 1,
+            "Escape from a focused chrome control gives focus back to the page"
+        );
     }
 
     #[gpui::test]

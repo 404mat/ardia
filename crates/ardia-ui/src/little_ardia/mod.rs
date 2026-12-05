@@ -1169,6 +1169,7 @@ impl LittleArdiaWindowView {
             &p,
             ardia_state::shortcuts::Platform::current(),
             window.is_maximized(),
+            window.is_fullscreen(),
             {
                 let host = Arc::clone(&self.host);
                 let window_id = self.window_id.clone();

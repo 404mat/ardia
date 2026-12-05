@@ -1151,7 +1151,11 @@ fn move_keyboard(
     {
         scroll.scroll_to_item(row);
     }
-    keys.update(cx, |keys, _| keys.path = next);
+    let still = window.mouse_position();
+    keys.update(cx, |keys, _| {
+        keys.path = next;
+        keys.still = Some(still);
+    });
     window.refresh();
 }
 
@@ -2728,6 +2732,16 @@ mod menu_window_tests {
         assert!(
             matches!(menu, Some((MenuTarget::App, _))),
             "and leaves the app menu open: {menu:?}"
+        );
+        browser.host.take_calls();
+        browser.keys(cx, "down");
+        browser.keys(cx, "enter");
+        let calls = browser.host.take_calls();
+        assert!(
+            calls.iter().any(|call| {
+                matches!(call, HostCall::AppCommand { command, .. } if command == "std:quit:")
+            }),
+            "with the pointer still on Help, the keyboard stays on Help's row, so Down then Enter runs Quit: {calls:?}"
         );
     }
 

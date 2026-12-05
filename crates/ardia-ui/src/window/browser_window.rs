@@ -1597,7 +1597,9 @@ impl BrowserWindowView {
     }
 
     fn return_focus_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focus.is_focused(window)
+        let on_chrome_control = window.focused(cx).is_some_and(|focused| focused.tab_stop)
+            && self.focus.contains_focused(window, cx);
+        if (self.focus.is_focused(window) || on_chrome_control)
             && !self.panel.is_open()
             && self.ui.rename.is_none()
             && self.state.shown_peek(self.window_id.as_str()).is_none()
