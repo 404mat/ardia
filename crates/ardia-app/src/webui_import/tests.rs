@@ -880,6 +880,8 @@ fn an_original_already_put_back_survives_a_crash_before_the_journal_was_cleared(
     let aside = format!("{KEPT_ASIDE_PREFIX}61");
     std::fs::create_dir_all(data.path().join(crate::adopt::BACKUPS_DIR).join(&aside)).unwrap();
     let backups = std::fs::metadata(data.path().join(crate::adopt::BACKUPS_DIR)).unwrap();
+    let set_aside_folder =
+        std::fs::metadata(data.path().join(crate::adopt::BACKUPS_DIR).join(&aside)).unwrap();
     let journal = serde_json::json!({
         "version": 1,
         "stamp": 61,
@@ -887,6 +889,7 @@ fn an_original_already_put_back_survives_a_crash_before_the_journal_was_cleared(
         "aside": aside,
         "backupsMade": true,
         "backupsIdentity": [backups.dev(), backups.ino()],
+        "asideIdentity": [set_aside_folder.dev(), set_aside_folder.ino()],
         "targets": [SESSION],
         "inTheWay": [SESSION],
         "digests": { SESSION: sha256_hex(current.as_bytes()) },
@@ -1154,7 +1157,7 @@ fn rollback_removes_only_staged_files_it_can_verify_and_leaves_anything_else_in_
     assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
     assert_eq!(read(&staging, "notes.txt"), "not the import's");
     assert_eq!(read(&staging, "sync-state.nns"), "same name, other bytes");
-    assert!(!staging.join("onboarding.json").exists());
+    assert_eq!(read(&staging, "onboarding.json"), r#"{"done":true}"#);
     assert!(!data.path().join(JOURNAL_FILE).exists());
     assert!(matches!(
         import(engine.path(), data.path(), 100).unwrap(),
@@ -1249,7 +1252,7 @@ fn an_imported_copy_left_under_two_names_by_a_crashed_take_out_is_removed_from_b
 }
 
 #[test]
-fn a_held_file_that_cant_be_read_keeps_the_journal_and_goes_back_once_it_can_be_checked() {
+fn a_held_imported_copy_that_cant_be_read_keeps_the_journal_until_it_can_be_checked() {
     use std::os::unix::fs::PermissionsExt;
     if unsafe { libc::geteuid() } == 0 {
         return;
@@ -1257,8 +1260,7 @@ fn a_held_file_that_cant_be_read_keeps_the_journal_and_goes_back_once_it_can_be_
     let (_engine, data) = crashed_before_the_marker(102);
     let staging = data.path().join(format!("{STAGING_PREFIX}102"));
     let held = holding_in(&staging).join(SESSION);
-    std::fs::remove_file(data.path().join(SESSION)).unwrap();
-    std::fs::write(&held, "a session the user saved meanwhile").unwrap();
+    std::fs::rename(data.path().join(SESSION), &held).unwrap();
     std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o000)).unwrap();
     assert!(matches!(
         recover_in(data.path()),
@@ -1269,13 +1271,29 @@ fn a_held_file_that_cant_be_read_keeps_the_journal_and_goes_back_once_it_can_be_
     assert!(!data.path().join(SESSION).exists());
     std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    assert_eq!(read(data.path(), SESSION), "fresh session");
+    assert_eq!(read(data.path(), "onboarding.json"), "fresh onboarding");
+    assert!(!data.path().join("sync-state.nns").exists());
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
+fn a_held_file_that_isnt_the_imported_copy_goes_back_without_being_read() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_engine, data) = crashed_before_the_marker(116);
+    let staging = data.path().join(format!("{STAGING_PREFIX}116"));
+    let held = holding_in(&staging).join(SESSION);
+    std::fs::remove_file(data.path().join(SESSION)).unwrap();
+    std::fs::write(&held, "a session the user saved meanwhile").unwrap();
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    let live = data.path().join(SESSION);
+    std::fs::set_permissions(&live, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(
         read(data.path(), SESSION),
         "a session the user saved meanwhile"
     );
-    assert_eq!(read(&set_aside(data.path(), 102), SESSION), "fresh session");
-    assert_eq!(read(data.path(), "onboarding.json"), "fresh onboarding");
-    assert!(!data.path().join("sync-state.nns").exists());
+    assert_eq!(read(&set_aside(data.path(), 116), SESSION), "fresh session");
     assert!(!data.path().join(JOURNAL_FILE).exists());
 }
 
@@ -1396,7 +1414,7 @@ fn a_changed_file_put_back_survives_a_second_crash_with_its_original_kept() {
 }
 
 #[test]
-fn a_folder_is_left_in_place_where_it_cant_be_moved_aside_to_be_removed() {
+fn a_folder_is_removed_through_a_fresh_folder_even_without_exclusive_moves() {
     let (engine, _) = three_documents();
     let data = fresh_nightly_start();
     let crashing = |step: usize| -> std::io::Result<()> {
@@ -1415,7 +1433,7 @@ fn a_folder_is_left_in_place_where_it_cant_be_moved_aside_to_be_removed() {
         at::without_exclusive_rename(|| recover_in(data.path())).unwrap(),
         Recovered::Committed
     );
-    assert!(staging.is_dir());
+    assert!(!staging.exists());
     assert!(std::fs::read_dir(data.path()).unwrap().all(|entry| {
         !entry
             .unwrap()
