@@ -1,13 +1,16 @@
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 
+#[cfg(unix)]
 fn script(path: &Path, body: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
 }
 
+#[cfg(unix)]
 fn shell(runs: &Runs, body: &str) -> Child {
     runs.spawn(
         Path::new("/bin/sh"),
@@ -18,10 +21,12 @@ fn shell(runs: &Runs, body: &str) -> Child {
     .expect("started")
 }
 
+#[cfg(unix)]
 fn alive(pid: i32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
+#[cfg(unix)]
 fn read_pid(path: &Path) -> i32 {
     assert!(until(Duration::from_secs(5), || std::fs::read_to_string(
         path
@@ -34,6 +39,7 @@ fn read_pid(path: &Path) -> i32 {
         .unwrap()
 }
 
+#[cfg(unix)]
 #[test]
 fn a_command_gives_its_exit_code_and_what_it_left_running_is_ended() {
     let runs = Runs::default();
@@ -66,6 +72,7 @@ fn a_command_gives_its_exit_code_and_what_it_left_running_is_ended() {
     assert_eq!(runs.running(), 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_command_past_its_deadline_is_killed_and_fails() {
     let runs = Runs::default();
@@ -83,6 +90,7 @@ fn a_command_past_its_deadline_is_killed_and_fails() {
     assert_eq!(runs.running(), 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn quitting_ends_running_groups_counts_how_and_refuses_new_ones() {
     let runs: &'static Runs = Box::leak(Box::new(Runs::default()));
@@ -137,9 +145,11 @@ fn version(places: &Places, plugin: &str, version: &str) -> PathBuf {
     let store = places.plugin_store(plugin);
     let folder = store.join(version);
     std::fs::create_dir_all(folder.join(LEASES)).unwrap();
-    let current = store.join(programs::CURRENT);
-    let _ = std::fs::remove_file(&current);
-    std::os::unix::fs::symlink(version, &current).unwrap();
+    assert!(crate::plugins::os_fs::pointer::swap(
+        &store,
+        programs::CURRENT,
+        version
+    ));
     folder
 }
 
@@ -153,11 +163,16 @@ fn run_of(places: &Places, steps: &[(&str, &[&str])], asked: bool) -> Run {
             .collect(),
         places: places.clone(),
         trusted: Box::new(|_| true),
-        environment: vec![("PATH".into(), "/usr/bin:/bin".into())],
+        environment: if cfg!(windows) {
+            std::env::vars().collect()
+        } else {
+            vec![("PATH".into(), "/usr/bin:/bin".into())]
+        },
         still_asked: Box::new(move || asked),
     }
 }
 
+#[cfg(unix)]
 #[test]
 fn every_command_runs_in_order_once_per_version() {
     let runs = Runs::default();
@@ -189,6 +204,7 @@ fn every_command_runs_in_order_once_per_version() {
     assert_eq!(std::fs::read_dir(folder.join(LEASES)).unwrap().count(), 0);
 }
 
+#[cfg(unix)]
 #[test]
 fn a_failed_command_leaves_the_version_to_run_again() {
     let runs = Runs::default();
@@ -205,6 +221,7 @@ fn a_failed_command_leaves_the_version_to_run_again() {
     assert!(needs_run(&places, "kit", "1.0.0-abc"));
 }
 
+#[cfg(unix)]
 #[test]
 fn nothing_runs_from_a_copy_that_isnt_current_trusted_or_still_asked_for() {
     let runs = Runs::default();
@@ -234,6 +251,7 @@ fn nothing_runs_from_a_copy_that_isnt_current_trusted_or_still_asked_for() {
     assert!(needs_run(&places, "kit", "1.0.0-abc"));
 }
 
+#[cfg(unix)]
 #[test]
 fn a_live_claim_holds_the_version_and_a_stale_one_is_taken_over() {
     let root = tempfile::tempdir().unwrap();
@@ -309,6 +327,7 @@ fn a_test_instance_runs_commands_with_its_own_home() {
     );
 }
 
+#[cfg(unix)]
 #[test]
 fn quitting_ends_what_a_leader_left_behind_after_it_exits_on_term() {
     let runs: &'static Runs = Box::leak(Box::new(Runs::default()));
@@ -337,4 +356,204 @@ fn quitting_ends_what_a_leader_left_behind_after_it_exits_on_term() {
         "the child is killed too"
     );
     assert_eq!(runs.running(), 0);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_wait_interrupted_by_a_signal_is_retried_not_taken_as_an_exit() {
+    let mut calls = 0;
+    let waited = os::retry_interrupted(|| {
+        calls += 1;
+        if calls < 3 {
+            Err(std::io::ErrorKind::Interrupted.into())
+        } else {
+            Ok(())
+        }
+    });
+    assert!(waited.is_ok());
+    assert_eq!(calls, 3);
+    let mut calls = 0;
+    let refused = os::retry_interrupted(|| {
+        calls += 1;
+        Err(std::io::ErrorKind::PermissionDenied.into())
+    });
+    assert_eq!(
+        refused.unwrap_err().kind(),
+        std::io::ErrorKind::PermissionDenied
+    );
+    assert_eq!(calls, 1);
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+#[test]
+fn a_linux_group_counts_only_its_live_members() {
+    let running = "4242 (my (step) 1) S 1 4242 4242 0 -1";
+    assert!(os::live_in_group(running, 4242));
+    assert!(!os::live_in_group(running, 7));
+    let zombie = "4243 (step) Z 4242 4242 4242 0 -1";
+    assert!(!os::live_in_group(zombie, 4242));
+    let dead = "4244 (step) X 4242 4242 4242 0 -1";
+    assert!(!os::live_in_group(dead, 4242));
+    assert!(!os::live_in_group("4245 (step", 4242));
+}
+
+#[cfg(unix)]
+#[test]
+fn a_group_whose_leader_exited_is_seen_as_exited_and_empty() {
+    let mut command = Command::new("/bin/sh");
+    command.args(["-c", "exit 0"]);
+    os::prepare(&mut command);
+    let (mut child, group) = Group::adopt(command.spawn().unwrap()).unwrap();
+    assert!(until(Duration::from_secs(5), || group.leader_exited()));
+    assert!(until(Duration::from_secs(5), || group.members_left() == 0));
+    child.wait().unwrap();
+}
+
+#[cfg(windows)]
+fn ping(runs: &Runs, seconds: u32) -> Child {
+    runs.spawn(
+        Path::new(r"C:\Windows\System32\cmd.exe"),
+        &["/C".to_owned(), format!("ping -n {seconds} 127.0.0.1 >NUL")],
+        &std::env::vars().collect::<Vec<_>>(),
+        &std::env::temp_dir(),
+    )
+    .expect("started")
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_job_holds_every_process_a_step_starts_and_ends_them_together() {
+    let mut command = Command::new(r"C:\Windows\System32\cmd.exe");
+    command.args(["/C", "ping -n 30 127.0.0.1 >NUL"]);
+    os::prepare(&mut command);
+    let (mut child, group) = Group::adopt(command.spawn().unwrap()).unwrap();
+    assert!(
+        until(Duration::from_secs(5), || group.members_left() >= 2),
+        "cmd and the ping it started are both in the job"
+    );
+    assert!(!group.leader_exited());
+    group.stop(false);
+    assert!(until(Duration::from_secs(5), || group.members_left() == 0));
+    assert!(group.leader_exited());
+    assert_eq!(child.wait().unwrap().code(), Some(1));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_step_gives_its_exit_code_and_what_it_left_running_is_ended() {
+    let runs = Runs::default();
+    let child = runs
+        .spawn(
+            Path::new(r"C:\Windows\System32\cmd.exe"),
+            &["/C".to_owned(), "exit 3".to_owned()],
+            &std::env::vars().collect::<Vec<_>>(),
+            &std::env::temp_dir(),
+        )
+        .expect("started");
+    assert_eq!(runs.wait(child, STEP_DEADLINE, STEP_GRACE), Ended::Code(3));
+    let child = runs
+        .spawn(
+            Path::new(r"C:\Windows\System32\cmd.exe"),
+            &[
+                "/C".to_owned(),
+                "start /B ping -n 30 127.0.0.1 >NUL & exit 0".to_owned(),
+            ],
+            &std::env::vars().collect::<Vec<_>>(),
+            &std::env::temp_dir(),
+        )
+        .expect("started");
+    let started = Instant::now();
+    assert_eq!(
+        runs.wait(child, STEP_DEADLINE, Duration::from_millis(500)),
+        Ended::Code(0)
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(runs.running(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_step_past_its_deadline_is_ended_and_fails() {
+    let runs = Runs::default();
+    let child = ping(&runs, 30);
+    let started = Instant::now();
+    assert_eq!(
+        runs.wait(
+            child,
+            Duration::from_millis(200),
+            Duration::from_millis(200)
+        ),
+        Ended::Failed
+    );
+    assert!(started.elapsed() < Duration::from_secs(3));
+    assert_eq!(runs.running(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn quitting_ends_running_windows_jobs_and_refuses_new_ones() {
+    let runs: &'static Runs = Box::leak(Box::new(Runs::default()));
+    let child = ping(runs, 30);
+    let waiter = std::thread::spawn(move || runs.wait(child, STEP_DEADLINE, STEP_GRACE));
+    let stops = runs.stop_for_quit(Duration::from_millis(300), QUIT_BUDGET);
+    assert_eq!(stops.exited_on_term + stops.killed, 1);
+    assert_eq!(waiter.join().unwrap(), Ended::Interrupted);
+    assert_eq!(runs.running(), 0);
+    assert_eq!(
+        runs.spawn(
+            Path::new(r"C:\Windows\System32\cmd.exe"),
+            &[],
+            &[],
+            &std::env::temp_dir()
+        )
+        .err(),
+        Some(NotStarted::Quitting)
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn every_windows_step_runs_in_order_once_per_version() {
+    let runs = Runs::default();
+    let root = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(root.path()).unwrap();
+    let places = places(&root);
+    let folder = version(&places, "kit", "1.0.0-abc");
+    let log = root.join("log");
+    std::fs::create_dir_all(folder.join("bin")).unwrap();
+    std::fs::write(
+        folder.join("bin/kit.cmd"),
+        format!("@echo %*>>\"{}\"\r\n", log.display()),
+    )
+    .unwrap();
+    let run = run_of(
+        &places,
+        &[
+            ("bin/kit.cmd", &["skills", "install", "--auto"]),
+            ("bin/kit.cmd", &["skills", "refresh"]),
+        ],
+        true,
+    );
+    assert_eq!(run_steps(&runs, &run), Outcome::Marked);
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "skills install --auto\r\nskills refresh\r\n"
+    );
+    assert!(!needs_run(&places, "kit", "1.0.0-abc"));
+    assert!(!folder.join(CLAIM).exists());
+    assert_eq!(std::fs::read_dir(folder.join(LEASES)).unwrap().count(), 0);
+}
+
+#[cfg(windows)]
+#[test]
+fn a_live_windows_claim_holds_the_version_and_a_stale_one_is_taken_over() {
+    let root = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(root.path()).unwrap();
+    let places = places(&root);
+    let folder = version(&places, "kit", "1.0.0-abc");
+    assert!(claim(&places, "kit", "1.0.0-abc"));
+    assert!(!claim(&places, "kit", "1.0.0-abc"), "this process holds it");
+    release(&places, "kit", "1.0.0-abc");
+    std::fs::write(folder.join(CLAIM), "4294967000\n").unwrap();
+    assert!(claim(&places, "kit", "1.0.0-abc"), "a gone process's claim");
 }

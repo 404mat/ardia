@@ -68,9 +68,9 @@ use macos as platform;
 #[cfg(target_os = "macos")]
 pub use macos::profile;
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 mod linux;
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(target_os = "linux")]
 use linux as platform;
 
 #[cfg(windows)]
@@ -78,11 +78,7 @@ mod windows;
 #[cfg(windows)]
 use windows as platform;
 
-#[cfg(not(any(
-    target_os = "macos",
-    all(target_os = "linux", target_arch = "x86_64"),
-    windows
-)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 mod unsupported {
     use std::time::Duration;
 
@@ -135,11 +131,7 @@ mod unsupported {
     }
 }
 
-#[cfg(not(any(
-    target_os = "macos",
-    all(target_os = "linux", target_arch = "x86_64"),
-    windows
-)))]
+#[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
 use unsupported as platform;
 
 pub const CHANNEL_FD: i32 = 3;
@@ -152,7 +144,6 @@ pub const SEARCH_PATH: [&str; 6] = [
     "/opt/homebrew/bin",
     "/usr/local/bin",
 ];
-const LOG_LIMIT: u64 = 4 << 20;
 pub const HOST_ENV: &str = "ARDIA_PLUGIN_HOST";
 const MAX_QUEUED_BYTES: usize = 34 << 20;
 const WRITE_DEADLINE: Duration = Duration::from_secs(10);
@@ -634,119 +625,125 @@ impl Running {
 }
 
 #[cfg(any(target_os = "macos", windows))]
-fn log_folder(path: &Path) -> std::io::Result<(super::beneath::Folder, &str)> {
-    let name = path
-        .file_name()
-        .and_then(|n| n.to_str())
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no log name"))?;
-    let parent = path
-        .parent()
-        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no log folder"))?;
-    Ok((super::beneath::Folder::open(parent)?, name))
-}
+mod log_sink {
+    use std::path::{Path, PathBuf};
 
-#[cfg(any(target_os = "macos", windows))]
-fn rotated_log(path: &Path) -> std::io::Result<std::fs::File> {
-    let (folder, name) = log_folder(path)?;
-    match folder.rename(name, &format!("{name}.1")) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
-        _ => {}
+    pub(super) const LOG_LIMIT: u64 = 4 << 20;
+
+    fn log_folder(path: &Path) -> std::io::Result<(crate::plugins::beneath::Folder, &str)> {
+        let name = path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidInput, "no log name"))?;
+        let parent = path.parent().ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "no log folder")
+        })?;
+        Ok((crate::plugins::beneath::Folder::open(parent)?, name))
     }
-    folder.append(name)
-}
 
-#[cfg(any(target_os = "macos", windows))]
-struct LogSink {
-    path: PathBuf,
-    file: Option<std::fs::File>,
-    written: u64,
-}
-
-#[cfg(any(target_os = "macos", windows))]
-impl LogSink {
-    fn open(path: &Path) -> std::io::Result<Self> {
+    fn rotated_log(path: &Path) -> std::io::Result<std::fs::File> {
         let (folder, name) = log_folder(path)?;
-        let written = folder.regular_size(name)?.unwrap_or(0);
-        let mut sink = Self {
-            path: path.to_path_buf(),
-            file: None,
-            written,
-        };
-        if written > LOG_LIMIT {
-            sink.rotate();
-        } else {
-            sink.file = Some(folder.append(name)?);
+        match folder.rename(name, &format!("{name}.1")) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+            _ => {}
         }
-        Ok(sink)
+        folder.append(name)
     }
 
-    fn rotate(&mut self) -> bool {
-        match rotated_log(&self.path) {
-            Ok(file) => {
-                self.file = Some(file);
-                self.written = 0;
-                true
-            }
-            Err(_) => {
-                self.file = None;
-                false
-            }
-        }
+    pub(super) struct LogSink {
+        path: PathBuf,
+        pub(super) file: Option<std::fs::File>,
+        written: u64,
     }
 
-    fn accept(&mut self, bytes: &[u8]) {
-        use std::io::Write;
-        let count = bytes.len() as u64;
-        if self.written + count > LOG_LIMIT && !self.rotate() {
-            return;
+    impl LogSink {
+        pub(super) fn open(path: &Path) -> std::io::Result<Self> {
+            let (folder, name) = log_folder(path)?;
+            let written = folder.regular_size(name)?.unwrap_or(0);
+            let mut sink = Self {
+                path: path.to_path_buf(),
+                file: None,
+                written,
+            };
+            if written > LOG_LIMIT {
+                sink.rotate();
+            } else {
+                sink.file = Some(folder.append(name)?);
+            }
+            Ok(sink)
         }
-        if self.file.is_none()
-            && let Ok((folder, name)) = log_folder(&self.path)
-            && let Ok(file) = folder.append(name)
-        {
-            self.written = file.metadata().map_or(self.written, |meta| meta.len());
-            self.file = Some(file);
+
+        fn rotate(&mut self) -> bool {
+            match rotated_log(&self.path) {
+                Ok(file) => {
+                    self.file = Some(file);
+                    self.written = 0;
+                    true
+                }
+                Err(_) => {
+                    self.file = None;
+                    false
+                }
+            }
+        }
+
+        pub(super) fn accept(&mut self, bytes: &[u8]) {
+            use std::io::Write;
+            let count = bytes.len() as u64;
             if self.written + count > LOG_LIMIT && !self.rotate() {
                 return;
             }
+            if self.file.is_none()
+                && let Ok((folder, name)) = log_folder(&self.path)
+                && let Ok(file) = folder.append(name)
+            {
+                self.written = file.metadata().map_or(self.written, |meta| meta.len());
+                self.file = Some(file);
+                if self.written + count > LOG_LIMIT && !self.rotate() {
+                    return;
+                }
+            }
+            if let Some(file) = self.file.as_mut() {
+                if file.write_all(bytes).is_ok() {
+                    self.written += count;
+                } else {
+                    self.file = None;
+                }
+            }
         }
-        if let Some(file) = self.file.as_mut() {
-            if file.write_all(bytes).is_ok() {
-                self.written += count;
-            } else {
-                self.file = None;
+    }
+
+    pub(crate) fn bounded_log(path: &Path) -> std::io::Result<std::io::PipeWriter> {
+        let sink = LogSink::open(path)?;
+        let (reader, writer) = std::io::pipe()?;
+        let carried = crate::counted::carried();
+        std::thread::Builder::new()
+            .name("plugin-log".into())
+            .spawn(move || {
+                let _counting = carried.enter();
+                pump_log(reader, sink);
+            })?;
+        Ok(writer)
+    }
+
+    fn pump_log(mut reader: std::io::PipeReader, mut sink: LogSink) {
+        use std::io::Read;
+        let mut chunk = vec![0u8; 64 << 10];
+        loop {
+            match reader.read(&mut chunk) {
+                Ok(0) => return,
+                Ok(count) => sink.accept(&chunk[..count]),
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return,
             }
         }
     }
 }
 
 #[cfg(any(target_os = "macos", windows))]
-pub(crate) fn bounded_log(path: &Path) -> std::io::Result<std::io::PipeWriter> {
-    let sink = LogSink::open(path)?;
-    let (reader, writer) = std::io::pipe()?;
-    let carried = crate::counted::carried();
-    std::thread::Builder::new()
-        .name("plugin-log".into())
-        .spawn(move || {
-            let _counting = carried.enter();
-            pump_log(reader, sink);
-        })?;
-    Ok(writer)
-}
-
-#[cfg(any(target_os = "macos", windows))]
-fn pump_log(mut reader: std::io::PipeReader, mut sink: LogSink) {
-    use std::io::Read;
-    let mut chunk = vec![0u8; 64 << 10];
-    loop {
-        match reader.read(&mut chunk) {
-            Ok(0) => return,
-            Ok(count) => sink.accept(&chunk[..count]),
-            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
-            Err(_) => return,
-        }
-    }
-}
+pub(crate) use log_sink::bounded_log;
+#[cfg(all(test, target_os = "macos"))]
+use log_sink::{LOG_LIMIT, LogSink};
 
 #[cfg(test)]
 thread_local! {

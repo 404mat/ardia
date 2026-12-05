@@ -14,6 +14,8 @@ use windows_sys::Win32::Foundation as win;
 use windows_sys::Win32::Storage::FileSystem as fs;
 use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
 
+use super::os_fs::{EntryKind, EntryStamp};
+
 const READ_DIRECTORY: u32 = fs::FILE_LIST_DIRECTORY | fs::FILE_TRAVERSE | fs::FILE_READ_ATTRIBUTES;
 const SHARING: u32 = fs::FILE_SHARE_READ | fs::FILE_SHARE_WRITE | fs::FILE_SHARE_DELETE;
 const MAX_NAME: usize = 255;
@@ -176,7 +178,52 @@ pub(crate) fn file_identity(file: &File) -> io::Result<(u64, u128)> {
     ))
 }
 
-pub(crate) fn file_path(file: &File) -> io::Result<PathBuf> {
+pub fn file_stamp(file: &File) -> io::Result<EntryStamp> {
+    let meta = file.metadata()?;
+    let (volume, id) = file_identity(file)?;
+    let mut basic: fs::FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    if unsafe {
+        fs::GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            fs::FileBasicInfo,
+            (&raw mut basic).cast(),
+            size_of::<fs::FILE_BASIC_INFO>() as u32,
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error());
+    }
+    let modified = meta
+        .modified()
+        .ok()
+        .and_then(|at| at.duration_since(std::time::UNIX_EPOCH).ok())
+        .unwrap_or_default();
+    let kind = if meta.is_dir() {
+        EntryKind::Folder
+    } else if meta.is_file() {
+        EntryKind::File
+    } else {
+        EntryKind::Other
+    };
+    Ok(EntryStamp {
+        kind,
+        writable: meta.is_file() && !meta.permissions().readonly(),
+        executable: None,
+        stamp: [
+            volume,
+            id as u64,
+            (id >> 64) as u64,
+            meta.len(),
+            modified.as_secs(),
+            u64::from(modified.subsec_nanos()),
+            basic.ChangeTime as u64,
+            u64::from(meta.file_attributes()),
+            u64::from(crate::fs_modes::mode_of(&meta)),
+        ],
+    })
+}
+
+pub fn file_path(file: &File) -> io::Result<PathBuf> {
     let mut path = vec![0u16; 32768];
     let len = unsafe {
         fs::GetFinalPathNameByHandleW(
@@ -238,8 +285,18 @@ impl Folder {
         Self::open_root(path, true, false)
     }
 
-    pub(crate) fn path(&self) -> io::Result<PathBuf> {
+    pub fn path(&self) -> io::Result<PathBuf> {
         file_path(&self.file)
+    }
+
+    pub fn stamp(&self) -> io::Result<EntryStamp> {
+        file_stamp(&self.file)
+    }
+
+    pub fn entry_stamp(&self, name: &str) -> io::Result<Option<EntryStamp>> {
+        absent(self.entry(name, fs::FILE_READ_ATTRIBUTES, nt::FILE_OPEN, 0))?
+            .map(|file| file_stamp(&file))
+            .transpose()
     }
 
     pub(crate) fn identity(&self) -> io::Result<(u64, u128)> {

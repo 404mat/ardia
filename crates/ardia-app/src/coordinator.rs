@@ -4568,14 +4568,7 @@ impl UiHost for AppCoordinator {
     }
 
     fn reveal_path(&self, path: String) {
-        #[cfg(target_os = "macos")]
-        if let Err(problem) =
-            ardia_engine::macos::platform::reveal_in_finder(&[std::path::PathBuf::from(&path)])
-        {
-            log::warn!("couldn't show {path} in Finder: {problem}");
-        }
-        #[cfg(not(target_os = "macos"))]
-        log::info!("revealing {path} isn't supported here yet");
+        crate::native_ui::reveal_path(&path);
     }
 
     fn resolve_permission(&self, request_id: String, result: PermissionResult, remember: bool) {

@@ -479,19 +479,7 @@ impl AppCoordinator {
     }
 
     pub fn open_file_path(&self, path: &str) -> bool {
-        #[cfg(target_os = "macos")]
-        match ardia_engine::macos::platform::open_path(std::path::Path::new(path)) {
-            Ok(opened) => opened,
-            Err(problem) => {
-                log::warn!("couldn't open a download: {problem}");
-                false
-            }
-        }
-        #[cfg(not(target_os = "macos"))]
-        {
-            log::info!("opening {path} isn't supported here yet");
-            false
-        }
+        crate::native_ui::open_file_path(path)
     }
 
     pub fn open_download_file(&self, path: &str) -> bool {

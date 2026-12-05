@@ -1,0 +1,244 @@
+pub use imp::*;
+
+#[cfg(unix)]
+mod imp {
+    use std::io::{Error, ErrorKind, Result};
+    use std::os::unix::process::CommandExt;
+    use std::process::{Child, Command};
+
+    pub fn prepare(command: &mut Command) {
+        command.process_group(0);
+    }
+
+    pub struct Group {
+        leader: i32,
+    }
+
+    impl Group {
+        pub fn adopt(mut child: Child) -> Result<(Child, Group)> {
+            match i32::try_from(child.id()) {
+                Ok(leader) => Ok((child, Group { leader })),
+                Err(_) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    Err(ErrorKind::InvalidData.into())
+                }
+            }
+        }
+
+        pub fn id(&self) -> u32 {
+            self.leader.unsigned_abs()
+        }
+
+        pub fn stop(&self, hard: bool) {
+            let signal = if hard { libc::SIGKILL } else { libc::SIGTERM };
+            unsafe {
+                libc::kill(-self.leader, signal);
+            }
+        }
+
+        pub fn leader_exited(&self) -> bool {
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let waited = retry_interrupted(|| {
+                let got = unsafe {
+                    libc::waitid(
+                        libc::P_PID,
+                        self.leader as libc::id_t,
+                        &mut info,
+                        libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                    )
+                };
+                if got == 0 {
+                    Ok(())
+                } else {
+                    Err(Error::last_os_error())
+                }
+            });
+            waited.is_err() || unsafe { info.si_pid() } == self.leader
+        }
+
+        pub fn members_left(&self) -> usize {
+            let leader_done = self.leader_exited();
+            members(self.leader)
+                .into_iter()
+                .filter(|pid| !(leader_done && *pid == self.leader))
+                .count()
+        }
+    }
+
+    pub fn retry_interrupted(mut call: impl FnMut() -> Result<()>) -> Result<()> {
+        loop {
+            match call() {
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                outcome => return outcome,
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn members(group: i32) -> Vec<i32> {
+        const MEMBERS_CAP: usize = 4096;
+        let mut pids = vec![0 as libc::pid_t; MEMBERS_CAP];
+        let size = (pids.len() * std::mem::size_of::<libc::pid_t>()) as libc::c_int;
+        let listed = unsafe { libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), size) };
+        if listed < 0 {
+            return Vec::new();
+        }
+        pids.into_iter().filter(|pid| *pid > 0).collect()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    fn members(group: i32) -> Vec<i32> {
+        let Ok(entries) = std::fs::read_dir("/proc") else {
+            return Vec::new();
+        };
+        entries
+            .flatten()
+            .filter_map(|entry| entry.file_name().to_str()?.parse::<i32>().ok())
+            .filter(|pid| {
+                std::fs::read_to_string(format!("/proc/{pid}/stat"))
+                    .is_ok_and(|stat| live_in_group(&stat, group))
+            })
+            .collect()
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn live_in_group(stat: &str, group: i32) -> bool {
+        let Some((_, rest)) = stat.rsplit_once(')') else {
+            return false;
+        };
+        let fields: Vec<&str> = rest.split_whitespace().collect();
+        let (Some(state), Some(pgrp)) = (fields.first(), fields.get(2)) else {
+            return false;
+        };
+        pgrp.parse::<i32>() == Ok(group) && !matches!(*state, "Z" | "X" | "x")
+    }
+}
+
+#[cfg(windows)]
+mod imp {
+    use std::io::{Error, ErrorKind, Result};
+    use std::os::windows::io::{AsHandle, AsRawHandle, FromRawHandle, OwnedHandle};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Child, Command};
+    use std::ptr::{null, null_mut};
+
+    use windows_sys::Win32::Foundation as win;
+    use windows_sys::Win32::System::Diagnostics::ToolHelp as toolhelp;
+    use windows_sys::Win32::System::JobObjects as job;
+    use windows_sys::Win32::System::Threading as threading;
+
+    pub fn prepare(command: &mut Command) {
+        command.creation_flags(threading::CREATE_SUSPENDED | threading::CREATE_NO_WINDOW);
+    }
+
+    pub struct Group {
+        id: u32,
+        job: OwnedHandle,
+        leader: OwnedHandle,
+    }
+
+    impl Group {
+        pub fn adopt(mut child: Child) -> Result<(Child, Group)> {
+            match Group::contain(&child) {
+                Ok(group) => Ok((child, group)),
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    Err(error)
+                }
+            }
+        }
+
+        fn contain(child: &Child) -> Result<Group> {
+            let raw = unsafe { job::CreateJobObjectW(null(), null()) };
+            if raw.is_null() {
+                return Err(Error::last_os_error());
+            }
+            let job = unsafe { OwnedHandle::from_raw_handle(raw) };
+            if unsafe { job::AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) }
+                == 0
+            {
+                return Err(Error::last_os_error());
+            }
+            let leader = child.as_handle().try_clone_to_owned()?;
+            let group = Group {
+                id: child.id(),
+                job,
+                leader,
+            };
+            if let Err(error) = resume_threads(group.id) {
+                group.stop(true);
+                return Err(error);
+            }
+            Ok(group)
+        }
+
+        pub fn id(&self) -> u32 {
+            self.id
+        }
+
+        pub fn stop(&self, _hard: bool) {
+            unsafe {
+                job::TerminateJobObject(self.job.as_raw_handle(), 1);
+            }
+        }
+
+        pub fn leader_exited(&self) -> bool {
+            let waited = unsafe { threading::WaitForSingleObject(self.leader.as_raw_handle(), 0) };
+            waited != win::WAIT_TIMEOUT
+        }
+
+        pub fn members_left(&self) -> usize {
+            let mut info: job::JOBOBJECT_BASIC_ACCOUNTING_INFORMATION =
+                unsafe { std::mem::zeroed() };
+            let queried = unsafe {
+                job::QueryInformationJobObject(
+                    self.job.as_raw_handle(),
+                    job::JobObjectBasicAccountingInformation,
+                    (&raw mut info).cast(),
+                    std::mem::size_of_val(&info) as u32,
+                    null_mut(),
+                )
+            };
+            if queried == 0 {
+                return 0;
+            }
+            info.ActiveProcesses as usize
+        }
+    }
+
+    fn resume_threads(pid: u32) -> Result<()> {
+        let raw = unsafe { toolhelp::CreateToolhelp32Snapshot(toolhelp::TH32CS_SNAPTHREAD, 0) };
+        if raw == win::INVALID_HANDLE_VALUE {
+            return Err(Error::last_os_error());
+        }
+        let snapshot = unsafe { OwnedHandle::from_raw_handle(raw) };
+        let mut entry: toolhelp::THREADENTRY32 = unsafe { std::mem::zeroed() };
+        entry.dwSize = std::mem::size_of::<toolhelp::THREADENTRY32>() as u32;
+        let mut resumed = 0;
+        let mut more =
+            unsafe { toolhelp::Thread32First(snapshot.as_raw_handle(), &mut entry) } != 0;
+        while more {
+            if entry.th32OwnerProcessID == pid {
+                let thread = unsafe {
+                    threading::OpenThread(threading::THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID)
+                };
+                if !thread.is_null() {
+                    let thread = unsafe { OwnedHandle::from_raw_handle(thread) };
+                    if unsafe { threading::ResumeThread(thread.as_raw_handle()) } != u32::MAX {
+                        resumed += 1;
+                    }
+                }
+            }
+            more = unsafe { toolhelp::Thread32Next(snapshot.as_raw_handle(), &mut entry) } != 0;
+        }
+        if resumed == 0 {
+            return Err(Error::new(
+                ErrorKind::NotFound,
+                "the started step had no thread to resume",
+            ));
+        }
+        Ok(())
+    }
+}

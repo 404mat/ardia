@@ -6,6 +6,7 @@ $GpuiLayout = @{
   BuildIdentity = "Ardia.build.json"
   UpdateVerifier = "ardia-update-verify.exe"
   UpdateKey = "windows-update.pem"
+  PluginHost = "ardia-plugin-host.exe"
   TestMarker = "Ardia.test-build"
   LegacyUiFolder = "ardia-ui"
   LegacyUiEntry = "ardia-ui\index.html"
@@ -30,6 +31,7 @@ $GpuiKeptFiles = @(
   "Ardia.build.json",
   "ardia-update-verify.exe",
   "windows-update.pem",
+  "ardia-plugin-host.exe",
   "chrome.dll",
   "chrome_elf.dll",
   "locales\",
@@ -169,6 +171,7 @@ function Get-GpuiInstalledFiles {
     $GpuiLayout.BuildIdentity,
     $GpuiLayout.UpdateVerifier,
     $GpuiLayout.UpdateKey,
+    $GpuiLayout.PluginHost,
     "unins000.exe",
     $GpuiLayout.Manifest
   )
@@ -187,6 +190,9 @@ function Get-GpuiLayoutProblems([string]$root, [switch]$AllowTestBuild) {
     if (-not (Test-Path -LiteralPath (Join-Path $root $name) -PathType Leaf)) {
       $problems += "it has no $name, so it can't verify the updates it downloads"
     }
+  }
+  if (-not (Test-Path -LiteralPath (Join-Path $root $GpuiLayout.PluginHost) -PathType Leaf)) {
+    $problems += "it has no $($GpuiLayout.PluginHost), so plugins can't run"
   }
   if (Test-Path -LiteralPath (Join-Path $root $GpuiLayout.EngineLauncher)) {
     $problems += "it still holds $($GpuiLayout.EngineLauncher) beside $($GpuiLayout.Launcher)"
