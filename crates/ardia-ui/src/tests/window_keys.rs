@@ -54,7 +54,7 @@ fn little_tab(host: &MockUiHost, id: &WindowId) -> TabId {
 }
 
 fn open_little_bar(cx: &mut TestAppContext, handle: WindowHandle<LittleArdiaWindowView>) {
-    cx.simulate_keystrokes(handle.into(), "cmd-l");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-l"));
     cx.run_until_parked();
     assert!(
         handle
@@ -75,6 +75,86 @@ fn find_of(browser: &Browser, tab: &TabId) -> FindState {
         .live
         .find
         .clone()
+}
+
+#[gpui::test]
+fn the_quit_shortcut_dispatches_through_the_browser_window(cx: &mut TestAppContext) {
+    use crate::mock::HostCall;
+    let browser = Browser::open(cx);
+    browser.host.take_calls();
+    browser.keys(
+        cx,
+        if cfg!(target_os = "macos") {
+            "cmd-q"
+        } else {
+            "ctrl-shift-q"
+        },
+    );
+    let quit_calls = browser
+        .host
+        .take_calls()
+        .into_iter()
+        .filter(
+            |call| matches!(call, HostCall::AppCommand { command, .. } if command == "std:quit:"),
+        )
+        .count();
+    assert_eq!(quit_calls, usize::from(!cfg!(target_os = "macos")));
+}
+
+#[gpui::test]
+#[cfg(not(target_os = "macos"))]
+fn a_custom_desktop_quit_shortcut_replaces_the_default(cx: &mut TestAppContext) {
+    use crate::mock::HostCall;
+    let browser = Browser::open_with(cx, |host| {
+        host.dispatch(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set(
+                "shortcuts",
+                serde_json::json!({"std:quit:": ["q", "command", "option"]}),
+            ),
+            from_sync: false,
+        });
+    });
+    let quit_calls = || {
+        browser.host.take_calls().into_iter().filter(|call| {
+        matches!(call, HostCall::AppCommand { command, .. } if command == "std:quit:")
+    }).count()
+    };
+    quit_calls();
+    browser.keys(cx, "ctrl-shift-q");
+    assert_eq!(quit_calls(), 0);
+    browser.keys(cx, "ctrl-alt-q");
+    assert_eq!(quit_calls(), 1);
+}
+
+#[gpui::test]
+#[cfg(not(target_os = "macos"))]
+fn assigning_ctrl_shift_q_to_settings_opens_settings_instead_of_quitting(cx: &mut TestAppContext) {
+    use crate::host::UtilityWindowKind;
+    use crate::mock::HostCall;
+    let browser = Browser::open_with(cx, |host| {
+        host.dispatch(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set(
+                "shortcuts",
+                serde_json::json!({"openSettings": ["q", "command", "shift"]}),
+            ),
+            from_sync: false,
+        });
+    });
+    browser.host.take_calls();
+    browser.keys(cx, "ctrl-shift-q");
+    let calls = browser.host.take_calls();
+    let quit_calls = calls
+        .iter()
+        .filter(
+            |call| matches!(call, HostCall::AppCommand { command, .. } if command == "std:quit:"),
+        )
+        .count();
+    let settings_calls = calls
+        .iter()
+        .filter(|call| matches!(call, HostCall::Utility(UtilityWindowKind::Settings)))
+        .count();
+    assert_eq!(quit_calls, 0);
+    assert_eq!(settings_calls, 1);
 }
 
 #[gpui::test]
@@ -100,7 +180,7 @@ fn close_tab_dismisses_an_open_command_bar_first(cx: &mut TestAppContext) {
 fn close_tab_in_little_ardia_dismisses_its_bar_before_the_window(cx: &mut TestAppContext) {
     let (host, id, handle) = little(cx);
     open_little_bar(cx, handle);
-    cx.simulate_keystrokes(handle.into(), "cmd-w");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-w"));
     cx.run_until_parked();
     assert!(host.store().snapshot().window(id.as_str()).is_some());
     assert!(
@@ -139,7 +219,7 @@ fn dismissing_little_ardias_bar_gives_the_page_the_keyboard(cx: &mut TestAppCont
 #[gpui::test]
 fn find_in_page_opens_a_find_bar_in_little_ardia(cx: &mut TestAppContext) {
     let (host, id, handle) = little(cx);
-    cx.simulate_keystrokes(handle.into(), "cmd-f");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-f"));
     cx.run_until_parked();
     let tab = little_tab(&host, &id);
     let find = |host: &MockUiHost| {
@@ -162,7 +242,7 @@ fn find_in_page_opens_a_find_bar_in_little_ardia(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(!find(&host).open);
     assert!(host.store().snapshot().window(id.as_str()).is_some());
-    cx.simulate_keystrokes(handle.into(), "alt-cmd-f");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("alt-cmd-f"));
     cx.run_until_parked();
     assert!(find(&host).open && find(&host).replace);
 }
@@ -679,18 +759,18 @@ fn little_ardia_reopens_find_with_its_matches(cx: &mut TestAppContext) {
             .find
             .clone()
     };
-    cx.simulate_keystrokes(handle.into(), "cmd-f");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-f"));
     cx.run_until_parked();
     cx.simulate_input(handle.into(), "news");
     cx.run_until_parked();
     assert_eq!(find(&host).count, Some(3));
     cx.simulate_keystrokes(handle.into(), "escape");
     cx.run_until_parked();
-    cx.simulate_keystrokes(handle.into(), "cmd-f");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-f"));
     cx.run_until_parked();
     assert_eq!(find(&host).count, Some(3));
     host.set_live_selection(tab.clone(), "story");
-    cx.simulate_keystrokes(handle.into(), "cmd-e");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-e"));
     cx.run_until_parked();
     assert_eq!(find(&host).query, "story");
 }
@@ -1080,4 +1160,93 @@ fn little_ardia_escape_stays_open_in_window_fullscreen(cx: &mut TestAppContext) 
         host.store().snapshot().window(id.as_str()).is_some(),
         "Escape does not close a window-fullscreen Little Ardia"
     );
+}
+
+#[gpui::test]
+#[cfg(not(target_os = "macos"))]
+fn ctrl_comma_opens_settings_and_ctrl_t_opens_the_command_bar_on_windows_and_linux(
+    cx: &mut TestAppContext,
+) {
+    use crate::host::UtilityWindowKind;
+    use crate::mock::HostCall;
+    let browser = Browser::open(cx);
+    browser.host.take_calls();
+    cx.simulate_keystrokes(browser.handle.into(), "ctrl-,");
+    cx.run_until_parked();
+    let settings_calls = browser
+        .host
+        .take_calls()
+        .into_iter()
+        .filter(|call| matches!(call, HostCall::Utility(UtilityWindowKind::Settings)))
+        .count();
+    assert_eq!(settings_calls, 1, "Ctrl+, opens Settings");
+    assert!(!browser.view(cx, |view| view.panel().is_open()));
+    cx.simulate_keystrokes(browser.handle.into(), "ctrl-t");
+    cx.run_until_parked();
+    assert!(
+        browser.view(cx, |view| view.panel().is_open()),
+        "Ctrl+T opens the command bar for a new tab"
+    );
+}
+
+#[gpui::test]
+#[cfg(not(target_os = "macos"))]
+fn ctrl_n_from_the_command_bar_opens_a_new_window_on_windows_and_linux(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let before = browser.state().window_order.len();
+    cx.simulate_keystrokes(browser.handle.into(), "ctrl-l");
+    cx.run_until_parked();
+    assert!(browser.view(cx, |view| view.panel().is_open()));
+    cx.simulate_keystrokes(browser.handle.into(), "ctrl-n");
+    cx.run_until_parked();
+    assert_eq!(
+        browser.state().window_order.len(),
+        before + 1,
+        "Ctrl+N opens a new window, as in other browsers on Windows and Linux"
+    );
+}
+
+#[gpui::test]
+#[cfg(not(target_os = "macos"))]
+fn the_ctrl_tab_switcher_stays_open_through_shift_and_commits_when_ctrl_goes_up(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("tabSwitcherOrder", "inOrder"),
+            from_sync: false,
+        },
+    );
+    let first = browser.active();
+    for i in 0..3 {
+        browser.new_tab(cx, &format!("https://switch{i}.example/"));
+    }
+    browser.act(cx, Action::ActivateTab { tab: first.clone() });
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_modifiers_change(Modifiers::control());
+    cx.simulate_keystrokes(browser.handle.into(), "ctrl-tab");
+    cx.run_until_parked();
+    let window = browser.window.as_str().to_owned();
+    assert!(crate::sidebar::tab_switcher::is_open(&window));
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_modifiers_change(Modifiers {
+        control: true,
+        shift: true,
+        ..Modifiers::none()
+    });
+    visual.run_until_parked();
+    assert!(
+        crate::sidebar::tab_switcher::is_open(&window),
+        "Shift with Ctrl still held keeps the switcher open"
+    );
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_modifiers_change(Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        !crate::sidebar::tab_switcher::is_open(&window),
+        "releasing Ctrl takes the pick"
+    );
+    assert_ne!(browser.active(), first, "the picked tab is shown");
 }

@@ -76,6 +76,13 @@ pub enum ProfileLane {
     Tile,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupPlace {
+    pub before: Option<TabId>,
+    pub pinned: bool,
+    pub parent: Option<GroupId>,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum Action {
     OpenWindow {
@@ -144,6 +151,9 @@ pub enum Action {
         last_closes_window: bool,
     },
     CloseSyncedTabs {
+        tabs: Vec<TabId>,
+    },
+    CloseTabsClosedElsewhere {
         tabs: Vec<TabId>,
     },
     ForgetTabs {
@@ -353,6 +363,7 @@ pub enum Action {
         group: GroupId,
         profile: ProfileId,
         background: bool,
+        place: Option<GroupPlace>,
     },
     SplitTabs {
         tabs: Vec<TabId>,
@@ -443,6 +454,9 @@ pub enum Action {
     },
     SetSyncMark {
         mark: String,
+    },
+    RememberFolderLooks {
+        looks: Vec<(BookmarkId, FolderLook)>,
     },
     ForgetSyncRetired {
         profiles: Vec<String>,

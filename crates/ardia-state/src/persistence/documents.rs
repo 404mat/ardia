@@ -216,6 +216,7 @@ pub fn load_bookmarks(dir: &DataDir, now: Millis) -> IndexMap<String, BookmarkTr
         return IndexMap::new();
     };
     let pending_map = doc.get("pending").and_then(Value::as_object);
+    let pending_keys = doc.get("pendingKeys").and_then(Value::as_object);
     doc.get("trees")
         .and_then(Value::as_object)
         .into_iter()
@@ -237,7 +238,16 @@ pub fn load_bookmarks(dir: &DataDir, now: Millis) -> IndexMap<String, BookmarkTr
                 .collect();
             (
                 profile.clone(),
-                BookmarkTree::from_nodes_with_pending(profile, nodes, pending, now),
+                BookmarkTree::from_nodes_with_pending(profile, nodes, pending, now)
+                    .with_pending_engine_keys(
+                        pending_keys
+                            .and_then(|map| map.get(profile))
+                            .and_then(Value::as_array)
+                            .into_iter()
+                            .flatten()
+                            .filter_map(Value::as_str)
+                            .map(crate::ids::BookmarkId::new),
+                    ),
             )
         })
         .collect()
@@ -249,6 +259,7 @@ pub fn save_bookmarks<'a>(
 ) -> Result<bool, PersistError> {
     let mut tree_fields: Fields = Fields::new();
     let mut pending_fields: Fields = Fields::new();
+    let mut key_fields: Fields = Fields::new();
     for (k, t) in trees {
         tree_fields.insert(k.clone(), t.to_value());
         if !t.pending_engine().is_empty() {
@@ -256,12 +267,23 @@ pub fn save_bookmarks<'a>(
             ids.sort_unstable();
             pending_fields.insert(k.clone(), serde_json::json!(ids));
         }
+        if !t.pending_engine_keys().is_empty() {
+            let mut ids: Vec<_> = t
+                .pending_engine_keys()
+                .iter()
+                .map(|id| id.as_str())
+                .collect();
+            ids.sort_unstable();
+            key_fields.insert(k.clone(), serde_json::json!(ids));
+        }
     }
-    let body = if pending_fields.is_empty() {
-        serde_json::json!({ "trees": tree_fields })
-    } else {
-        serde_json::json!({ "trees": tree_fields, "pending": pending_fields })
-    };
+    let mut body = serde_json::json!({ "trees": tree_fields });
+    if !pending_fields.is_empty() {
+        body["pending"] = Value::Object(pending_fields);
+    }
+    if !key_fields.is_empty() {
+        body["pendingKeys"] = Value::Object(key_fields);
+    }
     write_versioned(
         dir,
         BOOKMARKS_CACHE,
