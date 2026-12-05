@@ -47,9 +47,11 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
   headless keeps Chromium's throwaway profile. `--dump-dom`, `--print-to-pdf` and `--screenshot` without
   `--headless` still host the GPUI app, so they keep the earlier profile like any other launch. Without that profile,
   Chromium lives in `ardia-gpui/Chromium`.
-- **The documents are imported once** (`crates/ardia-app/src/webui_import.rs`), before the store opens and after the
-  start decides and takes any backup of an earlier GPUI or React Native folder (`hosted_desktop::adopt_before_import`),
-  so a folder only the import filled is never backed up a second time.
+- **The documents are imported once** (`crates/ardia-app/src/webui_import.rs`), before the store opens. The start
+  first finishes or rolls back any interrupted import (`recover_for_start`), then decides and takes any backup of an
+  earlier GPUI or React Native folder, then imports (`hosted_desktop::adopt_before_import`), so the backup sees the
+  folder as it was before any import. A valid `linux-webui-imported.json` counts as adopted (`has_valid_marker`), so
+  a folder only the import filled is never backed up, on that start or a later one.
   - Only listed document names are read (`importable`): the session, the shared documents the GPUI app reads and
     `pins-backup-<ms>[-<n>].json`, never `ardia.lock`, the marker, the journal or `Backups`. The data folder is opened
     once with `O_NOFOLLOW` (`DataFolder::open`); its real path comes from that descriptor and must not overlap

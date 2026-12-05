@@ -2369,39 +2369,70 @@ fn import_folder(_: &DataFolder, _: u128) -> Result<Imported, Failure> {
     Ok(Imported::NothingToImport)
 }
 
-pub fn import_for_start(
+pub fn has_valid_marker(data_dir: &Path) -> bool {
+    let marker = data_dir.join(MARKER_FILE);
+    let Ok(meta) = std::fs::symlink_metadata(&marker) else {
+        return false;
+    };
+    if !meta.file_type().is_file() || meta.len() > crate::adopt::MAX_SMALL_DOC {
+        return false;
+    }
+    std::fs::read(&marker)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice::<serde_json::Value>(&bytes).ok())
+        .is_some_and(|marker| {
+            marker
+                .get("importedAt")
+                .and_then(serde_json::Value::as_u64)
+                .is_some()
+        })
+}
+
+fn count_for_start(config: &crate::cli::LaunchConfig, field: &'static str) {
+    if let Some(pending) = crate::adopt::PendingCounts::for_start(&config.data_dir)
+        && let Err(problem) = pending.record(field)
+    {
+        log::warn!("couldn't keep the {field} count: {problem}");
+    }
+}
+
+fn stranded_start(config: &crate::cli::LaunchConfig, problem: &Failure) -> String {
+    format!(
+        "Ardia didn't start because an import of the earlier Linux app's documents into {} stopped halfway: {problem}",
+        config.data_dir.display()
+    )
+}
+
+pub fn recover_for_start(
     config: &crate::cli::LaunchConfig,
     folder: &DataFolder,
 ) -> Result<(), String> {
-    let counted = |field: &'static str| {
-        if let Some(pending) = crate::adopt::PendingCounts::for_start(&config.data_dir)
-            && let Err(problem) = pending.record(field)
-        {
-            log::warn!("couldn't keep the {field} count: {problem}");
-        }
-    };
-    let stranded = |problem: &Failure| {
-        format!(
-            "Ardia didn't start because an import of the earlier Linux app's documents into {} stopped halfway: {problem}",
-            config.data_dir.display()
-        )
-    };
     match recover_folder(folder) {
-        Ok(Recovered::Nothing) => {}
+        Ok(Recovered::Nothing) => Ok(()),
         Ok(recovered) => {
             log::warn!(
                 "finished an interrupted import of the earlier Linux app's documents: {recovered:?}"
             );
-            counted(RECOVERIES);
+            count_for_start(config, RECOVERIES);
+            Ok(())
         }
         Err(Failure::Untouched(problem)) => {
             log::warn!("couldn't look for an interrupted import: {problem}");
+            Ok(())
         }
         Err(problem) => {
-            counted(IMPORT_FAILURES);
-            return Err(stranded(&problem));
+            count_for_start(config, IMPORT_FAILURES);
+            Err(stranded_start(config, &problem))
         }
     }
+}
+
+pub fn import_for_start(
+    config: &crate::cli::LaunchConfig,
+    folder: &DataFolder,
+) -> Result<(), String> {
+    let counted = |field: &'static str| count_for_start(config, field);
+    let stranded = |problem: &Failure| stranded_start(config, problem);
     let Some(engine_dir) = config.kept_engine_dir.as_deref() else {
         return Ok(());
     };

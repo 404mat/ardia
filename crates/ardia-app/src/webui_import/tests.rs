@@ -2308,3 +2308,46 @@ fn an_entry_at_the_marker_name_that_isnt_a_marker_is_reported_and_left_alone() {
         assert_eq!(snapshot(data.path()), before);
     }
 }
+
+#[test]
+fn a_start_decides_its_backup_only_after_an_interrupted_import_is_put_back() {
+    let (engine, _) = three_documents();
+    let data = fresh_nightly_start();
+    let crashing = |step: usize| -> std::io::Result<()> {
+        if step == ASIDE_MOVES + 1 {
+            panic!("the machine lost power after setting the earlier files aside");
+        }
+        Ok(())
+    };
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        imp::import_with(engine.path(), data.path(), 143, &crashing)
+    }));
+    assert!(crashed.is_err());
+    assert!(data.path().join(JOURNAL_FILE).is_file());
+    assert!(!data.path().join(SESSION).exists());
+    assert_eq!(
+        crate::adopt::decide(data.path(), true),
+        crate::adopt::Prepared::Fresh
+    );
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    assert_eq!(read(data.path(), SESSION), "fresh session");
+    assert!(matches!(
+        crate::adopt::decide(data.path(), true),
+        crate::adopt::Prepared::Needed(_)
+    ));
+}
+
+#[test]
+fn a_committed_import_counts_as_adopted_on_the_next_start() {
+    let (engine, _) = three_documents();
+    let data = tempfile::tempdir().unwrap();
+    assert!(matches!(
+        import(engine.path(), data.path(), 144).unwrap(),
+        Imported::Done { files: 3, .. }
+    ));
+    assert!(has_valid_marker(data.path()));
+    assert_eq!(
+        crate::adopt::decide(data.path(), true),
+        crate::adopt::Prepared::AlreadyAdopted
+    );
+}

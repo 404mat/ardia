@@ -440,7 +440,7 @@ pub fn decide_with(data_dir: &Path, adopts: bool, startup: Startup) -> Prepared 
     if !adopts {
         return Prepared::Scratch;
     }
-    if adopted(data_dir) {
+    if adopted(data_dir) || crate::webui_import::has_valid_marker(data_dir) {
         return Prepared::AlreadyAdopted;
     }
     let unreadable = match holds_a_session(data_dir) {
