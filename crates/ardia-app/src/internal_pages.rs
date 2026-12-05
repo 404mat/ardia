@@ -17,7 +17,7 @@ pub struct EnginePage {
 }
 
 fn is_blank(url: &str) -> bool {
-    url.is_empty() || url == "about:blank" || url.starts_with("chrome://newtab")
+    url == "about:blank" || ardia_state::tabs::is_new_tab_url(url)
 }
 
 impl AppCoordinator {

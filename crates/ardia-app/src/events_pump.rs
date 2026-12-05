@@ -423,6 +423,11 @@ impl AppCoordinator {
             if self.swallowed_by_internal_page(&event) {
                 continue;
             }
+            if let Some(tab) = self.engine_new_tab_of(&event) {
+                self.flush_pages(&mut batch);
+                self.show_engine_new_tab(&tab);
+                continue;
+            }
             if let Some((tab, update)) = self.page_update_for(&event, &batch) {
                 batch.add(tab, update);
                 continue;
@@ -453,6 +458,26 @@ impl AppCoordinator {
 
     pub(crate) fn state_window(&self, window: EngineWindowId) -> Option<WindowId> {
         self.bridge.lock().windows.by_right(&window).cloned()
+    }
+
+    fn engine_new_tab_of(&self, event: &EngineEvent) -> Option<TabId> {
+        match event {
+            EngineEvent::UrlChanged { tab, url } if ardia_state::tabs::is_new_tab_address(url) => {
+                self.state_tab(*tab)
+            }
+            _ => None,
+        }
+    }
+
+    fn show_engine_new_tab(&self, tab: &TabId) {
+        let elsewhere = self
+            .store
+            .snapshot()
+            .tab(tab.as_str())
+            .is_some_and(|listed| !ardia_state::tabs::is_new_tab_url(&listed.url));
+        if elsewhere && !self.shows_new_tab_home(tab) {
+            self.show_internal_page(tab, &ardia_ui::InternalPage::NewTab);
+        }
     }
 
     fn page_update_for(
@@ -2125,19 +2150,24 @@ impl AppCoordinator {
     ) {
         let state_tab = state_tab.clone();
         self.bind_tab(&state_tab, tab, state_window);
+        let new_tab = ardia_state::tabs::is_new_tab_address(&info.url);
         let mut update = PageUpdate {
-            title: (!info.title.is_empty()).then(|| info.title.clone()),
-            loading: Some(info.loading),
+            title: (!info.title.is_empty() && !new_tab).then(|| info.title.clone()),
+            loading: Some(info.loading && !new_tab),
             ..PageUpdate::default()
         };
-        if !info.url.is_empty() {
+        if !info.url.is_empty() && !new_tab {
             update.url = Some(info.url.clone());
         }
         self.dispatch_quietly(Action::UpdatePage {
             tab: state_tab.clone(),
             update,
         });
-        self.arrived_on_first_page(&state_tab, &info.url);
+        if new_tab {
+            self.open_new_tab_home_in(state_window, &state_tab);
+        } else {
+            self.arrived_on_first_page(&state_tab, &info.url);
+        }
         self.replay_unbound_commits(tab);
         self.replay_unbound_plugin_commits(tab);
     }

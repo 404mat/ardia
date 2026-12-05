@@ -309,7 +309,7 @@ impl Tx<'_> {
 
     pub(super) fn remove_empty_split_pane(&mut self, tab: &TabId) -> Result<(), ActionError> {
         let held = self.require_tab(tab)?;
-        let empty = held.url.is_empty() || held.url.starts_with("ardia://newtab");
+        let empty = crate::tabs::is_new_tab_url(&held.url);
         if !empty || self.s.split_of(tab.as_str()).is_none() {
             return Err(ActionError::Invalid(
                 "only an empty split pane closes this way",
