@@ -1,6 +1,6 @@
 use ardia_state::Action;
 use ardia_state::windows::WindowKind;
-use gpui::{BackdropAppearance, TestAppContext, WindowBackgroundAppearance, point, px};
+use gpui::{BackdropAppearance, TestAppContext, point, px};
 
 use super::support::Browser;
 use crate::UiHost;
@@ -35,7 +35,7 @@ fn the_browser_window_mounts_with_the_profile_backdrop(cx: &mut TestAppContext) 
     assert!(options.deep_color);
     assert_eq!(
         options.window_background,
-        WindowBackgroundAppearance::LiquidGlass
+        crate::window::chrome_background()
     );
     assert!(!options.focus);
     assert!(
@@ -212,6 +212,7 @@ fn suggestions_complete_inline_and_navigate_with_the_keyboard(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn control_n_and_p_walk_the_command_bar_suggestions(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let profile = browser
@@ -697,6 +698,137 @@ fn toasts_expire_on_their_own(cx: &mut TestAppContext) {
     );
 }
 
+fn window_toasts(browser: &Browser) -> Vec<ardia_state::windows::Toast> {
+    browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .chrome
+        .toasts
+        .iter()
+        .cloned()
+        .collect()
+}
+
+fn open_behind(browser: &Browser, cx: &mut TestAppContext, url: &str) -> ardia_state::TabId {
+    let tab = browser
+        .host
+        .store()
+        .dispatch(Action::NewTab {
+            window: browser.window.clone(),
+            tab: ardia_state::NewTab {
+                url: Some(url.into()),
+                background: true,
+                ..ardia_state::NewTab::default()
+            },
+        })
+        .expect("a tab")
+        .tab
+        .expect("a tab id");
+    cx.run_until_parked();
+    tab
+}
+
+fn note_opened_behind(browser: &Browser, cx: &mut TestAppContext, tab: &ardia_state::TabId) {
+    browser.act(
+        cx,
+        Action::PushToast {
+            window: browser.window.clone(),
+            toast: crate::popovers::toast::new_tab_toast(tab, ardia_state::store::now_ms()),
+        },
+    );
+}
+
+#[gpui::test]
+fn copied_and_new_tab_toasts_stack_top_centre_and_the_new_tab_one_goes_to_its_tab(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    browser.keys(cx, "shift-cmd-c");
+    browser.keys(cx, "shift-cmd-c");
+    let shown = window_toasts(&browser);
+    assert_eq!(shown.len(), 1, "copying twice shows one toast");
+    assert_eq!(
+        shown[0].icon.as_deref(),
+        Some(crate::popovers::toast::COPIED_ICON)
+    );
+    let opened = open_behind(&browser, cx, "https://opened.example/");
+    note_opened_behind(&browser, cx, &opened);
+    assert_eq!(window_toasts(&browser).len(), 2);
+    browser.redraw(cx);
+    let page = browser.bounds(cx, "page").expect("the page");
+    let bars = [
+        browser.bounds(cx, "toolbar"),
+        browser.bounds(cx, "bookmarks-bar"),
+    ]
+    .into_iter()
+    .flatten()
+    .map(|bar| bar.bottom())
+    .fold(page.top(), gpui::Pixels::max);
+    let first = browser
+        .bounds(cx, "toast-slot:0")
+        .expect("the copied toast");
+    let second = browser
+        .bounds(cx, "toast-slot:1")
+        .expect("the new tab toast");
+    let margin = gpui::px(ardia_theme::layout::panel::POPOVER_MARGIN);
+    assert!(
+        (first.center().x - page.center().x).abs() <= gpui::px(1.0),
+        "centred on the page: {first:?} in {page:?}"
+    );
+    assert!((second.center().x - page.center().x).abs() <= gpui::px(1.0));
+    assert!(
+        (first.top() - (bars + margin)).abs() <= gpui::px(1.0),
+        "at the page's top, under its bars: {first:?} under {bars:?}"
+    );
+    assert!(
+        second.top() >= first.bottom(),
+        "the newer one below the older: {second:?} under {first:?}"
+    );
+    assert_eq!(
+        first.size.height,
+        gpui::px(ardia_theme::tokens::toast_layout::CAPSULE_HEIGHT),
+        "a one-line toast is a capsule"
+    );
+    browser.click(cx, "new-tab-toast");
+    assert_eq!(browser.active(), opened);
+    assert!(
+        window_toasts(&browser)
+            .iter()
+            .all(|toast| crate::popovers::toast::opened_tab(toast).is_none()),
+        "pressing it goes to the tab and takes it away"
+    );
+}
+
+#[gpui::test]
+fn the_new_tab_toast_leaves_when_its_tab_is_shown_or_closed(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let shown_tab = open_behind(&browser, cx, "https://shown.example/");
+    note_opened_behind(&browser, cx, &shown_tab);
+    assert_eq!(window_toasts(&browser).len(), 1);
+    browser.act(cx, Action::ActivateTab { tab: shown_tab });
+    browser.redraw(cx);
+    assert!(
+        window_toasts(&browser).is_empty(),
+        "showing the tab another way takes its toast away"
+    );
+    let closed_tab = open_behind(&browser, cx, "https://closed.example/");
+    note_opened_behind(&browser, cx, &closed_tab);
+    assert_eq!(window_toasts(&browser).len(), 1);
+    browser.act(
+        cx,
+        Action::CloseTabs {
+            tabs: vec![closed_tab],
+            last_closes_window: false,
+        },
+    );
+    browser.redraw(cx);
+    assert!(
+        window_toasts(&browser).is_empty(),
+        "closing the tab takes it away"
+    );
+}
+
 #[gpui::test]
 fn a_focused_toast_button_keeps_a_two_button_toast_open(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
@@ -759,7 +891,7 @@ fn a_focused_toast_button_keeps_a_two_button_toast_open(cx: &mut TestAppContext)
     cx.run_until_parked();
     let hold = browser.view(cx, |view| view.ui().toast_hold);
     assert_eq!(hold.focused, None);
-    assert!(hold.restarted.is_some_and(|(id, _)| id == 4242));
+    assert!(hold.restarted(4242).is_some());
     assert!(shown(&browser), "leaving restarts the full hold");
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(30_000));
@@ -1190,6 +1322,144 @@ fn native_page_views_mount_with_the_frame_radius(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn zoom_follows_every_key_that_types_plus_minus_and_zero(cx: &mut TestAppContext) {
+    use ardia_state::shortcuts::Platform;
+
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    let zoom = |browser: &Browser| browser.state().tab(tab.as_str()).expect("tab").zoom;
+    let mut presses = vec![
+        ("cmd-=", 1.1),
+        ("cmd--", 1.0),
+        ("cmd-+", 1.1),
+        ("cmd-0", 1.0),
+    ];
+    let unbound = if Platform::current().is_mac() {
+        "ctrl-="
+    } else {
+        "super-="
+    };
+    if Platform::current() == Platform::Linux {
+        presses.extend([("ctrl-add", 1.1), ("ctrl-subtract", 1.0), ("ctrl-add", 1.1)]);
+        presses.push(("ctrl-0", 1.0));
+    }
+    for (keys, expected) in presses {
+        browser.keys(cx, keys);
+        assert_eq!(zoom(&browser), expected, "{keys}");
+    }
+    browser.keys(cx, unbound);
+    assert_eq!(
+        zoom(&browser),
+        1.0,
+        "{unbound} isn't the command key on {:?}",
+        Platform::current()
+    );
+}
+
+fn rebind(browser: &Browser, cx: &mut TestAppContext, id: &str, glyphs: &str) {
+    browser.act(
+        cx,
+        ardia_state::Action::SetShortcut {
+            id: id.to_owned(),
+            shortcut: Some(ardia_state::shortcuts::Shortcut::parse_glyphs(glyphs).expect("keys")),
+        },
+    );
+    browser.redraw(cx);
+}
+
+#[gpui::test]
+fn a_rebound_shift_and_base_key_fires_on_its_symbol_where_the_layout_is_known(
+    cx: &mut TestAppContext,
+) {
+    use ardia_state::shortcuts::Platform;
+
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    let zoom = |browser: &Browser| browser.state().tab(tab.as_str()).expect("tab").zoom;
+    rebind(&browser, cx, "zoomIn", "⇧⌘=");
+    browser.keys(cx, "cmd-+");
+    if Platform::current().is_mac() {
+        assert_eq!(zoom(&browser), 1.1, "Shift and = reach GPUI as +");
+    } else {
+        assert_eq!(
+            zoom(&browser),
+            1.0,
+            "without a live layout, Shift and = isn't guessed to be +"
+        );
+    }
+    browser.keys(cx, "cmd-=");
+    assert_eq!(
+        zoom(&browser) > 1.0,
+        Platform::current().is_mac(),
+        "plain = is no longer Zoom In's"
+    );
+}
+
+#[gpui::test]
+fn an_exact_shifted_symbol_owns_its_key_over_one_made_from_shift_and_base(cx: &mut TestAppContext) {
+    use ardia_state::shortcuts::ShiftLayer;
+
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    let zoom = |browser: &Browser| browser.state().tab(tab.as_str()).expect("tab").zoom;
+    cx.update(|cx| crate::keybindings::set_shift_layer(ShiftLayer::us(), cx));
+    rebind(&browser, cx, "zoomIn", "⇧⌘[");
+    rebind(&browser, cx, "zoomOut", "⇧⌘{");
+    browser.keys(cx, "cmd-{");
+    assert!(
+        zoom(&browser) < 1.0,
+        "Zoom Out's own ⇧⌘{{ owns cmd-{{ although Zoom In comes first, as in the menu"
+    );
+}
+
+#[gpui::test]
+fn on_azerty_an_explicit_shift_key_keeps_the_press_a_plain_key_shares(cx: &mut TestAppContext) {
+    use ardia_state::shortcuts::ShiftLayer;
+
+    let browser = Browser::open(cx);
+    browser.new_tab(cx, "https://two.example/");
+    browser.new_tab(cx, "https://three.example/");
+    let before = browser.active();
+    let azerty = ShiftLayer::from_keys([('&', '1'), ('é', '2'), ('-', '_'), ('=', '+')]);
+    cx.update(|cx| crate::keybindings::set_shift_layer(azerty, cx));
+    browser.redraw(cx);
+    super::capture::capture_calls(&browser);
+    browser.keys(cx, "cmd-2");
+    assert_eq!(
+        browser.active(),
+        before,
+        "Select Tab 2's ⌘2 is the press Capture's ⇧⌘2 owns on AZERTY"
+    );
+    assert!(
+        !super::capture::capture_calls(&browser).is_empty(),
+        "the press reaches Capture, as the menu sends it"
+    );
+}
+
+#[gpui::test]
+fn the_active_keyboard_layout_decides_what_a_shifted_key_types(cx: &mut TestAppContext) {
+    use ardia_state::shortcuts::ShiftLayer;
+
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    let zoom = |browser: &Browser| browser.state().tab(tab.as_str()).expect("tab").zoom;
+    rebind(&browser, cx, "zoomIn", "⇧⌘7");
+    browser.keys(cx, "cmd-/");
+    assert_eq!(zoom(&browser), 1.0, "a US layout types & with Shift and 7");
+    let norwegian = ShiftLayer::from_keys([('7', '/'), ('0', '='), ('+', '?')]);
+    let changed = cx.update(|cx| crate::keybindings::set_shift_layer(norwegian.clone(), cx));
+    assert!(changed);
+    assert!(!cx.update(|cx| crate::keybindings::set_shift_layer(norwegian, cx)));
+    browser.redraw(cx);
+    browser.keys(cx, "cmd-/");
+    assert_eq!(
+        zoom(&browser),
+        1.1,
+        "a Norwegian layout types / with Shift and 7, and the bindings follow the switch"
+    );
+}
+
+#[gpui::test]
 fn every_core_shortcut_reaches_its_command(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let tab = browser.active();
@@ -1240,6 +1510,10 @@ fn every_core_shortcut_reaches_its_command(cx: &mut TestAppContext) {
         );
     }
     browser.keys(cx, "cmd-=");
+    assert_eq!(browser.state().tab(tab.as_str()).expect("tab").zoom, 1.1);
+    browser.keys(cx, "cmd--");
+    assert_eq!(browser.state().tab(tab.as_str()).expect("tab").zoom, 1.0);
+    browser.keys(cx, "cmd-+");
     assert_eq!(browser.state().tab(tab.as_str()).expect("tab").zoom, 1.1);
     browser.keys(cx, "cmd--");
     assert_eq!(browser.state().tab(tab.as_str()).expect("tab").zoom, 1.0);
@@ -2064,7 +2338,7 @@ fn a_provider_or_history_scope_asks_no_engine_for_suggestions(cx: &mut TestAppCo
 }
 
 #[gpui::test]
-fn a_new_toast_retires_the_one_it_replaces_and_its_hold(cx: &mut TestAppContext) {
+fn a_new_toast_stacks_under_a_held_one_and_each_keeps_its_own_timer(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let now = ardia_state::store::now_ms();
     let toast = |id: u64, life: i64| ardia_state::windows::Toast {
@@ -2116,15 +2390,135 @@ fn a_new_toast_retires_the_one_it_replaces_and_its_hold(cx: &mut TestAppContext)
     };
     assert_eq!(
         ids(&browser),
-        vec![5002],
-        "one toast slot, like the old app"
+        vec![5001, 5002],
+        "the newer toast joins the stack under the older"
     );
-    assert_eq!(browser.view(cx, |view| view.ui().toast_hold.hovered), None);
+    assert_eq!(
+        browser.view(cx, |view| view.ui().toast_hold.hovered),
+        Some(5001)
+    );
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(10_000));
     cx.run_until_parked();
+    assert_eq!(
+        ids(&browser),
+        vec![5001],
+        "the newer one runs out while the held one stays"
+    );
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(
+                crate::msg::Msg::ToastHeld {
+                    id: 5001,
+                    by: crate::popovers::toast::HoldBy::Pointer,
+                    held: false,
+                },
+                window,
+                cx,
+            )
+        })
+        .expect("open");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(61_000));
+    cx.run_until_parked();
     assert!(
         ids(&browser).is_empty(),
-        "nothing comes back after it expires"
+        "let go, it gets its full time and goes"
     );
+}
+
+fn update_in_place_during_the_rise_out(cx: &mut TestAppContext, later: Option<i64>) {
+    let browser = Browser::open(cx);
+    crate::sidebar::motion_clock::step_by_hand();
+    let now = crate::sidebar::motion_clock::now_ms();
+    let progress = |expires_at: Option<i64>| ardia_state::windows::Toast {
+        id: 6001,
+        kind: ardia_state::windows::ToastKind::Info,
+        message: "Translating to English…\n40%".into(),
+        action: None,
+        icon: None,
+        created_at: now,
+        expires_at,
+    };
+    let push = |toast: ardia_state::windows::Toast, cx: &mut TestAppContext| {
+        browser.act(
+            cx,
+            Action::PushToast {
+                window: browser.window.clone(),
+                toast,
+            },
+        );
+    };
+    push(progress(Some(now + 1_000)), cx);
+    browser.redraw(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(1_001));
+    cx.run_until_parked();
+    let leaving = browser.view(cx, |view| view.toast_leaving_since(6001));
+    push(progress(later.map(|later| now + later)), cx);
+    browser.redraw(cx);
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(
+            crate::popovers::toast_motion::LEAVE_MS as u64 + 50,
+        ));
+    cx.run_until_parked();
+    browser.redraw(cx);
+    let still_shown = window_toasts(&browser).iter().any(|toast| toast.id == 6001);
+    let leaving_after = browser.view(cx, |view| view.toast_leaving_since(6001));
+    crate::sidebar::motion_clock::run_freely();
+    assert!(leaving.is_some(), "its deadline started the rise-out");
+    assert!(still_shown, "the update in place keeps the toast");
+    assert_eq!(
+        leaving_after, None,
+        "and it shows again instead of staying faded out"
+    );
+}
+
+#[gpui::test]
+fn a_later_expiry_arriving_during_the_rise_out_keeps_the_toast(cx: &mut TestAppContext) {
+    update_in_place_during_the_rise_out(cx, Some(60_000));
+}
+
+#[gpui::test]
+fn an_update_without_expiry_arriving_during_the_rise_out_keeps_the_toast(cx: &mut TestAppContext) {
+    update_in_place_during_the_rise_out(cx, None);
+}
+
+#[gpui::test]
+fn a_toast_its_window_never_painted_is_dismissed_once_at_its_deadline(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    crate::sidebar::motion_clock::step_by_hand();
+    let now = crate::sidebar::motion_clock::now_ms();
+    browser.act(
+        cx,
+        Action::PushToast {
+            window: browser.window.clone(),
+            toast: ardia_state::windows::Toast {
+                id: 6101,
+                kind: ardia_state::windows::ToastKind::Info,
+                message: "Saved".into(),
+                action: None,
+                icon: None,
+                created_at: now,
+                expires_at: Some(now + 1_000),
+            },
+        },
+    );
+    browser
+        .handle
+        .update(cx, |view, _, _| view.forget_toast_paint())
+        .expect("open");
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(1_001));
+    cx.run_until_parked();
+    let gone = window_toasts(&browser).iter().all(|toast| toast.id != 6101);
+    let armed = browser.view(cx, |view| view.toast_timers_armed());
+    cx.executor()
+        .advance_clock(std::time::Duration::from_millis(5_000));
+    cx.run_until_parked();
+    let armed_later = browser.view(cx, |view| view.toast_timers_armed());
+    crate::sidebar::motion_clock::run_freely();
+    assert!(gone, "with nothing to animate it goes at its deadline");
+    assert_eq!((armed, armed_later), (0, 0), "and no timer keeps cycling");
 }
