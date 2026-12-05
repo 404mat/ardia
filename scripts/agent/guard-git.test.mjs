@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, copyFileSync, existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, constants, copyFileSync, existsSync, mkdtempSync, mkdirSync, openSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -448,6 +448,56 @@ test("a manifest change among thousands of crate changes still asks for every cr
   assert.match(result.stdout, /touched crates: all/);
   assert.match(readFileSync(markerOf(tree), "utf8"), /^tested all$/m);
   assert.equal(push(tree), "allowed");
+});
+
+test("a test lane stopped mid-selection starts no further selection and leaves none running", () => {
+  const { base, tree } = rustFixture();
+  const lane = join(base, "lane");
+  const bin = join(lane, "bin");
+  mkdirSync(bin, { recursive: true });
+  for (const fifo of ["gap", "next", "never"]) execFileSync("mkfifo", [join(lane, fifo)]);
+  writeFileSync(join(bin, "cargo"), `#!/bin/sh
+case "$*" in
+  *"--skip race_lab::"*)
+    echo $$ >> "$LANE/pids"
+    ps -o ppid= -p "$PPID" | tr -d ' ' > "$LANE/lane"
+    kill -TERM "$(cat "$LANE/main.pid")"
+    read gap < "$LANE/gap" ;;
+  *--bins*)
+    echo $$ >> "$LANE/pids"
+    echo up > "$LANE/next"
+    read never < "$LANE/never" ;;
+esac
+exit 0
+`);
+  writeFileSync(join(bin, "pgrep"), `#!/bin/sh
+echo $$ >> "$LANE/helpers"
+found=$("$REAL_PGREP" "$@")
+if [ "$2" = "$(cat "$LANE/lane" 2>/dev/null)" ]; then echo go > "$LANE/gap"; read up < "$LANE/next"; fi
+[ -z "$found" ] || echo "$found"
+`);
+  chmodSync(join(bin, "cargo"), 0o755);
+  chmodSync(join(bin, "pgrep"), 0o755);
+  const realPgrep = execFileSync("sh", ["-c", "command -v pgrep"], { encoding: "utf8" }).trim();
+  const env = quietEnv({ PATH: `${bin}:${process.env.PATH}`, GPUI_CHECKS_HERE: "1", LANE: lane, REAL_PGREP: realPgrep });
+  const alive = (pid) => {
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch {
+      return false;
+    }
+  };
+  const started = () => (existsSync(join(lane, "pids")) ? readFileSync(join(lane, "pids"), "utf8").split("\n").filter(Boolean).map(Number) : []);
+  try {
+    const result = spawnSync("bash", ["-c", 'echo $$ > "$LANE/main.pid"; exec "$0" --crates ardia-ui test', join(tree, "scripts", "gpui-checks.sh")], { cwd: tree, encoding: "utf8", env, timeout: 60000, killSignal: "SIGKILL" });
+    assert.equal(result.status, 143, result.stderr);
+    assert.deepEqual(started().filter(alive), [], "a selection the lane started while it was being stopped is still running");
+  } finally {
+    const helpers = existsSync(join(lane, "helpers")) ? readFileSync(join(lane, "helpers"), "utf8").split("\n").filter(Boolean).map(Number) : [];
+    for (const pid of [...started(), ...helpers].filter(alive)) process.kill(pid, "SIGKILL");
+    for (const fifo of ["gap", "next", "never"]) closeSync(openSync(join(lane, fifo), constants.O_RDWR | constants.O_NONBLOCK));
+  }
 });
 
 test("a failing run removes the record", () => {
