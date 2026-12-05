@@ -1046,6 +1046,24 @@ fn menu_key(entries: &[MenuEntry], path: &[usize], key: &str) -> MenuKeyOutcome 
     }
 }
 
+fn synced_path(entries: &[MenuEntry], path: &[usize], open: &[SharedString]) -> Vec<usize> {
+    let mut kept = Vec::with_capacity(path.len());
+    for (depth, &index) in path.iter().enumerate() {
+        kept.push(index);
+        if depth + 1 == path.len() {
+            break;
+        }
+        let opened = match entries_at(entries, &path[..depth]).get(index) {
+            Some(MenuEntry::Submenu(sub)) => open.get(depth) == Some(&sub.key),
+            _ => false,
+        };
+        if !opened {
+            break;
+        }
+    }
+    kept
+}
+
 fn open_keys(entries: &[MenuEntry], path: &[usize]) -> Vec<SharedString> {
     let mut keys = Vec::new();
     for depth in 0..path.len().saturating_sub(1) {
@@ -1120,7 +1138,10 @@ impl RenderOnce for MenuList {
         }
         let (focus, highlight) = {
             let keys = keys.read(cx);
-            (keys.focus.clone(), keys.path.clone())
+            (
+                keys.focus.clone(),
+                synced_path(&self.entries, &keys.path, &path),
+            )
         };
         let on_key = {
             let entries = std::rc::Rc::clone(&self.entries);
@@ -1128,7 +1149,7 @@ impl RenderOnce for MenuList {
             let keys = keys.clone();
             let emit = self.emit.clone();
             move |event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
-                let path = keys.read(cx).path.clone();
+                let path = synced_path(&entries, &keys.read(cx).path, &open.read(cx).0);
                 match menu_key(&entries, &path, event.keystroke.key.as_str()) {
                     MenuKeyOutcome::Ignored => {}
                     MenuKeyOutcome::Moved(next) => {
@@ -1501,6 +1522,26 @@ mod key_tests {
         assert_eq!(menu_key(&entries, &[3], "escape"), MenuKeyOutcome::Close);
         assert_eq!(menu_key(&entries, &[], "escape"), MenuKeyOutcome::Close);
         assert_eq!(menu_key(&entries, &[0], "right"), MenuKeyOutcome::Ignored);
+    }
+
+    #[test]
+    fn a_hover_that_closes_a_submenu_takes_the_keyboard_out_of_it_too() {
+        let entries = sample();
+        let help = [SharedString::from("help")];
+        assert_eq!(synced_path(&entries, &[3, 1], &help), vec![3, 1]);
+        assert_eq!(synced_path(&entries, &[3, 1], &[]), vec![3]);
+        assert_eq!(
+            synced_path(&entries, &[3, 1], &[SharedString::from("other")]),
+            vec![3]
+        );
+        assert_eq!(synced_path(&entries, &[0], &[]), vec![0]);
+        assert_eq!(synced_path(&entries, &[], &help), Vec::<usize>::new());
+        let after_hover = synced_path(&entries, &[3, 1], &[]);
+        assert_eq!(
+            menu_key(&entries, &after_hover, "enter"),
+            MenuKeyOutcome::Moved(vec![3, 0]),
+            "Enter reopens the submenu instead of running its hidden row"
+        );
     }
 
     #[test]
