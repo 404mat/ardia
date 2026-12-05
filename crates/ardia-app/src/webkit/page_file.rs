@@ -47,11 +47,12 @@ mod mac {
     use std::cell::RefCell;
     use std::ffi::c_void;
     use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
     use ardia_state::TabId;
     use block2::RcBlock;
-    use objc2::rc::Retained;
+    use objc2::rc::{Retained, autoreleasepool};
     use objc2::runtime::{AnyObject, Sel};
     use objc2::{class, msg_send, sel};
     use objc2_foundation::{NSData, NSError, NSRect, NSString, NSURL};
@@ -250,22 +251,46 @@ mod mac {
         placed
     }
 
+    pub(crate) fn write_file_in_background(
+        bytes: Vec<u8>,
+        target: PathBuf,
+        allow_replace: bool,
+        source: Option<String>,
+        saved: Box<dyn FnOnce(bool) + Send>,
+    ) {
+        let token = crate::counted::token();
+        let finish = Arc::new(Mutex::new(Some(saved)));
+        let worker_finish = Arc::clone(&finish);
+        let started = crate::counted::thread_under("webkit-save-page", token, move || {
+            let ok = autoreleasepool(|_| {
+                let replacing = allow_replace
+                    .then(|| downloads::identity(&target))
+                    .flatten();
+                write_file(&bytes, &target, replacing, source.as_deref())
+            });
+            if let Some(saved) = worker_finish.lock().ok().and_then(|mut slot| slot.take()) {
+                saved(ok);
+            }
+        });
+        if let Err(problem) = started {
+            log::warn!("[webkit] couldn't start save-page worker: {problem}");
+            if let Some(saved) = finish.lock().ok().and_then(|mut slot| slot.take()) {
+                saved(false);
+            }
+        }
+    }
+
     pub fn save(
         tab: &TabId,
         folder: PathBuf,
         name: String,
         bytes: Vec<u8>,
         source: Option<String>,
-        saved: Box<dyn FnOnce(bool)>,
+        saved: Box<dyn FnOnce(bool) + Send>,
     ) {
         if background() {
             log::info!("[webkit] save panel (background mode, not shown): {name}");
-            saved(write_file(
-                &bytes,
-                &folder.join(&name),
-                None,
-                source.as_deref(),
-            ));
+            write_file_in_background(bytes, folder.join(&name), false, source, saved);
             return;
         }
         let window: Option<Retained<AnyObject>> =
@@ -282,11 +307,11 @@ mod mac {
             let _: () = msg_send![&*panel, setNameFieldStringValue: &*NSString::from_str(&name)];
             let _: () = msg_send![&*panel, setCanCreateDirectories: true];
             let keep = panel.clone();
-            let saved = RefCell::new(Some(saved));
+            let pending = RefCell::new(Some((bytes, source, saved)));
             let carried = crate::counted::carried();
             let block = RcBlock::new(move |response: isize| {
                 let _counting = carried.enter();
-                let Some(saved) = saved.borrow_mut().take() else {
+                let Some((bytes, source, saved)) = pending.borrow_mut().take() else {
                     return;
                 };
                 if response != 1 {
@@ -296,10 +321,11 @@ mod mac {
                 let target = url
                     .and_then(|url| url.path())
                     .map(|p| PathBuf::from(p.to_string()));
-                saved(target.is_some_and(|target| {
-                    let replacing = downloads::identity(&target);
-                    write_file(&bytes, &target, replacing, source.as_deref())
-                }));
+                let Some(target) = target else {
+                    saved(false);
+                    return;
+                };
+                write_file_in_background(bytes, target, true, source, saved);
             });
             let _: () = msg_send![
                 &*panel,
@@ -312,6 +338,9 @@ mod mac {
 
 #[cfg(target_os = "macos")]
 pub use mac::{print, print_web, save, show_inspector, web_archive};
+
+#[cfg(all(test, target_os = "macos"))]
+pub(crate) use mac::write_file_in_background;
 
 #[cfg(not(target_os = "macos"))]
 pub fn print(_: &ardia_state::TabId) -> bool {
@@ -335,7 +364,58 @@ pub fn save(
     _: String,
     _: Vec<u8>,
     _: Option<String>,
-    saved: Box<dyn FnOnce(bool)>,
+    saved: Box<dyn FnOnce(bool) + Send>,
 ) {
     saved(false);
+}
+
+#[cfg(all(test, target_os = "macos"))]
+mod tests {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn write_file_in_background_writes_off_caller_thread_and_reports_errors() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let target = dir.path().join("Saved.webarchive");
+        let caller = std::thread::current().id();
+        let (tx, rx) = mpsc::channel();
+        write_file_in_background(
+            b"hello-archive".to_vec(),
+            target.clone(),
+            true,
+            Some("https://example.com/".into()),
+            Box::new(move |ok| {
+                let _ = tx.send((ok, std::thread::current().id()));
+            }),
+        );
+        let (ok, worker) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("background write completed");
+        assert!(ok);
+        assert_ne!(worker, caller);
+        assert_eq!(
+            std::fs::read(&target).expect("written archive"),
+            b"hello-archive"
+        );
+
+        let missing = dir.path().join("no-such-dir").join("Saved.webarchive");
+        let (tx, rx) = mpsc::channel();
+        write_file_in_background(
+            b"hello-archive".to_vec(),
+            missing,
+            true,
+            None,
+            Box::new(move |ok| {
+                let _ = tx.send((ok, std::thread::current().id()));
+            }),
+        );
+        let (ok, worker) = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("background write failure completed");
+        assert!(!ok);
+        assert_ne!(worker, caller);
+    }
 }
