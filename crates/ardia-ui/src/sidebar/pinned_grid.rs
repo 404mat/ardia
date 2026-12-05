@@ -1024,7 +1024,7 @@ pub fn pinned_grid(
     let target = GridTarget {
         window: c.window.id.as_str().to_owned(),
         emit: c.emit.clone(),
-        sidebar: c.layout.sidebar.or(c.layout.peek).map(|r| (r.x, r.w)),
+        sidebar: c.layout.shown_sidebar().map(|r| (r.x, r.w)),
         cells: cells.len(),
         home,
         inner: inner_width,

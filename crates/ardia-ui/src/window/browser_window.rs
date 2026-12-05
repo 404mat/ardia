@@ -4245,7 +4245,7 @@ impl BrowserWindowView {
         self.frame_removed_in_full_screen = removed;
         crate::sidebar::drag::note_sidebar_shown(
             self.window_id.as_str(),
-            layout.sidebar.or(layout.peek).map(|rect| (rect.x, rect.w)),
+            layout.shown_sidebar().map(|rect| (rect.x, rect.w)),
         );
         self.sidebar_field = layout.sidebar_field;
         if layout.layout != EffectiveLayout::TopStrip {
