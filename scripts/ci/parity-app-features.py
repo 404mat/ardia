@@ -170,11 +170,14 @@ def find(name,window=None):
 def act(name,window=None):
  n=find(name,window);ui('act',n['id']);time.sleep(.5)
 
-submissions=[];events=[]
+submissions=[];events=[];geometry=[]
 class Fixture(BaseHTTPRequestHandler):
  def log_message(self,*args):pass
  def do_GET(self):
   path=urlsplit(self.path).path
+  if path=='/geometry':
+   geometry.append({'at':time.time(),**json.loads(parse_qs(urlsplit(self.path).query)['data'][0])});save('fixture-geometry',geometry)
+   self.send_response(204);self.end_headers();return
   if path=='/event':
    events.append({'at':time.time(),**{k:v[0] for k,v in parse_qs(urlsplit(self.path).query).items()}});save('page-events',events)
    self.send_response(204);self.end_headers();return
@@ -183,9 +186,9 @@ class Fixture(BaseHTTPRequestHandler):
   if path=='/forms':body+='''<form method="post" action="/submit"><input name="username" autocomplete="username" placeholder="Synthetic user"><input name="password" type="password" autocomplete="current-password" placeholder="Synthetic password"><button>Sign in</button></form>'''
   elif path in ['/address','/address-xhr']:
    body+='''<form method="post" action="/submit"><input name="name" autocomplete="name" placeholder="Name"><input name="street" autocomplete="street-address" placeholder="Street"><input name="city" autocomplete="address-level2" placeholder="City"><input name="state" autocomplete="address-level1" placeholder="State"><input name="zip" autocomplete="postal-code" placeholder="Postal"><input name="country" autocomplete="country-name" placeholder="Country"><button>Save address</button></form>'''
-   if path=='/address-xhr':body+='''<script>document.querySelector('form').addEventListener('submit',async event=>{event.preventDefault();const form=event.target;fetch('/event?kind=submit&trusted='+event.isTrusted);const response=await fetch('/submit?xhr=1',{method:'POST',body:new URLSearchParams(new FormData(form))});if(response.ok){form.remove();const confirmation=document.createElement('h2');confirmation.textContent='Order placed: thank you';document.body.prepend(confirmation);fetch('/event?kind=confirmed');}});</script>'''
+   if path=='/address-xhr':body+='''<script>document.querySelector('form').addEventListener('submit',async event=>{event.preventDefault();const form=event.target;fetch('/event?kind=submit&trusted='+event.isTrusted);const response=await fetch('/submit?xhr=1',{method:'POST',body:new URLSearchParams(new FormData(form))});if(response.ok){form.remove();const confirmation=document.createElement('h2');confirmation.textContent='Order placed: thank you';document.body.prepend(confirmation);reportGeometry();fetch('/event?kind=confirmed');}});</script>'''
   else:body+='<h2>Order placed: thank you</h2>'
-  body+='''<button id="restored" onclick="this.textContent='Page restored';fetch('/event?kind=restored&trusted='+event.isTrusted)">Restored page</button><script>for(const type of ['click','input','submit'])addEventListener(type,event=>{fetch('/event?kind='+type+'&trusted='+event.isTrusted+'&target='+encodeURIComponent(event.target.name||event.target.textContent.slice(0,40)));});</script></body></html>'''
+  body+='''<button id="restored" onclick="this.textContent='Page restored';fetch('/event?kind=restored&trusted='+event.isTrusted)">Restored page</button><script>for(const type of ['click','input','submit'])addEventListener(type,event=>{fetch('/event?kind='+type+'&trusted='+event.isTrusted+'&target='+encodeURIComponent(event.target.name||event.target.textContent.slice(0,40)));});function reportGeometry(){fetch('/geometry?data='+encodeURIComponent(JSON.stringify({path:location.pathname,viewport:{width:innerWidth,height:innerHeight},refs:[...document.querySelectorAll('input,button,h2')].map((element,index)=>{const rect=element.getBoundingClientRect();return {ref:'f'+index,name:element.placeholder||element.textContent,role:element.tagName==='INPUT'?'textbox':element.tagName==='BUTTON'?'button':'heading',box:[rect.x,rect.y,rect.width,rect.height]};})})));}addEventListener('load',reportGeometry);addEventListener('resize',reportGeometry);addEventListener('focusin',event=>fetch('/event?kind=focus&target='+encodeURIComponent(event.target.placeholder||event.target.textContent)));</script></body></html>'''
   self.send_response(200);self.send_header('Content-Type','text/html');self.end_headers();self.wfile.write(body.encode())
  def do_POST(self):
   fields={k:v[0] for k,v in parse_qs(self.rfile.read(int(self.headers.get('Content-Length',0))).decode(),keep_blank_values=True).items()}
@@ -244,7 +247,7 @@ def type_synthetic(text):
   time.sleep(.006)
  time.sleep(.12)
 
-def page_snapshot():return rpc('tabs.snapshot',{'tab':tab})
+def page_snapshot():return geometry[-1] if geometry else {'refs':[]}
 def click_fixture(name):
  snapshot=page_snapshot();ref=next((item for item in snapshot['refs'] if item.get('name')==name and item.get('box')),None)
  assert ref,'Missing visible fixture '+name
@@ -255,10 +258,7 @@ def click_fixture(name):
  assert .8<sx<2 and .8<sy<2
  physical_click(cx+(x+w/2)*sx,cy+(y+h/2)*sy)
  save('last-fixture-click',{'name':name,'ref':ref,'native':host})
- if ref.get('role')=='textbox':
-  def focused():
-   state=page_snapshot();return any(item.get('ref')==state.get('focused') and item.get('name')==name for item in state['refs'])
-  until(focused,4)
+ if ref.get('role')=='textbox':until(lambda:next((event.get('target')==name for event in reversed(events) if event.get('kind')=='focus'),False),4)
 
 def popup_click(label):
  def target():
@@ -299,7 +299,7 @@ def form_case():
   found='123 Test Street' in json.dumps(store.get('addresses',[])) if address else any(p.get('username')==username for p in store)
   return {'value':store} if found==accept else None
  store=until(observed_store,15)['value'];save('final-store',store)
- time.sleep(.6);snapshot=page_snapshot();save('restored-page',snapshot);file=shot('restored-page');image=Image.open(file).convert('RGB');counts=image.getcolors(image.width*image.height) or [];pixels=sum(n for n,color in counts if color in [(51,102,153),(226,255,226)])
+ until(lambda:geometry and geometry[-1]['path']==(path if xhr else '/saved'),5);time.sleep(.6);snapshot=page_snapshot();save('restored-page',snapshot);file=shot('restored-page');image=Image.open(file).convert('RGB');counts=image.getcolors(image.width*image.height) or [];pixels=sum(n for n,color in counts if color in [(51,102,153),(226,255,226)])
  save('restored-pixels',{'fixturePixels':pixels,'width':image.width,'height':image.height});assert pixels>100
  click_fixture('Restored page');until(lambda:any(e.get('kind')=='restored' and e.get('trusted')=='true' for e in events),5);shot('restored-input-confirmed')
  return {'choice':'Save' if accept else 'No thanks' if address else 'Not Now','nativeInput':True,'validatedSubmission':True,'storeMatched':True,'pageRestored':True,'fixturePixels':pixels}
