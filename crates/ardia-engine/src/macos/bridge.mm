@@ -2637,6 +2637,16 @@ NSDictionary<NSString *, WindowOp> *WindowOps() {
   return ops;
 }
 
+static NSString *CommittedURL(ArdiaCoreTab *tab) {
+  for (NSDictionary *entry in tab.navigationEntries) {
+    if ([entry[@"committed"] boolValue]) {
+      NSString *url = entry[@"url"];
+      return [url isKindOfClass:NSString.class] ? url : @"";
+    }
+  }
+  return @"";
+}
+
 NSDictionary *TabInfo(ArdiaCoreTab *tab) {
   const NSSize preferred = tab.preferredSize;
   return @{
@@ -2658,6 +2668,7 @@ NSDictionary *TabInfo(ArdiaCoreTab *tab) {
     @"temporary" : @(tab.temporary),
     @"faviconUrl" : tab.faviconURL ?: NSNull.null,
     @"themeColor" : tab.themeColor ?: NSNull.null,
+    @"committedUrl" : CommittedURL(tab),
     @"committedOrigin" : tab.committedOrigin ?: NSNull.null,
     @"documentOrigin" : tab.documentOrigin ?: NSNull.null,
     @"committedHttpStatus" : @(tab.committedHTTPStatus),

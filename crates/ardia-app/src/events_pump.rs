@@ -170,6 +170,22 @@ fn is_blank_link(url: &str) -> bool {
     url.is_empty() || url == "about:blank"
 }
 
+fn is_extension_page(url: &str) -> bool {
+    url.get(..19)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("chrome-extension://"))
+}
+
+fn extension_of(url: &str) -> Option<&str> {
+    let rest = url.get(19..).filter(|_| is_extension_page(url))?;
+    let id = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    (!id.is_empty()).then_some(id)
+}
+
+fn same_extension(a: &str, b: &str) -> bool {
+    extension_of(a)
+        .is_some_and(|id| extension_of(b).is_some_and(|other| id.eq_ignore_ascii_case(other)))
+}
+
 fn link_opening_gated(disposition: &str) -> bool {
     !matches!(
         disposition,
@@ -423,6 +439,9 @@ impl AppCoordinator {
             if self.swallowed_by_internal_page(&event) {
                 continue;
             }
+            if self.settled_on_engine_new_tab(&event, &mut batch) {
+                continue;
+            }
             if let Some((tab, update)) = self.page_update_for(&event, &batch) {
                 batch.add(tab, update);
                 continue;
@@ -453,6 +472,152 @@ impl AppCoordinator {
 
     pub(crate) fn state_window(&self, window: EngineWindowId) -> Option<WindowId> {
         self.bridge.lock().windows.by_right(&window).cloned()
+    }
+
+    fn settled_on_engine_new_tab(&self, event: &EngineEvent, batch: &mut PageBatch) -> bool {
+        let Some(engine_tab) = event.tab() else {
+            return false;
+        };
+        let Some(tab) = self.state_tab(engine_tab) else {
+            return false;
+        };
+        let on_new_tab = self.shows_engine_new_tab(&tab);
+        match event {
+            EngineEvent::UrlChanged { url, .. } if ardia_state::tabs::is_new_tab_address(url) => {
+                self.flush_pages(batch);
+                let info = self
+                    .engine()
+                    .and_then(|engine| engine.tab_info(engine_tab).ok())
+                    .unwrap_or_default();
+                self.arrive_on_engine_new_tab(&tab, &info);
+                true
+            }
+            EngineEvent::UrlChanged { .. } if on_new_tab => {
+                if let Some((listed, update)) = self.page_update_for(event, batch) {
+                    batch.add(listed, update);
+                }
+                self.flush_pages(batch);
+                self.bridge.lock().engine_new_tabs.remove(&tab);
+                true
+            }
+            EngineEvent::DocumentCommitted { .. } => {
+                let info = self
+                    .engine()
+                    .and_then(|engine| engine.tab_info(engine_tab).ok())
+                    .unwrap_or_default();
+                if ardia_state::tabs::is_new_tab_address(&info.url) {
+                    self.flush_pages(batch);
+                    self.arrive_on_engine_new_tab(&tab, &info);
+                }
+                false
+            }
+            EngineEvent::ShownTitleChanged { url, .. } => {
+                on_new_tab || ardia_state::tabs::is_new_tab_address(url)
+            }
+            EngineEvent::TitleChanged { .. }
+            | EngineEvent::FaviconChanged { .. }
+            | EngineEvent::ThemeColorChanged { .. }
+            | EngineEvent::LoadingChanged { .. }
+            | EngineEvent::ProgressChanged { .. } => on_new_tab,
+            _ => false,
+        }
+    }
+
+    fn arrive_on_engine_new_tab(&self, tab: &TabId, info: &TabInfo) {
+        let fresh = !self.shows_engine_new_tab(tab)
+            && self
+                .store
+                .snapshot()
+                .tab(tab.as_str())
+                .is_some_and(|listed| ardia_state::tabs::is_new_tab_url(&listed.url));
+        self.land_on_engine_new_tab(tab, info);
+        if fresh {
+            self.open_new_tab_home_in(tab);
+        }
+    }
+
+    fn land_on_engine_new_tab(&self, tab: &TabId, info: &TabInfo) {
+        let other_page = self.shows_plugin_page(tab)
+            || self
+                .internal_page_of(tab)
+                .is_some_and(|page| page != ardia_ui::InternalPage::NewTab);
+        if other_page {
+            return;
+        }
+        if is_extension_page(&info.committed_url) {
+            let moved = self
+                .store
+                .snapshot()
+                .tab(tab.as_str())
+                .is_some_and(|listed| listed.url != info.committed_url);
+            {
+                let mut bridge = self.bridge.lock();
+                bridge.engine_new_tabs.remove(tab);
+                if moved {
+                    bridge.icon_urls.remove(tab);
+                    bridge.favicon_pages.remove(tab);
+                    bridge.icon_themes.remove(tab);
+                }
+            }
+            self.dispatch_quietly(Action::UpdatePage {
+                tab: tab.clone(),
+                update: PageUpdate {
+                    url: Some(info.committed_url.clone()),
+                    title: (!info.title.is_empty()).then(|| info.title.clone()),
+                    loading: Some(info.loading),
+                    progress: Some(info.progress as f32),
+                    can_go_back: Some(info.can_go_back),
+                    can_go_forward: Some(info.can_go_forward),
+                    favicon: moved.then_some(None),
+                    icon_theme: moved.then_some(None),
+                    theme_color: moved.then_some(None),
+                    ..PageUpdate::default()
+                },
+            });
+            let own_icon = info
+                .favicon_url
+                .clone()
+                .filter(|icon| same_extension(icon, &info.committed_url));
+            if moved && own_icon.is_some() {
+                self.favicon_for_tab(tab.clone(), own_icon);
+            }
+            return;
+        }
+        let Some(blank) = self
+            .store
+            .snapshot()
+            .tab(tab.as_str())
+            .map(|listed| listed.url.is_empty())
+        else {
+            return;
+        };
+        {
+            let mut bridge = self.bridge.lock();
+            bridge.engine_new_tabs.insert(tab.clone());
+            bridge.icon_urls.remove(tab);
+            bridge.favicon_pages.remove(tab);
+            bridge.icon_themes.remove(tab);
+        }
+        let page = ardia_ui::InternalPage::NewTab;
+        self.dispatch_quietly(Action::UpdatePage {
+            tab: tab.clone(),
+            update: PageUpdate {
+                url: (!blank).then(|| page.url()),
+                title: Some(if blank {
+                    String::new()
+                } else {
+                    page.title().to_owned()
+                }),
+                favicon: Some(None),
+                loading: Some(false),
+                progress: Some(0.0),
+                can_go_back: Some(info.can_go_back),
+                can_go_forward: Some(info.can_go_forward),
+                theme_color: Some(None),
+                icon_theme: Some(None),
+                ..PageUpdate::default()
+            },
+        });
     }
 
     fn page_update_for(
@@ -2155,19 +2320,23 @@ impl AppCoordinator {
     ) {
         let state_tab = state_tab.clone();
         self.bind_tab(&state_tab, tab, state_window);
-        let mut update = PageUpdate {
-            title: (!info.title.is_empty()).then(|| info.title.clone()),
-            loading: Some(info.loading),
-            ..PageUpdate::default()
-        };
-        if !info.url.is_empty() {
-            update.url = Some(info.url.clone());
+        if ardia_state::tabs::is_new_tab_address(&info.url) {
+            self.arrive_on_engine_new_tab(&state_tab, &info);
+        } else {
+            let mut update = PageUpdate {
+                title: (!info.title.is_empty()).then(|| info.title.clone()),
+                loading: Some(info.loading),
+                ..PageUpdate::default()
+            };
+            if !info.url.is_empty() {
+                update.url = Some(info.url.clone());
+            }
+            self.dispatch_quietly(Action::UpdatePage {
+                tab: state_tab.clone(),
+                update,
+            });
+            self.arrived_on_first_page(&state_tab, &info.url);
         }
-        self.dispatch_quietly(Action::UpdatePage {
-            tab: state_tab.clone(),
-            update,
-        });
-        self.arrived_on_first_page(&state_tab, &info.url);
         self.replay_unbound_commits(tab);
         self.replay_unbound_plugin_commits(tab);
     }
@@ -2963,8 +3132,13 @@ impl AppCoordinator {
             if info.discarded {
                 self.mark_slept(&tab);
             }
-            let app_page = self.internal_page_of(&tab).is_some() || self.shows_plugin_page(&tab);
-            if !app_page {
+            let engine_new_tab = ardia_state::tabs::is_new_tab_address(&info.url);
+            let left_new_tab = !engine_new_tab && self.bridge.lock().engine_new_tabs.remove(&tab);
+            let app_page = !left_new_tab
+                && (self.internal_page_of(&tab).is_some() || self.shows_plugin_page(&tab));
+            if engine_new_tab {
+                self.arrive_on_engine_new_tab(&tab, &info);
+            } else if !app_page {
                 self.dispatch_quietly(Action::UpdatePage {
                     tab: tab.clone(),
                     update: PageUpdate {

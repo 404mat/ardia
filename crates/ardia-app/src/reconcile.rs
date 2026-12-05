@@ -2579,6 +2579,9 @@ impl AppCoordinator {
                 }
             }
             let fresh = prev != Some(engine_tab);
+            if fresh {
+                bridge.engine_new_tabs.remove(tab);
+            }
             let replaced = prev.is_some() && fresh;
             let woke = fresh
                 && resuming
@@ -2704,6 +2707,7 @@ impl AppCoordinator {
         let engine_tab = {
             let mut bridge = self.bridge.lock();
             let engine_tab = bridge.tabs.remove_left(tab);
+            bridge.engine_new_tabs.remove(tab);
             bridge.tab_homes.remove(tab);
             bridge.tab_profiles.remove(tab);
             bridge.tab_engine_profiles.remove(tab);
@@ -2915,6 +2919,7 @@ impl crate::coordinator::Bridge {
         self.scrolled_down.retain(|tab| open(tab));
         self.back_to_new_tab.retain(|tab| open(tab));
         self.new_tab_shown.retain(|tab, _| open(tab));
+        self.engine_new_tabs.retain(|tab| open(tab));
         self.replace_notes.retain(|tab, _| open(tab));
         self.action_states.retain(|tab, _| open(tab));
         self.hard_reload_on_bind.retain(|tab| open(tab));
@@ -4587,6 +4592,26 @@ mod tests {
         );
         assert_eq!(engine.unload_idle_profile(work), Ok("released".into()));
         assert!(engine_profile_gone(&engine, work));
+    }
+
+    #[test]
+    fn the_engine_new_tab_mark_ends_with_its_engine_tab() {
+        let world = World::new(1);
+        let tab = world.hidden[0].clone();
+        let engine_tab = world.engine_tab(&tab);
+        let window = world.app.store().snapshot().tabs[&tab].window_id.clone();
+        world.app.bridge.lock().engine_new_tabs.insert(tab.clone());
+        world.app.unbind_tab(&tab);
+        assert!(!world.app.shows_engine_new_tab(&tab), "unbound");
+        world.app.bridge.lock().engine_new_tabs.insert(tab.clone());
+        world.app.bind_tab(&tab, engine_tab, &window);
+        assert!(!world.app.shows_engine_new_tab(&tab), "bound to a new page");
+        world.app.bridge.lock().engine_new_tabs.insert(tab.clone());
+        world.app.bind_tab(&tab, engine_tab, &window);
+        assert!(
+            world.app.shows_engine_new_tab(&tab),
+            "the same page keeps it"
+        );
     }
 
     #[test]

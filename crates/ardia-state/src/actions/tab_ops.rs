@@ -697,8 +697,9 @@ impl Tx<'_> {
     pub(super) fn update_page(
         &mut self,
         id: &TabId,
-        update: PageUpdate,
+        mut update: PageUpdate,
     ) -> Result<(), ActionError> {
+        update.url = update.url.map(crate::tabs::app_new_tab_address);
         let tab = self.require_tab(id)?;
         let filled_blank_little = tab.url.is_empty()
             && update.url.as_deref().is_some_and(|u| !u.is_empty())
