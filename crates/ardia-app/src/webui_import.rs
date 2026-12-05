@@ -481,6 +481,7 @@ mod imp {
     pub const ROLLBACK_TAKING: usize = usize::MAX - 1;
     pub const ASIDE_MADE: usize = usize::MAX - 2;
     pub const ASIDE_RETIRED: usize = usize::MAX - 3;
+    pub const STAGING_REMADE: usize = usize::MAX - 4;
     pub const HOLDING_PREFIX: &str = ".holding-";
     pub const CHECKING_PREFIX: &str = ".checking-";
     const RETIRING_PREFIX: &str = ".retiring-";
@@ -531,6 +532,8 @@ mod imp {
         pub aside_identity: Option<(u64, u64)>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub staging_identity: Option<(u64, u64)>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        pub staging_pending: bool,
         #[serde(default)]
         pub identities: std::collections::BTreeMap<String, (u64, u64)>,
         #[serde(default)]
@@ -1360,12 +1363,17 @@ mod imp {
             }
         }
         if !ours.is_empty() && staging.is_none() {
-            data.mkdir(&journal.staging)
+            journal.staging_identity = None;
+            journal.staging_pending = true;
+            rewrite_journal(data, &journal)
+                .and_then(|()| data.mkdir(&journal.staging))
                 .and_then(|()| data.child(&journal.staging))
                 .and_then(|made| {
                     made.sync()?;
                     data.sync()?;
+                    hook(STAGING_REMADE)?;
                     journal.staging_identity = Some(made.identity()?);
+                    journal.staging_pending = false;
                     rewrite_journal(data, &journal)?;
                     staging = Some(made);
                     Ok(())
@@ -1559,8 +1567,47 @@ mod imp {
         recover_with(data, &|_| Ok(()))
     }
 
+    fn journaled_staging(
+        data: &Dir,
+        journal: &mut Journal,
+        committed: bool,
+    ) -> Result<Option<Dir>, String> {
+        let name = journal.staging.clone();
+        let looked = |problem: std::io::Error| format!("looking at {name}: {problem}");
+        let Some(found) = data.identity_of(&name).map_err(looked)? else {
+            return Ok(None);
+        };
+        let is_dir = data.kind(&name).map_err(looked)? == Some(Kind::Dir);
+        if is_dir && journal.staging_identity == Some(found) {
+            if let Ok(opened) = data.child(&name)
+                && opened.identity().ok() == Some(found)
+            {
+                return Ok(Some(opened));
+            }
+        } else if is_dir
+            && journal.staging_pending
+            && !committed
+            && let Ok(opened) = data.child(&name)
+            && opened.identity().ok() == Some(found)
+            && opened.is_empty().unwrap_or(false)
+            && opened.owned_by_us().unwrap_or(false)
+        {
+            journal.staging_identity = Some(found);
+            journal.staging_pending = false;
+            rewrite_journal(data, journal)
+                .map_err(|problem| format!("rewriting {JOURNAL_FILE}: {problem}"))?;
+            return Ok(Some(opened));
+        }
+        if committed {
+            return Ok(None);
+        }
+        Err(format!(
+            "{name} isn't the staging folder the import made, so it is left alone and the journal stays"
+        ))
+    }
+
     pub fn recover_with(data: &Dir, hook: Hook<'_>) -> Result<Recovered, Failure> {
-        let journal = match journal(data) {
+        let mut journal = match journal(data) {
             Ok(Some(journal)) => journal,
             Ok(None) => return Ok(Recovered::Nothing),
             Err(problem) => {
@@ -1579,7 +1626,7 @@ mod imp {
                 });
             }
         };
-        let staging = match present(data, &journal.staging) {
+        let staging = match journaled_staging(data, &mut journal, committed) {
             Ok(staging) => staging,
             Err(undo) => {
                 return Err(Failure::Stranded {
@@ -1587,21 +1634,6 @@ mod imp {
                     undo,
                 });
             }
-        };
-        let staging = match (staging, journal.staging_identity) {
-            (Some(opened), Some(identity)) if opened.identity().ok() == Some(identity) => {
-                Some(opened)
-            }
-            (Some(_), _) if !committed => {
-                return Err(Failure::Stranded {
-                    problem: std::io::Error::other("an interrupted import was found"),
-                    undo: format!(
-                        "{} isn't the staging folder the import made, so it is left alone and the journal stays",
-                        journal.staging
-                    ),
-                });
-            }
-            _ => None,
         };
         if committed {
             return commit(data, &journal, staging.as_ref())
@@ -1952,6 +1984,7 @@ mod imp {
             backups_identity: None,
             aside_identity: None,
             staging_identity: Some(staging.identity().map_err(untouched)?),
+            staging_pending: false,
             phase: Phase::Staging,
             retiring: None,
             identities: made
