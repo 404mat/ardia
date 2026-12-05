@@ -2143,6 +2143,17 @@ fn staged_files_that_cant_be_cleared_keep_the_journal_for_the_next_start() {
 }
 
 #[test]
+fn a_second_name_for_the_earlier_documents_folder_counts_as_overlapping() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = root.path().join("engine");
+    let documents = documents_of(&engine);
+    std::fs::create_dir_all(&documents).unwrap();
+    let alias = root.path().join("alias");
+    std::os::unix::fs::symlink(&documents, &alias).unwrap();
+    assert!(imp::overlap(&engine, &alias).is_some());
+}
+
+#[test]
 fn folders_that_are_one_folder_by_identity_count_as_overlapping() {
     let root = tempfile::tempdir().unwrap();
     let engine = root.path().join("engine");
