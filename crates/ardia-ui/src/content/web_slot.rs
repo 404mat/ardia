@@ -747,11 +747,11 @@ mod tests {
         );
         send(cx, Msg::CloseOverlays);
         assert!(holes(cx).is_empty(), "a closed menu gives the page back");
-        browser.keys(cx, "cmd-t");
+        browser.keys(cx, "cmd-l");
         let bar = holes(cx);
         assert!(
             !bar.is_empty(),
-            "the command bar leaves no hole in the page"
+            "the command bar over the page leaves no hole in it"
         );
         assert!(
             bar.iter().any(|hole| hole.frame.width >= 300.0),
