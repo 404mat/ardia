@@ -1669,15 +1669,7 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
 }
 
 fn pane_buttons(bar: &Bar, tab: &Tab, right: f32) -> AnyElement {
-    let c = bar.c;
     let row = bar.row;
-    let ink = bar.ink;
-    let vertical = c
-        .state
-        .split_of(tab.id.as_str())
-        .is_some_and(|split| split.orientation == ardia_state::model::Orientation::Vertical);
-    let split_emit = c.emit.clone();
-    let split_tab = tab.id.clone();
     div()
         .id("toolbar-pane-buttons")
         .absolute()
@@ -1685,75 +1677,108 @@ fn pane_buttons(bar: &Bar, tab: &Tab, right: f32) -> AnyElement {
         .top(px(row.center - row.button / 2.0))
         .flex()
         .items_center()
-        .child({
-            let (hover, pressed) = (ink.hover, ink.pressed);
-            div()
-                .id("toolbar-pane-split")
-                .a11y_button("Split View")
-                .flex_none()
-                .size(px(row.button))
-                .rounded(px(row.button_radius))
-                .flex()
-                .items_center()
-                .justify_center()
-                .hover(move |s| s.bg(hover))
-                .active(move |s| s.bg(pressed))
-                .tooltip(crate::primitives::controls::tooltip(
-                    "Split View".into(),
-                    c.p,
-                ))
-                .on_mouse_down(MouseButton::Left, {
-                    let look = crate::content::pane_drag::PaneButtonLook {
-                        size: row.button,
-                        radius: row.button_radius,
-                        glyph: if vertical {
-                            Icon::SplitVertical
-                        } else {
-                            Icon::Split
-                        },
-                        glyph_size: toolbar::GLYPH,
-                        fill: ink.pressed,
-                        ink: ink.icon,
-                    };
-                    let tab = tab.id.clone();
-                    move |event, window, cx| {
-                        cx.stop_propagation();
-                        crate::content::pane_drag::press(
-                            tab.clone(),
-                            look.clone(),
-                            event,
-                            window,
-                            cx,
-                        )
-                    }
-                })
-                .on_click(move |event, window, cx| {
-                    cx.stop_propagation();
-                    if !crate::content::pane_drag::click_allowed(window, cx) {
-                        return;
-                    }
-                    split_emit.send(
-                        Msg::Menu(Some((
-                            crate::msg::MenuTarget::SplitPane(split_tab.clone()),
-                            event.position(),
-                        ))),
-                        window,
-                        cx,
-                    )
-                })
-                .child(icon(
-                    if vertical {
-                        Icon::SplitVertical
-                    } else {
-                        Icon::Split
-                    },
-                    toolbar::GLYPH,
-                    ink.icon,
-                ))
+        .children(pane_controls(
+            bar.c,
+            tab,
+            PaneControlLook {
+                ink: bar.ink,
+                square: row.button,
+                radius: row.button_radius,
+                ids: ["toolbar-pane-split", "toolbar-pane-close"],
+                source: crate::content::pane_drag::PaneDragSource::Toolbar,
+            },
+        ))
+        .into_any_element()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PaneControlLook {
+    pub ink: ToolbarInk,
+    pub square: f32,
+    pub radius: f32,
+    pub ids: [&'static str; 2],
+    pub source: crate::content::pane_drag::PaneDragSource,
+}
+
+pub fn pane_controls(c: &Chrome, tab: &Tab, look: PaneControlLook) -> [AnyElement; 2] {
+    let ink = look.ink;
+    let [split_id, close_id] = look.ids;
+    let source = look.source;
+    let vertical = c
+        .state
+        .split_of(tab.id.as_str())
+        .is_some_and(|split| split.orientation == ardia_state::model::Orientation::Vertical);
+    let glyph = if vertical {
+        Icon::SplitVertical
+    } else {
+        Icon::Split
+    };
+    let split_emit = c.emit.clone();
+    let split_tab = tab.id.clone();
+    let split_selector = tab.id.clone();
+    let close_selector = tab.id.clone();
+    let (hover, pressed) = (ink.hover, ink.pressed);
+    let split = div()
+        .id(split_id)
+        .debug_selector(move || format!("{split_id}:{split_selector}"))
+        .a11y_button("Split View")
+        .flex_none()
+        .size(px(look.square))
+        .rounded(px(look.radius))
+        .flex()
+        .items_center()
+        .justify_center()
+        .hover(move |s| s.bg(hover))
+        .active(move |s| s.bg(pressed))
+        .tooltip(crate::primitives::controls::tooltip(
+            "Split View".into(),
+            c.p,
+        ))
+        .on_mouse_down(MouseButton::Left, {
+            let drag_look = crate::content::pane_drag::PaneButtonLook {
+                size: look.square,
+                radius: look.radius,
+                glyph,
+                glyph_size: toolbar::GLYPH,
+                fill: ink.pressed,
+                ink: ink.icon,
+            };
+            let tab = tab.id.clone();
+            move |event, window, cx| {
+                cx.stop_propagation();
+                crate::content::pane_drag::press_from(
+                    source,
+                    tab.clone(),
+                    drag_look.clone(),
+                    event,
+                    window,
+                    cx,
+                )
+            }
         })
+        .on_click(move |event, window, cx| {
+            cx.stop_propagation();
+            if !crate::content::pane_drag::click_allowed(window, cx) {
+                return;
+            }
+            source.note_use();
+            split_emit.send(
+                Msg::Menu(Some((
+                    crate::msg::MenuTarget::SplitPane(split_tab.clone()),
+                    event.position(),
+                ))),
+                window,
+                cx,
+            )
+        })
+        .child(icon(glyph, toolbar::GLYPH, ink.icon))
+        .into_any_element();
+    let close = div()
+        .flex_none()
+        .debug_selector(move || format!("{close_id}:{close_selector}"))
         .child(
-            IconButton::new("toolbar-pane-close", Icon::XMark, c.p)
-                .square(row.button, row.button_radius)
+            IconButton::new(close_id, Icon::XMark, c.p)
+                .square(look.square, look.radius)
                 .glyph(toolbar::GLYPH)
                 .weight(crate::icon_picker::symbols::SymbolWeight::Medium)
                 .color(ink.icon)
@@ -1761,7 +1786,8 @@ fn pane_buttons(bar: &Bar, tab: &Tab, right: f32) -> AnyElement {
                 .tooltip("Close Pane", c.p)
                 .on_click(c.emit.click(Msg::CloseTab(tab.id.clone()))),
         )
-        .into_any_element()
+        .into_any_element();
+    [split, close]
 }
 
 pub fn lower_pane_bar(state: &ardia_state::BrowserState, window_toolbar: f32, pane_y: f32) -> f32 {

@@ -101,6 +101,7 @@ mod site_engines;
 mod sleeping_titles;
 mod space_colour;
 mod split_cases;
+mod split_pane_handle;
 mod strip_groups;
 mod strip_modes;
 mod strip_reveal;
