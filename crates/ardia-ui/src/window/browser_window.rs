@@ -4124,6 +4124,17 @@ impl BrowserWindowView {
     ) -> impl IntoElement + use<> {
         let now = crate::sidebar::motion_clock::now();
         crate::sidebar::motion_clock::note_still(cx.reduce_motion());
+        if self.ui.menu.is_none()
+            && let Some((menu_focus, back)) =
+                crate::popovers::context_menu::take_focus_back(window.window_handle().window_id())
+            && crate::popovers::context_menu::gives_focus_back(
+                &menu_focus,
+                window.focused(cx).as_ref(),
+            )
+        {
+            let target = back.unwrap_or_else(|| self.focus.clone());
+            window.defer(cx, move |window, cx| window.focus(&target, cx));
+        }
         crate::live::feed::publish_for(&self.host);
         let state = Arc::clone(&self.state);
         let Some(browser) = state.window(self.window_id.as_str()).cloned() else {

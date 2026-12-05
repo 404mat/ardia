@@ -1060,8 +1060,22 @@ fn open_keys(entries: &[MenuEntry], path: &[usize]) -> Vec<SharedString> {
 struct MenuKeys {
     focus: gpui::FocusHandle,
     path: Vec<usize>,
-    restore: Option<gpui::FocusHandle>,
     focused: bool,
+}
+
+type FocusBack = (gpui::FocusHandle, Option<gpui::FocusHandle>);
+
+thread_local! {
+    static FOCUS_BACK: std::cell::RefCell<HashMap<gpui::WindowId, FocusBack>> =
+        std::cell::RefCell::new(HashMap::new());
+}
+
+pub fn take_focus_back(window: gpui::WindowId) -> Option<FocusBack> {
+    FOCUS_BACK.with_borrow_mut(|back| back.remove(&window))
+}
+
+pub fn gives_focus_back(menu: &gpui::FocusHandle, focused: Option<&gpui::FocusHandle>) -> bool {
+    focused.is_none_or(|focused| focused == menu)
 }
 
 #[derive(IntoElement)]
@@ -1089,7 +1103,6 @@ impl RenderOnce for MenuList {
             |_, cx| MenuKeys {
                 focus: cx.focus_handle(),
                 path: Vec::new(),
-                restore: None,
                 focused: false,
             },
         );
@@ -1097,8 +1110,11 @@ impl RenderOnce for MenuList {
             let restore = window.focused(cx);
             let focus = keys.update(cx, |keys, _| {
                 keys.focused = true;
-                keys.restore = restore;
                 keys.focus.clone()
+            });
+            let window_id = window.window_handle().window_id();
+            FOCUS_BACK.with_borrow_mut(|back| {
+                back.insert(window_id, (focus.clone(), restore));
             });
             window.defer(cx, move |window, cx| window.focus(&focus, cx));
         }
@@ -1113,12 +1129,6 @@ impl RenderOnce for MenuList {
             let emit = self.emit.clone();
             move |event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
                 let path = keys.read(cx).path.clone();
-                let restore = keys.read(cx).restore.clone();
-                let give_back = |window: &mut Window, cx: &mut App| {
-                    if let Some(restore) = &restore {
-                        window.focus(restore, cx);
-                    }
-                };
                 match menu_key(&entries, &path, event.keystroke.key.as_str()) {
                     MenuKeyOutcome::Ignored => {}
                     MenuKeyOutcome::Moved(next) => {
@@ -1134,7 +1144,6 @@ impl RenderOnce for MenuList {
                     MenuKeyOutcome::Close => {
                         cx.stop_propagation();
                         emit.send(Msg::Menu(None), window, cx);
-                        give_back(window, cx);
                     }
                     MenuKeyOutcome::Pick(picked) => {
                         cx.stop_propagation();
@@ -1144,7 +1153,6 @@ impl RenderOnce for MenuList {
                         {
                             crate::press_telemetry::note_menu_pick(&item.key);
                             emit.send(Msg::Menu(None), window, cx);
-                            give_back(window, cx);
                             for msg in item.msgs.iter().cloned() {
                                 emit.send(msg, window, cx);
                             }

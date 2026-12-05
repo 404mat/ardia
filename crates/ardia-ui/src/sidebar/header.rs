@@ -112,6 +112,14 @@ pub fn move_window_natively(window: &gpui::Window) {
     hand_window_drag_to_system(window, gpui::Window::start_window_move);
 }
 
+pub fn native_window_drag(this: gpui::Div) -> gpui::Div {
+    this.on_mouse_down(MouseButton::Left, |event, window, _| {
+        if event.click_count < 2 {
+            hand_window_drag_to_system(window, |_| {});
+        }
+    })
+}
+
 pub fn hand_window_drag_to_system(window: &gpui::Window, start: impl FnOnce(&gpui::Window)) {
     if !window.is_fullscreen() {
         ardia_telemetry::counts::count("window_drags_native");
@@ -141,7 +149,11 @@ pub fn frame_drag_strips(
         .into_iter()
         .map(|strip| {
             let id = strip.id;
-            let base = if native { div() } else { window_drag(div()) };
+            let base = if native {
+                native_window_drag(div())
+            } else {
+                window_drag(div())
+            };
             base.id(id)
                 .debug_selector(move || id.into())
                 .window_control_area(gpui::WindowControlArea::Drag)

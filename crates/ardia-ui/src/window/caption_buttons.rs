@@ -180,6 +180,13 @@ pub fn caption_buttons(
         .collect()
 }
 
+pub fn menu_anchor(center: [f32; 2], origin: [f32; 2]) -> gpui::Point<gpui::Pixels> {
+    gpui::point(
+        px(center[0] + origin[0] - BUTTON / 2.0),
+        px(center[1] + origin[1] + BUTTON / 2.0),
+    )
+}
+
 fn menu_control(
     c: &Chrome,
     center: [f32; 2],
@@ -190,10 +197,7 @@ fn menu_control(
     let id: gpui::ElementId = "app-menu-key".into();
     let focus = keyboard_focus(&id, true, window, cx);
     let emit = c.emit.clone();
-    let anchor = gpui::point(
-        gpui::px(center[0] + origin[0] - BUTTON / 2.0),
-        gpui::px(center[1] + origin[1] + BUTTON / 2.0),
-    );
+    let anchor = menu_anchor(center, origin);
     placed(Control::Menu.selector(), center)
         .id(id)
         .track_focus(&focus)
@@ -344,6 +348,59 @@ mod tests {
             "{last:?}"
         );
         assert_eq!(first[1], PEEK_HEIGHT / 2.0);
+    }
+
+    #[test]
+    fn a_keyboard_opened_menu_hangs_under_its_button_at_any_interface_scale() {
+        let before = crate::scale::current();
+        for wanted in [1.0, 1.25, 0.875] {
+            crate::scale::set(wanted);
+            let scale = crate::scale::current();
+            let anchor = menu_anchor([30.0, 20.0], [100.0, 4.0]);
+            assert_eq!(anchor.x, gpui::px((130.0 - BUTTON / 2.0) * scale));
+            assert_eq!(anchor.y, gpui::px((24.0 + BUTTON / 2.0) * scale));
+        }
+        crate::scale::set(before);
+    }
+
+    #[gpui::test]
+    fn closing_the_app_menu_any_way_gives_keyboard_focus_back(cx: &mut gpui::TestAppContext) {
+        use crate::msg::{MenuTarget, Msg};
+        let browser = crate::tests::support::Browser::open(cx);
+        let send = |cx: &mut gpui::TestAppContext, msg: Msg| {
+            browser
+                .handle
+                .update(cx, |view, window, cx| view.handle(msg, window, cx))
+                .expect("the window is open");
+            browser.redraw(cx);
+            cx.run_until_parked();
+        };
+        let root_focused = |cx: &mut gpui::TestAppContext| {
+            browser
+                .handle
+                .update(cx, |view, window, cx| {
+                    window.focused(cx) == Some(view.focus.clone())
+                })
+                .expect("the window is open")
+        };
+        browser
+            .handle
+            .update(cx, |view, window, cx| window.focus(&view.focus, cx))
+            .expect("the window is open");
+        cx.run_until_parked();
+        assert!(root_focused(cx));
+        for close in [Msg::CloseOverlays, Msg::Menu(None)] {
+            send(
+                cx,
+                Msg::Menu(Some((
+                    MenuTarget::App,
+                    gpui::point(gpui::px(40.0), gpui::px(40.0)),
+                ))),
+            );
+            assert!(!root_focused(cx), "the app menu takes keyboard focus");
+            send(cx, close.clone());
+            assert!(root_focused(cx), "focus comes back after {close:?}");
+        }
     }
 
     fn luminance(color: Hsla) -> f32 {
