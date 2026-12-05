@@ -6,6 +6,7 @@ on:
     types: [opened, synchronize, reopened, edited]
     paths: &engine
       - "engine/**"
+      - "crates/ardia-app/assets/capture/target.js"
       - "packages/core-rs/**"
       - "packages/ardiacore/ios/page_script.js"
       - "apps/browser/assets/offline-game/**"
