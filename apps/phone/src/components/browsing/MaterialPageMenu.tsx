@@ -1,6 +1,6 @@
 import { Children, type ReactNode } from "react";
 import { ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { Pressable } from "react-native-gesture-handler";
+import { GesturePressable as Pressable } from "../ui/GesturePressable";
 import Animated, { FadeIn, FadeOut } from "react-native-reanimated";
 import { withAlpha } from "../../lib/color";
 import { copy } from "../../lib/platformCopy";

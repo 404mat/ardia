@@ -34,7 +34,7 @@ internal object PageShortcuts {
     private const val ADAPTIVE_SIDE = 216
     private const val GLYPH_SIDE = 96
     private const val SHARP_GLYPH_SIDE = 48
-    private const val FETCH_DEADLINE_MILLIS = 2_000
+    private const val FETCH_DEADLINE_MILLIS = 2_000L
     private const val DOCUMENT_DEADLINE_MILLIS = 2_000L
     private const val READ_TITLE = "(function (title) { var kept = ''; if (typeof title === 'string') for (var at = 0; at < title.length && at < 512; at++) kept += title[at]; return kept; })(document.title)"
     private const val LONGEST_ANSWER = 4_096
@@ -108,7 +108,7 @@ internal object PageShortcuts {
     private suspend fun fetched(iconUrl: String): Bitmap? {
         if (!BrowserUrl.isWeb(iconUrl)) return null
         val fetch = fetches.async { fetcher.fetch(iconUrl)?.let { FaviconPixels.decode(it, GLYPH_SIDE) } }
-        return withTimeoutOrNull(FETCH_DEADLINE_MILLIS.toLong()) { fetch.await() }
+        return withTimeoutOrNull(FETCH_DEADLINE_MILLIS) { fetch.await() }
     }
 
     private fun adaptive(glyph: Bitmap): IconCompat? {
