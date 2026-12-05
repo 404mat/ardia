@@ -12,7 +12,7 @@ use gpui::{
 };
 
 use crate::content::toolbar::is_new_tab_page;
-use crate::content::web_slot::{SlotCorners, web_slot};
+use crate::content::web_slot::{PageSlots, SlotCorners, web_slot};
 use crate::host::UiHost;
 use crate::keybindings::{Dismiss, RunCommand, RunReservedCommand};
 use crate::look::{Look, ui_font};
@@ -54,7 +54,7 @@ pub struct LittleArdiaWindowView {
     focus: FocusHandle,
     rename: Entity<TextInput>,
     natives: NativeViews,
-    backdrop: BackdropDriver,
+    pub(crate) backdrop: BackdropDriver,
     removed: bool,
     gpui_window: gpui::WindowId,
     last_bar: Option<CommandBarState>,
@@ -68,6 +68,7 @@ pub struct LittleArdiaWindowView {
     menu: Option<(crate::msg::MenuTarget, gpui::Point<gpui::Pixels>)>,
     toast_timers: crate::popovers::toast::ToastTimers,
     toast_hold: crate::popovers::toast::ToastHold,
+    toast_stack: crate::popovers::toast::ToastStack,
     _store: StoreLink,
     _page_swipes: crate::host_data::HostLink,
     full_screen_counts: crate::window::page_full_screen::EntryCounts,
@@ -159,6 +160,7 @@ impl LittleArdiaWindowView {
             menu: None,
             toast_timers: Default::default(),
             toast_hold: Default::default(),
+            toast_stack: crate::popovers::toast::ToastStack::default(),
             _store: store,
             _page_swipes: page_swipes,
             full_screen_counts: Default::default(),
@@ -812,12 +814,7 @@ impl LittleArdiaWindowView {
         {
             self.host.dispatch(Action::PushToast {
                 window: self.window_id.clone(),
-                toast: crate::popovers::toast::toast(
-                    message,
-                    ardia_state::windows::ToastKind::Info,
-                    None,
-                    ardia_state::store::now_ms(),
-                ),
+                toast: crate::popovers::toast::copied(message, ardia_state::store::now_ms()),
             });
         }
     }
@@ -1076,6 +1073,20 @@ impl LittleArdiaWindowView {
         if self.history_swipe.animating(now) {
             window.request_animation_frame();
         }
+        let still = cx.reduce_motion() || crate::sidebar::motion_clock::still();
+        let shown_toasts: Vec<&ardia_state::windows::Toast> =
+            crate::popovers::toast::shown_toasts(&state, &browser).collect();
+        let toast_ids: Vec<u64> = shown_toasts.iter().map(|toast| toast.id).collect();
+        let toasts_sliding = self.toast_stack.sync(&toast_ids, still, now);
+        let toasts_now = crate::sidebar::motion_clock::now_ms();
+        self.toast_stack
+            .note_painted(&shown_toasts, toasts_now, still);
+        if self
+            .toast_stack
+            .moving(&shown_toasts, toasts_now, still, toasts_sliding)
+        {
+            window.request_animation_frame();
+        }
         let history_back_closes = crate::window::swipe_overlay::back_closes(
             &state,
             self.host.as_ref(),
@@ -1231,6 +1242,7 @@ impl LittleArdiaWindowView {
                 panel_open: self.panel.is_open(),
             },
         );
+        let page_slots = PageSlots::collect(&self.host, &self.window_id, window, cx);
         let content = match &active {
             Some(tab) => web_slot(
                 &chrome,
@@ -1242,6 +1254,7 @@ impl LittleArdiaWindowView {
                     top: card_top_radius,
                     bottom: card_bottom_radius,
                 },
+                page_slots.as_ref(),
             ),
             None => div().into_any_element(),
         };
@@ -1256,6 +1269,7 @@ impl LittleArdiaWindowView {
         let toast_layer = crate::popovers::toast::toasts(
             &chrome,
             crate::window::layout::Rect::new(card.x, card.y, card.w, card.h),
+            &self.toast_stack,
         );
         let panel_open = self.panel.is_open();
         let panel_layer = crate::omnibox::motion::panel_layer(&chrome, &self.panel, window, cx);
@@ -1263,6 +1277,7 @@ impl LittleArdiaWindowView {
         let page_full = self.state.fullscreen_tab(self.window_id.as_str()).is_some();
         div()
             .id("little-ardia")
+            .children(self.backdrop.fallback(window))
             .key_context(if page_full {
                 "ArdiaWindow LittleArdia PageFullScreen"
             } else {
