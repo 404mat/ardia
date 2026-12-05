@@ -64,8 +64,11 @@ jobs:
           mkdir -m 700 "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
           mkdir -m 700 "$scratch/results"
           sha256sum "$scratch/app/libardia_app_host.so" "${archives[0]}" > "$scratch/results/artifact-sha256.txt"
+          for stock in /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser /opt/google/chrome/chrome; do
+            if [[ -x "$stock" ]]; then "$stock" --version >> "$scratch/results/stock-browser-versions.txt" 2>&1 || true; fi
+          done
           failed=0
-          for phase in address-internals; do
+          for phase in address-xhr address-post; do
             if ! ARDIA_PARITY_PHASE="$phase" dbus-run-session -- bash -ec 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null; exec xvfb-run -a -s "-screen 0 1440x1000x24" timeout 150 node scripts/linux/parity-features.mjs "$1/results/$2"' _ "$scratch" "$phase" >"$scratch/results/$phase-phase.log" 2>&1; then
               failed=1
             fi
