@@ -232,7 +232,7 @@ final class PageLoginSaves {
         origin: offer.origin,
         username: offer.username,
         hasLoginForm: { await PagePasswordFields.hasLoginForm(in: webView) },
-        seal: {
+        seal: { () -> (sealed: String, value: SyncService.LoginSeal)? in
           guard let seal = await PhoneLogins.shared.seal(entry.submission, origin: offer.origin, username: offer.username, session: offer.session) else { return nil }
           entry.submission.wipe()
           return (seal.sealed, seal)
