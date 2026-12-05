@@ -268,7 +268,7 @@ class RangedDownloadTest(Scratch):
 class PublishReuseTest(Scratch):
     DIGEST = "b" * 64
 
-    def run_published_row(self, status, body="", marker=None):
+    def run_published_row(self, status, body="", marker=None, tag_ok=True):
         reply = self.tmp / "reply"
         reply.write_text(f"HTTP/2.0 {status} X\r\nContent-Type: application/json\r\n\r\n{body}")
         (self.tmp / "marker").write_text(json.dumps({"sha256": marker}) if marker else "")
@@ -277,10 +277,11 @@ class PublishReuseTest(Scratch):
               "  *) exit 9 ;;\nesac\n", 0o755)
         source = (CI / "publish.sh").read_text()
         functions = source[source.index("release_json() {"):source.index("mark_published() {")]
-        script = ("set -euo pipefail\nsleep() { :; }\n" + functions +
+        tag_stub = "engine_tag_has_key() { return 0; }\n" if tag_ok else "engine_tag_has_key() { echo 'bad tag' >&2; return 1; }\n"
+        script = ("set -euo pipefail\nsleep() { :; }\n" + tag_stub + functions +
                   "published_row K windows-engine-x64-k a.zip a.zip.sha256 || true\necho fell-through\n")
         env = dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}", gh_repo="o/r", platform="win-x64",
-                   dest=str(self.tmp))
+                   repo=str(self.tmp), dest=str(self.tmp))
         return subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
 
     def asset(self, name, digest=True, size=10, state="uploaded"):
@@ -951,11 +952,51 @@ class EngineTagTest(Scratch):
         self.assertIn('engine_tag_has_key "$root" "$REPO" "$tag" macos "$tree"', mac)
         self.assertLess(mac.index("engine_tag_has_key"), mac.index("gh release upload"))
         ci = (CI / "publish.sh").read_text()
-        self.assertIn('engine_tag_has_key "$repo" "$gh_repo" "$1" win "$2"', ci)
+        self.assertIn('engine_tag_has_key "$repo" "$gh_repo" "$1" "$plat" "$2"', ci)
+        self.assertLess(ci.index('tag_has_key "$tag" "$key"'), ci.index('echo "row-$platform='))
         self.assertEqual(ci.count("gh release create"), ci.count("--target \"$(git -C \"$repo\" rev-parse HEAD)\""))
         linux = (repo / "scripts/linux/publish_engine.py").read_text()
         self.assertIn("'--target', source_commit", linux)
         self.assertLess(linux.index("check_tag(repo, tag, key, source_commit)"), linux.index("gh('release', 'upload'"))
+
+    def test_rerun_publish_refuses_an_existing_release_whose_tag_has_another_key(self):
+        write(self.tmp / "repo/engine/engine-key.sh", '#!/bin/bash\n'
+              'rev=${3:-HEAD}\ngit -C "$(dirname "$0")/.." show "$rev:key.txt"\n', 0o755)
+        source = (CI / "publish.sh").read_text()
+        functions = source[source.index("release_json() {"):source.index("mark_published() {")]
+        key = "b" * 40
+        k = key[:12]
+        digest = "c" * 64
+        cases = (
+            ("mac-x64", "macos", f"ArdiaCore-{k}-mac-x64.tar.xz", f"ArdiaCore-{k}-mac-x64.tar.xz.sha256"),
+            ("linux-arm64", "linux", f"ArdiaCore-{k}-linux-arm64.tar.xz", f"ArdiaCore-{k}-linux-arm64.tar.xz.sha256"),
+        )
+        for platform, expected_plat, asset, companion in cases:
+            names = [asset, companion, f"{asset}.published.json"]
+            release = json.dumps({"prerelease": True, "draft": False, "assets": [{"name": n, "state": "uploaded", "size": 10, "digest": f"sha256:{digest}"} for n in names]})
+            reply = self.tmp / f"reply-{platform}"
+            reply.write_text(f"HTTP/2.0 200 OK\r\nContent-Type: application/json\r\n\r\n{release}")
+            marker = self.tmp / f"marker-{platform}"
+            marker.write_text(json.dumps({"sha256": digest}))
+            for tagged, want_ok in ((self.old, False), (self.new, True)):
+                write(self.tmp / "bin/gh", "#!/bin/bash\n"
+                      f"case \"$1 $2\" in\n  'api -i') cat {reply} ;;\n  'api repos/o/r/commits/refs/tags/engine-{k}') echo {tagged} ;;\n"
+                      f"  'release download') cat {marker} ;;\n  *) exit 9 ;;\nesac\n", 0o755)
+                script = (f'set -euo pipefail\nsleep() {{ :; }}\n. "{self.tmp}/repo/scripts/lib/releases.sh"\n' + functions +
+                          f'published_row "{key}" "engine-{k}" "{asset}" "{companion}" || true\necho fell-through\n')
+                r = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                                   env=dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}",
+                                            repo=str(self.tmp / "repo"), gh_repo="o/r", platform=platform,
+                                            dest=str(self.tmp), **self.GIT_ENV))
+                if want_ok:
+                    self.assertEqual(r.returncode, 0, (platform, r.stderr))
+                    self.assertIn(f"row-{platform}={key}\tengine-{k}\t{digest}", r.stdout)
+                    self.assertNotIn("fell-through", r.stdout)
+                else:
+                    self.assertNotEqual(r.returncode, 0, (platform, r.stdout))
+                    self.assertNotIn(f"row-{platform}=", r.stdout)
+                    self.assertNotIn("fell-through", r.stdout)
+                    self.assertIn(f"whose {expected_plat} engine key isn't {k}: refusing to upload into it", r.stderr)
 
 
 if __name__ == "__main__":

@@ -65,6 +65,7 @@ published_row() {
   local key=$1 tag=$2 asset=$3 release digest name recorded missing=()
   shift 3
   release=$(release_json "$tag") || { [ $? = 1 ] && return 1; exit 1; }
+  tag_has_key "$tag" "$key"
   jq -e '(.prerelease | type) == "boolean" and (.draft | type) == "boolean" and (.assets | type) == "array" and
     all(.assets[]; type == "object" and (.name | type) == "string")' \
     <<<"$release" >/dev/null 2>&1 || { echo "publish: $tag's release can't be read as JSON" >&2; exit 1; }
@@ -90,7 +91,14 @@ published_row() {
 }
 
 tag_has_key() {
-  engine_tag_has_key "$repo" "$gh_repo" "$1" win "$2" || exit 1
+  local plat
+  case "$platform" in
+    mac-*) plat=macos ;;
+    linux-*) plat=linux ;;
+    win-*) plat=win ;;
+    *) echo "publish: unknown platform $platform" >&2; exit 1 ;;
+  esac
+  engine_tag_has_key "$repo" "$gh_repo" "$1" "$plat" "$2" || exit 1
 }
 
 mark_published() {
