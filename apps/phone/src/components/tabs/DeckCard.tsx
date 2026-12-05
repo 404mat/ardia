@@ -3,7 +3,7 @@ import { countRender } from "../../state/app/interactionPerf";
 import { PixelRatio, Platform, StyleSheet, Text, View, type StyleProp, type ViewInstance, type ViewStyle } from "react-native";
 import Animated, { useAnimatedStyle, useDerivedValue, useSharedValue, type SharedValue } from "react-native-reanimated";
 import { isUnseenReceived } from "../../lib/tabFace";
-import { DECK, DECK_HEADER, deckArcHeaderPlacement, deckArcTitleReveal, deckBarBand, deckPileScale, deckFlyLift, deckHeaderIconReveal, deckHeaderReveal, deckLeaveFade, deckStatusStrip, deckHeaderLeading, deckHeaderPlacement, deckLeading, deckSlot, deckVisibleWidth, lerp, titleReveal, type DeckGeometry, type DeckLeaving, type DeckSlots } from "../../lib/deckGeometry";
+import { DECK, DECK_HEADER, deckArcHeaderPlacement, deckArcTitleReveal, deckBarBand, deckCloseReserve, deckCloseReveal, deckPileScale, deckFlyLift, deckHeaderIconReveal, deckHeaderReveal, deckLeaveFade, deckStatusStrip, deckHeaderLeading, deckHeaderPlacement, deckLeading, deckSlot, deckVisibleWidth, lerp, titleReveal, type DeckGeometry, type DeckLeaving, type DeckSlots } from "../../lib/deckGeometry";
 import { pullTuck } from "../../lib/deckPull";
 import { CARD_MOVE_RESPONSE } from "../../lib/sharedMotion";
 import { useHeldPageTone } from "../../state/browse/deckHold";
@@ -310,6 +310,8 @@ export const DeckCard = memo(function DeckCard({ tab, index, geometry: g, motion
     return { transform: [{ translateX: g.cardWidth - available + (wholeHeader || arcHeader ? 0 : deckHeaderLeading(available, tabsLayout.faviconSize, tabsLayout.headerSpacing, titleWidth.value, titleReveal(available))) }] };
   }, [wholeHeader, arcHeader]);
   const titleStyle = useAnimatedStyle(() => ({ opacity: wholeHeader ? 1 : arcHeader ? deckArcTitleReveal(placed.value.place.available, tabsLayout.faviconSize, tabsLayout.headerSpacing) : titleReveal(placed.value.place.available) }), [wholeHeader, arcHeader]);
+  const titleAreaStyle = useAnimatedStyle(() => ({ right: deckCloseReserve(placed.value.place.available) }));
+  const closeStyle = useAnimatedStyle(() => ({ opacity: deckCloseReveal(placed.value.place.available) }));
   const underBars = usePageUnderBars();
   const pageTop = (tab.snapshotFileName ? snapshotPageTop(tab.snapshotFileName) : null) ?? (underBars ? 0 : g.safeTop);
   const faceStyle = useAnimatedStyle(() => ({ transform: [{ translateY: placed.value.expanded ? deckStatusStrip(g, scaleProgress.value, pageTop) : 0 }] }), [g, pageTop]);
@@ -377,21 +379,28 @@ export const DeckCard = memo(function DeckCard({ tab, index, geometry: g, motion
         style={[styles.reach, { width: g.cardWidth, height: g.cardHeight }, overCardLayer, reachStyle]}
       />
       <Animated.View style={[styles.header, { width: g.cardWidth }, overCardLayer, headerStyle]} pointerEvents="none">
-        <FadeView testID="deckHeaderFade" trailing={{ length: DECK_HEADER.trailingFade }} style={StyleSheet.absoluteFill}>
-          <Animated.View style={[styles.headerRow, rowStyle]}>
-            <CardIcon tab={tab} />
-            <Animated.Text
-              testID="deckHeaderTitle"
-              {...tabCardTitleText}
-              onLayout={(event) => {
-                titleWidth.value = event.nativeEvent.layout.width;
-              }}
-              style={[HEADER_TITLE_FONT, styles.title, { color: theme.headerText }, titleStyle]}
-            >
-              {deckHeaderTitle(tab, title)}
-            </Animated.Text>
-          </Animated.View>
-        </FadeView>
+        <Animated.View style={[styles.headerTitleArea, titleAreaStyle]}>
+          <FadeView testID="deckHeaderFade" trailing={{ length: DECK_HEADER.trailingFade }} style={StyleSheet.absoluteFill}>
+            <Animated.View style={[styles.headerRow, rowStyle]}>
+              <CardIcon tab={tab} />
+              <Animated.Text
+                testID="deckHeaderTitle"
+                {...tabCardTitleText}
+                onLayout={(event) => {
+                  titleWidth.value = event.nativeEvent.layout.width;
+                }}
+                style={[HEADER_TITLE_FONT, styles.title, { color: theme.headerText }, titleStyle]}
+              >
+                {deckHeaderTitle(tab, title)}
+              </Animated.Text>
+            </Animated.View>
+          </FadeView>
+        </Animated.View>
+        <Animated.View testID="deckCardClose" style={[styles.closeSlot, closeStyle]}>
+          <View style={[styles.closePlate, { backgroundColor: theme.deckControl }]}>
+            <Symbol name="xmark" size={DECK_CLOSE_GLYPH} color={theme.secondaryLabel} />
+          </View>
+        </Animated.View>
       </Animated.View>
     </>
   );
@@ -570,6 +579,7 @@ export function OpeningCard({ tab, geometry: g, centerX, centerY, growsAtMount =
 const COVER_NEAR_END_PX = 2;
 const HEADER_ROW_ROOM = 2000;
 const HEADER_TITLE_FONT: { fontSize: number; lineHeight: number } = font.footnote;
+const DECK_CLOSE_GLYPH = 10;
 
 export function ReceivedBadge({ cardCorner }: { cardCorner: number }) {
   const theme = useTheme();
@@ -612,7 +622,10 @@ const styles = StyleSheet.create({
   badgeText: { ...font.caption2, fontWeight: "600" },
   reach: { position: "absolute", left: 0, top: 0, transformOrigin: "left top" },
   header: { position: "absolute", left: 0, top: 0, height: tabsLayout.headerHeight, overflow: "hidden" },
+  headerTitleArea: { position: "absolute", left: 0, top: 0, bottom: 0, overflow: "hidden" },
   headerRow: { position: "absolute", left: 0, top: 0, width: HEADER_ROW_ROOM, flexDirection: "row", alignItems: "center", gap: tabsLayout.headerSpacing, height: tabsLayout.headerHeight },
+  closeSlot: { position: "absolute", right: 0, top: (tabsLayout.headerHeight - DECK_HEADER.closeSize) / 2, width: DECK_HEADER.closeSize, height: DECK_HEADER.closeSize, alignItems: "center", justifyContent: "center" },
+  closePlate: { width: DECK_HEADER.closeSize, height: DECK_HEADER.closeSize, borderRadius: DECK_HEADER.closeSize / 2, alignItems: "center", justifyContent: "center" },
   title: { fontWeight: "500" },
   privateIcon: { width: tabsLayout.faviconSize, height: tabsLayout.faviconSize, borderRadius: tabsLayout.faviconRadius, alignItems: "center", justifyContent: "center" },
 });

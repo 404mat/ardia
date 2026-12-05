@@ -210,7 +210,7 @@ fn a_private_window_never_looks_up_hook_providers(cx: &mut TestAppContext) {
         .update(cx, |_, window, _| window.activate_window())
         .expect("open");
     cx.run_until_parked();
-    cx.simulate_keystrokes(handle, "cmd-l");
+    cx.simulate_keystrokes(handle, &crate::tests::support::chord("cmd-l"));
     cx.simulate_input(handle, "abc");
     cx.run_until_parked();
     assert_eq!(host.hook_lookups(), 0);
@@ -244,7 +244,7 @@ fn little_ardia_shows_global_hook_rows(cx: &mut TestAppContext) {
         .update(cx, |_, window, _| window.activate_window())
         .expect("open");
     cx.run_until_parked();
-    cx.simulate_keystrokes(handle.into(), "cmd-l");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-l"));
     cx.run_until_parked();
     cx.simulate_input(handle.into(), "deck");
     cx.run_until_parked();
@@ -284,7 +284,7 @@ fn little_ardia_enter_waits_for_a_keyword_hooks_first_row(cx: &mut TestAppContex
         .update(cx, |_, window, _| window.activate_window())
         .expect("open");
     cx.run_until_parked();
-    cx.simulate_keystrokes(handle.into(), "cmd-l");
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-l"));
     cx.run_until_parked();
     cx.simulate_input(handle.into(), "nt");
     cx.run_until_parked();
