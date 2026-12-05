@@ -42922,7 +42922,7 @@ index f9b97273309b4a344a1312cc22bc3c47bc227783..106a2d7403a788877ed6654f93e22d7d
  pub(crate) use window::*;
  pub(crate) use xim_handler::*;
 diff --git a/third_party/gpui/gpui_linux/src/linux/x11/client.rs b/third_party/gpui/gpui_linux/src/linux/x11/client.rs
-index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..15bcc9436de47877af9ca5eb33e4bef451bfe56d 100644
+index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..e76d4e088b39e6d27362fb5f5cb040395b1e4261 100644
 --- a/third_party/gpui/gpui_linux/src/linux/x11/client.rs
 +++ b/third_party/gpui/gpui_linux/src/linux/x11/client.rs
 @@ -469,11 +469,7 @@ impl X11Connection {
@@ -43071,7 +43071,15 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..15bcc9436de47877af9ca5eb33e4bef4
              }
              Event::KeyPress(event) => {
                  let window = self.get_window(event.event)?;
-@@ -1284,6 +1318,9 @@ impl X11Client {
+@@ -1234,6 +1268,7 @@ impl X11Client {
+             }
+             Event::XinputButtonPress(event) => {
+                 let window = self.get_window(event.event)?;
++                window.note_origin_at_pointer_event(window_origin_at(&event));
+                 let mut state = self.0.borrow_mut();
+ 
+                 let modifiers = modifiers_from_xinput_info(event.mods);
+@@ -1284,6 +1319,9 @@ impl X11Client {
                              click_count: current_count,
                              first_mouse: false,
                          }));
@@ -43081,7 +43089,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..15bcc9436de47877af9ca5eb33e4bef4
                      }
                      Some(ButtonOrScroll::Scroll(direction)) => {
                          drop(state);
-@@ -1303,6 +1340,7 @@ impl X11Client {
+@@ -1303,6 +1341,7 @@ impl X11Client {
                                  position,
                                  scroll_delta,
                                  modifiers,
@@ -43089,7 +43097,23 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..15bcc9436de47877af9ca5eb33e4bef4
                              )));
                          }
                      }
-@@ -1393,6 +1431,7 @@ impl X11Client {
+@@ -1313,6 +1352,7 @@ impl X11Client {
+             }
+             Event::XinputButtonRelease(event) => {
+                 let window = self.get_window(event.event)?;
++                window.note_origin_at_pointer_event(window_origin_at(&event));
+                 let mut state = self.0.borrow_mut();
+                 let modifiers = modifiers_from_xinput_info(event.mods);
+                 state.modifiers = modifiers;
+@@ -1375,6 +1415,7 @@ impl X11Client {
+                 let modifiers = modifiers_from_xinput_info(event.mods);
+                 state.modifiers = modifiers;
+                 drop(state);
++                window.note_origin_at_pointer_event(window_origin_at(&event));
+ 
+                 if event.valuator_mask[0] & 3 != 0 {
+                     window.handle_input(PlatformInput::MouseMove(gpui::MouseMoveEvent {
+@@ -1393,6 +1434,7 @@ impl X11Client {
                              position,
                              scroll_delta,
                              modifiers,
@@ -43097,7 +43121,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..15bcc9436de47877af9ca5eb33e4bef4
                          )));
                      }
                  }
-@@ -1465,6 +1504,7 @@ impl X11Client {
+@@ -1465,6 +1507,7 @@ impl X11Client {
                      delta: 0.0,
                      modifiers,
                      phase: gpui::TouchPhase::Started,
@@ -43105,7 +43129,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..15bcc9436de47877af9ca5eb33e4bef4
                  }));
              }
              Event::XinputGesturePinchUpdate(event) => {
-@@ -1487,6 +1527,7 @@ impl X11Client {
+@@ -1487,6 +1530,7 @@ impl X11Client {
                      delta: zoom_delta,
                      modifiers,
                      phase: gpui::TouchPhase::Moved,
@@ -43113,7 +43137,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..15bcc9436de47877af9ca5eb33e4bef4
                  }));
              }
              Event::XinputGesturePinchEnd(event) => {
-@@ -1505,6 +1546,7 @@ impl X11Client {
+@@ -1505,6 +1549,7 @@ impl X11Client {
                      delta: 0.0,
                      modifiers,
                      phase: gpui::TouchPhase::Ended,
@@ -43121,7 +43145,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..15bcc9436de47877af9ca5eb33e4bef4
                  }));
              }
              _ => {}
-@@ -1614,9 +1656,11 @@ impl X11Client {
+@@ -1614,9 +1659,11 @@ impl X11Client {
          let mut state = self.0.borrow_mut();
          let layout_idx = state.xkb.serialize_layout(STATE_LAYOUT_EFFECTIVE);
          let keymap = state.xkb.get_keymap();
@@ -43136,7 +43160,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..15bcc9436de47877af9ca5eb33e4bef4
              let callback = state
                  .common
                  .borrow_mut()
-@@ -2056,6 +2100,12 @@ impl X11ClientState {
+@@ -2056,6 +2103,12 @@ impl X11ClientState {
          x_window: xproto::Window,
          refresh_rate: Duration,
      ) -> RegistrationToken {
@@ -43149,7 +43173,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..15bcc9436de47877af9ca5eb33e4bef4
          self.loop_handle
              .insert_source(calloop::timer::Timer::immediate(), {
                  let this = self.this.clone();
-@@ -2074,6 +2124,7 @@ impl X11ClientState {
+@@ -2074,6 +2127,7 @@ impl X11ClientState {
                                  force_render: false,
                                  signal_at: PlatformFrameSignal::capture(|| instant),
                                  signal_source: FrameRequestSource::LocalSchedule,
@@ -43157,7 +43181,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..15bcc9436de47877af9ca5eb33e4bef4
                              });
                          }
                          xcb_connection
-@@ -2091,6 +2142,48 @@ impl X11ClientState {
+@@ -2091,6 +2145,48 @@ impl X11ClientState {
              .expect("Failed to initialize window refresh timer")
      }
  
@@ -43206,7 +43230,18 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..15bcc9436de47877af9ca5eb33e4bef4
      fn get_cursor_icon(&mut self, style: CursorStyle) -> Option<xproto::Cursor> {
          if let Some(cursor) = self.cursor_cache.get(&style) {
              return *cursor;
-@@ -2578,6 +2671,7 @@ fn make_scroll_wheel_event(
+@@ -2574,10 +2670,18 @@ fn get_axis_scroll_delta_and_update_state(
+     }
+ }
+ 
++fn window_origin_at(event: &xinput::ButtonPressEvent) -> Point<i32> {
++    Point::new(
++        (event.root_x >> 16) - (event.event_x >> 16),
++        (event.root_y >> 16) - (event.event_y >> 16),
++    )
++}
++
+ fn make_scroll_wheel_event(
      position: Point<Pixels>,
      scroll_delta: Point<f32>,
      modifiers: Modifiers,
@@ -43214,7 +43249,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..15bcc9436de47877af9ca5eb33e4bef4
  ) -> gpui::ScrollEvent {
      // When shift is held down, vertical scrolling turns into horizontal scrolling.
      let delta = if modifiers.shift {
-@@ -2594,6 +2688,8 @@ fn make_scroll_wheel_event(
+@@ -2594,6 +2698,8 @@ fn make_scroll_wheel_event(
          modifiers,
          touch_phase: TouchPhase::default(),
          source: gpui::ScrollSource::Pointer,
@@ -43223,7 +43258,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..15bcc9436de47877af9ca5eb33e4bef4
      }
  }
  
-@@ -2898,10 +2994,86 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
+@@ -2898,10 +3004,86 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
      key_event_state
  }
  
@@ -43942,7 +43977,7 @@ index 0000000000000000000000000000000000000000..3394d0d12fe3da61f3503d56794a065f
 +    }
 +}
 diff --git a/third_party/gpui/gpui_linux/src/linux/x11/window.rs b/third_party/gpui/gpui_linux/src/linux/x11/window.rs
-index fc280b8057d8fff05d43f72daa82f0d549096f89..214f1049d228d050413771c2738e1f238fe43960 100644
+index fc280b8057d8fff05d43f72daa82f0d549096f89..0dc7fcea84c642336c8e4be16282817475d31886 100644
 --- a/third_party/gpui/gpui_linux/src/linux/x11/window.rs
 +++ b/third_party/gpui/gpui_linux/src/linux/x11/window.rs
 @@ -318,6 +318,7 @@ pub(crate) struct X11WindowStatePtr {
@@ -43969,7 +44004,75 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..214f1049d228d050413771c2738e1f23
          };
  
          let state = ptr.state.borrow_mut();
-@@ -1418,6 +1421,43 @@ impl X11WindowStatePtr {
+@@ -1312,7 +1315,41 @@ impl X11WindowStatePtr {
+         bounds.map(|b| b.scale(scale_factor))
+     }
+ 
++    pub fn note_origin_at_pointer_event(&self, origin: Point<i32>) {
++        let moved = {
++            let mut state = self.state.borrow_mut();
++            let scale_factor = state.scale_factor;
++            let origin = origin.map(|f| px(f as f32 / scale_factor));
++            let moved = state.bounds.origin != origin;
++            state.bounds.origin = origin;
++            moved
++        };
++        if !moved {
++            return;
++        }
++        let callback = self.callbacks.borrow_mut().moved.take();
++        if let Some(mut fun) = callback {
++            fun();
++            self.callbacks.borrow_mut().moved = Some(fun);
++        }
++    }
++
+     pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {
++        let root = self.state.borrow().x_root_window;
++        let origin_request = self.xcb.translate_coordinates(self.x_window, root, 0, 0);
++        let gpu_size = query_render_extent(&self.xcb, self.x_window);
++        let origin_on_screen = get_reply(
++            || "X11 TranslateCoordinates to the root window failed.",
++            origin_request,
++        )
++        .and_then(|reply| {
++            anyhow::ensure!(
++                reply.same_screen,
++                "X11 window is not on its root window's screen."
++            );
++            Ok(Point::new(i32::from(reply.dst_x), i32::from(reply.dst_y)))
++        })
++        .log_err();
+         let (is_resize, content_size, scale_factor) = {
+             let mut state = self.state.borrow_mut();
+             let bounds = bounds.map(|f| px(f as f32 / state.scale_factor));
+@@ -1320,15 +1357,18 @@ impl X11WindowStatePtr {
+             let is_resize = bounds.size.width != state.bounds.size.width
+                 || bounds.size.height != state.bounds.size.height;
+ 
+-            // If it's a resize event (only width/height changed), we ignore `bounds.origin`
+-            // because it contains wrong values.
+-            if is_resize {
+-                state.bounds.size = bounds.size;
+-            } else {
+-                state.bounds = bounds;
++            match origin_on_screen {
++                Some(origin) => {
++                    state.bounds = Bounds {
++                        origin: origin.map(|f| px(f as f32 / state.scale_factor)),
++                        size: bounds.size,
++                    };
++                }
++                None if is_resize => state.bounds.size = bounds.size,
++                None => state.bounds = bounds,
+             }
+ 
+-            let gpu_size = query_render_extent(&self.xcb, self.x_window)?;
++            let gpu_size = gpu_size?;
+             if let Some(renderer) = &mut state.renderer {
+                 renderer.update_drawable_size(gpu_size);
+             }
+@@ -1418,6 +1458,43 @@ impl X11WindowStatePtr {
      }
  }
  
@@ -44013,7 +44116,7 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..214f1049d228d050413771c2738e1f23
  impl PlatformWindow for X11Window {
      fn bounds(&self) -> Bounds<Pixels> {
          self.0.state.borrow().bounds
-@@ -1779,38 +1819,33 @@ impl PlatformWindow for X11Window {
+@@ -1779,38 +1856,33 @@ impl PlatformWindow for X11Window {
          self.0.callbacks.borrow_mut().button_layout_changed = Some(callback);
      }
  
@@ -68741,10 +68844,10 @@ index 0b2dde5296d851710eaeb8b9b457606b74b50fb1..3cd522fda458669b821cea087cf6fb7d
  /// It starts windowed in the process's own environment, or headless if that names no allowed
 diff --git a/third_party/gpui/gpui_platform/tests/attached_linux.rs b/third_party/gpui/gpui_platform/tests/attached_linux.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..c2d7298420b2dbaf4f472b35da5e534fec290940
+index 0000000000000000000000000000000000000000..49392301de81d62b755e8599133d7639a0cdf042
 --- /dev/null
 +++ b/third_party/gpui/gpui_platform/tests/attached_linux.rs
-@@ -0,0 +1,885 @@
+@@ -0,0 +1,1222 @@
 +#[cfg(not(target_os = "linux"))]
 +fn main() {}
 +
@@ -69134,6 +69237,21 @@ index 0000000000000000000000000000000000000000..c2d7298420b2dbaf4f472b35da5e534f
 +        let page = create_page(&engine);
 +        page_follows_the_scene_and_takes_routed_input(&host, &platform, &engine, page);
 +        page_survives_its_window(&host, &platform, &engine, page);
++        if window_manager_runs(&engine) {
++            assert!(
++                !required,
++                "the placement checks need an X server without a window manager (run it under xvfb-run)"
++            );
++            eprintln!(
++                "attached_linux: placement checks skipped, a window manager places windows here"
++            );
++        } else {
++            a_window_moved_and_resized_at_once_reports_where_it_is(&host, &platform, &engine);
++            a_framed_window_reports_its_place_on_the_screen(&host, &platform, &engine);
++            a_pointer_move_between_two_window_moves_lands_where_the_pointer_was(
++                &host, &platform, &engine,
++            );
++        }
 +        quit_asks_the_host(&host, &platform);
 +
 +        drop(platform);
@@ -69610,6 +69728,328 @@ index 0000000000000000000000000000000000000000..c2d7298420b2dbaf4f472b35da5e534f
 +            "the page leaves with its window"
 +        );
 +        drop(attachment);
++    }
++
++    fn window_manager_runs(engine: &RustConnection) -> bool {
++        let root = engine.setup().roots[0].root;
++        let check = engine
++            .intern_atom(true, b"_NET_SUPPORTING_WM_CHECK")
++            .unwrap()
++            .reply()
++            .unwrap()
++            .atom;
++        let supporting = |window: xproto::Window| -> Option<xproto::Window> {
++            engine
++                .get_property(false, window, check, xproto::AtomEnum::WINDOW, 0, 1)
++                .ok()?
++                .reply()
++                .ok()?
++                .value32()?
++                .next()
++        };
++        check != x11rb::NONE
++            && supporting(root).is_some_and(|manager| supporting(manager) == Some(manager))
++    }
++
++    fn device_bounds(window: &dyn PlatformWindow) -> [i32; 4] {
++        let bounds = window.bounds();
++        device(
++            [
++                f32::from(bounds.origin.x),
++                f32::from(bounds.origin.y),
++                f32::from(bounds.size.width),
++                f32::from(bounds.size.height),
++            ],
++            window.scale_factor(),
++        )
++    }
++
++    fn place(engine: &RustConnection, window: xproto::Window, [x, y, width, height]: [i32; 4]) {
++        engine
++            .configure_window(
++                window,
++                &xproto::ConfigureWindowAux::new()
++                    .x(x)
++                    .y(y)
++                    .width(width as u32)
++                    .height(height as u32),
++            )
++            .unwrap();
++        engine.sync().unwrap();
++    }
++
++    fn a_window_moved_and_resized_at_once_reports_where_it_is(
++        host: &PollLoop,
++        platform: &Rc<dyn Platform>,
++        engine: &RustConnection,
++    ) {
++        let (window, xid) = open_window(platform, 3);
++        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
++        let tiled = [240, 160, 640, 480];
++        assert_ne!(
++            device_bounds(window.as_ref())[2..],
++            tiled[2..],
++            "the window opens at another size, so its new size shows the placement arrived"
++        );
++        place(engine, xid, tiled);
++        host.pump_until(
++            || device_bounds(window.as_ref())[2..] == tiled[2..],
++            "the tiled size to reach the window",
++        );
++        assert_eq!(
++            device_bounds(window.as_ref()),
++            tiled,
++            "a window moved and resized in one step, as a tiling window manager places it, reports its new place"
++        );
++        drop(window);
++        host.pump_for(Duration::from_millis(20));
++    }
++
++    fn a_pointer_move_between_two_window_moves_lands_where_the_pointer_was(
++        host: &PollLoop,
++        platform: &Rc<dyn Platform>,
++        engine: &RustConnection,
++    ) {
++        let (window, xid) = open_window(platform, 5);
++        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
++        let start = [100, 100, 400, 300];
++        place(engine, xid, start);
++        host.pump_until(
++            || device_bounds(window.as_ref()) == start,
++            "the window to settle where it was placed",
++        );
++        let window: Rc<dyn PlatformWindow> = Rc::from(window);
++        let pointer_on_screen = Rc::new(RefCell::new(Vec::new()));
++        let pressed_on_screen = Rc::new(RefCell::new(Vec::new()));
++        let released_on_screen = Rc::new(RefCell::new(Vec::new()));
++        window.on_input(Box::new({
++            let window = Rc::downgrade(&window);
++            let pointer_on_screen = pointer_on_screen.clone();
++            let pressed_on_screen = pressed_on_screen.clone();
++            let released_on_screen = released_on_screen.clone();
++            move |input| {
++                let (seen, position) = match &input {
++                    PlatformInput::MouseMove(event) => (&pointer_on_screen, event.position),
++                    PlatformInput::MouseDown(event) => (&pressed_on_screen, event.position),
++                    PlatformInput::MouseUp(event) => (&released_on_screen, event.position),
++                    _ => return DispatchEventResult::default(),
++                };
++                if let Some(window) = window.upgrade() {
++                    let origin = window.bounds().origin;
++                    let scale = window.scale_factor();
++                    seen.borrow_mut().push([
++                        ((f32::from(origin.x) + f32::from(position.x)) * scale).round() as i32,
++                        ((f32::from(origin.y) + f32::from(position.y)) * scale).round() as i32,
++                    ]);
++                }
++                DispatchEventResult::default()
++            }
++        }));
++        let screen_root = engine.setup().roots[0].root;
++        engine
++            .xtest_fake_input(
++                xproto::MOTION_NOTIFY_EVENT,
++                0,
++                x11rb::CURRENT_TIME,
++                screen_root,
++                5,
++                5,
++                0,
++            )
++            .unwrap();
++        engine.sync().unwrap();
++        host.pump_for(Duration::from_millis(20));
++        pointer_on_screen.borrow_mut().clear();
++        engine
++            .configure_window(xid, &xproto::ConfigureWindowAux::new().x(200))
++            .unwrap();
++        engine.sync().unwrap();
++        engine
++            .xtest_fake_input(
++                xproto::MOTION_NOTIFY_EVENT,
++                0,
++                x11rb::CURRENT_TIME,
++                screen_root,
++                317,
++                213,
++                0,
++            )
++            .unwrap();
++        engine.sync().unwrap();
++        engine
++            .configure_window(xid, &xproto::ConfigureWindowAux::new().x(420))
++            .unwrap();
++        engine.sync().unwrap();
++        host.pump_until(
++            || !pointer_on_screen.borrow().is_empty(),
++            "the queued pointer move to reach the window",
++        );
++        assert_eq!(
++            pointer_on_screen.borrow()[0],
++            [317, 213],
++            "a pointer move queued between two window moves lands where the pointer was on the screen"
++        );
++        host.pump_until(
++            || device_bounds(window.as_ref()) == [420, 100, 400, 300],
++            "the second move to reach the window",
++        );
++        engine
++            .configure_window(xid, &xproto::ConfigureWindowAux::new().x(150))
++            .unwrap();
++        engine.sync().unwrap();
++        engine
++            .xtest_fake_input(
++                xproto::BUTTON_PRESS_EVENT,
++                1,
++                x11rb::CURRENT_TIME,
++                x11rb::NONE,
++                0,
++                0,
++                0,
++            )
++            .unwrap();
++        engine.sync().unwrap();
++        engine
++            .configure_window(xid, &xproto::ConfigureWindowAux::new().x(380))
++            .unwrap();
++        engine.sync().unwrap();
++        host.pump_until(
++            || !pressed_on_screen.borrow().is_empty(),
++            "the queued press to reach the window",
++        );
++        assert_eq!(
++            pressed_on_screen.borrow()[0],
++            [317, 213],
++            "a press queued between two window moves lands where the pointer was on the screen"
++        );
++        engine
++            .configure_window(xid, &xproto::ConfigureWindowAux::new().x(120))
++            .unwrap();
++        engine.sync().unwrap();
++        engine
++            .xtest_fake_input(
++                xproto::BUTTON_RELEASE_EVENT,
++                1,
++                x11rb::CURRENT_TIME,
++                x11rb::NONE,
++                0,
++                0,
++                0,
++            )
++            .unwrap();
++        engine.sync().unwrap();
++        engine
++            .configure_window(xid, &xproto::ConfigureWindowAux::new().x(400))
++            .unwrap();
++        engine.sync().unwrap();
++        host.pump_until(
++            || !released_on_screen.borrow().is_empty(),
++            "the queued release to reach the window",
++        );
++        assert_eq!(
++            released_on_screen.borrow()[0],
++            [317, 213],
++            "a release queued between two window moves lands where the pointer was on the screen"
++        );
++        drop(window);
++        host.pump_for(Duration::from_millis(20));
++    }
++
++    fn a_framed_window_reports_its_place_on_the_screen(
++        host: &PollLoop,
++        platform: &Rc<dyn Platform>,
++        engine: &RustConnection,
++    ) {
++        let (window, xid) = open_window(platform, 4);
++        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
++        let screen = &engine.setup().roots[0];
++        let frame = engine.generate_id().unwrap();
++        engine
++            .create_window(
++                x11rb::COPY_DEPTH_FROM_PARENT,
++                frame,
++                screen.root,
++                300,
++                200,
++                700,
++                520,
++                0,
++                xproto::WindowClass::INPUT_OUTPUT,
++                x11rb::COPY_FROM_PARENT,
++                &xproto::CreateWindowAux::new(),
++            )
++            .unwrap();
++        engine.map_window(frame).unwrap();
++        engine.reparent_window(xid, frame, 6, 28).unwrap();
++        engine.sync().unwrap();
++        let framed = [6, 28, 680, 480];
++        assert_ne!(
++            device_bounds(window.as_ref())[2..],
++            framed[2..],
++            "the window opens at another size, so its new size shows the placement arrived"
++        );
++        place(engine, xid, framed);
++        host.pump_until(
++            || device_bounds(window.as_ref())[2..] == framed[2..],
++            "the framed size to reach the window",
++        );
++        assert_eq!(
++            device_bounds(window.as_ref()),
++            [306, 228, 680, 480],
++            "a window inside a window manager's frame reports where it is on the screen, not inside the frame"
++        );
++        engine
++            .configure_window(frame, &xproto::ConfigureWindowAux::new().x(420).y(260))
++            .unwrap();
++        let regrown = [6, 28, 700, 500];
++        place(engine, xid, regrown);
++        host.pump_until(
++            || device_bounds(window.as_ref())[2..] == regrown[2..],
++            "the regrown size to reach the window",
++        );
++        assert_eq!(
++            device_bounds(window.as_ref()),
++            [426, 288, 700, 500],
++            "a framed window resized after its frame moved reports the frame's new place"
++        );
++        engine
++            .configure_window(frame, &xproto::ConfigureWindowAux::new().x(520).y(300))
++            .unwrap();
++        let moved_by_the_frame = xproto::ConfigureNotifyEvent {
++            response_type: xproto::CONFIGURE_NOTIFY_EVENT,
++            sequence: 0,
++            event: xid,
++            window: xid,
++            above_sibling: x11rb::NONE,
++            x: 526,
++            y: 328,
++            width: 700,
++            height: 500,
++            border_width: 0,
++            override_redirect: false,
++        };
++        engine
++            .send_event(
++                false,
++                xid,
++                xproto::EventMask::STRUCTURE_NOTIFY,
++                moved_by_the_frame,
++            )
++            .unwrap();
++        engine.sync().unwrap();
++        host.pump_until(
++            || device_bounds(window.as_ref())[..2] == [526, 328],
++            "the frame's move to reach the window",
++        );
++        assert_eq!(
++            device_bounds(window.as_ref()),
++            [526, 328, 700, 500],
++            "a framed window moved with its frame reports the frame's new place"
++        );
++        drop(window);
++        engine.destroy_window(frame).unwrap();
++        engine.sync().unwrap();
++        host.pump_for(Duration::from_millis(20));
 +    }
 +
 +    fn quit_asks_the_host(host: &PollLoop, platform: &Rc<dyn Platform>) {

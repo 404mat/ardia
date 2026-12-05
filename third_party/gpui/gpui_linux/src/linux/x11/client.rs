@@ -1268,6 +1268,7 @@ impl X11Client {
             }
             Event::XinputButtonPress(event) => {
                 let window = self.get_window(event.event)?;
+                window.note_origin_at_pointer_event(window_origin_at(&event));
                 let mut state = self.0.borrow_mut();
 
                 let modifiers = modifiers_from_xinput_info(event.mods);
@@ -1351,6 +1352,7 @@ impl X11Client {
             }
             Event::XinputButtonRelease(event) => {
                 let window = self.get_window(event.event)?;
+                window.note_origin_at_pointer_event(window_origin_at(&event));
                 let mut state = self.0.borrow_mut();
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
@@ -1413,6 +1415,7 @@ impl X11Client {
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
                 drop(state);
+                window.note_origin_at_pointer_event(window_origin_at(&event));
 
                 if event.valuator_mask[0] & 3 != 0 {
                     window.handle_input(PlatformInput::MouseMove(gpui::MouseMoveEvent {
@@ -2665,6 +2668,13 @@ fn get_axis_scroll_delta_and_update_state(
         log::error!("Encountered invalid XInput valuator_mask, scrolling may not work properly.");
         None
     }
+}
+
+fn window_origin_at(event: &xinput::ButtonPressEvent) -> Point<i32> {
+    Point::new(
+        (event.root_x >> 16) - (event.event_x >> 16),
+        (event.root_y >> 16) - (event.event_y >> 16),
+    )
 }
 
 fn make_scroll_wheel_event(
