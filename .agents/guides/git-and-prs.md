@@ -47,7 +47,7 @@
 For every bug fix, answer in the PR description (and ask reviewers the same):
 1. Why did it happen?
 2. Why did no test, check, or review catch it?
-3. Where else does the same kind of bug sit? Search for siblings, reproduce each, fix them, and close the gap that let it through.
+3. Where else does the same kind of bug sit? Search for siblings and reproduce each. Fix a sibling in this PR only when it shares the fixed code path; file every other one as its own issue and PR, so the fix under review stays the size of its bug.
 
 ## Second-Opinion Reviews (Risky Logic Only)
 
@@ -57,3 +57,6 @@ Request a Codex review only for risky logic (races, lifetimes, crashes, security
 - Start every brief with `"Do not load any skills."`, keep command outputs small (log to files, read tails), word terms neutrally around correctness/robustness/input validation, and ask for suspected crash paths as code findings (line + input) rather than crash demonstrations.
 - Give full context every round: what changed, how it was verified, and which earlier findings were fixed or rejected with reasons. Round 1 asks for all findings ranked by severity; later rounds check only fixes.
 - Reproduce each finding before fixing; stop once approved or only nits remain (file nits as follow-up issues). If a design keeps springing new blockers across rounds, replace or simplify the design rather than patching it again.
+- **Cap: 2 rounds.** A 3rd round only for a blocker still open in security, data loss, or concurrency, with a repro; anything left after that goes to the owner, not another round. The same cap and rules apply to CodeRabbit and Greptile threads.
+- **A finding never widens scope.** Accept a finding only when the intended case is wrong or your change broke a caller. Hardening for other paths, platforms, or theoretical states (extra retry budgets, timeouts, caches, mirrored state, journals) is a nit: decline it in one line and file a follow-up issue if it is real. Prefer deleting or narrowing code over adding a lock, cache, retry, or option.
+- **Watch the diff size.** Compare `git diff --shortstat <base>` against the first reviewed diff after every round. Past ~3× its first reviewed size, stop: simplify the design or split the extra work into its own issue before asking for another review. (Dec 2026 audit: 20 of 27 large PRs had grown 3–35× through review rounds, e.g. #6767's 177-line hotkey fix merged at 2,255 lines.)
