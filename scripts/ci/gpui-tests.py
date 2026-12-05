@@ -17,7 +17,7 @@ PORTABLE = {
     "ui": ("ardia-ui",),
 }
 VISUAL = {("ardia-ui", "scale"), ("ardia-ui", "shots"), ("gpui_platform", "attached_macos")}
-MACOS_TARGETS = {("ardia-engine", "auto_pip_hold"), ("ardia-engine", "pip_zoom")}
+MACOS_TARGETS = {("ardia-engine", "auto_pip_hold"), ("ardia-engine", "host_answers"), ("ardia-engine", "pip_zoom")}
 MACOS_CASES = {
     ("ardia-state", "ardia_state"): {
         "downloads::tests::move_to_trash_only_moves_the_row_and_file_the_user_chose",
@@ -56,6 +56,7 @@ MACOS_CASES = {
         "tests::a11y_coverage::old_labels_in_the_sidebar",
         "tests::browser::closing_and_reopening_tabs_from_the_keyboard",
         "tests::browser::command_s_hides_the_sidebar_and_the_edge_peeks_it_back",
+        "tests::browser::control_n_and_p_walk_the_command_bar_suggestions",
         "tests::browser::switching_profiles_repaints_the_backdrop_and_the_tabs",
         "tests::browser::the_rename_field_takes_option_backspace_and_line_deletes",
         "tests::load_and_drag_counts::an_address_opened_in_place_from_the_bar_is_a_bar_load_and_one_in_a_new_tab_is_not",
@@ -68,9 +69,17 @@ MACOS_CASES = {
         "tests::peek_split_find::the_mac_split_shortcut_opens_a_split_from_an_empty_tab",
         "tests::peek_split_find::the_mac_split_shortcuts_open_splits_through_the_keymap",
         "tests::settings_extras::a_ctrl_tab_taken_in_shortcuts_says_so_and_can_be_given_back",
+        "tests::shortcut_rebinds::a_rebound_search_tabs_runs_on_its_new_keys_and_not_its_old_ones",
+        "tests::shortcut_rebinds::cmd_d_duplicates_once_bookmark_lets_it_go",
+        "tests::shortcut_rebinds::cmd_d_still_duplicates_after_reopening_from_saved_settings",
+        "tests::shortcut_rebinds::copy_url_copies_the_peek_from_the_chrome",
+        "tests::shortcut_rebinds::copy_url_copies_the_peek_while_its_page_has_the_keyboard",
+        "tests::switcher_extras::a_picture_retired_after_the_switcher_closes_still_leaves_the_atlas",
+        "tests::switcher_extras::a_replaced_or_closed_cards_picture_leaves_the_atlas",
         "tests::switcher_extras::a_switcher_that_fits_does_not_scroll",
         "tests::switcher_extras::cards_show_page_pictures_and_count_ones_that_come_late",
         "tests::switcher_extras::letting_go_of_the_keys_under_a_menu_commits_when_the_menu_closes",
+        "tests::switcher_extras::only_the_shown_cards_and_a_few_beside_them_ask_for_pictures",
         "tests::switcher_extras::the_arrow_keys_move_the_focus_like_the_old_switcher",
         "tests::switcher_extras::the_close_key_closes_the_focused_row_not_the_active_tab",
         "tests::switcher_extras::the_wheel_scrolls_an_overflowing_row_and_counts_once",
@@ -101,7 +110,7 @@ MACOS_CASES = {
         "tests::windows::the_profile_name_field_shows_and_renames_the_profile",
         "tests::windows::the_profile_name_saves_when_the_field_loses_focus",
         "window::page_overlays::tests::binary_and_latin1_link_files_open_like_the_old_app",
-        "window::tests::browser_windows_draw_in_deep_color_and_settings_windows_do_not",
+        "window::tests::browser_windows_enable_deep_color_only_for_the_new_tab_glow",
     },
 }
 SUMMARY = re.compile(

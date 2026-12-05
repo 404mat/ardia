@@ -22,6 +22,7 @@ const CLIENT_ID: Option<&str> = option_env!("ARDIA_GOOGLE_DRIVE_MAC_CLIENT_ID");
 const CLIENT_SECRET: Option<&str> = option_env!("ARDIA_GOOGLE_DRIVE_MAC_CLIENT_SECRET");
 const ACCESS_TIMEOUT: Duration = Duration::from_secs(12);
 const AUTH_TIMEOUT: Duration = Duration::from_secs(180);
+const REDIRECT_IO_TIMEOUT: Duration = Duration::from_millis(350);
 
 pub(in crate::sync_engine) fn configured() -> bool {
     ardia_ui::sync_api::google_drive_offered()
@@ -395,6 +396,41 @@ fn callback_rejects_wrong_state_and_accepts_the_browser_redirect() {
     browser.join().unwrap();
 }
 
+#[cfg(test)]
+#[test]
+fn a_redirect_accepted_from_the_polling_listener_reads_in_blocking_mode() {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let _browser = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error)
+                if error.kind() == std::io::ErrorKind::WouldBlock && Instant::now() < deadline =>
+            {
+                std::thread::yield_now();
+            }
+            Err(error) => panic!("the browser connection never arrived: {error}"),
+        }
+    };
+    stream.set_nonblocking(true).unwrap();
+    ready_for_redirect(&stream).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::fd::AsRawFd;
+        let flags = unsafe { libc::fcntl(stream.as_raw_fd(), libc::F_GETFL) };
+        assert!(flags >= 0);
+        assert_eq!(flags & libc::O_NONBLOCK, 0);
+    }
+    #[cfg(not(unix))]
+    {
+        use std::io::Read;
+        let error = (&stream).read(&mut [0]).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    }
+}
+
 fn read_account(at: Instant, token: &str) -> Result<String, Problem> {
     let bearer = format!("Bearer {token}");
     let response = http(
@@ -452,8 +488,9 @@ fn receive(
             }
             Err(_) => return Err("Google Drive sign-in couldn’t receive a response.".into()),
         };
-        let _ = stream.set_read_timeout(Some(Duration::from_millis(350)));
-        let _ = stream.set_write_timeout(Some(Duration::from_millis(350)));
+        if ready_for_redirect(&stream).is_err() {
+            continue;
+        }
         if let Some(result) = callback(&mut stream, port, state) {
             let message = if result.is_ok() {
                 "Return to Ardia to finish Google Drive setup."
@@ -472,6 +509,12 @@ fn receive(
         );
     }
     Err("Google Drive sign-in timed out. Try again.".into())
+}
+
+fn ready_for_redirect(stream: &TcpStream) -> std::io::Result<()> {
+    stream.set_nonblocking(false)?;
+    stream.set_read_timeout(Some(REDIRECT_IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(REDIRECT_IO_TIMEOUT))
 }
 
 fn callback(
