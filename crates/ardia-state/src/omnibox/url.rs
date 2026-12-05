@@ -366,16 +366,17 @@ fn fixup(raw: &str) -> Option<String> {
 
 pub fn is_javascript_url(url: &str) -> bool {
     let cleaned: String = url
-        .trim_start_matches(|c: char| c <= ' ')
         .chars()
         .filter(|c| !matches!(c, '\t' | '\n' | '\r'))
         .collect();
-    let bare = if starts_with_ci(&cleaned, "view-source:") {
-        &cleaned["view-source:".len()..]
-    } else {
-        cleaned.as_str()
-    };
-    starts_with_ci(bare, "javascript:")
+    let mut bare = cleaned.as_str();
+    loop {
+        bare = bare.trim_start_matches(|c: char| c <= ' ');
+        if !starts_with_ci(bare, "view-source:") {
+            return starts_with_ci(bare, "javascript:");
+        }
+        bare = &bare["view-source:".len()..];
+    }
 }
 
 pub fn without_javascript_scheme(text: &str) -> &str {
@@ -393,12 +394,13 @@ pub fn without_javascript_scheme(text: &str) -> &str {
 pub fn fixup_url(raw: &str) -> Option<String> {
     fixup(raw)
         .filter(|url| !is_javascript_url(url))
-        .map(|url| to_app_url(&url))
+        .map(|url| crate::tabs::app_new_tab_address(to_app_url(&url)))
 }
 
 pub fn preserve_chrome_scheme(input: &str, url: String) -> String {
     let trimmed = input.trim();
-    if starts_with_ci(trimmed, "chrome:") || about_page(trimmed).is_some() {
+    let chrome_page = starts_with_ci(trimmed, "chrome:") || about_page(trimmed).is_some();
+    if chrome_page && !crate::tabs::is_new_tab_address(&url) {
         to_engine_url(&url)
     } else {
         url
@@ -531,6 +533,7 @@ pub enum AppRoute {
 }
 
 pub fn app_url_route(url: &str) -> Option<AppRoute> {
+    let url = &crate::tabs::app_new_tab_address(url.to_owned());
     let rest = url
         .strip_prefix("ardia://")
         .filter(|r| !r.is_empty() && !r.starts_with(['/', '?', '#']))?;
@@ -1183,6 +1186,33 @@ mod tests {
             Some(AppRoute::Settings(Some("appearance".into())))
         );
         assert_eq!(app_url_route("ardia://newtab"), Some(AppRoute::NewTab));
+        for typed in [
+            "chrome://newtab",
+            "chrome://newtab/",
+            "CHROME://NEWTAB",
+            "chrome-native://newtab/",
+            "ardia://newtab/",
+        ] {
+            let url = fixup_url(typed).expect("a URL");
+            assert_eq!(url, crate::tabs::NEW_TAB_ADDRESS, "{typed}");
+            assert_eq!(
+                preserve_chrome_scheme(typed, url.clone()),
+                crate::tabs::NEW_TAB_ADDRESS,
+                "{typed}"
+            );
+            assert_eq!(app_url_route(&url), Some(AppRoute::NewTab), "{typed}");
+        }
+        assert_eq!(
+            fixup_url("chrome://newtab-page/").as_deref(),
+            Some("ardia://newtab-page/")
+        );
+        for routed in [
+            "chrome://newtab/",
+            "chrome-native://newtab/",
+            "ARDIA://NEWTAB/",
+        ] {
+            assert_eq!(app_url_route(routed), Some(AppRoute::NewTab), "{routed}");
+        }
         assert_eq!(
             app_url_route("ardia://gpu"),
             Some(AppRoute::Engine("chrome://gpu".into()))
@@ -1247,6 +1277,15 @@ mod tests {
             Some(PasteAction::Search("two words".into()))
         );
         assert_eq!(classify_paste("   "), None);
+    }
+
+    #[test]
+    fn nested_view_source_javascript_pastes_never_navigate() {
+        let nested = "view-source:view-source:javascript:alert(1)";
+        assert_eq!(
+            classify_paste(nested),
+            Some(PasteAction::Search(nested.into()))
+        );
     }
 
     proptest! {

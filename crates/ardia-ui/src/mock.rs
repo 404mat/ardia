@@ -47,7 +47,6 @@ pub fn zoom_after(current: f64, direction: i32) -> f64 {
 #[derive(Clone, Debug, PartialEq)]
 pub enum HostCall {
     RaiseWindow(WindowId),
-    WakeOnHover(TabId),
     Live(ardia_state::live::LiveCommand),
     Settings(crate::settings::data::SettingsCall),
     SiteAnswer(TabId, crate::site::SiteAnswer),
@@ -89,6 +88,10 @@ pub enum HostCall {
     Zoom {
         tab: TabId,
         factor: f64,
+    },
+    ZoomStep {
+        tab: TabId,
+        direction: i32,
     },
     Find {
         tab: TabId,
@@ -247,6 +250,8 @@ pub enum HostCall {
         frame: u64,
         block: crate::window::capture::CaptureRect,
     },
+    StopProgramControl,
+    DismissControlPill,
 }
 
 type PopupRecord = (String, String, usize, (f32, f32), bool);
@@ -267,11 +272,11 @@ pub struct SuggestionAsk {
 pub struct Staged {
     pub video_tour: bool,
     pub ntp_extras: Option<ardia_state::ntp_extras::NtpExtras>,
-    pub new_tab_notice: Option<crate::window::page_overlays::NewTabNotice>,
     pub navigation: HashMap<TabId, Vec<crate::window::page_overlays::NavigationStep>>,
     pub program_control: Option<crate::window::page_overlays::ProgramControl>,
     pub open_at_login: Option<crate::host::LoginItemState>,
     pub app_icons: Vec<crate::host::AppIconChoice>,
+    pub file_icons: HashMap<String, Arc<gpui::Image>>,
     pub calendar: Option<Arc<crate::live::CalendarView>>,
     pub frozen_picture: Option<Arc<gpui::Image>>,
     pub live: Option<Arc<ardia_state::live::LiveState>>,
@@ -279,9 +284,17 @@ pub struct Staged {
 
 #[derive(Default)]
 struct Recorded {
+    tracks_page_slots: bool,
+    page_slots: Vec<(TabId, ardia_engine::Rect)>,
+    page_holes: Vec<(TabId, ardia_engine::PageHole)>,
+    page_presses: std::collections::HashSet<WindowId>,
+    inert_pages: std::collections::HashSet<WindowId>,
     tab_pictures: HashMap<TabId, Arc<gpui::RenderImage>>,
+    retired_tab_pictures: Vec<Arc<gpui::RenderImage>>,
+    wanted_pictures: Vec<TabId>,
     media_access: HashMap<TabId, crate::host_data::MediaCapture>,
     remembered_pictures: Vec<TabId>,
+    finished_tab_switches: Vec<(WindowId, TabId)>,
     switcher_keys_up: bool,
     launch_cards: std::collections::HashSet<TabId>,
     user_zooms: Vec<(WindowId, TabId)>,
@@ -318,7 +331,8 @@ struct Recorded {
     favicons: HashMap<String, Arc<Image>>,
     page_favicons: HashMap<String, Arc<Image>>,
     inkers: HashMap<String, crate::primitives::favicon::FaviconInker>,
-    backdrop: Option<Arc<Image>>,
+    backdrop: Option<Arc<gpui::RenderImage>>,
+    retired_backdrops: Vec<Arc<gpui::RenderImage>>,
     backdrop_asks: Vec<(
         crate::primitives::favicon::Favicon,
         crate::host::PinnedBackdrop,
@@ -349,7 +363,6 @@ struct Recorded {
     approves_automation: bool,
     suggestion_asks: Vec<SuggestionAsk>,
     downloads: Option<crate::host::DownloadSettings>,
-    live_pointer: Option<gpui::Point<gpui::Pixels>>,
     capture_shown: Option<crate::window::capture::CaptureShown>,
     #[cfg(test)]
     scrolled_down: std::collections::HashSet<TabId>,
@@ -374,12 +387,74 @@ pub fn fresh_state() -> BrowserState {
 }
 
 impl MockUiHost {
-    pub fn set_tab_picture(&self, tab: &TabId, picture: Arc<gpui::RenderImage>) {
+    #[cfg(test)]
+    pub(crate) fn enable_page_slots(&self) {
+        self.recorded.lock().tracks_page_slots = true;
+    }
+
+    #[cfg(test)]
+    pub(crate) fn measured_page_slots(&self) -> Vec<(TabId, ardia_engine::Rect)> {
+        self.recorded.lock().page_slots.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn measured_page_holes(&self) -> Vec<ardia_engine::PageHole> {
         self.recorded
             .lock()
-            .tab_pictures
-            .insert(tab.clone(), picture);
+            .page_holes
+            .iter()
+            .map(|(_, hole)| *hole)
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn measured_page_holes_for(&self, tab: &TabId) -> Vec<ardia_engine::PageHole> {
+        self.recorded
+            .lock()
+            .page_holes
+            .iter()
+            .filter(|(cut, _)| cut == tab)
+            .map(|(_, hole)| *hole)
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn page_is_inert(&self, window: &WindowId) -> bool {
+        self.recorded.lock().inert_pages.contains(window)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn press_page(&self, window: &WindowId) {
+        self.recorded.lock().page_presses.insert(window.clone());
+        self.signal.emit(HostTopics::PAGE_PRESSED);
+    }
+
+    pub fn set_tab_picture(&self, tab: &TabId, picture: Arc<gpui::RenderImage>) {
+        {
+            let mut recorded = self.recorded.lock();
+            let replaced = recorded.tab_pictures.insert(tab.clone(), picture);
+            recorded.retired_tab_pictures.extend(replaced);
+        }
         self.signal.emit(HostTopics::PICTURES);
+    }
+
+    pub fn wanted_pictures(&self) -> Vec<TabId> {
+        self.recorded.lock().wanted_pictures.clone()
+    }
+
+    fn retire_closed_tab_pictures(&self) {
+        let state = self.store.snapshot();
+        let mut recorded = self.recorded.lock();
+        let closed: Vec<TabId> = recorded
+            .tab_pictures
+            .keys()
+            .filter(|tab| state.tab(tab.as_str()).is_none())
+            .cloned()
+            .collect();
+        for tab in closed {
+            let retired = recorded.tab_pictures.remove(&tab);
+            recorded.retired_tab_pictures.extend(retired);
+        }
     }
 
     pub fn set_capture_shown(&self, shown: Option<crate::window::capture::CaptureShown>) {
@@ -407,6 +482,10 @@ impl MockUiHost {
         self.recorded.lock().remembered_pictures.clone()
     }
 
+    pub fn take_finished_tab_switches(&self) -> Vec<(WindowId, TabId)> {
+        std::mem::take(&mut self.recorded.lock().finished_tab_switches)
+    }
+
     pub fn close_menu(&self, keys_up: bool) {
         self.recorded.lock().switcher_keys_up = keys_up;
         self.signal.emit(HostTopics::MENU_CLOSED);
@@ -426,10 +505,6 @@ impl MockUiHost {
     pub fn scroll_toolbar_down(&self, tab: &TabId) {
         self.recorded.lock().scrolled_down.insert(tab.clone());
         self.signal.emit(HostTopics::PAGE);
-    }
-
-    pub fn set_live_pointer(&self, at: Option<gpui::Point<gpui::Pixels>>) {
-        self.recorded.lock().live_pointer = at;
     }
 
     pub fn set_settings_value(
@@ -872,8 +947,16 @@ impl MockUiHost {
         self.recorded.lock().confirm_answer = answer;
     }
 
-    pub fn set_pinned_backdrop(&self, image: Option<Arc<Image>>) {
+    pub fn set_pinned_backdrop(&self, image: Option<Arc<gpui::RenderImage>>) {
         self.recorded.lock().backdrop = image;
+    }
+
+    pub fn retire_backdrop(&self, image: Arc<gpui::RenderImage>) {
+        self.recorded.lock().retired_backdrops.push(image);
+    }
+
+    pub fn retired_backdrops_left(&self) -> usize {
+        self.recorded.lock().retired_backdrops.len()
     }
 
     pub fn set_report(&self, report: Option<crate::report::state::ReportView>) {
@@ -945,13 +1028,6 @@ impl UiHost for MockUiHost {
         self.staged().ntp_extras.unwrap_or_default()
     }
 
-    fn new_tab_notice(
-        &self,
-        _window_id: &WindowId,
-    ) -> Option<crate::window::page_overlays::NewTabNotice> {
-        self.staged().new_tab_notice
-    }
-
     fn navigation_steps(
         &self,
         tab_id: &TabId,
@@ -965,6 +1041,18 @@ impl UiHost for MockUiHost {
 
     fn program_control(&self) -> crate::window::page_overlays::ProgramControl {
         self.staged().program_control.unwrap_or_default()
+    }
+
+    fn stop_program_control(&self) {
+        self.record(HostCall::StopProgramControl);
+    }
+
+    fn dismiss_control_pill(&self) {
+        self.record(HostCall::DismissControlPill);
+    }
+
+    fn file_icon(&self, path: &str, _points: f32) -> Option<Arc<gpui::Image>> {
+        self.staged().file_icons.get(path).cloned()
     }
 
     fn open_at_login(&self) -> Option<crate::host::LoginItemState> {
@@ -984,7 +1072,19 @@ impl UiHost for MockUiHost {
     }
 
     fn tab_picture(&self, tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
-        self.recorded.lock().tab_pictures.get(tab_id).cloned()
+        let mut recorded = self.recorded.lock();
+        recorded.wanted_pictures.push(tab_id.clone());
+        recorded.tab_pictures.get(tab_id).cloned()
+    }
+
+    fn has_retired_tab_pictures(&self) -> bool {
+        self.retire_closed_tab_pictures();
+        !self.recorded.lock().retired_tab_pictures.is_empty()
+    }
+
+    fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {
+        self.retire_closed_tab_pictures();
+        std::mem::take(&mut self.recorded.lock().retired_tab_pictures)
     }
 
     fn remember_tab_picture(&self, tab_id: &TabId) {
@@ -992,6 +1092,13 @@ impl UiHost for MockUiHost {
             .lock()
             .remembered_pictures
             .push(tab_id.clone());
+    }
+
+    fn finish_tab_switch(&self, window_id: &WindowId, tab_id: &TabId, _ticket: u64) {
+        self.recorded
+            .lock()
+            .finished_tab_switches
+            .push((window_id.clone(), tab_id.clone()));
     }
 
     fn capture_shown(&self, _window_id: &WindowId) -> Option<crate::window::capture::CaptureShown> {
@@ -1200,14 +1307,6 @@ impl UiHost for MockUiHost {
         });
     }
 
-    fn wake_tab_on_hover(&self, tab_id: &TabId, _consent: Option<ardia_telemetry::Consent>) {
-        self.record(HostCall::WakeOnHover(tab_id.clone()));
-    }
-
-    fn live_pointer(&self, _window: &mut gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
-        self.recorded.lock().live_pointer
-    }
-
     fn dismiss_player(&self, tab_id: TabId) {
         self.media.lock().dismiss(&tab_id);
         self.record(HostCall::DismissPlayer(tab_id));
@@ -1383,10 +1482,17 @@ impl UiHost for MockUiHost {
     }
 
     fn zoom_step(&self, tab: TabId, direction: i32) {
+        self.record(HostCall::ZoomStep {
+            tab: tab.clone(),
+            direction,
+        });
         let current = self
             .store
             .read(|state| state.tab(tab.as_str()).map_or(1.0, |t| t.zoom));
-        self.set_zoom(tab, zoom_after(current, direction));
+        self.act(Action::SetZoom {
+            tab,
+            zoom: zoom_after(current, direction),
+        });
     }
 
     fn find_in_page(&self, tab: TabId, query: String, forward: bool) {
@@ -1466,7 +1572,9 @@ impl UiHost for MockUiHost {
 
     #[cfg(test)]
     fn reveal_toolbar(&self, tab_id: &TabId) {
-        self.recorded.lock().scrolled_down.remove(tab_id);
+        if self.recorded.lock().scrolled_down.remove(tab_id) {
+            self.signal.emit(HostTopics::PAGE);
+        }
     }
 
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView> {
@@ -1477,6 +1585,34 @@ impl UiHost for MockUiHost {
             page_view: handle(page),
             devtools_view: handle(devtools),
         })
+    }
+
+    fn tracks_page_slots(&self) -> bool {
+        self.recorded.lock().tracks_page_slots
+    }
+
+    fn take_page_press(&self, window: &WindowId) -> bool {
+        self.recorded.lock().page_presses.remove(window)
+    }
+
+    fn set_page_inert(&self, window: WindowId, inert: bool) {
+        let mut recorded = self.recorded.lock();
+        if inert {
+            recorded.inert_pages.insert(window);
+        } else {
+            recorded.inert_pages.remove(&window);
+        }
+    }
+
+    fn page_slots(
+        &self,
+        _: WindowId,
+        frames: Vec<(TabId, ardia_engine::Rect)>,
+        holes: Vec<(TabId, ardia_engine::PageHole)>,
+    ) {
+        let mut recorded = self.recorded.lock();
+        recorded.page_slots = frames;
+        recorded.page_holes = holes;
     }
 
     fn devtools_layout(
@@ -1904,10 +2040,18 @@ impl UiHost for MockUiHost {
         &self,
         icon: &crate::primitives::favicon::Favicon,
         look: crate::host::PinnedBackdrop,
-    ) -> Option<Arc<Image>> {
+    ) -> Option<Arc<gpui::RenderImage>> {
         let mut recorded = self.recorded.lock();
         recorded.backdrop_asks.push((icon.clone(), look));
         recorded.backdrop.clone()
+    }
+
+    fn has_retired_backdrops(&self) -> bool {
+        !self.recorded.lock().retired_backdrops.is_empty()
+    }
+
+    fn take_retired_backdrops(&self) -> Vec<Arc<gpui::RenderImage>> {
+        std::mem::take(&mut self.recorded.lock().retired_backdrops)
     }
 
     fn favicon_inker(&self, url: &str) -> Option<crate::primitives::favicon::FaviconInker> {

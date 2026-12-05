@@ -61,6 +61,16 @@ pub trait UiHost: Send + Sync + 'static {
     fn share_tab(&self, tab_id: TabId);
     fn copy_screenshot(&self, tab_id: TabId);
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView>;
+    fn tracks_page_slots(&self) -> bool {
+        false
+    }
+    fn page_slots(
+        &self,
+        _window: WindowId,
+        _frames: Vec<(TabId, ardia_engine::Rect)>,
+        _holes: Vec<(TabId, ardia_engine::PageHole)>,
+    ) {
+    }
     fn devtools_layout(
         &self,
         _tab_id: TabId,
@@ -107,6 +117,7 @@ pub trait UiHost: Send + Sync + 'static {
     fn register_gpui_window(&self, window_id: WindowId, handle: AnyWindowHandle);
     fn unregister_gpui_window(&self, window_id: WindowId);
     fn raise_window(&self, _window_id: WindowId) {}
+    fn settings_pane_shown(&self, _pane: Option<&'static str>) {}
 
     fn replace_in_page(&self, _tab_id: TabId, _query: String, _replacement: String, _all: bool) {}
 
@@ -216,10 +227,8 @@ pub trait UiHost: Send + Sync + 'static {
         false
     }
 
-    fn wake_tab_on_hover(&self, _tab_id: &TabId, _consent: Option<ardia_telemetry::Consent>) {}
-
-    fn live_pointer(&self, _window: &mut gpui::Window) -> Option<gpui::Point<gpui::Pixels>> {
-        None
+    fn menu_bar_shown_over(&self, _window: &gpui::Window) -> bool {
+        false
     }
 
     fn shows_mini_player(&self, _tab_id: &TabId) -> bool {
@@ -366,9 +375,17 @@ pub trait UiHost: Send + Sync + 'static {
         &self,
         icon: &crate::primitives::favicon::Favicon,
         look: PinnedBackdrop,
-    ) -> Option<Arc<Image>> {
+    ) -> Option<Arc<gpui::RenderImage>> {
         let _ = (icon, look);
         None
+    }
+
+    fn has_retired_backdrops(&self) -> bool {
+        false
+    }
+
+    fn take_retired_backdrops(&self) -> Vec<Arc<gpui::RenderImage>> {
+        Vec::new()
     }
 
     fn favicon_inker(&self, url: &str) -> Option<crate::primitives::favicon::FaviconInker> {
@@ -770,6 +787,26 @@ pub trait UiHost: Send + Sync + 'static {
 
     fn remember_tab_picture(&self, _tab_id: &TabId) {}
 
+    fn has_retired_tab_pictures(&self) -> bool {
+        false
+    }
+
+    fn take_page_press(&self, _window: &WindowId) -> bool {
+        false
+    }
+
+    fn set_page_inert(&self, _window: WindowId, _inert: bool) {}
+
+    fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {
+        Vec::new()
+    }
+
+    fn tab_switch_ticket(&self, _window_id: &WindowId, _tab_id: &TabId) -> u64 {
+        0
+    }
+
+    fn finish_tab_switch(&self, _window_id: &WindowId, _tab_id: &TabId, _ticket: u64) {}
+
     fn capture_shown(&self, _window_id: &WindowId) -> Option<crate::window::capture::CaptureShown> {
         None
     }
@@ -815,14 +852,6 @@ pub trait UiHost: Send + Sync + 'static {
     fn page_overlay(&self, tab_id: &TabId) -> crate::window::page_overlays::PageOverlay {
         let _ = tab_id;
         crate::window::page_overlays::PageOverlay::default()
-    }
-
-    fn new_tab_notice(
-        &self,
-        window_id: &WindowId,
-    ) -> Option<crate::window::page_overlays::NewTabNotice> {
-        let _ = window_id;
-        None
     }
 
     fn navigation_steps(
@@ -1480,6 +1509,7 @@ impl UtilityWindowKind {
 }
 
 pub fn bind_global_keybindings(cx: &mut App) {
+    crate::keybindings::follow_platform_shift_layer(cx);
     crate::keybindings::bind_defaults(cx);
 }
 
