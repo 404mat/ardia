@@ -905,6 +905,7 @@ mod tests {
             never
         ));
         let asked = std::cell::Cell::new(0);
+        let asked = &asked;
         let resolves_to = |answer: Option<Vec<u8>>| {
             move |resolver: &str| {
                 assert_eq!(resolver, "omarchy-cmd-default-browser");
