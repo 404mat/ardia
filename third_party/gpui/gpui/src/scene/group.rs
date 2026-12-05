@@ -1488,6 +1488,22 @@ mod tests {
     }
 
     #[test]
+    fn a_thin_overlap_with_a_triangle_glass_does_not_depend_on_where_it_sits() {
+        for x in [0., 4096.] {
+            let tip = LiquidGlassRegion {
+                triangle: Some([[0., 0.], [1., 0.], [0., 1.]]),
+                ..glass_in(x, 0., 1., 1000.)
+            };
+            assert!(
+                !lifted_with(tip, |scene| {
+                    scene.insert_primitive(quad_at(x + 0.96, 0., 0.04, 1., crate::red()))
+                }),
+                "at x = {x}"
+            );
+        }
+    }
+
+    #[test]
     fn a_glass_inserted_while_its_layer_is_still_queued_sees_the_paint_before_it() {
         let lifted = |paint: crate::Quad| {
             let mut scene = Scene::default();

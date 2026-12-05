@@ -982,6 +982,100 @@ mod tests {
         assert_eq!(settled, [1, 2]);
     }
 
+    struct ImplicitPanes {
+        opacity: f32,
+    }
+
+    impl Render for ImplicitPanes {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let opacity = self.opacity;
+            div().size_full().child(crate::canvas(
+                |_, _, _| {},
+                move |_, _, window, _| {
+                    window.with_opacity(Some(opacity), true, |window| {
+                        window.paint_quad(crate::fill(
+                            Bounds {
+                                origin: point(px(0.), px(0.)),
+                                size: size(px(200.), px(100.)),
+                            },
+                            rgb(0x262626),
+                        ));
+                        for (left, right) in [(20., 180.), (220., 380.)] {
+                            window.paint_liquid_glass(PaintLiquidGlass {
+                                id: None,
+                                ..glass_at(0, left, right, 1.)
+                            });
+                        }
+                    });
+                },
+            ))
+        }
+    }
+
+    #[crate::test]
+    fn an_implicit_glass_keeps_its_id_while_an_earlier_one_is_frost(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| ImplicitPanes { opacity: 1. });
+        let platform_window = cx.test_window(window.into());
+        platform_window.set_composites_liquid_glass(true);
+        platform_window.set_composites_visual_effects(true);
+        let ids = |cx: &mut TestAppContext, opacity: f32| {
+            window
+                .update(cx, |view, window, cx| {
+                    view.opacity = opacity;
+                    window.set_background_appearance(WindowBackgroundAppearance::LiquidGlass);
+                    window.refresh();
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            window
+                .update(cx, |_, window, _| {
+                    window
+                        .rendered_frame
+                        .scene
+                        .liquid_glass_regions
+                        .iter()
+                        .map(|region| region.id)
+                        .collect::<Vec<_>>()
+                })
+                .unwrap()
+        };
+        let settled = ids(cx, 1.);
+        let fading = ids(cx, 0.5);
+        assert_eq!(settled.len(), 2);
+        assert_eq!(fading, [settled[1]]);
+    }
+
+    #[crate::test]
+    fn a_rotated_glass_turns_to_frost_where_its_native_view_sits(cx: &mut TestAppContext) {
+        let tile = PaintLiquidGlass {
+            bounds: Bounds {
+                origin: point(px(120.), px(100.)),
+                size: size(px(20.), px(10.)),
+            },
+            ..glass_at(1, 0., 1., 1.)
+        };
+        let fading = faded_card(cx, move |_, window| {
+            window.with_opacity(Some(0.5), true, |window| {
+                window.paint_quad(crate::fill(
+                    Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(400.), px(400.)),
+                    },
+                    rgb(0x262626),
+                ));
+                window.with_transform(
+                    point(px(100.), px(100.)),
+                    1.,
+                    crate::radians(std::f32::consts::FRAC_PI_2),
+                    |window| window.paint_liquid_glass(tile),
+                );
+            });
+        });
+        assert!(fading.native.is_empty(), "{:?}", fading.native);
+        assert!(fading.frosted(&tile), "{:?}", fading.group_quads);
+    }
+
     #[crate::test]
     fn paint_a_fading_glass_cannot_see_leaves_it_native(cx: &mut TestAppContext) {
         let tile = PaintLiquidGlass {

@@ -5876,10 +5876,10 @@ index 6cc5db89ab0e80be3440b9b1c3883fae563a245a..616332c339b302d3a24680fbb974a198
                              bounds,
 diff --git a/third_party/gpui/gpui/src/elements/liquid_glass.rs b/third_party/gpui/gpui/src/elements/liquid_glass.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..eff3316a95fb56c43498e4bfd99c2aab8952bf0a
+index 0000000000000000000000000000000000000000..778639808d46aa9e4cd4f3089e6bff95aa91edda
 --- /dev/null
 +++ b/third_party/gpui/gpui/src/elements/liquid_glass.rs
-@@ -0,0 +1,1175 @@
+@@ -0,0 +1,1269 @@
 +use crate::{
 +    AnyElement, App, Bounds, Corners, Div, DivFrameState, Edges, Element, ElementId,
 +    GlobalElementId, Hitbox, InspectorElementId, InteractiveElement, Interactivity, LayoutId,
@@ -6862,6 +6862,100 @@ index 0000000000000000000000000000000000000000..eff3316a95fb56c43498e4bfd99c2aab
 +        let mut settled = faded_card(cx, card(1.)).native;
 +        settled.sort();
 +        assert_eq!(settled, [1, 2]);
++    }
++
++    struct ImplicitPanes {
++        opacity: f32,
++    }
++
++    impl Render for ImplicitPanes {
++        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
++            let opacity = self.opacity;
++            div().size_full().child(crate::canvas(
++                |_, _, _| {},
++                move |_, _, window, _| {
++                    window.with_opacity(Some(opacity), true, |window| {
++                        window.paint_quad(crate::fill(
++                            Bounds {
++                                origin: point(px(0.), px(0.)),
++                                size: size(px(200.), px(100.)),
++                            },
++                            rgb(0x262626),
++                        ));
++                        for (left, right) in [(20., 180.), (220., 380.)] {
++                            window.paint_liquid_glass(PaintLiquidGlass {
++                                id: None,
++                                ..glass_at(0, left, right, 1.)
++                            });
++                        }
++                    });
++                },
++            ))
++        }
++    }
++
++    #[crate::test]
++    fn an_implicit_glass_keeps_its_id_while_an_earlier_one_is_frost(cx: &mut TestAppContext) {
++        let window = cx.add_window(|_, _| ImplicitPanes { opacity: 1. });
++        let platform_window = cx.test_window(window.into());
++        platform_window.set_composites_liquid_glass(true);
++        platform_window.set_composites_visual_effects(true);
++        let ids = |cx: &mut TestAppContext, opacity: f32| {
++            window
++                .update(cx, |view, window, cx| {
++                    view.opacity = opacity;
++                    window.set_background_appearance(WindowBackgroundAppearance::LiquidGlass);
++                    window.refresh();
++                    cx.notify();
++                })
++                .unwrap();
++            cx.run_until_parked();
++            window
++                .update(cx, |_, window, _| {
++                    window
++                        .rendered_frame
++                        .scene
++                        .liquid_glass_regions
++                        .iter()
++                        .map(|region| region.id)
++                        .collect::<Vec<_>>()
++                })
++                .unwrap()
++        };
++        let settled = ids(cx, 1.);
++        let fading = ids(cx, 0.5);
++        assert_eq!(settled.len(), 2);
++        assert_eq!(fading, [settled[1]]);
++    }
++
++    #[crate::test]
++    fn a_rotated_glass_turns_to_frost_where_its_native_view_sits(cx: &mut TestAppContext) {
++        let tile = PaintLiquidGlass {
++            bounds: Bounds {
++                origin: point(px(120.), px(100.)),
++                size: size(px(20.), px(10.)),
++            },
++            ..glass_at(1, 0., 1., 1.)
++        };
++        let fading = faded_card(cx, move |_, window| {
++            window.with_opacity(Some(0.5), true, |window| {
++                window.paint_quad(crate::fill(
++                    Bounds {
++                        origin: point(px(0.), px(0.)),
++                        size: size(px(400.), px(400.)),
++                    },
++                    rgb(0x262626),
++                ));
++                window.with_transform(
++                    point(px(100.), px(100.)),
++                    1.,
++                    crate::radians(std::f32::consts::FRAC_PI_2),
++                    |window| window.paint_liquid_glass(tile),
++                );
++            });
++        });
++        assert!(fading.native.is_empty(), "{:?}", fading.native);
++        assert!(fading.frosted(&tile), "{:?}", fading.group_quads);
 +    }
 +
 +    #[crate::test]
@@ -8871,7 +8965,7 @@ index 0e54d0bfd3d3afa9de69891eb55e3b118c4d67e0..e3fcf2cf007dde6cbc8c70a18fb34c16
          crate::path_winding::bin(&self.curves, self.even_odd, scale)
      }
 diff --git a/third_party/gpui/gpui/src/path_winding.rs b/third_party/gpui/gpui/src/path_winding.rs
-index 5fe10dc197a24e57956ee0907115227922c11543..90ea9f4ffc3274f422f225836a97fd88b581f5d0 100644
+index 5fe10dc197a24e57956ee0907115227922c11543..5ca65b27a2cb6e7056d51f57995a3ecc002e4bdd 100644
 --- a/third_party/gpui/gpui/src/path_winding.rs
 +++ b/third_party/gpui/gpui/src/path_winding.rs
 @@ -27,6 +27,7 @@
@@ -8951,7 +9045,7 @@ index 5fe10dc197a24e57956ee0907115227922c11543..90ea9f4ffc3274f422f225836a97fd88
  }
  
  pub(crate) fn bin(curves: &[PathCurve], even_odd: bool, scale: f32) -> PathTiles {
-@@ -177,6 +240,89 @@ fn cell_size(curves: f32, length: f32, size: Point<f32>) -> f32 {
+@@ -177,6 +240,99 @@ fn cell_size(curves: f32, length: f32, size: Point<f32>) -> f32 {
      }
  }
  
@@ -8989,20 +9083,23 @@ index 5fe10dc197a24e57956ee0907115227922c11543..90ea9f4ffc3274f422f225836a97fd88
 +}
 +
 +pub(crate) fn filled_spans(
-+    curves: &[PathCurve],
++    curves: &[&PathCurve],
 +    even_odd: bool,
 +    y: f32,
++    crossings: &mut Vec<(f32, i32)>,
 +    spans: &mut Vec<(f32, f32)>,
 +) {
-+    let mut crossings = curves
-+        .iter()
-+        .filter(|curve| curve.crosses(y))
-+        .map(|curve| (curve.x_at_y(y), curve.step()))
-+        .collect::<Vec<_>>();
++    crossings.clear();
++    crossings.extend(
++        curves
++            .iter()
++            .filter(|curve| curve.crosses(y))
++            .map(|curve| (curve.x_at_y(y), curve.step())),
++    );
 +    crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
 +    let mut winding = 0;
 +    let mut start = None;
-+    for (x, step) in crossings {
++    for &(x, step) in crossings.iter() {
 +        winding += step;
 +        match (start, fills(winding, even_odd)) {
 +            (None, true) => start = Some(x),
@@ -9015,9 +9112,16 @@ index 5fe10dc197a24e57956ee0907115227922c11543..90ea9f4ffc3274f422f225836a97fd88
 +            _ => {}
 +        }
 +    }
++    if let Some(from) = start {
++        spans.push((from, f32::INFINITY));
++    }
 +}
 +
-+pub(crate) fn heights_at_x(curves: &[PathCurve], x: f32, heights: &mut Vec<f32>) {
++pub(crate) fn reaches(curve: &PathCurve, top: f32, bottom: f32, right: f32) -> bool {
++    curve.p0.y <= bottom && curve.p1.y >= top && curve.min_x() < right
++}
++
++pub(crate) fn heights_at_x(curves: &[&PathCurve], x: f32, heights: &mut Vec<f32>) {
 +    for curve in curves {
 +        if !(curve.min_x() < x && x < curve.max_x()) {
 +            continue;
@@ -11259,7 +11363,7 @@ index 4c810f86b3248f44b937ec6f63b828f24a39d139..5c68c5b20d588f764892cca4531f3317
                              model.pinned[index] = true;
                          }
 diff --git a/third_party/gpui/gpui/src/scene.rs b/third_party/gpui/gpui/src/scene.rs
-index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289fe458f346 100644
+index cccc92489295ac175a66fe1c70d728a43e973f49..5ba3ed01d459dcb290add847083b856d0810f7ee 100644
 --- a/third_party/gpui/gpui/src/scene.rs
 +++ b/third_party/gpui/gpui/src/scene.rs
 @@ -6,14 +6,25 @@ use serde::{Deserialize, Serialize};
@@ -11323,7 +11427,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
  #[derive(Default)]
  #[expect(missing_docs)]
  pub struct Scene {
-@@ -64,7 +100,19 @@ pub struct Scene {
+@@ -64,7 +100,20 @@ pub struct Scene {
      pub polychrome_sprites: Vec<PolychromeSprite>,
      pub surfaces: Vec<PaintSurface>,
      pub native_views: Vec<PaintNativeView>,
@@ -11339,11 +11443,12 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
 +    fade_ramps: SmallVec<[FadeRamp; 2]>,
 +    fallbacks: Vec<(usize, Vec<Primitive>)>,
 +    group_frosts: Vec<(usize, Vec<Primitive>)>,
++    liquid_glass_paints: usize,
 +    capture: Option<Vec<Primitive>>,
  }
  
  #[expect(missing_docs)]
-@@ -83,16 +131,120 @@ impl Scene {
+@@ -83,16 +132,121 @@ impl Scene {
          self.polychrome_sprites.clear();
          self.surfaces.clear();
          self.native_views.clear();
@@ -11359,6 +11464,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
 +        self.fade_ramps.clear();
 +        self.fallbacks.clear();
 +        self.group_frosts.clear();
++        self.liquid_glass_paints = 0;
 +        self.capture = None;
 +    }
 +
@@ -11464,7 +11570,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
          sprite.animation = SpriteAnimationId(self.animations.len() as u32);
          animation.base_color = sprite.color;
          if self.try_insert_primitive(sprite.into()) {
-@@ -123,9 +275,16 @@ impl Scene {
+@@ -123,9 +277,16 @@ impl Scene {
                  continue;
              };
              let pose = animation.transformation.at(elapsed);
@@ -11482,7 +11588,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
      }
  
      pub fn len(&self) -> usize {
-@@ -133,6 +292,11 @@ impl Scene {
+@@ -133,6 +294,11 @@ impl Scene {
      }
  
      pub fn push_layer(&mut self) {
@@ -11494,7 +11600,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
          self.layer_stack.push(self.layers.len());
          self.layers.push_back(Layer {
              primitives: SmallVec::new(),
-@@ -145,6 +309,11 @@ impl Scene {
+@@ -145,6 +311,11 @@ impl Scene {
      }
  
      pub fn pop_layer(&mut self) {
@@ -11506,7 +11612,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
          self.layer_stack.pop();
          if self.layer_stack.is_empty() {
              while let Some(layer) = self.layers.pop_front() {
-@@ -182,15 +351,39 @@ impl Scene {
+@@ -182,15 +353,39 @@ impl Scene {
      fn insert_layer_around_native_views(&mut self, layer: Layer) {
          let mut part = Vec::new();
          for index in layer.primitives.into_iter().flatten() {
@@ -11555,7 +11661,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
              }
          }
          self.insert_layer_part(part);
-@@ -218,7 +411,180 @@ impl Scene {
+@@ -218,7 +413,185 @@ impl Scene {
      }
  
      pub fn insert_primitive(&mut self, primitive: impl Into<Primitive>) {
@@ -11644,6 +11750,11 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
 +        }
 +        self.paint_operations
 +            .push(PaintOperation::LiquidGlass(region));
++        self.liquid_glass_paints += 1;
++    }
++
++    pub(crate) fn liquid_glass_paints(&self) -> usize {
++        self.liquid_glass_paints
 +    }
 +
 +    pub(crate) fn start_capture(&mut self) {
@@ -11737,7 +11848,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
      }
  
      /// Returns whether the primitive was kept, rather than clipped away.
-@@ -227,21 +593,31 @@ impl Scene {
+@@ -227,21 +600,31 @@ impl Scene {
          if clipped_bounds.is_empty() {
              return false;
          }
@@ -11770,7 +11881,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
              let order = self
                  .primitive_bounds
                  .insert(clipped_bounds, kind, kind.max_shared_kind());
-@@ -280,31 +656,169 @@ impl Scene {
+@@ -280,31 +663,169 @@ impl Scene {
                  order,
                  ..native_view
              }),
@@ -11942,7 +12053,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
          let keys = &mut Vec::new();
          sort_in_place(&mut self.shadows, keys, |shadow| (shadow.order, 0));
          sort_in_place(&mut self.quads, keys, |quad| (quad.order, 0));
-@@ -323,6 +837,13 @@ impl Scene {
+@@ -323,6 +844,13 @@ impl Scene {
          self.native_views
              .sort_by_key(|native_view| native_view.order);
          self.keep_first_painted_native_views();
@@ -11956,7 +12067,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
  
          // Sorting moved the sprites, so animations learn where theirs ended up.
          if !self.animations.is_empty() {
-@@ -341,12 +862,14 @@ impl Scene {
+@@ -341,12 +869,14 @@ impl Scene {
      /// isn't always the first in the drawing order, which depends on what each
      /// occurrence overlaps.
      fn keep_first_painted_native_views(&mut self) {
@@ -11977,7 +12088,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
          if !is_repeated {
              return;
          }
-@@ -358,8 +881,13 @@ impl Scene {
+@@ -358,8 +888,13 @@ impl Scene {
                  first_painted.push((native_view.id, native_view.hitbox_id));
              }
          }
@@ -11992,7 +12103,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
      }
  
      #[cfg_attr(
-@@ -370,6 +898,10 @@ impl Scene {
+@@ -370,6 +905,10 @@ impl Scene {
          allow(dead_code)
      )]
      pub fn batches(&self) -> impl Iterator<Item = PrimitiveBatch> + '_ {
@@ -12003,7 +12114,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
          BatchIterator {
              shadows_start: 0,
              shadows_iter: self.shadows.iter().peekable(),
-@@ -389,6 +921,8 @@ impl Scene {
+@@ -389,6 +928,8 @@ impl Scene {
              surfaces_iter: self.surfaces.iter().peekable(),
              native_views_start: 0,
              native_views_iter: self.native_views.iter().peekable(),
@@ -12012,7 +12123,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
          }
      }
  }
-@@ -461,6 +995,7 @@ pub(crate) enum PrimitiveKind {
+@@ -461,6 +1002,7 @@ pub(crate) enum PrimitiveKind {
      MonochromeSprite,
      SubpixelSprite,
      PolychromeSprite,
@@ -12020,7 +12131,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
      Surface,
      NativeView,
  }
-@@ -484,8 +1019,12 @@ impl PrimitiveKind {
+@@ -484,8 +1026,12 @@ impl PrimitiveKind {
  
  pub(crate) enum PaintOperation {
      Primitive(Primitive),
@@ -12033,7 +12144,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
  }
  
  #[derive(Clone)]
-@@ -500,6 +1039,7 @@ pub enum Primitive {
+@@ -500,6 +1046,7 @@ pub enum Primitive {
      PolychromeSprite(PolychromeSprite),
      Surface(PaintSurface),
      NativeView(PaintNativeView),
@@ -12041,7 +12152,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
  }
  
  #[expect(missing_docs)]
-@@ -515,6 +1055,7 @@ impl Primitive {
+@@ -515,6 +1062,7 @@ impl Primitive {
              Primitive::PolychromeSprite(_) => PrimitiveKind::PolychromeSprite,
              Primitive::Surface(_) => PrimitiveKind::Surface,
              Primitive::NativeView(_) => PrimitiveKind::NativeView,
@@ -12049,7 +12160,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
          }
      }
  
-@@ -529,6 +1070,7 @@ impl Primitive {
+@@ -529,6 +1077,7 @@ impl Primitive {
              Primitive::PolychromeSprite(sprite) => &sprite.bounds,
              Primitive::Surface(surface) => &surface.bounds,
              Primitive::NativeView(native_view) => &native_view.bounds,
@@ -12057,7 +12168,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
          }
      }
  
-@@ -557,6 +1099,7 @@ impl Primitive {
+@@ -557,6 +1106,7 @@ impl Primitive {
              Primitive::PolychromeSprite(sprite) => &sprite.content_mask,
              Primitive::Surface(surface) => &surface.content_mask,
              Primitive::NativeView(native_view) => &native_view.content_mask,
@@ -12065,7 +12176,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
          }
      }
  }
-@@ -587,12 +1130,12 @@ struct BatchIterator<'a> {
+@@ -587,12 +1137,12 @@ struct BatchIterator<'a> {
      surfaces_iter: Peekable<slice::Iter<'a, PaintSurface>>,
      native_views_start: usize,
      native_views_iter: Peekable<slice::Iter<'a, PaintNativeView>>,
@@ -12082,7 +12193,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
          let mut orders_and_kinds = [
              (
                  self.shadows_iter.peek().map(|s| s.order),
-@@ -634,13 +1177,33 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -634,13 +1184,33 @@ impl<'a> Iterator for BatchIterator<'a> {
  
          let first = orders_and_kinds[0];
          let second = orders_and_kinds[1];
@@ -12118,7 +12229,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
              PrimitiveKind::Shadow => {
                  let shadows_start = self.shadows_start;
                  let mut shadows_end = shadows_start + 1;
-@@ -790,6 +1353,19 @@ impl<'a> Iterator for BatchIterator<'a> {
+@@ -790,6 +1360,19 @@ impl<'a> Iterator for BatchIterator<'a> {
                      native_views_start..native_views_end,
                  ))
              }
@@ -12138,7 +12249,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
          }
      }
  }
-@@ -912,7 +1488,42 @@ pub struct Shadow {
+@@ -912,7 +1495,42 @@ pub struct Shadow {
      pub shape_bounds: Bounds<ScaledPixels>,
      pub shape_corner_radii: Corners<ScaledPixels>,
      pub inset: PaddedBool32,
@@ -12182,7 +12293,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
  }
  
  impl From<Shadow> for Primitive {
-@@ -1099,6 +1710,7 @@ pub(crate) struct SpriteAnimation {
+@@ -1099,6 +1717,7 @@ pub(crate) struct SpriteAnimation {
      transformation: TimedTransformation,
      center: Point<Pixels>,
      scale_factor: f32,
@@ -12190,7 +12301,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
      base_color: Hsla,
      sprite_index: usize,
  }
-@@ -1113,6 +1725,7 @@ impl SpriteAnimation {
+@@ -1113,6 +1732,7 @@ impl SpriteAnimation {
              transformation,
              center,
              scale_factor,
@@ -12198,7 +12309,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
              base_color: Hsla::default(),
              sprite_index: usize::MAX,
          }
-@@ -1181,10 +1794,6 @@ impl From<PaintSurface> for Primitive {
+@@ -1181,10 +1801,6 @@ impl From<PaintSurface> for Primitive {
  }
  
  /// Where a platform view shows through the scene.
@@ -12209,7 +12320,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
  #[derive(Clone, Copy, Debug)]
  pub struct PaintNativeView {
      /// The view's position among the scene's other primitives.
-@@ -1193,13 +1802,87 @@ pub struct PaintNativeView {
+@@ -1193,13 +1809,87 @@ pub struct PaintNativeView {
      pub id: NativeViewId,
      /// The hitbox that decides whether a mouse position reaches the view.
      pub hitbox_id: HitboxId,
@@ -12298,7 +12409,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
  }
  
  impl From<PaintNativeView> for Primitive {
-@@ -1208,6 +1891,88 @@ impl From<PaintNativeView> for Primitive {
+@@ -1208,6 +1898,88 @@ impl From<PaintNativeView> for Primitive {
      }
  }
  
@@ -12387,7 +12498,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
  #[derive(Clone, Copy, Debug, PartialEq)]
  #[repr(C)]
  #[expect(missing_docs)]
-@@ -1253,6 +2018,7 @@ pub struct PaintedPath {
+@@ -1253,6 +2025,7 @@ pub struct PaintedPath {
      order: DrawOrder,
      bounds: Bounds<ScaledPixels>,
      tiles: Rc<PathTiles>,
@@ -12395,7 +12506,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
      paint: PathPaint,
  }
  
-@@ -1265,7 +2031,25 @@ impl PaintedPath {
+@@ -1265,7 +2038,25 @@ impl PaintedPath {
          content_mask: ContentMask<Pixels>,
          color: Background,
      ) -> Self {
@@ -12422,7 +12533,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
          let mut tiles = path.bin(scale_factor);
          tiles.retain_visible(content_mask.bounds);
          let paint = PathPaint {
-@@ -1279,6 +2063,7 @@ impl PaintedPath {
+@@ -1279,6 +2070,7 @@ impl PaintedPath {
              order: 0,
              bounds: tiles.painted_bounds(),
              tiles: Rc::new(tiles),
@@ -12430,7 +12541,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
              paint,
          }
      }
-@@ -1287,6 +2072,26 @@ impl PaintedPath {
+@@ -1287,6 +2079,26 @@ impl PaintedPath {
          self.tiles.tiles().len()
      }
  
@@ -12457,7 +12568,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
      pub fn append_to(
          &self,
          paints: &mut Vec<PathPaint>,
-@@ -1353,14 +2158,13 @@ mod tests {
+@@ -1353,14 +2165,13 @@ mod tests {
          let mut scene = Scene::default();
          scene.push_layer();
          scene.insert_primitive(quad(0.));
@@ -12479,7 +12590,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
          scene.insert_primitive(quad(0.));
          // A quad beside the view shares nothing with it, so it isn't held back.
          scene.insert_primitive(quad(20.));
-@@ -1373,13 +2177,14 @@ mod tests {
+@@ -1373,13 +2184,14 @@ mod tests {
  
      #[test]
      fn a_native_view_painted_twice_is_kept_where_it_was_painted_first() {
@@ -12501,7 +12612,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
          };
          let first_hitbox = HitboxId::placeholder();
          let second_hitbox = first_hitbox.next();
-@@ -1427,6 +2232,199 @@ mod tests {
+@@ -1427,6 +2239,199 @@ mod tests {
          assert_eq!(batch_labels(&mut scene), ["underlines (1)", "quads (1)"]);
      }
  
@@ -12701,7 +12812,7 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
      #[test]
      fn nested_layers_are_drawn_above_their_parents() {
          // A layer has one draw order, so what it paints after a nested layer
-@@ -1472,4 +2470,113 @@ mod tests {
+@@ -1472,4 +2477,113 @@ mod tests {
          scene.pop_layer();
          assert_eq!(batch_labels(&mut scene), ["underlines (1)", "quads (1)"]);
      }
@@ -12817,10 +12928,10 @@ index cccc92489295ac175a66fe1c70d728a43e973f49..0ec4fd564c749517a993e677bfc0289f
  }
 diff --git a/third_party/gpui/gpui/src/scene/group.rs b/third_party/gpui/gpui/src/scene/group.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..9ef0fe6d60f72803c6e6a095710b25916ccb9435
+index 0000000000000000000000000000000000000000..02978acd75521f741f463cba6e9b359c3a2837a3
 --- /dev/null
 +++ b/third_party/gpui/gpui/src/scene/group.rs
-@@ -0,0 +1,2019 @@
+@@ -0,0 +1,2035 @@
 +use std::{cell::RefCell, mem, rc::Rc};
 +
 +use super::underlay::{GlassShape, fold_underlay};
@@ -14308,6 +14419,22 @@ index 0000000000000000000000000000000000000000..9ef0fe6d60f72803c6e6a095710b2591
 +        };
 +        assert!(lifted_with(glass_in(10., 1., 1., 1.), dashed));
 +        assert!(!lifted_with(glass_in(3., 1., 1., 1.), dashed));
++    }
++
++    #[test]
++    fn a_thin_overlap_with_a_triangle_glass_does_not_depend_on_where_it_sits() {
++        for x in [0., 4096.] {
++            let tip = LiquidGlassRegion {
++                triangle: Some([[0., 0.], [1., 0.], [0., 1.]]),
++                ..glass_in(x, 0., 1., 1000.)
++            };
++            assert!(
++                !lifted_with(tip, |scene| {
++                    scene.insert_primitive(quad_at(x + 0.96, 0., 0.04, 1., crate::red()))
++                }),
++                "at x = {x}"
++            );
++        }
 +    }
 +
 +    #[test]
@@ -16951,10 +17078,10 @@ index 0000000000000000000000000000000000000000..162824f5f1a0049b99fbc6b5371dc712
 +}
 diff --git a/third_party/gpui/gpui/src/scene/underlay.rs b/third_party/gpui/gpui/src/scene/underlay.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..52224e40f04ac218ac3c36b552dab4cbaf5f677c
+index 0000000000000000000000000000000000000000..91001b0c4541290dffd5340525832c448b96d5f6
 --- /dev/null
 +++ b/third_party/gpui/gpui/src/scene/underlay.rs
-@@ -0,0 +1,1548 @@
+@@ -0,0 +1,1561 @@
 +use super::group::GroupNative;
 +use super::{
 +    DrawOrder, LiquidGlassRegion, PaintOperation, PaintedPath, Primitive, Quad, Scene, Shadow,
@@ -17553,12 +17680,16 @@ index 0000000000000000000000000000000000000000..52224e40f04ac218ac3c36b552dab4cb
 +}
 +
 +fn triangle_touches(points: [Point<f32>; 3], area: Bounds<ScaledPixels>) -> bool {
++    let origin = points[0];
++    let relative = |p: Point<f32>| point(p.x - origin.x, p.y - origin.y);
++    let points = points.map(relative);
 +    let corners = [
 +        point(area.left().0, area.top().0),
 +        point(area.right().0, area.top().0),
 +        point(area.right().0, area.bottom().0),
 +        point(area.left().0, area.bottom().0),
-+    ];
++    ]
++    .map(relative);
 +    let edges = [0, 1, 2].map(|index| {
 +        let from = points[index];
 +        let to = points[(index + 1) % 3];
@@ -17854,28 +17985,37 @@ index 0000000000000000000000000000000000000000..52224e40f04ac218ac3c36b552dab4cb
 +fn path_shows_on(path: &PaintedPath, glass: &GlassShape) -> bool {
 +    let mask = path.paint.content_mask.bounds;
 +    let drawn = path.bounds.intersect(&mask);
-+    let Some(curves) = path.outline.as_deref() else {
++    let Some(outline) = path.outline.as_deref() else {
 +        return glass.overlaps(Vec::new(), drawn, 1, |y, spans| {
 +            if let Some(span) = rect_span(drawn, y) {
 +                spans.push(span);
 +            }
 +        });
 +    };
++    let held = glass.boxed().intersect(&drawn);
++    if held.is_empty() {
++        return false;
++    }
++    let curves = outline
++        .iter()
++        .filter(|curve| crate::reaches(curve, held.top().0, held.bottom().0, held.right().0))
++        .collect::<Vec<_>>();
 +    let even_odd = path.paint.even_odd.as_bool();
 +    let mut heights = vec![mask.top().0, mask.bottom().0];
 +    heights.extend(curves.iter().flat_map(|curve| [curve.p0.y, curve.p1.y]));
-+    let held = glass.boxed();
 +    for x in [held.left().0, held.right().0] {
-+        crate::heights_at_x(curves, x, &mut heights);
++        crate::heights_at_x(&curves, x, &mut heights);
 +    }
++    let scratch = std::cell::RefCell::new((Vec::new(), Vec::new()));
 +    glass.overlaps(heights, drawn, curves.len(), |y, spans| {
 +        if !(mask.top().0 <= y && y <= mask.bottom().0) {
 +            return;
 +        }
-+        let mut filled = Vec::new();
-+        crate::filled_spans(curves, even_odd, y, &mut filled);
-+        for span in filled {
-+            clip_span(span, mask, spans);
++        let (crossings, filled) = &mut *scratch.borrow_mut();
++        filled.clear();
++        crate::filled_spans(&curves, even_odd, y, crossings, filled);
++        for span in filled.iter() {
++            clip_span(*span, mask, spans);
 +        }
 +    })
 +}
@@ -26586,10 +26726,10 @@ index 0000000000000000000000000000000000000000..3afe354240cd264440c97243f6219236
 +}
 diff --git a/third_party/gpui/gpui/src/window/liquid_glass.rs b/third_party/gpui/gpui/src/window/liquid_glass.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..3def3bba47d98a55d516060db99a261d60f3623a
+index 0000000000000000000000000000000000000000..1885577de1f1cee54e9f623e2ac387a72371afaf
 --- /dev/null
 +++ b/third_party/gpui/gpui/src/window/liquid_glass.rs
-@@ -0,0 +1,338 @@
+@@ -0,0 +1,348 @@
 +use crate::{
 +    BorderStyle, Bounds, BoxShadow, Corners, Edges, Hsla, LiquidGlassRegion, LiquidGlassStyle,
 +    Path, PathBuilder, Pixels, Primitive, Rgba, ScaledPixels, Size, Window, WindowAppearance,
@@ -26659,7 +26799,7 @@ index 0000000000000000000000000000000000000000..3def3bba47d98a55d516060db99a261d
 +        let id = match glass.id {
 +            Some(id) => id & !IMPLICIT_ID,
 +            None => {
-+                let index = self.next_frame.scene.liquid_glass_count() as u64 + 1;
++                let index = self.next_frame.scene.liquid_glass_paints() as u64 + 1;
 +                let scope = self.element_id_stack.hash().as_u64();
 +                IMPLICIT_ID | (scope ^ index.wrapping_mul(0x9e37_79b9_7f4a_7c15))
 +            }
@@ -26681,8 +26821,18 @@ index 0000000000000000000000000000000000000000..3def3bba47d98a55d516060db99a261d
 +            alpha: alpha * opacity.min(1.),
 +            triangle,
 +        };
++        let unrotated = alpha >= 1.
++            && self
++                .next_frame
++                .scene
++                .paint_transform()
++                .is_some_and(|transform| transform.map_axis_aligned(bounds).is_none());
 +        let frosted = self.capture_fallback(|window| {
-+            window.with_element_opacity(Some(alpha), |window| window.paint_frosted_glass(&frost))
++            let rotation = unrotated.then(|| window.next_frame.scene.set_paint_transform(None));
++            window.with_element_opacity(Some(alpha), |window| window.paint_frosted_glass(&frost));
++            if let Some(rotation) = rotation {
++                window.next_frame.scene.set_paint_transform(rotation);
++            }
 +        });
 +        if alpha < 1. {
 +            self.next_frame

@@ -112,6 +112,7 @@ pub struct Scene {
     fade_ramps: SmallVec<[FadeRamp; 2]>,
     fallbacks: Vec<(usize, Vec<Primitive>)>,
     group_frosts: Vec<(usize, Vec<Primitive>)>,
+    liquid_glass_paints: usize,
     capture: Option<Vec<Primitive>>,
 }
 
@@ -143,6 +144,7 @@ impl Scene {
         self.fade_ramps.clear();
         self.fallbacks.clear();
         self.group_frosts.clear();
+        self.liquid_glass_paints = 0;
         self.capture = None;
     }
 
@@ -495,6 +497,11 @@ impl Scene {
         }
         self.paint_operations
             .push(PaintOperation::LiquidGlass(region));
+        self.liquid_glass_paints += 1;
+    }
+
+    pub(crate) fn liquid_glass_paints(&self) -> usize {
+        self.liquid_glass_paints
     }
 
     pub(crate) fn start_capture(&mut self) {

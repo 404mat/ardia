@@ -67,7 +67,7 @@ impl Window {
         let id = match glass.id {
             Some(id) => id & !IMPLICIT_ID,
             None => {
-                let index = self.next_frame.scene.liquid_glass_count() as u64 + 1;
+                let index = self.next_frame.scene.liquid_glass_paints() as u64 + 1;
                 let scope = self.element_id_stack.hash().as_u64();
                 IMPLICIT_ID | (scope ^ index.wrapping_mul(0x9e37_79b9_7f4a_7c15))
             }
@@ -89,8 +89,18 @@ impl Window {
             alpha: alpha * opacity.min(1.),
             triangle,
         };
+        let unrotated = alpha >= 1.
+            && self
+                .next_frame
+                .scene
+                .paint_transform()
+                .is_some_and(|transform| transform.map_axis_aligned(bounds).is_none());
         let frosted = self.capture_fallback(|window| {
-            window.with_element_opacity(Some(alpha), |window| window.paint_frosted_glass(&frost))
+            let rotation = unrotated.then(|| window.next_frame.scene.set_paint_transform(None));
+            window.with_element_opacity(Some(alpha), |window| window.paint_frosted_glass(&frost));
+            if let Some(rotation) = rotation {
+                window.next_frame.scene.set_paint_transform(rotation);
+            }
         });
         if alpha < 1. {
             self.next_frame

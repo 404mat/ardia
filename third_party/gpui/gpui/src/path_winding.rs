@@ -274,20 +274,23 @@ pub(crate) fn moved_outline(
 }
 
 pub(crate) fn filled_spans(
-    curves: &[PathCurve],
+    curves: &[&PathCurve],
     even_odd: bool,
     y: f32,
+    crossings: &mut Vec<(f32, i32)>,
     spans: &mut Vec<(f32, f32)>,
 ) {
-    let mut crossings = curves
-        .iter()
-        .filter(|curve| curve.crosses(y))
-        .map(|curve| (curve.x_at_y(y), curve.step()))
-        .collect::<Vec<_>>();
+    crossings.clear();
+    crossings.extend(
+        curves
+            .iter()
+            .filter(|curve| curve.crosses(y))
+            .map(|curve| (curve.x_at_y(y), curve.step())),
+    );
     crossings.sort_by(|a, b| a.0.total_cmp(&b.0));
     let mut winding = 0;
     let mut start = None;
-    for (x, step) in crossings {
+    for &(x, step) in crossings.iter() {
         winding += step;
         match (start, fills(winding, even_odd)) {
             (None, true) => start = Some(x),
@@ -300,9 +303,16 @@ pub(crate) fn filled_spans(
             _ => {}
         }
     }
+    if let Some(from) = start {
+        spans.push((from, f32::INFINITY));
+    }
 }
 
-pub(crate) fn heights_at_x(curves: &[PathCurve], x: f32, heights: &mut Vec<f32>) {
+pub(crate) fn reaches(curve: &PathCurve, top: f32, bottom: f32, right: f32) -> bool {
+    curve.p0.y <= bottom && curve.p1.y >= top && curve.min_x() < right
+}
+
+pub(crate) fn heights_at_x(curves: &[&PathCurve], x: f32, heights: &mut Vec<f32>) {
     for curve in curves {
         if !(curve.min_x() < x && x < curve.max_x()) {
             continue;

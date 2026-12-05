@@ -596,12 +596,16 @@ fn rounded_touches(
 }
 
 fn triangle_touches(points: [Point<f32>; 3], area: Bounds<ScaledPixels>) -> bool {
+    let origin = points[0];
+    let relative = |p: Point<f32>| point(p.x - origin.x, p.y - origin.y);
+    let points = points.map(relative);
     let corners = [
         point(area.left().0, area.top().0),
         point(area.right().0, area.top().0),
         point(area.right().0, area.bottom().0),
         point(area.left().0, area.bottom().0),
-    ];
+    ]
+    .map(relative);
     let edges = [0, 1, 2].map(|index| {
         let from = points[index];
         let to = points[(index + 1) % 3];
@@ -897,28 +901,37 @@ fn quad_shows_on(quad: &Quad, glass: &GlassShape) -> bool {
 fn path_shows_on(path: &PaintedPath, glass: &GlassShape) -> bool {
     let mask = path.paint.content_mask.bounds;
     let drawn = path.bounds.intersect(&mask);
-    let Some(curves) = path.outline.as_deref() else {
+    let Some(outline) = path.outline.as_deref() else {
         return glass.overlaps(Vec::new(), drawn, 1, |y, spans| {
             if let Some(span) = rect_span(drawn, y) {
                 spans.push(span);
             }
         });
     };
+    let held = glass.boxed().intersect(&drawn);
+    if held.is_empty() {
+        return false;
+    }
+    let curves = outline
+        .iter()
+        .filter(|curve| crate::reaches(curve, held.top().0, held.bottom().0, held.right().0))
+        .collect::<Vec<_>>();
     let even_odd = path.paint.even_odd.as_bool();
     let mut heights = vec![mask.top().0, mask.bottom().0];
     heights.extend(curves.iter().flat_map(|curve| [curve.p0.y, curve.p1.y]));
-    let held = glass.boxed();
     for x in [held.left().0, held.right().0] {
-        crate::heights_at_x(curves, x, &mut heights);
+        crate::heights_at_x(&curves, x, &mut heights);
     }
+    let scratch = std::cell::RefCell::new((Vec::new(), Vec::new()));
     glass.overlaps(heights, drawn, curves.len(), |y, spans| {
         if !(mask.top().0 <= y && y <= mask.bottom().0) {
             return;
         }
-        let mut filled = Vec::new();
-        crate::filled_spans(curves, even_odd, y, &mut filled);
-        for span in filled {
-            clip_span(span, mask, spans);
+        let (crossings, filled) = &mut *scratch.borrow_mut();
+        filled.clear();
+        crate::filled_spans(&curves, even_odd, y, crossings, filled);
+        for span in filled.iter() {
+            clip_span(*span, mask, spans);
         }
     })
 }
