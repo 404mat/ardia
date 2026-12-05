@@ -1158,3 +1158,38 @@ fn stamp_invalidates_and_syncs_synchronously_across_source_and_target_changes() 
         Some(built_in_manifest(&s.places.known[0]))
     );
 }
+
+#[test]
+fn sync_stamp_is_owner_only_and_rejects_broader_permissions() {
+    use std::os::unix::fs::MetadataExt;
+
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+
+    let (probe, outcome) = sync_hosts_if_stale(&s.data, &s.places);
+    assert_eq!(outcome, LaunchSyncOutcome::Synced);
+    assert_eq!(probe.registered, 1);
+
+    let stamp = s.data.join(SYNC_STAMP);
+    let meta = std::fs::symlink_metadata(&stamp).expect("stamp metadata");
+    assert_eq!(meta.mode() & 0o777, 0o600);
+    assert_eq!(
+        sync_hosts_if_stale(&s.data, &s.places).1,
+        LaunchSyncOutcome::WarmStampHit
+    );
+
+    for broad_mode in [0o644, 0o640, 0o604] {
+        std::fs::set_permissions(&stamp, std::fs::Permissions::from_mode(broad_mode)).unwrap();
+        assert!(warm_launch_probe(&s.data, &s.places).is_none());
+        assert_eq!(
+            sync_hosts_if_stale(&s.data, &s.places).1,
+            LaunchSyncOutcome::Synced
+        );
+        let repaired = std::fs::symlink_metadata(&stamp).expect("repaired stamp metadata");
+        assert_eq!(repaired.mode() & 0o777, 0o600);
+        assert_eq!(
+            sync_hosts_if_stale(&s.data, &s.places).1,
+            LaunchSyncOutcome::WarmStampHit
+        );
+    }
+}

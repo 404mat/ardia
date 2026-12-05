@@ -175,8 +175,10 @@ pub fn is_usable(manifest: &Value, name: &str) -> bool {
         && path.is_some_and(|path| Path::new(path).is_absolute() && is_executable(path))
 }
 
-fn read_capped_with(path: &Path, follow: bool) -> std::io::Result<Option<Vec<u8>>> {
-    use std::io::Read;
+fn open_capped(
+    path: &Path,
+    follow: bool,
+) -> std::io::Result<Option<(std::fs::File, std::fs::Metadata)>> {
     use std::os::unix::fs::OpenOptionsExt;
     let mut options = std::fs::OpenOptions::new();
     options.read(true);
@@ -190,9 +192,21 @@ fn read_capped_with(path: &Path, follow: bool) -> std::io::Result<Option<Vec<u8>
     if !meta.is_file() || meta.len() > MAX_MANIFEST_BYTES {
         return Ok(None);
     }
+    Ok(Some((file, meta)))
+}
+
+fn read_capped_file(file: std::fs::File) -> std::io::Result<Option<Vec<u8>>> {
+    use std::io::Read;
     let mut bytes = Vec::new();
     file.take(MAX_MANIFEST_BYTES + 1).read_to_end(&mut bytes)?;
     Ok((bytes.len() as u64 <= MAX_MANIFEST_BYTES).then_some(bytes))
+}
+
+fn read_capped_with(path: &Path, follow: bool) -> std::io::Result<Option<Vec<u8>>> {
+    let Some((file, _)) = open_capped(path, follow)? else {
+        return Ok(None);
+    };
+    read_capped_file(file)
 }
 
 fn read_capped(path: &Path) -> Option<Vec<u8>> {
@@ -201,6 +215,16 @@ fn read_capped(path: &Path) -> Option<Vec<u8>> {
 
 fn read_own(path: &Path) -> Option<Vec<u8>> {
     read_capped_with(path, false).ok().flatten()
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn read_private_own(path: &Path) -> Option<Vec<u8>> {
+    use std::os::unix::fs::MetadataExt;
+    let (file, meta) = open_capped(path, false).ok().flatten()?;
+    if meta.uid() != unsafe { libc::geteuid() } || meta.mode() & 0o077 != 0 {
+        return None;
+    }
+    read_capped_file(file).ok().flatten()
 }
 
 fn digest(bytes: &[u8]) -> String {
@@ -428,8 +452,16 @@ thread_local! {
 }
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> bool {
+    write_atomically_with_mode(path, bytes, 0o644)
+}
+
+fn write_atomically_private(path: &Path, bytes: &[u8]) -> bool {
+    write_atomically_with_mode(path, bytes, 0o600)
+}
+
+fn write_atomically_with_mode(path: &Path, bytes: &[u8], mode: u32) -> bool {
     use std::io::Write;
-    use std::os::unix::fs::OpenOptionsExt;
+    use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     #[cfg(test)]
     if FAILING_MANIFEST_CHANGES.with(std::cell::Cell::get)
         && path
@@ -455,13 +487,18 @@ fn write_atomically(path: &Path, bytes: &[u8]) -> bool {
     let created = std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .mode(0o644)
+        .mode(mode)
         .custom_flags(libc::O_NOFOLLOW)
         .open(&temp);
     let Ok(mut file) = created else {
         return false;
     };
-    let written = file.write_all(bytes).is_ok() && std::fs::rename(&temp, path).is_ok();
+    let permissions_ok = mode & 0o077 != 0
+        || file
+            .set_permissions(std::fs::Permissions::from_mode(mode))
+            .is_ok();
+    let written =
+        permissions_ok && file.write_all(bytes).is_ok() && std::fs::rename(&temp, path).is_ok();
     if !written {
         let _ = std::fs::remove_file(&temp);
     }
@@ -710,7 +747,7 @@ fn save_sync_stamp(
         probe,
     };
     let saved = serde_json::to_vec(&stamp)
-        .is_ok_and(|bytes| write_atomically(&stamp_path(user_data_dir), &bytes));
+        .is_ok_and(|bytes| write_atomically_private(&stamp_path(user_data_dir), &bytes));
     if !saved {
         clear_sync_stamp(user_data_dir);
     }
@@ -718,7 +755,7 @@ fn save_sync_stamp(
 
 #[cfg(any(target_os = "macos", test))]
 fn warm_launch_probe(user_data_dir: &Path, places: &Places) -> Option<Probe> {
-    let bytes = read_own(&stamp_path(user_data_dir))?;
+    let bytes = read_private_own(&stamp_path(user_data_dir))?;
     let stamp: SyncStamp = serde_json::from_slice(&bytes).ok()?;
     if stamp.version != STAMP_VERSION || stamp.places_digest != places_digest(places) {
         return None;
