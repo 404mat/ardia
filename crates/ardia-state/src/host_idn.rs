@@ -793,15 +793,13 @@ fn has_punycode_label(host: &str) -> bool {
 }
 
 fn tld_of<'a>(labels: &[&'a str]) -> &'a str {
-    [
-        labels.last(),
-        labels.len().checked_sub(2).and_then(|i| labels.get(i)),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|label| !label.is_empty())
-    .copied()
-    .unwrap_or("")
+    [labels.len().checked_sub(1), labels.len().checked_sub(2)]
+        .into_iter()
+        .flatten()
+        .filter(|&at| at > 0)
+        .map(|at| labels[at])
+        .find(|label| !label.is_empty())
+        .unwrap_or("")
 }
 
 pub fn display_host(host: &str) -> String {
@@ -1000,6 +998,12 @@ mod tests {
             Some(SpoofReason::WholeScriptConfusable)
         );
         assert_eq!(display_host("xn--80ak6aa92e.ru."), "аррӏе.ru.");
+        assert_eq!(display_host("xn--80ak6aa92e."), "xn--80ak6aa92e.");
+        assert_eq!(display_host("xn--80ak6aa92e"), "xn--80ak6aa92e");
+        assert_eq!(
+            host_spoof_reason("xn--80ak6aa92e."),
+            Some(SpoofReason::WholeScriptConfusable)
+        );
         assert_eq!(host_spoof_reason("xn--80ak6aa92e.ru."), None);
     }
 

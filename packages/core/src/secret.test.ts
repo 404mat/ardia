@@ -75,6 +75,24 @@ test("withoutSecrets scrubs every reference to a shared object and keeps cycles"
   assert.equal("token" in clean, false);
 });
 
+test("withoutSecrets reads getters and keeps no live secret behind one", () => {
+  const secret = asSecret("apiToken", CANARY);
+  const input = {
+    keep: 1,
+    get token() {
+      return secret;
+    },
+    get nested() {
+      return { token: secret, ok: "yes" };
+    },
+  };
+  const out = inMode("drop", () => withoutSecrets(input, "telemetry"));
+  assert.deepEqual(out, { keep: 1, nested: { ok: "yes" } });
+  assert.equal("token" in out, false);
+  assert.equal(Object.getOwnPropertyDescriptor(out, "nested")?.get, undefined);
+  inMode("throw", () => assert.throws(() => withoutSecrets({ get token() { return secret; } }, "log"), SecretEscapeError));
+});
+
 test("withoutSecrets scrubs maps, sets, and errors", () => {
   const secret = asSecret("apiToken", CANARY);
   const map = new Map<unknown, unknown>([["a", secret], ["b", 1], [secret, "key"]]);

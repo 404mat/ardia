@@ -175,6 +175,9 @@ test("an empty TLD never counts as a TLD in the confusable's script", () => {
   assert.equal(hostSpoofReason("xn--80ak6aa92e.."), "wholeScriptConfusable");
   assert.equal(hostSpoofReason("xn--80ak6aa92e.com."), "wholeScriptConfusable");
   assert.equal(displayHost("xn--80ak6aa92e.ru."), "аррӏе.ru.");
+  assert.equal(displayHost("xn--80ak6aa92e."), "xn--80ak6aa92e.");
+  assert.equal(displayHost("xn--80ak6aa92e"), "xn--80ak6aa92e");
+  assert.equal(hostSpoofReason("xn--80ak6aa92e."), "wholeScriptConfusable");
   assert.equal(hostSpoofReason("xn--80ak6aa92e.ru."), null);
 });
 

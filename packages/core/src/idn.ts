@@ -316,7 +316,11 @@ function similarTopDomain(host: string): string | null {
 
 const cache = new Map<string, string>();
 
-const tldOf = (labels: string[]) => labels[labels.length - 1] || labels[labels.length - 2] || "";
+const tldOf = (labels: string[]) =>
+  [labels.length - 1, labels.length - 2]
+    .filter((at) => at > 0)
+    .map((at) => labels[at])
+    .find((label) => !!label) ?? "";
 
 export function displayHost(host: string): string {
   if (!/(^|\.)xn--/i.test(host)) return host;

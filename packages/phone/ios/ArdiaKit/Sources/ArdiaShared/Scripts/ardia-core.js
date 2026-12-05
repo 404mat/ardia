@@ -1863,7 +1863,11 @@ function similarTopDomain(host        )                {
 
 const cache = new Map                ();
 
-const tldOf = (labels          ) => labels[labels.length - 1] || labels[labels.length - 2] || "";
+const tldOf = (labels          ) =>
+  [labels.length - 1, labels.length - 2]
+    .filter((at) => at > 0)
+    .map((at) => labels[at])
+    .find((label) => !!label) ?? "";
 
 function displayHost(host        )         {
   if (!/(^|\.)xn--/i.test(host)) return host;
@@ -2923,7 +2927,8 @@ function holdsSecret(value         , seen                 )          {
   }
   for (const key of Reflect.ownKeys(value)) {
     const field = Object.getOwnPropertyDescriptor(value, key);
-    if (field && "value" in field && holdsSecret(field.value, seen)) return true;
+    if (!field || !("value" in field || field.enumerable)) continue;
+    if (holdsSecret("value" in field ? field.value : Reflect.get(value, key), seen)) return true;
   }
   return false;
 }
@@ -2965,15 +2970,18 @@ function scrub(value         , where              , copies                      
   for (const key of Reflect.ownKeys(value)) {
     const field = Object.getOwnPropertyDescriptor(value, key);
     if (!field) continue;
-    if (!("value" in field)) {
+    const data = "value" in field;
+    if (!data && !field.enumerable) {
       Object.defineProperty(out, key, field);
       continue;
     }
-    if (isSecret(field.value)) {
-      noteSecretEscape(where, field.value);
+    const item = data ? field.value : Reflect.get(value, key);
+    if (isSecret(item)) {
+      noteSecretEscape(where, item);
       continue;
     }
-    Object.defineProperty(out, key, { ...field, value: scrub(field.value, where, copies) });
+    const kept = scrub(item, where, copies);
+    Object.defineProperty(out, key, data ? { ...field, value: kept } : { value: kept, writable: true, enumerable: true, configurable: true });
   }
   return out;
 }
