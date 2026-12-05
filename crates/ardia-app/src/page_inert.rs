@@ -5,6 +5,9 @@ use std::sync::Weak;
 use ardia_state::WindowId;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+use windows_sys::Win32::UI::Input::Pointer::{
+    GetPointerInfo, POINTER_FLAG_INCONTACT, POINTER_INFO,
+};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetWindow, HC_ACTION, HHOOK, MOUSEHOOKSTRUCT,
     MOUSEHOOKSTRUCTEX, MSG, PM_REMOVE, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE,
@@ -224,6 +227,26 @@ pub fn swallows(target: HWND, message: u32, mouse_data: u32) -> Option<(Press, i
     })
 }
 
+fn pointer_in_contact(pointer: u32) -> bool {
+    let mut info: POINTER_INFO = unsafe { std::mem::zeroed() };
+    let found = unsafe { GetPointerInfo(pointer, &mut info) } != 0;
+    found && info.pointerFlags & POINTER_FLAG_INCONTACT != 0
+}
+
+thread_local! {
+    static IN_CONTACT: std::cell::Cell<fn(u32) -> bool> = const { std::cell::Cell::new(pointer_in_contact) };
+}
+
+fn drop_lifted_pointers(in_contact: impl Fn(u32) -> bool) {
+    INERT.with_borrow_mut(|state| {
+        if state.touches.is_empty() {
+            return;
+        }
+        state.touches.retain(|(_, pointer), _| in_contact(*pointer));
+        state.sync_hook();
+    });
+}
+
 pub fn swallows_pointer(
     target: HWND,
     message: u32,
@@ -309,6 +332,7 @@ unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM
                 pressed_in(owner);
             }
         }
+        drop_lifted_pointers(IN_CONTACT.get());
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
 }
@@ -380,6 +404,10 @@ mod tests {
                 &info as *const MOUSEHOOKSTRUCTEX as LPARAM,
             )
         }
+    }
+
+    fn pointers_stay_down() {
+        IN_CONTACT.set(|_| true);
     }
 
     fn touched(target: HWND, message: u32, pointer: u32, removed: bool) -> u32 {
@@ -713,6 +741,7 @@ mod tests {
 
     #[test]
     fn a_touch_on_a_page_under_an_overlay_closes_it_and_never_reaches_the_page() {
+        pointers_stay_down();
         let (app, page) = owned_page();
         let (coordinator, window_id) = coordinator("page-inert-touch");
         assert_eq!(
@@ -769,6 +798,46 @@ mod tests {
         forget(&window_id);
         assert!(!hooked(), "a closed window holds no touch");
         assert_eq!(touched(page, WM_POINTERUP, 8, true), WM_POINTERUP);
+        close(app, page);
+    }
+
+    #[test]
+    fn a_touch_whose_capture_was_lost_without_a_lift_is_dropped() {
+        pointers_stay_down();
+        let (app, page) = owned_page();
+        let (coordinator, window_id) = coordinator("page-inert-capture-lost");
+        hold(
+            Arc::downgrade(&coordinator),
+            window_id.clone(),
+            app as isize,
+        );
+        assert_eq!(touched(page, WM_POINTERDOWN, 0x7ff0, true), WM_NULL);
+        release(&window_id);
+        drop_lifted_pointers(|_| true);
+        assert!(hooked(), "a touch still in contact stays held");
+        drop_lifted_pointers(|_| false);
+        assert!(
+            !hooked(),
+            "a touch whose pointer is gone no longer keeps the hooks in"
+        );
+        assert!(
+            !pointer_in_contact(0x7ff0),
+            "a pointer id the system never issued is not in contact"
+        );
+        hold(
+            Arc::downgrade(&coordinator),
+            window_id.clone(),
+            app as isize,
+        );
+        assert_eq!(touched(page, WM_POINTERDOWN, 0x7ff1, true), WM_NULL);
+        release(&window_id);
+        IN_CONTACT.set(pointer_in_contact);
+        assert_eq!(
+            touched(app, WM_MOUSEMOVE, 0, true),
+            WM_MOUSEMOVE,
+            "the next message the thread takes prunes the lost touch"
+        );
+        assert!(!hooked());
         close(app, page);
     }
 

@@ -312,10 +312,24 @@ thread_local! {
     static HOLED: RefCell<std::collections::HashSet<EntityId>> = RefCell::new(std::collections::HashSet::new());
 }
 
-pub fn note_hole_drawn() {
-    if let Some(pane) = DRAWING_PANE.with(Cell::get) {
+pub fn drawing_pane() -> Option<EntityId> {
+    DRAWING_PANE.with(Cell::get)
+}
+
+pub fn note_hole_in(pane: Option<EntityId>) {
+    if let Some(pane) = pane.or_else(drawing_pane) {
         HOLED.with(|holed| holed.borrow_mut().insert(pane));
     }
+}
+
+#[cfg(test)]
+pub(crate) fn building_in_pane<R>(pane: EntityId, build: impl FnOnce() -> R) -> R {
+    drawing_in(pane, build)
+}
+
+#[cfg(test)]
+pub(crate) fn drew_a_hole(pane: EntityId) -> bool {
+    take_holed(pane)
 }
 
 fn take_holed(pane: EntityId) -> bool {
@@ -455,12 +469,12 @@ mod hole_tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let pane = cx.new(|_| ()).entity_id();
-        note_hole_drawn();
+        note_hole_in(None);
         assert!(
             !take_holed(pane),
             "a hole drawn outside any pane marks none"
         );
-        drawing_in(pane, note_hole_drawn);
+        drawing_in(pane, || note_hole_in(None));
         let holed = take_holed(pane);
         assert!(
             draws_fresh(false, false, holed, false, false),
@@ -470,6 +484,11 @@ mod hole_tests {
         assert!(
             !draws_fresh(false, false, holed, false, false),
             "once it stops drawing a hole it can be cached again"
+        );
+        note_hole_in(Some(pane));
+        assert!(
+            take_holed(pane),
+            "a hole drawn later, in the deferred pass, still marks the pane it was built in"
         );
     }
 }
