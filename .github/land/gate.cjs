@@ -56,6 +56,8 @@ const UI_AREAS = [
 ];
 const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|__snapshots__|androidTest)\/|(?:^|\/)tests\.rs$|\.(?:test|spec)\.[^/]+$|_tests?\.rs$|Tests?\.(?:swift|kt|java)$/;
 const NAMED_ENTITIES = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'" };
+const INLINE_TAGS = new Set(["a", "abbr", "b", "bdi", "bdo", "cite", "data", "del", "dfn", "em", "i", "ins", "kbd", "mark", "q", "rp", "rt", "ruby", "s", "samp", "small", "span", "strong", "sub", "sup", "time", "u", "var", "wbr"]);
+const ATTACHMENT_UUID = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/i;
 const VIDEO_FILE = /\.(?:mp4|m4v|mov|webm|gif)$/i;
 const IMAGE_FILE = /\.(?:png|jpe?g|webp|avif|heic)$/i;
 const ATTACHMENT_HOSTS = new Set(["user-images.githubusercontent.com", "private-user-images.githubusercontent.com"]);
@@ -417,7 +419,7 @@ function isRepoMedia(url, repoName) {
 
 function proofUrl(link) {
   const url = parsedLink(link);
-  return url && url.protocol === "https:" && !isBadge(url) ? url : null;
+  return url && url.protocol === "https:" && !url.port && !isBadge(url) ? url : null;
 }
 
 function embeddedKind(link, repoName) {
@@ -449,6 +451,11 @@ function linkedKind(link, repoName) {
 function mediaKey(link) {
   const url = parsedLink(link);
   if (!url) return link;
+  const host = url.hostname.toLowerCase();
+  if (ATTACHMENT_HOSTS.has(host) || (host === "github.com" && (USER_ATTACHMENT_PATH.test(url.pathname) || REPO_ATTACHMENT_PATH.test(url.pathname)))) {
+    const uuid = ATTACHMENT_UUID.exec(url.pathname);
+    if (uuid) return `attachment:${uuid[0].toLowerCase()}`;
+  }
   let pathname = url.pathname;
   try {
     pathname = decodeURIComponent(pathname);
@@ -478,7 +485,8 @@ function visualProof(html, repoName = "") {
   const links = [];
   const prose = [];
   let codeDepth = 0;
-  let videoDepth = 0;
+  let pictureDepth = 0;
+  const videoStack = [];
   let i = 0;
   while (i < text.length) {
     if (text.startsWith("<!--", i)) {
@@ -492,7 +500,9 @@ function visualProof(html, repoName = "") {
         i = tag.next;
         if (tag.closing) {
           if (tag.name === "pre" || tag.name === "code") codeDepth = Math.max(0, codeDepth - 1);
-          else if (tag.name === "video") videoDepth = Math.max(0, videoDepth - 1);
+          else if (tag.name === "picture") pictureDepth = Math.max(0, pictureDepth - 1);
+          else if (tag.name === "video") videoStack.pop();
+          if (codeDepth === 0 && !INLINE_TAGS.has(tag.name)) prose.push(" ");
           continue;
         }
         if (tag.name === "pre" || tag.name === "code") {
@@ -500,18 +510,25 @@ function visualProof(html, repoName = "") {
           continue;
         }
         if (codeDepth > 0) continue;
-        if (tag.name === "video") {
-          if (!tag.selfClosing) videoDepth += 1;
+        if (!INLINE_TAGS.has(tag.name)) prose.push(" ");
+        if (tag.name === "picture") {
+          if (!tag.selfClosing) pictureDepth += 1;
+        } else if (tag.name === "video") {
+          const hasSrc = tag.attrs.has("src");
           const src = (tag.attrs.get("src") || "").trim();
+          if (!tag.selfClosing) videoStack.push({ hasSrc });
           if (src) videos.push(src);
-        } else if (tag.name === "source" && videoDepth > 0) {
+        } else if (tag.name === "source" && videoStack.length > 0 && pictureDepth === 0 && !videoStack[videoStack.length - 1].hasSrc) {
           const src = (tag.attrs.get("src") || "").trim();
           if (src) videos.push(src);
         } else if (tag.name === "img") {
           const src = imageSource(tag.attrs);
-          if (src) images.push(src);
-          const alt = tag.attrs.get("alt");
-          if (alt) prose.push(" ", alt, " ");
+          const kind = src ? embeddedKind(src, repoName) : "";
+          if (kind) {
+            images.push({ src, kind });
+            const alt = tag.attrs.get("alt");
+            if (alt) prose.push(" ", alt, " ");
+          }
         } else if (tag.name === "a") {
           const href = (tag.attrs.get("href") || "").trim();
           if (href) links.push(href);
@@ -525,12 +542,12 @@ function visualProof(html, repoName = "") {
     i = end;
   }
   for (const link of videos) if (linkedKind(link, repoName) === "video") note(link, "video", true);
-  for (const link of images) note(link, embeddedKind(link, repoName));
+  for (const { src, kind } of images) note(src, kind);
   for (const link of links) note(link, linkedKind(link, repoName));
   const kinds = [...media.values()];
   if (kinds.includes("video") || kinds.length >= 2) return "shown";
   if (kinds.length === 1) {
-    const words = prose.join(" ").replace(/https?:\/\/\S+/gi, " ");
+    const words = prose.join("").replace(/https?:\/\/\S+/gi, " ");
     return /\bbefore\b/i.test(words) && /\bafter\b/i.test(words) ? "shown" : "single";
   }
   return "none";

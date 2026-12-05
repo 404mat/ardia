@@ -1091,11 +1091,17 @@ test("an empty video tag, a single uploaded screenshot and status badges are nev
     `<p>Closes #12</p><img width="600" alt="After" src="${SHOT}">`,
     `<p>Closes #12</p><img alt="shot" src="${SHOT}"><img alt="ci" src="https://img.shields.io/badge/ci-green.png"><video></video>`,
     `<p>Closes #12</p><img alt="shot" src="${SHOT}"><a href="${SHOT}">${SHOT}</a>`,
+    `<p>Closes #12</p><a href="https://private-user-images.githubusercontent.com/1597239/720822292-2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d.png?jwt=tok"><img src="https://private-user-images.githubusercontent.com/1597239/720822292-2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d.png?jwt=tok" alt="evidence"></a><a href="${SHOT}">Full size</a>`,
+    `<p>Closes #12</p><img src="${SHOT}" alt="evidence"><img src="https://img.shields.io/badge/CI-pass-green" alt="before after">`,
+    `<p>Closes #12</p><img src="${MEDIA}/frame.png"><img src="${MEDIA.replace(".com/", ".com:444/")}/frame.png">`,
   ];
   for (const bodyHTML of single) {
     assert.equal(gate.visualProof(bodyHTML, "ardia-browser/ardia"), "single", bodyHTML);
     assert.equal(verdictOf(uiPull({ bodyHTML })).state, "failure", bodyHTML);
   }
+  assert.equal(gate.visualProof(`<video><picture><source src="${MEDIA}/clip.mp4"></picture></video>`, "ardia-browser/ardia"), "none");
+  assert.equal(gate.visualProof(`<video src="${MEDIA}/frame.png"><source src="${MEDIA}/clip.mp4"></video>`, "ardia-browser/ardia"), "none");
+  assert.equal(gate.visualProof(`<p>Be<em>fore</em> and After</p><img src="${SHOT}">`, "ardia-browser/ardia"), "shown");
   const shown = [
     `<p>Closes #12</p><img alt="one" src="${SHOT}"><img alt="two" src="${ATTACHMENT}">`,
     `<p>Closes #12</p><table><tr><td><img src="${SHOT}"></td><td><img src="${ATTACHMENT}"></td></tr></table>`,
