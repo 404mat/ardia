@@ -217,6 +217,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["glass_doze_misses"],
       },
       {
+        text: "In the same daily counts, on Android: how many site icons in the search panel waiting out of sight weren’t saved on the phone, so they were left for when you open search instead of being fetched while it was closed. Counts only, never which site",
+        fields: ["standby_icons_uncached"],
+      },
+      {
         text: "In the same daily counts: how often Ardia filled a synced password into its own page, directly or from its list of logins, how often you cancelled the face, fingerprint or passcode check before a fill or it failed, and how often a synced password couldn’t be opened, or couldn’t be set up or removed on this phone. Counts only, never which site, username, password or how often each one",
         fields: ["autofill_fills_suggestion", "autofill_fills_list", "autofill_auth_cancelled", "autofill_auth_failed", "passwords_open_failed", "passwords_store_failed"],
       },
@@ -327,6 +331,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
       {
         text: "In the same daily counts: how often you chose a new app icon in Settings › Appearance › App Icon, and how often the phone refused the change. Counts only, never which icon",
         fields: ["app_icons_changed", "app_icon_changes_failed"],
+      },
+      {
+        text: "In the same daily counts: how often you asked to add a page to your Home screen from the page menu, counted when your Home screen took the request, never while browsing privately. A count only, never which page",
+        fields: ["pages_added_to_home_screen"],
       },
       {
         text: "In the same daily counts: how often you moved the Glass Clarity slider in Appearance to a new setting, counted once when you let go. A count only",

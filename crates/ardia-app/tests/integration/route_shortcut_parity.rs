@@ -100,6 +100,24 @@ fn every_internal_route_and_settings_section_resolves_and_unsafe_app_urls_are_re
         admit_incoming_url("ardia://newtab"),
         Some("ardia://newtab".into())
     );
+    for given in [
+        "chrome://newtab/",
+        "chrome-native://newtab/",
+        "CHROME://NEWTAB",
+        "ardia://newtab/",
+    ] {
+        assert_eq!(app_url_route(given), Some(AppRoute::NewTab), "{given}");
+        assert_eq!(
+            app_link_action(given),
+            Some(AppLinkAction::NewTab),
+            "{given}"
+        );
+        assert_eq!(
+            admit_incoming_url(given),
+            Some("ardia://newtab".into()),
+            "{given}"
+        );
+    }
 
     assert_eq!(
         app_url_route("ardia://settings"),

@@ -8,6 +8,8 @@ import { actionWords, blockingWords } from "../../lib/sharedWords";
 import type { MaterialScheme } from "../../lib/material/schemes";
 import type { Design } from "../../lib/design";
 import {
+  addCurrentToHomeScreen,
+  canAddPagesToHomeScreen,
   canPrintPages,
   canSummarizePages,
   printCurrentPage,
@@ -301,6 +303,8 @@ function MenuMain({ tabId, model, onTranslate }: { tabId: string; model: MenuMod
   const { fontScale } = useWindowDimensions();
   const large = fontScale >= copy().menuLargeTextScale;
   const offersSummary = usePageSummariesEnabled() && canSummarizePages();
+  const isPrivate = useTab(tabId)?.isPrivate ?? false;
+  const addsToHomeScreen = model.isWebPage && !isPrivate && canAddPagesToHomeScreen();
   const offersPasswords = usePasswordFillOffered(tabId);
   return (
     <ScrollView contentContainerStyle={styles.column} bounces={false}>
@@ -323,8 +327,9 @@ function MenuMain({ tabId, model, onTranslate }: { tabId: string; model: MenuMod
         {offersPasswords ? <Row icon="lockFill" title="Fill Password" enabled divider={offersSummary || model.pageRows} onPress={fillCurrentPassword} /> : null}
         {offersSummary ? <Row icon="sparkles" title="Summarize Page" enabled={model.summarize} divider={model.pageRows} onPress={summarizeCurrentPage} /> : null}
         {model.pageRows ? <SendRow tabId={tabId} enabled={model.isWebPage} /> : null}
-        {model.pageRows ? <Row icon="translate" title={model.translateTitle} enabled={model.translate} divider={canPrintPages()} onPress={onTranslate} /> : null}
-        {model.pageRows && canPrintPages() ? <Row icon="printer" title="Print" enabled={model.print} divider={false} onPress={printCurrentPage} /> : null}
+        {model.pageRows ? <Row icon="translate" title={model.translateTitle} enabled={model.translate} divider={canPrintPages() || addsToHomeScreen} onPress={onTranslate} /> : null}
+        {model.pageRows && canPrintPages() ? <Row icon="printer" title="Print" enabled={model.print} divider={addsToHomeScreen} onPress={printCurrentPage} /> : null}
+        {addsToHomeScreen ? <Row icon="addToHomeScreen" title="Add to Home screen" enabled={model.addToHomeScreen} divider={false} onPress={addCurrentToHomeScreen} /> : null}
       </Group>
       {model.pageRows ? (
         <>

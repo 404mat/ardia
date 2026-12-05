@@ -30,6 +30,7 @@ pub fn panel_surface(p: &Palette, corner: f32, level: ShadowLevel) -> gpui::Div 
         .border(px(HAIRLINE))
         .border_color(p.panel_border)
         .shadow(shadows(&level, p.dark))
+        .child(crate::content::web_slot::page_hole(corner))
 }
 
 struct DialogMotion {
@@ -343,6 +344,7 @@ impl RenderOnce for Dialog {
                     .absolute()
                     .inset_0()
                     .bg(p.scrim.opacity(appear))
+                    .child(crate::content::web_slot::page_cover())
                     .when_some(dismiss.filter(|_| closes), |this, dismiss| {
                         this.on_click(move |_, window, cx| dismiss(window, cx))
                     }),
@@ -451,6 +453,7 @@ pub fn toast_shell(p: &Palette, corner: f32) -> gpui::Div {
         .border_color(gpui::transparent_black())
         .shadow(shadows(&shadow::CARD, p.dark))
         .relative()
+        .child(crate::content::web_slot::page_hole(corner))
         .child(material_layer(
             TOAST_MATERIAL,
             corner,

@@ -29,6 +29,7 @@ use crate::host::{UiHost, UtilityWindowKind};
 use crate::look::Palette;
 use crate::msg::Emit;
 use crate::primitives::controls::{ButtonKind, IconButton, PushButton};
+use crate::primitives::cover_probe::CoverProbe;
 use crate::primitives::favicon::render_favicon;
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::text_input::TextInput;
@@ -91,6 +92,8 @@ pub struct BookmarksUi {
     pub undo: Option<Undo>,
     pub generation: u64,
     pub focus: FocusHandle,
+    cover: CoverProbe,
+    cover_watched: Rc<std::cell::Cell<bool>>,
     listing: Option<Rc<Listing>>,
     search_index: Option<Rc<SearchIndex>>,
     tree_rows: Option<Rc<TreeRows>>,
@@ -157,6 +160,8 @@ impl BookmarksUi {
             undo: None,
             generation: 0,
             focus: cx.focus_handle(),
+            cover: CoverProbe::default(),
+            cover_watched: Rc::default(),
             listing: None,
             search_index: None,
             tree_rows: None,
@@ -767,6 +772,15 @@ impl RenderOnce for BookmarksPage {
             _ => None,
         };
         let menu = state.menu.clone();
+        let cover = state.cover.clone();
+        if state.drop.is_some() && !state.cover_watched.replace(true) {
+            watch_cover(
+                ctx.clone(),
+                cover.clone(),
+                CoverWatch(state.cover_watched.clone()),
+                window,
+            );
+        }
         let undo_count = state.undo.as_ref().map(|u| u.count);
 
         let header = header(&ctx, &search, selected_count, &listing.ids);
@@ -799,23 +813,7 @@ impl RenderOnce for BookmarksPage {
             .overflow_hidden()
             .on_drop::<BookmarkDrag>({
                 let ctx = ctx.clone();
-                move |drag, _, cx| {
-                    let drop = ctx.ui.update(cx, |ui, cx| {
-                        cx.notify();
-                        ui.drop.take()
-                    });
-                    let Some(drop) = drop else {
-                        return;
-                    };
-                    let query = ctx.search.read(cx).text().to_owned();
-                    let folder = ctx.ui.read(cx).folder.clone();
-                    let listed = ctx
-                        .tree()
-                        .map(|tree| model::listed(&tree, folder.as_ref(), &query))
-                        .unwrap_or_default();
-                    let moving = drag.ids.get(cx).to_vec();
-                    ctx.move_to(&moving, &drop, &listed);
-                }
+                move |drag, _, cx| land_drop(&ctx, drag, cx)
             })
             .child(header)
             .child(
@@ -829,6 +827,7 @@ impl RenderOnce for BookmarksPage {
                     .child(tree_view)
                     .child(list),
             )
+            .child(cover.marker())
             .when_some(undo_count, |this, count| {
                 this.child(undo_toast(&ctx, count))
             })
@@ -978,6 +977,8 @@ fn folder_tree(
                     let target = Target::Folder(id.clone());
                     let toggled = id.clone();
                     let picked = id;
+                    let probe = CoverProbe::default();
+                    let marker = probe.marker();
                     div()
                         .flex_none()
                         .rounded(px(radius::control()))
@@ -1001,9 +1002,9 @@ fn folder_tree(
                             },
                         ))
                         .id(("bookmarks-tree-target", index))
-                        .on_drag_move::<BookmarkDrag>(move |event, _, cx| {
-                            track_drop(&mover, &target, event, cx);
-                        })
+                        .relative()
+                        .map(|this| aims_drops(this, &mover, target, &probe))
+                        .child(marker)
                         .into_any_element()
                 }),
         )
@@ -1098,17 +1099,93 @@ pub fn tree_row(
         .into_any_element()
 }
 
+fn aims_drops(
+    row: gpui::Stateful<gpui::Div>,
+    ctx: &PageCtx,
+    target: Target,
+    probe: &CoverProbe,
+) -> gpui::Stateful<gpui::Div> {
+    let (mover, aim, moving_probe) = (ctx.clone(), target.clone(), probe.clone());
+    let (lander, landing_probe) = (ctx.clone(), probe.clone());
+    row.on_drag_move::<BookmarkDrag>(move |event, window, cx| {
+        let at = event.event.position;
+        let inside = event.bounds.contains(&at) && moving_probe.uncovered_at(at, window);
+        let dragging = event.drag(cx).ids.get(cx).to_vec();
+        track_drop(&mover, &aim, event.bounds, at, inside, dragging, cx);
+    })
+    .on_drop::<BookmarkDrag>(move |drag, window, cx| {
+        if let Some(bounds) = landing_probe.bounds() {
+            let at = window.mouse_position();
+            let dragging = drag.ids.get(cx).to_vec();
+            track_drop(
+                &lander,
+                &target,
+                bounds,
+                at,
+                bounds.contains(&at),
+                dragging,
+                cx,
+            );
+        }
+        land_drop(&lander, drag, cx);
+    })
+}
+
+struct CoverWatch(Rc<std::cell::Cell<bool>>);
+
+impl std::ops::Drop for CoverWatch {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}
+
+fn watch_cover(ctx: PageCtx, cover: CoverProbe, watch: CoverWatch, window: &Window) {
+    window.on_next_frame(move |window, cx| {
+        if ctx.ui.read(cx).drop.is_none() {
+            return;
+        }
+        let dragging = cx.active_drag_value::<BookmarkDrag>().is_some();
+        if dragging && cover.uncovered_at(window.mouse_position(), window) {
+            watch_cover(ctx, cover, watch, window);
+        } else {
+            std::mem::drop(watch);
+            ctx.ui.update(cx, |ui, cx| {
+                ui.drop = None;
+                cx.notify();
+            });
+        }
+    });
+}
+
+fn land_drop(ctx: &PageCtx, drag: &BookmarkDrag, cx: &mut App) {
+    let drop = ctx.ui.update(cx, |ui, cx| {
+        cx.notify();
+        ui.drop.take()
+    });
+    let Some(drop) = drop else {
+        return;
+    };
+    let query = ctx.search.read(cx).text().to_owned();
+    let folder = ctx.ui.read(cx).folder.clone();
+    let listed = ctx
+        .tree()
+        .map(|tree| model::listed(&tree, folder.as_ref(), &query))
+        .unwrap_or_default();
+    let moving = drag.ids.get(cx).to_vec();
+    ctx.move_to(&moving, &drop, &listed);
+}
+
 fn track_drop(
     ctx: &PageCtx,
     target: &Target,
-    event: &gpui::DragMoveEvent<BookmarkDrag>,
+    bounds: gpui::Bounds<gpui::Pixels>,
+    at: gpui::Point<gpui::Pixels>,
+    inside: bool,
+    dragging: Vec<BookmarkId>,
     cx: &mut App,
 ) {
-    let inside = event.bounds.contains(&event.event.position);
-    let height = f32::from(event.bounds.size.height).max(1.0);
-    let fraction =
-        (f32::from(event.event.position.y - event.bounds.origin.y) / height).clamp(0.0, 1.0);
-    let dragging = event.drag(cx).ids.get(cx).to_vec();
+    let height = f32::from(bounds.size.height).max(1.0);
+    let fraction = (f32::from(at.y - bounds.origin.y) / height).clamp(0.0, 1.0);
     let query = ctx.search.read(cx).text().to_owned();
     ctx.ui.update(cx, |ui, cx| {
         let mine = |drop: &Drop| match (drop, target) {
@@ -1381,6 +1458,7 @@ fn bookmark_row(
     let right = ctx.clone();
     let more = ctx.clone();
     let mover = ctx.clone();
+    let probe = CoverProbe::default();
     let (id, folder, url, selected) = (row.id.clone(), row.folder, row.url.clone(), row.selected);
     let (middle_url, more_id, right_id) = (row.url.clone(), row.id.clone(), row.id.clone());
     let (click_list, right_list, more_list) =
@@ -1444,7 +1522,7 @@ fn bookmark_row(
             right.open_row_menu(&right_id, selected, &right_list, event.position, window, cx);
         })
         .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
-        .on_drag_move::<BookmarkDrag>(move |event, _, cx| track_drop(&mover, &target, event, cx))
+        .map(|this| aims_drops(this, &mover, target, &probe))
         .child(glyph)
         .child(
             div()
@@ -1480,6 +1558,7 @@ fn bookmark_row(
         )
         .when(row.line_above, |this| this.child(line(true)))
         .when(row.line_below, |this| this.child(line(false)))
+        .child(probe.marker())
         .into_any_element()
 }
 

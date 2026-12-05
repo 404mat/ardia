@@ -118,6 +118,8 @@ pub mod opened_file;
 pub mod os_secrets;
 pub mod page_actions;
 pub mod page_icons;
+#[cfg(windows)]
+pub mod page_inert;
 pub mod page_notifications;
 pub mod page_overlays;
 pub mod page_script;
