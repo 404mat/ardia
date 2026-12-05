@@ -78,7 +78,7 @@ What changed since the last audit, in rows (mostly the migration):
   (`packages/sync/sync.md`). Verified by unit tests and two- and three-instance end-to-end runs through a temporary folder;
   the real two-Mac run over iCloud Drive is checklist step 15. The run found and fixed ids that two Macs launched
   in the same millisecond made alike (store ids now have a random part).
-- Still blocked: Widevine in Chromium (Ardia has none; protected video plays in WebKit with FairPlay), Dia's sidebar import, and iCloud Keychain passkeys (inside the 🟡 passkeys row).
+- Still blocked: Widevine in Chromium on the Mac (Ardia has none there; Linux takes Google's component; protected video plays in WebKit with FairPlay), Dia's sidebar import, and iCloud Keychain passkeys (inside the 🟡 passkeys row).
 
 ## Remaining work
 
@@ -91,7 +91,7 @@ The 🧪 row (Cast) needs no code until the user checklist below finds a problem
 ### ⛔ Blocked, and what would unblock it
 | Item | Blocked by | Unblocks when |
 |---|---|---|
-| Widevine in Chromium (§18; WebKit pages play protected video with FairPlay) | Ardia has no Widevine support: Google licenses the CDM and VMP signing to browsers, and Ardia has neither, so DRM sites open in WebKit (§18) | Google grants a Widevine licence and VMP signing |
+| Widevine in Chromium (§18; WebKit pages play protected video with FairPlay) | Ardia on the Mac has no Widevine support (Linux takes Google's software L3 CDM through the component updater): Google licenses the CDM and VMP signing to browsers, and Ardia has neither, so DRM sites open in WebKit (§18) | Google grants a Widevine licence and VMP signing |
 | iCloud Keychain passkeys (inside §16's passkeys row) | Apple hasn't granted `com.apple.developer.web-browser.public-key-credential`, which macOS requires before a browser may use iCloud Keychain passkeys for any site | the grant arrives: download the Developer ID profile again; `release.sh` then signs with `Ardia-ICloudPasskeys.entitlements` on its own, and Settings › Advanced › Web engine › How engines differ › Passkeys asks macOS for browser passkey access (ledger 42) |
 
 ## Needs the user present: test script (about 35 minutes)

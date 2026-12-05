@@ -151,6 +151,38 @@ earlier_linux_profile() {
   printf '%s' "$config_home/ardia"
 }
 
+chromium_folder() {
+  local raw user_data="" data_dir="" wanted="" config_home=${XDG_CONFIG_HOME:-} data_home=${XDG_DATA_HOME:-}
+  for raw in "$@"; do
+    if [[ -n "$wanted" ]]; then
+      wanted=""
+      if [[ -n "$raw" && "$raw" != --* ]]; then
+        data_dir=$raw
+        continue
+      fi
+    fi
+    [[ "$raw" == -- ]] && break
+    case "$raw" in
+      --user-data-dir=?*) user_data=${raw#--user-data-dir=} ;;
+      --data-dir=?*) data_dir=${raw#--data-dir=} ;;
+      --data-dir) wanted=1 ;;
+    esac
+  done
+  if [[ -n "$user_data" ]]; then
+    printf '%s' "${user_data%/}"
+  elif [[ ! -f "$here/libardia_app.so" ]]; then
+    [[ "$config_home" == /* ]] || config_home="${HOME:-}/.config"
+    printf '%s' "$config_home/ardia"
+  else
+    [[ -n "$data_dir" ]] || data_dir=${ARDIA_DATA_DIR:-}
+    if [[ -z "$data_dir" ]]; then
+      [[ -n "$data_home" ]] || data_home="${HOME:-}/.local/share"
+      data_dir="$data_home/ardia-gpui"
+    fi
+    printf '%s' "${data_dir%/}/Chromium"
+  fi
+}
+
 if [[ -f "$here/libardia_app.so" ]] && earlier=$(earlier_linux_profile "$@"); then
   set -- "--user-data-dir=$earlier" "$@"
 fi
@@ -180,6 +212,7 @@ for argument in "$@"; do
 done
 
 if [[ -f /.flatpak-info && "${FLATPAK_ID:-}" == dev.ardia.Ardia ]]; then
+  [[ -n "${ZYPAK_EXPOSE_WIDEVINE_PATH:-}" ]] || export ZYPAK_EXPOSE_WIDEVINE_PATH="$(chromium_folder "$@")/WidevineCdm"
   exec cobalt "$@"
 fi
 

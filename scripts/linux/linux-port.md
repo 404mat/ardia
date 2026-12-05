@@ -2760,8 +2760,9 @@ These were open at the time of the PR.
   not been run end to end with a Mac.
 - **Shared, not Linux-specific.** The Google Drive OAuth flow uses `Math.random` state, plain PKCE and a loopback
   URL that lands in tab state. This is shared with macOS and unchanged here.
-- **Widevine.** It comes from the component updater as software L3. The first DRM playback after the CDM downloads
-  needs a restart.
+- **Widevine.** It comes from the component updater as software L3 (`chromium-linux-widevine-component.patch`). The
+  first DRM playback after the CDM downloads needs a restart. In the Flatpak, `ardia-launch` sets
+  `ZYPAK_EXPOSE_WIDEVINE_PATH` to the Chromium profile's `WidevineCdm` folder, so zypak's zygote can load it.
 - **Checks that need a person.** No automated suite covers these:
   - real provider accounts;
   - a real GNOME Online Accounts calendar;
