@@ -1316,9 +1316,17 @@ impl X11WindowStatePtr {
     }
 
     pub fn note_origin_at_pointer_event(&self, origin: Point<i32>) {
-        let mut state = self.state.borrow_mut();
-        let scale_factor = state.scale_factor;
-        state.bounds.origin = origin.map(|f| px(f as f32 / scale_factor));
+        let moved = {
+            let mut state = self.state.borrow_mut();
+            let scale_factor = state.scale_factor;
+            let origin = origin.map(|f| px(f as f32 / scale_factor));
+            let moved = state.bounds.origin != origin;
+            state.bounds.origin = origin;
+            moved
+        };
+        if moved && let Some(ref mut fun) = self.callbacks.borrow_mut().moved {
+            fun();
+        }
     }
 
     pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {

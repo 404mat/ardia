@@ -936,6 +936,11 @@ mod linux_host {
         let (window, xid) = open_window(platform, 3);
         host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
         let tiled = [240, 160, 640, 480];
+        assert_ne!(
+            device_bounds(window.as_ref())[2..],
+            tiled[2..],
+            "the window opens at another size, so its new size shows the placement arrived"
+        );
         place(engine, xid, tiled);
         host.pump_until(
             || device_bounds(window.as_ref())[2..] == tiled[2..],
@@ -983,6 +988,20 @@ mod linux_host {
             }
         }));
         let screen_root = engine.setup().roots[0].root;
+        engine
+            .xtest_fake_input(
+                xproto::MOTION_NOTIFY_EVENT,
+                0,
+                x11rb::CURRENT_TIME,
+                screen_root,
+                5,
+                5,
+                0,
+            )
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_for(Duration::from_millis(20));
+        pointer_on_screen.borrow_mut().clear();
         engine
             .configure_window(xid, &xproto::ConfigureWindowAux::new().x(200))
             .unwrap();
@@ -1048,6 +1067,11 @@ mod linux_host {
         engine.reparent_window(xid, frame, 6, 28).unwrap();
         engine.sync().unwrap();
         let framed = [6, 28, 680, 480];
+        assert_ne!(
+            device_bounds(window.as_ref())[2..],
+            framed[2..],
+            "the window opens at another size, so its new size shows the placement arrived"
+        );
         place(engine, xid, framed);
         host.pump_until(
             || device_bounds(window.as_ref())[2..] == framed[2..],
