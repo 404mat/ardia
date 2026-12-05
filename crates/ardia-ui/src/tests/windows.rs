@@ -85,6 +85,50 @@ fn settings(cx: &mut TestAppContext) -> (Arc<MockUiHost>, WindowHandle<SettingsW
 }
 
 #[gpui::test]
+fn the_shortcuts_list_keeps_a_row_found_by_its_press(cx: &mut TestAppContext) {
+    use ardia_state::shortcuts::{ShiftLayer, Shortcut};
+
+    let (host, handle) = settings(cx);
+    let bind = |id: &str, glyphs: &str| {
+        host.store()
+            .dispatch(ardia_state::Action::SetShortcut {
+                id: id.to_owned(),
+                shortcut: Shortcut::parse_glyphs(glyphs),
+            })
+            .expect("bound");
+    };
+    let listed = |cx: &mut TestAppContext, query: &str| -> Vec<&'static str> {
+        let query = query.to_owned();
+        handle
+            .update(cx, |view, _, _| {
+                view.shortcut_query = query;
+                crate::settings::panes::shortcut_entries(view)
+                    .into_iter()
+                    .map(|entry| entry.id)
+                    .collect()
+            })
+            .expect("open")
+    };
+    click(cx, handle.into(), "settings-pane:Shortcuts");
+    cx.update(|cx| crate::keybindings::set_shift_layer(ShiftLayer::us(), cx));
+    bind("downloads", "⌘{");
+    cx.run_until_parked();
+    assert!(
+        listed(cx, "⇧⌘[").contains(&"downloads"),
+        "⇧⌘[ is the press Downloads' ⌘{{ makes on US"
+    );
+    bind("downloads", "⌘/");
+    let norwegian = ShiftLayer::from_keys([('7', '/'), ('0', '='), ('+', '?')]);
+    cx.update(|cx| crate::keybindings::set_shift_layer(norwegian, cx));
+    cx.run_until_parked();
+    assert!(
+        listed(cx, "⇧⌘7").contains(&"downloads"),
+        "⇧⌘7 is the press Downloads' ⌘/ makes on Norwegian"
+    );
+    assert!(!listed(cx, "⇧⌘8").contains(&"downloads"));
+}
+
+#[gpui::test]
 fn settings_key_search_resolves_with_the_active_layout(cx: &mut TestAppContext) {
     use ardia_state::shortcuts::{ShiftLayer, Shortcut};
 

@@ -155,6 +155,7 @@ pub(crate) struct Memos {
             Same<ShortcutRows>,
             String,
             crate::settings::panes::ShortcutFilter,
+            ardia_state::shortcuts::ShiftLayer,
         ),
         crate::settings::panes::ShortcutSections,
     >,

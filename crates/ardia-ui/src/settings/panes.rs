@@ -1807,6 +1807,7 @@ pub fn mouse_title(stored: &[String], platform: Platform) -> Option<String> {
 
 pub(crate) struct ResolvedShortcut {
     entry: ShortcutEntry,
+    bindings: Vec<ardia_state::shortcuts::Shortcut>,
     named_lower: String,
     keywords_lower: String,
 }
@@ -1870,8 +1871,9 @@ fn shortcut_state(view: &SettingsWindowView) -> (Rc<Vec<ResolvedShortcut>>, Rc<S
             Same(resolved.clone()),
             view.shortcut_query.clone(),
             view.shortcut_filter,
+            view.shift_layer.clone(),
         ),
-        |(resolved, query, filter)| shortcut_sections(&resolved.0, query, *filter),
+        |(resolved, query, filter, layer)| shortcut_sections(&resolved.0, query, *filter, layer),
     );
     (resolved, shown)
 }
@@ -1880,12 +1882,13 @@ fn shortcut_sections(
     resolved: &[ResolvedShortcut],
     query: &str,
     filter: ShortcutFilter,
+    layer: &ardia_state::shortcuts::ShiftLayer,
 ) -> ShortcutSections {
     let platform = Platform::current();
     let filter_query = query.trim().to_lowercase();
     let words: Vec<&str> = filter_query.split_whitespace().collect();
-    let combo_keys = ardia_state::shortcuts::Shortcut::parse_glyphs(query.trim())
-        .map(|combo| combo.format(platform));
+    let combo = ardia_state::shortcuts::Shortcut::parse_glyphs(query.trim());
+    let combo_keys = combo.map(|combo| (combo, combo.format(platform)));
     let mut found_by_keyword = false;
     let indices: Vec<usize> = resolved
         .iter()
@@ -1896,7 +1899,14 @@ fn shortcut_sections(
             ShortcutFilter::Conflicts => !found.entry.conflicts.is_empty(),
         })
         .filter(|(_, found)| match &combo_keys {
-            Some(keys) => found.entry.shown == *keys || found.entry.also.contains(keys),
+            Some((combo, keys)) => {
+                found.entry.shown == *keys
+                    || found.entry.also.contains(keys)
+                    || found
+                        .bindings
+                        .iter()
+                        .any(|bound| layer.same_press(*bound, *combo))
+            }
             None if words.is_empty() => true,
             None => match shortcut_hit(&words, &found.named_lower, &found.keywords_lower) {
                 Some(ShortcutHit::Keyword) => {
@@ -2040,6 +2050,7 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
             }
         })
         .map(|entry| ResolvedShortcut {
+            bindings: map.bindings(entry.id).to_vec(),
             named_lower: [
                 entry.title,
                 entry.menu.as_str(),

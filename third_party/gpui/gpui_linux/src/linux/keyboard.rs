@@ -56,13 +56,20 @@ pub(crate) fn shifted_symbols(
     let mut pairs = Vec::new();
     for raw in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
         let key = xkb::Keycode::new(raw);
-        let level = |index: xkb::LevelIndex| {
-            keymap
-                .key_get_syms_by_level(key, layout, index)
-                .first()
-                .copied()
+        let level = |index: xkb::LevelIndex| match keymap.key_get_syms_by_level(key, layout, index)
+        {
+            [sym] => Some(*sym),
+            _ => None,
         };
-        let (Some(base), Some(shifted)) = (level(0), level(1)) else {
+        let Some(base) = level(0) else {
+            continue;
+        };
+        let shifted = if keymap.num_levels_for_key(key, layout) == 1 {
+            Some(base)
+        } else {
+            level(1)
+        };
+        let Some(shifted) = shifted else {
             continue;
         };
         if base.is_keypad_key() || shifted.is_keypad_key() {
@@ -108,5 +115,54 @@ mod tests {
         let norwegian = LinuxKeyboardLayout::from_keymap(&keymap("no"), 0).shifted_symbols();
         assert!(norwegian.contains(&('7', '/')), "{norwegian:?}");
         assert!(!norwegian.contains(&('7', '&')), "{norwegian:?}");
+    }
+
+    #[test]
+    fn a_one_level_key_counts_and_a_level_of_several_keysyms_does_not() {
+        let text = r#"xkb_keymap {
+            xkb_keycodes "t" {
+                minimum = 8;
+                maximum = 255;
+                <AE12> = 21;
+                <PLUS> = 22;
+                <AD11> = 34;
+            };
+            xkb_types "t" {
+                type "ONE_LEVEL" {
+                    modifiers = none;
+                    level_name[Level1] = "Any";
+                };
+                type "TWO_LEVEL" {
+                    modifiers = Shift;
+                    map[Shift] = Level2;
+                    level_name[Level1] = "Base";
+                    level_name[Level2] = "Shift";
+                };
+            };
+            xkb_compat "t" { };
+            xkb_symbols "t" {
+                key <AE12> { type = "TWO_LEVEL", [ equal, plus ] };
+                key <PLUS> { type = "ONE_LEVEL", [ plus ] };
+                key <AD11> { type = "TWO_LEVEL", [ bracketleft, { braceleft, braceright } ] };
+            };
+        };"#;
+        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
+        let keymap = xkb::Keymap::new_from_string(
+            &context,
+            text.to_owned(),
+            xkb::KEYMAP_FORMAT_TEXT_V1,
+            xkb::KEYMAP_COMPILE_NO_FLAGS,
+        )
+        .expect("the keymap compiles");
+        let pairs = shifted_symbols(&keymap, 0);
+        assert!(pairs.contains(&('=', '+')), "{pairs:?}");
+        assert!(
+            pairs.contains(&('+', '+')),
+            "a one-level + key types + without Shift: {pairs:?}"
+        );
+        assert!(
+            !pairs.iter().any(|(base, _)| *base == '['),
+            "a Shift level of two keysyms isn't one symbol: {pairs:?}"
+        );
     }
 }
