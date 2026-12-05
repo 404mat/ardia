@@ -1,5 +1,5 @@
-import { createContext, useContext, useMemo, type ComponentProps, type ReactNode, type Ref } from "react";
-import { Pressable, StyleSheet, type StyleProp, type ViewInstance, type ViewStyle } from "react-native";
+import { createContext, useContext, useMemo, useState, type ComponentProps, type ReactNode, type Ref } from "react";
+import { Platform, Pressable, StyleSheet, View, type StyleProp, type ViewInstance, type ViewStyle } from "react-native";
 import { Gesture, GestureDetector } from "react-native-gesture-handler";
 import Animated, { useAnimatedStyle, useSharedValue, withTiming, type SharedValue } from "react-native-reanimated";
 import { useReduceMotion } from "./contrast";
@@ -24,6 +24,7 @@ type Props = {
   grow?: boolean;
   kind?: PressKind;
   dims?: PressDims;
+  round?: boolean;
   ref?: Ref<ViewInstance>;
   style?: StyleProp<ViewStyle>;
   children: ReactNode;
@@ -32,6 +33,8 @@ type Props = {
 export type PressDims = "button" | "glyph";
 
 const HeldDown = createContext<SharedValue<number> | null>(null);
+
+const SYSTEM_SQUARE_FOCUS_OFF = { color: "transparent", foreground: true } as const;
 
 const PRESSED_OPACITY: Record<Exclude<PressKind, "row">, number> = { text: press.textOpacity, icon: press.iconOpacity, filled: press.filledOpacity };
 
@@ -80,9 +83,13 @@ export function usePressTouch(testID: string, disabled: boolean, reduceMotion = 
   return { held, touch };
 }
 
-export function PressInPlace({ label, hint, value, longPressLabel, actions, onPress, onLongPress, onPressIn, disabled = false, checked, busy, grow, kind = "icon", dims = "button", ref, style, children }: Props) {
+export function PressInPlace({ label, hint, value, longPressLabel, actions, onPress, onLongPress, onPressIn, disabled = false, checked, busy, grow, kind = "icon", dims = "button", round = false, ref, style, children }: Props) {
   const { rowPressed } = useTheme();
   const reduceMotion = useReduceMotion();
+  const drawsRoundFocus = round && Platform.OS === "android";
+  const tracksRoundFocus = drawsRoundFocus && !disabled;
+  const [keyboardFocused, setKeyboardFocused] = useState(false);
+  if (keyboardFocused && !tracksRoundFocus) setKeyboardFocused(false);
   const { held, touch } = usePressTouch(`pressInPlace:${label}`, disabled, reduceMotion);
   const dimsButton = dims === "button";
   const rowLook = useAnimatedStyle(() => (dimsButton && kind === "row" ? { backgroundColor: !disabled && held.value > 0 ? rowPressed : ink.clear } : {}), [disabled, dimsButton, kind, rowPressed]);
@@ -109,10 +116,14 @@ export function PressInPlace({ label, hint, value, longPressLabel, actions, onPr
       onPress={onPress}
       onLongPress={onLongPress}
       onPressIn={onPressIn}
+      android_ripple={drawsRoundFocus ? SYSTEM_SQUARE_FOCUS_OFF : undefined}
+      onFocus={tracksRoundFocus ? () => setKeyboardFocused(true) : undefined}
+      onBlur={tracksRoundFocus ? () => setKeyboardFocused(false) : undefined}
     >
       <GestureDetector gesture={touch}>
         <Animated.View testID="pressInPlaceFace" collapsable={false} style={[style, rowLook, buttonLook]}>
           <HeldDown.Provider value={dimsButton ? null : held}>{children}</HeldDown.Provider>
+          {tracksRoundFocus && keyboardFocused ? <View testID="pressInPlaceRoundFocus" pointerEvents="none" style={[StyleSheet.absoluteFill, styles.roundFocus, { backgroundColor: rowPressed }]} /> : null}
         </Animated.View>
       </GestureDetector>
     </Pressable>
@@ -140,4 +151,4 @@ export function PressedGlyph({ style, ...rest }: ComponentProps<typeof Animated.
   return <Animated.View {...rest} style={[style, dim]} />;
 }
 
-const styles = StyleSheet.create({ grow: { flex: 1 } });
+const styles = StyleSheet.create({ grow: { flex: 1 }, roundFocus: { borderRadius: 9999 } });

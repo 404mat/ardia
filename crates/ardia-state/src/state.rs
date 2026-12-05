@@ -944,6 +944,18 @@ impl BrowserState {
         )
     }
 
+    pub fn shortcut_map_on(
+        &self,
+        platform: Platform,
+        layer: &crate::shortcuts::ShiftLayer,
+    ) -> ShortcutMap {
+        ShortcutMap::resolve_on(
+            &default_sources(platform, &self.profile_order),
+            &self.settings.shortcuts,
+            layer,
+        )
+    }
+
     pub fn route_link(&self, url: &str, source: &LinkSource) -> LinkDecision {
         let usable = |p: &ProfileId, group: Option<&str>| {
             self.profiles.contains_key(p)

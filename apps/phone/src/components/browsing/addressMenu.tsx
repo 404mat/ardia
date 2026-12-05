@@ -20,7 +20,7 @@ export function addressMenuItems(tab: BrowserTab, { onPasteAndGo, onReload, onMo
       ]
     : [];
   const pageItems: MenuItem[] = [
-    { label: "Reload", icon: "arrowClockwise", systemImage: "arrow.clockwise", onPress: onReload },
+    { label: actionWords.reload, icon: "arrowClockwise", systemImage: "arrow.clockwise", onPress: onReload },
     ...(onMore ? [{ label: "Page Menu", icon: "ellipsis" as const, systemImage: "ellipsis.circle", onPress: onMore }] : []),
   ];
   return [
@@ -55,7 +55,7 @@ export function AddressMenuTrigger({
     () => [
       ...(canShareTab(tab) ? [{ name: "copyLink", label: actionWords.copyLink, run: () => copyTabLink(tab) }] : []),
       { name: "pasteAndGo", label: "Paste and Go", run: pasteAndGoCurrentTab },
-      { name: "reload", label: "Reload", run: () => retryPage(tab.id) },
+      { name: "reload", label: actionWords.reload, run: () => retryPage(tab.id) },
       ...(onMore ? [{ name: "pageMenu", label: "Page Menu", run: onMore }] : []),
     ],
     [tab, onMore],
