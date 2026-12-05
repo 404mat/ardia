@@ -1294,6 +1294,7 @@ fn control_pill_badge(c: &Chrome, control: &ProgramControl, line: &str) -> AnyEl
     };
     div()
         .id("control-pill-icon")
+        .debug_selector(|| "control-pill-icon".into())
         .relative()
         .size(px(CONTROL_DOT))
         .flex_none()
@@ -1341,6 +1342,7 @@ fn control_pill(
                 .size(ardia_theme::tokens::icon_button::M)
                 .capsule()
                 .color(p.text_secondary)
+                .disabled(!live)
                 .tooltip("Hide control pill", c.p);
         if live {
             let emit = c.emit.clone();
@@ -1371,6 +1373,7 @@ fn control_pill(
         .when(!control.compact, |this| {
             this.child(
                 div()
+                    .debug_selector(|| "control-pill-label".into())
                     .flex_shrink(1.0)
                     .min_w_0()
                     .overflow_hidden()
@@ -1393,6 +1396,7 @@ fn control_pill(
                     .when(has_name, |this| {
                         this.child(
                             div()
+                                .debug_selector(|| "control-pill-caller".into())
                                 .flex_shrink(1.0)
                                 .min_w_0()
                                 .overflow_hidden()
@@ -1447,6 +1451,7 @@ fn control_pill(
                 capsule(CONTROL_PILL_HEIGHT),
                 c.p,
             )
+            .debug_selector(|| "control-pill-shell".into())
             .min_w_0()
             .max_w_full()
             .flex()
