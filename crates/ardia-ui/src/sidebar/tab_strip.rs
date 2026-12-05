@@ -3306,11 +3306,14 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         && insert.is_none()
         && !running;
     let mut culled_run: Option<(f32, f32)> = None;
-    let flush_culled = |run: &mut Option<(f32, f32)>, items: &mut Vec<AnyElement>| {
+    let mut culled_spacers = 0usize;
+    let mut flush_culled = |run: &mut Option<(f32, f32)>, items: &mut Vec<AnyElement>| {
         if let Some((start, end)) = run.take() {
+            let index = culled_spacers;
+            culled_spacers += 1;
             items.push(
                 div()
-                    .debug_selector(|| "strip-culled-spacer".into())
+                    .debug_selector(move || format!("strip-culled-spacer:{index}"))
                     .flex_none()
                     .w(px((end - start).max(0.0)))
                     .into_any_element(),

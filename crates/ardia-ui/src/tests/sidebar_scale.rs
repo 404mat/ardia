@@ -18,7 +18,8 @@ use crate::primitives::favicon::Favicon;
 use crate::sidebar::group_list::panel::GroupPanel;
 use crate::sidebar::motion_clock;
 use crate::sidebar::strip_layout::{
-    Measures, NEW_TAB_ROOM, drop_lane, layout_strip, strip_entries, strip_fit, title_needs,
+    Entry, GAP, Measures, Member, NEW_TAB_ROOM, drop_lane, layout_strip, strip_entries, strip_fit,
+    title_needs,
 };
 use crate::sidebar::tab_switcher;
 
@@ -81,6 +82,68 @@ fn settle_strip(browser: &Browser, cx: &mut TestAppContext) {
         motion_clock::advance(Duration::from_millis(16));
         browser.redraw(cx);
     }
+}
+
+fn entry_selector(entry: &Entry) -> Option<String> {
+    match entry {
+        Entry::Member(Member::Tab(id)) => Some(format!("strip-tab:{id}")),
+        Entry::Group { id, .. } => Some(format!("strip-group:{id}")),
+        _ => None,
+    }
+}
+
+struct StripRenderSummary {
+    drawn: usize,
+    hidden_runs: Vec<std::ops::Range<usize>>,
+    spacers: Vec<gpui::Bounds<gpui::Pixels>>,
+    entry_bounds: Vec<Option<gpui::Bounds<gpui::Pixels>>>,
+}
+
+fn strip_render_summary(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    entries: &[Entry],
+) -> StripRenderSummary {
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.run_until_parked();
+    visual.update(|window, _| {
+        let mut drawn = 0usize;
+        let mut hidden_runs = Vec::new();
+        let mut run_start: Option<usize> = None;
+        let mut entry_bounds = Vec::new();
+        let mut slot = 0usize;
+        for entry in entries {
+            if matches!(entry, Entry::Dock(_)) {
+                continue;
+            }
+            let bounds = entry_selector(entry).and_then(|sel| window.debug_bounds(&sel));
+            entry_bounds.push(bounds);
+            if bounds.is_some() {
+                drawn += 1;
+                if let Some(start) = run_start.take() {
+                    hidden_runs.push(start..slot);
+                }
+            } else if run_start.is_none() {
+                run_start = Some(slot);
+            }
+            slot += 1;
+        }
+        if let Some(start) = run_start.take() {
+            hidden_runs.push(start..slot);
+        }
+        let mut spacers = Vec::new();
+        let mut index = 0usize;
+        while let Some(bounds) = window.debug_bounds(&format!("strip-culled-spacer:{index}")) {
+            spacers.push(bounds);
+            index += 1;
+        }
+        StripRenderSummary {
+            drawn,
+            hidden_runs,
+            spacers,
+            entry_bounds,
+        }
+    })
 }
 
 fn open_400_tabs(
@@ -203,6 +266,39 @@ fn top_strip_400_tabs_culls_with_merged_spacers_and_matches_exact_layout(cx: &mu
         assert_eq!(a.width, b.width);
     }
 
+    let start_summary = strip_render_summary(&browser, cx, &entries);
+    assert!(
+        start_summary.drawn < 80,
+        "expected culled 400-tab strip at start to draw only visible+overscan tabs, drew {}",
+        start_summary.drawn
+    );
+    assert_eq!(
+        start_summary.hidden_runs.len(),
+        1,
+        "expected one trailing contiguous hidden run at strip start, got {:?}",
+        start_summary.hidden_runs
+    );
+    assert!(
+        start_summary.hidden_runs[0].len() > 300,
+        "expected trailing hidden run to cover most of 400 tabs, got {:?}",
+        start_summary.hidden_runs[0]
+    );
+    assert_eq!(
+        start_summary.spacers.len(),
+        start_summary.hidden_runs.len(),
+        "expected one rendered culled spacer per contiguous hidden run at strip start, got {} spacers for {} runs",
+        start_summary.spacers.len(),
+        start_summary.hidden_runs.len()
+    );
+    let start_last_drawn = start_summary.entry_bounds[start_summary.hidden_runs[0].start - 1]
+        .expect("last visible tab before trailing spacer is rendered");
+    let start_trailing_gap = f32::from(start_summary.spacers[0].origin.x)
+        - (f32::from(start_last_drawn.origin.x) + f32::from(start_last_drawn.size.width));
+    assert!(
+        (start_trailing_gap - GAP).abs() < 0.75,
+        "trailing merged spacer kept exact gap at strip start: gap={start_trailing_gap}"
+    );
+
     let mid_tab = tabs[200].clone();
     browser.act(
         cx,
@@ -212,21 +308,53 @@ fn top_strip_400_tabs_culls_with_merged_spacers_and_matches_exact_layout(cx: &mu
     );
     settle_strip(&browser, cx);
 
-    let drawn_tabs = tabs
-        .iter()
-        .filter(|id| {
-            browser
-                .bounds(cx, selector("strip-tab", id.as_str()))
-                .is_some()
-        })
-        .count();
+    let mid_summary = strip_render_summary(&browser, cx, &entries);
+    let drawn_tabs = mid_summary.drawn;
     assert!(
         drawn_tabs < 80,
         "expected culled 400-tab strip to draw only visible+overscan tabs, drew {drawn_tabs}"
     );
+    assert_eq!(
+        mid_summary.hidden_runs.len(),
+        2,
+        "expected leading and trailing contiguous hidden runs around middle tab, got {:?}",
+        mid_summary.hidden_runs
+    );
     assert!(
-        browser.bounds(cx, "strip-culled-spacer").is_some(),
-        "expected merged culled spacer in 400-tab strip"
+        mid_summary.hidden_runs[0].len() > 100 && mid_summary.hidden_runs[1].len() > 100,
+        "expected both hidden runs to merge >100 off-screen slots, got {:?}",
+        mid_summary.hidden_runs
+    );
+    assert_eq!(
+        mid_summary.spacers.len(),
+        mid_summary.hidden_runs.len(),
+        "expected one rendered culled spacer per contiguous hidden run around middle tab, got {} spacers for {} runs",
+        mid_summary.spacers.len(),
+        mid_summary.hidden_runs.len()
+    );
+    let first_drawn = mid_summary.entry_bounds[mid_summary.hidden_runs[0].end]
+        .expect("first visible tab after leading spacer is rendered");
+    let last_drawn = mid_summary.entry_bounds[mid_summary.hidden_runs[1].start - 1]
+        .expect("last visible tab before trailing spacer is rendered");
+    let leading_gap = f32::from(first_drawn.origin.x)
+        - (f32::from(mid_summary.spacers[0].origin.x)
+            + f32::from(mid_summary.spacers[0].size.width));
+    let trailing_gap = f32::from(mid_summary.spacers[1].origin.x)
+        - (f32::from(last_drawn.origin.x) + f32::from(last_drawn.size.width));
+    assert!(
+        (leading_gap - GAP).abs() < 0.75,
+        "leading merged spacer kept exact gap: gap={leading_gap}"
+    );
+    assert!(
+        (trailing_gap - GAP).abs() < 0.75,
+        "trailing merged spacer kept exact gap: gap={trailing_gap}"
+    );
+    assert!(
+        f32::from(mid_summary.spacers[0].size.width) > 1000.0
+            && f32::from(mid_summary.spacers[1].size.width) > 1000.0,
+        "expected merged spacers to span full hidden runs, got widths ({}, {})",
+        f32::from(mid_summary.spacers[0].size.width),
+        f32::from(mid_summary.spacers[1].size.width)
     );
     let mid_bounds = browser
         .bounds(cx, selector("strip-tab", mid_tab.as_str()))
@@ -237,7 +365,7 @@ fn top_strip_400_tabs_culls_with_merged_spacers_and_matches_exact_layout(cx: &mu
     let gap = f32::from(next_bounds.origin.x)
         - (f32::from(mid_bounds.origin.x) + f32::from(mid_bounds.size.width));
     assert!(
-        (gap - crate::sidebar::strip_layout::GAP).abs() < 0.75,
+        (gap - GAP).abs() < 0.75,
         "merged spacer kept exact tab spacing: gap={gap}"
     );
 
@@ -247,6 +375,24 @@ fn top_strip_400_tabs_culls_with_merged_spacers_and_matches_exact_layout(cx: &mu
     settle_strip(&grouped_browser, cx);
     let grouped_state = grouped_browser.state();
     let grouped_window = grouped_browser.window.as_str();
+    let grouped_entries = strip_entries(&grouped_state, grouped_window);
+    let grouped_summary = strip_render_summary(&grouped_browser, cx, &grouped_entries);
+    assert!(
+        grouped_summary.drawn < 80,
+        "expected culled grouped 400-tab strip to draw only visible+overscan slots, drew {}",
+        grouped_summary.drawn
+    );
+    assert!(
+        !grouped_summary.hidden_runs.is_empty(),
+        "expected grouped 400-tab strip to have hidden runs"
+    );
+    assert_eq!(
+        grouped_summary.spacers.len(),
+        grouped_summary.hidden_runs.len(),
+        "expected one rendered culled spacer per contiguous hidden run in grouped strip, got {} spacers for {} runs",
+        grouped_summary.spacers.len(),
+        grouped_summary.hidden_runs.len()
+    );
     let at_drop = Instant::now();
     for tab in &grouped_tabs[..200] {
         assert!(drop_lane(&grouped_state, grouped_window, tab).is_some());
