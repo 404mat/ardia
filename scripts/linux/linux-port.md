@@ -2249,6 +2249,211 @@ Mac leaves `source` out too when it doesn't know.
 - **Unchanged.** The `ardia` command opens pages over its control connection, never by launching the browser, and a
   second launch without a URL still opens a window.
 
+### A second launch beside a running Ardia
+
+When the engine hosts the GPUI app, a second launch for the same data folder never becomes a second browser. A launch
+normally reaches the running browser through Chromium's process singleton, which hands over its command line as stock:
+links, a new window, `--incognito`, `chrome://` pages and the rest. That singleton only recognises a running owner
+named `chrome` (`IsChromeProcess`), though, so when its socket doesn't answer (cold launches racing the first one's
+`listen()`, or `/tmp/.org.chromium.Chromium.*` cleaned away during a long session) it unlinks a live `ardia`'s
+`SingletonLock`, and the launch would open Local State and the profile beside the running browser. This is a
+prerequisite for naming the Linux executable `ardia`.
+
+- **The profile lock** (`ClaimLocks` and `ClaimProfile`, called by `ClaimArdiaEngine` in
+  `ac_linux_hand_off_launch.cc`, with the rules in `ac_linux_hand_off.cc`, no Chromium and no `/proc` in it).
+  `chromium-linux-launch-config.patch` calls it in `PostEarlyInitialization` before the process singleton, in every
+  mode: the app library, `--headless`, `--ardia-shell=webui`, and launches whose `--data-dir` differs but whose
+  `--user-data-dir` is the same. It tries `flock(LOCK_EX | LOCK_NB)` on `<user data dir>/ardia-profile.lock` (made
+  `0600` with the folders `0700` if missing; opened `O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK` and refused unless it is a
+  regular file with one name that belongs to this user). Taken, it writes its pid and keeps the descriptor for the
+  life of the process, so the kernel lets go at exit; held, it keeps the descriptor without the lock. Unlike
+  `SingletonLock`, nothing unlinks it, so a running Ardia still owns its profile after a hand-off released the
+  singleton's links. A link, a FIFO, a second name or another user's file stops the launch. On a file system without
+  `flock` (`ENOLCK`, `EOPNOTSUPP` or `ENOSYS`), a `--headless` or `--ardia-shell=webui` launch goes on without a
+  profile lock, as stock Chromium would, while an app-library launch is refused, as the app's own `instance::claim`
+  would refuse it; any other `flock` error refuses every mode.
+- **The engine lock** (`ClaimEngine`, app-library mode only), taken after the profile lock so that two cold launches
+  can't each end up holding one of them (the singleton is a third lock, which the next bullet keeps in step). Only when
+  the profile lock is this launch's does it try `flock(LOCK_EX | LOCK_NB)` on `<data dir>/ardia-engine.lock`, made and
+  opened under the same rules. The owner check is the engine's own: the app's `ardia.lock` (`instance::claim`) is
+  checked to be a regular file with one name, but not for its owner. Taken, it writes its pid and keeps the descriptor
+  for the life of the process, and this launch is the engine for the folder. With the profile lock held elsewhere, or
+  the engine lock held by another engine, the launch keeps the descriptor without the lock and goes on to the singleton,
+  which hands it to the running browser as stock. The GPUI app later claims `ardia.lock`, a different file, in the same
+  process, so `instance::claim` is unaffected. Only `InitializeLinuxLaunchConfig` arms it, with the data folder the app
+  will use (`--data-dir`, `ARDIA_DATA_DIR`, else `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui`) and the arguments as
+  launched, before it adds its own switches.
+- **The starting holder** (`AwaitStartingHolder`, in every mode). A launch that finds the profile lock held must not
+  make Chromium's singleton ahead of the launch that holds it: that launch, still on its way to the singleton, would
+  connect to this one's socket and wait 20 seconds for an answer that never comes, while this one waits on a control
+  socket the other can't open yet, and a link would be lost. So when the profile lock is held and `SingletonLock` names
+  no live process, `ClaimArdiaEngine` waits, retrying every 50 ms, until `SingletonLock` names a live browser here
+  (`LiveSingletonOwner`: an `ardia`, a `chrome` or this launch's own executable, never a child process, so a stale link
+  whose pid now belongs to another program keeps the wait; a healthy `chrome`, which the guard leaves to Chromium, ends
+  it too, and for a misjudged one the guard below then waits for its socket), the lock comes free, or the time runs out:
+  at most 3 seconds and never past the holder's tenth second of life. The holder is matched and aged from the lock file
+  alone (`ProfileLockHolder`), since a holder in another pid namespace, as a Flatpak launch beside a native one or
+  beside another Flatpak sandbox, has no `/proc` entry here: `SingletonLock` naming the pid the holder wrote into the
+  lock file ends the wait whatever this launch can resolve, as long as the link is no older than that write (a stale
+  link from an earlier run that reused the pid, common for the low pids in a sandbox, doesn't count; a launch that takes
+  the profile lock only after the singleton, in the restart grace, linked `SingletonLock` before writing its claim, so
+  it touches its own link once the lock is its, `RestampOwnSingletonLock`), and the holder's age is the time since that
+  write (`LockFileAge`, by `CLOCK_REALTIME`; a write time in the future keeps the full wait). A settled holder (an Ardia
+  restarting, or one that lost its singleton links) gets no wait, so those paths are unchanged.
+- **The profile guard** (`GuardProfile`, advisory, in every mode). Right after the locks, `ClaimArdiaEngine` reads
+  `<user data dir>/SingletonLock` as Chromium's `ParseLockPath` does (`host-pid`, split at the last `-`), and when that
+  names no such owner, the `ardia-profile-owner` record described below. When it names this host and a live process
+  other than this one or its descendants (the parent chain read from `/proc/<pid>/stat`, at most 16 steps, so a zygote
+  of this launch reusing a stale lock's pid counts as stale) whose executable Chromium's `IsChromeProcess` would take
+  for a stranger (not named `chrome`, as `/proc/<pid>/exe` reads, ` (deleted)` included, and named `ardia`, `chrome` or
+  like this executable once that suffix is gone) and whose `/proc/<pid>/cmdline` (at most 64 KiB) carries no `--type=`
+  switch before any `--` (a renderer, zygote or utility child that reused a stale lock's pid is no browser), the launch
+  gives `<user data dir>/SingletonSocket` up to 3 seconds to take a connection, cut short so it never waits past the
+  owner's tenth second of life (its start time from `/proc/<pid>/stat` against `CLOCK_BOOTTIME`; Chromium listens right
+  after it links `SingletonLock`, so an older owner without a socket has lost it and is not waited on, and later
+  launches beside it pay no wait), retrying every 100 ms and stopping early when the lock no longer names such a
+  process, so Chromium reaches that Ardia as stock instead of taking its links. It keeps what it read last (`SeenOwner`:
+  that pid and the raw `SingletonLock` target) for after the singleton. An owner past its tenth second still gets one
+  connection attempt, and the guard reports whether the socket answered (`OwnerSocket`). It refuses only a launch that
+  holds no profile lock because the file system has no `flock` (a `--headless` or `--ardia-shell=webui` launch; an app
+  launch needs the lock), and only when the socket stayed silent beside such an owner (`RefuseBesideSilentOwner`,
+  `PROFILE_IN_USE` with the line below naming that pid): Chromium would take that Ardia's singleton and unlink its
+  `SingletonLock`, and no lock of this launch's would stop it, so refusing first keeps that evidence in place for every
+  later launch. It connects where Chromium does: `SingletonSocket` is a symbolic link to Chromium's socket under `/tmp`,
+  so when it points at an absolute path the guard connects to that target (read with `readlink` again on every attempt,
+  `SocketBehind`, so a link Chromium makes during the wait is found), which keeps a long profile path within a socket
+  address; a socket it still can't address is retried like any other miss while the owner's age leaves wait time and
+  then counts as silent, so a launch without `flock` stays refused beside a live owner whatever its path. Every other
+  launch goes on, and the locks decide after the singleton. Its probe connection makes the running browser log an
+  invalid singleton message, which is harmless. `/proc`, `gethostname` and `readlink` of the owner's executable stay in
+  `ac_linux_hand_off_launch.cc`. A known edge: a first Ardia that creates `SingletonLock` between a second launch's
+  guard read and its singleton leaves that launch the 3-second grace below, during which the first Ardia's own
+  beside-check may refuse it. Another: the test is by name, so a stale `SingletonLock` whose pid now belongs to any
+  other live process named `ardia` that isn't a Chromium child (another profile's Ardia, say) reads as a live owner, and
+  a launch with both locks free is refused until that process exits, where stock Chromium would kill it. When the owner
+  changes during the wait, the wait is worked out again from the new owner's age, never past the first 3 seconds.
+- **After the singleton** (`HandOffAfterSingleton`, called right after it, so only by a launch that took it). Every
+  launch that holds the profile lock and, in app-library mode, the engine lock goes on. When either is held, it tries
+  them again in the same order, the engine lock only once the profile lock is its own, and unless the guard saw a live
+  singleton owner that is still starting it keeps trying for the restart grace below, keeping each one that comes free:
+  it becomes the browser only once it holds both. A launch whose profile lock is still held and that isn't an app launch
+  beside the engine holding its own data folder (a `--headless` or `--ardia-shell=webui` launch, or another `--data-dir`
+  on the same profile) releases the singleton once and exits `PROFILE_IN_USE` with `Ardia hand-off: Another Ardia (pid
+  N) is using the profile in <folder>, so this launch won't open that profile beside it. Quit it first, or give this
+  launch a profile folder of its own.`; it never opens the profile. When the guard saw no owner that is still starting
+  (a relaunch from Restart to Update or `chrome://restart` while the old process is still exiting: it has cleaned up its
+  singleton but not yet closed its descriptors), the launch keeps the singleton for a grace of up to 3 seconds, retrying
+  the locks every 50 ms. A connection `ArdiaControl.sock` accepts proves nothing, since a quitting Ardia's backlog still
+  completes connects, so only a reply counts. A launch with links sends its first link as an `open_url` request (the
+  peer checked as below) with the grace's end as the deadline: any reply line ends the grace, and after the release that
+  reply is read as the first link's answer and the rest follow, so no link goes twice. A hang-up or a failed write keeps
+  it retrying the locks for the rest of the grace without reconnecting: let go, the launch becomes the browser and the
+  first link opens as stock; still held at the end, it refuses with that reason and never resends the link. A reply
+  still pending at the grace's end is read on the same connection after the release. A launch without links, or one
+  carrying a switch below, keeps retrying the locks for the whole grace even when the socket answers. Let go within the
+  grace, the launch takes the locks and goes on as the browser with its singleton. Otherwise the singleton was taken
+  from a running Ardia, so the launch releases it (`ChromeProcessSingleton::Cleanup`, passed in from the patch) before
+  it waits on anything else or refuses, then hands off over the control socket. When the guard saw a live owner in
+  `SingletonLock` that is still starting (younger than its tenth second, or of unknown age), there is no grace: the
+  singleton was stolen, and that Ardia's app refuses to start while `SingletonLock` names another live Ardia. An owner
+  past its tenth second has passed that check, and one already gone (Chromium kills a browser that never acknowledged
+  the launch, and the dying process still holds its locks for a moment) gets the grace, so the launch becomes the
+  browser once those locks go, as stock Chromium would. An owner known only from the `ardia-profile-owner` record below
+  keeps the grace (with the earlier Ardia's `ardia.lock` too): that record outlives `SingletonLock`, so the owner may be
+  the Ardia this launch is restarting, and once the grace sees it go, the launch checks that it is gone and becomes the
+  browser. Such an owner lets go of `ardia.lock` when its host stops, before the process exits, so an app launch that
+  finds `ardia.lock` already free keeps checking that owner every 50 ms for the rest of the 3-second grace (counted from
+  the singleton) before it refuses; an owner `SingletonLock` named that is still starting is refused at once. Both new
+  locks go only when the old process ends, so a Restart to Update comes back only when the old process exits within that
+  grace; one that outlives it leaves the relaunch refused with `quit before it took this launch. Open Ardia again.` The
+  patch never calls `Cleanup` again: upstream's `Cleanup` unlinks whatever lock and socket are at those paths, which may
+  by then be another launch's.
+- **An Ardia from before both locks** (a browser from before the rename, still running as `/usr/lib/ardia/chrome
+  (deleted)`, say) holds neither lock, so once its `SingletonSocket` is gone nothing above stops a `--headless` or
+  `--ardia-shell=webui` launch, or one with another `--data-dir`, from taking the free locks and the stolen singleton
+  and opening the profile beside it. So after the singleton, in every mode, a launch whose guard saw an owner checks
+  that pid again (`MisjudgedProcess`, the guard's own test), even when it holds no profile lock because the file system
+  has no `flock`. Still a live Ardia that Chromium misjudges, the launch goes on only where the paths above already lead
+  elsewhere: an engine lock held by another engine hands off, and an app launch for its own data folder whose earlier
+  Ardia holds `ardia.lock` hands off to it. Otherwise it releases the singleton once and exits `PROFILE_IN_USE` with the
+  line above, naming that pid. Once the locks are settled and this launch holds them, it drops an owner it saw before
+  the singleton that has gone since (one that exited during the grace no longer refuses any launch mode), and it also
+  reads the owner again (`OwnerCheck::current`: `SingletonLock`, then the record below), so a launch that saw no owner
+  before the singleton, or one that has gone, still finds an Ardia recorded meanwhile. Every release of a singleton
+  taken from such an owner while this launch holds the profile lock (so the owner holds no lock and is that Ardia from
+  before the locks, never a newer launch passing through), or has none because the file system has no `flock` (where the
+  record is all that protects the profile; such a launch only gets here when the guard's connection was answered and the
+  socket vanished before Chromium's), first records it in `<user data dir>/ardia-profile-owner` (`RememberOwner`: a
+  symbolic link to the `SingletonLock` target plus `:` and the owner's start time from `/proc/<pid>/stat`, made under a
+  name of its own and renamed into place) and only then releases, so no launch sees neither `SingletonLock` nor the
+  record, and the next launch finds the same evidence after `Cleanup` unlinked the `SingletonLock`. `RememberOwner`
+  reports whether the record landed, and only when it did not (no start time, or something else at the record's path)
+  does the release put `SingletonLock` back after `Cleanup` (`PutBackSingletonLock`, a `symlink` that never replaces a
+  lock another launch made meanwhile). That is a last resort: a launch that connected to this launch's singleton socket
+  before `Cleanup` and lost the connection when this launch exited runs Chromium's `KillProcessByLockPath`, which sends
+  `SIGKILL` to whatever pid `SingletonLock` names without asking what it is, and a killed Ardia beats a second browser
+  on its profile. When no `SingletonLock` is left at all, that call reads a `pid` that upstream never initialises
+  (`ParseProcessSingletonLock` returns early); Ardia's engine builds with `is_official_build=true` and
+  `dcheck_always_on=false`, so Chromium's `init_stack_vars_zero` makes it 0 and nothing is killed, and
+  `test_hand_off.py` fails if those arguments change. A known gap: while the running Ardia has lost its singleton links,
+  each launch makes a singleton of its own for a moment, so launches started within milliseconds of each other can
+  connect to one that then releases and exits; each of them runs `KillProcessByLockPath`, and one that reads the
+  `SingletonLock` another just made kills that launch, whose link is lost without a message. The planned
+  `IsChromeProcess` patch also covers this (kill only a pid that stayed the one this launch connected to). The guard
+  reads that record only when `SingletonLock` names no owner, and only while its start time matches, so a reused pid
+  never matches it. An owner gone by then leaves nothing to record, and the launch goes on. A launch that settles both
+  locks in its favour while neither `SingletonLock` nor the record names a live owner removes a record left behind
+  (`ForgetOwner`, through `OwnerCheck::forget`), so a dead owner's record never outlives the next browser; only a launch
+  holding the profile lock does, so no other launch is writing one. The check and the record reach the core as functions
+  (`OwnerCheck`), so it stays free of Chromium and `/proc`.
+- **The hand-off.** The launch's URLs (Chromium's own reading of its arguments: `GetArgs`, each made a URL as
+  `StartupTabProviderImpl` does, a relative file through `url_formatter::FixupRelativeFile`, without the value of a
+  separate `--data-dir`) go to `<data dir>/ArdiaControl.sock` as `open_url` requests, one line each, at most 64 and only
+  those the shell takes from another app (`ShellTakesUrl`: `http`, `https` or `file`, at most 32 KiB). The socket must
+  belong to this user and be served by the pid the engine lock names. A launch with a switch Chromium must honour itself
+  (`SwitchKeepsChromiumOpening`: `--incognito`, `--guest`, `--app`, `--new-window`, `--profile-directory` and the rest,
+  `--no-startup-window` included when it is in the launch's own arguments: passed by whoever started it, or copied from
+  the old process's command line by a Chromium restart, which is then refused for that switch only once the old process
+  outlived the grace), read from `/proc/self/cmdline` before the engine adds its own switches and as Chromium's
+  `CommandLine` reads it (each argument trimmed of ASCII whitespace, `--` ending the switches), sends nothing and is
+  refused without waiting on the control socket. It still goes through the restart grace, so a relaunch carrying
+  `--profile-directory` or `--incognito` comes back as the browser when the exiting Ardia lets go of its locks within
+  it. Other schemes are refused too, and a launch without links asks for nothing: before it reports that Ardia as
+  running, it tries the lock once more, and if the Ardia quit in the meantime it says so and to open Ardia again.
+- **Who the running Ardia lets in.** It admits a launch-only peer (`open_url` and nothing else, without program
+  control) whose executable is its own, or is `ardia` or `chrome` in the folder its own executable was installed in
+  (`launched_from_own_install`), even after a package update deleted its own binary and `/proc/self/exe` ends in `
+  (deleted)`, and across the rename from `chrome` to `ardia`. An AppImage (a new mount path for each run) and a
+  Flatpak launch (pid 0 across pid namespaces, so no peer token) aren't admitted, so those fall-backs are refused;
+  their launches still reach a running Ardia through the singleton. With consent, `control_launch_only_admissions`
+  counts the launch-only peers let in and `control_linux_peer_refusals` the Linux peers turned away (unidentified, or
+  with program control off), so how often the fall-back runs is known.
+- **Waiting.** After the release, one absolute 15-second deadline covers connecting, writing and the whole reply,
+  including a first link's reply still pending from the grace. The socket is non-blocking: a socket that isn't bound
+  yet or a full backlog is retried every 100 ms, a reply is read with `poll` against the same deadline, `EINTR` is
+  retried, and the clock, the sleep and the poll come from a `Pacer` the tests replace. If the engine lock is let go
+  while the launch waits, the running Ardia quit, and the launch, which no longer holds the singleton, stops and says
+  to open Ardia again. After a request is written, a lost or invalid answer ends it, since the link may already be
+  open.
+- **An earlier Ardia** that predates the engine lock holds only `ardia.lock`. Chromium's singleton still reaches it
+  first; only when the singleton was taken anyway and the engine lock is this launch's does `HandOffAfterSingleton` find
+  that file held, with a brief `flock(LOCK_SH | LOCK_NB)` that it releases at once and that only the engine lock's
+  holder takes, so no new app's claim can lose to it. It releases the singleton before it waits on anything else or
+  refuses, so the running Ardia's app never sees a `SingletonLock` naming this launch, then hands off the same way,
+  checking the peer against the pid in `ardia.lock`. The same grace, with the same first-link rule, applies first unless
+  the guard saw a live owner that is still starting, so the relaunch that installs this engine over an earlier Ardia
+  still becomes the browser. If that Ardia quits while the launch waits, the launch stops and says so.
+- **The answer.** Every message starts with `Ardia hand-off: `, copied from `kHandOffSentinel` (an exported array kept
+  with `__attribute__((used, retain))` and equal to `kMarker`), so the bytes are certainly in the binary's read-only
+  data and packaging can check that the engine binary carries the hand-off. Every message stays one line: folders, paths
+  and the running Ardia's reasons have newlines and other control characters escaped (`\n`, `\x1b`) and invalid UTF-8
+  (an unpaired `\ud800` in a reply included) replaced. When every link opened, or none was asked and the Ardia still
+  holds its lock, it prints that Ardia is running with the folder and exits `NORMAL_EXIT_PROCESS_NOTIFIED`, which
+  `ChromeMain` reports as a normal exit. Otherwise it prints one line on stderr naming the folder and why (the socket
+  belongs to another user or another process, it refused, it sent an invalid reply, it didn't answer or open in time, it
+  quit, a switch needs a launch of its own, or the links were more than 64 or not ones it takes from another app) and
+  exits `PROFILE_IN_USE` (21); it never opens the profile.
+
 ### Full screen and page editing commands
 
 - **`ArdiaShell.toggleFullScreen(windowId)`** enters or leaves full screen for a browser window the caller reaches

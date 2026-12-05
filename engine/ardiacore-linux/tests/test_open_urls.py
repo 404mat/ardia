@@ -91,9 +91,14 @@ class OpenUrlsTests(unittest.TestCase):
         self.assertIn('kEventCapability[] = "ArdiaShell.onOpenURLs"', core)
         self.assertIn('kListenCall[] = "ArdiaShell.listenForOpenURLs"', core)
         build = (LINUX / 'BUILD.gn').read_text()
-        target = build[build.index('source_set("open_urls") {'):build.index('source_set("devtools_authority") {')]
-        for name in ('ac_linux_launch_urls.cc', 'ac_linux_launch_urls.h', 'ac_linux_open_urls.cc', 'ac_linux_open_urls.h'):
+        target = build[build.index('source_set("open_urls") {'):build.index('source_set("open_urls_core") {')]
+        for name in ('ac_linux_launch_urls.cc', 'ac_linux_launch_urls.h'):
             self.assertIn(f'"{name}"', target)
+        self.assertIn('public_deps = [ ":open_urls_core" ]', target)
+        core_target = build[build.index('source_set("open_urls_core") {'):build.index('source_set("hand_off") {')]
+        for name in ('ac_linux_open_urls.cc', 'ac_linux_open_urls.h'):
+            self.assertIn(f'"{name}"', core_target)
+        self.assertNotIn('deps', core_target)
         self.assertIn('    ":open_urls",', build[build.index('source_set("linux") {'):])
 
 
