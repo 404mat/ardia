@@ -45,6 +45,16 @@ public enum PagePasswordFields {
     webView.callAsyncJavaScript(clearScript, arguments: ["nonce": nonce], in: nil, in: world, completionHandler: nil)
   }
 
+  public static func hasLoginForm(in webView: WKWebView) async -> Bool {
+    await withCheckedContinuation { continuation in
+      let reply = PagePasswordReply { continuation.resume(returning: $0) }
+      reply.expire(defaultValue: true)
+      webView.callAsyncJavaScript(hasLoginFormScript, arguments: [:], in: nil, in: world) { result in
+        MainActor.assumeIsolated { reply.finish((try? result.get()) as? Bool ?? true) }
+      }
+    }
+  }
+
   public static let prepareScript = #"""
   return globalThis.__ardiaPasswordFields?.prepare(origin, nonce) === true;
   """#
@@ -65,6 +75,15 @@ public enum PagePasswordFields {
   public static let clearScript = #"""
   globalThis.__ardiaPasswordFields?.clear(nonce);
   return true;
+  """#
+
+  public static let hasLoginFormScript = #"""
+  if (globalThis.__ardiaPasswordFields?.hasLoginForm) return globalThis.__ardiaPasswordFields.hasLoginForm() === true;
+  return Array.from(document.querySelectorAll("input[type=password]")).some(node => {
+    if (!(node instanceof HTMLInputElement) || !node.isConnected || node.disabled || node.getClientRects().length === 0) return false;
+    if (["hidden", "collapse"].includes(getComputedStyle(node).visibility)) return false;
+    return !(node.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/).includes("one-time-code");
+  });
   """#
 
   public static let tracker = #"""
@@ -242,8 +261,9 @@ public enum PagePasswordFields {
       armed = token;
       return true;
     };
+    const hasLoginForm = () => Array.from(document.querySelectorAll("input[type=password]")).some(input => visible(input) && notCode(input));
     window.addEventListener("pagehide", disarm, true);
-    Object.defineProperty(globalThis, "__ardiaPasswordFields", { value: Object.freeze({ prepare, commit, clear, arm, disarm }), writable: false, configurable: false });
+    Object.defineProperty(globalThis, "__ardiaPasswordFields", { value: Object.freeze({ prepare, commit, clear, arm, disarm, hasLoginForm }), writable: false, configurable: false });
   })();
   """#
 }
@@ -266,11 +286,11 @@ private final class PagePasswordReply {
     self.answer = answer
   }
 
-  func expire() {
+  func expire(defaultValue: Bool = false) {
     timer = Task { [self] in
       try? await Task.sleep(for: .seconds(5))
       guard !Task.isCancelled else { return }
-      finish(false)
+      finish(defaultValue)
     }
   }
 

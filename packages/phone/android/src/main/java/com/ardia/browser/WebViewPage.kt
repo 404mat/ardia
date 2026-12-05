@@ -1005,6 +1005,7 @@ internal class WebViewPage(
             )
         }
         if (ErrorPages.takesFromPage(failedUrl)) readPageLook(web)
+        if (failedUrl == null) logins.finished(web)
         if (desktopSite) {
             val load = desktopLoad
             web.postDelayed({ if (load == desktopLoad) fitDesktopWidth(web, DESKTOP_FINISHED) }, FIT_WIDTH_DELAY_MILLIS)

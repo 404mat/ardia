@@ -15,6 +15,8 @@ import kotlinx.coroutines.flow.asStateFlow
 interface LoginSaveHost {
     fun eligible(origin: String): Boolean
 
+    fun hasLoginForm(view: Any?, done: (Boolean) -> Unit)
+
     fun prepare(origin: String, username: String, password: CharArray, done: (PreparedLogin?) -> Unit)
 
     fun stored(origin: PageOrigin, owner: String): List<StoredSeal>?
@@ -39,6 +41,13 @@ class SystemLoginSaveHost(context: Context, private val tabId: String?, private 
     override fun eligible(origin: String): Boolean = runCatching {
         SyncController.active?.savesLogins == true && LoginStore.supported(app) && LoginStore.switchedOn(app) && settings.offers() && !settings.isNever(origin)
     }.getOrDefault(false)
+
+    override fun hasLoginForm(view: Any?, done: (Boolean) -> Unit) {
+        val web = view as? android.webkit.WebView ?: return done(true)
+        runCatching {
+            web.evaluateJavascript(PageLoginScript.hasLoginFormScript) { raw -> done(raw != "false") }
+        }.onFailure { done(true) }
+    }
 
     override fun prepare(origin: String, username: String, password: CharArray, done: (PreparedLogin?) -> Unit) {
         val sync = SyncController.active?.takeIf { it.savesLogins }
@@ -88,11 +97,12 @@ class PageLoginSaves(
         internal var counted = false
     }
 
-    private class Pending(val token: String, val id: String, val origin: PageOrigin, val username: String, val password: CharArray, val at: Long)
+    private class Pending(val token: String, val id: String, val origin: PageOrigin, val username: String, val password: CharArray, val at: Long, var committed: Boolean = false)
 
     private val mutableAsk = MutableStateFlow<Ask?>(null)
     val ask: StateFlow<Ask?> = mutableAsk.asStateFlow()
     private var pending: Pending? = null
+    private var documentFinished = false
     private val submits = ArrayDeque<Long>()
     private var budgetToken: String? = null
     private var armedToken: String? = null
@@ -127,6 +137,7 @@ class PageLoginSaves(
         }
         val submission = LoginSubmits.parse(data) ?: return true
         wipe()
+        documentFinished = false
         val held = Pending(submission.token, submission.id, origin, submission.username, submission.password, clock())
         pending = held
         later(WINDOW_MILLIS) { if (pending === held) wipe() }
@@ -140,28 +151,46 @@ class PageLoginSaves(
         decide(waiting, view)
     }
 
+    fun documentStarted() {
+        documentFinished = false
+    }
+
     fun committed(view: Any?) {
         val waiting = pending ?: return
-        decide(waiting, view)
+        waiting.committed = true
+        if (documentFinished) decide(waiting, view)
+    }
+
+    fun finished(view: Any?) {
+        documentFinished = true
+        val waiting = pending ?: return
+        if (waiting.committed) decide(waiting, view)
     }
 
     private fun decide(waiting: Pending, view: Any?) {
         pending = null
         val origin = waiting.origin.serialized
-        if (clock() - waiting.at > WINDOW_MILLIS || !visible(view) || !host.eligible(origin)) {
+        if (isPrivate || clock() - waiting.at > WINDOW_MILLIS || !visible(view) || !host.eligible(origin)) {
             waiting.password.fill('\u0000')
             return
         }
         val decision = ++deciding
-        host.prepare(origin, waiting.username, waiting.password) { prepared ->
-            waiting.password.fill('\u0000')
-            if (prepared == null || decision != deciding || !visible(view)) return@prepare
-            val kind = LoginSaving.decide(waiting.username, prepared.sealed, host.stored(waiting.origin, prepared.owner)) ?: return@prepare
-            mutableAsk.value = Ask(kind, origin, waiting.username, prepared)
+        host.hasLoginForm(view) { hasForm ->
+            if (hasForm || decision != deciding || isPrivate || clock() - waiting.at > WINDOW_MILLIS || !visible(view) || !host.eligible(origin)) {
+                waiting.password.fill('\u0000')
+                return@hasLoginForm
+            }
+            host.prepare(origin, waiting.username, waiting.password) { prepared ->
+                waiting.password.fill('\u0000')
+                if (prepared == null || decision != deciding || isPrivate || !visible(view) || !host.eligible(origin) || !host.current(prepared)) return@prepare
+                val kind = LoginSaving.decide(waiting.username, prepared.sealed, host.stored(waiting.origin, prepared.owner)) ?: return@prepare
+                mutableAsk.value = Ask(kind, origin, waiting.username, prepared)
+            }
         }
     }
 
     fun recheck() {
+        deciding++
         val token = armedToken
         val origin = armedOrigin
         if (token != null && (origin == null || !host.eligible(origin))) {
@@ -172,7 +201,7 @@ class PageLoginSaves(
             wipe()
         }
         pending?.let { waiting -> if (!host.eligible(waiting.origin.serialized)) wipe() }
-        mutableAsk.value?.let { shown -> if (!host.eligible(shown.origin) || !host.current(shown.prepared)) dropAsk() }
+        mutableAsk.value?.let { shown -> if (isPrivate || !host.eligible(shown.origin) || !host.current(shown.prepared)) dropAsk() }
     }
 
     fun shown(ask: Ask) {
@@ -184,6 +213,8 @@ class PageLoginSaves(
     fun answer(ask: Ask, answer: SaveAnswer) {
         if (mutableAsk.value !== ask) return
         mutableAsk.value = null
+        if (answer == SaveAnswer.NOT_NOW) return
+        if (isPrivate || !host.eligible(ask.origin) || !host.current(ask.prepared)) return
         when (answer) {
             SaveAnswer.NOT_NOW -> Unit
             SaveAnswer.NEVER -> {
@@ -211,12 +242,14 @@ class PageLoginSaves(
     fun forget() {
         dropAsk()
         wipe()
+        documentFinished = false
         armedToken = null
         armedOrigin = null
         armedPost = null
     }
 
     private fun wipe() {
+        deciding++
         pending?.password?.fill('\u0000')
         pending = null
     }

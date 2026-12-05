@@ -221,7 +221,12 @@ class PageLogins(
     }
 
     fun documentStarted() {
+        saves.documentStarted()
         if (!listensForCommits) saves.dropAsk()
+    }
+
+    fun finished(view: Any?) {
+        saves.finished(view)
     }
 
     fun saveShown(ask: PageLoginSaves.Ask) = saves.shown(ask)
@@ -235,6 +240,7 @@ class PageLogins(
 
     fun navigationEvent(started: Boolean) {
         if (started) {
+            saves.documentStarted()
             saves.dropAsk()
             page++
             navigating = true

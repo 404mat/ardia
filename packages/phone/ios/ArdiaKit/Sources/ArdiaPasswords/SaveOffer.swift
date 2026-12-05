@@ -33,6 +33,10 @@ public enum SaveOffer {
     return origin
   }
 
+  public static func isEligible(isPrivate: Bool, loginsLive: Bool, offersToSave: Bool, sessionCurrent: Bool, neverSaved: [String], origin: String) -> Bool {
+    !isPrivate && loginsLive && offersToSave && sessionCurrent && !neverSaved.contains(origin)
+  }
+
   public static func decide(_ entries: [IndexEntry]?, owner: String, origin: String, username: String, sealed: String) -> Decision {
     guard let entries else { return .save }
     let same = entries.filter { bytes($0.owner, owner) && bytes($0.origin, origin) && bytes($0.username, username) }
@@ -52,5 +56,43 @@ public enum SaveOffer {
     var kept = list.filter { $0 != origin }
     kept.append(origin)
     return Array(kept.suffix(mostNeverSaved))
+  }
+}
+
+@MainActor
+public final class SaveOfferFlow {
+  public private(set) var generation: UInt64 = 0
+
+  public init() {}
+
+  @discardableResult
+  public func invalidate() -> UInt64 {
+    generation &+= 1
+    return generation
+  }
+
+  public func isCurrent(_ ticket: UInt64) -> Bool {
+    generation == ticket
+  }
+
+  public func prepare<Seal>(
+    owner: String,
+    origin: String,
+    username: String,
+    hasLoginForm: @escaping @MainActor () async -> Bool,
+    seal: @escaping @MainActor () async -> (sealed: String, value: Seal)?,
+    entries: @escaping @MainActor () async -> [IndexEntry]?,
+    eligible: @escaping @MainActor () -> Bool
+  ) async -> (decision: SaveOffer.Decision, seal: Seal)? {
+    let ticket = invalidate()
+    guard eligible() else { return nil }
+    if await hasLoginForm() { return nil }
+    guard generation == ticket, eligible() else { return nil }
+    guard let prepared = await seal(), generation == ticket, eligible() else { return nil }
+    let rows = await entries()
+    guard generation == ticket, eligible() else { return nil }
+    let decision = SaveOffer.decide(rows, owner: owner, origin: origin, username: username, sealed: prepared.sealed)
+    guard decision != .nothing else { return nil }
+    return (decision, prepared.value)
   }
 }

@@ -169,7 +169,7 @@ function page({ protocol = "https:", bridgeIsEventTarget = false, subframe = fal
     for (const [type, listener] of bridgeListeners) if (type === "message") listener({ data });
     if (bridgeIsEventTarget) bridge.dispatchEvent(new Event("message", { data }));
   };
-  return { sent, saveSent, username, password, focus, deliver, bridgeListeners, document };
+  return { sent, saveSent, username, password, form, window, focus, deliver, bridgeListeners, document };
 }
 
 const reportOf = (message) => JSON.parse(message.slice("loginField:".length));
@@ -275,4 +275,33 @@ test("a fill with another token, a scripted focus or a plain http page does noth
   const plain = page({ protocol: "http:" });
   plain.focus(plain.password);
   assert.equal(plain.sent.length, 0);
+});
+
+test("a masked one-time code password input never emits a credential report", () => {
+  for (const autocomplete of ["one-time-code", "section-2fa one-time-code"]) {
+    const p = page();
+    p.password.attributes.autocomplete = autocomplete;
+    const hello = p.saveSent.find((m) => m.startsWith("loginSaveHello:"));
+    assert.ok(hello);
+    const { t: token } = JSON.parse(hello.slice("loginSaveHello:".length));
+    p.deliver(`loginSaveArm:${JSON.stringify({ t: token })}`);
+    p.username.value = "ada";
+    p.password.value = "123456";
+    p.window.dispatchEvent({ type: "submit", target: p.form, isTrusted: true });
+    p.window.dispatchEvent({ type: "keydown", target: p.password, key: "Enter", isComposing: false, isTrusted: true });
+    const button = { type: "submit", form: p.form, closest: () => button };
+    p.window.dispatchEvent({ type: "click", target: button, isTrusted: true });
+    assert.deepEqual(
+      p.saveSent.filter((m) => m.startsWith("loginSubmit:")),
+      [],
+    );
+  }
+  const normal = page();
+  const hello = normal.saveSent.find((m) => m.startsWith("loginSaveHello:"));
+  const { t: token } = JSON.parse(hello.slice("loginSaveHello:".length));
+  normal.deliver(`loginSaveArm:${JSON.stringify({ t: token })}`);
+  normal.username.value = "ada";
+  normal.password.value = "hunter2";
+  normal.window.dispatchEvent({ type: "submit", target: normal.form, isTrusted: true });
+  assert.equal(normal.saveSent.filter((m) => m.startsWith("loginSubmit:")).length, 1);
 });

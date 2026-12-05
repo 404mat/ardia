@@ -136,11 +136,11 @@ object PageLoginScript {
   const elementsOf = Object.getOwnPropertyDescriptor(HTMLFormElement.prototype, "elements").get;
   const inputsOf = (form) => Array.from(elementsOf.call(form)).filter((el) => el instanceof HTMLInputElement);
   const scopeOf = (field) => (field.form ? inputsOf(field.form) : Array.from(document.querySelectorAll("input")).filter((el) => !el.form));
+  const oneTimeCode = (el) => (el.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/).includes("one-time-code");
   const lonePassword = (inputs) => {
     const all = inputs.filter((el) => el.type === "password" && usable(el));
-    return all.length === 1 ? all[0] : null;
+    return all.length === 1 && !oneTimeCode(all[0]) ? all[0] : null;
   };
-  const oneTimeCode = (el) => (el.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/).includes("one-time-code");
   const savedUsernameFor = (password, inputs) => inputs.filter((el) => usable(el) && isTextLike(el) && !oneTimeCode(el) && el.compareDocumentPosition(password) & Node.DOCUMENT_POSITION_FOLLOWING).pop() || null;
   const encoder = new TextEncoder();
   let armed = false;
@@ -154,7 +154,7 @@ object PageLoginScript {
   };
   let lastSubmit = null;
   const submitted = (password) => {
-    if (!armed || !password || password.tagName !== "INPUT" || password.type !== "password" || !usable(password) || document !== page) return;
+    if (!armed || !password || password.tagName !== "INPUT" || password.type !== "password" || !usable(password) || oneTimeCode(password) || document !== page) return;
     const inputs = scopeOf(password);
     if (lonePassword(inputs) !== password) return;
     const user = savedUsernameFor(password, inputs);
@@ -273,6 +273,14 @@ object PageLoginScript {
       send((wrote ? "loginFilled:" : "loginFillRefused:") + JSON.stringify({ t: token, f: id }));
     }
   });
+})();
+""".trim()
+
+    val hasLoginFormScript: String = """
+(() => {
+  const onScreen = (el) => !!el && el.isConnected && !el.disabled && el.getClientRects().length > 0 && !["hidden", "collapse"].includes(getComputedStyle(el).visibility);
+  const oneTimeCode = (el) => (el.getAttribute("autocomplete") || "").toLowerCase().split(/\s+/).includes("one-time-code");
+  return Array.from(document.querySelectorAll("input[type=password]")).some((el) => onScreen(el) && !oneTimeCode(el));
 })();
 """.trim()
 }

@@ -95,4 +95,121 @@ import Testing
     }
     #expect(tried > 100)
   }
+
+  @MainActor
+  @Test func failedSignInWithVisibleLoginFormNeverOffersOrSeals() async {
+    let flow = SaveOfferFlow()
+    let existing = TestSealer.seal("correct", origin: Self.origin, username: "ann")
+    var sealed = 0
+    var readEntries = 0
+    let result = await flow.prepare(
+      owner: "work",
+      origin: Self.origin,
+      username: "ann",
+      hasLoginForm: { true },
+      seal: {
+        sealed += 1
+        let wrong = TestSealer.seal("wrong", origin: Self.origin, username: "ann")
+        return (wrong, wrong)
+      },
+      entries: {
+        readEntries += 1
+        return [Self.row("ann", sealed: existing)]
+      },
+      eligible: { true }
+    )
+    #expect(result == nil)
+    #expect(sealed == 0)
+    #expect(readEntries == 0)
+  }
+
+  @MainActor
+  @Test func optOutOrNewerSubmissionDuringAsyncPreparationSuppressesStaleOffer() async {
+    #expect(SaveOffer.isEligible(isPrivate: false, loginsLive: true, offersToSave: true, sessionCurrent: true, neverSaved: [], origin: Self.origin))
+    #expect(!SaveOffer.isEligible(isPrivate: true, loginsLive: true, offersToSave: true, sessionCurrent: true, neverSaved: [], origin: Self.origin))
+    #expect(!SaveOffer.isEligible(isPrivate: false, loginsLive: false, offersToSave: true, sessionCurrent: true, neverSaved: [], origin: Self.origin))
+    #expect(!SaveOffer.isEligible(isPrivate: false, loginsLive: true, offersToSave: false, sessionCurrent: true, neverSaved: [], origin: Self.origin))
+    #expect(!SaveOffer.isEligible(isPrivate: false, loginsLive: true, offersToSave: true, sessionCurrent: false, neverSaved: [], origin: Self.origin))
+    #expect(!SaveOffer.isEligible(isPrivate: false, loginsLive: true, offersToSave: true, sessionCurrent: true, neverSaved: [Self.origin], origin: Self.origin))
+
+    let optedOut = SaveOfferFlow()
+    var releaseOptOut: CheckedContinuation<Void, Never>?
+    let optOutTask = Task { @MainActor in
+      await optedOut.prepare(
+        owner: "work",
+        origin: Self.origin,
+        username: "ann",
+        hasLoginForm: { false },
+        seal: {
+          await withCheckedContinuation { releaseOptOut = $0 }
+          let s = TestSealer.seal("first", origin: Self.origin, username: "ann")
+          return (s, s)
+        },
+        entries: { [] },
+        eligible: { true }
+      )
+    }
+    while releaseOptOut == nil { await Task.yield() }
+    optedOut.invalidate()
+    releaseOptOut?.resume()
+    #expect(await optOutTask.value == nil)
+
+    let quietOptOut = SaveOfferFlow()
+    var stillEligible = true
+    var releaseEntries: CheckedContinuation<Void, Never>?
+    let quietTask = Task { @MainActor in
+      await quietOptOut.prepare(
+        owner: "work",
+        origin: Self.origin,
+        username: "ann",
+        hasLoginForm: { false },
+        seal: {
+          let s = TestSealer.seal("first", origin: Self.origin, username: "ann")
+          return (s, s)
+        },
+        entries: {
+          await withCheckedContinuation { releaseEntries = $0 }
+          return []
+        },
+        eligible: { stillEligible }
+      )
+    }
+    while releaseEntries == nil { await Task.yield() }
+    stillEligible = false
+    releaseEntries?.resume()
+    #expect(await quietTask.value == nil)
+
+    let superseded = SaveOfferFlow()
+    var releaseFirst: CheckedContinuation<Void, Never>?
+    let firstTask = Task { @MainActor in
+      await superseded.prepare(
+        owner: "work",
+        origin: Self.origin,
+        username: "ann",
+        hasLoginForm: { false },
+        seal: {
+          await withCheckedContinuation { releaseFirst = $0 }
+          let s = TestSealer.seal("first", origin: Self.origin, username: "ann")
+          return (s, s)
+        },
+        entries: { [] },
+        eligible: { true }
+      )
+    }
+    while releaseFirst == nil { await Task.yield() }
+    let secondSealed = TestSealer.seal("second", origin: Self.origin, username: "ann")
+    let secondResult = await superseded.prepare(
+      owner: "work",
+      origin: Self.origin,
+      username: "ann",
+      hasLoginForm: { false },
+      seal: { (secondSealed, secondSealed) },
+      entries: { [] },
+      eligible: { true }
+    )
+    releaseFirst?.resume()
+    #expect(await firstTask.value == nil)
+    #expect(secondResult?.decision == .save)
+    #expect(secondResult?.seal == secondSealed)
+  }
 }

@@ -26,6 +26,9 @@ class LoginSavesTest {
     private inner class Rig(isPrivate: Boolean = false) {
         var eligible = true
         var current = true
+        var hasLoginForm = false
+        var deferPrepare = false
+        var deferFormCheck = false
         val rows = HashMap<String, List<StoredSeal>?>()
         var visible = true
         var now = 1_000L
@@ -39,15 +42,30 @@ class LoginSavesTest {
         var eligibleAsked = 0
         val sealedFrom = ArrayList<CharArray>()
         val timers = ArrayList<Pair<Long, () -> Unit>>()
+        val deferredPrepares = ArrayDeque<() -> Unit>()
+        val deferredFormChecks = ArrayDeque<() -> Unit>()
         val host = object : LoginSaveHost {
             override fun eligible(origin: String): Boolean {
                 eligibleAsked++
                 return eligible
             }
 
+            override fun hasLoginForm(view: Any?, done: (Boolean) -> Unit) {
+                if (deferFormCheck) {
+                    deferredFormChecks += { done(hasLoginForm) }
+                } else {
+                    done(hasLoginForm)
+                }
+            }
+
             override fun prepare(origin: String, username: String, password: CharArray, done: (PreparedLogin?) -> Unit) {
                 sealedFrom += password
-                done(PreparedLogin(keys.sealPasswordChars(password, origin, username), "p1", owner, Any(), null))
+                val prepared = PreparedLogin(keys.sealPasswordChars(password, origin, username), "p1", owner, Any(), null)
+                if (deferPrepare) {
+                    deferredPrepares += { done(prepared) }
+                } else {
+                    done(prepared)
+                }
             }
 
             override fun stored(origin: PageOrigin, owner: String) = rows[owner] ?: emptyList()
@@ -79,10 +97,16 @@ class LoginSavesTest {
         fun submitted(username: String = "ada", password: String = "hunter2", frame: String = shop, document: String = token) =
             saves.heard(message(username, password, document = document), frame, true, null) { posted += it }
 
+        fun navigate() {
+            saves.documentStarted()
+            saves.committed(null)
+            saves.finished(null)
+        }
+
         fun asked(username: String = "ada", password: String = "hunter2"): PageLoginSaves.Ask? {
             hello()
             submitted(username, password)
-            saves.committed(null)
+            navigate()
             return saves.ask.value
         }
     }
@@ -125,6 +149,8 @@ class LoginSavesTest {
         assertTrue(rig.saves.holdsPassword)
         assertNull(rig.saves.ask.value)
         rig.saves.committed(null)
+        assertNull(rig.saves.ask.value)
+        rig.saves.finished(null)
         val ask = rig.saves.ask.value!!
         assertEquals(SaveKind.SAVE, ask.kind)
         assertEquals(shop, ask.origin)
@@ -136,7 +162,7 @@ class LoginSavesTest {
         rig.saves.answer(ask, SaveAnswer.SAVE)
         assertEquals(listOf(Triple(shop, "ada", keys.sealPassword("hunter2", shop, "ada"))), rig.saved)
         assertEquals(listOf(PendingCounts.PASSWORDS_SAVE_OFFERED, PendingCounts.PASSWORDS_SAVED), rig.counted)
-        rig.saves.committed(null)
+        rig.navigate()
         assertNull(rig.saves.ask.value)
     }
 
@@ -212,7 +238,7 @@ class LoginSavesTest {
         late.hello()
         late.submitted()
         late.now += PageLoginSaves.WINDOW_MILLIS + 1
-        late.saves.committed(null)
+        late.navigate()
         assertNull(late.saves.ask.value)
 
         val expired = Rig()
@@ -228,7 +254,7 @@ class LoginSavesTest {
         hidden.hello()
         hidden.submitted()
         hidden.visible = false
-        hidden.saves.committed(null)
+        hidden.navigate()
         assertNull(hidden.saves.ask.value)
         assertFalse(hidden.saves.holdsPassword)
     }
@@ -254,7 +280,7 @@ class LoginSavesTest {
         rig.submitted(password = "first")
         rig.submitted(password = "second")
         assertTrue(rig.sealedFrom.isEmpty())
-        rig.saves.committed(null)
+        rig.navigate()
         rig.saves.answer(rig.saves.ask.value!!, SaveAnswer.SAVE)
         assertEquals(keys.sealPassword("second", shop, "ada"), rig.saved.single().third)
 
@@ -264,7 +290,7 @@ class LoginSavesTest {
         assertTrue(flood.saves.holdsPassword)
         flood.submitted(password = "right")
         assertFalse(flood.saves.holdsPassword)
-        flood.saves.committed(null)
+        flood.navigate()
         assertNull(flood.saves.ask.value)
         flood.now += 10_001
         flood.submitted(password = "later")
@@ -277,6 +303,88 @@ class LoginSavesTest {
         nextDocument.hello(other)
         nextDocument.submitted(password = "right", document = other)
         assertTrue(nextDocument.saves.holdsPassword)
+    }
+
+    @Test
+    fun aFailedSignInReturningALoginFormNeverOffersToSaveOrUpdate() {
+        val failedUpdate = Rig().apply {
+            rows[owner] = listOf(StoredSeal("ada", keys.sealPassword("correct", shop, "ada")))
+            hasLoginForm = true
+        }
+        failedUpdate.hello()
+        failedUpdate.submitted(password = "wrong")
+        failedUpdate.navigate()
+        assertNull(failedUpdate.saves.ask.value)
+        assertFalse(failedUpdate.saves.holdsPassword)
+        assertTrue(failedUpdate.sealedFrom.isEmpty())
+
+        val failedSpa = Rig().apply { hasLoginForm = true }
+        failedSpa.hello()
+        failedSpa.submitted(password = "wrong")
+        failedSpa.saves.heard("loginSubmitGone:{\"t\":\"$token\",\"s\":\"$submit\"}", shop, true, null) {}
+        assertNull(failedSpa.saves.ask.value)
+        assertFalse(failedSpa.saves.holdsPassword)
+        assertTrue(failedSpa.sealedFrom.isEmpty())
+    }
+
+    @Test
+    fun optOutOrANewerSubmissionDuringAsyncPreparationSuppressesTheOlderOffer() {
+        val optedOutWithRecheck = Rig().apply { deferPrepare = true }
+        optedOutWithRecheck.hello()
+        optedOutWithRecheck.submitted(password = "first")
+        optedOutWithRecheck.navigate()
+        assertEquals(1, optedOutWithRecheck.deferredPrepares.size)
+        optedOutWithRecheck.eligible = false
+        optedOutWithRecheck.saves.recheck()
+        optedOutWithRecheck.deferredPrepares.removeFirst().invoke()
+        assertNull(optedOutWithRecheck.saves.ask.value)
+
+        val optedOutQuietly = Rig().apply { deferPrepare = true }
+        optedOutQuietly.hello()
+        optedOutQuietly.submitted(password = "first")
+        optedOutQuietly.navigate()
+        optedOutQuietly.eligible = false
+        optedOutQuietly.deferredPrepares.removeFirst().invoke()
+        assertNull(optedOutQuietly.saves.ask.value)
+
+        val sessionMovedDuringPrepare = Rig().apply { deferPrepare = true }
+        sessionMovedDuringPrepare.hello()
+        sessionMovedDuringPrepare.submitted(password = "first")
+        sessionMovedDuringPrepare.navigate()
+        sessionMovedDuringPrepare.current = false
+        sessionMovedDuringPrepare.deferredPrepares.removeFirst().invoke()
+        assertNull(sessionMovedDuringPrepare.saves.ask.value)
+
+        val optedOutDuringFormCheck = Rig().apply { deferFormCheck = true }
+        optedOutDuringFormCheck.hello()
+        optedOutDuringFormCheck.submitted(password = "first")
+        optedOutDuringFormCheck.navigate()
+        optedOutDuringFormCheck.eligible = false
+        optedOutDuringFormCheck.saves.recheck()
+        optedOutDuringFormCheck.deferredFormChecks.removeFirst().invoke()
+        assertTrue(optedOutDuringFormCheck.sealedFrom.isEmpty())
+        assertNull(optedOutDuringFormCheck.saves.ask.value)
+
+        val optedOutBeforeAccept = Rig()
+        val ask = optedOutBeforeAccept.asked()!!
+        optedOutBeforeAccept.eligible = false
+        optedOutBeforeAccept.saves.answer(ask, SaveAnswer.SAVE)
+        assertTrue(optedOutBeforeAccept.saved.isEmpty())
+
+        val superseded = Rig().apply { deferPrepare = true }
+        superseded.hello()
+        superseded.submitted(password = "first")
+        superseded.navigate()
+        assertEquals(1, superseded.deferredPrepares.size)
+        superseded.submitted(password = "second")
+        superseded.deferredPrepares.removeFirst().invoke()
+        assertNull(superseded.saves.ask.value)
+        superseded.navigate()
+        assertEquals(1, superseded.deferredPrepares.size)
+        superseded.deferredPrepares.removeFirst().invoke()
+        val secondAsk = superseded.saves.ask.value!!
+        superseded.saves.answer(secondAsk, SaveAnswer.SAVE)
+        assertEquals(keys.sealPassword("second", shop, "ada"), superseded.saved.single().third)
     }
 
     @Test
