@@ -241,6 +241,12 @@ impl AppCoordinator {
                     self.media_page_message(&tab, message);
                 }
             }
+            EngineEvent::DocumentCommitted { tab } => {
+                if let Some(tab) = self.state_tab(*tab) {
+                    self.reset_page_media(&tab);
+                    self.set_now_playing(&tab, None);
+                }
+            }
             EngineEvent::RendererGone { tab, .. } => {
                 if let Some(tab) = self.state_tab(*tab) {
                     self.clear_page_media(&tab);
@@ -1132,6 +1138,34 @@ mod restored_media_report_tests {
             ["restored-frame", "restored-frame", "new-document"]
         );
         assert_eq!(row(), None);
+        app.note_media_event(&message(
+            "no-hello-document",
+            "nowPlaying",
+            report.to_string(),
+        ));
+        assert_eq!(row(), Some(Playback::Playing));
+        app.note_media_event(&empty);
+        app.note_media_event(&message(
+            "no-hello-document",
+            "nowPlaying",
+            report.to_string(),
+        ));
+        app.note_media_event(&empty);
+        assert_eq!(row(), Some(Playback::Playing));
+        app.note_media_event(&EngineEvent::UrlChanged {
+            tab: native,
+            url: "https://synthetic.example/media#same-document".into(),
+        });
+        assert_eq!(row(), Some(Playback::Playing));
+        let before_commit = requests();
+        engine
+            .load_url(native, "about:blank", true)
+            .expect("non-scriptable document navigation");
+        app.pump();
+        app.note_media_event(&empty);
+        app.note_media_event(&empty);
+        assert_eq!(row(), None);
+        assert_eq!(requests(), before_commit);
         app.note_media_event(&message("detached-frame", "nowPlaying", report.to_string()));
         app.note_media_event(&positive);
         engine.remove_tab_losing_its_events(native);
