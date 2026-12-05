@@ -213,6 +213,50 @@ class DiscoveryTest(unittest.TestCase):
         self.assertIn('filter = "test(bundle_script::)"', mac)
         self.assertIn('test-group = "serial-bundle-script"', mac)
 
+    def test_unified_package_flags_include_harness_packages_and_features(self):
+        linux_flags = gpui.package_flags(["ardia-app", "ardia-state"], gpui.LINUX_HARNESSES)
+        self.assertIn("gpui_platform", linux_flags)
+        self.assertIn("ardia-app-host", linux_flags)
+        self.assertIn("ardia-state/test-hooks", linux_flags)
+        self.assertIn("ardia-app/attached-harness", linux_flags)
+        self.assertIn("gpui_platform/x11", linux_flags)
+        win_flags = gpui.package_flags(["ardia-app"], gpui.WINDOWS_HARNESSES)
+        self.assertIn("gpui_platform", win_flags)
+        self.assertIn("ardia-app/attached-harness", win_flags)
+        self.assertNotIn("gpui_platform/x11", win_flags)
+        self.assertNotIn("ardia-state/test-hooks", win_flags)
+
+    def test_list_nextest_filters_extra_packages_and_custom_harnesses(self):
+        fake = {
+            "rust-suites": {
+                "ardia-app": {
+                    "package-name": "ardia-app",
+                    "binary-name": "ardia_app",
+                    "testcases": {"a": {"ignored": False}},
+                },
+                "gpui_platform": {
+                    "package-name": "gpui_platform",
+                    "binary-name": "gpui_platform",
+                    "testcases": {"b": {"ignored": False}},
+                },
+                "ardia-app::refusal_dialog_attached": {
+                    "package-name": "ardia-app",
+                    "binary-name": "refusal_dialog_attached",
+                    "testcases": {"c": {"ignored": False}},
+                },
+            },
+        }
+        with patch.object(gpui, "capture", return_value=json.dumps(fake)):
+            data, expected, ignored, _, allowed = gpui.list_nextest(
+                ["--locked"],
+                allowed_packages={"ardia-app"},
+                custom_harnesses=[("ardia-app", "refusal_dialog_attached")],
+            )
+        self.assertEqual(expected, {"ardia-app/ardia_app/a"})
+        self.assertEqual(ignored, set())
+        self.assertEqual(allowed, ["ardia-app"])
+        self.assertEqual(gpui.binary_filter_expr(data, allowed), "binary_id(=ardia-app)")
+
     def test_discovers_nested_inline_mod_and_braces_in_strings(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

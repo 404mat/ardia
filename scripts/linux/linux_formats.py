@@ -665,10 +665,13 @@ def build_flatpak(tarball, destination, version, work=None):
     bus = [] if os.environ.get('DBUS_SESSION_BUS_ADDRESS') or shutil.which('dbus-run-session') is None else ['dbus-run-session', '--']
     with tempfile.TemporaryDirectory(prefix='ardia-flatpak-', dir=work) as scratch:
         folder = pathlib.Path(scratch)
+        state_env = os.environ.get('ARDIA_FLATPAK_STATE_DIR')
+        state_dir = pathlib.Path(state_env) if state_env else folder / 'state'
+        state_dir.mkdir(parents=True, exist_ok=True)
         manifest = write_flatpak_manifest(folder / 'manifest', version, {'path': str(tarball), 'sha256': digest})
         subprocess.run(['flatpak', 'remote-add', '--user', '--if-not-exists', 'flathub', FLATHUB], check=True)
         subprocess.run([*bus, 'flatpak-builder', '--user', '--install-deps-from=flathub', '--disable-rofiles-fuse', '--force-clean', '--default-branch=stable',
-                        f'--state-dir={folder}/state', f'--repo={folder}/repo', str(folder / 'build'), str(manifest)], check=True, stdout=subprocess.DEVNULL)
+                        f'--state-dir={state_dir}', f'--repo={folder}/repo', str(folder / 'build'), str(manifest)], check=True, stdout=subprocess.DEVNULL)
         subprocess.run(['flatpak', 'build-bundle', f'--runtime-repo={FLATHUB}', str(folder / 'repo'), str(destination), FLATPAK_ID, 'stable'],
                        check=True, stdout=subprocess.DEVNULL)
     return destination

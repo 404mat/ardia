@@ -110,7 +110,26 @@ runs:
           echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=${CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+$CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS }-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS=${CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS:+$CARGO_TARGET_AARCH64_UNKNOWN_LINUX_GNU_RUSTFLAGS }-C link-arg=-fuse-ld=lld" >> "$GITHUB_ENV"
         fi
+        if [ "$RUNNER_OS" = Windows ] && [ "$USE_LLD" = true ]; then
+          if ! command -v lld-link >/dev/null && [ -x "/c/Program Files/LLVM/bin/lld-link.exe" ]; then
+            echo "C:\Program Files\LLVM\bin" >> "$GITHUB_PATH"
+            export PATH="/c/Program Files/LLVM/bin:$PATH"
+          fi
+          if command -v lld-link >/dev/null; then
+            echo "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+            echo "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER=lld-link" >> "$GITHUB_ENV"
+          fi
+        fi
         rustc --version
+    - name: Exclude workspace from Windows Defender
+      if: runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        foreach ($dir in @($env:GITHUB_WORKSPACE, $env:RUNNER_TEMP, (Join-Path $env:USERPROFILE ".cargo"))) {
+          if ($dir) {
+            try { Add-MpPreference -ExclusionPath $dir -ErrorAction SilentlyContinue } catch {}
+          }
+        }
     - name: Metal toolchain
       if: runner.os == 'macOS' && inputs.metal == 'true'
       shell: bash

@@ -116,11 +116,12 @@ jobs:
     name: GPUI lint (Linux)
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' }}
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: blacksmith-16vcpu-ubuntu-2404
     timeout-minutes: 20
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
       GPUI_CRATES: ${{ needs.plan.outputs.crates_csv }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -158,14 +159,14 @@ jobs:
     name: GPUI Linux (x64)
     needs: plan
     if: ${{ !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.desktop == 'true' }}
-    runs-on: blacksmith-16vcpu-ubuntu-2404
+    runs-on: blacksmith-32vcpu-ubuntu-2404
     timeout-minutes: 30
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
       GPUI_CRATES: ${{ needs.plan.outputs.crates_csv }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -175,27 +176,29 @@ jobs:
         uses: ./.github/actions/rust-env
         with:
           cache_prefix: gpui-linux-v2
-          lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
+          lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'packages/plugin-broker/Cargo.lock') }}
+          cache_path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            packages/plugin-broker/target
           nextest: "true"
           linux_packages: "true"
           use_lld: "true"
       - name: Linux plugin launcher and sandbox
         run: |
-          scripts/linux/apt-install.sh bubblewrap python3
           if [ "$(sysctl -n kernel.apparmor_restrict_unprivileged_userns 2>/dev/null || echo 0)" != 0 ]; then
             sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
           fi
           RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --manifest-path packages/plugin-broker/Cargo.toml --target x86_64-unknown-linux-gnu --bin ardia-plugin-launcher
           echo "ARDIA_PLUGIN_HOST=$PWD/packages/plugin-broker/target/x86_64-unknown-linux-gnu/release/ardia-plugin-launcher" >> "$GITHUB_ENV"
           echo "ARDIA_REQUIRE_PLUGIN_LAUNCHER=1" >> "$GITHUB_ENV"
-      - name: Portable tests
+      - name: Portable tests and harnesses
+        env:
+          REFUSAL_DIALOG_SHOT: ${{ runner.temp }}/refusal-dialog.png
         run: |
-          exec dbus-run-session -- bash -c 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null && exec python3 -I scripts/ci/gpui-tests.py linux "$RUNNER_TEMP/linux.json" --crates "$GPUI_CRATES"'
-      - name: Attached, dialog and app-host harnesses
-        run: |
-          scripts/gpui-checks.sh attached
-          REFUSAL_DIALOG_SHOT="$RUNNER_TEMP/refusal-dialog.png" scripts/gpui-checks.sh dialogs
-          scripts/gpui-checks.sh apphost
+          exec dbus-run-session -- bash -c 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null && exec python3 -I scripts/ci/gpui-tests.py linux "$RUNNER_TEMP/linux.json" --crates "$GPUI_CRATES" --harnesses'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: gpui-report-linux
@@ -214,6 +217,12 @@ jobs:
         with:
           key_prefix: ${{ steps.env.outputs.key_prefix }}
           cache_hit: ${{ steps.env.outputs.cache_hit }}
+          cache_path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+            packages/plugin-broker/target
 
   macos:
     name: GPUI macOS (native)
@@ -224,6 +233,7 @@ jobs:
     env:
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
       CARGO_PROFILE_TEST_OPT_LEVEL: "1"
       GPUI_CRATES: ${{ needs.plan.outputs.crates_csv }}
@@ -313,7 +323,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
       GPUI_CRATES: ${{ needs.plan.outputs.crates_csv }}
     defaults:
       run:
@@ -330,6 +340,8 @@ jobs:
           cache_prefix: gpui-windows-v2
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           components: clippy
+          nextest: "true"
+          use_lld: "true"
       - name: Check workspace
         if: needs.plan.outputs.full == 'true'
         run: scripts/gpui-checks.sh check
@@ -341,15 +353,10 @@ jobs:
           cargo build --locked --manifest-path packages/plugin-broker/Cargo.toml --target-dir target -p ardia-plugin-host
           echo "ARDIA_PLUGIN_HOST=$(cygpath -w "$PWD/target/debug/ardia-plugin-host.exe")" >> "$GITHUB_ENV"
           echo "ARDIA_REQUIRE_PLUGIN_HOST=1" >> "$GITHUB_ENV"
-      - name: Tests
-        run: scripts/gpui-checks.sh --crates "$GPUI_CRATES" test
-      - name: Attached, dialog and app-host harnesses
+      - name: Tests and harnesses
         env:
           GPUI_ATTACHED_CAPTURE_DIR: ${{ runner.temp }}/gpui-attached-captures
-        run: |
-          scripts/gpui-checks.sh attached
-          scripts/gpui-checks.sh dialogs
-          scripts/gpui-checks.sh apphost
+        run: python -I scripts/ci/gpui-tests.py windows "$RUNNER_TEMP/windows.json" --crates "$GPUI_CRATES" --harnesses
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
