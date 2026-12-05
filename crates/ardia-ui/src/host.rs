@@ -220,6 +220,10 @@ pub trait UiHost: Send + Sync + 'static {
         false
     }
 
+    fn menu_bar_shown_over(&self, _window: &gpui::Window) -> bool {
+        false
+    }
+
     fn shows_mini_player(&self, _tab_id: &TabId) -> bool {
         false
     }
