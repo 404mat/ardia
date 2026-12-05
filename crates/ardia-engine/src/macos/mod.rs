@@ -2671,7 +2671,7 @@ mod tests {
     }
 
     #[test]
-    fn document_commit_dismisses_popup_sheets_clears_early_asks_and_declines_stale_requests() {
+    fn document_commit_dismisses_popup_sheets_and_clears_early_asks() {
         unsafe extern "C" {
             fn ardia_bridge_test_popup_external_ask_commit_cleanup(
                 out_error: *mut *mut c_char,
