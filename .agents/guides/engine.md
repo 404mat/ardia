@@ -83,6 +83,8 @@ To distinguish this from ordinary asynchronous convergence, retain the first ren
 
 A committed document event resets media frame ownership and the native-empty episode even if the replacement cannot send a JavaScript handshake, such as `about:blank`. Same-document URL changes preserve playback state. The lifecycle regression navigates to a real mock committed blank document after the fresh frame reply and checks that duplicate native empty events neither preserve the former row nor requery its old frame.
 
+Hard event-queue overflow can discard the document commit. Media reports record the native document count when reporting starts. Resync compares it with the live tab before keeping a cached frame or a native no-session decision.
+
 ## Windows precision touchpad release
 
 Chromium's `DirectManipulationEventHandler::TransitionToState` emits momentum begin when scrolling enters inertia. The Windows page-input bridge uses that event to end the direct gesture and forwards the original momentum and deltas. Explicit direct phases take precedence, including cancellation. The bridge ignores timer-synthesized phases. Verify the release on a page with back and forward history, and verify ordinary horizontal and vertical scrolling on content that consumes the gesture. Windows can translate a cancelled synthetic contact into ordinary inertia before the event reaches this bridge.
