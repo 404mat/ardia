@@ -178,6 +178,7 @@ chromium_folder() {
     printf '%s' "${user_data%/}"
   elif [[ -n "$chose_user_data" || -z "$hosts_app" ]]; then
     [[ "$config_home" == /* ]] || config_home="${HOME:-}/.config"
+    [[ -z "${ARDIA_CONFIG_HOME:-}" ]] || config_home=$ARDIA_CONFIG_HOME
     printf '%s' "$config_home/ardia"
   else
     data_dir=$(named_data_dir "$@" && printf x)
