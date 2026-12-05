@@ -1997,7 +1997,7 @@ mod tests {
         assert_eq!(saved["sharing"], json!(false));
         assert!(!identity.path().join("telemetry.json").exists());
         let (job_tx, _jobs) = mpsc::channel();
-        let worker = Worker::new(client.clone(), job_tx);
+        let worker = Worker::new(client, job_tx);
         assert!(worker.queue_path().starts_with(pinned.path()));
     }
 
