@@ -41,21 +41,47 @@ apply_into() {
   git -C "$dir" apply --whitespace=nowarn "$patch"
 }
 
+scratch_git() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_ATTR_NOSYSTEM=1 \
+    git -C "$scratch" -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null "$@"
+}
+
+reuse_unchanged_binaries() {
+  awk '
+    function close_section() {
+      if (head == "") return
+      if (!reading_new) old[head] = body
+      else if (index(body, "\nGIT binary patch\n") && (head in old)) printf "%s", old[head]
+      else printf "%s", body
+      head = ""
+      body = ""
+    }
+    FNR == 1 && NR != 1 { close_section(); reading_new = 1 }
+    /^diff --git / { close_section(); head = $0 }
+    /^index / && head != "" && index(head, "\n") == 0 { head = head "\n" $0 }
+    head == "" { if (reading_new) print; next }
+    { body = body $0 "\n" }
+    END { close_section() }
+  ' "$1" "$2"
+}
+
 write_patch() {
   scratch=$(mktemp -d)
   bootstrap_into "$scratch"
-  git init -q "$scratch"
-  git -C "$scratch" add -A
-  git -C "$scratch" -c user.name=gpui-patch -c user.email=gpui-patch@localhost commit -q -m base
+  scratch_git init -q
+  scratch_git add -A
+  scratch_git -c user.name=gpui-patch -c user.email=gpui-patch@localhost commit -q -m base
   rm -rf "$scratch/third_party/gpui"
   mkdir -p "$scratch/third_party/gpui"
   tar -C "$root/third_party/gpui" "${excludes[@]}" -cf - . | tar -C "$scratch/third_party/gpui" -xf -
-  git -C "$scratch" add -A
+  scratch_git add -A
   {
     sed '/^diff --git /,$d' "$patch"
-    git -C "$scratch" diff --cached --binary --full-index -M
+    scratch_git diff --cached --binary --full-index -M --no-ext-diff
   } > "$patch.new"
-  mv "$patch.new" "$patch"
+  reuse_unchanged_binaries "$patch" "$patch.new" > "$patch.next"
+  rm "$patch.new"
+  mv "$patch.next" "$patch"
   echo "gpui-patch: wrote $patch"
 }
 
