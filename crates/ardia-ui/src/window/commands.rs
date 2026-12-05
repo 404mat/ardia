@@ -1591,6 +1591,7 @@ impl BrowserWindowView {
             | Command::CaretBrowsing
             | Command::EmailPageLocation
             | Command::MinimizeAll
+            | Command::CaptureVisiblePage
             | Command::CaptureFullPage
             | Command::ArrangeInFront => self.host.run_app_command(window_id, id),
             Command::Undo

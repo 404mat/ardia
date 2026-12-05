@@ -795,6 +795,10 @@ impl AppCoordinator {
                 self.toggle_reader_in(&need_tab()?);
                 ran
             }
+            "captureVisiblePage" => {
+                self.capture_visible_page_in(&need_tab()?)?;
+                ran
+            }
             "captureFullPage" => {
                 self.capture_full_page_in(&need_tab()?);
                 ran
@@ -2422,6 +2426,7 @@ mod tests {
             ("}", shift_cmd, "nextTab", "⇧⌘] on a US layout"),
             ("_", ctrl_shift, "openSplitPaneBelow", "⌃⇧- on a US layout"),
             ("@", shift_cmd, "capture", "⇧⌘2 on a US layout"),
+            ("!", shift_cmd, "captureVisiblePage", "⇧⌘1 on a US layout"),
             (
                 "t",
                 shift_cmd,
@@ -2429,12 +2434,13 @@ mod tests {
                 "letters keep their own Shift rule",
             ),
             ("1", cmd, "selectTab:1", "⌘1"),
+            ("7", cmd, "selectTab:7", "⌘7"),
         ] {
             assert_eq!(page_scan(&defaults, chars, modifiers), [expected], "{how}");
         }
         assert!(
-            page_scan(&defaults, "1", shift_cmd).is_empty(),
-            "a US layout types ⌘1 without Shift, so ⇧⌘1 stays the page's"
+            page_scan(&defaults, "7", shift_cmd).is_empty(),
+            "a US layout types ⌘7 without Shift, so ⇧⌘7 stays the page's"
         );
 
         let rebound = page_menu(&us, &[("zoomOut", Some("⌘_"))]);
@@ -2492,7 +2498,11 @@ mod tests {
         let azerty =
             ShiftLayer::from_keys([('&', '1'), ('é', '2'), ('è', '7'), ('-', '_'), ('=', '+')]);
         let azerty_menu = page_menu(&azerty, &[]);
-        assert_eq!(page_scan(&azerty_menu, "1", shift_cmd), ["selectTab:1"]);
+        assert_eq!(
+            page_scan(&azerty_menu, "1", shift_cmd),
+            ["captureVisiblePage"],
+            "Capture Visible Page's own ⇧⌘1 keeps the press ⌘1 shares with it on AZERTY"
+        );
         assert_eq!(
             page_scan(&azerty_menu, "7", shift_cmd),
             ["selectTab:7"],
