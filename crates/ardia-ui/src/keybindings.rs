@@ -5,7 +5,7 @@ use ardia_state::BrowserState;
 use ardia_state::commands::Command;
 use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
 use ardia_state::shortcuts::{
-    Key, Modifiers, Platform, Shortcut, ShortcutMap, ShortcutSource, default_sources,
+    Key, Modifiers, Platform, ShiftLayer, Shortcut, ShortcutMap, ShortcutSource, default_sources,
 };
 use gpui::{Action, App, Global, KeyBinding, KeyBindingContextPredicate, SharedString, actions};
 
@@ -280,15 +280,78 @@ pub fn keypad_keystroke_on(platform: Platform, shortcut: &Shortcut) -> Option<St
     Some(format!("{modifiers}{keypad}"))
 }
 
+pub fn typed_keystroke_on(
+    platform: Platform,
+    shortcut: &Shortcut,
+    layer: &ShiftLayer,
+) -> Option<String> {
+    let Key::Char(base) = shortcut.key else {
+        return None;
+    };
+    if !shortcut.modifiers.shift {
+        return None;
+    }
+    let typed = Shortcut {
+        key: Key::Char(layer.typed_with_shift(base)?),
+        modifiers: Modifiers {
+            shift: false,
+            ..shortcut.modifiers
+        },
+    };
+    keystroke_on(platform, &typed)
+}
+
+fn keystrokes_on(platform: Platform, shortcut: &Shortcut, layer: &ShiftLayer) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(3);
+    for keys in keystroke_on(platform, shortcut)
+        .into_iter()
+        .chain(typed_keystroke_on(platform, shortcut, layer))
+        .chain(keypad_keystroke_on(platform, shortcut))
+    {
+        if !out.contains(&keys) {
+            out.push(keys);
+        }
+    }
+    out
+}
+
+struct ActiveShiftLayer(ShiftLayer);
+
+impl Global for ActiveShiftLayer {}
+
+pub fn set_shift_layer(layer: ShiftLayer, cx: &mut App) -> bool {
+    if cx
+        .try_global::<ActiveShiftLayer>()
+        .is_some_and(|active| active.0 == layer)
+    {
+        return false;
+    }
+    cx.set_global(ActiveShiftLayer(layer));
+    true
+}
+
+pub fn shift_layer(cx: &App) -> ShiftLayer {
+    cx.try_global::<ActiveShiftLayer>()
+        .map_or_else(ShiftLayer::us, |active| active.0.clone())
+}
+
 pub fn resolve_bindings<'a>(
     sources: &[ShortcutSource],
     overrides: impl IntoIterator<Item = (&'a String, &'a Vec<String>)>,
+) -> ShortcutMap {
+    resolve_bindings_on(sources, overrides, &ShiftLayer::us())
+}
+
+pub fn resolve_bindings_on<'a>(
+    sources: &[ShortcutSource],
+    overrides: impl IntoIterator<Item = (&'a String, &'a Vec<String>)>,
+    layer: &ShiftLayer,
 ) -> ShortcutMap {
     let overrides = overrides
         .into_iter()
         .map(|(id, stored)| (id.clone(), stored.clone()))
         .collect();
-    ShortcutMap::resolve(sources, &overrides)
+    ShortcutMap::resolve_on(sources, &overrides, layer)
 }
 
 pub fn is_reserved(id: &str) -> bool {
@@ -400,12 +463,16 @@ fn command_bindings_on(
             let page_scoped = *name != APP_CONTEXT;
             let switcher = matches!(source.id.as_str(), SWITCHER_FORWARD | SWITCHER_BACKWARD);
             let over_full_page = RESERVED_OVER_A_FULL_SCREEN_PAGE.contains(&source.id.as_str());
+            let mut bound: Vec<String> = Vec::new();
             for (shortcut, keys) in map.bindings(&source.id).iter().flat_map(|shortcut| {
-                keystroke_on(platform, shortcut)
+                keystrokes_on(platform, shortcut, map.layer())
                     .into_iter()
-                    .chain(keypad_keystroke_on(platform, shortcut))
                     .map(move |keys| (shortcut, keys))
             }) {
+                if bound.contains(&keys) {
+                    continue;
+                }
+                bound.push(keys.clone());
                 let modifiers = shortcut.modifiers;
                 let reserved = is_reserved_on(platform, &source.id)
                     || (platform.is_mac()
@@ -552,8 +619,16 @@ pub fn signature(state: &BrowserState) -> u64 {
     hasher.finish()
 }
 
+pub fn signature_on(state: &BrowserState, layer: &ShiftLayer) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    signature(state).hash(&mut hasher);
+    layer.hash(&mut hasher);
+    hasher.finish()
+}
+
 pub fn sync(state: &BrowserState, cx: &mut App) -> bool {
-    let signature = signature(state);
+    let layer = shift_layer(cx);
+    let signature = signature_on(state, &layer);
     if cx
         .try_global::<BoundKeys>()
         .is_some_and(|bound| bound.signature == Some(signature))
@@ -562,7 +637,7 @@ pub fn sync(state: &BrowserState, cx: &mut App) -> bool {
     }
     let platform = Platform::current();
     let sources = default_sources(platform, &state.profile_order);
-    let map = resolve_bindings(&sources, &state.settings.shortcuts);
+    let map = resolve_bindings_on(&sources, &state.settings.shortcuts, &layer);
     install(&sources, &map, signature, cx);
     true
 }
