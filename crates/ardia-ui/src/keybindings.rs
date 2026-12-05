@@ -315,7 +315,7 @@ fn keystrokes_on(platform: Platform, shortcut: &Shortcut, layer: &ShiftLayer) ->
     out
 }
 
-struct ActiveShiftLayer(ShiftLayer);
+pub(crate) struct ActiveShiftLayer(ShiftLayer);
 
 impl Global for ActiveShiftLayer {}
 
