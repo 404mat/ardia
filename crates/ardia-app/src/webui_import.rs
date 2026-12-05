@@ -1279,9 +1279,13 @@ mod imp {
             }
             let never_installed = journal.phase == Phase::Staging
                 || installed.is_some_and(|done| !done.contains(name))
-                || staging
-                    .as_ref()
-                    .is_some_and(|staged| staged.kind(name).ok().flatten().is_some());
+                || staging.as_ref().is_some_and(|staged| {
+                    staged
+                        .identity_of(name)
+                        .ok()
+                        .flatten()
+                        .is_some_and(|found| journal.identities.get(name) == Some(&found))
+                });
             let ours_here = !never_installed
                 && imported(data, name, &journal).map_err(|problem| {
                     format!("{name} can't be read to tell whether the import put it there ({problem}), so the journal stays for a later start")

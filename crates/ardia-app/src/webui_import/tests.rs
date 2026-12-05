@@ -1766,6 +1766,7 @@ fn a_committed_import_finishes_even_with_a_file_named_backups() {
     assert!(!data.path().join(JOURNAL_FILE).exists());
 }
 
+#[cfg(target_os = "linux")]
 #[test]
 fn a_folder_holding_a_name_that_isnt_utf8_counts_as_full() {
     use std::os::unix::ffi::OsStrExt;
