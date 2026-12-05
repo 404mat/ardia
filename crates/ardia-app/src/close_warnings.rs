@@ -533,12 +533,27 @@ impl AppCoordinator {
         }
         #[cfg(not(target_os = "macos"))]
         {
-            let _ = sheet_only;
-            log::warn!(
-                "{:?} has no dialog on this platform, so nothing changes",
-                warning.kind
-            );
-            let _ = answer.send(WarningAnswer::default());
+            if warning.kind == WarningKind::Quitting && !sheet_only {
+                let confirmed = self.ask_confirm_with(
+                    warning.window.clone(),
+                    warning.title.clone(),
+                    warning.message.clone(),
+                    warning.confirm.clone(),
+                    CANCEL,
+                );
+                self.spawn(async move {
+                    let _ = answer.send(WarningAnswer {
+                        confirmed: confirmed.await.unwrap_or_default(),
+                        suppressed: false,
+                    });
+                });
+            } else {
+                log::warn!(
+                    "{:?} has no dialog on this platform, so nothing changes",
+                    warning.kind
+                );
+                let _ = answer.send(WarningAnswer::default());
+            }
         }
         (reply, ask)
     }
@@ -912,6 +927,7 @@ mod tests {
             group: group.clone(),
             profile: work,
             background: false,
+            place: None,
         };
         assert!(may_warn(&moving));
         let asked = w.warning(&moving).expect("a separate profile warns");
@@ -927,6 +943,7 @@ mod tests {
                 group,
                 profile: home,
                 background: false,
+                place: None,
             }),
             None,
             "its own profile doesn't ask"

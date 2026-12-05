@@ -63,6 +63,7 @@ pub struct ChromeLayout {
     pub header: f32,
     pub first_row_top: f32,
     pub card: Rect,
+    pub(crate) undocked_card_width: f32,
     pub toolbar: f32,
     pub strip: Option<Rect>,
     pub lights: Option<[f32; 2]>,
@@ -81,15 +82,36 @@ impl ChromeLayout {
         )
     }
 
+    pub(crate) fn reserve_side_panel_room(&mut self, room: f32) {
+        self.card.w = (self.card.w - room).max(0.0);
+        self.undocked_card_width = (self.undocked_card_width - room).max(0.0);
+    }
+
+    pub(crate) fn native_page(&self, dock_sliding: bool) -> Rect {
+        let page = self.page();
+        let width = self.undocked_card_width;
+        if dock_sliding && self.layout != EffectiveLayout::TopStrip && width > page.w {
+            Rect::new(self.frame.inset, page.y, width, page.h)
+        } else {
+            page
+        }
+    }
+
+    pub fn resting_peek(&self) -> Rect {
+        resting_peek(
+            self.frame,
+            self.width,
+            self.height,
+            self.sidebar_width,
+            self.trailing,
+        )
+    }
+
     pub fn peek_shown(&self) -> f32 {
         let Some(peek) = self.peek else {
             return 0.0;
         };
-        let rest = if self.trailing {
-            self.width - self.frame.peek.left - peek.w
-        } else {
-            self.frame.peek.left
-        };
+        let rest = self.resting_peek().x;
         let travel = peek.w + PEEK_OVERRUN;
         if travel <= 0.0 {
             return 1.0;
@@ -100,6 +122,26 @@ impl ChromeLayout {
     pub fn sidebar_shows_address(&self) -> bool {
         self.layout == EffectiveLayout::ArcSidebar
     }
+
+    pub fn shows_strip_peek(&self, page_full_screen: bool) -> bool {
+        self.layout == EffectiveLayout::TopStrip && self.strip.is_none() && !page_full_screen
+    }
+}
+
+fn resting_peek(
+    frame: PageFrame,
+    width: f32,
+    height: f32,
+    sidebar_width: f32,
+    trailing: bool,
+) -> Rect {
+    let gap = frame.peek;
+    let x = if trailing {
+        width - gap.left - sidebar_width
+    } else {
+        gap.left
+    };
+    Rect::new(x, gap.top, sidebar_width, height - gap.top - gap.bottom)
 }
 
 fn ease(value: f32) -> f32 {
@@ -120,7 +162,6 @@ pub fn chrome_layout(input: LayoutInput) -> ChromeLayout {
     out.toolbar = 0.0;
     out.strip = None;
     out.sidebar = None;
-    out.resize = None;
     out.lights = None;
     out
 }
@@ -169,6 +210,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
             header,
             first_row_top,
             card,
+            undocked_card_width: card.w,
             toolbar: row.height,
             strip,
             lights: strip
@@ -208,30 +250,34 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
     };
     let mut light_spot = sidebar_rect.map(|rect| [rect.x + lights_center[0], lights_center[1]]);
     let peek_rect = (dock < 1.0 && peek > 0.0).then(|| {
-        let gap = frame.peek;
-        let travel = sidebar_width + PEEK_OVERRUN;
-        let shift = (1.0 - peek) * travel;
-        let x = if input.trailing {
-            width - gap.left - sidebar_width + shift
-        } else {
-            gap.left - shift
-        };
-        Rect::new(x, gap.top, sidebar_width, height - gap.top - gap.bottom)
+        let rest = resting_peek(frame, width, height, sidebar_width, input.trailing);
+        let shift = (1.0 - peek) * (sidebar_width + PEEK_OVERRUN);
+        Rect {
+            x: if input.trailing {
+                rest.x + shift
+            } else {
+                rest.x - shift
+            },
+            ..rest
+        }
     });
     if let Some(rect) = peek_rect
         && light_spot.is_none()
     {
         light_spot = Some([rect.x + lights_center[0], rect.y + lights_center[1]]);
     }
-    let resize = sidebar_rect.filter(|_| dock >= 1.0).map(|rect| {
-        let edge = if input.trailing { rect.x } else { rect.right() };
-        Rect::new(
-            edge - RESIZE_HANDLE / 2.0,
-            sidebar::HEADER,
-            RESIZE_HANDLE,
-            height - sidebar::HEADER,
-        )
-    });
+    let resize = sidebar_rect
+        .filter(|_| dock >= 1.0)
+        .or(peek_rect.filter(|_| peek >= 1.0))
+        .map(|rect| {
+            let edge = if input.trailing { rect.x } else { rect.right() };
+            Rect::new(
+                edge - RESIZE_HANDLE / 2.0,
+                rect.y + sidebar::HEADER,
+                RESIZE_HANDLE,
+                (rect.h - sidebar::HEADER).max(0.0),
+            )
+        });
     let visible_lights = light_spot.filter(|spot| {
         !input.full_screen && spot[0] > -lights::REACH && spot[0] < width + lights::REACH
     });
@@ -247,6 +293,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
         header,
         first_row_top,
         card,
+        undocked_card_width: (width - 2.0 * inset).max(0.0),
         toolbar: if arc { 0.0 } else { row.height },
         strip: None,
         lights: visible_lights,
@@ -267,6 +314,121 @@ pub fn little_ardia_layout(width: f32, height: f32, inset: f32) -> (Rect, [f32; 
         ),
         lights::LITTLE_ARDIA_CENTER,
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FrameDragStrip {
+    pub id: &'static str,
+    pub rect: Rect,
+}
+
+fn push_strip(out: &mut Vec<FrameDragStrip>, id: &'static str, rect: Rect) {
+    if rect.w > 0.0 && rect.h > 0.0 {
+        out.push(FrameDragStrip { id, rect });
+    }
+}
+
+pub fn frame_drag_rects(
+    layout: &ChromeLayout,
+    full_screen: bool,
+    page_full_screen: bool,
+) -> Vec<FrameDragStrip> {
+    if full_screen || page_full_screen {
+        return Vec::new();
+    }
+    let inset = layout.frame.inset;
+    let w = layout.width;
+    let h = layout.height;
+    if inset <= 0.0 || w <= 0.0 || h <= 0.0 {
+        return Vec::new();
+    }
+    let (top_span, bottom_span, has_left, has_right) = match layout.sidebar {
+        Some(sb) if layout.trailing => {
+            let x1 = sb.x.clamp(0.0, w);
+            let bottom_x1 = layout.resize.map_or(x1, |r| r.x).min(x1).clamp(0.0, w);
+            ((0.0, x1), (0.0, bottom_x1), true, false)
+        }
+        Some(sb) => {
+            let x0 = sb.right().clamp(0.0, w);
+            let bottom_x0 = layout
+                .resize
+                .map_or(x0, |r| r.right())
+                .max(x0)
+                .clamp(0.0, w);
+            ((x0, w), (bottom_x0, w), false, true)
+        }
+        None => ((0.0, w), (0.0, w), true, true),
+    };
+    let top_y = layout.card.y.clamp(0.0, h);
+    let bottom_y = layout.card.bottom().clamp(top_y, h);
+    let side_h = (bottom_y - top_y).max(0.0);
+    let mut out = Vec::with_capacity(4);
+    if layout.strip.is_none() {
+        push_strip(
+            &mut out,
+            "window-frame-drag-top",
+            Rect::new(top_span.0, 0.0, (top_span.1 - top_span.0).max(0.0), top_y),
+        );
+    }
+    push_strip(
+        &mut out,
+        "window-frame-drag-bottom",
+        Rect::new(
+            bottom_span.0,
+            bottom_y,
+            (bottom_span.1 - bottom_span.0).max(0.0),
+            (h - bottom_y).max(0.0),
+        ),
+    );
+    if has_left {
+        let left_w = layout.card.x.clamp(0.0, w);
+        push_strip(
+            &mut out,
+            "window-frame-drag-left",
+            Rect::new(0.0, top_y, left_w, side_h),
+        );
+    }
+    if has_right {
+        let right_w = inset.min(w);
+        push_strip(
+            &mut out,
+            "window-frame-drag-right",
+            Rect::new((w - right_w).max(0.0), top_y, right_w, side_h),
+        );
+    }
+    out
+}
+
+pub fn little_ardia_frame_drag_rects(
+    width: f32,
+    height: f32,
+    card: Rect,
+    full_screen: bool,
+) -> Vec<FrameDragStrip> {
+    if full_screen || width <= 0.0 || height <= 0.0 {
+        return Vec::new();
+    }
+    let top_y = card.y.clamp(0.0, height);
+    let bottom_y = card.bottom().clamp(top_y, height);
+    let side_h = (bottom_y - top_y).max(0.0);
+    let mut out = Vec::with_capacity(3);
+    push_strip(
+        &mut out,
+        "window-frame-drag-bottom",
+        Rect::new(0.0, bottom_y, width, (height - bottom_y).max(0.0)),
+    );
+    push_strip(
+        &mut out,
+        "window-frame-drag-left",
+        Rect::new(0.0, top_y, card.x.clamp(0.0, width), side_h),
+    );
+    let right_x = card.right().clamp(0.0, width);
+    push_strip(
+        &mut out,
+        "window-frame-drag-right",
+        Rect::new(right_x, top_y, (width - right_x).max(0.0), side_h),
+    );
+    out
 }
 
 #[cfg(test)]
@@ -454,12 +616,42 @@ mod tests {
 
     #[test]
     fn the_sidebar_still_peeks_over_a_full_screen_page() {
-        let mut page = input(EffectiveLayout::Sidebar, 8.0);
-        page.page_full_screen = true;
-        page.peek = 1.0;
-        let out = chrome_layout(page);
-        assert!(out.peek.is_some());
-        assert_eq!(out.card, Rect::new(0.0, 0.0, 1512.0, 949.0));
+        for trailing in [false, true] {
+            let mut page = input(EffectiveLayout::Sidebar, 8.0);
+            page.page_full_screen = true;
+            page.peek = 1.0;
+            page.trailing = trailing;
+            let out = chrome_layout(page);
+            let peek = out.peek.expect("the sidebar peeks");
+            assert_eq!(out.card, Rect::new(0.0, 0.0, 1512.0, 949.0));
+            let resize = out
+                .resize
+                .expect("the floating sidebar keeps its resize edge");
+            let edge = if trailing { peek.x } else { peek.right() };
+            assert_eq!(resize.x + resize.w / 2.0, edge);
+        }
+    }
+
+    #[test]
+    fn the_floating_sidebar_has_a_resize_edge_only_once_fully_out() {
+        for trailing in [false, true] {
+            let mut hidden = input(EffectiveLayout::Sidebar, 9.0);
+            hidden.dock = 0.0;
+            hidden.trailing = trailing;
+            for sliding in [0.1, 0.5, 0.99] {
+                hidden.peek = sliding;
+                let out = chrome_layout(hidden);
+                assert!(out.peek.is_some() && out.resize.is_none());
+            }
+            hidden.peek = 1.0;
+            let out = chrome_layout(hidden);
+            let peek = out.peek.expect("the sidebar peeks");
+            let resize = out.resize.expect("the floating sidebar has a resize edge");
+            let edge = if trailing { peek.x } else { peek.right() };
+            assert_eq!(resize.x + resize.w / 2.0, edge);
+            assert_eq!(resize.y, peek.y + sidebar::HEADER);
+            assert_eq!(resize.bottom(), peek.bottom());
+        }
     }
 
     #[test]
@@ -474,5 +666,151 @@ mod tests {
         let (card, lights) = little_ardia_layout(900.0, 640.0, 9.0);
         assert_eq!(card, Rect::new(9.0, 38.0, 882.0, 593.0));
         assert_eq!(lights, [20.0, 19.0]);
+    }
+
+    fn rects_overlap(a: Rect, b: Rect) -> bool {
+        a.x < b.right() && a.right() > b.x && a.y < b.bottom() && a.bottom() > b.y
+    }
+
+    #[test]
+    fn frame_drag_strips_cover_all_four_edges_when_sidebar_is_collapsed() {
+        let mut hidden = input(EffectiveLayout::ArcSidebar, 8.0);
+        hidden.dock = 0.0;
+        let layout = chrome_layout(hidden);
+        let strips = frame_drag_rects(&layout, false, false);
+        assert_eq!(
+            strips,
+            vec![
+                FrameDragStrip {
+                    id: "window-frame-drag-top",
+                    rect: Rect::new(0.0, 0.0, 1512.0, 8.0),
+                },
+                FrameDragStrip {
+                    id: "window-frame-drag-bottom",
+                    rect: Rect::new(0.0, 941.0, 1512.0, 8.0),
+                },
+                FrameDragStrip {
+                    id: "window-frame-drag-left",
+                    rect: Rect::new(0.0, 8.0, 8.0, 933.0),
+                },
+                FrameDragStrip {
+                    id: "window-frame-drag-right",
+                    rect: Rect::new(1504.0, 8.0, 8.0, 933.0),
+                },
+            ]
+        );
+        for strip in &strips {
+            assert!(!rects_overlap(strip.rect, layout.card));
+        }
+    }
+
+    #[test]
+    fn dock_viewport_keeps_trailing_panel_reservations_as_the_window_changes() {
+        for trailing in [false, true] {
+            for (width, extension_room, plugin_room) in [
+                (1512.0, 372.0, 0.0),
+                (1512.0, 0.0, 284.0),
+                (1240.0, 422.0, 324.0),
+                (600.0, 422.0, 324.0),
+            ] {
+                let mut parameters = input(EffectiveLayout::Sidebar, 9.0);
+                parameters.width = width;
+                parameters.trailing = trailing;
+                let frame = |dock| {
+                    let mut layout = chrome_layout(LayoutInput { dock, ..parameters });
+                    layout.reserve_side_panel_room(extension_room + plugin_room);
+                    layout
+                };
+                let undocked = frame(0.0).page();
+                for dock in [0.0, 0.25, 0.75, 1.0, 0.75, 0.25, 0.0] {
+                    let layout = frame(dock);
+                    let native = layout.native_page(true);
+                    assert_eq!(
+                        native.w, undocked.w,
+                        "dock {dock}, right {trailing}, window {width}"
+                    );
+                    if native.w > 0.0 {
+                        assert_eq!(native, undocked);
+                    }
+                    assert_eq!(layout.native_page(false), layout.page());
+                    assert!(layout.page().w <= undocked.w);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn frame_drag_strips_avoid_sidebar_resize_handle_and_side_panel() {
+        for trailing in [false, true] {
+            let mut docked = input(EffectiveLayout::Sidebar, 12.0);
+            docked.trailing = trailing;
+            let mut layout = chrome_layout(docked);
+            let side_panel = Rect::new(layout.card.right() - 320.0, 12.0, 320.0, 925.0);
+            layout.reserve_side_panel_room(332.0);
+            let strips = frame_drag_rects(&layout, false, false);
+            assert_eq!(strips.len(), 3);
+            for strip in &strips {
+                assert!(!rects_overlap(strip.rect, layout.card));
+                if let Some(sb) = layout.sidebar {
+                    assert!(!rects_overlap(strip.rect, sb));
+                }
+                if let Some(resize) = layout.resize {
+                    assert!(!rects_overlap(strip.rect, resize));
+                }
+                if !trailing {
+                    assert!(!rects_overlap(strip.rect, side_panel));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn top_strip_keeps_side_and_bottom_frame_drags_and_omits_top() {
+        let layout = chrome_layout(input(EffectiveLayout::TopStrip, 8.0));
+        let strips = frame_drag_rects(&layout, false, false);
+        assert!(strips.iter().all(|s| s.id != "window-frame-drag-top"));
+        assert_eq!(strips.len(), 3);
+        for strip in &strips {
+            assert!(!rects_overlap(strip.rect, layout.card));
+            if let Some(top) = layout.strip {
+                assert!(!rects_overlap(strip.rect, top));
+            }
+        }
+    }
+
+    #[test]
+    fn frame_drag_strips_disappear_when_borderless_or_full_screen() {
+        let zero = chrome_layout(input(EffectiveLayout::ArcSidebar, 0.0));
+        assert!(frame_drag_rects(&zero, false, false).is_empty());
+        let framed = chrome_layout(input(EffectiveLayout::ArcSidebar, 8.0));
+        assert!(frame_drag_rects(&framed, true, false).is_empty());
+        assert!(frame_drag_rects(&framed, false, true).is_empty());
+    }
+
+    #[test]
+    fn little_ardia_frame_drag_strips_surround_the_card_without_overlap() {
+        let (card, _) = little_ardia_layout(900.0, 640.0, 8.0);
+        let strips = little_ardia_frame_drag_rects(900.0, 640.0, card, false);
+        assert_eq!(
+            strips,
+            vec![
+                FrameDragStrip {
+                    id: "window-frame-drag-bottom",
+                    rect: Rect::new(0.0, 632.0, 900.0, 8.0),
+                },
+                FrameDragStrip {
+                    id: "window-frame-drag-left",
+                    rect: Rect::new(0.0, 38.0, 8.0, 594.0),
+                },
+                FrameDragStrip {
+                    id: "window-frame-drag-right",
+                    rect: Rect::new(892.0, 38.0, 8.0, 594.0),
+                },
+            ]
+        );
+        for strip in &strips {
+            assert!(!rects_overlap(strip.rect, card));
+        }
+        assert!(little_ardia_frame_drag_rects(900.0, 640.0, card, true).is_empty());
     }
 }

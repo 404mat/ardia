@@ -8,16 +8,16 @@ use crate::subscription::SingleSubscriberSet;
 use crate::taffy::TaffyLayoutEngine;
 use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
-    AsyncWindowContext, AtlasTile, AvailableSpace, BackdropLayerSpec, Background, BorderStyle,
-    Bounds, BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations,
-    DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, DrawPhases,
-    Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global, GlobalElementId,
-    GlyphId, GpuSpecs, Hsla, InputHandler, InputLatencySample, InputPreference, IsZero, KeyBinding,
-    KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, LineLayoutIndex,
-    Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent, MouseMoveEvent,
-    MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority,
-    PromptButton, PromptLevel, Quad, Radians, Render, RenderGlyphParams, RenderImage,
+    AsyncApp, AsyncWindowContext, AtlasTile, AvailableSpace, BackdropLayerSpec, Background,
+    BorderStyle, Bounds, BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle,
+    Decorations, DevicePixels, DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId,
+    DrawPhases, Edges, Effect, Entity, EntityId, EventEmitter, FileDropEvent, FontId, Global,
+    GlobalElementId, GlyphId, GpuSpecs, Hsla, InputHandler, InputLatencySample, InputPreference,
+    IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId,
+    LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite, MouseButton, MouseEvent,
+    MouseMoveEvent, MouseUpEvent, PaintedPath, Path, PathHash, Pixels, PlatformAtlas,
+    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
+    Priority, PromptButton, PromptLevel, Quad, Radians, Render, RenderGlyphParams, RenderImage,
     RenderImageParams, RenderSvgParams, Replay, ResizeEdge, SMOOTH_SVG_SCALE_FACTOR,
     SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledPixels, Scene, Shadow, SharedString, Size,
     SpriteAnimation, SpriteAnimationId, StrikethroughStyle, Style, SubpixelSprite, Subscription,
@@ -1717,16 +1717,22 @@ struct ModifierState {
 
 /// Tracks input event timestamps to determine if input is arriving at a high rate.
 /// Used for selective VRR (Variable Refresh Rate) optimization.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct InputRateTracker {
     timestamps: Vec<Instant>,
     window: Duration,
     inputs_per_second: u32,
     sustain_until: Instant,
     sustain_duration: Duration,
+    interactive_until: Option<Instant>,
+    interactive_clock: Rc<dyn Fn() -> Instant>,
 }
 
 const FRAME_INTERVAL_TOLERANCE: Duration = Duration::from_millis(1);
+
+const INTERACTIVE_MOTION_HOLD: Duration = Duration::from_millis(100);
+
+const INTERACTIVE_INPUT_HOLD: Duration = Duration::from_millis(250);
 
 const MIN_PAINT_SCALE: f32 = 1e-3;
 
@@ -1788,6 +1794,7 @@ impl FramePacer {
 fn minimum_frame_interval(
     should_throttle: bool,
     inactive_without_high_rate_input: bool,
+    interactive: bool,
     inactive_frame_interval: Option<Duration>,
     low_power_frame_interval: Option<Duration>,
     thermal_frame_interval: Option<Duration>,
@@ -1799,8 +1806,9 @@ fn minimum_frame_interval(
     }
 
     [
-        inactive_frame_interval.filter(|_| inactive_without_high_rate_input),
-        low_power_frame_interval.filter(|_| power_mode == crate::PowerMode::LowPower),
+        inactive_frame_interval.filter(|_| inactive_without_high_rate_input && !interactive),
+        low_power_frame_interval
+            .filter(|_| power_mode == crate::PowerMode::LowPower && !interactive),
         thermal_frame_interval.filter(|_| {
             matches!(
                 thermal_state,
@@ -1813,6 +1821,22 @@ fn minimum_frame_interval(
     .max()
 }
 
+fn drives_interactive_motion(event: &PlatformInput) -> bool {
+    match event {
+        PlatformInput::Scroll(_)
+        | PlatformInput::Pinch(_)
+        | PlatformInput::TouchDrag(_)
+        | PlatformInput::Touch(_) => true,
+        PlatformInput::MouseMove(event) => event.pressed_button.is_some(),
+        PlatformInput::FileDrop(
+            FileDropEvent::Entered { .. }
+            | FileDropEvent::ItemsEntered { .. }
+            | FileDropEvent::Pending { .. },
+        ) => true,
+        _ => false,
+    }
+}
+
 impl Default for InputRateTracker {
     fn default() -> Self {
         Self {
@@ -1821,6 +1845,8 @@ impl Default for InputRateTracker {
             inputs_per_second: 60,
             sustain_until: Instant::now(),
             sustain_duration: Duration::from_secs(1),
+            interactive_until: None,
+            interactive_clock: Rc::new(Instant::now),
         }
     }
 }
@@ -1839,6 +1865,32 @@ impl InputRateTracker {
 
     pub fn is_high_rate(&self) -> bool {
         Instant::now() < self.sustain_until
+    }
+
+    pub(crate) fn hold_interactive(&mut self, until: Instant) {
+        if self.interactive_until.is_none_or(|held| held < until) {
+            self.interactive_until = Some(until);
+        }
+    }
+
+    pub(crate) fn is_interactive_at(&self, now: Instant) -> bool {
+        self.interactive_until.is_some_and(|until| now < until)
+    }
+
+    pub(crate) fn with_interactive_clock(clock: Rc<dyn Fn() -> Instant>) -> Self {
+        Self {
+            interactive_clock: clock,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn hold_interactive_for(&mut self, hold: Duration) {
+        let until = (self.interactive_clock)() + hold;
+        self.hold_interactive(until);
+    }
+
+    pub(crate) fn is_interactive(&self) -> bool {
+        self.is_interactive_at((self.interactive_clock)())
     }
 
     fn prune_old_timestamps(&mut self, now: Instant) {
@@ -2165,7 +2217,10 @@ impl Window {
         let needs_present = Rc::new(Cell::new(false));
         let scene_animation_interval = Rc::new(Cell::new(None::<Duration>));
         let next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>> = Default::default();
-        let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::default()));
+        let input_rate_tracker = Rc::new(RefCell::new(InputRateTracker::with_interactive_clock({
+            let executor = cx.background_executor().clone();
+            Rc::new(move || executor.now())
+        })));
 
         platform_window
             .request_decorations(window_decorations.unwrap_or(WindowDecorations::Server));
@@ -2393,7 +2448,10 @@ impl Window {
 
                 // Keep presenting briefly after high-rate input to prevent display
                 // underclocking, but subject to the same power limits as redraws.
-                let high_rate_input = input_rate_tracker.borrow_mut().is_high_rate();
+                let (high_rate_input, interactive_motion) = {
+                    let tracker = input_rate_tracker.borrow();
+                    (tracker.is_high_rate(), tracker.is_interactive())
+                };
                 let has_next_frame_callbacks = !next_frame_callbacks.borrow().is_empty();
                 let has_demand_besides_animation = invalidator.is_dirty()
                     || force_render
@@ -2415,6 +2473,7 @@ impl Window {
                 let min_frame_interval = minimum_frame_interval(
                     should_throttle,
                     inactive_without_high_rate_input,
+                    interactive_motion,
                     inactive_frame_interval,
                     low_power_frame_interval,
                     thermal_frame_interval,
@@ -2464,10 +2523,12 @@ impl Window {
                         {
                             profiler::journal::FrameSkipReason::AnimationFrameRateLimit
                         } else if inactive_without_high_rate_input
+                            && !interactive_motion
                             && inactive_frame_interval == min_frame_interval
                         {
                             profiler::journal::FrameSkipReason::InactiveFrameRateLimit
                         } else if power_mode == crate::PowerMode::LowPower
+                            && !interactive_motion
                             && low_power_frame_interval == min_frame_interval
                         {
                             profiler::journal::FrameSkipReason::LowPowerFrameRateLimit
@@ -2629,23 +2690,17 @@ impl Window {
                     .log_err();
             }
         }));
+        let queued_bounds_change = Rc::new(Cell::new(false));
         platform_window.on_resize(Box::new({
             let mut cx = cx.to_async();
+            let queued_bounds_change = queued_bounds_change.clone();
             move |_, _| {
-                handle
-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
-                    .with_context(|| format!("handling resize for window {:?}", handle.window_id()))
-                    .log_err();
+                Window::deliver_bounds_change(handle, &mut cx, &queued_bounds_change, "resize")
             }
         }));
         platform_window.on_moved(Box::new({
             let mut cx = cx.to_async();
-            move || {
-                handle
-                    .update(&mut cx, |_, window, cx| window.bounds_changed(cx))
-                    .with_context(|| format!("handling move for window {:?}", handle.window_id()))
-                    .log_err();
-            }
+            move || Window::deliver_bounds_change(handle, &mut cx, &queued_bounds_change, "move")
         }));
         platform_window.on_display_changed(Box::new({
             let cx = cx.to_async();
@@ -2753,6 +2808,7 @@ impl Window {
             let input_rate_tracker = input_rate_tracker.clone();
             Box::new(move |event| {
                 let frame_demand_before = invalidator.frame_demand();
+                let interactive_input = drives_interactive_motion(&event);
                 let mut result = handle
                     .update(&mut cx, |_, window, cx| window.dispatch_event(event, cx))
                     .with_context(|| {
@@ -2762,7 +2818,11 @@ impl Window {
                     .unwrap_or(DispatchEventResult::default());
                 if !result.invalidated && invalidator.frame_demand() != frame_demand_before {
                     result.invalidated = true;
-                    input_rate_tracker.borrow_mut().record_input();
+                    let mut tracker = input_rate_tracker.borrow_mut();
+                    tracker.record_input();
+                    if interactive_input {
+                        tracker.hold_interactive_for(INTERACTIVE_INPUT_HOLD);
+                    }
                 }
                 result
             })
@@ -3694,6 +3754,12 @@ impl Window {
         self.platform_window.draw_with_next_commit();
     }
 
+    #[allow(missing_docs)]
+    pub fn wake_native_view_behind(&self, view: &NativeView, behind: &NativeView) -> bool {
+        self.platform_window
+            .wake_native_view_behind(view.id(), behind.id())
+    }
+
     /// Schedule a frame to be drawn on the next animation frame.
     ///
     /// This is useful for elements that need to animate continuously, such as a video player or an animated GIF.
@@ -3710,6 +3776,20 @@ impl Window {
     pub fn request_animation_frame(&self) {
         let entity = self.current_view();
         self.on_next_frame(move |_, cx| cx.notify(entity));
+    }
+
+    #[allow(missing_docs)]
+    #[track_caller]
+    pub fn request_interactive_frame(&self) {
+        self.hold_interactive_motion();
+        self.request_animation_frame();
+    }
+
+    #[allow(missing_docs)]
+    pub fn hold_interactive_motion(&self) {
+        self.input_rate_tracker
+            .borrow_mut()
+            .hold_interactive_for(INTERACTIVE_MOTION_HOLD);
     }
 
     pub(crate) fn advance_scene_animations(&mut self, cx: &App) {
@@ -3806,6 +3886,38 @@ impl Window {
         self.bounds_observers
             .clone()
             .retain(|callback| callback(self, cx));
+    }
+
+    fn deliver_bounds_change(
+        handle: AnyWindowHandle,
+        cx: &mut AsyncApp,
+        queued: &Rc<Cell<bool>>,
+        event: &'static str,
+    ) {
+        if cx.app_is_borrowed() {
+            if !queued.replace(true) {
+                let executor = cx.foreground_executor().clone();
+                let mut cx = cx.clone();
+                let queued = queued.clone();
+                executor
+                    .spawn(async move {
+                        if queued.replace(false) {
+                            Window::apply_bounds_change(handle, &mut cx, "queued bounds change");
+                        }
+                    })
+                    .detach();
+            }
+            return;
+        }
+        queued.set(false);
+        Window::apply_bounds_change(handle, cx, event);
+    }
+
+    fn apply_bounds_change(handle: AnyWindowHandle, cx: &mut AsyncApp, event: &'static str) {
+        handle
+            .update(cx, |_, window, cx| window.bounds_changed(cx))
+            .with_context(|| format!("handling {event} for window {:?}", handle.window_id()))
+            .log_err();
     }
 
     fn display_changed(handle: AnyWindowHandle, cx: &mut App) {
@@ -3915,6 +4027,18 @@ impl Window {
     #[cfg(any(test, feature = "test-support", feature = "bench-support"))]
     pub fn rendered_scene(&self) -> &Scene {
         &self.rendered_frame.scene
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn holds_interactive_motion(&self) -> bool {
+        self.input_rate_tracker.borrow().is_interactive()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn end_interactive_motion(&self) {
+        self.input_rate_tracker.borrow_mut().interactive_until = None;
     }
 
     /// Returns the quads in the most recently rendered frame's scene, so tests can assert on
@@ -4139,6 +4263,11 @@ impl Window {
     #[allow(missing_docs)]
     pub fn set_traffic_light_origin(&self, origin: Point<Pixels>) {
         self.platform_window.set_traffic_light_origin(origin);
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_deep_color(&self, deep_color: bool) {
+        self.platform_window.set_deep_color(deep_color);
     }
 
     /// Mark the window as dirty at the platform level.
@@ -4744,8 +4873,10 @@ impl Window {
                 || self.scene_animation_interval.get().is_some(),
             self.scene_animation_interval.get().is_some(),
         );
-        self.needs_present
-            .set(!submitted && self.platform_window.awaits_presentation());
+        self.needs_present.set(
+            (!submitted && self.platform_window.awaits_presentation())
+                || (submitted && self.platform_window.presented_stale_format()),
+        );
         profiling::finish_frame!();
         submitted
     }
@@ -7765,6 +7896,7 @@ impl Window {
         #[cfg(feature = "profiler")]
         self.window_profiler.begin_input(event.kind_name());
         let frame_demand_before = self.invalidator.frame_demand();
+        let interactive_input = drives_interactive_motion(&event);
         // Track input modality for focus-visible styling and hover suppression.
         // Hover is suppressed during keyboard modality so that keyboard navigation
         // doesn't show hover highlights on the item under the mouse cursor.
@@ -7942,7 +8074,11 @@ impl Window {
 
         let caused_invalidation = self.invalidator.frame_demand() != frame_demand_before;
         if caused_invalidation {
-            self.input_rate_tracker.borrow_mut().record_input();
+            let mut tracker = self.input_rate_tracker.borrow_mut();
+            tracker.record_input();
+            if interactive_input {
+                tracker.hold_interactive_for(INTERACTIVE_INPUT_HOLD);
+            }
         }
         #[cfg(feature = "profiler")]
         self.window_profiler.end_input(caused_invalidation);
@@ -8843,6 +8979,15 @@ impl Window {
     /// Focus the current window and bring it to the foreground at the platform level.
     pub fn activate_window(&self) {
         self.platform_window.activate();
+    }
+
+    #[allow(missing_docs)]
+    pub fn activate_window_with_token(&self, token: Option<&str>) {
+        if let Some(token) = token {
+            self.platform_window.activate_with_token(token);
+        } else {
+            self.activate_window();
+        }
     }
 
     /// Requests that the operating system draw attention to this window.
@@ -10196,12 +10341,12 @@ mod tests {
         AnyWindowHandle, AppContext as _, BackGestureEvent, BackGesturePhase, Bounds, ContentMask,
         Context, CursorStyle, DispatchPhase, DragMoveEvent, Empty, ExternalDragPayload,
         ExternalPaths, FileDragPaths, FileDropEvent, FocusHandle, InputEvent as _,
-        InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, LongPressEvent, MouseButton,
-        MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, PlatformInput, Point,
-        Render, RequestFrameOptions, ScaledPixels, StatefulInteractiveElement as _, Styled,
-        TestAppContext, ThermalState, TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline,
-        UnderlineStyle, Window, WindowAppearance, WindowOptions, canvas, div, hsla, point, px,
-        size,
+        InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, LongPressEvent, Modifiers,
+        ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+        ParentElement, PinchEvent, Pixels, PlatformInput, Point, Render, RequestFrameOptions,
+        ScaledPixels, ScrollEvent, StatefulInteractiveElement as _, Styled, TestAppContext,
+        ThermalState, TouchDragEvent, TouchEvent, TouchId, TouchPhase, Underline, UnderlineStyle,
+        Window, WindowAppearance, WindowOptions, canvas, div, hsla, point, px, size,
     };
 
     #[gpui::test]
@@ -11242,6 +11387,7 @@ mod tests {
                 super::minimum_frame_interval(
                     true,
                     false,
+                    false,
                     options.inactive_frame_interval,
                     options.low_power_frame_interval,
                     options.thermal_frame_interval,
@@ -11253,6 +11399,7 @@ mod tests {
             assert_eq!(
                 super::minimum_frame_interval(
                     true,
+                    false,
                     false,
                     options.inactive_frame_interval,
                     options.low_power_frame_interval,
@@ -11282,6 +11429,7 @@ mod tests {
                 super::minimum_frame_interval(
                     true,
                     true,
+                    false,
                     inactive,
                     low_power,
                     thermal,
@@ -11295,6 +11443,7 @@ mod tests {
             super::minimum_frame_interval(
                 false,
                 true,
+                false,
                 long,
                 long,
                 long,
@@ -11302,6 +11451,479 @@ mod tests {
                 crate::PowerMode::LowPower,
             ),
             None,
+        );
+    }
+
+    #[test]
+    fn interactive_motion_lifts_the_inactive_and_low_power_limits_but_not_the_thermal_one() {
+        let options = WindowOptions::default();
+        let limit = |inactive: bool, interactive: bool, thermal_state, power_mode| {
+            super::minimum_frame_interval(
+                true,
+                inactive,
+                interactive,
+                options.inactive_frame_interval,
+                options.low_power_frame_interval,
+                options.thermal_frame_interval,
+                thermal_state,
+                power_mode,
+            )
+        };
+        let low_power = crate::PowerMode::LowPower;
+        let balanced = crate::PowerMode::Balanced;
+        assert_eq!(
+            limit(false, false, ThermalState::Nominal, low_power),
+            options.low_power_frame_interval
+        );
+        assert_eq!(limit(false, true, ThermalState::Nominal, low_power), None);
+        assert_eq!(
+            limit(true, false, ThermalState::Nominal, balanced),
+            options.inactive_frame_interval
+        );
+        assert_eq!(limit(true, true, ThermalState::Nominal, balanced), None);
+        assert_eq!(limit(true, true, ThermalState::Nominal, low_power), None);
+        assert_eq!(
+            limit(true, true, ThermalState::Serious, low_power),
+            options.thermal_frame_interval
+        );
+        assert_eq!(
+            limit(false, true, ThermalState::Critical, balanced),
+            options.thermal_frame_interval
+        );
+    }
+
+    #[test]
+    fn an_interactive_hold_lasts_until_its_latest_deadline() {
+        let mut tracker = super::InputRateTracker::default();
+        let start = super::Instant::now();
+        assert!(!tracker.is_interactive_at(start));
+        tracker.hold_interactive(start + Duration::from_millis(250));
+        tracker.hold_interactive(start + Duration::from_millis(100));
+        assert!(tracker.is_interactive_at(start + Duration::from_millis(249)));
+        assert!(!tracker.is_interactive_at(start + Duration::from_millis(250)));
+    }
+
+    #[test]
+    fn scrolls_drags_and_pinches_drive_interactive_motion_and_plain_pointer_moves_do_not() {
+        let moved = |pressed_button| {
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(1.), px(1.)),
+                pressed_button,
+                modifiers: Modifiers::default(),
+            })
+        };
+        assert!(super::drives_interactive_motion(&PlatformInput::Scroll(
+            ScrollEvent::default()
+        )));
+        assert!(super::drives_interactive_motion(&PlatformInput::Pinch(
+            PinchEvent::default()
+        )));
+        assert!(super::drives_interactive_motion(&moved(Some(
+            MouseButton::Left
+        ))));
+        assert!(super::drives_interactive_motion(&PlatformInput::FileDrop(
+            FileDropEvent::Pending {
+                position: point(px(1.), px(1.)),
+            }
+        )));
+        assert!(!super::drives_interactive_motion(&moved(None)));
+        assert!(!super::drives_interactive_motion(
+            &PlatformInput::ModifiersChanged(ModifiersChangedEvent::default())
+        ));
+    }
+
+    struct AnimatesWhileRendering {
+        interactive: bool,
+    }
+
+    impl Render for AnimatesWhileRendering {
+        fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            if self.interactive {
+                window.request_interactive_frame();
+            } else {
+                window.request_animation_frame();
+            }
+            div()
+        }
+    }
+
+    fn animation_frames_presented(
+        cx: &mut TestAppContext,
+        interactive: bool,
+        active: bool,
+        power_mode: crate::PowerMode,
+    ) -> usize {
+        animation_frames_presented_after(cx, interactive, active, power_mode, 0)
+    }
+
+    fn animation_frames_presented_after(
+        cx: &mut TestAppContext,
+        interactive: bool,
+        active: bool,
+        power_mode: crate::PowerMode,
+        inputs_before: usize,
+    ) -> usize {
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        cx.app.borrow_mut().set_power_mode_for_tests(power_mode);
+        let window = cx
+            .app
+            .borrow_mut()
+            .open_window(
+                WindowOptions {
+                    inactive_frame_interval: Some(Duration::from_secs(3600)),
+                    low_power_frame_interval: Some(Duration::from_secs(3600)),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| AnimatesWhileRendering { interactive }),
+            )
+            .expect("open animating test window");
+        let platform_window = cx.test_window(window.into());
+        platform_window.simulate_active_status_change(active);
+        platform_window.simulate_frame_request(RequestFrameOptions::default());
+        let frames = Rc::new(RefCell::new(Vec::new()));
+        let _subscription = window
+            .update(cx, |_, window, _| {
+                let frames = frames.clone();
+                window.on_frame_presented(move |timing, _, _| frames.borrow_mut().push(*timing))
+            })
+            .expect("window");
+        window
+            .update(cx, |_, window, _| {
+                for _ in 0..inputs_before {
+                    window.input_rate_tracker.borrow_mut().record_input();
+                }
+            })
+            .expect("window");
+        for _ in 0..3 {
+            platform_window.simulate_frame_request(RequestFrameOptions::default());
+        }
+        cx.app
+            .borrow_mut()
+            .set_power_mode_for_tests(crate::PowerMode::Unknown);
+        frames.borrow().len()
+    }
+
+    #[gpui::test]
+    fn test_interactive_motion_draws_every_frame_in_an_inactive_window(cx: &mut TestAppContext) {
+        let balanced = crate::PowerMode::Balanced;
+        assert_eq!(
+            animation_frames_presented(cx, false, false, balanced),
+            0,
+            "an ambient animation in an inactive window waits out its frame interval"
+        );
+        assert_eq!(
+            animation_frames_presented(cx, true, false, balanced),
+            3,
+            "interactive motion in an inactive window presents every frame"
+        );
+    }
+
+    #[gpui::test]
+    fn test_high_rate_input_keeps_the_low_power_limit_on_ambient_animation(
+        cx: &mut TestAppContext,
+    ) {
+        assert_eq!(
+            animation_frames_presented_after(cx, false, true, crate::PowerMode::LowPower, 12),
+            0,
+            "pointer input alone does not lift the Low Power limit from an ambient animation"
+        );
+    }
+
+    struct DefersRefreshOnScroll;
+
+    impl Render for DefersRefreshOnScroll {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("scrolls")
+                .size_full()
+                .on_scroll_wheel(|_, window, cx| window.defer(cx, |window, _| window.refresh()))
+        }
+    }
+
+    struct ScrollsList {
+        content_height: Pixels,
+        handle: crate::ScrollHandle,
+    }
+
+    impl Render for ScrollsList {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div()
+                .id("list")
+                .size_full()
+                .overflow_y_scroll()
+                .track_scroll(&self.handle)
+                .child(div().w_full().h(self.content_height))
+        }
+    }
+
+    fn scroll_list(platform_window: &mut crate::TestWindow, dy: f32) -> crate::DispatchEventResult {
+        let result = platform_window
+            .simulate_dispatch(PlatformInput::Scroll(ScrollEvent {
+                position: point(px(10.), px(10.)),
+                delta: crate::ScrollDelta::Pixels(point(px(0.), px(dy))),
+                ..Default::default()
+            }))
+            .expect("dispatch scroll");
+        platform_window.simulate_frame_request(RequestFrameOptions::default());
+        result
+    }
+
+    fn holds_interactive_motion(
+        cx: &mut TestAppContext,
+        window: crate::WindowHandle<ScrollsList>,
+    ) -> bool {
+        window
+            .update(cx, |_, window, _| {
+                window.input_rate_tracker.borrow().is_interactive()
+            })
+            .expect("window")
+    }
+
+    fn end_interactive_hold(cx: &mut TestAppContext, window: crate::WindowHandle<ScrollsList>) {
+        window
+            .update(cx, |_, window, _| {
+                window.input_rate_tracker.borrow_mut().interactive_until = None
+            })
+            .expect("window");
+    }
+
+    fn open_list(
+        cx: &mut TestAppContext,
+        content_height: Pixels,
+    ) -> (crate::WindowHandle<ScrollsList>, crate::TestWindow) {
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        let window = cx
+            .app
+            .borrow_mut()
+            .open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|_| ScrollsList {
+                    content_height,
+                    handle: crate::ScrollHandle::new(),
+                })
+            })
+            .expect("open list window");
+        let platform_window = cx.test_window(window.into());
+        platform_window.simulate_frame_request(RequestFrameOptions::default());
+        (window, platform_window)
+    }
+
+    fn list_handle(
+        cx: &mut TestAppContext,
+        window: crate::WindowHandle<ScrollsList>,
+    ) -> crate::ScrollHandle {
+        window
+            .update(cx, |list, _, _| list.handle.clone())
+            .expect("window")
+    }
+
+    fn set_content(
+        cx: &mut TestAppContext,
+        window: crate::WindowHandle<ScrollsList>,
+        content_height: Pixels,
+        relayout: Option<&crate::TestWindow>,
+    ) {
+        window
+            .update(cx, |list, _, cx| {
+                list.content_height = content_height;
+                if relayout.is_some() {
+                    cx.notify();
+                }
+            })
+            .expect("window");
+        if let Some(platform_window) = relayout {
+            platform_window.simulate_frame_request(RequestFrameOptions {
+                require_presentation: true,
+                ..Default::default()
+            });
+        }
+    }
+
+    fn list_scrolling_past(
+        cx: &mut TestAppContext,
+        range: Pixels,
+    ) -> (
+        crate::WindowHandle<ScrollsList>,
+        crate::TestWindow,
+        crate::ScrollHandle,
+        Pixels,
+    ) {
+        let (window, platform_window) = open_list(cx, px(100_000.));
+        let handle = list_handle(cx, window);
+        let viewport = handle.bounds().size.height;
+        set_content(cx, window, viewport + range, Some(&platform_window));
+        assert_eq!(handle.max_offset().y, range);
+        (window, platform_window, handle, viewport)
+    }
+
+    #[gpui::test]
+    fn test_a_scroll_that_moves_nothing_neither_redraws_nor_holds_interactive_motion(
+        cx: &mut TestAppContext,
+    ) {
+        let (fitting, mut fitting_window) = open_list(cx, px(10.));
+        let result = scroll_list(&mut fitting_window, -40.);
+        assert!(
+            !result.invalidated,
+            "a scroll over a list that fits redraws nothing"
+        );
+        assert!(
+            !holds_interactive_motion(cx, fitting),
+            "a scroll over a list that fits holds no interactive motion"
+        );
+
+        let (long, mut long_window) = open_list(cx, px(100_000.));
+        let moved = scroll_list(&mut long_window, -40.);
+        assert!(moved.invalidated, "a scroll that moves the list redraws it");
+        assert!(
+            holds_interactive_motion(cx, long),
+            "a scroll that moves the list holds interactive motion"
+        );
+        scroll_list(&mut long_window, -1_000_000.);
+        end_interactive_hold(cx, long);
+        let pinned = scroll_list(&mut long_window, -40.);
+        assert!(
+            !pinned.invalidated,
+            "a scroll past the end of a list pinned there redraws nothing"
+        );
+        assert!(
+            !holds_interactive_motion(cx, long),
+            "a scroll past the end of a list pinned there holds no interactive motion"
+        );
+        let back = scroll_list(&mut long_window, 40.);
+        assert!(
+            back.invalidated,
+            "a scroll back from the end moves the list at once"
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_saved_offset_set_before_its_layout_survives_a_scroll_in_the_same_frame(
+        cx: &mut TestAppContext,
+    ) {
+        let (window, mut platform_window, handle, viewport) = list_scrolling_past(cx, px(100.));
+        set_content(cx, window, viewport + px(1_000.), None);
+        handle.set_offset(point(px(0.), px(-600.)));
+        let result = scroll_list(&mut platform_window, -10.);
+        assert!(result.invalidated);
+        assert_eq!(
+            handle.offset().y,
+            px(-610.),
+            "a pane's restored offset outside the last layout's range keeps the scroll on top of it"
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_programmatic_scroll_and_a_wheel_event_in_one_frame_both_land(
+        cx: &mut TestAppContext,
+    ) {
+        let (_, mut platform_window, handle, _) = list_scrolling_past(cx, px(1_000.));
+        handle.set_offset(point(px(0.), px(-50.)));
+        let result = scroll_list(&mut platform_window, -10.);
+        assert!(result.invalidated);
+        assert_eq!(handle.offset().y, px(-60.));
+    }
+
+    #[gpui::test]
+    fn test_a_pinned_list_with_a_queued_layout_keeps_the_first_wheel_event(
+        cx: &mut TestAppContext,
+    ) {
+        let mut offsets = Vec::new();
+        for range in [px(100.), px(300.)] {
+            for next_frame in [false, true] {
+                let (window, mut platform_window, handle, viewport) =
+                    list_scrolling_past(cx, px(100.));
+                scroll_list(&mut platform_window, -1_000.);
+                assert_eq!(handle.offset().y, px(-100.));
+                end_interactive_hold(cx, window);
+                let settled = window
+                    .update(cx, |_, window, _| window.pending_frame_demand())
+                    .expect("window");
+                assert!(!settled.dirty);
+                assert_eq!(settled.next_frame_callbacks, 0);
+                set_content(cx, window, viewport + range, None);
+                window
+                    .update(cx, |_, window, cx| {
+                        if next_frame {
+                            let entity = cx.entity().entity_id();
+                            window.on_next_frame(move |_, cx| cx.notify(entity));
+                        } else {
+                            cx.notify();
+                        }
+                    })
+                    .expect("queue layout");
+                let pending = window
+                    .update(cx, |_, window, _| window.pending_frame_demand())
+                    .expect("window");
+                assert_eq!(pending.dirty, !next_frame);
+                assert_eq!(pending.next_frame_callbacks, usize::from(next_frame));
+                platform_window
+                    .simulate_dispatch(PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(10.), px(10.)),
+                        delta: crate::ScrollDelta::Pixels(point(px(0.), px(-10.))),
+                        ..Default::default()
+                    }))
+                    .expect("one wheel event before layout");
+                platform_window.simulate_frame_request(RequestFrameOptions {
+                    require_presentation: true,
+                    ..Default::default()
+                });
+                assert_eq!(handle.max_offset().y, range);
+                offsets.push(handle.offset().y);
+            }
+        }
+        assert_eq!(
+            offsets,
+            vec![px(-100.), px(-100.), px(-110.), px(-110.)],
+            "queued layouts preserve one wheel event within the new range and clamp it when the range stays pinned"
+        );
+    }
+
+    #[gpui::test]
+    fn test_a_scroll_whose_redraw_is_deferred_still_holds_interactive_motion(
+        cx: &mut TestAppContext,
+    ) {
+        cx.app.borrow_mut().mode = crate::app::GpuiMode::Production;
+        let window = cx
+            .app
+            .borrow_mut()
+            .open_window(WindowOptions::default(), |_, cx| {
+                cx.new(|_| DefersRefreshOnScroll)
+            })
+            .expect("open scrolling test window");
+        let mut platform_window = cx.test_window(window.into());
+        platform_window.simulate_frame_request(RequestFrameOptions::default());
+        let result = platform_window
+            .simulate_dispatch(PlatformInput::Scroll(ScrollEvent {
+                position: point(px(10.), px(10.)),
+                ..Default::default()
+            }))
+            .expect("dispatch scroll");
+        assert!(
+            result.invalidated,
+            "the deferred refresh counts as the scroll's redraw"
+        );
+        let held = window
+            .update(cx, |_, window, _| {
+                window.input_rate_tracker.borrow().is_interactive()
+            })
+            .expect("window");
+        assert!(
+            held,
+            "a scroll that redraws through a deferred refresh holds interactive motion"
+        );
+    }
+
+    #[gpui::test]
+    fn test_interactive_motion_draws_every_frame_in_low_power_mode(cx: &mut TestAppContext) {
+        let low_power = crate::PowerMode::LowPower;
+        assert_eq!(
+            animation_frames_presented(cx, false, true, low_power),
+            0,
+            "an ambient animation in Low Power Mode waits out its frame interval"
+        );
+        assert_eq!(
+            animation_frames_presented(cx, true, true, low_power),
+            3,
+            "interactive motion in Low Power Mode presents every frame"
         );
     }
 
@@ -11584,6 +12206,45 @@ mod tests {
         cx.run_until_parked();
 
         assert_eq!(observed_appearance.get(), Some(WindowAppearance::Dark));
+    }
+
+    #[gpui::test]
+    fn resize_inside_app_update_reaches_the_window_once_after_it(cx: &mut TestAppContext) {
+        let window = cx.add_window(|_, _| EmptyView);
+        let bounds_changes = Rc::new(Cell::new(0));
+        let _subscription = window
+            .update(cx, {
+                let bounds_changes = bounds_changes.clone();
+                move |_, window, cx| {
+                    cx.observe_window_bounds(window, move |_, _, _| {
+                        bounds_changes.set(bounds_changes.get() + 1);
+                    })
+                }
+            })
+            .unwrap();
+        let mut test_window = cx.test_window(window.into());
+        let viewport = |cx: &mut TestAppContext| {
+            window
+                .update(cx, |_, window, _| window.viewport_size())
+                .unwrap()
+        };
+
+        cx.update(|_| {
+            test_window.simulate_resize(size(px(1000.), px(700.)));
+            test_window.simulate_scale_factor_change(1.);
+            test_window.simulate_resize(size(px(800.), px(600.)));
+            assert_eq!(bounds_changes.get(), 0);
+        });
+        cx.run_until_parked();
+
+        assert_eq!(bounds_changes.get(), 1);
+        assert_eq!(viewport(cx), size(px(800.), px(600.)));
+
+        test_window.simulate_resize(size(px(1200.), px(900.)));
+        assert_eq!(bounds_changes.get(), 2);
+        assert_eq!(viewport(cx), size(px(1200.), px(900.)));
+        cx.run_until_parked();
+        assert_eq!(bounds_changes.get(), 2);
     }
 
     #[gpui::test]

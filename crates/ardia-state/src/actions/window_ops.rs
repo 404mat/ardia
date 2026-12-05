@@ -160,6 +160,8 @@ impl Tx<'_> {
                 maximized: w.maximized,
                 tab_layout: w.tab_layout,
                 auto_hide_tabs: w.auto_hide_tabs,
+                profiles_left_at: w.profiles_left_at.clone(),
+                emptied_profiles: w.emptied_profiles.clone(),
                 extra: Default::default(),
             },
             tabs: regular
@@ -1168,7 +1170,7 @@ impl Tx<'_> {
         }
     }
 
-    pub(super) fn promote_little(&mut self, window: &WindowId) -> Result<TabId, ActionError> {
+    pub(super) fn promote_little(&mut self, window: &WindowId) -> Result<(), ActionError> {
         let w = self.require_window(window)?;
         if w.kind != WindowKind::LittleArdia {
             return Err(ActionError::Invalid(
@@ -1211,7 +1213,9 @@ impl Tx<'_> {
             self.close_window(window, false);
         }
         self.focus_window(&target)?;
-        Ok(tab)
+        self.out.tab = Some(tab);
+        self.out.window = Some(target);
+        Ok(())
     }
 
     pub(super) fn push_toast(&mut self, window: WindowId, toast: Toast) -> Result<(), ActionError> {

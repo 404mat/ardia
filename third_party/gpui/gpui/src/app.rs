@@ -150,6 +150,10 @@ impl AppCell {
         AppRef(borrow)
     }
 
+    pub(crate) fn is_borrowed(&self) -> bool {
+        self.app.try_borrow_mut().is_err()
+    }
+
     #[doc(hidden)]
     #[track_caller]
     pub fn borrow_mut(&self) -> AppRefMut<'_> {
@@ -2046,6 +2050,11 @@ impl App {
     /// when the platform cannot determine it.
     pub fn power_mode(&self) -> PowerMode {
         self.power_mode
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_power_mode_for_tests(&mut self, power_mode: PowerMode) {
+        self.power_mode = power_mode;
     }
 
     /// Writes data to the platform clipboard.

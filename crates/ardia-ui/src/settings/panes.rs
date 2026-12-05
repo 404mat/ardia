@@ -1417,25 +1417,6 @@ pub fn shown_tab_layout(state: &ardia_state::BrowserState) -> TabLayout {
         })
 }
 
-pub fn choose_tab_layout(state: &ardia_state::BrowserState, layout: TabLayout) -> Vec<Action> {
-    let own_layouts = state.window_order.iter().filter(|id| {
-        state
-            .windows
-            .get(*id)
-            .and_then(|window| window.tab_layout)
-            .is_some_and(|own| own != layout)
-    });
-    std::iter::once(Action::SetTabLayout {
-        window: None,
-        layout,
-    })
-    .chain(own_layouts.map(|id| Action::SetTabLayout {
-        window: Some(id.clone()),
-        layout,
-    }))
-    .collect()
-}
-
 fn tab_layout(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     const LAYOUTS: rows::Cards = &[
         ("sidebar", "Vertical sidebar", ""),
@@ -1446,14 +1427,8 @@ fn tab_layout(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
     } else {
         "sidebar"
     };
-    let state = view.state.clone();
-    cards(view, row, false, current, LAYOUTS, move |value| {
-        let layout = if value == "top" {
-            TabLayout::Top
-        } else {
-            TabLayout::Sidebar
-        };
-        Msg::Stores(choose_tab_layout(&state, layout))
+    cards(view, row, false, current, LAYOUTS, |value| {
+        set("tabLayout", value.to_owned())
     })
 }
 
@@ -1980,10 +1955,16 @@ fn shortcut_sections(
 
 fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
     let platform = Platform::current();
-    let map = view.state.shortcut_map(platform);
+    let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
     let overrides = &view.state.settings.shortcuts;
+    let map = crate::keybindings::resolve_bindings(platform, &sources, overrides);
     let paths = menu_paths();
-    let mut listed: Vec<(&'static str, &'static str, Option<String>)> = COMMANDS
+    let mut listed: Vec<(
+        &'static str,
+        &'static str,
+        Option<ardia_state::shortcuts::Shortcut>,
+        Option<String>,
+    )> = COMMANDS
         .iter()
         .filter(|spec| spec.command != Command::TabSwitcher)
         .filter(|spec| {
@@ -1998,17 +1979,23 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
             (SWITCHER_FORWARD, "Tab Switcher (forward)"),
             (SWITCHER_BACKWARD, "Tab Switcher (backward)"),
         ])
-        .map(|(id, title)| (id, title, map.primary(id).map(|s| s.format(platform))))
+        .map(|(id, title)| {
+            let primary = map.primary(id).copied();
+            let shown = primary.map(|s| {
+                crate::keybindings::desktop_quit_modifiers(platform, id, s).format(platform)
+            });
+            (id, title, primary, shown)
+        })
         .collect();
-    listed.sort_by_key(|(id, _, _)| menu_position(id));
+    listed.sort_by_key(|(id, _, _, _)| menu_position(id));
     listed
         .iter()
-        .map(|(id, title, shown)| {
+        .map(|(id, title, primary, shown)| {
             let path = paths.get(*id).cloned().unwrap_or_default();
             let conflicts = listed
                 .iter()
-                .filter(|(other, _, keys)| other != id && keys.is_some() && *keys == *shown)
-                .map(|(_, title, _)| *title)
+                .filter(|(other, _, keys, _)| other != id && keys.is_some() && *keys == *primary)
+                .map(|(_, title, _, _)| *title)
                 .collect();
             ShortcutEntry {
                 id,
@@ -3691,12 +3678,19 @@ fn resolve_key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
         return Vec::new();
     };
     let platform = Platform::current();
-    let map = view.state.shortcut_map(platform);
+    let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
+    let map =
+        crate::keybindings::resolve_bindings(platform, &sources, &view.state.settings.shortcuts);
     let keys = combo.format(platform);
     let paths = menu_paths();
     COMMANDS
         .iter()
-        .filter(|spec| map.primary(spec.command.id()) == Some(&combo))
+        .filter(|spec| {
+            map.primary(spec.command.id()).is_some_and(|primary| {
+                crate::keybindings::desktop_quit_modifiers(platform, spec.command.id(), *primary)
+                    == combo
+            })
+        })
         .map(|spec| {
             let id = spec.command.id();
             let mut path = vec!["Shortcuts".to_owned()];
