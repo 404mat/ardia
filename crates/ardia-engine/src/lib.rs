@@ -799,6 +799,23 @@ assert.equal(listeners.size, 0);
     }
 
     #[test]
+    fn page_script_resists_url_href_and_regexp_exec_overrides() {
+        let test_path =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/page_script.test.mjs");
+        let output = std::process::Command::new("node")
+            .args(["--test"])
+            .arg(&test_path)
+            .output()
+            .expect("node runs page_script override regression tests");
+        assert!(
+            output.status.success(),
+            "stdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    #[test]
     fn engine_version_is_the_workspace_version() {
         assert_eq!(engine_version(), env!("CARGO_PKG_VERSION"));
         assert!(!engine_version().is_empty());

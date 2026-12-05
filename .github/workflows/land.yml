@@ -14,6 +14,7 @@ on:
       - Engine series
       - GPUI
       - iOS
+      - Linux
       - Linux engine fixtures
       - Rust
       - Stale pull requests

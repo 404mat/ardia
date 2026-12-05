@@ -17,12 +17,24 @@ import android.view.View
 import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 
-internal enum class CaptureRoute {
+enum class CaptureRoute {
     WindowCopy,
     ViewDraw,
 }
 
-internal class Capture(val bitmap: Bitmap, val route: CaptureRoute)
+class Capture(val bitmap: Bitmap, val route: CaptureRoute)
+
+internal object ToneRoute {
+    const val SCROLL_SETTLE_MILLIS = 250L
+    const val MOTION_WAIT_MILLIS = 3_000L
+    const val MOTION_POLL_MILLIS = 50L
+
+    fun of(windowCopyTrustworthy: Boolean, touched: Boolean, millisSinceScroll: Long): CaptureRoute? = when {
+        windowCopyTrustworthy -> CaptureRoute.WindowCopy
+        touched || millisSinceScroll < SCROLL_SETTLE_MILLIS -> null
+        else -> CaptureRoute.ViewDraw
+    }
+}
 
 internal object PageCapture {
     private const val PROBE_GRID = 12
@@ -68,9 +80,9 @@ internal object PageCapture {
         val bitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
         val copied = suspendCancellableCoroutine { continuation ->
             try {
-                PixelCopy.request(window, source, bitmap, { result -> continuation.resume(result == PixelCopy.SUCCESS) }, Handler(Looper.getMainLooper()))
+                PixelCopy.request(window, source, bitmap, { result -> continuation.resume(result == PixelCopy.SUCCESS, onCancellation = { _, _, _ -> bitmap.recycle() }) }, Handler(Looper.getMainLooper()))
             } catch (error: IllegalArgumentException) {
-                continuation.resume(false)
+                continuation.resume(false, onCancellation = { _, _, _ -> bitmap.recycle() })
             }
         }
         if (copied) return bitmap
@@ -79,6 +91,8 @@ internal object PageCapture {
     }
 
     fun isBlank(bitmap: Bitmap, blackIsBlank: Boolean): Boolean = CaptureCheck.isBlank(sample(bitmap, PROBE_GRID), blackIsBlank)
+
+    fun isEmptyNavigationFrame(bitmap: Bitmap): Boolean = sample(bitmap, UNIFORM_GRID).all { it ushr 24 == 0 || it == android.graphics.Color.WHITE }
 
     fun isNearlyUniform(bitmap: Bitmap): Boolean = CaptureCheck.isNearlyUniform(sample(bitmap, UNIFORM_GRID))
 

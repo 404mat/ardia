@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use ardia_app::translate::native::{Answer, Blocks, LanguageStatus, Translator};
 use ardia_app::translate::page::{PageOp, args_of, op_of};
 use ardia_app::{AppCoordinator, CoordinatorConfig};
-use ardia_engine::{BrowserEngine, EngineEvent, MockBrowserEngine};
+use ardia_engine::{BrowserEngine, ContextMenuTarget, EngineEvent, MockBrowserEngine};
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::ids::IdGen;
 use ardia_state::persistence::session::{LoadOptions, SessionData};
@@ -20,6 +20,7 @@ struct Model {
     opened: Mutex<Vec<String>>,
     cancelled: Mutex<Vec<String>>,
     broken: bool,
+    slow: bool,
 }
 
 struct FakeTranslator(Arc<Model>);
@@ -44,7 +45,11 @@ impl Translator for FakeTranslator {
     }
 
     fn detect(&self, text: &str) -> Option<String> {
-        text.contains("Bonjour").then(|| "fr".to_owned())
+        if text.contains("Bonjour") {
+            Some("fr".to_owned())
+        } else {
+            text.contains("Hello").then(|| "en".to_owned())
+        }
     }
 
     fn status(&self, _source: &str, _target: &str) -> Answer<LanguageStatus> {
@@ -67,8 +72,14 @@ impl Translator for FakeTranslator {
         _owner: &str,
     ) -> Answer<Blocks> {
         let broken = self.0.broken;
+        let slow = self.0.slow;
         let target = target.to_owned();
         Box::pin(async move {
+            if slow {
+                std::thread::sleep(std::time::Duration::from_millis(
+                    ardia_app::translate::PROGRESS_AFTER_MS + 100,
+                ));
+            }
             if broken {
                 return Err("model down".to_owned());
             }
@@ -113,6 +124,10 @@ struct Harness {
 
 impl Harness {
     fn new(broken: bool) -> Self {
+        Self::with(broken, false)
+    }
+
+    fn with(broken: bool, slow: bool) -> Self {
         let store = Arc::new(BrowserStore::in_memory(
             BrowserState::from_session(
                 SessionData::fresh(LoadOptions::default()),
@@ -124,9 +139,14 @@ impl Harness {
         let shared: Arc<dyn BrowserEngine> = engine.clone();
         let app = AppCoordinator::new(store, shared, CoordinatorConfig::default());
         app.set_waker(|| {});
+        engine.set_policy(Arc::new(ardia_app::policy::AppPolicy::new(
+            app.weak(),
+            Vec::new(),
+        )));
         app.start();
         let model = Arc::new(Model {
             broken,
+            slow,
             ..Model::default()
         });
         app.set_translator(Arc::new(FakeTranslator(Arc::clone(&model))));
@@ -141,7 +161,11 @@ impl Harness {
             let answer = match op {
                 PageOp::Sample => json!({
                     "lang": "fr",
-                    "text": "Bonjour tout le monde, voici une page en français.",
+                    "text": if page.active {
+                        "Hello everyone, here is a page that was translated into English."
+                    } else {
+                        "Bonjour tout le monde, voici une page en français."
+                    },
                     "active": page.active
                 }),
                 PageOp::Holds => json!(page.active),
@@ -279,6 +303,33 @@ fn a_foreign_page_is_detected_translated_and_reverted() {
 }
 
 #[test]
+fn a_finished_translation_takes_its_progress_toast_away() {
+    let h = Harness::with(false, true);
+    let tab = h.open("https://lemonde.fr/");
+    h.loaded(&tab);
+    let shown = Arc::new(Mutex::new(false));
+    let seen = Arc::clone(&shown);
+    h.app.store().on_commit(move |state| {
+        let progress = state.window_order.iter().any(|id| {
+            state.window(id.as_str()).is_some_and(|w| {
+                w.chrome
+                    .toasts
+                    .iter()
+                    .any(|t| t.id == ardia_app::translate::PROGRESS_TOAST_ID)
+            })
+        });
+        if progress {
+            *seen.lock() = true;
+        }
+    });
+    h.app.site_answer(tab.clone(), SiteAnswer::Translate);
+    h.pump();
+    assert!(h.app.translate_view(&tab).translated);
+    assert!(*shown.lock(), "a slow model shows the progress toast");
+    assert_eq!(h.toasts(), vec!["Translated to English".to_owned()]);
+}
+
+#[test]
 fn a_dead_model_reverts_and_says_why() {
     let h = Harness::new(true);
     let tab = h.open("https://lemonde.fr/");
@@ -326,4 +377,168 @@ fn never_translating_a_site_hides_the_offer_and_languages_list_loads() {
             .collect::<Vec<_>>(),
         vec!["English", "French", "German"]
     );
+}
+
+#[test]
+fn the_page_menu_offers_translate_then_show_original() {
+    let h = Harness::new(false);
+    let tab = h.open("https://lemonde.fr/");
+    let engine_tab = h.app.engine_tab(&tab).expect("an engine tab");
+    let titles = |engine_tab| {
+        h.engine
+            .simulate_context_menu(
+                engine_tab,
+                ContextMenuTarget::Page("https://lemonde.fr/".into()),
+            )
+            .into_iter()
+            .map(|item| (item.id, item.title))
+            .collect::<Vec<_>>()
+    };
+    let offer = vec![(
+        "translatePage".to_owned(),
+        "Translate to English".to_owned(),
+    )];
+    let pick = |item: &str| {
+        h.engine.emit(EngineEvent::ContextMenuCommand {
+            tab: engine_tab,
+            item: item.into(),
+            text: String::new(),
+            modifiers: json!({}),
+        });
+        h.pump();
+    };
+
+    h.loaded(&tab);
+    assert_eq!(titles(engine_tab), offer);
+
+    pick("translatePage");
+    assert!(h.app.translate_view(&tab).translated);
+    assert_eq!(
+        titles(engine_tab),
+        vec![("showOriginal".to_owned(), "Show Original".to_owned())]
+    );
+
+    pick("showOriginal");
+    assert!(!h.app.translate_view(&tab).translated);
+    assert!(h.toasts().iter().any(|t| t == "Translated back to French"));
+    assert_eq!(titles(engine_tab), offer);
+
+    h.engine.emit(EngineEvent::LoadingChanged {
+        tab: engine_tab,
+        loading: true,
+    });
+    h.pump();
+    assert!(
+        titles(engine_tab).is_empty(),
+        "a new document drops the last page's language"
+    );
+    h.loaded(&tab);
+    assert_eq!(titles(engine_tab), offer);
+
+    let other = h.open("https://lemonde.fr/monde/");
+    h.loaded(&other);
+    let other_engine = h.app.engine_tab(&other).expect("an engine tab");
+    assert_eq!(titles(other_engine), offer);
+    h.app
+        .site_answer(tab.clone(), SiteAnswer::NeverTranslate(true));
+    h.pump();
+    assert!(
+        titles(other_engine).is_empty(),
+        "never translating the site reaches its other tabs"
+    );
+    h.app
+        .site_answer(tab.clone(), SiteAnswer::NeverTranslate(false));
+    h.pump();
+    assert_eq!(
+        titles(other_engine),
+        offer,
+        "translating the site again reaches its other tabs"
+    );
+
+    pick("translatePage");
+    h.engine.emit(EngineEvent::LoadingChanged {
+        tab: engine_tab,
+        loading: true,
+    });
+    h.pump();
+    pick("showOriginal");
+    assert!(
+        titles(engine_tab).is_empty(),
+        "showing the original during navigation must not restore the previous document's language"
+    );
+    h.loaded(&tab);
+    assert_eq!(titles(engine_tab), offer);
+}
+
+#[test]
+fn never_translate_refresh_waits_for_navigation_to_finish() {
+    let h = Harness::new(false);
+    let tab = h.open("https://lemonde.fr/");
+    let other = h.open("https://lemonde.fr/monde/");
+    h.loaded(&tab);
+    h.loaded(&other);
+    let engine_tab = h.app.engine_tab(&other).expect("an engine tab");
+    let menu = || {
+        h.engine.simulate_context_menu(
+            engine_tab,
+            ContextMenuTarget::Page("https://lemonde.fr/monde/".into()),
+        )
+    };
+    h.app
+        .site_answer(tab.clone(), SiteAnswer::NeverTranslate(true));
+    h.pump();
+    h.engine.emit(EngineEvent::LoadingChanged {
+        tab: engine_tab,
+        loading: true,
+    });
+    h.pump();
+    h.app.site_answer(tab, SiteAnswer::NeverTranslate(false));
+    h.pump();
+    assert!(
+        menu().is_empty(),
+        "preference refresh must not detect the old document while another tab navigates"
+    );
+    h.loaded(&other);
+    assert_eq!(menu()[0].id, "translatePage");
+}
+
+#[test]
+fn show_original_drops_detection_of_the_translated_document() {
+    let h = Harness::new(false);
+    let tab = h.open("https://lemonde.fr/");
+    let engine_tab = h.app.engine_tab(&tab).expect("an engine tab");
+    let pick = |item: &str| {
+        h.engine.emit(EngineEvent::ContextMenuCommand {
+            tab: engine_tab,
+            item: item.into(),
+            text: String::new(),
+            modifiers: json!({}),
+        });
+        h.pump();
+    };
+    h.loaded(&tab);
+    pick("translatePage");
+    assert!(h.app.translate_view(&tab).translated);
+    h.engine.gate().hold(move |kind| {
+        matches!(kind, ardia_engine::mock_gate::HeldKind::DevTools { tab, method }
+            if *tab == engine_tab && method == "Runtime.evaluate")
+    });
+    h.loaded(&tab);
+    assert_eq!(h.engine.gate().held().len(), 1);
+    h.engine.gate().stop_holding();
+    pick("showOriginal");
+    assert!(!h.app.translate_view(&tab).translated);
+    assert_eq!(h.app.translate_view(&tab).source.as_deref(), Some("fr"));
+    assert_eq!(h.engine.gate().release_all(), 1);
+    h.pump();
+    assert_eq!(
+        h.app.translate_view(&tab).source.as_deref(),
+        Some("fr"),
+        "a late sample of translated text must not clear the restored document's language"
+    );
+    let menu = h.engine.simulate_context_menu(
+        engine_tab,
+        ContextMenuTarget::Page("https://lemonde.fr/".into()),
+    );
+    assert_eq!(menu[0].id, "translatePage");
 }

@@ -24,6 +24,7 @@ __define("packages/sync/src/companion/index.ts", function (exports, __require) {
   __export(exports, "escapedBytes", () => __require("packages/sync/src/companion/logins.ts")["escapedBytes"]);
   __export(exports, "fillableOrigin", () => __require("packages/sync/src/companion/logins.ts")["fillableOrigin"]);
   __export(exports, "INDEX_HEADER_BYTES", () => __require("packages/sync/src/companion/logins.ts")["INDEX_HEADER_BYTES"]);
+  __export(exports, "LONGEST_OWNER_ESCAPED_BYTES", () => __require("packages/sync/src/companion/logins.ts")["LONGEST_OWNER_ESCAPED_BYTES"]);
   __export(exports, "LONGEST_PROFILE_ESCAPED_BYTES", () => __require("packages/sync/src/companion/logins.ts")["LONGEST_PROFILE_ESCAPED_BYTES"]);
   __export(exports, "LONGEST_SEALED", () => __require("packages/sync/src/companion/logins.ts")["LONGEST_SEALED"]);
   __export(exports, "LONGEST_USERNAME", () => __require("packages/sync/src/companion/logins.ts")["LONGEST_USERNAME"]);
@@ -2767,6 +2768,7 @@ __define("packages/sync/src/companion/logins.ts", function (exports, __require) 
   __export(exports, "LONGEST_SEALED", () => LONGEST_SEALED);
   __export(exports, "LONGEST_USERNAME", () => LONGEST_USERNAME);
   __export(exports, "LONGEST_PROFILE_ESCAPED_BYTES", () => LONGEST_PROFILE_ESCAPED_BYTES);
+  __export(exports, "LONGEST_OWNER_ESCAPED_BYTES", () => LONGEST_OWNER_ESCAPED_BYTES);
   __export(exports, "MOST_LOGINS", () => MOST_LOGINS);
   __export(exports, "MOST_LOGIN_BYTES", () => MOST_LOGIN_BYTES);
   __export(exports, "ROW_OVERHEAD", () => ROW_OVERHEAD);
@@ -2785,6 +2787,7 @@ const { visible } = __require("packages/sync/src/scope.ts");
 const LONGEST_SEALED = 8192;
 const LONGEST_USERNAME = 512;
 const LONGEST_PROFILE_ESCAPED_BYTES = 384;
+const LONGEST_OWNER_ESCAPED_BYTES = 128;
 const MOST_LOGINS = 5000;
 const MOST_LOGIN_BYTES = 4 * 1024 * 1024;
 const ROW_OVERHEAD = 640;
@@ -2846,6 +2849,7 @@ function viewLogins(owners          , scopes                            )       
   let truncated = false;
   const listed = [...new Set(owners)].sort().map((owner) => {
     const logins              = [];
+    if (escapedBytes(owner) > LONGEST_OWNER_ESCAPED_BYTES) return { owner, logins };
     for (const login of ownerLogins(scopes[`p:${owner}`])) {
       const charge = escapedBytes(login.origin) + escapedBytes(login.username) + escapedBytes(login.sealed);
       if (count >= MOST_LOGINS || bytes + charge > MOST_LOGIN_BYTES) {

@@ -210,15 +210,48 @@ pub fn key_name(key: Key) -> Option<String> {
     })
 }
 
+pub fn primary_modifier_on(platform: Platform, modifiers: &gpui::Modifiers) -> bool {
+    if platform.is_mac() {
+        modifiers.platform
+    } else {
+        modifiers.control
+    }
+}
+
+pub fn pressed_modifiers_on(platform: Platform, pressed: &gpui::Modifiers) -> Modifiers {
+    let (control, command) = if platform.is_mac() {
+        (pressed.control, pressed.platform)
+    } else {
+        (pressed.platform, pressed.control)
+    };
+    Modifiers {
+        control,
+        option: pressed.alt,
+        shift: pressed.shift,
+        command,
+        function: pressed.function,
+    }
+}
+
 pub fn keystroke(shortcut: &Shortcut) -> Option<String> {
+    keystroke_on(Platform::current(), shortcut)
+}
+
+pub fn keystroke_on(platform: Platform, shortcut: &Shortcut) -> Option<String> {
     let key = key_name(shortcut.key)?;
     let modifiers = shortcut.modifiers;
+    let (primary, secondary) = if platform.is_mac() {
+        (modifiers.control, modifiers.command)
+    } else {
+        (modifiers.command, modifiers.control)
+    };
+    let secondary_name = if platform.is_mac() { "cmd-" } else { "super-" };
     let mut out = String::with_capacity(24);
     for (on, name) in [
-        (modifiers.control, "ctrl-"),
+        (primary, "ctrl-"),
         (modifiers.option, "alt-"),
         (modifiers.shift, "shift-"),
-        (modifiers.command, "cmd-"),
+        (secondary, secondary_name),
         (modifiers.function, "fn-"),
     ] {
         if on {
@@ -229,47 +262,15 @@ pub fn keystroke(shortcut: &Shortcut) -> Option<String> {
     Some(out)
 }
 
-pub(crate) fn desktop_quit_modifiers(
-    platform: Platform,
-    id: &str,
-    mut shortcut: Shortcut,
-) -> Shortcut {
-    if !platform.is_mac() && id == Command::Quit.id() {
-        std::mem::swap(
-            &mut shortcut.modifiers.command,
-            &mut shortcut.modifiers.control,
-        );
-    }
-    shortcut
-}
-
 pub fn resolve_bindings<'a>(
-    platform: Platform,
     sources: &[ShortcutSource],
     overrides: impl IntoIterator<Item = (&'a String, &'a Vec<String>)>,
 ) -> ShortcutMap {
-    let sources: Vec<ShortcutSource> = sources
-        .iter()
-        .map(|source| ShortcutSource {
-            id: source.id.clone(),
-            keys: source
-                .keys
-                .iter()
-                .map(|key| desktop_quit_modifiers(platform, &source.id, *key))
-                .collect(),
-            fixed: source.fixed,
-        })
-        .collect();
     let overrides = overrides
         .into_iter()
-        .map(|(id, stored)| {
-            let mapped = Shortcut::from_stored(stored)
-                .map(|shortcut| desktop_quit_modifiers(platform, id, shortcut).to_stored())
-                .unwrap_or_else(|| stored.clone());
-            (id.clone(), mapped)
-        })
+        .map(|(id, stored)| (id.clone(), stored.clone()))
         .collect();
-    ShortcutMap::resolve(&sources, &overrides)
+    ShortcutMap::resolve(sources, &overrides)
 }
 
 pub fn is_reserved(id: &str) -> bool {
@@ -382,7 +383,7 @@ fn command_bindings_on(
             let switcher = matches!(source.id.as_str(), SWITCHER_FORWARD | SWITCHER_BACKWARD);
             let over_full_page = RESERVED_OVER_A_FULL_SCREEN_PAGE.contains(&source.id.as_str());
             for shortcut in map.bindings(&source.id) {
-                let Some(keys) = keystroke(shortcut) else {
+                let Some(keys) = keystroke_on(platform, shortcut) else {
                     continue;
                 };
                 let modifiers = shortcut.modifiers;
@@ -515,7 +516,7 @@ fn install(sources: &[ShortcutSource], map: &ShortcutMap, signature: u64, cx: &m
 pub fn bind_defaults(cx: &mut App) {
     let platform = Platform::current();
     let sources = default_sources(platform, &[]);
-    let map = resolve_bindings(platform, &sources, std::iter::empty());
+    let map = resolve_bindings(&sources, std::iter::empty());
     install(&sources, &map, 0, cx);
 }
 
@@ -541,15 +542,14 @@ pub fn sync(state: &BrowserState, cx: &mut App) -> bool {
     }
     let platform = Platform::current();
     let sources = default_sources(platform, &state.profile_order);
-    let map = resolve_bindings(platform, &sources, &state.settings.shortcuts);
+    let map = resolve_bindings(&sources, &state.settings.shortcuts);
     install(&sources, &map, signature, cx);
     true
 }
 
 pub fn hint(state: &BrowserState, id: &str) -> Option<String> {
     with_hint_map(state, |map, platform| {
-        map.primary(id)
-            .map(|shortcut| desktop_quit_modifiers(platform, id, *shortcut).format(platform))
+        map.primary(id).map(|shortcut| shortcut.format(platform))
     })
 }
 
@@ -619,17 +619,14 @@ fn with_hint_map<R>(state: &BrowserState, read: impl FnOnce(&ShortcutMap, Platfo
     RESOLVED.with_borrow_mut(|resolved| {
         if resolved.as_ref().is_none_or(|(held, _)| *held != key) {
             let sources = default_sources(platform, &state.profile_order);
-            *resolved = Some((
-                key,
-                resolve_bindings(platform, &sources, &state.settings.shortcuts),
-            ));
+            *resolved = Some((key, resolve_bindings(&sources, &state.settings.shortcuts)));
         }
         match resolved.as_ref() {
             Some((_, map)) => read(map, platform),
             None => {
                 let sources = default_sources(platform, &state.profile_order);
                 read(
-                    &resolve_bindings(platform, &sources, &state.settings.shortcuts),
+                    &resolve_bindings(&sources, &state.settings.shortcuts),
                     platform,
                 )
             }
@@ -693,10 +690,11 @@ mod tests {
 
     #[test]
     fn shortcuts_become_gpui_keystrokes() {
+        let mac = |shortcut: &Shortcut| keystroke_on(Platform::Mac, shortcut);
         let new_tab = Shortcut::parse_glyphs("⌘T").expect("parses");
-        assert_eq!(keystroke(&new_tab).as_deref(), Some("cmd-t"));
+        assert_eq!(mac(&new_tab).as_deref(), Some("cmd-t"));
         let reopen = Shortcut::parse_glyphs("⇧⌘T").expect("parses");
-        assert_eq!(keystroke(&reopen).as_deref(), Some("shift-cmd-t"));
+        assert_eq!(mac(&reopen).as_deref(), Some("shift-cmd-t"));
         let profile = Shortcut::new(
             Key::Char('2'),
             Modifiers {
@@ -704,17 +702,48 @@ mod tests {
                 ..Modifiers::NONE
             },
         );
-        assert_eq!(keystroke(&profile).as_deref(), Some("ctrl-2"));
+        assert_eq!(mac(&profile).as_deref(), Some("ctrl-2"));
         let tab = Shortcut::parse_glyphs("⌃⇧⇥").expect("parses");
-        assert_eq!(keystroke(&tab).as_deref(), Some("ctrl-shift-tab"));
+        assert_eq!(mac(&tab).as_deref(), Some("ctrl-shift-tab"));
+        for platform in [Platform::Windows, Platform::Linux] {
+            let desktop = |shortcut: &Shortcut| keystroke_on(platform, shortcut);
+            assert_eq!(desktop(&new_tab).as_deref(), Some("ctrl-t"));
+            assert_eq!(desktop(&reopen).as_deref(), Some("ctrl-shift-t"));
+            assert_eq!(desktop(&profile).as_deref(), Some("super-2"));
+            let both = Shortcut::parse_glyphs("⌃⌘N").expect("parses");
+            assert_eq!(desktop(&both).as_deref(), Some("ctrl-super-n"));
+        }
         assert_eq!(key_name(Key::Function(12)).as_deref(), Some("f12"));
         assert_eq!(key_name(Key::Function(30)), None);
     }
 
     #[test]
+    fn ctrl_is_the_primary_modifier_off_the_mac_and_command_on_it() {
+        let ctrl = gpui::Modifiers::control();
+        let win = gpui::Modifiers::command();
+        assert!(primary_modifier_on(Platform::Mac, &win));
+        assert!(!primary_modifier_on(Platform::Mac, &ctrl));
+        for platform in [Platform::Windows, Platform::Linux] {
+            assert!(primary_modifier_on(platform, &ctrl), "{platform:?}");
+            assert!(!primary_modifier_on(platform, &win), "{platform:?}");
+            let held = pressed_modifiers_on(
+                platform,
+                &gpui::Modifiers {
+                    control: true,
+                    shift: true,
+                    ..gpui::Modifiers::none()
+                },
+            );
+            assert!(held.command && held.shift && !held.control, "{platform:?}");
+        }
+        let mac = pressed_modifiers_on(Platform::Mac, &ctrl);
+        assert!(mac.control && !mac.command);
+    }
+
+    #[test]
     fn the_split_view_shortcuts_load_as_gpui_bindings() {
         let open = Shortcut::parse_glyphs("⌘\\").expect("parses");
-        let keys = keystroke(&open).expect("has keys");
+        let keys = keystroke_on(Platform::Mac, &open).expect("has keys");
         let parsed =
             gpui::Keystroke::parse(Box::leak(keys.clone().into_boxed_str())).expect("gpui parses");
         assert_eq!(parsed.key, "\\", "{keys}");
@@ -753,21 +782,21 @@ mod tests {
         let id = Command::Quit.id();
         let default = |platform| {
             let sources = default_sources(platform, &[]);
-            resolve_bindings(platform, &sources, std::iter::empty())
+            resolve_bindings(&sources, std::iter::empty())
         };
         assert_eq!(
-            keystroke(default(Platform::Mac).primary(id).expect("Mac Quit")).as_deref(),
+            keystroke_on(
+                Platform::Mac,
+                default(Platform::Mac).primary(id).expect("Mac Quit")
+            )
+            .as_deref(),
             Some("cmd-q")
         );
         let mut sources = default_sources(Platform::Mac, &[]);
         sources.retain(|source| source.id == id);
         let custom = Shortcut::parse_glyphs("⌘⌥Q").unwrap();
         let overrides = [(id.to_owned(), custom.to_stored())];
-        let mac = resolve_bindings(
-            Platform::Mac,
-            &sources,
-            overrides.iter().map(|(k, v)| (k, v)),
-        );
+        let mac = resolve_bindings(&sources, overrides.iter().map(|(k, v)| (k, v)));
         assert!(
             cx.read(|cx| command_bindings_on(Platform::Mac, &sources, &mac, cx))
                 .is_empty()
@@ -779,7 +808,7 @@ mod tests {
             for (map, chord) in [
                 (default(platform), "ctrl-shift-q"),
                 (
-                    resolve_bindings(platform, &sources, overrides.iter().map(|(k, v)| (k, v))),
+                    resolve_bindings(&sources, overrides.iter().map(|(k, v)| (k, v))),
                     "ctrl-alt-q",
                 ),
             ] {
@@ -803,16 +832,92 @@ mod tests {
     }
 
     #[gpui::test]
+    fn desktop_defaults_bind_the_keys_their_labels_name(cx: &mut gpui::TestAppContext) {
+        for platform in [Platform::Windows, Platform::Linux] {
+            let sources = default_sources(platform, &[]);
+            let map = resolve_bindings(&sources, std::iter::empty());
+            let bindings = cx.read(|cx| command_bindings_on(platform, &sources, &map, cx));
+            let bound = |id: &str| -> Vec<gpui::Keystroke> {
+                bindings
+                    .iter()
+                    .filter(|binding| {
+                        let action = binding.action().as_any();
+                        action
+                            .downcast_ref::<RunCommand>()
+                            .map(|run| run.id.as_ref())
+                            .or_else(|| {
+                                action
+                                    .downcast_ref::<RunReservedCommand>()
+                                    .map(|run| run.id.as_ref())
+                            })
+                            == Some(id)
+                    })
+                    .map(|binding| binding.keystrokes()[0].inner().clone())
+                    .collect()
+            };
+            for (id, chord, label) in [
+                ("newTab", "ctrl-t", "Ctrl+T"),
+                ("openSettings", "ctrl-,", "Ctrl+,"),
+                ("focusCommandBar", "ctrl-l", "Ctrl+L"),
+                ("newWindow", "ctrl-n", "Ctrl+N"),
+                ("std:quit:", "ctrl-shift-q", "Ctrl+Shift+Q"),
+            ] {
+                let key = gpui::Keystroke::parse(chord).expect("parses");
+                assert!(
+                    bound(id).contains(&key),
+                    "{id} is not on {chord} for {platform:?}: {:?}",
+                    bound(id)
+                );
+                assert_eq!(
+                    map.primary(id)
+                        .map(|shortcut| shortcut.format(platform))
+                        .as_deref(),
+                    Some(label),
+                    "{id} on {platform:?}"
+                );
+            }
+            let primary_name = |shortcut: &Shortcut| shortcut.format(platform).contains("Ctrl+");
+            let secondary_name = |shortcut: &Shortcut| {
+                let text = shortcut.format(platform);
+                text.contains("Win+") || text.contains("Super+")
+            };
+            for source in &sources {
+                for shortcut in map.bindings(&source.id) {
+                    let Some(keys) = keystroke_on(platform, shortcut) else {
+                        continue;
+                    };
+                    let parsed = gpui::Keystroke::parse(Box::leak(keys.clone().into_boxed_str()))
+                        .expect("gpui parses");
+                    assert_eq!(
+                        parsed.modifiers.control,
+                        primary_name(shortcut),
+                        "{} binds {keys} but reads {} on {platform:?}",
+                        source.id,
+                        shortcut.format(platform)
+                    );
+                    assert_eq!(
+                        parsed.modifiers.platform,
+                        secondary_name(shortcut),
+                        "{} binds {keys} but reads {} on {platform:?}",
+                        source.id,
+                        shortcut.format(platform)
+                    );
+                }
+            }
+        }
+    }
+
+    #[gpui::test]
     fn assigning_ctrl_shift_q_to_settings_displaces_desktop_quit(cx: &mut gpui::TestAppContext) {
         let quit_id = Command::Quit.id();
         let settings_id = Command::OpenSettings.id();
         let ctrl_shift_q = gpui::Keystroke::parse("ctrl-shift-q").unwrap();
-        let recorded = crate::settings::shortcut_of(&ctrl_shift_q).unwrap();
 
         for platform in [Platform::Linux, Platform::Windows] {
+            let recorded = crate::settings::shortcut_of_on(platform, &ctrl_shift_q).unwrap();
             let sources = default_sources(platform, &[]);
             let overrides = [(settings_id.to_owned(), recorded.to_stored())];
-            let map = resolve_bindings(platform, &sources, overrides.iter().map(|(k, v)| (k, v)));
+            let map = resolve_bindings(&sources, overrides.iter().map(|(k, v)| (k, v)));
             assert!(map.bindings(quit_id).is_empty());
             let bindings = cx.read(|cx| command_bindings_on(platform, &sources, &map, cx));
             let matching: Vec<_> = bindings
@@ -844,26 +949,16 @@ mod tests {
 
             let both = [
                 (settings_id.to_owned(), recorded.to_stored()),
-                (
-                    quit_id.to_owned(),
-                    desktop_quit_modifiers(platform, quit_id, recorded).to_stored(),
-                ),
+                (quit_id.to_owned(), recorded.to_stored()),
             ];
-            let clash = resolve_bindings(platform, &sources, both.iter().map(|(k, v)| (k, v)));
+            let clash = resolve_bindings(&sources, both.iter().map(|(k, v)| (k, v)));
             assert_eq!(clash.conflicts(settings_id), vec![quit_id]);
             assert_eq!(clash.conflicts(quit_id), vec![settings_id]);
 
             let ctrl_shift_eq = gpui::Keystroke::parse("ctrl-shift-=").unwrap();
-            let recorded_eq = crate::settings::shortcut_of(&ctrl_shift_eq).unwrap();
-            let quit_takes_eq = [(
-                quit_id.to_owned(),
-                desktop_quit_modifiers(platform, quit_id, recorded_eq).to_stored(),
-            )];
-            let taken = resolve_bindings(
-                platform,
-                &sources,
-                quit_takes_eq.iter().map(|(k, v)| (k, v)),
-            );
+            let recorded_eq = crate::settings::shortcut_of_on(platform, &ctrl_shift_eq).unwrap();
+            let quit_takes_eq = [(quit_id.to_owned(), recorded_eq.to_stored())];
+            let taken = resolve_bindings(&sources, quit_takes_eq.iter().map(|(k, v)| (k, v)));
             assert_eq!(taken.holders(&recorded_eq), &[quit_id]);
         }
     }
