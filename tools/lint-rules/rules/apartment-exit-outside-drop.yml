@@ -10,14 +10,14 @@ ignores:
 rule:
   all:
     - kind: identifier
-    - regex: ^(RoUninitialize|CoUninitialize|OleUninitialize)$
+    - regex: "^(r#)?(RoUninitialize|CoUninitialize|OleUninitialize)$"
     - not:
         inside:
           stopBy: end
           kind: impl_item
           has:
             field: trait
-            regex: (^|::)Drop$
+            regex: "(^|::)(r#)?Drop$"
     - any:
         - not:
             inside:

@@ -13,6 +13,12 @@ valid:
         }
     }
   - "use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize, RoUninitialize};"
+  - |
+    impl r#Drop for RawApartment {
+        fn drop(&mut self) {
+            unsafe { r#RoUninitialize() };
+        }
+    }
 invalid:
   - |
     fn toast_xml() {
@@ -35,3 +41,12 @@ invalid:
     fn leave() {
         unsafe { windows::Win32::System::WinRT::RoUninitialize() };
     }
+  - |
+    fn leave_raw() {
+        unsafe { r#RoUninitialize() };
+    }
+  - |
+    fn leave_raw_qualified() {
+        unsafe { windows::Win32::System::Com::r#CoUninitialize() };
+    }
+  - "use windows::Win32::System::Ole::r#OleUninitialize as leave_raw_apartment;"

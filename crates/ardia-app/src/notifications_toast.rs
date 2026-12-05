@@ -849,9 +849,44 @@ mod tests {
             .collect()
     }
 
+    const FIXTURE_READY: &str = "ardia-apartment-fixture-ready";
+
+    fn mark_fixture_ready() {
+        use std::io::Write as _;
+
+        let mut stdout = std::io::stdout().lock();
+        writeln!(stdout, "{FIXTURE_READY}").unwrap();
+        stdout.flush().unwrap();
+    }
+
+    fn close_standard_streams() {
+        use std::io::Write as _;
+        use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, INVALID_HANDLE_VALUE};
+        use windows_sys::Win32::System::Console::{
+            GetStdHandle, STD_ERROR_HANDLE, STD_OUTPUT_HANDLE, SetStdHandle,
+        };
+
+        let _ = std::io::stdout().flush();
+        let _ = std::io::stderr().flush();
+
+        let mut detached: Vec<HANDLE> = Vec::with_capacity(2);
+        for stream in [STD_OUTPUT_HANDLE, STD_ERROR_HANDLE] {
+            let handle = unsafe { GetStdHandle(stream) };
+            assert!(!handle.is_null() && handle != INVALID_HANDLE_VALUE);
+            assert_ne!(unsafe { SetStdHandle(stream, INVALID_HANDLE_VALUE) }, 0);
+            if !detached.contains(&handle) {
+                detached.push(handle);
+            }
+        }
+        for handle in detached {
+            assert_ne!(unsafe { CloseHandle(handle) }, 0);
+        }
+    }
+
     #[test]
     fn fixture_child_that_never_finishes() {
         if named_child("fixture_child_that_never_finishes") {
+            mark_fixture_ready();
             loop {
                 std::thread::park();
             }
@@ -861,13 +896,8 @@ mod tests {
     #[test]
     fn fixture_child_that_closes_its_streams_and_never_finishes() {
         if named_child("fixture_child_that_closes_its_streams_and_never_finishes") {
-            use std::os::windows::io::{AsRawHandle, FromRawHandle};
-            for handle in [
-                std::io::stdout().as_raw_handle(),
-                std::io::stderr().as_raw_handle(),
-            ] {
-                drop(unsafe { std::fs::File::from_raw_handle(handle) });
-            }
+            mark_fixture_ready();
+            close_standard_streams();
             loop {
                 std::thread::park();
             }
@@ -881,12 +911,11 @@ mod tests {
             "fixture_child_that_never_finishes",
             "fixture_child_that_closes_its_streams_and_never_finishes",
         ] {
-            let failures = run_alone(fixture, 2, Duration::from_secs(3));
+            let failures = run_alone(fixture, 2, Duration::from_secs(5));
             assert_eq!(failures.len(), 2, "{fixture}: {failures:?}");
             assert!(
                 failures.iter().all(|failure| {
-                    failure.contains("was still running after")
-                        && failure.contains("running 1 test")
+                    failure.contains("was still running after") && failure.contains(FIXTURE_READY)
                 }),
                 "{fixture}: {failures:?}"
             );
