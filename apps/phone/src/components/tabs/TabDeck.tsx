@@ -110,7 +110,7 @@ import { screenCornerRadius } from "../../state/app/displayCorner";
 import { TabGrid, type GridFrame } from "./TabGrid";
 import { tabGridMotion } from "./tabGridLayout";
 import { useDeckGrid } from "../../state/browse/deckGrid";
-import { arriveFromDeck, dropPreparedDestination, liftDestination, prepareDestination, pressDestination, takeDestinationAction, useDestination } from "../../state/browse/destination";
+import { arriveFromDeck, destination, liftDestination, prepareDestination, pressDestination, takeDestinationAction, useDestination } from "../../state/browse/destination";
 import { pressDeckPlus } from "../../state/search/standbyReveal";
 import { deckPull, deckPullGrowing, endDeckPull, growDeckPull, pageBarPreviewShown, pageBarShown, peekDeckPullEntrance, previewPageBar, publishDeckStandby, releaseDeckOnHideOnUI, showGrowingPage, takeDeckPullEntrance } from "../../state/browse/deckPull";
 import { cardHitSeq, currentPhoneGeneration, DECK_HIT_LABELS, deckAwaitsEntrance, deckTurn, deckCardLift, deckChromeOwned, deckChromeTurn, deckCommandPending, deckLiftCurrent, settleDeckCommand, deckGeometryChanged, deckHitMark, deckLive, deckOwnsInput, deckRevisionOf, dropDeckHits, followDeckChromeOnUI, forgetPreparedDeck, markDeckEntranceCommitted, peekDeckHit, prepareDeck, takeDeckCardHit, takeDeckHit, useDeckHits, usePhoneTurn, type DeckCardLift, type DeckHitCommand } from "../../state/browse/deckTurn";
@@ -129,7 +129,7 @@ export const deckGlassPrivately = (incognito: boolean, side: boolean, privateBac
 const SETTLED: Phase = { kind: "settled", id: null };
 
 type LeavingCard = { id: string; tab: BrowserTab; at: number };
-type CardGrowth = { token: number; card: string; phone: number };
+type CardGrowth = { token: number; card: string; phone: number; destinationTurn: number };
 
 const NO_LEAVING_CARDS: LeavingCard[] = [];
 const NO_LEAVING: DeckLeaving = {};
@@ -726,22 +726,38 @@ export const TabDeck = memo(function TabDeck() {
     } else if (!redesigned) showArchiveCardNow();
   }, [command, phase.kind, shown]);
 
-  useEffect(() => () => void (openingId.current = null), []);
+  const mountUnderDeck = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const clearMountUnderDeck = () => {
+    if (mountUnderDeck.current === null) return;
+    clearTimeout(mountUnderDeck.current);
+    mountUnderDeck.current = null;
+  };
+  useEffect(() => () => {
+    openingId.current = null;
+    clearMountUnderDeck();
+  }, []);
   const growthEnded = (token: number) => {
     const held = heldGrowth.current;
     if (!held || held.token !== token) return;
     heldGrowth.current = null;
+    clearMountUnderDeck();
     labTrace(`PAGELAB card growth ${token} ended without opening ${held.card}`);
+    if (growth.value !== null) return;
     clearCutCard();
     previewPageBar(null);
+    if (!redesigned && useBrowse.getState().opening === held.card) stopOpeningTab(held.card);
     const now = useDestination.getState();
-    if (now.prepared === held.card && now.arriving === null) dropPreparedDestination();
+    if (now.prepared === held.card && now.arriving === null) useDestination.setState({ prepared: null });
   };
   const endGrowth = (token: number) => {
     "worklet";
     const held = growth.value;
     if (!held || held.token !== token) return;
     growth.value = null;
+    if (held.destinationTurn !== 0 && destination.pending.value === held.destinationTurn) {
+      destination.id.value = "";
+      destination.pending.value = 0;
+    }
     cancelAnimation(scaleProgress);
     cancelAnimation(positionProgress);
     if (held.phone === deckTurn.phone.value) {
@@ -776,38 +792,58 @@ export const TabDeck = memo(function TabDeck() {
     labTrace(`PAGELAB card growth ${claimed.token} began for ${claimed.card}`);
     growthTimed.current = claimed.token;
     if (redesigned && growth.value?.token === claimed.token) prepareDestination(claimed.card);
+    else if (!redesigned && cutsAway && growth.value?.token === claimed.token) {
+      clearMountUnderDeck();
+      mountUnderDeck.current = setTimeout(() => {
+        mountUnderDeck.current = null;
+        if (heldGrowth.current?.token === claimed.token && growthCurrent(claimed.token) && useBrowse.getState().surface === "deck") beginOpeningTab(claimed.card, false, g.cardWidth);
+      }, PAGE_MOUNT_AFTER_GROWTH_MS);
+    }
     if (timed) return;
     beginInteraction("card open", INTERACTION_WINDOW_MS.cardOpen);
     markTiming("card tap", tappedAt);
     runOnUI(markNextUiFrame)("card motion");
   };
+  const landsAfterFrame = Platform.OS === "android";
   const growPosedCard = (card: number, cardId: string, lift: DeckCardLift, timed: boolean) => {
     "worklet";
     if (growth.value !== null || deckPhase.value !== DECK_PHASE.settled) return;
-    const claimed = { token: poseTurn.value + 1, card: cardId, phone: deckTurn.phone.value };
+    const claimed = { token: poseTurn.value + 1, card: cardId, phone: deckTurn.phone.value, destinationTurn: 0 };
     poseTurn.value = claimed.token;
     growth.value = claimed;
     runOnJS(cardGrowthBegan)(claimed, Date.now(), timed);
     deckPhase.value = DECK_PHASE.closing;
     expandedIndex.value = card;
+    const handOver = () => {
+      "worklet";
+      const held = growth.value;
+      if (!held || held.token !== claimed.token) return;
+      if (held.phone !== deckTurn.phone.value || deckPhase.value !== DECK_PHASE.closing) {
+        endGrowth(claimed.token);
+        return;
+      }
+      if (handsPageBar) {
+        liftDestination(cardId);
+        growth.value = { ...held, destinationTurn: destination.turn.value };
+      }
+      runOnJS(openPosedCard)(cardId, claimed.token, lift);
+    };
     if (reduceMotion || deckAwaitsEntrance()) {
       scaleProgress.value = 0;
       positionProgress.value = 0;
-      if (handsPageBar) liftDestination(cardId);
-      runOnJS(openPosedCard)(cardId, claimed.token, lift);
+      handOver();
       return;
     }
     const grown = (finished?: boolean) => {
       "worklet";
-      const held = growth.value;
-      if (!held || held.token !== claimed.token) return;
-      if (!finished || held.phone !== deckTurn.phone.value || deckPhase.value !== DECK_PHASE.closing) {
+      if (growth.value?.token !== claimed.token) return;
+      if (!finished) {
         endGrowth(claimed.token);
         return;
       }
       positionProgress.value = 0;
-      if (handsPageBar) liftDestination(cardId);
-      runOnJS(openPosedCard)(cardId, claimed.token, lift);
+      if (landsAfterFrame) requestAnimationFrame(handOver);
+      else handOver();
     };
     positionProgress.value = withSpring(0, { ...DECK_PULL_SPRING.grow, reduceMotion: ReduceMotion.Never });
     scaleProgress.value = withSpring(0, { ...DECK_PULL_SPRING.grow, reduceMotion: ReduceMotion.Never }, grown);
@@ -855,11 +891,12 @@ export const TabDeck = memo(function TabDeck() {
         return;
       }
       const turn = posedTurn ?? 0;
+      clearMountUnderDeck();
       if (cuts) noteCutCard(id, g.cardWidth);
       const held = cuts && redesigned ? takeDestinationAction(id) : null;
       settledOpen(id);
       if (cuts && (currentTabs().selectedId !== id || useBrowse.getState().surface !== "browsing")) unpose(turn);
-      else if (cuts && redesigned) arriveFromDeck(id, held);
+      else if (cuts && redesigned) arriveFromDeck(id, held, g.cardWidth);
       return;
     }
     setMenu(null);
