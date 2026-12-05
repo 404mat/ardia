@@ -1031,81 +1031,72 @@ mod restored_media_report_tests {
                 .map(|(_, frame, _)| frame)
                 .collect::<Vec<_>>()
         };
-        app.note_media_event(&message("restored-frame", "nowPlaying", report.to_string()));
-        assert_eq!(
+        let empty = EngineEvent::NowPlaying {
+            tab: native,
+            state: None,
+        };
+        let positive = EngineEvent::NowPlaying {
+            tab: native,
+            state: Some(report.clone()),
+        };
+        let row = || {
             app.bridge
                 .lock()
                 .media
                 .book
                 .session(&tab)
-                .map(|s| s.now.playback),
-            Some(Playback::Playing)
-        );
-        app.note_media_event(&EngineEvent::NowPlaying {
-            tab: native,
-            state: None,
-        });
-        assert!(app.bridge.lock().media.book.session(&tab).is_none());
+                .map(|s| s.now.playback)
+        };
+        app.note_media_event(&message("restored-frame", "nowPlaying", report.to_string()));
+        assert_eq!(row(), Some(Playback::Playing));
+        app.note_media_event(&empty);
+        assert_eq!(row(), None);
         assert_eq!(requests(), ["restored-frame"]);
-        app.note_media_event(&EngineEvent::NowPlaying {
-            tab: native,
-            state: None,
-        });
+        app.note_media_event(&empty);
+        assert_eq!(row(), None);
         assert_eq!(requests(), ["restored-frame"]);
         app.note_media_event(&message("restored-frame", "nowPlaying", report.to_string()));
-        assert_eq!(
-            app.bridge
-                .lock()
-                .media
-                .book
-                .session(&tab)
-                .map(|s| s.now.playback),
-            Some(Playback::Playing)
-        );
-        app.note_media_event(&EngineEvent::NowPlaying {
-            tab: native,
-            state: None,
-        });
+        assert_eq!(row(), Some(Playback::Playing));
+        app.note_media_event(&empty);
+        assert_eq!(row(), Some(Playback::Playing));
         assert_eq!(requests(), ["restored-frame"]);
-        assert!(app.bridge.lock().media.book.session(&tab).is_none());
+        app.note_media_event(&positive);
+        app.note_media_event(&empty);
+        assert_eq!(row(), None);
+        assert_eq!(requests(), ["restored-frame", "restored-frame"]);
+        app.note_media_event(&message("restored-frame", "nowPlaying", report.to_string()));
         app.note_media_event(&message("restored-frame", "nowPlaying", "null".into()));
-        app.note_media_event(&EngineEvent::NowPlaying {
-            tab: native,
-            state: None,
-        });
-        assert_eq!(requests(), ["restored-frame"]);
-        assert!(app.bridge.lock().media.book.session(&tab).is_none());
+        app.note_media_event(&empty);
+        assert_eq!(requests(), ["restored-frame", "restored-frame"]);
+        assert_eq!(row(), None);
         app.note_media_event(&message("new-document", "hello", "{}".into()));
-        app.note_media_event(&EngineEvent::NowPlaying {
-            tab: native,
-            state: None,
-        });
-        assert_eq!(requests(), ["restored-frame"]);
-        assert!(app.bridge.lock().media.book.session(&tab).is_none());
+        app.note_media_event(&empty);
+        assert_eq!(requests(), ["restored-frame", "restored-frame"]);
+        assert_eq!(row(), None);
         app.note_media_event(&message("new-document", "nowPlaying", report.to_string()));
-        app.note_media_event(&EngineEvent::NowPlaying {
-            tab: native,
-            state: None,
-        });
-        assert_eq!(requests(), ["restored-frame", "new-document"]);
+        app.note_media_event(&empty);
+        assert_eq!(row(), Some(Playback::Playing));
+        assert_eq!(requests(), ["restored-frame", "restored-frame"]);
+        app.note_media_event(&positive);
+        app.note_media_event(&empty);
+        assert_eq!(
+            requests(),
+            ["restored-frame", "restored-frame", "new-document"]
+        );
+        assert_eq!(row(), None);
         app.note_media_event(&message("new-document", "nowPlaying", report.to_string()));
         app.clear_page_media(&tab);
-        app.note_media_event(&EngineEvent::NowPlaying {
-            tab: native,
-            state: None,
-        });
-        assert_eq!(requests(), ["restored-frame", "new-document"]);
-        assert!(app.bridge.lock().media.book.session(&tab).is_none());
+        app.note_media_event(&empty);
+        assert_eq!(
+            requests(),
+            ["restored-frame", "restored-frame", "new-document"]
+        );
+        assert_eq!(row(), None);
         app.note_media_event(&message("detached-frame", "nowPlaying", report.to_string()));
+        app.note_media_event(&positive);
         engine.remove_tab_losing_its_events(native);
-        app.note_media_event(&EngineEvent::NowPlaying {
-            tab: native,
-            state: None,
-        });
-        app.note_media_event(&EngineEvent::NowPlaying {
-            tab: native,
-            state: None,
-        });
-        assert!(app.bridge.lock().media.book.session(&tab).is_none());
+        app.note_media_event(&empty);
+        app.note_media_event(&empty);
+        assert_eq!(row(), None);
     }
 }
