@@ -38,26 +38,30 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
   history and site settings carry over with nothing copied, and the web UI can still open the folder. `ardia-launch`
   passes that folder as `--user-data-dir`, and the app reaches the same answer (`cli::kept_engine_dir_for`), since the
   app refuses an engine folder it doesn't expect; both compare folders the way `readlink -m` does
-  (`cli::resolved_folder`, component by component, following links as they resolve), so a missing `ardia-gpui`
-  behind a linked parent matches on both sides. A `--user-data-dir`
-  naming that same folder (a relaunch carries it) keeps it; one naming any other folder turns the rule off on both
-  sides. Launches the engine doesn't host the GPUI app in (`--headless`, `--type`, `--ardia-shell=webui`, and the
-  headless-only `--dump-dom`, `--print-to-pdf`, `--screenshot`, each matched after trimming ASCII whitespace as
-  Chromium does) never get it, so headless keeps Chromium's throwaway profile. Without that profile, Chromium lives in `ardia-gpui/Chromium`.
+  (`cli::resolved_folder`, component by component, following links as they resolve), so a missing `ardia-gpui` behind
+  a linked parent matches on both sides. A `--user-data-dir` naming that same folder (a relaunch carries it) keeps it;
+  one naming any other folder turns the rule off on both sides. Launches the engine doesn't host the GPUI app in
+  (`--headless`, `--type`, `--ardia-shell=webui`, and the headless-only `--dump-dom`, `--print-to-pdf`,
+  `--screenshot`, each matched after trimming ASCII whitespace as Chromium does) never get it, so headless keeps
+  Chromium's throwaway profile. Without that profile, Chromium lives in `ardia-gpui/Chromium`.
 - **The documents are imported once** (`crates/ardia-app/src/webui_import.rs`), before the store opens.
   - Only listed document names are read (`importable`): the session, the shared documents the GPUI app reads and
-    `pins-backup-<ms>[-<n>].json`, never `ardia.lock`, the marker, the journal or `Backups`. The data folder is
-    opened once with `O_NOFOLLOW` (`DataFolder::open`); its real path comes from that descriptor and must not overlap
+    `pins-backup-<ms>[-<n>].json`, never `ardia.lock`, the marker, the journal or `Backups`. The data folder is opened
+    once with `O_NOFOLLOW` (`DataFolder::open`); its real path comes from that descriptor and must not overlap
     `~/.config/ardia`, itself opened the same way, checked before the instance lock is claimed or any journal
-    replayed. The lock is opened with `openat` on that descriptor, and recovery and the import work only through
-    the pinned descriptors; every folder below is opened with `openat` and nothing is opened through a link.
+    replayed, both by path and by device and inode up each folder's chain of parents, so a bind mount that makes one
+    folder appear inside the other is refused too. The lock is opened with `openat` on that descriptor, and recovery
+    and the import work only through the pinned descriptors; every folder below is opened with `openat` and nothing is
+    opened through a link.
   - The files are copied into a staging folder in `ardia-gpui`, `linux-session.json` becoming `session.json` (same
     schema; a session without `version` is stamped 9, as the web UI read it). Its bytes, read through the staging
     descriptor, must pass the loader's own primary-session check (`usable_session`), or nothing moves.
   - `linux-webui-import.journal` is written atomically before the first rename. Files the GPUI app already had
     under those names (a 0.2.50-nightly.5 start, which opened onboarding) move to
     `Backups/before-linux-webui-import-<ms>/`, the staged files move in, `linux-webui-imported.json` records it, and
-    the journal goes. The web UI's folder is only read.
+    the journal goes. The web UI's folder is only read. When the GPUI app already has a telemetry choice
+    (`telemetry.json`), none of the earlier app's telemetry documents (the choice, its queue, its daily state) is
+    carried over, so a choice made in the new app, an opt-out included, always stands.
   - A failure rolls back from the journal at once. A crash leaves the journal, which the next start replays before
     it opens the store: rolled back exactly, or finished if the marker is already in place. If that fails, or the
     journal names anything its own stamp and the allowlist don't account for (`journal_problem`), the start stops
@@ -76,7 +80,9 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     held file that can't be read stops replay with the journal kept, so a later start checks it; anything else (a
     folder, a changed file) goes back to its name. Before such a file goes back, the journal is rewritten to list it
     as kept, so however often replay is interrupted that name and the original set aside for it are left alone. A
-    checking folder only ever returns files to the staging folder. Files staged by a failed import are removed only
+    checking folder only ever returns files to the staging folder; where one can't be made (a full disk), each
+    staged file is checked and removed in place instead, and when staged files can't be cleared after the journal
+    was written, the journal stays so the next start clears them. Files staged by a failed import are removed only
     if they are still the files it created, by device, inode and the SHA-256 of what it wrote. Recovery opens the
     staging folder once and hands that descriptor to rollback and commit. A folder (a holding or checking folder,
     the staging folder, the set-aside folder or a `Backups` folder the import made) is removed by moving it

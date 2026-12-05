@@ -2070,3 +2070,93 @@ fn a_versionless_session_rejected_after_stamping_leaves_no_staged_copy() {
     assert!(matches!(result, Err(Failure::Untouched(_))), "{result:?}");
     assert_eq!(snapshot(data.path()), before);
 }
+
+#[test]
+fn a_telemetry_choice_the_new_app_already_has_is_never_replaced_by_the_earlier_one() {
+    let current = session(Some(11));
+    let engine = webui_profile(&[
+        (WEBUI_SESSION, &current),
+        ("telemetry.json", r#"{"version":2,"sharing":true}"#),
+        ("telemetry-queue.json", "events the earlier app queued"),
+        ("telemetry-daily.json", "the earlier app's daily state"),
+        ("onboarding.json", r#"{"done":true}"#),
+    ]);
+    let data = fresh_nightly_start();
+    std::fs::write(
+        data.path().join("telemetry.json"),
+        r#"{"version":2,"sharing":false}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        data.path().join("telemetry-queue.json"),
+        "the new app's queue",
+    )
+    .unwrap();
+    assert!(matches!(
+        import(engine.path(), data.path(), 134).unwrap(),
+        Imported::Done { .. }
+    ));
+    assert_eq!(
+        read(data.path(), "telemetry.json"),
+        r#"{"version":2,"sharing":false}"#
+    );
+    assert_eq!(
+        read(data.path(), "telemetry-queue.json"),
+        "the new app's queue"
+    );
+    assert!(!data.path().join("telemetry-daily.json").exists());
+    let aside = set_aside(data.path(), 134);
+    assert!(!aside.join("telemetry.json").exists());
+    assert!(!aside.join("telemetry-queue.json").exists());
+    assert_eq!(read(data.path(), SESSION), current);
+}
+
+#[test]
+fn staged_files_that_cant_be_cleared_keep_the_journal_for_the_next_start() {
+    use std::os::unix::fs::PermissionsExt;
+    if unsafe { libc::geteuid() } == 0 {
+        return;
+    }
+    let (engine, _) = three_documents();
+    let data = fresh_nightly_start();
+    let staging = data.path().join(format!("{STAGING_PREFIX}135"));
+    let _readable_again = ReadableAgain(Some(staging.clone()));
+    let locking = |step: usize| -> std::io::Result<()> {
+        if step == imp::JOURNAL_WRITTEN {
+            std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o500))?;
+            return Err(std::io::Error::other("syncing the journal failed"));
+        }
+        Ok(())
+    };
+    let result = imp::import_with(engine.path(), data.path(), 135, &locking);
+    assert!(
+        matches!(result, Err(Failure::Stranded { .. })),
+        "{result:?}"
+    );
+    assert!(data.path().join(JOURNAL_FILE).is_file());
+    assert!(staging.join(SESSION).exists());
+    std::fs::set_permissions(&staging, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    assert!(!staging.exists());
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+    assert_eq!(read(data.path(), SESSION), "fresh session");
+}
+
+#[test]
+fn folders_that_are_one_folder_by_identity_count_as_overlapping() {
+    let root = tempfile::tempdir().unwrap();
+    let engine = root.path().join("engine");
+    let documents = documents_of(&engine);
+    std::fs::create_dir_all(&documents).unwrap();
+    let elsewhere = root.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let alias = root.path().join("alias");
+    std::os::unix::fs::symlink(&documents, &alias).unwrap();
+    let parent_alias = root.path().join("parent-alias");
+    std::os::unix::fs::symlink(&engine, &parent_alias).unwrap();
+    assert!(imp::same_folder_chain(&alias, &documents));
+    assert!(imp::same_folder_chain(&documents, &parent_alias));
+    assert!(!imp::same_folder_chain(&engine, &elsewhere));
+    assert!(imp::overlap(&engine, &alias).is_some());
+    assert!(imp::overlap(&engine, &elsewhere).is_none());
+}

@@ -38,6 +38,12 @@ pub const DOCUMENTS: &[&str] = &[
     "automation-approvals.json",
 ];
 pub const MAX_FILES: usize = 512;
+pub const TELEMETRY_CONSENT: &str = "telemetry.json";
+pub const TELEMETRY_DOCUMENTS: &[&str] = &[
+    TELEMETRY_CONSENT,
+    "telemetry-queue.json",
+    "telemetry-daily.json",
+];
 pub const MAX_FILE: u64 = 64 * 1024 * 1024;
 pub const MAX_TOTAL: u64 = 512 * 1024 * 1024;
 pub const IMPORTS: &str = "linux_webui_imports";
@@ -1094,6 +1100,7 @@ mod imp {
         }
         let mut checking: Option<(String, Dir)> = None;
         let mut checking_kept = false;
+        let mut in_place = false;
         let names = staging
             .names()
             .map_err(|problem| failed("listing", problem))?;
@@ -1110,13 +1117,20 @@ mod imp {
                 left = true;
                 continue;
             }
-            if checking.is_none() {
-                checking = Some(
-                    private_dir(staging, CHECKING_PREFIX)
-                        .map_err(|problem| failed("making a checking folder", problem))?,
-                );
+            if checking.is_none() && !in_place {
+                match private_dir(staging, CHECKING_PREFIX) {
+                    Ok(made) => checking = Some(made),
+                    Err(_) => in_place = true,
+                }
             }
             let Some((_, private)) = &checking else {
+                if verified(staging, &name) {
+                    staging
+                        .remove_file(&name)
+                        .map_err(|problem| failed(&format!("removing {name}"), problem))?;
+                } else {
+                    left = true;
+                }
                 continue;
             };
             match staging.rename_new(&name, private, &name) {
@@ -1909,8 +1923,31 @@ mod imp {
         }
     }
 
+    fn ancestor_identities(path: &Path) -> Vec<(u64, u64)> {
+        use std::os::unix::fs::MetadataExt;
+        path.ancestors()
+            .filter_map(|folder| std::fs::metadata(folder).ok())
+            .map(|metadata| (metadata.dev(), metadata.ino()))
+            .collect()
+    }
+
+    pub fn same_folder_chain(one: &Path, other: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let identity = |path: &Path| {
+            std::fs::metadata(path)
+                .ok()
+                .map(|metadata| (metadata.dev(), metadata.ino()))
+        };
+        let inside = |path: &Path, folder: &Path| {
+            identity(folder).is_some_and(|folder| ancestor_identities(path).contains(&folder))
+        };
+        inside(one, other) || inside(other, one)
+    }
+
     pub fn overlap(engine: &Path, data: &Path) -> Option<std::io::Error> {
-        (engine.starts_with(data) || data.starts_with(engine)).then(|| {
+        let documents = documents_of(engine);
+        let aliased = same_folder_chain(engine, data) || same_folder_chain(&documents, data);
+        (aliased || engine.starts_with(data) || data.starts_with(engine)).then(|| {
             invalid(format!(
                 "{} and {} overlap, so neither can be carried into the other",
                 engine.display(),
@@ -1966,7 +2003,10 @@ mod imp {
         if source.kind(WEBUI_SESSION).map_err(untouched)? != Some(Kind::File) {
             return Ok(Imported::NothingToImport);
         }
-        let names = listing(&source).map_err(untouched)?;
+        let mut names = listing(&source).map_err(untouched)?;
+        if data.kind(TELEMETRY_CONSENT).map_err(untouched)?.is_some() {
+            names.retain(|name| !TELEMETRY_DOCUMENTS.contains(&name.as_str()));
+        }
         if !exclusive_moves_work(data).map_err(untouched)? {
             return Err(Failure::Untouched(invalid(
                 "this filesystem can't move a file without risking replacing one already at its name, so nothing is carried over"
@@ -2064,7 +2104,7 @@ mod imp {
             data.sync()
         })();
         if let Err(problem) = journaled {
-            let _ = clear_staging(
+            let swept = clear_staging(
                 data,
                 &staging_name,
                 &staging,
@@ -2072,6 +2112,16 @@ mod imp {
                 |dir, name| made_here(dir, name, &made),
                 &mut unnoted,
             );
+            if let Err(undo) = swept
+                && data.kind(JOURNAL_FILE).ok().flatten().is_some()
+            {
+                return Err(Failure::Stranded {
+                    problem,
+                    undo: format!(
+                        "the staged files couldn't be cleared ({undo}), so the journal stays and the next start clears them"
+                    ),
+                });
+            }
             let cleared = hook(JOURNAL_CLEARED)
                 .and_then(|()| quietly(data.remove_file(JOURNAL_FILE)))
                 .and_then(|()| data.sync());
