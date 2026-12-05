@@ -327,6 +327,10 @@ extern "C" __attribute__((visibility("default"))) int ArdiaCoreMain(
   return ardiacore::VideoUpscalingState();
 }
 
++ (void)setPictureInPictureClosePausesVideo:(BOOL)pauses {
+  g_ardia_pip_close_pauses_video = pauses;
+}
+
 + (void)setAutoPictureInPicture:(BOOL)enabled {
   g_ardia_auto_picture_in_picture_off = !enabled;
   for (Profile* profile : g_browser_process->profile_manager()->GetLoadedProfiles()) {

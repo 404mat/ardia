@@ -809,6 +809,18 @@ pub const PHRASES: &[(&str, &[&str])] = &[
         &["pip", "video", "floating", "mini player"],
     ),
     (
+        "tabs.pipClosePausesVideo",
+        &[
+            "pip",
+            "close button",
+            "x button",
+            "pause",
+            "keeps playing",
+            "mini player",
+            "arc",
+        ],
+    ),
+    (
         "tabs.playingNowAcrossProfiles",
         &[
             "playing now",
@@ -1710,6 +1722,19 @@ pub const PHRASES: &[(&str, &[&str])] = &[
     (
         "shortcuts.optShiftClickOpensInGroup",
         &["option shift click", "split"],
+    ),
+    (
+        "shortcuts.mouseGestures",
+        &[
+            "mouse gesture",
+            "gestures",
+            "right click drag",
+            "right drag",
+            "draw",
+            "edge",
+            "vivaldi",
+            "opera",
+        ],
     ),
     ("advanced.showFullUrl", &["address", "url", "https"]),
     (
