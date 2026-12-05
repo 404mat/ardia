@@ -480,6 +480,7 @@ mod imp {
     pub const JOURNAL_CLEARED: usize = usize::MAX;
     pub const ROLLBACK_TAKING: usize = usize::MAX - 1;
     pub const ASIDE_MADE: usize = usize::MAX - 2;
+    pub const ASIDE_RETIRED: usize = usize::MAX - 3;
     pub const HOLDING_PREFIX: &str = ".holding-";
     pub const CHECKING_PREFIX: &str = ".checking-";
     const RETIRING_PREFIX: &str = ".retiring-";
@@ -791,11 +792,16 @@ mod imp {
         }
     }
 
-    type Note<'a> = &'a mut dyn FnMut(Option<(String, (u64, u64))>) -> std::io::Result<()>;
-    type Notes<'a> =
-        &'a mut dyn FnMut(Within, &str, Option<(String, (u64, u64))>) -> std::io::Result<()>;
+    pub enum Noted {
+        Started(String, (u64, u64)),
+        Removed,
+        Restored,
+    }
 
-    fn unnoted(_: Within, _: &str, _: Option<(String, (u64, u64))>) -> std::io::Result<()> {
+    type Note<'a> = &'a mut dyn FnMut(Noted) -> std::io::Result<()>;
+    type Notes<'a> = &'a mut dyn FnMut(Within, &str, Noted) -> std::io::Result<()>;
+
+    fn unnoted(_: Within, _: &str, _: Noted) -> std::io::Result<()> {
         Ok(())
     }
 
@@ -814,14 +820,14 @@ mod imp {
         }
         let identity = opened.identity()?;
         let holder_name = fresh_name(RETIRING_PREFIX);
-        note(Some((holder_name.clone(), identity)))?;
+        note(Noted::Started(holder_name.clone(), identity))?;
         parent.mkdir(&holder_name)?;
         let holder = parent.child(&holder_name)?;
-        match move_into_fresh(parent, name, &holder) {
-            Err(problem) if not_found(&problem) => {}
+        let removed = match move_into_fresh(parent, name, &holder) {
+            Err(problem) if not_found(&problem) => true,
             Err(problem) => {
                 quietly(parent.remove_dir(&holder_name))?;
-                note(None)?;
+                note(Noted::Restored)?;
                 return Err(problem);
             }
             Ok(()) => {
@@ -830,15 +836,23 @@ mod imp {
                         .child(name)
                         .and_then(|moved| moved.is_empty())
                         .unwrap_or(false);
-                if !(ours && holder.remove_dir(name).is_ok()) {
+                if ours && holder.remove_dir(name).is_ok() {
+                    true
+                } else {
                     holder.rename_new(name, parent, name)?;
+                    false
                 }
             }
-        }
+        };
         if holder.is_empty()? {
             quietly(parent.remove_dir(&holder_name))?;
         }
-        note(None)
+        parent.sync()?;
+        note(if removed {
+            Noted::Removed
+        } else {
+            Noted::Restored
+        })
     }
 
     fn record_retiring(
@@ -846,97 +860,121 @@ mod imp {
         journal: &mut Journal,
         within: Within,
         name: &str,
-        held: Option<(String, (u64, u64))>,
+        noted: Noted,
     ) -> std::io::Result<()> {
-        journal.retiring = held.map(|(holder, identity)| Retiring {
-            within,
-            holder,
-            name: name.to_owned(),
-            identity,
-        });
+        match noted {
+            Noted::Started(holder, identity) => {
+                if journal.retiring.is_some() {
+                    return Err(std::io::Error::other(
+                        "a folder removal is already recorded and unfinished, so no other one starts",
+                    ));
+                }
+                journal.retiring = Some(Retiring {
+                    within,
+                    holder,
+                    name: name.to_owned(),
+                    identity,
+                });
+            }
+            Noted::Removed => {
+                journal.retiring = None;
+                forget_removed(journal, within, name);
+            }
+            Noted::Restored => journal.retiring = None,
+        }
         rewrite_journal(data, journal)
     }
 
-    fn forget_removed_folders(data: &Dir, journal: &mut Journal) -> Result<(), String> {
-        let looked = |problem: std::io::Error| {
-            format!("looking for {}: {problem}", crate::adopt::BACKUPS_DIR)
-        };
-        let backups = data.kind(crate::adopt::BACKUPS_DIR).map_err(looked)?;
-        let mut changed = false;
-        if journal.backups_made && backups.is_none() {
+    fn forget_removed(journal: &mut Journal, within: Within, name: &str) {
+        if within == Within::Backups && journal.aside.as_deref() == Some(name) {
+            journal.aside_identity = None;
+        }
+        if within == Within::Data && name == crate::adopt::BACKUPS_DIR {
             journal.backups_made = false;
             journal.backups_identity = None;
-            changed = true;
         }
-        if let (Some(_), Some(aside_name)) = (journal.aside_identity, journal.aside.clone()) {
-            let gone = match backups {
-                None => true,
-                Some(_) => present(data, crate::adopt::BACKUPS_DIR)?
-                    .map(|folder| folder.kind(&aside_name).map(|kind| kind.is_none()))
-                    .transpose()
-                    .map_err(looked)?
-                    .unwrap_or(true),
-            };
-            if gone && journal.retiring.is_none() {
-                journal.aside_identity = None;
-                changed = true;
-            }
-        }
-        if changed {
-            rewrite_journal(data, journal)
-                .map_err(|problem| format!("rewriting {JOURNAL_FILE}: {problem}"))?;
-        }
-        Ok(())
     }
 
     fn finish_recorded_retirement(
         data: &Dir,
         journal: &mut Journal,
         staging: Option<&Dir>,
+        committed: bool,
     ) -> Result<(), String> {
         let Some(recorded) = journal.retiring.clone() else {
             return Ok(());
         };
-        let backups;
-        let parent = match recorded.within {
-            Within::Data => Some(data),
-            Within::Backups => {
-                backups = present(data, crate::adopt::BACKUPS_DIR)?;
-                backups.as_ref()
-            }
-            Within::Staging => staging,
+        let name = recorded.name.as_str();
+        let failed = |problem: std::io::Error| {
+            format!(
+                "{name} was being removed and can't be settled from {} ({problem}), so the journal stays",
+                recorded.holder
+            )
         };
-        if let Some(parent) = parent
-            && let Some(holder) = present(parent, &recorded.holder)?
-        {
-            let name = &recorded.name;
-            let failed = |problem: std::io::Error| {
-                format!(
-                    "{name} was being removed and can't go back from {} ({problem}), so the journal stays",
-                    recorded.holder
-                )
-            };
-            match holder.kind(name).map_err(failed)? {
-                None => {}
-                Some(Kind::Dir) => {
-                    let moved = holder.child(name).map_err(failed)?;
-                    let ours = moved.identity().ok() == Some(recorded.identity)
-                        && moved.is_empty().map_err(failed)?;
-                    drop(moved);
-                    if !(ours && holder.remove_dir(name).is_ok()) {
-                        holder.rename_new(name, parent, name).map_err(failed)?;
+        let removed = match recorded.within {
+            Within::Backups if committed => false,
+            Within::Backups => {
+                let backups = present(data, crate::adopt::BACKUPS_DIR)?.ok_or_else(|| {
+                    format!(
+                        "{} is gone while {name} was being removed from it, so the journal stays",
+                        crate::adopt::BACKUPS_DIR
+                    )
+                })?;
+                settle_removal(&backups, &recorded).map_err(failed)?
+            }
+            Within::Data => settle_removal(data, &recorded).map_err(failed)?,
+            Within::Staging => match staging {
+                Some(staging) => settle_removal(staging, &recorded).map_err(failed)?,
+                None => true,
+            },
+        };
+        record_retiring(
+            data,
+            journal,
+            recorded.within,
+            name,
+            if removed {
+                Noted::Removed
+            } else {
+                Noted::Restored
+            },
+        )
+        .map_err(|problem| format!("rewriting {JOURNAL_FILE}: {problem}"))
+    }
+
+    fn settle_removal(parent: &Dir, recorded: &Retiring) -> std::io::Result<bool> {
+        let name = recorded.name.as_str();
+        let removed = match parent.child(&recorded.holder) {
+            Err(problem) if not_found(&problem) => parent.kind(name)?.is_none(),
+            Err(problem) => return Err(problem),
+            Ok(holder) => {
+                let removed = match holder.kind(name)? {
+                    None => parent.kind(name)?.is_none(),
+                    Some(Kind::Dir) => {
+                        let moved = holder.child(name)?;
+                        let ours =
+                            moved.identity().ok() == Some(recorded.identity) && moved.is_empty()?;
+                        drop(moved);
+                        if ours && holder.remove_dir(name).is_ok() {
+                            true
+                        } else {
+                            holder.rename_new(name, parent, name)?;
+                            false
+                        }
                     }
+                    Some(_) => {
+                        holder.rename_new(name, parent, name)?;
+                        false
+                    }
+                };
+                if holder.is_empty()? {
+                    quietly(parent.remove_dir(&recorded.holder))?;
                 }
-                Some(_) => holder.rename_new(name, parent, name).map_err(failed)?,
+                removed
             }
-            if holder.is_empty().map_err(failed)? {
-                quietly(parent.remove_dir(&recorded.holder)).map_err(failed)?;
-            }
-        }
-        journal.retiring = None;
-        rewrite_journal(data, journal)
-            .map_err(|problem| format!("rewriting {JOURNAL_FILE}: {problem}"))?;
-        forget_removed_folders(data, journal)
+        };
+        parent.sync()?;
+        Ok(removed)
     }
 
     fn imported(dir: &Dir, name: &str, journal: &Journal) -> std::io::Result<bool> {
@@ -1228,7 +1266,7 @@ mod imp {
         hook: Hook<'_>,
     ) -> Result<(), String> {
         let mut journal = journal.clone();
-        finish_recorded_retirement(data, &mut journal, staging.as_ref())?;
+        finish_recorded_retirement(data, &mut journal, staging.as_ref(), false)?;
         let backups = present(data, crate::adopt::BACKUPS_DIR)?;
         let aside = match journal.aside_identity {
             None => None,
@@ -1318,18 +1356,15 @@ mod imp {
             })?);
         }
         let mut problems = Vec::new();
-        let mut step = |what: String, done: std::io::Result<()>| {
-            if let Err(problem) = quietly(done) {
-                problems.push(format!("{what}: {problem}"));
-            }
-        };
         if marker_stamp(data) == Some(journal.stamp) {
             step(
+                &mut problems,
                 format!("removing {MARKER_FILE}"),
                 data.remove_file(MARKER_FILE),
             );
         }
         step(
+            &mut problems,
             "removing the marker's staging file".into(),
             data.remove_file(&format!("{STAGING_PREFIX}marker")),
         );
@@ -1341,15 +1376,24 @@ mod imp {
                 && ours.contains(name)
             {
                 step(
+                    &mut problems,
                     format!("checking before taking {name} out"),
                     hook(ROLLBACK_TAKING),
                 );
                 match data.rename_new(name, private, name) {
                     Err(problem) if not_found(&problem) => {}
-                    Err(problem) => step(format!("taking {name} back out"), Err(problem)),
+                    Err(problem) => step(
+                        &mut problems,
+                        format!("taking {name} back out"),
+                        Err(problem),
+                    ),
                     Ok(()) => match imported(private, name, &journal) {
                         Ok(true) => {
-                            step(format!("dropping {name}"), private.remove_file(name));
+                            step(
+                                &mut problems,
+                                format!("dropping {name}"),
+                                private.remove_file(name),
+                            );
                         }
                         Err(unreadable) => {
                             let put_back = private.rename_new(name, data, name);
@@ -1385,7 +1429,7 @@ mod imp {
             {
                 let put_back = aside.rename_new(name, data, name);
                 restore_failed |= put_back.is_err();
-                step(format!("putting {name} back"), put_back);
+                step(&mut problems, format!("putting {name} back"), put_back);
             }
         }
         if let (Some((holding_name, private)), Some(staging)) = (&holding, &staging)
@@ -1394,29 +1438,40 @@ mod imp {
             let retired = retire_dir_noted(staging, holding_name, private, &mut |noted| {
                 record_retiring(data, &mut journal, Within::Staging, holding_name, noted)
             });
-            step(format!("removing {holding_name}"), retired);
+            step(&mut problems, format!("removing {holding_name}"), retired);
         }
         if let Some(aside) = &aside {
-            step("syncing the folder set aside".into(), aside.sync());
+            step(
+                &mut problems,
+                "syncing the folder set aside".into(),
+                aside.sync(),
+            );
         }
         let aside_kept = settled
             .iter()
             .chain(&journal.kept)
             .any(|name| journal.in_the_way.contains(name));
-        if !aside_kept && !restore_failed {
+        if !aside_kept && !restore_failed && problems.is_empty() && held_back.is_empty() {
             if let (Some(backups), Some(aside_name), Some(aside)) =
                 (&backups, journal.aside.clone(), &aside)
             {
                 let retired = retire_dir_noted(backups, &aside_name, aside, &mut |noted| {
-                    record_retiring(data, &mut journal, Within::Backups, &aside_name, noted)
+                    let removed = matches!(noted, Noted::Removed);
+                    record_retiring(data, &mut journal, Within::Backups, &aside_name, noted)?;
+                    if removed {
+                        hook(ASIDE_RETIRED)?;
+                    }
+                    Ok(())
                 });
-                step(format!("removing {aside_name}"), retired);
+                step(&mut problems, format!("removing {aside_name}"), retired);
                 step(
+                    &mut problems,
                     format!("syncing {}", crate::adopt::BACKUPS_DIR),
                     backups.sync(),
                 );
             }
-            if journal.backups_made
+            if problems.is_empty()
+                && journal.backups_made
                 && let Some(backups) = &backups
                 && backups.identity().ok() == journal.backups_identity
             {
@@ -1430,10 +1485,11 @@ mod imp {
                             noted,
                         )
                     });
-                step(format!("removing {}", crate::adopt::BACKUPS_DIR), retired);
-            }
-            if let Err(problem) = forget_removed_folders(data, &mut journal) {
-                problems.push(problem);
+                step(
+                    &mut problems,
+                    format!("removing {}", crate::adopt::BACKUPS_DIR),
+                    retired,
+                );
             }
         }
         problems.extend(held_back);
@@ -1453,9 +1509,16 @@ mod imp {
             .map_err(|problem| format!("removing {JOURNAL_FILE}: {problem}"))
     }
 
+    fn step(problems: &mut Vec<String>, what: String, done: std::io::Result<()>) {
+        if let Err(problem) = quietly(done) {
+            problems.push(format!("{what}: {problem}"));
+        }
+    }
+
     fn commit(data: &Dir, journal: &Journal, staging: Option<&Dir>) -> std::io::Result<()> {
         let mut journal = journal.clone();
-        finish_recorded_retirement(data, &mut journal, staging).map_err(std::io::Error::other)?;
+        finish_recorded_retirement(data, &mut journal, staging, true)
+            .map_err(std::io::Error::other)?;
         clear_transaction_staging(data, &mut journal, staging).map_err(std::io::Error::other)?;
         data.sync()?;
         data.remove_file(JOURNAL_FILE)?;
@@ -1629,6 +1692,8 @@ mod imp {
                 Ok(()) => {
                     let made = data.child(crate::adopt::BACKUPS_DIR)?;
                     if made.is_empty()? && made.owned_by_us()? {
+                        made.sync()?;
+                        data.sync()?;
                         journal.backups_made = true;
                         journal.backups_identity = Some(made.identity()?);
                         rewrite_journal(data, journal)?;
@@ -1647,6 +1712,9 @@ mod imp {
                     "{aside_name} isn't the empty folder the import just made, so nothing is set aside into it"
                 )));
             }
+            aside.sync()?;
+            backups.sync()?;
+            data.sync()?;
             journal.aside_identity = Some(aside.identity()?);
             rewrite_journal(data, journal)?;
             for name in &journal.in_the_way {
@@ -1772,6 +1840,7 @@ mod imp {
         let staging = data
             .mkdir(&staging_name)
             .and_then(|()| data.child(&staging_name))
+            .and_then(|staging| data.sync().map(|()| staging))
             .map_err(untouched)?;
         let mut made = Made::new();
         let staged = (|| {

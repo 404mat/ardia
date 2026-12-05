@@ -1670,6 +1670,105 @@ fn a_journaled_removal_that_cant_put_a_folder_back_keeps_the_journal() {
     ));
     assert!(data.path().join(JOURNAL_FILE).is_file());
     assert_eq!(read(&holder.join(&staging_name), "inside"), "someone's");
+    assert_eq!(
+        journal_field(data.path(), "retiring")["holder"],
+        ".retiring-crashed"
+    );
+}
+
+fn journal_field(data: &Path, field: &str) -> serde_json::Value {
+    let journal: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(data.join(JOURNAL_FILE)).unwrap()).unwrap();
+    journal[field].clone()
+}
+
+#[test]
+fn a_set_aside_folder_removal_cut_short_by_a_crash_finishes_on_the_next_start() {
+    let (_engine, data) = crashed_before_the_marker(122);
+    let crashing = |step: usize| -> std::io::Result<()> {
+        if step == imp::ASIDE_RETIRED {
+            panic!("the machine lost power right after the set-aside folder went");
+        }
+        Ok(())
+    };
+    let (dir, _) = imp::open_folder(data.path()).unwrap();
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        imp::recover_with(&dir, &crashing)
+    }));
+    assert!(crashed.is_err());
+    assert!(data.path().join(JOURNAL_FILE).is_file());
+    assert!(journal_field(data.path(), "retiring").is_null());
+    assert!(journal_field(data.path(), "asideIdentity").is_null());
+    assert!(!set_aside(data.path(), 122).exists());
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    assert_eq!(read(data.path(), SESSION), "fresh session");
+    assert_eq!(read(data.path(), "onboarding.json"), "fresh onboarding");
+    assert!(!data.path().join("sync-state.nns").exists());
+    assert!(!data.path().join(crate::adopt::BACKUPS_DIR).exists());
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
+fn an_unrelated_recorded_removal_never_forgets_a_missing_set_aside_folder() {
+    let (_engine, data) = crashed_before_the_marker(123);
+    let aside = set_aside(data.path(), 123);
+    let moved = data
+        .path()
+        .join(crate::adopt::BACKUPS_DIR)
+        .join("moved-away");
+    std::fs::rename(&aside, &moved).unwrap();
+    add_to_journal(
+        data.path(),
+        "retiring",
+        serde_json::json!({
+            "within": "staging",
+            "holder": ".retiring-gone",
+            "name": ".holding-gone",
+            "identity": [1, 2],
+        }),
+    );
+    assert!(matches!(
+        recover_in(data.path()),
+        Err(Failure::Stranded { .. })
+    ));
+    assert!(!journal_field(data.path(), "asideIdentity").is_null());
+    assert_eq!(read(&moved, SESSION), "fresh session");
+}
+
+#[test]
+fn a_committed_import_finishes_a_recorded_staging_removal_without_opening_backups() {
+    let (engine, current) = three_documents();
+    let data = fresh_nightly_start();
+    let crashing = |step: usize| -> std::io::Result<()> {
+        if step == AFTER_MARKER {
+            panic!("the machine lost power after the marker");
+        }
+        Ok(())
+    };
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        imp::import_with(engine.path(), data.path(), 124, &crashing)
+    }));
+    assert!(crashed.is_err());
+    add_to_journal(
+        data.path(),
+        "retiring",
+        serde_json::json!({
+            "within": "data",
+            "holder": ".retiring-gone",
+            "name": format!("{STAGING_PREFIX}124"),
+            "identity": [1, 2],
+        }),
+    );
+    let backups = data.path().join(crate::adopt::BACKUPS_DIR);
+    std::fs::rename(&backups, data.path().join("Backups-moved")).unwrap();
+    std::fs::write(&backups, "a file, not a folder").unwrap();
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::Committed);
+    assert_eq!(read(data.path(), SESSION), current);
+    assert_eq!(
+        read(data.path(), crate::adopt::BACKUPS_DIR),
+        "a file, not a folder"
+    );
+    assert!(!data.path().join(JOURNAL_FILE).exists());
 }
 
 #[test]
