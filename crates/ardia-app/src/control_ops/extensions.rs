@@ -256,6 +256,7 @@ fn uninstall(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
                 confirm: "Remove".into(),
                 destructive: true,
             },
+            connection,
         );
         drop(c);
         let answer = asked.await.ok().flatten();
