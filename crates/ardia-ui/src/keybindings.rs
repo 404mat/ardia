@@ -285,17 +285,7 @@ pub fn typed_keystroke_on(
     shortcut: &Shortcut,
     layer: &ShiftLayer,
 ) -> Option<String> {
-    let Key::Char(key) = shortcut.key else {
-        return None;
-    };
-    if !shortcut.modifiers.shift {
-        return None;
-    }
-    let reported = if layer.base_of(key).is_some() {
-        key
-    } else {
-        layer.typed_with_shift(key)?
-    };
+    let (reported, _) = layer.reported_symbol(*shortcut)?;
     let typed = Shortcut {
         key: Key::Char(reported),
         modifiers: Modifiers {
@@ -349,11 +339,34 @@ pub fn default_shift_layer(platform: Platform) -> ShiftLayer {
     }
 }
 
+pub fn platform_shift_layer(cx: &App) -> ShiftLayer {
+    ShiftLayer::from_keys(cx.keyboard_layout().shifted_symbols())
+}
+
 pub fn shift_layer(cx: &App) -> ShiftLayer {
     cx.try_global::<ActiveShiftLayer>().map_or_else(
-        || default_shift_layer(Platform::current()),
+        || {
+            if Platform::current().is_mac() {
+                default_shift_layer(Platform::Mac)
+            } else {
+                platform_shift_layer(cx)
+            }
+        },
         |active| active.0.clone(),
     )
+}
+
+pub fn follow_platform_shift_layer(cx: &mut App) {
+    if Platform::current().is_mac() {
+        return;
+    }
+    let layer = platform_shift_layer(cx);
+    set_shift_layer(layer, cx);
+    cx.on_keyboard_layout_change(|cx| {
+        let layer = platform_shift_layer(cx);
+        set_shift_layer(layer, cx);
+    })
+    .detach();
 }
 
 fn shifted_press_owners(
@@ -362,13 +375,22 @@ fn shifted_press_owners(
     map: &ShortcutMap,
 ) -> Vec<(String, String)> {
     let mut owners: Vec<(String, String)> = Vec::new();
-    for source in sources {
-        for shortcut in map.bindings(&source.id) {
-            let Some(keys) = typed_keystroke_on(platform, shortcut, map.layer()) else {
-                continue;
-            };
-            if !owners.iter().any(|(owned, _)| *owned == keys) {
-                owners.push((keys, source.id.clone()));
+    for exact in [true, false] {
+        for source in sources {
+            for shortcut in map.bindings(&source.id) {
+                if map
+                    .layer()
+                    .reported_symbol(*shortcut)
+                    .is_none_or(|(_, is_exact)| is_exact != exact)
+                {
+                    continue;
+                }
+                let Some(keys) = typed_keystroke_on(platform, shortcut, map.layer()) else {
+                    continue;
+                };
+                if !owners.iter().any(|(owned, _)| *owned == keys) {
+                    owners.push((keys, source.id.clone()));
+                }
             }
         }
     }
@@ -789,6 +811,32 @@ fn hint_key(state: &BrowserState, platform: Platform) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_desktop_layout_binds_the_symbols_its_shifted_keys_type() {
+        let glyph = |text: &str| Shortcut::parse_glyphs(text).expect("keys");
+        let us = ShiftLayer::from_keys([
+            ('[', '{'),
+            (']', '}'),
+            ('\\', '|'),
+            ('=', '+'),
+            ('7', '&'),
+            ('a', 'A'),
+        ]);
+        for platform in [Platform::Linux, Platform::Windows] {
+            for (keys, symbol) in [("⇧⌘[", "ctrl-{"), ("⇧⌘]", "ctrl-}"), ("⇧⌘\\", "ctrl-|")]
+            {
+                assert!(
+                    keystrokes_on(platform, &glyph(keys), &us).contains(&symbol.to_owned()),
+                    "{keys} on a US {platform:?} layout reaches GPUI as {symbol}"
+                );
+            }
+        }
+        let norwegian = ShiftLayer::from_keys([('7', '/'), ('0', '='), ('+', '?')]);
+        let keys = keystrokes_on(Platform::Linux, &glyph("⇧⌘7"), &norwegian);
+        assert_eq!(keys, ["ctrl-shift-7", "ctrl-/"]);
+        assert!(!keys.contains(&"ctrl-&".to_owned()));
+    }
 
     #[test]
     fn a_shifted_key_binds_its_symbol_only_where_the_layout_is_known() {

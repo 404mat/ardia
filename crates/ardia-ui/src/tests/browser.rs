@@ -1396,6 +1396,23 @@ fn a_rebound_shift_and_base_key_fires_on_its_symbol_where_the_layout_is_known(
 }
 
 #[gpui::test]
+fn an_exact_shifted_symbol_owns_its_key_over_one_made_from_shift_and_base(cx: &mut TestAppContext) {
+    use ardia_state::shortcuts::ShiftLayer;
+
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    let zoom = |browser: &Browser| browser.state().tab(tab.as_str()).expect("tab").zoom;
+    cx.update(|cx| crate::keybindings::set_shift_layer(ShiftLayer::us(), cx));
+    rebind(&browser, cx, "zoomIn", "⇧⌘[");
+    rebind(&browser, cx, "zoomOut", "⇧⌘{");
+    browser.keys(cx, "cmd-{");
+    assert!(
+        zoom(&browser) < 1.0,
+        "Zoom Out's own ⇧⌘{{ owns cmd-{{ although Zoom In comes first, as in the menu"
+    );
+}
+
+#[gpui::test]
 fn on_azerty_an_explicit_shift_key_keeps_the_press_a_plain_key_shares(cx: &mut TestAppContext) {
     use ardia_state::shortcuts::ShiftLayer;
 

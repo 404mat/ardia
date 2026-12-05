@@ -3687,14 +3687,18 @@ fn resolve_key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
     };
     let platform = Platform::current();
     let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
-    let map = crate::keybindings::resolve_bindings(&sources, &view.state.settings.shortcuts);
+    let map = crate::keybindings::resolve_bindings_on(
+        &sources,
+        &view.state.settings.shortcuts,
+        &view.shift_layer,
+    );
     let keys = combo.format(platform);
     let paths = menu_paths();
     COMMANDS
         .iter()
         .filter(|spec| {
             map.primary(spec.command.id())
-                .is_some_and(|primary| *primary == combo)
+                .is_some_and(|primary| map.layer().same_press(*primary, combo))
         })
         .map(|spec| {
             let id = spec.command.id();

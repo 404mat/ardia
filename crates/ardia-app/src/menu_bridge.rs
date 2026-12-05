@@ -2448,6 +2448,16 @@ mod tests {
         );
         assert!(page_scan(&taken, "[", shift_cmd).contains(&"downloads".to_owned()));
 
+        let exact = page_menu(
+            &us,
+            &[("downloads", Some("⇧⌘[")), ("searchTabs", Some("⇧⌘{"))],
+        );
+        assert_eq!(
+            page_scan(&exact, "{", shift_cmd),
+            ["searchTabs"],
+            "Search Tabs' own ⇧⌘{{ keeps that press over Downloads' ⇧⌘["
+        );
+
         let plus_taken = page_menu(&us, &[("bookmarkPage", Some("⇧⌘="))]);
         assert_eq!(page_scan(&plus_taken, "+", shift_cmd), ["bookmarkPage"]);
         assert_eq!(page_scan(&plus_taken, "=", cmd), ["zoomIn"]);

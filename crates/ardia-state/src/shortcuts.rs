@@ -556,6 +556,19 @@ impl ShiftLayer {
         }
     }
 
+    pub fn reported_symbol(&self, shortcut: Shortcut) -> Option<(char, bool)> {
+        let Key::Char(key) = shortcut.key else {
+            return None;
+        };
+        if !shortcut.modifiers.shift {
+            return None;
+        }
+        if self.base_of(key).is_some() {
+            return Some((key, true));
+        }
+        self.typed_with_shift(key).map(|typed| (typed, false))
+    }
+
     pub fn same_press(&self, a: Shortcut, b: Shortcut) -> bool {
         self.pressed(a) == self.pressed(b)
     }

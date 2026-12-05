@@ -85,6 +85,39 @@ fn settings(cx: &mut TestAppContext) -> (Arc<MockUiHost>, WindowHandle<SettingsW
 }
 
 #[gpui::test]
+fn settings_key_search_resolves_with_the_active_layout(cx: &mut TestAppContext) {
+    use ardia_state::shortcuts::{ShiftLayer, Shortcut};
+
+    let (host, handle) = settings(cx);
+    let german = ShiftLayer::from_keys([('+', '*'), ('0', '='), ('7', '/'), ('ß', '?')]);
+    cx.update(|cx| crate::keybindings::set_shift_layer(german, cx));
+    host.store()
+        .dispatch(ardia_state::Action::SetShortcut {
+            id: "bookmarkPage".to_owned(),
+            shortcut: Shortcut::parse_glyphs("⇧⌘="),
+        })
+        .expect("bound");
+    cx.run_until_parked();
+    let hits = |cx: &mut TestAppContext, query: &str| -> Vec<&'static str> {
+        let query = query.to_owned();
+        handle
+            .update(cx, |view, _, _| {
+                view.query = query;
+                crate::settings::panes::key_hits(view)
+                    .into_iter()
+                    .map(|hit| hit.id)
+                    .collect()
+            })
+            .expect("open")
+    };
+    assert!(
+        hits(cx, "⌘+").contains(&"zoomIn"),
+        "German + has its own key, so ⇧⌘= elsewhere leaves Zoom In's ⌘+"
+    );
+    assert!(hits(cx, "⇧⌘=").contains(&"bookmarkPage"));
+}
+
+#[gpui::test]
 fn settings_lists_two_keys_on_the_same_press_as_conflicting(cx: &mut TestAppContext) {
     use ardia_state::shortcuts::{ShiftLayer, Shortcut};
 
