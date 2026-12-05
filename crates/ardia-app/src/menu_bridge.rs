@@ -329,21 +329,22 @@ impl AppCoordinator {
         let ran = Ok(CommandOutcome::Ran);
         let state = self.store().snapshot();
         let window = target_window.or_else(|| focused_window(&state));
-        let aimed_elsewhere = target_tab
-            .as_ref()
-            .filter(|aimed| {
-                window
-                    .as_ref()
-                    .and_then(|w| state.active_tab(w.as_str()))
-                    .is_none_or(|active| active.id != **aimed)
-            })
-            .cloned();
         let untargeted = target_tab.is_none();
         let peek_page = window
             .as_ref()
             .filter(|_| Command::from_key(command).is_some_and(|c| c.acts_on_peek()))
             .and_then(|w| state.shown_peek(w.as_str()))
             .map(|card| card.tab_id.clone());
+        let front_page = peek_page.clone().or_else(|| {
+            window
+                .as_ref()
+                .and_then(|w| state.active_tab(w.as_str()))
+                .map(|t| t.id.clone())
+        });
+        let aimed_elsewhere = target_tab
+            .as_ref()
+            .filter(|aimed| front_page.as_ref() != Some(*aimed))
+            .cloned();
         *on_peek = untargeted && peek_page.is_some();
         let tab = target_tab.or(peek_page).or_else(|| {
             window
@@ -793,6 +794,10 @@ impl AppCoordinator {
             }
             "toggleReader" => {
                 self.toggle_reader_in(&need_tab()?);
+                ran
+            }
+            "captureVisiblePage" => {
+                self.capture_visible_page_in(&need_tab()?)?;
                 ran
             }
             "captureFullPage" => {
@@ -2422,6 +2427,7 @@ mod tests {
             ("}", shift_cmd, "nextTab", "⇧⌘] on a US layout"),
             ("_", ctrl_shift, "openSplitPaneBelow", "⌃⇧- on a US layout"),
             ("@", shift_cmd, "capture", "⇧⌘2 on a US layout"),
+            ("!", shift_cmd, "captureVisiblePage", "⇧⌘1 on a US layout"),
             (
                 "t",
                 shift_cmd,
@@ -2429,12 +2435,13 @@ mod tests {
                 "letters keep their own Shift rule",
             ),
             ("1", cmd, "selectTab:1", "⌘1"),
+            ("7", cmd, "selectTab:7", "⌘7"),
         ] {
             assert_eq!(page_scan(&defaults, chars, modifiers), [expected], "{how}");
         }
         assert!(
-            page_scan(&defaults, "1", shift_cmd).is_empty(),
-            "a US layout types ⌘1 without Shift, so ⇧⌘1 stays the page's"
+            page_scan(&defaults, "7", shift_cmd).is_empty(),
+            "a US layout types ⌘7 without Shift, so ⇧⌘7 stays the page's"
         );
 
         let rebound = page_menu(&us, &[("zoomOut", Some("⌘_"))]);
@@ -2492,7 +2499,11 @@ mod tests {
         let azerty =
             ShiftLayer::from_keys([('&', '1'), ('é', '2'), ('è', '7'), ('-', '_'), ('=', '+')]);
         let azerty_menu = page_menu(&azerty, &[]);
-        assert_eq!(page_scan(&azerty_menu, "1", shift_cmd), ["selectTab:1"]);
+        assert_eq!(
+            page_scan(&azerty_menu, "1", shift_cmd),
+            ["captureVisiblePage"],
+            "Capture Visible Page's own ⇧⌘1 keeps the press ⌘1 shares with it on AZERTY"
+        );
         assert_eq!(
             page_scan(&azerty_menu, "7", shift_cmd),
             ["selectTab:7"],

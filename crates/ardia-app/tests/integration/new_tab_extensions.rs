@@ -403,3 +403,738 @@ fn the_launch_window_and_a_fresh_dock_window_follow_the_extension_page() {
         "a fresh window from the Dock opens the extension's page"
     );
 }
+
+impl Harness {
+    fn listed_as(&self, engine_tab: ardia_engine::EngineTabId) -> Option<TabId> {
+        let engine_tab = engine_tab.to_string();
+        self.app
+            .store()
+            .snapshot()
+            .tabs
+            .values()
+            .find(|t| t.live.engine_tab_id.as_deref() == Some(engine_tab.as_str()))
+            .map(|t| t.id.clone())
+    }
+
+    fn engine_opens(&self, url: &str) -> (TabId, ardia_engine::EngineTabId) {
+        self.engine_opens_in(url, true)
+    }
+
+    fn engine_opens_in(&self, url: &str, foreground: bool) -> (TabId, ardia_engine::EngineTabId) {
+        let window = self
+            .app
+            .engine_window(&self.window())
+            .expect("engine window");
+        let profile = self.engine.default_profile().expect("profile");
+        let opened = self
+            .engine
+            .open_tab(
+                window,
+                ardia_engine::OpenTab {
+                    url: url.into(),
+                    profile,
+                    foreground,
+                },
+            )
+            .expect("opened");
+        self.pump_until(|h| h.listed_as(opened).is_some());
+        (self.listed_as(opened).expect("listed"), opened)
+    }
+
+    fn live(&self, tab: &TabId) -> ardia_state::tabs::Tab {
+        self.app
+            .store()
+            .snapshot()
+            .tab(tab.as_str())
+            .map(|tab| tab.as_ref().clone())
+            .expect("a listed tab")
+    }
+
+    fn title(&self, tab: &TabId) -> String {
+        self.app
+            .store()
+            .snapshot()
+            .tab(tab.as_str())
+            .map(|tab| tab.display_title())
+            .unwrap_or_default()
+    }
+}
+
+#[test]
+fn a_tab_the_engine_opens_at_chromiums_new_tab_page_is_ardias_new_tab_page() {
+    let h = Harness::new();
+    h.list(false, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("chrome://newtab/");
+    h.settle();
+    assert_eq!(h.url(&tab), "", "Chromium's New Tab page stays hidden");
+    assert_eq!(h.title(&tab), "New Tab");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.settle();
+    assert_eq!(h.url(&tab), "", "a repeated New Tab address keeps it blank");
+}
+
+#[test]
+fn a_tab_the_engine_opens_at_chromiums_new_tab_page_opens_the_extensions_page() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let (tab, _) = h.engine_opens("CHROME://NEWTAB");
+    h.pump_until(|h| h.url(&tab) == dial_page());
+}
+
+#[test]
+fn a_page_that_goes_back_to_chromiums_new_tab_page_shows_ardias() {
+    let h = Harness::new();
+    h.list(false, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("https://a.example/");
+    assert_eq!(h.url(&tab), "https://a.example/");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", false)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.pump_until(|h| h.url(&tab) != "https://a.example/");
+    assert_eq!(h.url(&tab), ardia_state::tabs::NEW_TAB_ADDRESS);
+    assert_eq!(
+        h.app.internal_page_of(&tab),
+        Some(ardia_ui::InternalPage::NewTab)
+    );
+    assert_eq!(h.title(&tab), "New Tab");
+}
+
+#[test]
+fn typing_chromiums_new_tab_address_opens_ardias_new_tab_page() {
+    let h = Harness::new();
+    h.list(false, true);
+    h.listed_now();
+    let (tab, _) = h.engine_opens("https://a.example/");
+    h.app
+        .dispatch_action(Action::Navigate {
+            tab: tab.clone(),
+            input: "chrome://newtab".into(),
+        })
+        .expect("navigate");
+    h.pump_until(|h| h.url(&tab) == ardia_state::tabs::NEW_TAB_ADDRESS);
+    assert_eq!(
+        h.app.internal_page_of(&tab),
+        Some(ardia_ui::InternalPage::NewTab)
+    );
+}
+
+#[test]
+fn an_extension_new_tab_page_reported_as_chromiums_new_tab_address_stays_the_extensions() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let window = h.window();
+    let tab = h.command_new_tab(&window);
+    assert_eq!(h.url(&tab), dial_page());
+    h.pump_until(|h| h.app.engine_tab(&tab).is_some());
+    let engine_tab = h.app.engine_tab(&tab).expect("engine tab");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.settle();
+    assert_eq!(h.url(&tab), dial_page());
+}
+
+#[test]
+fn back_and_forward_across_chromiums_new_tab_page_keep_the_engines_history() {
+    let h = Harness::new();
+    h.list(false, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("chrome://newtab/");
+    h.settle();
+    assert_eq!(h.url(&tab), "");
+    h.app
+        .dispatch_action(Action::Navigate {
+            tab: tab.clone(),
+            input: "https://a.example/".into(),
+        })
+        .expect("navigate");
+    h.pump_until(|h| h.url(&tab) == "https://a.example/" && h.live(&tab).live.can_go_back);
+    h.engine.emit(EngineEvent::ThemeColorChanged {
+        tab: engine_tab,
+        color: Some("#ff0000".into()),
+    });
+    h.pump_until(|h| h.live(&tab).live.theme_color.is_some());
+    h.app.go_back(tab.clone());
+    h.pump_until(|h| h.url(&tab) == ardia_state::tabs::NEW_TAB_ADDRESS);
+    h.settle();
+    let back = h.live(&tab);
+    assert_eq!(back.display_title(), "New Tab");
+    assert_eq!(back.favicon, None);
+    assert_eq!(back.live.theme_color, None);
+    assert!(back.live.can_go_forward, "Chromium's forward entry is kept");
+    assert!(!back.live.can_go_back);
+    assert_eq!(
+        h.app.internal_page_of(&tab),
+        Some(ardia_ui::InternalPage::NewTab)
+    );
+    h.app.go_forward(tab.clone());
+    h.pump_until(|h| h.url(&tab) == "https://a.example/");
+    h.settle();
+    let forward = h.live(&tab);
+    assert_eq!(forward.display_title(), "a.example");
+    assert!(forward.live.can_go_back);
+    assert!(!forward.live.can_go_forward);
+    h.app.go_back(tab.clone());
+    h.pump_until(|h| h.url(&tab) == ardia_state::tabs::NEW_TAB_ADDRESS);
+}
+
+#[test]
+fn a_custom_home_reported_as_chromiums_new_tab_page_shows_ardias() {
+    let h = Harness::new();
+    h.list(false, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("https://home.example/");
+    h.settings(SettingsPatch::new().set("newTabUrl", "https://home.example/"));
+    h.settle();
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", false)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.pump_until(|h| h.url(&tab) != "https://home.example/");
+    assert_eq!(h.url(&tab), ardia_state::tabs::NEW_TAB_ADDRESS);
+}
+
+#[test]
+fn an_extension_override_reached_through_history_shows_the_extensions_page() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens(&dial_page());
+    h.engine
+        .set_page(engine_tab, "https://a.example/", false)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "https://a.example/".into(),
+    });
+    h.pump_until(|h| h.url(&tab) == "https://a.example/");
+    h.engine.emit(EngineEvent::TitleChanged {
+        tab: engine_tab,
+        title: "A".into(),
+    });
+    h.pump_until(|h| h.live(&tab).title == "A");
+    h.app
+        .store()
+        .dispatch(Action::UpdatePage {
+            tab: tab.clone(),
+            update: ardia_state::actions::PageUpdate {
+                favicon: Some(Some("data:image/png;base64,AA==".into())),
+                theme_color: Some(ardia_theme::RgbaColor::parse("#ff0000")),
+                ..Default::default()
+            },
+        })
+        .expect("the site's look");
+    h.engine
+        .set_page_look(
+            engine_tab,
+            Some("https://a.example/favicon.ico"),
+            Some("#00ff00"),
+        )
+        .expect("the engine's stale look");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", true)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.pump_until(|h| h.url(&tab) != "https://a.example/");
+    assert_eq!(h.url(&tab), dial_page());
+    let shown = h.live(&tab);
+    assert_eq!(shown.title, SPEED_DIAL, "the extension page's own title");
+    assert!(shown.live.loading, "the engine's loading state");
+    assert_eq!(shown.favicon, None, "the site's icon is gone");
+    assert_eq!(shown.live.theme_color, None, "the site's color is gone");
+    assert_eq!(shown.live.icon_theme, None);
+}
+
+#[test]
+fn chromiums_new_tab_title_never_reaches_a_page_or_a_resynced_new_tab() {
+    let h = Harness::new();
+    h.list(false, true);
+    h.listed_now();
+    let (page, page_engine) = h.engine_opens("https://a.example/");
+    h.settle();
+    h.engine.emit(EngineEvent::ShownTitleChanged {
+        tab: page_engine,
+        title: "New Tab".into(),
+        url: "chrome://newtab/".into(),
+    });
+    h.settle();
+    assert_eq!(h.title(&page), "a.example");
+    let (blank, _) = h.engine_opens("chrome://newtab/");
+    h.settle();
+    h.engine.emit(EngineEvent::EventsDropped {
+        count: 1,
+        resync: true,
+    });
+    h.settle();
+    assert_eq!(h.url(&blank), "");
+    assert_eq!(h.title(&blank), "New Tab");
+    assert_eq!(h.live(&blank).title, "");
+}
+
+#[test]
+fn a_tab_the_engine_opens_at_chromiums_new_tab_page_opens_a_custom_home() {
+    let h = Harness::new();
+    h.list(false, true);
+    h.listed_now();
+    h.settings(SettingsPatch::new().set("newTabUrl", "https://home.example/"));
+    let (tab, _) = h.engine_opens("chrome://newtab/");
+    h.pump_until(|h| h.url(&tab) == "https://home.example/");
+}
+
+#[test]
+fn a_tab_the_engine_opens_follows_its_own_profiles_new_tab_page() {
+    let h = Harness::new();
+    let first_folder: Arc<Mutex<Option<String>>> = Arc::default();
+    let (dial, cadran) = (h.dial.clone(), h.cadran.clone());
+    let seen = Arc::clone(&first_folder);
+    h.engine
+        .set_service_handler("ac_extensions_list", move |folder, _| {
+            let personal = seen.lock().get_or_insert_with(|| folder.to_owned()) == folder;
+            Ok(json!({"extensions": [
+                {"id": SPEED_DIAL, "name": "Speed Dial", "enabled": personal, "path": dial},
+                {"id": CADRAN, "name": "Cadran", "enabled": true, "path": cadran},
+            ]}))
+        });
+    h.listed_now();
+    let window = h.window();
+    let personal = h
+        .app
+        .store()
+        .snapshot()
+        .window(window.as_str())
+        .unwrap()
+        .profile_id
+        .clone();
+    let work = h
+        .app
+        .dispatch_action(Action::CreateProfile {
+            name: "Work".into(),
+            color: None,
+            icon: None,
+        })
+        .expect("a profile")
+        .profile
+        .expect("a profile id");
+    h.app
+        .dispatch_action(Action::SwitchProfile {
+            window: window.clone(),
+            profile: work.clone(),
+        })
+        .expect("switched");
+    h.listed_now();
+    assert_eq!(
+        h.app.new_tab_home(&window).url,
+        None,
+        "Work has no extension page"
+    );
+    let (tab, _) = h.engine_opens_in("chrome://newtab/", false);
+    assert_eq!(h.live(&tab).profile_id, personal);
+    assert_eq!(
+        h.app
+            .store()
+            .snapshot()
+            .window(window.as_str())
+            .map(|w| w.profile_id.clone()),
+        Some(work)
+    );
+    h.pump_until(|h| h.url(&tab) == dial_page());
+}
+
+#[test]
+fn chromiums_new_tab_page_after_an_unfinished_navigation_shows_ardias() {
+    let h = Harness::new();
+    h.list(false, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("https://a.example/");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", false)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.pump_until(|h| h.url(&tab) == ardia_state::tabs::NEW_TAB_ADDRESS);
+    h.app
+        .store()
+        .dispatch(Action::Navigate {
+            tab: tab.clone(),
+            input: "https://b.example/".into(),
+        })
+        .expect("navigate");
+    assert!(h.live(&tab).live.navigation.is_some());
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.settle();
+    assert_eq!(h.live(&tab).live.navigation, None);
+    assert_eq!(h.url(&tab), ardia_state::tabs::NEW_TAB_ADDRESS);
+    assert_eq!(
+        h.app.internal_page_of(&tab),
+        Some(ardia_ui::InternalPage::NewTab)
+    );
+}
+
+#[test]
+fn a_page_opened_tab_that_lands_on_chromiums_new_tab_page_opens_the_extensions_page() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let (_, opener) = h.engine_opens("https://a.example/");
+    let window = h.app.engine_window(&h.window()).expect("engine window");
+    let link = h
+        .engine
+        .simulate_link_tab(window, opener, "foreground_tab")
+        .expect("link tab");
+    h.settle();
+    h.engine
+        .set_page(link, "chrome://newtab/", false)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: link,
+        url: "chrome://newtab/".into(),
+    });
+    h.pump_until(|h| h.listed_as(link).is_some());
+    let tab = h.listed_as(link).expect("listed");
+    h.pump_until(|h| h.url(&tab) == dial_page());
+}
+
+#[test]
+fn history_opened_over_chromiums_new_tab_page_stays_through_resync_and_url_events() {
+    let h = Harness::new();
+    h.list(false, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("chrome://newtab/");
+    h.settle();
+    h.app
+        .dispatch_action(Action::Navigate {
+            tab: tab.clone(),
+            input: "ardia://history".into(),
+        })
+        .expect("history");
+    h.pump_until(|h| h.url(&tab) == "ardia://history");
+    h.engine.emit(EngineEvent::EventsDropped {
+        count: 1,
+        resync: true,
+    });
+    h.settle();
+    assert_eq!(h.url(&tab), "ardia://history", "a resync keeps History");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.settle();
+    assert_eq!(
+        h.url(&tab),
+        "ardia://history",
+        "a New Tab event keeps History"
+    );
+}
+
+#[test]
+fn a_blank_engine_tab_that_reaches_chromiums_new_tab_page_opens_the_extensions_page() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("");
+    h.settle();
+    assert_eq!(h.url(&tab), "");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", false)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.pump_until(|h| h.url(&tab) == dial_page());
+}
+
+#[test]
+fn a_late_extension_list_reaches_a_new_tab_shown_at_ardias_address() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h
+        .app
+        .dispatch_action(Action::NewTab {
+            window: window.clone(),
+            tab: NewTab {
+                url: Some("chrome://newtab/".into()),
+                ..NewTab::default()
+            },
+        })
+        .expect("new tab")
+        .tab
+        .expect("a tab");
+    h.settle();
+    assert_eq!(h.url(&tab), ardia_state::tabs::NEW_TAB_ADDRESS);
+    h.app.settle_new_tab_home(&window, &tab);
+    h.settle();
+    h.arrive(true, true);
+    h.pump_until(|h| h.url(&tab) == dial_page());
+}
+
+#[test]
+fn leaving_chromiums_new_tab_page_keeps_the_same_batchs_history_flags() {
+    let h = Harness::new();
+    h.list(false, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("https://a.example/");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", false)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.pump_until(|h| h.url(&tab) == ardia_state::tabs::NEW_TAB_ADDRESS);
+    h.settle();
+    assert!(!h.live(&tab).live.can_go_back);
+    h.engine
+        .set_page(engine_tab, "https://b.example/", false)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "https://b.example/".into(),
+    });
+    h.engine.emit(EngineEvent::NavigationStateChanged {
+        tab: engine_tab,
+        can_go_back: true,
+        can_go_forward: false,
+    });
+    h.settle();
+    assert_eq!(h.url(&tab), "https://b.example/");
+    assert!(h.live(&tab).live.can_go_back, "the same batch's flags land");
+}
+
+#[test]
+fn a_resync_that_finds_a_blank_tab_on_chromiums_new_tab_page_opens_the_extensions_page() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("");
+    h.settle();
+    assert_eq!(h.url(&tab), "");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", false)
+        .expect("page");
+    h.engine.emit(EngineEvent::EventsDropped {
+        count: 1,
+        resync: true,
+    });
+    h.pump_until(|h| h.url(&tab) == dial_page());
+}
+
+#[test]
+fn an_extension_new_tab_that_commits_after_chromiums_address_shows_the_extensions_page() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("https://a.example/");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", true)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.pump_until(|h| h.url(&tab) == ardia_state::tabs::NEW_TAB_ADDRESS);
+    h.engine
+        .set_committed_page(engine_tab, &dial_page())
+        .expect("committed");
+    let own_icon = format!("chrome-extension://{SPEED_DIAL}/icon.png");
+    h.engine
+        .set_page_look(engine_tab, Some(&own_icon), None)
+        .expect("the extension's icon");
+    h.engine
+        .emit(EngineEvent::DocumentCommitted { tab: engine_tab });
+    h.pump_until(|h| h.url(&tab) == dial_page());
+    assert_eq!(h.live(&tab).favicon.as_deref(), Some(own_icon.as_str()));
+    h.engine.emit(EngineEvent::TitleChanged {
+        tab: engine_tab,
+        title: "Speed Dial".into(),
+    });
+    h.pump_until(|h| h.live(&tab).title == "Speed Dial");
+}
+
+#[test]
+fn an_extension_page_left_for_chromiums_new_tab_page_waits_for_the_next_commit() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let options = format!("chrome-extension://{SPEED_DIAL}/options.html");
+    let (tab, engine_tab) = h.engine_opens(&options);
+    assert_eq!(h.url(&tab), options);
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", true)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.settle();
+    assert_eq!(h.url(&tab), options, "nothing has committed yet");
+    h.engine
+        .set_committed_page(engine_tab, "chrome://newtab/")
+        .expect("committed");
+    h.engine
+        .emit(EngineEvent::DocumentCommitted { tab: engine_tab });
+    h.pump_until(|h| h.url(&tab) == ardia_state::tabs::NEW_TAB_ADDRESS);
+    assert_eq!(
+        h.app.internal_page_of(&tab),
+        Some(ardia_ui::InternalPage::NewTab)
+    );
+}
+
+#[test]
+fn an_extension_new_tab_committed_before_chromiums_address_keeps_its_updates() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("https://a.example/");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", true)
+        .expect("page");
+    h.engine
+        .set_committed_page(engine_tab, &dial_page())
+        .expect("committed");
+    h.engine
+        .emit(EngineEvent::DocumentCommitted { tab: engine_tab });
+    h.pump_until(|h| h.url(&tab) == dial_page());
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.settle();
+    assert_eq!(h.url(&tab), dial_page());
+    let icon = format!("chrome-extension://{SPEED_DIAL}/icon.png");
+    h.engine.emit(EngineEvent::TitleChanged {
+        tab: engine_tab,
+        title: "Speed Dial".into(),
+    });
+    h.engine.emit(EngineEvent::FaviconChanged {
+        tab: engine_tab,
+        url: Some(icon.clone()),
+    });
+    h.engine.emit(EngineEvent::ThemeColorChanged {
+        tab: engine_tab,
+        color: Some("#0000ff".into()),
+    });
+    assert!(h.live(&tab).live.loading, "the snapshot is still loading");
+    h.engine.emit(EngineEvent::LoadingChanged {
+        tab: engine_tab,
+        loading: false,
+    });
+    h.engine.emit(EngineEvent::ProgressChanged {
+        tab: engine_tab,
+        progress: 0.5,
+    });
+    h.pump_until(|h| h.live(&tab).title == "Speed Dial");
+    h.settle();
+    let shown = h.live(&tab);
+    assert_eq!(shown.url, dial_page());
+    assert_eq!(shown.favicon.as_deref(), Some(icon.as_str()));
+    assert!(shown.live.theme_color.is_some());
+    assert!(!shown.live.loading);
+    assert!((shown.live.progress - 0.5).abs() < 1e-6);
+}
+
+#[test]
+fn an_extension_page_left_for_another_extensions_new_tab_shows_that_page() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let options = format!("chrome-extension://{CADRAN}/options.html");
+    let (tab, engine_tab) = h.engine_opens(&options);
+    h.app
+        .store()
+        .dispatch(Action::UpdatePage {
+            tab: tab.clone(),
+            update: ardia_state::actions::PageUpdate {
+                favicon: Some(Some(format!("chrome-extension://{CADRAN}/icon.png"))),
+                theme_color: Some(ardia_theme::RgbaColor::parse("#ff0000")),
+                ..Default::default()
+            },
+        })
+        .expect("the options page's look");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", true)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.settle();
+    assert_eq!(h.url(&tab), options);
+    h.engine
+        .set_committed_page(engine_tab, &dial_page())
+        .expect("committed");
+    h.engine
+        .emit(EngineEvent::DocumentCommitted { tab: engine_tab });
+    h.pump_until(|h| h.url(&tab) == dial_page());
+    let shown = h.live(&tab);
+    assert_eq!(shown.favicon, None);
+    assert_eq!(shown.live.theme_color, None);
+}
+
+#[test]
+fn a_blank_tab_whose_new_tab_commits_before_its_address_opens_the_extensions_page() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("");
+    h.settle();
+    assert_eq!(h.url(&tab), "");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", false)
+        .expect("page");
+    h.engine
+        .set_committed_page(engine_tab, "chrome://newtab/")
+        .expect("committed");
+    h.engine
+        .emit(EngineEvent::DocumentCommitted { tab: engine_tab });
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.pump_until(|h| h.url(&tab) == dial_page());
+}
+
+#[test]
+fn a_resync_refreshes_an_extension_new_tab_pages_progress() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens(&dial_page());
+    h.settle();
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", true)
+        .expect("page");
+    h.engine.set_progress(engine_tab, 0.25).expect("progress");
+    h.engine.emit(EngineEvent::EventsDropped {
+        count: 1,
+        resync: true,
+    });
+    h.settle();
+    let shown = h.live(&tab);
+    assert_eq!(shown.url, dial_page());
+    assert!(shown.live.loading);
+    assert!((shown.live.progress - 0.25).abs() < 1e-6);
+}

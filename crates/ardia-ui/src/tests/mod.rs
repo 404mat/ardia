@@ -93,6 +93,7 @@ mod sidebar_lanes;
 mod sidebar_mouse_buttons;
 mod sidebar_page_focus;
 mod sidebar_peek_holds;
+mod sidebar_profile_name;
 mod sidebar_rows;
 mod sidebar_scroller;
 mod site;

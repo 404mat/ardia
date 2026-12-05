@@ -792,6 +792,38 @@ mod tests {
     }
 
     #[test]
+    fn chromiums_new_tab_address_loads_and_reopens_as_ardias_new_tab_page() {
+        use crate::tabs::NEW_TAB_ADDRESS;
+        let mut doc = sample();
+        doc["tabs"][0]["url"] = json!("chrome://newtab/");
+        doc["closedTabs"] = json!([{
+            "id": "c1", "windowId": "w1", "index": 1, "closedAt": 3,
+            "tab": {"url": "CHROME://NEWTAB?from=restore", "title": "New Tab", "profileId": "default"}
+        }]);
+        doc["closedWindows"] = json!([{
+            "id": "cw1", "closedAt": 2, "window": {"profileId": "default"},
+            "tabs": [{"url": "chrome-native://newtab/", "title": "New Tab", "profileId": "default", "active": true}]
+        }]);
+        let (data, _) = session_from_doc(doc.as_object().unwrap().clone(), LoadOptions::default());
+        assert_eq!(data.tabs[&TabId::new("t1")].url, NEW_TAB_ADDRESS);
+        assert_eq!(data.closed.tabs[0].tab.url, NEW_TAB_ADDRESS);
+        assert_eq!(data.closed.windows[0].tabs[0].snapshot.url, NEW_TAB_ADDRESS);
+        let store = crate::BrowserStore::in_memory(
+            crate::BrowserState::from_session(data, NOW),
+            crate::ids::IdGen::with_launch("ntp"),
+        );
+        let reopened = store
+            .dispatch(crate::actions::Action::ReopenClosed {
+                window: Some(WindowId::new("w1")),
+            })
+            .expect("reopened")
+            .tab
+            .expect("a tab");
+        let state = store.snapshot();
+        assert_eq!(state.tab(reopened.as_str()).unwrap().url, NEW_TAB_ADDRESS);
+    }
+
+    #[test]
     fn legacy_native_windows_infer_auto_hide_tabs() {
         let mut doc = sample();
         doc["settings"] = json!({});

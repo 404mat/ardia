@@ -689,6 +689,7 @@ impl<'a> Tx<'a> {
             Action::DropIntoSplit { tab, anchor, side } => {
                 self.drop_into_split(&tab, &anchor, side)
             }
+            Action::SplitLinkTab { tab, page } => self.split_link_tab(&tab, &page),
             Action::ReplaceSplitPane { pane, tab } => self.replace_split_pane(&pane, &tab),
             Action::RemoveEmptySplitPane { tab } => self.remove_empty_split_pane(&tab),
             Action::CreateProfile { name, color, icon } => {
