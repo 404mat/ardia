@@ -10,8 +10,8 @@ In the reported case a GitHub login was linked to `com.ardia.browser`. On any pa
 How the link got there is unknown. A Quick Access fill into Ardia while it is on 1Password's browser list doesn't add one: after a normal fill, ⌘\ on a page with no login still opened Quick Access.
 
 ## Fix for a user who hits it
-1. With Ardia in front, on a page you have no saved login for (https://example.com works; a site where you have a login on any subdomain doesn't), open Quick Access with its own shortcut (⌥⌘\ on macOS 27, ⇧⌘Space before). A login it suggests there is linked to Ardia.
-2. Open that login in 1Password, choose Edit, remove the Ardia entry, keep its website, and save.
+1. With Ardia in front, on a page you have no saved login for (https://example.com works; a site where you have a login on any subdomain doesn't), open Quick Access with its own shortcut (⌥⌘\ on macOS 27, ⇧⌘Space before). The linked login is among the ones it suggests.
+2. Open each suggested login in 1Password and choose Edit. The one with an Ardia entry is linked: remove that entry, keep its website, and save.
 3. Press ⌘\ in Ardia again: Quick Access opens.
 
 ## Evidence
