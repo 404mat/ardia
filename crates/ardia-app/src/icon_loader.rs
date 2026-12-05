@@ -61,24 +61,51 @@ impl AppCoordinator {
         theme
     }
 
-    pub(crate) fn resting_icon_theme(&self, tab: &Tab) -> Option<IconTheme> {
-        let favicon = tab
-            .favicon
+    pub(crate) fn custom_icon_theme(&self, tab: &Tab) -> Option<Option<IconTheme>> {
+        let custom = tab
+            .custom_icon
             .as_deref()
             .map(str::trim)
-            .filter(|url| !url.is_empty());
-        if let Some(url) = favicon.filter(|url| url.starts_with("data:")) {
-            return Some(self.data_icon_theme(url));
+            .filter(|icon| !icon.is_empty())?;
+        match ardia_ui::primitives::favicon::favicon_of("", None, Some(custom), "") {
+            ardia_ui::primitives::favicon::Favicon::Symbol(_)
+            | ardia_ui::primitives::favicon::Favicon::Emoji(_) => Some(None),
+            ardia_ui::primitives::favicon::Favicon::Image(_) => {
+                Some(Some(self.data_icon_theme(custom)))
+            }
+            _ => None,
         }
-        let remote = favicon.filter(|url| favicons::is_remote(url));
-        let downloaded = || remote.and_then(|url| self.cached_icon_theme(url));
-        if tab.live.engine_tab_id.is_some()
-            && let Some(theme) = downloaded()
-        {
-            return Some(theme);
+    }
+
+    pub(crate) fn resting_icon_theme(&self, tab: &Tab) -> Option<IconTheme> {
+        if let Some(theme) = self.custom_icon_theme(tab) {
+            return theme;
         }
-        self.page_icon_theme(&tab.profile_id, &tab.url)
-            .or_else(downloaded)
+        use ardia_ui::primitives::favicon::{Favicon, tab_favicon_of};
+        match tab_favicon_of(tab) {
+            Favicon::Symbol(_) | Favicon::Emoji(_) | Favicon::NewTab | Favicon::Template { .. } => {
+                None
+            }
+            Favicon::Image(_) => tab
+                .favicon
+                .as_deref()
+                .map(str::trim)
+                .filter(|url| url.starts_with("data:"))
+                .map(|url| self.data_icon_theme(url)),
+            Favicon::Remote { url, .. } => {
+                let downloaded = || self.cached_icon_theme(url.as_ref());
+                if tab.live.engine_tab_id.is_some()
+                    && let Some(theme) = downloaded()
+                {
+                    return Some(theme);
+                }
+                self.page_icon_theme(&tab.profile_id, &tab.url)
+                    .or_else(downloaded)
+            }
+            Favicon::Site(_) | Favicon::Letter(_) | Favicon::Glyph(_) => {
+                self.page_icon_theme(&tab.profile_id, &tab.url)
+            }
+        }
     }
 
     pub(crate) fn request_icon(&self, profile: &ProfileId, url: &str) -> IconRequest {
@@ -173,9 +200,7 @@ impl AppCoordinator {
     }
 
     fn icon_settled(&self, url: &str, entry: Option<IconEntry>) {
-        let theme = entry
-            .as_ref()
-            .map_or(IconTheme::Default, |entry| entry.theme);
+        let settled = entry.as_ref().map(|entry| entry.theme);
         let tabs: Vec<TabId> = {
             let mut bridge = self.bridge.lock();
             bridge.icons.settle(url, entry, Instant::now());
@@ -186,7 +211,15 @@ impl AppCoordinator {
                 .map(|(tab, _)| tab.clone())
                 .collect()
         };
+        let state = settled.is_none().then(|| self.store.snapshot());
         for tab in &tabs {
+            let theme = settled.unwrap_or_else(|| {
+                state
+                    .as_ref()
+                    .and_then(|snapshot| snapshot.tab(tab.as_str()))
+                    .and_then(|listed| self.page_icon_theme(&listed.profile_id, &listed.url))
+                    .unwrap_or(IconTheme::Default)
+            });
             self.set_icon_theme(tab, Some(theme));
         }
         for window in self.store.snapshot().window_order.iter() {
@@ -347,6 +380,53 @@ mod tests {
                 .live
                 .icon_theme,
             None
+        );
+    }
+
+    #[test]
+    fn custom_and_invalid_data_icons_match_the_drawn_icon() {
+        let page = "https://custom.example/";
+        let (app, tab) = coordinator_with_tab(page);
+        let profile = app
+            .store
+            .snapshot()
+            .tab(tab.as_str())
+            .unwrap()
+            .profile_id
+            .clone();
+        app.bridge.lock().remember_page_icon(
+            crate::page_icons::page_icon_key(&profile, page),
+            Some(entry(colourful)),
+        );
+        set_favicon(&app, &tab, "data:image/png;base64,not-valid-base64!!!");
+        assert!(
+            matches!(
+                app.icon_theme_for(tab.clone()),
+                Some(IconTheme::Blur { .. })
+            ),
+            "a broken data favicon falls back to the page icon and takes its theme"
+        );
+        app.store
+            .dispatch(Action::SetTabIcon {
+                tab: tab.clone(),
+                icon: Some("🚀".into()),
+            })
+            .unwrap();
+        assert_eq!(
+            app.icon_theme_for(tab.clone()),
+            None,
+            "a custom emoji icon does not borrow the page icon's ring"
+        );
+        let custom_flat = data_url(&png(16, 16, |_, _| [220, 20, 20, 255]));
+        app.store
+            .dispatch(Action::SetTabIcon {
+                tab: tab.clone(),
+                icon: Some(custom_flat),
+            })
+            .unwrap();
+        assert!(
+            matches!(app.icon_theme_for(tab), Some(IconTheme::Template { .. })),
+            "a custom data icon takes its own theme"
         );
     }
 }

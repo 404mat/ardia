@@ -4512,12 +4512,15 @@ impl UiHost for AppCoordinator {
     }
 
     fn icon_theme_for(&self, tab_id: TabId) -> Option<IconTheme> {
+        let state = self.store.snapshot();
+        let tab = state.tab(tab_id.as_str())?;
+        if let Some(theme) = self.custom_icon_theme(tab) {
+            return theme;
+        }
         let cached = self.bridge.lock().icon_themes.get(&tab_id).copied();
         if cached.is_some() {
             return cached;
         }
-        let state = self.store.snapshot();
-        let tab = state.tab(tab_id.as_str())?;
         tab.live.icon_theme.or_else(|| self.resting_icon_theme(tab))
     }
 

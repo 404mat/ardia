@@ -733,6 +733,9 @@ impl AppCoordinator {
             return None;
         }
         let mut update = update;
+        if let Some(update) = self.kept_behind_new_tab(&tab, event, update.clone()) {
+            return update;
+        }
         if let EngineEvent::UrlChanged { url, .. } = event
             && self.favicon_left_behind(&tab, url)
         {
@@ -740,10 +743,8 @@ impl AppCoordinator {
             update.icon_theme = Some(None);
             let mut bridge = self.bridge.lock();
             bridge.icon_urls.remove(&tab);
+            bridge.favicon_pages.remove(&tab);
             bridge.icon_themes.remove(&tab);
-        }
-        if let Some(update) = self.kept_behind_new_tab(&tab, event, update.clone()) {
-            return update;
         }
         if let EngineEvent::TitleChanged { title, .. } = event {
             let waiting = batch.waiting_url(&tab);
@@ -2652,7 +2653,12 @@ impl AppCoordinator {
             self.set_icon_theme(&state_tab, Some(theme));
             return;
         }
-        let stale = self.bridge.lock().icon_themes.contains_key(&state_tab);
+        let stale = self.bridge.lock().icon_themes.contains_key(&state_tab)
+            || self
+                .store
+                .snapshot()
+                .tab(state_tab.as_str())
+                .is_some_and(|listed| listed.live.icon_theme.is_some());
         if stale {
             self.set_icon_theme(&state_tab, None);
         }
@@ -2666,7 +2672,13 @@ impl AppCoordinator {
             None => favicons::IconRequest::FailedRecently,
         };
         if request == favicons::IconRequest::FailedRecently {
-            self.set_icon_theme(&state_tab, Some(ardia_theme::IconTheme::Default));
+            let fallback = self
+                .store
+                .snapshot()
+                .tab(state_tab.as_str())
+                .and_then(|listed| self.page_icon_theme(&listed.profile_id, &listed.url))
+                .unwrap_or(ardia_theme::IconTheme::Default);
+            self.set_icon_theme(&state_tab, Some(fallback));
         }
     }
 
