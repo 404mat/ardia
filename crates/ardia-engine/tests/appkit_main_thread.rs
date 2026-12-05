@@ -219,6 +219,96 @@ mod appkit {
         Ok(())
     }
 
+    mod unhides {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use objc2::ffi;
+        use objc2::runtime::{AnyClass, AnyObject, Imp, Method, Sel};
+        use objc2::{msg_send, sel};
+        use objc2_foundation::NSString;
+
+        pub static COUNT: AtomicUsize = AtomicUsize::new(0);
+
+        extern "C-unwind" fn counted(_: &AnyObject, _: Sel) {
+            COUNT.fetch_add(1, Ordering::SeqCst);
+        }
+
+        pub struct Counting {
+            method: *const Method,
+            original: Imp,
+        }
+
+        impl Counting {
+            pub fn start() -> Option<Self> {
+                let class: &AnyClass = objc2::class!(NSApplication);
+                let method =
+                    unsafe { ffi::class_getInstanceMethod(class, sel!(unhideWithoutActivation)) };
+                if method.is_null() {
+                    return None;
+                }
+                let replacement: Imp = unsafe {
+                    std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel), Imp>(counted)
+                };
+                let original = unsafe { ffi::method_setImplementation(method, replacement) }?;
+                Some(Self { method, original })
+            }
+        }
+
+        impl Drop for Counting {
+            fn drop(&mut self) {
+                unsafe { ffi::method_setImplementation(self.method, self.original) };
+            }
+        }
+
+        pub fn post(name: &str) {
+            let center: *mut AnyObject =
+                unsafe { msg_send![objc2::class!(NSNotificationCenter), defaultCenter] };
+            let app: *mut AnyObject =
+                unsafe { msg_send![objc2::class!(NSApplication), sharedApplication] };
+            let name = NSString::from_str(name);
+            let _: () = unsafe { msg_send![center, postNotificationName: &*name, object: app] };
+        }
+    }
+
+    fn background_guard_unhides_an_app_macos_hid_without_activating(
+        mtm: MainThreadMarker,
+    ) -> Result<(), String> {
+        use std::sync::atomic::Ordering;
+        let app = NSApplication::sharedApplication(mtm);
+        platform::install_background_guard().map_err(|e| e.to_string())?;
+        let counting = unhides::Counting::start().ok_or("no unhideWithoutActivation")?;
+        let unhid = || unhides::COUNT.load(Ordering::SeqCst);
+        let before = unhid();
+        unhides::post("NSApplicationDidHideNotification");
+        let after_system_hide = unhid();
+        app.hide(None);
+        let after_asked_hide = unhid();
+        unhides::post("NSApplicationDidHideNotification");
+        let after_asked_notice = unhid();
+        unhides::post("NSApplicationDidUnhideNotification");
+        unhides::post("NSApplicationDidHideNotification");
+        let after_unhide_then_system_hide = unhid();
+        drop(counting);
+        app.unhideWithoutActivation();
+        ensure(
+            after_system_hide == before + 1,
+            "a hide macOS makes on its own is undone without activating",
+        )?;
+        ensure(
+            after_asked_notice == after_asked_hide,
+            "a hide the app asked for stays",
+        )?;
+        ensure(
+            after_unhide_then_system_hide == after_asked_notice + 1,
+            "after the app unhides, the next hide macOS makes is undone again",
+        )?;
+        ensure(
+            app.activationPolicy() == NSApplicationActivationPolicy::Prohibited,
+            "the app stays prohibited from activating",
+        )?;
+        ensure(!app.isActive(), "the app never activates")
+    }
+
     fn dialogs_answer_without_showing_in_background(_: MainThreadMarker) -> Result<(), String> {
         let mut alert = Alert::confirm("Delete everything?", "", "Delete", "Keep").show(None);
         let answer = alert
@@ -1041,7 +1131,7 @@ mod appkit {
             eprintln!("appkit checks need the main thread");
             return 1;
         };
-        let checks: [(&str, Check); 17] = [
+        let checks: [(&str, Check); 18] = [
             (
                 "a hosted quit asks the host with no app delegate and after one is set",
                 a_hosted_quit_asks_the_host_with_no_app_delegate_and_after_one_is_set,
@@ -1093,6 +1183,10 @@ mod appkit {
             (
                 "background guard keeps test instances from activating",
                 background_guard_keeps_test_instances_from_activating,
+            ),
+            (
+                "background guard unhides an app macOS hid without activating",
+                background_guard_unhides_an_app_macos_hid_without_activating,
             ),
             (
                 "dialogs answer without showing in background",
