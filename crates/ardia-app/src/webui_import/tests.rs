@@ -1982,11 +1982,25 @@ fn a_folder_put_at_the_staging_name_before_a_rollback_stops_the_start() {
     assert!(data.path().join(JOURNAL_FILE).is_file());
 }
 
-fn committed_with_staging_replaced_by(stamp: u128, replace: impl FnOnce(&Path)) {
+struct ReadableAgain(Option<std::path::PathBuf>);
+
+impl Drop for ReadableAgain {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        if let Some(path) = &self.0 {
+            let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+        }
+    }
+}
+
+fn committed_with_staging_replaced_by(
+    stamp: u128,
+    replace: impl FnOnce(&Path) -> Option<std::path::PathBuf>,
+) {
     let (_engine, data, current) = crashed_after_the_marker(stamp);
     let staging = data.path().join(format!("{STAGING_PREFIX}{stamp}"));
     std::fs::rename(&staging, data.path().join("moved-staging")).unwrap();
-    replace(&staging);
+    let _readable_again = ReadableAgain(replace(&staging));
     let before = std::fs::symlink_metadata(&staging).unwrap();
     assert_eq!(recover_in(data.path()).unwrap(), Recovered::Committed);
     let after = std::fs::symlink_metadata(&staging).unwrap();
@@ -1999,6 +2013,7 @@ fn committed_with_staging_replaced_by(stamp: u128, replace: impl FnOnce(&Path)) 
 fn a_file_at_the_staging_name_is_left_alone_and_a_committed_import_finishes() {
     committed_with_staging_replaced_by(129, |staging| {
         std::fs::write(staging, "a file, not a folder").unwrap();
+        None
     });
 }
 
@@ -2007,6 +2022,7 @@ fn a_link_at_the_staging_name_is_left_alone_and_a_committed_import_finishes() {
     let elsewhere = tempfile::tempdir().unwrap();
     committed_with_staging_replaced_by(130, |staging| {
         std::os::unix::fs::symlink(elsewhere.path(), staging).unwrap();
+        None
     });
     assert!(elsewhere.path().is_dir());
 }
@@ -2014,15 +2030,11 @@ fn a_link_at_the_staging_name_is_left_alone_and_a_committed_import_finishes() {
 #[test]
 fn an_unreadable_folder_at_the_staging_name_is_left_alone_and_a_committed_import_finishes() {
     use std::os::unix::fs::PermissionsExt;
-    let mut kept = None;
     committed_with_staging_replaced_by(131, |staging| {
         std::fs::create_dir(staging).unwrap();
         std::fs::set_permissions(staging, std::fs::Permissions::from_mode(0o000)).unwrap();
-        kept = Some(staging.to_path_buf());
+        Some(staging.to_path_buf())
     });
-    let kept = kept.unwrap();
-    std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(kept.is_dir());
 }
 
 #[test]
@@ -2047,4 +2059,14 @@ fn a_staging_folder_rollback_remakes_survives_a_crash_before_the_journal_names_i
     assert_eq!(read(data.path(), "onboarding.json"), "fresh onboarding");
     assert!(!data.path().join("sync-state.nns").exists());
     assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
+fn a_versionless_session_rejected_after_stamping_leaves_no_staged_copy() {
+    let engine = webui_profile(&[(WEBUI_SESSION, r#"{"windows":"not a list"}"#)]);
+    let data = fresh_nightly_start();
+    let before = snapshot(data.path());
+    let result = import(engine.path(), data.path(), 133);
+    assert!(matches!(result, Err(Failure::Untouched(_))), "{result:?}");
+    assert_eq!(snapshot(data.path()), before);
 }

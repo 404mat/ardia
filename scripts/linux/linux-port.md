@@ -101,20 +101,22 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     Replay looks at the staging name without following links before opening anything and opens it only when it is a
     folder with that identity, checking the identity again on the opened folder; anything else there (a file, a
     link, an unreadable or different folder) is left untouched, so a committed import finishes without it and a
-    rollback stops. When rollback has to make the staging folder again, the journal first marks it pending, and the
-    next start adopts a pending folder only if it is still an empty folder owned by this user. Emptiness is judged
-    by raw directory entries, so a name that isn't UTF-8 still counts. A folder being removed is moved into a
-    `.retiring-` folder under its own name, and the journal records that holder, the name and the folder's identity
-    first; replay finishes only that recorded removal (an empty folder that is still the recorded one is removed,
-    anything else goes back, and if it can't go back the journal stays) and never looks at other `.retiring-`
-    folders. The journal write that ends a removal also drops the identity of the set-aside folder or `Backups` it
-    removed, so no crash can leave a journal that requires a folder already gone; a new removal never starts while
-    one is recorded or after an earlier step of the rollback failed. A new set-aside folder, `Backups` and the
-    staging folder are synced, with their parents, before the journal names them. A versionless session that
-    stamping would push over the cap is refused before it is written, and every byte a copy writes is hashed as it
-    lands, so a partial copy still matches its digest. Staging folders no journal owns are never swept. A marker
-    that isn't yet synced to disk, or a journal that can't be cleared, stops the start; the next start finishes the
-    import.
+    rollback stops. When rollback has to make the staging folder again, the journal first marks it pending, and
+    rollback itself uses the folder it made only if it is empty and owned by this user, and the next start adopts a
+    pending folder only on the same terms. A directory listing that fails partway is an error, never a shorter list.
+    Emptiness is judged by raw directory entries, so a name that isn't UTF-8 still counts. A folder being removed is
+    moved into a `.retiring-` folder under its own name, and the journal records that holder, the name and the
+    folder's identity first; replay finishes only that recorded removal (an empty folder that is still the recorded
+    one is removed, anything else goes back, and if it can't go back the journal stays) and never looks at other
+    `.retiring-` folders. The journal write that ends a removal also drops the identity of the set-aside folder or
+    `Backups` it removed, so no crash can leave a journal that requires a folder already gone; a new removal never
+    starts while one is recorded or after an earlier step of the rollback failed. A new set-aside folder, `Backups`
+    and the staging folder are synced, with their parents, before the journal names them. A versionless session that
+    stamping would push over the cap is refused before it is written, the stamped copy is recorded for cleanup from
+    the moment it is created and its record moves to `session.json` as it is renamed there, and every byte a copy
+    writes is hashed as it lands, so a partial copy still matches its digest. Staging folders no journal owns are
+    never swept. A marker that isn't yet synced to disk, or a journal that can't be cleared, stops the start; the
+    next start finishes the import.
   - Counts: `linux_webui_imports`, `linux_webui_import_failures`, `linux_webui_import_recoveries`.
 
 ## Architecture

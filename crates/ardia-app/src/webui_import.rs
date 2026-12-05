@@ -152,6 +152,19 @@ mod at {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    fn clear_errno() {
+        unsafe { *libc::__errno_location() = 0 };
+    }
+
+    #[cfg(target_os = "macos")]
+    fn clear_errno() {
+        unsafe { *libc::__error() = 0 };
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    fn clear_errno() {}
+
     #[cfg(test)]
     thread_local! {
         static NO_EXCLUSIVE_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -302,17 +315,21 @@ mod at {
             unsafe { libc::rewinddir(stream) };
             let mut names = Vec::new();
             loop {
+                clear_errno();
                 let entry = unsafe { libc::readdir(stream) };
                 if entry.is_null() {
-                    break;
+                    let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+                    unsafe { libc::closedir(stream) };
+                    if code != 0 {
+                        return Err(std::io::Error::from_raw_os_error(code));
+                    }
+                    return Ok(names);
                 }
                 let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
                 if name != b"." && name != b".." {
                     names.push(name.to_vec());
                 }
             }
-            unsafe { libc::closedir(stream) };
-            Ok(names)
         }
 
         pub fn mkdir(&self, name: &str) -> std::io::Result<()> {
@@ -1369,6 +1386,12 @@ mod imp {
                 .and_then(|()| data.mkdir(&journal.staging))
                 .and_then(|()| data.child(&journal.staging))
                 .and_then(|made| {
+                    if !made.is_empty()? || !made.owned_by_us()? {
+                        return Err(invalid(format!(
+                            "{} isn't the empty folder rollback just made",
+                            journal.staging
+                        )));
+                    }
                     made.sync()?;
                     data.sync()?;
                     hook(STAGING_REMADE)?;
@@ -1718,7 +1741,7 @@ mod imp {
         copy.sync_all()
     }
 
-    fn stamped_session(staging: &Dir) -> std::io::Result<Option<((u64, u64), String)>> {
+    fn stamped_session(staging: &Dir, made: &mut Made) -> std::io::Result<()> {
         let mut bytes = Vec::new();
         staging
             .read_file(SESSION)?
@@ -1730,7 +1753,7 @@ mod imp {
             return Err(invalid(format!("{WEBUI_SESSION} isn't an object")));
         };
         if fields.contains_key("version") {
-            return Ok(None);
+            return Ok(());
         }
         fields.insert("version".into(), UNSTAMPED_SESSION_VERSION.into());
         let stamped = serde_json::to_vec(&session)?;
@@ -1740,9 +1763,37 @@ mod imp {
                 "{WEBUI_SESSION} is larger than an import carries once it is given a version"
             )));
         }
-        let digest = hex(&Sha256::digest(&stamped));
-        write_atomically(staging, STAMPED_SESSION, SESSION, &stamped)
-            .map(|identity| Some((identity, digest)))
+        quietly(staging.remove_file(STAMPED_SESSION))?;
+        let mut file = staging.create(STAMPED_SESSION)?;
+        let identity = file_identity(&file)?;
+        let mut hasher = Sha256::new();
+        let mut left = stamped.as_slice();
+        let written = loop {
+            if left.is_empty() {
+                break Ok(());
+            }
+            match file.write(left) {
+                Ok(0) => break Err(std::io::ErrorKind::WriteZero.into()),
+                Ok(count) => {
+                    hasher.update(&left[..count]);
+                    left = &left[count..];
+                }
+                Err(problem) if problem.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(problem) => break Err(problem),
+            }
+        };
+        made.insert(
+            STAMPED_SESSION.to_owned(),
+            (identity, hex(&hasher.finalize())),
+        );
+        written?;
+        file.sync_all()?;
+        drop(file);
+        staging.rename(STAMPED_SESSION, staging, SESSION)?;
+        if let Some(stamped_entry) = made.remove(STAMPED_SESSION) {
+            made.insert(SESSION.to_owned(), stamped_entry);
+        }
+        staging.sync()
     }
 
     fn session_loads(staging: &Dir) -> std::io::Result<()> {
@@ -1941,9 +1992,7 @@ mod imp {
                     &mut made,
                 )?;
             }
-            if let Some(stamped) = stamped_session(&staging)? {
-                made.insert(SESSION.to_owned(), stamped);
-            }
+            stamped_session(&staging, &mut made)?;
             session_loads(&staging)?;
             staging.sync()?;
             let mut digests = std::collections::BTreeMap::new();
