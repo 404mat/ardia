@@ -15,6 +15,7 @@
 #include "base/supports_user_data.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -76,7 +77,8 @@ class Prompt : public autofill::AutofillBubbleBase,
  public:
   explicit Prompt(content::WebContents* contents)
       : content::WebContentsObserver(contents), contents_(contents->GetWeakPtr()),
-        document_(contents->GetPrimaryMainFrame()->GetWeakDocumentPtr()), id_(++g_last_prompt_id) {}
+        document_(contents->GetPrimaryMainFrame()->GetWeakDocumentPtr()),
+        origin_(contents->GetPrimaryMainFrame()->GetLastCommittedOrigin()), id_(++g_last_prompt_id) {}
   Prompt(const Prompt&) = delete;
   Prompt& operator=(const Prompt&) = delete;
   ~Prompt() override = default;
@@ -97,8 +99,7 @@ class Prompt : public autofill::AutofillBubbleBase,
   base::DictValue Payload() const {
     base::DictValue payload = Describe();
     payload.Set("id", id_);
-    payload.Set("origin",
-                contents_ ? contents_->GetPrimaryMainFrame()->GetLastCommittedOrigin().Serialize() : std::string());
+    payload.Set("origin", origin_.Serialize());
     return payload;
   }
 
@@ -133,8 +134,48 @@ class Prompt : public autofill::AutofillBubbleBase,
   }
 
   void Hide() override { Close(ClosedBy::kChrome, AutofillAnswer::kDismiss); }
+  void ReadyToCommitNavigation(content::NavigationHandle* handle) override {
+    if (!handle->IsInPrimaryMainFrame() || handle->IsSameDocument()) return;
+    continuation_navigation_.reset();
+    continuation_frame_.reset();
+    if (!AllowsSubmissionContinuation() || continued_ || !Current() ||
+        !handle->IsRendererInitiated() || !handle->IsFormSubmission() ||
+        handle->IsErrorPage() || origin_.opaque() ||
+        !origin_.IsSameOriginWith(url::Origin::Create(handle->GetURL()))) return;
+    const auto& initiator = handle->GetInitiatorFrameToken();
+    auto* frame = document_.AsRenderFrameHostIfValid();
+    if (!initiator || content::RenderFrameHost::FromFrameToken(
+                          {handle->GetInitiatorProcessId(), *initiator}) != frame) return;
+    continuation_navigation_ = handle->GetNavigationId();
+    continuation_frame_ = frame->GetGlobalId();
+  }
   void DidFinishNavigation(content::NavigationHandle* handle) override {
-    if (handle->IsInPrimaryMainFrame() && handle->HasCommitted() && !handle->IsSameDocument()) Hide();
+    if (!handle->IsInPrimaryMainFrame() || handle->IsSameDocument()) return;
+    if (!handle->HasCommitted()) {
+      if (continuation_navigation_ == handle->GetNavigationId()) {
+        continuation_navigation_.reset();
+        continuation_frame_.reset();
+      }
+      return;
+    }
+    auto* slot = contents_ ? static_cast<PromptSlot*>(contents_->GetUserData(kSlotKey)) : nullptr;
+    const bool can_continue = !closed_ && contents_ && slot && slot->prompt.get() == this &&
+        continuation_navigation_ == handle->GetNavigationId() && continuation_frame_ &&
+        *continuation_frame_ == handle->GetPreviousRenderFrameHostId() &&
+        !handle->IsErrorPage() &&
+        origin_.IsSameOriginWith(contents_->GetPrimaryMainFrame()->GetLastCommittedOrigin());
+    continuation_navigation_.reset();
+    continuation_frame_.reset();
+    if (!can_continue) {
+      Hide();
+      return;
+    }
+    const int previous_id = id_;
+    document_ = contents_->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+    id_ = ++g_last_prompt_id;
+    continued_ = true;
+    Notify(base::DictValue().Set("id", previous_id).Set("closed", true));
+    if (Current()) Notify(Payload());
   }
   void WebContentsDestroyed() override { Hide(); }
   bool IsMouseHovered() const override { return false; }
@@ -142,6 +183,7 @@ class Prompt : public autofill::AutofillBubbleBase,
  protected:
   enum class ClosedBy { kUser, kChrome };
 
+  virtual bool AllowsSubmissionContinuation() const { return false; }
   virtual void Accept() = 0;
   virtual void Decline() = 0;
   virtual void Closed(ClosedBy by, AutofillAnswer answer) = 0;
@@ -164,8 +206,12 @@ class Prompt : public autofill::AutofillBubbleBase,
   }
 
   base::WeakPtr<content::WebContents> contents_;
-  const content::WeakDocumentPtr document_;
-  const int id_;
+  content::WeakDocumentPtr document_;
+  const url::Origin origin_;
+  int id_;
+  std::optional<int64_t> continuation_navigation_;
+  std::optional<content::GlobalRenderFrameHostId> continuation_frame_;
+  bool continued_ = false;
   bool closed_ = false;
   base::WeakPtrFactory<Prompt> weak_factory_{this};
 };
@@ -191,6 +237,7 @@ class SaveAddressPrompt : public Prompt {
   }
 
  protected:
+  bool AllowsSubmissionContinuation() const override { return true; }
   void Accept() override { controller_->OnUserDecision(Decision::kAccepted, controller_->GetAutofillProfile()); }
   void Decline() override { controller_->OnUserDecision(controller_->GetCancelCallbackValue(), std::nullopt); }
   void Closed(ClosedBy, AutofillAnswer) override { controller_->OnBubbleClosed(); }
@@ -255,6 +302,7 @@ class UpdateAddressPrompt : public Prompt {
   }
 
  protected:
+  bool AllowsSubmissionContinuation() const override { return true; }
   void Accept() override { controller_->OnUserDecision(Decision::kAccepted, controller_->GetProfileToSave()); }
   void Decline() override { controller_->OnUserDecision(Decision::kDeclined, std::nullopt); }
   void Closed(ClosedBy, AutofillAnswer) override { controller_->OnBubbleClosed(); }

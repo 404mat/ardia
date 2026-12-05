@@ -187,6 +187,8 @@ the same as top"), so if a Dia capture ever differs, the owner's equal insets wi
       the ring is a 3pt border (`itemStrokeWidth`, backing-aligned) masking the same image over
       black (dark: image at 75% with CIColorControls saturation 2, brightness −0.1) / white (light,
       image at 100%). So YouTube gets a red ring, X a black one.
+      The blur runs on that ≤ 32 px drawing, never the decoded favicon: at 256 px, radius 5 leaves a round
+      icon's white glyph and unread dot sharp, so the tile shows a white blowout with a red band on one side.
     - < 0.055, one colour → `template`: the tile filled with the mean colour, the icon drawn as a
       white template, the ring white with a soft-light compositing filter. A near-white icon (WCAG
       relative luminance > 0.88) gets a black fill and an opaque white 30% ring instead. Ardia also gives

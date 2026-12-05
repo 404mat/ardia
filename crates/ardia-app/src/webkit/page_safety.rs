@@ -65,7 +65,14 @@ struct Safety {
 }
 
 type ExternalGrant = (String, String, String);
-type PendingExternal = (String, Option<ExternalGrant>, Option<TabId>);
+
+struct PendingExternal {
+    url: String,
+    rememberable: Option<ExternalGrant>,
+    from: Option<TabId>,
+    delegate: usize,
+    document: i32,
+}
 
 thread_local! {
     static SAFETY: RefCell<HashMap<usize, Safety>> = RefCell::new(HashMap::new());
@@ -835,20 +842,16 @@ fn external_request(delegate: &PageDelegate, url: &NSURL, text_url: &str, origin
         format!("wk-external-{next}")
     });
     if app.is_some() {
-        PENDING_EXTERNAL.with(|p| {
-            let mut p = p.borrow_mut();
-            if p.len() >= 50 {
-                p.clear();
-            }
-            p.insert(
-                id.clone(),
-                (
-                    text_url.to_owned(),
-                    rememberable.clone().map(|(s, o, k, _)| (s, o, k)),
-                    from,
-                ),
-            );
-        });
+        store_pending_external(
+            id.clone(),
+            PendingExternal {
+                url: text_url.to_owned(),
+                rememberable: rememberable.clone().map(|(s, o, k, _)| (s, o, k)),
+                from,
+                delegate: key(delegate),
+                document: delegate.ivars().committed_document.get(),
+            },
+        );
     }
     let icon = app.as_ref().and_then(|(_, path)| icon_data_url(path));
     let request = text::external_app_request(&text::ExternalApp {
@@ -864,18 +867,104 @@ fn external_request(delegate: &PageDelegate, url: &NSURL, text_url: &str, origin
     delegate.emit(WebKitEvent::Page(PageEvent::ExternalApp(request)));
 }
 
-pub fn resolve_external(id: &str, open: bool, remember: bool) {
-    let Some((url, rememberable, from)) = PENDING_EXTERNAL.with(|p| p.borrow_mut().remove(id))
-    else {
-        return;
+fn store_pending_external(id: String, pending: PendingExternal) {
+    PENDING_EXTERNAL.with(|p| {
+        let mut p = p.borrow_mut();
+        if p.len() >= 50 {
+            p.clear();
+        }
+        p.insert(id, pending);
+    });
+}
+
+fn forget_external_asks_for_delegate_key(delegate_key: usize) {
+    PENDING_EXTERNAL.with(|p| {
+        p.borrow_mut()
+            .retain(|_, pending| pending.delegate != delegate_key);
+    });
+}
+
+fn forget_external_asks_for_delegate(delegate: &PageDelegate) {
+    forget_external_asks_for_delegate_key(key(delegate));
+}
+
+pub fn forget_external_asks(tab: &TabId) {
+    PENDING_EXTERNAL.with(|p| {
+        p.borrow_mut()
+            .retain(|_, pending| pending.from.as_ref() != Some(tab));
+    });
+}
+
+fn external_ask_matches_live_page(pending: &PendingExternal) -> bool {
+    let Some(tab) = pending.from.as_ref() else {
+        return false;
     };
-    if !open {
-        return;
+    with_page(tab, |page| {
+        key(&page.delegate) == pending.delegate
+            && page.delegate.ivars().committed_document.get() == pending.document
+    })
+    .unwrap_or(false)
+}
+
+fn resolve_external_with(
+    id: &str,
+    open: bool,
+    remember: bool,
+    page_still_matches: impl FnOnce(&PendingExternal) -> bool,
+    launch: impl FnOnce(&str, Option<TabId>),
+) -> bool {
+    let Some(pending) = PENDING_EXTERNAL.with(|p| p.borrow_mut().remove(id)) else {
+        return false;
+    };
+    if !open || !page_still_matches(&pending) {
+        return false;
     }
-    if remember && let Some(grant) = rememberable {
+    if remember && let Some(grant) = pending.rememberable {
         EXTERNAL_GRANTS.with(|g| g.borrow_mut().insert(grant));
     }
-    open_external(&url, from);
+    launch(&pending.url, pending.from);
+    true
+}
+
+pub fn resolve_external(id: &str, open: bool, remember: bool) {
+    resolve_external_with(
+        id,
+        open,
+        remember,
+        external_ask_matches_live_page,
+        open_external,
+    );
+}
+
+#[cfg(test)]
+pub(crate) fn seed_external_ask_for_test(
+    id: &str,
+    url: &str,
+    grant: ExternalGrant,
+    from: Option<TabId>,
+    delegate: usize,
+    document: i32,
+) {
+    store_pending_external(
+        id.to_owned(),
+        PendingExternal {
+            url: url.to_owned(),
+            rememberable: Some(grant),
+            from,
+            delegate,
+            document,
+        },
+    );
+}
+
+#[cfg(test)]
+pub(crate) fn has_external_grant_for_test(grant: &ExternalGrant) -> bool {
+    EXTERNAL_GRANTS.with(|g| g.borrow().contains(grant))
+}
+
+#[cfg(test)]
+pub(crate) fn has_pending_external_for_test(id: &str) -> bool {
+    PENDING_EXTERNAL.with(|p| p.borrow().contains_key(id))
 }
 
 fn current_item(web: &WKWebView) -> usize {
@@ -3780,5 +3869,201 @@ mod challenge_tests {
         }));
         assert_eq!(ran.load(Ordering::SeqCst), 0);
         assert_eq!(watched.extra_holds(), 0);
+    }
+
+    #[test]
+    fn a_native_commit_invalidation_blocks_open_and_remember_before_coordinator_cleanup() {
+        let tab = TabId::new("wk-commit-race-tab");
+        let grant = (
+            "profile-commit-race".to_owned(),
+            "https://page-a.example".to_owned(),
+            "zoommtg".to_owned(),
+        );
+        let id = "wk-external-test-commit-race";
+        store_pending_external(
+            id.to_owned(),
+            PendingExternal {
+                url: "zoommtg://zoom.us/join".to_owned(),
+                rememberable: Some(grant.clone()),
+                from: Some(tab.clone()),
+                delegate: 0x1001,
+                document: 1,
+            },
+        );
+        forget_external_asks_for_delegate_key(0x1001);
+        forget_external_asks(&tab);
+        let mut launched = Vec::new();
+        let opened = resolve_external_with(
+            id,
+            true,
+            true,
+            |_| true,
+            |url, _| launched.push(url.to_owned()),
+        );
+        assert!(!opened);
+        assert!(launched.is_empty());
+        assert!(!EXTERNAL_GRANTS.with(|g| g.borrow().contains(&grant)));
+    }
+
+    #[test]
+    fn a_document_counter_mismatch_blocks_resolve_external_without_launching_or_granting() {
+        let tab = TabId::new("wk-doc-mismatch-tab");
+        let grant = (
+            "profile-doc-mismatch".to_owned(),
+            "https://page-a.example".to_owned(),
+            "slack".to_owned(),
+        );
+        let id = "wk-external-test-doc-mismatch";
+        store_pending_external(
+            id.to_owned(),
+            PendingExternal {
+                url: "slack://open".to_owned(),
+                rememberable: Some(grant.clone()),
+                from: Some(tab),
+                delegate: 0x2002,
+                document: 1,
+            },
+        );
+        let live_document = 2;
+        let mut launched = Vec::new();
+        let opened = resolve_external_with(
+            id,
+            true,
+            true,
+            |pending| pending.delegate == 0x2002 && pending.document == live_document,
+            |url, _| launched.push(url.to_owned()),
+        );
+        assert!(!opened);
+        assert!(launched.is_empty());
+        assert!(!EXTERNAL_GRANTS.with(|g| g.borrow().contains(&grant)));
+        assert!(!PENDING_EXTERNAL.with(|p| p.borrow().contains_key(id)));
+    }
+
+    #[test]
+    fn forget_external_asks_for_delegate_drops_asks_even_without_tab_binding() {
+        let grant = (
+            "profile-unbound-delegate".to_owned(),
+            "https://popup.example".to_owned(),
+            "zoommtg".to_owned(),
+        );
+        let id = "wk-external-test-unbound-delegate";
+        store_pending_external(
+            id.to_owned(),
+            PendingExternal {
+                url: "zoommtg://zoom.us/join".to_owned(),
+                rememberable: Some(grant.clone()),
+                from: None,
+                delegate: 0x3003,
+                document: 0,
+            },
+        );
+        forget_external_asks_for_delegate_key(0x3003);
+        let mut launched = Vec::new();
+        let opened = resolve_external_with(
+            id,
+            true,
+            true,
+            |_| true,
+            |url, _| launched.push(url.to_owned()),
+        );
+        assert!(!opened);
+        assert!(launched.is_empty());
+        assert!(!EXTERNAL_GRANTS.with(|g| g.borrow().contains(&grant)));
+    }
+
+    #[test]
+    fn resolve_external_with_launches_and_records_grant_when_document_still_matches() {
+        let tab = TabId::new("wk-live-match-tab");
+        let grant = (
+            "profile-live-match".to_owned(),
+            "https://same-doc.example".to_owned(),
+            "zoommtg".to_owned(),
+        );
+        let id = "wk-external-test-live-match";
+        store_pending_external(
+            id.to_owned(),
+            PendingExternal {
+                url: "zoommtg://zoom.us/join".to_owned(),
+                rememberable: Some(grant.clone()),
+                from: Some(tab),
+                delegate: 0x4004,
+                document: 3,
+            },
+        );
+        let mut launched = Vec::new();
+        let opened = resolve_external_with(
+            id,
+            true,
+            true,
+            |pending| pending.delegate == 0x4004 && pending.document == 3,
+            |url, _| launched.push(url.to_owned()),
+        );
+        assert!(opened);
+        assert_eq!(launched, vec!["zoommtg://zoom.us/join".to_owned()]);
+        assert!(EXTERNAL_GRANTS.with(|g| g.borrow().contains(&grant)));
+        EXTERNAL_GRANTS.with(|g| {
+            g.borrow_mut().remove(&grant);
+        });
+    }
+
+    #[test]
+    fn forget_external_asks_for_delegate_keeps_replacement_delegate_asks_for_same_tab() {
+        let tab = TabId::new("wk-replacement-delegate-tab");
+        let old_grant = (
+            "profile-old-delegate".to_owned(),
+            "https://old.example".to_owned(),
+            "zoommtg".to_owned(),
+        );
+        let new_grant = (
+            "profile-new-delegate".to_owned(),
+            "https://new.example".to_owned(),
+            "slack".to_owned(),
+        );
+        let old_id = "wk-external-test-old-delegate";
+        let new_id = "wk-external-test-new-delegate";
+        store_pending_external(
+            old_id.to_owned(),
+            PendingExternal {
+                url: "zoommtg://zoom.us/join".to_owned(),
+                rememberable: Some(old_grant.clone()),
+                from: Some(tab.clone()),
+                delegate: 0x7001,
+                document: 1,
+            },
+        );
+        store_pending_external(
+            new_id.to_owned(),
+            PendingExternal {
+                url: "slack://open".to_owned(),
+                rememberable: Some(new_grant.clone()),
+                from: Some(tab),
+                delegate: 0x7002,
+                document: 1,
+            },
+        );
+        forget_external_asks_for_delegate_key(0x7001);
+        assert!(!PENDING_EXTERNAL.with(|p| p.borrow().contains_key(old_id)));
+        assert!(PENDING_EXTERNAL.with(|p| p.borrow().contains_key(new_id)));
+        let mut launched = Vec::new();
+        assert!(!resolve_external_with(
+            old_id,
+            true,
+            true,
+            |_| true,
+            |url, _| launched.push(url.to_owned()),
+        ));
+        assert!(resolve_external_with(
+            new_id,
+            true,
+            true,
+            |pending| pending.delegate == 0x7002 && pending.document == 1,
+            |url, _| launched.push(url.to_owned()),
+        ));
+        assert_eq!(launched, vec!["slack://open".to_owned()]);
+        assert!(!EXTERNAL_GRANTS.with(|g| g.borrow().contains(&old_grant)));
+        assert!(EXTERNAL_GRANTS.with(|g| g.borrow().contains(&new_grant)));
+        EXTERNAL_GRANTS.with(|g| {
+            g.borrow_mut().remove(&new_grant);
+        });
     }
 }

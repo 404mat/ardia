@@ -550,42 +550,6 @@ impl Scene {
         self.liquid_glass_regions.push(region);
     }
 
-    #[allow(missing_docs)]
-    pub fn has_gpu_paint_above_native_view(&self, native: &PaintNativeView) -> bool {
-        let visible = native.bounds.intersect(&native.content_mask.bounds);
-        let overlaps =
-            |order: DrawOrder, bounds: Bounds<ScaledPixels>, mask: Bounds<ScaledPixels>| {
-                order > native.order && bounds.intersect(&mask).intersects(&visible)
-            };
-        macro_rules! painted {
-            ($items:expr) => {
-                $items
-                    .iter()
-                    .any(|item| overlaps(item.order, item.bounds, item.content_mask.bounds))
-            };
-        }
-        painted!(self.shadows)
-            || painted!(self.quads)
-            || painted!(self.underlines)
-            || painted!(self.monochrome_sprites)
-            || painted!(self.subpixel_sprites)
-            || painted!(self.polychrome_sprites)
-            || painted!(self.surfaces)
-            || painted!(self.groups)
-            || self
-                .paths
-                .iter()
-                .any(|item| overlaps(item.order, item.bounds, item.paint.content_mask.bounds))
-            || self
-                .liquid_glass_regions
-                .iter()
-                .any(|item| overlaps(item.order, item.bounds, item.content_mask))
-            || self
-                .visual_effect_regions
-                .iter()
-                .any(|item| overlaps(item.order, item.bounds, item.content_mask))
-    }
-
     pub fn attached_native_views(&self) -> impl DoubleEndedIterator<Item = &PaintNativeView> {
         let unordered = self.attached_in_order.is_empty();
         self.native_views

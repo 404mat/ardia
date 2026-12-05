@@ -1,5 +1,5 @@
 name: Engine CI
-run-name: Build the packaged Wayland client with the Linux desktop engine
+run-name: Build the default Linux engine for X11 history and Settings quit
 on:
   push:
     branches: [agent-check/parity-5077-linux-compile]

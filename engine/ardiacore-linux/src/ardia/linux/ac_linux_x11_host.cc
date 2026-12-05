@@ -16,7 +16,6 @@
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/native_ui_types.h"
 #include "ui/ozone/platform_selection.h"
-#include "ui/ozone/public/ozone_platform.h"
 
 #if BUILDFLAG(SUPPORTS_OZONE_X11)
 #include "ui/gfx/x/connection.h"
@@ -80,7 +79,6 @@ void LinuxDisplayInfo::EnsureInitialized() {
 
   if (platform == "wayland") {
     display_.kind = ARDIA_ENGINE_SURFACE_WAYLAND;
-    display_.nativeDisplay = ui::OzonePlatform::GetInstance()->GetSharedWaylandDisplay();
     name_ = env->GetVar("WAYLAND_DISPLAY").value_or("");
     display_.name = name_.c_str();
     return;
@@ -103,7 +101,7 @@ bool IsRunningOnX11() {
 }
 
 uint32_t X11WindowOf(BrowserWindowInterface* browser) {
-  if (!IsRunningOnX11() || !browser) {
+  if (!browser) {
     return 0;
   }
   ui::BaseWindow* window = browser->GetWindow();

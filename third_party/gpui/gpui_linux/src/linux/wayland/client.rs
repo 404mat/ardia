@@ -26,9 +26,7 @@ use smallvec::SmallVec;
 use wayland_backend::client::ObjectId;
 use wayland_backend::protocol::WEnum;
 use wayland_client::event_created_child;
-use wayland_client::globals::{GlobalListContents, registry_queue_init};
-
-use super::shared_display::{SharedGlobals, WaylandRegistry};
+use wayland_client::globals::{GlobalList, GlobalListContents, registry_queue_init};
 use wayland_client::protocol::wl_callback::{self, WlCallback};
 use wayland_client::protocol::wl_data_device_manager::DndAction;
 use wayland_client::protocol::wl_data_offer::WlDataOffer;
@@ -267,17 +265,15 @@ pub struct Globals {
     pub system_bell: Option<xdg_system_bell_v1::XdgSystemBellV1>,
     pub executor: ForegroundExecutor,
     pub frame_ping: Ping,
-    pub native_host: Option<Rc<dyn crate::linux::HostLoop>>,
 }
 
 impl Globals {
     fn new(
-        globals: WaylandRegistry,
+        globals: GlobalList,
         executor: ForegroundExecutor,
         qh: QueueHandle<WaylandClientStatePtr>,
         seat: wl_seat::WlSeat,
         frame_ping: Ping,
-        native_host: Option<Rc<dyn crate::linux::HostLoop>>,
     ) -> anyhow::Result<Self> {
         let dialog_v = XdgWmDialogV1::interface().version;
         Ok(Globals {
@@ -321,7 +317,6 @@ impl Globals {
             executor,
             qh,
             frame_ping,
-            native_host,
         })
     }
 }
@@ -582,10 +577,6 @@ impl WaylandClientState {
 pub struct WaylandClientStatePtr(Weak<RefCell<WaylandClientState>>);
 
 impl WaylandClientStatePtr {
-    pub(super) fn empty() -> Self {
-        Self(Weak::new())
-    }
-
     pub fn get_client(&self) -> Rc<RefCell<WaylandClientState>> {
         self.0
             .upgrade()
@@ -1006,58 +997,18 @@ impl WaylandConnection {
         };
         let conn =
             Connection::from_socket(stream).context("failed to connect to Wayland compositor")?;
-        let (globals, event_queue) = registry_queue_init::<WaylandClientStatePtr>(&conn)
+        let (globals, mut event_queue) = registry_queue_init::<WaylandClientStatePtr>(&conn)
             .context("failed to initialize Wayland registry")?;
-        let (client, mut event_queue) = Self::from_registry(
-            handle.clone(),
-            common,
-            environment,
-            activation_token,
-            conn.clone(),
-            WaylandRegistry::Owned(globals),
-            event_queue,
-            false,
-            None,
-        )?;
-        let mut pointer = WaylandClientStatePtr(Rc::downgrade(&client.0));
-        event_queue
-            .roundtrip(&mut pointer)
-            .context("failed to receive initial Wayland state")
-            .log_err();
-        client.register_source(
-            handle.insert_source(WaylandSource::new(conn, event_queue), {
-                move |_, queue, _| queue.dispatch_pending(&mut pointer)
-            }),
-            "failed to register Wayland connection source",
-        )?;
-        Ok(client)
-    }
-
-    pub(super) fn pointer(&self) -> WaylandClientStatePtr {
-        WaylandClientStatePtr(Rc::downgrade(&self.0))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    pub(super) fn from_registry(
-        handle: LoopHandle<'static, ()>,
-        common: Rc<RefCell<LinuxCommon>>,
-        environment: &GraphicalEnvironment,
-        activation_token: Option<String>,
-        conn: Connection,
-        globals: WaylandRegistry,
-        event_queue: wayland_client::EventQueue<WaylandClientStatePtr>,
-        shared: bool,
-        native_host: Option<Rc<dyn crate::linux::HostLoop>>,
-    ) -> anyhow::Result<(Self, wayland_client::EventQueue<WaylandClientStatePtr>)> {
         let qh = event_queue.handle();
+
         let mut seat: Option<wl_seat::WlSeat> = None;
         #[allow(clippy::mutable_key_type)]
         let mut in_progress_outputs = HashMap::default();
         #[allow(clippy::mutable_key_type)]
         let mut wl_outputs: HashMap<ObjectId, wl_output::WlOutput> = HashMap::default();
         let mut output_globals: HashMap<u32, ObjectId> = HashMap::default();
-        {
-            for global in globals.list() {
+        globals.contents().with_list(|list| -> anyhow::Result<()> {
+            for global in list {
                 match &global.interface[..] {
                     "wl_seat" => {
                         seat = Some(globals.registry().bind::<wl_seat::WlSeat, _, _>(
@@ -1081,13 +1032,10 @@ impl WaylandConnection {
                     _ => {}
                 }
             }
-        }
+            Ok(())
+        })?;
 
-        let compositor_gpu = if shared {
-            None
-        } else {
-            detect_compositor_gpu()
-        };
+        let compositor_gpu = detect_compositor_gpu();
         let gpu_context = Rc::new(RefCell::new(None));
 
         let (frame_ping, frame_ping_source) =
@@ -1101,7 +1049,6 @@ impl WaylandConnection {
             qh.clone(),
             seat.clone(),
             frame_ping,
-            native_host,
         )
         .context("failed to bind required Wayland globals")?;
 
@@ -1276,7 +1223,23 @@ impl WaylandConnection {
             "failed to register desktop portal source",
         )?;
 
-        Ok((client, event_queue))
+        // Receive the outputs' descriptions now, so displays are known before
+        // the app's first windows open.
+        let mut pointer = pointer;
+        event_queue
+            .roundtrip(&mut pointer)
+            .context("failed to receive initial Wayland state")
+            .log_err();
+
+        client.register_source(
+            handle.insert_source(WaylandSource::new(conn, event_queue), {
+                let mut client = pointer;
+                move |_, queue, _| queue.dispatch_pending(&mut client)
+            }),
+            "failed to register Wayland connection source",
+        )?;
+
+        Ok(client)
     }
 
     fn register_source<E: std::fmt::Display>(
@@ -1649,44 +1612,15 @@ fn detect_compositor_gpu() -> Option<CompositorGpuHint> {
     crate::linux::compositor_gpu_hint_from_dev_t(state.device?)
 }
 
-impl Dispatch<wl_registry::WlRegistry, SharedGlobals> for WaylandClientStatePtr {
-    fn event(
-        this: &mut Self,
-        registry: &wl_registry::WlRegistry,
-        event: wl_registry::Event,
-        globals: &SharedGlobals,
-        conn: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        globals.update(&event);
-        if this.0.upgrade().is_some() {
-            this.registry_event(registry, event, conn, qh);
-        }
-    }
-}
-
 impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for WaylandClientStatePtr {
     fn event(
         this: &mut Self,
         registry: &wl_registry::WlRegistry,
         event: wl_registry::Event,
         _: &GlobalListContents,
-        conn: &Connection,
+        _: &Connection,
         qh: &QueueHandle<Self>,
     ) {
-        this.registry_event(registry, event, conn, qh);
-    }
-}
-
-impl WaylandClientStatePtr {
-    fn registry_event(
-        &mut self,
-        registry: &wl_registry::WlRegistry,
-        event: wl_registry::Event,
-        _conn: &Connection,
-        qh: &QueueHandle<Self>,
-    ) {
-        let this = self;
         let client = this.get_client();
         let mut state = client.borrow_mut();
 
