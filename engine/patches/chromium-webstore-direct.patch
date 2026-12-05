@@ -256,7 +256,7 @@ Helium's no-tracking choice stays: no utm_source on store links. Update pings ha
      return false;
    }
  
-@@ -824,12 +816,15 @@
+@@ -824,12 +816,13 @@
    // URL it was queued with. When that isn't the store, like a policy's own
    // server, leave it to ExtensionDownloader.
    if (info && !info->update_url().is_empty() &&
@@ -266,8 +266,6 @@ Helium's no-tracking choice stays: no utm_source on store links. Update pings ha
    }
  
 -  return GetEffectiveUpdateURL(*extension) == store_url;
-+  // UpdateService can only update extensions from the store. If `update_url`
-+  // is empty, we default to checking from the store.
 +  GURL update_url = GetEffectiveUpdateURL(*extension);
 +  return update_url.is_empty() ||
 +         extension_urls::IsWebstoreUpdateUrl(update_url);

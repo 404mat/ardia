@@ -518,7 +518,7 @@ index 70c9d7fc38fa8ea5c6429b5a8b5c99d63008bd90..1994ac8b3187e147f1ca9d018b345f61
    base::CommandLine cmdline(*base::CommandLine::ForCurrentProcess());
    const auto config(
 diff --git a/chrome/browser/component_updater/crl_set_component_installer.cc b/chrome/browser/component_updater/crl_set_component_installer.cc
-index 1360ae3310e85afe90930c875f558775eb9ab98d..fc314e8bd28541d94182c7f70a17dc24d7d89143 100644
+index 1360ae3310e85afe90930c875f558775eb9ab98d..b656bfff77150b71f417f4c8eafb584d27fe6794 100644
 --- a/chrome/browser/component_updater/crl_set_component_installer.cc
 +++ b/chrome/browser/component_updater/crl_set_component_installer.cc
 @@ -22,7 +22,6 @@
@@ -529,12 +529,10 @@ index 1360ae3310e85afe90930c875f558775eb9ab98d..fc314e8bd28541d94182c7f70a17dc24
  #include "content/public/browser/browser_thread.h"
  #include "content/public/browser/network_service_instance.h"
  #include "net/cert/crl_set.h"
-@@ -33,6 +32,14 @@ namespace component_updater {
+@@ -33,6 +32,12 @@ namespace component_updater {
  
  namespace {
  
-+// kCrlSetPublicKeySHA256 is the SHA256 hash of the SubjectPublicKeyInfo of the
-+// key that's used to sign generated CRL sets.
 +constexpr uint8_t kCrlSetPublicKeySHA256[32] = {
 +    0x75, 0xda, 0xf8, 0xcb, 0x77, 0x68, 0x40, 0x33, 0x65, 0x4c, 0x97,
 +    0xe5, 0xc5, 0x1b, 0xcd, 0x81, 0x7b, 0x1e, 0xeb, 0x11, 0x2c, 0xe1,
@@ -544,7 +542,7 @@ index 1360ae3310e85afe90930c875f558775eb9ab98d..fc314e8bd28541d94182c7f70a17dc24
  constexpr base::FilePath::CharType kCRLSetFile[] = FILE_PATH_LITERAL("crl-set");
  
  // Returns the contents of the file at |crl_path|.
-@@ -133,7 +140,7 @@ base::FilePath CRLSetPolicy::GetRelativeInstallDir() const {
+@@ -133,7 +138,7 @@ base::FilePath CRLSetPolicy::GetRelativeInstallDir() const {
  }
  
  void CRLSetPolicy::GetHash(std::vector<uint8_t>* hash) const {
