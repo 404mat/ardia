@@ -1060,3 +1060,118 @@ fn launch_sync_fence_still_waits_when_startup_work_unwinds() {
         Some(built_in_manifest(&s.places.known[0]))
     );
 }
+
+#[test]
+fn linux_sync_gate_teardown_is_bounded_when_launch_sync_stalls() {
+    let gate = std::sync::Arc::new(LinuxSyncGate::new());
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let launch_gate = std::sync::Arc::clone(&gate);
+    let launch_worker = std::thread::spawn(move || {
+        let _guard = launch_gate.begin().expect("initial sync acquires gate");
+        let _ = started_tx.send(());
+        let _ = release_rx.recv_timeout(Duration::from_secs(5));
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("launch sync entered critical section");
+
+    let (resync_waiting_tx, resync_waiting_rx) = std::sync::mpsc::channel();
+    let (resync_result_tx, resync_result_rx) = std::sync::mpsc::channel();
+    let resync_gate = std::sync::Arc::clone(&gate);
+    let resync_worker = std::thread::spawn(move || {
+        let _ = resync_waiting_tx.send(());
+        let entered = resync_gate.begin().is_some();
+        let _ = resync_result_tx.send(entered);
+    });
+    resync_waiting_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("resync thread started");
+    assert!(
+        resync_result_rx
+            .recv_timeout(Duration::from_millis(20))
+            .is_err(),
+        "live resync must wait while launch sync is active"
+    );
+
+    let started_stop = std::time::Instant::now();
+    let settled = gate.stop_by(started_stop + Duration::from_millis(30));
+    assert!(
+        !settled,
+        "stalled launch sync must report active so teardown preserves profile ownership"
+    );
+    assert!(
+        started_stop.elapsed() < Duration::from_secs(1),
+        "teardown must stay bounded when launch sync stalls"
+    );
+    assert!(
+        !resync_result_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("waiting live resync wakes on deactivation"),
+        "queued live resync must not start after teardown begins"
+    );
+    assert!(
+        gate.begin().is_none(),
+        "no new sync may start after teardown begins"
+    );
+
+    release_tx.send(()).unwrap();
+    launch_worker.join().unwrap();
+    resync_worker.join().unwrap();
+    assert!(
+        gate.wait_idle_by(std::time::Instant::now() + Duration::from_secs(5)),
+        "gate reports idle once stalled worker finishes"
+    );
+}
+
+#[test]
+fn linux_sync_gate_stop_by_returns_true_when_active_sync_finishes_in_time() {
+    let gate = std::sync::Arc::new(LinuxSyncGate::new());
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let worker_gate = std::sync::Arc::clone(&gate);
+    let worker = std::thread::spawn(move || {
+        let _guard = worker_gate.begin().expect("worker acquires gate");
+        let _ = started_tx.send(());
+        let _ = release_rx.recv_timeout(Duration::from_secs(5));
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker entered sync");
+
+    let stop_gate = std::sync::Arc::clone(&gate);
+    let (stopped_tx, stopped_rx) = std::sync::mpsc::channel();
+    let stopper = std::thread::spawn(move || {
+        let settled = stop_gate.stop_by(std::time::Instant::now() + Duration::from_secs(5));
+        let _ = stopped_tx.send(settled);
+    });
+    assert!(
+        stopped_rx.recv_timeout(Duration::from_millis(20)).is_err(),
+        "stop_by waits while active sync is still running"
+    );
+    release_tx.send(()).unwrap();
+    assert!(
+        stopped_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("stop_by completed"),
+        "stop_by returns true once active sync finishes within deadline"
+    );
+    worker.join().unwrap();
+    stopper.join().unwrap();
+    assert!(gate.begin().is_none());
+}
+
+#[test]
+fn linux_sync_gate_clears_syncing_if_worker_panics() {
+    let gate = std::sync::Arc::new(LinuxSyncGate::new());
+    let worker_gate = std::sync::Arc::clone(&gate);
+    let worker = std::thread::spawn(move || {
+        let _guard = worker_gate.begin().expect("worker acquires gate");
+        panic!("simulated linux native messaging sync panic");
+    });
+    assert!(worker.join().is_err());
+    assert!(
+        gate.stop_by(std::time::Instant::now() + Duration::from_secs(5)),
+        "drop guard must clear syncing even after a panic"
+    );
+}

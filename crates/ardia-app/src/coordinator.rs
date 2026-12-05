@@ -5682,9 +5682,11 @@ impl UiHost for AppCoordinator {
 
     fn updater(&self) -> Option<ardia_ui::host::UpdaterState> {
         let (scratch, background) = (self.config.scratch, self.config.background);
-        Some(crate::updater::with(scratch, background, |updater| {
-            updater.state()
-        }))
+        Some(crate::updater::with_passive(
+            scratch,
+            background,
+            |updater| updater.state(),
+        ))
     }
 
     fn set_automatic_updates(&self, on: bool) {

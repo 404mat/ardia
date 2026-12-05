@@ -860,16 +860,26 @@ mod platform {
         }
 
         pub fn stop(&self) {
+            self.stop_within(FLUSH_WAIT);
+        }
+
+        pub fn stop_within(&self, wait: std::time::Duration) {
             let mut state = self.shared.state.lock();
             state.roots.clear();
             self.shared.roots.lock().clear();
             Self::stop_streams(&mut state);
             drop(state);
-            self.flush();
+            self.flush_within(wait);
         }
 
         pub fn flush(&self) {
-            if DELIVERING.with(|delivering| delivering.get() == Arc::as_ptr(&self.shared)) {
+            self.flush_within(FLUSH_WAIT);
+        }
+
+        pub fn flush_within(&self, wait: std::time::Duration) {
+            if wait.is_zero()
+                || DELIVERING.with(|delivering| delivering.get() == Arc::as_ptr(&self.shared))
+            {
                 return;
             }
             let (done, flushed) = mpsc::sync_channel(1);
@@ -884,7 +894,7 @@ mod platform {
                         .is_ok()
                 });
             if sent {
-                let _ = flushed.recv_timeout(FLUSH_WAIT);
+                let _ = flushed.recv_timeout(wait);
             }
         }
 

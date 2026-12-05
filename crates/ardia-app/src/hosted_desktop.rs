@@ -5,7 +5,7 @@ use std::sync::Arc;
 use ardia_engine::BrowserEngine;
 use futures::channel::mpsc::unbounded;
 
-use crate::boot::{HostedBoot, QUIT_DRAIN, drain_profile_writers_within, hosted_coordinator};
+use crate::boot::{HostedBoot, QUIT_DRAIN, drain_profile_writers_by, hosted_coordinator};
 use crate::cli::{self, CliOutcome, LaunchConfig};
 use crate::coordinator::AppCoordinator;
 use crate::shell::{self, ShellMode};
@@ -15,6 +15,31 @@ struct Hosted {
     coordinator: Arc<AppCoordinator>,
     app: Option<gpui::ApplicationHandle>,
     kept: Vec<Box<dyn std::any::Any>>,
+    #[cfg(target_os = "linux")]
+    native_messaging: Option<crate::native_messaging::LinuxHostWatch>,
+}
+
+#[cfg(target_os = "linux")]
+struct StartupGuard {
+    instance: Option<crate::instance::InstanceLock>,
+    native_messaging: Option<crate::native_messaging::LinuxHostWatch>,
+}
+
+#[cfg(target_os = "linux")]
+impl Drop for StartupGuard {
+    fn drop(&mut self) {
+        if let Some(mut watch) = self.native_messaging.take() {
+            let deadline = std::time::Instant::now() + QUIT_DRAIN.total;
+            if !watch.stop_by(deadline) {
+                log::warn!(
+                    "native messaging launch sync didn't finish before startup rolled back; the data folder stays locked until the process ends"
+                );
+                if let Some(instance) = self.instance.take() {
+                    std::mem::forget(instance);
+                }
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -98,7 +123,10 @@ pub fn start(
     let mut config = config;
     config.store_dir = store_dir;
     #[cfg(target_os = "linux")]
-    let native_messaging = crate::native_messaging::sync_at_launch(&config.chromium_data_dir());
+    let mut startup = StartupGuard {
+        instance: Some(instance),
+        native_messaging: crate::native_messaging::sync_at_launch(&config.chromium_data_dir()),
+    };
     crate::telemetry_events::mark_main();
     if !engine.is_started() {
         engine.run_with_args(&config.launch_options().to_args())?;
@@ -108,6 +136,11 @@ pub fn start(
         coordinator,
         once_owned,
     } = {
+        #[cfg(target_os = "linux")]
+        let instance = startup
+            .instance
+            .as_ref()
+            .expect("startup guard holds the profile lock until Hosted takes it");
         anyhow::ensure!(
             instance.holds(&config.data_dir),
             "Ardia didn't start because {} no longer names the folder it locked",
@@ -126,22 +159,26 @@ pub fn start(
         let _ = sender.unbounded_send(());
     });
     let kept = once_owned();
-    #[cfg(target_os = "linux")]
-    let kept = {
-        let mut kept = kept;
-        kept.extend(native_messaging.map(|watch| Box::new(watch) as Box<dyn std::any::Any>));
-        kept
-    };
     let installing = coordinator.clone();
     let app = app
         .with_quit_mode(gpui::QuitMode::Explicit)
         .run_embedded(move |cx| shell::install(cx, installing, wakes, ShellMode::Hosted));
+    #[cfg(target_os = "linux")]
+    let (instance, native_messaging) = (
+        startup
+            .instance
+            .take()
+            .expect("startup guard holds the profile lock until Hosted takes it"),
+        startup.native_messaging.take(),
+    );
     HOSTED.with_borrow_mut(|slot| {
         *slot = Some(Hosted {
             instance,
             coordinator,
             app: Some(app),
             kept,
+            #[cfg(target_os = "linux")]
+            native_messaging,
         })
     });
     Ok(())
@@ -235,11 +272,24 @@ pub fn stop() -> bool {
         coordinator,
         app,
         kept,
+        #[cfg(target_os = "linux")]
+        mut native_messaging,
     } = hosted;
+    let deadline = std::time::Instant::now() + QUIT_DRAIN.total;
     let drained = catch_unwind(AssertUnwindSafe(|| {
-        drain_profile_writers_within(&coordinator, QUIT_DRAIN)
+        drain_profile_writers_by(&coordinator, QUIT_DRAIN, deadline)
     }))
     .unwrap_or(false);
+    #[cfg(target_os = "linux")]
+    let drained = {
+        let watch_stopped = match native_messaging.take() {
+            Some(mut watch) => {
+                catch_unwind(AssertUnwindSafe(|| watch.stop_by(deadline))).unwrap_or(false)
+            }
+            None => true,
+        };
+        drained && watch_stopped
+    };
     let instance = if drained {
         Some(instance)
     } else {

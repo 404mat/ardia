@@ -13,6 +13,8 @@ pub const MANAGED_LIST: &str = ".ardia-managed.json";
 pub const MANAGED_DIGESTS: &str = ".ardia-managed-digests.json";
 pub const ACTIVATION_RESYNC_DELAY: Duration = Duration::from_secs(2);
 pub const LAUNCH_SYNC_FENCE: Duration = Duration::from_secs(5);
+#[cfg(target_os = "linux")]
+pub const LINUX_WATCH_STOP_WAIT: Duration = Duration::from_secs(2);
 const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 const MAX_COUNTED: usize = 16;
 
@@ -818,17 +820,103 @@ fn sync_linux_hosts(user_data_dir: &Path, config_root: Option<&Path>) -> Probe {
     sync_manifests(user_data_dir, hosts, unusable, &unreadable)
 }
 
+#[cfg(any(target_os = "linux", test))]
+struct LinuxSyncState {
+    active: bool,
+    syncing: bool,
+}
+
+#[cfg(any(target_os = "linux", test))]
+struct LinuxSyncGate {
+    state: Mutex<LinuxSyncState>,
+    changed: parking_lot::Condvar,
+}
+
+#[cfg(any(target_os = "linux", test))]
+struct LinuxSyncGuard<'a> {
+    gate: &'a LinuxSyncGate,
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl Drop for LinuxSyncGuard<'_> {
+    fn drop(&mut self) {
+        let mut state = self.gate.state.lock();
+        state.syncing = false;
+        self.gate.changed.notify_all();
+    }
+}
+
+#[cfg(any(target_os = "linux", test))]
+impl LinuxSyncGate {
+    fn new() -> Self {
+        Self {
+            state: Mutex::new(LinuxSyncState {
+                active: true,
+                syncing: false,
+            }),
+            changed: parking_lot::Condvar::new(),
+        }
+    }
+
+    fn begin(&self) -> Option<LinuxSyncGuard<'_>> {
+        let mut state = self.state.lock();
+        while state.active && state.syncing {
+            self.changed.wait(&mut state);
+        }
+        if !state.active {
+            return None;
+        }
+        state.syncing = true;
+        Some(LinuxSyncGuard { gate: self })
+    }
+
+    fn deactivate(&self) {
+        let mut state = self.state.lock();
+        state.active = false;
+        self.changed.notify_all();
+    }
+
+    fn wait_idle_by(&self, deadline: std::time::Instant) -> bool {
+        let mut state = self.state.lock();
+        while state.syncing {
+            if self.changed.wait_until(&mut state, deadline).timed_out() {
+                break;
+            }
+        }
+        !state.syncing
+    }
+
+    #[cfg(test)]
+    fn stop_by(&self, deadline: std::time::Instant) -> bool {
+        self.deactivate();
+        self.wait_idle_by(deadline)
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub struct LinuxHostWatch {
     watcher: crate::folder_watch::FolderWatcher,
-    active: std::sync::Arc<Mutex<bool>>,
+    gate: std::sync::Arc<LinuxSyncGate>,
+    stopped: bool,
+}
+
+#[cfg(target_os = "linux")]
+impl LinuxHostWatch {
+    pub fn stop_by(&mut self, deadline: std::time::Instant) -> bool {
+        self.stopped = true;
+        self.gate.deactivate();
+        self.watcher
+            .stop_within(deadline.saturating_duration_since(std::time::Instant::now()));
+        self.gate.wait_idle_by(deadline)
+    }
 }
 
 #[cfg(target_os = "linux")]
 impl Drop for LinuxHostWatch {
     fn drop(&mut self) {
-        *self.active.lock() = false;
-        self.watcher.stop();
+        if !self.stopped {
+            let _ = self.stop_by(std::time::Instant::now() + LINUX_WATCH_STOP_WAIT);
+        }
     }
 }
 
@@ -839,31 +927,31 @@ pub fn sync_at_launch(user_data_dir: &Path) -> Option<LinuxHostWatch> {
         .into_iter()
         .map(|browser| root.join(browser).join(HOSTS_DIR))
         .collect();
-    let active = std::sync::Arc::new(Mutex::new(true));
+    let gate = std::sync::Arc::new(LinuxSyncGate::new());
     let watcher = crate::folder_watch::FolderWatcher::new(Box::new({
-        let running = active.clone();
+        let gate = std::sync::Arc::clone(&gate);
         let config_root = root.clone();
         let data_dir = user_data_dir.to_path_buf();
         move |_| {
-            let running = running.lock();
-            if !*running {
+            let Some(_guard) = gate.begin() else {
                 return;
-            }
+            };
             sync_linux_hosts(&data_dir, Some(&config_root));
             ardia_telemetry::counts::count("native_messaging_live_resyncs");
         }
     }));
     watcher.watch_paths(paths);
-    let running = active.clone();
+    let launch_gate = std::sync::Arc::clone(&gate);
     let data_dir = user_data_dir.to_path_buf();
     start_launch_sync(move || {
-        let running = running.lock();
-        if !*running {
-            return None;
-        }
+        let _guard = launch_gate.begin()?;
         Some(sync_linux_hosts(&data_dir, Some(&root)))
     });
-    Some(LinuxHostWatch { watcher, active })
+    Some(LinuxHostWatch {
+        watcher,
+        gate,
+        stopped: false,
+    })
 }
 
 #[cfg(target_os = "macos")]
