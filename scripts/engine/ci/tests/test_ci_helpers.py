@@ -900,5 +900,63 @@ class MacPublisherCpuTest(Scratch):
         self.assertIn("--cpu takes arm64 or x64", symbols.stderr)
 
 
+class EngineTagTest(Scratch):
+    GIT_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_AUTHOR_NAME": "T", "GIT_AUTHOR_EMAIL": "t@example.com",
+               "GIT_COMMITTER_NAME": "T", "GIT_COMMITTER_EMAIL": "t@example.com"}
+
+    def git(self, *args):
+        return subprocess.run(["git", "-C", self.tmp / "repo", *args], capture_output=True, text=True, check=True,
+                              env=dict(os.environ, **self.GIT_ENV)).stdout.strip()
+
+    def commit(self, key):
+        write(self.tmp / "repo/key.txt", key)
+        self.git("add", "-A")
+        self.git("commit", "-q", "-m", key)
+        return self.git("rev-parse", "HEAD")
+
+    def setUp(self):
+        super().setUp()
+        repo = CI.parents[2]
+        write(self.tmp / "repo/scripts/lib/releases.sh", (repo / "scripts/lib/releases.sh").read_text())
+        write(self.tmp / "repo/engine/engine-key.sh", '#!/bin/bash\n[ "$1 $2" = "--platform macos" ] || exit 2\n'
+              'git -C "$(dirname "$0")/.." show "$3:key.txt"\n', 0o755)
+        subprocess.run(["git", "init", "-q", "-b", "main", self.tmp / "repo"], check=True, env=dict(os.environ, **self.GIT_ENV))
+        self.old = self.commit("a" * 40)
+        self.new = self.commit("b" * 40)
+
+    def check(self, tagged, key="b" * 40, gh_exit=0):
+        write(self.tmp / "bin/gh", f"#!/bin/bash\n[ \"$*\" = 'api repos/o/r/commits/refs/tags/engine-x --jq .sha' ] || exit 9\n"
+              f"echo {tagged}\nexit {gh_exit}\n", 0o755)
+        script = f'. "{self.tmp}/repo/scripts/lib/releases.sh"\nengine_tag_has_key "{self.tmp}/repo" o/r engine-x macos {key}\n'
+        return subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                              env=dict(os.environ, PATH=f"{self.tmp / 'bin'}:{os.environ['PATH']}", **self.GIT_ENV))
+
+    def test_the_tag_must_point_at_a_commit_of_the_engine_key(self):
+        self.assertEqual(self.check(self.new).returncode, 0)
+        wrong = self.check(self.old)
+        self.assertNotEqual(wrong.returncode, 0)
+        self.assertIn(f"engine-x points at {self.old[:12]}, whose macos engine key isn't bbbbbbbbbbbb: refusing to upload into it", wrong.stderr)
+        unknown = self.check("d" * 40)
+        self.assertNotEqual(unknown.returncode, 0)
+        self.assertIn("isn't a commit on main", unknown.stderr)
+        for tagged, gh_exit in (("", 0), (self.new, 1), ("not-a-sha", 0)):
+            unread = self.check(tagged, gh_exit=gh_exit)
+            self.assertNotEqual(unread.returncode, 0, (tagged, gh_exit))
+            self.assertIn("couldn't read the commit engine-x points at", unread.stderr)
+
+    def test_every_engine_publisher_tags_its_build_commit_and_checks_a_tag_it_did_not_create(self):
+        repo = CI.parents[2]
+        mac = (repo / "scripts/publish-engine.sh").read_text()
+        self.assertIn('gh release create "$tag" -R "$REPO" --prerelease --latest=false --target "$commit"', mac)
+        self.assertIn('engine_tag_has_key "$root" "$REPO" "$tag" macos "$tree"', mac)
+        self.assertLess(mac.index("engine_tag_has_key"), mac.index("gh release upload"))
+        ci = (CI / "publish.sh").read_text()
+        self.assertIn('engine_tag_has_key "$repo" "$gh_repo" "$1" win "$2"', ci)
+        self.assertEqual(ci.count("gh release create"), ci.count("--target \"$(git -C \"$repo\" rev-parse HEAD)\""))
+        linux = (repo / "scripts/linux/publish_engine.py").read_text()
+        self.assertIn("'--target', source_commit", linux)
+        self.assertLess(linux.index("check_tag(repo, tag, key, source_commit)"), linux.index("gh('release', 'upload'"))
+
+
 if __name__ == "__main__":
     unittest.main()

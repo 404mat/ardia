@@ -99,6 +99,7 @@ if [ "$dry" = 1 ] || ! gh release view "$tag" -R "$REPO" >/dev/null 2>&1; then
   run gh release create "$tag" -R "$REPO" --prerelease --latest=false --target "$commit" --title "Engine $short" --notes "$notes" ||
     gh release view "$tag" -R "$REPO" >/dev/null || die "couldn't create or read the release $tag"
 fi
+[ "$dry" = 1 ] || engine_tag_has_key "$root" "$REPO" "$tag" macos "$tree" || die "$tag isn't this engine's release (above)"
 if [ "$keep" = 1 ]; then
   run gh release upload "$tag" -R "$REPO" "${assets[@]}"
 else

@@ -33,6 +33,7 @@ while [ $# -gt 0 ]; do
   esac
 done
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
+. "$repo/scripts/lib/releases.sh"
 : "${GH_TOKEN:?}" "${root:?}" "${dest:?}"
 [ "${GITHUB_REF:-}" = refs/heads/main ] || { echo "publish: only main publishes" >&2; exit 1; }
 git -C "$repo" fetch -q origin main
@@ -89,13 +90,7 @@ published_row() {
 }
 
 tag_has_key() {
-  local tag=$1 key=$2 tagged tagged_key
-  tagged=$(gh api "repos/$gh_repo/commits/refs/tags/$tag" --jq .sha)
-  git -C "$repo" cat-file -e "$tagged^{commit}" 2>/dev/null || git -C "$repo" fetch -q origin main
-  git -C "$repo" cat-file -e "$tagged^{commit}" 2>/dev/null ||
-    { echo "publish: $tag points at ${tagged:0:12}, which isn't a commit on main; check the tag by hand" >&2; exit 1; }
-  tagged_key=$("$repo/engine/engine-key.sh" --platform win "$tagged")
-  [ "$tagged_key" = "$key" ] || { echo "publish: $tag points at ${tagged:0:12}, whose Windows key isn't ${key:0:12}; check the tag by hand" >&2; exit 1; }
+  engine_tag_has_key "$repo" "$gh_repo" "$1" win "$2" || exit 1
 }
 
 mark_published() {

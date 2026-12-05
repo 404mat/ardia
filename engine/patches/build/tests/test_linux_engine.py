@@ -11,6 +11,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 REPO = pathlib.Path(__file__).resolve().parents[4]
 LINUX = REPO / 'scripts/linux'
@@ -383,6 +384,26 @@ class CpuTests(unittest.TestCase):
             self.elf(engine / 'chrome', 183)
             publisher.check_machines(engine, 'arm64')
 
+    def test_every_packed_elf_is_checked_including_the_sandbox_that_is_never_stripped(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            engine = pathlib.Path(scratch) / 'engine'
+            engine.mkdir()
+            self.elf(engine / 'chrome', 183)
+            self.elf(engine / 'libEGL.so', 183)
+            self.elf(engine / 'chrome_sandbox', 62)
+            (engine / 'locales').mkdir()
+            (engine / 'locales/en-US.pak').write_bytes(b'locale')
+            self.assertNotIn(engine / 'chrome_sandbox', runtime.strippable(engine))
+            self.assertIn(engine / 'chrome_sandbox', runtime.elf_files(engine))
+            with self.assertRaisesRegex(publisher.PublishError, r'^chrome_sandbox not built for arm64'):
+                publisher.check_machines(engine, 'arm64')
+            self.elf(engine / 'chrome_sandbox', 183)
+            self.elf(engine / 'locales/stray.so', 62)
+            with self.assertRaisesRegex(publisher.PublishError, r'^locales/stray.so not built for arm64'):
+                publisher.check_machines(engine, 'arm64')
+            (engine / 'locales/stray.so').unlink()
+            publisher.check_machines(engine, 'arm64')
+
     def test_the_target_cpu_comes_from_args_gn_and_picks_the_binutils(self):
         self.assertEqual(publisher.target_cpu('is_debug=false\ntarget_cpu="arm64"\n', 'x86_64'), 'arm64')
         self.assertEqual(publisher.target_cpu('target_cpu = "x64"\n', 'aarch64'), 'x64')
@@ -411,6 +432,98 @@ class CpuTests(unittest.TestCase):
             self.assertTrue((root / 'stage/ardiacore-linux-arm64/chrome').is_file())
             self.assertFalse((root / 'stage/ardiacore-linux-x64').exists())
             self.assertEqual(json.loads((root / 'stage/facts.json').read_text())['chromium_version'], '158.0.8127.88')
+
+
+class FakeGitHub:
+    def __init__(self, tagged=None, creates=True, sibling=None, unreadable=False):
+        self.tagged, self.creates, self.sibling, self.unreadable, self.calls = tagged, creates, sibling, unreadable, []
+
+    def __call__(self, *args, check=True):
+        self.calls.append(args)
+        code, out = 0, ''
+        if args[:2] == ('release', 'view'):
+            code, out = (0, json.dumps({'assets': []})) if self.tagged else (1, '')
+        elif args[:2] == ('release', 'create'):
+            if self.creates:
+                self.tagged = args[args.index('--target') + 1]
+            else:
+                code, self.tagged = 1, self.sibling
+        elif args[0] == 'api':
+            code, out = (1, '') if self.unreadable else (0, self.tagged + '\n')
+        elif args[:2] != ('release', 'upload'):
+            raise AssertionError(args)
+        if check and code != 0:
+            raise publisher.PublishError(f'gh {args} failed')
+        return subprocess.CompletedProcess(args, code, out, '')
+
+    def named(self, verb):
+        return [call for call in self.calls if call[:2] == ('release', verb)]
+
+
+class UploadTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.scratch.name)
+        self.fixture = Fixture(self.root)
+        self.first = self.fixture.git('rev-parse', 'HEAD')
+        self.old_key = self.fixture.key()
+        self.key = self.fixture.commit_engine('two')
+        self.built = self.fixture.git('rev-parse', 'HEAD')
+        self.fixture.commit_other('main moved on')
+        self.moved = self.fixture.git('rev-parse', 'HEAD')
+        self.table = self.fixture.repo / 'packages/ardiacore/prebuilt-engines-linux-arm64.tsv'
+        archive, checksum = self.root / 'a.tar.xz', self.root / 'a.tar.xz.sha256'
+        archive.write_bytes(b'archive')
+        checksum.write_text(f'{"c" * 64}  a.tar.xz\n')
+        self.pairs = [(archive, checksum)]
+        self.row = f'{self.key}\tengine-{self.key[:12]}\t{"c" * 64}'
+        for patch in (mock.patch.object(publisher, 'CHECKOUT', self.fixture.repo), mock.patch.dict(publisher.TABLES, {'arm64': self.table})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def upload(self, github, source_commit=None):
+        with mock.patch.object(publisher, 'gh', github):
+            publisher.upload('o/r', self.key, source_commit or self.built, self.pairs, self.row, 'arm64')
+
+    def refused(self, github, pattern, source_commit=None):
+        with self.assertRaisesRegex(publisher.PublishError, pattern):
+            if source_commit is False:
+                with mock.patch.object(publisher, 'gh', github):
+                    publisher.upload('o/r', self.key, None, self.pairs, self.row, 'arm64')
+            else:
+                self.upload(github, source_commit)
+        self.assertEqual(github.named('upload'), [])
+        self.assertFalse(self.table.exists())
+
+    def test_a_new_release_is_tagged_at_the_commit_that_built_the_engine(self):
+        github = FakeGitHub()
+        self.upload(github)
+        [create] = github.named('create')
+        self.assertEqual(create[create.index('--target') + 1], self.built)
+        self.assertEqual(len(github.named('upload')), 1)
+        self.assertEqual(self.table.read_text(), self.row + '\n')
+
+    def test_an_existing_tag_on_a_commit_of_the_same_key_takes_the_upload(self):
+        github = FakeGitHub(tagged=self.moved)
+        self.upload(github)
+        self.assertEqual(github.named('create'), [])
+        self.assertEqual(len(github.named('upload')), 1)
+
+    def test_a_sibling_that_won_the_race_with_another_key_stops_the_upload(self):
+        self.refused(FakeGitHub(tagged=self.first), f'points at {self.first[:12]}, whose engine key is {self.old_key[:12]}, not {self.key[:12]}')
+        github = FakeGitHub(creates=False, sibling=self.first)
+        self.refused(github, 'refusing to upload into it')
+        self.assertEqual(len(github.named('create')), 1)
+
+    def test_an_unknown_tag_commit_or_an_unrecorded_source_stops_the_upload(self):
+        self.refused(FakeGitHub(tagged='d' * 40), 'is not a commit on main')
+        self.refused(FakeGitHub(tagged=self.built, unreadable=True), 'could not read the commit')
+        github = FakeGitHub()
+        self.refused(github, 'no recorded source commit', source_commit=False)
+        self.assertEqual(github.named('create'), [])
 
 
 @unittest.skipUnless(sys.platform.startswith('linux') and shutil.which('flock') and has_build_id(ELF), 'Linux with flock, strip, readelf and an ELF with a build id')

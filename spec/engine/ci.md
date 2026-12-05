@@ -147,6 +147,10 @@ records the engine as `match=exact` with `version=ci-pr-<n>-<run>` under this ch
   Windows x64 (`main-tree`) and arm64 (`main-mac`, on a Mac runner) both go to
   `windows-engine-<key12>`, and once that release holds both finished engines, `tables` rewrites
   `scripts/windows/engine/prebuilt.json` to pin them (`windows_pin.py`).
+  - The CPUs of one key race to create their shared release. Whoever creates it tags the commit that built its engine
+    (`--target`, never main's moving tip), and every publisher uploads only after checking the tag's commit has the same
+    engine key (`engine_tag_has_key` in `scripts/lib/releases.sh`, `check_tag` in `scripts/linux/publish_engine.py`).
+  - The Linux publisher checks the CPU of every ELF file it packs, `chrome_sandbox` included, not only the ones it strips.
   - That PR is opened with `GITHUB_TOKEN`, so its checks don't start by themselves: close and reopen it, or push to it.
   - Main's builds and publishing run on their own when the repository variable `ENGINE_MAIN_PUBLISH` is `true`, without
     waiting for the private engines repo, the App or the age key (which only PR engines need). `ENGINE_CI_ENABLED` turns

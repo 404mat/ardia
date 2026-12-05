@@ -162,7 +162,7 @@ def target_cpu(args_gn_text, machine=None):
 
 def check_machines(engine, cpu):
     wanted = runtime_files.ELF_MACHINES[cpu]
-    wrong = [path.name for path in runtime_files.strippable(engine) if runtime_files.elf_machine(path) != wanted]
+    wrong = [str(path.relative_to(engine)) for path in runtime_files.elf_files(engine) if runtime_files.elf_machine(path) != wanted]
     if wrong:
         raise PublishError(f'{", ".join(wrong)} not built for {cpu}: refusing to pack them as a {cpu} engine')
 
@@ -269,16 +269,45 @@ def pending_assets(repo, tag, assets, archive, checksum):
     return [str(archive), str(checksum)]
 
 
+def has_commit(commit):
+    return git('cat-file', '-e', f'{commit}^{{commit}}', cwd=CHECKOUT, check=False).returncode == 0
+
+
+def tag_commit(repo, tag):
+    found = gh('api', f'repos/{repo}/commits/refs/tags/{tag}', '--jq', '.sha', check=False)
+    commit = found.stdout.strip()
+    if found.returncode != 0 or not HEX40.match(commit):
+        raise PublishError(f'could not read the commit {tag} points at in {repo}: {found.stderr.strip()}')
+    return commit
+
+
+def check_tag(repo, tag, key, source_commit):
+    commit = tag_commit(repo, tag)
+    if commit == source_commit:
+        return
+    if not has_commit(commit):
+        git('fetch', '-q', 'origin', 'main', cwd=CHECKOUT, check=False)
+    if not has_commit(commit):
+        raise PublishError(f'{tag} points at {commit[:12]}, which is not a commit on main: check the tag by hand')
+    tagged = commit_key(CHECKOUT, commit)
+    if tagged != key:
+        raise PublishError(f'{tag} points at {commit[:12]}, whose engine key is {tagged[:12] or "missing"}, not {key[:12]}: refusing to upload into it')
+
+
 def upload(repo, key, source_commit, pairs, row, cpu):
     tag = runtime_files.release_tag(key)
     view = gh('release', 'view', tag, '-R', repo, '--json', 'assets', check=False)
     if view.returncode != 0:
-        notes = f'Prebuilt Linux ArdiaCore engines for engine key {key} (engine/engine-key.sh --platform linux), built from {source_commit or "an unrecorded commit"}.'
-        say(f'creating the prerelease {tag} in {repo}')
-        created = gh('release', 'create', tag, '-R', repo, '--prerelease', '--latest=false', '--title', f'Engine {key[:12]}', '--notes', notes, check=False)
+        if source_commit is None:
+            raise PublishError(f'{tag} does not exist and this engine has no recorded source commit to tag: publish from a git checkout')
+        notes = f'Prebuilt Linux ArdiaCore engines for engine key {key} (engine/engine-key.sh --platform linux), built from {source_commit}.'
+        say(f'creating the prerelease {tag} at {source_commit[:12]} in {repo}')
+        created = gh('release', 'create', tag, '-R', repo, '--prerelease', '--latest=false', '--target', source_commit,
+                     '--title', f'Engine {key[:12]}', '--notes', notes, check=False)
         if created.returncode != 0:
             say(f'{tag} could not be created ({created.stderr.strip()}); reading the release another job created')
         view = gh('release', 'view', tag, '-R', repo, '--json', 'assets')
+    check_tag(repo, tag, key, source_commit)
     assets = {asset['name'] for asset in json.loads(view.stdout).get('assets', [])}
     pending = [path for archive, checksum in pairs for path in pending_assets(repo, tag, assets, archive, checksum)]
     if pending:

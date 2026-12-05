@@ -170,6 +170,10 @@ def strippable(directory):
     return [directory / name for name in REQUIRED + OPTIONAL if name not in NEVER_STRIPPED and is_elf(directory / name)]
 
 
+def elf_files(directory):
+    return sorted(path for path in directory.rglob('*') if is_elf(path))
+
+
 def check_manifest(directory, key):
     path = directory / 'manifest.json'
     if not path.is_file():
