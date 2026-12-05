@@ -285,6 +285,7 @@ pub struct Bridge {
     pub icon_urls: HashMap<TabId, String>,
     pub favicon_pages: HashMap<TabId, String>,
     pub icons: crate::favicons::IconCache,
+    pub data_icon_themes: crate::favicons::DataIconThemes,
     pub backdrops: crate::backdrop::BackdropCache,
     pub readers: crate::reader::ReaderBook,
     pub open_when_done: HashSet<String>,
@@ -4512,12 +4513,12 @@ impl UiHost for AppCoordinator {
 
     fn icon_theme_for(&self, tab_id: TabId) -> Option<IconTheme> {
         let cached = self.bridge.lock().icon_themes.get(&tab_id).copied();
-        cached.or_else(|| {
-            self.store
-                .snapshot()
-                .tab(tab_id.as_str())
-                .and_then(|t| t.live.icon_theme)
-        })
+        if cached.is_some() {
+            return cached;
+        }
+        let state = self.store.snapshot();
+        let tab = state.tab(tab_id.as_str())?;
+        tab.live.icon_theme.or_else(|| self.resting_icon_theme(tab))
     }
 
     fn download_command(&self, download_id: String, command: DownloadCommand) {
@@ -4656,6 +4657,10 @@ impl UiHost for AppCoordinator {
         look: ardia_ui::host::PinnedBackdrop,
     ) -> Option<Arc<gpui::RenderImage>> {
         AppCoordinator::pinned_backdrop(self, icon, look)
+    }
+
+    fn warm_pinned_backdrop(&self, icon: &ardia_ui::primitives::favicon::Favicon, dark: bool) {
+        AppCoordinator::warm_pinned_backdrop(self, icon, dark)
     }
 
     fn has_retired_backdrops(&self) -> bool {

@@ -334,6 +334,7 @@ struct Recorded {
     inkers: HashMap<String, crate::primitives::favicon::FaviconInker>,
     backdrop: Option<Arc<gpui::RenderImage>>,
     retired_backdrops: Vec<Arc<gpui::RenderImage>>,
+    backdrop_warms: Vec<(crate::primitives::favicon::Favicon, bool)>,
     backdrop_asks: Vec<(
         crate::primitives::favicon::Favicon,
         crate::host::PinnedBackdrop,
@@ -969,6 +970,10 @@ impl MockUiHost {
 
     pub fn set_report(&self, report: Option<crate::report::state::ReportView>) {
         self.recorded.lock().report = report.map(Arc::new);
+    }
+
+    pub fn pinned_backdrop_warms(&self) -> Vec<(crate::primitives::favicon::Favicon, bool)> {
+        self.recorded.lock().backdrop_warms.clone()
     }
 
     pub fn pinned_backdrop_asks(
@@ -2061,6 +2066,13 @@ impl UiHost for MockUiHost {
         let mut recorded = self.recorded.lock();
         recorded.backdrop_asks.push((icon.clone(), look));
         recorded.backdrop.clone()
+    }
+
+    fn warm_pinned_backdrop(&self, icon: &crate::primitives::favicon::Favicon, dark: bool) {
+        self.recorded
+            .lock()
+            .backdrop_warms
+            .push((icon.clone(), dark));
     }
 
     fn has_retired_backdrops(&self) -> bool {

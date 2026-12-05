@@ -737,6 +737,10 @@ impl AppCoordinator {
             && self.favicon_left_behind(&tab, url)
         {
             update.favicon = Some(None);
+            update.icon_theme = Some(None);
+            let mut bridge = self.bridge.lock();
+            bridge.icon_urls.remove(&tab);
+            bridge.icon_themes.remove(&tab);
         }
         if let Some(update) = self.kept_behind_new_tab(&tab, event, update.clone()) {
             return update;
@@ -2635,8 +2639,9 @@ impl AppCoordinator {
             .lock()
             .icon_urls
             .insert(state_tab.clone(), url.clone());
-        if let Some(bytes) = favicons::data_url_bytes(&url) {
-            self.set_icon_theme(&state_tab, Some(favicons::theme_for_bytes(&bytes)));
+        if url.starts_with("data:") {
+            let theme = self.data_icon_theme(&url);
+            self.set_icon_theme(&state_tab, Some(theme));
             return;
         }
         if !favicons::is_remote(&url) {
@@ -2646,6 +2651,10 @@ impl AppCoordinator {
         if let Some(theme) = self.cached_icon_theme(&url) {
             self.set_icon_theme(&state_tab, Some(theme));
             return;
+        }
+        let stale = self.bridge.lock().icon_themes.contains_key(&state_tab);
+        if stale {
+            self.set_icon_theme(&state_tab, None);
         }
         let profile = self
             .store

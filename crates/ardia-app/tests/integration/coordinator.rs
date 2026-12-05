@@ -1182,6 +1182,168 @@ fn favicons_become_icon_themes() {
     assert_eq!(h.app.icon_theme_for(tab), None);
 }
 
+fn pin_as_top_app(h: &Harness, tab: &TabId) {
+    h.app
+        .dispatch_action(Action::PinTabs {
+            tabs: vec![tab.clone()],
+            pin: Some(ardia_state::model::TabPin::TILE),
+        })
+        .unwrap();
+    h.pump();
+}
+
+#[test]
+fn a_closed_top_app_keeps_its_icon_theme_before_its_page_loads_again() {
+    let h = Harness::new();
+    let window = h.window();
+    let remote = "https://mail.example/favicon.png";
+    h.engine.set_icon(
+        remote,
+        png(32, 32, |x, _| {
+            if x < 16 {
+                [255, 0, 0, 255]
+            } else {
+                [0, 0, 255, 255]
+            }
+        }),
+    );
+    let mail = h.open(&window, "https://mail.example/");
+    let inline = h.open(&window, "https://inline.example/");
+    h.open(&window, "https://other.example/");
+    for (tab, icon) in [
+        (&mail, remote.to_owned()),
+        (&inline, data_url(&png(16, 16, |_, _| [220, 20, 20, 255]))),
+    ] {
+        pin_as_top_app(&h, tab);
+        h.engine.emit(EngineEvent::FaviconChanged {
+            tab: h.live(tab),
+            url: Some(icon),
+        });
+        h.pump();
+    }
+    let mail_theme = h.app.icon_theme_for(mail.clone());
+    let inline_theme = h.app.icon_theme_for(inline.clone());
+    assert!(matches!(mail_theme, Some(IconTheme::Blur { .. })));
+    assert!(matches!(inline_theme, Some(IconTheme::Template { .. })));
+    h.app.dispatch(Action::CloseTabs {
+        tabs: vec![mail.clone(), inline.clone()],
+        last_closes_window: false,
+    });
+    h.pump();
+    for (tab, theme) in [(&mail, mail_theme), (&inline, inline_theme)] {
+        assert!(h.app.engine_tab(tab).is_none(), "the Top App closed");
+        assert_eq!(h.state().tab(tab.as_str()).unwrap().live.icon_theme, None);
+        assert_eq!(
+            h.app.icon_theme_for(tab.clone()),
+            theme,
+            "a closed Top App keeps the theme of the icon its tile still shows"
+        );
+    }
+    h.app.dispatch(Action::ActivateTab { tab: mail.clone() });
+    assert_eq!(
+        h.app.icon_theme_for(mail.clone()),
+        mail_theme,
+        "the click's first frame draws the coloured ring"
+    );
+    h.pump();
+    assert_eq!(h.app.icon_theme_for(mail), mail_theme);
+}
+
+#[test]
+fn an_unloaded_top_app_takes_the_theme_of_its_page_icon() {
+    let h = Harness::new();
+    let window = h.window();
+    let page = "https://calendar.example/";
+    let colourful = png(32, 32, |x, _| {
+        if x < 16 {
+            [255, 0, 0, 255]
+        } else {
+            [0, 0, 255, 255]
+        }
+    });
+    let encoded = base64::engine::general_purpose::STANDARD.encode(&colourful);
+    h.engine
+        .set_service_handler("ac_favicons_get", move |_, args: &Value| {
+            let pages = args["pages"].as_array().cloned().unwrap_or_default();
+            let found: serde_json::Map<String, Value> = pages
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|asked| *asked == page)
+                .map(|asked| (asked.to_owned(), json!({ "png": encoded })))
+                .collect();
+            Ok(json!({ "pages": found }))
+        });
+    let calendar = h.open(&window, page);
+    h.open(&window, "https://other.example/");
+    pin_as_top_app(&h, &calendar);
+    h.app.dispatch(Action::CloseTabs {
+        tabs: vec![calendar.clone()],
+        last_closes_window: false,
+    });
+    h.pump();
+    assert!(h.app.engine_tab(&calendar).is_none());
+    let profile = h.state().tab(calendar.as_str()).unwrap().profile_id.clone();
+    assert!(h.app.page_favicon(&profile, page).is_none());
+    h.pump();
+    assert!(
+        h.app.page_favicon(&profile, page).is_some(),
+        "the tile draws the page icon from history"
+    );
+    assert!(
+        matches!(
+            h.app.icon_theme_for(calendar.clone()),
+            Some(IconTheme::Blur { .. })
+        ),
+        "the tile's ring follows the page icon it draws"
+    );
+}
+
+#[test]
+fn a_page_on_another_site_drops_the_old_icon_theme() {
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(&window, "https://first.example/");
+    let engine_tab = h.live(&tab);
+    h.engine.emit(EngineEvent::FaviconChanged {
+        tab: engine_tab,
+        url: Some(data_url(&png(16, 16, |_, _| [220, 20, 20, 255]))),
+    });
+    h.pump();
+    assert!(matches!(
+        h.app.icon_theme_for(tab.clone()),
+        Some(IconTheme::Template { .. })
+    ));
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "https://second.example/".into(),
+    });
+    h.pump();
+    let listed = h.state().tab(tab.as_str()).unwrap().clone();
+    assert_eq!(listed.favicon, None);
+    assert_eq!(listed.live.icon_theme, None);
+    assert_eq!(
+        h.app.icon_theme_for(tab.clone()),
+        None,
+        "the first site's icon theme doesn't follow the tab to the second site"
+    );
+    let colourful = data_url(&png(32, 32, |x, _| {
+        if x < 16 {
+            [255, 0, 0, 255]
+        } else {
+            [0, 0, 255, 255]
+        }
+    }));
+    h.engine.emit(EngineEvent::FaviconChanged {
+        tab: engine_tab,
+        url: Some(colourful),
+    });
+    h.pump();
+    assert!(matches!(
+        h.app.icon_theme_for(tab),
+        Some(IconTheme::Blur { .. })
+    ));
+}
+
 #[test]
 fn a_download_the_engine_reports_by_profile_folder_shows_in_the_window() {
     let h = Harness::new();

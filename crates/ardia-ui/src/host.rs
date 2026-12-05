@@ -384,6 +384,10 @@ pub trait UiHost: Send + Sync + 'static {
         None
     }
 
+    fn warm_pinned_backdrop(&self, icon: &crate::primitives::favicon::Favicon, dark: bool) {
+        let _ = (icon, dark);
+    }
+
     fn has_retired_backdrops(&self) -> bool {
         false
     }

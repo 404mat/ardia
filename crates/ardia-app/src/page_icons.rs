@@ -3,6 +3,7 @@ use std::sync::Arc;
 
 use ardia_engine::Services;
 use ardia_state::ProfileId;
+use ardia_theme::IconTheme;
 use base64::Engine as _;
 use gpui::Image;
 use serde_json::{Value, json};
@@ -17,6 +18,7 @@ pub const MAX_PAGE_ICONS: usize = 4096;
 pub(crate) struct PageIcon {
     image: Arc<Image>,
     dark_contrast: Option<Arc<Image>>,
+    theme: IconTheme,
 }
 
 pub fn page_key(url: &str) -> &str {
@@ -62,10 +64,11 @@ fn forget_unanswered(
 }
 
 impl Bridge {
-    fn remember_page_icon(&mut self, key: String, entry: Option<favicons::IconEntry>) {
+    pub(crate) fn remember_page_icon(&mut self, key: String, entry: Option<favicons::IconEntry>) {
         let page_icon = entry.as_ref().map(|entry| PageIcon {
             image: Arc::clone(&entry.image),
             dark_contrast: entry.dark_contrast.clone(),
+            theme: entry.theme,
         });
         let inked = inked_page_icon_key(&key);
         if let Some(entry) = entry.filter(|entry| entry.template.is_some()) {
@@ -106,6 +109,15 @@ impl AppCoordinator {
         }
         self.post(|coordinator| coordinator.look_up_page_icons());
         None
+    }
+
+    pub(crate) fn page_icon_theme(&self, profile: &ProfileId, url: &str) -> Option<IconTheme> {
+        if profile.is_incognito() || url.is_empty() {
+            return None;
+        }
+        let key = page_icon_key(profile, url);
+        let bridge = self.bridge.lock();
+        bridge.page_icons.get(&key)?.as_ref().map(|icon| icon.theme)
     }
 
     pub fn page_favicon_inker(
@@ -338,6 +350,7 @@ mod tests {
             Some(PageIcon {
                 image,
                 dark_contrast: None,
+                theme: IconTheme::Default,
             }),
         );
         forget_unanswered(
