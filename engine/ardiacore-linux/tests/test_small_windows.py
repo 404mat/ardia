@@ -55,7 +55,7 @@ class SmallWindowTests(unittest.TestCase):
 
     def test_a_small_window_has_the_minimum_from_the_moment_it_is_one(self):
         self.assertIn('extern void (*g_ardia_linux_minimum_size)(const BrowserWindowInterface*, gfx::Size* minimum);', self.host)
-        hook = self.host[self.host.index('g_ardia_linux_minimum_size = []('):self.host.index('g_ardia_linux_unhandled_key = [](')]
+        hook = self.host[self.host.index('g_ardia_linux_minimum_size = []('):self.host.index('g_ardia_linux_renderer_unresponsive = [](')]
         self.assertIn('Hosts().find(browser->GetSessionID().id())', hook)
         self.assertIn('found->second->MinimumSize(minimum);', hook)
         self.assertIn('if (small_ && !is_utility()) *minimum = gfx::Size(linux_window::kSmallWindowMinWidth, linux_window::kSmallWindowMinHeight);', self.host)

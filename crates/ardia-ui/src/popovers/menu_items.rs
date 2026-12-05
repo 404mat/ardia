@@ -34,6 +34,14 @@ fn plural(n: usize, word: &str) -> String {
     }
 }
 
+pub fn copied_link_message(url: &str) -> &'static str {
+    if clean_url(url) != url {
+        "Copied a clean link without trackers"
+    } else {
+        "Copied Current URL"
+    }
+}
+
 pub fn link_text(tabs: &[&Tab], markdown: bool) -> Option<String> {
     let lines: Vec<String> = tabs
         .iter()
@@ -83,9 +91,11 @@ fn copy_items(tabs: &[&Tab], titles: (&str, &str), shortcuts: [Option<String>; 2
 }
 
 fn away_from_pin(tab: &Tab) -> bool {
-    tab.pinned_url
-        .as_deref()
-        .is_some_and(|pinned| !tab.url.is_empty() && clean_url(pinned) != clean_url(&tab.url))
+    tab.pinned_url.as_deref().is_some_and(|pinned| {
+        !pinned.is_empty()
+            && !tab.url.is_empty()
+            && !crate::sidebar::away_title::same_page(&clean_url(&tab.url), &clean_url(pinned))
+    })
 }
 
 fn pinned_section_title(state: &BrowserState, tab: &Tab) -> String {
@@ -1520,6 +1530,7 @@ pub fn group_menu_full(
                         group: group.clone(),
                         profile: id.clone(),
                         background: false,
+                        place: None,
                     })]
                 },
                 false,

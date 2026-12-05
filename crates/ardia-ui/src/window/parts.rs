@@ -40,6 +40,9 @@ thread_local! {
     static COLLECTING: Cell<usize> = const { Cell::new(0) };
     static ACTIVE: RefCell<HashMap<EntityId, Instant>> = RefCell::new(HashMap::new());
     static LIVE_PANES: RefCell<HashMap<EntityId, bool>> = RefCell::new(HashMap::new());
+    static PART_STACK: RefCell<Vec<EntityId>> = const { RefCell::new(Vec::new()) };
+    static HOLED_PARTS: RefCell<std::collections::HashSet<EntityId>> =
+        RefCell::new(std::collections::HashSet::new());
 }
 
 pub fn note_live(pane: EntityId, live: bool) {
@@ -136,9 +139,38 @@ fn in_inline_part<R>(f: impl FnOnce() -> R) -> R {
 
 fn in_part<R>(part: EntityId, f: impl FnOnce() -> R) -> R {
     let previous = DRAWING_PART.with(|cell| cell.replace(Some(part)));
+    PART_STACK.with_borrow_mut(|stack| stack.push(part));
     let result = f();
+    PART_STACK.with_borrow_mut(|stack| stack.pop());
     DRAWING_PART.with(|cell| cell.set(previous));
     result
+}
+
+pub fn enclosing_parts() -> Vec<EntityId> {
+    PART_STACK.with_borrow(Clone::clone)
+}
+
+pub fn note_hole_in(parts: &[EntityId]) {
+    HOLED_PARTS.with_borrow_mut(|holed| holed.extend(parts.iter().copied()));
+}
+
+pub(crate) fn reuse_size(
+    part: EntityId,
+    size: Option<gpui::Size<gpui::Pixels>>,
+    reshaped: bool,
+    live: bool,
+    was_live: bool,
+) -> Option<gpui::Size<gpui::Pixels>> {
+    let holed = take_holed_part(part);
+    size.filter(|_| reuses_cache(reshaped, live, was_live, holed))
+}
+
+pub(crate) fn reuses_cache(reshaped: bool, live: bool, was_live: bool, holed: bool) -> bool {
+    !reshaped && !live && !was_live && !holed
+}
+
+fn take_holed_part(part: EntityId) -> bool {
+    HOLED_PARTS.with_borrow_mut(|holed| holed.remove(&part))
 }
 
 pub fn paint_under_moving_clip<R>(paint: impl FnOnce() -> R) -> R {
@@ -150,6 +182,15 @@ pub fn paint_under_moving_clip<R>(paint: impl FnOnce() -> R) -> R {
 
 pub fn drawing_part() -> Option<EntityId> {
     DRAWING_PART.with(Cell::get)
+}
+
+#[cfg(test)]
+pub(crate) fn collecting_reuse_hooks(collect: impl FnOnce()) -> Vec<ReuseHook> {
+    let mark = HOOKS.with(|hooks| hooks.borrow().len());
+    COLLECTING.with(|depth| depth.set(depth.get() + 1));
+    collect();
+    COLLECTING.with(|depth| depth.set(depth.get() - 1));
+    HOOKS.with(|hooks| hooks.borrow_mut().drain(mark..).collect())
 }
 
 pub fn on_reuse(hook: impl FnOnce() -> ReuseHook) {
@@ -351,6 +392,7 @@ impl Element for PartElement {
         }
         let (pane, deps, live) = (self.pane, self.deps, self.live);
         let build = self.build.take();
+        let part_id = entity.entity_id();
         let (cached_size, renders) = entity.update(cx, |part, _| {
             let reshaped = part
                 .props
@@ -362,7 +404,7 @@ impl Element for PartElement {
             part.deps = deps;
             part.build = build;
             let was_live = std::mem::replace(&mut part.live, live);
-            let cached_size = part.size.filter(|_| !reshaped && !live && !was_live);
+            let cached_size = reuse_size(part_id, part.size, reshaped, live, was_live);
             (cached_size, part.renders)
         });
         let mut element = match cached_size {
@@ -459,5 +501,28 @@ impl Element for PartElement {
                 window.on_next_frame(move |_, cx| cx.notify(part));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod hole_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_hole_marks_every_part_it_was_built_in_so_none_of_them_is_cached(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let outer = cx.new(|_| ()).entity_id();
+        let inner = cx.new(|_| ()).entity_id();
+        let built_in = in_part(outer, || in_part(inner, enclosing_parts));
+        assert_eq!(built_in, vec![outer, inner]);
+        assert!(enclosing_parts().is_empty());
+        note_hole_in(&built_in);
+        assert!(take_holed_part(outer), "the outer part is drawn fresh");
+        assert!(take_holed_part(inner), "and so is the inner one");
+        assert!(
+            !take_holed_part(inner),
+            "until a later frame draws the hole again"
+        );
     }
 }
