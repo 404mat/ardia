@@ -6,13 +6,13 @@ use ardia_state::WindowId;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetWindow, HC_ACTION, HHOOK, MOUSEHOOKSTRUCTEX,
-    SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_NCLBUTTONDBLCLK,
-    WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMBUTTONDBLCLK, WM_NCMBUTTONDOWN, WM_NCMBUTTONUP,
-    WM_NCRBUTTONDBLCLK, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_NCXBUTTONDBLCLK, WM_NCXBUTTONDOWN,
-    WM_NCXBUTTONUP, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDBLCLK,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON2,
+    CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetWindow, HC_ACTION, HHOOK, MOUSEHOOKSTRUCT,
+    MOUSEHOOKSTRUCTEX, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE, WM_LBUTTONDBLCLK,
+    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMBUTTONDBLCLK, WM_NCMBUTTONDOWN,
+    WM_NCMBUTTONUP, WM_NCRBUTTONDBLCLK, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_NCXBUTTONDBLCLK,
+    WM_NCXBUTTONDOWN, WM_NCXBUTTONUP, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON2,
 };
 
 use crate::coordinator::AppCoordinator;
@@ -30,6 +30,18 @@ pub enum Button {
     Middle,
     Back,
     Forward,
+}
+
+fn extra_button_message(message: u32) -> bool {
+    matches!(
+        message,
+        WM_XBUTTONDOWN
+            | WM_XBUTTONUP
+            | WM_XBUTTONDBLCLK
+            | WM_NCXBUTTONDOWN
+            | WM_NCXBUTTONUP
+            | WM_NCXBUTTONDBLCLK
+    )
 }
 
 fn extra_button(mouse_data: u32) -> Button {
@@ -201,8 +213,15 @@ fn pressed_in(owner: isize) {
 
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && lparam != 0 {
-        let info = unsafe { &*(lparam as *const MOUSEHOOKSTRUCTEX) };
-        if let Some((press, owner)) = swallows(info.Base.hwnd, wparam as u32, info.mouseData) {
+        let message = wparam as u32;
+        let base = unsafe { std::ptr::read_unaligned(lparam as *const MOUSEHOOKSTRUCT) };
+        let mouse_data = if extra_button_message(message) {
+            let extended = lparam as *const MOUSEHOOKSTRUCTEX;
+            unsafe { std::ptr::read_unaligned(&raw const (*extended).mouseData) }
+        } else {
+            0
+        };
+        if let Some((press, owner)) = swallows(base.hwnd, message, mouse_data) {
             if press == Press::Down {
                 pressed_in(owner);
             }
@@ -219,8 +238,8 @@ mod tests {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GWLP_HWNDPARENT, MOUSEHOOKSTRUCT, SetWindowLongPtrW,
-        WM_MOUSEMOVE, WM_MOUSEWHEEL, WS_OVERLAPPEDWINDOW, WS_POPUP, XBUTTON1,
+        CreateWindowExW, DestroyWindow, GWLP_HWNDPARENT, SetWindowLongPtrW, WM_MOUSEMOVE,
+        WM_MOUSEWHEEL, WS_OVERLAPPEDWINDOW, WS_POPUP, XBUTTON1,
     };
 
     fn wide(text: &str) -> Vec<u16> {
@@ -247,7 +266,19 @@ mod tests {
     }
 
     fn pressed(target: HWND, message: u32) -> LRESULT {
-        pressed_with(target, message, 0)
+        let info = Box::new(MOUSEHOOKSTRUCT {
+            pt: POINT { x: 20, y: 20 },
+            hwnd: target,
+            wHitTestCode: 1,
+            dwExtraInfo: 0,
+        });
+        unsafe {
+            mouse_hook(
+                HC_ACTION as i32,
+                message as WPARAM,
+                &*info as *const MOUSEHOOKSTRUCT as LPARAM,
+            )
+        }
     }
 
     fn pressed_with(target: HWND, message: u32, mouse_data: u32) -> LRESULT {
@@ -316,6 +347,52 @@ mod tests {
         assert_eq!(press_of(WM_LBUTTONUP, 0), Some((Press::Up, Button::Left)));
         assert_eq!(press_of(WM_MOUSEMOVE, 0), None);
         assert_eq!(press_of(WM_MOUSEWHEEL, 0), None);
+    }
+
+    #[test]
+    fn only_extra_button_messages_read_past_the_base_hook_struct() {
+        for message in [
+            WM_XBUTTONDOWN,
+            WM_XBUTTONUP,
+            WM_XBUTTONDBLCLK,
+            WM_NCXBUTTONDOWN,
+            WM_NCXBUTTONUP,
+            WM_NCXBUTTONDBLCLK,
+        ] {
+            assert!(extra_button_message(message), "{message:#x}");
+        }
+        for message in [
+            WM_LBUTTONDOWN,
+            WM_LBUTTONUP,
+            WM_RBUTTONDOWN,
+            WM_MBUTTONUP,
+            WM_NCLBUTTONDOWN,
+            WM_MOUSEMOVE,
+            WM_MOUSEWHEEL,
+        ] {
+            assert!(!extra_button_message(message), "{message:#x}");
+        }
+    }
+
+    #[test]
+    fn an_ordinary_press_is_read_from_a_base_sized_hook_struct() {
+        let (app, page) = owned_page();
+        let (coordinator, window_id) = coordinator("page-inert-base-struct");
+        hold(
+            Arc::downgrade(&coordinator),
+            window_id.clone(),
+            app as isize,
+        );
+        assert_eq!(
+            pressed(page, WM_LBUTTONDOWN),
+            1,
+            "a left press handed over in a plain MOUSEHOOKSTRUCT is held"
+        );
+        assert_eq!(pressed(page, WM_LBUTTONUP), 1);
+        assert_eq!(pressed(page, WM_MOUSEMOVE), 0);
+        release(&window_id);
+        assert!(!hooked());
+        close(app, page);
     }
 
     #[test]
