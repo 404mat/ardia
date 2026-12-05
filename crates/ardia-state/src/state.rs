@@ -135,6 +135,49 @@ fn sanitized_splits(splits: IndexMap<SplitId, SplitView>, tabs: &TabMap) -> (Spl
 }
 
 impl BrowserState {
+    pub fn same_apart_from_library(&self, other: &BrowserState) -> bool {
+        let BrowserState {
+            profiles,
+            profile_order,
+            windows,
+            window_order,
+            focus_order,
+            tabs,
+            groups,
+            splits,
+            closed,
+            settings,
+            settings_meta,
+            last_profile_id,
+            downloads: _,
+            history: _,
+            bookmarks,
+            typed_redirects: _,
+            air_traffic: _,
+            cleared,
+            private_site_mutes,
+            persisted,
+            deselected,
+        } = self;
+        Arc::ptr_eq(profiles, &other.profiles)
+            && Arc::ptr_eq(profile_order, &other.profile_order)
+            && Arc::ptr_eq(windows, &other.windows)
+            && Arc::ptr_eq(window_order, &other.window_order)
+            && Arc::ptr_eq(focus_order, &other.focus_order)
+            && Arc::ptr_eq(tabs, &other.tabs)
+            && Arc::ptr_eq(groups, &other.groups)
+            && Arc::ptr_eq(splits, &other.splits)
+            && Arc::ptr_eq(closed, &other.closed)
+            && Arc::ptr_eq(settings, &other.settings)
+            && Arc::ptr_eq(settings_meta, &other.settings_meta)
+            && *last_profile_id == other.last_profile_id
+            && Arc::ptr_eq(bookmarks, &other.bookmarks)
+            && Arc::ptr_eq(cleared, &other.cleared)
+            && Arc::ptr_eq(private_site_mutes, &other.private_site_mutes)
+            && Arc::ptr_eq(persisted, &other.persisted)
+            && Arc::ptr_eq(deselected, &other.deselected)
+    }
+
     pub fn from_session(data: SessionData, now: Millis) -> BrowserState {
         Self::hydrate(data, now).0
     }

@@ -397,7 +397,7 @@ impl Element for PartElement {
             let reshaped = part
                 .props
                 .as_ref()
-                .is_none_or(|old| !Rc::ptr_eq(old, &props))
+                .is_none_or(|old| !Rc::ptr_eq(old, &props) && !old.same_for_parts(&props))
                 || part.deps != deps;
             part.pane = Some(pane);
             part.props = Some(props);
