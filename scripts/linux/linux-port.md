@@ -48,9 +48,9 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
   - Only listed document names are read (`importable`): the session, the shared documents the GPUI app reads and
     `pins-backup-<ms>[-<n>].json`, never `ardia.lock`, the marker, the journal or `Backups`. The data folder is
     opened once with `O_NOFOLLOW` (`DataFolder::open`); its real path comes from that descriptor and must not overlap
-    `~/.config/ardia`, checked before the instance lock is claimed. After the lock the path must still name that
-    folder, and recovery and the import work only through the descriptor; every folder below is opened with
-    `openat` and nothing is opened through a link.
+    `~/.config/ardia`, itself opened the same way, checked before the instance lock is claimed or any journal
+    replayed. The lock is opened with `openat` on that descriptor, and recovery and the import work only through
+    the pinned descriptors; every folder below is opened with `openat` and nothing is opened through a link.
   - The files are copied into a staging folder in `ardia-gpui`, `linux-session.json` becoming `session.json` (same
     schema; a session without `version` is stamped 9, as the web UI read it). Its bytes, read through the staging
     descriptor, must pass the loader's own primary-session check (`usable_session`), or nothing moves.
@@ -61,8 +61,11 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
   - A failure rolls back from the journal at once. A crash leaves the journal, which the next start replays before
     it opens the store: rolled back exactly, or finished if the marker is already in place. If that fails, or the
     journal names anything its own stamp and the allowlist don't account for (`journal_problem`), the start stops
-    rather than open a half-imported store. Rollback does every lookup first and keeps the journal on any error but
-    a missing file.
+    rather than open a half-imported store. The journal records each file's SHA-256 and must list the session and
+    at most 512 files; rollback does every lookup first, keeps the journal on any error but a missing file, removes
+    only files whose content matches their digest, and never restores a set-aside file over one it didn't put there.
+    A marker that isn't yet synced to disk, or a journal that can't be cleared, stops the start; the next start
+    finishes the import.
   - Counts: `linux_webui_imports`, `linux_webui_import_failures`, `linux_webui_import_recoveries`.
 
 ## Architecture

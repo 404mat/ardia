@@ -347,6 +347,29 @@ mod at {
         pub fn sync(&self) -> std::io::Result<()> {
             checked(unsafe { libc::fsync(self.raw()) }).map(drop)
         }
+
+        pub fn open_lock(&self, name: &str) -> std::io::Result<File> {
+            let cname = name_of(name)?;
+            let fd = unsafe {
+                libc::openat(
+                    self.raw(),
+                    cname.as_ptr(),
+                    libc::O_RDWR | libc::O_CREAT | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                    0o666 as libc::c_uint,
+                )
+            };
+            if fd < 0 {
+                let problem = std::io::Error::last_os_error();
+                if problem.raw_os_error() == Some(libc::ELOOP) {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        format!("{name} is a link, so it can't be the lock"),
+                    ));
+                }
+                return Err(problem);
+            }
+            Ok(unsafe { File::from_raw_fd(fd) })
+        }
     }
 }
 
@@ -368,6 +391,31 @@ mod imp {
         pub backups_made: bool,
         pub targets: Vec<String>,
         pub in_the_way: Vec<String>,
+        pub digests: std::collections::BTreeMap<String, String>,
+    }
+
+    fn digest_of(dir: &Dir, name: &str) -> std::io::Result<String> {
+        use sha2::{Digest, Sha256};
+        let mut hasher = Sha256::new();
+        let mut reader = dir.read_file(name)?.take(MAX_FILE + 1);
+        let mut buffer = [0u8; 64 * 1024];
+        let mut total = 0u64;
+        loop {
+            let read = reader.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            total += read as u64;
+            hasher.update(&buffer[..read]);
+        }
+        if total > MAX_FILE {
+            return Err(invalid(format!("{name} is larger than an import carries")));
+        }
+        Ok(hasher
+            .finalize()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect())
     }
 
     fn not_found(problem: &std::io::Error) -> bool {
@@ -444,11 +492,29 @@ mod imp {
         if journal.staging != format!("{STAGING_PREFIX}{}", journal.stamp) {
             return Some("a staging folder that isn't its own");
         }
+        if journal.targets.len() > MAX_FILES || !journal.targets.iter().any(|name| name == SESSION)
+        {
+            return Some("no session, or more files than an import carries");
+        }
         if journal.targets.is_empty()
             || !unique(&journal.targets)
             || !journal.targets.iter().all(carried)
         {
             return Some("files it doesn't carry, or the same file twice");
+        }
+        let hex = |value: &String| {
+            value.len() == 64
+                && value
+                    .bytes()
+                    .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+        };
+        if journal.digests.len() != journal.targets.len()
+            || !journal
+                .targets
+                .iter()
+                .all(|name| journal.digests.get(name).is_some_and(hex))
+        {
+            return Some("digests that don't match its files");
         }
         if !unique(&journal.in_the_way)
             || !journal
@@ -492,6 +558,25 @@ mod imp {
                 }
             }
         }
+        let mut ours = Vec::new();
+        for name in &journal.targets {
+            let here = data
+                .kind(name)
+                .map_err(|problem| format!("looking for {name}: {problem}"))?;
+            if here.is_none() {
+                continue;
+            }
+            let imported = here == Some(Kind::File)
+                && digest_of(data, name).map_err(|problem| format!("reading {name}: {problem}"))?
+                    == journal.digests[name];
+            if imported {
+                ours.push(name.clone());
+            } else if kept_names.contains(name) {
+                return Err(format!(
+                    "{name} here isn't the copy the import put in, so the one it set aside can't go back over it"
+                ));
+            }
+        }
         let mut problems = Vec::new();
         let mut step = |what: String, done: std::io::Result<()>| {
             if let Err(problem) = quietly(done) {
@@ -509,14 +594,11 @@ mod imp {
             data.remove_file(&format!("{STAGING_PREFIX}marker")),
         );
         for name in &journal.targets {
-            let was_here = journal.in_the_way.contains(name);
-            let kept = kept_names.contains(name);
-            if was_here && !kept {
-                continue;
+            if ours.contains(name) {
+                step(format!("taking {name} back out"), data.remove_file(name));
             }
-            step(format!("taking {name} back out"), data.remove_file(name));
             if let Some(aside) = &aside
-                && kept
+                && kept_names.contains(name)
             {
                 step(
                     format!("putting {name} back"),
@@ -558,6 +640,7 @@ mod imp {
 
     fn commit(data: &Dir, journal: &Journal) -> std::io::Result<()> {
         quietly(data.remove_tree(&journal.staging))?;
+        data.sync()?;
         data.remove_file(JOURNAL_FILE)?;
         data.sync()
     }
@@ -705,13 +788,17 @@ mod imp {
             "keptAside": journal.aside.as_ref().map(|aside| format!("{}/{aside}", crate::adopt::BACKUPS_DIR)),
             "app": crate::cli::current_app_version(),
         });
+        let staged_marker = format!("{STAGING_PREFIX}marker");
+        quietly(data.remove_file(&staged_marker))?;
+        {
+            let mut file = data.create(&staged_marker)?;
+            file.write_all(&serde_json::to_vec_pretty(&marker)?)?;
+            file.sync_all()?;
+        }
         next(&mut moves)?;
-        write_atomically(
-            data,
-            &format!("{STAGING_PREFIX}marker"),
-            MARKER_FILE,
-            &serde_json::to_vec_pretty(&marker)?,
-        )?;
+        data.rename(&staged_marker, data, MARKER_FILE)?;
+        next(&mut moves)?;
+        data.sync()?;
         next(&mut moves)
     }
 
@@ -722,6 +809,27 @@ mod imp {
         Ok((data, real))
     }
 
+    pub fn open_engine(engine_dir: &Path) -> std::io::Result<Option<(Dir, PathBuf)>> {
+        match Dir::open_unfollowed(engine_dir) {
+            Ok(engine) => {
+                let real = engine.real_path()?;
+                Ok(Some((engine, real)))
+            }
+            Err(problem) if not_found(&problem) => Ok(None),
+            Err(problem) => Err(problem),
+        }
+    }
+
+    pub fn overlap(engine: &Path, data: &Path) -> Option<std::io::Error> {
+        (engine.starts_with(data) || data.starts_with(engine)).then(|| {
+            invalid(format!(
+                "{} and {} overlap, so neither can be carried into the other",
+                engine.display(),
+                data.display()
+            ))
+        })
+    }
+
     pub fn import_with(
         engine_dir: &Path,
         data_dir: &Path,
@@ -729,36 +837,38 @@ mod imp {
         hook: Hook<'_>,
     ) -> Result<Imported, Failure> {
         let (data, data_path) = open_folder(data_dir).map_err(Failure::Untouched)?;
-        import_in(engine_dir, &data, &data_path, stamp, hook)
+        let engine = open_engine(engine_dir).map_err(Failure::Untouched)?;
+        import_in(
+            engine.as_ref().map(|(dir, real)| (dir, real.as_path())),
+            &data,
+            &data_path,
+            stamp,
+            hook,
+        )
     }
 
     pub fn import_in(
-        engine_dir: &Path,
+        engine: Option<(&Dir, &Path)>,
         data: &Dir,
         data_path: &Path,
         stamp: u128,
         hook: Hook<'_>,
     ) -> Result<Imported, Failure> {
         let untouched = Failure::Untouched;
-        let engine_path = std::fs::canonicalize(engine_dir).ok();
-        if let Some(engine_path) = &engine_path
-            && (engine_path.starts_with(data_path) || data_path.starts_with(engine_path))
+        if let Some((_, engine_path)) = engine
+            && let Some(problem) = overlap(engine_path, data_path)
         {
-            return Err(Failure::Untouched(invalid(format!(
-                "{} and {} overlap, so neither can be carried into the other",
-                engine_path.display(),
-                data_path.display()
-            ))));
+            return Err(Failure::Untouched(problem));
         }
         recover(data)?;
         if data.kind(MARKER_FILE).map_err(untouched)?.is_some() {
             return Ok(Imported::AlreadyImported);
         }
-        let Some(engine_path) = engine_path else {
+        let Some((engine, engine_path)) = engine else {
             return Ok(Imported::NothingToImport);
         };
-        let Some(source) = Dir::open(&engine_path)
-            .and_then(|engine| engine.child(HOST_PROFILE))
+        let Some(source) = engine
+            .child(HOST_PROFILE)
             .and_then(|profile| profile.child(DOCUMENTS_DIR))
             .ok()
         else {
@@ -780,10 +890,17 @@ mod imp {
             stamped_session(&staging)?;
             session_loads(&staging)?;
             staging.sync()?;
-            Ok::<Dir, std::io::Error>(staging)
+            let mut digests = std::collections::BTreeMap::new();
+            for name in &names {
+                let target = target_name(name);
+                digests.insert(target.to_owned(), digest_of(&staging, target)?);
+            }
+            Ok::<(Dir, std::collections::BTreeMap<String, String>), std::io::Error>((
+                staging, digests,
+            ))
         })();
-        let staging = match staged {
-            Ok(staging) => staging,
+        let (staging, digests) = match staged {
+            Ok(staged) => staged,
             Err(problem) => {
                 let _ = data.remove_tree(&staging_name);
                 return Err(Failure::Untouched(problem));
@@ -812,6 +929,7 @@ mod imp {
             backups_made,
             targets: targets.clone(),
             in_the_way,
+            digests,
         };
         let journaled = serde_json::to_vec_pretty(&journal)
             .map_err(std::io::Error::from)
@@ -831,18 +949,21 @@ mod imp {
         let source_path = engine_path.join(HOST_PROFILE).join(DOCUMENTS_DIR);
         if let Err(problem) = apply(data, &staging, &journal, &source_path, hook) {
             if marker_stamp(data) == Some(journal.stamp) {
-                log::warn!(
-                    "the import finished but its journal stays for the next start: {problem}"
-                );
-            } else {
-                return match roll_back(data, &journal) {
-                    Ok(()) => Err(Failure::Untouched(problem)),
-                    Err(undo) => Err(Failure::Stranded { problem, undo }),
-                };
+                return Err(Failure::Stranded {
+                    problem,
+                    undo: "the marker is in place but not known to be on disk, so the journal stays and the next start finishes the import".into(),
+                });
             }
+            return match roll_back(data, &journal) {
+                Ok(()) => Err(Failure::Untouched(problem)),
+                Err(undo) => Err(Failure::Stranded { problem, undo }),
+            };
         }
         if let Err(problem) = commit(data, &journal) {
-            log::warn!("the import finished but its journal stays for the next start: {problem}");
+            return Err(Failure::Stranded {
+                problem,
+                undo: "the import is in place but its journal couldn't be cleared, so the next start finishes it".into(),
+            });
         }
         Ok(Imported::Done {
             files: targets.len(),
@@ -897,46 +1018,77 @@ pub struct DataFolder {
 pub struct DataFolder;
 
 #[cfg(unix)]
-fn overlap_refusal(engine_dir: &Path, data_dir: &Path, real: &Path) -> Option<String> {
-    let engine = crate::cli::resolved_folder(engine_dir);
-    (engine.starts_with(real) || real.starts_with(&engine)).then(|| {
-        format!(
-            "Ardia didn't start because its data folder {} ({}) and the earlier Linux app's profile {} overlap; point one of them elsewhere",
-            data_dir.display(),
-            real.display(),
-            engine_dir.display()
-        )
-    })
+pub struct DataFolder {
+    dir: at::Dir,
+    real: PathBuf,
+    identity: (u64, u64),
+    engine: Option<(at::Dir, PathBuf)>,
+}
+
+#[cfg(not(unix))]
+pub struct DataFolder {
+    path: PathBuf,
 }
 
 impl DataFolder {
     #[cfg(unix)]
-    pub fn open(config: &crate::cli::LaunchConfig) -> Result<DataFolder, String> {
-        let opened = imp::open_folder(&config.data_dir).and_then(|(dir, real)| {
-            let identity = dir.identity()?;
-            Ok(DataFolder {
-                dir,
-                real,
-                identity,
-            })
-        });
-        let folder = opened.map_err(|problem| {
+    pub fn open_at(data_dir: &Path, engine_dir: Option<&Path>) -> Result<DataFolder, String> {
+        let refused = |problem: std::io::Error| {
             format!(
                 "Ardia didn't start because it couldn't open its data folder {}: {problem}",
-                config.data_dir.display()
+                data_dir.display()
             )
-        })?;
-        if let Some(engine_dir) = config.kept_engine_dir.as_deref()
-            && let Some(refusal) = overlap_refusal(engine_dir, &config.data_dir, &folder.real)
+        };
+        let (dir, real) = imp::open_folder(data_dir).map_err(refused)?;
+        let identity = dir.identity().map_err(refused)?;
+        let engine = match engine_dir {
+            Some(engine_dir) => imp::open_engine(engine_dir).map_err(|problem| {
+                format!(
+                    "Ardia didn't start because it couldn't open the earlier Linux app's profile {}: {problem}",
+                    engine_dir.display()
+                )
+            })?,
+            None => None,
+        };
+        if let Some((_, engine_real)) = &engine
+            && imp::overlap(engine_real, &real).is_some()
         {
-            return Err(refusal);
+            return Err(format!(
+                "Ardia didn't start because its data folder {} ({}) and the earlier Linux app's profile {} overlap; point one of them elsewhere",
+                data_dir.display(),
+                real.display(),
+                engine_real.display()
+            ));
         }
-        Ok(folder)
+        Ok(DataFolder {
+            dir,
+            real,
+            identity,
+            engine,
+        })
+    }
+
+    #[cfg(unix)]
+    pub fn open(config: &crate::cli::LaunchConfig) -> Result<DataFolder, String> {
+        DataFolder::open_at(&config.data_dir, config.kept_engine_dir.as_deref())
     }
 
     #[cfg(not(unix))]
-    pub fn open(_: &crate::cli::LaunchConfig) -> Result<DataFolder, String> {
-        Ok(DataFolder)
+    pub fn open(config: &crate::cli::LaunchConfig) -> Result<DataFolder, String> {
+        Ok(DataFolder {
+            path: config.data_dir.clone(),
+        })
+    }
+
+    #[cfg(unix)]
+    pub fn claim(&self) -> std::io::Result<crate::instance::Claim> {
+        let file = self.dir.open_lock(crate::instance::LOCK_FILE)?;
+        crate::instance::claim_file(file, self.real.join(crate::instance::LOCK_FILE))
+    }
+
+    #[cfg(not(unix))]
+    pub fn claim(&self) -> std::io::Result<crate::instance::Claim> {
+        crate::instance::claim(&self.path)
     }
 
     #[cfg(unix)]
@@ -962,12 +1114,21 @@ fn recover_folder(_: &DataFolder) -> Result<Recovered, Failure> {
 }
 
 #[cfg(unix)]
-fn import_folder(engine_dir: &Path, folder: &DataFolder, stamp: u128) -> Result<Imported, Failure> {
-    imp::import_in(engine_dir, &folder.dir, &folder.real, stamp, &|_| Ok(()))
+fn import_folder(folder: &DataFolder, stamp: u128) -> Result<Imported, Failure> {
+    imp::import_in(
+        folder
+            .engine
+            .as_ref()
+            .map(|(dir, real)| (dir, real.as_path())),
+        &folder.dir,
+        &folder.real,
+        stamp,
+        &|_| Ok(()),
+    )
 }
 
 #[cfg(not(unix))]
-fn import_folder(_: &Path, _: &DataFolder, _: u128) -> Result<Imported, Failure> {
+fn import_folder(_: &DataFolder, _: u128) -> Result<Imported, Failure> {
     Ok(Imported::NothingToImport)
 }
 
@@ -1012,7 +1173,7 @@ pub fn import_for_start(
         .map(|elapsed| elapsed.as_millis())
         .unwrap_or_default();
     let source = documents_of(engine_dir);
-    match import_folder(engine_dir, folder, stamp) {
+    match import_folder(folder, stamp) {
         Ok(Imported::Done { files, kept_aside }) => {
             log::info!(
                 "carried {files} documents of the earlier Linux app over from {}{}",

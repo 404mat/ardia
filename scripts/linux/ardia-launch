@@ -61,10 +61,21 @@ setuid_ready() {
   ! findmnt -n -o OPTIONS --target "$helper" 2>/dev/null | tr , '\n' | grep -qx nosuid
 }
 
+resolved_folder() {
+  local resolved
+  resolved=$(readlink -m -- "$1" 2>/dev/null && printf x) || return 1
+  [[ "$resolved" == *$'\n'x ]] || return 1
+  resolved=${resolved%x}
+  printf '%s' "${resolved%$'\n'}"
+}
+
 same_folder() {
   local first second
   [[ "$1" -ef "$2" ]] && return 0
-  first=$(readlink -m -- "$1" 2>/dev/null) && second=$(readlink -m -- "$2" 2>/dev/null) && [[ -n "$first" && "$first" == "$second" ]]
+  first=$(resolved_folder "$1" && printf x) && second=$(resolved_folder "$2" && printf x) || return 1
+  first=${first%x}
+  second=${second%x}
+  [[ -n "$first" && "$first" == "$second" ]]
 }
 
 ascii_trimmed() {
@@ -93,13 +104,17 @@ earlier_linux_profile() {
     argument=$(ascii_trimmed "$raw")
     if [[ -n "$wanted" ]]; then
       wanted=""
-      [[ -n "$argument" && "$argument" != --* ]] && named=$argument && continue
+      [[ -n "$argument" && "$argument" != -* ]] && named=$raw && continue
     fi
     [[ "$argument" == -- ]] && break
     [[ "$argument" == --user-data-dir || "$argument" == --user-data-dir=* ]] && return 1
     gpui_skips_launch "$argument" && return 1
     [[ "$argument" == --data-dir ]] && wanted=1
-    [[ "$argument" == --data-dir=?* ]] && named=${argument#--data-dir=}
+    if [[ "$raw" == --data-dir=?* ]]; then
+      named=${raw#--data-dir=}
+    elif [[ "$argument" == --data-dir=?* ]]; then
+      named=${argument#--data-dir=}
+    fi
   done
   if [[ -n "$named" ]]; then
     same_folder "$named" "$app_data_home/ardia-gpui" || return 1

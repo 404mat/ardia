@@ -375,7 +375,8 @@ fn fresh_nightly_start() -> tempfile::TempDir {
 const ASIDE_MOVES: usize = 2;
 const MOVES_IN: usize = 3;
 const MARKER_STEP: usize = ASIDE_MOVES + MOVES_IN + 1;
-const AFTER_MARKER: usize = MARKER_STEP + 1;
+const MARKER_NOT_DURABLE: usize = MARKER_STEP + 1;
+const AFTER_MARKER: usize = MARKER_NOT_DURABLE + 1;
 
 #[test]
 fn a_failure_at_any_move_or_the_marker_puts_the_folder_back_exactly_and_the_next_start_retries() {
@@ -427,7 +428,7 @@ fn a_crash_at_any_step_is_undone_or_finished_from_the_journal_before_the_next_st
         );
         let recovered = recover_in(data.path()).unwrap();
         assert!(!data.path().join(JOURNAL_FILE).exists());
-        if crashing == AFTER_MARKER {
+        if crashing >= MARKER_NOT_DURABLE {
             assert_eq!(recovered, Recovered::Committed);
             assert_eq!(read(data.path(), SESSION), current);
             assert!(imported(data.path()));
@@ -523,6 +524,7 @@ fn journal_with(edit: impl FnOnce(&mut serde_json::Value)) -> String {
         "backupsMade": true,
         "targets": [SESSION, "onboarding.json"],
         "inTheWay": [SESSION],
+        "digests": { SESSION: "a".repeat(64), "onboarding.json": "b".repeat(64) },
     });
     edit(&mut journal);
     journal.to_string()
@@ -593,6 +595,40 @@ fn a_journal_must_name_exactly_what_its_own_import_could_have_written() {
         (
             "an unknown version",
             journal_with(|j| j["version"] = 2.into()),
+        ),
+        (
+            "no session",
+            journal_with(|j| {
+                j["targets"] = serde_json::json!(["onboarding.json"]);
+                j["inTheWay"] = serde_json::json!([]);
+                j["aside"] = serde_json::Value::Null;
+                j["backupsMade"] = false.into();
+                j["digests"] = serde_json::json!({ "onboarding.json": "b".repeat(64) });
+            }),
+        ),
+        (
+            "more files than an import carries",
+            journal_with(|j| {
+                let mut targets = vec![SESSION.to_owned()];
+                targets.extend((0..MAX_FILES).map(|n| format!("pins-backup-{n}.json")));
+                let digests: serde_json::Map<String, serde_json::Value> = targets
+                    .iter()
+                    .map(|name| (name.clone(), "c".repeat(64).into()))
+                    .collect();
+                j["targets"] = serde_json::json!(targets);
+                j["inTheWay"] = serde_json::json!([]);
+                j["aside"] = serde_json::Value::Null;
+                j["backupsMade"] = false.into();
+                j["digests"] = serde_json::Value::Object(digests);
+            }),
+        ),
+        (
+            "a missing digest",
+            journal_with(|j| j["digests"] = serde_json::json!({ SESSION: "a".repeat(64) })),
+        ),
+        (
+            "a digest that isn't one",
+            journal_with(|j| j["digests"][SESSION] = "not hex".into()),
         ),
     ];
     for (why, journal) in broken {
@@ -668,4 +704,122 @@ fn a_linked_data_folder_is_opened_once_and_judged_by_where_it_really_is() {
     let identity = data.identity().unwrap();
     let meta = std::fs::metadata(real.path()).unwrap();
     assert_eq!(identity, (meta.dev(), meta.ino()));
+}
+
+#[test]
+fn a_forged_journal_never_deletes_documents_the_import_didnt_put_there() {
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(data.path().join(SESSION), "the user's own session").unwrap();
+    std::fs::write(
+        data.path().join("onboarding.json"),
+        "the user's own onboarding",
+    )
+    .unwrap();
+    for forged in [
+        journal_with(|j| {
+            j["targets"] = serde_json::json!(["onboarding.json"]);
+            j["inTheWay"] = serde_json::json!([]);
+            j["aside"] = serde_json::Value::Null;
+            j["backupsMade"] = false.into();
+            j["digests"] = serde_json::json!({ "onboarding.json": "b".repeat(64) });
+        }),
+        journal_with(|j| {
+            j["inTheWay"] = serde_json::json!([]);
+            j["aside"] = serde_json::Value::Null;
+            j["backupsMade"] = false.into();
+        }),
+    ] {
+        let before = snapshot(data.path());
+        std::fs::write(data.path().join(JOURNAL_FILE), &forged).unwrap();
+        let result = recover_in(data.path());
+        std::fs::remove_file(data.path().join(JOURNAL_FILE)).ok();
+        assert_eq!(snapshot(data.path()), before, "{forged}: {result:?}");
+        assert_eq!(read(data.path(), SESSION), "the user's own session");
+        assert_eq!(
+            read(data.path(), "onboarding.json"),
+            "the user's own onboarding"
+        );
+    }
+}
+
+#[test]
+fn a_marker_that_isnt_on_disk_yet_stops_the_start_and_the_next_start_finishes_it() {
+    let (engine, current) = three_documents();
+    let data = fresh_nightly_start();
+    let hook = |step: usize| {
+        if step == MARKER_NOT_DURABLE {
+            Err(std::io::Error::other("syncing the folder failed"))
+        } else {
+            Ok(())
+        }
+    };
+    let result = imp::import_with(engine.path(), data.path(), 41, &hook);
+    assert!(
+        matches!(result, Err(Failure::Stranded { .. })),
+        "{result:?}"
+    );
+    assert!(data.path().join(JOURNAL_FILE).is_file());
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::Committed);
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+    assert!(imported(data.path()));
+    assert_eq!(read(data.path(), SESSION), current);
+}
+
+#[test]
+fn a_data_folder_inside_the_earlier_profile_is_refused_before_any_journal_is_replayed() {
+    let engine = webui_profile(&[
+        (WEBUI_SESSION, &session(Some(11))),
+        ("onboarding.json", "theirs"),
+    ]);
+    let documents = documents_of(engine.path());
+    std::fs::write(
+        documents.join(JOURNAL_FILE),
+        journal_with(|j| {
+            j["inTheWay"] = serde_json::json!([]);
+            j["aside"] = serde_json::Value::Null;
+            j["backupsMade"] = false.into();
+        }),
+    )
+    .unwrap();
+    let links = tempfile::tempdir().unwrap();
+    let linked = links.path().join("ardia-gpui");
+    std::os::unix::fs::symlink(&documents, &linked).unwrap();
+    let before = snapshot(engine.path());
+    assert!(DataFolder::open_at(&linked, Some(engine.path())).is_err());
+    assert_eq!(snapshot(engine.path()), before);
+    let linked_engine = links.path().join("ardia");
+    std::os::unix::fs::symlink(engine.path(), &linked_engine).unwrap();
+    let inside = engine.path().join("gpui-data");
+    assert!(DataFolder::open_at(&inside, Some(&linked_engine)).is_err());
+}
+
+#[test]
+fn the_lock_is_taken_through_the_opened_data_folder() {
+    let data = tempfile::tempdir().unwrap();
+    let first = DataFolder::open_at(data.path(), None).unwrap();
+    let crate::instance::Claim::Ours(lock) = first.claim().unwrap() else {
+        panic!("the first claim must win");
+    };
+    assert!(data.path().join(crate::instance::LOCK_FILE).is_file());
+    assert_eq!(
+        lock.path(),
+        std::fs::canonicalize(data.path())
+            .unwrap()
+            .join(crate::instance::LOCK_FILE)
+    );
+    let second = DataFolder::open_at(data.path(), None).unwrap();
+    assert!(matches!(
+        second.claim().unwrap(),
+        crate::instance::Claim::Taken { .. }
+    ));
+    let elsewhere = tempfile::tempdir().unwrap();
+    std::os::unix::fs::symlink(
+        elsewhere.path().join("target"),
+        elsewhere.path().join(crate::instance::LOCK_FILE),
+    )
+    .unwrap();
+    let linked_lock = DataFolder::open_at(elsewhere.path(), None).unwrap();
+    assert!(linked_lock.claim().is_err());
+    assert!(first.is(data.path()));
+    assert!(!first.is(elsewhere.path()));
 }

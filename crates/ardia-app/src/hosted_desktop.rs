@@ -134,7 +134,7 @@ pub fn start(
 
 pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<crate::instance::InstanceLock> {
     let folder = crate::webui_import::DataFolder::open(config).map_err(anyhow::Error::msg)?;
-    let instance = match crate::instance::claim(&config.data_dir)? {
+    let instance = match folder.claim()? {
         crate::instance::Claim::Ours(lock) => lock,
         crate::instance::Claim::Taken { pid } => anyhow::bail!(
             "another Ardia{} has {} open",

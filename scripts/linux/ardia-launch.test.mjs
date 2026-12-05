@@ -193,3 +193,27 @@ test("switches padded with whitespace count as Chromium reads them, trimmed", (t
   }
   assert.deepEqual(launch(t, [" -- ", "--headless"], { appLibrary: true, setup: earlierProfile() }).slice(0, 2), ["browser --ozone-platform=x11", "browser --user-data-dir=ROOT/home/.config/ardia"]);
 });
+
+test("a switch after --data-dir is never taken as its folder, so a later --data-dir can't make a headless launch look installed", (t) => {
+  const installed = (root) => {
+    earlierProfile()(root);
+    mkdirSync(join(root, "data/ardia-gpui"), { recursive: true });
+  };
+  for (const switches of [["--data-dir", "-headless", "--data-dir", "ROOT/data/ardia-gpui"], ["--data-dir", "--headless", "--data-dir=ROOT/data/ardia-gpui"], ["--data-dir", " -type=renderer", "--data-dir", "ROOT/data/ardia-gpui"]]) {
+    const lines = launch(t, switches, { appLibrary: true, setup: installed });
+    assert.ok(!lines.some((line) => line.startsWith("browser --user-data-dir=ROOT/home")), `${JSON.stringify(switches)}: ${lines.join(" | ")}`);
+  }
+});
+
+test("a data folder whose name ends in a newline isn't the installed one", (t) => {
+  const both = (root) => {
+    earlierProfile()(root);
+    mkdirSync(join(root, "data/ardia-gpui"), { recursive: true });
+    mkdirSync(join(root, "data/ardia-gpui\n"), { recursive: true });
+  };
+  for (const switches of [["--data-dir=ROOT/data/ardia-gpui\n"], ["--data-dir", "ROOT/data/ardia-gpui\n"]]) {
+    const lines = launch(t, switches, { appLibrary: true, setup: both });
+    assert.ok(!lines.some((line) => line.startsWith("browser --user-data-dir=ROOT/home")), `${JSON.stringify(switches)}: ${lines.join(" | ")}`);
+  }
+  assert.ok(launch(t, ["--data-dir=ROOT/data/ardia-gpui"], { appLibrary: true, setup: both }).some((line) => line.startsWith("browser --user-data-dir=ROOT/home")));
+});

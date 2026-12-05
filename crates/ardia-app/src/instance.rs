@@ -565,7 +565,7 @@ pub fn claim(data_dir: &Path) -> io::Result<Claim> {
         options.custom_flags(libc::O_NOFOLLOW);
     }
     #[cfg_attr(not(unix), allow(clippy::map_identity))]
-    let mut file = options.open(&path).map_err(|problem| {
+    let file = options.open(&path).map_err(|problem| {
         #[cfg(unix)]
         if problem.raw_os_error() == Some(libc::ELOOP) {
             return io::Error::new(
@@ -575,6 +575,10 @@ pub fn claim(data_dir: &Path) -> io::Result<Claim> {
         }
         problem
     })?;
+    claim_file(file, path)
+}
+
+pub fn claim_file(mut file: File, path: PathBuf) -> io::Result<Claim> {
     let meta = file.metadata()?;
     if !meta.is_file() {
         return Err(io::Error::new(
