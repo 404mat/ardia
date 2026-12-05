@@ -140,6 +140,7 @@ internal class WebViewPage(
     private var lastTouchY = 0f
     internal val answeredSignIns = HashSet<String>()
     internal var lastCaptureRoute: CaptureRoute? = null
+    internal var lastToneRoute: CaptureRoute? = null
     internal var viewVersion = 0L
         private set
     private var viewMovedOnce: ((version: Long) -> Unit)? = null
@@ -416,6 +417,7 @@ internal class WebViewPage(
     }
 
     override suspend fun sampleTone(topInset: Int, bottomInset: Int): PageTone? = withContext(Dispatchers.Main.immediate) {
+        lastToneRoute = null
         val web = webView ?: return@withContext null
         if (!ErrorPages.capturable(mutableState.value.failure)) return@withContext null
         val route = toneRoute(web) ?: return@withContext null
@@ -439,6 +441,7 @@ internal class WebViewPage(
                 web.width == width && web.height == height && web.scrollX == scrollX && web.scrollY == scrollY &&
                 toneScrollRevision == scrolled && currentOrigin.contentEquals(origin) && currentToneRoute(web) == route
         }
+        lastToneRoute = route
         val topPixels = sampleBand(web, top, route) ?: return@withContext null
         if (!unchanged()) return@withContext null
         val bottomPixels = sampleBand(web, bottom, route) ?: return@withContext null
