@@ -1374,7 +1374,7 @@ impl DesktopShared {
             Some(_) => return self.reject("a tab offer whose profile isn't a name"),
         };
         let opener = {
-            let state = self.state.lock();
+            let mut state = self.state.lock();
             let Some(profile_id) = state.profile_id(&profile) else {
                 drop(state);
                 return self.reject("a tab offer in a profile the app never loaded");
@@ -1386,6 +1386,19 @@ impl DesktopShared {
             {
                 drop(state);
                 return self.reject("a tab offer whose opener is in another profile");
+            }
+            if flag("foreground")
+                && let Some(window) = opener
+                    .and_then(|tab| state.tabs.get(&tab))
+                    .and_then(|tab| tab.window)
+            {
+                for tab in state
+                    .tabs
+                    .values_mut()
+                    .filter(|tab| tab.window == Some(window))
+                {
+                    tab.slot_shown = false;
+                }
             }
             opener
         };
@@ -2773,6 +2786,8 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         }
         if let Some(entry) = self.shared.state.lock().tabs.get_mut(&tab) {
             entry.moving_to = Some(window);
+            entry.app_places = false;
+            entry.slot_shown = false;
         }
         let moved = self.sync("tab.create", json!({ "key": key }), native);
         if let Some(entry) = self.shared.state.lock().tabs.get_mut(&tab) {
@@ -3784,6 +3799,20 @@ mod tests {
                 shows(),
                 hidden + 1,
                 "after the page was hidden, the next slot shows it again"
+            );
+            let before_offer = shows();
+            send(
+                &host,
+                "tab.opened",
+                json!({ "adopt": "offered:77", "url": "https://linked.test/", "foreground": true, "opener": key_of(&engine, tab) }),
+            );
+            engine
+                .set_tab_slot(window, tab, Some(Rect::new(12.0, 0.0, 388.0, 600.0)), &[])
+                .unwrap();
+            assert_eq!(
+                shows(),
+                before_offer + 1,
+                "a foreground tab opened natively can take the browser, so the next slot shows this one again"
             );
             engine.set_tab_slot(window, tab, None, &[]).unwrap();
             let hidden = shows();
@@ -5424,6 +5453,43 @@ mod tests {
         );
         assert!(events.drain().is_empty());
         assert_eq!(engine.rejected_host_input(), 1);
+    }
+
+    #[test]
+    fn a_failed_move_leaves_the_next_slot_to_show_the_page_again() {
+        let (engine, host, window, profile) = desktop();
+        *host.linux.lock() = true;
+        *host.v2.lock() = true;
+        host.replies
+            .lock()
+            .insert("tab.op:".into(), json!({ "handle": "4660" }));
+        let other = engine
+            .attach_window(NativeWindowHandle(0x6000 as *mut c_void))
+            .unwrap();
+        let tab = open(&engine, window, profile, true);
+        engine
+            .set_tab_slot(window, tab, Some(Rect::new(0.0, 0.0, 400.0, 600.0)), &[])
+            .unwrap();
+        engine.native_view_handle(tab).unwrap();
+        host.bad_replies.lock().push("tab.create".into());
+        assert!(engine.adopt_tab(other, tab).is_err());
+        host.bad_replies.lock().clear();
+        let shows = || {
+            host.calls
+                .lock()
+                .iter()
+                .filter(|(verb, _, _)| verb == "tab.show")
+                .count()
+        };
+        let before = shows();
+        engine
+            .set_tab_slot(window, tab, Some(Rect::new(4.0, 0.0, 396.0, 600.0)), &[])
+            .unwrap();
+        assert_eq!(
+            shows(),
+            before + 1,
+            "after a move that was put back, the next slot asks the engine to show the page"
+        );
     }
 
     #[test]
