@@ -150,17 +150,19 @@ test("text fragment generation handles arbitrary repeated unicode words cleanly"
   for (let i = 0; i < 200; i++) {
     const words = Array.from({ length: 4 + r.int(10) }, () => r.pick(vocab));
     const idx = r.int(words.length);
+    const before = idx === 0 ? "" : `${words.slice(0, idx).join(" ")} `;
+    const after = idx + 1 >= words.length ? "" : ` ${words.slice(idx + 1).join(" ")}`;
     const frag = chooseTextFragment({
       selected: words[idx]!,
-      before: words.slice(0, idx).join(" "),
-      after: words.slice(idx + 1).join(" "),
+      before,
+      after,
       pageText: words.join(" "),
     });
-    if (frag) {
-      const built = withTextFragment("https://example.com/doc#top:~:text=stale", frag);
-      assert.ok(built.startsWith("https://example.com/doc#top:~:text="));
-      assert.ok(!built.includes(":~:text=stale"));
-    }
+    assert.ok(frag, `expected text fragment for ${words[idx]} in ${words.join(" ")}`);
+    assert.equal(frag.start, words[idx]);
+    const built = withTextFragment("https://example.com/doc#top:~:text=%00", frag);
+    assert.ok(built.startsWith("https://example.com/doc#top:~:text="));
+    assert.ok(!built.includes(":~:text=%00"));
   }
 });
 

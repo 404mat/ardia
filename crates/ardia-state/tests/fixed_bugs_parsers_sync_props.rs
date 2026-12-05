@@ -136,7 +136,7 @@ proptest! {
     fn clean_url_is_idempotent_and_strips_known_trackers(
         host in "[a-z]{3,10}\\.(com|org|dev|io)",
         path in "/[a-z0-9/_-]{0,20}",
-        keep_key in "[a-z]{1,6}",
+        keep_key in "keep_[a-z]{1,6}",
         keep_val in "[a-z0-9]{1,8}",
         tracker in prop_oneof![
             Just("utm_source"),
@@ -149,17 +149,12 @@ proptest! {
         tracker_val in "[a-zA-Z0-9_-]{1,12}",
         frag in "[a-z0-9_-]{0,10}",
     ) {
-        let keep_safe = if keep_key.starts_with("utm_") || matches!(keep_key.as_str(), "fbclid" | "gclid" | "mc_eid") {
-            "page".to_owned()
-        } else {
-            keep_key
-        };
-        let url = format!("https://{host}{path}?{tracker}={tracker_val}&{keep_safe}={keep_val}#{frag}");
+        let url = format!("https://{host}{path}?{tracker}={tracker_val}&{keep_key}={keep_val}#{frag}");
         let once = clean_url(&url);
         let twice = clean_url(&once);
         prop_assert_eq!(&once, &twice);
         prop_assert!(!once.contains(&format!("{tracker}=")), "tracker remained in {once}");
-        prop_assert!(once.contains(&format!("{keep_safe}={keep_val}")), "kept param dropped in {once}");
+        prop_assert!(once.contains(&format!("{keep_key}={keep_val}")), "kept param dropped in {once}");
     }
 
     #[test]
@@ -283,9 +278,17 @@ proptest! {
         scheme in prop_oneof![Just("https"), Just("http"), Just("javascript"), Just("file")],
     ) {
         let idx = pick_idx % words.len();
-        let before = words[..idx].join(" ");
+        let before = if idx == 0 {
+            String::new()
+        } else {
+            format!("{} ", words[..idx].join(" "))
+        };
         let selected = words[idx].clone();
-        let after = words[idx + 1..].join(" ");
+        let after = if idx + 1 >= words.len() {
+            String::new()
+        } else {
+            format!(" {}", words[idx + 1..].join(" "))
+        };
         let page = words.join(" ");
         let ctx = SelectionContext {
             selected,
@@ -304,9 +307,9 @@ proptest! {
             prop_assert_eq!(linked, None);
         }
         if let Some(frag) = choose_text_fragment(&ctx) {
-            let built = with_text_fragment("https://example.com/p#sec:~:text=old", &frag);
+            let built = with_text_fragment("https://example.com/p#sec:~:text=%00", &frag);
             prop_assert!(built.starts_with("https://example.com/p#sec:~:text="));
-            prop_assert!(!built.contains(":~:text=old"));
+            prop_assert!(!built.contains(":~:text=%00"));
         }
     }
 

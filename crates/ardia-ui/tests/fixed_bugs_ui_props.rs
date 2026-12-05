@@ -98,8 +98,8 @@ proptest! {
         url in "(https?://)?[a-zA-Z0-9é中😀._:/?#%&=-]{0,80}",
     ) {
         let (head, tail) = split_url(&url);
-        prop_assert!(head.len() <= url.len() + 16);
-        prop_assert!(tail.len() <= url.len() + 16);
+        let expected = ardia_state::omnibox::url::display_url(&url);
+        prop_assert_eq!(format!("{}{}", head, tail), expected);
         let _ = page_host_label(&url);
     }
 

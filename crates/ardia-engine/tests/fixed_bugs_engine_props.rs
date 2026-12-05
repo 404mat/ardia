@@ -33,18 +33,29 @@ proptest! {
         opts.background = background;
         opts.allow_audio = allow_audio;
         opts.allow_occlusion = allow_occlusion;
+        opts.mock_keychain = true;
         opts.test_hooks = false;
+        opts.passthrough.push("--enable-logging=stderr".into());
+        opts.passthrough.extend(bad_args.iter().cloned());
         if after_double_dash {
             opts.passthrough.push("--".into());
+            opts.passthrough.push("https://example.com/".into());
         }
-        opts.passthrough.extend(bad_args.iter().cloned());
 
         let args = opts.to_args();
+        let before_dash = match args.iter().position(|a| a == "--") {
+            Some(at) => &args[..at],
+            None => &args[..],
+        };
         prop_assert!(
-            args.iter().any(|a| a == ENERGY_SAVER_KEEPS_FULL_FRAME_RATE),
+            before_dash.iter().any(|a| a == "--enable-logging=stderr"),
+            "benign passthrough switch was dropped: {args:?}"
+        );
+        prop_assert!(
+            before_dash.iter().any(|a| a == ENERGY_SAVER_KEEPS_FULL_FRAME_RATE),
             "energy saver fps switch missing: {args:?}"
         );
-        for arg in &args {
+        for arg in before_dash {
             prop_assert!(
                 !is_auto_accept_switch(arg),
                 "auto-accept switch leaked without test_hooks: {arg}"
