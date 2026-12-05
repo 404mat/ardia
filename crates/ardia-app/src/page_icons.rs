@@ -1,11 +1,13 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock, Weak, mpsc};
+use std::time::{Duration, Instant};
 
 use ardia_engine::Services;
 use ardia_state::ProfileId;
 use ardia_theme::IconTheme;
 use base64::Engine as _;
 use gpui::Image;
+use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use crate::coordinator::{AppCoordinator, Bridge};
@@ -15,6 +17,8 @@ pub const PAGE_ICON_BATCH: usize = 100;
 pub const PAGE_ICON_SIZE: u32 = 32;
 pub const MAX_PAGE_ICONS: usize = 4096;
 pub const MAX_PAGE_ICON_JOBS: usize = 16;
+const WORKER_RETRY_BASE: Duration = Duration::from_secs(1);
+const WORKER_RETRY_MAX: Duration = Duration::from_secs(60);
 
 struct PageIconJob {
     coordinator: Weak<AppCoordinator>,
@@ -34,38 +38,86 @@ fn prepare_page_icons(
 
 type PageIconSender = mpsc::SyncSender<crate::counted::Counted<PageIconJob>>;
 
-fn page_icon_worker() -> Option<&'static PageIconSender> {
-    static WORKER: OnceLock<Option<PageIconSender>> = OnceLock::new();
-    WORKER
-        .get_or_init(|| {
-            let (sender, inbox) =
-                mpsc::sync_channel::<crate::counted::Counted<PageIconJob>>(MAX_PAGE_ICON_JOBS);
-            match crate::counted::thread_under("ardia-page-icons", None, move || {
-                for job in inbox {
-                    job.run(|job| {
-                        if job.coordinator.strong_count() == 0 {
-                            return;
-                        }
-                        let prepared = prepare_page_icons(&job.profile, &job.answer);
-                        if prepared.is_empty() {
-                            return;
-                        }
-                        if let Some(coordinator) = job.coordinator.upgrade() {
-                            coordinator.post(move |coordinator| {
-                                coordinator.apply_prepared_page_icons(prepared);
-                            });
-                        }
+struct WorkerRetry {
+    next_attempt: Option<Instant>,
+    backoff: Duration,
+}
+
+struct WorkerSlot {
+    sender: OnceLock<PageIconSender>,
+    retry: Mutex<WorkerRetry>,
+}
+
+impl WorkerSlot {
+    const fn new() -> Self {
+        Self {
+            sender: OnceLock::new(),
+            retry: Mutex::new(WorkerRetry {
+                next_attempt: None,
+                backoff: WORKER_RETRY_BASE,
+            }),
+        }
+    }
+
+    fn get_or_start<E: std::fmt::Display>(
+        &self,
+        now: Instant,
+        start: impl FnOnce() -> Result<PageIconSender, E>,
+    ) -> Option<&PageIconSender> {
+        if let Some(sender) = self.sender.get() {
+            return Some(sender);
+        }
+        let mut retry = self.retry.lock();
+        if let Some(sender) = self.sender.get() {
+            return Some(sender);
+        }
+        if retry.next_attempt.is_some_and(|at| now < at) {
+            return None;
+        }
+        match start() {
+            Ok(sender) => {
+                let _ = self.sender.set(sender);
+                retry.next_attempt = None;
+                retry.backoff = WORKER_RETRY_BASE;
+                self.sender.get()
+            }
+            Err(problem) => {
+                log::warn!("page icon decoder worker didn't start: {problem}");
+                retry.next_attempt = Some(now + retry.backoff);
+                retry.backoff = retry.backoff.saturating_mul(2).min(WORKER_RETRY_MAX);
+                None
+            }
+        }
+    }
+}
+
+fn spawn_page_icon_worker() -> std::io::Result<PageIconSender> {
+    let (sender, inbox) =
+        mpsc::sync_channel::<crate::counted::Counted<PageIconJob>>(MAX_PAGE_ICON_JOBS);
+    crate::counted::thread_under("ardia-page-icons", None, move || {
+        for job in inbox {
+            job.run(|job| {
+                if job.coordinator.strong_count() == 0 {
+                    return;
+                }
+                let prepared = prepare_page_icons(&job.profile, &job.answer);
+                if prepared.is_empty() {
+                    return;
+                }
+                if let Some(coordinator) = job.coordinator.upgrade() {
+                    coordinator.post(move |coordinator| {
+                        coordinator.apply_prepared_page_icons(prepared);
                     });
                 }
-            }) {
-                Ok(()) => Some(sender),
-                Err(problem) => {
-                    log::warn!("page icon decoder worker didn't start: {problem}");
-                    None
-                }
-            }
-        })
-        .as_ref()
+            });
+        }
+    })?;
+    Ok(sender)
+}
+
+fn page_icon_worker() -> Option<&'static PageIconSender> {
+    static WORKER: WorkerSlot = WorkerSlot::new();
+    WORKER.get_or_start(Instant::now(), spawn_page_icon_worker)
 }
 
 fn enqueue_page_icon_job(
@@ -591,5 +643,84 @@ mod tests {
             Some(std::slice::from_ref(&overflow_page)),
             "cleared overflow page must be re-queued on the next lookup"
         );
+    }
+
+    #[test]
+    fn worker_slot_recovers_after_start_failure_with_backoff() {
+        let slot = WorkerSlot::new();
+        let base = Instant::now();
+        let mut attempts = 0usize;
+        let mut kept_inbox = None;
+
+        assert!(
+            slot.get_or_start(base, || -> Result<PageIconSender, &'static str> {
+                attempts += 1;
+                Err("transient resource limit")
+            })
+            .is_none()
+        );
+        assert_eq!(attempts, 1);
+
+        assert!(
+            slot.get_or_start(
+                base + Duration::from_millis(500),
+                || -> Result<PageIconSender, &'static str> {
+                    attempts += 1;
+                    Err("must not retry during backoff")
+                }
+            )
+            .is_none()
+        );
+        assert_eq!(attempts, 1);
+
+        assert!(
+            slot.get_or_start(
+                base + WORKER_RETRY_BASE,
+                || -> Result<PageIconSender, &'static str> {
+                    attempts += 1;
+                    Err("second transient failure")
+                }
+            )
+            .is_none()
+        );
+        assert_eq!(attempts, 2);
+
+        assert!(
+            slot.get_or_start(
+                base + WORKER_RETRY_BASE + WORKER_RETRY_BASE,
+                || -> Result<PageIconSender, &'static str> {
+                    attempts += 1;
+                    Err("must wait for doubled backoff")
+                }
+            )
+            .is_none()
+        );
+        assert_eq!(attempts, 2);
+
+        let recovered = slot
+            .get_or_start(
+                base + WORKER_RETRY_BASE * 3,
+                || -> Result<PageIconSender, &'static str> {
+                    attempts += 1;
+                    let (sender, inbox) = mpsc::sync_channel(1);
+                    kept_inbox = Some(inbox);
+                    Ok(sender)
+                },
+            )
+            .expect("worker must start once resources recover");
+        assert_eq!(attempts, 3);
+
+        let cached = slot
+            .get_or_start(
+                base + WORKER_RETRY_BASE * 3,
+                || -> Result<PageIconSender, &'static str> {
+                    attempts += 1;
+                    Err("must reuse initialized sender")
+                },
+            )
+            .expect("initialized sender must be retained");
+        assert_eq!(attempts, 3);
+        assert!(std::ptr::eq(recovered, cached));
+        drop(kept_inbox);
     }
 }

@@ -4561,6 +4561,7 @@ pub(crate) mod tests {
 
     #[test]
     fn lifecycle_store_subscription_ignores_progress_and_cosmetic_updates() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let world = World::new(2);
         let wake = private_wake(&world);
         let _store_watch = world

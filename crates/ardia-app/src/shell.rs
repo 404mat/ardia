@@ -922,6 +922,7 @@ impl Shell {
     #[cfg(target_os = "macos")]
     fn menu_sync_key(
         &self,
+        menu_revision: u64,
         state: &ardia_state::BrowserState,
         cx: &mut App,
     ) -> (MenuSyncKey, Option<WindowId>, bool) {
@@ -957,7 +958,7 @@ impl Shell {
             )
         };
         let key = MenuSyncKey {
-            menu_revision: self.coordinator.menu_revision(),
+            menu_revision,
             live_revision: crate::live::hub().map_or(0, |hub| hub.revision()),
             extension_lists_revision,
             shift_layer_epoch: crate::global_hotkey::shift_layer_epoch(),
@@ -979,8 +980,9 @@ impl Shell {
             return;
         }
         use crate::menu_bridge::native;
+        let menu_revision = self.coordinator.menu_revision();
         let state = self.coordinator.store().snapshot();
-        let (key, window, on_top) = self.menu_sync_key(&state, cx);
+        let (key, window, on_top) = self.menu_sync_key(menu_revision, &state, cx);
         if self.menu_signature.is_some() && self.menu_sync_key.as_ref() == Some(&key) {
             return;
         }
@@ -2238,6 +2240,24 @@ mod tests {
             shell.menu_rebuilds,
             after_ext + 1,
             "InstallMenu must force a menu rebuild"
+        );
+
+        let before_stale_check = shell.menu_rebuilds;
+        let stale_rev = app.menu_revision().saturating_sub(1);
+        let snap = app.store().snapshot();
+        let (stale_key, _, _) = cx.update(|cx| shell.menu_sync_key(stale_rev, &snap, cx));
+        assert_eq!(
+            stale_key.menu_revision, stale_rev,
+            "menu_sync_key must store the pre-snapshot revision"
+        );
+        shell.menu_sync_key = Some(stale_key);
+        cx.update(|cx| {
+            shell.sync_menu(cx);
+        });
+        assert_eq!(
+            shell.menu_rebuilds,
+            before_stale_check + 1,
+            "a cached key with an older revision must trigger a rebuild on the next sync"
         );
 
         let key_off = super::MenuSyncKey {

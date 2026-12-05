@@ -260,7 +260,10 @@ fn is_small_static_png(bytes: &[u8], expected_width: u32, expected_height: u32) 
                 return false;
             }
             saw_ihdr = true;
-        } else if matches!(kind, b"acTL" | b"fcTL" | b"fdAT" | b"eXIf") {
+        } else if matches!(
+            kind,
+            b"acTL" | b"fcTL" | b"fdAT" | b"eXIf" | b"iCCP" | b"cICP"
+        ) {
             return false;
         } else if kind == b"IEND" {
             saw_iend = next == bytes.len();
@@ -571,74 +574,99 @@ enum DiskMessage {
 }
 
 type DiskQueueSender = mpsc::SyncSender<crate::counted::Counted<DiskMessage>>;
+type PruneTask = Box<dyn FnOnce() + Send>;
+type PruneElapsed = Arc<dyn Fn() -> u64 + Send + Sync>;
+type PruneScheduler = Arc<dyn Fn(Duration, PruneTask) + Send + Sync>;
+
+struct PruneSchedule {
+    elapsed_ms: PruneElapsed,
+    schedule: PruneScheduler,
+}
+
+impl PruneSchedule {
+    fn system(started_at: Instant) -> Self {
+        Self {
+            elapsed_ms: Arc::new(move || {
+                u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
+            }),
+            schedule: Arc::new(|delay, work| {
+                crate::counted::schedule_under("favicon-initial-prune", delay, work);
+            }),
+        }
+    }
+}
 
 fn schedule_initial_prune(
     jobs: Weak<DiskQueueSender>,
-    started_at: Instant,
+    driver: Arc<PruneSchedule>,
     last_activity_ms: Arc<AtomicU64>,
     pruned: Arc<AtomicBool>,
     prune_idle: Duration,
     delay: Duration,
 ) {
-    crate::counted::schedule_under("favicon-initial-prune", delay, move || {
-        if pruned.load(Ordering::Relaxed) {
-            return;
-        }
-        let Some(sender) = jobs.upgrade() else {
-            return;
-        };
-        let now_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let last_ms = last_activity_ms.load(Ordering::Relaxed);
-        let idle = Duration::from_millis(now_ms.saturating_sub(last_ms));
-        if let Some(remaining) = prune_idle.checked_sub(idle)
-            && !remaining.is_zero()
-        {
-            schedule_initial_prune(
-                jobs,
-                started_at,
-                last_activity_ms,
-                pruned,
-                prune_idle,
-                remaining,
-            );
-            return;
-        }
-        match sender.try_send(crate::counted::Counted::new(DiskMessage::Prune)) {
-            Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => {}
-            Err(mpsc::TrySendError::Full(_)) => {
-                schedule_initial_prune(
-                    jobs,
-                    started_at,
-                    last_activity_ms,
-                    pruned,
-                    prune_idle,
-                    prune_idle,
-                );
+    let fire = Arc::clone(&driver);
+    (driver.schedule)(
+        delay,
+        Box::new(move || {
+            if pruned.load(Ordering::Relaxed) {
+                return;
             }
-        }
-    });
+            let Some(sender) = jobs.upgrade() else {
+                return;
+            };
+            let now_ms = (fire.elapsed_ms)();
+            let last_ms = last_activity_ms.load(Ordering::Relaxed);
+            let idle = Duration::from_millis(now_ms.saturating_sub(last_ms));
+            if let Some(remaining) = prune_idle.checked_sub(idle)
+                && !remaining.is_zero()
+            {
+                schedule_initial_prune(jobs, fire, last_activity_ms, pruned, prune_idle, remaining);
+                return;
+            }
+            match sender.try_send(crate::counted::Counted::new(DiskMessage::Prune)) {
+                Ok(()) | Err(mpsc::TrySendError::Disconnected(_)) => {}
+                Err(mpsc::TrySendError::Full(_)) => {
+                    schedule_initial_prune(
+                        jobs,
+                        fire,
+                        last_activity_ms,
+                        pruned,
+                        prune_idle,
+                        prune_idle,
+                    );
+                }
+            }
+        }),
+    );
 }
 
 pub struct DiskCache {
     jobs: Arc<DiskQueueSender>,
-    started_at: Instant,
+    elapsed_ms: PruneElapsed,
     last_activity_ms: Arc<AtomicU64>,
 }
 
 impl DiskCache {
     pub fn start(dir: PathBuf, deliver: impl Fn(DiskResult) + Send + 'static) -> Option<Self> {
-        Self::start_with_prune_idle(dir, INITIAL_PRUNE_IDLE, deliver)
+        Self::start_with_prune_idle(
+            dir,
+            INITIAL_PRUNE_IDLE,
+            PruneSchedule::system(Instant::now()),
+            deliver,
+        )
     }
 
-    pub(crate) fn start_with_prune_idle(
+    fn start_with_prune_idle(
         dir: PathBuf,
         prune_idle: Duration,
+        driver: PruneSchedule,
         deliver: impl Fn(DiskResult) + Send + 'static,
     ) -> Option<Self> {
         let (jobs, inbox) =
             mpsc::sync_channel::<crate::counted::Counted<DiskMessage>>(MAX_DISK_JOBS);
         let jobs = Arc::new(jobs);
-        let started_at = Instant::now();
+        let elapsed_ms = Arc::clone(&driver.elapsed_ms);
+        let driver = Arc::new(driver);
         let last_activity_ms = Arc::new(AtomicU64::new(0));
         let pruned = Arc::new(AtomicBool::new(false));
         let worker_pruned = Arc::clone(&pruned);
@@ -671,7 +699,7 @@ impl DiskCache {
             Ok(_) => {
                 schedule_initial_prune(
                     Arc::downgrade(&jobs),
-                    started_at,
+                    driver,
                     Arc::clone(&last_activity_ms),
                     pruned,
                     prune_idle,
@@ -679,7 +707,7 @@ impl DiskCache {
                 );
                 Some(Self {
                     jobs,
-                    started_at,
+                    elapsed_ms,
                     last_activity_ms,
                 })
             }
@@ -691,7 +719,7 @@ impl DiskCache {
     }
 
     pub fn send(&self, job: DiskJob) -> bool {
-        let elapsed_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let elapsed_ms = (self.elapsed_ms)();
         self.last_activity_ms.store(elapsed_ms, Ordering::Relaxed);
         self.jobs
             .try_send(crate::counted::Counted::new(DiskMessage::Job(job)))
@@ -1387,6 +1415,30 @@ pub(crate) mod tests {
             assert!(!reencoded.image.bytes.windows(4).any(|w| w == b"acTL"));
         }
 
+        let mut iccp = Vec::new();
+        iccp.extend_from_slice(&small[..ihdr_end]);
+        iccp.extend_from_slice(&4u32.to_be_bytes());
+        iccp.extend_from_slice(b"iCCP");
+        iccp.extend_from_slice(&[b'p', 0, 0, 0]);
+        iccp.extend_from_slice(&0u32.to_be_bytes());
+        iccp.extend_from_slice(&small[ihdr_end..]);
+        assert!(!is_small_static_png(&iccp, 32, 32));
+        if let Some(reencoded) = prepare(&iccp) {
+            assert!(!reencoded.image.bytes.windows(4).any(|w| w == b"iCCP"));
+        }
+
+        let mut cicp = Vec::new();
+        cicp.extend_from_slice(&small[..ihdr_end]);
+        cicp.extend_from_slice(&4u32.to_be_bytes());
+        cicp.extend_from_slice(b"cICP");
+        cicp.extend_from_slice(&[12, 13, 0, 1]);
+        cicp.extend_from_slice(&0u32.to_be_bytes());
+        cicp.extend_from_slice(&small[ihdr_end..]);
+        assert!(!is_small_static_png(&cicp, 32, 32));
+        if let Some(reencoded) = prepare(&cicp) {
+            assert!(!reencoded.image.bytes.windows(4).any(|w| w == b"cICP"));
+        }
+
         let big = png(128, 128, |_, _| [10, 120, 240, 255]);
         let shrunk = prepare(&big).expect("oversized png");
         assert_ne!(shrunk.image.bytes, big);
@@ -1413,15 +1465,33 @@ pub(crate) mod tests {
         let expired_path = dir.path().join(disk_name(&expired_url));
         age(&expired_path, DISK_ICON_TTL + Duration::from_secs(60));
 
+        let now_ms = Arc::new(AtomicU64::new(0));
+        let clock = Arc::clone(&now_ms);
+        let (scheduled_tx, scheduled_rx) = mpsc::channel::<(Duration, PruneTask)>();
+        let scheduled_tx = parking_lot::Mutex::new(scheduled_tx);
+        let driver = PruneSchedule {
+            elapsed_ms: Arc::new(move || clock.load(Ordering::Relaxed)),
+            schedule: Arc::new(move |delay, work| {
+                let _ = scheduled_tx.lock().send((delay, work));
+            }),
+        };
+
         let (sender, results) = mpsc::channel();
         let cache = DiskCache::start_with_prune_idle(
             dir.path().to_path_buf(),
             Duration::from_millis(80),
+            driver,
             move |result| {
                 let _ = sender.send(result);
             },
         )
         .expect("worker");
+        let (initial_delay, first_timer) = scheduled_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("initial prune scheduled");
+        assert_eq!(initial_delay, Duration::from_millis(80));
+
+        now_ms.store(50, Ordering::Relaxed);
         assert!(cache.send(DiskJob::Load {
             url: fresh_url,
             profile: "p".into(),
@@ -1437,10 +1507,29 @@ pub(crate) mod tests {
             "boot loads must complete before the deferred initial disk prune runs"
         );
 
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while expired_path.exists() && Instant::now() < deadline {
-            std::thread::sleep(Duration::from_millis(10));
-        }
+        now_ms.store(80, Ordering::Relaxed);
+        first_timer();
+        let (rescheduled_delay, second_timer) = scheduled_rx
+            .recv_timeout(Duration::from_secs(2))
+            .expect("active boot load must reschedule initial prune");
+        assert_eq!(rescheduled_delay, Duration::from_millis(50));
+        assert!(
+            expired_path.exists(),
+            "rescheduled initial prune must not delete expired icons before idle window elapses"
+        );
+
+        now_ms.store(130, Ordering::Relaxed);
+        second_timer();
+        assert!(cache.send(DiskJob::Load {
+            url: expired_url,
+            profile: "p".into(),
+        }));
+        assert!(matches!(
+            results
+                .recv_timeout(Duration::from_secs(2))
+                .expect("post-prune load answer"),
+            DiskResult::Miss { .. }
+        ));
         assert!(
             !expired_path.exists(),
             "expired disk icons must be pruned once the worker goes idle"
