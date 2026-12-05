@@ -760,8 +760,9 @@ pub fn entries_menu_with(
     deferred(
         anchored()
             .position(at)
-            .snap_to_window_with_margin(px(8.))
+            .snap_to_window_with_margin(px(MENU_MARGIN))
             .child(MenuList {
+                at,
                 id: id.into(),
                 entries: entries.into(),
                 p: *c.p,
@@ -1092,12 +1093,99 @@ pub fn take_focus_back(window: gpui::WindowId) -> Option<FocusBack> {
     FOCUS_BACK.with_borrow_mut(|back| back.remove(&window))
 }
 
-pub fn gives_focus_back(menu: &gpui::FocusHandle, focused: Option<&gpui::FocusHandle>) -> bool {
-    focused.is_none_or(|focused| focused == menu)
+pub fn gives_focus_back(
+    menu: &gpui::FocusHandle,
+    focused: Option<&gpui::FocusHandle>,
+    window: &Window,
+) -> bool {
+    focused.is_none_or(|focused| menu.contains(focused, window))
+}
+
+fn open_indices(entries: &[MenuEntry], open: &[SharedString]) -> Vec<usize> {
+    let mut indices = Vec::new();
+    let mut level = entries;
+    for key in open {
+        let Some((index, sub)) = level
+            .iter()
+            .enumerate()
+            .find_map(|(index, entry)| match entry {
+                MenuEntry::Submenu(sub) if &sub.key == key => Some((index, sub)),
+                _ => None,
+            })
+        else {
+            break;
+        };
+        indices.push(index);
+        level = &sub.children;
+    }
+    indices
+}
+
+fn hovered_path(
+    current: &[usize],
+    parents: &[usize],
+    row: Option<usize>,
+    hovered: bool,
+) -> Option<Vec<usize>> {
+    let mine = row.map(|row| [parents, &[row]].concat());
+    let next = match (hovered, mine) {
+        (true, Some(mine)) => mine,
+        (true, None) => parents.to_vec(),
+        (false, Some(mine)) if current == mine.as_slice() => parents.to_vec(),
+        (false, _) => return None,
+    };
+    (next.as_slice() != current).then_some(next)
+}
+
+fn note_hover(
+    keys: &gpui::Entity<MenuKeys>,
+    parents: &[usize],
+    row: Option<usize>,
+    hovered: bool,
+    cx: &mut App,
+) {
+    if let Some(next) = hovered_path(&keys.read(cx).path, parents, row, hovered) {
+        keys.update(cx, |keys, cx| {
+            keys.path = next;
+            cx.notify();
+        });
+    }
+}
+
+const MENU_MARGIN: f32 = 8.0;
+
+fn submenu_lefts(anchor_x: f32, viewport: f32, scale: f32, depths: usize) -> Vec<f32> {
+    let width = MENU_WIDTH * scale;
+    let margin = MENU_MARGIN * scale;
+    let root_left = anchor_x.min(viewport - margin - width).max(margin);
+    let step = MENU_WIDTH - panel::ROW_INSET - SUBMENU_OVERLAP;
+    let fits = |x: f32| {
+        let drawn = root_left + x * scale;
+        drawn >= margin && drawn + width <= viewport - margin
+    };
+    let mut x = 0.0;
+    let mut leftward = false;
+    (0..depths)
+        .map(|_| {
+            let (ahead, back) = if leftward {
+                (x - step, x + step)
+            } else {
+                (x + step, x - step)
+            };
+            if fits(ahead) || !fits(back) {
+                x = ahead;
+            } else {
+                leftward = !leftward;
+                x = back;
+            }
+            x
+        })
+        .collect()
 }
 
 #[derive(IntoElement)]
 struct MenuList {
+    at: Point<Pixels>,
     id: SharedString,
     entries: std::rc::Rc<Vec<MenuEntry>>,
     p: Palette,
@@ -1182,6 +1270,13 @@ impl RenderOnce for MenuList {
                 }
             }
         };
+        let parents = open_indices(&self.entries, &path);
+        let lefts = submenu_lefts(
+            f32::from(self.at.x),
+            f32::from(window.viewport_size().width),
+            crate::scale::current(),
+            parents.len(),
+        );
         let ctx = MenuCtx {
             p: self.p,
             emit: self.emit,
@@ -1189,6 +1284,8 @@ impl RenderOnce for MenuList {
             path,
             alternates,
             highlight,
+            keys: keys.clone(),
+            parents,
         };
         let mut root = div()
             .relative()
@@ -1206,15 +1303,15 @@ impl RenderOnce for MenuList {
                 break;
             }
             top += offset;
-            root = root.child(
-                div()
-                    .absolute()
-                    .left(px(
-                        (depth + 1) as f32 * (MENU_WIDTH - panel::ROW_INSET - SUBMENU_OVERLAP)
-                    ))
-                    .top(px(top))
-                    .child(level(&ctx, &sub.children, depth + 1, "context-submenu")),
-            );
+            let Some(&left) = lefts.get(depth) else {
+                break;
+            };
+            root = root.child(div().absolute().left(px(left)).top(px(top)).child(level(
+                &ctx,
+                &sub.children,
+                depth + 1,
+                "context-submenu",
+            )));
             entries = &sub.children;
         }
         root
@@ -1249,6 +1346,28 @@ struct MenuCtx {
     path: Vec<SharedString>,
     alternates: bool,
     highlight: Vec<usize>,
+    keys: gpui::Entity<MenuKeys>,
+    parents: Vec<usize>,
+}
+
+impl MenuCtx {
+    fn parents_at(&self, depth: usize) -> Vec<usize> {
+        self.parents[..depth.min(self.parents.len())].to_vec()
+    }
+}
+
+fn blank_row(
+    ctx: &MenuCtx,
+    depth: usize,
+    index: usize,
+    child: impl IntoElement,
+) -> impl IntoElement {
+    let keys = ctx.keys.clone();
+    let parents = ctx.parents_at(depth);
+    div()
+        .id(SharedString::from(format!("menu-blank:{depth}:{index}")))
+        .on_hover(move |hovered, _, cx| note_hover(&keys, &parents, None, *hovered, cx))
+        .child(child)
 }
 
 fn level(
@@ -1268,27 +1387,40 @@ fn level(
     .children(entries.iter().enumerate().map(|(index, entry)| {
         let selected = ctx.highlight.get(depth) == Some(&index);
         match entry {
-            MenuEntry::Separator => separator(p).into_any_element(),
-            MenuEntry::Header(title) => div()
-                .h(px(HEADER_HEIGHT))
-                .flex()
-                .items_end()
-                .child(section_label(title.clone(), p))
-                .into_any_element(),
+            MenuEntry::Separator => blank_row(ctx, depth, index, separator(p)).into_any_element(),
+            MenuEntry::Header(title) => blank_row(
+                ctx,
+                depth,
+                index,
+                div()
+                    .h(px(HEADER_HEIGHT))
+                    .flex()
+                    .items_end()
+                    .child(section_label(title.clone(), p)),
+            )
+            .into_any_element(),
             MenuEntry::Item(item) => {
                 let shown = match (&item.alternate, ctx.alternates) {
                     (Some(alternate), true) => alternate.as_ref(),
                     _ => item,
                 };
-                item_row(ctx, shown, depth, selected).into_any_element()
+                item_row(ctx, shown, depth, index, selected).into_any_element()
             }
-            MenuEntry::Submenu(sub) => submenu_row(ctx, sub, depth, selected).into_any_element(),
+            MenuEntry::Submenu(sub) => {
+                submenu_row(ctx, sub, depth, index, selected).into_any_element()
+            }
         }
     }))
 }
 
-fn hover_closes(ctx: &MenuCtx, depth: usize) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
+fn hover_closes(
+    ctx: &MenuCtx,
+    depth: usize,
+    row: Option<usize>,
+) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
     let open = ctx.open.clone();
+    let keys = ctx.keys.clone();
+    let parents = ctx.parents_at(depth);
     move |hovered, _, cx| {
         if *hovered {
             open.update(cx, |open, cx| {
@@ -1298,11 +1430,19 @@ fn hover_closes(ctx: &MenuCtx, depth: usize) -> impl Fn(&bool, &mut Window, &mut
                 }
             });
         }
+        note_hover(&keys, &parents, row, *hovered, cx);
     }
 }
 
-fn item_row(ctx: &MenuCtx, item: &MenuItem, depth: usize, selected: bool) -> impl IntoElement {
+fn item_row(
+    ctx: &MenuCtx,
+    item: &MenuItem,
+    depth: usize,
+    index: usize,
+    selected: bool,
+) -> impl IntoElement {
     let p = &ctx.p;
+    let pickable = item.enabled && !item.msgs.is_empty();
     let mut row = MenuRow::new(
         ElementId::Name(SharedString::from(format!("menu-{}", item.key))),
         item.title.clone(),
@@ -1311,7 +1451,7 @@ fn item_row(ctx: &MenuCtx, item: &MenuItem, depth: usize, selected: bool) -> imp
     .selected(selected)
     .checked(item.checked)
     .destructive(item.destructive)
-    .disabled(!item.enabled || item.msgs.is_empty());
+    .disabled(!pickable);
     if let Some(glyph) = item.icon {
         row = row.icon(glyph);
     }
@@ -1331,7 +1471,7 @@ fn item_row(ctx: &MenuCtx, item: &MenuItem, depth: usize, selected: bool) -> imp
     div()
         .id(SharedString::from(format!("menu-item-wrap:{}", item.key)))
         .relative()
-        .on_hover(hover_closes(ctx, depth))
+        .on_hover(hover_closes(ctx, depth, pickable.then_some(index)))
         .child(row)
         .when_some(
             item.swatch.filter(|_| !item.checked || item.icon.is_some()),
@@ -1353,7 +1493,13 @@ fn swatch_dot(swatch: Hsla, p: &Palette) -> impl IntoElement {
         .border_color(p.chip_border)
 }
 
-fn submenu_row(ctx: &MenuCtx, sub: &Submenu, depth: usize, selected: bool) -> impl IntoElement {
+fn submenu_row(
+    ctx: &MenuCtx,
+    sub: &Submenu,
+    depth: usize,
+    index: usize,
+    selected: bool,
+) -> impl IntoElement {
     let p = &ctx.p;
     let enabled = sub.enabled && !sub.children.is_empty();
     let mut row = MenuRow::new(
@@ -1368,6 +1514,8 @@ fn submenu_row(ctx: &MenuCtx, sub: &Submenu, depth: usize, selected: bool) -> im
     }
     let open = ctx.open.clone();
     let key = sub.key.clone();
+    let keys = ctx.keys.clone();
+    let parents = ctx.parents_at(depth);
     let open_on_click = ctx.open.clone();
     let key_on_click = sub.key.clone();
     let row = row.on_click(move |_, _, cx| {
@@ -1390,6 +1538,7 @@ fn submenu_row(ctx: &MenuCtx, sub: &Submenu, depth: usize, selected: bool) -> im
                     }
                 });
             }
+            note_hover(&keys, &parents, enabled.then_some(index), *hovered, cx);
         })
         .child(row)
         .child(
@@ -1549,5 +1698,206 @@ mod key_tests {
         assert!(takes_keyboard_focus(&MenuTarget::App));
         assert!(!takes_keyboard_focus(&MenuTarget::SidebarOverflow));
         assert!(!takes_keyboard_focus(&MenuTarget::NewTab));
+    }
+
+    #[test]
+    fn the_pointer_moves_the_keyboard_selection_to_the_row_it_is_over() {
+        assert_eq!(hovered_path(&[12], &[], Some(10), true), Some(vec![10]));
+        assert_eq!(hovered_path(&[10], &[], Some(10), true), None);
+        assert_eq!(hovered_path(&[12], &[], None, true), Some(vec![]));
+        assert_eq!(hovered_path(&[10], &[], Some(10), false), Some(vec![]));
+        assert_eq!(hovered_path(&[11], &[], Some(10), false), None);
+        assert_eq!(hovered_path(&[3, 1], &[3], Some(0), true), Some(vec![3, 0]));
+        assert_eq!(hovered_path(&[3, 1], &[3], None, true), Some(vec![3]));
+        assert_eq!(
+            hovered_path(&[3, 1], &[], Some(3), true),
+            Some(vec![3]),
+            "pointing at a submenu row forgets a row picked inside it"
+        );
+    }
+
+    #[test]
+    fn open_submenus_resolve_to_their_row_indices() {
+        let entries = sample();
+        assert_eq!(
+            open_indices(&entries, &[SharedString::from("help")]),
+            vec![3]
+        );
+        assert_eq!(
+            open_indices(&entries, &[SharedString::from("gone")]),
+            Vec::<usize>::new()
+        );
+    }
+
+    #[test]
+    fn a_submenu_opens_left_when_it_would_leave_the_window_on_the_right() {
+        let step = MENU_WIDTH - panel::ROW_INSET - SUBMENU_OVERLAP;
+        assert_eq!(submenu_lefts(40.0, 1200.0, 1.0, 2), vec![step, step * 2.0]);
+        assert_eq!(submenu_lefts(940.0, 1200.0, 1.0, 1), vec![-step]);
+        assert_eq!(
+            submenu_lefts(8.0, 300.0, 1.0, 1),
+            vec![step],
+            "with no room either side it keeps opening right"
+        );
+        assert_eq!(
+            submenu_lefts(1160.0, 1200.0, 1.0, 2),
+            vec![-step, -step * 2.0],
+            "once a submenu opens left the next one keeps going left instead of covering the menu"
+        );
+        for scale in [1.0, 1.25] {
+            let viewport: f32 = 1200.0;
+            let anchor = viewport - 40.0;
+            let width = MENU_WIDTH * scale;
+            let margin = MENU_MARGIN * scale;
+            let root_left = anchor.min(viewport - margin - width);
+            for left in submenu_lefts(anchor, viewport, scale, 2) {
+                let x = root_left + left * scale;
+                assert!(
+                    x >= margin && x + width <= viewport - margin,
+                    "a submenu at {x} spills out of a {viewport} window at scale {scale}"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod menu_window_tests {
+    use super::*;
+    use crate::mock::HostCall;
+    use crate::tests::support::Browser;
+    use gpui::{TestAppContext, VisualTestContext};
+
+    fn send(browser: &Browser, cx: &mut TestAppContext, msg: Msg) {
+        browser
+            .handle
+            .update(cx, |view, window, cx| view.handle(msg, window, cx))
+            .expect("the window is open");
+        browser.redraw(cx);
+        cx.run_until_parked();
+    }
+
+    fn open_app_menu(browser: &Browser, cx: &mut TestAppContext, at: Point<Pixels>) {
+        send(browser, cx, Msg::Menu(Some((MenuTarget::App, at))));
+    }
+
+    fn root_focused(browser: &Browser, cx: &mut TestAppContext) -> bool {
+        browser
+            .handle
+            .update(cx, |view, window, cx| {
+                window.focused(cx) == Some(view.focus.clone())
+            })
+            .expect("the window is open")
+    }
+
+    #[gpui::test]
+    fn enter_runs_the_row_under_the_pointer_and_not_an_older_arrow_pick(cx: &mut TestAppContext) {
+        let browser = Browser::open(cx);
+        open_app_menu(&browser, cx, gpui::point(gpui::px(40.0), gpui::px(40.0)));
+        browser.keys(cx, "up");
+        let settings = browser
+            .bounds(cx, "menu-openSettings")
+            .expect("the app menu lists Settings");
+        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_mouse_move(settings.center(), None, gpui::Modifiers::none());
+        browser.redraw(cx);
+        browser.host.take_calls();
+        browser.keys(cx, "enter");
+        let calls = browser.host.take_calls();
+        let quits = calls
+            .iter()
+            .filter(|call| {
+                matches!(call, HostCall::AppCommand { command, .. } if command == "std:quit:")
+            })
+            .count();
+        let settings = calls
+            .iter()
+            .filter(|call| matches!(call, HostCall::Utility(crate::UtilityWindowKind::Settings)))
+            .count();
+        assert_eq!(
+            quits, 0,
+            "arrows picked Quit but the pointer moved on: {calls:?}"
+        );
+        assert_eq!(
+            settings, 1,
+            "Enter runs the hovered Settings row: {calls:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn help_opens_to_the_left_of_an_app_menu_against_the_right_edge(cx: &mut TestAppContext) {
+        let browser = Browser::open(cx);
+        browser.act(
+            cx,
+            ardia_state::Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new()
+                    .set("sidebarSide", ardia_state::model::SidebarSide::Right),
+                from_sync: false,
+            },
+        );
+        browser.redraw(cx);
+        let viewport = browser
+            .handle
+            .update(cx, |_, window, _| window.viewport_size())
+            .expect("the window is open");
+        let at = gpui::point(viewport.width - gpui::px(30.0), gpui::px(40.0));
+        open_app_menu(&browser, cx, at);
+        browser.keys(cx, "up");
+        browser.keys(cx, "up");
+        browser.keys(cx, "right");
+        let menu = browser
+            .bounds(cx, "context-menu")
+            .expect("the app menu is drawn");
+        let help = browser
+            .bounds(cx, "context-submenu")
+            .expect("Right opens Help");
+        assert!(
+            help.right() <= viewport.width && help.left() >= gpui::px(0.0),
+            "Help {help:?} stays inside the {viewport:?} window"
+        );
+        assert!(
+            help.left() < menu.left(),
+            "Help {help:?} opens left of the menu {menu:?}"
+        );
+    }
+
+    #[gpui::test]
+    fn closing_a_menu_while_one_of_its_rows_holds_focus_gives_focus_back(cx: &mut TestAppContext) {
+        let browser = Browser::open(cx);
+        browser
+            .handle
+            .update(cx, |view, window, cx| window.focus(&view.focus, cx))
+            .expect("the window is open");
+        cx.run_until_parked();
+        assert!(root_focused(&browser, cx));
+        open_app_menu(&browser, cx, gpui::point(gpui::px(40.0), gpui::px(40.0)));
+        let row_focused = browser
+            .handle
+            .update(cx, |_, window, cx| {
+                let id = window.window_handle().window_id();
+                let Some(menu) =
+                    FOCUS_BACK.with_borrow(|back| back.get(&id).map(|(menu, _)| menu.clone()))
+                else {
+                    return false;
+                };
+                for _ in 0..64 {
+                    window.focus_next(cx);
+                    if let Some(focused) = window.focused(cx)
+                        && focused != menu
+                        && menu.contains(&focused, window)
+                    {
+                        return true;
+                    }
+                }
+                false
+            })
+            .expect("the window is open");
+        assert!(row_focused, "a row inside the app menu takes focus");
+        cx.run_until_parked();
+        send(&browser, cx, Msg::CloseOverlays);
+        assert!(
+            root_focused(&browser, cx),
+            "focus comes back although a row, not the menu, held it"
+        );
     }
 }

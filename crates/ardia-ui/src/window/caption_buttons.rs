@@ -452,6 +452,50 @@ mod tests {
     }
 
     #[gpui::test]
+    #[cfg(not(target_os = "macos"))]
+    fn tab_from_the_window_reaches_the_menu_button_on_windows_and_linux(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::msg::{MenuTarget, Msg};
+        let browser = crate::tests::support::Browser::open(cx);
+        browser.redraw(cx);
+        for keys in ["tab", "shift-tab"] {
+            browser
+                .handle
+                .update(cx, |view, window, cx| window.focus(&view.focus, cx))
+                .expect("the window is open");
+            cx.run_until_parked();
+            let mut reached = false;
+            for _ in 0..32 {
+                browser.keys(cx, keys);
+                browser.keys(cx, "enter");
+                let menu = browser.view(cx, |view| view.ui.menu.clone());
+                if matches!(menu, Some((MenuTarget::App, _))) {
+                    reached = true;
+                    break;
+                }
+                if menu.is_some() {
+                    browser
+                        .handle
+                        .update(cx, |view, window, cx| {
+                            view.handle(Msg::Menu(None), window, cx)
+                        })
+                        .expect("the window is open");
+                    browser.redraw(cx);
+                }
+            }
+            assert!(reached, "{keys} then Enter reaches the menu button");
+            browser
+                .handle
+                .update(cx, |view, window, cx| {
+                    view.handle(Msg::Menu(None), window, cx)
+                })
+                .expect("the window is open");
+            browser.redraw(cx);
+        }
+    }
+
+    #[gpui::test]
     #[cfg(target_os = "windows")]
     fn pressing_a_caption_button_never_starts_a_window_drag(cx: &mut gpui::TestAppContext) {
         let sharing = crate::tests::sharing::on("caption-buttons-no-drag");

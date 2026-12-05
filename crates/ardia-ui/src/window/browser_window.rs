@@ -1059,14 +1059,35 @@ impl BrowserWindowView {
             .toast_focus
             .iter()
             .any(|handle| handle.is_focused(window));
+        let modifiers = event.keystroke.modifiers;
         if event.keystroke.key != "tab"
-            || self.shown_two_button_toast().is_none()
-            || !(on_toast || self.focus.is_focused(window))
+            || modifiers.control
+            || modifiers.alt
+            || modifiers.platform
+            || modifiers.function
         {
             return;
         }
+        let back = modifiers.shift;
+        let on_root = window
+            .focused(cx)
+            .is_none_or(|focused| focused == self.focus);
+        if self.shown_two_button_toast().is_none() || !(on_toast || on_root) {
+            let on_chrome_stop = window.focused(cx).is_some_and(|focused| focused.tab_stop);
+            if crate::sidebar::app_menu::shown_on(ardia_state::shortcuts::Platform::current())
+                && (on_root || on_chrome_stop)
+            {
+                cx.stop_propagation();
+                ardia_telemetry::counts::count("chrome_tab_moves");
+                if back {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+            }
+            return;
+        }
         cx.stop_propagation();
-        let back = event.keystroke.modifiers.shift;
         let target = match (on_toast, back) {
             (false, false) => 0,
             (false, true) => 1,
@@ -4130,6 +4151,7 @@ impl BrowserWindowView {
             && crate::popovers::context_menu::gives_focus_back(
                 &menu_focus,
                 window.focused(cx).as_ref(),
+                window,
             )
         {
             let target = back.unwrap_or_else(|| self.focus.clone());
