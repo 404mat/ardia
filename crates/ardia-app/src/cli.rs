@@ -478,8 +478,13 @@ pub fn kept_engine_dir_for(
 fn named_engine_dir(switch: &str) -> Option<PathBuf> {
     switch
         .strip_prefix("--user-data-dir=")
+        .or_else(|| switch.strip_prefix("-user-data-dir="))
         .filter(|dir| !dir.is_empty())
         .map(PathBuf::from)
+}
+
+fn is_single_dash_user_data_dir(arg: &str) -> bool {
+    arg == "-user-data-dir" || arg.starts_with("-user-data-dir=")
 }
 
 pub const PIPE_REFUSAL: &str = "\
@@ -597,7 +602,7 @@ pub fn parse(
                 Err(outcome) => return outcome,
             },
             _ if arg.starts_with("-psn_") => {}
-            _ if arg.starts_with("--") => {
+            _ if arg.starts_with("--") || is_single_dash_user_data_dir(&arg) => {
                 if let Some(named) = named_engine_dir(&arg) {
                     named_engine = Some(named);
                 }
@@ -1387,6 +1392,11 @@ mod tests {
         );
         assert_eq!(named_engine_dir("--user-data-dir="), None);
         assert_eq!(named_engine_dir("--user-data-directory=/x"), None);
+        assert_eq!(
+            named_engine_dir("-user-data-dir=/x"),
+            Some(PathBuf::from("/x"))
+        );
+        assert_eq!(named_engine_dir("-user-data-dir="), None);
 
         let home_text = home_path.to_str().unwrap().to_owned();
         let installed = config(&[], &[("HOME", home_text.as_str())]);
@@ -1403,6 +1413,26 @@ mod tests {
         let chosen_switch = format!("--user-data-dir={}", chosen.display());
         let named_elsewhere = config(&[chosen_switch.as_str()], &[("HOME", home_text.as_str())]);
         assert_eq!(named_elsewhere.kept_engine_dir, None);
+        let single_dash_switch = format!("-user-data-dir={}", chosen.display());
+        let single_dash = config(
+            &[single_dash_switch.as_str(), "https://example.com/"],
+            &[("HOME", home_text.as_str())],
+        );
+        assert_eq!(single_dash.kept_engine_dir, None);
+        assert_eq!(single_dash.switches, vec![single_dash_switch]);
+        assert_eq!(
+            single_dash.open_urls,
+            vec!["https://example.com/".to_owned()]
+        );
+        let bare_single_dash = config(
+            &["-user-data-dir", "https://example.com/"],
+            &[("HOME", home_text.as_str())],
+        );
+        assert_eq!(bare_single_dash.switches, vec!["-user-data-dir".to_owned()]);
+        assert_eq!(
+            bare_single_dash.open_urls,
+            vec!["https://example.com/".to_owned()]
+        );
         assert_eq!(
             named_elsewhere.chromium_data_dir(),
             named_elsewhere.data_dir.join("Chromium")

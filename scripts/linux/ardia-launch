@@ -91,7 +91,7 @@ gpui_skips_launch() {
   name=${1#-}
   name=${name#-}
   case "$name" in
-    headless | headless=* | type | type=* | dump-dom | print-to-pdf | print-to-pdf=* | screenshot | screenshot=*) return 0 ;;
+    headless | headless=* | type | type=*) return 0 ;;
   esac
   return 1
 }
@@ -109,6 +109,8 @@ earlier_linux_profile() {
       shell=${argument#--ardia-shell=}
     elif [[ "$argument" == -ardia-shell=* ]]; then
       shell=${argument#-ardia-shell=}
+    elif [[ "$argument" == --ardia-shell || "$argument" == -ardia-shell ]]; then
+      shell=""
     fi
   done
   [[ "$shell" == webui ]] && return 1

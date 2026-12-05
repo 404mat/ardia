@@ -27,30 +27,35 @@ the record of what the engine host serves until the GPUI port decides what it ke
 
 ### Data folders of the GPUI app
 
-The web UI kept everything in Chromium's own folder, `${XDG_CONFIG_HOME:-~/.config}/ardia`: `Local State` and the
-`Default`/`Profile <id>` folders at its root, and the app's documents in `Default/Ardia/` (`linux-session.json` and the
+The web UI kept everything in Chromium's own folder, the earlier profile `$XDG_CONFIG_HOME/ardia`
+(`~/.config/ardia` when `XDG_CONFIG_HOME` isn't an absolute path, as the launcher and `cli::linux_webui_profile` both
+read it): `Local State` and the `Default`/`Profile <id>` folders at its root, and the app's documents in `Default/Ardia/` (`linux-session.json` and the
 shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/.local/share}/ardia-gpui`
 (`session.json` and the rest) and its config in `~/.config/ardia/config.json`.
 
 - **The Chromium profile stays where it is.** An installed launch (no `ARDIA_DATA_DIR`, no `--data-dir` other than the
-  installed folder, no `--user-data-dir`) on a machine where `~/.config/ardia/Local State` is a regular file runs
-  Chromium on `~/.config/ardia`, as the Windows app keeps the web UI's `User Data`. Logins, cookies, extensions,
-  history and site settings carry over with nothing copied, and the web UI can still open the folder. `ardia-launch`
+  installed folder, no `--user-data-dir` or `-user-data-dir`) on a machine where `$XDG_CONFIG_HOME/ardia/Local State`
+  is a regular file runs Chromium on `$XDG_CONFIG_HOME/ardia`, as the Windows app keeps the web UI's `User Data`.
+  Logins, cookies, extensions, history and site settings carry over with nothing copied, and the web UI can still open the folder. `ardia-launch`
   passes that folder as `--user-data-dir`, and the app reaches the same answer (`cli::kept_engine_dir_for`), since the
   app refuses an engine folder it doesn't expect; both compare folders the way `readlink -m` does
   (`cli::resolved_folder`, component by component, following links as they resolve), so a missing `ardia-gpui` behind
   a linked parent matches on both sides. A `--user-data-dir` naming that same folder (a relaunch carries it) keeps it;
   one naming any other folder turns the rule off on both sides. Launches the engine doesn't host the GPUI app in
-  (`--headless`, `--type`, `--ardia-shell=webui`, and the headless-only `--dump-dom`, `--print-to-pdf`,
-  `--screenshot`, each matched after trimming ASCII whitespace as Chromium does) never get it, so headless keeps
-  Chromium's throwaway profile. Without that profile, Chromium lives in `ardia-gpui/Chromium`.
-- **The documents are imported once** (`crates/ardia-app/src/webui_import.rs`), before the store opens.
+  (`--headless`, `--type` and a last `--ardia-shell` of `webui`, matching `ShouldLoadAppLibrary`, each matched after
+  trimming ASCII whitespace as Chromium does, a bare `--ardia-shell` clearing an earlier value) never get it, so
+  headless keeps Chromium's throwaway profile. `--dump-dom`, `--print-to-pdf` and `--screenshot` without
+  `--headless` still host the GPUI app, so they keep the earlier profile like any other launch. Without that profile,
+  Chromium lives in `ardia-gpui/Chromium`.
+- **The documents are imported once** (`crates/ardia-app/src/webui_import.rs`), before the store opens and after the
+  start decides and takes any backup of an earlier GPUI or React Native folder (`hosted_desktop::adopt_before_import`),
+  so a folder only the import filled is never backed up a second time.
   - Only listed document names are read (`importable`): the session, the shared documents the GPUI app reads and
     `pins-backup-<ms>[-<n>].json`, never `ardia.lock`, the marker, the journal or `Backups`. The data folder is opened
     once with `O_NOFOLLOW` (`DataFolder::open`); its real path comes from that descriptor and must not overlap
-    `~/.config/ardia`, itself opened the same way, checked before the instance lock is claimed or any journal
+    `$XDG_CONFIG_HOME/ardia`, itself opened the same way, checked before the instance lock is claimed or any journal
     replayed, both by path prefix and by device and inode: the data folder's identity must not match
-    `~/.config/ardia`, `Default` or `Default/Ardia` or any of their parents, and none of those three may match the
+    `$XDG_CONFIG_HOME/ardia`, `Default` or `Default/Ardia` or any of their parents, and none of those three may match the
     data folder or any of its parents, so a bind mount of either folder onto the other or one of those is refused too.
     The lock is opened with `openat` on that descriptor, and recovery and the import work only through the pinned
     descriptors; every folder below is opened with `openat` and nothing is opened through a link.
@@ -67,7 +72,7 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     it opens the store: rolled back exactly, or finished if the marker is already in place. If that fails, or the
     journal names anything its own stamp and the allowlist don't account for (`journal_problem`), the start stops
     rather than open a half-imported store. The journal records each file's SHA-256 and must list the session and
-    at most 512 files; rollback does every lookup first, keeps the journal on any error but a missing file, removes
+    at most 512 files; rollback does every lookup first, keeps the journal on any error but a missing file that is already back at its live name, removes
     only files whose content matches their digest, and never restores a set-aside file over one it didn't put there.
     Every move into, out of and back to a live name is an exclusive rename (`renameat2` with `RENAME_NOREPLACE`,
     `renameatx_np` with `RENAME_EXCL` on macOS) and nothing else: where the filesystem has neither, nothing is

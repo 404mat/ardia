@@ -165,9 +165,6 @@ pub fn prepare_profile(
         "Ardia didn't start because {} changed while it was being claimed",
         config.data_dir.display()
     );
-    crate::webui_import::import_for_start(config, &folder).map_err(anyhow::Error::msg)?;
-    let store_dir = folder.pinned_path();
-    let instance = instance.pinning(folder);
     let env = |name: &str| std::env::var(name).ok();
     let adopts = crate::adopt::adopts(
         config.scratch,
@@ -180,18 +177,33 @@ pub fn prepare_profile(
             config.data_dir.display()
         );
     }
-    let crate::adopt::Prepared::Needed(adoption) = crate::adopt::decide(&config.data_dir, adopts)
-    else {
-        return Ok((instance, store_dir));
-    };
-    crate::boot::take_adoption(adoption, config)
-        .map(|()| (instance, store_dir))
-        .map_err(|refusal| {
-            crate::adopt::refuse_without_backup(&refusal);
-            anyhow::anyhow!(
-                "Ardia didn't start because it couldn't back up its earlier data: {refusal}"
-            )
-        })
+    adopt_before_import(
+        &config.data_dir,
+        adopts,
+        |adoption| {
+            crate::boot::take_adoption(adoption, config).map_err(|refusal| {
+                crate::adopt::refuse_without_backup(&refusal);
+                anyhow::anyhow!(
+                    "Ardia didn't start because it couldn't back up its earlier data: {refusal}"
+                )
+            })
+        },
+        || crate::webui_import::import_for_start(config, &folder).map_err(anyhow::Error::msg),
+    )?;
+    let store_dir = folder.pinned_path();
+    Ok((instance.pinning(folder), store_dir))
+}
+
+fn adopt_before_import(
+    data_dir: &std::path::Path,
+    adopts: bool,
+    take: impl FnOnce(crate::adopt::Adoption) -> anyhow::Result<()>,
+    import: impl FnOnce() -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    if let crate::adopt::Prepared::Needed(adoption) = crate::adopt::decide(data_dir, adopts) {
+        take(adoption)?;
+    }
+    import()
 }
 
 pub fn request_quit() {
@@ -319,6 +331,69 @@ mod tests {
             elsewhere.data_dir,
             std::path::PathBuf::from("/tmp/flag-folder")
         );
+    }
+
+    #[test]
+    fn a_folder_only_the_import_filled_is_never_backed_up_as_an_earlier_apps() {
+        let fresh = tempfile::tempdir().unwrap();
+        let backed_up = std::cell::Cell::new(false);
+        adopt_before_import(
+            fresh.path(),
+            true,
+            |_| {
+                backed_up.set(true);
+                Ok(())
+            },
+            || std::fs::write(fresh.path().join("session.json"), "{}").map_err(Into::into),
+        )
+        .unwrap();
+        assert!(!backed_up.get());
+        assert!(matches!(
+            crate::adopt::decide(fresh.path(), true),
+            crate::adopt::Prepared::Needed(_)
+        ));
+    }
+
+    #[test]
+    fn an_earlier_apps_folder_is_backed_up_before_the_import_changes_it() {
+        let earlier = tempfile::tempdir().unwrap();
+        let session = earlier.path().join("session.json");
+        std::fs::write(&session, "earlier").unwrap();
+        let order = RefCell::new(Vec::new());
+        adopt_before_import(
+            earlier.path(),
+            true,
+            |_| {
+                assert_eq!(std::fs::read_to_string(&session)?, "earlier");
+                order.borrow_mut().push("backup");
+                Ok(())
+            },
+            || {
+                std::fs::write(&session, "imported")?;
+                order.borrow_mut().push("import");
+                Ok(())
+            },
+        )
+        .unwrap();
+        assert_eq!(order.into_inner(), ["backup", "import"]);
+    }
+
+    #[test]
+    fn a_refused_backup_stops_the_start_before_the_import() {
+        let earlier = tempfile::tempdir().unwrap();
+        std::fs::write(earlier.path().join("session.json"), "earlier").unwrap();
+        let imported = std::cell::Cell::new(false);
+        let refused = adopt_before_import(
+            earlier.path(),
+            true,
+            |_| Err(anyhow::anyhow!("no room for a backup")),
+            || {
+                imported.set(true);
+                Ok(())
+            },
+        );
+        assert!(refused.is_err());
+        assert!(!imported.get());
     }
 
     #[test]

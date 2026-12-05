@@ -1244,6 +1244,7 @@ mod launch_session_counts {
 
     #[test]
     fn the_store_opens_from_store_dir_when_one_is_given() {
+        let _serial = crate::telemetry::test_client::serial();
         let data = tempfile::tempdir().expect("data");
         let pinned = tempfile::tempdir().expect("pinned");
         std::fs::write(
@@ -1264,6 +1265,7 @@ mod launch_session_counts {
 
     #[test]
     fn owner_writes_read_and_write_through_the_pinned_folder_not_the_profile_path() {
+        let _serial = crate::telemetry::test_client::serial();
         let data = tempfile::tempdir().expect("data");
         let pinned = tempfile::tempdir().expect("pinned");
         std::fs::write(

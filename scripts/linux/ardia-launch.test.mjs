@@ -178,16 +178,20 @@ test("a linked Local State doesn't count as the earlier Linux profile", (t) => {
 });
 
 test("a launch the engine won't host the GPUI app in never gets the earlier Linux profile, so headless keeps its throwaway one", (t) => {
-  for (const switches of [["--headless"], ["--headless=new"], ["-headless"], ["--headless", "--dump-dom", "https://example.com"], ["--dump-dom"], ["--print-to-pdf=ROOT/out.pdf"], ["--screenshot"], ["--type=renderer"], ["--ardia-shell=webui"]]) {
+  for (const switches of [["--headless"], ["--headless=new"], ["-headless"], ["--headless", "--dump-dom", "https://example.com"], ["--headless", "--screenshot"], ["--type=renderer"], ["--ardia-shell=webui"]]) {
     const lines = launch(t, switches, { appLibrary: true, setup: earlierProfile() });
     assert.ok(!lines.some((line) => line.startsWith("browser --user-data-dir=")), `${switches.join(" ")}: ${lines.join(" | ")}`);
+  }
+  for (const switches of [["--dump-dom"], ["--dump-dom", "https://example.com"], ["--print-to-pdf"], ["--print-to-pdf=ROOT/out.pdf"], ["--screenshot"], ["-screenshot=ROOT/out.png"]]) {
+    const lines = launch(t, switches, { appLibrary: true, setup: earlierProfile() });
+    assert.ok(lines.includes("browser --user-data-dir=ROOT/home/.config/ardia"), `without --headless the engine hosts the GPUI app for ${switches.join(" ")}: ${lines.join(" | ")}`);
   }
   assert.deepEqual(launch(t, ["--", "--headless"], { appLibrary: true, setup: earlierProfile() }), ["browser --ozone-platform=x11", "browser --user-data-dir=ROOT/home/.config/ardia", "browser --", "browser --headless"]);
   assert.deepEqual(launch(t, ["--headless-ish"], { appLibrary: true, setup: earlierProfile() }), ["browser --ozone-platform=x11", "browser --user-data-dir=ROOT/home/.config/ardia", "browser --headless-ish"]);
 });
 
 test("switches padded with whitespace count as Chromium reads them, trimmed", (t) => {
-  for (const switches of [[" --headless=new"], ["--headless\t"], ["\n--type=renderer "], [" --ardia-shell=webui"], ["  --dump-dom"], ["--print-to-pdf=ROOT/out.pdf "], ["\v--screenshot"], [" --user-data-dir=ROOT/mine "]]) {
+  for (const switches of [[" --headless=new"], ["--headless\t"], ["\n--type=renderer "], [" --ardia-shell=webui"], ["  --headless", "--dump-dom"], ["\v-headless "], [" --user-data-dir=ROOT/mine "]]) {
     const lines = launch(t, switches, { appLibrary: true, setup: earlierProfile() });
     assert.ok(!lines.some((line) => line.startsWith("browser --user-data-dir=ROOT/home")), `${JSON.stringify(switches)}: ${lines.join(" | ")}`);
   }
@@ -277,4 +281,7 @@ test("the last --ardia-shell wins, as Chromium reads switches", (t) => {
   assert.ok(!adopted(launch(t, ["--ardia-shell=gpui", "--ardia-shell=webui"], { appLibrary: true, setup: installed })));
   assert.ok(!adopted(launch(t, [" -ardia-shell=gpui", "--ardia-shell=webui "], { appLibrary: true, setup: installed })));
   assert.ok(adopted(launch(t, ["--ardia-shell=webui", " -ardia-shell=gpui "], { appLibrary: true, setup: installed })));
+  assert.ok(adopted(launch(t, ["--ardia-shell=webui", "--ardia-shell"], { appLibrary: true, setup: installed })));
+  assert.ok(adopted(launch(t, ["--ardia-shell=webui", " -ardia-shell "], { appLibrary: true, setup: installed })));
+  assert.ok(!adopted(launch(t, ["--ardia-shell", "--ardia-shell=webui"], { appLibrary: true, setup: installed })));
 });

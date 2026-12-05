@@ -505,6 +505,7 @@ mod imp {
     pub const ASIDE_MADE: usize = usize::MAX - 2;
     pub const ASIDE_RETIRED: usize = usize::MAX - 3;
     pub const STAGING_REMADE: usize = usize::MAX - 4;
+    pub const ROLLBACK_RESTORING: usize = usize::MAX - 5;
     pub const HOLDING_PREFIX: &str = ".holding-";
     pub const CHECKING_PREFIX: &str = ".checking-";
     const RETIRING_PREFIX: &str = ".retiring-";
@@ -1492,10 +1493,33 @@ mod imp {
                 && kept_names.contains(name)
                 && !journal.kept.contains(name)
             {
-                let put_back = aside.rename_new(name, data, name);
+                step(
+                    &mut problems,
+                    format!("checking before putting {name} back"),
+                    hook(ROLLBACK_RESTORING),
+                );
+                let put_back = match aside.rename_new(name, data, name) {
+                    Err(problem) if not_found(&problem) => match data.kind(name) {
+                        Ok(Some(_)) => Ok(()),
+                        Ok(None) => Err(invalid(format!(
+                            "{name} is neither set aside nor back at its name"
+                        ))),
+                        Err(looking) => Err(looking),
+                    },
+                    other => other,
+                };
                 restore_failed |= put_back.is_err();
-                step(&mut problems, format!("putting {name} back"), put_back);
+                if let Err(problem) = put_back {
+                    problems.push(format!("putting {name} back: {problem}"));
+                }
             }
+        }
+        if aside.is_some()
+            && let Err(problem) = data.sync()
+        {
+            problems.push(format!(
+                "syncing the data folder after putting files back: {problem}"
+            ));
         }
         if let (Some((holding_name, private)), Some(staging)) = (&holding, &staging)
             && held_back.is_empty()
@@ -1980,7 +2004,7 @@ mod imp {
             return Err(Failure::Untouched(problem));
         }
         recover(data)?;
-        if data.kind(MARKER_FILE).map_err(untouched)?.is_some() {
+        if marker_stamp(data).map_err(untouched)?.is_some() {
             return Ok(Imported::AlreadyImported);
         }
         let Some((engine, engine_path)) = engine else {

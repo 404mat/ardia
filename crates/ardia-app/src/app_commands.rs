@@ -1245,6 +1245,7 @@ mod tests {
     #[test]
     fn release_notes_and_onboarding_are_kept_in_the_documents_folder_not_the_profile_path() {
         use ardia_ui::UiHost;
+        let _control = crate::control_scope::ControlScope::isolated();
         let _started = crate::telemetry::test_client::start_isolated(true);
         let identity = tempfile::tempdir().expect("identity");
         let pinned = tempfile::tempdir().expect("pinned");
@@ -1258,7 +1259,7 @@ mod tests {
             },
         ));
         crate::onboarding_doc::mark_completed_for_existing_session(pinned.path());
-        let app = coordinator_for_release_notes(
+        let (app, wakes) = build_release_notes_coordinator(
             identity.path(),
             "0.2.50-nightly.3",
             true,
@@ -1269,6 +1270,18 @@ mod tests {
                 ..crate::CoordinatorConfig::default()
             },
         );
+        app.show_windows_before_tabs();
+        app.start();
+        app.pump();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while !app.has_release_notes_rollback() || app.queued_jobs() == 0 {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            assert!(
+                !left.is_zero(),
+                "save worker did not queue completion before deadline"
+            );
+            let _ = wakes.recv_timeout(left.min(std::time::Duration::from_millis(25)));
+        }
         assert_eq!(
             ardia_state::ntp_extras::load_release_notes(&documents).map(|doc| doc.last_version),
             Some("0.2.50-nightly.3".into())
@@ -1278,6 +1291,11 @@ mod tests {
                 .is_some_and(|record| record.completed)
         );
         assert!(app.rollback_pending_release_notes());
+        assert!(!app.has_release_notes_rollback());
+        assert_eq!(
+            ardia_state::ntp_extras::load_release_notes(&documents).map(|doc| doc.last_version),
+            Some("0.2.50-nightly.2".into())
+        );
         assert!(
             ardia_state::ntp_extras::load_release_notes(&ardia_state::DataDir::new(
                 identity.path()

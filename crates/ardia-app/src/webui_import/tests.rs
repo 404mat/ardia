@@ -455,24 +455,29 @@ fn a_crash_at_any_step_is_undone_or_finished_from_the_journal_before_the_next_st
 #[test]
 fn a_journal_this_app_couldnt_have_written_stops_the_start() {
     let data = tempfile::tempdir().unwrap();
-    for journal in [
-        "not json".to_owned(),
-        serde_json::json!({
-            "version": 1, "stamp": 1, "staging": "../outside", "aside": null,
-            "backupsMade": false, "targets": [SESSION], "inTheWay": []
-        })
-        .to_string(),
-        serde_json::json!({
-            "version": 1, "stamp": 1, "staging": format!("{STAGING_PREFIX}1"), "aside": null,
-            "backupsMade": false, "targets": ["ardia.lock"], "inTheWay": []
-        })
-        .to_string(),
+    for (journal, refused_for) in [
+        ("not json".to_owned(), "can't be read"),
+        (
+            journal_with(|j| j["staging"] = "../outside".into()),
+            "a staging folder that isn't its own",
+        ),
+        (
+            journal_with(|j| {
+                j["targets"] = serde_json::json!([SESSION, "onboarding.json", "ardia.lock"]);
+                j["digests"]["ardia.lock"] = "c".repeat(64).into();
+                j["identities"]["ardia.lock"] = serde_json::json!([5, 6]);
+            }),
+            "files it doesn't carry",
+        ),
     ] {
         std::fs::write(data.path().join(JOURNAL_FILE), &journal).unwrap();
-        assert!(
-            matches!(recover_in(data.path()), Err(Failure::Stranded { .. })),
-            "{journal}"
-        );
+        match recover_in(data.path()) {
+            Err(Failure::Stranded { problem, .. }) => assert!(
+                problem.to_string().contains(refused_for),
+                "{journal} was refused for another reason: {problem}"
+            ),
+            other => panic!("{journal} wasn't refused: {other:?}"),
+        }
     }
     std::fs::remove_file(data.path().join(JOURNAL_FILE)).unwrap();
     assert_eq!(recover_in(data.path()).unwrap(), Recovered::Nothing);
@@ -1572,21 +1577,24 @@ fn a_backups_folder_made_by_someone_else_after_the_check_is_never_removed() {
     let (engine, _) = three_documents();
     let data = fresh_nightly_start();
     let backups = data.path().join(crate::adopt::BACKUPS_DIR);
+    let reached_the_marker = std::cell::Cell::new(false);
     let racing = |step: usize| -> std::io::Result<()> {
         if step == imp::JOURNAL_WRITTEN {
             std::fs::create_dir(&backups)?;
         }
         if step == MARKER_STEP {
+            reached_the_marker.set(true);
             panic!("the machine lost power before the marker");
         }
         Ok(())
     };
-    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         imp::import_with(engine.path(), data.path(), 112, &racing)
     }));
-    if data.path().join(JOURNAL_FILE).exists() {
-        assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
-    }
+    assert!(crashed.is_err(), "{crashed:?}");
+    assert!(reached_the_marker.get());
+    assert!(data.path().join(JOURNAL_FILE).is_file());
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
     assert!(backups.is_dir());
     assert_eq!(std::fs::read_dir(&backups).unwrap().count(), 0);
     assert_eq!(read(data.path(), SESSION), "fresh session");
@@ -1908,6 +1916,30 @@ fn a_versionless_session_that_stamping_would_push_over_the_cap_leaves_nothing_be
 
 #[test]
 fn a_file_named_backups_never_blocks_an_import_that_set_nothing_aside() {
+    let (engine, current) = three_documents();
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(
+        data.path().join(crate::adopt::BACKUPS_DIR),
+        "a file, not a folder",
+    )
+    .unwrap();
+    assert_eq!(
+        import(engine.path(), data.path(), 125).unwrap(),
+        Imported::Done {
+            files: 3,
+            kept_aside: None
+        }
+    );
+    assert_eq!(
+        read(data.path(), crate::adopt::BACKUPS_DIR),
+        "a file, not a folder"
+    );
+    assert_eq!(read(data.path(), SESSION), current);
+    assert!(imported(data.path()));
+}
+
+#[test]
+fn a_file_named_backups_stops_an_import_that_must_set_files_aside_and_changes_nothing() {
     let (engine, _) = three_documents();
     let data = fresh_nightly_start();
     std::fs::write(
@@ -1916,7 +1948,7 @@ fn a_file_named_backups_never_blocks_an_import_that_set_nothing_aside() {
     )
     .unwrap();
     let before = snapshot(data.path());
-    let result = import(engine.path(), data.path(), 125);
+    let result = import(engine.path(), data.path(), 126);
     assert!(matches!(result, Err(Failure::Untouched(_))), "{result:?}");
     assert_eq!(snapshot(data.path()), before);
 }
@@ -2218,4 +2250,61 @@ fn a_staged_file_that_cant_be_read_keeps_the_journal_until_it_can_be_checked() {
     assert!(!staging.exists());
     assert!(!data.path().join(JOURNAL_FILE).exists());
     assert_eq!(read(data.path(), SESSION), "fresh session");
+}
+
+#[test]
+fn an_original_gone_from_both_names_during_rollback_keeps_the_journal() {
+    let (_engine, data) = crashed_before_the_marker(140);
+    let original = set_aside(data.path(), 140).join(SESSION);
+    let losing = |step: usize| -> std::io::Result<()> {
+        if step == imp::ROLLBACK_RESTORING && original.exists() {
+            std::fs::remove_file(&original)?;
+        }
+        Ok(())
+    };
+    let (dir, _) = imp::open_folder(data.path()).unwrap();
+    match imp::recover_with(&dir, &losing) {
+        Err(Failure::Stranded { undo, .. }) => {
+            assert!(undo.contains(&format!("putting {SESSION} back")), "{undo}")
+        }
+        other => panic!("rollback finished without the original: {other:?}"),
+    }
+    assert!(!data.path().join(SESSION).exists());
+    assert!(data.path().join(JOURNAL_FILE).is_file());
+}
+
+#[test]
+fn an_original_already_back_at_its_name_lets_the_rollback_finish() {
+    let (_engine, data) = crashed_before_the_marker(141);
+    let original = set_aside(data.path(), 141).join(SESSION);
+    let live = data.path().join(SESSION);
+    let returning = |step: usize| -> std::io::Result<()> {
+        if step == imp::ROLLBACK_RESTORING && original.exists() && !live.exists() {
+            std::fs::rename(&original, &live)?;
+        }
+        Ok(())
+    };
+    let (dir, _) = imp::open_folder(data.path()).unwrap();
+    assert_eq!(
+        imp::recover_with(&dir, &returning).unwrap(),
+        Recovered::RolledBack
+    );
+    assert_eq!(read(data.path(), SESSION), "fresh session");
+    assert_eq!(read(data.path(), "onboarding.json"), "fresh onboarding");
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
+fn an_entry_at_the_marker_name_that_isnt_a_marker_is_reported_and_left_alone() {
+    let (engine, _) = three_documents();
+    let as_folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(as_folder.path().join(MARKER_FILE)).unwrap();
+    let unreadable = tempfile::tempdir().unwrap();
+    std::fs::write(unreadable.path().join(MARKER_FILE), "not json").unwrap();
+    for data in [&as_folder, &unreadable] {
+        let before = snapshot(data.path());
+        let result = import(engine.path(), data.path(), 142);
+        assert!(matches!(result, Err(Failure::Untouched(_))), "{result:?}");
+        assert_eq!(snapshot(data.path()), before);
+    }
 }
