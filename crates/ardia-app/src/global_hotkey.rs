@@ -28,6 +28,28 @@ pub const LANDING_CHECK: Duration = Duration::from_millis(500);
 
 pub type KeyLayout = [Option<String>];
 
+pub const KEYPAD_KEY_CODES: [u16; 18] = [
+    0x41, 0x43, 0x45, 0x47, 0x4B, 0x4C, 0x4E, 0x51, 0x52, 0x53, 0x54, 0x55, 0x56, 0x57, 0x58, 0x59,
+    0x5B, 0x5C,
+];
+
+pub fn main_keys_shift_layer(
+    unshifted: &KeyLayout,
+    shifted: &KeyLayout,
+) -> ardia_state::shortcuts::ShiftLayer {
+    let main_keys = |layout: &KeyLayout| -> Vec<Option<String>> {
+        layout
+            .iter()
+            .enumerate()
+            .map(|(code, typed)| {
+                let keypad = u16::try_from(code).is_ok_and(|code| KEYPAD_KEY_CODES.contains(&code));
+                if keypad { None } else { typed.clone() }
+            })
+            .collect()
+    };
+    ardia_state::shortcuts::ShiftLayer::from_layout(&main_keys(unshifted), &main_keys(shifted))
+}
+
 pub fn fixed_key_code(key: Key) -> Option<u32> {
     Some(match key {
         Key::Char(' ') | Key::Space => 0x31,
@@ -111,6 +133,7 @@ mod mac {
 
     use super::{Chord, wanted};
     use crate::coordinator::AppCoordinator;
+    use ardia_state::shortcuts::ShiftLayer;
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
@@ -185,11 +208,50 @@ mod mac {
     }
 
     const KEY_ACTION_DISPLAY: u16 = 3;
+    const KEY_ACTION_DOWN: u16 = 0;
+    const NO_DEAD_KEYS: u32 = 1;
     const INPUT_SOURCE_CHANGED: &str =
         "com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged";
 
+    const SHIFT_KEY_STATE: u32 = 0x02;
+
+    thread_local! {
+        static SHIFT_LAYER: RefCell<Option<ShiftLayer>> = const { RefCell::new(None) };
+    }
+
+    static TEXT_INPUT_SOURCES: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+    pub fn shift_layer() -> ShiftLayer {
+        SHIFT_LAYER.with(|layer| {
+            layer
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    super::main_keys_shift_layer(
+                        &live_layout(),
+                        &translated_layout(SHIFT_KEY_STATE),
+                    )
+                })
+                .clone()
+        })
+    }
+
     pub fn live_layout() -> Vec<Option<String>> {
+        translated_layout(0)
+    }
+
+    fn translated_layout(modifier_state: u32) -> Vec<Option<String>> {
+        let (action, options) = if modifier_state == 0 {
+            (KEY_ACTION_DISPLAY, 0)
+        } else {
+            (KEY_ACTION_DOWN, NO_DEAD_KEYS)
+        };
         let mut typed = vec![None; usize::from(super::LAYOUT_KEY_CODES)];
+        if MainThreadMarker::new().is_none() && !cfg!(test) {
+            return typed;
+        }
+        let _one_at_a_time = TEXT_INPUT_SOURCES
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         unsafe {
             let source = TISCopyCurrentKeyboardLayoutInputSource();
             if source.is_null() {
@@ -210,10 +272,10 @@ mod mac {
                     let status = UCKeyTranslate(
                         layout.cast(),
                         code as u16,
-                        KEY_ACTION_DISPLAY,
-                        0,
+                        action,
+                        modifier_state,
                         keyboard,
-                        0,
+                        options,
                         &mut dead,
                         chars.len(),
                         &mut length,
@@ -348,6 +410,11 @@ mod mac {
                 let block = RcBlock::new(move |_: NonNull<AnyObject>| {
                     if layout_changed {
                         HOT_KEY.with(|h| h.borrow_mut().layout = None);
+                        SHIFT_LAYER.with(|layer| layer.borrow_mut().take());
+                        let coordinator = HOT_KEY.with(|h| h.borrow().coordinator.upgrade());
+                        if let Some(coordinator) = coordinator {
+                            coordinator.effect(crate::coordinator::ShellEffect::InstallMenu);
+                        }
                     }
                     refresh();
                 });
@@ -497,6 +564,11 @@ pub fn landed(keyed: bool, app_in_front: bool) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+pub fn live_shift_layer() -> ardia_state::shortcuts::ShiftLayer {
+    mac::shift_layer()
+}
+
+#[cfg(target_os = "macos")]
 fn app_in_front() -> bool {
     mac::app_active()
 }
@@ -631,6 +703,67 @@ mod tests {
         let typed = live.iter().filter(|t| t.is_some()).count();
         assert!(typed > 30, "only {typed} keys typed anything");
         assert!(key_code(Key::Char('1'), &live).is_some());
+    }
+
+    #[test]
+    fn keypad_keys_never_hide_a_symbol_typed_with_shift() {
+        let mut unshifted = us();
+        let mut shifted: Vec<Option<String>> = vec![None; usize::from(LAYOUT_KEY_CODES)];
+        for (code, base, typed) in [(0x18, '=', '+'), (0x21, '[', '{'), (0x1B, '-', '_')] {
+            unshifted[code] = Some(base.to_string());
+            shifted[code] = Some(typed.to_string());
+        }
+        for (code, keypad) in [(0x45, '+'), (0x4E, '-'), (0x51, '='), (0x43, '*')] {
+            unshifted[code] = Some(keypad.to_string());
+            shifted[code] = Some(keypad.to_string());
+        }
+        let layer = main_keys_shift_layer(&unshifted, &shifted);
+        assert_eq!(
+            layer.base_of('+'),
+            Some('='),
+            "the keypad + doesn't hide Shift+="
+        );
+        assert_eq!(layer.base_of('{'), Some('['));
+        assert_eq!(layer.base_of('_'), Some('-'));
+        let with_keypad = ardia_state::shortcuts::ShiftLayer::from_layout(&unshifted, &shifted);
+        assert_eq!(
+            with_keypad.base_of('+'),
+            None,
+            "the keypad + is typed without Shift"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_us_mac_keeps_shift_equals_as_plus_beside_its_keypad_plus() {
+        let live = mac::live_layout();
+        if live.get(0x18).cloned().flatten().as_deref() != Some("=") {
+            return;
+        }
+        assert_eq!(
+            live.get(0x45).cloned().flatten().as_deref(),
+            Some("+"),
+            "a US Mac's keypad types +"
+        );
+        assert_eq!(live_shift_layer().base_of('+'), Some('='));
+        assert_eq!(live_shift_layer().base_of('{'), Some('['));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_macs_own_layout_knows_which_symbols_need_shift() {
+        let layer = live_shift_layer();
+        let shifted: Vec<(char, char)> = mac::live_layout()
+            .iter()
+            .flatten()
+            .filter_map(|typed| typed.chars().next())
+            .filter_map(|base| Some((base, layer.typed_with_shift(base)?)))
+            .collect();
+        assert!(shifted.len() >= 5, "only {shifted:?} need Shift");
+        for (base, typed) in shifted {
+            assert_eq!(layer.base_of(typed), Some(base), "{typed} sits on {base}");
+            assert!(!typed.is_alphabetic(), "{typed} is a letter");
+        }
     }
 
     #[test]

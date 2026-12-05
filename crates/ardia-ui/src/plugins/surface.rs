@@ -20,10 +20,7 @@ use super::nodes::{
     FuzzyQuery, actions_in, bool_prop, flatten_node_refs, handler_of, is_web_url, node_key,
     node_of_value, num_prop, plugin_file_url, records_of, str_of, str_prop, strings_of, text_of,
 };
-use super::shortcuts::{
-    Binding, PluginShortcut, bindings_of, gpui_key_press, merge_bindings, pressed_binding,
-    shortcut_text,
-};
+use super::shortcuts::{Binding, PluginShortcut, bindings_of, merge_bindings, pressed_binding};
 use super::tokens::{
     LIST_ROW_PAD, LIST_ROW_RADIUS, ROW_HEIGHT, Role, fill_tone_of, icon_named, size_of, space_of,
     surface, symbol, tone_of,
@@ -47,9 +44,7 @@ pub fn plugin_host(host: &Arc<dyn UiHost>) -> Option<Arc<dyn PluginHost>> {
 
 pub fn held_by_ardia(host: &Arc<dyn UiHost>, shortcut: &PluginShortcut) -> bool {
     let platform = ardia_state::shortcuts::Platform::current();
-    let Some(parsed) =
-        ardia_state::shortcuts::Shortcut::parse_combo(&shortcut_text(shortcut), platform)
-    else {
+    let Some(parsed) = super::shortcuts::as_shortcut(shortcut) else {
         return false;
     };
     !host
@@ -62,7 +57,7 @@ pub fn held_by_ardia(host: &Arc<dyn UiHost>, shortcut: &PluginShortcut) -> bool 
 
 pub fn shortcut_label(shortcut: &PluginShortcut) -> String {
     let platform = ardia_state::shortcuts::Platform::current();
-    ardia_state::shortcuts::Shortcut::parse_combo(&shortcut_text(shortcut), platform)
+    super::shortcuts::as_shortcut(shortcut)
         .map(|parsed| parsed.format(platform))
         .unwrap_or_else(|| super::shortcuts::shortcut_hint(shortcut))
 }
@@ -457,7 +452,9 @@ impl PluginSurfaceView {
     }
 
     pub fn press(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
-        let press = gpui_key_press(&event.keystroke);
+        let Some(press) = super::shortcuts::plugin_press_of(event) else {
+            return false;
+        };
         let Some(hit) = pressed_binding(&self.bindings, &press).cloned() else {
             return false;
         };

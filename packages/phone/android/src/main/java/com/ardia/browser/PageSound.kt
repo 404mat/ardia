@@ -24,6 +24,10 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
         changed()
     }
 
+    fun forget(frame: F) {
+        heard(PREFIX + QUIET, frame)
+    }
+
     fun forgetSilentFrames() {
         if (soundingFrames.isEmpty()) return
         val oldestKept = now() - SILENT_AFTER_MILLIS
@@ -43,6 +47,7 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
         private const val SOUNDING = "1"
         private const val QUIET = "0"
         private const val PAUSE = "pause"
+        const val PAUSE_MESSAGE = PREFIX + PAUSE
         private const val RECHECK_MILLIS = 5_000
         const val SILENT_AFTER_MILLIS = 90_000L
 
@@ -93,6 +98,7 @@ internal class PageSound<F : Any>(private val tell: (F, String) -> Unit, private
   };
   HTMLMediaElement.prototype.play = function () { try { watch(this); } catch (error) {} return play.apply(this, arguments); };
   bridge.addEventListener("message", (event) => {
+    if (event.data === "${PageMediaDocument.REFRESH}") { say(true); return; }
     if (event.data !== prefix + "$PAUSE") return;
     for (const media of Array.from(sounding)) {
       if (!audible(media)) continue;

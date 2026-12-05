@@ -103,56 +103,9 @@ unsafe extern "C" fn host_event(_: *mut c_void, json: *const c_char) {
     })
 }
 
-fn key_event(question: &Value) -> Option<KeyEvent> {
-    question
-        .get("event")
-        .and_then(|event| serde_json::from_value(event.clone()).ok())
-}
-
 fn answer_question(shared: &MacShared, question: &Value) -> Option<bool> {
     let policy = shared.policy.read().clone();
-    let window = question
-        .get("window")
-        .and_then(Value::as_u64)
-        .and_then(EngineWindowId::from_raw);
-    let tab = question
-        .get("tab")
-        .and_then(Value::as_u64)
-        .and_then(EngineTabId::from_raw);
-    let payload = question.get("payload").cloned().unwrap_or(Value::Null);
-    Some(match question.get("question")?.as_str()? {
-        "listening" => shared.bus.has_subscribers(),
-        "reservedKey" => {
-            let modifiers = Modifiers(
-                question
-                    .get("modifiers")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0) as u32,
-            );
-            ["key", "unshiftedKey"]
-                .iter()
-                .filter_map(|field| question.get(*field).and_then(Value::as_str))
-                .any(|key| {
-                    !key.is_empty() && policy.is_reserved_key(&KeyChord::new(key, modifiers))
-                })
-        }
-        "reservedKeyEvent" => policy.is_reserved_key(&key_event(question)?.chord()),
-        "windowShouldClose" => policy.window_should_close(window?),
-        "preHandleKey" => policy.pre_handle_key(window?, &key_event(question)?),
-        "handleKey" => policy.handle_key(window?, &key_event(question)?),
-        "extensionActionPopup" => {
-            shared.bus.has_subscribers() && policy.takes_extension_popup(tab, &payload)
-        }
-        "extensionActionShortcut" => {
-            shared.bus.has_subscribers() && policy.takes_extension_shortcut(tab, &payload)
-        }
-        "holdsTerminate" => policy.holds_terminate(),
-        "validateMenuItem" => policy.menu_item_enabled(
-            question.get("command")?.as_str()?,
-            question.get("arg").and_then(Value::as_str),
-        ),
-        _ => return None,
-    })
+    crate::policy::decide(&*policy, &|| shared.bus.has_subscribers(), question)
 }
 
 unsafe extern "C" fn host_decide(_: *mut c_void, json: *const c_char) -> i32 {
@@ -184,41 +137,7 @@ unsafe extern "C" fn host_new_window(_: *mut c_void, profile: u64, kind: *const 
 
 fn answer_json(shared: &MacShared, question: &Value) -> Option<Value> {
     let policy = shared.policy.read().clone();
-    if question.get("question")?.as_str()? == "armedFilePanel" {
-        let window = question
-            .get("window")
-            .and_then(Value::as_u64)
-            .and_then(EngineWindowId::from_raw)?;
-        let ask = crate::policy::FilePanelAsk::from_question(question);
-        return Some(policy.armed_file_panel(window, &ask).to_answer());
-    }
-    let tab = question
-        .get("tab")
-        .and_then(Value::as_u64)
-        .and_then(EngineTabId::from_raw)?;
-    match question.get("question")?.as_str()? {
-        "armedFileChooser" => {
-            let ask = crate::policy::FileChooserAsk::from_question(question)?;
-            Some(policy.armed_file_chooser(tab, &ask).to_answer())
-        }
-        "contextMenuItems" => {
-            let value = question
-                .get("value")
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned();
-            let target = match question.get("on").and_then(Value::as_str)? {
-                "selection" => ContextMenuTarget::Selection(value),
-                "page" => ContextMenuTarget::Page(value),
-                _ => return None,
-            };
-            serde_json::to_value(policy.context_menu_items(tab, &target)).ok()
-        }
-        "runContextMenu" => {
-            policy.run_context_menu(tab, question.get("menu").unwrap_or(&Value::Null))
-        }
-        _ => None,
-    }
+    crate::policy::answer_json(&*policy, question)
 }
 
 unsafe extern "C" fn host_answer(_: *mut c_void, json: *const c_char) -> *mut c_char {
@@ -374,6 +293,18 @@ pub(crate) fn submit_async<T: Send + 'static>(
 
 fn payload(completion: Completion) -> EngineResult<Value> {
     completion.into_json()
+}
+
+fn captured_frame(reply: &Value, frame: u64, bgra: Vec<u8>) -> Option<crate::CaptureFrame> {
+    let frame = crate::CaptureFrame {
+        frame,
+        width: field(reply, "width").ok()?,
+        height: field(reply, "height").ok()?,
+        points_width: field(reply, "pointsWidth").ok()?,
+        points_height: field(reply, "pointsHeight").ok()?,
+        bgra,
+    };
+    frame.is_whole().then_some(frame)
 }
 
 fn page_window_drag_eligible(reply: &Value) -> EngineResult<bool> {
@@ -1463,6 +1394,91 @@ impl BrowserEngine for MacEngine {
             false,
         )
         .map(|_| ())
+    }
+
+    fn capture_frame(&self, tab: EngineTabId) -> Reply<Option<crate::CaptureFrame>> {
+        self.tab_async(tab, &json!({ "op": "captureFrame" }), |mut completion| {
+            let bgra = completion.bytes.take().unwrap_or_default();
+            let reply = payload(completion)?;
+            if !field::<bool>(&reply, "taken")? {
+                return Ok(None);
+            }
+            let kept: u64 = field(&reply, "frame")?;
+            let frame = captured_frame(&reply, kept, bgra);
+            if frame.is_none() && kept > 0 {
+                let _ = unsafe { ffi::ardia_bridge_capture_release(kept) };
+            }
+            frame
+                .map(Some)
+                .ok_or_else(|| EngineError::BadReply("the frame's pixels don't fill it".into()))
+        })
+    }
+
+    fn copy_capture(&self, frame: u64, area: crate::CaptureArea) -> Reply<crate::CapturedImage> {
+        submit_async(
+            |json, id| unsafe { ffi::ardia_bridge_capture_copy(frame, json, id) },
+            &area,
+            |mut completion| {
+                let png = completion.bytes.take().unwrap_or_default();
+                let reply = payload(completion)?;
+                Ok(crate::CapturedImage {
+                    width: field(&reply, "width")?,
+                    height: field(&reply, "height")?,
+                    png,
+                })
+            },
+            || EngineError::BadReply("the capture's frame is gone".into()),
+        )
+    }
+
+    fn copy_capture_image(
+        &self,
+        png: Vec<u8>,
+        points: (f64, f64),
+        job: u64,
+    ) -> Reply<crate::CapturedImage> {
+        let (id, reply) = REQUESTS.register_reply(|completion: Completion| {
+            let encoded = completion.bytes.clone().unwrap_or_default();
+            let reply = payload(completion)?;
+            Ok(crate::CapturedImage {
+                width: field(&reply, "width")?,
+                height: field(&reply, "height")?,
+                png: encoded,
+            })
+        });
+        let status = unsafe {
+            ffi::ardia_bridge_capture_copy_image(
+                png.as_ptr(),
+                png.len(),
+                points.0,
+                points.1,
+                job,
+                id,
+            )
+        };
+        if status != ffi::OK {
+            REQUESTS.withdraw(id);
+            return Reply::err(status_error(status, || {
+                EngineError::BadReply("the image couldn't be copied".into())
+            }));
+        }
+        reply
+    }
+
+    fn begin_capture_copy(&self, tab: EngineTabId, job: u64) -> bool {
+        unsafe { ffi::ardia_bridge_capture_begin_copy(tab.get(), job) == ffi::OK }
+    }
+
+    fn cancel_capture_copy(&self, job: u64) {
+        let _ = unsafe { ffi::ardia_bridge_capture_cancel_copy(job) };
+    }
+
+    fn capture_copy_is_live(&self, job: u64) -> bool {
+        unsafe { ffi::ardia_bridge_capture_copy_is_live(job) == ffi::OK }
+    }
+
+    fn release_capture(&self, frame: u64) {
+        let _ = unsafe { ffi::ardia_bridge_capture_release(frame) };
     }
 
     fn ask_before_leaving(&self, tab: EngineTabId) -> Reply<bool> {
@@ -2652,5 +2668,29 @@ mod tests {
         assert!(unsafe { wake_tab_object_if_sleeping(ptr(&asleep)) });
         assert_eq!(STATES[5].loads.load(Ordering::SeqCst), 1);
         assert!(!unsafe { wake_tab_object_if_sleeping(std::ptr::null_mut()) });
+    }
+
+    #[test]
+    fn document_commit_dismisses_popup_sheets_clears_early_asks_and_declines_stale_requests() {
+        unsafe extern "C" {
+            fn ardia_bridge_test_popup_external_ask_commit_cleanup(
+                out_error: *mut *mut c_char,
+            ) -> bool;
+        }
+        let _slot = HOST_SLOT.lock();
+        let mut error = std::ptr::null_mut();
+        let ok = unsafe { ardia_bridge_test_popup_external_ask_commit_cleanup(&mut error) };
+        let detail = if error.is_null() {
+            String::new()
+        } else {
+            let text = unsafe {
+                std::ffi::CStr::from_ptr(error)
+                    .to_string_lossy()
+                    .into_owned()
+            };
+            unsafe { ffi::ardia_bridge_free(error) };
+            text
+        };
+        assert!(ok, "{detail}");
     }
 }
