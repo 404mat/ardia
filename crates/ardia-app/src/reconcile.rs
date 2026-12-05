@@ -158,7 +158,11 @@ pub(crate) enum ExpectedProfile {
     },
 }
 
-fn contents_background(state: &BrowserState, window: &WindowId, system_dark: bool) -> Rgba {
+pub(crate) fn contents_background(
+    state: &BrowserState,
+    window: &WindowId,
+    system_dark: bool,
+) -> Rgba {
     let treatment = state.theme(window.as_str(), system_dark, false).treatment();
     let base = if treatment.dark {
         ardia_theme::RgbaColor::rgb8(36, 36, 36)
@@ -2615,6 +2619,7 @@ impl AppCoordinator {
         if replaced {
             self.end_upload_arms_for_unbound_tab(tab);
             self.clear_page_media(tab);
+            self.drop_page_requests(tab, false);
         }
         if let Some(engine) = engine.as_ref()
             && self.backend() == EngineBackend::Mac
@@ -2729,6 +2734,7 @@ impl AppCoordinator {
         };
         if engine_tab.is_some() {
             self.clear_page_media(tab);
+            self.drop_page_requests(tab, false);
         }
         self.end_captures_of_tab(tab);
         if let Some(engine_tab) = engine_tab {

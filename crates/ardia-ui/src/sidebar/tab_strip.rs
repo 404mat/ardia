@@ -3764,10 +3764,13 @@ impl PeekState {
     }
 
     pub fn running(&self, now: std::time::Instant) -> bool {
-        self.leave_at.is_some()
-            || self.moved_at.is_some_and(|at| {
-                now.saturating_duration_since(at) < if self.out { PEEK_IN } else { PEEK_OUT }
-            })
+        self.leave_at.is_some() || self.sliding(now)
+    }
+
+    pub fn sliding(&self, now: std::time::Instant) -> bool {
+        self.moved_at.is_some_and(|at| {
+            now.saturating_duration_since(at) < if self.out { PEEK_IN } else { PEEK_OUT }
+        })
     }
 }
 
@@ -3821,9 +3824,9 @@ fn reveal_peek(window: &WindowId) -> (bool, bool) {
 
 pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
     let now = std::time::Instant::now();
-    let (slide, running) = with_peek(&c.window.id, |p| {
+    let (slide, running, sliding) = with_peek(&c.window.id, |p| {
         p.tick(now);
-        (p.value(now), p.running(now))
+        (p.value(now), p.running(now), p.sliding(now))
     });
     let enter_window = c.window.id.clone();
     let auto_hide_tabs = c.state.settings.auto_hide_tabs;
@@ -3836,7 +3839,12 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
     div()
         .absolute()
         .inset_0()
-        .child(crate::sidebar::strip_motion::frame_driver(running))
+        .child(crate::sidebar::strip_motion::frame_driver(
+            running && !sliding,
+        ))
+        .child(crate::sidebar::strip_motion::interactive_frame_driver(
+            sliding,
+        ))
         .child(
             canvas(
                 |_, _, _| {},
@@ -3895,6 +3903,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                     }
                     let (changed, opened) = reveal_peek(&enter_window);
                     if opened {
+                        w.hold_interactive_motion();
                         ardia_telemetry::counts::count("tab_strip_peeks");
                         if !auto_hide_tabs {
                             ardia_telemetry::counts::count("tab_peeks_with_auto_hide_off");
