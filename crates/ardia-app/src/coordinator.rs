@@ -5175,6 +5175,16 @@ impl UiHost for AppCoordinator {
         self.hover_player_waits_for_playback_for(tab_id)
     }
 
+    fn page_editing_text(&self, tab_id: &TabId) -> Option<bool> {
+        let engine_tab = self.engine_tab(tab_id)?;
+        let engine = self.engine()?;
+        let side = self.side()?.borrow();
+        let view = side.views.get(&engine_tab)?;
+        engine
+            .page_view(view, ardia_engine::PageViewQuery::IsEditingText)
+            .ok()
+    }
+
     fn sidebar_player_tab(&self, window_id: &WindowId, profile_id: &ProfileId) -> Option<TabId> {
         self.sidebar_player_for(window_id, profile_id)
     }

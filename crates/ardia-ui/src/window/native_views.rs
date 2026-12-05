@@ -312,6 +312,13 @@ impl NativeViews {
             .any(|((_, devtools), &pointer)| !devtools && view_holds_focus(pointer, window, cx))
     }
 
+    pub fn focused_slot(&self, window: &Window, cx: &App) -> Option<(TabId, bool)> {
+        self.slots
+            .iter()
+            .find(|&(_, &pointer)| view_holds_focus(pointer, window, cx))
+            .map(|((tab, devtools), _)| (tab.clone(), *devtools))
+    }
+
     pub fn holds_focus(&self, window: &Window, cx: &App) -> bool {
         self.slots
             .values()

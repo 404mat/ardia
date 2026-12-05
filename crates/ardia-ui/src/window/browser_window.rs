@@ -1355,6 +1355,12 @@ impl BrowserWindowView {
             Msg::Command(id) => self.run_command(&id, window, cx),
             Msg::PickTab { tab, toggle, range } => self.pick_tab(tab, toggle, range, window, cx),
             Msg::PickTabIntoGroup(tab) => self.pick_tab_into_group(tab, window, cx),
+            Msg::OfferHoverFieldFocus(field) => self.offer_hover_field_focus(&field, window, cx),
+            Msg::ReturnHoverFieldFocus(field) => {
+                if field.is_focused(window) {
+                    self.refocus_page(window, cx);
+                }
+            }
             Msg::CloseTab(tab) => {
                 if self.state.split_of(tab.as_str()).is_some() {
                     ardia_telemetry::counts::count("split_pane_closes");
@@ -1658,6 +1664,47 @@ impl BrowserWindowView {
             ardia_telemetry::counts::count("page_focus_kept_on_chrome_press");
         }
         window.prevent_default();
+    }
+
+    fn offer_hover_field_focus(
+        &mut self,
+        field: &gpui::FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if field.is_focused(window) {
+            return;
+        }
+        if self.hover_field_may_take_focus(window, cx) {
+            ardia_telemetry::counts::count("hover_field_focus_taken");
+            window.focus(field, cx);
+        } else {
+            ardia_telemetry::counts::count("hover_field_focus_declined");
+        }
+    }
+
+    fn hover_field_may_take_focus(&self, window: &Window, cx: &App) -> bool {
+        let key = self.window_id.as_str();
+        let overlay_holds_keys = (self.panel.is_open() && !self.panel.is_hero())
+            || self.ui.rename.is_some()
+            || self.ui.menu.is_some()
+            || self.confirm_close
+            || self.state.shown_peek(key).is_some()
+            || self.host.extension_install(&self.window_id).is_some()
+            || self.host.pin_dialog_open(&self.window_id)
+            || crate::sidebar::tab_switcher::is_open(key)
+            || crate::sidebar::search_tabs::is_open(key)
+            || crate::sidebar::icon_picker::is_open(key)
+            || crate::window::hover_hold::hover_held(key);
+        let keys_free = match window.focused(cx) {
+            None => true,
+            Some(focused) if focused == self.focus => true,
+            Some(_) => match self.natives.focused_slot(window, cx) {
+                Some((tab, false)) => self.host.page_editing_text(&tab) == Some(false),
+                _ => false,
+            },
+        };
+        window.is_window_active() && !overlay_holds_keys && keys_free
     }
 
     fn return_focus_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {

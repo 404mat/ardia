@@ -3366,9 +3366,12 @@ extern "C" ArdiaBridgeStatus ardia_bridge_page_view(void *view, uint32_t query, 
         *out_answer = renderView && [pageView takesSwipes:renderView];
         break;
       }
-      case 3:
-        *out_answer = [pageView isEditingText:target];
+      case 3: {
+        NSView *renderView = RenderViewIn(pageView, target);
+        if (!renderView) return ARDIA_BRIDGE_UNSUPPORTED;
+        *out_answer = [pageView isEditingText:renderView];
         break;
+      }
       default:
         return ARDIA_BRIDGE_BAD_ARGUMENT;
     }

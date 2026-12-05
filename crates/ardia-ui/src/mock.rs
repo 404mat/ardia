@@ -285,6 +285,7 @@ pub struct Staged {
 #[derive(Default)]
 struct Recorded {
     tracks_page_slots: bool,
+    editing_pages: HashMap<TabId, Option<bool>>,
     page_slots: Vec<(TabId, ardia_engine::Rect)>,
     page_holes: Vec<(TabId, ardia_engine::PageHole)>,
     page_presses: std::collections::HashSet<WindowId>,
@@ -761,6 +762,13 @@ impl MockUiHost {
 
     pub fn before_covers_settle(&self, run: impl FnOnce() + Send + 'static) {
         self.recorded.lock().before_covers_settle = Some(Box::new(run));
+    }
+
+    pub fn set_page_editing_text(&self, tab: &TabId, editing: Option<bool>) {
+        self.recorded
+            .lock()
+            .editing_pages
+            .insert(tab.clone(), editing);
     }
 
     pub fn set_native_views(
@@ -1383,6 +1391,15 @@ impl UiHost for MockUiHost {
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {
         let state = self.store.snapshot();
         self.media.lock().shows_mini_player(&state, tab_id)
+    }
+
+    fn page_editing_text(&self, tab_id: &TabId) -> Option<bool> {
+        self.recorded
+            .lock()
+            .editing_pages
+            .get(tab_id)
+            .copied()
+            .unwrap_or(Some(false))
     }
 
     fn hover_player_waits_for_playback(&self, tab_id: &TabId) -> bool {

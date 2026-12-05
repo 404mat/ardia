@@ -231,6 +231,10 @@ pub trait UiHost: Send + Sync + 'static {
         false
     }
 
+    fn page_editing_text(&self, _tab_id: &TabId) -> Option<bool> {
+        None
+    }
+
     fn shows_mini_player(&self, _tab_id: &TabId) -> bool {
         false
     }

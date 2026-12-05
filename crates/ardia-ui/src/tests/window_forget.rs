@@ -124,6 +124,7 @@ fn group_panel_bodies_stay_bounded_to_the_most_recent_few(cx: &mut TestAppContex
             "bounded",
             TabId::new(format!("group-panel:bounded-{n}")),
             view,
+            None,
         );
         assert!(crate::sidebar::group_list::group_panel_count() <= cap);
     }
@@ -133,6 +134,7 @@ fn group_panel_bodies_stay_bounded_to_the_most_recent_few(cx: &mut TestAppContex
         "bounded",
         TabId::new("group-panel:bounded-19"),
         again,
+        None,
     );
     assert_eq!(crate::sidebar::group_list::group_panel_count(), cap);
 }
