@@ -101,12 +101,13 @@ fn is_release_notes_retired(dir: &Path) -> bool {
 
 pub fn commit_release_notes_for_launch(
     dir: &Path,
+    io_dir: &Path,
     doc: &ntp_extras::ReleaseNotesDoc,
     should_write: impl FnOnce() -> bool,
     on_saved: impl FnOnce(&ntp_extras::ReleaseNotesDoc),
 ) -> Option<ntp_extras::ReleaseNotesDoc> {
     ntp_extras::commit_release_notes_if(
-        &DataDir::new(dir),
+        &DataDir::new(io_dir),
         doc,
         should_write,
         || is_release_notes_retired(dir),

@@ -342,6 +342,7 @@ fn extension_new_tab_pages_are_counted_hourly() {
         poster: None,
         continuing: false,
         launch_props: serde_json::Map::new(),
+        io_dir: None,
     });
     let consent = ardia_telemetry::consent_now();
     assert!(consent.is_some());

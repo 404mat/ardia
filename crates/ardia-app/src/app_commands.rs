@@ -617,7 +617,10 @@ impl AppCoordinator {
             on_saved(self);
             return;
         }
-        let Some(dir) = self.config().data_dir.clone() else {
+        let (Some(dir), Some(io_dir)) = (
+            self.config().data_dir.clone(),
+            self.documents_dir().map(std::path::Path::to_path_buf),
+        ) else {
             on_saved(self);
             return;
         };
@@ -632,6 +635,7 @@ impl AppCoordinator {
                 let _counting = carried.enter();
                 let committed = crate::ntp_extras::commit_release_notes_for_launch(
                     &dir,
+                    &io_dir,
                     &doc,
                     || !restore_on_abort || weak.upgrade().is_some_and(|c| !c.is_shutting_down()),
                     |saved_doc| {
@@ -1178,8 +1182,11 @@ mod tests {
 
         use ardia_engine::{BrowserEngine, MockBrowserEngine};
 
-        let launch =
-            crate::ntp_extras::inspect_release_notes_for_launch(dir, version, has_saved_session);
+        let launch = crate::ntp_extras::inspect_release_notes_for_launch(
+            config.documents_dir.as_deref().unwrap_or(dir),
+            version,
+            has_saved_session,
+        );
         let store = Arc::new(ardia_state::BrowserStore::in_memory(
             ardia_state::BrowserState::from_session(
                 ardia_state::persistence::session::SessionData::fresh(Default::default()),
@@ -1233,6 +1240,50 @@ mod tests {
         app.start();
         settle_release_notes(&app, &wakes);
         app
+    }
+
+    #[test]
+    fn release_notes_and_onboarding_are_kept_in_the_documents_folder_not_the_profile_path() {
+        use ardia_ui::UiHost;
+        let _started = crate::telemetry::test_client::start_isolated(true);
+        let identity = tempfile::tempdir().expect("identity");
+        let pinned = tempfile::tempdir().expect("pinned");
+        let documents = ardia_state::DataDir::new(pinned.path());
+        assert!(ardia_state::ntp_extras::save_release_notes(
+            &documents,
+            &ardia_state::ntp_extras::ReleaseNotesDoc {
+                last_version: "0.2.50-nightly.2".into(),
+                pending: None,
+                version_tracked: true,
+            },
+        ));
+        crate::onboarding_doc::mark_completed_for_existing_session(pinned.path());
+        let app = coordinator_for_release_notes(
+            identity.path(),
+            "0.2.50-nightly.3",
+            true,
+            "https://restored.example/",
+            crate::CoordinatorConfig {
+                dev_build: false,
+                documents_dir: Some(pinned.path().to_path_buf()),
+                ..crate::CoordinatorConfig::default()
+            },
+        );
+        assert_eq!(
+            ardia_state::ntp_extras::load_release_notes(&documents).map(|doc| doc.last_version),
+            Some("0.2.50-nightly.3".into())
+        );
+        assert!(
+            app.onboarding_record()
+                .is_some_and(|record| record.completed)
+        );
+        assert!(app.rollback_pending_release_notes());
+        assert_eq!(
+            std::fs::read_dir(identity.path())
+                .expect("identity")
+                .count(),
+            0
+        );
     }
 
     #[test]

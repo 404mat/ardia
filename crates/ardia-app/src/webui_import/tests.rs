@@ -339,7 +339,7 @@ fn a_data_folder_that_resolves_into_the_earlier_profile_is_refused_before_anythi
 }
 
 #[test]
-fn a_staging_folder_left_by_a_killed_start_is_cleared_first() {
+fn a_staging_folder_no_journal_owns_is_left_alone_and_the_import_goes_on() {
     let current = session(Some(11));
     let engine = webui_profile(&[(WEBUI_SESSION, &current)]);
     let data = tempfile::tempdir().unwrap();
@@ -350,7 +350,7 @@ fn a_staging_folder_left_by_a_killed_start_is_cleared_first() {
         import(engine.path(), data.path(), 2).unwrap(),
         Imported::Done { files: 1, .. }
     ));
-    assert!(!stale.exists());
+    assert_eq!(read(&stale, SESSION), "half");
     assert_eq!(read(data.path(), SESSION), current);
 }
 
@@ -990,8 +990,7 @@ fn a_held_file_from_an_earlier_rollback_is_never_cleared() {
     }));
     assert!(crashed.is_err());
     let staging = data.path().join(format!("{STAGING_PREFIX}82"));
-    std::fs::create_dir_all(&staging).unwrap();
-    let held = staging.join(format!("sync-state.nns{}", imp::HELD_SUFFIX));
+    let held = holding_in(&staging).join("sync-state.nns");
     std::fs::write(&held, "kept by an earlier rollback").unwrap();
     assert!(matches!(
         recover_in(data.path()),
@@ -1039,6 +1038,12 @@ fn crashed_before_the_marker(stamp: u128) -> (tempfile::TempDir, tempfile::TempD
     (engine, data)
 }
 
+fn holding_in(staging: &Path) -> std::path::PathBuf {
+    let holding = staging.join(format!("{}crashed", imp::HOLDING_PREFIX));
+    std::fs::create_dir_all(&holding).unwrap();
+    holding
+}
+
 fn set_aside(data: &Path, stamp: u128) -> std::path::PathBuf {
     data.join(crate::adopt::BACKUPS_DIR)
         .join(format!("{KEPT_ASIDE_PREFIX}{stamp}"))
@@ -1068,10 +1073,9 @@ fn an_original_already_linked_back_keeps_its_backup_name_and_the_rollback_finish
 fn an_imported_copy_held_by_a_rollback_that_crashed_is_dropped_and_the_rollback_finishes() {
     let (_engine, data) = crashed_before_the_marker(93);
     let staging = data.path().join(format!("{STAGING_PREFIX}93"));
-    std::fs::create_dir_all(&staging).unwrap();
     std::fs::rename(
         data.path().join("sync-state.nns"),
-        staging.join(format!("sync-state.nns{}", imp::HELD_SUFFIX)),
+        holding_in(&staging).join("sync-state.nns"),
     )
     .unwrap();
     assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
@@ -1085,8 +1089,7 @@ fn an_imported_copy_held_by_a_rollback_that_crashed_is_dropped_and_the_rollback_
 fn a_changed_file_already_linked_back_keeps_its_held_name_and_the_rollback_finishes() {
     let (_engine, data) = crashed_before_the_marker(94);
     let staging = data.path().join(format!("{STAGING_PREFIX}94"));
-    std::fs::create_dir_all(&staging).unwrap();
-    let held = staging.join(format!("sync-state.nns{}", imp::HELD_SUFFIX));
+    let held = holding_in(&staging).join("sync-state.nns");
     std::fs::remove_file(data.path().join("sync-state.nns")).unwrap();
     std::fs::write(&held, "written by the user meanwhile").unwrap();
     std::fs::hard_link(&held, data.path().join("sync-state.nns")).unwrap();
@@ -1106,8 +1109,8 @@ fn a_changed_file_already_linked_back_keeps_its_held_name_and_the_rollback_finis
 fn a_folder_held_by_a_rollback_that_crashed_goes_back_to_its_name() {
     let (_engine, data) = crashed_before_the_marker(96);
     let staging = data.path().join(format!("{STAGING_PREFIX}96"));
-    std::fs::create_dir_all(&staging).unwrap();
-    let held = staging.join(format!("sync-state.nns{}", imp::HELD_SUFFIX));
+    let holding = holding_in(&staging);
+    let held = holding.join("sync-state.nns");
     std::fs::remove_file(data.path().join("sync-state.nns")).unwrap();
     std::fs::create_dir(&held).unwrap();
     std::fs::write(held.join("inside"), "the user's").unwrap();
@@ -1116,13 +1119,13 @@ fn a_folder_held_by_a_rollback_that_crashed_goes_back_to_its_name() {
         read(&data.path().join("sync-state.nns"), "inside"),
         "the user's"
     );
-    assert!(!held.exists());
+    assert!(!holding.exists());
     assert!(!data.path().join(JOURNAL_FILE).exists());
 }
 
 #[test]
 fn rollback_removes_only_staged_files_it_can_verify_and_leaves_anything_else_in_place() {
-    let (_engine, data) = crashed_before_the_marker(95);
+    let (engine, data) = crashed_before_the_marker(95);
     let staging = data.path().join(format!("{STAGING_PREFIX}95"));
     std::fs::create_dir_all(&staging).unwrap();
     std::fs::write(staging.join("notes.txt"), "not the import's").unwrap();
@@ -1133,6 +1136,12 @@ fn rollback_removes_only_staged_files_it_can_verify_and_leaves_anything_else_in_
     assert_eq!(read(&staging, "sync-state.nns"), "same name, other bytes");
     assert!(!staging.join("onboarding.json").exists());
     assert!(!data.path().join(JOURNAL_FILE).exists());
+    assert!(matches!(
+        import(engine.path(), data.path(), 100).unwrap(),
+        Imported::Done { files: 3, .. }
+    ));
+    assert_eq!(read(&staging, "notes.txt"), "not the import's");
+    assert_eq!(read(&staging, "sync-state.nns"), "same name, other bytes");
 }
 
 #[test]
@@ -1176,14 +1185,7 @@ fn a_folder_in_the_way_is_never_moved_where_it_couldnt_be_moved_back_without_rep
     let (engine, _) = three_documents();
     let data = folder_in_the_way();
     let before = snapshot(data.path());
-    let unsupported = |step: usize| {
-        if step == imp::NO_REPLACE_PROBED {
-            Err(std::io::Error::other("no RENAME_NOREPLACE here"))
-        } else {
-            Ok(())
-        }
-    };
-    let result = imp::import_with(engine.path(), data.path(), 98, &unsupported);
+    let result = at::without_exclusive_rename(|| import(engine.path(), data.path(), 98));
     assert!(matches!(result, Err(Failure::Untouched(_))), "{result:?}");
     assert_eq!(snapshot(data.path()), before);
 }
@@ -1205,6 +1207,46 @@ fn a_folder_in_the_way_is_set_aside_and_put_back_whole_where_moves_never_replace
     assert!(crashed.is_err());
     assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
     assert_eq!(snapshot(data.path()), before);
+}
+
+#[test]
+fn an_imported_copy_left_under_two_names_by_a_crashed_take_out_is_removed_from_both() {
+    let (_engine, data) = crashed_before_the_marker(101);
+    let staging = data.path().join(format!("{STAGING_PREFIX}101"));
+    let holding = holding_in(&staging);
+    std::fs::hard_link(
+        data.path().join("sync-state.nns"),
+        holding.join("sync-state.nns"),
+    )
+    .unwrap();
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    assert!(!data.path().join("sync-state.nns").exists());
+    assert!(!holding.exists());
+    assert!(!staging.exists());
+    assert_eq!(read(data.path(), SESSION), "fresh session");
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
+fn a_changed_file_put_back_by_replay_is_kept_with_its_original_and_never_read_again() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_engine, data) = crashed_before_the_marker(102);
+    let staging = data.path().join(format!("{STAGING_PREFIX}102"));
+    let held = holding_in(&staging).join(SESSION);
+    std::fs::remove_file(data.path().join(SESSION)).unwrap();
+    std::fs::write(&held, "a session the user saved meanwhile").unwrap();
+    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    let live = data.path().join(SESSION);
+    std::fs::set_permissions(&live, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(
+        read(data.path(), SESSION),
+        "a session the user saved meanwhile"
+    );
+    assert_eq!(read(&set_aside(data.path(), 102), SESSION), "fresh session");
+    assert_eq!(read(data.path(), "onboarding.json"), "fresh onboarding");
+    assert!(!data.path().join("sync-state.nns").exists());
+    assert!(!data.path().join(JOURNAL_FILE).exists());
 }
 
 #[test]

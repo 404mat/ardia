@@ -717,6 +717,7 @@ pub fn hosted_coordinator(
             data_dir: Some(config.data_dir.clone()),
             scratch: config.scratch,
             favicon_dir: Some(config.data_dir.join("Favicons")),
+            documents_dir: Some(owner_writes.io_dir.clone()),
             delays_new_tab_pages: true,
             reads_config_at_launch: true,
             force_release_notes: config.force_release_notes,
@@ -733,6 +734,7 @@ pub fn hosted_coordinator(
             let store = coordinator.store().clone();
             crate::telemetry::start(
                 &config.data_dir,
+                &owner_writes.io_dir,
                 config.scratch,
                 owner_writes.has_saved_session,
             );
@@ -777,6 +779,7 @@ fn run_standalone(
     let (store, onboarding, owner_writes) = open_store(&config)?;
     crate::telemetry::start(
         &config.data_dir,
+        &owner_writes.io_dir,
         config.scratch,
         owner_writes.has_saved_session,
     );
@@ -793,6 +796,7 @@ fn run_standalone(
             data_dir: Some(config.data_dir.clone()),
             scratch: config.scratch,
             favicon_dir: Some(config.data_dir.join("Favicons")),
+            documents_dir: Some(owner_writes.io_dir.clone()),
             delays_new_tab_pages: true,
             reads_config_at_launch: true,
             force_release_notes: config.force_release_notes,

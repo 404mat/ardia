@@ -152,6 +152,29 @@ mod at {
         }
     }
 
+    #[cfg(test)]
+    thread_local! {
+        static NO_EXCLUSIVE_RENAME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    #[cfg(test)]
+    fn exclusive_rename_off() -> bool {
+        NO_EXCLUSIVE_RENAME.with(std::cell::Cell::get)
+    }
+
+    #[cfg(not(test))]
+    fn exclusive_rename_off() -> bool {
+        false
+    }
+
+    #[cfg(test)]
+    pub fn without_exclusive_rename<T>(run: impl FnOnce() -> T) -> T {
+        NO_EXCLUSIVE_RENAME.with(|off| off.set(true));
+        let ran = run();
+        NO_EXCLUSIVE_RENAME.with(|off| off.set(false));
+        ran
+    }
+
     impl Dir {
         fn open_with(path: &Path, extra: libc::c_int) -> std::io::Result<Dir> {
             let path = CString::new(path.as_os_str().as_encoded_bytes())
@@ -379,35 +402,17 @@ mod at {
         }
 
         pub fn rename_new(&self, from: &str, to_dir: &Dir, to: &str) -> std::io::Result<()> {
-            match self.exclusive_rename(from, to_dir, to) {
+            let tried = if exclusive_rename_off() {
+                Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
+            } else {
+                self.exclusive_rename(from, to_dir, to)
+            };
+            match tried {
                 Err(problem) if Self::exclusive_rename_unsupported(&problem) => {
                     self.link(from, to_dir, to)?;
                     self.remove_file(from)
                 }
                 other => other,
-            }
-        }
-
-        fn remove_if_there(&self, name: &str) -> std::io::Result<()> {
-            match self.remove_file(name) {
-                Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => Ok(()),
-                other => other,
-            }
-        }
-
-        pub fn moves_without_replacing(&self) -> std::io::Result<bool> {
-            const PROBE: &str = ".no-replace-probe";
-            const PROBED: &str = ".no-replace-probe-moved";
-            self.remove_if_there(PROBE)?;
-            self.remove_if_there(PROBED)?;
-            drop(self.create(PROBE)?);
-            let moved = self.exclusive_rename(PROBE, self, PROBED);
-            self.remove_if_there(PROBE)?;
-            self.remove_if_there(PROBED)?;
-            match moved {
-                Ok(()) => Ok(true),
-                Err(problem) if Self::exclusive_rename_unsupported(&problem) => Ok(false),
-                Err(problem) => Err(problem),
             }
         }
 
@@ -475,8 +480,8 @@ mod imp {
     pub const JOURNAL_WRITTEN: usize = 0;
     pub const JOURNAL_CLEARED: usize = usize::MAX;
     pub const ROLLBACK_TAKING: usize = usize::MAX - 1;
-    pub const NO_REPLACE_PROBED: usize = usize::MAX - 2;
-    pub const HELD_SUFFIX: &str = ".rolled-back";
+    pub const HOLDING_PREFIX: &str = ".holding-";
+    const RETIRED_INFIX: &str = ".retired-";
     pub const STAMPED_SESSION: &str = "session.json.stamped";
 
     #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -638,39 +643,111 @@ mod imp {
         }
     }
 
-    fn staged_by_import(_: &Dir, name: &str) -> bool {
+    fn staged_by_import(name: &str) -> bool {
         importable(name) || name == SESSION || name == STAMPED_SESSION
+    }
+
+    fn fresh_name(prefix: &str) -> String {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|since| since.as_nanos())
+            .unwrap_or(0);
+        format!(
+            "{prefix}{}-{nanos}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        )
+    }
+
+    fn private_holding(staging: &Dir) -> std::io::Result<(String, Dir)> {
+        let name = fresh_name(HOLDING_PREFIX);
+        staging.mkdir(&name)?;
+        let holding = staging.child(&name)?;
+        Ok((name, holding))
+    }
+
+    fn retire_dir(parent: &Dir, name: &str, opened: &Dir) -> std::io::Result<()> {
+        let identity = opened.identity()?;
+        let retired = fresh_name(&format!("{name}{RETIRED_INFIX}"));
+        match parent.rename(name, parent, &retired) {
+            Err(problem) if not_found(&problem) => return Ok(()),
+            other => other?,
+        }
+        if parent.identity_of(&retired)? == Some(identity) && parent.remove_dir(&retired).is_ok() {
+            return Ok(());
+        }
+        parent.rename_new(&retired, parent, name)
+    }
+
+    fn imported_copy(dir: &Dir, name: &str, journal: &Journal) -> bool {
+        dir.kind(name).ok().flatten() == Some(Kind::File)
+            && journal
+                .digests
+                .get(name)
+                .is_some_and(|digest| digest_of(dir, name).is_ok_and(|found| &found == digest))
     }
 
     fn clear_staging(
         data: &Dir,
         staging_name: &str,
         staging: &Dir,
-        ours: impl Fn(&Dir, &str) -> bool,
+        candidate: impl Fn(&str) -> bool,
+        verified: impl Fn(&Dir, &str) -> bool,
     ) -> Result<(), String> {
-        let identity = staging
-            .identity()
-            .map_err(|problem| format!("looking at {staging_name}: {problem}"))?;
+        let failed =
+            |what: &str, problem: std::io::Error| format!("{what} in {staging_name}: {problem}");
         let mut left = false;
+        let mut holding: Option<(String, Dir)> = None;
+        let mut holding_kept = false;
         for name in staging
             .names()
-            .map_err(|problem| format!("listing {staging_name}: {problem}"))?
+            .map_err(|problem| failed("listing", problem))?
         {
-            if staging.kind(&name).ok().flatten() == Some(Kind::File) && ours(staging, &name) {
-                quietly(staging.remove_file(&name))
-                    .map_err(|problem| format!("removing {staging_name}/{name}: {problem}"))?;
+            if !candidate(&name) || staging.kind(&name).ok().flatten() != Some(Kind::File) {
+                left = true;
+                continue;
+            }
+            if holding.is_none() {
+                holding = Some(
+                    private_holding(staging)
+                        .map_err(|problem| failed("making a holding folder", problem))?,
+                );
+            }
+            let Some((_, private)) = &holding else {
+                continue;
+            };
+            match staging.rename_new(&name, private, &name) {
+                Err(problem) if not_found(&problem) => continue,
+                Err(problem) => {
+                    return Err(failed(&format!("moving {name} aside to check it"), problem));
+                }
+                Ok(()) => {}
+            }
+            if verified(private, &name) {
+                private
+                    .remove_file(&name)
+                    .map_err(|problem| failed(&format!("removing {name}"), problem))?;
             } else {
                 left = true;
+                if private.rename_new(&name, staging, &name).is_err() {
+                    holding_kept = true;
+                }
+            }
+        }
+        if let Some((private_name, private)) = &holding {
+            if holding_kept {
+                left = true;
+            } else {
+                retire_dir(staging, private_name, private)
+                    .map_err(|problem| failed("removing the holding folder", problem))?;
             }
         }
         staging
             .sync()
-            .map_err(|problem| format!("syncing {staging_name}: {problem}"))?;
-        let current = data
-            .identity_of(staging_name)
-            .map_err(|problem| format!("looking at {staging_name}: {problem}"))?;
-        if !left && current == Some(identity) {
-            quietly(data.remove_dir(staging_name))
+            .map_err(|problem| failed("syncing", problem))?;
+        if !left {
+            retire_dir(data, staging_name, staging)
                 .map_err(|problem| format!("removing {staging_name}: {problem}"))?;
         }
         Ok(())
@@ -684,12 +761,13 @@ mod imp {
         let Some(staging) = staging else {
             return Ok(());
         };
-        clear_staging(data, &journal.staging, staging, |dir, name| {
-            journal
-                .digests
-                .get(name)
-                .is_some_and(|digest| digest_of(dir, name).is_ok_and(|found| &found == digest))
-        })
+        clear_staging(
+            data,
+            &journal.staging,
+            staging,
+            |name| journal.targets.iter().any(|target| target == name),
+            |dir, name| imported_copy(dir, name, journal),
+        )
     }
 
     fn settle_interrupted(
@@ -699,7 +777,7 @@ mod imp {
         staging: Option<&Dir>,
     ) -> Result<Vec<String>, String> {
         let looked = |what: &str, problem: std::io::Error| format!("{what}: {problem}");
-        let mut restored = Vec::new();
+        let mut settled = Vec::new();
         if let Some(aside) = aside {
             for name in &journal.in_the_way {
                 let kept = aside
@@ -709,43 +787,69 @@ mod imp {
                     .identity_of(name)
                     .map_err(|problem| looked(&format!("looking for {name}"), problem))?;
                 if kept.is_some() && kept == here {
-                    restored.push(name.clone());
+                    settled.push(name.clone());
                 }
             }
         }
-        if let Some(staging) = staging {
-            for name in &journal.targets {
-                let held = format!("{name}{HELD_SUFFIX}");
-                let Some(held_identity) = staging
-                    .identity_of(&held)
-                    .map_err(|problem| looked(&format!("looking for {held}"), problem))?
-                else {
-                    continue;
-                };
-                let here = data
-                    .identity_of(name)
-                    .map_err(|problem| looked(&format!("looking for {name}"), problem))?;
-                if here == Some(held_identity) {
+        let Some(staging) = staging else {
+            return Ok(settled);
+        };
+        for entry in staging
+            .names()
+            .map_err(|problem| looked(&format!("listing {}", journal.staging), problem))?
+        {
+            if !entry.starts_with(HOLDING_PREFIX)
+                || staging.kind(&entry).ok().flatten() != Some(Kind::Dir)
+            {
+                continue;
+            }
+            let held = staging
+                .child(&entry)
+                .map_err(|problem| looked(&format!("opening {entry}"), problem))?;
+            let mut kept = false;
+            for name in held
+                .names()
+                .map_err(|problem| looked(&format!("listing {entry}"), problem))?
+            {
+                if !journal.targets.contains(&name) {
+                    kept = true;
                     continue;
                 }
-                let imported = staging.kind(&held).ok().flatten() == Some(Kind::File)
-                    && digest_of(staging, &held)
-                        .is_ok_and(|digest| digest == journal.digests[name]);
-                if imported {
-                    staging
-                        .remove_file(&held)
-                        .map_err(|problem| looked(&format!("dropping {held}"), problem))?;
+                let held_identity = held
+                    .identity_of(&name)
+                    .map_err(|problem| looked(&format!("looking for {entry}/{name}"), problem))?;
+                let here = data
+                    .identity_of(&name)
+                    .map_err(|problem| looked(&format!("looking for {name}"), problem))?;
+                let imported = imported_copy(&held, &name, journal);
+                if here.is_some() && here == held_identity {
+                    if imported {
+                        held.remove_file(&name).map_err(|problem| {
+                            looked(&format!("dropping {entry}/{name}"), problem)
+                        })?;
+                    } else {
+                        kept = true;
+                        settled.push(name);
+                    }
+                } else if imported {
+                    held.remove_file(&name)
+                        .map_err(|problem| looked(&format!("dropping {entry}/{name}"), problem))?;
                 } else {
-                    staging.rename_new(&held, data, name).map_err(|problem| {
+                    held.rename_new(&name, data, &name).map_err(|problem| {
                         format!(
-                            "{name} changed while an earlier rollback took it out and can't go back ({problem}); it is kept in {}/{held}",
+                            "{name} changed while an earlier rollback took it out and can't go back ({problem}); it is kept in {}/{entry}/{name}",
                             journal.staging
                         )
                     })?;
+                    settled.push(name);
                 }
             }
+            if !kept {
+                retire_dir(staging, &entry, &held)
+                    .map_err(|problem| looked(&format!("removing {entry}"), problem))?;
+            }
         }
-        Ok(restored)
+        Ok(settled)
     }
 
     pub fn roll_back(
@@ -760,11 +864,11 @@ mod imp {
             _ => None,
         };
         let mut staging = staging;
-        let restored = settle_interrupted(data, journal, aside.as_ref(), staging.as_ref())?;
+        let settled = settle_interrupted(data, journal, aside.as_ref(), staging.as_ref())?;
         let mut kept_names = Vec::new();
         if let Some(aside) = &aside {
             for name in &journal.in_the_way {
-                if !restored.contains(name)
+                if !settled.contains(name)
                     && aside
                         .kind(name)
                         .map_err(|problem| format!("looking for {name} set aside: {problem}"))?
@@ -776,6 +880,9 @@ mod imp {
         }
         let mut ours = Vec::new();
         for name in &journal.targets {
+            if settled.contains(name) {
+                continue;
+            }
             let existed = journal.in_the_way.contains(name);
             if existed && !kept_names.contains(name) {
                 continue;
@@ -786,10 +893,7 @@ mod imp {
             if here.is_none() {
                 continue;
             }
-            let imported = here == Some(Kind::File)
-                && digest_of(data, name).map_err(|problem| format!("reading {name}: {problem}"))?
-                    == journal.digests[name];
-            if imported {
+            if imported_copy(data, name, journal) {
                 ours.push(name.clone());
             } else if existed {
                 return Err(format!(
@@ -807,6 +911,14 @@ mod imp {
                         journal.staging
                     )
                 })?;
+        }
+        let mut holding: Option<(String, Dir)> = None;
+        if !ours.is_empty()
+            && let Some(staging) = &staging
+        {
+            holding = Some(private_holding(staging).map_err(|problem| {
+                format!("making a holding folder in {}: {problem}", journal.staging)
+            })?);
         }
         let mut problems = Vec::new();
         let mut step = |what: String, done: std::io::Result<()>| {
@@ -826,26 +938,22 @@ mod imp {
         );
         let mut held_back = Vec::new();
         for name in &journal.targets {
-            if let Some(holding) = &staging
+            if let Some((holding_name, private)) = &holding
                 && ours.contains(name)
             {
                 step(
                     format!("checking before taking {name} out"),
                     hook(ROLLBACK_TAKING),
                 );
-                let held = format!("{name}{HELD_SUFFIX}");
-                match data.rename_new(name, holding, &held) {
+                match data.rename_new(name, private, name) {
                     Err(problem) if not_found(&problem) => {}
                     Err(problem) => step(format!("taking {name} back out"), Err(problem)),
                     Ok(()) => {
-                        let still_ours = holding.kind(&held).ok().flatten() == Some(Kind::File)
-                            && digest_of(holding, &held)
-                                .is_ok_and(|digest| digest == journal.digests[name]);
-                        if still_ours {
-                            step(format!("dropping {held}"), holding.remove_file(&held));
-                        } else if let Err(problem) = holding.rename_new(&held, data, name) {
+                        if imported_copy(private, name, journal) {
+                            step(format!("dropping {name}"), private.remove_file(name));
+                        } else if let Err(problem) = private.rename_new(name, data, name) {
                             held_back.push(format!(
-                                "{name} changed while rollback took it out and can't go back ({problem}); it is kept in {}/{held}",
+                                "{name} changed while rollback took it out and can't go back ({problem}); it is kept in {}/{holding_name}/{name}",
                                 journal.staging
                             ));
                         }
@@ -861,10 +969,19 @@ mod imp {
                 );
             }
         }
+        if let (Some((holding_name, private)), Some(staging)) = (&holding, &staging)
+            && held_back.is_empty()
+        {
+            step(
+                format!("removing {holding_name}"),
+                retire_dir(staging, holding_name, private),
+            );
+        }
         if let Some(aside) = &aside {
             step("syncing the folder set aside".into(), aside.sync());
         }
-        if restored.is_empty() {
+        let aside_kept = settled.iter().any(|name| journal.in_the_way.contains(name));
+        if !aside_kept {
             if let (Some(backups), Some(aside_name)) = (&backups, journal.aside.as_deref()) {
                 step(
                     format!("removing {aside_name}"),
@@ -980,19 +1097,6 @@ mod imp {
         copy.sync_all()
     }
 
-    fn clear_stale_staging(data: &Dir) -> std::io::Result<()> {
-        for name in data.names()? {
-            if name.starts_with(STAGING_PREFIX)
-                && data.kind(&name)? == Some(Kind::Dir)
-                && let Some(stale) = present(data, &name).map_err(std::io::Error::other)?
-            {
-                clear_staging(data, &name, &stale, staged_by_import)
-                    .map_err(std::io::Error::other)?;
-            }
-        }
-        Ok(())
-    }
-
     fn stamped_session(staging: &Dir) -> std::io::Result<()> {
         let mut bytes = Vec::new();
         staging
@@ -1048,14 +1152,14 @@ mod imp {
             let aside = backups.child(aside_name)?;
             for name in &journal.in_the_way {
                 next(&mut moves)?;
-                data.rename(name, &aside, name)?;
+                data.rename_new(name, &aside, name)?;
             }
             aside.sync()?;
             backups.sync()?;
         }
         for name in &journal.targets {
             next(&mut moves)?;
-            staging.rename(name, data, name)?;
+            staging.rename_new(name, data, name)?;
         }
         data.sync()?;
         let marker = serde_json::json!({
@@ -1157,12 +1261,10 @@ mod imp {
         }
         let names = listing(&source).map_err(untouched)?;
         let staging_name = format!("{STAGING_PREFIX}{stamp}");
-        let staging = (|| {
-            clear_stale_staging(data)?;
-            data.mkdir(&staging_name)?;
-            data.child(&staging_name)
-        })()
-        .map_err(untouched)?;
+        let staging = data
+            .mkdir(&staging_name)
+            .and_then(|()| data.child(&staging_name))
+            .map_err(untouched)?;
         let staged = (|| {
             let mut budget = MAX_TOTAL;
             for name in &names {
@@ -1181,7 +1283,7 @@ mod imp {
         let digests = match staged {
             Ok(digests) => digests,
             Err(problem) => {
-                let _ = clear_staging(data, &staging_name, &staging, staged_by_import);
+                let _ = clear_staging(data, &staging_name, &staging, staged_by_import, |_, _| true);
                 return Err(Failure::Untouched(problem));
             }
         };
@@ -1190,23 +1292,9 @@ mod imp {
             .map(|name| target_name(name).to_owned())
             .collect();
         let mut in_the_way = Vec::new();
-        let mut folder_in_the_way = None;
         for name in &targets {
-            match data.kind(name).map_err(untouched)? {
-                None => continue,
-                Some(Kind::Dir) => folder_in_the_way = Some(name.clone()),
-                Some(_) => {}
-            }
-            in_the_way.push(name.clone());
-        }
-        if let Some(folder) = folder_in_the_way {
-            let can_put_back = staging.moves_without_replacing().map_err(untouched)?
-                && hook(NO_REPLACE_PROBED).is_ok();
-            if !can_put_back {
-                let _ = clear_staging(data, &staging_name, &staging, staged_by_import);
-                return Err(Failure::Untouched(invalid(format!(
-                    "{folder} here is a folder, and this filesystem can't move a folder back without risking replacing what is at its name, so nothing moves"
-                ))));
+            if data.kind(name).map_err(untouched)?.is_some() {
+                in_the_way.push(name.clone());
             }
         }
         let backups_made = !in_the_way.is_empty()
@@ -1238,7 +1326,7 @@ mod imp {
             data.sync()
         })();
         if let Err(problem) = journaled {
-            let _ = clear_staging(data, &staging_name, &staging, staged_by_import);
+            let _ = clear_staging(data, &staging_name, &staging, staged_by_import, |_, _| true);
             let cleared = hook(JOURNAL_CLEARED)
                 .and_then(|()| quietly(data.remove_file(JOURNAL_FILE)))
                 .and_then(|()| data.sync());
