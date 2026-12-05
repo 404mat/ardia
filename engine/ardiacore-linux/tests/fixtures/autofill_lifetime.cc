@@ -39,12 +39,13 @@ const char kSlotKey[] = "prompt";
 std::vector<base::Value> events;
 void PageEvent(content::WebContents*, const char*, base::Value payload) { events.push_back(std::move(payload)); }
 ARDIA_PROMPT_METHODS
-struct Record { int accepted = 0; int declined = 0; int closed = 0; };
+struct Record { bool allow_submission = false; int accepted = 0; int declined = 0; int closed = 0; };
 class FormPrompt : public Prompt {
  public:
   FormPrompt(content::WebContents* contents, Record& record) : Prompt(contents), record_(record) {}
   base::DictValue Describe() const override { return base::DictValue().Set("title", "Synthetic address"); }
  protected:
+  bool AllowsSubmissionContinuation() const { return record_.allow_submission; }
   void Accept() override { ++record_.accepted; }
   void Decline() override { ++record_.declined; }
   void Closed(ClosedBy, AutofillAnswer) override { ++record_.closed; }
@@ -97,6 +98,65 @@ int main() {
   events.clear();
   base::RunTasks();
   assert(events.empty() && navigated.closed == 1);
+  for (int rejected = 0; rejected < 14; ++rejected) {
+    contents.frame.origin_url = GURL("https://forms.test");
+    Record submission;
+    submission.allow_submission = rejected != 10;
+    form = new FormPrompt(&contents, submission);
+    form->Show();
+    base::RunTasks();
+    const int previous_id = form->prompt_id();
+    content::RenderFrameHost::initiator = &contents.frame;
+    content::NavigationHandle next;
+    next.id = 20 + rejected;
+    if (rejected == 1) next.form = false;
+    if (rejected == 2) next.renderer = false;
+    if (rejected == 3) next.token = 99;
+    if (rejected == 4) next.process = 99;
+    if (rejected == 5) next.target = GURL("https://other.test/saved");
+    if (rejected == 6) next.error = true;
+    if (rejected == 7) next.token.reset();
+    contents.Notify([&](auto* observer) { observer->ReadyToCommitNavigation(&next); });
+    if (rejected == 8) next.id += 100;
+    if (rejected == 9) next.previous = 99;
+    if (rejected == 11) next.error = true;
+    if (rejected == 12) contents.frame.origin_url = GURL("https://other.test");
+    if (rejected == 13) form->Hide();
+    contents.frame.NewDocument();
+    assert(!answer(previous_id).empty());
+    next.committed = true;
+    contents.Notify([&](auto* observer) { observer->DidFinishNavigation(&next); });
+    assert(!answer(previous_id).empty());
+    if (rejected == 0) {
+      const int transferred_id = form->prompt_id();
+      assert(transferred_id != previous_id && form->Current());
+      assert(answer(transferred_id).empty());
+      assert(submission.accepted == 1 && submission.closed == 1);
+    } else {
+      assert(submission.accepted == 0 && submission.closed == 1);
+    }
+    base::RunTasks();
+  }
+  contents.frame.origin_url = GURL("https://forms.test");
+  Record second_submission;
+  second_submission.allow_submission = true;
+  form = new FormPrompt(&contents, second_submission);
+  form->Show();
+  content::RenderFrameHost::initiator = &contents.frame;
+  content::NavigationHandle repeat;
+  form->ReadyToCommitNavigation(&repeat);
+  contents.frame.NewDocument();
+  repeat.committed = true;
+  form->DidFinishNavigation(&repeat);
+  assert(form->Current());
+  repeat.id += 1;
+  repeat.committed = false;
+  form->ReadyToCommitNavigation(&repeat);
+  contents.frame.NewDocument();
+  repeat.committed = true;
+  form->DidFinishNavigation(&repeat);
+  assert(second_submission.closed == 1 && second_submission.accepted == 0);
+  base::RunTasks();
   Record hidden;
   form = new FormPrompt(&contents, hidden);
   form->Show();
