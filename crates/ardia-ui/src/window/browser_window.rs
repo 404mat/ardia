@@ -4419,8 +4419,11 @@ impl BrowserWindowView {
             || crate::sidebar::search_tabs::is_open(self.window_id.as_str())
             || crate::sidebar::icon_picker::is_open(self.window_id.as_str())
             || crate::sidebar::tile_letters::open_tab(self.window_id.as_str()).is_some();
-        let overlay_occludes =
-            catcher_occludes || command_bar_open || plugin_popover_open || modal_occludes;
+        let overlay_occludes = catcher_occludes
+            || command_bar_open
+            || plugin_popover_open
+            || modal_occludes
+            || matches!(popover, Some(Popover::Downloads));
         let sidebar_address_visible =
             layout.sidebar_shows_address() && (layout.sidebar.is_some() || layout.peek.is_some());
         let toolbar_address_visible = !layout.sidebar_shows_address() && layout.toolbar > 0.0;

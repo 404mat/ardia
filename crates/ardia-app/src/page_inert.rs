@@ -6,13 +6,13 @@ use ardia_state::WindowId;
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetWindow, HC_ACTION, HHOOK, MOUSEHOOKSTRUCT,
+    CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetWindow, HC_ACTION, HHOOK, MOUSEHOOKSTRUCTEX,
     SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
     WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_NCLBUTTONDBLCLK,
     WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMBUTTONDBLCLK, WM_NCMBUTTONDOWN, WM_NCMBUTTONUP,
     WM_NCRBUTTONDBLCLK, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_NCXBUTTONDBLCLK, WM_NCXBUTTONDOWN,
     WM_NCXBUTTONUP, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDBLCLK,
-    WM_XBUTTONDOWN, WM_XBUTTONUP,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON2,
 };
 
 use crate::coordinator::AppCoordinator;
@@ -28,10 +28,19 @@ pub enum Button {
     Left,
     Right,
     Middle,
-    Extra,
+    Back,
+    Forward,
 }
 
-pub fn press_of(message: u32) -> Option<(Press, Button)> {
+fn extra_button(mouse_data: u32) -> Button {
+    if (mouse_data >> 16) as u16 == XBUTTON2 {
+        Button::Forward
+    } else {
+        Button::Back
+    }
+}
+
+pub fn press_of(message: u32, mouse_data: u32) -> Option<(Press, Button)> {
     Some(match message {
         WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
             (Press::Down, Button::Left)
@@ -43,12 +52,12 @@ pub fn press_of(message: u32) -> Option<(Press, Button)> {
             (Press::Down, Button::Middle)
         }
         WM_XBUTTONDOWN | WM_XBUTTONDBLCLK | WM_NCXBUTTONDOWN | WM_NCXBUTTONDBLCLK => {
-            (Press::Down, Button::Extra)
+            (Press::Down, extra_button(mouse_data))
         }
         WM_LBUTTONUP | WM_NCLBUTTONUP => (Press::Up, Button::Left),
         WM_RBUTTONUP | WM_NCRBUTTONUP => (Press::Up, Button::Right),
         WM_MBUTTONUP | WM_NCMBUTTONUP => (Press::Up, Button::Middle),
-        WM_XBUTTONUP | WM_NCXBUTTONUP => (Press::Up, Button::Extra),
+        WM_XBUTTONUP | WM_NCXBUTTONUP => (Press::Up, extra_button(mouse_data)),
         _ => return None,
     })
 }
@@ -147,15 +156,21 @@ fn page_owner(target: HWND) -> Option<isize> {
     (owner != 0).then_some(owner)
 }
 
-pub fn swallows(target: HWND, message: u32) -> Option<(Press, isize)> {
-    let (press, button) = press_of(message)?;
+pub fn swallows(target: HWND, message: u32, mouse_data: u32) -> Option<(Press, isize)> {
+    let (press, button) = press_of(message, mouse_data)?;
     let owner = page_owner(target);
     INERT.with_borrow_mut(|state| match press {
         Press::Down => {
-            let owner = owner?;
-            let (window, _) = state.owner(owner)?;
-            state.swallowed.insert((owner, button), window);
-            Some((press, owner))
+            state
+                .swallowed
+                .retain(|(_, held_button), _| *held_button != button);
+            let held =
+                owner.and_then(|owner| state.owner(owner).map(|(window, _)| (owner, window)));
+            if let Some((owner, window)) = &held {
+                state.swallowed.insert((*owner, button), window.clone());
+            }
+            state.sync_hook();
+            held.map(|(owner, _)| (press, owner))
         }
         Press::Up => {
             let mut matched = None;
@@ -186,8 +201,8 @@ fn pressed_in(owner: isize) {
 
 unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && lparam != 0 {
-        let info = unsafe { &*(lparam as *const MOUSEHOOKSTRUCT) };
-        if let Some((press, owner)) = swallows(info.hwnd, wparam as u32) {
+        let info = unsafe { &*(lparam as *const MOUSEHOOKSTRUCTEX) };
+        if let Some((press, owner)) = swallows(info.Base.hwnd, wparam as u32, info.mouseData) {
             if press == Press::Down {
                 pressed_in(owner);
             }
@@ -204,8 +219,8 @@ mod tests {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GWLP_HWNDPARENT, SetWindowLongPtrW, WM_MOUSEMOVE,
-        WM_MOUSEWHEEL, WS_OVERLAPPEDWINDOW, WS_POPUP,
+        CreateWindowExW, DestroyWindow, GWLP_HWNDPARENT, MOUSEHOOKSTRUCT, SetWindowLongPtrW,
+        WM_MOUSEMOVE, WM_MOUSEWHEEL, WS_OVERLAPPEDWINDOW, WS_POPUP, XBUTTON1,
     };
 
     fn wide(text: &str) -> Vec<u16> {
@@ -232,19 +247,34 @@ mod tests {
     }
 
     fn pressed(target: HWND, message: u32) -> LRESULT {
-        let info = MOUSEHOOKSTRUCT {
-            pt: POINT { x: 20, y: 20 },
-            hwnd: target,
-            wHitTestCode: 1,
-            dwExtraInfo: 0,
+        pressed_with(target, message, 0)
+    }
+
+    fn pressed_with(target: HWND, message: u32, mouse_data: u32) -> LRESULT {
+        let info = MOUSEHOOKSTRUCTEX {
+            Base: MOUSEHOOKSTRUCT {
+                pt: POINT { x: 20, y: 20 },
+                hwnd: target,
+                wHitTestCode: 1,
+                dwExtraInfo: 0,
+            },
+            mouseData: mouse_data,
         };
         unsafe {
             mouse_hook(
                 HC_ACTION as i32,
                 message as WPARAM,
-                &info as *const MOUSEHOOKSTRUCT as LPARAM,
+                &info as *const MOUSEHOOKSTRUCTEX as LPARAM,
             )
         }
+    }
+
+    fn back() -> u32 {
+        u32::from(XBUTTON1) << 16
+    }
+
+    fn forward() -> u32 {
+        u32::from(XBUTTON2) << 16
     }
 
     fn coordinator(launch: &str) -> (Arc<AppCoordinator>, WindowId) {
@@ -271,19 +301,45 @@ mod tests {
 
     #[test]
     fn button_presses_are_held_and_moves_and_wheels_pass() {
-        assert_eq!(press_of(WM_LBUTTONDOWN), Some((Press::Down, Button::Left)));
         assert_eq!(
-            press_of(WM_RBUTTONDBLCLK),
+            press_of(WM_LBUTTONDOWN, 0),
+            Some((Press::Down, Button::Left))
+        );
+        assert_eq!(
+            press_of(WM_RBUTTONDBLCLK, 0),
             Some((Press::Down, Button::Right))
         );
         assert_eq!(
-            press_of(WM_NCLBUTTONDOWN),
+            press_of(WM_NCLBUTTONDOWN, 0),
             Some((Press::Down, Button::Left))
         );
-        assert_eq!(press_of(WM_LBUTTONUP), Some((Press::Up, Button::Left)));
-        assert_eq!(press_of(WM_NCXBUTTONUP), Some((Press::Up, Button::Extra)));
-        assert_eq!(press_of(WM_MOUSEMOVE), None);
-        assert_eq!(press_of(WM_MOUSEWHEEL), None);
+        assert_eq!(press_of(WM_LBUTTONUP, 0), Some((Press::Up, Button::Left)));
+        assert_eq!(press_of(WM_MOUSEMOVE, 0), None);
+        assert_eq!(press_of(WM_MOUSEWHEEL, 0), None);
+    }
+
+    #[test]
+    fn back_and_forward_are_told_apart_in_and_out_of_the_client_area() {
+        assert_eq!(
+            press_of(WM_XBUTTONDOWN, back()),
+            Some((Press::Down, Button::Back))
+        );
+        assert_eq!(
+            press_of(WM_XBUTTONDOWN, forward()),
+            Some((Press::Down, Button::Forward))
+        );
+        assert_eq!(
+            press_of(WM_NCXBUTTONDOWN, forward()),
+            Some((Press::Down, Button::Forward))
+        );
+        assert_eq!(
+            press_of(WM_XBUTTONUP, back()),
+            Some((Press::Up, Button::Back))
+        );
+        assert_eq!(
+            press_of(WM_NCXBUTTONUP, forward()),
+            Some((Press::Up, Button::Forward))
+        );
     }
 
     fn owned_page() -> (HWND, HWND) {
@@ -321,7 +377,7 @@ mod tests {
         );
         assert!(hooked(), "an open overlay installs the hook");
         assert_eq!(
-            swallows(app, WM_LBUTTONDOWN),
+            swallows(app, WM_LBUTTONDOWN, 0),
             None,
             "the app window is never held"
         );
@@ -390,6 +446,76 @@ mod tests {
         assert!(!hooked());
         assert_eq!(pressed(page, WM_LBUTTONDOWN), 0);
         assert_eq!(pressed(page, WM_LBUTTONUP), 0);
+        close(app, page);
+    }
+
+    #[test]
+    fn back_and_forward_each_keep_their_own_held_press() {
+        let (app, page) = owned_page();
+        let (coordinator, window_id) = coordinator("page-inert-extra");
+        hold(
+            Arc::downgrade(&coordinator),
+            window_id.clone(),
+            app as isize,
+        );
+        assert_eq!(pressed_with(page, WM_XBUTTONDOWN, back()), 1);
+        release(&window_id);
+        assert_eq!(
+            pressed_with(page, WM_XBUTTONDOWN, forward()),
+            0,
+            "Forward pressed after the overlay closed reaches the page"
+        );
+        assert_eq!(
+            pressed_with(page, WM_XBUTTONUP, forward()),
+            0,
+            "and so does its release"
+        );
+        assert_eq!(
+            pressed_with(page, WM_XBUTTONUP, back()),
+            1,
+            "while the held Back press still keeps its release"
+        );
+        assert!(!hooked());
+        close(app, page);
+    }
+
+    #[test]
+    fn a_fresh_press_drops_a_held_press_whose_release_went_to_another_app() {
+        let (app, page) = owned_page();
+        let (coordinator, window_id) = coordinator("page-inert-lost-release");
+        hold(
+            Arc::downgrade(&coordinator),
+            window_id.clone(),
+            app as isize,
+        );
+        assert_eq!(pressed(page, WM_LBUTTONDOWN), 1);
+        release(&window_id);
+        assert_eq!(
+            pressed(page, WM_LBUTTONDOWN),
+            0,
+            "the next press reaches the page"
+        );
+        assert!(!hooked(), "and nothing is left held");
+        assert_eq!(
+            pressed(page, WM_LBUTTONUP),
+            0,
+            "so the page gets that press's release"
+        );
+
+        hold(
+            Arc::downgrade(&coordinator),
+            window_id.clone(),
+            app as isize,
+        );
+        assert_eq!(pressed(page, WM_RBUTTONDOWN), 1);
+        release(&window_id);
+        assert_eq!(
+            pressed(app, WM_RBUTTONDOWN),
+            0,
+            "a fresh press over the app"
+        );
+        assert!(!hooked(), "also drops the held one");
+        assert_eq!(pressed(page, WM_RBUTTONUP), 0);
         close(app, page);
     }
 

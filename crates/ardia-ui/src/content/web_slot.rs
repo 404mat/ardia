@@ -847,6 +847,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_press_in_the_page_closes_downloads_without_reaching_the_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use ardia_state::windows::Popover;
+        let browser = slotted_browser(cx);
+        browser.act(
+            cx,
+            ardia_state::Action::SetPopover {
+                window: browser.window.clone(),
+                popover: Some(Popover::Downloads),
+            },
+        );
+        browser.redraw(cx);
+        cx.run_until_parked();
+        assert!(
+            browser.host.page_is_inert(&browser.window),
+            "open Downloads holds presses away from the page"
+        );
+        browser.host.press_page(&browser.window);
+        cx.run_until_parked();
+        browser.redraw(cx);
+        cx.run_until_parked();
+        assert_eq!(
+            browser
+                .state()
+                .window(browser.window.as_str())
+                .and_then(|window| window.chrome.popover.clone()),
+            None,
+            "a press in the page closes Downloads"
+        );
+        assert!(
+            !browser.host.page_is_inert(&browser.window),
+            "the page takes presses again once Downloads is gone"
+        );
+    }
+
+    #[gpui::test]
     fn a_modal_sheet_covers_the_whole_page_so_the_page_cannot_be_pressed(
         cx: &mut gpui::TestAppContext,
     ) {
