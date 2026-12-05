@@ -552,6 +552,17 @@ mod platform {
 
     static WORKSPACE_ICON_LOCK: Mutex<()> = Mutex::new(());
 
+    pub fn probe(bundle: &std::path::Path) -> IconProbe {
+        crate::bundle_icon::probe_icon(bundle, |icns| {
+            autoreleasepool(|_| {
+                let data = NSData::with_bytes(icns);
+                let reps: Option<Retained<NSArray<AnyObject>>> =
+                    unsafe { msg_send![class!(NSBitmapImageRep), imageRepsWithData: &*data] };
+                reps.is_some_and(|reps| !reps.is_empty())
+            })
+        })
+    }
+
     impl IconDisk for BundleDisk {
         fn written(&self) -> Vec<(String, String)> {
             autoreleasepool(|_| {
@@ -611,11 +622,14 @@ mod platform {
         }
 
         fn fingerprint(&self) -> Option<String> {
-            crate::bundle_icon::fingerprint(&self.path)
+            match self.probe() {
+                IconProbe::Valid(digest) => Some(digest),
+                _ => None,
+            }
         }
 
         fn probe(&self) -> IconProbe {
-            crate::bundle_icon::probe_icon(&self.path)
+            probe(&self.path)
         }
 
         fn writable(&self) -> bool {
@@ -1155,7 +1169,7 @@ mod tests {
         for (writer, path) in writers.iter().zip(paths.iter()) {
             assert_eq!(writer.state_now("noir"), "picked");
             assert!(matches!(
-                crate::bundle_icon::probe_icon(path),
+                platform::probe(path),
                 crate::bundle_icon::IconProbe::Valid(_)
             ));
         }
@@ -1175,7 +1189,7 @@ mod tests {
         empty_fork[256 + 28..256 + 30].copy_from_slice(&(-1i16).to_be_bytes());
         std::fs::write(&rsrc, &empty_fork).unwrap();
         assert_eq!(
-            crate::bundle_icon::probe_icon(&damaged),
+            platform::probe(&damaged),
             crate::bundle_icon::IconProbe::Damaged
         );
 
@@ -1184,13 +1198,13 @@ mod tests {
         damaged_writer.sync("default", false);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
         while std::time::Instant::now() < deadline {
-            if crate::bundle_icon::probe_icon(&damaged) == crate::bundle_icon::IconProbe::None {
+            if platform::probe(&damaged) == crate::bundle_icon::IconProbe::None {
                 break;
             }
             std::thread::sleep(std::time::Duration::from_millis(20));
         }
         assert_eq!(
-            crate::bundle_icon::probe_icon(&damaged),
+            platform::probe(&damaged),
             crate::bundle_icon::IconProbe::None
         );
 

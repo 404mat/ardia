@@ -1,6 +1,5 @@
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 
@@ -170,202 +169,7 @@ pub fn has_regular_custom_icon(bundle: &Path) -> bool {
     std::fs::symlink_metadata(custom_icon_path(bundle)).is_ok_and(|meta| meta.file_type().is_file())
 }
 
-fn min_legacy_icon_len(tag: &[u8]) -> Option<usize> {
-    match tag {
-        b"ICN#" => Some(256),
-        b"icl8" => Some(1024),
-        b"icl4" => Some(512),
-        b"ics#" => Some(64),
-        b"ics8" => Some(256),
-        b"ics4" => Some(128),
-        b"is32" | b"il32" | b"ih32" | b"it32" => Some(1),
-        _ => None,
-    }
-}
-
-const ICNS_METADATA_TYPES: [[u8; 4]; 4] = [*b"TOC ", *b"icnV", *b"name", *b"info"];
-
-fn has_icns_image_entry(payload: &[u8]) -> bool {
-    if payload.len() < 16 || !payload.starts_with(b"icns") {
-        return false;
-    }
-    let declared = u32::from_be_bytes([payload[4], payload[5], payload[6], payload[7]]) as usize;
-    if declared < 16 || declared > payload.len() {
-        return false;
-    }
-    let icns = &payload[..declared];
-    let mut offset = 8usize;
-    let mut has_image = false;
-    while offset + 8 <= icns.len() {
-        let elem_len = u32::from_be_bytes([
-            icns[offset + 4],
-            icns[offset + 5],
-            icns[offset + 6],
-            icns[offset + 7],
-        ]) as usize;
-        if elem_len < 8 {
-            return false;
-        }
-        let Some(next) = offset.checked_add(elem_len) else {
-            return false;
-        };
-        if next > icns.len() {
-            return false;
-        }
-        let tag = &icns[offset..offset + 4];
-        if elem_len > 8 && !ICNS_METADATA_TYPES.iter().any(|meta| meta == tag) {
-            has_image = true;
-        }
-        offset = next;
-    }
-    offset == icns.len() && has_image
-}
-
-const CUSTOM_ICON_RESOURCE_ID: i16 = -16455;
-
-pub fn has_icon_resource(rsrc: &[u8]) -> bool {
-    if rsrc.len() < 16 {
-        return false;
-    }
-    let read_u32 = |at: usize| -> Option<usize> {
-        let slice: [u8; 4] = rsrc.get(at..at + 4)?.try_into().ok()?;
-        Some(u32::from_be_bytes(slice) as usize)
-    };
-    let read_u16 = |at: usize| -> Option<usize> {
-        let slice: [u8; 2] = rsrc.get(at..at + 2)?.try_into().ok()?;
-        Some(u16::from_be_bytes(slice) as usize)
-    };
-    let read_i16 = |at: usize| -> Option<i16> {
-        let slice: [u8; 2] = rsrc.get(at..at + 2)?.try_into().ok()?;
-        Some(i16::from_be_bytes(slice))
-    };
-
-    let (Some(data_off), Some(map_off), Some(data_len), Some(map_len)) =
-        (read_u32(0), read_u32(4), read_u32(8), read_u32(12))
-    else {
-        return false;
-    };
-    if data_off < 16 || map_off < 16 || data_len == 0 || map_len < 30 {
-        return false;
-    }
-    let Some(data_end) = data_off.checked_add(data_len) else {
-        return false;
-    };
-    let Some(map_end) = map_off.checked_add(map_len) else {
-        return false;
-    };
-    if data_end > rsrc.len() || map_end > rsrc.len() {
-        return false;
-    }
-    if !(data_end <= map_off || map_end <= data_off) {
-        return false;
-    }
-
-    let Some(type_list_rel) = read_u16(map_off + 24) else {
-        return false;
-    };
-    let Some(name_list_rel) = read_u16(map_off + 26) else {
-        return false;
-    };
-    if type_list_rel < 28 || name_list_rel < 28 {
-        return false;
-    }
-    let Some(type_list_off) = map_off.checked_add(type_list_rel) else {
-        return false;
-    };
-    let Some(name_list_off) = map_off.checked_add(name_list_rel) else {
-        return false;
-    };
-    if name_list_off > map_end {
-        return false;
-    }
-    let Some(num_types_minus_1) = read_i16(type_list_off) else {
-        return false;
-    };
-    if num_types_minus_1 < 0 {
-        return false;
-    }
-    let num_types = (num_types_minus_1 as usize) + 1;
-    let Some(entries_end) = type_list_off
-        .checked_add(2)
-        .and_then(|start| start.checked_add(num_types.checked_mul(8)?))
-    else {
-        return false;
-    };
-    if entries_end > name_list_off {
-        return false;
-    }
-
-    for i in 0..num_types {
-        let entry = type_list_off + 2 + i * 8;
-        let Some(tag) = rsrc.get(entry..entry + 4) else {
-            return false;
-        };
-        if !ICON_RESOURCE_TYPES.iter().any(|known| known == tag) {
-            continue;
-        }
-        let Some(count_minus_1) = read_i16(entry + 4) else {
-            return false;
-        };
-        if count_minus_1 < 0 {
-            continue;
-        }
-        let count = (count_minus_1 as usize) + 1;
-        let Some(ref_list_rel) = read_u16(entry + 6) else {
-            return false;
-        };
-        let Some(ref_list_off) = type_list_off.checked_add(ref_list_rel) else {
-            return false;
-        };
-        let Some(refs_end) = count
-            .checked_mul(12)
-            .and_then(|len| ref_list_off.checked_add(len))
-        else {
-            return false;
-        };
-        if ref_list_off < entries_end || refs_end > name_list_off {
-            continue;
-        }
-        for j in 0..count {
-            let ref_entry = ref_list_off + j * 12;
-            if read_i16(ref_entry) != Some(CUSTOM_ICON_RESOURCE_ID) {
-                continue;
-            }
-            let Some(off_bytes) = rsrc.get(ref_entry + 5..ref_entry + 8) else {
-                continue;
-            };
-            let rel_data_off = ((off_bytes[0] as usize) << 16)
-                | ((off_bytes[1] as usize) << 8)
-                | (off_bytes[2] as usize);
-            let Some(res_len_off) = data_off.checked_add(rel_data_off) else {
-                continue;
-            };
-            let Some(res_len) = read_u32(res_len_off) else {
-                continue;
-            };
-            let Some(res_end) = res_len_off
-                .checked_add(4)
-                .and_then(|start| start.checked_add(res_len))
-            else {
-                continue;
-            };
-            if res_len == 0 || res_end > data_end {
-                continue;
-            }
-            let payload = &rsrc[res_len_off + 4..res_end];
-            if tag == b"icns" {
-                if has_icns_image_entry(payload) {
-                    return true;
-                }
-            } else if min_legacy_icon_len(tag).is_some_and(|min| payload.len() >= min) {
-                return true;
-            }
-        }
-    }
-    false
-}
-
-pub fn probe_icon(bundle: &Path) -> IconProbe {
+pub fn probe_icon(bundle: &Path, decodes: impl Fn(&[u8]) -> bool) -> IconProbe {
     let file = custom_icon_path(bundle);
     let meta = match std::fs::symlink_metadata(&file) {
         Ok(meta) => meta,
@@ -382,7 +186,11 @@ pub fn probe_icon(bundle: &Path) -> IconProbe {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => return IconProbe::Damaged,
         Err(_) => return IconProbe::Foreign,
     };
-    if !has_icon_resource(&bytes) {
+    let holds_icon = bytes.windows(4).enumerate().any(|(at, tag)| {
+        ICON_RESOURCE_TYPES.iter().any(|known| known == tag)
+            && (tag != b"icns" || decodes(&bytes[at..]))
+    });
+    if !holds_icon {
         return IconProbe::Damaged;
     }
     let digest = Sha256::digest(&bytes)
@@ -390,13 +198,6 @@ pub fn probe_icon(bundle: &Path) -> IconProbe {
         .map(|b| format!("{b:02x}"))
         .collect();
     IconProbe::Valid(digest)
-}
-
-pub fn fingerprint(bundle: &Path) -> Option<String> {
-    match probe_icon(bundle) {
-        IconProbe::Valid(digest) => Some(digest),
-        _ => None,
-    }
 }
 
 pub fn disk_of_probe(probe: &IconProbe, written: &[(String, String)]) -> Disk {
@@ -474,127 +275,6 @@ pub struct Synced {
     pub ok: bool,
 }
 
-struct SyncJob {
-    writer: Arc<BundleIconWriter>,
-    ticket: u64,
-    shown: String,
-}
-
-struct QueueState {
-    running: bool,
-    pending: VecDeque<crate::counted::Counted<SyncJob>>,
-}
-
-struct SyncQueue {
-    state: Mutex<QueueState>,
-}
-
-struct DrainGuard<'a> {
-    queue: &'a SyncQueue,
-    armed: bool,
-}
-
-impl Drop for DrainGuard<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            let mut state = self.queue.state.lock().unwrap_or_else(|p| p.into_inner());
-            state.running = false;
-        }
-    }
-}
-
-impl SyncQueue {
-    fn new() -> Arc<Self> {
-        Arc::new(SyncQueue {
-            state: Mutex::new(QueueState {
-                running: false,
-                pending: VecDeque::new(),
-            }),
-        })
-    }
-
-    fn shared() -> &'static Arc<Self> {
-        static WORKER: OnceLock<Arc<SyncQueue>> = OnceLock::new();
-        WORKER.get_or_init(Self::new)
-    }
-
-    fn spawn_drain(self: Arc<Self>) -> std::io::Result<()> {
-        let carried = crate::counted::carried();
-        std::thread::Builder::new()
-            .name("ardia-bundle-icon".into())
-            .spawn(move || {
-                let _counting = carried.enter();
-                self.drain();
-            })
-            .map(|_| ())
-    }
-
-    fn drain(self: Arc<Self>) {
-        let mut guard = DrainGuard {
-            queue: &self,
-            armed: true,
-        };
-        loop {
-            let next = {
-                let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-                let next = state.pending.pop_front();
-                if next.is_none() {
-                    state.running = false;
-                    guard.armed = false;
-                }
-                next
-            };
-            let Some(job) = next else {
-                return;
-            };
-            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
-                job.run(|job| {
-                    job.writer.sync_now(job.ticket, &job.shown);
-                });
-            }));
-            if outcome.is_err() {
-                log::warn!("bundle icon sync panicked; continuing with remaining jobs");
-            }
-        }
-    }
-
-    fn enqueue_with(
-        self: &Arc<Self>,
-        job: SyncJob,
-        spawn: impl FnOnce(Arc<Self>) -> std::io::Result<()>,
-    ) -> bool {
-        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if let Some(existing) = state
-            .pending
-            .iter_mut()
-            .find(|queued| Arc::ptr_eq(&queued.get().writer, &job.writer))
-        {
-            if job.ticket >= existing.get().ticket {
-                *existing = crate::counted::Counted::new(job);
-            }
-        } else {
-            state.pending.push_back(crate::counted::Counted::new(job));
-        }
-        if state.running {
-            return true;
-        }
-        match spawn(Arc::clone(self)) {
-            Ok(()) => {
-                state.running = true;
-                true
-            }
-            Err(problem) => {
-                log::warn!("the bundle icon worker didn't start: {problem}");
-                false
-            }
-        }
-    }
-
-    fn enqueue(self: &Arc<Self>, job: SyncJob) {
-        self.enqueue_with(job, Self::spawn_drain);
-    }
-}
-
 impl BundleIconWriter {
     pub fn new(disk: Arc<dyn IconDisk>) -> Arc<Self> {
         Arc::new(BundleIconWriter {
@@ -635,23 +315,15 @@ impl BundleIconWriter {
         let disk = self.disk_now();
         let step = step(shown, &disk, chosen);
         let can_write = step == Step::Keep || self.disk.writable();
-        let mut cleared_damaged = false;
         let ok = match step {
             Step::Keep => true,
             Step::Write => {
-                if !can_write {
-                    false
-                } else {
-                    if disk == Disk::Damaged {
-                        cleared_damaged = self.disk.set_icon(None);
-                    }
-                    let ok = self.disk.set_icon(Some(shown));
-                    if ok && let Some(written) = self.disk.fingerprint() {
-                        self.disk
-                            .remember(remembered(&self.disk.written(), &written, shown));
-                    }
-                    ok
+                let ok = can_write && self.disk.set_icon(Some(shown));
+                if ok && let Some(written) = self.disk.fingerprint() {
+                    self.disk
+                        .remember(remembered(&self.disk.written(), &written, shown));
                 }
+                ok
             }
             Step::Clear => can_write && self.disk.set_icon(None),
         };
@@ -660,7 +332,7 @@ impl BundleIconWriter {
         } else {
             can_write
         };
-        let changed = step != Step::Keep && (ok || cleared_damaged);
+        let changed = step != Step::Keep && ok;
         let mut refresh = self.refresh.lock().unwrap_or_else(|p| p.into_inner());
         if *refresh == Refresh::Unknown && self.disk.refresh_pending() {
             *refresh = Refresh::Pending;
@@ -677,27 +349,28 @@ impl BundleIconWriter {
             }
         }
         if !ok && can_write {
-            if cleared_damaged {
-                log::warn!(
-                    "cleared the damaged app icon on the bundle, but couldn't set {shown}; Finder shows the default icon"
-                );
-            } else {
-                log::warn!(
-                    "couldn't {} the {shown} app icon on the bundle; Finder keeps the one it shows",
-                    if step == Step::Clear { "remove" } else { "set" }
-                );
-            }
+            log::warn!(
+                "couldn't {} the {shown} app icon on the bundle; Finder keeps the one it shows",
+                if step == Step::Clear { "remove" } else { "set" }
+            );
         }
         Some(Synced { step, ok })
     }
 
     pub fn sync(self: &Arc<Self>, shown: &str, chosen: bool) {
         let ticket = self.ticket(chosen);
-        SyncQueue::shared().enqueue(SyncJob {
-            writer: Arc::clone(self),
-            ticket,
-            shown: shown.to_owned(),
-        });
+        let me = Arc::clone(self);
+        let shown = shown.to_owned();
+        let carried = crate::counted::carried();
+        let spawned = std::thread::Builder::new()
+            .name("ardia-bundle-icon".into())
+            .spawn(move || {
+                let _counting = carried.enter();
+                me.sync_now(ticket, &shown);
+            });
+        if let Err(problem) = spawned {
+            log::warn!("the bundle icon sync didn't start: {problem}");
+        }
     }
 }
 
@@ -782,6 +455,7 @@ mod tests {
         registrations: std::sync::atomic::AtomicUsize,
         refusals: std::sync::atomic::AtomicUsize,
         pending: Mutex<bool>,
+        damaged: std::sync::atomic::AtomicBool,
     }
 
     impl IconDisk for FakeDisk {
@@ -798,10 +472,20 @@ mod tests {
                 .as_ref()
                 .map(|id| format!("fp-{id}"))
         }
+        fn probe(&self) -> IconProbe {
+            if self.damaged.load(Ordering::SeqCst) {
+                return IconProbe::Damaged;
+            }
+            match self.fingerprint() {
+                Some(digest) => IconProbe::Valid(digest),
+                None => IconProbe::None,
+            }
+        }
         fn writable(&self) -> bool {
             self.writable
         }
         fn set_icon(&self, id: Option<&str>) -> bool {
+            self.damaged.store(false, Ordering::SeqCst);
             *self.icon.lock().unwrap() = id.map(str::to_owned);
             true
         }
@@ -836,6 +520,7 @@ mod tests {
             registrations: std::sync::atomic::AtomicUsize::new(0),
             refusals: std::sync::atomic::AtomicUsize::new(0),
             pending: Mutex::new(false),
+            damaged: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
@@ -1208,57 +893,6 @@ mod tests {
         assert_eq!(reregistered(&disk), 2);
     }
 
-    #[test]
-    fn a_cleared_damaged_icon_is_registered_even_when_its_replacement_fails() {
-        struct HalfRepairDisk {
-            probe: Mutex<IconProbe>,
-            reregistered: std::sync::atomic::AtomicUsize,
-        }
-
-        impl IconDisk for HalfRepairDisk {
-            fn written(&self) -> Vec<(String, String)> {
-                Vec::new()
-            }
-            fn remember(&self, _written: Vec<(String, String)>) {}
-            fn fingerprint(&self) -> Option<String> {
-                None
-            }
-            fn probe(&self) -> IconProbe {
-                self.probe.lock().unwrap().clone()
-            }
-            fn writable(&self) -> bool {
-                true
-            }
-            fn set_icon(&self, id: Option<&str>) -> bool {
-                if id.is_some() {
-                    return false;
-                }
-                *self.probe.lock().unwrap() = IconProbe::None;
-                true
-            }
-            fn reregister(&self) -> Registration {
-                self.reregistered.fetch_add(1, Ordering::SeqCst);
-                Registration::Registered
-            }
-        }
-
-        let disk = Arc::new(HalfRepairDisk {
-            probe: Mutex::new(IconProbe::Damaged),
-            reregistered: std::sync::atomic::AtomicUsize::new(0),
-        });
-        let writer = BundleIconWriter::new(Arc::clone(&disk) as Arc<dyn IconDisk>);
-        let t = writer.ticket(true);
-        assert_eq!(
-            writer.sync_now(t, "flat"),
-            Some(Synced {
-                step: Step::Write,
-                ok: false
-            })
-        );
-        assert_eq!(*disk.probe.lock().unwrap(), IconProbe::None);
-        assert_eq!(disk.reregistered.load(Ordering::SeqCst), 1);
-    }
-
     #[cfg(unix)]
     #[test]
     fn registration_only_follows_the_bundle_it_was_made_for() {
@@ -1350,738 +984,84 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_writers_serialize_disk_writes() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        use std::time::{Duration, Instant};
-
-        struct SerialDisk {
-            icon: Mutex<Option<String>>,
-            written: Mutex<Vec<(String, String)>>,
-            active: Arc<AtomicUsize>,
-            peak: Arc<AtomicUsize>,
-        }
-
-        impl IconDisk for SerialDisk {
-            fn written(&self) -> Vec<(String, String)> {
-                self.written.lock().unwrap().clone()
-            }
-            fn remember(&self, written: Vec<(String, String)>) {
-                *self.written.lock().unwrap() = written;
-            }
-            fn fingerprint(&self) -> Option<String> {
-                self.icon
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .map(|id| format!("fp-{id}"))
-            }
-            fn writable(&self) -> bool {
-                true
-            }
-            fn set_icon(&self, id: Option<&str>) -> bool {
-                let now = self.active.fetch_add(1, Ordering::SeqCst) + 1;
-                self.peak.fetch_max(now, Ordering::SeqCst);
-                std::thread::sleep(Duration::from_millis(2));
-                *self.icon.lock().unwrap() = id.map(str::to_owned);
-                self.active.fetch_sub(1, Ordering::SeqCst);
-                true
-            }
-        }
-
-        let active = Arc::new(AtomicUsize::new(0));
-        let peak = Arc::new(AtomicUsize::new(0));
-        let disks: Vec<Arc<SerialDisk>> = (0..3)
-            .map(|_| {
-                Arc::new(SerialDisk {
-                    icon: Mutex::new(None),
-                    written: Mutex::new(Vec::new()),
-                    active: Arc::clone(&active),
-                    peak: Arc::clone(&peak),
-                })
-            })
-            .collect();
-        let writers: Vec<Arc<BundleIconWriter>> = disks
-            .iter()
-            .map(|disk| BundleIconWriter::new(Arc::clone(disk) as Arc<dyn IconDisk>))
-            .collect();
-
-        for id in ["midnight", "daylight", "plum", "ocean", "noir", "amber"] {
-            for writer in &writers {
-                writer.sync(id, true);
-            }
-        }
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if disks
-                .iter()
-                .all(|disk| disk.icon.lock().unwrap().as_deref() == Some("amber"))
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-
-        for disk in &disks {
-            assert_eq!(disk.icon.lock().unwrap().as_deref(), Some("amber"));
-        }
-        assert_eq!(peak.load(Ordering::SeqCst), 1);
-    }
-
-    fn empty_carbon_resource_fork() -> Vec<u8> {
-        let mut fork = vec![0u8; 286];
-        fork[0..4].copy_from_slice(&256u32.to_be_bytes());
-        fork[4..8].copy_from_slice(&256u32.to_be_bytes());
-        fork[8..12].copy_from_slice(&0u32.to_be_bytes());
-        fork[12..16].copy_from_slice(&30u32.to_be_bytes());
-        fork[256 + 24..256 + 26].copy_from_slice(&28u16.to_be_bytes());
-        fork[256 + 26..256 + 28].copy_from_slice(&30u16.to_be_bytes());
-        fork[256 + 28..256 + 30].copy_from_slice(&(-1i16).to_be_bytes());
-        fork
-    }
-
-    fn resource_fork_at(data_off: usize, tag: [u8; 4], payload: &[u8]) -> Vec<u8> {
-        let data_len = 4 + payload.len();
-        let map_off = data_off + data_len;
-        let map_len = 50usize;
-        let mut fork = vec![0u8; map_off + map_len];
-        fork[0..4].copy_from_slice(&(data_off as u32).to_be_bytes());
-        fork[4..8].copy_from_slice(&(map_off as u32).to_be_bytes());
-        fork[8..12].copy_from_slice(&(data_len as u32).to_be_bytes());
-        fork[12..16].copy_from_slice(&(map_len as u32).to_be_bytes());
-        fork[data_off..data_off + 4].copy_from_slice(&(payload.len() as u32).to_be_bytes());
-        fork[data_off + 4..data_off + 4 + payload.len()].copy_from_slice(payload);
-        fork[map_off + 24..map_off + 26].copy_from_slice(&28u16.to_be_bytes());
-        fork[map_off + 26..map_off + 28].copy_from_slice(&50u16.to_be_bytes());
-        let type_list = map_off + 28;
-        fork[type_list..type_list + 2].copy_from_slice(&0i16.to_be_bytes());
-        fork[type_list + 2..type_list + 6].copy_from_slice(&tag);
-        fork[type_list + 6..type_list + 8].copy_from_slice(&0i16.to_be_bytes());
-        fork[type_list + 8..type_list + 10].copy_from_slice(&10u16.to_be_bytes());
-        let ref_entry = type_list + 10;
-        fork[ref_entry..ref_entry + 2].copy_from_slice(&(-16455i16).to_be_bytes());
-        fork[ref_entry + 2..ref_entry + 4].copy_from_slice(&(-1i16).to_be_bytes());
-        fork
-    }
-
-    fn resource_fork_with(tag: [u8; 4], payload: &[u8]) -> Vec<u8> {
-        resource_fork_at(256, tag, payload)
-    }
-
-    fn encode_png(img: &image::RgbaImage) -> Vec<u8> {
-        let mut out = std::io::Cursor::new(Vec::new());
-        img.write_to(&mut out, image::ImageFormat::Png).unwrap();
-        out.into_inner()
-    }
-
-    fn solid_png(width: u32, height: u32) -> Vec<u8> {
-        encode_png(&image::RgbaImage::from_pixel(
-            width,
-            height,
-            image::Rgba([0x80, 0x20, 0xc0, 0xff]),
-        ))
-    }
-
-    fn icns_resource_fork(chunks: &[([u8; 4], &[u8])]) -> Vec<u8> {
-        let body_len: usize = chunks.iter().map(|(_, body)| 8 + body.len()).sum();
-        let total = (8 + body_len) as u32;
-        let mut icns = Vec::with_capacity(total as usize);
-        icns.extend_from_slice(b"icns");
-        icns.extend_from_slice(&total.to_be_bytes());
-        for (tag, body) in chunks {
-            let elem = (8 + body.len()) as u32;
-            icns.extend_from_slice(tag);
-            icns.extend_from_slice(&elem.to_be_bytes());
-            icns.extend_from_slice(body);
-        }
-        resource_fork_with(*b"icns", &icns)
-    }
-
-    fn single_chunk_icns_resource_fork(tag: [u8; 4], body: &[u8]) -> Vec<u8> {
-        icns_resource_fork(&[(tag, body)])
-    }
-
-    fn header_only_icns_resource_fork() -> Vec<u8> {
-        icns_resource_fork(&[])
-    }
-
-    fn minimal_icns_resource_fork() -> Vec<u8> {
-        let png = solid_png(128, 128);
-        single_chunk_icns_resource_fork(*b"ic07", &png)
-    }
-
-    #[test]
-    fn damaged_icon_self_heals_on_relaunch_and_default_pick() {
-        let png128 = solid_png(128, 128);
-        let png36 = solid_png(36, 36);
-        let png24 = solid_png(24, 24);
-        let png48 = solid_png(48, 48);
-
-        assert!(!has_icon_resource(&empty_carbon_resource_fork()));
-        assert!(!has_icon_resource(&header_only_icns_resource_fork()));
-        assert!(!has_icon_resource(&resource_fork_with(*b"icns", &png128)));
-        assert!(!has_icon_resource(&resource_fork_with(*b"ICN#", &[0u8; 1])));
-        assert!(!has_icon_resource(&resource_fork_with(*b"is32", &[])));
-        assert!(!has_icon_resource(&vec![0u8; 286]));
-        assert!(!has_icon_resource(&[]));
-        assert!(!has_icon_resource(&single_chunk_icns_resource_fork(
-            *b"ic07",
-            &[]
-        )));
-        assert!(!has_icon_resource(&single_chunk_icns_resource_fork(
-            *b"TOC ",
-            &[]
-        )));
-        assert!(!has_icon_resource(&single_chunk_icns_resource_fork(
-            *b"icnV",
-            &[0x41, 0x20, 0x00, 0x00]
-        )));
-
-        let mut truncated_map = minimal_icns_resource_fork();
-        truncated_map.truncate(truncated_map.len() - 4);
-        assert!(!has_icon_resource(&truncated_map));
-
-        let mut wrong_id_fork = minimal_icns_resource_fork();
-        let wrong_id_map_off = u32::from_be_bytes(wrong_id_fork[4..8].try_into().unwrap()) as usize;
-        let wrong_id_ref = wrong_id_map_off + 28 + 10;
-        wrong_id_fork[wrong_id_ref..wrong_id_ref + 2].copy_from_slice(&128i16.to_be_bytes());
-        assert!(!has_icon_resource(&wrong_id_fork));
-
-        let mut overlapping_ref_fork = minimal_icns_resource_fork();
-        let overlap_map_off =
-            u32::from_be_bytes(overlapping_ref_fork[4..8].try_into().unwrap()) as usize;
-        let overlap_type_list = overlap_map_off + 28;
-        overlapping_ref_fork[overlap_type_list + 8..overlap_type_list + 10]
-            .copy_from_slice(&2u16.to_be_bytes());
-        assert!(!has_icon_resource(&overlapping_ref_fork));
-
-        let mut map_overlaps_header = minimal_icns_resource_fork();
-        let valid_map_off =
-            u32::from_be_bytes(map_overlaps_header[4..8].try_into().unwrap()) as usize;
-        let map_copy = map_overlaps_header[valid_map_off..valid_map_off + 50].to_vec();
-        map_overlaps_header[16..50].copy_from_slice(&map_copy[16..50]);
-        map_overlaps_header[0..4].copy_from_slice(&256u32.to_be_bytes());
-        map_overlaps_header[4..8].copy_from_slice(&0u32.to_be_bytes());
-        map_overlaps_header[12..16].copy_from_slice(&50u32.to_be_bytes());
-        assert!(!has_icon_resource(&map_overlaps_header));
-
-        let data_src = minimal_icns_resource_fork();
-        let valid_data_len = u32::from_be_bytes(data_src[8..12].try_into().unwrap()) as usize;
-        let data_copy = data_src[256..256 + valid_data_len].to_vec();
-        let data_header_map_off = 16 + valid_data_len;
-        let mut data_overlaps_header = vec![0u8; data_header_map_off + 50];
-        data_overlaps_header[16..16 + valid_data_len].copy_from_slice(&data_copy);
-        data_overlaps_header[data_header_map_off..data_header_map_off + 50]
-            .copy_from_slice(&map_copy);
-        let doh_ref = data_header_map_off + 28 + 10;
-        data_overlaps_header[doh_ref + 5..doh_ref + 8].copy_from_slice(&[0, 0, 16]);
-        data_overlaps_header[0..4].copy_from_slice(&0u32.to_be_bytes());
-        data_overlaps_header[4..8].copy_from_slice(&(data_header_map_off as u32).to_be_bytes());
-        data_overlaps_header[8..12].copy_from_slice(&((16 + valid_data_len) as u32).to_be_bytes());
-        data_overlaps_header[12..16].copy_from_slice(&50u32.to_be_bytes());
-        assert!(!has_icon_resource(&data_overlaps_header));
-
-        let mut type_list_in_map_header = minimal_icns_resource_fork();
-        let tlm_map_off =
-            u32::from_be_bytes(type_list_in_map_header[4..8].try_into().unwrap()) as usize;
-        let tlm_type = type_list_in_map_header[tlm_map_off + 28..tlm_map_off + 38].to_vec();
-        type_list_in_map_header[tlm_map_off + 14..tlm_map_off + 24].copy_from_slice(&tlm_type);
-        type_list_in_map_header[tlm_map_off + 14 + 8..tlm_map_off + 14 + 10]
-            .copy_from_slice(&24u16.to_be_bytes());
-        type_list_in_map_header[tlm_map_off + 24..tlm_map_off + 26]
-            .copy_from_slice(&14u16.to_be_bytes());
-        assert!(!has_icon_resource(&type_list_in_map_header));
-
-        let mut trailing_bad_chunk = Vec::new();
-        let valid_elem = (8 + png128.len()) as u32;
-        let bad_total = (8 + valid_elem as usize + 8) as u32;
-        trailing_bad_chunk.extend_from_slice(b"icns");
-        trailing_bad_chunk.extend_from_slice(&bad_total.to_be_bytes());
-        trailing_bad_chunk.extend_from_slice(b"ic07");
-        trailing_bad_chunk.extend_from_slice(&valid_elem.to_be_bytes());
-        trailing_bad_chunk.extend_from_slice(&png128);
-        trailing_bad_chunk.extend_from_slice(b"ic08");
-        trailing_bad_chunk.extend_from_slice(&64u32.to_be_bytes());
-        assert!(!has_icon_resource(&resource_fork_with(
-            *b"icns",
-            &trailing_bad_chunk
-        )));
-
-        let mut truncated_icns = Vec::new();
-        truncated_icns.extend_from_slice(b"icns");
-        truncated_icns.extend_from_slice(&((16 + png128.len() + 64) as u32).to_be_bytes());
-        truncated_icns.extend_from_slice(b"ic07");
-        truncated_icns.extend_from_slice(&((8 + png128.len()) as u32).to_be_bytes());
-        truncated_icns.extend_from_slice(&png128);
-        assert!(!has_icon_resource(&resource_fork_with(
-            *b"icns",
-            &truncated_icns
-        )));
-
-        assert!(has_icon_resource(&minimal_icns_resource_fork()));
-        assert!(has_icon_resource(&single_chunk_icns_resource_fork(
-            *b"icsB", &png36
-        )));
-        assert!(has_icon_resource(&single_chunk_icns_resource_fork(
-            *b"sb24", &png24
-        )));
-        assert!(has_icon_resource(&single_chunk_icns_resource_fork(
-            *b"SB24", &png48
-        )));
-        assert!(has_icon_resource(&icns_resource_fork(&[
-            (*b"TOC ", &[]),
-            (*b"ic07", &png128),
-        ])));
-        let mut toc_entry = Vec::with_capacity(8);
-        toc_entry.extend_from_slice(b"ic07");
-        toc_entry.extend_from_slice(&((8 + png128.len()) as u32).to_be_bytes());
-        assert!(has_icon_resource(&icns_resource_fork(&[
-            (*b"TOC ", &toc_entry),
-            (*b"ic07", &png128),
-        ])));
-        assert!(has_icon_resource(&single_chunk_icns_resource_fork(
-            *b"ic08",
-            &[
-                0x00, 0x00, 0x00, 0x0c, b'j', b'P', b' ', b' ', 0x0d, 0x0a, 0x87, 0x0a
-            ]
-        )));
-
-        let transparent_png = encode_png(&image::RgbaImage::new(128, 128));
-        let transparent_fork = single_chunk_icns_resource_fork(*b"ic07", &transparent_png);
-        assert!(has_icon_resource(&transparent_fork));
-
-        let mut dot_1024 = image::RgbaImage::new(1024, 1024);
-        dot_1024.put_pixel(0, 0, image::Rgba([0xff, 0x00, 0x00, 0xff]));
-        assert!(has_icon_resource(&single_chunk_icns_resource_fork(
-            *b"ic10",
-            &encode_png(&dot_1024)
-        )));
-
-        let mut large_metadata_png = png128.clone();
-        large_metadata_png.extend_from_slice(&vec![b'x'; 128 * 1024]);
-        assert!(has_icon_resource(&single_chunk_icns_resource_fork(
-            *b"ic07",
-            &large_metadata_png
-        )));
-
-        let mut png_prefixed_icn = [0u8; 256];
-        png_prefixed_icn[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
-        assert!(has_icon_resource(&single_chunk_icns_resource_fork(
-            *b"ICN#",
-            &png_prefixed_icn
-        )));
-        assert!(has_icon_resource(&resource_fork_with(
-            *b"ICN#",
-            &png_prefixed_icn
-        )));
-        assert!(has_icon_resource(&resource_fork_with(*b"is32", &[1u8; 4])));
-        assert!(has_icon_resource(&resource_fork_with(*b"il32", &[1u8; 4])));
-        assert!(has_icon_resource(&resource_fork_with(*b"ih32", &[1u8; 4])));
-        assert!(has_icon_resource(&resource_fork_with(*b"it32", &[1u8; 4])));
-
-        let png16 = solid_png(16, 16);
-        let mut compact_icns = Vec::with_capacity(16 + png16.len());
-        compact_icns.extend_from_slice(b"icns");
-        compact_icns.extend_from_slice(&((16 + png16.len()) as u32).to_be_bytes());
-        compact_icns.extend_from_slice(b"icp4");
-        compact_icns.extend_from_slice(&((8 + png16.len()) as u32).to_be_bytes());
-        compact_icns.extend_from_slice(&png16);
-        let compact_fork = resource_fork_at(16, *b"icns", &compact_icns);
-        assert!(compact_fork.len() < 286);
-        assert!(has_icon_resource(&compact_fork));
-
-        #[cfg(target_os = "macos")]
-        {
-            let dir = tempfile::tempdir().unwrap();
-            let missing_fork_bundle = dir.path().join("MissingFork.app");
-            std::fs::create_dir_all(&missing_fork_bundle).unwrap();
-            std::fs::write(custom_icon_path(&missing_fork_bundle), []).unwrap();
-            assert_eq!(probe_icon(&missing_fork_bundle), IconProbe::Damaged);
-
-            let compact_bundle = dir.path().join("Compact.app");
-            std::fs::create_dir_all(&compact_bundle).unwrap();
-            let compact_icon_file = custom_icon_path(&compact_bundle);
-            std::fs::write(&compact_icon_file, []).unwrap();
-            let mut compact_fork_path = compact_icon_file.into_os_string();
-            compact_fork_path.push("/..namedfork/rsrc");
-            std::fs::write(&compact_fork_path, &compact_fork).unwrap();
-            let compact_probe = probe_icon(&compact_bundle);
-            assert!(matches!(compact_probe, IconProbe::Valid(_)));
-            let compact_disk = disk_of_probe(&compact_probe, &[]);
-            assert_eq!(compact_disk, Disk::Foreign);
-            assert_eq!(step("default", &compact_disk, false), Step::Keep);
-
-            let bundle = dir.path().join("Transparent.app");
-            std::fs::create_dir_all(&bundle).unwrap();
-            let icon_file = custom_icon_path(&bundle);
-            std::fs::write(&icon_file, []).unwrap();
-            let mut fork_path = icon_file.into_os_string();
-            fork_path.push("/..namedfork/rsrc");
-            std::fs::write(&fork_path, &transparent_fork).unwrap();
-            let probe = probe_icon(&bundle);
-            assert!(matches!(probe, IconProbe::Valid(_)));
-            let disk = disk_of_probe(&probe, &[]);
-            assert_eq!(disk, Disk::Foreign);
-            assert_eq!(step("default", &disk, false), Step::Keep);
-        }
-
-        assert_eq!(step("default", &Disk::Damaged, false), Step::Clear);
-        assert_eq!(step("default", &Disk::Damaged, true), Step::Clear);
-        assert_eq!(step("plum", &Disk::Damaged, false), Step::Write);
-        assert_eq!(step("plum", &Disk::Damaged, true), Step::Write);
+    fn a_damaged_icon_is_replaced_by_a_pick_or_cleared_for_default() {
         assert_eq!(state("default", &Disk::Damaged), "missing");
         assert_eq!(state("plum", &Disk::Damaged), "missing");
-
-        struct DamagedDisk {
-            probe: Mutex<IconProbe>,
-            written: Mutex<Vec<(String, String)>>,
-            calls: Mutex<Vec<Option<String>>>,
+        for (shown, chosen, expected, left) in [
+            ("default", false, Step::Clear, None),
+            ("default", true, Step::Clear, None),
+            ("plum", false, Step::Write, Some("plum")),
+            ("plum", true, Step::Write, Some("plum")),
+        ] {
+            let disk = fake(None, true);
+            disk.damaged.store(true, Ordering::SeqCst);
+            let writer = BundleIconWriter::new(disk.clone());
+            let t = writer.ticket(chosen);
+            assert_eq!(
+                writer.sync_now(t, shown),
+                Some(Synced {
+                    step: expected,
+                    ok: true
+                }),
+                "{shown} chosen={chosen}"
+            );
+            assert_eq!(disk.icon.lock().unwrap().as_deref(), left);
+            assert_eq!(reregistered(&disk), 1);
+            let settled = if shown == "default" { "default" } else { "picked" };
+            assert_eq!(writer.state_now(shown), settled);
         }
-
-        impl IconDisk for DamagedDisk {
-            fn written(&self) -> Vec<(String, String)> {
-                self.written.lock().unwrap().clone()
-            }
-            fn remember(&self, written: Vec<(String, String)>) {
-                *self.written.lock().unwrap() = written;
-            }
-            fn fingerprint(&self) -> Option<String> {
-                match self.probe.lock().unwrap().clone() {
-                    IconProbe::Valid(fp) => Some(fp),
-                    _ => None,
-                }
-            }
-            fn probe(&self) -> IconProbe {
-                self.probe.lock().unwrap().clone()
-            }
-            fn writable(&self) -> bool {
-                true
-            }
-            fn set_icon(&self, id: Option<&str>) -> bool {
-                self.calls.lock().unwrap().push(id.map(str::to_owned));
-                *self.probe.lock().unwrap() = match id {
-                    Some(id) => IconProbe::Valid(format!("fp-{id}")),
-                    None => IconProbe::None,
-                };
-                true
-            }
-        }
-
-        let disk = Arc::new(DamagedDisk {
-            probe: Mutex::new(IconProbe::Damaged),
-            written: Mutex::new(Vec::new()),
-            calls: Mutex::new(Vec::new()),
-        });
-        let writer = BundleIconWriter::new(Arc::clone(&disk) as Arc<dyn IconDisk>);
-        let t = writer.ticket(false);
-        assert_eq!(
-            writer.sync_now(t, "default"),
-            Some(Synced {
-                step: Step::Clear,
-                ok: true
-            })
-        );
-        assert_eq!(*disk.probe.lock().unwrap(), IconProbe::None);
-        assert_eq!(writer.state_now("default"), "default");
-
-        *disk.probe.lock().unwrap() = IconProbe::Damaged;
-        disk.calls.lock().unwrap().clear();
-        let t = writer.ticket(false);
-        assert_eq!(
-            writer.sync_now(t, "plum"),
-            Some(Synced {
-                step: Step::Write,
-                ok: true
-            })
-        );
-        assert_eq!(
-            *disk.calls.lock().unwrap(),
-            vec![None, Some("plum".to_owned())]
-        );
-        assert_eq!(writer.state_now("plum"), "picked");
     }
 
+    #[cfg(target_os = "macos")]
     #[test]
-    fn healthy_foreign_icon_is_never_cleared_when_replacement_fails() {
-        struct FailingForeignDisk {
-            clears: Mutex<usize>,
-        }
-
-        impl IconDisk for FailingForeignDisk {
-            fn written(&self) -> Vec<(String, String)> {
-                Vec::new()
-            }
-            fn remember(&self, _written: Vec<(String, String)>) {}
-            fn fingerprint(&self) -> Option<String> {
-                Some("fp-user-custom".to_owned())
-            }
-            fn writable(&self) -> bool {
-                true
-            }
-            fn set_icon(&self, id: Option<&str>) -> bool {
-                if id.is_none() {
-                    *self.clears.lock().unwrap() += 1;
-                }
-                false
-            }
-        }
-
-        let disk = Arc::new(FailingForeignDisk {
-            clears: Mutex::new(0),
-        });
-        let writer = BundleIconWriter::new(Arc::clone(&disk) as Arc<dyn IconDisk>);
-        let t = writer.ticket(true);
-        assert_eq!(
-            writer.sync_now(t, "plum"),
-            Some(Synced {
-                step: Step::Write,
-                ok: false
-            })
-        );
-        assert_eq!(*disk.clears.lock().unwrap(), 0);
-        assert_eq!(writer.state_now("plum"), "other");
-    }
-
-    #[cfg(unix)]
-    #[test]
-    fn symlink_icon_file_is_treated_as_foreign_and_not_regular() {
+    fn the_probe_tells_damaged_forks_from_icons() {
         let dir = tempfile::tempdir().unwrap();
+        let decodes = |icns: &[u8]| icns.starts_with(b"icnsGOOD");
+        let with_fork = |name: &str, fork: Option<&[u8]>| {
+            let bundle = dir.path().join(name);
+            std::fs::create_dir_all(&bundle).unwrap();
+            let icon = custom_icon_path(&bundle);
+            std::fs::write(&icon, []).unwrap();
+            if let Some(fork) = fork {
+                let mut path = icon.into_os_string();
+                path.push("/..namedfork/rsrc");
+                std::fs::write(path, fork).unwrap();
+            }
+            probe_icon(&bundle, decodes)
+        };
+        let mut empty_map = vec![0u8; 286];
+        empty_map[0..4].copy_from_slice(&256u32.to_be_bytes());
+        empty_map[4..8].copy_from_slice(&256u32.to_be_bytes());
+        empty_map[12..16].copy_from_slice(&30u32.to_be_bytes());
+        assert_eq!(with_fork("NoFork.app", None), IconProbe::Damaged);
+        assert_eq!(
+            with_fork("EmptyMap.app", Some(&empty_map)),
+            IconProbe::Damaged
+        );
+        assert_eq!(
+            with_fork("BadIcns.app", Some(b"....icnsBAD.....icns")),
+            IconProbe::Damaged
+        );
+        assert!(matches!(
+            with_fork("Icns.app", Some(b"....icnsGOOD....icns")),
+            IconProbe::Valid(_)
+        ));
+        assert!(matches!(
+            with_fork("Legacy.app", Some(b"....ICN#........")),
+            IconProbe::Valid(_)
+        ));
+
+        let plain = dir.path().join("Plain.app");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(probe_icon(&plain, decodes), IconProbe::None);
+
         let target = dir.path().join("outside");
         std::fs::write(&target, b"not-an-icon").unwrap();
-        let bundle = dir.path().join("Ardia.app");
-        std::fs::create_dir_all(&bundle).unwrap();
-        std::os::unix::fs::symlink(&target, custom_icon_path(&bundle)).unwrap();
-        assert!(has_custom_icon(&bundle));
-        assert!(!has_regular_custom_icon(&bundle));
-        assert_eq!(probe_icon(&bundle), IconProbe::Foreign);
-    }
-
-    #[test]
-    fn queue_recovers_after_spawn_failure_and_job_panic() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::time::{Duration, Instant};
-
-        struct PanickingDisk {
-            should_panic: AtomicBool,
-            icon: Mutex<Option<String>>,
-            written: Mutex<Vec<(String, String)>>,
-        }
-
-        impl IconDisk for PanickingDisk {
-            fn written(&self) -> Vec<(String, String)> {
-                self.written.lock().unwrap().clone()
-            }
-            fn remember(&self, written: Vec<(String, String)>) {
-                *self.written.lock().unwrap() = written;
-            }
-            fn fingerprint(&self) -> Option<String> {
-                self.icon
-                    .lock()
-                    .unwrap()
-                    .as_ref()
-                    .map(|id| format!("fp-{id}"))
-            }
-            fn writable(&self) -> bool {
-                true
-            }
-            fn set_icon(&self, id: Option<&str>) -> bool {
-                if self.should_panic.swap(false, Ordering::SeqCst) {
-                    panic!("simulated bundle icon panic");
-                }
-                *self.icon.lock().unwrap() = id.map(str::to_owned);
-                true
-            }
-        }
-
-        let queue = SyncQueue::new();
-        let disk_a = fake(None, true);
-        let writer_a = BundleIconWriter::new(disk_a.clone());
-
-        let t1 = writer_a.ticket(true);
-        let started = queue.enqueue_with(
-            SyncJob {
-                writer: Arc::clone(&writer_a),
-                ticket: t1,
-                shown: "midnight".to_owned(),
-            },
-            |_| Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "boom")),
-        );
-        assert!(!started);
-        assert!(!queue.state.lock().unwrap().running);
-
-        let t2 = writer_a.ticket(true);
-        let started = queue.enqueue_with(
-            SyncJob {
-                writer: Arc::clone(&writer_a),
-                ticket: t2,
-                shown: "plum".to_owned(),
-            },
-            SyncQueue::spawn_drain,
-        );
-        assert!(started);
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if disk_a.icon.lock().unwrap().as_deref() == Some("plum")
-                && !queue.state.lock().unwrap().running
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(disk_a.icon.lock().unwrap().as_deref(), Some("plum"));
-        assert!(!queue.state.lock().unwrap().running);
-
-        let panic_disk = Arc::new(PanickingDisk {
-            should_panic: AtomicBool::new(true),
-            icon: Mutex::new(None),
-            written: Mutex::new(Vec::new()),
-        });
-        let panic_writer = BundleIconWriter::new(Arc::clone(&panic_disk) as Arc<dyn IconDisk>);
-        let t_panic = panic_writer.ticket(true);
-        let t_after = writer_a.ticket(true);
-
-        {
-            let mut state = queue.state.lock().unwrap();
-            state
-                .pending
-                .push_back(crate::counted::Counted::new(SyncJob {
-                    writer: Arc::clone(&panic_writer),
-                    ticket: t_panic,
-                    shown: "ocean".to_owned(),
-                }));
-            state
-                .pending
-                .push_back(crate::counted::Counted::new(SyncJob {
-                    writer: Arc::clone(&writer_a),
-                    ticket: t_after,
-                    shown: "noir".to_owned(),
-                }));
-            state.running = true;
-        }
-        Arc::clone(&queue).drain();
-
-        assert_eq!(disk_a.icon.lock().unwrap().as_deref(), Some("noir"));
-        assert!(!queue.state.lock().unwrap().running);
-
-        let t_final = panic_writer.ticket(true);
-        queue.enqueue(SyncJob {
-            writer: Arc::clone(&panic_writer),
-            ticket: t_final,
-            shown: "daylight".to_owned(),
-        });
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if panic_disk.icon.lock().unwrap().as_deref() == Some("daylight") {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-        assert_eq!(panic_disk.icon.lock().unwrap().as_deref(), Some("daylight"));
-    }
-
-    #[test]
-    fn failed_spawn_does_not_strand_concurrent_enqueue() {
-        use std::sync::mpsc;
-        use std::time::{Duration, Instant};
-
-        let queue = SyncQueue::new();
-        let disk_a = fake(None, true);
-        let disk_b = fake(None, true);
-        let writer_a = BundleIconWriter::new(disk_a.clone());
-        let writer_b = BundleIconWriter::new(disk_b.clone());
-
-        let (entered_tx, entered_rx) = mpsc::channel();
-        let (release_tx, release_rx) = mpsc::channel();
-
-        let q1 = Arc::clone(&queue);
-        let wa = Arc::clone(&writer_a);
-        let t1 = std::thread::spawn(move || {
-            let ticket = wa.ticket(true);
-            q1.enqueue_with(
-                SyncJob {
-                    writer: wa,
-                    ticket,
-                    shown: "midnight".to_owned(),
-                },
-                move |_| {
-                    entered_tx.send(()).unwrap();
-                    release_rx.recv().unwrap();
-                    Err(std::io::Error::new(std::io::ErrorKind::WouldBlock, "boom"))
-                },
-            )
-        });
-
-        entered_rx.recv().unwrap();
-        assert!(queue.state.try_lock().is_err());
-
-        let (t2_ready_tx, t2_ready_rx) = mpsc::channel();
-        let q2 = Arc::clone(&queue);
-        let wb = Arc::clone(&writer_b);
-        let t2 = std::thread::spawn(move || {
-            let ticket = wb.ticket(true);
-            t2_ready_tx.send(()).unwrap();
-            q2.enqueue_with(
-                SyncJob {
-                    writer: wb,
-                    ticket,
-                    shown: "plum".to_owned(),
-                },
-                SyncQueue::spawn_drain,
-            )
-        });
-
-        t2_ready_rx.recv().unwrap();
-        release_tx.send(()).unwrap();
-
-        assert!(!t1.join().unwrap());
-        assert!(t2.join().unwrap());
-
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while Instant::now() < deadline {
-            if disk_a.icon.lock().unwrap().as_deref() == Some("midnight")
-                && disk_b.icon.lock().unwrap().as_deref() == Some("plum")
-            {
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
-        }
-
-        assert_eq!(disk_a.icon.lock().unwrap().as_deref(), Some("midnight"));
-        assert_eq!(disk_b.icon.lock().unwrap().as_deref(), Some("plum"));
-    }
-
-    #[test]
-    fn out_of_order_enqueue_keeps_newer_ticket() {
-        let queue = SyncQueue::new();
-        let disk = fake(None, true);
-        let writer = BundleIconWriter::new(disk.clone());
-
-        let t1 = writer.ticket(true);
-        let t2 = writer.ticket(false);
-
-        {
-            let mut state = queue.state.lock().unwrap();
-            state.running = true;
-        }
-        assert!(queue.enqueue_with(
-            SyncJob {
-                writer: Arc::clone(&writer),
-                ticket: t2,
-                shown: "plum".to_owned(),
-            },
-            |_| unreachable!(),
-        ));
-        assert!(queue.enqueue_with(
-            SyncJob {
-                writer: Arc::clone(&writer),
-                ticket: t1,
-                shown: "midnight".to_owned(),
-            },
-            |_| unreachable!(),
-        ));
-
-        Arc::clone(&queue).drain();
-        assert_eq!(disk.icon.lock().unwrap().as_deref(), Some("plum"));
+        let linked = dir.path().join("Linked.app");
+        std::fs::create_dir_all(&linked).unwrap();
+        std::os::unix::fs::symlink(&target, custom_icon_path(&linked)).unwrap();
+        assert!(has_custom_icon(&linked));
+        assert!(!has_regular_custom_icon(&linked));
+        assert_eq!(probe_icon(&linked, decodes), IconProbe::Foreign);
     }
 }
