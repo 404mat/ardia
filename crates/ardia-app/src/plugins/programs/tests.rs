@@ -778,10 +778,10 @@ fn a_windows_launcher_is_never_shadowed_by_a_runnable_file_beside_it() {
         vec![".com", ".exe", ".bat", ".ps1"]
     );
     assert!(os::cmd::shadowing_extensions("").contains(&".exe".to_owned()));
-    assert!(
-        os::cmd::shadowing_extensions(".EXE;;bad;.%X%;.cmd")
-            .iter()
-            .all(|extension| extension == ".exe")
+    assert!(os::cmd::shadowing_extensions("").contains(&".ps1".to_owned()));
+    assert_eq!(
+        os::cmd::shadowing_extensions(".EXE;;bad;.%X%;.cmd"),
+        vec![".exe", ".ps1"]
     );
 }
 

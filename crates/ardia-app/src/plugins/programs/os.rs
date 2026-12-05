@@ -79,7 +79,7 @@ pub mod cmd {
         } else {
             listed
         };
-        listed
+        let mut extensions: Vec<String> = listed
             .split(';')
             .map(str::trim)
             .filter(|extension| {
@@ -89,7 +89,11 @@ pub mod cmd {
                     && safe_piece(&extension[1..])
             })
             .map(str::to_ascii_lowercase)
-            .collect()
+            .collect();
+        if !extensions.iter().any(|extension| extension == ".ps1") {
+            extensions.push(".ps1".to_owned());
+        }
+        extensions
     }
 
     pub fn marker_of(text: &str) -> Option<&str> {

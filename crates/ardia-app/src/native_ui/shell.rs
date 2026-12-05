@@ -100,7 +100,7 @@ pub(crate) mod freedesktop {
     mod on_unix {
         use std::io::Write;
         use std::os::unix::ffi::OsStrExt;
-        use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
+        use std::os::unix::fs::{DirBuilderExt, MetadataExt};
         use std::path::{Path, PathBuf};
 
         use super::NotTrashed;
@@ -123,16 +123,149 @@ pub(crate) mod freedesktop {
             )
         }
 
-        fn private_folder(path: &Path) -> bool {
-            let _ = std::fs::DirBuilder::new()
-                .recursive(true)
-                .mode(0o700)
-                .create(path);
-            std::fs::symlink_metadata(path).is_ok_and(|meta| {
-                meta.is_dir()
+        fn open_private_root(path: &Path) -> Result<std::fs::File, NotTrashed> {
+            use std::os::fd::{AsRawFd, FromRawFd};
+            let check = |meta: std::fs::Metadata| {
+                if meta.is_dir()
                     && meta.uid() == unsafe { libc::geteuid() }
                     && meta.mode() & 0o077 == 0
-            })
+                {
+                    Ok(())
+                } else {
+                    Err(NotTrashed::Unsafe)
+                }
+            };
+            match std::fs::symlink_metadata(path) {
+                Ok(meta) => check(meta)?,
+                Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => {
+                    let _ = std::fs::DirBuilder::new()
+                        .recursive(true)
+                        .mode(0o700)
+                        .create(path);
+                    match std::fs::symlink_metadata(path) {
+                        Ok(meta) => check(meta)?,
+                        Err(_) => return Err(NotTrashed::Elsewhere),
+                    }
+                }
+                Err(_) => return Err(NotTrashed::Elsewhere),
+            }
+            let c_path = std::ffi::CString::new(path.as_os_str().as_bytes())
+                .map_err(|_| NotTrashed::Elsewhere)?;
+            let raw = unsafe {
+                libc::open(
+                    c_path.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if raw < 0 {
+                return match std::io::Error::last_os_error().raw_os_error() {
+                    Some(libc::ELOOP | libc::ENOTDIR) => Err(NotTrashed::Unsafe),
+                    _ => Err(NotTrashed::Elsewhere),
+                };
+            }
+            let dir = unsafe { std::fs::File::from_raw_fd(raw) };
+            verify_private_fd(dir.as_raw_fd())?;
+            Ok(dir)
+        }
+
+        fn open_private_child(
+            parent: std::os::fd::RawFd,
+            name: &str,
+        ) -> Result<std::os::fd::OwnedFd, NotTrashed> {
+            use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+            let c_name = std::ffi::CString::new(name).map_err(|_| NotTrashed::Elsewhere)?;
+            let open_it = || unsafe {
+                libc::openat(
+                    parent,
+                    c_name.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            let mut raw = open_it();
+            if raw < 0 && std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+                if unsafe { libc::mkdirat(parent, c_name.as_ptr(), 0o700) } == 0
+                    || std::io::Error::last_os_error().raw_os_error() == Some(libc::EEXIST)
+                {
+                    raw = open_it();
+                } else {
+                    return Err(NotTrashed::Elsewhere);
+                }
+            }
+            if raw < 0 {
+                return match std::io::Error::last_os_error().raw_os_error() {
+                    Some(libc::ELOOP | libc::ENOTDIR) => Err(NotTrashed::Unsafe),
+                    _ => Err(NotTrashed::Elsewhere),
+                };
+            }
+            let fd = unsafe { OwnedFd::from_raw_fd(raw) };
+            verify_private_fd(fd.as_raw_fd())?;
+            Ok(fd)
+        }
+
+        fn verify_private_fd(fd: std::os::fd::RawFd) -> Result<libc::stat, NotTrashed> {
+            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+            if unsafe { libc::fstat(fd, &raw mut stat) } != 0 {
+                return Err(NotTrashed::Elsewhere);
+            }
+            let is_dir = (stat.st_mode & libc::S_IFMT) == libc::S_IFDIR;
+            let owner_ok = stat.st_uid == unsafe { libc::geteuid() };
+            let mode_ok = (stat.st_mode & 0o077) == 0;
+            if is_dir && owner_ok && mode_ok {
+                Ok(stat)
+            } else {
+                Err(NotTrashed::Unsafe)
+            }
+        }
+
+        #[cfg(target_os = "macos")]
+        fn rename_into_dir(
+            src: &std::ffi::CStr,
+            dir_fd: std::os::fd::RawFd,
+            name: &std::ffi::CStr,
+        ) -> bool {
+            unsafe {
+                libc::renameatx_np(
+                    libc::AT_FDCWD,
+                    src.as_ptr(),
+                    dir_fd,
+                    name.as_ptr(),
+                    libc::RENAME_EXCL,
+                ) == 0
+            }
+        }
+
+        #[cfg(target_os = "linux")]
+        fn rename_into_dir(
+            src: &std::ffi::CStr,
+            dir_fd: std::os::fd::RawFd,
+            name: &std::ffi::CStr,
+        ) -> bool {
+            unsafe {
+                libc::renameat2(
+                    libc::AT_FDCWD,
+                    src.as_ptr(),
+                    dir_fd,
+                    name.as_ptr(),
+                    libc::RENAME_NOREPLACE,
+                ) == 0
+            }
+        }
+
+        #[cfg(not(any(target_os = "macos", target_os = "linux")))]
+        fn rename_into_dir(_: &std::ffi::CStr, _: std::os::fd::RawFd, _: &std::ffi::CStr) -> bool {
+            false
+        }
+
+        fn entry_exists_in_dir(dir_fd: std::os::fd::RawFd, name: &std::ffi::CStr) -> bool {
+            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+            unsafe {
+                libc::fstatat(
+                    dir_fd,
+                    name.as_ptr(),
+                    &raw mut stat,
+                    libc::AT_SYMLINK_NOFOLLOW,
+                ) == 0
+            }
         }
 
         pub(crate) fn find_landed(folders: &[PathBuf], device: u64, inode: u64) -> Option<PathBuf> {
@@ -155,51 +288,59 @@ pub(crate) mod freedesktop {
             trash: &Path,
             deleted: &str,
         ) -> Result<PathBuf, NotTrashed> {
+            use std::os::fd::{AsRawFd, FromRawFd};
             let elsewhere = NotTrashed::Elsewhere;
             let item = std::fs::symlink_metadata(path).map_err(|_| elsewhere)?;
             let name = path
                 .file_name()
                 .and_then(|name| name.to_str())
                 .ok_or(elsewhere)?;
-            let (files, info) = (trash.join("files"), trash.join("info"));
-            if !private_folder(trash) || !private_folder(&files) || !private_folder(&info) {
-                return Err(NotTrashed::Unsafe);
-            }
-            if std::fs::metadata(trash).map_err(|_| elsewhere)?.dev() != item.dev() {
+            let c_src =
+                std::ffi::CString::new(path.as_os_str().as_bytes()).map_err(|_| elsewhere)?;
+            let trash_fd = open_private_root(trash)?;
+            let files_fd = open_private_child(trash_fd.as_raw_fd(), "files")?;
+            let info_fd = open_private_child(trash_fd.as_raw_fd(), "info")?;
+            let trash_meta = trash_fd.metadata().map_err(|_| elsewhere)?;
+            if trash_meta.dev() != item.dev() {
                 return Err(elsewhere);
             }
+            let files = trash.join("files");
             let text = super::trash_info(path.as_os_str().as_bytes(), deleted);
             for attempt in 0..super::NAME_ATTEMPTS {
                 let chosen = super::trash_name(name, attempt);
-                let info_path = info.join(format!("{chosen}.trashinfo"));
-                let created = std::fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .mode(0o600)
-                    .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-                    .open(&info_path);
-                let mut written = match created {
-                    Ok(file) => file,
-                    Err(problem) if problem.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(_) => return Err(elsewhere),
+                let info_name = format!("{chosen}.trashinfo");
+                let c_info = std::ffi::CString::new(info_name.as_str()).map_err(|_| elsewhere)?;
+                let c_chosen = std::ffi::CString::new(chosen.as_str()).map_err(|_| elsewhere)?;
+                let raw_info = unsafe {
+                    libc::openat(
+                        info_fd.as_raw_fd(),
+                        c_info.as_ptr(),
+                        libc::O_WRONLY
+                            | libc::O_CREAT
+                            | libc::O_EXCL
+                            | libc::O_NOFOLLOW
+                            | libc::O_CLOEXEC,
+                        0o600 as libc::c_uint,
+                    )
                 };
+                if raw_info < 0 {
+                    if std::io::Error::last_os_error().raw_os_error() == Some(libc::EEXIST) {
+                        continue;
+                    }
+                    return Err(elsewhere);
+                }
+                let mut written = unsafe { std::fs::File::from_raw_fd(raw_info) };
                 if written.write_all(text.as_bytes()).is_err() {
-                    let _ = std::fs::remove_file(&info_path);
+                    drop(written);
+                    unsafe { libc::unlinkat(info_fd.as_raw_fd(), c_info.as_ptr(), 0) };
                     return Err(elsewhere);
                 }
                 drop(written);
-                let landed = files.join(&chosen);
-                let moved = match (path.to_str(), landed.to_str()) {
-                    (Some(from), Some(to)) => {
-                        crate::library_actions::exclusive_rename_path(from, to)
-                    }
-                    _ => false,
-                };
-                if moved {
-                    return Ok(landed);
+                if rename_into_dir(&c_src, files_fd.as_raw_fd(), &c_chosen) {
+                    return Ok(files.join(&chosen));
                 }
-                let _ = std::fs::remove_file(&info_path);
-                if std::fs::symlink_metadata(&landed).is_ok() {
+                unsafe { libc::unlinkat(info_fd.as_raw_fd(), c_info.as_ptr(), 0) };
+                if entry_exists_in_dir(files_fd.as_raw_fd(), &c_chosen) {
                     continue;
                 }
                 return Err(elsewhere);
@@ -264,21 +405,123 @@ mod os {
         "/run/current-system/sw/bin",
     ];
 
-    fn tool(name: &str) -> Option<PathBuf> {
-        let searched = std::env::var_os("PATH")
-            .map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+    fn trusted_tool_owner(uid: u32) -> bool {
+        uid == 0 || uid == unsafe { libc::geteuid() }
+    }
+
+    fn safe_step_chain(path: &Path, stop: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        if !path.is_absolute() || !path.starts_with(stop) {
+            return false;
+        }
+        let mut cursor = stop.to_path_buf();
+        let Ok(rest) = path.strip_prefix(stop) else {
+            return false;
+        };
+        let check_dir = |step: &Path| {
+            std::fs::symlink_metadata(step).is_ok_and(|meta| {
+                trusted_tool_owner(meta.uid())
+                    && (meta.is_symlink() || (meta.is_dir() && meta.mode() & 0o022 == 0))
+            })
+        };
+        if !check_dir(&cursor) {
+            return false;
+        }
+        for part in rest.components() {
+            if !matches!(part, std::path::Component::Normal(_)) {
+                return false;
+            }
+            cursor.push(part);
+            if !check_dir(&cursor) {
+                return false;
+            }
+        }
+        true
+    }
+
+    fn safe_tool_folder_under(folder: &Path, stop: &Path) -> Option<PathBuf> {
+        use std::os::unix::fs::MetadataExt;
+        if !safe_step_chain(folder, stop) {
+            return None;
+        }
+        let resolved = std::fs::canonicalize(folder).ok()?;
+        (safe_step_chain(&resolved, stop)
+            && std::fs::metadata(&resolved).is_ok_and(|meta| {
+                meta.is_dir() && trusted_tool_owner(meta.uid()) && meta.mode() & 0o022 == 0
+            }))
+        .then_some(resolved)
+    }
+
+    fn safe_tool_file_under(path: &Path, stop: &Path) -> Option<PathBuf> {
+        use std::os::unix::fs::MetadataExt;
+        if !std::fs::symlink_metadata(path).is_ok_and(|meta| trusted_tool_owner(meta.uid())) {
+            return None;
+        }
+        let resolved = std::fs::canonicalize(path).ok()?;
+        let parent = resolved.parent()?;
+        (safe_step_chain(parent, stop)
+            && std::fs::metadata(&resolved).is_ok_and(|meta| {
+                meta.is_file()
+                    && trusted_tool_owner(meta.uid())
+                    && meta.mode() & 0o022 == 0
+                    && meta.mode() & 0o111 != 0
+            }))
+        .then_some(resolved)
+    }
+
+    pub(super) fn safe_path_env_under(
+        path_env: Option<&std::ffi::OsStr>,
+        stop: &Path,
+    ) -> std::ffi::OsString {
+        let mut folders: Vec<PathBuf> = TOOL_FOLDERS
+            .iter()
+            .filter_map(|folder| safe_tool_folder_under(Path::new(folder), stop))
+            .filter(|resolved| !resolved.as_os_str().as_bytes().contains(&b':'))
+            .collect();
+        if let Some(path) = path_env {
+            for folder in std::env::split_paths(path) {
+                if let Some(resolved) = safe_tool_folder_under(&folder, stop)
+                    && !resolved.as_os_str().as_bytes().contains(&b':')
+                    && !folders.iter().any(|kept| kept == &resolved)
+                {
+                    folders.push(resolved);
+                }
+            }
+        }
+        if folders.is_empty() {
+            return std::ffi::OsString::from("/nonexistent");
+        }
+        std::env::join_paths(folders).unwrap_or_else(|_| std::ffi::OsString::from("/nonexistent"))
+    }
+
+    pub(super) fn tool_in(
+        name: &str,
+        path_env: Option<&std::ffi::OsStr>,
+        stop: &Path,
+    ) -> Option<PathBuf> {
+        let searched = path_env
+            .map(|path| std::env::split_paths(path).collect::<Vec<_>>())
             .unwrap_or_default();
-        searched
-            .into_iter()
-            .filter(|folder| folder.is_absolute())
-            .chain(TOOL_FOLDERS.iter().map(PathBuf::from))
+        TOOL_FOLDERS
+            .iter()
+            .map(PathBuf::from)
+            .chain(searched)
+            .filter_map(|folder| safe_tool_folder_under(&folder, stop))
             .map(|folder| folder.join(name))
-            .find(|candidate| std::fs::metadata(candidate).is_ok_and(|meta| meta.is_file()))
+            .find_map(|candidate| safe_tool_file_under(&candidate, stop))
+    }
+
+    fn tool(name: &str) -> Option<PathBuf> {
+        tool_in(name, std::env::var_os("PATH").as_deref(), Path::new("/"))
     }
 
     fn quiet(program: &Path) -> Command {
         let mut command = Command::new(program);
         command
+            .env(
+                "PATH",
+                safe_path_env_under(std::env::var_os("PATH").as_deref(), Path::new("/")),
+            )
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
@@ -288,12 +531,19 @@ mod os {
     fn volume_trashes(path: &Path, device: u64, home: Option<PathBuf>) -> Vec<PathBuf> {
         use std::os::unix::fs::MetadataExt;
         let uid = unsafe { libc::geteuid() };
-        let top = path
-            .ancestors()
-            .skip(1)
-            .take_while(|folder| std::fs::metadata(folder).is_ok_and(|meta| meta.dev() == device))
-            .last()
-            .map(Path::to_path_buf);
+        let parent = path
+            .parent()
+            .and_then(|folder| std::fs::canonicalize(folder).ok())
+            .or_else(|| path.parent().map(Path::to_path_buf));
+        let top = parent.as_deref().and_then(|start| {
+            start
+                .ancestors()
+                .take_while(|folder| {
+                    std::fs::metadata(folder).is_ok_and(|meta| meta.dev() == device)
+                })
+                .last()
+                .map(Path::to_path_buf)
+        });
         home.map(|trash| trash.join("files"))
             .into_iter()
             .chain(top.into_iter().flat_map(|top| {
@@ -331,7 +581,7 @@ mod os {
     pub(super) fn gio_landing(landed: Option<PathBuf>) -> Trashed {
         match landed {
             Some(landed) => Trashed::Moved {
-                landed: Some(landed.to_string_lossy().into_owned()),
+                landed: Some(landed),
             },
             None => {
                 log::warn!("gio moved an item to the Trash where Ardia couldn't find it again");
@@ -365,7 +615,7 @@ mod os {
         };
         match tried {
             Ok(landed) => Trashed::Moved {
-                landed: Some(landed.to_string_lossy().into_owned()),
+                landed: Some(landed),
             },
             Err(NotTrashed::Unsafe) => {
                 log::warn!(
@@ -477,11 +727,10 @@ mod os {
             })
             .ok()
             .and_then(|worker| worker.join().ok())
-            .unwrap_or(false);
-        if recycled && std::fs::symlink_metadata(path).is_err() {
-            Trashed::Moved { landed: None }
-        } else {
-            Trashed::NotMoved
+            .flatten();
+        match recycled {
+            Some(landed) if std::fs::symlink_metadata(path).is_err() => Trashed::Moved { landed },
+            _ => Trashed::NotMoved,
         }
     }
 
@@ -533,19 +782,20 @@ mod os {
 
 #[cfg(windows)]
 pub(crate) mod recycle {
-    use std::os::windows::ffi::OsStrExt;
-    use std::path::Path;
-    use std::sync::Arc;
+    use std::ffi::OsString;
+    use std::os::windows::ffi::{OsStrExt, OsStringExt};
+    use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use windows::Win32::System::Com::{
         CLSCTX_ALL, COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoCreateInstance,
-        CoInitializeEx, CoUninitialize,
+        CoInitializeEx, CoTaskMemFree, CoUninitialize,
     };
     use windows::Win32::UI::Shell::{
         FILEOPERATION_FLAGS, FOF_ALLOWUNDO, FOF_NO_UI, FOFX_EARLYFAILURE, FOFX_RECYCLEONDELETE,
         FileOperation, IFileOperation, IFileOperationProgressSink, IFileOperationProgressSink_Impl,
-        IShellItem, SHCreateItemFromParsingName, TSF_DELETE_RECYCLE_IF_POSSIBLE,
+        IShellItem, SHCreateItemFromParsingName, SIGDN_FILESYSPATH, TSF_DELETE_RECYCLE_IF_POSSIBLE,
     };
     use windows_core::{HRESULT, PCWSTR, Ref};
 
@@ -556,7 +806,10 @@ pub(crate) mod recycle {
     }
 
     #[windows_core::implement(IFileOperationProgressSink)]
-    pub struct RecycleOnly(pub Arc<AtomicBool>);
+    pub struct RecycleOnly {
+        pub refused: Arc<AtomicBool>,
+        pub landed: Arc<Mutex<Option<PathBuf>>>,
+    }
 
     impl IFileOperationProgressSink_Impl for RecycleOnly_Impl {
         fn StartOperations(&self) -> windows_core::Result<()> {
@@ -627,16 +880,26 @@ pub(crate) mod recycle {
             if recycles(flags) {
                 return Ok(());
             }
-            self.0.store(true, Ordering::SeqCst);
+            self.refused.store(true, Ordering::SeqCst);
             Err(ABORTED.into())
         }
         fn PostDeleteItem(
             &self,
             _flags: u32,
             _item: Ref<IShellItem>,
-            _result: HRESULT,
-            _created: Ref<IShellItem>,
+            result: HRESULT,
+            created: Ref<IShellItem>,
         ) -> windows_core::Result<()> {
+            if result.is_ok()
+                && let Some(item) = created.as_ref()
+                && let Ok(name) = unsafe { item.GetDisplayName(SIGDN_FILESYSPATH) }
+            {
+                let path = PathBuf::from(OsString::from_wide(unsafe { name.as_wide() }));
+                unsafe { CoTaskMemFree(Some(name.0.cast())) };
+                if let Ok(mut slot) = self.landed.lock() {
+                    *slot = Some(path);
+                }
+            }
             Ok(())
         }
         fn PreNewItem(
@@ -702,14 +965,12 @@ pub(crate) mod recycle {
         }
     }
 
-    pub fn recycle(path: &Path) -> bool {
-        let Some(_apartment) = Apartment::enter() else {
-            return false;
-        };
-        recycle_in_apartment(path).unwrap_or(false)
+    pub fn recycle(path: &Path) -> Option<Option<PathBuf>> {
+        let _apartment = Apartment::enter()?;
+        recycle_in_apartment(path).ok().flatten()
     }
 
-    fn recycle_in_apartment(path: &Path) -> windows_core::Result<bool> {
+    fn recycle_in_apartment(path: &Path) -> windows_core::Result<Option<Option<PathBuf>>> {
         let wide: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
         let item: IShellItem = unsafe { SHCreateItemFromParsingName(PCWSTR(wide.as_ptr()), None)? };
         let operation: IFileOperation =
@@ -719,14 +980,23 @@ pub(crate) mod recycle {
         );
         unsafe { operation.SetOperationFlags(flags)? };
         let refused = Arc::new(AtomicBool::new(false));
-        let sink: IFileOperationProgressSink = RecycleOnly(Arc::clone(&refused)).into();
+        let landed = Arc::new(Mutex::new(None));
+        let sink: IFileOperationProgressSink = RecycleOnly {
+            refused: Arc::clone(&refused),
+            landed: Arc::clone(&landed),
+        }
+        .into();
         let cookie = unsafe { operation.Advise(&sink)? };
         let deleted = unsafe { operation.DeleteItem(&item, None::<&IFileOperationProgressSink>) }
             .and_then(|()| unsafe { operation.PerformOperations() });
         let _ = unsafe { operation.Unadvise(cookie) };
         let aborted = unsafe { operation.GetAnyOperationsAborted() }
             .map_or(true, |aborted| aborted.as_bool());
-        Ok(deleted.is_ok() && !aborted && !refused.load(Ordering::SeqCst))
+        if deleted.is_ok() && !aborted && !refused.load(Ordering::SeqCst) {
+            Ok(Some(landed.lock().ok().and_then(|mut slot| slot.take())))
+        } else {
+            Ok(None)
+        }
     }
 }
 
@@ -1014,12 +1284,71 @@ mod tests {
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
     fn a_gio_trash_ardia_cant_find_again_is_not_reported_as_moved() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
         assert_eq!(super::os::gio_landing(None), super::Trashed::NotMoved);
+        let raw = std::path::PathBuf::from(OsString::from_vec(b"/t/files/\xff".to_vec()));
+        assert_eq!(
+            super::os::gio_landing(Some(raw.clone())),
+            super::Trashed::Moved { landed: Some(raw) }
+        );
         assert_eq!(
             super::os::gio_landing(Some(std::path::PathBuf::from("/t/files/a"))),
             super::Trashed::Moved {
-                landed: Some("/t/files/a".to_owned())
+                landed: Some(std::path::PathBuf::from("/t/files/a"))
             }
+        );
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn an_uncreatable_home_trash_allows_gio_fallback_and_tool_refuses_shared_path_dirs() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().expect("dir");
+        let root = std::fs::canonicalize(dir.path()).expect("root");
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).expect("root mode");
+        let item = root.join("notes.txt");
+        std::fs::write(&item, "mine").expect("item");
+        let locked = root.join("not-a-dir");
+        std::fs::write(&locked, b"file").expect("locked");
+        let mut called_gio = false;
+        let moved = super::os::trash_with(&item, Some(locked.join("Trash")), "d", |_, _| {
+            called_gio = true;
+            super::Trashed::NotMoved
+        });
+        assert_eq!(moved, super::Trashed::NotMoved);
+        assert!(called_gio);
+
+        let shared_parent = root.join("shared-parent");
+        let nested_under_shared = shared_parent.join("bin");
+        let private_bin = root.join("private-bin");
+        std::fs::create_dir_all(&nested_under_shared).expect("shared");
+        std::fs::create_dir(&private_bin).expect("private");
+        let helper = "ardia-unique-helper-probe";
+        for folder in [&nested_under_shared, &private_bin] {
+            let file = folder.join(helper);
+            std::fs::write(&file, "#!/bin/sh\n").expect("write");
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o700)).expect("exec");
+        }
+        std::fs::set_permissions(&nested_under_shared, std::fs::Permissions::from_mode(0o700))
+            .expect("nested mode");
+        std::fs::set_permissions(&shared_parent, std::fs::Permissions::from_mode(0o777))
+            .expect("shared parent mode");
+        std::fs::set_permissions(&private_bin, std::fs::Permissions::from_mode(0o700))
+            .expect("private mode");
+        let path_env = std::env::join_paths([&nested_under_shared, &private_bin]).expect("join");
+        assert_eq!(
+            super::os::tool_in(helper, Some(&path_env), &root),
+            Some(private_bin.join(helper))
+        );
+        let safe_env = super::os::safe_path_env_under(Some(&path_env), &root);
+        let kept: Vec<_> = std::env::split_paths(&safe_env).collect();
+        assert!(!kept.contains(&nested_under_shared));
+        assert!(kept.contains(&private_bin));
+        let shared_only = std::env::join_paths([&nested_under_shared]).expect("shared only");
+        assert_eq!(
+            super::os::tool_in(helper, Some(&shared_only), std::path::Path::new("/")),
+            None
         );
     }
 }

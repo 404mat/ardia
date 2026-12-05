@@ -266,7 +266,7 @@ mod mac {
         super::Trashed::Moved {
             landed: landed
                 .and_then(|landed| landed.path())
-                .map(|path| path.to_string()),
+                .map(|path| std::path::PathBuf::from(path.to_string())),
         }
     }
 }
@@ -321,7 +321,7 @@ pub fn file_icon_png(path: &str, points: f64) -> Option<Vec<u8>> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Trashed {
     NotMoved,
-    Moved { landed: Option<String> },
+    Moved { landed: Option<std::path::PathBuf> },
 }
 
 impl Trashed {

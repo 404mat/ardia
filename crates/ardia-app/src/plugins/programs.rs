@@ -443,7 +443,11 @@ impl Bin {
         }
         let taken = self.exists(name) == Some(true);
         if !moved_without_replacing(&claimed, &entry) {
-            let _ = std::fs::remove_file(&claimed);
+            log::warn!(
+                "couldn't put {} back after a launcher swap failed; kept as {}",
+                entry.display(),
+                claimed.display()
+            );
         }
         unstaged(if taken {
             Swapped::Changed
