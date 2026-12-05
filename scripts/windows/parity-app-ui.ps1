@@ -15,7 +15,7 @@ if($Action -eq 'shot') {
 $c=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,$AppPid)
 $roots=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$c)
 if($Action -in @('click','clickscreen','key','close')) {
- Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class FeaturePointer { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,int m,IntPtr w,IntPtr l); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra); [DllImport("user32.dll")] public static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra); }'
+ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class FeaturePointer { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,int m,IntPtr w,IntPtr l); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr window); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra); [DllImport("user32.dll")] public static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra); }'
  if(-not $env:ARDIA_FEATURE_PRIVATE_DESKTOP){throw 'Native input requires the private test desktop'}
  $target=@(foreach($root in $roots){$root.FindAll([Windows.Automation.TreeScope]::Subtree,[Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.Name -eq $Node -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Window -and $_.Current.NativeWindowHandle -ne 0}})
  if($target.Count -ne 1){throw 'Expected one native utility window'}
@@ -25,7 +25,11 @@ if($Action -in @('click','clickscreen','key','close')) {
   exit
  }
  if($Action -eq 'key'){
-  $codes=@{escape=27;tab=9;space=32;enter=13}
+  $codes=@{escape=27;tab=9;space=32;enter=13;f6=117}
+  if([FeaturePointer]::GetForegroundWindow() -ne $h){
+   [void][FeaturePointer]::SetForegroundWindow($h)
+   if([FeaturePointer]::GetForegroundWindow() -ne $h){throw 'Private native keyboard owner could not become foreground'}
+  }
   if($Key -eq 'ctrl-shift-q'){
    if([FeaturePointer]::GetForegroundWindow() -ne $h){throw 'Physical chord owner is not foreground'}
    foreach($k in @(17,16,81)){[FeaturePointer]::keybd_event([byte]$k,0,0,[UIntPtr]::Zero)}

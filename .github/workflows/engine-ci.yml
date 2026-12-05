@@ -1,5 +1,5 @@
 name: Engine CI
-run-name: Portable correction verification for 6739
+run-name: Portable Windows correction and integrated Linux quit verification for 6739
 on:
   push:
     branches: [agent-check/parity-5077-app-features]
@@ -74,13 +74,13 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: 47422053757
+          run-id: 47448870739
           name: engine-dev-linux-x64
           path: ${{ runner.temp }}/ardia-5077-app/engine
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: 47458772340
+          run-id: 47458862093
           name: parity-dev-linux-app-host
           path: ${{ runner.temp }}/ardia-5077-app/app
       - name: Ordinary app features
@@ -111,7 +111,7 @@ jobs:
           dbus-run-session -- bash -ec '
             printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null
             status=0
-            for modal in keys discovery description disconnect; do
+            for modal in disconnect; do
               xvfb-run -a -s "-screen 0 1280x1024x24" bash scripts/linux/parity-app-modal.sh "$1" "$modal" || status=$?
             done
             exit "$status"

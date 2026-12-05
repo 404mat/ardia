@@ -52,7 +52,13 @@ def connect():
  if windows:
   slots=(data/'ardia.pipes').read_text().splitlines()
   names=[x for x in os.listdir('\\\\.\\pipe\\') if x.startswith('ardia-control-') and any(x.endswith('-'+s.strip()) for s in slots if len(s.strip())==32)]
-  return open('\\\\.\\pipe\\'+names[0],'r+b',buffering=0)
+  attempts=[]
+  for name in names:
+   try:
+    stream=open('\\\\.\\pipe\\'+name,'r+b',buffering=0);save('control-connect',{'selected':name,'earlierAttempts':attempts});return stream
+   except OSError as error:attempts.append({'pipe':name,'error':repr(error)})
+  save('control-connect-failed',attempts)
+  raise Blocked('no independent published control pipe was available')
  s=socket.socket(socket.AF_UNIX);s.settimeout(12);s.connect(str(data/'ArdiaControl.sock'));return s.makefile('rwb',buffering=0)
 def rpc(method,params=None):
  global seq
@@ -209,7 +215,9 @@ def bookmark_snapshot():
 def unchanged_state():
  return {'profiles':rpc('profiles.list'),'tabs':[{k:v for k,v in t.items() if k in ['id','window','profile','url','title','pinned','split']} for t in rpc('list_tabs')],'history':rpc('history.search',{'query':'example','limit':100}),'bookmarks':bookmark_snapshot()}
 def physical_quit_search():
- rpc('settings.set',{'values':{'shortcuts':{'openSettings':'f6'}}});key('f6')
+ rpc('settings.set',{'values':{'shortcuts':{'openSettings':'f6'}}})
+ if windows:window_native('about:blank','f6')
+ else:key('f6')
  until(lambda:any(n['name']=='Search' and 'Settings' in n['window'] for n in ui()),10)
  rpc('input',{'window':'settings','actions':[{'type':'click','x':80,'y':308}]})
  until(lambda:any(n['name']=='Search by Keys' for n in ui()),10)
