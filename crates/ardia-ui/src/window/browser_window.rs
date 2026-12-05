@@ -1131,14 +1131,35 @@ impl BrowserWindowView {
             .toast_focus
             .iter()
             .any(|handle| handle.is_focused(window));
+        let modifiers = event.keystroke.modifiers;
         if event.keystroke.key != "tab"
-            || self.shown_two_button_toast().is_none()
-            || !(on_toast || self.focus.is_focused(window))
+            || modifiers.control
+            || modifiers.alt
+            || modifiers.platform
+            || modifiers.function
         {
             return;
         }
+        let back = modifiers.shift;
+        let on_root = window
+            .focused(cx)
+            .is_none_or(|focused| focused == self.focus);
+        if self.shown_two_button_toast().is_none() || !(on_toast || on_root) {
+            let on_chrome_stop = window.focused(cx).is_some_and(|focused| focused.tab_stop);
+            if crate::sidebar::app_menu::shown_on(ardia_state::shortcuts::Platform::current())
+                && (on_root || on_chrome_stop)
+            {
+                cx.stop_propagation();
+                ardia_telemetry::counts::count("chrome_tab_moves");
+                if back {
+                    window.focus_prev(cx);
+                } else {
+                    window.focus_next(cx);
+                }
+            }
+            return;
+        }
         cx.stop_propagation();
-        let back = event.keystroke.modifiers.shift;
         let target = match (on_toast, back) {
             (false, false) => 0,
             (false, true) => 1,
@@ -1640,7 +1661,9 @@ impl BrowserWindowView {
     }
 
     fn return_focus_to_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focus.is_focused(window)
+        let on_chrome_control = window.focused(cx).is_some_and(|focused| focused.tab_stop)
+            && self.focus.contains_focused(window, cx);
+        if (self.focus.is_focused(window) || on_chrome_control)
             && !self.panel.is_open()
             && self.ui.rename.is_none()
             && self.state.shown_peek(self.window_id.as_str()).is_none()
@@ -4306,6 +4329,18 @@ impl BrowserWindowView {
     ) -> impl IntoElement + use<> {
         let now = crate::sidebar::motion_clock::now();
         crate::sidebar::motion_clock::note_still(cx.reduce_motion());
+        if self.ui.menu.is_none()
+            && let Some((menu_focus, back)) =
+                crate::popovers::context_menu::take_focus_back(window.window_handle().window_id())
+            && crate::popovers::context_menu::gives_focus_back(
+                &menu_focus,
+                window.focused(cx).as_ref(),
+                window,
+            )
+        {
+            let target = back.unwrap_or_else(|| self.focus.clone());
+            window.defer(cx, move |window, cx| window.focus(&target, cx));
+        }
         crate::live::feed::publish_for(&self.host);
         let state = Arc::clone(&self.state);
         let Some(browser) = state.window(self.window_id.as_str()).cloned() else {
@@ -4815,6 +4850,49 @@ impl BrowserWindowView {
             },
             cx,
         );
+        let control_platform = ardia_state::shortcuts::Platform::current();
+        let (maximized, full_screen) = (window.is_maximized(), window.is_fullscreen());
+        let peek_controls = layout
+            .peek
+            .map(|rect| {
+                crate::window::caption_buttons::window_controls(
+                    &chrome,
+                    control_platform,
+                    maximized,
+                    full_screen,
+                    [rect.x, rect.y],
+                    window,
+                    cx,
+                )
+            })
+            .unwrap_or_default();
+        let window_controls = if layout.peek.is_none() {
+            crate::window::caption_buttons::window_controls(
+                &chrome,
+                control_platform,
+                maximized,
+                full_screen,
+                [0.0, 0.0],
+                window,
+                cx,
+            )
+        } else {
+            Vec::new()
+        };
+        let strip_peek_controls = if strip_peek {
+            crate::window::caption_buttons::window_controls_at(
+                &chrome,
+                tab_strip::peek_controls_first(),
+                control_platform,
+                maximized,
+                full_screen,
+                [tab_strip::PEEK_LEFT, tab_strip::PEEK_TOP],
+                window,
+                cx,
+            )
+        } else {
+            Vec::new()
+        };
         let body = div()
             .id("browser-window")
             .key_context(
@@ -5037,11 +5115,17 @@ impl BrowserWindowView {
                     rect,
                     crate::window::looks_active_in(window, cx),
                     self.holds_key_appearance(cx),
+                    peek_controls,
                 ))
             })
+            .children(window_controls)
             .children(floating_resize.map(&resize_handle))
             .when(strip_peek, |this| {
-                this.child(tab_strip::strip_peek(&chrome.ink(), layout.width))
+                this.child(tab_strip::strip_peek(
+                    &chrome.ink(),
+                    layout.width,
+                    strip_peek_controls,
+                ))
             })
             .when(downloads_open || downloads_appear > 0.0, |this| {
                 this.child(
