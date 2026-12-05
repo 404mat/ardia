@@ -166,10 +166,6 @@ mod at {
             })
         }
 
-        pub fn open(path: &Path) -> std::io::Result<Dir> {
-            Dir::open_with(path, 0)
-        }
-
         pub fn open_unfollowed(path: &Path) -> std::io::Result<Dir> {
             match Dir::open_with(path, libc::O_NOFOLLOW) {
                 Err(problem)
@@ -398,7 +394,7 @@ mod imp {
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
         let mut reader = dir.read_file(name)?.take(MAX_FILE + 1);
-        let mut buffer = [0u8; 64 * 1024];
+        let mut buffer = vec![0u8; 64 * 1024];
         let mut total = 0u64;
         loop {
             let read = reader.read(&mut buffer)?;
