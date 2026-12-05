@@ -1315,6 +1315,12 @@ impl X11WindowStatePtr {
         bounds.map(|b| b.scale(scale_factor))
     }
 
+    pub fn note_origin_at_pointer_event(&self, origin: Point<i32>) {
+        let mut state = self.state.borrow_mut();
+        let scale_factor = state.scale_factor;
+        state.bounds.origin = origin.map(|f| px(f as f32 / scale_factor));
+    }
+
     pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {
         let root = self.state.borrow().x_root_window;
         let origin_request = self.xcb.translate_coordinates(self.x_window, root, 0, 0);

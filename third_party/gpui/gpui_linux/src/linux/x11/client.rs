@@ -1411,6 +1411,10 @@ impl X11Client {
                 let modifiers = modifiers_from_xinput_info(event.mods);
                 state.modifiers = modifiers;
                 drop(state);
+                window.note_origin_at_pointer_event(Point::new(
+                    (event.root_x >> 16) - (event.event_x >> 16),
+                    (event.root_y >> 16) - (event.event_y >> 16),
+                ));
 
                 if event.valuator_mask[0] & 3 != 0 {
                     window.handle_input(PlatformInput::MouseMove(gpui::MouseMoveEvent {
