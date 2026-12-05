@@ -960,10 +960,10 @@ pub fn entry(c: &Chrome, entry: &Entry) -> AnyElement {
         Entry::Tab { tab, .. } => {
             let live = crate::sidebar::tab_row::row_in_motion(c, &tab.id);
             let tab = Arc::clone(tab);
-            crate::window::parts::sidebar_part(
+            crate::window::parts::tab_keyed_part(
                 c,
                 SharedString::from(format!("row:{}", tab.id.as_str())),
-                0,
+                crate::window::parts::tab_deps([&tab]),
                 live,
                 move |c| tab_row(c, &tab, 0),
             )
@@ -975,10 +975,12 @@ pub fn entry(c: &Chrome, entry: &Entry) -> AnyElement {
             );
             let split = Arc::clone(split);
             let tabs = tabs.clone();
-            crate::window::parts::sidebar_part(
+            let deps = crate::window::parts::tab_deps(&tabs)
+                ^ (Arc::as_ptr(&split) as usize as u64).rotate_left(17);
+            crate::window::parts::tab_keyed_part(
                 c,
                 SharedString::from(format!("split:{}", split.id)),
-                0,
+                deps,
                 live,
                 move |c| split_row(c, &split, &tabs, 0),
             )

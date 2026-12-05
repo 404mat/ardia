@@ -207,6 +207,38 @@ pub(crate) fn sidebar_part(
     live: bool,
     build: impl Fn(&Chrome) -> AnyElement + 'static,
 ) -> AnyElement {
+    part_keyed_by(c, key, deps, false, live, build)
+}
+
+pub(crate) fn tab_keyed_part(
+    c: &Chrome,
+    key: impl Into<SharedString>,
+    tab_deps: u64,
+    live: bool,
+    build: impl Fn(&Chrome) -> AnyElement + 'static,
+) -> AnyElement {
+    part_keyed_by(c, key, tab_deps, true, live, build)
+}
+
+pub(crate) fn tab_deps<'a>(
+    tabs: impl IntoIterator<Item = &'a std::sync::Arc<ardia_state::tabs::Tab>>,
+) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for tab in tabs {
+        std::sync::Arc::as_ptr(tab).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+fn part_keyed_by(
+    c: &Chrome,
+    key: impl Into<SharedString>,
+    deps: u64,
+    tab_keyed: bool,
+    live: bool,
+    build: impl Fn(&Chrome) -> AnyElement + 'static,
+) -> AnyElement {
     if INLINE_PART.with(Cell::get) || drawing_part().is_some() {
         return build(c);
     }
@@ -229,6 +261,7 @@ pub(crate) fn sidebar_part(
         props,
         stamp,
         deps,
+        tab_keyed,
         live,
         inline,
         build: Some(Box::new(build)),
@@ -308,6 +341,7 @@ struct PartElement {
     props: Rc<ChromeProps>,
     stamp: u64,
     deps: u64,
+    tab_keyed: bool,
     live: bool,
     inline: bool,
     build: Option<Build>,
@@ -390,15 +424,18 @@ impl Element for PartElement {
             });
             return (layout, ());
         }
-        let (pane, deps, live) = (self.pane, self.deps, self.live);
+        let (pane, deps, live, tab_keyed) = (self.pane, self.deps, self.live, self.tab_keyed);
         let build = self.build.take();
         let part_id = entity.entity_id();
         let (cached_size, renders) = entity.update(cx, |part, _| {
-            let reshaped = part
-                .props
-                .as_ref()
-                .is_none_or(|old| !Rc::ptr_eq(old, &props) && !old.same_for_parts(&props))
-                || part.deps != deps;
+            let reshaped = part.props.as_ref().is_none_or(|old| {
+                !Rc::ptr_eq(old, &props)
+                    && !if tab_keyed {
+                        old.same_for_tab_keyed_parts(&props)
+                    } else {
+                        old.same_for_parts(&props)
+                    }
+            }) || part.deps != deps;
             part.pane = Some(pane);
             part.props = Some(props);
             part.deps = deps;
