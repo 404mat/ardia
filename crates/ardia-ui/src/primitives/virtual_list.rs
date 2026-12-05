@@ -1,5 +1,6 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet};
+use std::hash::{Hash, Hasher};
 use std::ops::Range;
 
 use gpui::{
@@ -13,6 +14,25 @@ pub const OVERSCAN: f32 = 240.0;
 pub const SMALL_LIST_ROWS: usize = 40;
 const UNKNOWN_VIEWPORT: f32 = 1600.0;
 const SETTLE_SLOP: f32 = 0.5;
+
+thread_local! {
+    static NEXT_REVISION: Cell<u64> = const { Cell::new(1) };
+}
+
+pub fn next_revision() -> u64 {
+    NEXT_REVISION.with(|cell| {
+        let rev = cell.get();
+        cell.set(rev.wrapping_add(1));
+        rev
+    })
+}
+
+pub fn combine_revisions(a: u64, b: u64) -> u64 {
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    a.hash(&mut hasher);
+    b.hash(&mut hasher);
+    hasher.finish()
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct VirtualItem {
@@ -1285,5 +1305,84 @@ mod tests {
             }
             forget("huge-test");
         }
+    }
+
+    #[test]
+    fn items_with_skips_rebuilds_on_same_revision_and_never_shows_stale_items() {
+        use std::cell::Cell;
+
+        let mut memory = Memory::default();
+        let shape = Shape::List { gap: 2.0 };
+        let built = Cell::new(0usize);
+        let mut entries: Vec<(String, f32)> = (0..100).map(|i| (format!("k{i}"), 30.0)).collect();
+        let mut rev = next_revision();
+
+        let sync = |memory: &mut Memory, rev: u64, entries: &[(String, f32)]| {
+            built.set(0);
+            sync_items(
+                memory,
+                None,
+                Some((
+                    rev,
+                    entries.len(),
+                    Box::new(|ix| {
+                        built.set(built.get() + 1);
+                        VirtualItem::new(entries[ix].0.clone(), entries[ix].1)
+                    }),
+                )),
+                shape,
+            );
+            built.get()
+        };
+
+        assert_eq!(sync(&mut memory, rev, &entries), 100);
+        assert_eq!(memory.items.len(), 100);
+
+        assert_eq!(sync(&mut memory, rev, &entries), 0);
+
+        entries.push(("k100".to_owned(), 30.0));
+        rev = next_revision();
+        assert_eq!(sync(&mut memory, rev, &entries), 101);
+        assert_eq!(memory.items.len(), 101);
+        assert_eq!(memory.items[100].key, "k100");
+        assert_eq!(sync(&mut memory, rev, &entries), 0);
+
+        entries[0].1 = 48.0;
+        rev = next_revision();
+        assert_eq!(sync(&mut memory, rev, &entries), 101);
+        assert_eq!(memory.items[0].height, 48.0);
+
+        entries.remove(50);
+        rev = next_revision();
+        assert_eq!(sync(&mut memory, rev, &entries), 100);
+        assert!(!memory.index.contains_key("k50"));
+
+        let filtered: Vec<(String, f32)> = entries
+            .iter()
+            .filter(|(k, _)| k.ends_with('7'))
+            .cloned()
+            .collect();
+        rev = next_revision();
+        assert_eq!(sync(&mut memory, rev, &filtered), filtered.len());
+        assert_eq!(memory.items.len(), filtered.len());
+
+        let replaced: Vec<(String, f32)> = (0..filtered.len())
+            .map(|i| (format!("alt{i}"), 30.0))
+            .collect();
+        rev = next_revision();
+        assert_eq!(sync(&mut memory, rev, &replaced), replaced.len());
+        assert_eq!(memory.items[0].key, "alt0");
+        assert!(!memory.index.contains_key(filtered[0].0.as_str()));
+    }
+
+    #[test]
+    fn combine_revisions_changes_when_either_side_advances() {
+        let a1 = next_revision();
+        let a2 = next_revision();
+        let b1 = next_revision();
+        let b2 = next_revision();
+        assert_ne!(combine_revisions(a1, b1), combine_revisions(a2, b1));
+        assert_ne!(combine_revisions(a1, b1), combine_revisions(a1, b2));
+        assert_eq!(combine_revisions(a1, b1), combine_revisions(a1, b1));
     }
 }

@@ -142,6 +142,7 @@ pub struct QuickPickView {
     p: Palette,
     list_key: SharedString,
     rows: Vec<VirtualItem>,
+    rows_revision: u64,
     revealed: Option<SharedString>,
     _subscription: Subscription,
 }
@@ -213,6 +214,7 @@ impl QuickPickView {
             p,
             list_key,
             rows,
+            rows_revision: virtual_list::next_revision(),
             revealed: None,
             _subscription: subscription,
         }
@@ -239,6 +241,7 @@ impl QuickPickView {
                 if text != self.model.query {
                     self.model.set_query(text);
                     self.rows = rows_of(&self.model);
+                    self.rows_revision = virtual_list::next_revision();
                 } else {
                     self.model.highlight = 0;
                 }
@@ -342,7 +345,9 @@ impl Render for QuickPickView {
         let highlighted = self.rows.get(at).map(|row| row.key.clone());
         let scroll = virtual_list::scroll_handle(self.list_key.clone());
         let list = virtual_list(self.list_key.clone(), &scroll)
-            .items(self.rows.iter().cloned())
+            .items_with(self.rows_revision, self.rows.len(), |index| {
+                self.rows[index].clone()
+            })
             .keep(highlighted.clone())
             .empty(|| empty_state("magnifyingglass", "No matches", None, &p))
             .render(|index, _| match self.model.shown_item(index) {

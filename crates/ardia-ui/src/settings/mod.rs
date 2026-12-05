@@ -2316,12 +2316,20 @@ impl SettingsWindowView {
                     )
                 })
         };
-        let selected = key_listed
-            .items
-            .iter()
-            .chain(&hit_listed.items)
-            .nth(self.selected_result)
-            .map(|item| item.key.clone());
+        let key_count = key_listed.items.len();
+        let total = key_count + hit_listed.items.len();
+        let selected = if self.selected_result < key_count {
+            Some(key_listed.items[self.selected_result].key.clone())
+        } else {
+            hit_listed
+                .items
+                .get(self.selected_result - key_count)
+                .map(|item| item.key.clone())
+        };
+        let revision = crate::primitives::virtual_list::combine_revisions(
+            key_listed.revision,
+            hit_listed.revision,
+        );
         div()
             .id("settings-results")
             .flex_1()
@@ -2336,7 +2344,13 @@ impl SettingsWindowView {
             .gap(px(2.))
             .child(
                 crate::primitives::virtual_list::virtual_list(RESULTS_LIST, &handle)
-                    .items(key_listed.items.iter().chain(&hit_listed.items).cloned())
+                    .items_with(revision, total, |index| {
+                        if index < key_count {
+                            key_listed.items[index].clone()
+                        } else {
+                            hit_listed.items[index - key_count].clone()
+                        }
+                    })
                     .gap(2.)
                     .keep(selected)
                     .render(|index, _| match key_hits.get(index) {

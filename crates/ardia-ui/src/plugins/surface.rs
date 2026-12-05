@@ -199,6 +199,7 @@ fn section_height(title: &Option<String>, subtitle: &Option<String>) -> f32 {
 }
 
 struct ListEntries {
+    revision: u64,
     entries: Vec<Entry>,
     rows: Vec<VirtualItem>,
     first_index_of: HashMap<String, usize>,
@@ -232,6 +233,7 @@ impl ListEntries {
             })
             .collect();
         ListEntries {
+            revision: virtual_list::next_revision(),
             entries,
             rows,
             first_index_of,
@@ -1319,7 +1321,9 @@ impl PluginSurfaceView {
         let selected_key = effective_index.map(|index| entries.rows[index].key.clone());
         let list_body = if !entries.entries.is_empty() {
             let body = virtual_list(list_key.clone(), &scroll)
-                .items(entries.rows.iter().cloned())
+                .items_with(entries.revision, entries.rows.len(), |index| {
+                    entries.rows[index].clone()
+                })
                 .keep(selected_key.clone())
                 .render(|index, _| match &entries.entries[index] {
                     Entry::Section {

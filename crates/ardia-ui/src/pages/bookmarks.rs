@@ -100,11 +100,11 @@ pub struct BookmarksUi {
 }
 
 pub struct Listing {
+    revision: u64,
     tree: Option<Arc<BookmarkTree>>,
     folder: Option<BookmarkId>,
     query: String,
     pub ids: Rc<Vec<BookmarkId>>,
-    items: Vec<VirtualItem>,
     members: HashSet<BookmarkId>,
 }
 
@@ -128,10 +128,10 @@ impl Listing {
 }
 
 pub struct TreeRows {
+    revision: u64,
     tree: Option<Arc<BookmarkTree>>,
     expanded: HashSet<BookmarkId>,
     rows: Vec<model::FolderRow>,
-    items: Vec<VirtualItem>,
 }
 
 fn same_tree(a: Option<&Arc<BookmarkTree>>, b: Option<&Arc<BookmarkTree>>) -> bool {
@@ -190,13 +190,10 @@ impl BookmarksUi {
             None => Vec::new(),
         };
         let listing = Rc::new(Listing {
+            revision: virtual_list::next_revision(),
             tree: tree.cloned(),
             folder: self.folder.clone(),
             query: query.to_owned(),
-            items: ids
-                .iter()
-                .map(|id| VirtualItem::new(item_key(id), model::ROW))
-                .collect(),
             members: ids.iter().cloned().collect(),
             ids: Rc::new(ids),
         });
@@ -215,12 +212,9 @@ impl BookmarksUi {
             .map(|tree| model::folder_rows(tree, &self.expanded))
             .unwrap_or_default();
         let built = Rc::new(TreeRows {
+            revision: virtual_list::next_revision(),
             tree: tree.cloned(),
             expanded: self.expanded.clone(),
-            items: rows
-                .iter()
-                .map(|row| VirtualItem::new(item_key(&row.id), model::TREE_ROW))
-                .collect(),
             rows,
         });
         self.tree_rows = Some(Rc::clone(&built));
@@ -964,7 +958,9 @@ fn folder_tree(
         .py(px(space::XS))
         .child(
             virtual_list(key, &scroll)
-                .items(rows.items.iter().cloned())
+                .items_with(rows.revision, rows.rows.len(), |index| {
+                    VirtualItem::new(item_key(&rows.rows[index].id), model::TREE_ROW)
+                })
                 .render(|index, _| {
                     let row = &rows.rows[index];
                     let id = row.id.clone();
@@ -1378,7 +1374,9 @@ fn rows_view(ctx: &PageCtx, tree: &BookmarkTree, view: &ListView) -> AnyElement 
                 .p(px(space::S))
                 .child(
                     virtual_list(key, &scroll)
-                        .items(listing.items.iter().cloned())
+                        .items_with(listing.revision, count, |index| {
+                            VirtualItem::new(item_key(&listed[index]), model::ROW)
+                        })
                         .small_list_rows(0)
                         .render(|index, _| {
                             let row = row_data(
@@ -1704,4 +1702,63 @@ pub fn resolved_url(text: &str, template: &str) -> String {
         return typed.to_owned();
     }
     resolve_input(typed, template)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ardia_state::ids::IdGen;
+
+    #[gpui::test]
+    fn bookmarks_listing_and_tree_revisions_stay_stable_at_rest_and_advance_on_changes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let made = IdGen::with_launch("b");
+        let mut tree = BookmarkTree::new("p", 0);
+        let bar = tree.bar();
+        let folder = tree.add_folder(&made, &bar, None, "Work", 0).unwrap();
+        let first = tree
+            .add_url(&made, &bar, None, "Alpha", "https://alpha.example/", 0)
+            .unwrap();
+        let shared = Arc::new(tree.clone());
+
+        let ui = cx.new(BookmarksUi::new);
+        ui.update(cx, |ui, _| {
+            ui.folder = Some(bar.clone());
+            let l1 = ui.listing(Some(&shared), "");
+            let l2 = ui.listing(Some(&shared), "");
+            assert_eq!(l1.revision, l2.revision);
+            assert_eq!(l1.ids.len(), 2);
+
+            let filtered = ui.listing(Some(&shared), "alpha");
+            assert_ne!(filtered.revision, l1.revision);
+            assert_eq!(filtered.ids.len(), 1);
+
+            let t1 = ui.tree_rows(Some(&shared));
+            let t2 = ui.tree_rows(Some(&shared));
+            assert_eq!(t1.revision, t2.revision);
+
+            ui.expanded.insert(bar.clone());
+            let t3 = ui.tree_rows(Some(&shared));
+            assert_ne!(t3.revision, t2.revision);
+            assert!(t3.rows.iter().any(|row| row.id == folder));
+
+            let mut created_tree = tree.clone();
+            created_tree
+                .add_url(&made, &bar, None, "Beta", "https://beta.example/", 0)
+                .unwrap();
+            let created_arc = Arc::new(created_tree.clone());
+            let l_created = ui.listing(Some(&created_arc), "");
+            assert_ne!(l_created.revision, l1.revision);
+            assert_eq!(l_created.ids.len(), 3);
+
+            let mut deleted_tree = created_tree;
+            deleted_tree.remove(first.as_str()).unwrap();
+            let deleted_arc = Arc::new(deleted_tree);
+            let l_deleted = ui.listing(Some(&deleted_arc), "");
+            assert_ne!(l_deleted.revision, l_created.revision);
+            assert_eq!(l_deleted.ids.len(), 2);
+            assert!(!l_deleted.members.contains(&first));
+        });
+    }
 }

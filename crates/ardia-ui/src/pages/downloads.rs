@@ -157,6 +157,7 @@ fn window_scope(state: &BrowserState, window: &WindowId) -> Option<WindowScope> 
 
 #[derive(Clone)]
 pub struct ShownDownloads {
+    pub revision: u64,
     pub items: Rc<[Download]>,
     pub keys: Rc<[SharedString]>,
 }
@@ -210,7 +211,11 @@ pub fn shown_downloads(state: &BrowserState, window: &WindowId) -> ShownDownload
             .iter()
             .map(|download| SharedString::from(download.id.to_string()))
             .collect();
-        let shown = ShownDownloads { items, keys };
+        let shown = ShownDownloads {
+            revision: virtual_list::next_revision(),
+            items,
+            keys,
+        };
         if memos
             .get(window)
             .is_none_or(|memo| !Arc::ptr_eq(&memo.list, &state.downloads))
@@ -386,10 +391,10 @@ pub struct DownloadsUi {
 }
 
 struct Filtered {
+    revision: u64,
     source: Rc<[Download]>,
     query: String,
     indices: Rc<[usize]>,
-    items: Rc<[VirtualItem]>,
     clearable: bool,
 }
 
@@ -407,22 +412,11 @@ impl DownloadsUi {
                 .filter(|(_, download)| matches_query(query, &[&download.filename, &download.url]))
                 .map(|(ix, _)| ix)
                 .collect();
-            let items = indices
-                .iter()
-                .map(|&ix| {
-                    let height = if shown.items[ix].state == DownloadState::Downloading {
-                        CARD_HEIGHT + PROGRESS_TOP + PROGRESS_HEIGHT + CARD_TEXT_GAP
-                    } else {
-                        CARD_HEIGHT
-                    };
-                    VirtualItem::new(shown.keys[ix].clone(), height)
-                })
-                .collect();
             self.filtered = Some(Filtered {
+                revision: virtual_list::next_revision(),
                 source: Rc::clone(&shown.items),
                 query: query.to_owned(),
                 indices,
-                items,
                 clearable: shown
                     .items
                     .iter()
@@ -557,11 +551,11 @@ impl RenderOnce for DownloadsPage {
         };
         let search = ui.read(cx).search.clone();
         let query = search.read(cx).text().to_owned();
-        let (indices, items, clearable) = ui.update(cx, |ui, _| {
+        let (indices, revision, clearable) = ui.update(cx, |ui, _| {
             let filtered = ui.filtered(&self.downloads, &query);
             (
                 Rc::clone(&filtered.indices),
-                Rc::clone(&filtered.items),
+                filtered.revision,
                 filtered.clearable,
             )
         });
@@ -595,8 +589,17 @@ impl RenderOnce for DownloadsPage {
         } else {
             let handle = virtual_list::scroll_handle(key.clone());
             let all = Rc::clone(&self.downloads.items);
+            let keys = Rc::clone(&self.downloads.keys);
             let rows = virtual_list(key, &handle)
-                .items(items.iter().cloned())
+                .items_with(revision, indices.len(), |ix| {
+                    let at = indices[ix];
+                    let height = if all[at].state == DownloadState::Downloading {
+                        CARD_HEIGHT + PROGRESS_TOP + PROGRESS_HEIGHT + CARD_TEXT_GAP
+                    } else {
+                        CARD_HEIGHT
+                    };
+                    VirtualItem::new(keys[at].clone(), height)
+                })
                 .gap(LIST_GAP)
                 .render(|ix, _| download_card(&ctx, &all[indices[ix]]));
             div()
@@ -1193,5 +1196,58 @@ mod tests {
             newer.top(),
             oldest.top()
         );
+    }
+
+    #[test]
+    fn shown_downloads_revision_is_stable_at_rest_and_advances_on_create_update_delete() {
+        let store = ardia_state::BrowserStore::in_memory(
+            BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                0,
+            ),
+            ardia_state::ids::IdGen::with_launch("downloads-rev"),
+        );
+        let window = store
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .expect("window opens")
+            .window
+            .expect("window id");
+        let mut state = (*store.snapshot()).clone();
+        let mut list = DownloadList::default();
+        let mut first = download(DownloadState::Downloading);
+        first.id = DownloadId::new("d1");
+        first.filename = "alpha.zip".into();
+        list.upsert(first.clone());
+        state.downloads = Arc::new(list.clone());
+
+        let s1 = shown_downloads(&state, &window);
+        let s2 = shown_downloads(&state, &window);
+        assert_eq!(s1.revision, s2.revision);
+
+        let mut second = download(DownloadState::Finished);
+        second.id = DownloadId::new("d2");
+        second.filename = "beta.zip".into();
+        list.upsert(second);
+        state.downloads = Arc::new(list.clone());
+        let s3 = shown_downloads(&state, &window);
+        assert_ne!(s3.revision, s2.revision);
+        assert_eq!(s3.items.len(), 2);
+
+        first.state = DownloadState::Finished;
+        list.upsert(first);
+        state.downloads = Arc::new(list.clone());
+        let s4 = shown_downloads(&state, &window);
+        assert_ne!(s4.revision, s3.revision);
+
+        list.remove("d1");
+        state.downloads = Arc::new(list);
+        let s5 = shown_downloads(&state, &window);
+        assert_ne!(s5.revision, s4.revision);
+        assert_eq!(s5.items.len(), 1);
     }
 }

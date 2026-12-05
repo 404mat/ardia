@@ -11,7 +11,7 @@ use crate::host::UiHost;
 use crate::look::Palette;
 use crate::primitives::list::{divider, group};
 use crate::primitives::tokens::{THICK_HAIRLINE, radius, space};
-use crate::primitives::virtual_list::{VirtualItem, virtual_list};
+use crate::primitives::virtual_list::{self, VirtualItem, virtual_list};
 use crate::scale::px;
 use crate::settings::data::SettingsQuery;
 
@@ -106,6 +106,7 @@ impl<T> PartialEq for SameArc<T> {
 }
 
 pub(crate) struct Listed<T> {
+    pub revision: u64,
     pub rows: Vec<T>,
     pub items: Vec<VirtualItem>,
 }
@@ -120,7 +121,11 @@ impl<T> Listed<T> {
             .iter()
             .map(|row| VirtualItem::new(key(row), height(row)))
             .collect();
-        Listed { rows, items }
+        Listed {
+            revision: virtual_list::next_revision(),
+            rows,
+            items,
+        }
     }
 }
 
@@ -191,15 +196,17 @@ pub(crate) fn divided(p: &Palette, divide: bool, row: AnyElement) -> AnyElement 
         .into_any_element()
 }
 
-pub(crate) fn grouped_list(
+pub(crate) fn grouped_list<T>(
     p: &Palette,
     key: impl Into<SharedString>,
     scroll: &ScrollHandle,
-    items: Vec<VirtualItem>,
+    listed: &Listed<T>,
     mut row: impl FnMut(usize) -> AnyElement,
 ) -> AnyElement {
     let list = virtual_list(key, scroll)
-        .items(items)
+        .items_with(listed.revision, listed.items.len(), |ix| {
+            listed.items[ix].clone()
+        })
         .render(|index, _| divided(p, index > 0, row(index)));
     group(p, [list]).into_any_element()
 }
@@ -234,4 +241,47 @@ pub(crate) fn wrapped(element: impl IntoElement) -> AnyElement {
         .flex_col()
         .child(element)
         .into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn listed_memo_keeps_revision_on_hit_and_advances_on_change() {
+        let memo: Memo<(Vec<String>, String), Listed<String>> = Memo::default();
+        let build = |(items, query): &(Vec<String>, String)| {
+            let rows: Vec<String> = items
+                .iter()
+                .filter(|item| item.contains(query.as_str()))
+                .cloned()
+                .collect();
+            Listed::new(rows, |item| format!("row:{item}"), |_| ROW_ESTIMATE)
+        };
+
+        let items = vec!["alpha".to_owned(), "beta".to_owned()];
+        let first = memo.get((items.clone(), String::new()), build);
+        let hit = memo.get((items.clone(), String::new()), build);
+        assert_eq!(first.revision, hit.revision);
+
+        let filtered = memo.get((items.clone(), "alp".to_owned()), build);
+        assert_ne!(filtered.revision, first.revision);
+        assert_eq!(filtered.rows, vec!["alpha"]);
+
+        let mut added = items;
+        added.push("gamma".to_owned());
+        let created = memo.get((added.clone(), String::new()), build);
+        assert_ne!(created.revision, filtered.revision);
+        assert_ne!(created.revision, first.revision);
+        assert_eq!(created.rows.len(), 3);
+
+        added[0] = "alpha-updated".to_owned();
+        let updated = memo.get((added.clone(), String::new()), build);
+        assert_ne!(updated.revision, created.revision);
+
+        added.remove(1);
+        let deleted = memo.get((added, String::new()), build);
+        assert_ne!(deleted.revision, updated.revision);
+        assert_eq!(deleted.rows.len(), 2);
+    }
 }
