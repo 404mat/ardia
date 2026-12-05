@@ -4173,10 +4173,16 @@ extern "C" ArdiaBridgeStatus ardia_bridge_alert(const char *json, void *window, 
         [done finish:unshown];
         return;
       }
-      const NSModalResponse response = [alert runModal];
-      const NSModalResponse answered = AlertStillShown(key, alert) ? response : NSModalResponseAbort;
-      ForgetAlert(key, tag, alert);
-      [done finish:AlertAnswer(alert, answered, field)];
+      @try {
+        const NSModalResponse response = [alert runModal];
+        const NSModalResponse answered = AlertStillShown(key, alert) ? response : NSModalResponseAbort;
+        ForgetAlert(key, tag, alert);
+        [done finish:AlertAnswer(alert, answered, field)];
+      } @catch (NSException *exception) {
+        ForgetAlert(key, tag, alert);
+        NSLog(@"[ardia-engine] %@: %@", exception.name, exception.reason);
+        [done fail:exception.reason ?: exception.name];
+      }
     };
     if (tag) {
       CFRunLoopPerformBlock(CFRunLoopGetMain(), kCFRunLoopCommonModes, run);
@@ -4189,8 +4195,9 @@ extern "C" ArdiaBridgeStatus ardia_bridge_alert(const char *json, void *window, 
 }
 
 extern "C" ArdiaBridgeStatus ardia_bridge_alert_take_away(uint64_t request) {
-  if (!NSThread.isMainThread) return ARDIA_BRIDGE_WRONG_THREAD;
-  return TakeAwayAlert(@(request)) ? ARDIA_BRIDGE_OK : ARDIA_BRIDGE_BAD_ARGUMENT;
+  return Guarded([&]() -> ArdiaBridgeStatus {
+    return TakeAwayAlert(@(request)) ? ARDIA_BRIDGE_OK : ARDIA_BRIDGE_BAD_ARGUMENT;
+  });
 }
 
 extern "C" ArdiaBridgeStatus ardia_bridge_alert_dismiss(const char *tag) {
