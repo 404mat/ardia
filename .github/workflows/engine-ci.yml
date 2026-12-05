@@ -1,75 +1,58 @@
 name: Engine CI
-run-name: Measure restored media row convergence without further user input
+run-name: One media report lifecycle regression, before and after, without app packaging
 on:
   push:
     branches: [agent-check/parity-5077-media-scroll]
 permissions:
   contents: read
-  actions: read
 jobs:
-  windows:
-    runs-on: windows-latest
-    timeout-minutes: 12
+  regression:
+    runs-on: blacksmith-8vcpu-ubuntu-2404
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_PROFILE_TEST_DEBUG: "0"
+      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-          sparse-checkout: |
-            .github/workflows
-            scripts/windows
-            scripts/media-fixture.html
-      - name: Parse the bounded acceptance harness
-        shell: pwsh
-        run: |
-          $tokens = $null
-          $errors = $null
-          [System.Management.Automation.Language.Parser]::ParseFile("$pwd/scripts/windows/parity-media-scroll.ps1", [ref]$tokens, [ref]$errors) | Out-Null
-          if ($errors.Count) { $errors | Format-List; throw "Feature harness parse failed" }
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
-          github-token: ${{ github.token }}
-          run-id: 47433591563
-          name: engine-dev-win-x64
-          path: ${{ runner.temp }}/ardia-5077-windows/engine
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
-        with:
-          github-token: ${{ github.token }}
-          run-id: 47445087087
-          artifact-ids: 15901367439
-          merge-multiple: true
-          path: ${{ runner.temp }}/ardia-5077-windows/app
-      - name: Exercise the normal GPUI app with synthetic local fixtures
-        shell: pwsh
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            target
+          key: gpui-5077-media-state-${{ github.sha }}
+          restore-keys: |
+            gpui-5077-linux-
+            gpui-desktop-v1-linux-test-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}-main-
+      - run: rustup toolchain install --profile minimal
+      - run: scripts/ci/gpui-linux-dev-packages.sh "$RUNNER_TEMP/gpui-apt"
+      - run: python3 -I scripts/ci/gpui-cache-times.py restore "$GITHUB_SHA" target/gpui-source-times.json
+      - name: Prove the regression fails without the media resync
+        shell: bash
         run: |
-          $caseDir = Join-Path $env:RUNNER_TEMP ardia-5077-windows
-          $archive = @(Get-ChildItem "$caseDir/engine/*.zip")
-          if ($archive.Count -ne 1) { throw "Expected one Windows engine archive" }
-          $unpacked = Join-Path $caseDir unpacked
-          New-Item -ItemType Directory -Path $unpacked | Out-Null
-          tar -xf $archive[0].FullName -C $unpacked
-          if ($LASTEXITCODE) { throw "Could not unpack the verified Windows engine" }
-          $chrome = @(Get-ChildItem $unpacked -Filter chrome.exe -File -Recurse)
-          if ($chrome.Count -ne 1) { throw "Expected one Chromium executable" }
-          $env:ARDIA_BACKGROUND = "1"
-          $env:ARDIA_LOG = "info,ardia_app=debug,ardia_app_host=debug,gpui_windows=debug"
-          $app = Join-Path $caseDir ArdiaGPUI
-          scripts/windows/assemble-gpui.ps1 -Engine $chrome[0].DirectoryName -AppDll "$caseDir/app/ardia_app_host.dll" -Out $app -TestBuild -LauncherName Ardia.exe
-          New-Item -ItemType Directory -Path "$caseDir/results" -Force | Out-Null
-          Get-FileHash "$app/chrome.dll","$app/ArdiaApp.dll","$app/Ardia.exe" -Algorithm SHA256 | ConvertTo-Json | Set-Content "$caseDir/results/artifact-hashes.json"
-          $failed = $false
-          foreach ($slice in @('matrix')) {
-            & pwsh -NoLogo -NoProfile -File scripts/windows/parity-media-scroll.ps1 -App $app -Out "$caseDir/results/$slice" -Slice $slice
-            if ($LASTEXITCODE) { $failed = $true }
-          }
-          if ($failed) { throw "A bounded feature slice failed" }
+          cp scripts/ci/media-state-before.rs crates/ardia-app/src/media.rs
+          mkdir -p "$RUNNER_TEMP/ardia-5077-media-test"
+          set +e
+          dbus-run-session -- bash -ec 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null; exec cargo test --locked -p ardia-app --lib media::restored_media_report_tests::a_native_empty_session_refreshes_once_and_never_replays_cached_media_after_document_changes -- --exact --nocapture' > "$RUNNER_TEMP/ardia-5077-media-test/before.log" 2>&1
+          result=$?
+          tail -45 "$RUNNER_TEMP/ardia-5077-media-test/before.log"
+          test "$result" -ne 0
+          grep -q '0 passed; 1 failed' "$RUNNER_TEMP/ardia-5077-media-test/before.log"
+      - name: Prove the same lifecycle regression passes with the media resync
+        shell: bash
+        run: |
+          cp scripts/ci/media-state-after.rs crates/ardia-app/src/media.rs
+          dbus-run-session -- bash -ec 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null; exec cargo test --locked -p ardia-app --lib media::restored_media_report_tests::a_native_empty_session_refreshes_once_and_never_replays_cached_media_after_document_changes -- --exact --nocapture' > "$RUNNER_TEMP/ardia-5077-media-test/after.log" 2>&1
+          tail -45 "$RUNNER_TEMP/ardia-5077-media-test/after.log"
+          grep -q '1 passed; 0 failed' "$RUNNER_TEMP/ardia-5077-media-test/after.log"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: parity-5077-windows-media-scroll
-          path: |
-            ${{ runner.temp }}/ardia-5077-windows/results/artifact-hashes.json
-            ${{ runner.temp }}/ardia-5077-windows/results/*/*.json
-            ${{ runner.temp }}/ardia-5077-windows/results/*/*.png
-            ${{ runner.temp }}/ardia-5077-windows/results/*/*.log
-            ${{ runner.temp }}/ardia-5077-windows/results/**/summary.txt
-          retention-days: 1
+          name: parity-5077-media-state-lifecycle-regression
+          path: ${{ runner.temp }}/ardia-5077-media-test
+          retention-days: 3
