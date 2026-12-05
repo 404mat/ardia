@@ -438,24 +438,36 @@ internal class WebViewPage(
     }
 
     private suspend fun captureSnapshot(web: WebView, maxWidth: Int, windowCopy: Boolean): Capture? = withContext(Dispatchers.Main.immediate) {
-        val scale = min(1f, maxWidth.toFloat() / web.width)
-        val width = (web.width * scale).roundToInt().coerceAtLeast(1)
-        val height = (web.height * scale).roundToInt().coerceAtLeast(1)
-        val region = Rect(0, 0, web.width, web.height)
         repeat(DRAW_ATTEMPTS) { attempt ->
             if (webView !== web || !PageCapture.isDrawable(web)) return@withContext null
-            val drawn = PageCapture.drawView(web, region, width, height)
+            val region = Rect(0, 0, web.width, web.height)
+            val (width, height) = snapshotSize(region, maxWidth)
+            val nativeScale = (windowCopy || attempt > 0) && PageCapture.isVisible(web) &&
+                region.width().toLong() * region.height() <= MAX_VISIBLE_CAPTURE_PIXELS
+            val drawn = if (nativeScale) {
+                PageCapture.drawAtNativeScale(web, region, width, height)
+            } else {
+                PageCapture.drawView(web, region, width, height)
+            }
             if (!isSuspect(web, drawn)) return@withContext Capture(drawn, CaptureRoute.ViewDraw)
             drawn.recycle()
             if (attempt < DRAW_ATTEMPTS - 1) awaitPaintedFrame(web)
         }
         if (!windowCopy || webView !== web || !PageCapture.windowCopyIsTrustworthy(web)) return@withContext null
+        val region = Rect(0, 0, web.width, web.height)
+        val (width, height) = snapshotSize(region, maxWidth)
+        val version = viewVersion
         val copied = PageCapture.copyWindow(web, region, width, height) ?: return@withContext null
-        if (isSuspect(web, copied)) {
+        if (webView !== web || viewVersion != version || isSuspect(web, copied)) {
             copied.recycle()
             return@withContext null
         }
         Capture(copied, CaptureRoute.WindowCopy)
+    }
+
+    private fun snapshotSize(region: Rect, maxWidth: Int): Pair<Int, Int> {
+        val scale = min(1f, maxWidth.toFloat() / region.width())
+        return (region.width() * scale).roundToInt().coerceAtLeast(1) to (region.height() * scale).roundToInt().coerceAtLeast(1)
     }
 
     override suspend fun sampleTone(topInset: Int, bottomInset: Int): PageTone? = withContext(Dispatchers.Main.immediate) {
@@ -1454,6 +1466,7 @@ internal class WebViewPage(
         private const val HISTORY_SETTLE_GUARD_MILLIS = 500L
         private const val BLOCKED_FLUSH_MILLIS = 250L
         private const val DRAW_ATTEMPTS = 2
+        private const val MAX_VISIBLE_CAPTURE_PIXELS = 4_000_000L
         private const val VISUAL_STATE_WAIT_MILLIS = 300L
         private const val FRAME_WAIT_MILLIS = 100L
         private const val REACHED_SECURELY = 1

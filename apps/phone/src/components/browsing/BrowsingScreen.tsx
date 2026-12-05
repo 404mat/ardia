@@ -11,7 +11,8 @@ import { neighbours, PAGER } from "../../lib/pagerPhysics";
 import { SystemBarsFor } from "../../state/app/systemBars";
 import { notePageBar } from "../../state/toasts/store";
 import { useNavigation, usePageTone } from "../../state/browse/hooks";
-import { armDeckPull, beginDeckPull, deckCutOwns, deckPull, disarmDeckPull, pageBarPreviewShown, pageBarShown, pageBodyShown, previewPageBar, releaseDeckPull, trackDeckPull, usePageBarPreview, type PullSettled } from "../../state/browse/deckPull";
+import { armDeckPull, beginDeckPull, deckCutOwns, deckLivePreview, deckPull, disarmDeckPull, liveDeckPreview, pageBarPreviewShown, pageBarShown, pageBodyShown, previewPageBar, releaseDeckPull, trackDeckPull, usePageBarPreview, type PullSettled } from "../../state/browse/deckPull";
+import { deckLive } from "../../state/browse/deckTurn";
 import { refreshHiddenDeck } from "../../state/browse/deckHold";
 import { closePageMenu, editPageQuery, openDockedSiteSettings, openPageMenu } from "../../state/page/actions";
 import { useDrawnMenuOpen, useFindOpen, useMenuDocked, usePressOpen, useReaderTabId } from "../../state/page/hooks";
@@ -143,13 +144,17 @@ function DeckAddresses() {
 }
 
 function usePageSourceHold(kept: boolean) {
-  const held = useAnimatedProps<{ heldFill: string | null; heldUntil: string | null }>(() => {
+  const android = Platform.OS === "android";
+  const held = useAnimatedProps<{ heldFill: string | null; heldUntil: string | null; recordingPaused?: boolean }>(() => {
     const lifted = destination.id.value;
     const bar = pageBarShown.value;
     const table = destinationAddresses.value;
     const cover = destination.cover.value;
-    return { heldFill: kept ? destinationHeldFill(lifted, bar, table) : null, heldUntil: kept ? destinationHeldUntil(lifted, cover) : null };
-  }, [kept]);
+    const heldFill = kept ? destinationHeldFill(lifted, bar, table) : null;
+    const heldUntil = kept ? destinationHeldUntil(lifted, cover) : null;
+    if (!android) return { heldFill, heldUntil };
+    return { heldFill, heldUntil, recordingPaused: kept && bar === 0 && pageBodyShown.value === 0 };
+  }, [kept, android]);
   return { held };
 }
 
@@ -306,7 +311,10 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
   const barDark = pageBarDark({ design, matchesPage: barMatchesPage, glassTone: failed ? undefined : tone?.barDark, toneBottom: pageTone?.bottom, themeDark: theme.dark, bottomDark: isDarkColor(bottom), incognitoLook: tab.isPrivate, os: Platform.OS, nativeGlass: usesGlass() });
   useEffect(() => notePageBarDark(barDark), [barDark]);
   useEffect(() => () => notePageBarDark(null), []);
-  const bodyStyle = useAnimatedStyle(() => ({ transform: [{ translateX: barKept && pageBodyShown.value === 0 ? BODY_UNDER_DECK : 0 }] }));
+  const bodyStyle = useAnimatedStyle(() => {
+    const preview = liveDeckPreview(deckLivePreview.value, deckLive.value);
+    return { transform: [{ translateX: barKept && pageBodyShown.value === 0 && preview?.id !== tab.id ? BODY_UNDER_DECK : 0 }] };
+  });
   const bodyProps = useAnimatedProps<{ pointerEvents: "box-none" | "none"; importantForAccessibility: "auto" | "no-hide-descendants" }>(() => ({
     pointerEvents: barKept && (pageBodyShown.value === 0 || deckCutOwns()) ? "none" : "box-none",
     importantForAccessibility: barKept && (pageBodyShown.value === 0 || deckCutOwns()) ? "no-hide-descendants" : "auto",
