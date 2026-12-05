@@ -7,6 +7,7 @@
 
 #include "ardia/linux/ac_linux_page_prompt_policy.h"
 #include "ardia/linux/ac_linux_page_prompts_internal.h"
+#include "base/callback_list.h"
 #include "base/functional/bind.h"
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
@@ -15,6 +16,8 @@
 #include "base/supports_user_data.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "base/unguessable_token.h"
+#include "content/public/browser/global_routing_id.h"
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/weak_document_ptr.h"
 #include "content/public/browser/web_contents_observer.h"
@@ -36,6 +39,7 @@
 #include "components/autofill/core/browser/ui/addresses/autofill_address_util.h"
 #include "components/autofill/core/browser/ui/payments/payments_ui_closed_reasons.h"
 #include "components/strings/grit/components_strings.h"
+#include "components/tabs/public/tab_interface.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
 #include "ui/base/l10n/l10n_util.h"
@@ -71,12 +75,20 @@ struct PromptSlot : public base::SupportsUserData::Data {
 };
 const char kSlotKey[] = "ardia_linux_autofill_prompt";
 
+std::optional<base::UnguessableToken> AddressSubmissionToken(content::WebContents* contents) {
+  auto* controller = autofill::AddressBubblesController::FromWebContents(contents);
+  return controller ? controller->ArdiaSubmissionToken() : std::nullopt;
+}
+
 class Prompt : public autofill::AutofillBubbleBase,
                public content::WebContentsObserver {
  public:
-  explicit Prompt(content::WebContents* contents)
+  explicit Prompt(content::WebContents* contents,
+                  std::optional<base::UnguessableToken> submission_token = std::nullopt)
       : content::WebContentsObserver(contents), contents_(contents->GetWeakPtr()),
-        document_(contents->GetPrimaryMainFrame()->GetWeakDocumentPtr()), id_(++g_last_prompt_id) {}
+        document_(contents->GetPrimaryMainFrame()->GetWeakDocumentPtr()),
+        origin_(contents->GetPrimaryMainFrame()->GetLastCommittedOrigin()),
+        submission_token_(submission_token), id_(++g_last_prompt_id) {}
   Prompt(const Prompt&) = delete;
   Prompt& operator=(const Prompt&) = delete;
   ~Prompt() override = default;
@@ -97,8 +109,7 @@ class Prompt : public autofill::AutofillBubbleBase,
   base::DictValue Payload() const {
     base::DictValue payload = Describe();
     payload.Set("id", id_);
-    payload.Set("origin",
-                contents_ ? contents_->GetPrimaryMainFrame()->GetLastCommittedOrigin().Serialize() : std::string());
+    payload.Set("origin", origin_.Serialize());
     return payload;
   }
 
@@ -113,6 +124,14 @@ class Prompt : public autofill::AutofillBubbleBase,
     auto slot = std::make_unique<PromptSlot>();
     slot->prompt = GetWeakPtr();
     contents_->SetUserData(kSlotKey, std::move(slot));
+    if (auto* tab = tabs::TabInterface::MaybeGetFromContents(contents_.get())) {
+      will_discard_ = tab->RegisterWillDiscardContents(base::BindRepeating(
+          [](base::WeakPtr<Prompt> prompt, tabs::TabInterface*,
+             content::WebContents* old_contents, content::WebContents*) {
+            if (prompt && prompt->contents_.get() == old_contents) prompt->Hide();
+          },
+          GetWeakPtr()));
+    }
     base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
         FROM_HERE, base::BindOnce(
                        [](base::WeakPtr<Prompt> prompt) {
@@ -133,8 +152,49 @@ class Prompt : public autofill::AutofillBubbleBase,
   }
 
   void Hide() override { Close(ClosedBy::kChrome, AutofillAnswer::kDismiss); }
+  void ReadyToCommitNavigation(content::NavigationHandle* handle) override {
+    if (!handle->IsInPrimaryMainFrame() || handle->IsSameDocument()) return;
+    continuation_navigation_.reset();
+    continuation_frame_.reset();
+    if (!submission_token_ ||
+        handle->GetArdiaFormSubmissionToken() != submission_token_ || !Current() ||
+        !handle->IsRendererInitiated() || !handle->IsFormSubmission() ||
+        handle->IsErrorPage() || origin_.opaque() ||
+        !origin_.IsSameOriginWith(url::Origin::Create(handle->GetURL()))) return;
+    const auto& initiator = handle->GetInitiatorFrameToken();
+    auto* frame = document_.AsRenderFrameHostIfValid();
+    if (!initiator || content::RenderFrameHost::FromFrameToken(
+                          {handle->GetInitiatorProcessId(), *initiator}) != frame) return;
+    continuation_navigation_ = handle->GetNavigationId();
+    continuation_frame_ = frame->GetGlobalId();
+  }
   void DidFinishNavigation(content::NavigationHandle* handle) override {
-    if (handle->IsInPrimaryMainFrame() && handle->HasCommitted() && !handle->IsSameDocument()) Hide();
+    if (!handle->IsInPrimaryMainFrame() || handle->IsSameDocument()) return;
+    if (!handle->HasCommitted()) {
+      if (continuation_navigation_ == handle->GetNavigationId()) {
+        continuation_navigation_.reset();
+        continuation_frame_.reset();
+      }
+      return;
+    }
+    auto* slot = contents_ ? static_cast<PromptSlot*>(contents_->GetUserData(kSlotKey)) : nullptr;
+    const bool can_continue = !closed_ && contents_ && slot && slot->prompt.get() == this &&
+        continuation_navigation_ == handle->GetNavigationId() && continuation_frame_ &&
+        *continuation_frame_ == handle->GetPreviousRenderFrameHostId() &&
+        !handle->IsErrorPage() &&
+        origin_.IsSameOriginWith(contents_->GetPrimaryMainFrame()->GetLastCommittedOrigin());
+    continuation_navigation_.reset();
+    continuation_frame_.reset();
+    if (!can_continue) {
+      Hide();
+      return;
+    }
+    const int previous_id = id_;
+    document_ = contents_->GetPrimaryMainFrame()->GetWeakDocumentPtr();
+    id_ = ++g_last_prompt_id;
+    submission_token_.reset();
+    Notify(base::DictValue().Set("id", previous_id).Set("closed", true));
+    if (Current()) Notify(Payload());
   }
   void WebContentsDestroyed() override { Hide(); }
   bool IsMouseHovered() const override { return false; }
@@ -150,6 +210,7 @@ class Prompt : public autofill::AutofillBubbleBase,
   void Close(ClosedBy by, AutofillAnswer answer) {
     if (closed_) return;
     closed_ = true;
+    will_discard_ = {};
     if (contents_) {
       auto* slot = static_cast<PromptSlot*>(contents_->GetUserData(kSlotKey));
       if (slot && slot->prompt.get() == this) contents_->RemoveUserData(kSlotKey);
@@ -164,8 +225,13 @@ class Prompt : public autofill::AutofillBubbleBase,
   }
 
   base::WeakPtr<content::WebContents> contents_;
-  const content::WeakDocumentPtr document_;
-  const int id_;
+  content::WeakDocumentPtr document_;
+  const url::Origin origin_;
+  std::optional<base::UnguessableToken> submission_token_;
+  base::CallbackListSubscription will_discard_;
+  int id_;
+  std::optional<int64_t> continuation_navigation_;
+  std::optional<content::GlobalRenderFrameHostId> continuation_frame_;
   bool closed_ = false;
   base::WeakPtrFactory<Prompt> weak_factory_{this};
 };
@@ -173,7 +239,7 @@ class Prompt : public autofill::AutofillBubbleBase,
 class SaveAddressPrompt : public Prompt {
  public:
   SaveAddressPrompt(content::WebContents* contents, std::unique_ptr<autofill::SaveAddressBubbleController> controller)
-      : Prompt(contents), controller_(std::move(controller)) {}
+      : Prompt(contents, AddressSubmissionToken(contents)), controller_(std::move(controller)) {}
 
   base::DictValue Describe() const override {
     base::ListValue lines = Lines(controller_->GetAddressSummary());
@@ -203,7 +269,7 @@ class UpdateAddressPrompt : public Prompt {
  public:
   UpdateAddressPrompt(content::WebContents* contents,
                       std::unique_ptr<autofill::UpdateAddressBubbleController> controller)
-      : Prompt(contents), controller_(std::move(controller)) {}
+      : Prompt(contents, AddressSubmissionToken(contents)), controller_(std::move(controller)) {}
 
   base::DictValue Describe() const override {
     const std::string& locale = g_browser_process->GetApplicationLocale();

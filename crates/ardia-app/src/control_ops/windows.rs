@@ -341,7 +341,7 @@ fn close_in(
             format!("Window {w} stayed open: {UNSEEN}."),
         )));
     }
-    let (mut reply, ask) = c.ask_warning_with(&warning, true);
+    let (mut reply, ask) = c.ask_warning_with(&warning, Some(connection));
     c.spawn(async move {
         let mut taken_away = false;
         let answer = loop {

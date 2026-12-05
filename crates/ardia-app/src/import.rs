@@ -141,7 +141,7 @@ fn windows_firefox_root(roaming: &Path, id: &str) -> Option<PathBuf> {
 }
 
 fn preferred_firefox_root(legacy: PathBuf, current: PathBuf) -> PathBuf {
-    if legacy.join("profiles.ini").is_file() || !current.join("profiles.ini").is_file() {
+    if !current.join("profiles.ini").is_file() || !registered_firefox_profiles(&legacy).is_empty() {
         legacy
     } else {
         current
@@ -172,7 +172,7 @@ fn linux_firefox_root(home: &Path, config: Option<&Path>, id: &str, legacy: &str
     let roots = linux_firefox_roots(home, config, id, legacy);
     roots
         .iter()
-        .find(|root| root.join("profiles.ini").is_file())
+        .find(|root| !registered_firefox_profiles(root).is_empty())
         .unwrap_or(&roots[0])
         .clone()
 }
@@ -988,8 +988,10 @@ fn space_summary(
     }
 }
 
-pub fn firefox_profiles(definition: &BrowserDefinition, root: &Path) -> Vec<ImportBrowserProfile> {
-    use crate::import_readers::{firefox, zen};
+fn registered_firefox_profiles(
+    root: &Path,
+) -> Vec<(crate::import_readers::firefox::Profile, PathBuf)> {
+    use crate::import_readers::firefox;
     let Ok(ini) = crate::import_readers::read_regular(
         &root.join("profiles.ini"),
         crate::import_readers::PROFILE_FILE_BYTES,
@@ -1000,9 +1002,16 @@ pub fn firefox_profiles(definition: &BrowserDefinition, root: &Path) -> Vec<Impo
         .into_iter()
         .filter_map(|p| {
             let dir = inside_root(root, &p.path)?;
-            if !dir.is_dir() {
-                return None;
-            }
+            dir.is_dir().then_some((p, dir))
+        })
+        .collect()
+}
+
+pub fn firefox_profiles(definition: &BrowserDefinition, root: &Path) -> Vec<ImportBrowserProfile> {
+    use crate::import_readers::{firefox, zen};
+    registered_firefox_profiles(root)
+        .into_iter()
+        .map(|(p, dir)| {
             let has = |name: &str| dir.join(name).exists();
             let mut kinds: Vec<String> = Vec::new();
             if has("places.sqlite") {
@@ -1036,7 +1045,7 @@ pub fn firefox_profiles(definition: &BrowserDefinition, root: &Path) -> Vec<Impo
                     kinds.push("favorites".into());
                 }
             }
-            Some(ImportBrowserProfile {
+            ImportBrowserProfile {
                 id: p.path.clone(),
                 name: p.name,
                 path: dir.to_string_lossy().into_owned(),
@@ -1045,7 +1054,7 @@ pub fn firefox_profiles(definition: &BrowserDefinition, root: &Path) -> Vec<Impo
                 kinds,
                 spaces,
                 ..ImportBrowserProfile::default()
-            })
+            }
         })
         .collect()
 }
@@ -1426,7 +1435,13 @@ mod tests {
             let older = home.join(legacy);
             std::fs::create_dir_all(&older).unwrap();
             std::fs::write(older.join("profiles.ini"), "[General]\n").unwrap();
-            assert_eq!(linux_firefox_root(&home, Some(&config), id, legacy), older);
+            assert_eq!(linux_firefox_root(&home, Some(&config), id, legacy), root);
+            let discovered = firefox_profiles_in_roots(
+                definition(id).unwrap(),
+                &linux_firefox_roots(&home, Some(&config), id, legacy),
+            );
+            assert_eq!(discovered.len(), 1);
+            assert_eq!(discovered[0].name, "Synthetic");
         }
     }
 

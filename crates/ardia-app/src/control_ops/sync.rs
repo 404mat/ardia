@@ -540,6 +540,7 @@ fn remove_remote(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
     let answer = c.ask_in_window_seen(
         &window,
         ardia_ui::settings::sync_sheets::remove_profile_question(&profile.name),
+        connection,
     );
     let weak = c.weak();
     later(c, done, async move {
