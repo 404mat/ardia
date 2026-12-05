@@ -1037,17 +1037,8 @@ impl CommandPanel {
     }
 
     pub fn step(&mut self, delta: i32) {
-        let count = self.result.items.len();
-        if count == 0 {
-            self.selected = None;
-            return;
-        }
-        let next = match self.selected {
-            None if delta > 0 => 0,
-            None => count - 1,
-            Some(at) => (at as i32 + delta).rem_euclid(count as i32) as usize,
-        };
-        self.selected = Some(next);
+        self.selected =
+            crate::primitives::list::wrapped_step(self.selected, self.result.items.len(), delta);
     }
 
     pub fn select(&mut self, index: usize, cx: &mut gpui::App) {

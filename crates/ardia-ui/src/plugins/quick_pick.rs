@@ -85,11 +85,10 @@ impl QuickPickModel {
 
     pub fn arrow(&mut self, step: i32) {
         let count = self.shown.len();
-        if count == 0 {
-            return;
+        if let Some(next) = crate::primitives::list::wrapped_step(Some(self.at(count)), count, step)
+        {
+            self.highlight = next;
         }
-        let at = self.at(count) as i32;
-        self.highlight = (at + step + count as i32).rem_euclid(count as i32) as usize;
     }
 
     pub fn confirm(&self) -> QuickPickOutcome {

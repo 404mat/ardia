@@ -389,15 +389,8 @@ pub fn in_order_tab_ids(state: &BrowserState, window: &str) -> Vec<TabId> {
 }
 
 pub fn step_from(ids: &[TabId], from: Option<&TabId>, delta: i32) -> usize {
-    let n = ids.len() as i64;
-    if n == 0 {
-        return 0;
-    }
-    match from.and_then(|f| ids.iter().position(|id| id == f)) {
-        Some(at) => (at as i64 + i64::from(delta)).rem_euclid(n) as usize,
-        None if delta > 0 => 0,
-        None => (n - 1) as usize,
-    }
+    let at = from.and_then(|f| ids.iter().position(|id| id == f));
+    crate::primitives::list::wrapped_step(at, ids.len(), delta).unwrap_or(0)
 }
 
 #[derive(Clone, Debug, PartialEq)]
