@@ -274,6 +274,18 @@ mod at {
         }
 
         pub fn names(&self) -> std::io::Result<Vec<String>> {
+            Ok(self
+                .entries()?
+                .into_iter()
+                .filter_map(|name| String::from_utf8(name).ok())
+                .collect())
+        }
+
+        pub fn is_empty(&self) -> std::io::Result<bool> {
+            Ok(self.entries()?.is_empty())
+        }
+
+        pub fn entries(&self) -> std::io::Result<Vec<Vec<u8>>> {
             let copy = checked(unsafe { libc::dup(self.raw()) })?;
             let stream = unsafe { libc::fdopendir(copy) };
             if stream.is_null() {
@@ -288,12 +300,9 @@ mod at {
                 if entry.is_null() {
                     break;
                 }
-                let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) };
-                if let Ok(name) = name.to_str()
-                    && name != "."
-                    && name != ".."
-                {
-                    names.push(name.to_owned());
+                let name = unsafe { std::ffi::CStr::from_ptr((*entry).d_name.as_ptr()) }.to_bytes();
+                if name != b"." && name != b".." {
+                    names.push(name.to_vec());
                 }
             }
             unsafe { libc::closedir(stream) };
@@ -485,6 +494,10 @@ mod imp {
         pub kept: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub backups_identity: Option<(u64, u64)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub aside_identity: Option<(u64, u64)>,
+        #[serde(default)]
+        pub identities: std::collections::BTreeMap<String, (u64, u64)>,
     }
 
     fn digest_of(dir: &Dir, name: &str) -> std::io::Result<Option<String>> {
@@ -635,6 +648,17 @@ mod imp {
         if journal.backups_made != journal.backups_identity.is_some() {
             return Some("a backup folder it made without knowing which");
         }
+        if journal.aside_identity.is_some() && journal.aside.is_none() {
+            return Some("a set-aside folder it never named");
+        }
+        if journal.identities.len() != journal.targets.len()
+            || !journal
+                .targets
+                .iter()
+                .all(|name| journal.identities.contains_key(name))
+        {
+            return Some("staged files it can't tell apart from others");
+        }
         if !unique(&journal.kept)
             || !journal
                 .kept
@@ -692,16 +716,9 @@ mod imp {
         let worked = probe
             .create("before")
             .and_then(|_| probe.rename_new("before", &probe, "after"));
-        let identity = probe.identity()?;
         let cleared = quietly(probe.remove_file("before"))
             .and_then(|()| quietly(probe.remove_file("after")))
-            .and_then(|()| match &worked {
-                Ok(()) => retire_dir(data, &probe_name, &probe),
-                Err(_) if data.identity_of(&probe_name)? == Some(identity) => {
-                    quietly(data.remove_dir(&probe_name))
-                }
-                Err(_) => Ok(()),
-            });
+            .and_then(|()| retire_dir(data, &probe_name, &probe));
         let outcome = match worked {
             Ok(()) => Ok(true),
             Err(problem) if Dir::unsupported_move(&problem) => Ok(false),
@@ -710,39 +727,75 @@ mod imp {
         cleared.and(outcome)
     }
 
+    fn move_into_fresh(parent: &Dir, name: &str, into: &Dir) -> std::io::Result<()> {
+        match parent.rename_new(name, into, name) {
+            Err(problem) if Dir::unsupported_move(&problem) => parent.rename(name, into, name),
+            other => other,
+        }
+    }
+
     pub fn retire_dir(parent: &Dir, name: &str, opened: &Dir) -> std::io::Result<()> {
-        const INSIDE: &str = "retired";
-        if !opened.names()?.is_empty() {
+        if !opened.is_empty()? {
             return Ok(());
         }
         let identity = opened.identity()?;
         let (retiring_name, retiring) = private_dir(parent, RETIRING_PREFIX)?;
-        let outcome = match parent.rename_new(name, &retiring, INSIDE) {
-            Err(problem) if not_found(&problem) || Dir::unsupported_move(&problem) => Ok(()),
+        let outcome = match move_into_fresh(parent, name, &retiring) {
+            Err(problem) if not_found(&problem) => Ok(()),
             Err(problem) => Err(problem),
             Ok(()) => {
-                if retiring.identity_of(INSIDE).ok().flatten() == Some(identity)
-                    && retiring.remove_dir(INSIDE).is_ok()
-                {
+                let ours = retiring.identity_of(name).ok().flatten() == Some(identity)
+                    && retiring
+                        .child(name)
+                        .and_then(|moved| moved.is_empty())
+                        .unwrap_or(false);
+                if ours && retiring.remove_dir(name).is_ok() {
                     Ok(())
                 } else {
-                    retiring.rename_new(INSIDE, parent, name)
+                    retiring.rename_new(name, parent, name)
                 }
             }
         };
-        if retiring.kind(INSIDE).ok().flatten().is_none() {
+        if retiring.is_empty().unwrap_or(false) {
             quietly(parent.remove_dir(&retiring_name))?;
         }
         outcome
+    }
+
+    pub fn finish_retiring(parent: &Dir) -> std::io::Result<()> {
+        for entry in parent.names()? {
+            if !entry.starts_with(RETIRING_PREFIX) || parent.kind(&entry)? != Some(Kind::Dir) {
+                continue;
+            }
+            let retiring = parent.child(&entry)?;
+            for name in retiring.names()? {
+                let empty = retiring.kind(&name)? == Some(Kind::Dir)
+                    && retiring.child(&name)?.is_empty()?;
+                if empty {
+                    quietly(retiring.remove_dir(&name))?;
+                } else {
+                    let _ = retiring.rename_new(&name, parent, &name);
+                }
+            }
+            if retiring.is_empty()? {
+                quietly(parent.remove_dir(&entry))?;
+            }
+        }
+        Ok(())
     }
 
     fn imported(dir: &Dir, name: &str, journal: &Journal) -> std::io::Result<bool> {
         if dir.kind(name)? != Some(Kind::File) {
             return Ok(false);
         }
-        let Some(digest) = journal.digests.get(name) else {
+        let (Some(digest), Some(identity)) =
+            (journal.digests.get(name), journal.identities.get(name))
+        else {
             return Ok(false);
         };
+        if dir.identity_of(name)? != Some(*identity) {
+            return Ok(false);
+        }
         Ok(digest_of(dir, name)?.as_ref() == Some(digest))
     }
 
@@ -812,10 +865,18 @@ mod imp {
         }
         let mut checking: Option<(String, Dir)> = None;
         let mut checking_kept = false;
-        for name in staging
+        let names = staging
             .names()
+            .map_err(|problem| failed("listing", problem))?;
+        if staging
+            .entries()
             .map_err(|problem| failed("listing", problem))?
+            .len()
+            != names.len()
         {
+            left = true;
+        }
+        for name in names {
             if !candidate(&name) || staging.kind(&name).ok().flatten() != Some(Kind::File) {
                 left = true;
                 continue;
@@ -862,7 +923,7 @@ mod imp {
         staging
             .sync()
             .map_err(|problem| failed("syncing", problem))?;
-        if !left && staging.names().is_ok_and(|names| names.is_empty()) {
+        if !left && staging.is_empty().unwrap_or(false) {
             retire_dir(data, staging_name, staging)
                 .map_err(|problem| format!("removing {staging_name}: {problem}"))?;
         }
@@ -1001,8 +1062,10 @@ mod imp {
     ) -> Result<(), String> {
         let mut journal = journal.clone();
         let backups = present(data, crate::adopt::BACKUPS_DIR)?;
-        let aside = match (&backups, journal.aside.as_deref()) {
-            (Some(backups), Some(name)) => present(backups, name)?,
+        let aside = match (&backups, journal.aside.as_deref(), journal.aside_identity) {
+            (Some(backups), Some(name), Some(identity)) => {
+                present(backups, name)?.filter(|opened| opened.identity().ok() == Some(identity))
+            }
             _ => None,
         };
         let mut staging = staging;
@@ -1203,6 +1266,10 @@ mod imp {
     }
 
     pub fn recover_with(data: &Dir, hook: Hook<'_>) -> Result<Recovered, Failure> {
+        finish_retiring(data).map_err(|problem| Failure::Stranded {
+            problem,
+            undo: "finishing a folder an earlier start was removing".into(),
+        })?;
         let journal = match journal(data) {
             Ok(Some(journal)) => journal,
             Ok(None) => return Ok(Recovered::Nothing),
@@ -1222,6 +1289,16 @@ mod imp {
                 });
             }
         };
+        let swept = present(data, crate::adopt::BACKUPS_DIR)
+            .map_err(std::io::Error::other)
+            .and_then(|backups| backups.map_or(Ok(()), |backups| finish_retiring(&backups)))
+            .and_then(|()| staging.as_ref().map_or(Ok(()), finish_retiring));
+        if let Err(problem) = swept {
+            return Err(Failure::Stranded {
+                problem,
+                undo: "finishing a folder an earlier start was removing".into(),
+            });
+        }
         if marker_stamp(data) == Some(journal.stamp) {
             return commit(data, &journal, staging.as_ref())
                 .map(|()| Recovered::Committed)
@@ -1278,9 +1355,19 @@ mod imp {
                 }
                 let room = usize::try_from(cap - copied).unwrap_or(usize::MAX);
                 let kept = read.min(room);
-                copy.write_all(&buffer[..kept])?;
-                hasher.update(&buffer[..kept]);
-                copied += kept as u64;
+                let mut left = &buffer[..kept];
+                while !left.is_empty() {
+                    match copy.write(left) {
+                        Ok(0) => return Err(std::io::ErrorKind::WriteZero.into()),
+                        Ok(written) => {
+                            hasher.update(&left[..written]);
+                            copied += written as u64;
+                            left = &left[written..];
+                        }
+                        Err(problem) if problem.kind() == std::io::ErrorKind::Interrupted => {}
+                        Err(problem) => return Err(problem),
+                    }
+                }
                 if kept < read {
                     return Ok(None);
                 }
@@ -1312,6 +1399,11 @@ mod imp {
         fields.insert("version".into(), UNSTAMPED_SESSION_VERSION.into());
         let stamped = serde_json::to_vec(&session)?;
         use sha2::{Digest, Sha256};
+        if stamped.len() as u64 > MAX_FILE {
+            return Err(invalid(format!(
+                "{WEBUI_SESSION} is larger than an import carries once it is given a version"
+            )));
+        }
         let digest = hex(&Sha256::digest(&stamped));
         write_atomically(staging, STAMPED_SESSION, SESSION, &stamped)
             .map(|identity| Some((identity, digest)))
@@ -1359,6 +1451,8 @@ mod imp {
             let aside_name = aside_name.as_str();
             backups.mkdir(aside_name)?;
             let aside = backups.child(aside_name)?;
+            journal.aside_identity = Some(aside.identity()?);
+            rewrite_journal(data, journal)?;
             for name in &journal.in_the_way {
                 next(&mut moves)?;
                 data.rename_new(name, &aside, name)?;
@@ -1533,6 +1627,12 @@ mod imp {
         let mut journal = Journal {
             kept: Vec::new(),
             backups_identity: None,
+            aside_identity: None,
+            identities: made
+                .iter()
+                .filter(|(name, _)| targets.contains(*name))
+                .map(|(name, (identity, _))| (name.clone(), *identity))
+                .collect(),
             version: 1,
             stamp: stamp as u64,
             staging: staging_name.clone(),

@@ -526,6 +526,7 @@ fn journal_with(edit: impl FnOnce(&mut serde_json::Value)) -> String {
         "targets": [SESSION, "onboarding.json"],
         "inTheWay": [SESSION],
         "digests": { SESSION: "a".repeat(64), "onboarding.json": "b".repeat(64) },
+        "identities": { SESSION: [1, 2], "onboarding.json": [3, 4] },
     });
     edit(&mut journal);
     journal.to_string()
@@ -564,6 +565,10 @@ fn a_journal_must_name_exactly_what_its_own_import_could_have_written() {
                 j["backupsMade"] = false.into();
                 j["backupsIdentity"] = serde_json::Value::Null;
             }),
+        ),
+        (
+            "staged files without their identities",
+            journal_with(|j| j["identities"] = serde_json::json!({ SESSION: [1, 2] })),
         ),
         (
             "backups made without knowing which folder",
@@ -885,6 +890,7 @@ fn an_original_already_put_back_survives_a_crash_before_the_journal_was_cleared(
         "targets": [SESSION],
         "inTheWay": [SESSION],
         "digests": { SESSION: sha256_hex(current.as_bytes()) },
+        "identities": { SESSION: [1, 2] },
     });
     std::fs::write(data.path().join(JOURNAL_FILE), journal.to_string()).unwrap();
     assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
@@ -1572,4 +1578,93 @@ fn a_backups_folder_made_by_someone_else_after_the_check_is_never_removed() {
     assert_eq!(read(data.path(), SESSION), "fresh session");
     assert_eq!(read(data.path(), "onboarding.json"), "fresh onboarding");
     assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
+fn a_file_another_writer_put_at_a_target_before_the_install_is_never_removed() {
+    let (engine, _) = three_documents();
+    let data = fresh_nightly_start();
+    let raced = data.path().join("sync-state.nns");
+    let racing = |step: usize| -> std::io::Result<()> {
+        if step == ASIDE_MOVES + MOVES_IN {
+            std::fs::write(&raced, "state")?;
+        }
+        Ok(())
+    };
+    let result = imp::import_with(engine.path(), data.path(), 113, &racing);
+    assert!(matches!(result, Err(Failure::Untouched(_))), "{result:?}");
+    assert_eq!(read(data.path(), "sync-state.nns"), "state");
+    assert_eq!(read(data.path(), SESSION), "fresh session");
+    assert_eq!(read(data.path(), "onboarding.json"), "fresh onboarding");
+    assert!(!data.path().join(format!("{STAGING_PREFIX}113")).exists());
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
+fn a_folder_already_at_the_set_aside_name_is_never_read_or_removed() {
+    let (engine, _) = three_documents();
+    let data = fresh_nightly_start();
+    let decoy = set_aside(data.path(), 114);
+    std::fs::create_dir_all(&decoy).unwrap();
+    std::fs::write(decoy.join(SESSION), "a decoy").unwrap();
+    let before = snapshot(data.path());
+    let result = import(engine.path(), data.path(), 114);
+    assert!(matches!(result, Err(Failure::Untouched(_))), "{result:?}");
+    assert_eq!(snapshot(data.path()), before);
+}
+
+#[test]
+fn a_folder_left_mid_removal_by_a_crash_is_finished_or_put_back() {
+    let data = fresh_nightly_start();
+    let full = data.path().join(".retiring-crashed").join("Kept");
+    std::fs::create_dir_all(&full).unwrap();
+    std::fs::write(full.join("inside"), "the user's").unwrap();
+    let empty = data.path().join(".retiring-emptied").join("Gone");
+    std::fs::create_dir_all(&empty).unwrap();
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::Nothing);
+    assert_eq!(read(&data.path().join("Kept"), "inside"), "the user's");
+    assert!(!data.path().join("Gone").exists());
+    assert!(!data.path().join(".retiring-crashed").exists());
+    assert!(!data.path().join(".retiring-emptied").exists());
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_folder_holding_a_name_that_isnt_utf8_counts_as_full() {
+    use std::os::unix::ffi::OsStrExt;
+    let data = tempfile::tempdir().unwrap();
+    let (dir, _) = imp::open_folder(data.path()).unwrap();
+    std::fs::create_dir(data.path().join("full")).unwrap();
+    std::fs::write(
+        data.path()
+            .join("full")
+            .join(std::ffi::OsStr::from_bytes(b"\xff")),
+        "kept",
+    )
+    .unwrap();
+    let full = dir.child("full").unwrap();
+    assert!(!full.is_empty().unwrap());
+    imp::retire_dir(&dir, "full", &full).unwrap();
+    assert_eq!(
+        std::fs::read_dir(data.path().join("full")).unwrap().count(),
+        1
+    );
+    assert_eq!(std::fs::read_dir(data.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn a_versionless_session_that_stamping_would_push_over_the_cap_leaves_nothing_behind() {
+    let padding = usize::try_from(MAX_FILE).unwrap() - 11;
+    let mut versionless = String::with_capacity(padding + 10);
+    versionless.push_str("{\"pad\":\"");
+    versionless.extend(std::iter::repeat_n('a', padding));
+    versionless.push_str("\"}");
+    assert_eq!(versionless.len() as u64, MAX_FILE - 1);
+    let engine = webui_profile(&[(WEBUI_SESSION, &versionless)]);
+    drop(versionless);
+    let data = fresh_nightly_start();
+    let before = snapshot(data.path());
+    let result = import(engine.path(), data.path(), 115);
+    assert!(matches!(result, Err(Failure::Untouched(_))), "{result:?}");
+    assert_eq!(snapshot(data.path()), before);
 }

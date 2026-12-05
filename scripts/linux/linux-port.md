@@ -68,28 +68,35 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     `renameatx_np` with `RENAME_EXCL` on macOS) and nothing else: where the filesystem has neither, nothing is
     linked and unlinked in its place. Before it creates anything, the import moves a file it made inside a fresh
     private `.linux-webui-import-probe-` folder; if that move isn't available it stops there, and cleanup elsewhere
-    leaves files where they are. A file is only checked and dropped after it has been moved into a private (0700) folder made for that call
-    inside the staging folder: `.holding-<pid>-<ns>-<n>` for what rollback takes out of the profile,
-    `.checking-<pid>-<ns>-<n>` for staged files being cleared. Replay reads only the holding folders: a held entry
-    that is the same file (device and inode) as the live name is dropped when it is the imported copy (a take-out cut
-    short, so the live copy is taken out again) and kept otherwise; a held imported copy is dropped; a held file that
-    can't be read stops replay with the journal kept, so a later start checks it; anything else (a folder, a changed
-    file) goes back to its name. Before such a file goes back, the journal is rewritten to list
-    it as kept, so however often replay is interrupted that name and the original set aside for it are left alone. A
-    checking folder only ever returns files to the staging folder. Files staged by a failed import are removed only if
-    they are still the files it created, by device, inode and the SHA-256 of what it wrote. Recovery opens the
-    staging folder once and hands that descriptor to rollback and commit. A folder (a holding or checking folder, the staging folder, the set-aside
-    folder or a `Backups` folder the import made) is removed by moving it, exclusively, into a fresh private
-    `.retiring-` folder, checking it is the one opened and empty, and removing it there; otherwise it is moved back or
-    left. A folder with anything in it is never moved, and when a set-aside file can't go back to its name the
-    set-aside folder and `Backups` stay where the journal names them. `Backups` counts as the import's only when its
-    own `mkdir` made it; the journal is rewritten with that folder's device and inode before anything is set aside,
-    and rollback removes it only if it is still that folder. A copy stops at the 64 MiB cap without writing past it,
-    so cleanup can check and remove it, and a held file over the cap can't be the imported copy, so replay puts it
-    back rather than stopping.
-    Staging folders no journal owns are never swept.
-    A marker that isn't yet synced to disk, or a journal that can't be cleared, stops the start; the next start
-    finishes the import.
+    leaves files where they are. A file is only checked and dropped after it has been moved into a private (0700)
+    folder made for that call inside the staging folder: `.holding-<pid>-<ns>-<n>` for what rollback takes out of
+    the profile, `.checking-<pid>-<ns>-<n>` for staged files being cleared. Replay reads only the holding folders: a
+    held entry that is the same file (device and inode) as the live name is dropped when it is the imported copy (a
+    take-out cut short, so the live copy is taken out again) and kept otherwise; a held imported copy is dropped; a
+    held file that can't be read stops replay with the journal kept, so a later start checks it; anything else (a
+    folder, a changed file) goes back to its name. Before such a file goes back, the journal is rewritten to list it
+    as kept, so however often replay is interrupted that name and the original set aside for it are left alone. A
+    checking folder only ever returns files to the staging folder. Files staged by a failed import are removed only
+    if they are still the files it created, by device, inode and the SHA-256 of what it wrote. Recovery opens the
+    staging folder once and hands that descriptor to rollback and commit. A folder (a holding or checking folder,
+    the staging folder, the set-aside folder or a `Backups` folder the import made) is removed by moving it
+    (exclusively where the filesystem can, otherwise with a plain rename, since nothing can be at that name yet)
+    into a fresh private `.retiring-` folder, checking it is the one opened and empty, and removing it there;
+    otherwise it is moved back or left. A folder with anything in it is never moved, and when a set-aside file can't
+    go back to its name the set-aside folder and `Backups` stay where the journal names them. `Backups` counts as
+    the import's only when its own `mkdir` made it; the journal is rewritten with that folder's device and inode
+    before anything is set aside, and rollback removes it only if it is still that folder. A copy stops at the 64
+    MiB cap without writing past it, so cleanup can check and remove it, and a held file over the cap can't be the
+    imported copy, so replay puts it back rather than stopping. The journal records each staged file's device and
+    inode, and rollback takes a live file out only when it is that very file with the recorded SHA-256, so a file
+    another writer put at a target before the install is never removed. The set-aside folder counts as the import's
+    only once its own `mkdir` made it and the journal recorded its identity; one already at that name is never read
+    or removed. Emptiness is judged by raw directory entries, so a name that isn't UTF-8 still counts. A folder
+    being removed is moved into a `.retiring-` folder under its own name, and every start first finishes those: an
+    empty one is removed, anything else goes back to its name. A versionless session that stamping would push over
+    the cap is refused before it is written, and every byte a copy writes is hashed as it lands, so a partial copy
+    still matches its digest. Staging folders no journal owns are never swept. A marker that isn't yet synced to
+    disk, or a journal that can't be cleared, stops the start; the next start finishes the import.
   - Counts: `linux_webui_imports`, `linux_webui_import_failures`, `linux_webui_import_recoveries`.
 
 ## Architecture
