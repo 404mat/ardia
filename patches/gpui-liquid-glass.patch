@@ -27580,9 +27580,18 @@ index 0000000000000000000000000000000000000000..fa397894f52458d5b4686da146d23fd7
 +    assert_eq!(paths, 2, "a background and a border ring");
 +}
 diff --git a/third_party/gpui/gpui/src/window/prompts.rs b/third_party/gpui/gpui/src/window/prompts.rs
-index 980c6f6812405a8fbf4f8c6e24388ab4f967a94c..796a264075187b08d6b530a57f02f9074d05082f 100644
+index 980c6f6812405a8fbf4f8c6e24388ab4f967a94c..eb1cb75109f045c6d7867a26c31a26d5ab26b5e1 100644
 --- a/third_party/gpui/gpui/src/window/prompts.rs
 +++ b/third_party/gpui/gpui/src/window/prompts.rs
+@@ -5,7 +5,7 @@ use futures::channel::oneshot;
+ use crate::{
+     AnyView, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+     InteractiveElement, IntoElement, ParentElement, PromptButton, PromptLevel, Render,
+-    StatefulInteractiveElement, Styled, div, opaque_grey, white,
++    StatefulInteractiveElement, Styled, div, opaque_grey, px, white,
+ };
+ 
+ use super::Window;
 @@ -38,17 +38,18 @@ impl PromptHandle {
          cx: &mut App,
      ) -> RenderablePromptHandle {
@@ -27623,25 +27632,168 @@ index 980c6f6812405a8fbf4f8c6e24388ab4f967a94c..796a264075187b08d6b530a57f02f907
  }
  
  /// Use this function in conjunction with [App::set_prompt_builder] to force
-@@ -101,9 +104,18 @@ pub struct FallbackPromptRenderer {
+@@ -84,6 +87,7 @@ pub fn fallback_prompt_renderer(
+         message: message.to_string(),
+         detail: detail.map(ToString::to_string),
+         actions: actions.to_vec(),
++        buttons: actions.iter().map(|_| cx.focus_handle()).collect(),
+         focus: cx.focus_handle(),
+     });
+ 
+@@ -96,50 +100,111 @@ pub struct FallbackPromptRenderer {
+     message: String,
+     detail: Option<String>,
+     actions: Vec<PromptButton>,
++    buttons: Vec<FocusHandle>,
+     focus: FocusHandle,
+ }
  
  impl Render for FallbackPromptRenderer {
-     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
++    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
 +        let cancel = self.actions.iter().position(PromptButton::is_cancel);
++        let viewport = window.viewport_size();
          let prompt = div()
++            .id("fallback-prompt")
++            .role(accesskit::Role::Dialog)
++            .aria_label(self.message.clone())
++            .aria_description(self.detail.clone().unwrap_or_default())
++            .debug_selector(|| "fallback-prompt".into())
              .cursor_default()
              .track_focus(&self.focus)
-+            .on_key_down(cx.listener(move |_, event: &crate::KeyDownEvent, _, cx| {
-+                if event.keystroke.key == "escape"
-+                    && let Some(index) = cancel
-+                {
-+                    cx.emit(PromptResponse(index));
+-            .w_72()
++            .on_key_down(
++                cx.listener(move |this, event: &crate::KeyDownEvent, window, cx| {
++                    if event.keystroke.key == "escape"
++                        && let Some(index) = cancel
++                    {
++                        cx.emit(PromptResponse(index));
++                    } else if event.keystroke.key == "tab" && !this.buttons.is_empty() {
++                        let count = this.buttons.len();
++                        let current = this.buttons.iter().position(|b| b.is_focused(window));
++                        let next = match (current, event.keystroke.modifiers.shift) {
++                            (Some(ix), true) => (ix + count - 1) % count,
++                            (Some(ix), false) => (ix + 1) % count,
++                            (None, true) => count - 1,
++                            (None, false) => 0,
++                        };
++                        window.focus(&this.buttons[next], cx);
++                    } else {
++                        return;
++                    }
++                    window.prevent_default();
 +                    cx.stop_propagation();
-+                }
-+            }))
-             .w_72()
++                }),
++            )
++            .w((viewport.width - px(32.)).max(px(0.)).min(px(480.)))
++            .max_h((viewport.height - px(32.)).max(px(0.)))
              .bg(white())
              .rounded_lg()
+             .overflow_hidden()
+-            .p_3()
++            .p_4()
++            .flex()
++            .flex_col()
++            .gap_3()
+             .child(
+                 div()
++                    .id("fallback-prompt-body")
+                     .w_full()
++                    .min_h_0()
++                    .flex_shrink_1()
++                    .overflow_y_scroll()
+                     .flex()
+-                    .flex_row()
+-                    .justify_around()
+-                    .child(div().overflow_hidden().child(self.message.clone())),
++                    .flex_col()
++                    .gap_2()
++                    .child(
++                        div()
++                            .id("fallback-prompt-title")
++                            .role(accesskit::Role::Label)
++                            .aria_label(self.message.clone())
++                            .w_full()
++                            .flex_none()
++                            .whitespace_normal()
++                            .child(self.message.clone()),
++                    )
++                    .children(self.detail.clone().map(|detail| {
++                        div()
++                            .id("fallback-prompt-detail")
++                            .role(accesskit::Role::Label)
++                            .aria_label(detail.clone())
++                            .debug_selector(|| "fallback-prompt-detail".into())
++                            .w_full()
++                            .flex_none()
++                            .whitespace_normal()
++                            .text_sm()
++                            .child(detail)
++                    })),
+             )
+-            .children(self.detail.clone().map(|detail| {
+-                div()
+-                    .w_full()
+-                    .flex()
+-                    .flex_row()
+-                    .justify_around()
+-                    .text_sm()
+-                    .mb_2()
+-                    .child(div().child(detail))
+-            }))
+             .children(self.actions.iter().enumerate().map(|(ix, action)| {
+                 div()
++                    .id(ix)
++                    .track_focus(&self.buttons[ix])
++                    .focus_visible(|style| style.border_color(crate::black()))
++                    .role(accesskit::Role::Button)
++                    .aria_label(action.label().clone())
++                    .aria_pressable()
++                    .accessibility_id(format!("prompt-action-{ix}"))
++                    .debug_selector(move || format!("prompt-action-{ix}"))
++                    .w_full()
++                    .flex_none()
+                     .flex()
+                     .flex_row()
+-                    .justify_around()
++                    .justify_center()
+                     .border_1()
+                     .border_color(opaque_grey(0.2, 0.5))
+-                    .mt_1()
++                    .px_3()
++                    .py_2()
+                     .rounded_xs()
+                     .cursor_pointer()
+                     .text_sm()
++                    .whitespace_normal()
+                     .child(action.label().clone())
+-                    .id(ix)
+                     .on_click(cx.listener(move |_, _, _, cx| {
+                         cx.emit(PromptResponse(ix));
+                         cx.stop_propagation();
+@@ -151,6 +216,7 @@ impl Render for FallbackPromptRenderer {
+             .child(
+                 div()
+                     .size_full()
++                    .occlude()
+                     .bg(opaque_grey(0.5, 0.6))
+                     .absolute()
+                     .top_0()
+@@ -181,7 +247,13 @@ impl EventEmitter<PromptResponse> for FallbackPromptRenderer {}
+ 
+ impl Focusable for FallbackPromptRenderer {
+     fn focus_handle(&self, _: &crate::App) -> FocusHandle {
+-        self.focus.clone()
++        self.actions
++            .iter()
++            .position(PromptButton::is_cancel)
++            .and_then(|ix| self.buttons.get(ix))
++            .or_else(|| self.buttons.first())
++            .unwrap_or(&self.focus)
++            .clone()
+     }
+ }
+ 
 diff --git a/third_party/gpui/gpui/src/window/visual_effect.rs b/third_party/gpui/gpui/src/window/visual_effect.rs
 new file mode 100644
 index 0000000000000000000000000000000000000000..6893b50eeaea656c936e869ea5283728bff9cac6
@@ -44729,7 +44881,7 @@ index 0000000000000000000000000000000000000000..5c026ffb0373e952a7030e6d00ed8c76
 +    }
 +}
 diff --git a/third_party/gpui/gpui_macos/src/window.rs b/third_party/gpui/gpui_macos/src/window.rs
-index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680ddfa8763 100644
+index 2601fc55ee14367935a091d77833540d25156e4e..2658a76707990674303519c1e0aa5b0d2d9b41a0 100644
 --- a/third_party/gpui/gpui_macos/src/window.rs
 +++ b/third_party/gpui/gpui_macos/src/window.rs
 @@ -1,31 +1,36 @@
@@ -46099,7 +46251,43 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
      }
  
      fn modifiers(&self) -> Modifiers {
-@@ -1923,43 +2456,60 @@ impl PlatformWindow for MacWindow {
+@@ -1777,17 +2310,14 @@ impl PlatformWindow for MacWindow {
+         detail: Option<&str>,
+         answers: &[PromptButton],
+     ) -> Option<oneshot::Receiver<usize>> {
+-        // NSAlert's first button keeps Return and Cancel keeps Escape, but the keyboard
+-        // focus (and therefore Space) defaults to Cancel, leaving the middle button of
+-        // prompts like "Save / Don't Save / Cancel" unreachable from the keyboard. Move
+-        // the initial focus onto the last non-cancel, non-default button instead.
+-        let initial_focus_ix = answers
+-            .iter()
+-            .enumerate()
+-            .rev()
+-            .find(|(_, label)| !label.is_cancel())
+-            .map(|(ix, _)| ix)
+-            .filter(|&ix| ix > 0);
++        let initial_focus_ix = if answers.first().is_some_and(PromptButton::is_cancel) {
++            Some(0)
++        } else {
++            answers
++                .iter()
++                .rposition(|button| !button.is_cancel())
++                .filter(|&ix| ix > 0)
++        };
+ 
+         let alert = NSAlert::new(self.1);
+         alert.setAlertStyle(match level {
+@@ -1814,7 +2344,8 @@ impl PlatformWindow for MacWindow {
+                     let key = NSString::from_str(&key.to_string());
+                     button.setKeyEquivalent(&key);
+                 }
+-            } else if Some(ix) == initial_focus_ix {
++            }
++            if Some(ix) == initial_focus_ix {
+                 initial_focus_button = Some(button);
+             }
+         }
+@@ -1923,43 +2454,60 @@ impl PlatformWindow for MacWindow {
      fn set_app_id(&mut self, _app_id: &str) {}
  
      fn set_background_appearance(&self, background_appearance: WindowBackgroundAppearance) {
@@ -46186,7 +46374,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              }
          }
      }
-@@ -1998,12 +2548,13 @@ impl PlatformWindow for MacWindow {
+@@ -1998,12 +2546,13 @@ impl PlatformWindow for MacWindow {
      fn show_character_palette(&self) {
          let this = self.0.lock();
          let window = this.native_window;
@@ -46202,7 +46390,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              })
              .detach();
      }
-@@ -2085,6 +2636,25 @@ impl PlatformWindow for MacWindow {
+@@ -2085,6 +2634,25 @@ impl PlatformWindow for MacWindow {
          self.0.as_ref().lock().request_frame_callback = Some(callback);
      }
  
@@ -46228,7 +46416,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
      fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> gpui::DispatchEventResult>) {
          self.0.as_ref().lock().event_callback = Some(callback);
      }
-@@ -2184,14 +2754,36 @@ impl PlatformWindow for MacWindow {
+@@ -2184,14 +2752,36 @@ impl PlatformWindow for MacWindow {
          self.0.as_ref().lock().toggle_tab_bar_callback = Some(callback);
      }
  
@@ -46273,7 +46461,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
      }
  
      unsafe fn attach_native_view(
-@@ -2223,23 +2815,154 @@ impl PlatformWindow for MacWindow {
+@@ -2223,23 +2813,154 @@ impl PlatformWindow for MacWindow {
          self.0.lock().native_views.key_down_before_callback = Some(callback);
      }
  
@@ -46428,7 +46616,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
      fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
          self.0.lock().renderer.sprite_atlas().clone()
      }
-@@ -2265,6 +2988,7 @@ impl PlatformWindow for MacWindow {
+@@ -2265,6 +2986,7 @@ impl PlatformWindow for MacWindow {
              "occlusion_state_visible": window
                  .occlusionState()
                  .contains(NSWindowOcclusionState::Visible),
@@ -46436,7 +46624,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              "is_visible": window.isVisible(),
              "is_key_window": window.isKeyWindow(),
              "is_main_window": window.isMainWindow(),
-@@ -2284,8 +3008,23 @@ impl PlatformWindow for MacWindow {
+@@ -2284,8 +3006,23 @@ impl PlatformWindow for MacWindow {
              "renderer": {
                  "display_link_attached": state.renderer.is_display_link_attached(),
                  "presents_with_transaction": state.renderer.presents_with_transaction(),
@@ -46460,7 +46648,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              "request_frame_callback_installed": state.request_frame_callback.is_some(),
              "last_reported_visibility": state
                  .last_visibility
-@@ -2400,17 +3139,19 @@ impl PlatformWindow for MacWindow {
+@@ -2400,17 +3137,19 @@ impl PlatformWindow for MacWindow {
      }
  
      fn start_external_drag(&self, payload: &ExternalDragPayload) -> bool {
@@ -46485,7 +46673,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
                  state.last_left_mouse_down_event.clone(),
              )
          };
-@@ -2436,60 +3177,60 @@ impl PlatformWindow for MacWindow {
+@@ -2436,60 +3175,60 @@ impl PlatformWindow for MacWindow {
                  NSSize::new(32., 32.),
              );
  
@@ -46599,7 +46787,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              }
  
              let count: NSUInteger = msg_send![dragging_items, count];
-@@ -2498,16 +3239,19 @@ impl PlatformWindow for MacWindow {
+@@ -2498,16 +3237,19 @@ impl PlatformWindow for MacWindow {
                  return false;
              }
  
@@ -46620,7 +46808,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              }
              log::debug!(
                  "start_external_drag completed: started={}, item_count={}",
-@@ -2522,46 +3266,210 @@ impl PlatformWindow for MacWindow {
+@@ -2522,46 +3264,210 @@ impl PlatformWindow for MacWindow {
          NSBeep()
      }
  
@@ -46756,7 +46944,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
 +                return;
 +            }
 +            lock.accesskit_adapter.clone()
-+        };
+         };
 +        let Some(a11y) = a11y else {
 +            return;
 +        };
@@ -46775,7 +46963,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
 +            } else {
 +                return;
 +            }
-         };
++        };
 +        let events = if let Some(update) = next_update {
 +            state.adapter.update_if_active(|| update)
 +        } else if let Some(focus) = next_focus {
@@ -46817,7 +47005,9 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
 +    }
 +    unsafe { msg_send![super(this, class!(NSView)), accessibilityChildren] }
 +}
-+
+ 
+-    fn a11y_update_window_bounds(&self) {
+-        // macOS handles window bounds tracking automatically via NSAccessibility.
 +extern "C" fn accessibility_focused_ui_element(this: &AnyObject, _: Sel) -> *mut AnyObject {
 +    if let Some((window_state, a11y)) = window_a11y(this) {
 +        let result = a11y.try_borrow_mut().ok().map(|mut state| {
@@ -46828,12 +47018,10 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
 +            drain_a11y_pending(&window_state);
 +            return result;
 +        }
-+    }
+     }
 +    unsafe { msg_send![super(this, class!(NSView)), accessibilityFocusedUIElement] }
 +}
- 
--    fn a11y_update_window_bounds(&self) {
--        // macOS handles window bounds tracking automatically via NSAccessibility.
++
 +extern "C" fn accessibility_hit_test(this: &AnyObject, _: Sel, point: NSPoint) -> *mut AnyObject {
 +    if let Some((window_state, a11y)) = window_a11y(this) {
 +        let result = a11y.try_borrow_mut().ok().map(|mut state| {
@@ -46848,12 +47036,12 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
 +            drain_a11y_pending(&window_state);
 +            return result;
 +        }
-     }
++    }
 +    unsafe { msg_send![super(this, class!(NSView)), accessibilityHitTest: point] }
  }
  
  struct A11yActivationHandler {
-@@ -2599,6 +3507,46 @@ impl rwh::HasDisplayHandle for MacWindow {
+@@ -2599,6 +3505,46 @@ impl rwh::HasDisplayHandle for MacWindow {
      }
  }
  
@@ -46900,7 +47088,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  fn get_scale_factor(native_window: *mut AnyObject) -> f32 {
      let factor = unsafe {
          let screen: *mut AnyObject = msg_send![native_window, screen];
-@@ -2655,6 +3603,45 @@ unsafe fn is_gpui_window(window: *mut AnyObject) -> bool {
+@@ -2655,6 +3601,45 @@ unsafe fn is_gpui_window(window: *mut AnyObject) -> bool {
      }
  }
  
@@ -46946,7 +47134,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  unsafe fn get_window_state(object: &AnyObject) -> Rc<Mutex<MacWindowState>> {
      unsafe {
          let raw = *object
-@@ -2820,7 +3807,12 @@ extern "C" fn handle_key_equivalent(
+@@ -2820,7 +3805,12 @@ extern "C" fn handle_key_equivalent(
      if native_views::is_routing_key_equivalent(&unsafe { get_window_state(this) }) {
          return Bool::NO;
      }
@@ -46960,7 +47148,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  }
  
  extern "C" fn handle_key_down(this: &AnyObject, _: Sel, native_event: *mut AnyObject) {
-@@ -2895,6 +3887,17 @@ unsafe fn is_ime_input_source_active() -> bool {
+@@ -2895,6 +3885,17 @@ unsafe fn is_ime_input_source_active() -> bool {
      }
  }
  
@@ -46978,7 +47166,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  extern "C" fn handle_key_event(
      this: &AnyObject,
      native_event: *mut AnyObject,
-@@ -2903,8 +3906,8 @@ extern "C" fn handle_key_event(
+@@ -2903,8 +3904,8 @@ extern "C" fn handle_key_event(
      let window_state = unsafe { get_window_state(this) };
      let mut lock = window_state.as_ref().lock();
  
@@ -46989,7 +47177,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  
      let Some(event) = event else {
          return Bool::NO;
-@@ -2928,13 +3931,50 @@ extern "C" fn handle_key_event(
+@@ -2928,13 +3929,50 @@ extern "C" fn handle_key_event(
              // makes no distinction between these two types of events, so we need to ignore
              // the "key down" event if we've already just processed its "key equivalent" version.
              if key_equivalent {
@@ -47043,7 +47231,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              let is_composing =
                  with_input_handler(this, |input_handler| input_handler.marked_text_range())
                      .flatten()
-@@ -2970,6 +4010,9 @@ extern "C" fn handle_key_event(
+@@ -2970,6 +4008,9 @@ extern "C" fn handle_key_event(
                  })
                  .unwrap_or(false);
  
@@ -47053,7 +47241,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              if is_composing
                  || is_ime_printable_key
                  || (key_down_event.keystroke.key_char.is_none()
-@@ -2979,7 +4022,14 @@ extern "C" fn handle_key_event(
+@@ -2979,7 +4020,14 @@ extern "C" fn handle_key_event(
              {
                  {
                      let mut lock = window_state.as_ref().lock();
@@ -47069,7 +47257,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
                      lock.do_command_handled.take();
                      drop(lock);
                  }
-@@ -2992,10 +4042,10 @@ extern "C" fn handle_key_event(
+@@ -2992,10 +4040,10 @@ extern "C" fn handle_key_event(
                          msg_send![input_context, handleEvent: native_event]
                      }
                  };
@@ -47082,7 +47270,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
                      return Bool::YES;
                  }
  
-@@ -3052,7 +4102,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
+@@ -3052,7 +4100,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
      let window_state = unsafe { get_window_state(this) };
      let weak_window_state = Rc::downgrade(&window_state);
      let mut lock = window_state.as_ref().lock();
@@ -47091,7 +47279,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
      let native_event_type: NSEventType = unsafe { msg_send![native_event, type] };
      match native_event_type {
          NSEventType::LeftMouseDown => {
-@@ -3065,7 +4115,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
+@@ -3065,7 +4113,7 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
          }
          _ => {}
      }
@@ -47100,7 +47288,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  
      if let Some(mut event) = event {
          // AppKit unhides the cursor on the next mouse movement; mirror that here.
-@@ -3196,23 +4246,15 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
+@@ -3196,23 +4244,15 @@ extern "C" fn handle_view_event(this: &AnyObject, _: Sel, native_event: *mut Any
                  lock.previous_modifiers_changed_event = Some(event.clone());
              }
  
@@ -47128,7 +47316,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
          WindowVisibility::Visible
      } else {
          WindowVisibility::Hidden
-@@ -3254,22 +4296,49 @@ fn report_visibility(window_state: &Rc<Mutex<MacWindowState>>) {
+@@ -3254,22 +4294,49 @@ fn report_visibility(window_state: &Rc<Mutex<MacWindowState>>) {
  extern "C" fn window_did_change_occlusion_state(this: &AnyObject, _: Sel, _: *mut AnyObject) {
      let window_state = unsafe { get_window_state(this) };
      let mut lock = window_state.lock();
@@ -47185,7 +47373,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  extern "C" fn window_did_resize(this: &AnyObject, _: Sel, _: *mut AnyObject) {
      let window_state = unsafe { get_window_state(this) };
      window_state.as_ref().lock().move_traffic_light();
-@@ -3363,7 +4432,7 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
+@@ -3363,7 +4430,7 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
          }
      }
  
@@ -47194,7 +47382,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  
      if let Some(mut callback) = lock.resize_callback.take() {
          let content_size = lock.content_size();
-@@ -3377,7 +4446,17 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
+@@ -3377,7 +4444,17 @@ fn update_window_scale_factor(window_state: &Rc<Mutex<MacWindowState>>) {
  extern "C" fn window_did_change_screen(this: &AnyObject, _: Sel, _: *mut AnyObject) {
      let window_state = unsafe { get_window_state(this) };
      let mut lock = window_state.as_ref().lock();
@@ -47213,7 +47401,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
      drop(lock);
      update_window_scale_factor(&window_state);
      report_display_change(&window_state);
-@@ -3429,28 +4508,22 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
+@@ -3429,28 +4506,22 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
      }
  
      let executor = lock.foreground_executor.clone();
@@ -47252,7 +47440,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  
          if lock.activated_least_once {
              if let Some(mut callback) = lock.request_frame_callback.take() {
-@@ -3464,9 +4537,11 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
+@@ -3464,9 +4535,11 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
                  });
  
                  let mut lock = window_state.lock();
@@ -47267,7 +47455,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              }
          } else {
              lock.activated_least_once = true;
-@@ -3476,6 +4551,9 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
+@@ -3476,6 +4549,9 @@ extern "C" fn window_did_change_key_status(this: &AnyObject, selector: Sel, _: *
      executor
          .spawn(async move {
              let mut lock = window_state.as_ref().lock();
@@ -47277,7 +47465,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              if is_active {
                  lock.move_traffic_light();
              }
-@@ -3508,6 +4586,9 @@ extern "C" fn close_window(this: &AnyObject, _: Sel) {
+@@ -3508,6 +4584,9 @@ extern "C" fn close_window(this: &AnyObject, _: Sel) {
              let window_state = get_window_state(this);
              let mut lock = window_state.as_ref().lock();
              lock.closed.store(true, Ordering::Release);
@@ -47287,7 +47475,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              (
                  lock.close_callback.take(),
                  lock.simple_fullscreen_state.take(),
-@@ -3564,7 +4645,7 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
+@@ -3564,7 +4643,7 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
  
      let scale_factor = lock.scale_factor();
      let drawable_size = new_size.to_device_pixels(scale_factor);
@@ -47296,7 +47484,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  
      if let Some(mut callback) = lock.resize_callback.take() {
          let content_size = lock.content_size();
-@@ -3575,21 +4656,39 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
+@@ -3575,21 +4654,39 @@ extern "C" fn set_frame_size(this: &AnyObject, _: Sel, size: NSSize) {
      };
  }
  
@@ -47336,7 +47524,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
          lock.request_frame_callback = Some(callback);
          lock.renderer.set_presents_with_transaction(false);
          lock.start_display_link(&window_state);
-@@ -3598,12 +4697,212 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
+@@ -3598,12 +4695,212 @@ extern "C" fn display_layer(this: &AnyObject, _: Sel, _: *mut AnyObject) {
      }
  }
  
@@ -47549,7 +47737,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
          let signal = match &lock.frame_source {
              FrameSource::DisplayLink(Some(frame_source)) => frame_source.take_signal(),
              _ => None,
-@@ -3616,6 +4915,7 @@ extern "C" fn step(view: *mut c_void) {
+@@ -3616,6 +4913,7 @@ extern "C" fn step(view: *mut c_void) {
          callback(RequestFrameOptions {
              signal_at,
              signal_source,
@@ -47557,7 +47745,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
              ..Default::default()
          });
          window_state.lock().request_frame_callback = Some(callback);
-@@ -3623,34 +4923,137 @@ extern "C" fn step(view: *mut c_void) {
+@@ -3623,34 +4921,137 @@ extern "C" fn step(view: *mut c_void) {
      }
  }
  
@@ -47699,7 +47887,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
      native_views::check_pointer_after_frame(window_state);
  }
  
-@@ -3803,25 +5206,86 @@ extern "C" fn attributed_substring_for_proposed_range(
+@@ -3803,25 +5204,86 @@ extern "C" fn attributed_substring_for_proposed_range(
      .unwrap_or(ptr::null_mut::<AnyObject>())
  }
  
@@ -47801,7 +47989,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  }
  
  extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
-@@ -3837,9 +5301,20 @@ extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
+@@ -3837,9 +5299,20 @@ extern "C" fn view_did_change_effective_appearance(this: &AnyObject, _: Sel) {
              state.lock().appearance_changed_callback = Some(callback);
          }
  
@@ -47825,7 +48013,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
      }
  }
  
-@@ -3888,7 +5363,13 @@ fn screen_point_to_gpui_point(this: &AnyObject, position: NSPoint) -> Point<Pixe
+@@ -3888,7 +5361,13 @@ fn screen_point_to_gpui_point(this: &AnyObject, position: NSPoint) -> Point<Pixe
  
  fn is_drag_from_this_window(this: &AnyObject, dragging_info: *mut AnyObject) -> bool {
      let source: *mut AnyObject = unsafe { msg_send![dragging_info, draggingSource] };
@@ -47839,7 +48027,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  }
  
  extern "C" fn dragging_entered(
-@@ -3899,8 +5380,16 @@ extern "C" fn dragging_entered(
+@@ -3899,8 +5378,16 @@ extern "C" fn dragging_entered(
      let is_source_window = is_drag_from_this_window(this, dragging_info);
      let window_state = unsafe { get_window_state(this) };
      let position = drag_event_position(&window_state, dragging_info);
@@ -47858,7 +48046,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
          && send_file_drop_event(window_state, event)
      {
          if is_source_window {
-@@ -3945,70 +5434,38 @@ extern "C" fn perform_drag_operation(
+@@ -3945,70 +5432,38 @@ extern "C" fn perform_drag_operation(
      send_file_drop_event(window_state, FileDropEvent::Submit { position }).to_objc()
  }
  
@@ -47952,7 +48140,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  }
  
  fn synthetic_drag_button_is_pressed(button: Option<MouseButton>, pressed: NSUInteger) -> bool {
-@@ -4060,7 +5517,7 @@ fn send_file_drop_event(
+@@ -4060,7 +5515,7 @@ fn send_file_drop_event(
      file_drop_event: FileDropEvent,
  ) -> bool {
      let external_files_dragged = match file_drop_event {
@@ -47961,7 +48149,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
          FileDropEvent::Exited | FileDropEvent::Ended => Some(false),
          _ => None,
      };
-@@ -4085,7 +5542,7 @@ fn drag_event_position(
+@@ -4085,7 +5540,7 @@ fn drag_event_position(
      dragging_info: *mut AnyObject,
  ) -> Point<Pixels> {
      let drag_location: NSPoint = unsafe { msg_send![dragging_info, draggingLocation] };
@@ -47970,7 +48158,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  }
  
  fn with_input_handler<F, R>(window: &AnyObject, f: F) -> Option<R>
-@@ -4104,6 +5561,14 @@ where
+@@ -4104,6 +5559,14 @@ where
      }
  }
  
@@ -47985,7 +48173,7 @@ index 2601fc55ee14367935a091d77833540d25156e4e..e4394fb9d42962cfe32b9bda31019680
  fn display_id_for_screen(screen: *mut AnyObject) -> Option<CGDirectDisplayID> {
      if screen.is_null() {
          return None;
-@@ -4293,6 +5758,168 @@ extern "C" fn toggle_tab_bar(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
+@@ -4293,6 +5756,168 @@ extern "C" fn toggle_tab_bar(this: &AnyObject, _sel: Sel, _id: *mut AnyObject) {
  #[cfg(test)]
  mod tests {
      use super::*;
