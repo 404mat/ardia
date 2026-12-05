@@ -327,35 +327,71 @@ def clash(choice):
  return {'before':before,'after':after,'input':choice,'prompt':state}
 
 def profile_decisions():
- profile=rpc('profiles.create',{'name':'Disposable profile 5077','color':'blue'})['id']
+ import ctypes as ct
+ from ctypes import wintypes as wt
+ from http.server import BaseHTTPRequestHandler,ThreadingHTTPServer
+ from urllib.parse import urlsplit
+ from html import escape
+ hits=[]
+ class Form(BaseHTTPRequestHandler):
+  def do_GET(self):
+   path=urlsplit(self.path).path
+   hits.append(path)
+   if path.startswith('/report/'):
+    self.send_response(204);self.end_headers();return
+   content=f"""<!doctype html><title>Unsaved {escape(path)}</title><body style="margin:0;background:#ded"><button id="edit" style="width:100vw;height:100vh;font-size:32px">Edit synthetic {escape(path)}</button><script>
+edit.onclick=async e=>{{if(!e.isTrusted || !navigator.userActivation.hasBeenActive)return;addEventListener('beforeunload',e=>{{navigator.sendBeacon('/report/leave'+location.pathname);e.preventDefault();e.returnValue='';}});await fetch('/report/edited'+location.pathname);}};
+</script></body>""".encode()
+   self.send_response(200); self.send_header('content-type','text/html');self.end_headers();self.wfile.write(content)
+  def do_POST(self):hits.append(urlsplit(self.path).path);self.send_response(204);self.end_headers()
+ server=ThreadingHTTPServer(('127.0.0.1',0),Form)
+ threading.Thread(target=server.serve_forever,daemon=True).start()
+ profile=rpc('profiles.create',{'name':'Disposable edits 5077','color':'blue'})['id']
  rpc('windows.switchProfile',{'window':main,'profile':profile})
- target=rpc('new_tab',{'window':main,'url':'about:blank'})['tab']
- rpc('windows.switchProfile',{'window':main,'profile':'default'})
- def decide(label,accepted):
-  result=queue.Queue()
-  def request():
-   try:result.put(rpc('profiles.delete',{'profile':profile}))
-   except Exception as e:result.put(e)
-  threading.Thread(target=request,daemon=True).start()
-  def buttons():
-   nodes=ui()
-   actual=[n for n in nodes if n['role'].endswith('Button') and n['name'] in ('Delete Profile','Cancel')]
-   if {n['name'] for n in actual}=={'Delete Profile','Cancel'}:return actual
-  choices=until(buttons,12)
-  save('choices-'+label,choices)
-  shot('before-'+label)
-  picked=[n for n in choices if n['name']==label]
-  assert len(picked)==1,picked
-  ui('act',picked[0]['id'])
-  reply=result.get(timeout=45)
-  if isinstance(reply,Exception):raise reply
-  assert reply.get('deleted') is accepted,reply
-  current=rpc('profiles.list')
-  assert (profile in [p['id'] for p in current]) is (not accepted),current
-  save('after-'+label,{'reply':reply,'profiles':current})
- decide('Cancel',False)
- decide('Delete Profile',True)
- return {'profile':profile,'retiredTab':target}
+ user32=ct.windll.user32
+ user32.GetForegroundWindow.restype=wt.HWND
+ user32.WindowFromPoint.argtypes=[wt.POINT];user32.WindowFromPoint.restype=wt.HWND
+ user32.GetAncestor.argtypes=[wt.HWND,wt.UINT];user32.GetAncestor.restype=wt.HWND
+ user32.GetWindowThreadProcessId.argtypes=[wt.HWND,ct.POINTER(wt.DWORD)]
+ user32.GetWindowRect.argtypes=[wt.HWND,ct.POINTER(wt.RECT)]
+ def normal_page_click():
+  hwnd=user32.GetForegroundWindow();pid=wt.DWORD();rect=wt.RECT()
+  user32.GetWindowThreadProcessId(hwnd,ct.byref(pid))
+  if pid.value!=proc.pid or not user32.GetWindowRect(hwnd,ct.byref(rect)):raise Blocked('Ardia browser must own the foreground')
+  point=wt.POINT(rect.left+3*(rect.right-rect.left)//4,rect.top+(rect.bottom-rect.top)//2)
+  hit=user32.WindowFromPoint(point)
+  if not hit or hit==hwnd or user32.GetAncestor(hit,2)!=hwnd:raise Blocked('the page child must own the fixture point')
+  user32.SetCursorPos(point.x,point.y)
+  user32.mouse_event(2,0,0,0,0);user32.mouse_event(4,0,0,0,0)
+ tab_ids=[]
+ for doc in ('first','second'):
+  url=f'http://127.0.0.1:{server.server_port}/{doc}'
+  tab_ids.append(rpc('new_tab',{'window':main,'url':url})['tab'])
+  until(lambda:'/'+doc in hits);time.sleep(1)
+  normal_page_click();until(lambda:'/report/edited/'+doc in hits)
+ save('edited',{'tabs':tab_ids,'reports':hits})
+ result=queue.Queue()
+ def request():
+  try:result.put(rpc('profiles.delete',{'profile':profile}))
+  except Exception as e:result.put(e)
+ threading.Thread(target=request,daemon=True).start()
+ def choose(name,stage):
+  def button():
+   nodes=ui();save(stage+'-nodes',nodes)
+   matches=[n for n in nodes if n['role'].endswith('Button') and n['name'].casefold()==name.casefold()]
+   return matches[0] if len(matches)==1 else None
+  node=until(button,8);shot(stage)
+  ui('act',node['id'])
+ choose('Delete Profile','profile-confirmation')
+ for index in range(2):
+  choose('Leave',f'page-leave-{index}')
+ reply=result.get(timeout=45)
+ if isinstance(reply,Exception):raise reply
+ assert reply.get('deleted') is True,reply
+ assert set(['/report/leave/first','/report/leave/second']).issubset(hits),hits
+ assert profile not in [p['id'] for p in rpc('profiles.list')]
+ server.shutdown()
+ return {'reply':reply,'reports':hits,'tabs':tab_ids}
 
 env=os.environ.copy();fixtures=root/'packages/import/fixtures/home/Library/Application Support'
 for browser,source in [('firefox','Firefox'),('zen','zen')]:
