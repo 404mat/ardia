@@ -36,8 +36,38 @@ pub fn press_of(message: u32) -> Option<Press> {
 }
 
 struct Inert {
-    windows: HashMap<isize, (WindowId, Weak<AppCoordinator>)>,
+    windows: HashMap<WindowId, (isize, Weak<AppCoordinator>)>,
     hook: HHOOK,
+}
+
+impl Inert {
+    fn owner(&self, native: isize) -> Option<(WindowId, Weak<AppCoordinator>)> {
+        self.windows
+            .iter()
+            .find(|(_, (held, _))| *held == native)
+            .map(|(window, (_, coordinator))| (window.clone(), coordinator.clone()))
+    }
+
+    fn sync_hook(&mut self) {
+        if self.windows.is_empty() {
+            if !self.hook.is_null() {
+                unsafe { UnhookWindowsHookEx(self.hook) };
+                self.hook = std::ptr::null_mut();
+            }
+        } else if self.hook.is_null() {
+            self.hook = unsafe {
+                SetWindowsHookExW(
+                    WH_MOUSE,
+                    Some(mouse_hook),
+                    std::ptr::null_mut(),
+                    GetCurrentThreadId(),
+                )
+            };
+            if self.hook.is_null() {
+                log::warn!("pages stay pressable under overlays: the mouse hook didn't install");
+            }
+        }
+    }
 }
 
 thread_local! {
@@ -47,36 +77,30 @@ thread_local! {
     });
 }
 
-pub fn set(coordinator: Weak<AppCoordinator>, window: WindowId, native: isize, inert: bool) {
+pub fn hold(coordinator: Weak<AppCoordinator>, window: WindowId, native: isize) {
     INERT.with_borrow_mut(|state| {
-        if inert {
-            state.windows.insert(native, (window, coordinator));
-        } else {
-            state.windows.remove(&native);
-        }
-        if state.windows.is_empty() {
-            if !state.hook.is_null() {
-                unsafe { UnhookWindowsHookEx(state.hook) };
-                state.hook = std::ptr::null_mut();
-            }
-        } else if state.hook.is_null() {
-            state.hook = unsafe {
-                SetWindowsHookExW(
-                    WH_MOUSE,
-                    Some(mouse_hook),
-                    std::ptr::null_mut(),
-                    GetCurrentThreadId(),
-                )
-            };
-            if state.hook.is_null() {
-                log::warn!("pages stay pressable under overlays: the mouse hook didn't install");
-            }
-        }
+        state
+            .windows
+            .retain(|held, (other, _)| *held == window || *other != native);
+        state.windows.insert(window, (native, coordinator));
+        state.sync_hook();
+    });
+}
+
+pub fn release(window: &WindowId) {
+    INERT.with_borrow_mut(|state| {
+        state.windows.remove(window);
+        state.sync_hook();
     });
 }
 
 pub fn is_inert(native: isize) -> bool {
-    INERT.with_borrow(|state| state.windows.contains_key(&native))
+    INERT.with_borrow(|state| state.owner(native).is_some())
+}
+
+#[cfg(test)]
+fn hooked() -> bool {
+    INERT.with_borrow(|state| !state.hook.is_null())
 }
 
 fn inert_owner(target: HWND) -> Option<isize> {
@@ -97,7 +121,7 @@ pub fn swallows(target: HWND, message: u32) -> Option<(Press, isize)> {
 }
 
 fn pressed_in(owner: isize) {
-    let found = INERT.with_borrow(|state| state.windows.get(&owner).cloned());
+    let found = INERT.with_borrow(|state| state.owner(owner));
     if let Some((window, coordinator)) = found
         && let Some(coordinator) = coordinator.upgrade()
     {
@@ -123,28 +147,12 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
 mod tests {
     use super::*;
     use std::sync::Arc;
+    use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GWLP_HWNDPARENT, MSG,
-        PM_REMOVE, PeekMessageW, PostMessageW, RegisterClassW, SetWindowLongPtrW, WNDCLASSW,
-        WS_OVERLAPPEDWINDOW, WS_POPUP,
+        CreateWindowExW, DestroyWindow, GWLP_HWNDPARENT, SetWindowLongPtrW, WM_MOUSEMOVE,
+        WM_MOUSEWHEEL, WS_OVERLAPPEDWINDOW, WS_POPUP,
     };
-
-    thread_local! {
-        static PAGE_DOWNS: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
-    }
-
-    unsafe extern "system" fn page_proc(
-        window: HWND,
-        message: u32,
-        wparam: WPARAM,
-        lparam: LPARAM,
-    ) -> LRESULT {
-        if press_of(message) == Some(Press::Down) {
-            PAGE_DOWNS.with(|downs| downs.set(downs.get() + 1));
-        }
-        unsafe { DefWindowProcW(window, message, wparam, lparam) }
-    }
 
     fn wide(text: &str) -> Vec<u16> {
         text.encode_utf16().chain(std::iter::once(0)).collect()
@@ -169,50 +177,29 @@ mod tests {
         }
     }
 
-    fn pump() {
-        let mut message: MSG = unsafe { std::mem::zeroed() };
-        while unsafe { PeekMessageW(&mut message, std::ptr::null_mut(), 0, 0, PM_REMOVE) } != 0 {
-            unsafe { DispatchMessageW(&message) };
+    fn pressed(target: HWND, message: u32) -> LRESULT {
+        let info = MOUSEHOOKSTRUCT {
+            pt: POINT { x: 20, y: 20 },
+            hwnd: target,
+            wHitTestCode: 1,
+            dwExtraInfo: 0,
+        };
+        unsafe {
+            mouse_hook(
+                HC_ACTION as i32,
+                message as WPARAM,
+                &info as *const MOUSEHOOKSTRUCT as LPARAM,
+            )
         }
     }
 
-    #[test]
-    fn button_presses_are_held_and_moves_and_wheels_pass() {
-        assert_eq!(press_of(WM_LBUTTONDOWN), Some(Press::Down));
-        assert_eq!(press_of(WM_RBUTTONDBLCLK), Some(Press::Down));
-        assert_eq!(press_of(WM_NCLBUTTONDOWN), Some(Press::Down));
-        assert_eq!(press_of(WM_LBUTTONUP), Some(Press::Up));
-        assert_eq!(
-            press_of(windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE),
-            None
-        );
-        assert_eq!(
-            press_of(windows_sys::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL),
-            None
-        );
-    }
-
-    #[test]
-    fn a_press_on_a_page_under_an_overlay_reaches_the_app_and_never_the_page() {
-        let class = wide("ArdiaPageInertTest");
-        let registration = WNDCLASSW {
-            lpfnWndProc: Some(page_proc),
-            hInstance: unsafe { GetModuleHandleW(std::ptr::null()) },
-            lpszClassName: class.as_ptr(),
-            ..unsafe { std::mem::zeroed() }
-        };
-        unsafe { RegisterClassW(&registration) };
-        let app = window(&class, WS_OVERLAPPEDWINDOW);
-        let page = window(&class, WS_POPUP);
-        assert!(!app.is_null() && !page.is_null());
-        unsafe { SetWindowLongPtrW(page, GWLP_HWNDPARENT, app as isize) };
-
+    fn coordinator(launch: &str) -> (Arc<AppCoordinator>, WindowId) {
         let store = Arc::new(ardia_state::BrowserStore::in_memory(
             ardia_state::BrowserState::from_session(
                 ardia_state::persistence::session::SessionData::fresh(Default::default()),
                 1_795_000_000_000,
             ),
-            ardia_state::ids::IdGen::with_launch("page-inert"),
+            ardia_state::ids::IdGen::with_launch(launch),
         ));
         let window_id = store.snapshot().window_order[0].clone();
         let engine: Arc<dyn ardia_engine::BrowserEngine> =
@@ -225,52 +212,77 @@ mod tests {
                 ..Default::default()
             },
         );
+        (coordinator, window_id)
+    }
 
-        PAGE_DOWNS.with(|downs| downs.set(0));
-        unsafe { PostMessageW(page, WM_LBUTTONDOWN, 1, 0) };
-        pump();
+    #[test]
+    fn button_presses_are_held_and_moves_and_wheels_pass() {
+        assert_eq!(press_of(WM_LBUTTONDOWN), Some(Press::Down));
+        assert_eq!(press_of(WM_RBUTTONDBLCLK), Some(Press::Down));
+        assert_eq!(press_of(WM_NCLBUTTONDOWN), Some(Press::Down));
+        assert_eq!(press_of(WM_LBUTTONUP), Some(Press::Up));
+        assert_eq!(press_of(WM_MOUSEMOVE), None);
+        assert_eq!(press_of(WM_MOUSEWHEEL), None);
+    }
+
+    #[test]
+    fn a_press_on_a_page_under_an_overlay_reaches_the_app_and_never_the_page() {
+        let class = wide("STATIC");
+        let app = window(&class, WS_OVERLAPPEDWINDOW);
+        let page = window(&class, WS_POPUP);
+        assert!(!app.is_null() && !page.is_null());
+        unsafe { SetWindowLongPtrW(page, GWLP_HWNDPARENT, app as isize) };
+        let (coordinator, window_id) = coordinator("page-inert");
+
         assert_eq!(
-            PAGE_DOWNS.with(std::cell::Cell::get),
-            1,
+            pressed(page, WM_LBUTTONDOWN),
+            0,
             "a free page takes its press"
         );
+        assert!(!coordinator.bridge.lock().page_presses.contains(&window_id));
 
-        set(
+        hold(
             Arc::downgrade(&coordinator),
             window_id.clone(),
             app as isize,
-            true,
         );
-        assert_eq!(
-            swallows(page, WM_LBUTTONDOWN),
-            Some((Press::Down, app as isize))
-        );
+        assert!(hooked(), "an open overlay installs the hook");
         assert_eq!(
             swallows(app, WM_LBUTTONDOWN),
             None,
             "the app window is never held"
         );
-        PAGE_DOWNS.with(|downs| downs.set(0));
-        unsafe { PostMessageW(page, WM_LBUTTONDOWN, 1, 0) };
-        unsafe { PostMessageW(page, WM_LBUTTONUP, 0, 0) };
-        pump();
         assert_eq!(
-            PAGE_DOWNS.with(std::cell::Cell::get),
+            pressed(page, WM_MOUSEMOVE),
             0,
-            "the page never sees a press while an overlay is open"
+            "the pointer still moves over the page"
+        );
+        assert_eq!(
+            pressed(page, WM_MOUSEWHEEL),
+            0,
+            "the page still scrolls under the wheel"
+        );
+        assert!(!coordinator.bridge.lock().page_presses.contains(&window_id));
+        assert_eq!(
+            pressed(page, WM_LBUTTONDOWN),
+            1,
+            "the first press is kept from the page"
         );
         assert!(
             coordinator.bridge.lock().page_presses.contains(&window_id),
-            "the press closes the overlay instead"
+            "and closes the overlay instead"
+        );
+        assert_eq!(
+            pressed(page, WM_LBUTTONUP),
+            1,
+            "its release is kept from the page too"
         );
 
-        set(Arc::downgrade(&coordinator), window_id, app as isize, false);
-        PAGE_DOWNS.with(|downs| downs.set(0));
-        unsafe { PostMessageW(page, WM_LBUTTONDOWN, 1, 0) };
-        pump();
+        release(&window_id);
+        assert!(!hooked(), "the hook comes out once no overlay is open");
         assert_eq!(
-            PAGE_DOWNS.with(std::cell::Cell::get),
-            1,
+            pressed(page, WM_LBUTTONDOWN),
+            0,
             "the page is pressable again"
         );
 
@@ -278,5 +290,35 @@ mod tests {
             DestroyWindow(page);
             DestroyWindow(app);
         }
+    }
+
+    #[test]
+    fn a_window_closed_under_an_overlay_leaves_nothing_held_for_a_reused_handle() {
+        let (coordinator, closed) = coordinator("page-inert-closed");
+        let reused = 0x5150_isize;
+        hold(Arc::downgrade(&coordinator), closed.clone(), reused);
+        assert!(is_inert(reused) && hooked());
+        release(&closed);
+        assert!(
+            !is_inert(reused),
+            "a new window that gets the closed one's handle takes its own clicks"
+        );
+        assert!(
+            !hooked(),
+            "no overlay is open anywhere, so the hook is gone"
+        );
+
+        let other = WindowId::from("window-other");
+        hold(Arc::downgrade(&coordinator), closed.clone(), reused);
+        hold(Arc::downgrade(&coordinator), other.clone(), reused);
+        assert_eq!(
+            INERT.with_borrow(|state| state.owner(reused).map(|(window, _)| window)),
+            Some(other.clone()),
+            "a handle held again belongs only to the window that holds it now"
+        );
+        release(&closed);
+        assert!(is_inert(reused));
+        release(&other);
+        assert!(!is_inert(reused) && !hooked());
     }
 }

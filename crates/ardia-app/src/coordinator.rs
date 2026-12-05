@@ -5430,8 +5430,9 @@ impl UiHost for AppCoordinator {
                     .ok()
                     .map(|native| native.handle().as_ptr() as isize)
             });
-            if let Some(native) = native.filter(|native| *native != 0) {
-                crate::page_inert::set(self.weak(), window, native, inert);
+            match native.filter(|native| *native != 0) {
+                Some(native) if inert => crate::page_inert::hold(self.weak(), window, native),
+                _ => crate::page_inert::release(&window),
             }
         }
         #[cfg(not(windows))]
@@ -5957,6 +5958,8 @@ impl UiHost for AppCoordinator {
     }
 
     fn unregister_gpui_window(&self, window_id: WindowId) {
+        #[cfg(windows)]
+        crate::page_inert::release(&window_id);
         self.end_capture_in(&window_id);
         let removed = self.bridge.lock().gpui.remove(&window_id).is_some();
         if !removed || self.config.hosts_native_windows || self.is_shutting_down() {

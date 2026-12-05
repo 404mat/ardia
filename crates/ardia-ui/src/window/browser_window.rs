@@ -963,6 +963,9 @@ impl BrowserWindowView {
         self.natives.release_all(self.gpui_window, cx);
         self.popup_natives.release_all(self.gpui_window, cx);
         crate::window::WindowRegistry::remove(&self.window_id, cx);
+        if self.overlay_was_occluding {
+            self.host.set_page_inert(self.window_id.clone(), false);
+        }
         self.host.unregister_gpui_window(self.window_id.clone());
     }
 
