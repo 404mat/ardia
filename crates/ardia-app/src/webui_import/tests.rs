@@ -1283,8 +1283,8 @@ fn a_held_file_that_isnt_the_imported_copy_goes_back_without_being_read() {
     let (_engine, data) = crashed_before_the_marker(116);
     let staging = data.path().join(format!("{STAGING_PREFIX}116"));
     let held = holding_in(&staging).join(SESSION);
-    std::fs::remove_file(data.path().join(SESSION)).unwrap();
     std::fs::write(&held, "a session the user saved meanwhile").unwrap();
+    std::fs::remove_file(data.path().join(SESSION)).unwrap();
     std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o000)).unwrap();
     assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
     let live = data.path().join(SESSION);
