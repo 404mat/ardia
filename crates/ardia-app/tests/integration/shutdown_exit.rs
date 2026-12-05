@@ -172,7 +172,7 @@ fn run_child(scenario: &str, dir: &Path) -> (Option<i32>, Duration) {
     let limit = Instant::now() + CHILD_LIMIT;
     let mut child = Command::new(std::env::current_exe().unwrap())
         .args([
-            "shutdown_scenario_in_a_child_process",
+            "shutdown_exit::shutdown_scenario_in_a_child_process",
             "--exact",
             "--nocapture",
             "--test-threads=1",

@@ -1,5 +1,3 @@
-#![cfg(target_os = "macos")]
-
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
@@ -10,10 +8,13 @@ use ardia_app::control_peer::Policy;
 use ardia_app::control_scope::{ControlScope, Entered};
 use ardia_app::ipc::socket::ControlServer;
 use ardia_app::{AppCoordinator, CoordinatorConfig};
+#[cfg(target_os = "macos")]
 use ardia_engine::{
     ArmedPanel, BrowserEngine, DownloadEvent, DownloadItem, EngineEvent, FileChooserAsk,
     FilePanelAsk, MockBrowserEngine,
 };
+#[cfg(not(target_os = "macos"))]
+use ardia_engine::{BrowserEngine, MockBrowserEngine};
 use ardia_state::actions::{Action, NewTab};
 use ardia_state::ids::IdGen;
 use ardia_state::persistence::session::{LoadOptions, SessionData};
@@ -23,6 +24,7 @@ use serde_json::{Value, json};
 
 struct Rig {
     app: Arc<AppCoordinator>,
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
     engine: Arc<MockBrowserEngine>,
     _dir: tempfile::TempDir,
     _server: ControlServer,
@@ -1057,6 +1059,7 @@ fn air_traffic_rules_answer_like_the_old_socket() {
     );
 }
 
+#[cfg(target_os = "macos")]
 fn files_rig() -> Rig {
     let rig = Rig::new();
     rig.engine
@@ -1067,16 +1070,19 @@ fn files_rig() -> Rig {
     rig
 }
 
+#[cfg(target_os = "macos")]
 fn real_dir() -> (tempfile::TempDir, std::path::PathBuf) {
     let dir = tempfile::tempdir().expect("dir");
     let real = std::fs::canonicalize(dir.path()).expect("real");
     (dir, real)
 }
 
+#[cfg(target_os = "macos")]
 fn text(path: &std::path::Path) -> String {
     path.to_string_lossy().into_owned()
 }
 
+#[cfg(target_os = "macos")]
 fn now_ms() -> f64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -1085,6 +1091,7 @@ fn now_ms() -> f64 {
         * 1000.0
 }
 
+#[cfg(target_os = "macos")]
 fn chooser() -> FilePanelAsk {
     FilePanelAsk {
         files: true,
@@ -1092,6 +1099,7 @@ fn chooser() -> FilePanelAsk {
     }
 }
 
+#[cfg(target_os = "macos")]
 impl Rig {
     fn arm_copies(&self, arm: &Value) -> std::path::PathBuf {
         self._dir
@@ -1217,6 +1225,7 @@ impl Rig {
     }
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn files_arm_upload_answers_only_the_armed_tabs_own_document() {
     let mut rig = files_rig();
@@ -1280,6 +1289,7 @@ fn files_arm_upload_answers_only_the_armed_tabs_own_document() {
     assert_eq!(row["answered"], 1);
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn files_arm_upload_ends_when_its_tab_leaves_the_armed_document() {
     let mut rig = files_rig();
@@ -1319,6 +1329,7 @@ fn files_arm_upload_ends_when_its_tab_leaves_the_armed_document() {
     assert_eq!(rig.arm_row(&again)["reason"], "navigated");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn a_webkit_upload_arm_answers_only_its_own_tabs_file_chooser() {
     use ardia_app::webkit::file_panel::UploadAsk;
@@ -1414,6 +1425,7 @@ fn a_webkit_upload_arm_answers_only_its_own_tabs_file_chooser() {
     assert_eq!(rig.arm_row(&second)["reason"], "navigated");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn files_arm_upload_refuses_bad_paths_and_tabs_before_copying_anything() {
     let mut rig = files_rig();
@@ -1491,6 +1503,7 @@ fn files_arm_upload_refuses_bad_paths_and_tabs_before_copying_anything() {
     assert_eq!(rig.result("files.arms", json!({})), json!({ "items": [] }));
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn files_disarm_and_closing_the_tab_end_arms_and_drop_their_copies() {
     let mut rig = files_rig();
@@ -1569,6 +1582,7 @@ fn files_disarm_and_closing_the_tab_end_arms_and_drop_their_copies() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn files_arm_download_moves_the_next_new_download_and_points_its_row_there() {
     let mut rig = files_rig();
@@ -1607,6 +1621,7 @@ fn files_arm_download_moves_the_next_new_download_and_points_its_row_there() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn files_arm_download_answers_the_download_save_panel_and_places_the_file() {
     let mut rig = files_rig();
@@ -1669,6 +1684,7 @@ fn files_arm_download_answers_the_download_save_panel_and_places_the_file() {
     assert!(!staging.exists(), "the staging folder is gone");
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn turning_control_off_clears_every_file_arm_and_its_copies() {
     let mut rig = files_rig();

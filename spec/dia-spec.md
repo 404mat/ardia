@@ -382,7 +382,7 @@ recording: of three unpinned tabs, the two unselected close and the selected one
   `checkmark.circle.fill`, as Dia's do. Both icons animate after Dia's `ToastLinkCopiedIconView` and
   `ToastTabCreatedIconView` (`popovers/toast_motion.rs`), timed from the first visible frame. Every frame shows parts
   of the real SF Symbol raster, clipped or scaled, never a redrawn copy, so the last moving frame is the resting glyph
-  pixel for pixel (`crates/ardia-app/tests/toast_icons.rs`, at 1x and 2x, light and dark, interface scales 0.8 to
+  pixel for pixel (`crates/ardia-app/tests/macos_integration/toast_icons.rs`, at 1x and 2x, light and dark, interface scales 0.8 to
   1.5, with the icon on a half point). The icon paints its own raster through clips (`IconElement::in_pieces`), so
   the pieces share the resting glyph's exact placement:
   - Copied: the filled circle (`circle.fill`) grows from a dot at 180 ms over 160 ms (quadratic ease-out, no
