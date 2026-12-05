@@ -377,7 +377,7 @@ void DefaultBrowser(const std::string& root) {
   assert(desktop::IsDefaultBrowser(install, scripted).is_default && calls == Calls{check});
   install.current_desktop = "X-Generic";
   replies = {{true, 0, "yes\n"}};
-  assert(desktop::IsDefaultBrowser(install, scripted).is_default && calls == Calls{check, check});
+  assert(desktop::IsDefaultBrowser(install, scripted).is_default && (calls == Calls{check, check}));
   assert(replies.empty());
 
   const std::string desktop_list = root + "/desktop-specific";
