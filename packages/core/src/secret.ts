@@ -115,7 +115,7 @@ function holdsSecret(value: unknown, seen: WeakSet<object>): boolean {
     for (const [key, item] of value) if (holdsSecret(key, seen) || holdsSecret(item, seen)) return true;
     return false;
   }
-  if (value instanceof Set) {
+  if (value instanceof Set || Array.isArray(value)) {
     for (const item of value) if (holdsSecret(item, seen)) return true;
     return false;
   }

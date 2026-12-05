@@ -91,6 +91,11 @@ test("withoutSecrets reads getters and keeps no live secret behind one", () => {
   assert.equal("token" in out, false);
   assert.equal(Object.getOwnPropertyDescriptor(out, "nested")?.get, undefined);
   inMode("throw", () => assert.throws(() => withoutSecrets({ get token() { return secret; } }, "log"), SecretEscapeError));
+  const hidden: unknown[] = [1];
+  Object.defineProperty(hidden, "0", { get: () => secret, enumerable: false });
+  const slots = inMode("drop", () => withoutSecrets(hidden, "log"));
+  assert.notEqual(slots, hidden);
+  assert.deepEqual(slots, [undefined]);
 });
 
 test("withoutSecrets scrubs maps, sets, and errors", () => {
