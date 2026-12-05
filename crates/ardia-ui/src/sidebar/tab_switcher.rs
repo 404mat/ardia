@@ -449,6 +449,38 @@ impl Switcher {
     }
 }
 
+#[derive(Clone, Debug, PartialEq)]
+pub struct SwitcherSlice {
+    pub range: std::ops::Range<usize>,
+    pub leading: f32,
+    pub trailing: f32,
+}
+
+pub fn visible_slice(
+    count: usize,
+    offset: f32,
+    viewport: f32,
+    stride: f32,
+    gap: f32,
+) -> SwitcherSlice {
+    let range = pictured_range(count, offset, viewport, stride);
+    let leading = if range.start > 0 {
+        (range.start as f32 * stride - gap).max(0.0)
+    } else {
+        0.0
+    };
+    let trailing = if range.end < count {
+        ((count - range.end) as f32 * stride - gap).max(0.0)
+    } else {
+        0.0
+    };
+    SwitcherSlice {
+        range,
+        leading,
+        trailing,
+    }
+}
+
 pub fn pictured_range(
     count: usize,
     offset: f32,
@@ -1114,8 +1146,10 @@ fn card(
     let emit = c.emit.clone();
     let key = c.window.id.as_str().to_owned();
     let state_key = key.clone();
+    let debug_id = tab.id.clone();
     div()
         .id(SharedString::from(format!("switcher-card:{}", tab.id)))
+        .debug_selector(move || format!("switcher-card:{debug_id}"))
         .flex_none()
         .w(px(CARD))
         .p(px(CARD_INSET))
@@ -1200,8 +1234,10 @@ fn list_row(c: &Chrome, tab: &Tab, pick: Pick, colors: &SwitcherColors) -> AnyEl
     let emit = c.emit.clone();
     let key = c.window.id.as_str().to_owned();
     let state_key = key.clone();
+    let debug_id = tab.id.clone();
     div()
         .id(SharedString::from(format!("switcher-row:{}", tab.id)))
+        .debug_selector(move || format!("switcher-row:{debug_id}"))
         .h(px(LIST_ROW))
         .px(px(LIST_INSET))
         .rounded(px(CARD_RADIUS))
@@ -1321,32 +1357,56 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
             }
         });
     }
+    let slice = visible_slice(
+        open.ids.len(),
+        offset,
+        size.viewport,
+        stride,
+        if list { 0.0 } else { GAP },
+    );
     let asked: &[TabId] = if list {
         &[]
     } else {
-        &open.ids[pictured_range(open.ids.len(), offset, size.viewport, stride)]
+        &open.ids[slice.range.clone()]
     };
     let pictures = pictures_for(c, asked);
     note_late_pictures(&key, asked, pictures.keys().cloned());
-    let items: Vec<AnyElement> = open
-        .ids
-        .iter()
-        .enumerate()
-        .filter_map(|(i, id)| {
-            let tab = c.state.tab(id.as_str())?;
-            let focused = i == open.index;
-            let pick = Pick {
-                index: i,
-                focused,
-                overflows,
-            };
-            Some(if list {
-                list_row(c, tab, pick, &colors)
-            } else {
-                card(c, tab, pick, &colors, pictures.get(id).cloned())
-            })
-        })
-        .collect();
+    let mut items: Vec<AnyElement> = Vec::with_capacity(slice.range.len() + 2);
+    if slice.leading > 0.0 {
+        items.push(
+            div()
+                .flex_none()
+                .when(list, |this| this.h(px(slice.leading)))
+                .when(!list, |this| this.w(px(slice.leading)))
+                .into_any_element(),
+        );
+    }
+    for i in slice.range.clone() {
+        let id = &open.ids[i];
+        let Some(tab) = c.state.tab(id.as_str()) else {
+            continue;
+        };
+        let focused = i == open.index;
+        let pick = Pick {
+            index: i,
+            focused,
+            overflows,
+        };
+        items.push(if list {
+            list_row(c, tab, pick, &colors)
+        } else {
+            card(c, tab, pick, &colors, pictures.get(id).cloned())
+        });
+    }
+    if slice.trailing > 0.0 {
+        items.push(
+            div()
+                .flex_none()
+                .when(list, |this| this.h(px(slice.trailing)))
+                .when(!list, |this| this.w(px(slice.trailing)))
+                .into_any_element(),
+        );
+    }
     let strip = div()
         .absolute()
         .when(list, |this| this.left_0().right_0().top(px(-offset)))
@@ -1510,6 +1570,60 @@ mod tests {
         assert_eq!(pictured_range(4, 0.0, viewport, stride), 0..4);
         assert_eq!(pictured_range(0, 0.0, viewport, stride), 0..0);
         assert_eq!(pictured_range(30, f32::NAN, viewport, stride), 0..9);
+    }
+
+    #[test]
+    fn visible_slice_spacers_preserve_exact_item_positions_and_content_size() {
+        let count = 400usize;
+        let card_stride = CARD + GAP;
+        let card_viewport = 7.0 * CARD + 6.0 * GAP;
+        let card_total = count as f32 * CARD + (count - 1) as f32 * GAP;
+        for offset in [
+            0.0,
+            card_stride * 1.5,
+            card_stride * 100.0,
+            card_stride * 200.0 + 37.0,
+            card_total - card_viewport,
+        ] {
+            let s = visible_slice(count, offset, card_viewport, card_stride, GAP);
+            assert!(s.range.len() <= MAX_CARDS + 2 * PICTURE_LOOK_AHEAD + 2);
+            let first_x = if s.leading > 0.0 {
+                s.leading + GAP
+            } else {
+                0.0
+            };
+            assert!((first_x - s.range.start as f32 * card_stride).abs() < 1e-3);
+            let rendered_span =
+                s.range.len() as f32 * CARD + s.range.len().saturating_sub(1) as f32 * GAP;
+            let total = first_x
+                + rendered_span
+                + if s.trailing > 0.0 {
+                    GAP + s.trailing
+                } else {
+                    0.0
+                };
+            assert!((total - card_total).abs() < 1e-2);
+        }
+
+        let list_viewport = LIST_MAX_ROWS as f32 * LIST_ROW;
+        let list_total = count as f32 * LIST_ROW;
+        for offset in [0.0, LIST_ROW * 50.0 + 13.0, list_total - list_viewport] {
+            let s = visible_slice(count, offset, list_viewport, LIST_ROW, 0.0);
+            assert!(s.range.len() <= LIST_MAX_ROWS + 2 * PICTURE_LOOK_AHEAD + 2);
+            assert!((s.leading - s.range.start as f32 * LIST_ROW).abs() < 1e-3);
+            let total = s.leading + s.range.len() as f32 * LIST_ROW + s.trailing;
+            assert!((total - list_total).abs() < 1e-2);
+        }
+
+        let small = visible_slice(4, 0.0, card_viewport, card_stride, GAP);
+        assert_eq!(small.range, 0..4);
+        assert_eq!(small.leading, 0.0);
+        assert_eq!(small.trailing, 0.0);
+
+        let empty = visible_slice(0, 0.0, card_viewport, card_stride, GAP);
+        assert_eq!(empty.range, 0..0);
+        assert_eq!(empty.leading, 0.0);
+        assert_eq!(empty.trailing, 0.0);
     }
 
     #[test]

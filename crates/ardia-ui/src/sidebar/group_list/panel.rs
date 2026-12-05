@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use ardia_state::group_panel::{PanelTab, by_recent_use, group_tab_ids, matching_rows};
 use ardia_state::{BrowserState, TabId};
 use ardia_theme::layout::panel;
@@ -98,7 +100,7 @@ pub fn panel_rows(state: &BrowserState, group: &str) -> Vec<PanelTab> {
 
 pub struct GroupPanel {
     all: Vec<PanelTab>,
-    favicons: Vec<(TabId, Favicon)>,
+    favicons: HashMap<TabId, Favicon>,
     input: Entity<TextInput>,
     query: String,
     selected: usize,
@@ -120,7 +122,7 @@ pub struct GroupPanel {
 impl GroupPanel {
     pub fn build(
         rows: Vec<PanelTab>,
-        favicons: Vec<(TabId, Favicon)>,
+        favicons: HashMap<TabId, Favicon>,
         emit: Emit,
         look: (Palette, Option<Look>),
         card: (String, TabId),
@@ -183,7 +185,7 @@ impl GroupPanel {
     pub fn refresh(
         &mut self,
         rows: Vec<PanelTab>,
-        favicons: Vec<(TabId, Favicon)>,
+        favicons: HashMap<TabId, Favicon>,
         look: (Palette, Option<Look>),
         cx: &mut Context<Self>,
     ) {
@@ -264,6 +266,11 @@ impl GroupPanel {
     #[cfg(test)]
     pub(crate) fn field_input(&self) -> Entity<TextInput> {
         self.input.clone()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn favicon_of(&self, tab: &TabId) -> Option<&Favicon> {
+        self.favicon(tab)
     }
 
     fn shown(&self) -> Vec<PanelTab> {
@@ -367,10 +374,7 @@ impl GroupPanel {
     }
 
     fn favicon(&self, tab: &TabId) -> Option<&Favicon> {
-        self.favicons
-            .iter()
-            .find(|(id, _)| id == tab)
-            .map(|(_, f)| f)
+        self.favicons.get(tab)
     }
 }
 

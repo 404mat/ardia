@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use crate::scale::px;
@@ -459,7 +459,7 @@ fn press_handlers_in(
         .split_of(tab.id.as_str())
         .map(|s| s.tab_ids())
         .unwrap_or_default();
-    let lane = drop_lane(c.state, c.window.id.as_str(), &tab.id);
+    let drop_store = c.host.store().clone();
     let in_folder = ardia_state::groups::innermost_group_of(&c.state.groups, tab.id.as_str())
         .is_some_and(|inner| ardia_state::groups::depth(&c.state.groups, inner.as_str()) > 0);
     let drop_window = c.window.id.clone();
@@ -572,6 +572,8 @@ fn press_handlers_in(
                 cx,
             );
         }
+        let state = drop_store.snapshot();
+        let lane = drop_lane(&state, drop_window.as_str(), &before);
         send_strip_drop(
             &drop_emit,
             &drop_window,
@@ -958,29 +960,32 @@ fn group_drop(
     group: &GroupId,
 ) -> impl Fn(&TabDrag, &mut gpui::Window, &mut gpui::App) + 'static {
     let emit = c.emit.clone();
+    let store = c.host.store().clone();
     let window_id = c.window.id.clone();
-    let (first, next) = c
-        .state
-        .window(c.window.id.as_str())
-        .and_then(|w| {
-            let members = c.state.group(group.as_str())?;
-            let at = w.tab_ids.iter().position(|t| members.tab_ids.contains(t))?;
-            Some((w.tab_ids.get(at).cloned(), w.tab_ids.get(at + 1).cloned()))
-        })
-        .unwrap_or_default();
+    let group = group.clone();
     move |drag: &TabDrag, window, cx| {
         if local_commit(&window_id, &emit, window, cx) {
             return;
         }
+        let state = store.snapshot();
+        let (first, next) = state
+            .window(window_id.as_str())
+            .and_then(|w| {
+                let members = state.group(group.as_str())?;
+                let member_set: HashSet<&TabId> = members.tab_ids.iter().collect();
+                let at = w.tab_ids.iter().position(|t| member_set.contains(t))?;
+                Some((w.tab_ids.get(at).cloned(), w.tab_ids.get(at + 1).cloned()))
+            })
+            .unwrap_or_default();
         send_strip_drop(
             &emit,
             &window_id,
             &drag.tab,
             StripDrop::Beside {
                 before: if first.as_ref() == Some(&drag.tab) {
-                    next.clone()
+                    next
                 } else {
-                    first.clone()
+                    first
                 },
             },
             window,
@@ -994,22 +999,23 @@ fn folder_drop(
     tabs: &[TabId],
 ) -> impl Fn(&TabDrag, &mut gpui::Window, &mut gpui::App) + 'static {
     let emit = c.emit.clone();
+    let store = c.host.store().clone();
     let window_id = c.window.id.clone();
-    let target = c
-        .state
-        .window(c.window.id.as_str())
-        .and_then(|w| w.tab_ids.iter().find(|t| tabs.contains(t)).cloned());
-    let lane = target
-        .as_ref()
-        .and_then(|t| drop_lane(c.state, c.window.id.as_str(), t));
+    let tabs = tabs.to_vec();
     move |drag: &TabDrag, window, cx| {
         crate::sidebar::strip_drag::cancel_local(&window_id);
-        if let Some(target) = &target {
+        let state = store.snapshot();
+        let tab_set: HashSet<&TabId> = tabs.iter().collect();
+        let target = state
+            .window(window_id.as_str())
+            .and_then(|w| w.tab_ids.iter().find(|t| tab_set.contains(t)).cloned());
+        if let Some(target) = target {
+            let lane = drop_lane(&state, window_id.as_str(), &target);
             send_strip_drop(
                 &emit,
                 &window_id,
                 &drag.tab,
-                strip_drop(lane.as_ref(), &drag.tab, target),
+                strip_drop(lane.as_ref(), &drag.tab, &target),
                 window,
                 cx,
             );
@@ -1026,7 +1032,7 @@ fn tab_chip(c: &Chrome, tab: &Tab, width: f32) -> AnyElement {
 }
 
 fn tuck_target(c: &Chrome, group: &GroupId) -> Option<TabId> {
-    let members = c.state.group(group.as_str())?.tab_ids.clone();
+    let members: HashSet<&TabId> = c.state.group(group.as_str())?.tab_ids.iter().collect();
     c.state
         .view_tabs(c.window.id.as_str(), None)
         .into_iter()
@@ -1620,7 +1626,9 @@ fn strip_group(c: &Chrome, g: GroupView, ctx: &StripCtx, measures: &Measures) ->
     let width = g.drawn.unwrap_or(width);
     let moving = (open - if expanded { 1.0 } else { 0.0 }).abs() > 1e-3
         || (width - layout.width).abs() > 0.25;
-    let tuck = (!expanded).then(|| tuck_target(c, id)).flatten();
+    let tuck = (!expanded && shown.is_some())
+        .then(|| tuck_target(c, id))
+        .flatten();
     let rest = tint.map_or(
         if bare {
             gpui::transparent_black()
@@ -2718,11 +2726,21 @@ fn strip_body(c: &Chrome, frame: StripFrame) -> AnyElement {
         .into_any_element()
 }
 
+pub(crate) fn slot_outer_span(entry: &Entry, slot: &Slot) -> (f32, f32) {
+    match entry {
+        Entry::Group { .. } => (
+            slot.left - GROUP_MARGIN_LEFT,
+            slot.left + slot.width + GROUP_MARGIN_RIGHT,
+        ),
+        _ => (slot.left, slot.left + slot.width),
+    }
+}
+
 fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
     let now = crate::sidebar::motion_clock::now();
     let window_id = c.window.id.as_str();
     let entries = strip_entries(c.state, window_id);
-    let needs_list = title_needs(c.state, window_id);
+    let needs_set: HashSet<TabId> = title_needs(c.state, window_id).into_iter().collect();
     let mode = crate::sidebar::strip_modes::list_mode(c.state, window_id);
     let even = mode != ardia_state::settings::TabStripMode::Classic;
     let genius = mode == ardia_state::settings::TabStripMode::Genius;
@@ -2762,7 +2780,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
         })
         .collect();
     let pointer_in = crate::sidebar::strip_motion::with(&c.window.id, |m| m.hovered);
-    let folded: Vec<TabId> = {
+    let folded: HashSet<TabId> = {
         let titled = |_: &TabId| true;
         let all_titled = Measures {
             group_chip: &group_chip,
@@ -2797,14 +2815,14 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
             } else {
                 s.titles = None;
             }
-            folded
+            folded.into_iter().collect()
         })
     };
     let needs = |t: &TabId| {
         if even {
             !folded.contains(t)
         } else {
-            needs_list.contains(t)
+            needs_set.contains(t)
         }
     };
     let measures = Measures {
@@ -3225,7 +3243,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
     let insert_tab = insert
         .and_then(|i| layout.slots.get(i))
         .and_then(|s| s.tabs.first().cloned());
-    let order = c.window.tab_ids.clone();
+    let order = &c.window.tab_ids;
     crate::sidebar::strip_drag::set_insert(
         &c.window.id,
         insert.map(|_| {
@@ -3287,6 +3305,18 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
     let cull = layout.slots.len() > crate::primitives::virtual_list::SMALL_LIST_ROWS
         && insert.is_none()
         && !running;
+    let mut culled_run: Option<(f32, f32)> = None;
+    let flush_culled = |run: &mut Option<(f32, f32)>, items: &mut Vec<AnyElement>| {
+        if let Some((start, end)) = run.take() {
+            items.push(
+                div()
+                    .debug_selector(|| "strip-culled-spacer".into())
+                    .flex_none()
+                    .w(px((end - start).max(0.0)))
+                    .into_any_element(),
+            );
+        }
+    };
     for e in &entries {
         let off_screen = cull
             && !matches!(e, Entry::Dock(_))
@@ -3299,11 +3329,15 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                     && !active_tab.as_ref().is_some_and(|t| slot.tabs.contains(t))
             });
         if off_screen {
-            let width = layout.slots[slot_index].width;
+            let (run_start, run_end) = slot_outer_span(e, &layout.slots[slot_index]);
+            match &mut culled_run {
+                Some((_, end)) => *end = run_end,
+                None => culled_run = Some((run_start, run_end)),
+            }
             slot_index += 1;
-            items.push(div().flex_none().w(px(width)).into_any_element());
             continue;
         }
+        flush_culled(&mut culled_run, &mut items);
         let element = match e {
             Entry::Dock(ids) => {
                 items.push(pinned_dock(c, ids));
@@ -3363,6 +3397,7 @@ fn strip_items(c: &Chrome, frame: &StripFrame) -> AnyElement {
                 .into_any_element(),
         );
     }
+    flush_culled(&mut culled_run, &mut items);
     if insert == Some(slot_index) {
         items.push(incoming_gap(layout.widths.chip));
     }
@@ -4089,5 +4124,98 @@ mod tests {
         assert!(full_screen_menu_right() > 8.0);
         assert_eq!(strip_right(0.0), 84.0);
         assert_eq!(strip_right(130.0), 144.0);
+    }
+
+    #[test]
+    fn merged_culled_spacers_preserve_exact_slot_coordinates_with_groups() {
+        let chip = |_: &GroupId| 64.0;
+        let folder = |_: &GroupId| 50.0;
+        let none = |_: &TabId| false;
+        let measures = Measures {
+            group_chip: &chip,
+            folder_chip: &folder,
+            needs_title: &none,
+            new_tab_room: NEW_TAB_ROOM,
+        };
+        let mut entries = Vec::new();
+        for i in 0..10 {
+            entries.push(Entry::Member(Member::Tab(TabId::new(format!("a{i}")))));
+        }
+        entries.push(Entry::Group {
+            id: GroupId::new("g0"),
+            collapsed: false,
+            members: (0..4)
+                .map(|i| Member::Tab(TabId::new(format!("g0_{i}"))))
+                .collect(),
+        });
+        for i in 0..10 {
+            entries.push(Entry::Member(Member::Tab(TabId::new(format!("b{i}")))));
+        }
+        entries.push(Entry::Group {
+            id: GroupId::new("g1"),
+            collapsed: true,
+            members: (0..3)
+                .map(|i| Member::Tab(TabId::new(format!("g1_{i}"))))
+                .collect(),
+        });
+        for i in 0..10 {
+            entries.push(Entry::Member(Member::Tab(TabId::new(format!("c{i}")))));
+        }
+        let active = TabId::new("b5");
+        let fit = strip_fit(&entries, &active, 1000.0, &measures);
+        let layout = layout_strip(&entries, &active, 1000.0, &measures, fit, None);
+
+        let visible_range = 14usize..20usize;
+        let mut flex_x = 0.0f32;
+        let mut first_item = true;
+        let mut spacers = 0usize;
+        let mut run: Option<(f32, f32)> = None;
+        for (idx, (e, slot)) in entries.iter().zip(layout.slots.iter()).enumerate() {
+            if !visible_range.contains(&idx) {
+                let (s, end) = slot_outer_span(e, slot);
+                match &mut run {
+                    Some((_, cur_end)) => *cur_end = end,
+                    None => run = Some((s, end)),
+                }
+                continue;
+            }
+            if let Some((s, end)) = run.take() {
+                if !first_item {
+                    flex_x += GAP;
+                }
+                flex_x += end - s;
+                first_item = false;
+                spacers += 1;
+            }
+            if !first_item {
+                flex_x += GAP;
+            }
+            let (ml, mr) = match e {
+                Entry::Group { .. } => (GROUP_MARGIN_LEFT, GROUP_MARGIN_RIGHT),
+                _ => (0.0, 0.0),
+            };
+            let placed_left = flex_x + ml;
+            assert!(
+                (placed_left - slot.left).abs() < 1e-3,
+                "slot {idx}: placed {placed_left} != expected {}",
+                slot.left
+            );
+            flex_x += ml + slot.width + mr;
+            first_item = false;
+        }
+        if let Some((s, end)) = run.take() {
+            if !first_item {
+                flex_x += GAP;
+            }
+            flex_x += end - s;
+            spacers += 1;
+        }
+        assert_eq!(spacers, 2);
+        let expected_end = layout
+            .slots
+            .last()
+            .zip(entries.last())
+            .map_or(0.0, |(slot, e)| slot_outer_span(e, slot).1);
+        assert!((flex_x - expected_end).abs() < 1e-2);
     }
 }
