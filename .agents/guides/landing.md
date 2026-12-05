@@ -25,6 +25,8 @@ a Mac, keeps a hold list, or polls GitHub to see whether a PR can go in. The ori
    - the gate could read the head's PRs. When a read fails, the head goes pending and the run fails, so an earlier
      green never stands in for it; the next event or the 15-minute sweep reads it again. The PR board shows a head
      green only once the gate wrote success on it;
+   - a PR that changes UI files shows it: its description embeds or links a video, or before and after screenshots
+     (or the PR has `visual-proof-waived`). See [Visual proof](#visual-proof) below;
    - Vouch labelled the author `vouch:trusted`;
    - Greptile's `Greptile Review` check passed on the head (or the PR has `greptile-waived`);
    - the PR carries `land`, has no `hold` label and isn't a draft;
@@ -59,7 +61,30 @@ or calls a script other than its reviewed entry point.
 - `hold`: overrides `land`. The Land gate fails while it's on. Take it off and the PR lands as soon as it's green.
 - `greptile-waived`: land without a passing Greptile review of the head. Use it only when Greptile skipped, failed to
   run or is down.
+- `visual-proof-waived`: land a PR that changes UI files without before/after media. Use it only for a change in a
+  UI directory that nothing on screen shows (a pure refactor, a rename, logging, a non-visual fix).
 - A draft never lands. Mark it ready for review.
+
+## Visual proof
+
+The gate reads the PR's changed files (100 per page, paged further only while no UI file has turned up and the
+description shows no proof, up to GitHub's 3,000) and its description on every run, so editing the description
+re-checks it.
+
+- **UI files.** `crates/ardia-ui/src/**` and `crates/ardia-theme/src/**` Rust; `apps/browser/src/components/**`;
+  `apps/phone/src`, `assets`, `ios` and `android` source, layouts and images; `apps/site/src/**` pages, components,
+  styles, scripts and assets. Tests never count (`tests/`, `test/`, `__tests__/`, `androidTest/`, `tests.rs`,
+  `*_test.rs`, `*.test.*`, `*.spec.*`, `*Tests.swift`, `*Test.kt`), and neither do JSON data, docs, phone scripts and
+  config, the site's release notes and `data/*.json`, or its `.txt`/`.xml` endpoints. Every other directory
+  (`crates/ardia-state`, `engine/`, `scripts/`, `.github/`) needs no proof.
+- **What counts.** Text in HTML comments and code is ignored. The description passes with any of: a video (a
+  `<video>` tag, or a link to `.mp4`, `.mov`, `.webm`, `.m4v` or `.gif`); a GitHub upload
+  (`https://github.com/user-attachments/assets/...`); two or more screenshots (`.png`, `.jpg`, `.jpeg`, `.webp`,
+  `.avif`, `.heic`, including `raw.githubusercontent.com/ardia-browser/ardia/media/...` links from
+  [Git and PRs](git-and-prs.md)); or one screenshot with the words "before" and "after" (a side-by-side image).
+- **What fails.** No media: `Missing before/after visual proof for UI changes`. One screenshot with no before and
+  after: `Only one screenshot for UI changes`. Both name the first UI files the PR changes.
+- Dependabot's PRs are exempt. When the files or the description can't be read, the gate waits instead of passing.
 
 ## The PR shepherd
 

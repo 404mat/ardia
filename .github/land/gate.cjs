@@ -11,12 +11,14 @@ const GREPTILE_CHECK = "Greptile Review";
 const HOLD = "hold";
 const LAND = "land";
 const GREPTILE_WAIVED = "greptile-waived";
+const VISUAL_PROOF_WAIVED = "visual-proof-waived";
 const UNVOUCHED = "vouch:unvouched";
 const DENOUNCED = "vouch:denounced";
 const LABEL_SPECS = [
   { name: LAND, color: "0e8a16", description: "The author says this PR is done: the Land gate may pass and auto-merge may land it" },
   { name: HOLD, color: "d93f0b", description: "Don't merge yet: the Land gate fails while this label is on" },
   { name: GREPTILE_WAIVED, color: "ededed", description: "Land without a Greptile review of the head" },
+  { name: VISUAL_PROOF_WAIVED, color: "ededed", description: "Land a change to UI files without before/after screenshots or a video" },
 ];
 const FAILED_CONCLUSIONS = new Set(["FAILURE", "TIMED_OUT", "CANCELLED", "ACTION_REQUIRED", "STARTUP_FAILURE", "STALE"]);
 const FAILED_STATES = new Set(["FAILURE", "ERROR"]);
@@ -35,6 +37,28 @@ const NO_ISSUE = "Closes no issue";
 const ISSUE_UNCHECKED = "Couldn't check which issue it closes";
 const HEAD_UNREAD = "Couldn't read this head's pull requests";
 const GATE_UNCONFIRMED = "The Land gate hasn't written this verdict on the head yet";
+const NO_PROOF = "Missing before/after visual proof for UI changes";
+const ONE_SIDE = "Only one screenshot for UI changes";
+const PROOF_UNCHECKED = "Couldn't check whether it changes UI files";
+const FILE_PAGE = 100;
+const FILE_PAGES = 30;
+const NAMED_FILES = 3;
+const UI_AREAS = [
+  { prefix: "crates/ardia-ui/src/", kinds: /\.rs$/ },
+  { prefix: "crates/ardia-theme/src/", kinds: /\.rs$/ },
+  { prefix: "apps/browser/src/components/", kinds: /\.(?:[cm]?[jt]sx?|css|svg|png)$/ },
+  { prefix: "apps/phone/src/", kinds: /\.[cm]?[jt]sx?$/ },
+  { prefix: "apps/phone/assets/", kinds: /\.(?:png|jpe?g|webp|gif|svg|ttf|otf)$/ },
+  { prefix: "apps/phone/ios/", kinds: /\.(?:swift|storyboard|xib|png|jpe?g|webp|svg)$/ },
+  { prefix: "apps/phone/android/", kinds: /\.(?:kt|java|xml|png|jpe?g|webp|svg)$/ },
+  { prefix: "apps/site/src/", kinds: /\.(?:astro|[cm]?[jt]sx?|css|svg|png|jpe?g|webp|gif|avif|woff2?|ttf|otf)$/, skip: /^apps\/site\/src\/(?:content\/release-notes\/|pages\/.*\.(?:txt|xml)\.ts$)/ },
+];
+const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|androidTest)\/|(?:^|\/)tests\.rs$|\.(?:test|spec)\.[^/]+$|_tests?\.rs$|Tests?\.(?:swift|kt|java)$/;
+const HIDDEN_TEXT = /<!--[\s\S]*?(?:-->|$)|```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`/g;
+const LINK = /https?:\/\/[^\s<>"'()[\]{}|\\^`]+/gi;
+const VIDEO_FILE = /\.(?:mp4|m4v|mov|webm|gif)$/i;
+const IMAGE_FILE = /\.(?:png|jpe?g|webp|avif|heic)$/i;
+const ATTACHMENT_HOSTS = new Set(["user-images.githubusercontent.com", "private-user-images.githubusercontent.com"]);
 const SWEEP_DAYS = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STATE_ORDER = { success: 0, pending: 1, failure: 2 };
@@ -51,8 +75,12 @@ const SUITE_FIELDS = `checkSuites(first: ${SUITE_PAGE}) { totalCount nodes { dat
 
 const ISSUE_FIELDS = `baseRefName body author { __typename login } baseRepository { nameWithOwner defaultBranchRef { name } } closingIssuesReferences(first: ${CLOSING_PAGE}) { totalCount nodes { number repository { nameWithOwner } } }`;
 
+const VISUAL_FIELDS = `files(first: ${FILE_PAGE}) { totalCount pageInfo { hasNextPage endCursor } nodes { path } }`;
+
+const FACT_FIELDS = `${ISSUE_FIELDS} ${VISUAL_FIELDS}`;
+
 const PULL_FIELDS = `
-  number state isDraft headRefOid updatedAt ${ISSUE_FIELDS}
+  number state isDraft headRefOid updatedAt ${FACT_FIELDS}
   labels(first: ${LABEL_PAGE}) { totalCount nodes { name } }
   commits(last: 1) { nodes { commit { oid ${SUITE_FIELDS} statusCheckRollup { contexts(first: ${CONTEXT_PAGE}, after: $after) { ${CONTEXT_FIELDS} } } } } }`;
 
@@ -76,6 +104,10 @@ const LIST_QUERY = `query($owner: String!, $name: String!, $cursor: String) {
       nodes { number headRefOid updatedAt autoMergeRequest { enabledAt } }
     }
   }
+}`;
+
+const FILES_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid files(first: ${FILE_PAGE}, after: $after) { pageInfo { hasNextPage endCursor } nodes { path } } } }
 }`;
 
 const HEAD_PULLS_QUERY = `query($owner: String!, $name: String!, $sha: GitObjectID!) {
@@ -254,13 +286,108 @@ function issueReason(issue) {
   return { fail: `${NO_ISSUE}: it's based on \`${issue.base}\`, where GitHub links none, so its description needs \`Closes #<issue>\` naming an issue in this repository${why}` };
 }
 
-function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], complete = true, labelsComplete = true, suitesComplete = true, issue = null }) {
+function isUiFile(file) {
+  if (typeof file !== "string" || TEST_PATH.test(file)) return false;
+  return UI_AREAS.some((area) => file.startsWith(area.prefix) && area.kinds.test(file) && !(area.skip && area.skip.test(file)));
+}
+
+function mediaKind(link) {
+  let url;
+  try {
+    url = new URL(link);
+  } catch {
+    return "";
+  }
+  const host = url.hostname.toLowerCase();
+  const file = url.pathname;
+  if (host === "github.com" && (/^\/user-attachments\/assets\/[0-9a-f-]+\/?$/i.test(file) || /^\/[^/]+\/[^/]+\/assets\/\d+\/[0-9a-f-]+\/?$/i.test(file))) return "attachment";
+  if (VIDEO_FILE.test(file)) return "video";
+  if (IMAGE_FILE.test(file) || ATTACHMENT_HOSTS.has(host)) return "image";
+  return "";
+}
+
+function visualProof(body) {
+  const text = String(body || "").replace(HIDDEN_TEXT, " ");
+  const media = new Map();
+  for (const [found] of text.matchAll(LINK)) {
+    const link = found.replace(/[.,;:!?*_~]+$/, "");
+    const kind = mediaKind(link);
+    if (kind) media.set(link, kind);
+  }
+  const kinds = [...media.values()];
+  if (/<video[\s>]/i.test(text) || kinds.includes("video") || kinds.includes("attachment") || media.size >= 2) return "shown";
+  if (media.size === 1) return /\bbefore\b/i.test(text) && /\bafter\b/i.test(text) ? "shown" : "single";
+  return "none";
+}
+
+function uiFiles(nodes) {
+  return nodes.map((file) => file && file.path).filter(isUiFile);
+}
+
+function visualFacts(node) {
+  const author = node && node.author;
+  if (author && author.__typename === "Bot" && ISSUE_EXEMPT_BOTS.has(author.login)) return { state: "exempt" };
+  if (!node || typeof node.body !== "string") return { state: "unknown", detail: "its description wasn't read" };
+  const proof = visualProof(node.body);
+  if (proof === "shown") return { state: "shown" };
+  const files = node.files;
+  if (!files || !Array.isArray(files.nodes)) return { state: "unknown", detail: "its changed files weren't read" };
+  const ui = uiFiles(files.nodes);
+  if (ui.length) return { state: proof, files: ui.slice(0, NAMED_FILES), more: Boolean(files.pageInfo && files.pageInfo.hasNextPage) || ui.length > NAMED_FILES };
+  if (files.pageInfo && files.pageInfo.hasNextPage && files.pageInfo.endCursor) return { state: "lookup", proof, after: files.pageInfo.endCursor };
+  if (!files.pageInfo && Number.isInteger(files.totalCount) && files.totalCount > files.nodes.length) return { state: "unknown", detail: "its changed files past the first page weren't listed" };
+  return { state: "unneeded" };
+}
+
+async function resolveVisual(github, repo, pull) {
+  if (!pull || !pull.visual || pull.visual.state !== "lookup") return pull;
+  const { proof } = pull.visual;
+  let after = pull.visual.after;
+  try {
+    for (let page = 1; page < FILE_PAGES; page += 1) {
+      const data = await github.graphql(FILES_QUERY, { owner: repo.owner, name: repo.repo, number: pull.number, after });
+      const node = data && data.repository && data.repository.pullRequest;
+      const files = node && node.files;
+      if (!files || !Array.isArray(files.nodes)) return { ...pull, visual: { state: "unknown", detail: "its changed files weren't read" } };
+      if (pull.head && node.headRefOid !== pull.head) return { ...pull, visual: { state: "unknown", detail: "its head moved while its changed files were read" } };
+      const ui = uiFiles(files.nodes);
+      if (ui.length) return { ...pull, visual: { state: proof, files: ui.slice(0, NAMED_FILES), more: true } };
+      if (!files.pageInfo || !files.pageInfo.hasNextPage) return { ...pull, visual: { state: "unneeded" } };
+      after = files.pageInfo.endCursor;
+    }
+  } catch (error) {
+    return { ...pull, visual: { state: "unknown", detail: String((error && error.message) || error).slice(0, 200) } };
+  }
+  return { ...pull, visual: { state: "unknown", detail: `it changes more than ${FILE_PAGE * FILE_PAGES} files` } };
+}
+
+async function resolveFacts(github, repo, pull, issueCache) {
+  return resolveVisual(github, repo, await resolveIssue(github, repo, pull, issueCache));
+}
+
+function visualReason(visual, waived) {
+  if (waived || (visual && ["shown", "unneeded", "exempt"].includes(visual.state))) return {};
+  const waiver = `add \`${VISUAL_PROOF_WAIVED}\``;
+  if (!visual || visual.state === "unknown" || visual.state === "lookup") {
+    const detail = visual && visual.state === "unknown" ? visual.detail : "its changed files past the first page weren't read";
+    return { wait: `${PROOF_UNCHECKED}: ${detail} (attach a video/screenshots in the PR body, or ${waiver})` };
+  }
+  const named = (visual.files || []).map((file) => `\`${file}\``).join(", ");
+  const changes = named ? `: it changes ${named}${visual.more ? " and more" : ""}` : "";
+  if (visual.state === "single") return { fail: `${ONE_SIDE}: show before and after with a second screenshot, a video, or Before/After labels in the PR body, or ${waiver}${changes}` };
+  return { fail: `${NO_PROOF} (attach a video/screenshots in the PR body or ${waiver})${changes}` };
+}
+
+function evaluate({ isDraft = false, labels = [], contexts = [], suites = [], complete = true, labelsComplete = true, suitesComplete = true, issue = null, visual = null }) {
   const names = new Set(labels);
   const failures = [];
   const waits = [];
   const closes = issueReason(issue);
   if (closes.fail) failures.push(closes.fail);
   if (closes.wait) waits.push(closes.wait);
+  const shows = visualReason(visual, names.has(VISUAL_PROOF_WAIVED));
+  if (shows.fail) failures.push(shows.fail);
+  if (shows.wait) waits.push(shows.wait);
   if (names.has(HOLD)) failures.push(`On hold: remove the \`${HOLD}\` label to land`);
   if (!names.has(LAND)) failures.push(`Not in the merge queue: its author adds the \`${LAND}\` label (\`scripts/agent/land <pr>\`) once it's done`);
   if (names.has(DENOUNCED)) failures.push("The author is denounced");
@@ -347,7 +474,7 @@ function gateTitle(verdict) {
 }
 
 function gateSummary(verdict) {
-  if (verdict.state === "success") return "Every check passed, it closes an issue, Greptile reviewed this head and nothing holds it. Auto-merge lands it once its conversations are resolved.";
+  if (verdict.state === "success") return "Every check passed, it closes an issue, any UI change shows its proof, Greptile reviewed this head and nothing holds it. Auto-merge lands it once its conversations are resolved.";
   return verdict.reasons.map((reason) => `- ${reason}`).join("\n");
 }
 
@@ -384,6 +511,7 @@ function toPull(node, contexts, complete) {
     contexts: contexts.filter(Boolean),
     complete,
     issue: issueFacts(node),
+    visual: visualFacts(node),
   };
 }
 
@@ -398,7 +526,7 @@ function pullFromSweepNode(node) {
 }
 
 async function readPull(github, repo, number, issueCache) {
-  return resolveIssue(github, repo, await readPullContexts(github, repo, number), issueCache);
+  return resolveFacts(github, repo, await readPullContexts(github, repo, number), issueCache);
 }
 
 async function readPullContexts(github, repo, number) {
@@ -499,7 +627,7 @@ async function sweep(github, repo, core, { now = Date.now(), dispatch }) {
   const issueCache = new Map();
   const unchanged = async (pull) => {
     if (!pull) return false;
-    const resolved = await resolveIssue(github, repo, pull, issueCache);
+    const resolved = await resolveFacts(github, repo, pull, issueCache);
     return gatePlan(evaluate(resolved), latestGateRun(resolved.contexts)).action === "none";
   };
   let cursor = null;
@@ -600,14 +728,22 @@ module.exports = {
   HOLD,
   LAND,
   GREPTILE_WAIVED,
+  VISUAL_PROOF_WAIVED,
   LABEL_SPECS,
   SWEEP_DAYS,
   CONTEXT_FIELDS,
   CONTEXT_PAGE,
   ISSUE_FIELDS,
+  VISUAL_FIELDS,
+  FACT_FIELDS,
   closingIssueNumbers,
   issueFacts,
   resolveIssue,
+  isUiFile,
+  visualProof,
+  visualFacts,
+  resolveVisual,
+  resolveFacts,
   normalizeContext,
   normalizeSuite,
   latestContexts,

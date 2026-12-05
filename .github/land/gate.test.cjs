@@ -15,7 +15,8 @@ function run(workflow, name, { app = "github-actions", status = "COMPLETED", con
 const conventions = (options = {}) => run("Conventions", "conventions across the repository", options);
 const greptile = (options = {}) => run("", gate.GREPTILE_CHECK, { app: gate.GREPTILE_APP, ...options });
 const LINKED = { state: "linked", numbers: [12] };
-const evalGate = ({ trusted = true, optedIn = true, issue = LINKED, ...options }) => gate.evaluate({ ...options, issue, labels: [...(options.labels || []), ...(trusted ? ["vouch:trusted"] : []), ...(optedIn ? ["land"] : [])] });
+const NOT_UI = { state: "unneeded" };
+const evalGate = ({ trusted = true, optedIn = true, issue = LINKED, visual = NOT_UI, ...options }) => gate.evaluate({ ...options, issue, visual, labels: [...(options.labels || []), ...(trusted ? ["vouch:trusted"] : []), ...(optedIn ? ["land"] : [])] });
 const green = () => [conventions(), greptile(), run("Checks", "repository, vouch and stale tests")];
 
 test("a head whose checks passed, that Greptile reviewed and nothing holds is ready", () => {
@@ -264,7 +265,7 @@ const linkedNode = { __typename: "CheckRun", databaseId: 4, name: "linked-issue"
 const failedNode = { __typename: "CheckRun", databaseId: 40, name: "late", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { databaseId: 41, app: { slug: "github-actions" }, workflowRun: { databaseId: 400, event: "pull_request", workflow: { name: "Mac" } } } };
 const gateNode = (status, conclusion, title, id = 9) => ({ __typename: "CheckRun", databaseId: id, name: gate.GATE, status, conclusion, title, checkSuite: { databaseId: 90, app: { slug: "github-actions" }, workflowRun: null } });
 
-function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(number), labels = [], contexts = [conventionsNode, greptileNode], hasNextPage = false, oid, updatedAt = new Date().toISOString(), suites = [], autoMerge = false, base = "main", body = "Closes #12", closing = [12], closingTotal, author = { __typename: "User", login: "someone" } } = {}) {
+function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(number), labels = [], contexts = [conventionsNode, greptileNode], hasNextPage = false, oid, updatedAt = new Date().toISOString(), suites = [], autoMerge = false, base = "main", body = "Closes #12", closing = [12], closingTotal, author = { __typename: "User", login: "someone" }, files = ["crates/ardia-state/src/lib.rs"], moreFiles = false } = {}) {
   return {
     number,
     updatedAt,
@@ -276,13 +277,14 @@ function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(num
     author,
     baseRepository: { nameWithOwner: "o/r", defaultBranchRef: { name: "main" } },
     closingIssuesReferences: { totalCount: closingTotal === undefined ? closing.length : closingTotal, nodes: closing.map((issue) => (typeof issue === "number" ? { number: issue, repository: { nameWithOwner: "o/r" } } : issue)) },
+    files: { totalCount: files.length + (moreFiles ? 1 : 0), pageInfo: { hasNextPage: moreFiles, endCursor: moreFiles ? "f1" : null }, nodes: files.map((file) => ({ path: file })) },
     autoMergeRequest: autoMerge ? { enabledAt: updatedAt } : null,
     labels: { totalCount: labels.length + 2, nodes: ["vouch:trusted", "land", ...labels].map((name) => ({ name })) },
     commits: { nodes: [{ commit: { oid: oid || head, checkSuites: { totalCount: suites.length, nodes: suites }, statusCheckRollup: { contexts: { pageInfo: { hasNextPage, endCursor: "c" }, nodes: contexts } } } }] },
   };
 }
 
-function fakeGithub({ pulls = {}, search = {}, sweepPages = [], listPages = [[]], pages = {}, issues = {}, issueError = null, pullError = null } = {}) {
+function fakeGithub({ pulls = {}, search = {}, sweepPages = [], listPages = [[]], pages = {}, issues = {}, issueError = null, pullError = null, filePages = {} } = {}) {
   const calls = [];
   const sweepQueue = [...sweepPages];
   const listQueue = [...listPages];
@@ -304,6 +306,11 @@ function fakeGithub({ pulls = {}, search = {}, sweepPages = [], listPages = [[]]
       }
       if (query.includes("associatedPullRequests")) {
         return { repository: { object: { associatedPullRequests: { nodes: (search[variables.sha] || []).map((number) => ({ number, state: "OPEN", headRefOid: variables.sha })) } } } };
+      }
+      if (query.includes("headRefOid files(")) {
+        const [head, paths, more] = (filePages[variables.number] || {})[variables.after] || [null, null, false];
+        if (!paths) throw new Error(`no file page after ${variables.after}`);
+        return { repository: { pullRequest: { headRefOid: head, files: { pageInfo: { hasNextPage: more, endCursor: more ? `${variables.after}+` : null }, nodes: paths.map((file) => ({ path: file })) } } } };
       }
       if (query.includes("pullRequest(number")) {
         if (pullError) throw pullError;
@@ -522,8 +529,8 @@ test("a PR lands only after its author opts in with the land label, and hold sti
   const verdict = gate.evaluate({ contexts: green(), issue: LINKED, labels: ["vouch:trusted"] });
   assert.equal(verdict.state, "failure");
   assert.match(verdict.reasons.join("\n"), /adds the `land` label/);
-  assert.equal(gate.evaluate({ contexts: green(), issue: LINKED, labels: ["vouch:trusted", gate.LAND] }).state, "success");
-  assert.equal(gate.evaluate({ contexts: green(), issue: LINKED, labels: ["vouch:trusted", gate.LAND, gate.HOLD] }).state, "failure");
+  assert.equal(gate.evaluate({ contexts: green(), issue: LINKED, visual: NOT_UI, labels: ["vouch:trusted", gate.LAND] }).state, "success");
+  assert.equal(gate.evaluate({ contexts: green(), issue: LINKED, visual: NOT_UI, labels: ["vouch:trusted", gate.LAND, gate.HOLD] }).state, "failure");
   assert.ok(gate.LABEL_SPECS.some((spec) => spec.name === gate.LAND));
 });
 
@@ -893,4 +900,155 @@ test("the privilege check catches a head checkout, an unpinned or unknown action
   assert.match(privilegeProblems("land.yml", { permissions: {}, jobs: { sweep: { "runs-on": "blacksmith-2vcpu-ubuntu-2404", steps: [boardStep] } } }).join("\n"), /sweep.*unreviewed shell command/);
   const moved = YAML.parse(fs.readFileSync(path.join(WORKFLOWS, "vouch-manage.yml"), "utf8"));
   assert.match(privilegeProblems("land.yml", { permissions: {}, jobs: { sweep: moved.jobs.manage } }).join("\n"), /list writer outside/);
+});
+
+const UI_FILE = "crates/ardia-ui/src/sidebar/row.rs";
+const MEDIA = "https://raw.githubusercontent.com/ardia-browser/ardia/media/6859-sidebar";
+const ATTACHMENT = "https://github.com/user-attachments/assets/1f0c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f";
+const uiPull = ({ body = "Closes #12", files = [UI_FILE], labels = [], author } = {}) => gate.toPull(graphNode({ body, files, labels, author }), [conventionsNode, greptileNode].map(gate.normalizeContext), true);
+const verdictOf = (pull) => gate.evaluate(pull);
+
+test("a UI PR with no screenshot or video in its description fails the gate and says what to add", () => {
+  for (const body of ["Closes #12\n\n## Verification (screenshots and videos)\n", "Closes #12\n\nVerified by hand, before and after look right."]) {
+    const verdict = verdictOf(uiPull({ body }));
+    assert.equal(verdict.state, "failure", body);
+    const [reason] = verdict.reasons;
+    assert.match(reason, /^Missing before\/after visual proof for UI changes \(attach a video\/screenshots in the PR body or add `visual-proof-waived`\)/);
+    assert.match(reason, /crates\/ardia-ui\/src\/sidebar\/row\.rs/);
+    assert.match(gate.gateTitle(verdict), /^Blocked: Missing before\/after visual proof for UI changes/);
+  }
+});
+
+test("a UI PR with a before/after video passes, whether GitHub hosts it or the media branch does", () => {
+  const bodies = [
+    `Closes #12\n\n${ATTACHMENT}`,
+    `Closes #12\n\n<video src="${ATTACHMENT}" controls></video>`,
+    `Closes #12\n\nBefore/after: ${MEDIA}/before-after.mp4`,
+    `Closes #12\n\n[recording](${MEDIA}/sidebar.mov)`,
+    `Closes #12\n\n<video src="${MEDIA}/sidebar.webm"></video>`,
+    "Closes #12\n\n![drag](https://user-images.githubusercontent.com/1/2/drag.gif)",
+    "Closes #12\n\nhttps://github.com/ardia-browser/ardia/assets/123456/1f0c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f",
+  ];
+  for (const body of bodies) {
+    assert.equal(gate.visualProof(body), "shown", body);
+    assert.equal(verdictOf(uiPull({ body })).state, "success", body);
+  }
+});
+
+test("a UI PR with before and after screenshots passes", () => {
+  const bodies = [
+    `Closes #12\n\n| Before | After |\n| --- | --- |\n| ![before](${MEDIA}/before.png) | ![after](${MEDIA}/after.png) |`,
+    `Closes #12\n\n<img src="${MEDIA}/light.png" width="400"> <img src="${MEDIA}/dark.jpeg" width="400">`,
+    `Closes #12\n\nBefore and after, side by side: ![compare](${MEDIA}/compare.webp)`,
+  ];
+  for (const body of bodies) assert.equal(verdictOf(uiPull({ body })).state, "success", body);
+});
+
+test("a UI PR with one screenshot and no before/after fails, asking for the other side", () => {
+  const verdict = verdictOf(uiPull({ body: `Closes #12\n\n![new menu](${MEDIA}/menu.png)` }));
+  assert.equal(verdict.state, "failure");
+  assert.match(verdict.reasons[0], /^Only one screenshot for UI changes: show before and after/);
+  assert.match(verdict.reasons[0], /`visual-proof-waived`/);
+  assert.equal(gate.visualProof(`![shot](${MEDIA}/menu.png) and ${MEDIA}/menu.png.`), "single");
+});
+
+test("visual-proof-waived lands a UI PR without proof, and its events re-run the gate", () => {
+  for (const body of ["Closes #12", `Closes #12\n\n![one](${MEDIA}/one.png)`]) {
+    assert.equal(verdictOf(uiPull({ body, labels: [gate.VISUAL_PROOF_WAIVED] })).state, "success", body);
+  }
+  assert.ok(gate.LABEL_SPECS.some((spec) => spec.name === gate.VISUAL_PROOF_WAIVED && spec.description.length <= 100));
+  const land = fs.readFileSync(path.join(WORKFLOWS, "land.yml"), "utf8");
+  assert.ok(land.includes(`"${gate.VISUAL_PROOF_WAIVED}"`));
+});
+
+test("media hidden in comments or code, badges and page links never count as proof", () => {
+  const bodies = [
+    `Closes #12\n<!-- ${MEDIA}/a.mp4 -->`,
+    `Closes #12\n\n\`\`\`\nwrote ${MEDIA}/a.png and ${MEDIA}/b.png\n\`\`\``,
+    `Closes #12\n\nSee \`${MEDIA}/a.mov\` and \`<video>\``,
+    "Closes #12\n\n![ci](https://img.shields.io/badge/ci-green.svg) https://github.com/ardia-browser/ardia/pull/12",
+  ];
+  for (const body of bodies) assert.equal(gate.visualProof(body), "none", body);
+});
+
+test("test-only, doc-only, CI-only and engine changes need no visual proof", () => {
+  const changes = [
+    ["crates/ardia-ui/src/tests/a11y_labels.rs", "crates/ardia-ui/src/onboarding/tests.rs", "crates/ardia-ui/src/sidebar/row_test.rs"],
+    ["crates/ardia-state/src/tabs.rs", "scripts/agent/land", "engine/chromium/ardia/core.cc", ".github/land/gate.cjs", "README.md"],
+    ["apps/site/src/content/release-notes/1.2.0.md", "apps/site/src/data/release.json", "apps/site/src/data/bench.json", "apps/site/src/pages/llms.txt.ts", "apps/site/src/data/paint.test.ts"],
+    ["apps/phone/src/state/tabs/tabs.test.ts", "apps/phone/src/components/__tests__/Bar.tsx", "apps/phone/scripts/build.sh", "apps/phone/ios/ArdiaTests/TabTests.swift", "apps/phone/android/app/src/test/java/com/ardia/TabTest.kt", "apps/phone/app.json", "apps/phone/AGENTS.md"],
+    ["apps/browser/src/components/Sidebar.test.tsx", "crates/ardia-ui/src/settings/whats_sent.json", "crates/ardia-theme/src/tests/tokens.rs"],
+  ];
+  for (const files of changes) {
+    for (const file of files) assert.equal(gate.isUiFile(file), false, file);
+    assert.equal(verdictOf(uiPull({ files })).state, "success", files.join(", "));
+  }
+});
+
+test("UI source in every visible surface needs visual proof", () => {
+  const files = [
+    "crates/ardia-ui/src/sidebar/row.rs",
+    "crates/ardia-theme/src/tokens.rs",
+    "apps/browser/src/components/Omnibox.tsx",
+    "apps/phone/src/components/ui/Button.tsx",
+    "apps/phone/ios/Ardia/TabBar.swift",
+    "apps/phone/android/app/src/main/java/com/ardia/TabBar.kt",
+    "apps/phone/android/app/src/main/res/layout/bar.xml",
+    "apps/phone/assets/icon.png",
+    "apps/site/src/components/Hero.astro",
+    "apps/site/src/styles/global.css",
+  ];
+  for (const file of files) {
+    assert.equal(gate.isUiFile(file), true, file);
+    assert.equal(verdictOf(uiPull({ files: [file] })).state, "failure", file);
+  }
+});
+
+test("Dependabot needs no visual proof, and an unread description or file list waits instead of passing", () => {
+  assert.equal(verdictOf(uiPull({ author: { __typename: "Bot", login: "dependabot" } })).state, "success");
+  assert.deepEqual(gate.visualFacts({ body: "Closes #12" }), { state: "unknown", detail: "its changed files weren't read" });
+  assert.equal(gate.visualFacts({ files: { nodes: [] } }).state, "unknown");
+  const verdict = evalGate({ contexts: green(), visual: null });
+  assert.equal(verdict.state, "pending");
+  assert.match(verdict.reasons.join("\n"), /Couldn't check whether it changes UI files/);
+  assert.equal(evalGate({ contexts: green(), visual: null, labels: [gate.VISUAL_PROOF_WAIVED] }).state, "success");
+});
+
+test("a PR with proof in its description is never paged for files, and one with more than 100 files is read to the end before it's judged", async () => {
+  const proven = fakeGithub({ pulls: { 1: graphNode({ body: `Closes #12\n\n${ATTACHMENT}`, files: [], moreFiles: true }) } });
+  assert.equal(gate.evaluate(await gate.readPull(proven, REPO, 1)).state, "success");
+  assert.equal(proven.calls.filter((call) => call.query.includes("headRefOid files(")).length, 0);
+
+  const hidden = fakeGithub({ pulls: { 1: graphNode({ files: ["scripts/a.sh"], moreFiles: true }) }, filePages: { 1: { f1: [sha(1), ["docs/a.md"], true], "f1+": [sha(1), [UI_FILE], false] } } });
+  const pull = await gate.readPull(hidden, REPO, 1);
+  assert.deepEqual(pull.visual, { state: "none", files: [UI_FILE], more: true });
+  assert.equal(gate.evaluate(pull).state, "failure");
+  assert.deepEqual(hidden.calls.filter((call) => call.query.includes("headRefOid files(")).map((call) => call.variables.after), ["f1", "f1+"]);
+
+  const clean = fakeGithub({ pulls: { 1: graphNode({ files: ["scripts/a.sh"], moreFiles: true }) }, filePages: { 1: { f1: [sha(1), ["docs/a.md"], false] } } });
+  assert.equal((await gate.readPull(clean, REPO, 1)).visual.state, "unneeded");
+
+  const moved = fakeGithub({ pulls: { 1: graphNode({ files: ["scripts/a.sh"], moreFiles: true }) }, filePages: { 1: { f1: [sha(2), ["docs/a.md"], false] } } });
+  const stale = await gate.readPull(moved, REPO, 1);
+  assert.equal(stale.visual.state, "unknown");
+  assert.equal(gate.evaluate(stale).state, "pending");
+
+  const broken = fakeGithub({ pulls: { 1: graphNode({ files: ["scripts/a.sh"], moreFiles: true }) } });
+  assert.match((await gate.readPull(broken, REPO, 1)).visual.detail, /no file page/);
+});
+
+test("the gate's PR query and the shepherd's read the changed files with the closing issues", () => {
+  assert.match(gate.VISUAL_FIELDS, /files\(first: 100\) \{ totalCount pageInfo \{ hasNextPage endCursor \} nodes \{ path \} \}/);
+  assert.ok(gate.FACT_FIELDS.includes(gate.ISSUE_FIELDS) && gate.FACT_FIELDS.includes(gate.VISUAL_FIELDS));
+  const shepherd = fs.readFileSync(path.join(__dirname, "shepherd.cjs"), "utf8");
+  assert.equal((shepherd.match(/gate\.FACT_FIELDS/g) || []).length, 2);
+  assert.ok(!/gate\.resolveIssue\(/.test(shepherd));
+});
+
+test("the sweep judges a UI PR's visual proof the way its own run does", async () => {
+  const blocked = graphNode({ number: 4, files: [UI_FILE], contexts: [conventionsNode, greptileNode, gateNode("COMPLETED", "FAILURE", gate.gateTitle(verdictOf(uiPull())))] });
+  const github = fakeGithub({ sweepPages: [{ nodes: [blocked] }] });
+  const dispatched = [];
+  await gate.sweep(github, REPO, null, { dispatch: async (head) => dispatched.push(head) });
+  assert.deepEqual(dispatched, []);
 });

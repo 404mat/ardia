@@ -177,7 +177,7 @@ const failedNode = { __typename: "CheckRun", databaseId: 3, name: "GPUI crates",
 const gateNode = (status = "COMPLETED", conclusion = "SUCCESS", databaseId = 9) => ({ __typename: "CheckRun", databaseId, name: gate.GATE, status, conclusion, title: "", checkSuite: { databaseId: 90, app: { slug: "github-actions" }, workflowRun: null } });
 const passing = [conventionsNode, greptileNode, gateNode()];
 
-function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base = "main", threads = [], totalThreads, labels = ["vouch:trusted", "land"], author = "mantrakp04", autoMerge = true, contexts = passing, hasNextPage = false, state = "OPEN", body = "Closes #12", closing = [12] } = {}) {
+function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base = "main", threads = [], totalThreads, labels = ["vouch:trusted", "land"], author = "mantrakp04", autoMerge = true, contexts = passing, hasNextPage = false, state = "OPEN", body = "Closes #12", closing = [12], files = [] } = {}) {
   const head = String(number).repeat(40).slice(0, 40);
   return {
     number,
@@ -192,6 +192,7 @@ function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base =
     body,
     baseRepository: { nameWithOwner: "o/r", defaultBranchRef: { name: "main" } },
     closingIssuesReferences: { totalCount: closing.length, nodes: closing.map((issue) => ({ number: issue, repository: { nameWithOwner: "o/r" } })) },
+    files: { totalCount: files.length, pageInfo: { hasNextPage: false, endCursor: null }, nodes: files.map((path) => ({ path })) },
     mergeable,
     state,
     author: { __typename: "User", login: author },
@@ -531,6 +532,21 @@ test("the board judges the closing issue as the gate does: a PR that closes none
   const entry = shared.prs.find((item) => item.number === 3);
   assert.equal(entry.gate, "failure");
   assert.match(entry.gateReasons.join("\n"), /#78: Closes no issue/);
+});
+
+test("the board judges visual proof as the gate does: a UI PR without screenshots or a video is red, also beside a green head outside the read", async () => {
+  const ui = ["crates/ardia-ui/src/sidebar/row.rs"];
+  const pages = [[node({ number: 1, files: ui }), node({ number: 2, files: ui, body: "Closes #12\n\nhttps://github.com/user-attachments/assets/1f0c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f" }), node({ number: 4, files: ui, labels: ["vouch:trusted", "land", "visual-proof-waived"] })]];
+  const board = await shepherd.run({ github: fakeGithub({ pages }), context, core, now: NOW, appToken: "", dryRun: true });
+  const entry = (number) => board.prs.find((item) => item.number === number);
+  assert.equal(entry(1).gate, "failure");
+  assert.match(entry(1).gateReasons.join("\n"), /Missing before\/after visual proof for UI changes/);
+  assert.equal(entry(2).gate, "success");
+  assert.equal(entry(4).gate, "success");
+  const shown = node({ number: 3 });
+  const outside = { ...node({ number: 79, files: ui }), headRefOid: shown.headRefOid };
+  const shared = await shepherd.run({ github: fakeGithub({ pages: [[shown]], siblings: { [shown.headRefOid]: [outside] } }), context, core, now: NOW, appToken: "", dryRun: true });
+  assert.match(shared.prs.find((item) => item.number === 3).gateReasons.join("\n"), /#79: Missing before\/after visual proof/);
 });
 
 test("the board never shows a head greener than its Land gate check: one the gate marked unread, or hasn't written yet, reads pending", async () => {

@@ -35,7 +35,7 @@ const FLAKY_PATH = path.join(__dirname, "flaky.json");
 const TEAM_PATH = path.join(__dirname, "..", "TEAM.td");
 
 const PR_FIELDS = `
-  number title url updatedAt isDraft isCrossRepository headRefName headRefOid mergeable state ${gate.ISSUE_FIELDS}
+  number title url updatedAt isDraft isCrossRepository headRefName headRefOid mergeable state ${gate.FACT_FIELDS}
   autoMergeRequest { enabledAt }
   labels(first: 100) { totalCount nodes { name } }
   reviewThreads(first: ${THREAD_PAGE}) { totalCount nodes { isResolved } }
@@ -286,7 +286,7 @@ async function readPrs(github, repo, now) {
   const issueCache = new Map();
   const read = async (node) => {
     const { contexts, complete } = await contextsFor(github, repo, node);
-    return gate.resolveIssue(github, repo, describe(node, contexts, complete), issueCache);
+    return gate.resolveFacts(github, repo, describe(node, contexts, complete), issueCache);
   };
   let cursor = null;
   let defaultBranch = "main";
@@ -327,7 +327,7 @@ async function siblingsOutsideRead(github, repo, prs, byHead) {
   const found = new Map();
   for (let start = 0; start < greenHeads.length; start += SIBLING_BATCH) {
     const batch = greenHeads.slice(start, start + SIBLING_BATCH);
-    const fields = batch.map((head, index) => `h${index}: object(oid: "${head}") { ... on Commit { associatedPullRequests(first: 20) { nodes { number state isDraft headRefOid ${gate.ISSUE_FIELDS} labels(first: 100) { totalCount nodes { name } } } } } }`);
+    const fields = batch.map((head, index) => `h${index}: object(oid: "${head}") { ... on Commit { associatedPullRequests(first: 20) { nodes { number state isDraft headRefOid ${gate.FACT_FIELDS} labels(first: 100) { totalCount nodes { name } } } } } }`);
     const data = await github.graphql(`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`, { owner: repo.owner, name: repo.repo });
     batch.forEach((head, index) => {
       const known = new Set(byHead.get(head).map((pr) => pr.number));
@@ -335,14 +335,14 @@ async function siblingsOutsideRead(github, repo, prs, byHead) {
       const nodes = (commit && commit.associatedPullRequests && commit.associatedPullRequests.nodes) || [];
       const extra = nodes
         .filter((node) => node && node.state === "OPEN" && node.headRefOid === head && !known.has(node.number))
-        .map((node) => ({ number: node.number, isDraft: node.isDraft, labels: node.labels.nodes.map((item) => item.name), labelsComplete: node.labels.totalCount <= node.labels.nodes.length, issue: gate.issueFacts(node) }));
+        .map((node) => ({ number: node.number, head: node.headRefOid, isDraft: node.isDraft, labels: node.labels.nodes.map((item) => item.name), labelsComplete: node.labels.totalCount <= node.labels.nodes.length, issue: gate.issueFacts(node), visual: gate.visualFacts(node) }));
       if (extra.length) found.set(head, extra);
     });
   }
   const issueCache = new Map();
   for (const [head, extra] of found) {
     const resolved = [];
-    for (const sibling of extra) resolved.push(await gate.resolveIssue(github, repo, sibling, issueCache));
+    for (const sibling of extra) resolved.push(await gate.resolveFacts(github, repo, sibling, issueCache));
     found.set(head, resolved);
   }
   return found;
