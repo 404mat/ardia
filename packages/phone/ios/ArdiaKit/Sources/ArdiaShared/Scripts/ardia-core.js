@@ -1792,7 +1792,7 @@ function labelSpoofReason(label        , tld        )                     {
     for (const { script, lookalikes, tlds } of WHOLE_SCRIPT_CONFUSABLES) {
       const letters = chars.filter((c) => script.test(c));
       if (!letters.length || !letters.every((c) => lookalikes.test(c))) continue;
-      const tldUsesScript = Array.from(unicodeTld).every((c) => script.test(c));
+      const tldUsesScript = unicodeTld.length > 0 && Array.from(unicodeTld).every((c) => script.test(c));
       if (!tlds.includes(tld) && !tldUsesScript) return "wholeScriptConfusable";
     }
     return null;
@@ -1863,12 +1863,18 @@ function similarTopDomain(host        )                {
 
 const cache = new Map                ();
 
+const tldOf = (labels          ) =>
+  [labels.length - 1, labels.length - 2]
+    .filter((at) => at > 0)
+    .map((at) => labels[at])
+    .find((label) => !!label) ?? "";
+
 function displayHost(host        )         {
   if (!/(^|\.)xn--/i.test(host)) return host;
   const cached = cache.get(host);
   if (cached !== undefined) return cached;
   const labels = host.toLowerCase().split(".");
-  const tld = labels[labels.length - 1] || labels[labels.length - 2] || "";
+  const tld = tldOf(labels);
   let changed = false;
   const shown = labels.map((label) => {
     const unicode = decodeLabel(label);
@@ -1885,7 +1891,7 @@ function displayHost(host        )         {
 
 function hostSpoofReason(host        )                     {
   const labels = host.toLowerCase().split(".");
-  const tld = labels[labels.length - 1] || "";
+  const tld = tldOf(labels);
   for (const label of labels) {
     if (!/^xn--/.test(label)) continue;
     const unicode = decodeLabel(label);
@@ -2900,32 +2906,89 @@ function onSecretEscape(listener                                                
 
 const secretsDropped = () => dropped;
 
-function withoutSecrets   (value   , where              , seen = new WeakSet        ())    {
+const isPlain = (value        ) => {
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+};
+
+const scrubbable = (value        ) => Array.isArray(value) || isPlain(value) || value instanceof Map || value instanceof Set || value instanceof Error;
+
+function holdsSecret(value         , seen                 )          {
+  if (isSecret(value)) return true;
+  if (!value || typeof value !== "object" || seen.has(value) || !scrubbable(value)) return false;
+  seen.add(value);
+  if (value instanceof Map) {
+    for (const [key, item] of value) if (holdsSecret(key, seen) || holdsSecret(item, seen)) return true;
+    return false;
+  }
+  if (value instanceof Set || Array.isArray(value)) {
+    for (const item of value) if (holdsSecret(item, seen)) return true;
+    return false;
+  }
+  for (const key of Reflect.ownKeys(value)) {
+    const field = Object.getOwnPropertyDescriptor(value, key);
+    if (!field || !("value" in field || field.enumerable)) continue;
+    if (holdsSecret("value" in field ? field.value : Reflect.get(value, key), seen)) return true;
+  }
+  return false;
+}
+
+function scrub(value         , where              , copies                          )          {
   if (isSecret(value)) {
     noteSecretEscape(where, value);
-    return undefined     ;
+    return undefined;
   }
-  if (!value || typeof value !== "object" || seen.has(value)) return value;
-  seen.add(value);
+  if (!value || typeof value !== "object" || !scrubbable(value)) return value;
+  if (copies.has(value)) return copies.get(value);
+  if (value instanceof Map) {
+    const out = new Map();
+    copies.set(value, out);
+    for (const [key, item] of value) {
+      const keptKey = scrub(key, where, copies);
+      const kept = scrub(item, where, copies);
+      if (!isSecret(key) && !isSecret(item)) out.set(keptKey, kept);
+    }
+    return out;
+  }
+  if (value instanceof Set) {
+    const out = new Set();
+    copies.set(value, out);
+    for (const item of value) {
+      const kept = scrub(item, where, copies);
+      if (!isSecret(item)) out.add(kept);
+    }
+    return out;
+  }
   if (Array.isArray(value)) {
-    let changed = false;
-    const out = value.map((item) => {
-      const kept = withoutSecrets(item, where, seen);
-      if (kept !== item) changed = true;
-      return kept;
-    });
-    return (changed ? out : value)     ;
+    const out            = [];
+    copies.set(value, out);
+    for (const item of value) out.push(scrub(item, where, copies));
+    return out;
   }
-  if (Object.getPrototypeOf(value) !== Object.prototype && Object.getPrototypeOf(value) !== null) return value;
-  let out                                 = null;
-  for (const [key, item] of Object.entries(value)) {
-    const kept = withoutSecrets(item, where, seen);
-    if (kept === item) continue;
-    out ??= { ...(value                           ) };
-    if (kept === undefined) delete out[key];
-    else out[key] = kept;
+  const out = Object.create(Object.getPrototypeOf(value))                                ;
+  copies.set(value, out);
+  for (const key of Reflect.ownKeys(value)) {
+    const field = Object.getOwnPropertyDescriptor(value, key);
+    if (!field) continue;
+    const data = "value" in field;
+    if (!data && !field.enumerable) {
+      Object.defineProperty(out, key, field);
+      continue;
+    }
+    const item = data ? field.value : Reflect.get(value, key);
+    if (isSecret(item)) {
+      noteSecretEscape(where, item);
+      continue;
+    }
+    const kept = scrub(item, where, copies);
+    Object.defineProperty(out, key, data ? { ...field, value: kept } : { value: kept, writable: true, enumerable: true, configurable: true });
   }
-  return (out ?? value)     ;
+  return out;
+}
+
+function withoutSecrets   (value   , where              )    {
+  if (!holdsSecret(value, new WeakSet())) return value;
+  return scrub(value, where, new WeakMap())     ;
 }
 
                                                

@@ -617,7 +617,8 @@ fn label_spoof_reason(label: &str, tld: &str) -> Option<SpoofReason> {
             if letters.peek().is_none() || !letters.all(|&c| confusable.lookalikes.contains(c)) {
                 continue;
             }
-            let tld_uses_script = unicode_tld.chars().all(|c| c.script() == confusable.script);
+            let tld_uses_script = !unicode_tld.is_empty()
+                && unicode_tld.chars().all(|c| c.script() == confusable.script);
             if !confusable.tlds.contains(&tld) && !tld_uses_script {
                 return Some(SpoofReason::WholeScriptConfusable);
             }
@@ -637,7 +638,13 @@ fn label_spoof_reason(label: &str, tld: &str) -> Option<SpoofReason> {
     None
 }
 
+const MAX_LABEL_BYTES: usize = 63;
+const MAX_HOST_BYTES: usize = 253;
+
 fn decode_label(label: &str) -> Option<String> {
+    if label.len() > MAX_LABEL_BYTES {
+        return None;
+    }
     if !label
         .get(..4)
         .is_some_and(|head| head.eq_ignore_ascii_case("xn--"))
@@ -791,7 +798,20 @@ fn has_punycode_label(host: &str) -> bool {
     host.split('.').any(|label| label.starts_with("xn--"))
 }
 
+fn tld_of<'a>(labels: &[&'a str]) -> &'a str {
+    [labels.len().checked_sub(1), labels.len().checked_sub(2)]
+        .into_iter()
+        .flatten()
+        .filter(|&at| at > 0)
+        .map(|at| labels[at])
+        .find(|label| !label.is_empty())
+        .unwrap_or("")
+}
+
 pub fn display_host(host: &str) -> String {
+    if host.len() > MAX_HOST_BYTES + 1 {
+        return host.to_owned();
+    }
     let lower = host.to_lowercase();
     if !lower.split('.').any(|label| {
         label
@@ -801,15 +821,7 @@ pub fn display_host(host: &str) -> String {
         return host.to_owned();
     }
     let labels: Vec<&str> = lower.split('.').collect();
-    let tld = [
-        labels.last(),
-        labels.len().checked_sub(2).and_then(|i| labels.get(i)),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|label| !label.is_empty())
-    .copied()
-    .unwrap_or("");
+    let tld = tld_of(&labels);
     let mut changed = false;
     let shown: Vec<String> = labels
         .iter()
@@ -834,7 +846,7 @@ pub fn display_host(host: &str) -> String {
 pub fn host_spoof_reason(host: &str) -> Option<SpoofReason> {
     let lower = host.to_lowercase();
     let labels: Vec<&str> = lower.split('.').collect();
-    let tld = labels.last().copied().unwrap_or("");
+    let tld = tld_of(&labels);
     for label in &labels {
         if !label.starts_with("xn--") {
             continue;
@@ -981,6 +993,41 @@ mod tests {
             host_spoof_reason(&ascii("օս.com")),
             Some(SpoofReason::WholeScriptConfusable)
         );
+    }
+
+    #[test]
+    fn hosts_and_labels_past_the_dns_limits_are_never_decoded() {
+        let huge_label = format!("xn--{}-{}.com", "a".repeat(100_000), "b".repeat(100_000));
+        assert_eq!(display_host(&huge_label), huge_label);
+        assert_eq!(host_spoof_reason(&huge_label), Some(SpoofReason::Invalid));
+        let long_label = format!("{}.de", ascii(&format!("{}ü", "m".repeat(60))));
+        assert!(long_label.split('.').next().unwrap().len() > MAX_LABEL_BYTES);
+        assert_eq!(display_host(&long_label), long_label);
+        let many = format!("{}xn--mnchen-3ya.de", "a.".repeat(130));
+        assert!(many.len() > MAX_HOST_BYTES + 1);
+        assert_eq!(display_host(&many), many);
+        assert_eq!(shown("münchen.de"), "münchen.de");
+    }
+
+    #[test]
+    fn an_empty_tld_never_counts_as_a_tld_in_the_confusables_script() {
+        assert_eq!(display_host("xn--80ak6aa92e.."), "xn--80ak6aa92e..");
+        assert_eq!(
+            host_spoof_reason("xn--80ak6aa92e.."),
+            Some(SpoofReason::WholeScriptConfusable)
+        );
+        assert_eq!(
+            host_spoof_reason("xn--80ak6aa92e.com."),
+            Some(SpoofReason::WholeScriptConfusable)
+        );
+        assert_eq!(display_host("xn--80ak6aa92e.ru."), "аррӏе.ru.");
+        assert_eq!(display_host("xn--80ak6aa92e."), "xn--80ak6aa92e.");
+        assert_eq!(display_host("xn--80ak6aa92e"), "xn--80ak6aa92e");
+        assert_eq!(
+            host_spoof_reason("xn--80ak6aa92e."),
+            Some(SpoofReason::WholeScriptConfusable)
+        );
+        assert_eq!(host_spoof_reason("xn--80ak6aa92e.ru."), None);
     }
 
     #[test]
