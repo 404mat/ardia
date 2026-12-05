@@ -2999,6 +2999,18 @@ impl AppCoordinator {
         engine_attempt.is_some_and(|engine_attempt| self.engine_quit_is_open(&engine_attempt))
     }
 
+    pub(crate) fn retire_quit_attempt(&self, id: u64) {
+        let Some(ended) = self.take_quit_attempt(|attempt| attempt.id == id) else {
+            return;
+        };
+        if ended.from_system {
+            let mut system_quit = self.system_quit.lock();
+            if system_quit.app_decided(id, false).is_some() {
+                system_quit.answer_refused();
+            }
+        }
+    }
+
     pub(crate) fn continue_quit(&self, attempt: u64) {
         let downloading = self.downloads_in_progress();
         let windowless = self.bridge.lock().windows.is_empty();
@@ -7913,5 +7925,77 @@ mod tests {
         );
         app.request_quit_from_user();
         assert_eq!(download_questions(&app), [(1, true)]);
+    }
+
+    #[test]
+    fn answering_an_ordinary_quit_warning_after_a_joined_system_quit_ended_frees_subsequent_quits()
+    {
+        let warnings = crate::close_warnings::WarningCaptureGuard::new();
+        let (app, mock) = plain_app();
+        app.dispatch_action(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("warnBeforeQuitting", true),
+            from_sync: false,
+        })
+        .expect("settings");
+        app.take_effects();
+
+        app.request_quit_from_user();
+        let first_attempt = current_attempt(&app);
+        assert_ne!(first_attempt, 0);
+        let first_reply = warnings
+            .take_reply()
+            .expect("the user's quit opens an ordinary quit warning");
+
+        mock.emit(system_quit_attempt("terminateRequested", "1"));
+        app.pump();
+        assert!(
+            warnings.take_reply().is_none(),
+            "the system quit joins the existing quit warning"
+        );
+        assert_eq!(current_attempt(&app), first_attempt);
+
+        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
+        first_reply
+            .send(crate::close_warnings::WarningAnswer {
+                confirmed: true,
+                suppressed: false,
+                dismissed: false,
+            })
+            .expect("send warning answer");
+        app.poll_parked();
+        assert!(!quits(&app));
+        assert!(terminate_attempts(&mock).is_empty());
+        assert_eq!(
+            current_attempt(&app),
+            0,
+            "answering the warning retires the ended quit attempt"
+        );
+
+        app.pump();
+        assert_eq!(
+            current_attempt(&app),
+            0,
+            "applying QuitCancelled does not revive the answered quit attempt"
+        );
+
+        app.request_quit_from_user();
+        let second_attempt = current_attempt(&app);
+        assert_ne!(second_attempt, 0);
+        assert_ne!(second_attempt, first_attempt);
+        let second_reply = warnings
+            .take_reply()
+            .expect("a subsequent quit opens a fresh quit warning");
+        second_reply
+            .send(crate::close_warnings::WarningAnswer {
+                confirmed: true,
+                suppressed: false,
+                dismissed: false,
+            })
+            .expect("send second warning answer");
+        app.poll_parked();
+        assert!(
+            quits(&app),
+            "confirming the subsequent quit warning quits the app"
+        );
     }
 }

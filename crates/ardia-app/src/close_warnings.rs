@@ -106,6 +106,42 @@ impl WarningAsk {
 thread_local! {
     static CONFIRMED: Cell<bool> = const { Cell::new(false) };
     static ASKING: Cell<bool> = const { Cell::new(false) };
+    #[cfg(test)]
+    static CAPTURE_WARNINGS: Cell<bool> = const { Cell::new(false) };
+    #[cfg(test)]
+    static PENDING_WARNING_REPLIES: std::cell::RefCell<Vec<oneshot::Sender<WarningAnswer>>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+#[cfg(test)]
+pub(crate) struct WarningCaptureGuard;
+
+#[cfg(test)]
+impl WarningCaptureGuard {
+    pub(crate) fn new() -> Self {
+        CAPTURE_WARNINGS.with(|flag| flag.set(true));
+        PENDING_WARNING_REPLIES.with(|replies| replies.borrow_mut().clear());
+        Self
+    }
+
+    pub(crate) fn take_reply(&self) -> Option<oneshot::Sender<WarningAnswer>> {
+        PENDING_WARNING_REPLIES.with(|replies| {
+            let mut replies = replies.borrow_mut();
+            if replies.is_empty() {
+                None
+            } else {
+                Some(replies.remove(0))
+            }
+        })
+    }
+}
+
+#[cfg(test)]
+impl Drop for WarningCaptureGuard {
+    fn drop(&mut self) {
+        CAPTURE_WARNINGS.with(|flag| flag.set(false));
+        PENDING_WARNING_REPLIES.with(|replies| replies.borrow_mut().clear());
+    }
 }
 
 pub fn without_warnings<R>(run: impl FnOnce() -> R) -> R {
@@ -482,6 +518,11 @@ impl AppCoordinator {
     ) -> (oneshot::Receiver<WarningAnswer>, WarningAsk) {
         let ask = WarningAsk::default();
         let (answer, reply) = oneshot::channel();
+        #[cfg(test)]
+        if CAPTURE_WARNINGS.with(Cell::get) {
+            PENDING_WARNING_REPLIES.with(|replies| replies.borrow_mut().push(answer));
+            return (reply, ask);
+        }
         let test = std::env::var(crate::control_peer::TEST_ENV).ok();
         if let Some(picked) = crate::menu_test::dialog_test_file(
             self.config.scratch,
@@ -679,6 +720,7 @@ impl AppCoordinator {
             }
             log::info!("the quit warning answered {answer:?}");
             if !me.quit_attempt_is_live(attempt) {
+                me.retire_quit_attempt(attempt);
                 ardia_telemetry::counts::count("quit_answers_for_ended_attempts");
                 log::info!("the quit warning was answered for a quit that already ended");
                 return;
