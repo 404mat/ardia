@@ -66,8 +66,9 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     only files whose content matches their digest, and never restores a set-aside file over one it didn't put there.
     Every move into, out of and back to a live name is an exclusive rename (`renameat2` with `RENAME_NOREPLACE`,
     `renameatx_np` with `RENAME_EXCL` on macOS) and nothing else: where the filesystem has neither, nothing is
-    linked and unlinked in its place, so the import stops before anything moves and cleanup leaves files where they
-    are. A file is only checked and dropped after it has been moved into a private (0700) folder made for that call
+    linked and unlinked in its place. Before it creates anything, the import moves a file it made inside a fresh
+    private `.linux-webui-import-probe-` folder; if that move isn't available it stops there, and cleanup elsewhere
+    leaves files where they are. A file is only checked and dropped after it has been moved into a private (0700) folder made for that call
     inside the staging folder: `.holding-<pid>-<ns>-<n>` for what rollback takes out of the profile,
     `.checking-<pid>-<ns>-<n>` for staged files being cleared. Replay reads only the holding folders: a held entry
     that is the same file (device and inode) as the live name is dropped when it is the imported copy (a take-out cut
