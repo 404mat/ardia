@@ -4,7 +4,7 @@ import Animated, { useAnimatedStyle, type SharedValue } from "react-native-reani
 import { newIncognitoTab, newRegularTab, newTab, reopenLastClosed } from "../../state/browse/store";
 import { menuOpenedHaptic } from "../../state/browse/tabMenus";
 import { useCanReopen, useIncognito } from "../../state/tabs/hooks";
-import { actionWords } from "../../lib/sharedWords";
+import { actionWords, incognitoWords } from "../../lib/sharedWords";
 import { capsule, ChromeSurface, controlSize, iconRoles, PlatePlusGlyph, PlateSymbol, PlateSystemGlyph, PressInPlace, startLayout, type MenuItem, type SymbolName } from "../ui";
 import { MenuTrigger } from "../ui/MenuTrigger";
 import { PressedGlyph } from "../ui/PressInPlace";
@@ -32,7 +32,7 @@ export function plusMenuItems(incognito: boolean, canReopen: boolean, onCloseAll
         ]
       : [{ label: actionWords.newIncognitoTab, icon: "eyes" as const, onPress: newIncognitoTab }]),
     ...(canReopen ? [{ label: "Reopen Closed Tab", icon: "arrowUturnBackward" as const, onPress: reopenLastClosed }] : []),
-    ...(onCloseAll ? ["divider" as const, { label: CLOSE_ALL_TABS, icon: "xmark" as const, destructive: true, onPress: onCloseAll }] : []),
+    ...(onCloseAll ? ["divider" as const, { label: incognito ? incognitoWords.closeIncognitoTabs : CLOSE_ALL_TABS, icon: "xmark" as const, destructive: true, onPress: onCloseAll }] : []),
   ];
 }
 

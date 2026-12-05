@@ -83,7 +83,7 @@ import { confirmInSheet, nativeMenus } from "../ui/MenuTrigger";
 import { useSyncEnabled } from "../../state/sync/hooks";
 import { isTabPinned, sendTargetsFor, spaceMoveTargets } from "../../state/sync/actions";
 import { currentTabs } from "../../state/tabs/store";
-import { tabMatchesQuery, type BrowserTab } from "../../state/tabs/tabModels";
+import { plusMenuCloses, tabMatchesQuery, type BrowserTab } from "../../state/tabs/tabModels";
 import { DeckBar } from "./DeckBar";
 import { cardMenuItems as deckCardMenu, cardOpen, coverFrame, DECK_PHASE, DeckCard, leavingZ, OPENING_CARD_MOTION, OPENING_CARD_RESPONSE, OpeningCard, type CardOpen, type DeckMotion, type Reads } from "./DeckCard";
 import { ContainedDeckCard, containedCards, containedDeckScroll } from "./ContainedDeck";
@@ -1308,9 +1308,9 @@ export const TabDeck = memo(function TabDeck() {
   const ask = (confirmation: Confirmation) => confirmInSheet(confirmation, () => setConfirmation(confirmation));
   const confirmCloseAll = () =>
     ask({
-      title: count === 1 ? "Close 1 Tab?" : `Close ${count} Tabs?`,
+      title: allTabs.length === 1 ? "Close 1 Tab?" : `Close ${allTabs.length} Tabs?`,
       message: privateCount ? "Incognito tabs aren’t saved. Other tabs stay in your Archive." : "They’ll stay in your Archive.",
-      action: count === 1 ? "Close Tab" : "Close All Tabs",
+      action: allTabs.length === 1 ? "Close Tab" : "Close All Tabs",
       run: () => {
         hideArchiveCard();
         haptics.press();
@@ -1320,7 +1320,7 @@ export const TabDeck = memo(function TabDeck() {
   const confirmLeaveIncognito = () =>
     ask({
       title: `${incognitoWords.closeIncognitoTabs}?`,
-      message: "Their pages, cookies and history are cleared.",
+      message: incognitoWords.closingClears,
       action: incognitoWords.closeIncognitoTabs,
       run: () => {
         haptics.press();
@@ -1383,12 +1383,14 @@ export const TabDeck = memo(function TabDeck() {
         { label: actionWords.newIncognitoTab, icon: "eyes", onPress: newIncognitoTab },
         ...(canReopen ? [{ label: "Reopen Closed Tab", icon: "arrowUturnBackward" as const, onPress: reopenLastClosed }] : []),
       ];
-  if (count)
+  const closes = plusMenuCloses(incognito, privateCount, allTabs.length);
+  const closeFromPlus = closes === "incognito" ? confirmLeaveIncognito : closes === "all" ? confirmCloseAll : undefined;
+  if (closeFromPlus)
     plusItems.push("divider", {
       label: incognito ? incognitoWords.closeIncognitoTabs : "Close All Tabs",
       icon: "xmark",
       destructive: true,
-      onPress: incognito ? confirmLeaveIncognito : confirmCloseAll,
+      onPress: closeFromPlus,
     });
 
   return (
@@ -1525,7 +1527,7 @@ export const TabDeck = memo(function TabDeck() {
                 chromeStyle={chromeStyle}
                 onQuery={setNeedle}
                 onCloseIncognito={confirmLeaveIncognito}
-                onCloseAll={allTabs.length > 0 ? confirmCloseAll : undefined}
+                onCloseAll={closeFromPlus}
                 menusShown={shown && phase.kind === "settled"}
                 onMenu={setChromeMenu}
               />
@@ -1565,7 +1567,7 @@ export const TabDeck = memo(function TabDeck() {
                       incognito={incognito}
                       privateCount={privateCount}
                       onCloseIncognito={confirmLeaveIncognito}
-                      onCloseAll={allTabs.length > 0 ? confirmCloseAll : undefined}
+                      onCloseAll={closeFromPlus}
                       onQuery={setNeedle}
                       menusShown={shown && phase.kind === "settled"}
                       onMenu={setChromeMenu}
