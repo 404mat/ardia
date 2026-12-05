@@ -1200,7 +1200,7 @@ mod tests {
         let mask = ContentMask {
             bounds: Bounds {
                 origin: point(px(0.), px(0.)),
-                size: size(px(400.), px(400.)),
+                size: size(px(4000.), px(4000.)),
             },
         };
         scene.insert_primitive(crate::PaintedPath::new(
@@ -1451,6 +1451,40 @@ mod tests {
                 ..quad_at(0., far, 40., 40., crate::red())
             })
         }));
+    }
+
+    #[test]
+    fn a_path_entering_the_glass_between_its_endpoints_frosts_it() {
+        assert!(!lifted_with(glass_in(1980., 0., 20., 10.), |scene| {
+            insert_path(
+                scene,
+                crate::FillRule::NonZero,
+                &[&[(0., 0.), (2000., 0.), (0., 10.)]],
+            )
+        }));
+    }
+
+    #[test]
+    fn a_path_too_costly_to_trace_frosts_the_glass_without_tracing_it() {
+        let zigzag = (0..2000)
+            .map(|index| ((index % 2) as f32 * 10., index as f32 * 0.05))
+            .chain([(100., 100.), (100., 0.)])
+            .collect::<Vec<_>>();
+        assert!(!lifted_with(glass_in(0., 0., 100., 100.), |scene| {
+            insert_path(scene, crate::FillRule::EvenOdd, &[&zigzag[..], &zigzag[..]])
+        }));
+    }
+
+    #[test]
+    fn a_dashed_border_leaves_its_gaps_clear() {
+        let dashed = |scene: &mut Scene| {
+            scene.insert_primitive(crate::Quad {
+                border_style: crate::BorderStyle::Dashed,
+                ..bordered(0., crate::Edges::all(ScaledPixels(4.)))
+            })
+        };
+        assert!(lifted_with(glass_in(10., 1., 1., 1.), dashed));
+        assert!(!lifted_with(glass_in(3., 1., 1., 1.), dashed));
     }
 
     #[test]

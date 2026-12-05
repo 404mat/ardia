@@ -475,25 +475,44 @@ impl GlassShape {
         }
     }
 
-    fn overlaps(&self, mut heights: Vec<f32>, painted: impl Fn(f32, &mut Vec<(f32, f32)>)) -> bool {
-        let held = self.boxed();
+    fn overlaps(
+        &self,
+        mut heights: Vec<f32>,
+        within: Bounds<ScaledPixels>,
+        cost_per_sample: usize,
+        painted: impl Fn(f32, &mut Vec<(f32, f32)>),
+    ) -> bool {
+        let held = self.boxed().intersect(&within);
         if held.is_empty() {
             return false;
         }
         let (top, bottom) = (held.top().0, held.bottom().0);
+        heights.extend([top, bottom]);
         self.critical_heights(&mut heights);
         heights.retain(|y| y.is_finite() && top <= *y && *y <= bottom);
         heights.sort_by(f32::total_cmp);
         heights.dedup();
+        let samples_in = |from: f32, to: f32| {
+            ((to - from) * SAMPLES_PER_PIXEL)
+                .ceil()
+                .clamp(MIN_SAMPLES, MAX_SAMPLES) as usize
+        };
+        let work = heights
+            .windows(2)
+            .filter(|pair| pair[0] < pair[1])
+            .map(|pair| samples_in(pair[0], pair[1]))
+            .fold(0usize, usize::saturating_add)
+            .saturating_mul(cost_per_sample.max(1));
+        if work > PAINT_WORK_BUDGET {
+            return true;
+        }
         let mut spans = Vec::new();
         heights.windows(2).any(|pair| {
             let (from, to) = (pair[0], pair[1]);
             if !(from < to) {
                 return false;
             }
-            let samples = ((to - from) * SAMPLES_PER_PIXEL)
-                .ceil()
-                .clamp(MIN_SAMPLES, MAX_SAMPLES) as usize;
+            let samples = samples_in(from, to);
             (0..samples).any(|index| {
                 let y = from + (to - from) * (index as f32 + 0.5) / samples as f32;
                 let Some((left, right)) = self.span_at(y) else {
@@ -513,6 +532,7 @@ const SAMPLES_PER_PIXEL: f32 = 4.;
 const MIN_SAMPLES: f32 = 8.;
 const MAX_SAMPLES: f32 = 4096.;
 const ANTIALIAS_THRESHOLD: f32 = 0.5;
+const PAINT_WORK_BUDGET: usize = 1 << 20;
 
 fn clamped_radii(shape: Bounds<ScaledPixels>, radii: Corners<ScaledPixels>) -> [f32; 4] {
     let half = (shape.size.width.0.min(shape.size.height.0) / 2.).max(0.);
@@ -723,12 +743,111 @@ fn clip_span(span: (f32, f32), mask: Bounds<ScaledPixels>, spans: &mut Vec<(f32,
     }
 }
 
+fn dash_layout(length: f32, width: f32) -> Option<(f32, f32)> {
+    if !(width > 0. && length > 0.) {
+        return None;
+    }
+    let dash = 2. / 3.;
+    let velocity = (1. / 3.) / width;
+    let max_t = length * velocity - dash;
+    let period = if max_t >= 1. {
+        max_t / max_t.floor()
+    } else if max_t - dash > 0. {
+        max_t
+    } else {
+        return None;
+    };
+    Some((period / velocity, dash / velocity))
+}
+
+fn dashed_at(position: f32, layout: Option<(f32, f32)>) -> bool {
+    match layout {
+        Some((period, dash)) => position.rem_euclid(period) < dash,
+        None => true,
+    }
+}
+
+fn push_dashes(
+    from: f32,
+    to: f32,
+    origin: f32,
+    layout: Option<(f32, f32)>,
+    mask: Bounds<ScaledPixels>,
+    spans: &mut Vec<(f32, f32)>,
+) {
+    let Some((period, dash)) = layout else {
+        clip_span((from, to), mask, spans);
+        return;
+    };
+    let first = ((from - origin) / period).floor();
+    let count = (((to - origin) / period).ceil() - first + 1.).clamp(0., MAX_SAMPLES) as usize;
+    for index in 0..count {
+        let start = origin + (first + index as f32) * period;
+        clip_span((start.max(from), (start + dash).min(to)), mask, spans);
+    }
+}
+
+fn dashed_border(quad: &Quad) -> Option<(Option<(f32, f32)>, Option<(f32, f32)>)> {
+    let radii = quad.corner_radii;
+    let unrounded = [
+        radii.top_left,
+        radii.top_right,
+        radii.bottom_right,
+        radii.bottom_left,
+    ]
+    .iter()
+    .all(|radius| radius.0 == 0.);
+    if quad.border_style != super::BorderStyle::Dashed || !unrounded {
+        return None;
+    }
+    let widths = quad.border_widths;
+    Some((
+        dash_layout(quad.bounds.size.width.0, widths.bottom.0.max(widths.top.0)),
+        dash_layout(quad.bounds.size.height.0, widths.right.0.max(widths.left.0)),
+    ))
+}
+
+fn push_border(
+    quad: &Quad,
+    dashes: Option<(Option<(f32, f32)>, Option<(f32, f32)>)>,
+    border: (f32, f32),
+    y: f32,
+    spans: &mut Vec<(f32, f32)>,
+) {
+    let mask = quad.content_mask.bounds;
+    let Some((across, down)) = dashes else {
+        clip_span(border, mask, spans);
+        return;
+    };
+    let half = point(
+        quad.bounds.size.width.0 / 2.,
+        quad.bounds.size.height.0 / 2.,
+    );
+    let center_x = quad.bounds.origin.x.0 + half.x;
+    let center_y = quad.bounds.origin.y.0 + half.y;
+    let reach = half.x + ((y - center_y).abs() - half.y);
+    let (across_from, across_to) = (center_x - reach, center_x + reach);
+    if dashed_at(y - quad.bounds.origin.y.0, down) {
+        clip_span((border.0, border.1.min(across_from)), mask, spans);
+        clip_span((border.0.max(across_to), border.1), mask, spans);
+    }
+    let (from, to) = (border.0.max(across_from), border.1.min(across_to));
+    if from < to {
+        push_dashes(from, to, quad.bounds.origin.x.0, across, mask, spans);
+    }
+}
+
 fn quad_shows_on(quad: &Quad, glass: &GlassShape) -> bool {
     if is_invisible(quad) {
         return false;
     }
     let mask = quad.content_mask.bounds;
     let background = !quad.background.is_transparent();
+    let dashes = if background {
+        None
+    } else {
+        dashed_border(quad)
+    };
     let mut heights = vec![mask.top().0, mask.bottom().0];
     quadrant_heights(quad.bounds, quad.corner_radii, &mut heights);
     let widths = quad.border_widths;
@@ -736,7 +855,25 @@ fn quad_shows_on(quad: &Quad, glass: &GlassShape) -> bool {
         quad.bounds.top().0 + widths.top.0,
         quad.bounds.bottom().0 - widths.bottom.0,
     ]);
-    glass.overlaps(heights, |y, spans| {
+    let mut cost = 1;
+    if let Some((across, down)) = dashes {
+        let held = glass.boxed();
+        if let Some((period, dash)) = down {
+            let origin = quad.bounds.origin.y.0;
+            let first = ((held.top().0 - origin) / period).floor();
+            let count = (((held.bottom().0 - origin) / period).ceil() - first + 1.)
+                .clamp(0., MAX_SAMPLES) as usize;
+            for index in 0..count {
+                let start = origin + (first + index as f32) * period;
+                heights.extend([start, start + dash]);
+            }
+        }
+        if let Some((period, _)) = across {
+            cost += (held.size.width.0 / period).ceil().clamp(0., MAX_SAMPLES) as usize + 2;
+        }
+    }
+    let within = quad.bounds.intersect(&mask);
+    glass.overlaps(heights, within, cost, |y, spans| {
         if !(mask.top().0 <= y && y <= mask.bottom().0) {
             return;
         }
@@ -749,10 +886,10 @@ fn quad_shows_on(quad: &Quad, glass: &GlassShape) -> bool {
         }
         match metal_opening_span(quad, y) {
             Some((open_from, open_to)) => {
-                clip_span((outer.0, open_from.min(outer.1)), mask, spans);
-                clip_span((open_to.max(outer.0), outer.1), mask, spans);
+                push_border(quad, dashes, (outer.0, open_from.min(outer.1)), y, spans);
+                push_border(quad, dashes, (open_to.max(outer.0), outer.1), y, spans);
             }
-            None => clip_span(outer, mask, spans),
+            None => push_border(quad, dashes, outer, y, spans),
         }
     })
 }
@@ -761,7 +898,7 @@ fn path_shows_on(path: &PaintedPath, glass: &GlassShape) -> bool {
     let mask = path.paint.content_mask.bounds;
     let drawn = path.bounds.intersect(&mask);
     let Some(curves) = path.outline.as_deref() else {
-        return glass.overlaps(vec![drawn.top().0, drawn.bottom().0], |y, spans| {
+        return glass.overlaps(Vec::new(), drawn, 1, |y, spans| {
             if let Some(span) = rect_span(drawn, y) {
                 spans.push(span);
             }
@@ -770,7 +907,11 @@ fn path_shows_on(path: &PaintedPath, glass: &GlassShape) -> bool {
     let even_odd = path.paint.even_odd.as_bool();
     let mut heights = vec![mask.top().0, mask.bottom().0];
     heights.extend(curves.iter().flat_map(|curve| [curve.p0.y, curve.p1.y]));
-    glass.overlaps(heights, |y, spans| {
+    let held = glass.boxed();
+    for x in [held.left().0, held.right().0] {
+        crate::heights_at_x(curves, x, &mut heights);
+    }
+    glass.overlaps(heights, drawn, curves.len(), |y, spans| {
         if !(mask.top().0 <= y && y <= mask.bottom().0) {
             return;
         }

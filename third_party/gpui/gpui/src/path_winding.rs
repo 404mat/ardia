@@ -302,6 +302,27 @@ pub(crate) fn filled_spans(
     }
 }
 
+pub(crate) fn heights_at_x(curves: &[PathCurve], x: f32, heights: &mut Vec<f32>) {
+    for curve in curves {
+        if !(curve.min_x() < x && x < curve.max_x()) {
+            continue;
+        }
+        let x_at = |t: f32| (curve.a.x * t + curve.b.x) * t + curve.p0.x;
+        let rising = curve.p1.x > curve.p0.x;
+        let (mut from, mut to) = (0.0f32, 1.0f32);
+        for _ in 0..32 {
+            let middle = (from + to) / 2.0;
+            if (x_at(middle) < x) == rising {
+                from = middle;
+            } else {
+                to = middle;
+            }
+        }
+        let t = (from + to) / 2.0;
+        heights.push((curve.a.y * t + curve.b.y) * t + curve.p0.y);
+    }
+}
+
 fn fills(winding: i32, even_odd: bool) -> bool {
     if even_odd {
         winding % 2 != 0
