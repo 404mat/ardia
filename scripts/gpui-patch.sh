@@ -43,7 +43,7 @@ apply_into() {
 
 scratch_git() {
   GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_ATTR_NOSYSTEM=1 \
-    git -C "$scratch" -c core.attributesFile=/dev/null "$@"
+    git -C "$scratch" -c core.attributesFile=/dev/null -c core.excludesFile=/dev/null "$@"
 }
 
 write_patch() {
