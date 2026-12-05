@@ -75,6 +75,7 @@ internal class WebViewPageClient(private val page: WebViewPage) : WebViewClient(
 
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
         if (!request.isForMainFrame) return
+        page.logins.navigated()
         if (error.errorCode == ERROR_UNSUPPORTED_SCHEME || error.description?.contains("ERR_ABORTED") == true) return
         page.failed(view, request.url.toString(), NetworkFailure.fromWebViewError(error.errorCode, page.engine.isOnline()))
     }
@@ -253,7 +254,7 @@ internal class WebViewPageChromeClient(private val page: WebViewPage) : WebChrom
             callback.onCustomViewHidden()
             return
         }
-        page.mutableFullscreen.value = FullscreenVideo(view) {
+        page.mutableFullscreen.value = heldFullscreenVideo(page.webViewOrNull, view) {
             if (page.mutableFullscreen.value?.view === view) {
                 page.mutableFullscreen.value = null
                 callback.onCustomViewHidden()
