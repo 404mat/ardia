@@ -71,7 +71,9 @@ export function usePressTouch(testID: string, disabled: boolean) {
 export function PressInPlace({ label, hint, value, longPressLabel, actions, onPress, onLongPress, onPressIn, disabled = false, checked, busy, grow, kind = "icon", dims = "button", round = false, ref, style, children }: Props) {
   const { rowPressed } = useTheme();
   const drawsRoundFocus = round && Platform.OS === "android";
+  const tracksRoundFocus = drawsRoundFocus && !disabled;
   const [keyboardFocused, setKeyboardFocused] = useState(false);
+  if (keyboardFocused && !tracksRoundFocus) setKeyboardFocused(false);
   const { held, touch } = usePressTouch(`pressInPlace:${label}`, disabled);
   const dimsButton = dims === "button";
   const rowLook = useAnimatedStyle(() => (dimsButton && kind === "row" ? { backgroundColor: !disabled && held.value ? rowPressed : ink.clear } : {}), [disabled, dimsButton, kind, rowPressed]);
@@ -94,13 +96,13 @@ export function PressInPlace({ label, hint, value, longPressLabel, actions, onPr
       onLongPress={onLongPress}
       onPressIn={onPressIn}
       android_ripple={drawsRoundFocus ? SYSTEM_SQUARE_FOCUS_OFF : undefined}
-      onFocus={drawsRoundFocus ? () => setKeyboardFocused(true) : undefined}
-      onBlur={drawsRoundFocus ? () => setKeyboardFocused(false) : undefined}
+      onFocus={tracksRoundFocus ? () => setKeyboardFocused(true) : undefined}
+      onBlur={tracksRoundFocus ? () => setKeyboardFocused(false) : undefined}
     >
       <GestureDetector gesture={touch}>
         <Animated.View testID="pressInPlaceFace" collapsable={false} style={[style, rowLook, buttonLook]}>
           <HeldDown.Provider value={dimsButton ? null : held}>{children}</HeldDown.Provider>
-          {drawsRoundFocus && keyboardFocused ? <View testID="pressInPlaceRoundFocus" pointerEvents="none" style={[StyleSheet.absoluteFill, styles.roundFocus, { backgroundColor: rowPressed }]} /> : null}
+          {tracksRoundFocus && keyboardFocused ? <View testID="pressInPlaceRoundFocus" pointerEvents="none" style={[StyleSheet.absoluteFill, styles.roundFocus, { backgroundColor: rowPressed }]} /> : null}
         </Animated.View>
       </GestureDetector>
     </Pressable>
