@@ -361,6 +361,9 @@ unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM
     if code == HC_ACTION as i32 && wparam == PM_REMOVE as WPARAM && lparam != 0 {
         let queued = lparam as *mut MSG;
         let seen = unsafe { std::ptr::read_unaligned(queued) };
+        if seen.message == WM_POINTERCAPTURECHANGED {
+            drop_pointer(pointer_of(seen.wParam).0);
+        }
         if matches!(
             seen.message,
             WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP
@@ -394,8 +397,8 @@ mod tests {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GWLP_HWNDPARENT, SendMessageW, SetWindowLongPtrW,
-        WM_MOUSEMOVE, WM_MOUSEWHEEL, WS_OVERLAPPEDWINDOW, WS_POPUP, XBUTTON1,
+        CreateWindowExW, DestroyWindow, GWLP_HWNDPARENT, SetWindowLongPtrW, WM_MOUSEMOVE,
+        WM_MOUSEWHEEL, WS_OVERLAPPEDWINDOW, WS_POPUP, XBUTTON1,
     };
 
     fn wide(text: &str) -> Vec<u16> {
@@ -454,6 +457,16 @@ mod tests {
                 &info as *const MOUSEHOOKSTRUCTEX as LPARAM,
             )
         }
+    }
+
+    fn sent(target: HWND, message: u32, pointer: u32) {
+        let call = CWPSTRUCT {
+            lParam: 0,
+            wParam: pointer as WPARAM,
+            message,
+            hwnd: target,
+        };
+        unsafe { sent_message_hook(HC_ACTION as i32, 0, &call as *const CWPSTRUCT as LPARAM) };
     }
 
     fn touched(target: HWND, message: u32, pointer: u32, removed: bool) -> u32 {
@@ -873,12 +886,26 @@ mod tests {
             WM_NULL,
             "so its updates are still kept from the page"
         );
-        unsafe { SendMessageW(page, WM_POINTERCAPTURECHANGED, 0x7ff0, 0) };
+        sent(page, WM_POINTERCAPTURECHANGED, 0x7ff0);
         assert!(
             !hooked(),
             "losing the pointer's capture drops it and takes every hook out"
         );
         assert_eq!(touched(page, WM_POINTERUP, 0x7ff0, true), WM_POINTERUP);
+
+        hold(
+            Arc::downgrade(&coordinator),
+            window_id.clone(),
+            app as isize,
+        );
+        assert_eq!(touched(page, WM_POINTERDOWN, 0x7ff3, true), WM_NULL);
+        release(&window_id);
+        assert!(fully_hooked());
+        touched(page, WM_POINTERCAPTURECHANGED, 0x7ff3, true);
+        assert!(
+            !hooked(),
+            "a capture change that arrives queued drops the pointer too"
+        );
         close(app, page);
     }
 
