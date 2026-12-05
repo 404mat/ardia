@@ -2915,6 +2915,7 @@ impl crate::coordinator::Bridge {
         self.scrolled_down.retain(|tab| open(tab));
         self.back_to_new_tab.retain(|tab| open(tab));
         self.new_tab_shown.retain(|tab, _| open(tab));
+        self.engine_new_tabs.retain(|tab| open(tab));
         self.replace_notes.retain(|tab, _| open(tab));
         self.action_states.retain(|tab, _| open(tab));
         self.hard_reload_on_bind.retain(|tab| open(tab));

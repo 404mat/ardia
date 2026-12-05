@@ -244,50 +244,26 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn shows_new_tab_home(&self, tab: &TabId) -> bool {
+    pub(crate) fn open_new_tab_home_in(&self, tab: &TabId) {
         let state = self.store().snapshot();
-        let Some(listed) = state.tab(tab.as_str()) else {
-            return false;
-        };
-        let place = new_tab_place(
-            &state,
-            Some(listed.window_id.as_str()),
-            Some(&listed.profile_id),
-        );
-        let home = self
-            .bridge
-            .lock()
-            .new_tab_pages
-            .book
-            .choice(&state.settings, place.as_ref())
-            .url;
-        home.is_some_and(|home| ardia_state::tabs::same_page_key(&home, &listed.url))
-    }
-
-    pub(crate) fn open_new_tab_home_in(&self, window: &WindowId, tab: &TabId) {
-        let blank = self
-            .store()
-            .snapshot()
+        let Some(listed) = state
             .tab(tab.as_str())
-            .is_some_and(|listed| crate::tab_lifecycle::is_blank_new_tab(listed));
-        if !blank {
+            .filter(|listed| crate::tab_lifecycle::is_blank_new_tab(listed))
+        else {
             return;
-        }
-        let choice = self.new_tab_page_choice(window);
+        };
+        let window = listed.window_id.clone();
+        let place = new_tab_place(&state, Some(window.as_str()), Some(&listed.profile_id));
+        let choice = self.choose_new_tab_page(&state, place.as_ref());
         let Some(url) = choice.url else {
             if choice.waits {
-                self.settle_new_tab_page(window, tab);
+                self.settle_new_tab_page(&window, tab);
             }
             return;
         };
-        if crate::control_decide::is_gated_url(&url) {
-            return;
-        }
-        let navigated = crate::control_decide::passing_gate(|| {
-            self.dispatch_action(Action::Navigate {
-                tab: tab.clone(),
-                input: url,
-            })
+        let navigated = self.dispatch_action(Action::Navigate {
+            tab: tab.clone(),
+            input: url,
         });
         if let Err(problem) = navigated {
             log::debug!("{tab} didn't open its New Tab page: {problem}");

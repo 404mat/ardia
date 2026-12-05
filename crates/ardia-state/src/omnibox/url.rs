@@ -533,6 +533,7 @@ pub enum AppRoute {
 }
 
 pub fn app_url_route(url: &str) -> Option<AppRoute> {
+    let url = &crate::tabs::app_new_tab_address(url.to_owned());
     let rest = url
         .strip_prefix("ardia://")
         .filter(|r| !r.is_empty() && !r.starts_with(['/', '?', '#']))?;
@@ -1205,6 +1206,13 @@ mod tests {
             fixup_url("chrome://newtab-page/").as_deref(),
             Some("ardia://newtab-page/")
         );
+        for routed in [
+            "chrome://newtab/",
+            "chrome-native://newtab/",
+            "ARDIA://NEWTAB/",
+        ] {
+            assert_eq!(app_url_route(routed), Some(AppRoute::NewTab), "{routed}");
+        }
         assert_eq!(
             app_url_route("ardia://gpu"),
             Some(AppRoute::Engine("chrome://gpu".into()))

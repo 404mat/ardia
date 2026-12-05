@@ -121,7 +121,7 @@ pub struct Tab {
         deserialize_with = "json::lenient"
     )]
     pub tile_letters: Option<String>,
-    #[serde(default, deserialize_with = "json::lenient")]
+    #[serde(default, deserialize_with = "pinned_url_from_disk")]
     pub pinned_url: Option<String>,
     #[serde(
         default,
@@ -480,7 +480,7 @@ pub struct TabSnapshot {
     pub custom_title: Option<String>,
     #[serde(default, deserialize_with = "json::lenient")]
     pub custom_icon: Option<String>,
-    #[serde(default, deserialize_with = "json::lenient")]
+    #[serde(default, deserialize_with = "pinned_url_from_disk")]
     pub pinned_url: Option<String>,
     #[serde(
         default,
@@ -561,6 +561,12 @@ pub fn app_new_tab_address(url: String) -> String {
 
 fn url_from_disk<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
     String::deserialize(deserializer).map(app_new_tab_address)
+}
+
+fn pinned_url_from_disk<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<String>, D::Error> {
+    json::lenient::<D, Option<String>>(deserializer).map(|url| url.map(app_new_tab_address))
 }
 
 pub fn is_placeholder_title(title: &str, url: &str) -> bool {
@@ -653,15 +659,24 @@ mod tests {
     fn a_saved_chromium_new_tab_row_loads_as_ardias_new_tab_page() {
         let mut row = real_tab();
         row["url"] = json!("chrome://newtab/");
+        row["pinnedUrl"] = json!("chrome-native://newtab");
         let tab: Tab = serde_json::from_value(row).unwrap();
         assert_eq!(tab.url, NEW_TAB_ADDRESS);
-        let snapshot: TabSnapshot = serde_json::from_value(
-            json!({"url": "CHROME://NEWTAB", "title": "New Tab", "profileId": "default"}),
-        )
+        assert_eq!(tab.pinned_url.as_deref(), Some(NEW_TAB_ADDRESS));
+        let snapshot: TabSnapshot = serde_json::from_value(json!({
+            "url": "CHROME://NEWTAB", "title": "New Tab", "profileId": "default",
+            "pinnedUrl": "chrome://newtab/"
+        }))
         .unwrap();
         assert_eq!(snapshot.url, NEW_TAB_ADDRESS);
+        assert_eq!(snapshot.pinned_url.as_deref(), Some(NEW_TAB_ADDRESS));
         let kept: Tab = serde_json::from_value(real_tab()).unwrap();
         assert_eq!(kept.url, "https://mail.example/inbox");
+        assert_eq!(kept.pinned_url.as_deref(), Some("https://mail.example/"));
+        let mut odd = real_tab();
+        odd["pinnedUrl"] = json!(7);
+        let odd: Tab = serde_json::from_value(odd).unwrap();
+        assert_eq!(odd.pinned_url, None);
     }
 
     #[test]

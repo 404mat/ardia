@@ -72,12 +72,9 @@ fn clean(text: String, limit: usize) -> String {
 
 impl InternalPage {
     pub fn of(url: &str) -> Option<Self> {
-        if ardia_state::tabs::is_new_tab_address(url) {
-            return Some(InternalPage::NewTab);
-        }
-        let rest = url.trim().get(SCHEME.len()..).filter(|_| {
-            url.trim()
-                .get(..SCHEME.len())
+        let url = ardia_state::tabs::app_new_tab_address(url.trim().to_owned());
+        let rest = url.get(SCHEME.len()..).filter(|_| {
+            url.get(..SCHEME.len())
                 .is_some_and(|scheme| scheme.eq_ignore_ascii_case(SCHEME))
         })?;
         let host_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
@@ -88,6 +85,7 @@ impl InternalPage {
             .unwrap_or_default();
         let text = |key: &str| clean(query_value(query, key).unwrap_or_default(), MAX_QUERY);
         Some(match host.as_str() {
+            "newtab" => InternalPage::NewTab,
             "history" => InternalPage::History { query: text("q") },
             "bookmarks" => InternalPage::Bookmarks { query: text("q") },
             "downloads" => InternalPage::Downloads,
