@@ -42811,7 +42811,7 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..ca8d2143be068332226ad30e63ef2e65
                  drop(state);
                  window.handle_input(input);
 diff --git a/third_party/gpui/gpui_linux/src/linux/wayland/window.rs b/third_party/gpui/gpui_linux/src/linux/wayland/window.rs
-index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..a009335508269ee6d36a4c24b30234becd3619af 100644
+index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..dd373f22a9ff7818bbaa057f1b62a80a54dddb65 100644
 --- a/third_party/gpui/gpui_linux/src/linux/wayland/window.rs
 +++ b/third_party/gpui/gpui_linux/src/linux/wayland/window.rs
 @@ -963,6 +963,7 @@ impl WaylandWindowStatePtr {
@@ -42841,7 +42841,7 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..a009335508269ee6d36a4c24b30234be
      }
  
 +    fn titlebar_double_click(&self, is_resizable: bool, _is_minimizable: bool) {
-+        if is_resizable {
++        if double_click_zooms(is_resizable, self.is_fullscreen()) {
 +            self.zoom();
 +        }
 +    }
@@ -42890,7 +42890,30 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..a009335508269ee6d36a4c24b30234be
      }
  
      fn schedule_frame(&self) {
-@@ -2507,7 +2523,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
+@@ -2397,6 +2413,22 @@ fn add_rounded_rect(
+     }
+ }
+ 
++fn double_click_zooms(is_resizable: bool, is_fullscreen: bool) -> bool {
++    is_resizable && !is_fullscreen
++}
++
++#[cfg(test)]
++mod double_click_tests {
++    use super::double_click_zooms;
++
++    #[test]
++    fn a_titlebar_double_click_never_zooms_a_full_screen_window() {
++        assert!(double_click_zooms(true, false));
++        assert!(!double_click_zooms(true, true));
++        assert!(!double_click_zooms(false, false));
++    }
++}
++
+ #[cfg(test)]
+ mod rounded_rect_tests {
+     use super::add_rounded_rect;
+@@ -2507,7 +2539,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
      // since KDE Plasma 6.7.
      // https://invent.kde.org/plasma/kwin/-/commit/7f9e0aa1cd2c2ab4fea1097800893b6f780089eb
      if let Some(ref background_effects_manager) = state.globals.background_effects_manager {
@@ -42902,7 +42925,7 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..a009335508269ee6d36a4c24b30234be
              if state.background_effects.is_none() {
                  log::debug!("Using ext-background-effect protocol");
                  let background_effects = background_effects_manager.get_background_effect(
-@@ -2531,7 +2550,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
+@@ -2531,7 +2566,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
              background_effects.destroy();
          }
      } else if let Some(ref blur_manager) = state.globals.kde_blur_manager {

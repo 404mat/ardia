@@ -1112,17 +1112,40 @@ fn reopened(
     changed
 }
 
+fn keep_menu_focus(keys: &gpui::Entity<MenuKeys>, window: &mut Window, cx: &mut App) {
+    let focus = keys.read(cx).focus.clone();
+    if !focus.is_focused(window) && focus.contains_focused(window, cx) {
+        window.focus(&focus, cx);
+    }
+}
+
+fn seeds_keyboard(
+    row: gpui::Stateful<gpui::Div>,
+    keys: &gpui::Entity<MenuKeys>,
+    path: Option<Vec<usize>>,
+) -> gpui::Stateful<gpui::Div> {
+    let Some(path) = path else {
+        return row;
+    };
+    let keys = keys.clone();
+    row.on_key_down(move |_: &gpui::KeyDownEvent, _, cx| {
+        keys.update(cx, |keys, _| keys.path = path.clone());
+    })
+}
+
 fn reopen_at(
     open: &gpui::Entity<OpenPath>,
     keys: &gpui::Entity<MenuKeys>,
     depth: usize,
     key: Option<SharedString>,
+    window: &mut Window,
     cx: &mut App,
 ) {
     let mut path = open.read(cx).0.clone();
     if keys.update(cx, |keys, _| {
         reopened(&mut path, &mut keys.scrolls, depth, key)
     }) {
+        keep_menu_focus(keys, window, cx);
         open.update(cx, |open, cx| {
             open.0 = path;
             cx.notify();
@@ -1135,6 +1158,11 @@ fn shown_item(item: &MenuItem, alternates: bool) -> &MenuItem {
         (Some(alternate), true) => alternate.as_ref(),
         _ => item,
     }
+}
+
+fn keyboard_pick(item: &MenuItem, alternates: bool) -> Option<&MenuItem> {
+    let shown = shown_item(item, alternates);
+    (shown.enabled && !shown.msgs.is_empty()).then_some(shown)
 }
 
 fn move_keyboard(
@@ -1512,8 +1540,8 @@ impl RenderOnce for MenuList {
                         let level = entries_at(&entries, &picked[..picked.len() - 1]);
                         if let Some(MenuEntry::Item(item)) =
                             picked.last().and_then(|&i| level.get(i))
+                            && let Some(item) = keyboard_pick(item, window.modifiers().alt)
                         {
-                            let item = shown_item(item, window.modifiers().alt);
                             crate::press_telemetry::note_menu_pick(&item.key);
                             emit.send(Msg::Menu(None), window, cx);
                             for msg in item.msgs.iter().cloned() {
@@ -1703,10 +1731,11 @@ fn back_row(ctx: &MenuCtx, depth: usize) -> impl IntoElement {
     )
     .icon(Icon::ChevronLeft)
     .on_click(move |_, window, cx| {
+        keep_menu_focus(&keys, window, cx);
         open.update(cx, |open, _| {
             open.1 = open.0.get(depth.saturating_sub(1)).cloned();
         });
-        reopen_at(&open, &keys, depth.saturating_sub(1), None, cx);
+        reopen_at(&open, &keys, depth.saturating_sub(1), None, window, cx);
         let still = window.mouse_position();
         keys.update(cx, |keys, cx| {
             keys.path = parents.clone();
@@ -1773,10 +1802,7 @@ fn level_rows<'a>(
                     .child(section_label(title.clone(), p)),
             )
             .into_any_element(),
-            MenuEntry::Item(item) => {
-                let shown = shown_item(item, ctx.alternates);
-                item_row(ctx, shown, depth, index, selected).into_any_element()
-            }
+            MenuEntry::Item(item) => item_row(ctx, item, depth, index, selected).into_any_element(),
             MenuEntry::Submenu(sub) => {
                 submenu_row(ctx, sub, depth, index, selected).into_any_element()
             }
@@ -1797,7 +1823,7 @@ fn hover_closes(
             return;
         }
         if *hovered {
-            reopen_at(&open, &keys, depth, None, cx);
+            reopen_at(&open, &keys, depth, None, window, cx);
         }
         note_hover(&keys, &parents, row, *hovered, cx);
     }
@@ -1805,15 +1831,17 @@ fn hover_closes(
 
 fn item_row(
     ctx: &MenuCtx,
-    item: &MenuItem,
+    primary: &MenuItem,
     depth: usize,
     index: usize,
     selected: bool,
 ) -> impl IntoElement {
     let p = &ctx.p;
+    let row_key = &primary.key;
+    let item = shown_item(primary, ctx.alternates);
     let pickable = item.enabled && !item.msgs.is_empty();
     let mut row = MenuRow::new(
-        ElementId::Name(SharedString::from(format!("menu-{}", item.key))),
+        ElementId::Name(SharedString::from(format!("menu-{row_key}"))),
         item.title.clone(),
         p,
     )
@@ -1837,10 +1865,16 @@ fn item_row(
             emit.send(msg, window, cx);
         }
     });
+    let seeded = (primary.enabled && !primary.msgs.is_empty())
+        .then(|| [ctx.parents_at(depth), vec![index]].concat());
     hovers_and_moves(
-        div()
-            .id(SharedString::from(format!("menu-item-wrap:{}", item.key)))
-            .relative(),
+        seeds_keyboard(
+            div()
+                .id(SharedString::from(format!("menu-item-wrap:{row_key}")))
+                .relative(),
+            &ctx.keys,
+            seeded,
+        ),
         ctx.keys.clone(),
         hover_closes(ctx, depth, pickable.then_some(index)),
     )
@@ -1891,7 +1925,7 @@ fn submenu_row(
     let open_on_click = ctx.open.clone();
     let key_on_click = sub.key.clone();
     let keys_on_click = ctx.keys.clone();
-    let row = row.on_click(move |_, _, cx| {
+    let row = row.on_click(move |_, window, cx| {
         open_on_click.update(cx, |open, cx| {
             open.1 = None;
             cx.notify();
@@ -1901,14 +1935,20 @@ fn submenu_row(
             &keys_on_click,
             depth,
             Some(key_on_click.clone()),
+            window,
             cx,
         );
     });
     let watched = keys.clone();
+    let seeded = enabled.then(|| [ctx.parents_at(depth), vec![index]].concat());
     hovers_and_moves(
-        div()
-            .id(SharedString::from(format!("menu-sub-wrap:{}", sub.key)))
-            .relative(),
+        seeds_keyboard(
+            div()
+                .id(SharedString::from(format!("menu-sub-wrap:{}", sub.key)))
+                .relative(),
+            &ctx.keys,
+            seeded,
+        ),
         watched,
         move |hovered: &bool, window: &mut Window, cx: &mut App| {
             if hover_paused(&keys, window, cx) {
@@ -1922,7 +1962,7 @@ fn submenu_row(
                 });
             }
             if *hovered && enabled && open.read(cx).1.as_ref() != Some(&key) {
-                reopen_at(&open, &keys, depth, Some(key.clone()), cx);
+                reopen_at(&open, &keys, depth, Some(key.clone()), window, cx);
             }
             note_hover(&keys, &parents, enabled.then_some(index), *hovered, cx);
         },
@@ -2383,6 +2423,36 @@ mod key_tests {
         );
         let plain = MenuItem::new("plain", "Plain");
         assert_eq!(shown_item(&plain, true).key.as_ref(), "plain");
+    }
+
+    #[test]
+    fn alt_enter_never_runs_an_alternate_that_is_disabled_or_does_nothing() {
+        let primary = || MenuItem::new("copy", "Copy Link").msg(Msg::Menu(None));
+        let disabled = primary().alternate(
+            MenuItem::new("copyMd", "Copy Link as Markdown")
+                .msg(Msg::Menu(None))
+                .enabled(false),
+        );
+        assert!(
+            keyboard_pick(&disabled, true).is_none(),
+            "a disabled alternate keeps the menu open"
+        );
+        let empty = primary().alternate(MenuItem::new("copyMd", "Copy Link as Markdown"));
+        assert!(
+            keyboard_pick(&empty, true).is_none(),
+            "an alternate with nothing to run keeps the menu open"
+        );
+        assert_eq!(
+            keyboard_pick(&disabled, false).map(|item| item.key.as_ref()),
+            Some("copy"),
+            "without Alt the primary still runs"
+        );
+        let live = primary()
+            .alternate(MenuItem::new("copyMd", "Copy Link as Markdown").msg(Msg::Menu(None)));
+        assert_eq!(
+            keyboard_pick(&live, true).map(|item| item.key.as_ref()),
+            Some("copyMd")
+        );
     }
 
     #[test]

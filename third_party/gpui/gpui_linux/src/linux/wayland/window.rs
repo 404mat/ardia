@@ -1979,7 +1979,7 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn titlebar_double_click(&self, is_resizable: bool, _is_minimizable: bool) {
-        if is_resizable {
+        if double_click_zooms(is_resizable, self.is_fullscreen()) {
             self.zoom();
         }
     }
@@ -2410,6 +2410,22 @@ fn add_rounded_rect(
             area.size.width,
             height,
         );
+    }
+}
+
+fn double_click_zooms(is_resizable: bool, is_fullscreen: bool) -> bool {
+    is_resizable && !is_fullscreen
+}
+
+#[cfg(test)]
+mod double_click_tests {
+    use super::double_click_zooms;
+
+    #[test]
+    fn a_titlebar_double_click_never_zooms_a_full_screen_window() {
+        assert!(double_click_zooms(true, false));
+        assert!(!double_click_zooms(true, true));
+        assert!(!double_click_zooms(false, false));
     }
 }
 
