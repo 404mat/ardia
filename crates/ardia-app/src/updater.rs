@@ -15,6 +15,7 @@ pub const SPARKLE_INTERVAL_DEFAULTS_KEY: &str = "SUScheduledCheckInterval";
 pub const TEST_PENDING_UPDATE_ENV: &str = "ARDIA_TEST_PENDING_UPDATE";
 pub const SHOWN_DEFAULTS_KEY: &str = "ACUpdateButtonShownVersion";
 pub const FIRST_TICK_AFTER: Duration = Duration::from_secs(10);
+pub const SPARKLE_START_DELAY: Duration = Duration::from_secs(3);
 pub const BUSY_RETRY_AFTER: Duration = Duration::from_secs(60);
 pub const NOT_SET_UP_TITLE: &str = "Updates aren't set up for this build";
 pub const SWITCH_RETRY_EVERY: Duration = Duration::from_secs(1);
@@ -272,6 +273,7 @@ thread_local! {
     static PENDING: RefCell<Option<PendingUpdate>> = const { RefCell::new(None) };
     static ON_PENDING: RefCell<Option<PendingListener>> = const { RefCell::new(None) };
     static TICK_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static START_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static STAGED: RefCell<Option<Staged>> = const { RefCell::new(None) };
     static STAGED_ACTION: RefCell<Option<(String, StagedAction)>> = const { RefCell::new(None) };
     static DROPPED_FOR: RefCell<Option<(String, String, i64)>> = const { RefCell::new(None) };
@@ -995,6 +997,47 @@ fn answer_soon() {
     }
 }
 
+fn apply_test_pending_update(isolated: bool) {
+    if crate::cli::test_hooks_allowed(isolated)
+        && let Some(version) = std::env::var(TEST_PENDING_UPDATE_ENV)
+            .ok()
+            .filter(|version| !version.is_empty())
+    {
+        set_pending(Some(PendingUpdate {
+            version: display_version(&version),
+            downloaded: true,
+        }));
+    }
+}
+
+fn bump_start_generation() -> u64 {
+    START_GENERATION.with(|current| {
+        let next = current.get().wrapping_add(1);
+        current.set(next);
+        next
+    })
+}
+
+fn schedule_deferred_start(isolated: bool, background: bool) -> Option<u64> {
+    if retries_stopped() || updater_running() {
+        return None;
+    }
+    let generation = bump_start_generation();
+    platform::later(SPARKLE_START_DELAY, move || {
+        deferred_start_if(generation, isolated, background, retries_stopped());
+    });
+    Some(generation)
+}
+
+fn deferred_start_if(generation: u64, isolated: bool, background: bool, stopped: bool) -> bool {
+    if stopped || START_GENERATION.with(|current| current.get()) != generation || updater_running()
+    {
+        return false;
+    }
+    with(isolated, background, |_| ());
+    true
+}
+
 pub(crate) fn start_for(coordinator: &std::sync::Arc<crate::coordinator::AppCoordinator>) {
     let told = std::sync::Arc::downgrade(coordinator);
     on_pending_change(move || {
@@ -1007,7 +1050,8 @@ pub(crate) fn start_for(coordinator: &std::sync::Arc<crate::coordinator::AppCoor
     let scratch = coordinator.config.scratch;
     let background = coordinator.config.background;
     coordinator.after_first_windows(move |_| {
-        with(scratch, background, |_| ());
+        apply_test_pending_update(scratch);
+        schedule_deferred_start(scratch, background);
     });
 }
 
@@ -1093,7 +1137,10 @@ pub fn scheduled_tick(generation: u64) {
 pub fn with<T>(isolated: bool, background: bool, run: impl FnOnce(&mut Updater) -> T) -> T {
     UPDATER.with(|cell| {
         let mut cell = cell.borrow_mut();
-        let updater = cell.get_or_insert_with(|| Updater::new(isolated, background));
+        let updater = cell.get_or_insert_with(|| {
+            bump_start_generation();
+            Updater::new(isolated, background)
+        });
         updater.settle_noted();
         CHANNEL.with(|current| current.set(updater.channel()));
         let result = run(updater);
@@ -1165,16 +1212,7 @@ impl Updater {
                 update_cadence::SPARKLE_FALLBACK_EVERY,
             );
         }
-        if crate::cli::test_hooks_allowed(isolated)
-            && let Some(version) = std::env::var(TEST_PENDING_UPDATE_ENV)
-                .ok()
-                .filter(|version| !version.is_empty())
-        {
-            set_pending(Some(PendingUpdate {
-                version: display_version(&version),
-                downloaded: true,
-            }));
-        }
+        apply_test_pending_update(isolated);
         if updater.configured_by_bundle() {
             updater.sparkle = platform::Sparkle::start();
             if let Some(feed) = updater
@@ -2764,6 +2802,46 @@ mod tests {
         std::fs::remove_dir_all(caches.path().join("abc")).unwrap();
         recheck_skip_probe_for_test();
         assert!(!rejected_update_outstanding());
+        reset();
+    }
+
+    #[test]
+    fn deferred_start_waits_for_its_turn_respects_stop_and_yields_to_eager_user_action() {
+        reset();
+        UPDATER.with(|slot| *slot.borrow_mut() = None);
+        let first_gen = schedule_deferred_start(true, true).expect("deferred start scheduled");
+        assert!(
+            UPDATER.with(|slot| slot.borrow().is_none()),
+            "scheduling deferred start does not eagerly initialize Sparkle on the first frame"
+        );
+        assert!(
+            !deferred_start_if(first_gen, true, true, true),
+            "quitting before the deferred timer cancels startup"
+        );
+        assert!(UPDATER.with(|slot| slot.borrow().is_none()));
+        let second_gen = schedule_deferred_start(true, true).expect("rescheduled");
+        assert!(
+            !deferred_start_if(first_gen, true, true, false),
+            "stale deferred-start generation is ignored"
+        );
+        assert!(UPDATER.with(|slot| slot.borrow().is_none()));
+        assert!(deferred_start_if(second_gen, true, true, false));
+        assert!(UPDATER.with(|slot| slot.borrow().is_some()));
+        assert!(
+            !deferred_start_if(second_gen, true, true, false),
+            "already-started updater is never initialized twice"
+        );
+        assert_eq!(schedule_deferred_start(true, true), None);
+
+        UPDATER.with(|slot| *slot.borrow_mut() = None);
+        let eager_gen = schedule_deferred_start(true, true).expect("scheduled");
+        let _state = with(true, true, |updater| updater.state());
+        assert!(UPDATER.with(|slot| slot.borrow().is_some()));
+        assert!(
+            !deferred_start_if(eager_gen, true, true, false),
+            "user opening Settings or clicking Check for Updates starts immediately and supersedes the timer"
+        );
+        UPDATER.with(|slot| *slot.borrow_mut() = None);
         reset();
     }
 }

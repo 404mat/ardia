@@ -183,18 +183,64 @@ pub fn load_state(
     options: LoadOptions,
     now: Millis,
 ) -> (BrowserState, LoadReport, SessionFiles) {
-    let loaded = session::load(dir, options, now, |data| BrowserState::hydrate(data, now));
+    let (loaded, (downloads, refused), air_traffic, typed_redirects, bookmarks) =
+        std::thread::scope(|scope| {
+            let downloads = std::thread::Builder::new()
+                .name("ardia-load-downloads".into())
+                .spawn_scoped(scope, || documents::load_downloads(dir))
+                .ok();
+            let air_traffic = std::thread::Builder::new()
+                .name("ardia-load-air-traffic".into())
+                .spawn_scoped(scope, || documents::load_air_traffic(dir))
+                .ok();
+            let typed_redirects = std::thread::Builder::new()
+                .name("ardia-load-redirects".into())
+                .spawn_scoped(scope, || documents::load_typed_redirects(dir))
+                .ok();
+            let bookmarks = std::thread::Builder::new()
+                .name("ardia-load-bookmarks".into())
+                .spawn_scoped(scope, || {
+                    documents::load_bookmarks(dir, now)
+                        .into_iter()
+                        .map(|(k, t)| (k, Arc::new(t)))
+                        .collect()
+                })
+                .ok();
+            let loaded = session::load(dir, options, now, |data| BrowserState::hydrate(data, now));
+            let downloads = match downloads {
+                Some(handle) => handle
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                None => documents::load_downloads(dir),
+            };
+            let air_traffic = match air_traffic {
+                Some(handle) => handle
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                None => documents::load_air_traffic(dir),
+            };
+            let typed_redirects = match typed_redirects {
+                Some(handle) => handle
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                None => documents::load_typed_redirects(dir),
+            };
+            let bookmarks = match bookmarks {
+                Some(handle) => handle
+                    .join()
+                    .unwrap_or_else(|e| std::panic::resume_unwind(e)),
+                None => documents::load_bookmarks(dir, now)
+                    .into_iter()
+                    .map(|(k, t)| (k, Arc::new(t)))
+                    .collect(),
+            };
+            (loaded, downloads, air_traffic, typed_redirects, bookmarks)
+        });
     let mut state = loaded.value;
-    let (downloads, refused) = documents::load_downloads(dir);
     state.downloads = Arc::new(downloads);
-    state.air_traffic = Arc::new(documents::load_air_traffic(dir));
-    state.typed_redirects = Arc::new(documents::load_typed_redirects(dir));
-    state.bookmarks = Arc::new(
-        documents::load_bookmarks(dir, now)
-            .into_iter()
-            .map(|(k, t)| (k, Arc::new(t)))
-            .collect(),
-    );
+    state.air_traffic = Arc::new(air_traffic);
+    state.typed_redirects = Arc::new(typed_redirects);
+    state.bookmarks = Arc::new(bookmarks);
     let mut files = loaded.files;
     files.downloads_aside = refused;
     (state, loaded.report, files)
@@ -1258,5 +1304,128 @@ mod fence_tests {
             before,
             "session.json is never overwritten when the pin backup fails even though session.json is writable"
         );
+    }
+
+    #[test]
+    fn parallel_load_state_matches_sequential_loads_and_preserves_refusals() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        let now = 1_795_000_000_000;
+        let ids = IdGen::with_launch("pl");
+        let state = BrowserState::from_session(
+            crate::persistence::session::SessionData::fresh(LoadOptions::default()),
+            now,
+        );
+        let (state, _) = state
+            .reduce(
+                Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: Some("https://parallel.example/".into()),
+                    frame: None,
+                },
+                now,
+                &ids,
+            )
+            .unwrap();
+        let mut files = SessionFiles::new(data.clone(), SESSION.to_owned());
+        files.write_session(&state.session_json(), now).unwrap();
+
+        data.write_atomic(
+            documents::DOWNLOADS,
+            serde_json::to_vec(&serde_json::json!({
+                "version": documents::DOWNLOADS_VERSION,
+                "downloads": [
+                    {
+                        "id": "d1",
+                        "url": "https://dl.example/ok.bin",
+                        "filename": "ok.bin",
+                        "path": "/tmp/ok.bin",
+                        "state": "finished",
+                        "received": 128,
+                        "total": 128
+                    },
+                    { "id": "", "url": 42 }
+                ]
+            }))
+            .unwrap()
+            .as_slice(),
+        )
+        .unwrap();
+        data.write_atomic(
+            crate::air_traffic::DOCUMENT,
+            serde_json::to_vec(&serde_json::json!({
+                "version": crate::air_traffic::VERSION,
+                "rules": [
+                    {
+                        "id": "r1",
+                        "match": { "host": "work.example" },
+                        "target": { "profileId": "default" }
+                    }
+                ]
+            }))
+            .unwrap()
+            .as_slice(),
+        )
+        .unwrap();
+        data.write_atomic(
+            crate::omnibox::typed_redirects::DOCUMENT,
+            serde_json::to_vec(&serde_json::json!({
+                "version": crate::omnibox::typed_redirects::VERSION,
+                "entries": [
+                    {
+                        "typed": "gh",
+                        "url": "https://github.com/",
+                        "count": 3,
+                        "lastUsedAt": now
+                    }
+                ]
+            }))
+            .unwrap()
+            .as_slice(),
+        )
+        .unwrap();
+        data.write_atomic(
+            documents::BOOKMARKS_CACHE,
+            serde_json::to_vec(&serde_json::json!({
+                "version": documents::BOOKMARKS_CACHE_VERSION,
+                "trees": {
+                    "default": [
+                        {
+                            "id": "bm-1",
+                            "parentId": "root",
+                            "title": "Docs",
+                            "url": "https://docs.example/",
+                            "order": 0
+                        }
+                    ]
+                }
+            }))
+            .unwrap()
+            .as_slice(),
+        )
+        .unwrap();
+
+        let (loaded, report, loaded_files) = load_state(&data, LoadOptions::default(), now);
+        let seq = session::load(&data, LoadOptions::default(), now, |d| {
+            BrowserState::hydrate(d, now)
+        });
+        let (seq_downloads, seq_refused) = documents::load_downloads(&data);
+        let seq_air_traffic = documents::load_air_traffic(&data);
+        let seq_redirects = documents::load_typed_redirects(&data);
+        let seq_bookmarks: indexmap::IndexMap<_, _> = documents::load_bookmarks(&data, now)
+            .into_iter()
+            .map(|(k, t)| (k, Arc::new(t)))
+            .collect();
+
+        assert_eq!(report, seq.report);
+        assert_eq!(loaded.windows, seq.value.windows);
+        assert_eq!(loaded.tabs, seq.value.tabs);
+        assert_eq!(*loaded.downloads, seq_downloads);
+        assert_eq!(*loaded.air_traffic, seq_air_traffic);
+        assert_eq!(*loaded.typed_redirects, seq_redirects);
+        assert_eq!(*loaded.bookmarks, seq_bookmarks);
+        assert!(seq_refused);
+        assert_eq!(loaded_files.downloads_aside, seq_refused);
     }
 }
