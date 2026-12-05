@@ -135,11 +135,12 @@ fn extension(mime: &str) -> &'static str {
 }
 
 pub fn image_name(source: Option<&str>, mime: &str) -> String {
-    named_after(source, "Image", extension(mime))
+    let stem = file_stem(source).unwrap_or_else(|| "Image".to_owned());
+    format!("{stem}.{}", extension(mime))
 }
 
-pub fn named_after(source: Option<&str>, fallback: &str, extension: &str) -> String {
-    let stem = source
+pub fn file_stem(source: Option<&str>) -> Option<String> {
+    source
         .and_then(|source| url::Url::parse(source).ok())
         .and_then(|url| {
             url.path_segments()
@@ -167,12 +168,11 @@ pub fn named_after(source: Option<&str>, fallback: &str, extension: &str) -> Str
                 .collect::<String>()
         })
         .filter(|stem| !stem.is_empty())
-        .unwrap_or_else(|| fallback.to_owned());
-    format!("{stem}.{extension}")
 }
 
 fn percent_decoded(text: &str) -> String {
-    url::form_urlencoded::parse(format!("x={}", text.replace('+', "%2B")).as_bytes())
+    let escaped = text.replace('+', "%2B").replace('&', "%26");
+    url::form_urlencoded::parse(format!("x={escaped}").as_bytes())
         .next()
         .map(|(_, value)| value.into_owned())
         .unwrap_or_else(|| text.to_owned())
@@ -740,6 +740,10 @@ mod tests {
                 "image/png"
             ),
             "My Cat.final.png"
+        );
+        assert_eq!(
+            image_name(Some("https://cdn.example/Rock%20&%20Roll.png"), "image/png"),
+            "Rock & Roll.png"
         );
         for hostile in [
             "https://cdn.example/..%2F..%2Fetc",

@@ -1,7 +1,6 @@
 use super::page_text::safe_download_name;
 
 pub const WEB_ARCHIVE_EXTENSION: &str = "webarchive";
-pub const VIDEO_FRAME_NAME: &str = "Video Frame";
 pub const SAVING_SUFFIX: &str = ".ardia-saving";
 const MAX_NAME_BYTES: usize = 255;
 
@@ -41,10 +40,6 @@ pub fn page_file_name(title: &str, url: &str) -> String {
         "{}.{WEB_ARCHIVE_EXTENSION}",
         &stem[..budget.min(stem.len())]
     )
-}
-
-pub fn video_frame_name(media: Option<&str>) -> String {
-    crate::context_menu_share::named_after(media, VIDEO_FRAME_NAME, "png")
 }
 
 #[cfg(target_os = "macos")]

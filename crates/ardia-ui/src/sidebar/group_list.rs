@@ -1,7 +1,7 @@
 pub(crate) mod folder_art;
 pub(crate) mod glyphs;
 pub(crate) mod motion;
-mod panel;
+pub(crate) mod panel;
 
 use std::sync::Arc;
 
@@ -306,12 +306,15 @@ fn hover_slot(c: &Chrome, group: &TabGroup, renaming: bool) -> AnyElement {
                 CloseControl::Unload => (
                     Icon::Minus,
                     "Unload Tabs",
-                    Msg::Store(Action::SleepTabs {
-                        tabs: open_members(c, group),
-                    }),
+                    Msg::Stores(ardia_state::group_unload::unload_group(
+                        c.state,
+                        &group.id,
+                        ardia_state::group_unload::Minus::ShownWhenFolded,
+                    )),
                 ),
             };
             IconButton::new(row_id("group-close", group.id.as_str()), glyph, c.p)
+                .selector("group-close")
                 .glyph(10.)
                 .square(HOVER_SLOT, 6.)
                 .color(c.p.icon)
@@ -387,14 +390,18 @@ impl RenderOnce for WiggleTitle {
             if let Some(left) = minutes_left
                 && marks.due(&self.group, left)
             {
-                started.insert(self.group.clone(), std::time::Instant::now());
+                started.insert(self.group.clone(), crate::sidebar::motion_clock::now());
             }
             started.get(&self.group).copied()
         });
         let value = started
-            .and_then(|at| wiggle_value(at.elapsed().as_secs_f32() * 1000.0))
+            .and_then(|at| {
+                wiggle_value(crate::sidebar::motion_clock::since(at).as_secs_f32() * 1000.0)
+            })
             .unwrap_or(0.0);
-        if value != 0.0 || started.is_some_and(|at| at.elapsed().as_millis() < 600) {
+        if value != 0.0
+            || started.is_some_and(|at| crate::sidebar::motion_clock::since(at).as_millis() < 600)
+        {
             window.request_animation_frame();
         }
         div()

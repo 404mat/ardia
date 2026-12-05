@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use crate::primitives::a11y::{Accessible, Role};
+use crate::primitives::cover_probe::CoverProbe;
 use crate::scale::px;
 use ardia_state::BookmarkId;
 use ardia_state::bookmarks::{BookmarkNode, BookmarkTree};
@@ -710,6 +711,28 @@ pub fn render_panels(
         let link_dropper = ctx.clone();
         let link_tracked = panel.clone();
         let link_ids = ids.clone();
+        let probe = CoverProbe::default();
+        let link_probe = probe.clone();
+        let marker = probe.marker();
+        if !*fading && (line_slot.is_some() || into.as_ref().is_some_and(|id| ids.contains(id))) {
+            let watcher = ctx.clone();
+            let watched_probe = probe.clone();
+            let watched_spot = spot.clone();
+            let level = panel.level + 1;
+            window.on_next_frame(move |window, cx| {
+                if watcher.ui.read(cx).spot != watched_spot {
+                    return;
+                }
+                let dragging = cx.has_active_drag();
+                if !dragging || !watched_probe.uncovered_at(window.mouse_position(), window) {
+                    if dragging {
+                        ardia_telemetry::counts::count("bookmark_menu_covered_drop_markers");
+                    }
+                    let dragged = watcher.ui.read(cx).dragging.clone();
+                    super::set_spot(&watcher, None, dragged, level, cx);
+                }
+            });
+        }
         let menu_key = format!("menu:{}", panel.level);
         let selector = format!("bookmark-folder-menu:{}", panel.level);
         let tail_line = line_slot.is_some() && line_row.is_none() && !ids.is_empty();
@@ -743,8 +766,9 @@ pub fn render_panels(
                                 cx.notify();
                             });
                         })
-                        .on_drag_move::<BarDrag>(move |event, _, cx| {
-                            let inside = event.bounds.contains(&event.event.position);
+                        .on_drag_move::<BarDrag>(move |event, window, cx| {
+                            let inside = event.bounds.contains(&event.event.position)
+                                && probe.uncovered_at(event.event.position, window);
                             let dragged = event.drag(cx).id.clone();
                             track_panel(
                                 &mover,
@@ -756,8 +780,9 @@ pub fn render_panels(
                                 cx,
                             );
                         })
-                        .on_drag_move::<gpui::ExternalItems>(move |event, _, cx| {
-                            let inside = event.bounds.contains(&event.event.position);
+                        .on_drag_move::<gpui::ExternalItems>(move |event, window, cx| {
+                            let inside = event.bounds.contains(&event.event.position)
+                                && link_probe.uncovered_at(event.event.position, window);
                             track_panel(
                                 &link_mover,
                                 &link_tracked,
@@ -801,7 +826,8 @@ pub fn render_panels(
                                     )
                                 }),
                         )
-                        .children(footer),
+                        .children(footer)
+                        .child(marker),
                     ),
             )
             .with_priority(4 + panel.level)
