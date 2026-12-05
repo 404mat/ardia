@@ -638,7 +638,13 @@ fn label_spoof_reason(label: &str, tld: &str) -> Option<SpoofReason> {
     None
 }
 
+const MAX_LABEL_BYTES: usize = 63;
+const MAX_HOST_BYTES: usize = 253;
+
 fn decode_label(label: &str) -> Option<String> {
+    if label.len() > MAX_LABEL_BYTES {
+        return None;
+    }
     if !label
         .get(..4)
         .is_some_and(|head| head.eq_ignore_ascii_case("xn--"))
@@ -803,6 +809,9 @@ fn tld_of<'a>(labels: &[&'a str]) -> &'a str {
 }
 
 pub fn display_host(host: &str) -> String {
+    if host.len() > MAX_HOST_BYTES + 1 {
+        return host.to_owned();
+    }
     let lower = host.to_lowercase();
     if !lower.split('.').any(|label| {
         label
@@ -984,6 +993,20 @@ mod tests {
             host_spoof_reason(&ascii("օս.com")),
             Some(SpoofReason::WholeScriptConfusable)
         );
+    }
+
+    #[test]
+    fn hosts_and_labels_past_the_dns_limits_are_never_decoded() {
+        let huge_label = format!("xn--{}-{}.com", "a".repeat(100_000), "b".repeat(100_000));
+        assert_eq!(display_host(&huge_label), huge_label);
+        assert_eq!(host_spoof_reason(&huge_label), Some(SpoofReason::Invalid));
+        let long_label = format!("{}.de", ascii(&format!("{}ü", "m".repeat(60))));
+        assert!(long_label.split('.').next().unwrap().len() > MAX_LABEL_BYTES);
+        assert_eq!(display_host(&long_label), long_label);
+        let many = format!("{}xn--mnchen-3ya.de", "a.".repeat(130));
+        assert!(many.len() > MAX_HOST_BYTES + 1);
+        assert_eq!(display_host(&many), many);
+        assert_eq!(shown("münchen.de"), "münchen.de");
     }
 
     #[test]
