@@ -610,3 +610,92 @@ fn clicking_calc_and_command_rows_in_little_ardias_dropdown_uses_panel_outcomes(
         "clicking a command row does not navigate"
     );
 }
+
+#[gpui::test]
+fn little_ardia_toast_reflow_slides_upper_toast_down_on_stepped_clock(cx: &mut TestAppContext) {
+    let _clock = SteppedClock::start();
+    crate::sidebar::motion_clock::advance(std::time::Duration::from_secs(2));
+    let host = MockUiHost::fresh();
+    let (handle, _) = little_ardia(cx, &host, false);
+    let window = handle
+        .read_with(cx, |view, _| view.window_id().clone())
+        .expect("open");
+    let now_ms = crate::sidebar::motion_clock::now_ms();
+    let first = crate::popovers::toast::toast(
+        "First toast",
+        ardia_state::windows::ToastKind::Info,
+        None,
+        now_ms,
+    );
+    let second = crate::popovers::toast::toast(
+        "Second toast",
+        ardia_state::windows::ToastKind::Info,
+        None,
+        now_ms,
+    );
+    let second_id = second.id;
+    host.dispatch(Action::PushToast {
+        window: window.clone(),
+        toast: first,
+    });
+    host.dispatch(Action::PushToast {
+        window: window.clone(),
+        toast: second,
+    });
+    let mut visual = gpui::VisualTestContext::from_window(handle.into(), cx);
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    let upper_before = visual
+        .debug_bounds("toast-slot:0")
+        .expect("upper toast slot")
+        .origin
+        .y;
+    let lower_before = visual
+        .debug_bounds("toast-slot:1")
+        .expect("lower toast slot")
+        .origin
+        .y;
+    assert!(
+        upper_before < lower_before,
+        "first toast sits above second toast"
+    );
+    host.dispatch(Action::DismissToast {
+        window,
+        id: second_id,
+    });
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    let start_y = visual
+        .debug_bounds("toast-slot:0")
+        .expect("surviving toast slot at slide start")
+        .origin
+        .y;
+    assert!(
+        (start_y - upper_before).abs() < gpui::px(0.5),
+        "surviving upper toast should start at its old position ({upper_before:?}), not jump to {start_y:?}"
+    );
+    crate::sidebar::motion_clock::advance(std::time::Duration::from_millis(100));
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    let mid_y = visual
+        .debug_bounds("toast-slot:0")
+        .expect("surviving toast slot mid-slide")
+        .origin
+        .y;
+    assert!(
+        mid_y > upper_before && mid_y < lower_before,
+        "surviving upper toast should slide down toward bottom ({upper_before:?} < {mid_y:?} < {lower_before:?})"
+    );
+    crate::sidebar::motion_clock::advance(std::time::Duration::from_millis(250));
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    let settled_y = visual
+        .debug_bounds("toast-slot:0")
+        .expect("surviving toast slot settled")
+        .origin
+        .y;
+    assert!(
+        (settled_y - lower_before).abs() < gpui::px(0.5),
+        "surviving upper toast should settle at bottom slot ({lower_before:?}), got {settled_y:?}"
+    );
+}

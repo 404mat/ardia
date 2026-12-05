@@ -971,8 +971,16 @@ impl Shift {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum StackAnchor {
+    #[default]
+    Top,
+    Bottom,
+}
+
 #[derive(Debug, Default)]
 pub struct ToastStack {
+    anchor: StackAnchor,
     shown: Vec<u64>,
     shifts: HashMap<u64, Shift>,
     clocks: HashMap<u64, MotionClock>,
@@ -997,6 +1005,13 @@ struct MotionClock {
 pub const MAX_FRAME_STEP_MS: i64 = 34;
 
 impl ToastStack {
+    pub fn bottom() -> Self {
+        Self {
+            anchor: StackAnchor::Bottom,
+            ..Self::default()
+        }
+    }
+
     pub fn note_painted(&mut self, shown: &[&Toast], now_ms: i64, still: bool) -> Vec<u64> {
         self.frame_ms = now_ms;
         self.clocks.retain(|id, clock| {
@@ -1140,32 +1155,50 @@ impl ToastStack {
         height: impl Fn(u64) -> Option<f32>,
     ) -> bool {
         if ids != self.shown.as_slice() {
-            let mut lift = 0.0;
             let mut lifts = Vec::new();
-            for id in &self.shown {
-                if ids.contains(id) {
-                    if lift > 0.0 {
-                        lifts.push((*id, lift));
+            match self.anchor {
+                StackAnchor::Top => {
+                    let mut lift = 0.0;
+                    for id in &self.shown {
+                        if ids.contains(id) {
+                            if lift > 0.0 {
+                                lifts.push((*id, lift));
+                            }
+                        } else {
+                            lift += height(*id).map_or(0.0, |h| h + toast_layout::STACK_GAP);
+                        }
                     }
-                } else {
-                    lift += height(*id).map_or(0.0, |h| h + toast_layout::STACK_GAP);
+                }
+                StackAnchor::Bottom => {
+                    let mut drop = 0.0;
+                    for id in self.shown.iter().rev() {
+                        if ids.contains(id) {
+                            if drop > 0.0 {
+                                lifts.push((*id, -drop));
+                            }
+                        } else {
+                            drop += height(*id).map_or(0.0, |h| h + toast_layout::STACK_GAP);
+                        }
+                    }
                 }
             }
             if !still {
-                for (id, lift) in lifts {
-                    let from = self.offset(id, now) + lift;
+                for (id, delta) in lifts {
+                    let from = self.offset(id, now) + delta;
                     self.shifts.insert(id, Shift { from, at: now });
                 }
-                let sliding = ids
-                    .iter()
-                    .rev()
-                    .find(|id| self.shown.contains(id))
-                    .and_then(|id| self.shifts.get(id))
-                    .filter(|shift| shift.running(now))
-                    .copied();
-                if let Some(shift) = sliding {
-                    for id in ids.iter().filter(|id| !self.shown.contains(id)) {
-                        self.shifts.insert(*id, shift);
+                if self.anchor == StackAnchor::Top {
+                    let sliding = ids
+                        .iter()
+                        .rev()
+                        .find(|id| self.shown.contains(id))
+                        .and_then(|id| self.shifts.get(id))
+                        .filter(|shift| shift.running(now))
+                        .copied();
+                    if let Some(shift) = sliding {
+                        for id in ids.iter().filter(|id| !self.shown.contains(id)) {
+                            self.shifts.insert(*id, shift);
+                        }
                     }
                 }
             }
@@ -1648,6 +1681,50 @@ mod tests {
         stack.sync_with(&[1, 2], true, start, |_| Some(32.0));
         assert!(!stack.sync_with(&[2], true, start, |_| Some(32.0)));
         assert_eq!(stack.offset(2, start), 0.0);
+    }
+
+    #[test]
+    fn a_bottom_anchored_toast_that_leaves_lets_the_ones_above_slide_down() {
+        let start = Instant::now();
+        let mut stack = ToastStack::bottom();
+        let height = |_| Some(32.0);
+        let slot = 32.0 + toast_layout::STACK_GAP;
+        assert!(!stack.sync_with(&[1, 2, 3], false, start, height));
+        assert!(stack.sync_with(&[1, 3], false, start, height));
+        assert_eq!(stack.offset(3, start), 0.0, "the one below stays put");
+        assert_eq!(stack.offset(1, start), -slot, "the one above slides down");
+        let mid = start + STACK_SLIDE / 2;
+        assert!(stack.offset(1, mid) < 0.0 && stack.offset(1, mid) > -slot);
+        let settled = start + STACK_SLIDE;
+        assert!(!stack.sync_with(&[1, 3], false, settled, height));
+        assert_eq!(stack.offset(1, settled), 0.0);
+
+        let mut bottom_removed = ToastStack::bottom();
+        bottom_removed.sync_with(&[1, 2, 3], false, start, height);
+        assert!(bottom_removed.sync_with(&[1, 2], false, start, height));
+        assert_eq!(bottom_removed.offset(1, start), -slot);
+        assert_eq!(bottom_removed.offset(2, start), -slot);
+
+        let mut top_removed = ToastStack::bottom();
+        top_removed.sync_with(&[1, 2, 3], false, start, height);
+        assert!(!top_removed.sync_with(&[2, 3], false, start, height));
+        assert_eq!(top_removed.offset(2, start), 0.0);
+        assert_eq!(top_removed.offset(3, start), 0.0);
+
+        let mut newcomer = ToastStack::bottom();
+        newcomer.sync_with(&[1, 2], false, start, height);
+        assert!(newcomer.sync_with(&[1], false, start, height));
+        assert!(newcomer.sync_with(&[1, 3], false, mid, height));
+        assert_eq!(
+            newcomer.offset(3, mid),
+            0.0,
+            "a newcomer at the bottom stays anchored at the bottom"
+        );
+
+        let mut reduced = ToastStack::bottom();
+        reduced.sync_with(&[1, 2], true, start, height);
+        assert!(!reduced.sync_with(&[1], true, start, height));
+        assert_eq!(reduced.offset(1, start), 0.0);
     }
 
     #[test]

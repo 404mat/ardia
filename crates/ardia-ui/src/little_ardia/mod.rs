@@ -165,7 +165,7 @@ impl LittleArdiaWindowView {
             menu: None,
             toast_timers: Default::default(),
             toast_hold: Default::default(),
-            toast_stack: crate::popovers::toast::ToastStack::default(),
+            toast_stack: crate::popovers::toast::ToastStack::bottom(),
             _store: store,
             _page_swipes: page_swipes,
             full_screen_counts: Default::default(),
@@ -1154,7 +1154,9 @@ impl LittleArdiaWindowView {
         let shown_toasts: Vec<&ardia_state::windows::Toast> =
             crate::popovers::toast::shown_toasts(&state, &browser).collect();
         let toast_ids: Vec<u64> = shown_toasts.iter().map(|toast| toast.id).collect();
-        let toasts_sliding = self.toast_stack.sync(&toast_ids, still, now);
+        let toasts_sliding =
+            self.toast_stack
+                .sync(&toast_ids, still, crate::sidebar::motion_clock::now());
         let toasts_now = crate::sidebar::motion_clock::now_ms();
         let first_painted = self
             .toast_stack
