@@ -158,7 +158,7 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
         Arc::new(store),
         onboarding,
         OwnerWrites {
-            data_dir: store_dir.to_path_buf(),
+            data_dir: config.data_dir.clone(),
             mark_onboarding,
             has_saved_session,
         },
@@ -1240,8 +1240,32 @@ mod launch_session_counts {
         config.store_dir = Some(pinned.path().to_path_buf());
         let (_, _, pinned_writes) = super::open_store(&config).expect("store by pinned folder");
         assert!(pinned_writes.has_saved_session);
-        assert_eq!(pinned_writes.data_dir, pinned.path());
+        assert_eq!(pinned_writes.data_dir, data.path());
         assert!(!data.path().join("session.json").exists());
+    }
+
+    #[test]
+    fn owner_writes_keep_the_profiles_identity_so_turning_sharing_off_reaches_the_live_client() {
+        let started = crate::telemetry::test_client::start(true);
+        let pinned = tempfile::tempdir().expect("pinned");
+        let mut config = launch_config(started.client.data_dir());
+        config.store_dir = Some(pinned.path().to_path_buf());
+        let (store, _, writes) = super::open_store(&config).expect("store");
+        assert_eq!(writes.data_dir, started.client.data_dir());
+        assert!(crate::telemetry::set_sharing(
+            &writes.data_dir,
+            false,
+            ardia_telemetry::SharingSource::Settings,
+            None,
+        ));
+        assert!(!started.client.shown().sharing);
+        assert!(!crate::telemetry::set_sharing(
+            pinned.path(),
+            true,
+            ardia_telemetry::SharingSource::Settings,
+            None,
+        ));
+        drop(store);
     }
 
     #[test]

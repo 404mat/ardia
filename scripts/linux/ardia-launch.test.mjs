@@ -240,3 +240,16 @@ test("the folder after --data-dir is taken as the engine reads it, a single-dash
   assert.ok(adopted(launch(t, ["--data-dir", "ROOT/data/ardia-gpui"], { appLibrary: true, setup: installed })));
   assert.ok(adopted(launch(t, ["--data-dir", "-scratch", "--data-dir", "ROOT/data/ardia-gpui"], { appLibrary: true, setup: installed })));
 });
+
+test("the data folder is read from the raw arguments as the engine reads them, past a padded --", (t) => {
+  const installed = (root) => {
+    earlierProfile()(root);
+    mkdirSync(join(root, "data/ardia-gpui"), { recursive: true });
+  };
+  const adopted = (lines) => lines.some((line) => line.startsWith("browser --user-data-dir=ROOT/home"));
+  assert.ok(!adopted(launch(t, [" -- ", "--data-dir=-scratch"], { appLibrary: true, setup: installed })));
+  assert.ok(!adopted(launch(t, [" -- ", "--data-dir", "-scratch"], { appLibrary: true, setup: installed })));
+  assert.ok(adopted(launch(t, ["--", "--data-dir=-scratch"], { appLibrary: true, setup: installed })));
+  assert.ok(!adopted(launch(t, [" --data-dir=ROOT/elsewhere"], { appLibrary: true, setup: installed })));
+  assert.ok(adopted(launch(t, [" --data-dir=ROOT/data/ardia-gpui"], { appLibrary: true, setup: installed })));
+});

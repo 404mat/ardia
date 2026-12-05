@@ -105,17 +105,33 @@ earlier_linux_profile() {
     [[ "$argument" == -- ]] && break
     [[ "$argument" == --user-data-dir || "$argument" == --user-data-dir=* || "$argument" == -user-data-dir || "$argument" == -user-data-dir=* ]] && return 1
     gpui_skips_launch "$argument" && return 1
+  done
+  for raw in "$@"; do
     if [[ -n "$wanted" ]]; then
       wanted=""
-      [[ -n "$raw" && "$raw" != --* ]] && named=$raw && continue
+      if [[ -n "$raw" && "$raw" != --* ]]; then
+        named=$raw
+        continue
+      fi
     fi
-    [[ "$argument" == --data-dir ]] && wanted=1
+    [[ "$raw" == -- ]] && break
     if [[ "$raw" == --data-dir=?* ]]; then
       named=${raw#--data-dir=}
-    elif [[ "$argument" == --data-dir=?* ]]; then
-      named=${argument#--data-dir=}
+    elif [[ "$raw" == --data-dir ]]; then
+      wanted=1
     fi
   done
+  if [[ -z "$named" ]]; then
+    for raw in "$@"; do
+      argument=$(ascii_trimmed "$raw")
+      [[ "$argument" == -- ]] && break
+      if [[ "$argument" == --data-dir=?* ]]; then
+        named=${argument#--data-dir=}
+      elif [[ "$argument" == -data-dir=?* ]]; then
+        named=${argument#-data-dir=}
+      fi
+    done
+  fi
   if [[ -n "$named" ]]; then
     same_folder "$named" "$app_data_home/ardia-gpui" || return 1
   elif [[ -n "${ARDIA_DATA_DIR:-}" ]]; then

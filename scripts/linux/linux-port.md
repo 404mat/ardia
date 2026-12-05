@@ -64,6 +64,12 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     rather than open a half-imported store. The journal records each file's SHA-256 and must list the session and
     at most 512 files; rollback does every lookup first, keeps the journal on any error but a missing file, removes
     only files whose content matches their digest, and never restores a set-aside file over one it didn't put there.
+    Every move in or out is a no-replace rename (`renameat2` with `RENAME_NOREPLACE`), so nothing is ever renamed
+    over a name another process filled meanwhile. Replay first finishes a rollback a crash cut short: a set-aside file
+    or a held `*.rolled-back` file that is the same file (device and inode) as the live name loses its extra name,
+    and a held file whose content matches its digest is dropped. The staging folder is emptied through the
+    descriptor opened for it, of the journal's own target names and the stamped session only, and removed only if
+    nothing else is in it and it is still the folder that was opened.
     A marker that isn't yet synced to disk, or a journal that can't be cleared, stops the start; the next start
     finishes the import.
   - Counts: `linux_webui_imports`, `linux_webui_import_failures`, `linux_webui_import_recoveries`.
