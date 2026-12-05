@@ -265,7 +265,7 @@ const linkedNode = { __typename: "CheckRun", databaseId: 4, name: "linked-issue"
 const failedNode = { __typename: "CheckRun", databaseId: 40, name: "late", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { databaseId: 41, app: { slug: "github-actions" }, workflowRun: { databaseId: 400, event: "pull_request", workflow: { name: "Mac" } } } };
 const gateNode = (status, conclusion, title, id = 9) => ({ __typename: "CheckRun", databaseId: id, name: gate.GATE, status, conclusion, title, checkSuite: { databaseId: 90, app: { slug: "github-actions" }, workflowRun: null } });
 
-function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(number), labels = [], defaultLabels = ["vouch:trusted", "land"], contexts = [conventionsNode, greptileNode], hasNextPage = false, oid, updatedAt = new Date().toISOString(), suites = [], autoMerge = false, base = "main", repoName = "o/r", body = "Closes #12", closing = [12], closingTotal, author = { __typename: "User", login: "someone" }, files = ["crates/ardia-state/src/lib.rs"], moreFiles = false, fileCursor = "f1" } = {}) {
+function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(number), baseOid = sha(9), labels = [], defaultLabels = ["vouch:trusted", "land"], contexts = [conventionsNode, greptileNode], hasNextPage = false, oid, updatedAt = new Date().toISOString(), suites = [], autoMerge = false, base = "main", repoName = "o/r", body = "Closes #12", closing = [12], closingTotal, author = { __typename: "User", login: "someone" }, files = ["crates/ardia-state/src/lib.rs"], fileTotal, moreFiles = false, fileCursor = "f1" } = {}) {
   const allLabels = [...defaultLabels, ...labels];
   return {
     number,
@@ -274,11 +274,12 @@ function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(num
     isDraft,
     headRefOid: head,
     baseRefName: base,
+    baseRefOid: baseOid,
     body,
     author,
     baseRepository: { nameWithOwner: repoName, defaultBranchRef: { name: "main" } },
     closingIssuesReferences: { totalCount: closingTotal === undefined ? closing.length : closingTotal, nodes: closing.map((issue) => (typeof issue === "number" ? { number: issue, repository: { nameWithOwner: repoName } } : issue)) },
-    files: { totalCount: files.length + (moreFiles ? 1 : 0), pageInfo: { hasNextPage: moreFiles, endCursor: moreFiles ? fileCursor : null }, nodes: files.map((file) => ({ path: file })) },
+    files: { totalCount: fileTotal === undefined ? files.length + (moreFiles ? 1 : 0) : fileTotal, pageInfo: { hasNextPage: moreFiles, endCursor: moreFiles ? fileCursor : null }, nodes: files.map((file) => ({ path: file })) },
     autoMergeRequest: autoMerge ? { enabledAt: updatedAt } : null,
     labels: { totalCount: allLabels.length, nodes: allLabels.map((name) => ({ name })) },
     commits: { nodes: [{ commit: { oid: oid || head, checkSuites: { totalCount: suites.length, nodes: suites }, statusCheckRollup: { contexts: { pageInfo: { hasNextPage, endCursor: "c" }, nodes: contexts } } } }] },
@@ -308,13 +309,14 @@ function fakeGithub({ pulls = {}, search = {}, sweepPages = [], listPages = [[]]
       if (query.includes("associatedPullRequests")) {
         return { repository: { object: { associatedPullRequests: { nodes: (search[variables.sha] || []).map((number) => ({ number, state: "OPEN", headRefOid: variables.sha })) } } } };
       }
-      if (query.includes("headRefOid files(")) {
-        const [head, paths, more, pageInfo] = (filePages[variables.number] || {})[variables.after] || [null, null, false];
+      if (query.includes("headRefOid baseRefOid files(")) {
+        const [head, paths, more, pageInfo, baseOid = sha(9), totalCount] = (filePages[variables.number] || {})[variables.after] || [null, null, false];
         if (!paths) throw new Error(`no file page after ${variables.after}`);
         const files = { nodes: paths.map((file) => ({ path: file })) };
+        if (totalCount !== undefined) files.totalCount = totalCount;
         if (pageInfo === undefined) files.pageInfo = { hasNextPage: more, endCursor: more ? `${variables.after}+` : null };
         else if (pageInfo !== null) files.pageInfo = pageInfo;
-        return { repository: { pullRequest: { headRefOid: head, files } } };
+        return { repository: { pullRequest: { headRefOid: head, baseRefOid: baseOid, files } } };
       }
       if (query.includes("pullRequest(number")) {
         if (pullError) throw pullError;
@@ -953,6 +955,8 @@ test("a UI PR with before and after screenshots passes", () => {
   ];
   for (const body of bodies) assert.equal(verdictOf(uiPull({ body })).state, "success", body);
   assert.equal(gate.visualProof(`${MEDIA}/shot(1).png ${MEDIA}/shot%281%29.png`), "single");
+  assert.equal(gate.visualProof(`${MEDIA}/shot.png#before ${MEDIA}/shot.png#after`), "single");
+  assert.equal(gate.visualProof(`${MEDIA}/shot.png?a=1 ${MEDIA}/shot.png?a=2`), "single");
 });
 
 test("a UI PR with one screenshot and no before/after fails, asking for the other side", () => {
@@ -1028,13 +1032,13 @@ test("Dependabot needs no visual proof, and an unread description or file list w
 test("a PR with proof in its description is never paged for files, and one with more than 100 files is read to the end before it's judged", async () => {
   const proven = fakeGithub({ pulls: { 1: graphNode({ body: `Closes #12\n\n${ATTACHMENT}`, files: [], moreFiles: true }) } });
   assert.equal(gate.evaluate(await gate.readPull(proven, REPO, 1)).state, "success");
-  assert.equal(proven.calls.filter((call) => call.query.includes("headRefOid files(")).length, 0);
+  assert.equal(proven.calls.filter((call) => call.query.includes("headRefOid baseRefOid files(")).length, 0);
 
   const hidden = fakeGithub({ pulls: { 1: graphNode({ files: ["scripts/a.sh"], moreFiles: true }) }, filePages: { 1: { f1: [sha(1), ["docs/a.md"], true], "f1+": [sha(1), [UI_FILE], false] } } });
   const pull = await gate.readPull(hidden, REPO, 1);
   assert.deepEqual(pull.visual, { state: "none", files: [UI_FILE], more: true });
   assert.equal(gate.evaluate(pull).state, "failure");
-  assert.deepEqual(hidden.calls.filter((call) => call.query.includes("headRefOid files(")).map((call) => call.variables.after), ["f1", "f1+"]);
+  assert.deepEqual(hidden.calls.filter((call) => call.query.includes("headRefOid baseRefOid files(")).map((call) => call.variables.after), ["f1", "f1+"]);
 
   const clean = fakeGithub({ pulls: { 1: graphNode({ files: ["scripts/a.sh"], moreFiles: true }) }, filePages: { 1: { f1: [sha(1), ["docs/a.md"], false] } } });
   assert.equal((await gate.readPull(clean, REPO, 1)).visual.state, "unneeded");
@@ -1141,7 +1145,7 @@ test("a changed-file list GitHub can't page to the end waits instead of passing 
     const pull = await gate.readPull(github, REPO, 1);
     assert.equal(pull.visual.state, "unknown", name);
     assert.equal(gate.evaluate(pull).state, "pending", name);
-    assert.ok(github.calls.filter((call) => call.query && call.query.includes("headRefOid files(")).length <= 2, name);
+    assert.ok(github.calls.filter((call) => call.query && call.query.includes("headRefOid baseRefOid files(")).length <= 2, name);
   }
 });
 
@@ -1151,7 +1155,7 @@ test("a waived or Dependabot PR never pages its changed files", async () => {
     const pull = await gate.readPull(github, REPO, 1);
     assert.ok(["waived", "exempt"].includes(pull.visual.state));
     assert.equal(gate.evaluate(pull).state, "success");
-    assert.equal(github.calls.filter((call) => call.query && call.query.includes("headRefOid files(")).length, 0);
+    assert.equal(github.calls.filter((call) => call.query && call.query.includes("headRefOid baseRefOid files(")).length, 0);
   }
   const lookup = { number: 1, head: sha(1), labels: [gate.VISUAL_PROOF_WAIVED], visual: { state: "lookup", proof: "none", after: "f1" } };
   const github = fakeGithub();
@@ -1214,21 +1218,36 @@ test("unvouched, draft, held or unqueued large PRs never page extra files, and c
     const github = fakeGithub({ pulls: { 1: graphNode({ files: ["scripts/a.sh"], moreFiles: true, ...options }) } });
     const pull = await gate.readPull(github, REPO, 1);
     assert.equal(pull.visual.state, "unknown");
-    assert.equal(github.calls.filter((call) => call.query && call.query.includes("headRefOid files(")).length, 0);
+    assert.equal(github.calls.filter((call) => call.query && call.query.includes("headRefOid baseRefOid files(")).length, 0);
   }
   const cache = {};
   const first = fakeGithub({ pulls: { 1: graphNode({ files: ["scripts/a.sh"], moreFiles: true }) }, filePages: { 1: { f1: [sha(1), [UI_FILE], false] } } });
   const pull1 = await gate.readPull(first, REPO, 1, undefined, cache);
   assert.equal(pull1.visual.state, "none");
-  assert.equal(first.calls.filter((call) => call.query && call.query.includes("headRefOid files(")).length, 1);
+  assert.equal(first.calls.filter((call) => call.query && call.query.includes("headRefOid baseRefOid files(")).length, 1);
 
   const second = fakeGithub({ pulls: { 1: graphNode({ body: `Closes #12\n\n![one](${SHOT})`, files: ["scripts/a.sh"], moreFiles: true }) } });
   const pull2 = await gate.readPull(second, REPO, 1, undefined, cache);
   assert.equal(pull2.visual.state, "single");
-  assert.equal(second.calls.filter((call) => call.query && call.query.includes("headRefOid files(")).length, 0);
+  assert.equal(second.calls.filter((call) => call.query && call.query.includes("headRefOid baseRefOid files(")).length, 0);
 
-  const moved = fakeGithub({ pulls: { 1: graphNode({ head: sha(2), files: ["scripts/a.sh"], moreFiles: true }) }, filePages: { 1: { f1: [sha(2), ["docs/a.md"], false] } } });
-  const pull3 = await gate.readPull(moved, REPO, 1, undefined, cache);
+  const baseMoved = fakeGithub({ pulls: { 1: graphNode({ baseOid: sha(8), files: ["scripts/a.sh"], moreFiles: true }) }, filePages: { 1: { f1: [sha(1), ["docs/a.md"], false, undefined, sha(8)] } } });
+  const pull3 = await gate.readPull(baseMoved, REPO, 1, undefined, cache);
   assert.equal(pull3.visual.state, "unneeded");
-  assert.equal(moved.calls.filter((call) => call.query && call.query.includes("headRefOid files(")).length, 1);
+  assert.equal(baseMoved.calls.filter((call) => call.query && call.query.includes("headRefOid baseRefOid files(")).length, 1);
+
+  const baseShiftedMidPage = fakeGithub({ pulls: { 1: graphNode({ baseOid: sha(7), files: ["scripts/a.sh"], moreFiles: true }) }, filePages: { 1: { f1: [sha(1), ["docs/a.md"], false, undefined, sha(6)] } } });
+  assert.equal((await gate.readPull(baseShiftedMidPage, REPO, 1)).visual.state, "unknown");
+});
+
+test("unused link reference definitions, short file totals and long punctuation runs are handled safely", async () => {
+  assert.equal(gate.visualProof(`Closes #12\n\n[unused]: ${ATTACHMENT}`), "none");
+  assert.equal(gate.visualProof(`Closes #12\n\n[unused]:\n  ${ATTACHMENT}`), "none");
+  assert.equal(gate.visualFacts(graphNode({ files: ["scripts/a.sh"], fileTotal: 5, moreFiles: false })).state, "unknown");
+  const shortLast = fakeGithub({ pulls: { 1: graphNode({ files: ["scripts/a.sh"], fileTotal: 5, moreFiles: true }) }, filePages: { 1: { f1: [sha(1), ["docs/a.md"], false, undefined, sha(9), 5] } } });
+  assert.equal((await gate.readPull(shortLast, REPO, 1)).visual.state, "unknown");
+  const punct = `Closes #12\n\n${MEDIA}/a.png${".".repeat(50000)}`;
+  const started = process.hrtime.bigint();
+  assert.equal(gate.visualProof(punct), "single");
+  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 500);
 });

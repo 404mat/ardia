@@ -60,6 +60,9 @@ const FENCE_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
 const QUOTE_MARKS = /^(?: {0,3}>[ \t]?)+/;
 const LIST_MARKER = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/;
 const BLOCK_START = /^(?:#{1,6}(?:[ \t]|$)|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$)/;
+const LINK_REF_DEF = /^\[[^\]\n]+\]:(?:[ \t]|$)/;
+const LINK_REF_CONT = /^(?:<https?:\/\/|https?:\/\/|["'(])/i;
+const TRAILING_PUNCT = new Set([".", ",", ";", ":", "!", "?", "*", "_", "~"]);
 const LINK = /https?:\/\/(?:[^\s<>"'()[\]{}|\\^`]|\([^\s<>"'()[\]{}|\\^`]*\))+/gi;
 const VIDEO_ELEMENT = /<video\b[^<>]*(?:>(?:[^<]|<(?!\/video[\s>]))*(?:<\/video[^<>]*>?)?)?/gi;
 const ELEMENT_SOURCE = /\bsrc[ \t\n]*=[ \t\n]*["']?(https?:\/\/[^\s"'<>]+)/gi;
@@ -91,7 +94,7 @@ const CONTEXT_FIELDS = `
 
 const SUITE_FIELDS = `checkSuites(first: ${SUITE_PAGE}) { totalCount nodes { databaseId status conclusion app { slug } workflowRun { databaseId event workflow { name } } } }`;
 
-const ISSUE_FIELDS = `baseRefName body author { __typename login } baseRepository { nameWithOwner defaultBranchRef { name } } closingIssuesReferences(first: ${CLOSING_PAGE}) { totalCount nodes { number repository { nameWithOwner } } }`;
+const ISSUE_FIELDS = `baseRefName baseRefOid body author { __typename login } baseRepository { nameWithOwner defaultBranchRef { name } } closingIssuesReferences(first: ${CLOSING_PAGE}) { totalCount nodes { number repository { nameWithOwner } } }`;
 
 const VISUAL_FIELDS = `files(first: ${FILE_PAGE}) { totalCount pageInfo { hasNextPage endCursor } nodes { path } }`;
 
@@ -125,7 +128,7 @@ const LIST_QUERY = `query($owner: String!, $name: String!, $cursor: String) {
 }`;
 
 const FILES_QUERY = `query($owner: String!, $name: String!, $number: Int!, $after: String) {
-  repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid files(first: ${FILE_PAGE}, after: $after) { pageInfo { hasNextPage endCursor } nodes { path } } } }
+  repository(owner: $owner, name: $name) { pullRequest(number: $number) { headRefOid baseRefOid files(first: ${FILE_PAGE}, after: $after) { totalCount pageInfo { hasNextPage endCursor } nodes { path } } } }
 }`;
 
 const HEAD_PULLS_QUERY = `query($owner: String!, $name: String!, $sha: GitObjectID!) {
@@ -421,6 +424,15 @@ function visibleText(body) {
       continue;
     }
     if (openFence(rest, width)) continue;
+    if (flow !== "paragraph" && LINK_REF_DEF.test(rest)) {
+      flush();
+      flow = "linkref";
+      continue;
+    }
+    if (flow === "linkref") {
+      if (LINK_REF_CONT.test(rest)) continue;
+      flow = "none";
+    }
     if (BLOCK_START.test(rest)) {
       flush();
       kept.push(visibleInline(rest));
@@ -515,10 +527,28 @@ function linkedKind(link, repoName) {
   return "";
 }
 
+function trimTrailingPunct(text) {
+  let end = text.length;
+  while (end > 0 && TRAILING_PUNCT.has(text[end - 1])) end -= 1;
+  return text.slice(0, end);
+}
+
+function mediaKey(link) {
+  const url = parsedLink(link);
+  if (!url) return link;
+  let pathname = url.pathname;
+  try {
+    pathname = decodeURIComponent(pathname);
+  } catch {
+    pathname = pathname.replace(/%28/gi, "(").replace(/%29/gi, ")");
+  }
+  return `${url.origin.toLowerCase()}${pathname}`;
+}
+
 function visualProof(body, repoName = "") {
   const media = new Map();
   const note = (link, kind) => {
-    const key = link.replace(/%28/gi, "(").replace(/%29/gi, ")");
+    const key = mediaKey(link);
     if (kind && media.get(key) !== "video") media.set(key, kind);
   };
   let text = visibleText(body);
@@ -533,10 +563,11 @@ function visualProof(body, repoName = "") {
     for (const [, link] of element.matchAll(ELEMENT_SOURCE)) note(link, embeddedKind(link, repoName));
     return " ";
   });
-  for (const [found] of text.matchAll(LINK)) {
-    const link = found.replace(/[.,;:!?*_~]+$/, "");
+  text = text.replace(LINK, (found) => {
+    const link = trimTrailingPunct(found);
     note(link, linkedKind(link, repoName));
-  }
+    return " ";
+  });
   const kinds = [...media.values()];
   if (kinds.includes("video") || kinds.length >= 2) return "shown";
   if (kinds.length === 1) return /\bbefore\b/i.test(text) && /\bafter\b/i.test(text) ? "shown" : "single";
@@ -570,10 +601,12 @@ function visualFacts(node) {
   const info = files.pageInfo;
   const ui = uiFiles(files.nodes);
   if (ui.length) return { state: proof, files: ui.slice(0, NAMED_FILES), more: Boolean(info && info.hasNextPage) || ui.length > NAMED_FILES };
-  if (!info) return Number.isInteger(files.totalCount) && files.totalCount <= files.nodes.length ? { state: "unneeded" } : { state: "unknown", detail: "its changed files past the first page weren't listed" };
-  if (!info.hasNextPage) return { state: "unneeded" };
+  const count = files.nodes.length;
+  const total = Number.isInteger(files.totalCount) ? files.totalCount : null;
+  if (!info) return total !== null && total <= count ? { state: "unneeded" } : { state: "unknown", detail: "its changed files past the first page weren't listed" };
+  if (!info.hasNextPage) return total === null || count >= total ? { state: "unneeded" } : { state: "unknown", detail: "GitHub returned fewer changed files than it counted" };
   if (typeof info.endCursor !== "string" || !info.endCursor) return { state: "unknown", detail: UNPAGED };
-  return { state: "lookup", proof, after: info.endCursor };
+  return { state: "lookup", proof, after: info.endCursor, count, total };
 }
 
 function shouldPageVisual(pull) {
@@ -603,11 +636,13 @@ async function resolveVisual(github, repo, pull, visualCache) {
   if (labelNames(pull).includes(VISUAL_PROOF_WAIVED)) return { ...pull, visual: { state: "waived" } };
   if (!shouldPageVisual(pull)) return { ...pull, visual: { state: "unknown", detail: "its changed files past the first page wait until it is vouched and ready to land" } };
   const { proof } = pull.visual;
-  const base = pull.base || pull.baseRefName || "";
-  const cacheKey = pull.head ? `${pull.number}:${pull.head}:${base}` : "";
+  const baseOid = pull.baseOid || pull.baseRefOid || "";
+  const cacheKey = pull.head && baseOid ? `${pull.number}:${pull.head}:${baseOid}` : "";
   const hit = cachedVisual(visualCache, cacheKey, proof);
   if (hit) return { ...pull, visual: hit };
   let after = pull.visual.after;
+  let count = Number.isInteger(pull.visual.count) ? pull.visual.count : 0;
+  let total = Number.isInteger(pull.visual.total) ? pull.visual.total : null;
   const seen = new Set([after]);
   try {
     for (let page = 1; page < FILE_PAGES; page += 1) {
@@ -616,15 +651,19 @@ async function resolveVisual(github, repo, pull, visualCache) {
       const files = node && node.files;
       if (!files || !Array.isArray(files.nodes)) return { ...pull, visual: { state: "unknown", detail: "its changed files weren't read" } };
       if (pull.head && node.headRefOid !== pull.head) return { ...pull, visual: { state: "unknown", detail: "its head moved while its changed files were read" } };
+      if (baseOid && node.baseRefOid !== baseOid) return { ...pull, visual: { state: "unknown", detail: "its base moved while its changed files were read" } };
       const ui = uiFiles(files.nodes);
       if (ui.length) {
         const listed = ui.slice(0, NAMED_FILES);
         storeVisual(visualCache, cacheKey, { state: "ui", files: listed, more: true });
         return { ...pull, visual: { state: proof, files: listed, more: true } };
       }
+      count += files.nodes.length;
+      if (Number.isInteger(files.totalCount)) total = files.totalCount;
       const info = files.pageInfo;
       if (!info) return { ...pull, visual: { state: "unknown", detail: "a page of its changed files came back without paging info" } };
       if (!info.hasNextPage) {
+        if (total !== null && count < total) return { ...pull, visual: { state: "unknown", detail: "GitHub returned fewer changed files than it counted" } };
         storeVisual(visualCache, cacheKey, { state: "unneeded" });
         return { ...pull, visual: { state: "unneeded" } };
       }
@@ -787,6 +826,7 @@ function toPull(node, contexts, complete) {
     state: node.state,
     isDraft: node.isDraft,
     head: node.headRefOid,
+    baseOid: node.baseRefOid || "",
     labels: node.labels.nodes.map((labelNode) => labelNode.name),
     labelsComplete: node.labels.totalCount === undefined || node.labels.totalCount <= node.labels.nodes.length,
     suites: suites.nodes.map(normalizeSuite).filter(Boolean),

@@ -71,6 +71,7 @@ function describe(node, contexts, complete) {
     crossRepo: Boolean(node.isCrossRepository),
     branch: node.headRefName,
     base: node.baseRefName,
+    baseOid: node.baseRefOid || "",
     mergeable: node.mergeable,
     author: (node.author && node.author.login) || "",
     autoMerge: Boolean(node.autoMergeRequest),
@@ -335,7 +336,7 @@ async function siblingsOutsideRead(github, repo, prs, byHead, visualCache) {
       const nodes = (commit && commit.associatedPullRequests && commit.associatedPullRequests.nodes) || [];
       const extra = nodes
         .filter((node) => node && node.state === "OPEN" && node.headRefOid === head && !known.has(node.number))
-        .map((node) => ({ number: node.number, head: node.headRefOid, base: node.baseRefName, isDraft: node.isDraft, labels: node.labels.nodes.map((item) => item.name), labelsComplete: node.labels.totalCount <= node.labels.nodes.length, issue: gate.issueFacts(node), visual: gate.visualFacts(node) }));
+        .map((node) => ({ number: node.number, head: node.headRefOid, base: node.baseRefName, baseOid: node.baseRefOid || "", isDraft: node.isDraft, labels: node.labels.nodes.map((item) => item.name), labelsComplete: node.labels.totalCount <= node.labels.nodes.length, issue: gate.issueFacts(node), visual: gate.visualFacts(node) }));
       if (extra.length) found.set(head, extra);
     });
   }
@@ -573,7 +574,7 @@ async function run({ github, context, core, now = Date.now(), appToken = process
   }
 
   const open = new Set(prs.map((pr) => String(pr.number)));
-  const activeVisual = new Set(prs.map((pr) => `${pr.number}:${pr.head}:${pr.base || ""}`));
+  const activeVisual = new Set(prs.filter((pr) => pr.baseOid).map((pr) => `${pr.number}:${pr.head}:${pr.baseOid}`));
   for (const number of Object.keys(stalledState)) if (!open.has(number)) delete stalledState[number];
   for (const number of Object.keys(tried)) if (!open.has(number)) delete tried[number];
   for (const key of Object.keys(visualCache)) if (!activeVisual.has(key)) delete visualCache[key];

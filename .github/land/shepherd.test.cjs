@@ -177,7 +177,7 @@ const failedNode = { __typename: "CheckRun", databaseId: 3, name: "GPUI crates",
 const gateNode = (status = "COMPLETED", conclusion = "SUCCESS", databaseId = 9) => ({ __typename: "CheckRun", databaseId, name: gate.GATE, status, conclusion, title: "", checkSuite: { databaseId: 90, app: { slug: "github-actions" }, workflowRun: null } });
 const passing = [conventionsNode, greptileNode, gateNode()];
 
-function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base = "main", threads = [], totalThreads, labels = ["vouch:trusted", "land"], author = "mantrakp04", autoMerge = true, contexts = passing, hasNextPage = false, state = "OPEN", body = "Closes #12", closing = [12], files = [], moreFiles = false } = {}) {
+function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base = "main", baseOid = "9".repeat(40), threads = [], totalThreads, labels = ["vouch:trusted", "land"], author = "mantrakp04", autoMerge = true, contexts = passing, hasNextPage = false, state = "OPEN", body = "Closes #12", closing = [12], files = [], moreFiles = false } = {}) {
   const head = String(number).repeat(40).slice(0, 40);
   return {
     number,
@@ -189,6 +189,7 @@ function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base =
     headRefName: `branch-${number}`,
     headRefOid: head,
     baseRefName: base,
+    baseRefOid: baseOid,
     body,
     baseRepository: { nameWithOwner: "o/r", defaultBranchRef: { name: "main" } },
     closingIssuesReferences: { totalCount: closing.length, nodes: closing.map((issue) => ({ number: issue, repository: { nameWithOwner: "o/r" } })) },
@@ -259,7 +260,7 @@ function fakeGithub({ pages, landed = {}, state = null, boardBranch = Boolean(st
     paginate: async (method, params) => (await method(params)).data,
     graphql: async (query, variables) => {
       queries.push({ query, variables });
-      if (query.includes("headRefOid files(")) {
+      if (query.includes("headRefOid baseRefOid files(")) {
         const page = (filePages[variables.number] || {})[variables.after];
         if (!page) throw new Error(`no file page after ${variables.after}`);
         return { repository: { pullRequest: page } };
@@ -561,16 +562,16 @@ test("a PR whose checks span pages has its changed files paged once per read, an
   const ui = ["crates/ardia-ui/src/sidebar/row.rs"];
   const first = node({ number: 1, hasNextPage: true, files: ["scripts/a.sh"], moreFiles: true });
   const rest = node({ number: 1, files: ["scripts/a.sh"], moreFiles: true });
-  const filePage = { headRefOid: first.headRefOid, files: { pageInfo: { hasNextPage: false, endCursor: null }, nodes: ui.map((path) => ({ path })) } };
+  const filePage = { headRefOid: first.headRefOid, baseRefOid: first.baseRefOid, files: { totalCount: 2, pageInfo: { hasNextPage: false, endCursor: null }, nodes: ui.map((path) => ({ path })) } };
   const github = fakeGithub({ pages: [[first]], singles: { 1: first }, contextPages: { 1: rest }, filePages: { 1: { f1: filePage } } });
   const board = await shepherd.run({ github, context, core, now: NOW, appToken: "", dryRun: true });
-  assert.deepEqual(github.queries.filter(({ query }) => query.includes("pullRequest(number") && !query.includes("headRefOid files(")).map(({ variables }) => variables.after), [null, "c"]);
-  assert.equal(github.queries.filter(({ query }) => query.includes("headRefOid files(")).length, 1);
+  assert.deepEqual(github.queries.filter(({ query }) => query.includes("pullRequest(number") && !query.includes("headRefOid baseRefOid files(")).map(({ variables }) => variables.after), [null, "c"]);
+  assert.equal(github.queries.filter(({ query }) => query.includes("headRefOid baseRefOid files(")).length, 1);
   assert.match(board.prs[0].gateReasons.join("\n"), /Missing before\/after visual proof/);
   const waived = node({ number: 1, hasNextPage: true, files: ["scripts/a.sh"], moreFiles: true, labels: ["vouch:trusted", "land", "visual-proof-waived"] });
   const quiet = fakeGithub({ pages: [[waived]], singles: { 1: waived }, contextPages: { 1: { ...waived, commits: rest.commits } } });
   await shepherd.run({ github: quiet, context, core, now: NOW, appToken: "", dryRun: true });
-  assert.equal(quiet.queries.filter(({ query }) => query.includes("headRefOid files(")).length, 0);
+  assert.equal(quiet.queries.filter(({ query }) => query.includes("headRefOid baseRefOid files(")).length, 0);
 });
 
 test("the board never shows a head greener than its Land gate check: one the gate marked unread, or hasn't written yet, reads pending", async () => {
