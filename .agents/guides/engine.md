@@ -82,3 +82,7 @@ A native no-session report can arrive after the restored page's JavaScript media
 To distinguish this from ordinary asynchronous convergence, retain the first renderer/app mismatch and poll only read methods on that same document before any further input. Record document instance, playback position, app row, wall time and natural media events. A row missing for eight seconds and returning only at the natural video loop is not resolved by sampling a later user pause/resume.
 
 A committed document event resets media frame ownership and the native-empty episode even if the replacement cannot send a JavaScript handshake, such as `about:blank`. Same-document URL changes preserve playback state. The lifecycle regression navigates to a real mock committed blank document after the fresh frame reply and checks that duplicate native empty events neither preserve the former row nor requery its old frame.
+
+## Windows precision touchpad release
+
+Chromium's `DirectManipulationEventHandler::TransitionToState` emits momentum begin when scrolling enters inertia. The Windows page-input bridge uses that event to end the direct gesture and forwards the original momentum and deltas. Explicit direct phases take precedence, including cancellation. The bridge ignores timer-synthesized phases. Verify the release on a page with back and forward history, and verify ordinary horizontal and vertical scrolling on content that consumes the gesture. Windows can translate a cancelled synthetic contact into ordinary inertia before the event reaches this bridge.
