@@ -61,6 +61,40 @@ test("withoutSecrets copies plain objects and arrays without their secrets and l
   assert.equal(withoutSecrets(cycle, "telemetry"), cycle);
 });
 
+test("withoutSecrets scrubs every reference to a shared object and keeps cycles", () => {
+  const shared = { token: asSecret("apiToken", CANARY) };
+  const out = inMode("drop", () => withoutSecrets({ first: shared, second: shared }, "telemetry"));
+  assert.deepEqual(out, { first: {}, second: {} });
+  assert.equal(out.first, out.second);
+  assert.ok(isSecret(shared.token));
+  const loop: Record<string, unknown> = { token: asSecret("apiToken", CANARY) };
+  loop.self = loop;
+  const clean = inMode("drop", () => withoutSecrets(loop, "telemetry"));
+  assert.notEqual(clean, loop);
+  assert.equal(clean.self, clean);
+  assert.equal("token" in clean, false);
+});
+
+test("withoutSecrets scrubs maps, sets, and errors", () => {
+  const secret = asSecret("apiToken", CANARY);
+  const map = new Map<unknown, unknown>([["a", secret], ["b", 1], [secret, "key"]]);
+  const set = new Set<unknown>([secret, 2]);
+  const error = Object.assign(new Error("failed", { cause: { secret } }), { token: secret, code: 7 });
+  const out = inMode("drop", () => withoutSecrets({ map, set, error }, "log"));
+  assert.deepEqual([...out.map], [["b", 1]]);
+  assert.deepEqual([...out.set], [2]);
+  assert.ok(out.error instanceof Error);
+  assert.equal(out.error.message, "failed");
+  assert.equal((out.error as Error & { code: number }).code, 7);
+  assert.equal("token" in out.error, false);
+  assert.deepEqual(out.error.cause, {});
+  assert.equal(map.get("a"), secret);
+  assert.ok(set.has(secret));
+  assert.equal(error.token, secret);
+  const untouched = new Map([["a", 1]]);
+  assert.equal(withoutSecrets(untouched, "log"), untouched);
+});
+
 test("two secrets are the same when their kind and text are", () => {
   assert.ok(sameSecret(asSecret("oauthToken", CANARY), asSecret("oauthToken", CANARY)));
   assert.ok(!sameSecret(asSecret("oauthToken", CANARY), asSecret("apiToken", CANARY)));

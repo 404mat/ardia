@@ -617,7 +617,8 @@ fn label_spoof_reason(label: &str, tld: &str) -> Option<SpoofReason> {
             if letters.peek().is_none() || !letters.all(|&c| confusable.lookalikes.contains(c)) {
                 continue;
             }
-            let tld_uses_script = unicode_tld.chars().all(|c| c.script() == confusable.script);
+            let tld_uses_script = !unicode_tld.is_empty()
+                && unicode_tld.chars().all(|c| c.script() == confusable.script);
             if !confusable.tlds.contains(&tld) && !tld_uses_script {
                 return Some(SpoofReason::WholeScriptConfusable);
             }
@@ -791,6 +792,18 @@ fn has_punycode_label(host: &str) -> bool {
     host.split('.').any(|label| label.starts_with("xn--"))
 }
 
+fn tld_of<'a>(labels: &[&'a str]) -> &'a str {
+    [
+        labels.last(),
+        labels.len().checked_sub(2).and_then(|i| labels.get(i)),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|label| !label.is_empty())
+    .copied()
+    .unwrap_or("")
+}
+
 pub fn display_host(host: &str) -> String {
     let lower = host.to_lowercase();
     if !lower.split('.').any(|label| {
@@ -801,15 +814,7 @@ pub fn display_host(host: &str) -> String {
         return host.to_owned();
     }
     let labels: Vec<&str> = lower.split('.').collect();
-    let tld = [
-        labels.last(),
-        labels.len().checked_sub(2).and_then(|i| labels.get(i)),
-    ]
-    .into_iter()
-    .flatten()
-    .find(|label| !label.is_empty())
-    .copied()
-    .unwrap_or("");
+    let tld = tld_of(&labels);
     let mut changed = false;
     let shown: Vec<String> = labels
         .iter()
@@ -834,7 +839,7 @@ pub fn display_host(host: &str) -> String {
 pub fn host_spoof_reason(host: &str) -> Option<SpoofReason> {
     let lower = host.to_lowercase();
     let labels: Vec<&str> = lower.split('.').collect();
-    let tld = labels.last().copied().unwrap_or("");
+    let tld = tld_of(&labels);
     for label in &labels {
         if !label.starts_with("xn--") {
             continue;
@@ -981,6 +986,21 @@ mod tests {
             host_spoof_reason(&ascii("օս.com")),
             Some(SpoofReason::WholeScriptConfusable)
         );
+    }
+
+    #[test]
+    fn an_empty_tld_never_counts_as_a_tld_in_the_confusables_script() {
+        assert_eq!(display_host("xn--80ak6aa92e.."), "xn--80ak6aa92e..");
+        assert_eq!(
+            host_spoof_reason("xn--80ak6aa92e.."),
+            Some(SpoofReason::WholeScriptConfusable)
+        );
+        assert_eq!(
+            host_spoof_reason("xn--80ak6aa92e.com."),
+            Some(SpoofReason::WholeScriptConfusable)
+        );
+        assert_eq!(display_host("xn--80ak6aa92e.ru."), "аррӏе.ru.");
+        assert_eq!(host_spoof_reason("xn--80ak6aa92e.ru."), None);
     }
 
     #[test]
