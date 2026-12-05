@@ -248,6 +248,7 @@ struct PageFrame {
     top: f32,
     shown_top: f32,
     shown_bottom: f32,
+    round_visible_clip: bool,
 }
 
 fn page_frame(browser: &Browser, cx: &mut TestAppContext) -> PageFrame {
@@ -272,6 +273,7 @@ fn page_frame(browser: &Browser, cx: &mut TestAppContext) -> PageFrame {
             top: native.bounds.origin.y.0 / scale,
             shown_top: shown.origin.y.0 / scale,
             shown_bottom: (shown.origin.y.0 + shown.size.height.0) / scale,
+            round_visible_clip: native.round_visible_clip,
         }
     })
     .expect("the window is open")
@@ -367,6 +369,19 @@ fn the_page_keeps_one_size_while_the_toolbar_glides(cx: &mut TestAppContext) {
     );
     assert_eq!(*show.last().expect("a frame"), shown);
 
+    assert!(!shown.round_visible_clip);
+    assert!(!collapsed.round_visible_clip);
+    assert!(
+        collapse
+            .iter()
+            .any(|frame| frame.height > frame.shown_bottom - frame.shown_top + 0.5),
+        "collapse glides through clipped overhang frames: {collapse:?}"
+    );
+    assert!(
+        show.iter()
+            .any(|frame| frame.height > frame.shown_bottom - frame.shown_top + 0.5),
+        "show glides through clipped overhang frames: {show:?}"
+    );
     for frame in collapse.iter().chain(&show) {
         assert_eq!(
             frame.top, frame.shown_top,
@@ -376,6 +391,12 @@ fn the_page_keeps_one_size_while_the_toolbar_glides(cx: &mut TestAppContext) {
             (frame.shown_bottom - card_bottom).abs() < 0.5,
             "the page reaches the card's bottom on every frame: {frame:?}"
         );
+        if frame.height > frame.shown_bottom - frame.shown_top + 0.5 {
+            assert!(
+                frame.round_visible_clip,
+                "clipped overhang frames round the visible bottom corners: {frame:?}"
+            );
+        }
     }
     let tops: Vec<f32> = collapse.iter().map(|frame| frame.top).collect();
     assert!(

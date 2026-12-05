@@ -3732,7 +3732,9 @@ impl BrowserWindowView {
                 }));
             }
             let is_peek = tab.live.peek && !tab.live.fullscreen;
-            let clipped_viewport = !is_peek && native_page.w > layout.page().w;
+            let is_split = self.state.split_of(tab.id.as_str()).is_some();
+            let clipped_viewport =
+                !is_peek && (native_page.w > layout.page().w || (page_overhang > 0.0 && !is_split));
             if let Some(view) = &page {
                 view.set_round_visible_clip(clipped_viewport);
             }
@@ -3789,7 +3791,7 @@ impl BrowserWindowView {
                 view.set_round_visible_clip(clipped_viewport);
             }
             let pane_rect = self.active_pane(native_page, &tab.id);
-            let pane_rect = if self.state.split_of(tab.id.as_str()).is_none() {
+            let pane_rect = if !is_split {
                 crate::content::auto_hide::held_page(pane_rect, page_overhang)
             } else {
                 pane_rect
