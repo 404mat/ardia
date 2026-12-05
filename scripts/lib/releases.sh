@@ -31,8 +31,9 @@ app_version() { app_version_setting ARDIA_VERSION; }
 
 appcast() { python3 -I "$APPCAST_PY" "$@"; }
 
-engine_symbols_name() { echo "ArdiaCore-${1#engine-}-symbols.tar.xz"; }
-engine_uuids_name() { echo "ArdiaCore-${1#engine-}-uuids.txt"; }
+engine_cpu_suffix() { case "${1:-arm64}" in arm64) ;; *) echo "-mac-$1" ;; esac; }
+engine_symbols_name() { echo "ArdiaCore-${1#engine-}$(engine_cpu_suffix "${2:-}")-symbols.tar.xz"; }
+engine_uuids_name() { echo "ArdiaCore-${1#engine-}$(engine_cpu_suffix "${2:-}")-uuids.txt"; }
 app_symbols_name() { echo "Ardia-${1#v}-symbols.tar.xz"; }
 app_uuids_name() { echo "Ardia-${1#v}-uuids.txt"; }
 release_symbols_name() { case "$1" in engine-*) engine_symbols_name "$1" ;; *) app_symbols_name "$1" ;; esac; }
