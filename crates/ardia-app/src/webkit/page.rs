@@ -42,6 +42,7 @@ pub fn next_generation() -> u64 {
 }
 
 pub type Evaluated = Box<dyn FnOnce(Option<String>) + Send>;
+pub type Pictured = Box<dyn FnOnce(Option<Vec<u8>>) + Send>;
 
 pub const FALLBACK_SAFARI_VERSION: &str = "18.6";
 pub const EVALUATE_TIMEOUT_MS: u32 = 3000;
@@ -338,17 +339,21 @@ mod mac {
         AllocAnyThread, ClassType, DefinedClass, MainThreadMarker, MainThreadOnly, define_class,
         msg_send, sel,
     };
-    use objc2_app_kit::{NSEvent, NSEventModifierFlags, NSEventType, NSResponder, NSView};
+    use objc2_app_kit::{
+        NSBitmapImageFileType, NSBitmapImageRep, NSEvent, NSEventModifierFlags, NSEventType,
+        NSImage, NSResponder, NSView,
+    };
     use objc2_foundation::{
-        NSDictionary, NSError, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest, NSUUID,
+        NSDictionary, NSError, NSNumber, NSPoint, NSRect, NSSize, NSString, NSURL, NSURLRequest,
+        NSUUID,
     };
     use objc2_web_kit::{
         WKAudiovisualMediaTypes, WKContentMode, WKContentWorld, WKFindConfiguration, WKFindResult,
         WKFrameInfo, WKNavigation, WKNavigationAction, WKNavigationActionPolicy,
         WKNavigationDelegate, WKNavigationType, WKPreferences, WKScriptMessage,
-        WKScriptMessageHandler, WKUIDelegate, WKUserContentController, WKUserScript,
-        WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration, WKWebpagePreferences,
-        WKWebsiteDataStore, WKWindowFeatures,
+        WKScriptMessageHandler, WKSnapshotConfiguration, WKUIDelegate, WKUserContentController,
+        WKUserScript, WKUserScriptInjectionTime, WKWebView, WKWebViewConfiguration,
+        WKWebpagePreferences, WKWebsiteDataStore, WKWindowFeatures,
     };
 
     use super::super::{WebKitEvent, WebKitNavigation, WebKitSink, next_zoom};
@@ -3071,6 +3076,50 @@ mod mac {
         }
     }
 
+    pub fn picture(tab: &TabId, scale: f64, done: Pictured) {
+        let Some(web) = with_page(tab, |p| p.web.clone()) else {
+            done(None);
+            return;
+        };
+        let Some(mtm) = MainThreadMarker::new() else {
+            done(None);
+            return;
+        };
+        let size = web.bounds().size;
+        let width = (size.width * scale).round();
+        let drawable = size.width.is_finite() && size.height.is_finite() && size.height >= 1.0;
+        if !drawable || !width.is_finite() || width < 1.0 || !shown_in_window(tab) {
+            done(None);
+            return;
+        }
+        let slot = Cell::new(Some(done));
+        let carried = crate::counted::carried();
+        let reply = RcBlock::new(move |image: *mut NSImage, _error: *mut NSError| {
+            let _counting = carried.enter();
+            let bytes = unsafe { image.as_ref() }.and_then(picture_jpeg);
+            if let Some(done) = slot.take() {
+                done(bytes);
+            }
+        });
+        unsafe {
+            let configuration = WKSnapshotConfiguration::new(mtm);
+            configuration.setSnapshotWidth(Some(&NSNumber::new_f64(width)));
+            web.takeSnapshotWithConfiguration_completionHandler(Some(&configuration), &reply);
+        }
+    }
+
+    fn picture_jpeg(image: &NSImage) -> Option<Vec<u8>> {
+        let tiff = image.TIFFRepresentation()?;
+        let bitmap = NSBitmapImageRep::imageRepWithData(&tiff)?;
+        let jpeg = unsafe {
+            bitmap.representationUsingType_properties(
+                NSBitmapImageFileType::JPEG,
+                &NSDictionary::new(),
+            )
+        }?;
+        Some(jpeg.to_vec())
+    }
+
     pub fn set_visible(tab: &TabId, visible: bool) {
         with_page(tab, |page| page.web.setHidden(!visible));
     }
@@ -3280,8 +3329,8 @@ mod mac {
 #[cfg(target_os = "macos")]
 pub use mac::{
     adopt_held, close, count, drop_held, end_private_session, evaluate, find, focus, go_back,
-    go_forward, has, held_count, load, open, reload, set_muted, set_visible, set_zoom, stop,
-    stop_capture, stop_finding, view, zoom_step,
+    go_forward, has, held_count, load, open, picture, reload, set_muted, set_visible, set_zoom,
+    stop, stop_capture, stop_finding, view, zoom_step,
 };
 #[cfg(target_os = "macos")]
 pub use mac::{
@@ -3462,6 +3511,11 @@ mod stub {
 
     pub fn evaluate(tab: &TabId, script: &str, done: Evaluated) {
         let _ = (tab, script);
+        done(None);
+    }
+
+    pub fn picture(tab: &TabId, scale: f64, done: Pictured) {
+        let _ = (tab, scale);
         done(None);
     }
 
