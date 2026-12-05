@@ -448,7 +448,7 @@ impl AppCoordinator {
     }
 
     #[cfg(windows)]
-    fn hold_wanted_pages(&self) {
+    pub(crate) fn hold_wanted_pages(&self) {
         let wanted: Vec<WindowId> = self
             .bridge
             .lock()

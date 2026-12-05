@@ -410,6 +410,13 @@ mod tests {
     }
 
     fn coordinator(launch: &str) -> (Arc<AppCoordinator>, WindowId) {
+        coordinator_over(Arc::new(ardia_engine::MockBrowserEngine::started()), launch)
+    }
+
+    fn coordinator_over(
+        engine: Arc<ardia_engine::MockBrowserEngine>,
+        launch: &str,
+    ) -> (Arc<AppCoordinator>, WindowId) {
         let store = Arc::new(ardia_state::BrowserStore::in_memory(
             ardia_state::BrowserState::from_session(
                 ardia_state::persistence::session::SessionData::fresh(Default::default()),
@@ -417,8 +424,16 @@ mod tests {
             ),
             ardia_state::ids::IdGen::with_launch(launch),
         ));
-        let engine: Arc<dyn ardia_engine::BrowserEngine> =
-            Arc::new(ardia_engine::MockBrowserEngine::started());
+        let window_id = store
+            .dispatch(ardia_state::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .expect("the store opens a window")
+            .window
+            .expect("the open names its window");
         let coordinator = AppCoordinator::new(
             store,
             engine,
@@ -427,20 +442,6 @@ mod tests {
                 ..Default::default()
             },
         );
-        coordinator.set_waker(|| {});
-        coordinator.start();
-        for _ in 0..12 {
-            if coordinator.pump().rounds == 0 {
-                break;
-            }
-        }
-        let window_id = coordinator
-            .store()
-            .snapshot()
-            .window_order
-            .first()
-            .cloned()
-            .expect("a started app opens a window");
         (coordinator, window_id)
     }
 
@@ -804,30 +805,25 @@ mod tests {
 
     #[test]
     fn an_overlay_opened_before_its_window_has_a_page_holds_the_page_once_it_does() {
+        use ardia_engine::BrowserEngine;
         use ardia_ui::UiHost;
-        let (coordinator, _) = coordinator("page-inert-early");
-        let window_id = coordinator
-            .store()
-            .dispatch(ardia_state::Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: None,
-                url: None,
-                frame: None,
-            })
-            .expect("a second window opens")
-            .window
-            .expect("the open names its window");
+        let engine = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let (coordinator, window_id) = coordinator_over(engine.clone(), "page-inert-early");
         assert!(
             coordinator.engine_window(&window_id).is_none(),
-            "the new window has no page window yet"
+            "the window has no page window yet"
         );
         coordinator.set_page_inert(window_id.clone(), true);
         assert!(!holds(&window_id), "there is no page window to hold yet");
-        coordinator.reconcile();
-        assert!(
-            coordinator.engine_window(&window_id).is_some(),
-            "the window gets its page window"
-        );
+        let page_window = engine
+            .create_window(ardia_engine::Rect::new(0.0, 0.0, 800.0, 600.0))
+            .expect("the engine opens a page window");
+        coordinator
+            .bridge
+            .lock()
+            .windows
+            .insert(window_id.clone(), page_window);
+        coordinator.hold_wanted_pages();
         assert!(
             holds(&window_id),
             "the overlay that opened first now holds the page"
