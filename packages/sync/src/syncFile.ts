@@ -23,3 +23,12 @@ export function parseSyncFile(payload: string): SyncFile | null {
   }
   return null;
 }
+
+const vvTotal = (vv: Record<string, number>) => Object.values(vv).reduce((total, seq) => total + seq, 0);
+const textOrder = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+
+export function ingestOrder(a: { id: string; file: SyncFile }, b: { id: string; file: SyncFile }) {
+  if (a.file.kind !== b.file.kind) return a.file.kind === "snapshot" ? -1 : 1;
+  if (a.file.kind === "log" || b.file.kind === "log") return 0;
+  return vvTotal(a.file.vv) - vvTotal(b.file.vv) || a.file.at - b.file.at || textOrder(a.file.device, b.file.device) || textOrder(a.id, b.id);
+}

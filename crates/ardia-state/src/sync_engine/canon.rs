@@ -17,32 +17,54 @@ pub fn js_json(value: &Value) -> String {
     out
 }
 
+const EXACT_INTEGER: u64 = 1 << 53;
+
 fn write_number(n: &serde_json::Number, out: &mut String) {
-    if n.is_i64() || n.is_u64() {
-        out.push_str(&n.to_string());
+    if let Some(i) = n.as_i64().filter(|i| i.unsigned_abs() <= EXACT_INTEGER) {
+        out.push_str(&i.to_string());
         return;
     }
-    let Some(f) = n.as_f64() else {
-        out.push_str("null");
+    match n.as_f64() {
+        Some(f) if f.is_finite() => write_js_float(f, out),
+        _ => out.push_str("null"),
+    }
+}
+
+fn write_js_float(f: f64, out: &mut String) {
+    if f == 0.0 {
+        out.push('0');
         return;
-    };
-    if !f.is_finite() {
-        out.push_str("null");
-    } else if f.fract() == 0.0 && f.abs() < 1e21 {
-        out.push_str(&format!("{f:.0}"));
+    }
+    if f < 0.0 {
+        out.push('-');
+    }
+    let shortest = format!("{:e}", f.abs());
+    let (mantissa, exponent) = shortest.split_once('e').unwrap_or((&shortest, "0"));
+    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let k = digits.len() as i32;
+    let n = exponent.parse::<i32>().unwrap_or(0) + 1;
+    if k <= n && n <= 21 {
+        out.push_str(&digits);
+        out.extend(std::iter::repeat_n('0', (n - k) as usize));
+    } else if 0 < n && n <= 21 {
+        let (whole, fraction) = digits.split_at(n as usize);
+        out.push_str(whole);
+        out.push('.');
+        out.push_str(fraction);
+    } else if -6 < n && n <= 0 {
+        out.push_str("0.");
+        out.extend(std::iter::repeat_n('0', (-n) as usize));
+        out.push_str(&digits);
     } else {
-        let text =
-            serde_json::Number::from_f64(f).map_or_else(|| "null".to_owned(), |n| n.to_string());
-        if let Some((mantissa, exponent)) = text.split_once('e') {
-            out.push_str(mantissa.strip_suffix(".0").unwrap_or(mantissa));
-            out.push('e');
-            if !exponent.starts_with('-') && !exponent.starts_with('+') {
-                out.push('+');
-            }
-            out.push_str(exponent);
-        } else {
-            out.push_str(&text);
+        let (lead, rest) = digits.split_at(1);
+        out.push_str(lead);
+        if !rest.is_empty() {
+            out.push('.');
+            out.push_str(rest);
         }
+        out.push('e');
+        out.push(if n > 0 { '+' } else { '-' });
+        out.push_str(&(n - 1).unsigned_abs().to_string());
     }
 }
 
@@ -132,5 +154,28 @@ mod tests {
         assert_eq!(canonical(&json!(1.0e-7)), "1e-7");
         assert_eq!(js_json(&json!({"b": 1, "a": 2})), r#"{"b":1,"a":2}"#);
         assert_eq!(utf16_order("\u{FFFF}", "\u{10000}"), Ordering::Greater);
+    }
+
+    #[test]
+    fn numbers_print_like_json_stringify() {
+        for (value, js) in [
+            (json!(-0.0), "0"),
+            (json!(0.0), "0"),
+            (json!(1e-6), "0.000001"),
+            (json!(1.5e-6), "0.0000015"),
+            (json!(1e-7), "1e-7"),
+            (json!(-1.5e-9), "-1.5e-9"),
+            (json!(0.1), "0.1"),
+            (json!(123.456), "123.456"),
+            (json!(1.2345678901234568e20), "123456789012345680000"),
+            (json!(1e21), "1e+21"),
+            (json!(1.5e300), "1.5e+300"),
+            (json!(-42), "-42"),
+            (json!(9_007_199_254_740_993u64), "9007199254740992"),
+            (json!(u64::MAX), "18446744073709552000"),
+        ] {
+            assert_eq!(canonical(&value), js, "{value:?}");
+            assert_eq!(js_json(&value), js, "{value:?}");
+        }
     }
 }
