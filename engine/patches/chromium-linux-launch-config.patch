@@ -11,7 +11,18 @@ the rest of ac_linux_launch_config.h) is read in BasicStartupComplete instead of
  #endif
  #include "chrome/common/buildflags.h"
  #include "chrome/common/channel_info.h"
-@@ -1211,6 +1212,7 @@
+@@ -860,7 +861,10 @@
+ ChromeMainDelegate::ChromeMainDelegate(const StartupTimestamps& timestamps) {
+   // Record startup metrics in the browser process. For component builds, there
+   // is no way to know the type of process (process command line is not yet
+   // initialized), so the function below will also be called in renderers.
+   // This doesn't matter as it simply sets global variables.
+   RecordMainStartupMetrics(timestamps);
++#if BUILDFLAG(IS_LINUX)
++  ardiacore::CaptureLinuxLaunchArgs();
++#endif
+ }
+@@ -1211,6 +1215,7 @@
  std::optional<int> ChromeMainDelegate::BasicStartupComplete() {
  #if BUILDFLAG(IS_LINUX)
    g_ardia_restricted_component_extension = &IsArdiaLinuxContentBlocker;
