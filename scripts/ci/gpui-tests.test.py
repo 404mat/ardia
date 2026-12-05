@@ -199,6 +199,14 @@ class DiscoveryTest(unittest.TestCase):
                 self.assertEqual(gpui.TOML_CMD[0], str(working))
             self.assertEqual(entries, [{"name": "after_stale", "harness": False}])
 
+    def test_nextest_config_serializes_bundle_script_on_macos(self):
+        plain = gpui.nextest_config(Path("/tmp/junit.xml"))
+        self.assertNotIn("serial-bundle-script", plain)
+        mac = gpui.nextest_config(Path("/tmp/junit.xml"), serial_bundle_script=True)
+        self.assertIn("max-threads = 1", mac)
+        self.assertIn('filter = "test(bundle_script::)"', mac)
+        self.assertIn('test-group = "serial-bundle-script"', mac)
+
 
 class CacheTimeTest(unittest.TestCase):
     def test_regular_files_restore_on_hosts_without_symlink_timestamp_support(self):

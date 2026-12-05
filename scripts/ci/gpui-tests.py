@@ -316,10 +316,23 @@ def list_nextest(flags):
     return data, expected, ignored, identities
 
 
-def run_nextest(flags, identities, scratch, expr=None):
+def nextest_config(junit, *, serial_bundle_script=False):
+    parts = [f"[profile.ci.junit]\npath = {json.dumps(str(junit))}\n"]
+    if serial_bundle_script:
+        parts.append(
+            "[test-groups.serial-bundle-script]\n"
+            "max-threads = 1\n\n"
+            "[[profile.ci.overrides]]\n"
+            'filter = "test(bundle_script::)"\n'
+            'test-group = "serial-bundle-script"\n'
+        )
+    return "\n".join(parts)
+
+
+def run_nextest(flags, identities, scratch, expr=None, *, serial_bundle_script=False):
     junit = scratch / "junit.xml"
     config = scratch / "nextest.toml"
-    config.write_text(f"[profile.ci.junit]\npath = {json.dumps(str(junit))}\n")
+    config.write_text(nextest_config(junit, serial_bundle_script=serial_bundle_script))
     command = [
         "cargo", "nextest", "run", *flags,
         "--config-file", str(config),
@@ -421,7 +434,7 @@ def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attach
                     for bid, tests in by_binary.items()
                 ]
                 expr = " | ".join(parts)
-            passed = run_nextest(flags, identities, Path(tmp), expr=expr)
+            passed = run_nextest(flags, identities, Path(tmp), expr=expr, serial_bundle_script=True)
             if passed != selected:
                 raise ValueError(f"macos: missing {sorted(selected - passed)}, unexpected {sorted(passed - selected)}")
 
