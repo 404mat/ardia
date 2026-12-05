@@ -374,7 +374,7 @@ jobs:
           if [ "$FULL" = true ] && command -v rpmbuild >/dev/null; then
             args+=(--rpm "$out/Ardia-$VERSION-linux-x64.rpm")
           fi
-          if [ "$FULL" = true ] && [ "${{ steps.build.outputs.has_loader }}" = true ] && command -v flatpak >/dev/null && command -v flatpak-builder >/dev/null; then
+          if [ "$FULL" = true ] && [ "${{ steps.build.outputs.has_loader }}" = true ]; then
             args+=(--flatpak "$out/Ardia-$VERSION-linux-x64.flatpak")
           fi
           timeout -k 1m 25m python3 scripts/linux/package.py "${args[@]}"
