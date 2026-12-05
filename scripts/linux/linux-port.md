@@ -90,13 +90,19 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     imported copy, so replay puts it back rather than stopping. The journal records each staged file's device and
     inode, and rollback takes a live file out only when it is that very file with the recorded SHA-256, so a file
     another writer put at a target before the install is never removed. The set-aside folder counts as the import's
-    only once its own `mkdir` made it and the journal recorded its identity; one already at that name is never read
-    or removed. Emptiness is judged by raw directory entries, so a name that isn't UTF-8 still counts. A folder
-    being removed is moved into a `.retiring-` folder under its own name, and every start first finishes those: an
-    empty one is removed, anything else goes back to its name. A versionless session that stamping would push over
-    the cap is refused before it is written, and every byte a copy writes is hashed as it lands, so a partial copy
-    still matches its digest. Staging folders no journal owns are never swept. A marker that isn't yet synced to
-    disk, or a journal that can't be cleared, stops the start; the next start finishes the import.
+    only once its own `mkdir` made it and, opened right after, it is empty and owned by this user; only then is its
+    identity journaled. Once journaled, rollback requires that very folder: if it is gone or replaced, the journal
+    stays. The journal also records a phase: until right before the first install it is `staging`, and replay in
+    that phase never takes a live file out; in-process rollback takes out only targets this run installed. A
+    committed import is finished without opening `Backups`. Emptiness is judged by raw directory entries, so a name
+    that isn't UTF-8 still counts. A folder being removed is moved into a `.retiring-` folder under its own name,
+    and the journal records that holder, the name and the folder's identity first; replay finishes only that
+    recorded removal (an empty folder that is still the recorded one is removed, anything else goes back, and if it
+    can't go back the journal stays) and never looks at other `.retiring-` folders. A versionless session that
+    stamping would push over the cap is refused before it is written, and every byte a copy writes is hashed as it
+    lands, so a partial copy still matches its digest. Staging folders no journal owns are never swept. A marker
+    that isn't yet synced to disk, or a journal that can't be cleared, stops the start; the next start finishes the
+    import.
   - Counts: `linux_webui_imports`, `linux_webui_import_failures`, `linux_webui_import_recoveries`.
 
 ## Architecture

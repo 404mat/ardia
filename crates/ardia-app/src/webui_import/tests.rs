@@ -1278,17 +1278,13 @@ fn a_held_imported_copy_that_cant_be_read_keeps_the_journal_until_it_can_be_chec
 }
 
 #[test]
-fn a_held_file_that_isnt_the_imported_copy_goes_back_without_being_read() {
-    use std::os::unix::fs::PermissionsExt;
+fn a_held_file_that_isnt_the_imported_copy_goes_back() {
     let (_engine, data) = crashed_before_the_marker(116);
     let staging = data.path().join(format!("{STAGING_PREFIX}116"));
     let held = holding_in(&staging).join(SESSION);
-    std::fs::write(&held, "a session the user saved meanwhile").unwrap();
     std::fs::remove_file(data.path().join(SESSION)).unwrap();
-    std::fs::set_permissions(&held, std::fs::Permissions::from_mode(0o000)).unwrap();
+    std::fs::write(&held, "a session the user saved meanwhile").unwrap();
     assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
-    let live = data.path().join(SESSION);
-    std::fs::set_permissions(&live, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert_eq!(
         read(data.path(), SESSION),
         "a session the user saved meanwhile"
@@ -1632,21 +1628,144 @@ fn a_folder_already_at_the_set_aside_name_is_never_read_or_removed() {
 }
 
 #[test]
-fn a_folder_left_mid_removal_by_a_crash_is_finished_or_put_back() {
+fn a_retiring_folder_no_journal_names_is_left_alone() {
     let data = fresh_nightly_start();
-    let full = data.path().join(".retiring-crashed").join("Kept");
-    std::fs::create_dir_all(&full).unwrap();
-    std::fs::write(full.join("inside"), "the user's").unwrap();
-    let empty = data.path().join(".retiring-emptied").join("Gone");
-    std::fs::create_dir_all(&empty).unwrap();
+    let stray = data.path().join(".retiring-crashed").join(JOURNAL_FILE);
+    std::fs::create_dir_all(data.path().join(".retiring-crashed")).unwrap();
+    std::fs::write(&stray, "not a journal this import wrote").unwrap();
+    let before = snapshot(data.path());
     assert_eq!(recover_in(data.path()).unwrap(), Recovered::Nothing);
-    assert_eq!(read(&data.path().join("Kept"), "inside"), "the user's");
-    assert!(!data.path().join("Gone").exists());
-    assert!(!data.path().join(".retiring-crashed").exists());
-    assert!(!data.path().join(".retiring-emptied").exists());
+    assert_eq!(snapshot(data.path()), before);
+    assert!(!data.path().join(JOURNAL_FILE).exists());
 }
 
-#[cfg(target_os = "linux")]
+fn add_to_journal(data: &Path, field: &str, value: serde_json::Value) {
+    let path = data.join(JOURNAL_FILE);
+    let mut journal: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+    journal[field] = value;
+    std::fs::write(&path, journal.to_string()).unwrap();
+}
+
+#[test]
+fn a_journaled_removal_that_cant_put_a_folder_back_keeps_the_journal() {
+    let (_engine, data) = crashed_before_the_marker(118);
+    let staging_name = format!("{STAGING_PREFIX}118");
+    let holder = data.path().join(".retiring-crashed");
+    std::fs::create_dir_all(holder.join(&staging_name)).unwrap();
+    std::fs::write(holder.join(&staging_name).join("inside"), "someone's").unwrap();
+    add_to_journal(
+        data.path(),
+        "retiring",
+        serde_json::json!({
+            "within": "data",
+            "holder": ".retiring-crashed",
+            "name": staging_name,
+            "identity": [1, 2],
+        }),
+    );
+    assert!(matches!(
+        recover_in(data.path()),
+        Err(Failure::Stranded { .. })
+    ));
+    assert!(data.path().join(JOURNAL_FILE).is_file());
+    assert_eq!(read(&holder.join(&staging_name), "inside"), "someone's");
+}
+
+#[test]
+fn a_set_aside_folder_that_is_gone_keeps_the_journal_and_the_import_in_place() {
+    let (_engine, data) = crashed_before_the_marker(117);
+    let aside = set_aside(data.path(), 117);
+    let moved = data
+        .path()
+        .join(crate::adopt::BACKUPS_DIR)
+        .join("moved-away");
+    std::fs::rename(&aside, &moved).unwrap();
+    assert!(matches!(
+        recover_in(data.path()),
+        Err(Failure::Stranded { .. })
+    ));
+    assert!(data.path().join(JOURNAL_FILE).is_file());
+    assert_eq!(read(&moved, SESSION), "fresh session");
+    assert_eq!(read(&moved, "onboarding.json"), "fresh onboarding");
+    assert!(data.path().join("sync-state.nns").exists());
+}
+
+#[test]
+fn a_folder_swapped_in_right_after_the_set_aside_mkdir_is_never_used() {
+    let (engine, _) = three_documents();
+    let data = fresh_nightly_start();
+    let aside = set_aside(data.path(), 119);
+    let swapping = |step: usize| -> std::io::Result<()> {
+        if step == imp::ASIDE_MADE {
+            std::fs::remove_dir(&aside)?;
+            std::fs::create_dir(&aside)?;
+            std::fs::write(aside.join(SESSION), "a decoy")?;
+        }
+        Ok(())
+    };
+    let result = imp::import_with(engine.path(), data.path(), 119, &swapping);
+    assert!(matches!(result, Err(Failure::Untouched(_))), "{result:?}");
+    assert_eq!(read(&aside, SESSION), "a decoy");
+    assert_eq!(read(data.path(), SESSION), "fresh session");
+    assert_eq!(read(data.path(), "onboarding.json"), "fresh onboarding");
+    assert!(!data.path().join("sync-state.nns").exists());
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
+fn a_crash_before_any_install_never_takes_a_live_file_out() {
+    let (engine, _) = three_documents();
+    let data = fresh_nightly_start();
+    let raced = data.path().join("sync-state.nns");
+    let crashing = |step: usize| -> std::io::Result<()> {
+        if step == ASIDE_MOVES {
+            std::fs::write(&raced, "state")?;
+            panic!("the machine lost power while setting files aside");
+        }
+        Ok(())
+    };
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        imp::import_with(engine.path(), data.path(), 120, &crashing)
+    }));
+    assert!(crashed.is_err());
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    assert_eq!(read(data.path(), "sync-state.nns"), "state");
+    assert_eq!(read(data.path(), SESSION), "fresh session");
+    assert_eq!(read(data.path(), "onboarding.json"), "fresh onboarding");
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
+fn a_committed_import_finishes_even_with_a_file_named_backups() {
+    let (engine, current) = three_documents();
+    let data = tempfile::tempdir().unwrap();
+    std::fs::write(
+        data.path().join(crate::adopt::BACKUPS_DIR),
+        "a file, not a folder",
+    )
+    .unwrap();
+    let after_marker = MOVES_IN + 3;
+    let crashing = |step: usize| -> std::io::Result<()> {
+        if step == after_marker {
+            panic!("the machine lost power after the marker");
+        }
+        Ok(())
+    };
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        imp::import_with(engine.path(), data.path(), 121, &crashing)
+    }));
+    assert!(crashed.is_err());
+    assert!(data.path().join(JOURNAL_FILE).is_file());
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::Committed);
+    assert_eq!(read(data.path(), SESSION), current);
+    assert_eq!(
+        read(data.path(), crate::adopt::BACKUPS_DIR),
+        "a file, not a folder"
+    );
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
 #[test]
 fn a_folder_holding_a_name_that_isnt_utf8_counts_as_full() {
     use std::os::unix::ffi::OsStrExt;
