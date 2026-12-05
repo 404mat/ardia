@@ -260,6 +260,13 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"NSSavePanel", "setNameFieldStringValue:", (&NSString) -> ());
     inst!(a, c"NSSavePanel", "URL", () -> *mut NSURL);
     inst!(a, c"NSSavePanel", "beginWithCompletionHandler:", (&block2::DynBlock<dyn Fn(isize)>) -> ());
+    inst!(a, c"NSSavePanel", "beginSheetModalForWindow:completionHandler:", (Object, &block2::DynBlock<dyn Fn(isize)>) -> ());
+    inst!(a, c"NSSavePanel", "setAllowedContentTypes:", (Object) -> ());
+    inst!(a, c"NSData", "writeToURL:options:error:", (&NSURL, usize, *mut *mut NSError) -> Bool);
+    inst!(a, c"NSWindow", "presentError:", (&NSError) -> Bool);
+    inst!(a, c"WKWebView", "configuration", () -> Got);
+    inst!(a, c"WKWebViewConfiguration", "websiteDataStore", () -> Got);
+    inst!(a, c"WKWebsiteDataStore", "isPersistent", () -> Bool);
     class!(a, c"NSMutableDictionary", "dictionary", () -> Got);
     inst!(a, c"NSMutableDictionary", "setObject:forKey:", (Object, &NSString) -> ());
     class!(a, c"NSBundle", "mainBundle", () -> Got);

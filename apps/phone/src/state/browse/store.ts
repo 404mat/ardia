@@ -1141,13 +1141,21 @@ export function switchToNeighbour(id: string, swiped = false) {
 export const swipeToNeighbour = (id: string) => switchToNeighbour(id, true);
 
 const ARRIVAL_COVER_LOST_MS = 400;
-const CUT_ARRIVAL_HELD_MS = 4_000;
+const CUT_ARRIVAL_HELD_MS = 12_000;
 let stopArrivalWait: (() => void) | null = null;
 
 function cancelArrivalWait() {
   const stop = stopArrivalWait;
   stopArrivalWait = null;
   stop?.();
+}
+
+function finishArrival(id: string, cover: string) {
+  const now = useBrowse.getState();
+  if (now.arriving === id && now.arrivalCover === cover) {
+    cancelArrivalWait();
+    useBrowse.setState({ arriving: null, arrivalCover: null, covered: now.covered === id ? null : now.covered });
+  }
 }
 
 export function arriveAtNeighbour(id: string, onScreen = false) {
@@ -1167,25 +1175,16 @@ export function arriveAtNeighbour(id: string, onScreen = false) {
   earlyCoverHides.delete(id);
   const cover = `${ARRIVAL_COVER_ID}-${arrivalSeq}`;
   useBrowse.setState({ covered: id, arriving: id, arrivalCover: cover });
-  const waitForDrawn = (): (() => void) =>
-    whenPageCoverHidden(
+  stopArrivalWait = whenPageCoverHidden(
     id,
     tabSwitchCuts() ? CUT_ARRIVAL_HELD_MS : ARRIVAL_COVER_LOST_MS,
     (reason) => {
       stopArrivalWait = null;
-      const still = useBrowse.getState();
-      if (reason === "lost" && tabSwitchCuts() && still.arriving === id && still.arrivalCover === cover) {
-        labTrace(`PAGELAB arrival ${id} still unconfirmed after ${CUT_ARRIVAL_HELD_MS} ms, its card stays and waits again`);
-        stopArrivalWait = waitForDrawn();
-        return;
-      }
       if (COUNTS_CAPPED_COVERS && reason !== "drawn" && !isPrivateTab(currentTabs(), id) && !useTabs.getState().incognito) countUsage("page_covers_capped");
-      const now = useBrowse.getState();
-      if (now.arriving === id && now.arrivalCover === cover) useBrowse.setState({ arriving: null, arrivalCover: null, covered: now.covered === id ? null : now.covered });
+      finishArrival(id, cover);
     },
     cover,
   );
-  stopArrivalWait = waitForDrawn();
   noteTabSwiped(from, id);
 }
 
@@ -1251,6 +1250,7 @@ function pageEvent(event: PageEngineEvent) {
   else if (event.name === "page.processEnded") pageProcessEnded(event.pageId, event.outcome);
   else if (event.name === "page.snapshotLanded") snapshotLanded(event.pageId, event.uri, event.generation);
   else if (event.name === "page.viewMoved") noteViewMoved(event.pageId, event.viewId, event.view);
+  else if (event.name === "page.blankHeld" && pictureCountable(event.pageId)) countUsage("page_blank_frames_held");
   else if (event.name === "page.scrollSettled") frontScrollCameToRest(event.pageId, event.y, frontPageId(), pictureScrolledOrQuietPage);
 }
 
@@ -1363,7 +1363,7 @@ function snapshotLanded(id: string, uri: string, generation: number) {
 
 function frontPageShown(id: string) {
   if (currentTabs().selectedId !== id) return true;
-  return useBrowse.getState().surface === "browsing" && !pageCovered();
+  return useBrowse.getState().surface === "browsing" && !pageCovered() && (Platform.OS !== "android" || !arrivalCovers(id));
 }
 
 function snapshotAllowed(id: string) {
@@ -1416,6 +1416,8 @@ function pageProcessEnded(id: string, outcome: PageProcessOutcome) {
 
 export function pageStateChanged(id: string, state: PageState) {
   storeNavigation(id, state);
+  const arrival = useBrowse.getState().arrivalCover;
+  if (Platform.OS === "android" && state.failure && arrival) finishArrival(id, arrival);
   const tab = findTab(currentTabs(), id);
   if (!tab) return;
   keepTitleThroughFailure(tab, state);
