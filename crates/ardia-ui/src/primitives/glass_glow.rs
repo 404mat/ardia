@@ -164,6 +164,7 @@ pub fn glass_glow(
                     .absolute()
                     .inset_0()
                     .rounded(corner)
+                    .continuous_corners()
                     .overflow_hidden()
                     .opacity(hue_opacity)
                     .map(|layer| match hue {
@@ -180,11 +181,14 @@ pub fn glass_glow(
                     }),
             )
         })
-        .child(div().absolute().inset_0().rounded(corner).bg(vertical(
-            white(sheen_top),
-            white(0.),
-            SHEEN_END,
-        )))
+        .child(
+            div()
+                .absolute()
+                .inset_0()
+                .rounded(corner)
+                .continuous_corners()
+                .bg(vertical(white(sheen_top), white(0.), SHEEN_END)),
+        )
         .child(gradient_rim(corner, stroke, rim))
 }
 

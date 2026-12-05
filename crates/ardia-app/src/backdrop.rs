@@ -437,16 +437,21 @@ fn dark_ring(plain: &Plane) -> Plane {
     }
 }
 
-fn rounded_coverage(x: f32, y: f32, width: f32, height: f32, radius: f32) -> f32 {
-    if width <= 0.0 || height <= 0.0 {
-        return 0.0;
+fn continuous_distance(x: f32, y: f32, width: f32, height: f32, radius: f32) -> f32 {
+    let room = width.min(height) / 2.0;
+    let extent = (radius * gpui::BorderStyle::CONTINUOUS_EXTENT).clamp(0.0, room.max(0.0));
+    let qx = (x - width / 2.0).abs() - (width / 2.0 - extent);
+    let qy = (y - height / 2.0).abs() - (height / 2.0 - extent);
+    if qx <= 0.0 || qy <= 0.0 || extent <= 0.0 {
+        return qx.max(qy) - extent;
     }
-    let radius = radius.clamp(0.0, width.min(height) / 2.0);
-    let qx = (x - width / 2.0).abs() - (width / 2.0 - radius);
-    let qy = (y - height / 2.0).abs() - (height / 2.0 - radius);
-    let outside = qx.max(0.0).hypot(qy.max(0.0));
-    let distance = outside + qx.max(qy).min(0.0) - radius;
-    (0.5 - distance).clamp(0.0, 1.0)
+    let exponent = gpui::BorderStyle::CONTINUOUS_EXPONENT;
+    let (sx, sy) = (qx / extent, qy / extent);
+    let norm = (sx.powf(exponent) + sy.powf(exponent)).powf(exponent.recip());
+    let slope = (sx / norm)
+        .powf(exponent - 1.0)
+        .hypot((sy / norm).powf(exponent - 1.0));
+    (norm - 1.0) * extent / slope
 }
 
 pub struct BlurredIcon {
@@ -487,7 +492,7 @@ pub fn compose_backdrop(icon: &BlurredIcon, look: &PinnedBackdrop) -> Option<Rgb
     let top = (big_h - plain.height as f32 * fit) / 2.0;
     let inset_x = width * (SPREAD - 1.0) / 2.0;
     let inset_y = height * (SPREAD - 1.0) / 2.0;
-    let radius = (look.radius * scale).min(width.min(height) / 2.0);
+    let radius = look.radius * scale;
     let stroke = (look.stroke * scale).round().max(0.0);
     let backing = match (look.glass, look.dark) {
         (true, _) => Pixel::default(),
@@ -505,7 +510,8 @@ pub fn compose_backdrop(icon: &BlurredIcon, look: &PinnedBackdrop) -> Option<Rgb
     for (x, y, pixel) in out.enumerate_pixels_mut() {
         let cx = x as f32 + 0.5;
         let cy = y as f32 + 0.5;
-        let outer = rounded_coverage(cx, cy, width, height, radius);
+        let distance = continuous_distance(cx, cy, width, height, radius);
+        let outer = (0.5 - distance).clamp(0.0, 1.0);
         if outer <= 0.0 {
             continue;
         }
@@ -516,13 +522,7 @@ pub fn compose_backdrop(icon: &BlurredIcon, look: &PinnedBackdrop) -> Option<Rgb
             .sample(u, v)
             .scaled(ring_opacity)
             .over(ring_backing);
-        let inner = rounded_coverage(
-            cx - stroke,
-            cy - stroke,
-            width - 2.0 * stroke,
-            height - 2.0 * stroke,
-            (radius - stroke).max(0.0),
-        );
+        let inner = (0.5 - distance - stroke).clamp(0.0, 1.0);
         let band = (outer - inner).clamp(0.0, 1.0);
         let shown = ring
             .scaled(band)
@@ -670,6 +670,16 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_tile_corner_leaves_its_edge_earlier_than_a_circle_and_meets_it_on_the_diagonal() {
+        let distance = |x: f32, y: f32| continuous_distance(x, y, 100.0, 100.0, 20.0);
+        assert!(distance(25.0, 0.0) > 0.0);
+        let on_a_circle = 20.0 * (1.0 - std::f32::consts::FRAC_1_SQRT_2);
+        assert!(distance(on_a_circle, on_a_circle).abs() < 0.1);
+        assert!(distance(50.0, 0.0).abs() < 1e-3);
     }
 
     #[test]
@@ -941,7 +951,7 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
-    fn composing_from_the_kept_blur_draws_what_the_old_renderer_drew() {
+    fn composing_from_the_kept_blur_draws_the_recorded_tiles() {
         let drawn: Vec<u64> = golden_fixtures()
             .iter()
             .map(|(icon, look)| fnv(render_backdrop(icon, look).unwrap().as_raw()))
@@ -949,14 +959,14 @@ mod tests {
         assert_eq!(
             drawn,
             [
-                12122365414852330568,
-                15232240226252634541,
-                8033118962044838493,
-                8033118962044838493,
-                14979472771654170005,
-                7935764699050840037,
-                14868164920234426966,
-                14868164920234426966,
+                13763431281470598227,
+                7458141052170493745,
+                11895471504646466781,
+                11895471504646466781,
+                3542994169137003524,
+                14757857886036949680,
+                8553953546330108472,
+                8553953546330108472,
             ]
         );
     }

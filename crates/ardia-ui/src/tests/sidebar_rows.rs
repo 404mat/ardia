@@ -1694,3 +1694,48 @@ fn dragging_a_split_row_into_a_group_brings_both_panes(cx: &mut TestAppContext) 
     );
     assert!(state.split_of(a.as_str()).is_some());
 }
+
+#[gpui::test]
+fn pinned_tiles_are_painted_with_continuous_corners(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.new_tab(cx, "https://example.org/");
+    browser.act(
+        cx,
+        ardia_state::Action::SetPin {
+            tab: tab.clone(),
+            pin: Some(ardia_state::model::TabPin::TILE),
+        },
+    );
+    browser.settle_rows(cx);
+    let tile = browser
+        .bounds(cx, selector("tile", &tab))
+        .expect("the tile");
+    let (quads, scale) = browser
+        .handle
+        .update(cx, |_, window, _| {
+            (window.painted_quads(), window.scale_factor())
+        })
+        .expect("the window");
+    let width = f32::from(tile.size.width) * scale;
+    let on_the_tile: Vec<_> = quads
+        .iter()
+        .filter(|quad| {
+            (quad.bounds.size.width.0 - width).abs() < 1.0
+                && (quad.bounds.origin.x.0 - f32::from(tile.origin.x) * scale).abs() < 1.0
+                && quad.corner_radii.top_left.0 > 0.0
+        })
+        .collect();
+    assert!(!on_the_tile.is_empty(), "the tile paints a rounded quad");
+    let reach = ardia_theme::layout::sidebar::PINNED_TILE_RADIUS
+        * gpui::BorderStyle::CONTINUOUS_EXTENT
+        * scale;
+    for quad in on_the_tile {
+        let drawn = if cfg!(target_vendor = "apple") {
+            gpui::BorderStyle::Continuous
+        } else {
+            gpui::BorderStyle::Solid
+        };
+        assert_eq!(quad.border_style, drawn);
+        assert!((quad.corner_radii.top_left.0 - reach).abs() < 0.01);
+    }
+}

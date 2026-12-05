@@ -1557,6 +1557,23 @@ pub enum BorderStyle {
     Solid = 0,
     /// A dashed border.
     Dashed = 1,
+    #[allow(missing_docs)]
+    Continuous = 2,
+}
+
+impl BorderStyle {
+    #[allow(missing_docs)]
+    pub const CONTINUOUS_EXTENT: f32 = if cfg!(target_vendor = "apple") {
+        1.528
+    } else {
+        1.
+    };
+    #[allow(missing_docs)]
+    pub const CONTINUOUS_EXPONENT: f32 = if cfg!(target_vendor = "apple") {
+        3.25
+    } else {
+        2.
+    };
 }
 
 /// A data type representing a 2 dimensional transformation that can be applied to an element.

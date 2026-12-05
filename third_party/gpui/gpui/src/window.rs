@@ -6642,15 +6642,17 @@ impl Window {
         let opacity = self.element_opacity();
         let snapped_bounds = self.snap_bounds(quad.bounds);
         let snapped_border_widths = self.snap_border_widths(quad.border_widths);
+        let (corner_radii, border_style) =
+            continuous_corners(quad.bounds.size, quad.corner_radii, quad.border_style);
         let quad = Quad {
             order: 0,
             bounds: snapped_bounds,
             content_mask: self.snapped_content_mask(),
             background: quad.background.opacity(opacity),
             border_color: quad.border_color.opacity(opacity),
-            corner_radii: quad.corner_radii.scale(self.scale_factor()),
+            corner_radii: corner_radii.scale(self.scale_factor()),
             border_widths: snapped_border_widths,
-            border_style: quad.border_style,
+            border_style,
         };
         self.insert_quad(quad);
     }
@@ -10241,6 +10243,22 @@ impl PaintQuad {
             ..self
         }
     }
+}
+
+pub(crate) fn continuous_corners(
+    size: Size<Pixels>,
+    radii: Corners<Pixels>,
+    style: BorderStyle,
+) -> (Corners<Pixels>, BorderStyle) {
+    if style != BorderStyle::Continuous {
+        return (radii, style);
+    }
+    if !cfg!(target_vendor = "apple") {
+        return (radii, BorderStyle::Solid);
+    }
+    let room = size.width.min(size.height) / 2.;
+    let extended = radii.map(|radius| (*radius * BorderStyle::CONTINUOUS_EXTENT).min(room));
+    (extended, style)
 }
 
 /// Creates a quad with the given parameters.
