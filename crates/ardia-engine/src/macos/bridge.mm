@@ -3656,21 +3656,26 @@ void InstallActivation() {
     original = Replace(app, selector, ^(NSApplication *self_, id sender) {
       gHideAsked = true;
       ((void (*)(id, SEL, id))original)(self_, selector, sender);
+      if (!self_.isHidden) gHideAsked = false;
     });
   }
   [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidUnhideNotification
                                                   object:nil
                                                    queue:nil
-                                              usingBlock:^(NSNotification *) {
+                                              usingBlock:^(NSNotification *note) {
+                                                if (!NSApp || note.object != NSApp) return;
                                                 gHideAsked = false;
                                               }];
   [NSNotificationCenter.defaultCenter addObserverForName:NSApplicationDidHideNotification
                                                   object:nil
                                                    queue:nil
-                                              usingBlock:^(NSNotification *) {
-                                                if (gHideAsked) return;
-                                                NSLog(@"[ardia-engine] background: macOS hid the app, unhid it without activating");
-                                                [NSApp unhideWithoutActivation];
+                                              usingBlock:^(NSNotification *note) {
+                                                if (!NSApp || note.object != NSApp || gHideAsked) return;
+                                                dispatch_async(dispatch_get_main_queue(), ^{
+                                                  if (gHideAsked || !NSApp.isHidden) return;
+                                                  NSLog(@"[ardia-engine] background: macOS hid the app, unhid it without activating");
+                                                  [NSApp unhideWithoutActivation];
+                                                });
                                               }];
   {
     SEL selector = @selector(activateWithOptions:);

@@ -220,88 +220,219 @@ mod appkit {
     }
 
     mod unhides {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::{Mutex, OnceLock};
 
-        use objc2::ffi;
-        use objc2::runtime::{AnyClass, AnyObject, Imp, Method, Sel};
-        use objc2::{msg_send, sel};
+        use objc2::rc::Retained;
+        use objc2::runtime::{AnyClass, AnyObject, ClassBuilder, NSObject, Sel};
+        use objc2::{ClassType, msg_send, sel};
         use objc2_foundation::NSString;
 
-        pub static COUNT: AtomicUsize = AtomicUsize::new(0);
+        pub type Event = (String, bool, bool);
 
-        extern "C-unwind" fn counted(_: &AnyObject, _: Sel) {
-            COUNT.fetch_add(1, Ordering::SeqCst);
-        }
+        static EVENTS: Mutex<Vec<Event>> = Mutex::new(Vec::new());
 
-        pub struct Counting {
-            method: *const Method,
-            original: Imp,
-        }
-
-        impl Counting {
-            pub fn start() -> Option<Self> {
-                let class: &AnyClass = objc2::class!(NSApplication);
-                let method =
-                    unsafe { ffi::class_getInstanceMethod(class, sel!(unhideWithoutActivation)) };
-                if method.is_null() {
-                    return None;
-                }
-                let replacement: Imp = unsafe {
-                    std::mem::transmute::<extern "C-unwind" fn(&AnyObject, Sel), Imp>(counted)
-                };
-                let original = unsafe { ffi::method_setImplementation(method, replacement) }?;
-                Some(Self { method, original })
-            }
-        }
-
-        impl Drop for Counting {
-            fn drop(&mut self) {
-                unsafe { ffi::method_setImplementation(self.method, self.original) };
-            }
-        }
-
-        pub fn post(name: &str) {
-            let center: *mut AnyObject =
-                unsafe { msg_send![objc2::class!(NSNotificationCenter), defaultCenter] };
+        extern "C-unwind" fn observed(_: &NSObject, _: Sel, note: *mut AnyObject) {
+            let name_obj: *mut NSString = unsafe { msg_send![note, name] };
+            let name = if name_obj.is_null() {
+                String::new()
+            } else {
+                unsafe { (*name_obj).to_string() }
+            };
             let app: *mut AnyObject =
                 unsafe { msg_send![objc2::class!(NSApplication), sharedApplication] };
+            let hidden: bool = unsafe { msg_send![app, isHidden] };
+            let active: bool = unsafe { msg_send![app, isActive] };
+            if let Ok(mut events) = EVENTS.lock() {
+                events.push((name, hidden, active));
+            }
+        }
+
+        fn observer_class() -> &'static AnyClass {
+            static CLASS: OnceLock<&'static AnyClass> = OnceLock::new();
+            CLASS.get_or_init(|| {
+                let mut builder =
+                    ClassBuilder::new(c"ArdiaHideOrderObserver", NSObject::class()).unwrap();
+                unsafe {
+                    builder.add_method(sel!(observed:), observed as extern "C-unwind" fn(_, _, _));
+                }
+                builder.register()
+            })
+        }
+
+        pub struct Recorder {
+            observer: Retained<AnyObject>,
+        }
+
+        impl Recorder {
+            pub fn start() -> Self {
+                if let Ok(mut events) = EVENTS.lock() {
+                    events.clear();
+                }
+                let observer: Retained<AnyObject> = unsafe { msg_send![observer_class(), new] };
+                let center: *mut AnyObject =
+                    unsafe { msg_send![objc2::class!(NSNotificationCenter), defaultCenter] };
+                for name in [
+                    "NSApplicationDidHideNotification",
+                    "NSApplicationDidUnhideNotification",
+                ] {
+                    let name = NSString::from_str(name);
+                    let _: () = unsafe {
+                        msg_send![
+                            center,
+                            addObserver: &*observer,
+                            selector: sel!(observed:),
+                            name: &*name,
+                            object: std::ptr::null::<AnyObject>()
+                        ]
+                    };
+                }
+                Self { observer }
+            }
+
+            pub fn take(&self) -> Vec<Event> {
+                EVENTS
+                    .lock()
+                    .map(|mut events| std::mem::take(&mut *events))
+                    .unwrap_or_default()
+            }
+        }
+
+        impl Drop for Recorder {
+            fn drop(&mut self) {
+                let center: *mut AnyObject =
+                    unsafe { msg_send![objc2::class!(NSNotificationCenter), defaultCenter] };
+                let _: () = unsafe { msg_send![center, removeObserver: &*self.observer] };
+            }
+        }
+
+        pub fn post(name: &str, object: *mut AnyObject) {
+            let center: *mut AnyObject =
+                unsafe { msg_send![objc2::class!(NSNotificationCenter), defaultCenter] };
             let name = NSString::from_str(name);
-            let _: () = unsafe { msg_send![center, postNotificationName: &*name, object: app] };
+            let _: () = unsafe { msg_send![center, postNotificationName: &*name, object: object] };
+        }
+
+        pub fn pump(secs: f64) {
+            unsafe {
+                let until: *mut AnyObject =
+                    msg_send![objc2::class!(NSDate), dateWithTimeIntervalSinceNow: secs];
+                let run_loop: *mut AnyObject = msg_send![objc2::class!(NSRunLoop), currentRunLoop];
+                let _: () = msg_send![run_loop, runUntilDate: until];
+            }
         }
     }
 
     fn background_guard_unhides_an_app_macos_hid_without_activating(
         mtm: MainThreadMarker,
     ) -> Result<(), String> {
-        use std::sync::atomic::Ordering;
         let app = NSApplication::sharedApplication(mtm);
         platform::install_background_guard().map_err(|e| e.to_string())?;
-        let counting = unhides::Counting::start().ok_or("no unhideWithoutActivation")?;
-        let unhid = || unhides::COUNT.load(Ordering::SeqCst);
-        let before = unhid();
-        unhides::post("NSApplicationDidHideNotification");
-        let after_system_hide = unhid();
+        let recorder = unhides::Recorder::start();
+
+        let frame = NSRect::new(NSPoint::new(40.0, 40.0), NSSize::new(320.0, 200.0));
+        let window: Retained<NSWindow> = unsafe {
+            NSWindow::initWithContentRect_styleMask_backing_defer(
+                NSWindow::alloc(mtm),
+                frame,
+                NSWindowStyleMask::Borderless,
+                NSBackingStoreType::Buffered,
+                false,
+            )
+        };
+        unsafe { window.setReleasedWhenClosed(false) };
+        window.orderBack(None);
+        unhides::pump(0.15);
+
+        let open_events = recorder.take();
+        if let Some(hide_pos) = open_events
+            .iter()
+            .position(|(name, _, _)| name == "NSApplicationDidHideNotification")
+        {
+            let unhide_pos = open_events
+                .iter()
+                .position(|(name, _, _)| name == "NSApplicationDidUnhideNotification")
+                .ok_or("macOS hid the app on first window order without unhiding")?;
+            ensure(
+                hide_pos < unhide_pos,
+                format!("DidHide must reach observers before DidUnhide: {open_events:?}"),
+            )?;
+            ensure(
+                open_events[hide_pos].1,
+                format!("app must still be hidden during DidHide: {open_events:?}"),
+            )?;
+        }
+        ensure(
+            open_events.iter().all(|(_, _, active)| !active),
+            format!("the app activated during first-window recovery: {open_events:?}"),
+        )?;
+        ensure(
+            !app.isHidden(),
+            "the first ordered window must not leave the background app hidden",
+        )?;
+        ensure(
+            window.isVisible(),
+            "the first ordered window must stay visible in background mode",
+        )?;
+
         app.hide(None);
-        let after_asked_hide = unhid();
-        unhides::post("NSApplicationDidHideNotification");
-        let after_asked_notice = unhid();
-        unhides::post("NSApplicationDidUnhideNotification");
-        unhides::post("NSApplicationDidHideNotification");
-        let after_unhide_then_system_hide = unhid();
-        drop(counting);
-        app.unhideWithoutActivation();
+        unhides::pump(0.08);
+        let asked_events = recorder.take();
         ensure(
-            after_system_hide == before + 1,
-            "a hide macOS makes on its own is undone without activating",
+            app.isHidden(),
+            "a hide the app asked for itself must stay hidden",
         )?;
         ensure(
-            after_asked_notice == after_asked_hide,
-            "a hide the app asked for stays",
+            asked_events
+                .iter()
+                .all(|(name, _, _)| name != "NSApplicationDidUnhideNotification"),
+            format!("an explicit hide must not trigger unhide: {asked_events:?}"),
         )?;
         ensure(
-            after_unhide_then_system_hide == after_asked_notice + 1,
-            "after the app unhides, the next hide macOS makes is undone again",
+            !app.isActive(),
+            "the app stays inactive during an explicit hide",
         )?;
+
+        let bystander: Retained<objc2::runtime::NSObject> =
+            unsafe { objc2::msg_send![objc2::class!(NSObject), new] };
+        let bystander_ptr = Retained::as_ptr(&bystander) as *mut objc2::runtime::AnyObject;
+        unhides::post("NSApplicationDidUnhideNotification", bystander_ptr);
+        unhides::post("NSApplicationDidHideNotification", bystander_ptr);
+        unhides::pump(0.08);
+        let _ = recorder.take();
+        ensure(
+            app.isHidden(),
+            "notifications from another sender must not clear or trigger recovery",
+        )?;
+
+        let app_ptr = Retained::as_ptr(&app) as *mut objc2::runtime::AnyObject;
+        unhides::post("NSApplicationDidUnhideNotification", app_ptr);
+        let _ = recorder.take();
+        unhides::post("NSApplicationDidHideNotification", app_ptr);
+        let sync_events = recorder.take();
+        ensure(
+            sync_events.len() == 1
+                && sync_events[0].0 == "NSApplicationDidHideNotification"
+                && sync_events[0].1
+                && !sync_events[0].2,
+            format!("DidHide must complete before deferred recovery runs: {sync_events:?}"),
+        )?;
+        unhides::pump(0.15);
+        let deferred_events = recorder.take();
+        ensure(
+            deferred_events.iter().any(|(name, hidden, active)| {
+                name == "NSApplicationDidUnhideNotification" && !hidden && !active
+            }),
+            format!("deferred recovery must unhide without activating: {deferred_events:?}"),
+        )?;
+        ensure(
+            !app.isHidden(),
+            "deferred recovery must leave the real app unhidden",
+        )?;
+        ensure(
+            window.isVisible(),
+            "deferred recovery must leave the ordered window visible",
+        )?;
+        window.orderOut(None);
         ensure(
             app.activationPolicy() == NSApplicationActivationPolicy::Prohibited,
             "the app stays prohibited from activating",
