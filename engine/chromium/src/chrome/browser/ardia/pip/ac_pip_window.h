@@ -13,6 +13,8 @@
 #include "base/timer/timer.h"
 #include "chrome/browser/ui/views/overlay/video_overlay_window_views.h"
 
+extern bool g_ardia_pip_close_pauses_video;
+
 class ArdiaProgressBar;
 
 namespace content {
