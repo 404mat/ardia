@@ -53,6 +53,8 @@ class WebContents;
 
 namespace ardia {
 
+bool UsesBrowserOwnedPrivateProfileLifetime(const Profile* profile);
+
 class Reply {
  public:
   Reply(ac_engine_reply_t reply, void* context);

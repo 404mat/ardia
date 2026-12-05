@@ -1632,6 +1632,8 @@ mod tests {
             program: "ardia".into(),
             data_dir: data.path().to_path_buf(),
             scratch: true,
+            force_low_power: false,
+            data_dir_from_env: false,
             engine: crate::cli::EngineChoice::Mock,
             background: true,
             allow_audio: false,
@@ -1642,6 +1644,7 @@ mod tests {
             framework: None,
             onboarding: false,
             ipc: true,
+            force_release_notes: false,
         };
         assert_eq!(
             leave_for_later(&config(&["https://example.com/a"]), Some(&queue), "Ardia"),

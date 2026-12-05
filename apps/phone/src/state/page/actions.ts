@@ -44,6 +44,7 @@ import { syncOffered } from "../../platform/system";
 
 const TITLE_FEEDBACK_MS = 1000;
 const NO_APP_FOR_LINK = "No App Can Open This Link";
+const HOME_SCREEN_REFUSED = "Your Home screen can’t add this page";
 
 const quietly = (call: () => Promise<unknown>) => void settled(call, undefined);
 
@@ -219,7 +220,7 @@ export function pageMenuHidden(token: number | null = null) {
 
 export const pageMenuHostGone = (token: number | null) => pageMenuHidden(token ?? opening?.id ?? null);
 
-function afterPageMenu(run: () => void, { sameDocument = true }: { sameDocument?: boolean } = {}) {
+export function afterPageMenu(run: () => void, { sameDocument = true }: { sameDocument?: boolean } = {}) {
   const document = currentDocument();
   if (!pageUi().menuOpen || !document) {
     afterMenu = null;
@@ -321,6 +322,26 @@ export function printCurrentPage() {
       if ((await pages.print(tab.id)) && !tab.isPrivate) countUsage("pages_printed");
     }),
   );
+}
+
+export function canAddPagesToHomeScreen(): boolean {
+  try {
+    return pages.canAddToHomeScreen();
+  } catch {
+    return false;
+  }
+}
+
+export function addCurrentToHomeScreen() {
+  const tab = selectedTab();
+  const url = tab ? tabUrl(tab) : null;
+  if (!tab || tab.isPrivate || !url || !isSyncableUrl(url)) return;
+  closePageMenu();
+  quietly(async () => {
+    const asked = await pages.addToHomeScreen(tab.id, cleanUrl(url)).catch(() => false);
+    if (asked) countUsage("pages_added_to_home_screen");
+    else showToast(HOME_SCREEN_REFUSED, "warning");
+  });
 }
 
 export function canSummarizePages(): boolean {
@@ -728,7 +749,7 @@ function downloadEvent(event: DownloadEvent) {
     return;
   }
   if (event.name === "downloads.retryRequested") {
-    downloadRetryRequested(event.id);
+    void downloadRetryRequested(event.id);
     return;
   }
   if (event.failure === "privateSessionEnded") {

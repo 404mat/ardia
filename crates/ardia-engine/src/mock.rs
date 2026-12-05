@@ -97,6 +97,7 @@ struct MockState {
     calls: Vec<MockCall>,
     scroll_observer: bool,
     auto_pip: bool,
+    pip_close_pauses_video: bool,
     forced_adoptions: HashMap<EngineTabId, Adoption>,
     held_closes: HashSet<EngineTabId>,
     held_window_closes: HashSet<EngineWindowId>,
@@ -714,6 +715,31 @@ impl MockBrowserEngine {
         Ok(())
     }
 
+    pub fn set_page_look(
+        &self,
+        tab: EngineTabId,
+        favicon_url: Option<&str>,
+        theme_color: Option<&str>,
+    ) -> EngineResult<()> {
+        let mut state = self.state.lock();
+        let entry = state.tab(tab)?;
+        entry.info.favicon_url = favicon_url.map(str::to_owned);
+        entry.info.theme_color = theme_color.map(str::to_owned);
+        Ok(())
+    }
+
+    pub fn set_progress(&self, tab: EngineTabId, progress: f64) -> EngineResult<()> {
+        let mut state = self.state.lock();
+        state.tab(tab)?.info.progress = progress;
+        Ok(())
+    }
+
+    pub fn set_committed_page(&self, tab: EngineTabId, url: &str) -> EngineResult<()> {
+        let mut state = self.state.lock();
+        state.tab(tab)?.info.committed_url = url.to_owned();
+        Ok(())
+    }
+
     pub fn refuse_popup_windows(&self, refuse: bool) {
         self.state.lock().refuses_popup_windows = refuse;
     }
@@ -1110,6 +1136,9 @@ impl BrowserEngine for MockBrowserEngine {
         let mut state = self.state.lock();
         match &command {
             GlobalCommand::SetAutoPictureInPicture { enabled } => state.auto_pip = *enabled,
+            GlobalCommand::SetPictureInPictureClosePausesVideo { pauses } => {
+                state.pip_close_pauses_video = *pauses
+            }
             GlobalCommand::SetVideoUpscaling { enabled } => state.video_upscaling = *enabled,
             GlobalCommand::SetPagesPickDisplayMedia { enabled } => {
                 state.pages_pick_display_media = *enabled

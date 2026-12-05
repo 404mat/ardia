@@ -149,6 +149,9 @@ impl Render for TooltipView {
                     .flex()
                     .items_center()
                     .rounded(px(NATIVE_TOOLTIP_RADIUS))
+                    .when(shown, |this| {
+                        this.child(crate::content::web_slot::page_hole(NATIVE_TOOLTIP_RADIUS))
+                    })
                     .bg(self.fill)
                     .text_size(px(NATIVE_TOOLTIP_TEXT))
                     .text_color(self.color)
@@ -203,6 +206,19 @@ pub fn popover_material(radius: f32, p: &Palette) -> [AnyElement; 2] {
     ]
 }
 
+pub fn popover_triangle_material(corners: [[f32; 2]; 3], dark: bool) -> VisualEffect {
+    material_layer(POPOVER_MATERIAL, 0., 0., dark).triangle(corners)
+}
+
+pub fn panel_triangle_glass(corners: [[f32; 2]; 3], p: &Palette) -> impl IntoElement {
+    liquid_glass()
+        .absolute()
+        .inset_0()
+        .style(LiquidGlassStyle::Regular)
+        .tint(gpui::Rgba::from(p.glass_panel_tint))
+        .triangle(corners)
+}
+
 pub fn surface(glass: bool, radius: f32, p: &Palette) -> gpui::Div {
     if glass {
         div().rounded(px(radius))
@@ -229,7 +245,8 @@ pub fn glass_panel(
         .occlude()
         .rounded(px(radius))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+        .child(crate::content::web_slot::page_hole(radius));
     if glass {
         shell
             .shadow(crate::primitives::glass::glass_shadow(

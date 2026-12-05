@@ -21,11 +21,12 @@ namespace ardiacore {
 
 void WindowHost::ActiveTabChanged(Browser* browser,
                                   content::WebContents* contents) {
+  VideoUpscalingInputsChanged();
   if (!contents) {
     return;
   }
-  VideoUpscalingInputsChanged();
   ScopedNotifying notifying(ScopedNotifying::Kind::kTabStrip);
+  NoteHostActivated(browser);
   ArdiaCoreTab* tab = TabBridge::GetOrCreate(contents)->tab();
   ArdiaCoreWindow* owner = owner_;
   if ([owner.delegate respondsToSelector:@selector(window:didActivateTab:)]) {

@@ -1,5 +1,5 @@
 use crate::closed::{ClosedGroup, ClosedLists, ClosedTab, ClosedWindow, ParkedPins};
-use crate::groups::TabGroup;
+use crate::groups::{FOLDER_LOOKS, TabGroup, bounded_folder_looks};
 use crate::ids::{GroupId, ProfileId, SplitId, TabId, WindowId};
 use crate::json::Fields;
 use crate::model::Millis;
@@ -384,6 +384,10 @@ pub fn session_from_doc(mut doc: Map<String, Value>, options: LoadOptions) -> (S
             .filter(|(k, _)| {
                 !KNOWN_KEYS.contains(&k.as_str()) && !TRANSIENT_KEYS.contains(&k.as_str())
             })
+            .filter_map(|(k, v)| match k.as_str() {
+                FOLDER_LOOKS => bounded_folder_looks(&v).map(|v| (k, v)),
+                _ => Some((k, v)),
+            })
             .collect(),
     };
     (data, dropped)
@@ -736,6 +740,28 @@ mod tests {
         .unwrap();
     }
 
+    #[test]
+    fn the_windows_smoke_seed_keeps_control_on_and_every_row() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = DataDir::new(dir.path());
+        let seed = json!({
+            "version": 2,
+            "profiles": {"default": {"createdAt": 1, "id": "default", "color": "#007AFF", "icon": null, "name": "Personal"}},
+            "profileOrder": ["default"],
+            "windows": [{"frame": [80, 80, 1080, 720], "incognito": false, "sidebarOpen": true, "createdAt": 1, "tabIds": [], "id": "smoke-w1", "profileId": "default", "activeTabIds": {}}],
+            "windowOrder": ["smoke-w1"],
+            "focusedWindowId": "smoke-w1",
+            "tabs": [], "groups": [], "splits": [], "closedTabs": [], "closedWindows": [], "closedGroups": [], "cleanedTabs": [],
+            "settings": {"onboardingCompleted": true, "warnBeforeClosingWindow": false, "warnBeforeClosingLastTab": false, "warnBeforeQuitting": false, "cliControl": true, "defaultProfileId": "default", "restoreSession": true}
+        });
+        data_dir
+            .write_atomic(SESSION, seed.to_string().as_bytes())
+            .unwrap();
+        let (data, report, _) = load_plain(&data_dir);
+        assert!(data.settings.cli_control, "cliControl was lost: {report:?}");
+        assert_eq!(report.dropped_rows, 0, "{report:?}");
+    }
+
     fn sample() -> Value {
         json!({
             "version": 11,
@@ -750,7 +776,14 @@ mod tests {
             "tabs": [{"id": "t1", "windowId": "w1", "profileId": "default", "url": "https://a.example/", "title": "A", "page": {"kind": "idle"}, "createdAt": 1, "lastActiveAt": 2}, {"id": "bad"}],
             "groups": [], "splits": [], "closedTabs": [], "closedWindows": [], "closedGroups": [], "deletedGroups": [], "cleanedTabs": [],
             "parkedPins": {}, "pinChoices": {}, "pinSync": {}, "topAppsMerged": "", "orphanedProfileData": [],
-            "launchTab": {"id": "t1"}, "somethingNew": [1, 2]
+            "launchTab": {"id": "t1"}, "somethingNew": [1, 2],
+            "folderLooks": {
+                "f1": {"icon": "symbol:star.fill", "color": "blue", "engine": ""},
+                "f2": {"icon": null, "color": "chartreuse"},
+                "f5": {"color": "red", "note": "extra"},
+                "f3": {"icon": null, "color": null},
+                "f4": "not a row"
+            }
         })
     }
 
@@ -764,9 +797,51 @@ mod tests {
         assert_eq!(data.profile_order, vec![ProfileId::new("default")]);
         assert_eq!(data.settings.page_frame(), 4);
         assert_eq!(data.settings.extra.get("futureSetting"), Some(&json!(1)));
-        assert_eq!(data.extra.keys().collect::<Vec<_>>(), vec!["somethingNew"]);
+        assert_eq!(
+            data.extra.keys().collect::<Vec<_>>(),
+            vec!["somethingNew", "folderLooks"]
+        );
+        assert_eq!(
+            data.extra["folderLooks"],
+            json!({
+                "f1": {"icon": "symbol:star.fill", "color": "blue", "engine": ""},
+                "f5": {"color": "red"}
+            })
+        );
         assert_eq!(data.tabs.len(), 1);
         assert!(!data.row_tables);
+    }
+
+    #[test]
+    fn chromiums_new_tab_address_loads_and_reopens_as_ardias_new_tab_page() {
+        use crate::tabs::NEW_TAB_ADDRESS;
+        let mut doc = sample();
+        doc["tabs"][0]["url"] = json!("chrome://newtab/");
+        doc["closedTabs"] = json!([{
+            "id": "c1", "windowId": "w1", "index": 1, "closedAt": 3,
+            "tab": {"url": "CHROME://NEWTAB?from=restore", "title": "New Tab", "profileId": "default"}
+        }]);
+        doc["closedWindows"] = json!([{
+            "id": "cw1", "closedAt": 2, "window": {"profileId": "default"},
+            "tabs": [{"url": "chrome-native://newtab/", "title": "New Tab", "profileId": "default", "active": true}]
+        }]);
+        let (data, _) = session_from_doc(doc.as_object().unwrap().clone(), LoadOptions::default());
+        assert_eq!(data.tabs[&TabId::new("t1")].url, NEW_TAB_ADDRESS);
+        assert_eq!(data.closed.tabs[0].tab.url, NEW_TAB_ADDRESS);
+        assert_eq!(data.closed.windows[0].tabs[0].snapshot.url, NEW_TAB_ADDRESS);
+        let store = crate::BrowserStore::in_memory(
+            crate::BrowserState::from_session(data, NOW),
+            crate::ids::IdGen::with_launch("ntp"),
+        );
+        let reopened = store
+            .dispatch(crate::actions::Action::ReopenClosed {
+                window: Some(WindowId::new("w1")),
+            })
+            .expect("reopened")
+            .tab
+            .expect("a tab");
+        let state = store.snapshot();
+        assert_eq!(state.tab(reopened.as_str()).unwrap().url, NEW_TAB_ADDRESS);
     }
 
     #[test]

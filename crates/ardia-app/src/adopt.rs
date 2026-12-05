@@ -1149,7 +1149,7 @@ impl Adoption {
                 "backup": format!("{BACKUPS_DIR}/{name}"),
                 "files": now.len(),
                 "manifestSha256": manifest_sha,
-                "app": crate::cli::app_version(),
+                "app": crate::cli::current_app_version(),
             }),
             made,
         )?;
@@ -1374,7 +1374,7 @@ pub fn refusal_details(refusal: &Refusal) -> String {
     [
         format!(
             "Ardia {} couldn't back up the previous version's tabs and settings.",
-            crate::cli::app_version()
+            crate::cli::current_app_version()
         ),
         format!("Reason: {}", refusal.reason.plain()),
         format!("Kind: {}", refusal.reason.kind()),
@@ -2346,6 +2346,15 @@ mod tests {
         assert!(copied.success(), "copying sleep as Ardia: {copied}");
         let mut other =
             crate::spawn::spawn(std::process::Command::new(&executable).arg("30")).unwrap();
+        let exec_deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while !executable_of(other.id()).is_some_and(|path| is_app_executable(&path)) {
+            assert!(
+                std::time::Instant::now() < exec_deadline,
+                "the copied sleep never ran as Ardia: {:?}",
+                executable_of(other.id())
+            );
+            std::thread::yield_now();
+        }
         let host = this_host().unwrap();
         std::os::unix::fs::symlink(
             format!("{host}-{}", other.id()),

@@ -50,9 +50,11 @@ pub struct NewTab {
     pub opener: Option<TabId>,
     pub background: bool,
     pub index: Option<usize>,
+    pub after: Option<TabId>,
     pub pin: Option<TabPin>,
     pub snapshot: Option<Box<TabSnapshot>>,
     pub require_profile: Option<ProfileId>,
+    pub opens_split: bool,
 }
 
 impl NewTab {
@@ -72,6 +74,13 @@ pub enum ProfileLane {
     List(Option<GroupId>),
     Row,
     Tile,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct GroupPlace {
+    pub before: Option<TabId>,
+    pub pinned: bool,
+    pub parent: Option<GroupId>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -142,6 +151,9 @@ pub enum Action {
         last_closes_window: bool,
     },
     CloseSyncedTabs {
+        tabs: Vec<TabId>,
+    },
+    CloseTabsClosedElsewhere {
         tabs: Vec<TabId>,
     },
     ForgetTabs {
@@ -351,6 +363,7 @@ pub enum Action {
         group: GroupId,
         profile: ProfileId,
         background: bool,
+        place: Option<GroupPlace>,
     },
     SplitTabs {
         tabs: Vec<TabId>,
@@ -398,6 +411,10 @@ pub enum Action {
         anchor: TabId,
         side: SplitSide,
     },
+    SplitLinkTab {
+        tab: TabId,
+        page: TabId,
+    },
     MoveGroup {
         group: GroupId,
         before: Option<TabId>,
@@ -437,6 +454,13 @@ pub enum Action {
     },
     SetSyncMark {
         mark: String,
+    },
+    RememberFolderLooks {
+        looks: Vec<(BookmarkId, FolderLook)>,
+    },
+    ForgetFolderLooks {
+        engine: String,
+        folders: Vec<BookmarkId>,
     },
     ForgetSyncRetired {
         profiles: Vec<String>,
@@ -496,6 +520,9 @@ pub enum Action {
         click_px: [f32; 2],
     },
     PromotePeek {
+        window: WindowId,
+    },
+    PromotePeekBehind {
         window: WindowId,
     },
     PushToast {
