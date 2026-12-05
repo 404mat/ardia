@@ -280,3 +280,242 @@ fn a_folder_panel_follows_the_live_window_after_its_native_frame_changes(cx: &mu
     assert!((f32::from(expanded.size.height - before.size.height)).abs() < 0.5);
     folders::close_folder_panel();
 }
+
+fn open_collapsed_group_panel(
+    cx: &mut TestAppContext,
+    count: usize,
+    scale: f64,
+    window_size: Option<(f32, f32)>,
+) -> (Browser, ardia_state::GroupId, Vec<TabId>) {
+    use ardia_state::GroupPatch;
+    use ardia_state::settings::SettingsPatch;
+
+    let browser = Browser::open(cx);
+    if (scale - 1.0).abs() > f64::EPSILON {
+        browser.act(
+            cx,
+            Action::UpdateSettings {
+                patch: SettingsPatch::new().set("interfaceScale", serde_json::json!(scale)),
+                from_sync: false,
+            },
+        );
+    }
+    if let Some((w, h)) = window_size {
+        cx.simulate_window_resize(browser.handle.into(), gpui::size(px(w), px(h)));
+        cx.run_until_parked();
+    }
+    let tabs: Vec<TabId> = (0..count)
+        .map(|i| browser.new_tab(cx, &format!("https://group-tab-{i}.test/")))
+        .collect();
+    browser.act(
+        cx,
+        Action::CreateGroup {
+            tabs,
+            name: "Many".into(),
+        },
+    );
+    let group = browser
+        .state()
+        .groups
+        .keys()
+        .next()
+        .cloned()
+        .expect("a group");
+    let other = browser.new_tab(cx, "https://outside.test/");
+    browser.act(cx, Action::ActivateTab { tab: other });
+    browser.act(
+        cx,
+        Action::UpdateGroup {
+            group: group.clone(),
+            patch: GroupPatch {
+                collapsed: Some(true),
+                ..GroupPatch::default()
+            },
+        },
+    );
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    std::thread::sleep(Duration::from_millis(
+        crate::sidebar::list_motion::SLIDE_MS + 60,
+    ));
+    visual.update(|window, _| window.refresh());
+    visual.run_until_parked();
+    let header = browser.bounds(cx, "group-header").expect("the header");
+    visual.simulate_mouse_move(header.center(), None, Modifiers::none());
+    visual.executor().advance_clock(Duration::from_millis(
+        ardia_theme::motion::HOVER_CARD_DELAY_MS + 100,
+    ));
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("group-panel").is_some(),
+        "the group panel opened"
+    );
+    let ordered = crate::sidebar::group_list::panel::panel_rows(&browser.state(), group.as_str())
+        .into_iter()
+        .map(|row| row.id)
+        .collect();
+    (browser, group, ordered)
+}
+
+#[gpui::test]
+fn dragging_a_group_panel_thumb_outside_the_card_keeps_it_open_until_release(
+    cx: &mut TestAppContext,
+) {
+    let (browser, _, ordered) = open_collapsed_group_panel(cx, 20, 1.0, None);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let panel = visual
+        .debug_bounds("group-panel")
+        .expect("the group panel bounds");
+    let strip = visual
+        .debug_bounds("scroll-bar-strip:group-panel-scroller")
+        .expect("the group panel scroll strip");
+    let grab = point(strip.center().x, strip.top() + px(16.0));
+    visual.simulate_mouse_move(grab, None, Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    let first_selector = leak(format!("group-panel-row:{}", ordered[0]));
+    let first_before = visual
+        .debug_bounds(first_selector)
+        .expect("first row bounds before drag");
+    let outside = point(panel.right() + px(80.0), grab.y + px(80.0));
+    visual.simulate_mouse_move(outside, Some(MouseButton::Left), Modifiers::none());
+    visual.run_until_parked();
+    let wait = Duration::from_millis(ardia_theme::motion::HOVER_CARD_FADE_MS + 100);
+    visual.executor().advance_clock(wait);
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("group-panel").is_some(),
+        "the group panel stays open past the exit fade while dragging outside"
+    );
+    assert!(
+        crate::sidebar::hover_card::shown_tab(browser.window.as_str()).is_some(),
+        "the hover card remains shown during an outside thumb drag"
+    );
+    let further = point(panel.right() + px(120.0), grab.y + px(160.0));
+    visual.simulate_mouse_move(further, Some(MouseButton::Left), Modifiers::none());
+    visual.run_until_parked();
+    let first_after = visual
+        .debug_bounds(first_selector)
+        .expect("first row bounds after drag");
+    assert!(
+        first_after.top() < first_before.top(),
+        "continuing the drag outside still scrolls the group list: {first_before:?} -> {first_after:?}"
+    );
+    let back_inside = panel.center();
+    visual.simulate_mouse_move(back_inside, Some(MouseButton::Left), Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_mouse_up(back_inside, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    visual.executor().advance_clock(wait);
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("group-panel").is_some(),
+        "returning inside the card before release keeps the group panel open"
+    );
+
+    let strip = visual
+        .debug_bounds("scroll-bar-strip:group-panel-scroller")
+        .expect("the group panel scroll strip stays available");
+    let regrab = point(strip.center().x, strip.top() + px(24.0));
+    visual.simulate_mouse_move(regrab, None, Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_mouse_down(regrab, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_mouse_move(further, Some(MouseButton::Left), Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_mouse_up(further, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    visual.executor().advance_clock(wait);
+    visual.run_until_parked();
+    assert!(
+        visual.debug_bounds("group-panel").is_none(),
+        "releasing outside the card cleanly dismisses the group panel"
+    );
+}
+
+struct ScaleReset;
+
+impl Drop for ScaleReset {
+    fn drop(&mut self) {
+        crate::scale::set(1.0);
+    }
+}
+
+#[gpui::test]
+fn group_panel_at_150_percent_scale_in_400pt_window_reaches_the_last_row(cx: &mut TestAppContext) {
+    use ardia_state::settings::SettingsPatch;
+
+    let _reset = ScaleReset;
+    let (browser, _, ordered) = open_collapsed_group_panel(cx, 7, 1.5, Some((1000.0, 400.0)));
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let panel = visual
+        .debug_bounds("group-panel")
+        .expect("the scaled group panel");
+    let list = visual
+        .debug_bounds("group-panel-list")
+        .expect("the scaled group list");
+    assert!(
+        f32::from(panel.top()) >= 0.0 && f32::from(panel.bottom()) <= 400.0 + 0.5,
+        "the 150%-scaled group panel fits within a 400pt window: {panel:?}"
+    );
+    assert!(
+        f32::from(list.bottom()) <= 400.0 + 0.5,
+        "the group list fits within the 400pt window: {list:?}"
+    );
+    let strip = visual
+        .debug_bounds("scroll-bar-strip:group-panel-scroller")
+        .expect("a 7-row panel at 150% scale in a 400pt window has a scroll strip");
+    let bottom = point(strip.center().x, strip.bottom() - px(4.0));
+    visual.simulate_mouse_move(bottom, None, Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_mouse_down(bottom, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_mouse_up(bottom, MouseButton::Left, Modifiers::none());
+    visual.run_until_parked();
+    let last_selector = leak(format!(
+        "group-panel-row:{}",
+        ordered.last().expect("last row")
+    ));
+    let last = visual
+        .debug_bounds(last_selector)
+        .expect("the last row has layout bounds");
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set("interfaceScale", serde_json::json!(1.0)),
+            from_sync: false,
+        },
+    );
+    assert!(
+        f32::from(last.top()) >= f32::from(list.top()) - 0.5
+            && f32::from(last.bottom()) <= f32::from(list.bottom()) + 0.5,
+        "scrolling to the end exposes the entire last row inside the list viewport: {last:?} in {list:?}"
+    );
+    assert!(
+        f32::from(last.bottom()) <= 400.0 + 0.5,
+        "the last row sits inside the 400pt window: {last:?}"
+    );
+}
+
+#[gpui::test]
+fn hovering_the_group_panel_scroll_bar_keeps_the_keyboard_selection(cx: &mut TestAppContext) {
+    let (browser, _, ordered) = open_collapsed_group_panel(cx, 20, 1.0, None);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let strip = visual
+        .debug_bounds("scroll-bar-strip:group-panel-scroller")
+        .expect("the group panel scroll strip");
+    let third_selector = leak(format!("group-panel-row:{}", ordered[3]));
+    let third = visual
+        .debug_bounds(third_selector)
+        .expect("a lower visible row");
+    let over_strip = point(strip.center().x, third.center().y);
+    visual.simulate_mouse_move(over_strip, None, Modifiers::none());
+    visual.run_until_parked();
+    visual.simulate_keystrokes("enter");
+    visual.run_until_parked();
+    assert_eq!(
+        browser.active(),
+        ordered[0],
+        "hovering the scroll strip over another row must not move the keyboard selection"
+    );
+}

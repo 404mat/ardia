@@ -1,9 +1,11 @@
+use std::cell::{Cell, RefCell};
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, DispatchPhase, ElementId, Entity, HitboxBehavior, Hsla, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, RenderOnce, ScrollEvent,
-    ScrollHandle, SharedString, Styled, Task, Window, canvas, div, point, prelude::*,
+    App, DispatchPhase, ElementId, Entity, EntityId, Hitbox, HitboxBehavior, Hsla, IntoElement,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
+    RenderOnce, ScrollEvent, ScrollHandle, SharedString, Styled, Task, Window, WindowId, canvas,
+    div, point, prelude::*,
 };
 
 use crate::look::Palette;
@@ -140,10 +142,77 @@ impl Reveal {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct ThumbDrag {
-    pub from_y: f32,
-    pub from_offset: f32,
+struct ActiveDrag {
+    token: u64,
+    window: WindowId,
+    bar: EntityId,
+    origin: Point<Pixels>,
+}
+
+thread_local! {
+    static NEXT_DRAG_TOKEN: Cell<u64> = const { Cell::new(1) };
+    static ACTIVE_DRAGS: RefCell<Vec<ActiveDrag>> = const { RefCell::new(Vec::new()) };
+}
+
+struct DragGuard {
+    token: u64,
+}
+
+impl DragGuard {
+    fn start(window: WindowId, bar: EntityId, origin: Point<Pixels>) -> Self {
+        let token = NEXT_DRAG_TOKEN.with(|next| {
+            let token = next.get();
+            next.set(token.wrapping_add(1).max(1));
+            token
+        });
+        ACTIVE_DRAGS.with(|drags| {
+            let mut drags = drags.borrow_mut();
+            drags.retain(|entry| entry.bar != bar);
+            drags.push(ActiveDrag {
+                token,
+                window,
+                bar,
+                origin,
+            });
+        });
+        Self { token }
+    }
+}
+
+impl Drop for DragGuard {
+    fn drop(&mut self) {
+        ACTIVE_DRAGS.with(|drags| {
+            drags.borrow_mut().retain(|entry| entry.token != self.token);
+        });
+    }
+}
+
+pub fn active_drag(window: &Window) -> Option<(EntityId, Point<Pixels>)> {
+    let id = window.window_handle().window_id();
+    ACTIVE_DRAGS.with(|drags| {
+        drags
+            .borrow()
+            .iter()
+            .rev()
+            .find(|entry| entry.window == id)
+            .map(|entry| (entry.bar, entry.origin))
+    })
+}
+
+pub fn is_dragging_bar(window: &Window, bar: EntityId) -> bool {
+    let id = window.window_handle().window_id();
+    ACTIVE_DRAGS.with(|drags| {
+        drags
+            .borrow()
+            .iter()
+            .any(|entry| entry.window == id && entry.bar == bar)
+    })
+}
+
+struct ThumbDrag {
+    from_y: f32,
+    from_offset: f32,
+    _guard: DragGuard,
 }
 
 #[derive(Default)]
@@ -152,6 +221,7 @@ pub struct ScrollBarState {
     hovered: bool,
     inside: Option<bool>,
     drag: Option<ThumbDrag>,
+    strip: Option<Hitbox>,
     wake: Option<(Instant, Task<()>)>,
     offset: Option<f32>,
 }
@@ -159,6 +229,23 @@ pub struct ScrollBarState {
 impl ScrollBarState {
     fn held(&self) -> bool {
         self.hovered || self.drag.is_some()
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.drag.is_some()
+    }
+
+    pub fn is_hovered(&self) -> bool {
+        self.hovered
+    }
+
+    pub fn over_strip(&self, window: &Window) -> bool {
+        self.drag.is_some()
+            || self.hovered
+            || self
+                .strip
+                .as_ref()
+                .is_some_and(|hitbox| hitbox.is_hovered(window))
     }
 }
 
@@ -201,6 +288,7 @@ pub struct ScrollBar {
     insets: Insets,
     trailing: f32,
     counts: Option<&'static str>,
+    state: Option<Entity<ScrollBarState>>,
 }
 
 pub fn scroll_bar(id: impl Into<SharedString>, handle: &ScrollHandle, p: &Palette) -> ScrollBar {
@@ -215,6 +303,7 @@ pub fn scroll_bar(id: impl Into<SharedString>, handle: &ScrollHandle, p: &Palett
         },
         trailing: 0.0,
         counts: None,
+        state: None,
     }
 }
 
@@ -231,6 +320,11 @@ impl ScrollBar {
 
     pub fn counts(mut self, field: &'static str) -> Self {
         self.counts = Some(field);
+        self
+    }
+
+    pub fn state(mut self, state: Entity<ScrollBarState>) -> Self {
+        self.state = Some(state);
         self
     }
 }
@@ -275,7 +369,19 @@ fn end_drag(state: &Entity<ScrollBarState>, cx: &mut App) {
     });
 }
 
-fn watch(state: Entity<ScrollBarState>) -> impl IntoElement {
+fn strip_probe(state: Entity<ScrollBarState>) -> impl IntoElement {
+    canvas(
+        move |bounds, window, cx| {
+            let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+            state.update(cx, |bar, _| bar.strip = Some(hitbox));
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
+}
+
+fn watch(state: Entity<ScrollBarState>, handle: ScrollHandle, insets: Insets) -> impl IntoElement {
     canvas(
         |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
         move |_, hitbox, window, _| {
@@ -284,6 +390,24 @@ fn watch(state: Entity<ScrollBarState>) -> impl IntoElement {
             window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture {
                     return;
+                }
+                if let Some((from_y, from_offset)) = moved
+                    .read(cx)
+                    .drag
+                    .as_ref()
+                    .map(|drag| (drag.from_y, drag.from_offset))
+                {
+                    if event.pressed_button != Some(MouseButton::Left) {
+                        end_drag(&moved, cx);
+                    } else {
+                        let track = insets.track(&handle);
+                        let y = insets.y_in_track(&handle, event.position.y);
+                        let next = track.offset_after_drag(from_offset, y - from_y);
+                        if (next - scrolled(&handle)).abs() > f32::EPSILON {
+                            scroll_to(&handle, next);
+                            moved.update(cx, |_, cx| cx.notify());
+                        }
+                    }
                 }
                 let inside = over.is_hovered(window);
                 let was = moved.read(cx).inside;
@@ -301,6 +425,15 @@ fn watch(state: Entity<ScrollBarState>) -> impl IntoElement {
                         cx.notify();
                     }
                 });
+            });
+            let released = state.clone();
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture
+                    && event.button == MouseButton::Left
+                    && released.read(cx).is_dragging()
+                {
+                    end_drag(&released, cx);
+                }
             });
             window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
                 if phase != DispatchPhase::Capture || !hitbox.should_handle_scroll(window) {
@@ -321,45 +454,6 @@ fn watch(state: Entity<ScrollBarState>) -> impl IntoElement {
     .size_full()
 }
 
-fn drag_tracker(
-    state: Entity<ScrollBarState>,
-    handle: ScrollHandle,
-    insets: Insets,
-) -> impl IntoElement {
-    canvas(
-        |_, _, _| {},
-        move |_, _, window, _| {
-            let moving = state.clone();
-            window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
-                if phase != DispatchPhase::Capture {
-                    return;
-                }
-                let Some(drag) = moving.read(cx).drag else {
-                    return;
-                };
-                if event.pressed_button != Some(MouseButton::Left) {
-                    end_drag(&moving, cx);
-                    return;
-                }
-                let track = insets.track(&handle);
-                let y = insets.y_in_track(&handle, event.position.y);
-                let next = track.offset_after_drag(drag.from_offset, y - drag.from_y);
-                if (next - scrolled(&handle)).abs() > f32::EPSILON {
-                    scroll_to(&handle, next);
-                    moving.update(cx, |_, cx| cx.notify());
-                }
-            });
-            window.on_mouse_event(move |event: &MouseUpEvent, phase, _, cx| {
-                if phase == DispatchPhase::Capture && event.button == MouseButton::Left {
-                    end_drag(&state, cx);
-                }
-            });
-        },
-    )
-    .absolute()
-    .size_0()
-}
-
 fn press(
     state: &Entity<ScrollBarState>,
     handle: &ScrollHandle,
@@ -368,7 +462,7 @@ fn press(
 ) -> impl Fn(&MouseDownEvent, &mut Window, &mut App) + 'static {
     let state = state.clone();
     let handle = handle.clone();
-    move |event, _, cx| {
+    move |event, window, cx| {
         cx.stop_propagation();
         let track = insets.track(&handle);
         if !track.overflows() {
@@ -386,10 +480,16 @@ fn press(
         if let Some(field) = counts {
             ardia_telemetry::counts::count(field);
         }
+        let guard = DragGuard::start(
+            window.window_handle().window_id(),
+            state.entity_id(),
+            event.position,
+        );
         state.update(cx, |bar, cx| {
             bar.drag = Some(ThumbDrag {
                 from_y: y,
                 from_offset,
+                _guard: guard,
             });
             cx.notify();
         });
@@ -397,9 +497,11 @@ fn press(
 }
 
 impl RenderOnce for ScrollBar {
-    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state(ElementId::Name(self.id.clone()), cx, |_, _| {
-            ScrollBarState::default()
+    fn render(mut self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let state = self.state.take().unwrap_or_else(|| {
+            window.use_keyed_state(ElementId::Name(self.id.clone()), cx, |_, _| {
+                ScrollBarState::default()
+            })
         });
         canvas(
             move |bounds, window, cx| {
@@ -431,12 +533,13 @@ impl ScrollBar {
         let overflows = track.overflows();
         let others_drag = cx.has_active_drag();
         let offset = scrolled(&self.handle);
-        let (reveal, held, dragging) = state.update(cx, |bar, _| {
+        let (reveal, held) = state.update(cx, |bar, _| {
             if !overflows || others_drag {
                 bar.hovered = false;
             }
             if !overflows {
                 bar.drag = None;
+                bar.strip = None;
             }
             let moved = bar
                 .offset
@@ -445,7 +548,7 @@ impl ScrollBar {
             if moved && overflows {
                 bar.reveal.wake(now, HOLD);
             }
-            (bar.reveal, bar.held(), bar.drag.is_some())
+            (bar.reveal, bar.held())
         });
         let auto_hide = cx.should_auto_hide_scrollbars();
         let opacity = if overflows {
@@ -465,6 +568,7 @@ impl ScrollBar {
         let strip_id = self.id.clone();
         let thumb_id = self.id.clone();
         let hover_state = state.clone();
+        let probe_state = state.clone();
         let insets = self.insets;
         div()
             .relative()
@@ -499,6 +603,7 @@ impl ScrollBar {
                                 press(&state, &self.handle, insets, self.counts),
                             )
                         })
+                        .child(strip_probe(probe_state))
                         .when(opacity > 0.0, |this| {
                             this.child(
                                 div()
@@ -514,10 +619,7 @@ impl ScrollBar {
                         }),
                 )
             })
-            .child(watch(state.clone()))
-            .when(dragging, |this| {
-                this.child(drag_tracker(state.clone(), self.handle.clone(), insets))
-            })
+            .child(watch(state, self.handle, insets))
     }
 }
 
@@ -819,5 +921,76 @@ mod tests {
         reveal.wake(start, HOLD);
         assert_eq!(reveal.opacity(false, start + HOLD, Duration::ZERO), 0.0);
         assert!(!reveal.fading(false, start + HOLD, Duration::ZERO));
+    }
+
+    struct PressReleasePanel {
+        handle: ScrollHandle,
+        bar: Entity<ScrollBarState>,
+        p: Palette,
+    }
+
+    impl gpui::Render for PressReleasePanel {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+                .w(gpui::px(200.))
+                .h(gpui::px(300.))
+                .relative()
+                .child(
+                    div()
+                        .id("press-release-list")
+                        .size_full()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.handle)
+                        .children((0..40).map(|row| {
+                            div()
+                                .flex_none()
+                                .h(gpui::px(30.))
+                                .child(SharedString::from(format!("row {row}")))
+                        })),
+                )
+                .child(scroll_bar("press-release", &self.handle, &self.p).state(self.bar.clone()))
+        }
+    }
+
+    #[gpui::test]
+    fn press_and_release_between_frames_does_not_leave_drag_stuck(cx: &mut gpui::TestAppContext) {
+        let handle = ScrollHandle::new();
+        let p = crate::look::Look::new(
+            &crate::mock::fresh_state(),
+            "w",
+            gpui::WindowAppearance::Light,
+        )
+        .p;
+        let bar = cx.new(|_| ScrollBarState::default());
+        let bar_view = bar.clone();
+        let (_, visual) = cx.add_window_view(move |_, _| PressReleasePanel {
+            handle,
+            bar: bar_view,
+            p,
+        });
+        visual.run_until_parked();
+        let strip = visual
+            .debug_bounds("scroll-bar-strip:press-release")
+            .expect("an overflowing list has a scroll strip");
+        let grab = gpui::point(strip.center().x, strip.top() + gpui::px(20.));
+        visual.simulate_mouse_move(grab, None, gpui::Modifiers::none());
+        visual.run_until_parked();
+        visual.simulate_mouse_down(grab, MouseButton::Left, gpui::Modifiers::none());
+        let dragging_mid = visual.update(|_, cx| bar.read(cx).is_dragging());
+        visual.simulate_mouse_up(grab, MouseButton::Left, gpui::Modifiers::none());
+        let dragging_after = visual.update(|_, cx| bar.read(cx).is_dragging());
+        visual.run_until_parked();
+        let dragging_settled = visual.update(|_, cx| bar.read(cx).is_dragging());
+        let active_after = visual.update(|window, _| active_drag(window).is_some());
+        assert!(dragging_mid, "mouse down starts a drag");
+        assert!(
+            !dragging_after,
+            "mouse up before the next frame immediately ends the drag"
+        );
+        assert!(
+            !dragging_settled,
+            "the drag stays ended after the following frame"
+        );
+        assert!(!active_after, "no active drag marker remains");
     }
 }

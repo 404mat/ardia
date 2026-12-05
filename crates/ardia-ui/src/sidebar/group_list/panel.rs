@@ -15,9 +15,9 @@ use crate::primitives::glass_states::{
     GLASS_CONTROL_GROUP, GlassBacking, GlassStates, stateful_glass,
 };
 use crate::primitives::icons::{Icon, icon};
-use crate::primitives::scroll_bar::scroll_bar;
+use crate::primitives::scroll_bar::{ScrollBarState, scroll_bar};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput, focus_input};
-use crate::scale::px;
+use crate::scale::{points, px};
 
 pub const WIDTH: f32 = 264.0;
 pub const SEARCH_GLYPH: f32 = 13.0;
@@ -50,6 +50,7 @@ pub const ROW: f32 = 44.0;
 pub const MAX_ROWS: usize = 7;
 pub const LIST_PAD: f32 = panel::INSET - (ROW - panel::ICON_SLOT) / 2.0;
 pub const SEPARATOR: f32 = 0.5 + panel::SEPARATOR_GAP * 2.0;
+pub const BORDER: f32 = 0.5;
 
 pub fn list_height(count: usize) -> f32 {
     LIST_PAD * 2.0 + count.clamp(1, MAX_ROWS) as f32 * ROW
@@ -57,6 +58,14 @@ pub fn list_height(count: usize) -> f32 {
 
 pub fn panel_height(count: usize) -> f32 {
     SEARCH_ROW + SEPARATOR + list_height(count)
+}
+
+pub fn list_cap(window_height: f32, margin: f32) -> f32 {
+    (window_height - 2.0 * margin - SEARCH_ROW - SEPARATOR - 2.0 * BORDER).max(0.0)
+}
+
+pub fn fitted_list_height(count: usize, window_height: f32, margin: f32) -> f32 {
+    list_height(count).min(list_cap(window_height, margin))
 }
 
 pub fn empty_line(query: &str) -> String {
@@ -93,11 +102,13 @@ pub struct GroupPanel {
     query: String,
     selected: usize,
     scroll: ScrollHandle,
+    bar: Entity<ScrollBarState>,
     emit: Emit,
     p: Palette,
     glass: Option<Look>,
     now: i64,
     _input_events: Subscription,
+    _bar_events: Subscription,
 }
 
 impl GroupPanel {
@@ -133,6 +144,8 @@ impl GroupPanel {
                     panel.on_input(input.read(cx).text().to_owned(), event, window, cx);
                 },
             );
+            let bar = cx.new(|_| ScrollBarState::default());
+            let bar_events = cx.observe(&bar, |_, _, cx| cx.notify());
             GroupPanel {
                 all: rows,
                 favicons,
@@ -140,11 +153,13 @@ impl GroupPanel {
                 query: String::new(),
                 selected: 0,
                 scroll: ScrollHandle::new(),
+                bar,
                 emit,
                 p,
                 glass,
                 now: now_millis(),
                 _input_events: events,
+                _bar_events: bar_events,
             }
         })
         .into()
@@ -220,20 +235,43 @@ fn now_millis() -> i64 {
 }
 
 impl Render for GroupPanel {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.p;
         let rows = self.shown();
         let current = self.selected.min(rows.len().saturating_sub(1));
-        let list = list_height(self.all.len());
+        let live_height = window.bounds().size.height;
+        let viewport_height = window.viewport_size().height;
+        let window_height = if viewport_height > gpui::px(0.0) {
+            live_height.min(viewport_height)
+        } else {
+            live_height
+        };
+        let margin = crate::sidebar::hover_card::WINDOW_MARGIN
+            + points(window.client_inset().unwrap_or_default());
+        let (list, panel_h) = if window_height > gpui::px(0.0) {
+            let window_pt = points(window_height);
+            let available = (window_pt - 2.0 * margin).max(0.0);
+            let list = fitted_list_height(self.all.len(), window_pt, margin);
+            (
+                list,
+                (SEARCH_ROW + SEPARATOR + list + 2.0 * BORDER).min(available),
+            )
+        } else {
+            (
+                list_height(self.all.len()),
+                panel_height(self.all.len()) + 2.0 * BORDER,
+            )
+        };
+        let bar_active = self.bar.read(cx).over_strip(window);
         let input = self.input.clone();
         div()
             .id("group-panel")
             .debug_selector(|| "group-panel".into())
             .w(px(WIDTH))
-            .h(px(panel_height(self.all.len())))
+            .h(px(panel_h))
             .rounded(px(panel::RADIUS))
             .bg(p.popover_fill)
-            .border(px(0.5))
+            .border(px(BORDER))
             .border_color(p.popover_border)
             .shadow(panel_shadows(&p))
             .overflow_hidden()
@@ -287,6 +325,7 @@ impl Render for GroupPanel {
                     .child(
                         div()
                             .id("group-panel-list")
+                            .debug_selector(|| "group-panel-list".into())
                             .size_full()
                             .py(px(LIST_PAD))
                             .overflow_y_scroll()
@@ -307,9 +346,11 @@ impl Render for GroupPanel {
                             .children(rows.into_iter().enumerate().map(|(i, row)| {
                                 let selected = i == current;
                                 let id = row.id.clone();
+                                let debug_id = row.id.clone();
                                 let favicon = self.favicon(&row.id).cloned();
                                 div()
                                     .id(SharedString::from(format!("group-panel-row:{}", row.id)))
+                                    .debug_selector(move || format!("group-panel-row:{debug_id}"))
                                     .flex_none()
                                     .min_h(px(ROW))
                                     .mx(px(panel::ROW_INSET))
@@ -319,7 +360,7 @@ impl Render for GroupPanel {
                                     .items_center()
                                     .gap(px(panel::ICON_GAP))
                                     .when(selected, |this| this.bg(p.row_selected))
-                                    .map(|this| match &self.glass {
+                                    .when(!bar_active, |this| match &self.glass {
                                         Some(look) => this
                                             .relative()
                                             .group(GLASS_CONTROL_GROUP)
@@ -332,12 +373,17 @@ impl Render for GroupPanel {
                                             )),
                                         None => this.hover(move |style| style.bg(p.menu_hover)),
                                     })
-                                    .on_hover(cx.listener(move |panel, hovered: &bool, _, cx| {
-                                        if *hovered && panel.selected != i {
-                                            panel.selected = i;
-                                            cx.notify();
-                                        }
-                                    }))
+                                    .on_hover(cx.listener(
+                                        move |panel, hovered: &bool, window, cx| {
+                                            if *hovered
+                                                && !panel.bar.read(cx).over_strip(window)
+                                                && panel.selected != i
+                                            {
+                                                panel.selected = i;
+                                                cx.notify();
+                                            }
+                                        },
+                                    ))
                                     .on_click(cx.listener(move |panel, _, window, cx| {
                                         panel.choose(id.clone(), window, cx);
                                     }))
@@ -378,6 +424,7 @@ impl Render for GroupPanel {
                     )
                     .child(
                         scroll_bar("group-panel-scroller", &self.scroll, &p)
+                            .state(self.bar.clone())
                             .counts("sidebar_scroller_drags"),
                     ),
             )
@@ -410,5 +457,18 @@ mod tests {
         assert_eq!(panel_height(1), 44.0 + 10.5 + 52.0);
         assert_eq!(empty_line(" "), "No tabs");
         assert_eq!(empty_line("x"), "No tabs match \u{201C}x\u{201D}");
+    }
+
+    #[test]
+    fn the_panel_list_shrinks_to_fit_a_short_scaled_window() {
+        let margin = crate::sidebar::hover_card::WINDOW_MARGIN;
+        let scaled_400 = 400.0 / 1.5;
+        let fitted = fitted_list_height(7, scaled_400, margin);
+        assert!(fitted < list_height(7));
+        assert!(
+            (SEARCH_ROW + SEPARATOR + fitted + 2.0 * BORDER + 2.0 * margin) * 1.5 <= 400.0 + 0.01
+        );
+        assert_eq!(fitted_list_height(7, 800.0, margin), list_height(7));
+        assert_eq!(fitted_list_height(2, scaled_400, margin), list_height(2));
     }
 }
