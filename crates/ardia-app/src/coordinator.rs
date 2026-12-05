@@ -259,6 +259,10 @@ pub struct Bridge {
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,
     pub(crate) page_slots: HashMap<WindowId, Vec<(TabId, Rect)>>,
+    pub(crate) page_holes: HashMap<WindowId, Vec<(TabId, ardia_engine::PageHole)>>,
+    pub(crate) page_presses: HashSet<WindowId>,
+    #[cfg(windows)]
+    pub(crate) page_inert_wanted: HashSet<WindowId>,
     pub(crate) placed_slots:
         HashMap<WindowId, HashMap<EngineTabId, crate::reconcile::SlotPlacement>>,
     pub(crate) page_slot_retries: HashMap<WindowId, std::time::Instant>,
@@ -4382,15 +4386,37 @@ impl UiHost for AppCoordinator {
             .is_some_and(|engine| engine.app_owns_windows())
     }
 
-    fn page_slots(&self, window: WindowId, frames: Vec<(TabId, Rect)>) {
+    fn page_slots(
+        &self,
+        window: WindowId,
+        frames: Vec<(TabId, Rect)>,
+        holes: Vec<(TabId, ardia_engine::PageHole)>,
+    ) {
         if self.is_shutting_down() || self.store.snapshot().window(window.as_str()).is_none() {
             return;
         }
+        let holes = if self
+            .engine()
+            .is_some_and(|engine| engine.backend() == ardia_engine::EngineBackend::Windows)
+        {
+            holes
+        } else {
+            Vec::new()
+        };
         let mut bridge = self.bridge.lock();
-        if bridge.page_slots.get(&window) == Some(&frames) {
+        let same_holes = bridge
+            .page_holes
+            .get(&window)
+            .map_or(holes.is_empty(), |known| known == &holes);
+        if bridge.page_slots.get(&window) == Some(&frames) && same_holes {
             return;
         }
-        bridge.page_slots.insert(window, frames);
+        bridge.page_slots.insert(window.clone(), frames);
+        if holes.is_empty() {
+            bridge.page_holes.remove(&window);
+        } else {
+            bridge.page_holes.insert(window, holes);
+        }
         drop(bridge);
         self.mark_dirty();
     }
@@ -5420,6 +5446,30 @@ impl UiHost for AppCoordinator {
         self.has_retired_pictures()
     }
 
+    fn take_page_press(&self, window: &WindowId) -> bool {
+        self.bridge.lock().page_presses.remove(window)
+    }
+
+    fn set_page_inert(&self, window: WindowId, inert: bool) {
+        #[cfg(windows)]
+        {
+            let mut bridge = self.bridge.lock();
+            if inert {
+                bridge.page_inert_wanted.insert(window.clone());
+            } else {
+                bridge.page_inert_wanted.remove(&window);
+            }
+            drop(bridge);
+            if inert {
+                self.hold_page(&window);
+            } else {
+                crate::page_inert::release(&window);
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = (window, inert);
+    }
+
     fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {
         self.take_retired_pictures()
     }
@@ -5939,6 +5989,11 @@ impl UiHost for AppCoordinator {
     }
 
     fn unregister_gpui_window(&self, window_id: WindowId) {
+        #[cfg(windows)]
+        {
+            self.bridge.lock().page_inert_wanted.remove(&window_id);
+            crate::page_inert::forget(&window_id);
+        }
         self.end_capture_in(&window_id);
         let removed = self.bridge.lock().gpui.remove(&window_id).is_some();
         if !removed || self.config.hosts_native_windows || self.is_shutting_down() {

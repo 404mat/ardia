@@ -1354,6 +1354,7 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
             .border(px(0.5))
             .border_color(c.p.popover_border)
             .shadow(vec![shadow(gpui::black().opacity(0.45), 14.0, 32.0)])
+            .child(crate::content::web_slot::page_hole(PANEL_RADIUS))
             .occlude()
             .on_mouse_down_out({
                 let key = key.clone();

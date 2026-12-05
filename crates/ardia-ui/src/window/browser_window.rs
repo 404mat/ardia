@@ -355,7 +355,8 @@ impl BrowserWindowView {
                 | HostTopics::UPDATES
                 | HostTopics::PICTURES
                 | HostTopics::MENU_CLOSED
-                | HostTopics::MENU_BAR,
+                | HostTopics::MENU_BAR
+                | HostTopics::PAGE_PRESSED,
             window,
             cx,
             Self::on_host_data,
@@ -600,6 +601,14 @@ impl BrowserWindowView {
     }
 
     fn on_host_data(&mut self, topics: HostTopics, window: &mut Window, cx: &mut Context<Self>) {
+        if topics.contains(HostTopics::PAGE_PRESSED)
+            && self.host.take_page_press(&self.window_id)
+            && self.overlay_was_occluding
+            && !self.removed
+        {
+            ardia_telemetry::counts::count("overlays_closed_by_page_press");
+            self.handle(Msg::CloseOverlays, window, cx);
+        }
         let switcher_open = crate::sidebar::tab_switcher::is_open(self.window_id.as_str());
         if topics.contains(HostTopics::MENU_CLOSED)
             && switcher_open
@@ -609,7 +618,8 @@ impl BrowserWindowView {
             ardia_telemetry::counts::count("tab_switcher_menu_releases");
             self.run_command(crate::sidebar::tab_switcher::COMMIT_ID, window, cx);
         }
-        let switcher_only = HostTopics::PICTURES | HostTopics::MENU_CLOSED;
+        let switcher_only =
+            HostTopics::PICTURES | HostTopics::MENU_CLOSED | HostTopics::PAGE_PRESSED;
         let retired_pictures =
             topics.contains(HostTopics::PICTURES) && self.host.has_retired_tab_pictures();
         if !switcher_open
@@ -971,6 +981,9 @@ impl BrowserWindowView {
         self.natives.release_all(self.gpui_window, cx);
         self.popup_natives.release_all(self.gpui_window, cx);
         crate::window::WindowRegistry::remove(&self.window_id, cx);
+        if self.overlay_was_occluding {
+            self.host.set_page_inert(self.window_id.clone(), false);
+        }
         self.host.unregister_gpui_window(self.window_id.clone());
     }
 
@@ -2565,6 +2578,28 @@ impl BrowserWindowView {
         }
         if self.confirm_close {
             self.confirm_close = false;
+            cx.notify();
+            return;
+        }
+        let key = self.window_id.as_str();
+        if crate::sidebar::search_tabs::is_open(key) {
+            crate::sidebar::search_tabs::close(key);
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
+        if crate::sidebar::icon_picker::is_open(key) {
+            crate::sidebar::icon_picker::close(key);
+            cx.notify();
+            return;
+        }
+        if crate::sidebar::tile_letters::open_tab(key).is_some() {
+            crate::sidebar::tile_letters::open(key, None);
+            cx.notify();
+            return;
+        }
+        if crate::sidebar::tab_switcher::is_open(key) {
+            crate::sidebar::tab_switcher::cancel(key);
             cx.notify();
             return;
         }
@@ -4492,9 +4527,13 @@ impl BrowserWindowView {
             || self.host.pin_dialog_open(&self.window_id)
             || crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
             || crate::sidebar::search_tabs::is_open(self.window_id.as_str())
-            || crate::sidebar::icon_picker::is_open(self.window_id.as_str());
-        let overlay_occludes =
-            catcher_occludes || command_bar_open || plugin_popover_open || modal_occludes;
+            || crate::sidebar::icon_picker::is_open(self.window_id.as_str())
+            || crate::sidebar::tile_letters::open_tab(self.window_id.as_str()).is_some();
+        let overlay_occludes = catcher_occludes
+            || command_bar_open
+            || plugin_popover_open
+            || modal_occludes
+            || matches!(popover, Some(Popover::Downloads));
         let sidebar_address_visible =
             layout.sidebar_shows_address() && (layout.sidebar.is_some() || layout.peek.is_some());
         let toolbar_address_visible = !layout.sidebar_shows_address() && layout.toolbar > 0.0;
@@ -4508,6 +4547,10 @@ impl BrowserWindowView {
             crate::window::hover_hold::retain_toolbar_fields(self.window_id.as_str(), |tab| {
                 active.as_ref().is_some_and(|a| &a.id == tab) || shown_tabs.contains(tab)
             });
+        }
+        if self.overlay_was_occluding != overlay_occludes {
+            self.host
+                .set_page_inert(self.window_id.clone(), overlay_occludes);
         }
         let overlay_just_closed = self.overlay_was_occluding && !overlay_occludes;
         self.overlay_was_occluding = overlay_occludes;
