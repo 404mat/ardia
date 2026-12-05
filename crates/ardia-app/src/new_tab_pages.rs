@@ -269,7 +269,7 @@ impl AppCoordinator {
             .store()
             .snapshot()
             .tab(tab.as_str())
-            .is_some_and(crate::tab_lifecycle::is_blank_new_tab);
+            .is_some_and(|listed| crate::tab_lifecycle::is_blank_new_tab(listed));
         if !blank {
             return;
         }
