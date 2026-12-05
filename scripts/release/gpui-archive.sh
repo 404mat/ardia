@@ -5,7 +5,7 @@ usage="usage: GPUI_TREE=<port checkout> scripts/release/gpui-archive.sh <dist> <
   Builds the GPUI app (crates/ardia-app) with the port's scripts/build-gpui-macos.sh and lays it out as
   <dist>/Ardia.xcarchive, the archive the React Native build makes: Ardia.app as com.ardia.browser with the
   executable Ardia, the release version and build number, Sparkle.framework and the update keys, and
-  dSYMs/Ardia.app.dSYM. The sign phase (export-sign.sh, verify.sh) takes it unchanged.
+  dSYMs/Ardia.app.dSYM plus dSYMs/ArdiaPluginHost.dSYM. The sign phase (export-sign.sh, verify.sh) takes it unchanged.
   GPUI_TREE defaults to this checkout; GPUI_SKIP_BUILD=1 packages the binaries already in the target dir;
   SPARKLE_TARBALL names a local copy of the pinned Sparkle tarball instead of downloading it."
 dist="${1:?$usage}"
@@ -128,9 +128,40 @@ dsym="$archive/dSYMs/Ardia.app.dSYM"
 ditto "$dsym_src" "$dsym"
 mv "$dsym/Contents/Resources/DWARF/ardia" "$dsym/Contents/Resources/DWARF/Ardia"
 plutil -replace CFBundleIdentifier -string com.apple.xcode.dsym.com.ardia.browser "$dsym/Contents/Info.plist" 2>/dev/null || true
+host_dsym_src=""
+for candidate in "$target/release/ardia-plugin-host.dSYM" "$target/release/ardia_plugin_host.dSYM"; do
+  if [ -d "$candidate" ]; then
+    host_dsym_src="$candidate"
+    break
+  fi
+done
+if [ -z "$host_dsym_src" ]; then
+  dsymutil "$target/release/ardia-plugin-host" -o "$work/ardia-plugin-host.dSYM" > "$dist/dsymutil-plugin-host.log" 2>&1 \
+    || die "no ardia-plugin-host.dSYM and dsymutil failed ($dist/dsymutil-plugin-host.log)"
+  host_dsym_src="$work/ardia-plugin-host.dSYM"
+fi
+host_dsym="$archive/dSYMs/ArdiaPluginHost.dSYM"
+ditto "$host_dsym_src" "$host_dsym"
+host_dwarf_src=""
+for candidate in "$host_dsym/Contents/Resources/DWARF/ardia-plugin-host" "$host_dsym/Contents/Resources/DWARF/ardia_plugin_host"; do
+  if [ -f "$candidate" ]; then
+    host_dwarf_src="$candidate"
+    break
+  fi
+done
+[ -n "$host_dwarf_src" ] || die "no DWARF binary inside $host_dsym"
+mv "$host_dwarf_src" "$host_dsym/Contents/Resources/DWARF/ArdiaPluginHost"
+plutil -replace CFBundleIdentifier -string com.apple.xcode.dsym.com.ardia.browser.plugin-host "$host_dsym/Contents/Info.plist" 2>/dev/null || true
+codesign --remove-signature "$app/Contents/MacOS/Ardia" 2>/dev/null || true
+codesign --remove-signature "$app/Contents/Helpers/ArdiaPluginHost" 2>/dev/null || true
+strip "$app/Contents/MacOS/Ardia" || die "strip failed on Contents/MacOS/Ardia"
+strip "$app/Contents/Helpers/ArdiaPluginHost" || die "strip failed on Contents/Helpers/ArdiaPluginHost"
 binary_uuids="$(dwarfdump --uuid "$app/Contents/MacOS/Ardia" | awk '{ print $2 }' | sort)"
 dsym_uuids="$(dwarfdump --uuid "$dsym/Contents/Resources/DWARF/Ardia" | awk '{ print $2 }' | sort)"
 [ -n "$binary_uuids" ] && [ "$binary_uuids" = "$dsym_uuids" ] || die "the dSYM ($dsym_uuids) isn't the executable's ($binary_uuids)"
+host_binary_uuids="$(dwarfdump --uuid "$app/Contents/Helpers/ArdiaPluginHost" | awk '{ print $2 }' | sort)"
+host_dsym_uuids="$(dwarfdump --uuid "$host_dsym/Contents/Resources/DWARF/ArdiaPluginHost" | awk '{ print $2 }' | sort)"
+[ -n "$host_binary_uuids" ] && [ "$host_binary_uuids" = "$host_dsym_uuids" ] || die "the helper dSYM ($host_dsym_uuids) isn't ArdiaPluginHost's ($host_binary_uuids)"
 
 echo "==> Sign ad hoc (the sign phase signs it Developer ID)"
 codesign --force --sign - "$app/Contents/Helpers/ArdiaPluginHost"
