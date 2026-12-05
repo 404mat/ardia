@@ -77,7 +77,8 @@ class VisiblePageTest {
         }
         assertTrue(describe(blue.getPixel(blue.width / 2, blue.height / 10)), isBlue(blue.getPixel(blue.width / 2, blue.height / 10)))
         val tone = harness.onMainSuspending { page.sampleTone(0, 0) }!!
-        assertTrue(describe(tone.top), tone.top?.let(::isBlue) == true)
+        val toneRoute = onMain { impl.lastToneRoute }
+        assertTrue("top tone via $toneRoute: ${describe(tone.top)}", tone.top?.let(::isBlue) == true)
         assertEquals(CaptureRoute.ViewDraw, onMain { impl.lastCaptureRoute })
     }
 
@@ -90,8 +91,8 @@ class VisiblePageTest {
         val nearTop = snapshot.getPixel(snapshot.width / 2, snapshot.height / 10)
         assertTrue("near the top via $route: ${describe(nearTop)}", isRed(nearTop))
         val tone = harness.onMainSuspending { page.sampleTone(0, 0) }
-        assertNotNull("no tone via $route", tone)
-        val toneRoute = onMain { (page as WebViewPage).lastCaptureRoute }
+        val toneRoute = onMain { (page as WebViewPage).lastToneRoute }
+        assertNotNull("no tone via $toneRoute", tone)
         assertTrue("top tone via $toneRoute: ${describe(tone!!.top)}", tone.top?.let(::isRed) == true)
         assertTrue("bottom tone via $toneRoute: ${describe(tone.bottom)}", tone.bottom?.let(::isRed) == true)
     }

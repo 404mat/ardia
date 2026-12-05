@@ -37,6 +37,7 @@ type SearchState = {
   incognitoOnCancel: boolean | null;
   arrival: TrayArrival;
   editsPage: boolean;
+  coversTone: boolean;
 };
 
 export const useSearch = create<SearchState>()(() => ({
@@ -53,6 +54,7 @@ export const useSearch = create<SearchState>()(() => ({
   incognitoOnCancel: null,
   arrival: "rises",
   editsPage: false,
+  coversTone: false,
 }));
 
 const suggester = createRemoteSuggester(remoteSuggestions);
