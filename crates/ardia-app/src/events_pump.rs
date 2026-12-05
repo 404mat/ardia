@@ -489,6 +489,17 @@ impl AppCoordinator {
                 self.bridge.lock().engine_new_tabs.remove(&tab);
                 true
             }
+            EngineEvent::DocumentCommitted { .. } if on_new_tab => {
+                let info = self
+                    .engine()
+                    .and_then(|engine| engine.tab_info(engine_tab).ok())
+                    .unwrap_or_default();
+                if is_extension_page(&info.committed_url) {
+                    self.flush_pages(batch);
+                    self.land_on_engine_new_tab(&tab, &info);
+                }
+                false
+            }
             EngineEvent::ShownTitleChanged { url, .. } => {
                 on_new_tab || ardia_state::tabs::is_new_tab_address(url)
             }

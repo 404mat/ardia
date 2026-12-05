@@ -934,3 +934,30 @@ fn a_resync_that_finds_a_blank_tab_on_chromiums_new_tab_page_opens_the_extension
     });
     h.pump_until(|h| h.url(&tab) == dial_page());
 }
+
+#[test]
+fn an_extension_new_tab_that_commits_after_chromiums_address_shows_the_extensions_page() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("https://a.example/");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", true)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.pump_until(|h| h.url(&tab) == ardia_state::tabs::NEW_TAB_ADDRESS);
+    h.engine
+        .set_committed_page(engine_tab, &dial_page())
+        .expect("committed");
+    h.engine
+        .emit(EngineEvent::DocumentCommitted { tab: engine_tab });
+    h.pump_until(|h| h.url(&tab) == dial_page());
+    h.engine.emit(EngineEvent::TitleChanged {
+        tab: engine_tab,
+        title: "Speed Dial".into(),
+    });
+    h.pump_until(|h| h.live(&tab).title == "Speed Dial");
+}

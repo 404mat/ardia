@@ -715,6 +715,12 @@ impl MockBrowserEngine {
         Ok(())
     }
 
+    pub fn set_committed_page(&self, tab: EngineTabId, url: &str) -> EngineResult<()> {
+        let mut state = self.state.lock();
+        state.tab(tab)?.info.committed_url = url.to_owned();
+        Ok(())
+    }
+
     pub fn refuse_popup_windows(&self, refuse: bool) {
         self.state.lock().refuses_popup_windows = refuse;
     }
