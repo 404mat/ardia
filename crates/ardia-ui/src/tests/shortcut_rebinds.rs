@@ -187,38 +187,3 @@ fn copy_url_copies_the_peek_while_its_page_has_the_keyboard(cx: &mut TestAppCont
     browser.keys(cx, "cmd-shift-c");
     assert_eq!(copied(cx).as_deref(), Some(PEEK_URL));
 }
-
-#[gpui::test]
-fn a_rebound_shift_and_base_key_fires_on_the_symbol_the_platform_reports(cx: &mut TestAppContext) {
-    let browser = Browser::open(cx);
-    let tab = browser.active();
-    let zoom = |browser: &Browser| browser.state().tab(tab.as_str()).expect("tab").zoom;
-    rebound(&browser, cx, &[("zoomIn", Some("⇧⌘="))]);
-    browser.keys(cx, "cmd-+");
-    assert_eq!(zoom(&browser), 1.1, "Shift and = reach GPUI as +");
-    browser.keys(cx, "cmd-=");
-    assert_eq!(zoom(&browser), 1.1, "plain = is no longer Zoom In's");
-}
-
-#[gpui::test]
-fn the_active_keyboard_layout_decides_what_a_shifted_key_types(cx: &mut TestAppContext) {
-    use ardia_state::shortcuts::ShiftLayer;
-
-    let browser = Browser::open(cx);
-    rebound(&browser, cx, &[("searchTabs", Some("⇧⌘7"))]);
-    browser.keys(cx, "cmd-/");
-    assert!(
-        !search_tabs_open(&browser),
-        "a US layout types & with Shift and 7"
-    );
-    let norwegian = ShiftLayer::from_keys([('7', '/'), ('0', '='), ('+', '?')]);
-    let changed = cx.update(|cx| crate::keybindings::set_shift_layer(norwegian.clone(), cx));
-    assert!(changed);
-    assert!(!cx.update(|cx| crate::keybindings::set_shift_layer(norwegian, cx)));
-    browser.redraw(cx);
-    browser.keys(cx, "cmd-/");
-    assert!(
-        search_tabs_open(&browser),
-        "a Norwegian layout types / with Shift and 7, and the bindings follow the switch"
-    );
-}

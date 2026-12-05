@@ -1356,6 +1356,52 @@ fn zoom_follows_every_key_that_types_plus_minus_and_zero(cx: &mut TestAppContext
     );
 }
 
+fn rebind(browser: &Browser, cx: &mut TestAppContext, id: &str, glyphs: &str) {
+    browser.act(
+        cx,
+        ardia_state::Action::SetShortcut {
+            id: id.to_owned(),
+            shortcut: Some(ardia_state::shortcuts::Shortcut::parse_glyphs(glyphs).expect("keys")),
+        },
+    );
+    browser.redraw(cx);
+}
+
+#[gpui::test]
+fn a_rebound_shift_and_base_key_fires_on_the_symbol_the_platform_reports(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    let zoom = |browser: &Browser| browser.state().tab(tab.as_str()).expect("tab").zoom;
+    rebind(&browser, cx, "zoomIn", "⇧⌘=");
+    browser.keys(cx, "cmd-+");
+    assert_eq!(zoom(&browser), 1.1, "Shift and = reach GPUI as +");
+    browser.keys(cx, "cmd-=");
+    assert_eq!(zoom(&browser), 1.1, "plain = is no longer Zoom In's");
+}
+
+#[gpui::test]
+fn the_active_keyboard_layout_decides_what_a_shifted_key_types(cx: &mut TestAppContext) {
+    use ardia_state::shortcuts::ShiftLayer;
+
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    let zoom = |browser: &Browser| browser.state().tab(tab.as_str()).expect("tab").zoom;
+    rebind(&browser, cx, "zoomIn", "⇧⌘7");
+    browser.keys(cx, "cmd-/");
+    assert_eq!(zoom(&browser), 1.0, "a US layout types & with Shift and 7");
+    let norwegian = ShiftLayer::from_keys([('7', '/'), ('0', '='), ('+', '?')]);
+    let changed = cx.update(|cx| crate::keybindings::set_shift_layer(norwegian.clone(), cx));
+    assert!(changed);
+    assert!(!cx.update(|cx| crate::keybindings::set_shift_layer(norwegian, cx)));
+    browser.redraw(cx);
+    browser.keys(cx, "cmd-/");
+    assert_eq!(
+        zoom(&browser),
+        1.1,
+        "a Norwegian layout types / with Shift and 7, and the bindings follow the switch"
+    );
+}
+
 #[gpui::test]
 fn every_core_shortcut_reaches_its_command(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
