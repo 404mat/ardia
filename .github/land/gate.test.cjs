@@ -1097,6 +1097,7 @@ test("an empty video tag, a single uploaded screenshot and status badges are nev
     `<p>Closes #12</p><img src="https://github-production-user-asset-6210df.s3.amazonaws.com/1597239/720822292-2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d.png?X-Amz-Signature=sig" alt="evidence">`,
     `<p>Closes #12</p><img src="${SHOT}" alt="evidence"><img src="https://img.shields.io/badge/CI-pass-green" alt="before after">`,
     `<p>Closes #12</p><img src="${MEDIA}/frame.png"><img src="${MEDIA.replace(".com/", ".com:444/")}/frame.png">`,
+    `<p>Closes #12</p><img src="https://github.com/ardia-browser/ardia/raw/media/demo/shot.png"><img src="https://github.com/ardia-browser/ardia/raw/refs/heads/media/demo/shot.png"><a href="https://raw.githubusercontent.com/ardia-browser/ardia/media/demo/shot.png">raw</a><a href="https://media.githubusercontent.com/media/ardia-browser/ardia/refs/heads/media/demo/shot.png">lfs</a>`,
   ];
   for (const bodyHTML of single) {
     assert.equal(gate.visualProof(bodyHTML, "ardia-browser/ardia"), "single", bodyHTML);

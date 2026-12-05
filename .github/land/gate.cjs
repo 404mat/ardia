@@ -64,9 +64,9 @@ const ATTACHMENT_HOSTS = new Set(["user-images.githubusercontent.com", "private-
 const OBJECT_ATTACHMENT_PATH = /^\/github-production-user-asset-[^/]+\//i;
 const USER_ATTACHMENT_PATH = /^\/user-attachments\/assets\/[0-9a-f-]+\/?$/i;
 const REPO_ATTACHMENT_PATH = /^\/([^/]+\/[^/]+)\/assets\/\d+\/[0-9a-f-]+\/?$/i;
-const RAW_MEDIA_PATH = /^\/([^/]+\/[^/]+)\/(?:refs\/heads\/)?media\/.+/i;
-const GITHUB_MEDIA_PATH = /^\/([^/]+\/[^/]+)\/(?:raw|blob)\/(?:refs\/heads\/)?media\/.+/i;
-const LFS_MEDIA_PATH = /^\/media\/([^/]+\/[^/]+)\/(?:refs\/heads\/)?media\/.+/i;
+const RAW_MEDIA_PATH = /^\/([^/]+\/[^/]+)\/(?:refs\/heads\/)?media\/(.+)/i;
+const GITHUB_MEDIA_PATH = /^\/([^/]+\/[^/]+)\/(?:raw|blob)\/(?:refs\/heads\/)?media\/(.+)/i;
+const LFS_MEDIA_PATH = /^\/media\/([^/]+\/[^/]+)\/(?:refs\/heads\/)?media\/(.+)/i;
 const BADGE_HOSTS = new Set(["img.shields.io", "shields.io", "badgen.net", "badge.fury.io", "codecov.io", "app.codecov.io", "coveralls.io", "api.netlify.com", "sonarcloud.io", "app.codacy.com", "api.codacy.com", "snyk.io", "deepscan.io", "circleci.com", "dl.circleci.com", "travis-ci.com", "travis-ci.org", "api.securityscorecards.dev", "www.bestpractices.dev", "bestpractices.coreinfrastructure.org", "deploy.workers.cloudflare.com", "gitpod.io", "api.star-history.com", "contrib.rocks"]);
 const BADGE_PATH = /(?:^|\/)badges?(?:\.[a-z]+)?(?:\/|$)/i;
 const REVIEW_BOT_ASSETS = /^\/(?:coderabbit|greptile)/i;
@@ -405,16 +405,16 @@ function isAttachment(url, repoName) {
   return Boolean(match && sameRepo(match[1], repoName));
 }
 
-function isRepoMedia(url, repoName) {
+function repoMediaMatch(url) {
   const host = url.hostname.toLowerCase();
-  const match =
-    host === "raw.githubusercontent.com"
-      ? RAW_MEDIA_PATH.exec(url.pathname)
-      : host === "github.com"
-        ? GITHUB_MEDIA_PATH.exec(url.pathname)
-        : host === "media.githubusercontent.com"
-          ? LFS_MEDIA_PATH.exec(url.pathname)
-          : null;
+  if (host === "raw.githubusercontent.com") return RAW_MEDIA_PATH.exec(url.pathname);
+  if (host === "github.com") return GITHUB_MEDIA_PATH.exec(url.pathname);
+  if (host === "media.githubusercontent.com") return LFS_MEDIA_PATH.exec(url.pathname);
+  return null;
+}
+
+function isRepoMedia(url, repoName) {
+  const match = repoMediaMatch(url);
   return Boolean(match && sameRepo(match[1], repoName));
 }
 
@@ -460,13 +460,15 @@ function mediaKey(link) {
     const uuid = ATTACHMENT_UUID.exec(url.pathname);
     if (uuid) return `attachment:${uuid[0].toLowerCase()}`;
   }
-  let pathname = url.pathname;
+  const mediaMatch = repoMediaMatch(url);
+  const rawPath = mediaMatch ? mediaMatch[2] : url.pathname;
+  let pathname = rawPath;
   try {
     pathname = decodeURIComponent(pathname);
   } catch {
     pathname = pathname.replace(/%28/gi, "(").replace(/%29/gi, ")");
   }
-  return `${url.origin.toLowerCase()}${pathname}`;
+  return mediaMatch ? `media:${mediaMatch[1].toLowerCase()}/${pathname}` : `${url.origin.toLowerCase()}${pathname}`;
 }
 
 function imageSource(attrs) {
