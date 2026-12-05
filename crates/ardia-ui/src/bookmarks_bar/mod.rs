@@ -31,6 +31,7 @@ use crate::pages::bookmarks::open::{self, OpenAll, OpenMode};
 use crate::primitives::controls::tooltip;
 use crate::primitives::favicon::{Favicon, favicon_of, render_favicon, resolve_favicon};
 use crate::window::chrome::{Chrome, TabDrag};
+use crate::window::layout::{ChromeLayout, Rect};
 
 pub const MANY_LINKS: usize = 15;
 pub const FOLDER_MANY: &str = "This folder has a lot of bookmarks.";
@@ -72,7 +73,7 @@ pub struct BarUi {
     pub slides: HashMap<String, fit::Slide>,
     pub line_x: Option<fit::Slide>,
     pub line_fade: crate::primitives::tokens::Tween,
-    pub drag_x: Option<f32>,
+    pub drag_at: Option<(f32, f32)>,
     pub sidebar_edge: SidebarEdge,
     pub appear: HashMap<String, Instant>,
     pub closing: Vec<(Panel, Instant)>,
@@ -86,28 +87,32 @@ pub fn appear_key(panel: &Panel) -> String {
 pub struct SidebarEdge {
     pub trailing: bool,
     pub x: f32,
+    pub floating: Option<Rect>,
 }
 
 impl SidebarEdge {
-    pub fn of(c: &Chrome) -> SidebarEdge {
-        match c.layout.sidebar {
-            Some(rect) if c.layout.trailing => SidebarEdge {
+    pub fn of(layout: &ChromeLayout) -> SidebarEdge {
+        let floating = layout.sidebar.is_none().then_some(layout.peek).flatten();
+        match layout.shown_sidebar() {
+            Some(rect) if layout.trailing => SidebarEdge {
                 trailing: true,
                 x: rect.x,
+                floating,
             },
             Some(rect) => SidebarEdge {
                 trailing: false,
                 x: rect.x + rect.w,
+                floating,
             },
             None => SidebarEdge::default(),
         }
     }
 
-    pub fn holds(self, x: f32) -> bool {
-        if self.trailing {
-            x > self.x
-        } else {
-            x < self.x
+    pub fn holds(self, x: f32, y: f32) -> bool {
+        match self.floating {
+            Some(rect) => rect.contains(x, y),
+            None if self.trailing => x > self.x,
+            None => x < self.x,
         }
     }
 }
@@ -132,7 +137,7 @@ impl BarUi {
             slides: HashMap::new(),
             line_x: None,
             line_fade: crate::primitives::tokens::Tween::at(0.0),
-            drag_x: None,
+            drag_at: None,
             sidebar_edge: SidebarEdge::default(),
             appear: HashMap::new(),
             closing: Vec::new(),
@@ -153,7 +158,29 @@ impl BarUi {
     }
 
     pub fn folder_over_sidebar(&self, folder: bool) -> bool {
-        folder && self.spot.is_none() && self.drag_x.is_some_and(|x| self.sidebar_edge.holds(x))
+        folder
+            && self
+                .drag_at
+                .is_some_and(|(x, y)| self.sidebar_edge.holds(x, y) && !self.over_open_menu(x, y))
+    }
+
+    fn over_open_menu(&self, x: f32, y: f32) -> bool {
+        let closing = self.closing.iter().map(|(panel, _)| panel);
+        self.panels.iter().chain(closing).any(|panel| {
+            self.rect(&format!("menu:{}", panel.level))
+                .is_some_and(|r| x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h)
+        })
+    }
+
+    fn end_drag(&mut self, cx: &mut gpui::Context<Self>) -> Option<Spot> {
+        self.dragging = None;
+        self.drag_at = None;
+        self.spring = None;
+        if self.sprung {
+            self.close_all(false);
+        }
+        cx.notify();
+        self.spot.take()
     }
 
     pub fn menu_open(&self) -> bool {
@@ -530,6 +557,15 @@ pub fn add_folder_to_sidebar(
     window: &WindowId,
     profile: &ProfileId,
 ) {
+    place_folder_in_sidebar(host, folder, window, profile);
+}
+
+fn place_folder_in_sidebar(
+    host: &Arc<dyn UiHost>,
+    folder: &BookmarkId,
+    window: &WindowId,
+    profile: &ProfileId,
+) -> bool {
     let made = groups::add_folder_groups(
         host,
         Some(window),
@@ -538,6 +574,7 @@ pub fn add_folder_to_sidebar(
         false,
     );
     groups::note_left_out(host, &made);
+    !made.groups.is_empty()
 }
 
 pub fn restore_arc(
@@ -910,7 +947,7 @@ pub struct BarView {
 
 pub fn bookmarks_bar(c: &Chrome, width: f32, window: &Window, cx: &mut App) -> AnyElement {
     let ctx = BarCtx::of(c, cx);
-    let edge = SidebarEdge::of(c);
+    let edge = SidebarEdge::of(c.layout);
     ctx.ui.update(cx, |ui, _| ui.sidebar_edge = edge);
     BarView {
         tree: c.state.bookmarks_of(&ctx.profile).cloned(),
@@ -1230,8 +1267,11 @@ impl RenderOnce for BarView {
                 open_bar_menu(&menu_ctx, None, menu_handle, cx);
             })
             .on_drag_move::<BarDrag>(move |event, _, cx| {
-                let x = crate::scale::points(event.event.position.x);
-                mover.ui.update(cx, |ui, _| ui.drag_x = Some(x));
+                let at = (
+                    crate::scale::points(event.event.position.x),
+                    crate::scale::points(event.event.position.y),
+                );
+                mover.ui.update(cx, |ui, _| ui.drag_at = Some(at));
                 let inside = event.bounds.contains(&event.event.position);
                 let dragged = event.drag(cx).id.clone();
                 track_bar(&mover, inside, event.event.position, Some(&dragged), cx);
@@ -1551,7 +1591,12 @@ fn track_bar(
         return;
     };
     let x = crate::scale::points(at.x);
-    let next = if inside {
+    let under_sidebar = ctx
+        .ui
+        .read(cx)
+        .sidebar_edge
+        .holds(x, crate::scale::points(at.y));
+    let next = if inside && !under_sidebar {
         let other = ctx.ui.read(cx).rect("other");
         if let Some(other) = other.filter(|o| x >= o.x - 6.0) {
             let _ = other;
@@ -1654,7 +1699,8 @@ fn finish_stray_drag(ctx: &BarCtx, tree: &BookmarkTree, cx: &mut App) {
         let folder = dragged
             .as_ref()
             .is_some_and(|id| matches!(tree.get(id.as_str()), Some(BookmarkNode::Folder { .. })));
-        (dragged, ui.folder_over_sidebar(folder))
+        let docked = ui.sidebar_edge.floating.is_none();
+        (dragged, docked && ui.folder_over_sidebar(folder))
     });
     ctx.ui.update(cx, |ui, _| ui.spot = None);
     end_drag(ctx, cx);
@@ -1664,16 +1710,27 @@ fn finish_stray_drag(ctx: &BarCtx, tree: &BookmarkTree, cx: &mut App) {
 }
 
 pub fn end_drag(ctx: &BarCtx, cx: &mut App) -> Option<Spot> {
-    ctx.ui.update(cx, |ui, cx| {
-        ui.dragging = None;
-        ui.drag_x = None;
-        ui.spring = None;
-        if ui.sprung {
-            ui.close_all(false);
+    ctx.ui.update(cx, BarUi::end_drag)
+}
+
+pub fn drop_on_floating_sidebar(c: &Chrome) -> impl Fn(&BarDrag, &mut Window, &mut App) + 'static {
+    let host = Arc::clone(c.host);
+    let window_id = c.window.id.clone();
+    let profile = bookmark_profile(&c.window.profile_id);
+    let shown = c.layout.peek;
+    let scale = crate::scale::current();
+    move |drag, window, cx| {
+        drag.ui.update(cx, BarUi::end_drag);
+        let at = window.mouse_position();
+        let on_sidebar = shown
+            .is_some_and(|rect| rect.contains(f32::from(at.x) / scale, f32::from(at.y) / scale));
+        if drag.folder
+            && on_sidebar
+            && place_folder_in_sidebar(&host, &drag.id, &window_id, &profile)
+        {
+            ardia_telemetry::counts::count("bookmarks_bar_folders_to_floating_sidebar");
         }
-        cx.notify();
-        ui.spot.take()
-    })
+    }
 }
 
 pub fn drop_bookmark(ctx: &BarCtx, id: &BookmarkId, cx: &mut App) {
@@ -2061,6 +2118,17 @@ pub fn run_command(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_floating_sidebar_holds_a_dragged_folder_on_either_side() {
+        let leading = SidebarEdge::of(&crate::window::layout::floating_for_tests(false, 1.0));
+        assert!(!leading.trailing);
+        assert!(leading.holds(100.0, 60.0) && !leading.holds(400.0, 60.0));
+        assert!(!leading.holds(100.0, 855.0) && !leading.holds(2.0, 60.0));
+        let trailing = SidebarEdge::of(&crate::window::layout::floating_for_tests(true, 1.0));
+        assert!(trailing.trailing);
+        assert!(trailing.holds(1300.0, 60.0) && !trailing.holds(900.0, 60.0));
+    }
 
     #[test]
     fn panels_toggle_cascade_and_close_like_the_old_menus() {

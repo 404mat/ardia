@@ -1042,6 +1042,7 @@ mod tests {
                 parent: BookmarkId::new("gone-folder"),
                 index: 0,
             }],
+            looks: Vec::new(),
         };
         assert_eq!(shared.restore_removed(&removed), 0);
         assert!(std::sync::Arc::ptr_eq(&shared.nodes, &cleaned.nodes));
