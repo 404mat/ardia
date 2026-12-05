@@ -1128,6 +1128,31 @@ fn hover_paused(keys: &gpui::Entity<MenuKeys>, window: &Window, cx: &mut App) ->
     }
 }
 
+fn resumes_hover(keys: &gpui::Entity<MenuKeys>, window: &Window, cx: &mut App) -> bool {
+    match keys.read(cx).still {
+        Some(at) if at != window.mouse_position() => {
+            keys.update(cx, |keys, _| keys.still = None);
+            true
+        }
+        _ => false,
+    }
+}
+
+fn hovers_and_moves(
+    row: gpui::Stateful<gpui::Div>,
+    keys: gpui::Entity<MenuKeys>,
+    hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> gpui::Stateful<gpui::Div> {
+    let hover = std::rc::Rc::new(hover);
+    let moved = std::rc::Rc::clone(&hover);
+    row.on_hover(move |hovered, window, cx| hover(hovered, window, cx))
+        .on_mouse_move(move |_, window, cx| {
+            if resumes_hover(&keys, window, cx) {
+                moved(&true, window, cx);
+            }
+        })
+}
+
 fn below_back_rows(offsets: &[f32], stacked: &[bool]) -> Vec<f32> {
     offsets
         .iter()
@@ -1572,14 +1597,17 @@ fn blank_row(
 ) -> impl IntoElement {
     let keys = ctx.keys.clone();
     let parents = ctx.parents_at(depth);
-    div()
-        .id(SharedString::from(format!("menu-blank:{depth}:{index}")))
-        .on_hover(move |hovered, window, cx| {
+    let watched = keys.clone();
+    hovers_and_moves(
+        div().id(SharedString::from(format!("menu-blank:{depth}:{index}"))),
+        watched,
+        move |hovered, window, cx| {
             if !hover_paused(&keys, window, cx) {
                 note_hover(&keys, &parents, None, *hovered, cx);
             }
-        })
-        .child(child)
+        },
+    )
+    .child(child)
 }
 
 fn back_row(ctx: &MenuCtx, depth: usize) -> impl IntoElement {
@@ -1730,15 +1758,18 @@ fn item_row(
             emit.send(msg, window, cx);
         }
     });
-    div()
-        .id(SharedString::from(format!("menu-item-wrap:{}", item.key)))
-        .relative()
-        .on_hover(hover_closes(ctx, depth, pickable.then_some(index)))
-        .child(row)
-        .when_some(
-            item.swatch.filter(|_| !item.checked || item.icon.is_some()),
-            |this, swatch| this.child(swatch_dot(swatch, p)),
-        )
+    hovers_and_moves(
+        div()
+            .id(SharedString::from(format!("menu-item-wrap:{}", item.key)))
+            .relative(),
+        ctx.keys.clone(),
+        hover_closes(ctx, depth, pickable.then_some(index)),
+    )
+    .child(row)
+    .when_some(
+        item.swatch.filter(|_| !item.checked || item.icon.is_some()),
+        |this, swatch| this.child(swatch_dot(swatch, p)),
+    )
 }
 
 fn swatch_dot(swatch: Hsla, p: &Palette) -> impl IntoElement {
@@ -1794,10 +1825,13 @@ fn submenu_row(
             cx,
         );
     });
-    div()
-        .id(SharedString::from(format!("menu-sub-wrap:{}", sub.key)))
-        .relative()
-        .on_hover(move |hovered, window, cx| {
+    let watched = keys.clone();
+    hovers_and_moves(
+        div()
+            .id(SharedString::from(format!("menu-sub-wrap:{}", sub.key)))
+            .relative(),
+        watched,
+        move |hovered: &bool, window: &mut Window, cx: &mut App| {
             if hover_paused(&keys, window, cx) {
                 return;
             }
@@ -1812,23 +1846,24 @@ fn submenu_row(
                 reopen_at(&open, &keys, depth, Some(key.clone()), cx);
             }
             note_hover(&keys, &parents, enabled.then_some(index), *hovered, cx);
-        })
-        .child(row)
-        .child(
-            div()
-                .absolute()
-                .right(px(panel::ROW_INSET + panel::ROW_PADDING))
-                .top(px((panel::ROW_HEIGHT - panel::ICON_SIZE) / 2.0))
-                .child(icon(
-                    Icon::ChevronRight,
-                    panel::ICON_SIZE,
-                    if enabled {
-                        p.text_tertiary
-                    } else {
-                        p.text_tertiary.opacity(0.4)
-                    },
-                )),
-        )
+        },
+    )
+    .child(row)
+    .child(
+        div()
+            .absolute()
+            .right(px(panel::ROW_INSET + panel::ROW_PADDING))
+            .top(px((panel::ROW_HEIGHT - panel::ICON_SIZE) / 2.0))
+            .child(icon(
+                Icon::ChevronRight,
+                panel::ICON_SIZE,
+                if enabled {
+                    p.text_tertiary
+                } else {
+                    p.text_tertiary.opacity(0.4)
+                },
+            )),
+    )
 }
 
 fn shared_folder_menu(
@@ -2250,7 +2285,7 @@ mod menu_window_tests {
     use super::*;
     use crate::mock::HostCall;
     use crate::tests::support::Browser;
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{Bounds, TestAppContext, VisualTestContext};
 
     fn send(browser: &Browser, cx: &mut TestAppContext, msg: Msg) {
         browser
@@ -2479,31 +2514,35 @@ mod menu_window_tests {
         );
     }
 
-    #[gpui::test]
-    fn back_keeps_the_keyboard_on_the_parent_row_while_the_pointer_stays_still(
-        cx: &mut TestAppContext,
-    ) {
-        let browser = Browser::open(cx);
-        let visual = VisualTestContext::from_window(browser.handle.into(), cx);
-        visual.simulate_resize(gpui::size(gpui::px(300.0), gpui::px(440.0)));
-        browser.redraw(cx);
-        open_app_menu(&browser, cx, gpui::point(gpui::px(40.0), gpui::px(40.0)));
+    fn open_help_over_the_app_menu(browser: &Browser, cx: &mut TestAppContext) -> Bounds<Pixels> {
+        open_app_menu(browser, cx, gpui::point(gpui::px(40.0), gpui::px(40.0)));
         browser.keys(cx, "up");
         browser.keys(cx, "up");
         browser.keys(cx, "right");
         let back = browser
             .bounds(cx, "menu-back:1")
             .expect("Help sits on the app menu, so it offers Back");
-        let help_row = browser
-            .bounds(cx, "menu-help")
-            .expect("the app menu lists Help");
+        let settings = browser
+            .bounds(cx, "menu-openSettings")
+            .expect("the app menu lists Settings");
         assert!(
-            !help_row.contains(&back.center()),
-            "Help is pushed up, so Back sits over another row of the app menu"
+            settings.contains(&back.center()),
+            "Help is pushed up, so Back sits over Settings: {back:?} {settings:?}"
         );
         browser.click(cx, "menu-back:1");
         browser.redraw(cx);
         browser.redraw(cx);
+        settings
+    }
+
+    #[gpui::test]
+    fn back_keeps_the_keyboard_on_the_parent_row_until_the_pointer_moves(cx: &mut TestAppContext) {
+        let browser = Browser::open(cx);
+        let visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_resize(gpui::size(gpui::px(300.0), gpui::px(480.0)));
+        browser.redraw(cx);
+
+        open_help_over_the_app_menu(&browser, cx);
         browser.host.take_calls();
         browser.keys(cx, "down");
         browser.keys(cx, "enter");
@@ -2512,7 +2551,24 @@ mod menu_window_tests {
             calls.iter().any(|call| {
                 matches!(call, HostCall::AppCommand { command, .. } if command == "std:quit:")
             }),
-            "Back left the keyboard on Help, so Down then Enter runs Quit: {calls:?}"
+            "with the pointer still, Back left the keyboard on Help, so Down then Enter runs Quit: {calls:?}"
+        );
+
+        let settings = open_help_over_the_app_menu(&browser, cx);
+        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        let at = visual.update(|window, _| window.mouse_position())
+            + gpui::point(gpui::px(4.0), gpui::px(3.0));
+        assert!(settings.contains(&at), "the move stays inside Settings");
+        visual.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        browser.redraw(cx);
+        browser.host.take_calls();
+        browser.keys(cx, "enter");
+        let calls = browser.host.take_calls();
+        assert!(
+            calls
+                .iter()
+                .any(|call| matches!(call, HostCall::Utility(crate::UtilityWindowKind::Settings))),
+            "moving inside the row Back exposed selects it, so Enter opens Settings: {calls:?}"
         );
     }
 
