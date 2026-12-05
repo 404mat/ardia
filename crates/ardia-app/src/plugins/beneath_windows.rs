@@ -201,6 +201,41 @@ fn well_known(text: &str) -> Option<LocalSid> {
         .then_some(LocalSid(sid))
 }
 
+pub(crate) fn owned_by_us_or_the_system(file: &File) -> bool {
+    use windows_sys::Win32::Security::Authorization::{GetSecurityInfo, SE_FILE_OBJECT};
+    use windows_sys::Win32::Security::{EqualSid, OWNER_SECURITY_INFORMATION};
+    if ours(file) {
+        return true;
+    }
+    let known: Vec<LocalSid> = TRUSTED_SIDS
+        .iter()
+        .filter_map(|sid| well_known(sid))
+        .collect();
+    let mut owner = null_mut();
+    let mut descriptor = null_mut();
+    let status = unsafe {
+        GetSecurityInfo(
+            file.as_raw_handle(),
+            SE_FILE_OBJECT,
+            OWNER_SECURITY_INFORMATION,
+            &mut owner,
+            null_mut(),
+            null_mut(),
+            null_mut(),
+            &mut descriptor,
+        )
+    };
+    let trusted = status == 0
+        && !owner.is_null()
+        && known
+            .iter()
+            .any(|known| unsafe { EqualSid(owner, known.0) } != 0);
+    if !descriptor.is_null() {
+        unsafe { win::LocalFree(descriptor) };
+    }
+    trusted
+}
+
 pub(crate) fn open_for_security(path: &Path) -> io::Result<File> {
     checked_file(
         OpenOptions::new()
@@ -938,6 +973,16 @@ mod tests {
         let file = open_for_security(&shared).unwrap();
         assert!(others_may_change(&file, FOLDER_CHANGES));
         assert!(others_may_change(&file, ANCESTOR_CHANGES));
+    }
+
+    #[test]
+    fn a_folder_this_user_or_the_system_owns_is_trusted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mine = open_for_security(&std::fs::canonicalize(dir.path()).unwrap()).unwrap();
+        assert!(owned_by_us_or_the_system(&mine));
+        let windows = std::env::var_os("SYSTEMROOT").unwrap();
+        let system = open_for_security(Path::new(&windows)).unwrap();
+        assert!(owned_by_us_or_the_system(&system));
     }
 
     #[test]

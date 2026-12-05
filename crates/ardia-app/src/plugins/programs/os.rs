@@ -23,9 +23,7 @@ pub mod cmd {
             && chars.all(|c| VERSION_FIRST.contains(c) || VERSION_REST.contains(c))
     }
 
-    fn version_pattern() -> String {
-        format!("[{VERSION_FIRST}][{VERSION_FIRST}{VERSION_REST}]*")
-    }
+    pub const VERSION_PATTERN: &str = "[0-9A-Za-z][-._+0-9A-Za-z]*";
 
     pub fn climb(bin: &str, store: &str) -> Option<String> {
         let bin: Vec<&str> = bin.split('/').filter(|part| !part.is_empty()).collect();
@@ -57,18 +55,37 @@ pub mod cmd {
         let program = pieces.join("\\");
         let plugin = format!("%~dp0{climb}{owner}");
         let pointer = format!("{plugin}\\{current}");
-        let findstr = "\"%SystemRoot%\\System32\\findstr.exe\" /r /x /c:";
-        let pattern = version_pattern();
+        let findstr = "\"%SystemRoot%\\System32\\findstr.exe\" /r /x";
+        let pattern = VERSION_PATTERN;
         Some(format!(
             "@setlocal DisableDelayedExpansion\r\n\
              {MARKER}{marker}\"\r\n\
              @set \"ARDIA_VERSION=\"\r\n\
-             @{findstr}\"{pattern}\" \"{pointer}\" >nul || exit /b 1\r\n\
-             @{findstr}\"{pattern}\" /v \"{pointer}\" >nul && exit /b 1\r\n\
+             @{findstr} /c:\"{pattern}\" \"{pointer}\" >nul || exit /b 1\r\n\
+             @{findstr} /v /c:\"{pattern}\" \"{pointer}\" >nul && exit /b 1\r\n\
              @set /p ARDIA_VERSION=<\"{pointer}\"\r\n\
              @if not defined ARDIA_VERSION exit /b 1\r\n\
              @\"{plugin}\\%ARDIA_VERSION%\\{program}\" %*\r\n"
         ))
+    }
+
+    pub fn shadowing_extensions(listed: &str) -> Vec<String> {
+        let listed = if listed.trim().is_empty() {
+            ".COM;.EXE;.BAT;.CMD;.VBS;.VBE;.JS;.JSE;.WSF;.WSH;.MSC"
+        } else {
+            listed
+        };
+        listed
+            .split(';')
+            .map(str::trim)
+            .filter(|extension| {
+                extension.starts_with('.')
+                    && extension.len() > 1
+                    && !extension.eq_ignore_ascii_case(".cmd")
+                    && safe_piece(&extension[1..])
+            })
+            .map(str::to_ascii_lowercase)
+            .collect()
     }
 
     pub fn marker_of(text: &str) -> Option<&str> {
@@ -174,6 +191,10 @@ mod imp {
         true
     }
 
+    pub fn bin_shadow(_bin: &Path, _name: &str) -> Option<PathBuf> {
+        None
+    }
+
     pub fn executable(meta: &Metadata) -> bool {
         meta.mode() & 0o111 != 0
     }
@@ -201,6 +222,7 @@ mod imp {
     use crate::fs_modes::{NO_FOLLOW, OpenFlags};
     use crate::plugins::beneath::{
         ANCESTOR_CHANGES, FOLDER_CHANGES, open_for_security, others_may_change, ours,
+        owned_by_us_or_the_system,
     };
     use crate::plugins::os_fs::{is_reparse, pointer};
 
@@ -245,7 +267,9 @@ mod imp {
 
     pub fn trusted_ancestor(path: &Path) -> bool {
         std::fs::metadata(path).is_ok_and(|meta| meta.is_dir())
-            && open_for_security(path).is_ok_and(|file| !others_may_change(&file, ANCESTOR_CHANGES))
+            && open_for_security(path).is_ok_and(|file| {
+                owned_by_us_or_the_system(&file) && !others_may_change(&file, ANCESTOR_CHANGES)
+            })
     }
 
     pub fn launcher_file(name: &str) -> String {
@@ -345,6 +369,14 @@ mod imp {
             .iter()
             .map(|extension| dir.join(format!("{name}.{extension}")))
             .find(|path| path.is_file())
+    }
+
+    pub fn bin_shadow(bin: &Path, name: &str) -> Option<PathBuf> {
+        let listed = std::env::var("PATHEXT").unwrap_or_default();
+        cmd::shadowing_extensions(&listed)
+            .into_iter()
+            .map(|extension| bin.join(format!("{name}{extension}")))
+            .find(|path| std::fs::symlink_metadata(path).is_ok())
     }
 
     pub fn runnable_name(path: &Path) -> bool {

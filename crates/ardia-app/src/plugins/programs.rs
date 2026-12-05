@@ -444,22 +444,38 @@ fn link_problem_adopting(
     bin: &Result<Bin, Refusal>,
     adoptable: Option<Adoptable<'_>>,
 ) -> Option<Refusal> {
+    check_link(program, plugin, places, bin, adoptable).err()
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Seen {
+    Absent,
+    Present(Vec<u8>),
+}
+
+fn check_link(
+    program: &Program,
+    plugin: &str,
+    places: &Places,
+    bin: &Result<Bin, Refusal>,
+    adoptable: Option<Adoptable<'_>>,
+) -> Result<Seen, Refusal> {
     if !is_name(&program.name) {
-        return Some(refusal(
+        return Err(refusal(
             format!("{} isn't a program name", program.name),
             Cause::Name,
         ));
     }
     let bin = match bin {
         Ok(bin) => bin,
-        Err(refused) => return Some(refused.clone()),
+        Err(refused) => return Err(refused.clone()),
     };
     if let Some(hidden) = places
         .shadowable
         .iter()
         .find_map(|dir| os::shadowed(dir, &program.name))
     {
-        return Some(refusal(
+        return Err(refusal(
             format!(
                 "{} would hide {}, so it isn't put on PATH",
                 program.name,
@@ -468,16 +484,25 @@ fn link_problem_adopting(
             Cause::Shadowed,
         ));
     }
+    if let Some(beside) = os::bin_shadow(&bin.path, &program.name) {
+        return Err(refusal(
+            format!(
+                "{} is someone else's; remove it to use this one",
+                beside.display()
+            ),
+            Cause::Taken,
+        ));
+    }
     let path = places.bin_dir.join(&program.name);
     let target = link_target_path(program, plugin, places);
     let Some(present) = bin.exists(&program.name) else {
-        return Some(refusal(
+        return Err(refusal(
             format!("{} couldn't be checked", path.display()),
             Cause::Io,
         ));
     };
     if !present {
-        return None;
+        return Ok(Seen::Absent);
     }
     let taken = refusal(
         format!(
@@ -487,25 +512,21 @@ fn link_problem_adopting(
         Cause::Taken,
     );
     let Some(existing) = bin.target_bytes(&program.name) else {
-        return Some(taken);
+        return Err(taken);
     };
-    if existing == os::path_bytes(&target)
+    let ours = existing == os::path_bytes(&target)
         || is_launcher_path(&existing, &places.store, Some(plugin))
-    {
-        return None;
-    }
-    if adoptable.is_some_and(|a| {
-        existing == os::path_bytes(a.launcher) && (!a.only_dead || bin.leads_nowhere(&program.name))
-    }) {
-        return None;
-    }
-    if (bin.leads_nowhere(&program.name) && is_launcher_path(&existing, &places.store, None))
-        || bin.is_same_file(&program.name, &target)
-    {
-        return None;
+        || adoptable.is_some_and(|a| {
+            existing == os::path_bytes(a.launcher)
+                && (!a.only_dead || bin.leads_nowhere(&program.name))
+        })
+        || (bin.leads_nowhere(&program.name) && is_launcher_path(&existing, &places.store, None))
+        || bin.is_same_file(&program.name, &target);
+    if ours {
+        return Ok(Seen::Present(existing));
     }
     if let Some(other) = launcher_owner(&existing, &places.store) {
-        return Some(refusal(
+        return Err(refusal(
             format!(
                 "{} comes from the {other} plugin; turn that one off to use this one",
                 program.name
@@ -513,7 +534,7 @@ fn link_problem_adopting(
             Cause::OtherPlugin,
         ));
     }
-    Some(taken)
+    Err(taken)
 }
 
 fn link_one(
@@ -523,29 +544,44 @@ fn link_one(
     bin: &Result<Bin, Refusal>,
     adoptable: Option<Adoptable<'_>>,
 ) -> Option<Refusal> {
-    if let Some(problem) = link_problem_adopting(program, plugin, places, bin, adoptable) {
-        return Some(problem);
-    }
+    let seen = match check_link(program, plugin, places, bin, adoptable) {
+        Ok(seen) => seen,
+        Err(problem) => return Some(problem),
+    };
     let Ok(bin) = bin else {
         return None;
     };
-    let failed = refusal(
-        format!(
-            "{} couldn't be linked",
-            places.bin_dir.join(&program.name).display()
-        ),
-        Cause::Io,
-    );
     let target = os::path_bytes(&link_target_path(program, plugin, places));
-    match bin.exists(&program.name) {
-        None => Some(failed),
-        Some(false) => (!bin.create(&program.name, &target)).then_some(failed),
-        Some(true) => {
-            if bin.target_bytes(&program.name).as_deref() == Some(target.as_slice()) {
-                return None;
+    commit_link(bin, &program.name, &places.bin_dir, &target, &seen)
+}
+
+fn commit_link(
+    bin: &Bin,
+    name: &str,
+    shown_in: &Path,
+    target: &[u8],
+    seen: &Seen,
+) -> Option<Refusal> {
+    let shown = shown_in.join(name).display().to_string();
+    let failed = refusal(format!("{shown} couldn't be linked"), Cause::Io);
+    let changed = refusal(
+        format!("{shown} changed while it was being linked; remove it to use this one"),
+        Cause::Taken,
+    );
+    let now = bin.target_bytes(name);
+    match seen {
+        Seen::Absent => {
+            if bin.create(name, target) {
+                None
+            } else if bin.exists(name) == Some(true) {
+                Some(changed)
+            } else {
+                Some(failed)
             }
-            (!bin.swap(&program.name, &target)).then_some(failed)
         }
+        Seen::Present(_) if now.as_deref() == Some(target) => None,
+        Seen::Present(existing) if now.as_ref() != Some(existing) => Some(changed),
+        Seen::Present(_) => (!bin.swap(name, target)).then_some(failed),
     }
 }
 

@@ -88,7 +88,7 @@ pub(crate) mod freedesktop {
     }
 
     #[cfg(unix)]
-    pub(crate) use on_unix::{local_deletion_date, trash_into};
+    pub(crate) use on_unix::{find_landed, local_deletion_date, trash_into};
 
     #[cfg(unix)]
     mod on_unix {
@@ -127,6 +127,21 @@ pub(crate) mod freedesktop {
             })
         }
 
+        pub(crate) fn find_landed(folders: &[PathBuf], device: u64, inode: u64) -> Option<PathBuf> {
+            const LOOKED_AT: usize = 10_000;
+            folders.iter().find_map(|folder| {
+                std::fs::read_dir(folder)
+                    .ok()?
+                    .flatten()
+                    .take(LOOKED_AT)
+                    .map(|entry| entry.path())
+                    .find(|candidate| {
+                        std::fs::symlink_metadata(candidate)
+                            .is_ok_and(|meta| meta.dev() == device && meta.ino() == inode)
+                    })
+            })
+        }
+
         pub(crate) fn trash_into(path: &Path, trash: &Path, deleted: &str) -> Option<PathBuf> {
             let item = std::fs::symlink_metadata(path).ok()?;
             let name = path.file_name()?.to_str()?;
@@ -158,15 +173,20 @@ pub(crate) mod freedesktop {
                 }
                 drop(written);
                 let landed = files.join(&chosen);
+                let moved = match (path.to_str(), landed.to_str()) {
+                    (Some(from), Some(to)) => {
+                        crate::library_actions::exclusive_rename_path(from, to)
+                    }
+                    _ => false,
+                };
+                if moved {
+                    return Some(landed);
+                }
+                let _ = std::fs::remove_file(&info_path);
                 if std::fs::symlink_metadata(&landed).is_ok() {
-                    let _ = std::fs::remove_file(&info_path);
                     continue;
                 }
-                if std::fs::rename(path, &landed).is_err() {
-                    let _ = std::fs::remove_file(&info_path);
-                    return None;
-                }
-                return Some(landed);
+                return None;
             }
             None
         }
@@ -249,18 +269,45 @@ mod os {
         command
     }
 
-    fn gio_trash(path: &Path) -> Trashed {
+    fn volume_trashes(path: &Path, device: u64, home: Option<PathBuf>) -> Vec<PathBuf> {
+        use std::os::unix::fs::MetadataExt;
+        let uid = unsafe { libc::geteuid() };
+        let top = path
+            .ancestors()
+            .skip(1)
+            .take_while(|folder| std::fs::metadata(folder).is_ok_and(|meta| meta.dev() == device))
+            .last()
+            .map(Path::to_path_buf);
+        home.map(|trash| trash.join("files"))
+            .into_iter()
+            .chain(top.into_iter().flat_map(|top| {
+                [
+                    top.join(format!(".Trash-{uid}")).join("files"),
+                    top.join(".Trash").join(uid.to_string()).join("files"),
+                ]
+            }))
+            .collect()
+    }
+
+    fn gio_trash(path: &Path, home: Option<PathBuf>) -> Trashed {
+        use std::os::unix::fs::MetadataExt;
         let Some(gio) = tool("gio") else {
+            return Trashed::NotMoved;
+        };
+        let Ok(before) = std::fs::symlink_metadata(path) else {
             return Trashed::NotMoved;
         };
         let mut command = quiet(&gio);
         command.arg("trash").arg("--").arg(path);
         let finished = crate::spawn::spawn(&mut command).and_then(|mut child| child.wait());
-        if finished.is_ok_and(|status| status.success()) && std::fs::symlink_metadata(path).is_err()
+        if !finished.is_ok_and(|status| status.success()) || std::fs::symlink_metadata(path).is_ok()
         {
-            Trashed::Moved { landed: None }
-        } else {
-            Trashed::NotMoved
+            return Trashed::NotMoved;
+        }
+        let folders = volume_trashes(path, before.dev(), home);
+        let landed = super::freedesktop::find_landed(&folders, before.dev(), before.ino());
+        Trashed::Moved {
+            landed: landed.map(|landed| landed.to_string_lossy().into_owned()),
         }
     }
 
@@ -273,11 +320,14 @@ mod os {
             std::env::var_os("HOME"),
         );
         let deleted = super::freedesktop::local_deletion_date();
-        match trash.and_then(|trash| super::freedesktop::trash_into(path, &trash, &deleted)) {
+        match trash
+            .as_ref()
+            .and_then(|trash| super::freedesktop::trash_into(path, trash, &deleted))
+        {
             Some(landed) => Trashed::Moved {
                 landed: Some(landed.to_string_lossy().into_owned()),
             },
-            None => gio_trash(path),
+            None => gio_trash(path, trash),
         }
     }
 
@@ -327,6 +377,14 @@ mod os {
     }
 
     pub fn reveal(path: &Path) -> bool {
+        reveal_with(path, |name| tool(name).is_some())
+    }
+
+    pub(super) fn reveal_with(path: &Path, installed: impl Fn(&str) -> bool) -> bool {
+        if !installed("dbus-send") && !installed("xdg-open") {
+            log::info!("neither dbus-send nor xdg-open is installed, so a file couldn't be shown");
+            return false;
+        }
         if std::fs::symlink_metadata(path).is_err() {
             return path.parent().is_some_and(xdg_open);
         }
@@ -816,5 +874,41 @@ mod tests {
         } else {
             assert_eq!(std::fs::read(&item).expect("still there"), b"keep me");
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_trashed_item_is_found_again_by_its_identity_alone() {
+        use std::os::unix::fs::MetadataExt;
+        let dir = tempfile::tempdir().expect("dir");
+        let files = dir.path().join("files");
+        std::fs::create_dir(&files).expect("files");
+        std::fs::write(files.join("other.txt"), "other").expect("other");
+        let landed = files.join("renamed by gio.txt");
+        std::fs::write(&landed, "mine").expect("landed");
+        let meta = std::fs::metadata(&landed).expect("meta");
+        let missing = dir.path().join("missing");
+        assert_eq!(
+            super::freedesktop::find_landed(
+                &[missing.clone(), files.clone()],
+                meta.dev(),
+                meta.ino()
+            ),
+            Some(landed)
+        );
+        assert_eq!(
+            super::freedesktop::find_landed(&[missing, files], meta.dev(), meta.ino() + 1_000_000),
+            None
+        );
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn revealing_without_any_helper_installed_reports_failure() {
+        let dir = tempfile::tempdir().expect("dir");
+        let item = dir.path().join("shown.txt");
+        std::fs::write(&item, "x").expect("item");
+        assert!(!super::os::reveal_with(&item, |_| false));
+        assert!(!super::os::reveal_with(&dir.path().join("gone"), |_| false));
     }
 }

@@ -647,3 +647,32 @@ fn http_downloads_report_progress_refuse_plain_redirects_and_cancel() {
     assert!(started.elapsed() < Duration::from_secs(3));
     assert!(got.is_empty());
 }
+
+#[test]
+fn a_tree_only_check_never_vouches_for_a_replaced_archive() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = good_archive("kit");
+    let entry = pin_entry("kit", &archive);
+    fetch_from(dir.path(), &entry, &archive).unwrap();
+    let store = Store::new(dir.path().join("OfficialPlugins"));
+    assert!(store.verified_copy("kit", &entry.sha256, true).is_ok());
+    let kept = store.archive_path("kit", &entry.sha256);
+    std::fs::set_permissions(&kept, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let mut swapped = std::fs::read(&kept).unwrap();
+    swapped.extend_from_slice(b"not the pinned archive");
+    std::fs::write(&kept, swapped).unwrap();
+    assert!(store.launch_copy("kit", &entry.sha256).is_ok());
+    assert!(
+        store.verified_copy("kit", &entry.sha256, false).is_err(),
+        "the stamp a tree-only check saw can't stand in for checking the archive"
+    );
+}
+
+#[test]
+fn a_pipe_in_the_archive_place_is_refused_without_waiting_for_a_writer() {
+    let dir = tempfile::tempdir().unwrap();
+    let fifo = dir.path().join("kit.tar.gz");
+    let path = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
+    assert_eq!(archive_stamp(&fifo), Err(CopyProblem::Gone));
+}

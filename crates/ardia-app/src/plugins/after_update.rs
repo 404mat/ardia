@@ -124,12 +124,17 @@ impl Runs {
             book.launching -= 1;
             return Err(NotStarted::Failed);
         };
-        if book.quitting {
+        let refused = if book.quitting {
+            Some(NotStarted::Quitting)
+        } else {
+            group.start().err().map(|_| NotStarted::Failed)
+        };
+        if let Some(refused) = refused {
             drop(book);
             group.stop(true);
             let _ = child.wait();
             self.book.lock().launching -= 1;
-            return Err(NotStarted::Quitting);
+            return Err(refused);
         }
         book.launching -= 1;
         book.groups.insert(child.id(), Arc::new(group));
@@ -240,8 +245,10 @@ impl Runs {
         loop {
             pending.retain(|group| {
                 let gone = group.members_left() == 0;
-                if gone {
+                if gone && os::STOP_IS_GRACEFUL {
                     stops.exited_on_term += 1;
+                } else if gone {
+                    stops.killed += 1;
                 }
                 !gone
             });
@@ -250,7 +257,7 @@ impl Runs {
             }
             std::thread::sleep(POLL);
         }
-        stops.killed = pending.len() as u64;
+        stops.killed += pending.len() as u64;
         {
             let book = self.book.lock();
             for group in pending
@@ -360,20 +367,52 @@ pub fn release(places: &Places, plugin: &str, version: &str) {
     let _ = std::fs::remove_file(version_folder(places, plugin, version).join(CLAIM));
 }
 
-pub fn lease(places: &Places, plugin: &str, version: &str) -> Option<PathBuf> {
+#[derive(Debug, PartialEq, Eq)]
+pub enum Leased {
+    Held(PathBuf),
+    Unavailable,
+    Failed,
+}
+
+pub fn lease(places: &Places, plugin: &str, version: &str) -> Leased {
+    lease_touching(places, plugin, version, |file| {
+        file.set_modified(SystemTime::now())
+    })
+}
+
+fn lease_touching(
+    places: &Places,
+    plugin: &str,
+    version: &str,
+    touch: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> Leased {
     let path = version_folder(places, plugin, version)
         .join(LEASES)
         .join(std::process::id().to_string());
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .unix_mode(0o600)
-        .open_flags(NO_FOLLOW)
-        .open(&path)
-        .ok()?;
-    file.set_modified(SystemTime::now()).ok()?;
-    Some(path)
+    let open = |create_new: bool| {
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(create_new)
+            .unix_mode(0o600)
+            .open_flags(NO_FOLLOW)
+            .open(&path)
+    };
+    let (file, created) = match open(true) {
+        Ok(file) => (file, true),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => match open(false) {
+            Ok(file) => (file, false),
+            Err(_) => return Leased::Unavailable,
+        },
+        Err(_) => return Leased::Unavailable,
+    };
+    if touch(&file).is_err() {
+        drop(file);
+        if created {
+            let _ = std::fs::remove_file(&path);
+        }
+        return Leased::Failed;
+    }
+    Leased::Held(path)
 }
 
 pub fn mark(places: &Places, plugin: &str, version: &str) {
@@ -436,8 +475,12 @@ pub fn run_steps(runs: &Runs, run: &Run) -> Outcome {
         return Outcome::Held;
     }
     let leased = lease(&run.places, &run.plugin, &run.version);
+    if leased == Leased::Failed {
+        release(&run.places, &run.plugin, &run.version);
+        return Outcome::Held;
+    }
     let outcome = run_claimed(runs, run);
-    if let Some(leased) = leased {
+    if let Leased::Held(leased) = leased {
         let _ = std::fs::remove_file(leased);
     }
     release(&run.places, &run.plugin, &run.version);

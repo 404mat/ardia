@@ -106,12 +106,23 @@ fn run_from_path(s: &Scratch, program: &str) -> String {
 }
 
 #[cfg(windows)]
+fn runnable_path(path: &Path) -> String {
+    crate::plugins::process::strip_verbatim_str(&path.to_string_lossy())
+}
+
+#[cfg(windows)]
 fn run_from_path(s: &Scratch, program: &str) -> String {
     let ran = std::process::Command::new("cmd")
         .arg("/C")
-        .arg(bin_entry(s, program))
+        .arg(runnable_path(&bin_entry(s, program)))
         .output()
         .unwrap();
+    eprintln!(
+        "{} exited {:?}: {}",
+        bin_entry(s, program).display(),
+        ran.status,
+        String::from_utf8_lossy(&ran.stderr)
+    );
     String::from_utf8_lossy(&ran.stdout).into_owned()
 }
 
@@ -583,7 +594,7 @@ fn a_windows_launcher_someone_else_wrote_is_never_taken_as_ours() {
 
 #[cfg(windows)]
 #[test]
-fn a_windows_update_refused_on_path_rolls_the_pointer_back() {
+fn a_windows_update_refused_before_it_switches_keeps_the_old_pointer() {
     let s = scratch();
     let first = install_version(&s, "kit", "1.0.0", &["kit"]).unwrap();
     std::fs::write(bin_entry(&s, "extra"), b"mine").unwrap();
@@ -637,6 +648,8 @@ fn a_launcher_clears_and_checks_the_version_before_it_runs_anything() {
         .unwrap();
     assert!(cleared < checked && checked < read && read < ran);
     assert!(text.contains("\"%~dp0..\\Programs\\kit\\current\""));
+    assert!(text.contains(" /r /x /v /c:\"[0-9A-Za-z][-._+0-9A-Za-z]*\" "));
+    assert!(os::cmd::VERSION_PATTERN.len() < 64);
     assert!(text.starts_with("@setlocal DisableDelayedExpansion\r\n"));
     assert_eq!(os::cmd::marker_of(&text), Some("kit/current/bin/kit.cmd"));
     assert!(text.is_ascii());
@@ -713,7 +726,7 @@ fn a_windows_launcher_refuses_a_current_pointer_that_isnt_a_plain_version() {
     let pointer = s.places.plugin_store("kit").join(CURRENT);
     let run = |preset: Option<&str>| {
         let mut command = std::process::Command::new("cmd");
-        command.arg("/C").arg(bin_entry(&s, "kit"));
+        command.arg("/C").arg(runnable_path(&bin_entry(&s, "kit")));
         if let Some(preset) = preset {
             command.env("ARDIA_VERSION", preset);
         }
@@ -756,4 +769,119 @@ fn a_windows_bin_folder_others_may_write_is_refused() {
     let linked = install_version(&s, "kit", "1.0.0", &["kit"]).unwrap();
     assert!(linked.linked.is_empty());
     assert_eq!(linked.refused["kit"].cause, Cause::BinShared);
+}
+
+#[test]
+fn a_windows_launcher_is_never_shadowed_by_a_runnable_file_beside_it() {
+    assert_eq!(
+        os::cmd::shadowing_extensions(".COM;.EXE;.BAT;.CMD;.PS1"),
+        vec![".com", ".exe", ".bat", ".ps1"]
+    );
+    assert!(os::cmd::shadowing_extensions("").contains(&".exe".to_owned()));
+    assert!(
+        os::cmd::shadowing_extensions(".EXE;;bad;.%X%;.cmd")
+            .iter()
+            .all(|extension| extension == ".exe")
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_program_with_an_exe_beside_its_launcher_is_refused() {
+    let s = scratch();
+    std::fs::create_dir_all(&s.places.bin_dir).unwrap();
+    let beside = s.places.bin_dir.join("kit.exe");
+    std::fs::write(&beside, b"someone else's").unwrap();
+    let linked = install_version(&s, "kit", "1.0.0", &["kit"]).unwrap();
+    assert!(linked.linked.is_empty());
+    assert_eq!(linked.refused["kit"].cause, Cause::Taken);
+    assert!(
+        linked.refused["kit"].reason.contains("kit.exe"),
+        "{}",
+        linked.refused["kit"].reason
+    );
+    assert!(!bin_entry(&s, "kit").exists());
+}
+
+#[test]
+fn a_launcher_that_appears_after_the_check_is_never_overwritten() {
+    let s = scratch();
+    install_version(&s, "kit", "1.0.0", &["kit"]).unwrap();
+    let bin = Bin::open(&s.places, false).unwrap();
+    let target = os::path_bytes(
+        &s.places
+            .plugin_store("kit")
+            .join(CURRENT)
+            .join("bin")
+            .join(program_file("other")),
+    );
+    let appeared = bin_entry(&s, "other");
+    std::fs::write(&appeared, b"someone else's").unwrap();
+    let refused = commit_link(&bin, "other", &s.places.bin_dir, &target, &Seen::Absent).unwrap();
+    assert_eq!(refused.cause, Cause::Taken);
+    assert_eq!(std::fs::read(&appeared).unwrap(), b"someone else's");
+    let checked = bin.target_bytes("kit").unwrap();
+    let ours = bin_entry(&s, "kit");
+    std::fs::remove_file(&ours).unwrap();
+    std::fs::write(&ours, b"swapped in").unwrap();
+    let refused = commit_link(
+        &bin,
+        "kit",
+        &s.places.bin_dir,
+        &target,
+        &Seen::Present(checked),
+    )
+    .unwrap();
+    assert_eq!(refused.cause, Cause::Taken);
+    assert_eq!(std::fs::read(&ours).unwrap(), b"swapped in");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_update_whose_launcher_fails_after_the_switch_rolls_current_back() {
+    let s = scratch();
+    let first = install_version(&s, "kit", "1.0.0", &["kit"]).unwrap();
+    std::fs::set_permissions(&s.places.bin_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
+    let held = install_version(&s, "kit", "2.0.0", &["kit", "extra"]);
+    std::fs::set_permissions(&s.places.bin_dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let held = held.unwrap();
+    assert_eq!(held.refused["extra"].cause, Cause::Io);
+    assert!(held.linked.is_empty());
+    assert_eq!(held.kept, Some(first.version.clone()));
+    assert_eq!(
+        link_target(&s.places.plugin_store("kit").join(CURRENT)),
+        Some(first.version)
+    );
+    assert!(run_from_path(&s, "kit").contains("kit 1.0.0"));
+    assert!(!bin_entry(&s, "extra").exists());
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_launcher_runs_from_a_profile_folder_with_accents() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = std::fs::canonicalize(dir.path()).unwrap();
+    let root = real.join("José");
+    std::fs::create_dir_all(&root).unwrap();
+    let mut places = Places::new(root.join("Programs"), root.join("bin"));
+    places.shadowable = vec![root.join("system")];
+    places.confined = Some(real);
+    let s = Scratch { dir, root, places };
+    let linked = install_version(&s, "kit", "1.0.0", &["kit"]).unwrap();
+    assert_eq!(linked.linked, vec!["kit".to_owned()]);
+    let launcher = std::fs::read(bin_entry(&s, "kit")).unwrap();
+    assert!(
+        launcher.is_ascii(),
+        "the launcher never spells out the accented folder"
+    );
+    let ran = std::process::Command::new("cmd")
+        .arg("/C")
+        .arg(runnable_path(&bin_entry(&s, "kit")))
+        .output()
+        .unwrap();
+    assert!(ran.status.success(), "{ran:?}");
+    assert!(
+        String::from_utf8_lossy(&ran.stdout).contains("kit 1.0.0"),
+        "{ran:?}"
+    );
 }

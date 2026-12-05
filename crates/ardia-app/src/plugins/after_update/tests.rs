@@ -406,6 +406,7 @@ fn a_group_whose_leader_exited_is_seen_as_exited_and_empty() {
     command.args(["-c", "exit 0"]);
     os::prepare(&mut command);
     let (mut child, group) = Group::adopt(command.spawn().unwrap()).unwrap();
+    group.start().unwrap();
     assert!(until(Duration::from_secs(5), || group.leader_exited()));
     assert!(until(Duration::from_secs(5), || group.members_left() == 0));
     child.wait().unwrap();
@@ -429,6 +430,7 @@ fn a_windows_job_holds_every_process_a_step_starts_and_ends_them_together() {
     command.args(["/C", "ping -n 30 127.0.0.1 >NUL"]);
     os::prepare(&mut command);
     let (mut child, group) = Group::adopt(command.spawn().unwrap()).unwrap();
+    group.start().unwrap();
     assert!(
         until(Duration::from_secs(5), || group.members_left() >= 2),
         "cmd and the ping it started are both in the job"
@@ -436,7 +438,10 @@ fn a_windows_job_holds_every_process_a_step_starts_and_ends_them_together() {
     assert!(!group.leader_exited());
     group.stop(false);
     assert!(until(Duration::from_secs(5), || group.members_left() == 0));
-    assert!(group.leader_exited());
+    assert!(
+        until(Duration::from_secs(5), || group.leader_exited()),
+        "the leader's handle is signalled once the job has ended it, which can trail the job's count"
+    );
     assert_eq!(child.wait().unwrap().code(), Some(1));
 }
 
@@ -498,7 +503,14 @@ fn quitting_ends_running_windows_jobs_and_refuses_new_ones() {
     let child = ping(runs, 30);
     let waiter = std::thread::spawn(move || runs.wait(child, STEP_DEADLINE, STEP_GRACE));
     let stops = runs.stop_for_quit(Duration::from_millis(300), QUIT_BUDGET);
-    assert_eq!(stops.exited_on_term + stops.killed, 1);
+    assert_eq!(
+        stops,
+        QuitStops {
+            exited_on_term: 0,
+            killed: 1
+        },
+        "Windows has no polite stop for a job, so ending one is always counted as a kill"
+    );
     assert_eq!(waiter.join().unwrap(), Ended::Interrupted);
     assert_eq!(runs.running(), 0);
     assert_eq!(
@@ -567,6 +579,7 @@ fn a_windows_step_dies_with_its_job_when_ardia_goes_away() {
     command.args(["/C", "ping -n 30 127.0.0.1 >NUL"]);
     os::prepare(&mut command);
     let (mut child, group) = Group::adopt(command.spawn().unwrap()).unwrap();
+    group.start().unwrap();
     assert!(os::kills_on_close(&group));
     assert!(until(Duration::from_secs(5), || group.members_left() >= 2));
     let started = Instant::now();
@@ -576,4 +589,69 @@ fn a_windows_step_dies_with_its_job_when_ardia_goes_away() {
         started.elapsed() < Duration::from_secs(5),
         "closing the last job handle ends the step instead of letting ping run its 30 seconds"
     );
+}
+
+#[test]
+fn a_lease_that_cant_be_stamped_is_taken_back_and_holds_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(root.path()).unwrap();
+    let places = places(&root);
+    let folder = version(&places, "kit", "1.0.0-abc");
+    let mine = folder.join(LEASES).join(std::process::id().to_string());
+    let refused = || Err(std::io::Error::other("no clock"));
+    assert_eq!(
+        lease_touching(&places, "kit", "1.0.0-abc", |_| refused()),
+        Leased::Failed
+    );
+    assert!(!mine.exists(), "the lease this attempt made is removed");
+    std::fs::write(&mine, b"").unwrap();
+    assert_eq!(
+        lease_touching(&places, "kit", "1.0.0-abc", |_| refused()),
+        Leased::Failed
+    );
+    assert!(
+        mine.exists(),
+        "a lease that was already there is left alone"
+    );
+    std::fs::remove_file(&mine).unwrap();
+    assert_eq!(lease(&places, "kit", "1.0.0-abc"), Leased::Held(mine));
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_step_never_runs_until_it_is_started() {
+    let dir = tempfile::tempdir().unwrap();
+    let ran = dir.path().join("ran");
+    let mut command = Command::new(r"C:\Windows\System32\cmd.exe");
+    command
+        .arg("/C")
+        .arg(format!("echo yes> \"{}\"", ran.display()));
+    os::prepare(&mut command);
+    let (mut child, group) = Group::adopt(command.spawn().unwrap()).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!ran.exists(), "an adopted step stays suspended");
+    group.stop(true);
+    child.wait().unwrap();
+    assert!(
+        !ran.exists(),
+        "a step stopped before it was started never ran"
+    );
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_step_spawned_while_quit_begins_never_runs() {
+    let runs = Runs::default();
+    runs.begin_quit();
+    assert_eq!(
+        runs.spawn(
+            Path::new(r"C:\Windows\System32\cmd.exe"),
+            &["/C".to_owned(), "exit 0".to_owned()],
+            &[],
+            &std::env::temp_dir()
+        )
+        .err(),
+        Some(NotStarted::Quitting)
+    );
+    assert_eq!(runs.running(), 0);
 }

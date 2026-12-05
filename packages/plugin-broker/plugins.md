@@ -1383,8 +1383,14 @@ Programs on PATH and after-update steps run one shared state machine on every pl
   launcher counts as Ardia's only when its whole text is exactly what Ardia writes for its marked target, so a
   `<name>.cmd` someone else wrote is reported as taken. Program paths need an `.exe`, `.com`, `.cmd` or `.bat`
   extension, and a name that would hide one in `%SYSTEMROOT%`'s `System32`, `Wbem`, `WindowsPowerShell\v1.0` or
-  `OpenSSH` folders isn't linked. Each after-update step starts suspended, joins its own Job Object, and is resumed
-  only then, so stopping it ends everything it started.
+  `OpenSSH` folders isn't linked, and neither is a name the bin folder already holds with another `PATHEXT`
+  extension (a `<name>.exe` beside `<name>.cmd` would win). Each launcher clears `ARDIA_VERSION`, refuses a `current`
+  that isn't one plain version folder name, and reaches the store through an ASCII path from its own folder, so a
+  profile folder like `C:\Users\José` works under any code page. Bin and store folders must be owned by this user with
+  no access entry letting another account change them. Each after-update step starts suspended, joins its own Job
+  Object (killed when Ardia exits), and is resumed only while quit hasn't begun, so stopping it ends everything it
+  started. A Job Object has no polite stop, so at quit every Windows step counts toward `program_after_update_quit_kills`,
+  never `program_after_update_quit_exits`.
 - A lease or claim holds while its process is alive: on macOS and Windows a process that started after the lease was
   written is a reused PID; on Linux any live, non-zombie process holds it, so a wall-clock step can't make a live
   lease look stale.

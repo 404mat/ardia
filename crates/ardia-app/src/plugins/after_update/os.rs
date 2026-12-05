@@ -6,6 +6,8 @@ mod imp {
     use std::os::unix::process::CommandExt;
     use std::process::{Child, Command};
 
+    pub const STOP_IS_GRACEFUL: bool = true;
+
     pub fn prepare(command: &mut Command) {
         command.process_group(0);
     }
@@ -24,6 +26,10 @@ mod imp {
                     Err(ErrorKind::InvalidData.into())
                 }
             }
+        }
+
+        pub fn start(&self) -> Result<()> {
+            Ok(())
         }
 
         pub fn id(&self) -> u32 {
@@ -129,6 +135,8 @@ mod imp {
     use windows_sys::Win32::System::JobObjects as job;
     use windows_sys::Win32::System::Threading as threading;
 
+    pub const STOP_IS_GRACEFUL: bool = false;
+
     pub fn prepare(command: &mut Command) {
         command.creation_flags(threading::CREATE_SUSPENDED | threading::CREATE_NO_WINDOW);
     }
@@ -164,16 +172,15 @@ mod imp {
                 return Err(Error::last_os_error());
             }
             let leader = child.as_handle().try_clone_to_owned()?;
-            let group = Group {
+            Ok(Group {
                 id: child.id(),
                 job,
                 leader,
-            };
-            if let Err(error) = resume_threads(group.id) {
-                group.stop(true);
-                return Err(error);
-            }
-            Ok(group)
+            })
+        }
+
+        pub fn start(&self) -> Result<()> {
+            resume_threads(self.id)
         }
 
         pub fn id(&self) -> u32 {

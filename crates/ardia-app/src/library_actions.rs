@@ -114,7 +114,7 @@ pub(crate) fn put_back(landed: &str, seen: FileIdentity, to: &str) -> bool {
 }
 
 #[cfg(unix)]
-fn exclusive_rename_path(from: &str, to: &str) -> bool {
+pub(crate) fn exclusive_rename_path(from: &str, to: &str) -> bool {
     use std::os::unix::ffi::OsStrExt;
     let c_path =
         |path: &str| std::ffi::CString::new(std::path::Path::new(path).as_os_str().as_bytes());
@@ -125,7 +125,7 @@ fn exclusive_rename_path(from: &str, to: &str) -> bool {
 }
 
 #[cfg(windows)]
-fn exclusive_rename_path(from: &str, to: &str) -> bool {
+pub(crate) fn exclusive_rename_path(from: &str, to: &str) -> bool {
     use std::os::windows::ffi::OsStrExt;
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -146,7 +146,7 @@ fn exclusive_rename_path(from: &str, to: &str) -> bool {
 }
 
 #[cfg(not(any(unix, windows)))]
-fn exclusive_rename_path(_: &str, _: &str) -> bool {
+pub(crate) fn exclusive_rename_path(_: &str, _: &str) -> bool {
     false
 }
 

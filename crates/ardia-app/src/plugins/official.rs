@@ -1357,7 +1357,7 @@ fn walk_copy(
 fn archive_stamp(archive: &Path) -> Result<[u64; 9], CopyProblem> {
     let file = OpenOptions::new()
         .read(true)
-        .open_flags(NO_FOLLOW)
+        .open_flags(NO_FOLLOW | NO_WAIT)
         .open(archive)
         .map_err(|_| CopyProblem::Gone)?;
     let stamp = file_stamp(&file).map_err(|_| CopyProblem::Unreadable)?;
@@ -1467,7 +1467,9 @@ impl Store {
         let kept = stamps.entry(path.clone()).or_default();
         match verified {
             Ok(pinned) => {
-                kept.stamp = Some(stamp);
+                if check != Check::Tree {
+                    kept.stamp = Some(stamp);
+                }
                 Ok(VerifiedCopy {
                     path,
                     folder,
