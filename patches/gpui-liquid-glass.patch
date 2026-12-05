@@ -10700,6 +10700,21 @@ index 0000000000000000000000000000000000000000..efee2e7ebdaabe708a27ed9d1dc05b7f
 +        assert_eq!(GrainTexture::from_index(GrainTexture::ALL.len()), None);
 +    }
 +}
+diff --git a/third_party/gpui/gpui/src/platform/keyboard.rs b/third_party/gpui/gpui/src/platform/keyboard.rs
+index 10b8620258ecffd41e8018fc539c47812df0fe05..8193e59699bf8b1bdf35dc40c12200fa83e19d04 100644
+--- a/third_party/gpui/gpui/src/platform/keyboard.rs
++++ b/third_party/gpui/gpui/src/platform/keyboard.rs
+@@ -8,6 +8,10 @@ pub trait PlatformKeyboardLayout {
+     fn id(&self) -> &str;
+     /// Get the keyboard layout display name
+     fn name(&self) -> &str;
++
++    fn shifted_symbols(&self) -> Vec<(char, char)> {
++        Vec::new()
++    }
+ }
+ 
+ /// A trait for platform-specific keyboard mappings
 diff --git a/third_party/gpui/gpui/src/platform/keystroke.rs b/third_party/gpui/gpui/src/platform/keystroke.rs
 index b995508cc3f554e82bf3990708e248671b5c90aa..2e484df3b4bc1a3c10bc5a08b4962cb5610b5d38 100644
 --- a/third_party/gpui/gpui/src/platform/keystroke.rs
@@ -42152,6 +42167,200 @@ index 0000000000000000000000000000000000000000..9bf2e1d0987b869b5ce0bd5fbd82eea3
 +
 +pub const ATTACHED_NEEDS_X11: &str =
 +    "attached mode needs X11 until #5077 L5: set DISPLAY (XWayland works)";
+diff --git a/third_party/gpui/gpui_linux/src/linux/keyboard.rs b/third_party/gpui/gpui_linux/src/linux/keyboard.rs
+index d810a2f4f7d2659a768b767222c8cb2623319201..754fd5f495410a5193366e0456531d74b9504c94 100644
+--- a/third_party/gpui/gpui_linux/src/linux/keyboard.rs
++++ b/third_party/gpui/gpui_linux/src/linux/keyboard.rs
+@@ -3,6 +3,7 @@ use gpui::{PlatformKeyboardLayout, SharedString};
+ #[derive(Clone)]
+ pub(crate) struct LinuxKeyboardLayout {
+     name: SharedString,
++    shifted: Vec<(char, char)>,
+ }
+ 
+ impl PlatformKeyboardLayout for LinuxKeyboardLayout {
+@@ -13,10 +14,180 @@ impl PlatformKeyboardLayout for LinuxKeyboardLayout {
+     fn name(&self) -> &str {
+         &self.name
+     }
++
++    fn shifted_symbols(&self) -> Vec<(char, char)> {
++        self.shifted.clone()
++    }
+ }
+ 
+ impl LinuxKeyboardLayout {
+     pub(crate) fn new(name: SharedString) -> Self {
+-        Self { name }
++        Self {
++            name,
++            shifted: Vec::new(),
++        }
++    }
++
++    #[cfg(any(feature = "wayland", feature = "x11"))]
++    pub(crate) fn from_keymap(
++        keymap: &xkbcommon::xkb::Keymap,
++        layout: xkbcommon::xkb::LayoutIndex,
++    ) -> Self {
++        Self {
++            name: keymap.layout_get_name(layout).to_string().into(),
++            shifted: shifted_symbols(keymap, layout),
++        }
++    }
++}
++
++#[cfg(any(feature = "wayland", feature = "x11"))]
++pub(crate) fn shifted_symbols(
++    keymap: &xkbcommon::xkb::Keymap,
++    layout: xkbcommon::xkb::LayoutIndex,
++) -> Vec<(char, char)> {
++    use xkbcommon::xkb;
++
++    let single = |sym: xkb::Keysym| {
++        let text = xkb::keysym_to_utf8(sym);
++        let mut chars = text.trim_end_matches('\0').chars();
++        let c = chars.next()?;
++        chars.next().is_none().then_some(c)
++    };
++    let mut pairs = Vec::new();
++    for raw in keymap.min_keycode().raw()..=keymap.max_keycode().raw() {
++        let key = xkb::Keycode::new(raw);
++        let level = |index: xkb::LevelIndex| match keymap.key_get_syms_by_level(key, layout, index)
++        {
++            [sym] => Some(*sym),
++            _ => None,
++        };
++        let Some(base) = level(0) else {
++            continue;
++        };
++        let shifted = level(1).unwrap_or(base);
++        if base.is_keypad_key() || shifted.is_keypad_key() {
++            continue;
++        }
++        if let (Some(base), Some(shifted)) = (single(base), single(shifted)) {
++            pairs.push((base, shifted));
++        }
++    }
++    pairs
++}
++
++#[cfg(all(test, any(feature = "wayland", feature = "x11")))]
++mod tests {
++    use super::*;
++    use xkbcommon::xkb;
++
++    fn keymap(layout: &str) -> xkb::Keymap {
++        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
++        xkb::Keymap::new_from_names(
++            &context,
++            "",
++            "pc105",
++            layout,
++            "",
++            None,
++            xkb::KEYMAP_COMPILE_NO_FLAGS,
++        )
++        .expect("the layout compiles")
++    }
++
++    #[test]
++    fn a_layout_lists_what_its_main_keys_type_with_shift() {
++        let us = LinuxKeyboardLayout::from_keymap(&keymap("us"), 0).shifted_symbols();
++        for pair in [('[', '{'), (']', '}'), ('\\', '|'), ('=', '+'), ('7', '&')] {
++            assert!(us.contains(&pair), "US types {pair:?}: {us:?}");
++        }
++        assert!(us.contains(&('a', 'A')));
++        assert!(
++            !us.iter().any(|(base, _)| *base == '+'),
++            "the keypad + isn't a main key: {us:?}"
++        );
++        let norwegian = LinuxKeyboardLayout::from_keymap(&keymap("no"), 0).shifted_symbols();
++        assert!(norwegian.contains(&('7', '/')), "{norwegian:?}");
++        assert!(!norwegian.contains(&('7', '&')), "{norwegian:?}");
++    }
++
++    fn text_keymap(keys: &[(&str, u32, &str)]) -> xkb::Keymap {
++        let keycodes: String = keys
++            .iter()
++            .map(|(name, code, _)| format!("<{name}> = {code};\n"))
++            .collect();
++        let symbols: String = keys
++            .iter()
++            .map(|(name, _, symbols)| format!("key <{name}> {{ {symbols} }};\n"))
++            .collect();
++        let text = format!(
++            r#"xkb_keymap {{
++                xkb_keycodes "t" {{ minimum = 8; maximum = 255; {keycodes} }};
++                xkb_types "t" {{
++                    type "ONE_LEVEL" {{
++                        modifiers = none;
++                        level_name[Level1] = "Any";
++                    }};
++                    type "TWO_LEVEL" {{
++                        modifiers = Shift;
++                        map[Shift] = Level2;
++                        level_name[Level1] = "Base";
++                        level_name[Level2] = "Shift";
++                    }};
++                }};
++                xkb_compat "t" {{ }};
++                xkb_symbols "t" {{ {symbols} }};
++            }};"#
++        );
++        let context = xkb::Context::new(xkb::CONTEXT_NO_FLAGS);
++        xkb::Keymap::new_from_string(
++            &context,
++            text,
++            xkb::KEYMAP_FORMAT_TEXT_V1,
++            xkb::KEYMAP_COMPILE_NO_FLAGS,
++        )
++        .expect("the keymap compiles")
++    }
++
++    #[test]
++    fn a_one_level_key_counts_and_a_level_of_several_keysyms_does_not() {
++        let keymap = text_keymap(&[
++            ("AE12", 21, r#"type = "TWO_LEVEL", [ equal, plus ]"#),
++            ("PLUS", 22, r#"type = "ONE_LEVEL", [ plus ]"#),
++            (
++                "AD11",
++                34,
++                r#"type = "TWO_LEVEL", [ bracketleft, { braceleft, braceright } ]"#,
++            ),
++        ]);
++        let pairs = shifted_symbols(&keymap, 0);
++        assert!(pairs.contains(&('=', '+')), "{pairs:?}");
++        assert!(
++            pairs.contains(&('+', '+')),
++            "a one-level + key types + without Shift: {pairs:?}"
++        );
++        assert!(
++            !pairs.contains(&('[', '{')),
++            "a Shift level of two keysyms isn't one symbol: {pairs:?}"
++        );
++        assert!(pairs.contains(&('[', '[')), "{pairs:?}");
++    }
++
++    #[test]
++    fn a_base_key_counts_when_its_shift_level_has_several_keysyms() {
++        let keymap = text_keymap(&[
++            ("AE12", 21, r#"type = "TWO_LEVEL", [ equal, plus ]"#),
++            (
++                "PLUS",
++                22,
++                r#"type = "TWO_LEVEL", [ plus, { asterisk, minus } ]"#,
++            ),
++        ]);
++        let pairs = shifted_symbols(&keymap, 0);
++        assert!(pairs.contains(&('=', '+')), "{pairs:?}");
++        assert!(
++            pairs.contains(&('+', '+')),
++            "+ is typed without Shift although its Shift level has two keysyms: {pairs:?}"
++        );
++        assert!(!pairs.contains(&('+', '*')), "{pairs:?}");
+     }
+ }
 diff --git a/third_party/gpui/gpui_linux/src/linux/platform.rs b/third_party/gpui/gpui_linux/src/linux/platform.rs
 index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f7ce9956c 100644
 --- a/third_party/gpui/gpui_linux/src/linux/platform.rs
@@ -42502,7 +42711,7 @@ index ed77695771be3cbaf940ea8c40404e1b2df89a6d..6bf13f1646f5e0e450f93dc4e60f5e6f
  }
  
 diff --git a/third_party/gpui/gpui_linux/src/linux/wayland/client.rs b/third_party/gpui/gpui_linux/src/linux/wayland/client.rs
-index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22f54abf2b 100644
+index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..ca8d2143be068332226ad30e63ef2e65a791d5e4 100644
 --- a/third_party/gpui/gpui_linux/src/linux/wayland/client.rs
 +++ b/third_party/gpui/gpui_linux/src/linux/wayland/client.rs
 @@ -689,7 +689,9 @@ impl WaylandClientStatePtr {
@@ -42516,7 +42725,21 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22
          let uri_list = file_uri_list(paths);
          if uri_list.is_empty() {
              return false;
-@@ -2315,6 +2317,7 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
+@@ -771,9 +773,11 @@ impl WaylandClientStatePtr {
+             let layout_idx = keymap_state.serialize_layout(xkbcommon::xkb::STATE_LAYOUT_EFFECTIVE);
+             let keymap = keymap_state.get_keymap();
+             let layout_name = keymap.layout_get_name(layout_idx);
+-            let changed = layout_name != state.keyboard_layout.name();
++            let refreshed = LinuxKeyboardLayout::from_keymap(&keymap, layout_idx);
++            let changed = layout_name != state.keyboard_layout.name()
++                || refreshed.shifted_symbols() != state.keyboard_layout.shifted_symbols();
+             if changed {
+-                state.keyboard_layout = LinuxKeyboardLayout::new(layout_name.to_string().into());
++                state.keyboard_layout = refreshed;
+             }
+             changed
+         } else {
+@@ -2315,6 +2319,7 @@ impl Dispatch<zwp_text_input_v3::ZwpTextInputV3, ()> for WaylandClientStatePtr {
                                  modifiers: Modifiers::default(),
                                  key: commit_text.clone(),
                                  key_char: Some(commit_text),
@@ -42524,7 +42747,7 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22
                              },
                              is_held: false,
                              prefer_character_input: false,
-@@ -2706,6 +2709,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+@@ -2706,6 +2711,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                                  modifiers: state.modifiers,
                                  touch_phase: TouchPhase::Moved,
                                  source: ScrollSource::Pointer,
@@ -42532,7 +42755,7 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22
                              });
                              drop(state);
                              window.handle_input(input);
-@@ -2719,6 +2723,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
+@@ -2719,6 +2725,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                              modifiers: state.modifiers,
                              touch_phase: TouchPhase::Moved,
                              source: ScrollSource::Pointer,
@@ -42540,7 +42763,7 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22
                          });
                          drop(state);
                          window.handle_input(input);
-@@ -2766,7 +2771,7 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
+@@ -2766,7 +2773,7 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
          match event {
              zwp_pointer_gesture_pinch_v1::Event::Begin {
                  serial: _,
@@ -42549,7 +42772,7 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22
                  surface: _,
                  fingers: _,
              } => {
-@@ -2776,11 +2781,12 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
+@@ -2776,11 +2783,12 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
                      delta: 0.0,
                      modifiers: state.modifiers,
                      phase: TouchPhase::Started,
@@ -42563,7 +42786,7 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22
                  let new_absolute_scale = scale as f32;
                  let previous_scale = state.pinch_scale;
                  let zoom_delta = new_absolute_scale - previous_scale;
-@@ -2791,13 +2797,14 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
+@@ -2791,13 +2799,14 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
                      delta: zoom_delta,
                      modifiers: state.modifiers,
                      phase: TouchPhase::Moved,
@@ -42579,7 +42802,7 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22
                  cancelled: _,
              } => {
                  state.pinch_scale = 1.0;
-@@ -2806,6 +2813,7 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
+@@ -2806,6 +2815,7 @@ impl Dispatch<zwp_pointer_gesture_pinch_v1::ZwpPointerGesturePinchV1, ()>
                      delta: 0.0,
                      modifiers: state.modifiers,
                      phase: TouchPhase::Ended,
@@ -42699,10 +42922,23 @@ index f9b97273309b4a344a1312cc22bc3c47bc227783..106a2d7403a788877ed6654f93e22d7d
  pub(crate) use window::*;
  pub(crate) use xim_handler::*;
 diff --git a/third_party/gpui/gpui_linux/src/linux/x11/client.rs b/third_party/gpui/gpui_linux/src/linux/x11/client.rs
-index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..bc2962ed8475db434761302042b77543e2a0d59e 100644
+index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..15bcc9436de47877af9ca5eb33e4bef451bfe56d 100644
 --- a/third_party/gpui/gpui_linux/src/linux/x11/client.rs
 +++ b/third_party/gpui/gpui_linux/src/linux/x11/client.rs
-@@ -811,6 +811,7 @@ impl X11Client {
+@@ -469,11 +469,7 @@ impl X11Connection {
+         };
+         let compose_state = get_xkb_compose_state(&xkb_context);
+         let layout_idx = xkb_state.serialize_layout(STATE_LAYOUT_EFFECTIVE);
+-        let layout_name = xkb_state
+-            .get_keymap()
+-            .layout_get_name(layout_idx)
+-            .to_string();
+-        let keyboard_layout = LinuxKeyboardLayout::new(layout_name.into());
++        let keyboard_layout = LinuxKeyboardLayout::from_keymap(&xkb_state.get_keymap(), layout_idx);
+ 
+         let resource_database = x11rb::resource_manager::new_from_default(&xcb_connection)
+             .context("Failed to create resource database")?;
+@@ -811,6 +807,7 @@ impl X11Client {
                          force_render: false,
                          signal_at: PlatformFrameSignal::capture(Instant::now),
                          signal_source: FrameRequestSource::NativeCallback,
@@ -42710,7 +42946,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..bc2962ed8475db434761302042b77543
                      });
                  }
              }
-@@ -875,6 +876,23 @@ impl X11Client {
+@@ -875,6 +872,23 @@ impl X11Client {
          }
      }
  
@@ -42734,7 +42970,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..bc2962ed8475db434761302042b77543
      pub(crate) fn get_window(&self, win: xproto::Window) -> Option<X11WindowStatePtr> {
          let state = self.0.borrow();
          state
-@@ -885,6 +903,11 @@ impl X11Client {
+@@ -885,6 +899,11 @@ impl X11Client {
  
      fn handle_event(&self, event: Event) -> Option<()> {
          match event {
@@ -42746,7 +42982,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..bc2962ed8475db434761302042b77543
              Event::UnmapNotify(event) => {
                  let mut state = self.0.borrow_mut();
                  if let Some(window_ref) = state.windows.get_mut(&event.window) {
-@@ -1062,7 +1085,12 @@ impl X11Client {
+@@ -1062,7 +1081,12 @@ impl X11Client {
                      .log_err();
              }
              Event::FocusIn(event) => {
@@ -42760,7 +42996,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..bc2962ed8475db434761302042b77543
                  window.set_active(true);
                  let mut state = self.0.borrow_mut();
                  state.keyboard_focused_window = Some(event.event);
-@@ -1074,6 +1102,10 @@ impl X11Client {
+@@ -1074,6 +1098,10 @@ impl X11Client {
              }
              Event::FocusOut(event) => {
                  let window = self.get_window(event.event)?;
@@ -42771,7 +43007,71 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..bc2962ed8475db434761302042b77543
                  window.set_active(false);
                  let mut state = self.0.borrow_mut();
                  // Set last scroll values to `None` so that a large delta isn't created if scrolling is done outside the window (the valuator is global)
-@@ -1284,6 +1316,9 @@ impl X11Client {
+@@ -1109,30 +1137,40 @@ impl X11Client {
+             }
+             Event::XkbStateNotify(event) => {
+                 let mut state = self.0.borrow_mut();
+-                let old_layout = state.xkb.serialize_layout(STATE_LAYOUT_EFFECTIVE);
+-                let new_layout = u32::from(event.group);
+-                state.xkb.update_mask(
++                let last = (
++                    state.last_modifiers_changed_event,
++                    state.last_capslock_changed_event,
++                );
++                let focused_window_id = state.keyboard_focused_window;
++                let mask: [u32; 6] = [
+                     event.base_mods.into(),
+                     event.latched_mods.into(),
+                     event.locked_mods.into(),
+                     event.base_group as u32,
+                     event.latched_group as u32,
+                     event.locked_group.into(),
++                ];
++                let change = apply_xkb_state(
++                    &mut state.xkb,
++                    mask,
++                    u32::from(event.group),
++                    last,
++                    focused_window_id.is_some(),
+                 );
+-                let modifiers = modifiers_from_xkb(&state.xkb);
+-                let capslock = capslock_from_xkb(&state.xkb);
+-                if state.last_modifiers_changed_event == modifiers
+-                    && state.last_capslock_changed_event == capslock
+-                {
+-                    drop(state);
+-                } else {
+-                    let focused_window_id = state.keyboard_focused_window?;
++                if let Some((modifiers, capslock)) = change.modifiers {
+                     state.modifiers = modifiers;
+                     state.last_modifiers_changed_event = modifiers;
+                     state.capslock = capslock;
+                     state.last_capslock_changed_event = capslock;
+-                    drop(state);
++                }
++                drop(state);
+ 
++                if change.layout_changed {
++                    self.handle_keyboard_layout_change();
++                }
++                if let (Some((modifiers, capslock)), Some(focused_window_id)) =
++                    (change.modifiers, focused_window_id)
++                {
+                     let focused_window = self.get_window(focused_window_id)?;
+                     focused_window.handle_input(PlatformInput::ModifiersChanged(
+                         ModifiersChangedEvent {
+@@ -1141,10 +1179,6 @@ impl X11Client {
+                         },
+                     ));
+                 }
+-
+-                if new_layout != old_layout {
+-                    self.handle_keyboard_layout_change();
+-                }
+             }
+             Event::KeyPress(event) => {
+                 let window = self.get_window(event.event)?;
+@@ -1284,6 +1318,9 @@ impl X11Client {
                              click_count: current_count,
                              first_mouse: false,
                          }));
@@ -42781,7 +43081,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..bc2962ed8475db434761302042b77543
                      }
                      Some(ButtonOrScroll::Scroll(direction)) => {
                          drop(state);
-@@ -1303,6 +1338,7 @@ impl X11Client {
+@@ -1303,6 +1340,7 @@ impl X11Client {
                                  position,
                                  scroll_delta,
                                  modifiers,
@@ -42789,7 +43089,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..bc2962ed8475db434761302042b77543
                              )));
                          }
                      }
-@@ -1393,6 +1429,7 @@ impl X11Client {
+@@ -1393,6 +1431,7 @@ impl X11Client {
                              position,
                              scroll_delta,
                              modifiers,
@@ -42797,7 +43097,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..bc2962ed8475db434761302042b77543
                          )));
                      }
                  }
-@@ -1465,6 +1502,7 @@ impl X11Client {
+@@ -1465,6 +1504,7 @@ impl X11Client {
                      delta: 0.0,
                      modifiers,
                      phase: gpui::TouchPhase::Started,
@@ -42805,7 +43105,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..bc2962ed8475db434761302042b77543
                  }));
              }
              Event::XinputGesturePinchUpdate(event) => {
-@@ -1487,6 +1525,7 @@ impl X11Client {
+@@ -1487,6 +1527,7 @@ impl X11Client {
                      delta: zoom_delta,
                      modifiers,
                      phase: gpui::TouchPhase::Moved,
@@ -42813,7 +43113,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..bc2962ed8475db434761302042b77543
                  }));
              }
              Event::XinputGesturePinchEnd(event) => {
-@@ -1505,6 +1544,7 @@ impl X11Client {
+@@ -1505,6 +1546,7 @@ impl X11Client {
                      delta: 0.0,
                      modifiers,
                      phase: gpui::TouchPhase::Ended,
@@ -42821,7 +43121,22 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..bc2962ed8475db434761302042b77543
                  }));
              }
              _ => {}
-@@ -2056,6 +2096,12 @@ impl X11ClientState {
+@@ -1614,9 +1656,11 @@ impl X11Client {
+         let mut state = self.0.borrow_mut();
+         let layout_idx = state.xkb.serialize_layout(STATE_LAYOUT_EFFECTIVE);
+         let keymap = state.xkb.get_keymap();
+-        let layout_name = keymap.layout_get_name(layout_idx);
+-        if layout_name != state.keyboard_layout.name() {
+-            state.keyboard_layout = LinuxKeyboardLayout::new(layout_name.to_string().into());
++        let refreshed = LinuxKeyboardLayout::from_keymap(&keymap, layout_idx);
++        if refreshed.name() != state.keyboard_layout.name()
++            || refreshed.shifted_symbols() != state.keyboard_layout.shifted_symbols()
++        {
++            state.keyboard_layout = refreshed;
+             let callback = state
+                 .common
+                 .borrow_mut()
+@@ -2056,6 +2100,12 @@ impl X11ClientState {
          x_window: xproto::Window,
          refresh_rate: Duration,
      ) -> RegistrationToken {
@@ -42834,7 +43149,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..bc2962ed8475db434761302042b77543
          self.loop_handle
              .insert_source(calloop::timer::Timer::immediate(), {
                  let this = self.this.clone();
-@@ -2074,6 +2120,7 @@ impl X11ClientState {
+@@ -2074,6 +2124,7 @@ impl X11ClientState {
                                  force_render: false,
                                  signal_at: PlatformFrameSignal::capture(|| instant),
                                  signal_source: FrameRequestSource::LocalSchedule,
@@ -42842,7 +43157,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..bc2962ed8475db434761302042b77543
                              });
                          }
                          xcb_connection
-@@ -2091,6 +2138,48 @@ impl X11ClientState {
+@@ -2091,6 +2142,48 @@ impl X11ClientState {
              .expect("Failed to initialize window refresh timer")
      }
  
@@ -42891,7 +43206,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..bc2962ed8475db434761302042b77543
      fn get_cursor_icon(&mut self, style: CursorStyle) -> Option<xproto::Cursor> {
          if let Some(cursor) = self.cursor_cache.get(&style) {
              return *cursor;
-@@ -2578,6 +2667,7 @@ fn make_scroll_wheel_event(
+@@ -2578,6 +2671,7 @@ fn make_scroll_wheel_event(
      position: Point<Pixels>,
      scroll_delta: Point<f32>,
      modifiers: Modifiers,
@@ -42899,7 +43214,7 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..bc2962ed8475db434761302042b77543
  ) -> gpui::ScrollEvent {
      // When shift is held down, vertical scrolling turns into horizontal scrolling.
      let delta = if modifiers.shift {
-@@ -2594,6 +2684,8 @@ fn make_scroll_wheel_event(
+@@ -2594,6 +2688,8 @@ fn make_scroll_wheel_event(
          modifiers,
          touch_phase: TouchPhase::default(),
          source: gpui::ScrollSource::Pointer,
@@ -42908,10 +43223,76 @@ index f75979c9d53d5d8ae72ce2c327aa8761fb43a989..bc2962ed8475db434761302042b77543
      }
  }
  
-@@ -2902,6 +2994,20 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
+@@ -2898,10 +2994,86 @@ fn xkb_state_for_key_event(xkb: &xkbc::State, event_state: xproto::KeyButMask) -
+     key_event_state
+ }
+ 
++struct XkbStateChange {
++    layout_changed: bool,
++    modifiers: Option<(Modifiers, Capslock)>,
++}
++
++fn apply_xkb_state(
++    xkb: &mut xkbc::State,
++    mask: [u32; 6],
++    group: u32,
++    last: (Modifiers, Capslock),
++    focused: bool,
++) -> XkbStateChange {
++    let old_layout = xkb.serialize_layout(STATE_LAYOUT_EFFECTIVE);
++    let [
++        base_mods,
++        latched_mods,
++        locked_mods,
++        base_group,
++        latched_group,
++        locked_group,
++    ] = mask;
++    xkb.update_mask(
++        base_mods,
++        latched_mods,
++        locked_mods,
++        base_group,
++        latched_group,
++        locked_group,
++    );
++    let modifiers = modifiers_from_xkb(xkb);
++    let capslock = capslock_from_xkb(xkb);
++    XkbStateChange {
++        layout_changed: group != old_layout,
++        modifiers: (focused && last != (modifiers, capslock)).then_some((modifiers, capslock)),
++    }
++}
++
+ #[cfg(test)]
  mod tests {
      use super::*;
  
++    #[test]
++    fn an_unfocused_state_change_still_switches_the_layout() {
++        let keymap = test_keymap("us,de");
++        let mut xkb = xkbc::State::new(&keymap);
++        let shift = 1 << keymap.mod_get_index(xkbc::MOD_NAME_SHIFT);
++        let unchanged = (Modifiers::default(), Capslock::default());
++        let change = apply_xkb_state(&mut xkb, [shift, 0, 0, 0, 0, 1], 1, unchanged, false);
++        assert!(
++            change.layout_changed,
++            "the group moved to German while Shift went down and no window had focus"
++        );
++        assert!(change.modifiers.is_none(), "no window takes the modifiers");
++        assert_eq!(xkb.serialize_layout(STATE_LAYOUT_EFFECTIVE), 1);
++        let released = apply_xkb_state(&mut xkb, [0, 0, 0, 0, 0, 1], 1, unchanged, false);
++        assert!(!released.layout_changed, "the group was already German");
++        let focused = apply_xkb_state(&mut xkb, [shift, 0, 0, 0, 0, 0], 0, unchanged, true);
++        assert!(focused.layout_changed);
++        assert!(
++            focused
++                .modifiers
++                .is_some_and(|(modifiers, _)| modifiers.shift),
++            "a focused window gets Shift"
++        );
++    }
++
 +    #[test]
 +    fn scroll_carries_the_server_event_time() {
 +        let event = make_scroll_wheel_event(
@@ -77427,10 +77808,72 @@ index e7a45a034dc235dab7bc49cad209f9cdef143802..69eadb9ce044bb764615f3e839d98ae3
  
  pub(crate) use windows::Win32::Foundation::HWND;
 diff --git a/third_party/gpui/gpui_windows/src/keyboard.rs b/third_party/gpui/gpui_windows/src/keyboard.rs
-index 8164bc1564d48b4adcb23deb40e91ee28a00a656..81d2262c385cb9a27fc72d56ee620d18873f2986 100644
+index 8164bc1564d48b4adcb23deb40e91ee28a00a656..e220e54a8c7b24dbbd55dbd04449cc98a16e88db 100644
 --- a/third_party/gpui/gpui_windows/src/keyboard.rs
 +++ b/third_party/gpui/gpui_windows/src/keyboard.rs
-@@ -328,6 +328,7 @@ mod tests {
+@@ -17,6 +17,7 @@ use gpui::{
+ pub(crate) struct WindowsKeyboardLayout {
+     id: String,
+     name: String,
++    shifted: Vec<(char, char)>,
+ }
+ 
+ pub(crate) struct WindowsKeyboardMapper {
+@@ -33,6 +34,10 @@ impl PlatformKeyboardLayout for WindowsKeyboardLayout {
+     fn name(&self) -> &str {
+         &self.name
+     }
++
++    fn shifted_symbols(&self) -> Vec<(char, char)> {
++        self.shifted.clone()
++    }
+ }
+ 
+ impl PlatformKeyboardMapper for WindowsKeyboardMapper {
+@@ -99,15 +104,41 @@ impl WindowsKeyboardLayout {
+             "System\\CurrentControlSet\\Control\\Keyboard Layouts\\{id}"
+         ))?;
+         let name = entry.get_string("Layout Text")?;
+-        Ok(Self { id, name })
++        Ok(Self {
++            id,
++            name,
++            shifted: shifted_symbols(),
++        })
+     }
+ 
+     pub(crate) fn unknown() -> Self {
+         Self {
+             id: "unknown".to_string(),
+             name: "unknown".to_string(),
++            shifted: shifted_symbols(),
++        }
++    }
++}
++
++fn shifted_symbols() -> Vec<(char, char)> {
++    let single = |text: String| {
++        let mut chars = text.chars();
++        let c = chars.next()?;
++        chars.next().is_none().then_some(c)
++    };
++    let mut pairs = Vec::new();
++    for vkey in CANDIDATE_VKEYS {
++        let scan_code = unsafe { MapVirtualKeyW(vkey.0 as u32, MAPVK_VK_TO_VSC) };
++        if scan_code == 0 {
++            continue;
++        }
++        let base = get_key_from_vkey(*vkey).and_then(single);
++        let shifted = get_shifted_key(*vkey, scan_code).and_then(single);
++        if let (Some(base), Some(shifted)) = (base, shifted) {
++            pairs.push((base, shifted));
+         }
+     }
++    pairs
+ }
+ 
+ impl WindowsKeyboardMapper {
+@@ -328,6 +359,7 @@ mod tests {
              modifiers: Modifiers::control(),
              key: "a".to_string(),
              key_char: None,
@@ -77438,7 +77881,7 @@ index 8164bc1564d48b4adcb23deb40e91ee28a00a656..81d2262c385cb9a27fc72d56ee620d18
          };
          let mapped = mapper.map_key_equivalent(keystroke.clone(), true);
          assert_eq!(*mapped.inner(), keystroke);
-@@ -339,6 +340,7 @@ mod tests {
+@@ -339,6 +371,7 @@ mod tests {
              modifiers: Modifiers::control(),
              key: "$".to_string(),
              key_char: None,
@@ -77446,7 +77889,7 @@ index 8164bc1564d48b4adcb23deb40e91ee28a00a656..81d2262c385cb9a27fc72d56ee620d18
          };
          let mapped = mapper.map_key_equivalent(keystroke.clone(), true);
          assert_eq!(*mapped.inner(), keystroke);
-@@ -350,6 +352,7 @@ mod tests {
+@@ -350,6 +383,7 @@ mod tests {
              modifiers: Modifiers::control_shift(),
              key: "$".to_string(),
              key_char: None,
@@ -77454,7 +77897,7 @@ index 8164bc1564d48b4adcb23deb40e91ee28a00a656..81d2262c385cb9a27fc72d56ee620d18
          };
          let mapped = mapper.map_key_equivalent(keystroke, true);
          assert_eq!(mapped.inner().modifiers, Modifiers::control());
-@@ -361,6 +364,7 @@ mod tests {
+@@ -361,6 +395,7 @@ mod tests {
              modifiers: Modifiers::control_shift(),
              key: "4".to_string(),
              key_char: None,
