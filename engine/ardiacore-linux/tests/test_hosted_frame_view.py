@@ -22,6 +22,7 @@ TRAP = re.compile(r'(?<![A-Za-z0-9_])NOTREACHED\s*\(')
 RAW_STRING = re.compile(r'(?<![A-Za-z0-9_])(?:u8|u|U|L)?R"([^\s()\\]{0,16})\(')
 NUMBER_CHARS = set('0123456789abcdefABCDEFxXbBpP._\'')
 HEX_DIGITS = set('0123456789abcdefABCDEF')
+TEMPLATE_ARGUMENT_OPERATORS = ('<=>', '<<=', '>>=', '->', '<<', '<=', '>=', '==', '!=')
 
 
 def digit_separator(text, i):
@@ -98,9 +99,9 @@ def template_close(text, opening):
     i = opening
     while i < len(text):
         char = text[i]
-        pair = text[i:i + 2]
-        if pair in ('==', '!=', '<=', '>='):
-            i += 2
+        operator = next((op for op in TEMPLATE_ARGUMENT_OPERATORS if text.startswith(op, i)), None)
+        if operator:
+            i += len(operator)
             continue
         if char in '([{':
             depth += 1
@@ -402,6 +403,13 @@ class TrapParserTest(unittest.TestCase):
                 self.assertEqual(signature(f'int edge = Pick<{comparison}, bool>(), int flags = 0', ''), '(int,int)')
         self.assertEqual(signature('bool small = width<limit, bool large = height>(threshold)', ''), '(bool,bool)')
         self.assertEqual(signature('bool less = a <= b, int count = 0', ''), '(bool,int)')
+
+    def test_longer_operators_and_nested_closers_inside_template_arguments(self):
+        for argument in ('1 <=> 2 == 0', 'pointer->size', '1 << 2', 'flags <<= 1', 'flags >>= 1'):
+            with self.subTest(argument=argument):
+                self.assertEqual(signature(f'int edge = Pick<{argument}, bool>(), int flags = 0', ''), '(int,int)')
+        self.assertEqual(signature('int edge = Pick<Vec<Vec<int>>, bool>(), int flags = 0', ''), '(int,int)')
+        self.assertEqual(signature('Vec<Vec<int>> rows, int count = Size<Vec<int>>()', ''), '(Vec<Vec<int>>,int)')
 
     def test_a_leading_dot_float_separator_is_not_a_character_literal(self):
         text = (
