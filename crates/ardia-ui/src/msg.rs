@@ -10,6 +10,7 @@ use crate::settings::rows::Pane;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuTarget {
+    App,
     SidebarOverflow,
     StripOverflow,
     Tab(TabId),
@@ -214,6 +215,7 @@ pub enum Msg {
     TileLetters(Option<TabId>),
     HoverTab(Option<TabId>),
     EdgeHover(bool),
+    PaneHover(Option<TabId>),
     PeekHover(bool),
     SidebarWidth(f32),
     SidebarResized,

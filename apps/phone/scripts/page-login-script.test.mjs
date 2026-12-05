@@ -6,10 +6,27 @@ import { fileURLToPath } from "node:url";
 import vm from "node:vm";
 
 const source = join(dirname(fileURLToPath(import.meta.url)), "../../../packages/phone/android/src/main/java/com/ardia/logins/PageLoginScript.kt");
-const script = readFileSync(source, "utf8").split('val script: String = """\n')[1].split('\n""".trim()')[0].replaceAll("${'$'}", "$").replaceAll("$BRIDGE", "ardiaLogins");
+const script = readFileSync(source, "utf8")
+  .split('val script: String = """\n')[1]
+  .split('\n""".trim()')[0]
+  .replaceAll("${'$'}", "$")
+  .replaceAll("$BRIDGE", "ardiaLogins")
+  .replaceAll("$SUBMIT", "loginSubmit:")
+  .replaceAll("$GONE", "loginSubmitGone:")
+  .replaceAll("$HELLO", "loginSaveHello:")
+  .replaceAll("$ARM", "loginSaveArm:")
+  .replaceAll("$DISARM", "loginSaveDisarm:")
+  .replaceAll("$LONGEST_PASSWORD_BYTES", "4096")
+  .replaceAll("$LONGEST_USERNAME", "512")
+  .replaceAll("$SAME_SUBMIT_MILLIS", "2000");
+
+const isSaveMessage = (message) =>
+  typeof message === "string" &&
+  (message.startsWith("loginSaveHello:") || message.startsWith("loginSubmit:") || message.startsWith("loginSubmitGone:"));
 
 function page({ protocol = "https:", bridgeIsEventTarget = false, subframe = false } = {}) {
   const sent = [];
+  const saveSent = [];
   const bridgeListeners = [];
   let draws = 6;
   class Event {
@@ -70,22 +87,51 @@ function page({ protocol = "https:", bridgeIsEventTarget = false, subframe = fal
       values.set(this, value);
     },
   });
-  const form = { id: "login", querySelectorAll: (selector) => (selector.includes("password") ? [password] : inputs) };
+  class HTMLFormElement extends HTMLElement {
+    constructor(id, fields) {
+      super();
+      this.id = id;
+      this._elements = fields;
+    }
+    querySelectorAll(selector) {
+      return selector.includes("password") ? this._elements.filter((el) => el.type === "password") : this._elements;
+    }
+  }
+  Object.defineProperty(HTMLFormElement.prototype, "elements", {
+    get() {
+      return this._elements;
+    },
+  });
+  class MutationObserver {
+    observe() {}
+    disconnect() {}
+  }
   const username = new HTMLInputElement("text", "username");
   const password = new HTMLInputElement("password", "password");
+  const inputs = [username, password];
+  const form = new HTMLFormElement("login", inputs);
   username.form = form;
   password.form = form;
-  const inputs = [username, password];
-  const document = { activeElement: null, querySelectorAll: (selector) => (selector.includes("password") ? [password] : inputs) };
+  const document = {
+    activeElement: null,
+    readyState: "complete",
+    documentElement: {},
+    querySelector: (selector) => (selector.includes("password") ? password : inputs[0]),
+    querySelectorAll: (selector) => (selector.includes("password") ? [password] : inputs),
+  };
   username.ownerDocument = document;
   password.ownerDocument = document;
+  const recordSent = (message) => {
+    if (isSaveMessage(message)) saveSent.push(message);
+    else sent.push(message);
+  };
   const bridge = bridgeIsEventTarget
     ? new EventTarget()
     : {
-        postMessage: (message) => sent.push(message),
+        postMessage: recordSent,
         addEventListener: (type, listener) => bridgeListeners.push([type, listener]),
       };
-  if (bridgeIsEventTarget) bridge.postMessage = (message) => sent.push(message);
+  if (bridgeIsEventTarget) bridge.postMessage = recordSent;
   const window = new EventTarget();
   const context = vm.createContext(window);
   Object.assign(window, {
@@ -100,6 +146,11 @@ function page({ protocol = "https:", bridgeIsEventTarget = false, subframe = fal
     EventTarget,
     HTMLElement,
     HTMLInputElement,
+    HTMLFormElement,
+    MutationObserver,
+    TextEncoder,
+    Date,
+    getComputedStyle: () => ({ visibility: "visible" }),
     Event,
     Node: { DOCUMENT_POSITION_FOLLOWING: 4 },
     JSON,
@@ -118,7 +169,7 @@ function page({ protocol = "https:", bridgeIsEventTarget = false, subframe = fal
     for (const [type, listener] of bridgeListeners) if (type === "message") listener({ data });
     if (bridgeIsEventTarget) bridge.dispatchEvent(new Event("message", { data }));
   };
-  return { sent, username, password, focus, deliver, bridgeListeners, document };
+  return { sent, saveSent, username, password, focus, deliver, bridgeListeners, document };
 }
 
 const reportOf = (message) => JSON.parse(message.slice("loginField:".length));

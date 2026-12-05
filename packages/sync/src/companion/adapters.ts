@@ -24,7 +24,7 @@ export type BookmarkOp =
   | { scope: string; op: "add"; key: string; value: Omit<BookmarkValue, "pos"> & { pos?: string } }
   | { scope: string; op: "remove"; key: string };
 export type LoginValue = { o: string; u: string; s: string };
-export type PendingLogin = { scope: string; key: string; value: LoginValue; seen: string | null; at: number };
+export type PendingLogin = { profile: string; scope: string; key: string; value: LoginValue; seen: string | null; at: number };
 
 export const isWebUrl = (url: string) => /^https?:\/\//i.test(url);
 

@@ -654,6 +654,7 @@ pub fn panel(c: &Chrome) -> Option<AnyElement> {
                     .border(px(0.5))
                     .border_color(p.panel_border)
                     .shadow(crate::primitives::controls::panel_shadows(c.p))
+                    .child(crate::content::web_slot::page_hole(PANEL_RADIUS))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()
