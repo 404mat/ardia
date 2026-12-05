@@ -387,6 +387,8 @@ mod linux_host {
         let page = create_page(&engine);
         page_follows_the_scene_and_takes_routed_input(&host, &platform, &engine, page);
         page_survives_its_window(&host, &platform, &engine, page);
+        a_window_moved_and_resized_at_once_reports_where_it_is(&host, &platform, &engine);
+        a_framed_window_reports_its_place_on_the_screen(&host, &platform, &engine);
         quit_asks_the_host(&host, &platform);
 
         drop(platform);
@@ -863,6 +865,127 @@ mod linux_host {
             "the page leaves with its window"
         );
         drop(attachment);
+    }
+
+    fn device_bounds(window: &dyn PlatformWindow) -> [i32; 4] {
+        let bounds = window.bounds();
+        device(
+            [
+                f32::from(bounds.origin.x),
+                f32::from(bounds.origin.y),
+                f32::from(bounds.size.width),
+                f32::from(bounds.size.height),
+            ],
+            window.scale_factor(),
+        )
+    }
+
+    fn place(engine: &RustConnection, window: xproto::Window, [x, y, width, height]: [i32; 4]) {
+        engine
+            .configure_window(
+                window,
+                &xproto::ConfigureWindowAux::new()
+                    .x(x)
+                    .y(y)
+                    .width(width as u32)
+                    .height(height as u32),
+            )
+            .unwrap();
+        engine.sync().unwrap();
+    }
+
+    fn a_window_moved_and_resized_at_once_reports_where_it_is(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (window, xid) = open_window(platform, 3);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        let tiled = [240, 160, 640, 480];
+        place(engine, xid, tiled);
+        host.pump_until(
+            || device_bounds(window.as_ref())[2..] == tiled[2..],
+            "the tiled size to reach the window",
+        );
+        assert_eq!(
+            device_bounds(window.as_ref()),
+            tiled,
+            "a window moved and resized in one step, as a tiling window manager places it, reports its new place"
+        );
+        drop(window);
+        host.pump_for(Duration::from_millis(20));
+    }
+
+    fn a_framed_window_reports_its_place_on_the_screen(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (window, xid) = open_window(platform, 4);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        let screen = &engine.setup().roots[0];
+        let frame = engine.generate_id().unwrap();
+        engine
+            .create_window(
+                x11rb::COPY_DEPTH_FROM_PARENT,
+                frame,
+                screen.root,
+                300,
+                200,
+                700,
+                520,
+                0,
+                xproto::WindowClass::INPUT_OUTPUT,
+                x11rb::COPY_FROM_PARENT,
+                &xproto::CreateWindowAux::new(),
+            )
+            .unwrap();
+        engine.map_window(frame).unwrap();
+        engine.reparent_window(xid, frame, 6, 28).unwrap();
+        engine.sync().unwrap();
+        let framed = [6, 28, 680, 480];
+        place(engine, xid, framed);
+        host.pump_until(
+            || device_bounds(window.as_ref())[2..] == framed[2..],
+            "the framed size to reach the window",
+        );
+        assert_eq!(
+            device_bounds(window.as_ref()),
+            [306, 228, 680, 480],
+            "a window inside a window manager's frame reports where it is on the screen, not inside the frame"
+        );
+        engine
+            .configure_window(frame, &xproto::ConfigureWindowAux::new().x(420).y(260))
+            .unwrap();
+        engine
+            .send_event(
+                false,
+                xid,
+                xproto::EventMask::STRUCTURE_NOTIFY,
+                xproto::ConfigureNotifyEvent {
+                    response_type: xproto::CONFIGURE_NOTIFY_EVENT,
+                    sequence: 0,
+                    event: xid,
+                    window: xid,
+                    above_sibling: x11rb::NONE,
+                    x: 426,
+                    y: 288,
+                    width: 680,
+                    height: 480,
+                    border_width: 0,
+                    override_redirect: false,
+                },
+            )
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_until(
+            || device_bounds(window.as_ref())[..2] == [426, 288],
+            "the frame's move to reach the window",
+        );
+        drop(window);
+        engine.destroy_window(frame).unwrap();
+        engine.sync().unwrap();
+        host.pump_for(Duration::from_millis(20));
     }
 
     fn quit_asks_the_host(host: &PollLoop, platform: &Rc<dyn Platform>) {

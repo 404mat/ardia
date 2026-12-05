@@ -53,7 +53,7 @@ write_patch() {
   git -C "$scratch" add -A
   {
     sed '/^diff --git /,$d' "$patch"
-    git -C "$scratch" diff --cached --binary --full-index -M
+    git -C "$scratch" diff --cached --binary --full-index -M --diff-algorithm=myers --no-color --no-ext-diff --src-prefix=a/ --dst-prefix=b/
   } > "$patch.new"
   mv "$patch.new" "$patch"
   echo "gpui-patch: wrote $patch"
