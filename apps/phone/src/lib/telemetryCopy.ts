@@ -288,6 +288,11 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["tab_neighbours_warmed", "tab_switches_warm"],
       },
       {
+        text: "In the same daily counts, how many Android tab swipes kept the preview visible when the destination first drew a blank frame. Private tabs are excluded",
+        fields: ["page_blank_frames_held"],
+        os: "android",
+      },
+      {
         text: "In the same daily counts, on Android: how many glass buttons and bars found nothing under them to blur, so they drew a flat fill instead of glass. Counts only",
         fields: ["glass_unsourced"],
       },

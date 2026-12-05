@@ -530,7 +530,7 @@ class DevelopmentWebViewEngine(
 
     internal fun hostActivity(): Activity? = hostActivity as? Activity
 
-    private var pageSize: Pair<Int, Int>? = null
+    internal var pageSize: Pair<Int, Int>? = null
     private var parking: android.widget.FrameLayout? = null
 
     internal fun notePageSize(view: android.view.View, width: Int, height: Int) {

@@ -1,6 +1,7 @@
 package com.ardia.phone
 
 import android.content.Context
+import android.graphics.Color
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.Rect
@@ -20,6 +21,7 @@ import com.ardia.browser.PageColors
 import com.ardia.browser.PageState
 import com.ardia.browser.ErrorPages
 import com.ardia.browser.PageTone
+import com.ardia.browser.WebViewPage
 import com.ardia.browsing.PageDocument
 import com.ardia.browsing.PagePinch
 import com.ardia.browsing.SwipeDirection
@@ -197,14 +199,49 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         },
         document = { document.generation },
     ) { drawnDocument ->
+        if (blankSwipeDestination()) {
+            if (!countedBlankCover && cover.nativeId?.let(::findCover) != null) {
+                countedBlankCover = true
+                page?.takeUnless { it.isPrivate || isPrivate }?.let { PhonePages.report(it.id, "page.blankHeld") }
+            }
+            lab { "page view ${page?.id ?: pageId} drew document $drawnDocument blank while it loads: its cover stays" }
+            removeCallbacks(lookAgainForContent)
+            postDelayed(lookAgainForContent, BLANK_LOOK_AGAIN_MILLIS)
+            return@PageDrawnWatch
+        }
+        removeCallbacks(lookAgainForContent)
         cover.pageDrawn(drawnDocument)
         lab { "page view ${page?.id ?: pageId} drawn ${SystemClock.uptimeMillis() - drawnAskedAt} ms after it became visible, document $drawnDocument" }
         onPageEvent(mapOf("name" to "drawn", "document" to drawnDocument.toDouble()))
     }
 
+    private var countedBlankCover = false
+
+    private val lookAgainForContent = Runnable {
+        drawn.reset()
+        (PageDrawnWatch.webViewIn(host) ?: this).invalidate()
+    }
+
+    private fun blankSwipeDestination(): Boolean {
+        val opened = page as? WebViewPage ?: return false
+        if (cover.nativeId?.startsWith(SWIPE_COVER_PREFIX) != true || cover.handedOver) return false
+        val web = PageDrawnWatch.webViewIn(host) ?: return false
+        if (!opened.hasPendingCoverNavigation(web)) return false
+        if (!PageCapture.isDrawable(web)) return false
+        val probeHeight = (BLANK_PROBE_WIDTH * web.height / web.width.toFloat()).roundToInt().coerceIn(1, BLANK_PROBE_MAX_HEIGHT)
+        val probe = PageCapture.drawView(web, Rect(0, 0, web.width, web.height), BLANK_PROBE_WIDTH, probeHeight)
+        return try {
+            PageCapture.pixels(probe).all { it ushr 24 == 0 || it == Color.WHITE }
+        } finally {
+            probe.recycle()
+        }
+    }
+
+    private fun findCover(nativeId: String): View? = com.facebook.react.uimanager.util.ReactFindViewUtil.findView(rootView, nativeId)
+
     private val cover: CoverHandOver = CoverHandOver(
         object : CoverSurface {
-            override fun find(nativeId: String): View? = com.facebook.react.uimanager.util.ReactFindViewUtil.findView(rootView, nativeId)
+            override fun find(nativeId: String): View? = findCover(nativeId)
         },
     ) { found, hiddenCover, hiddenDocument ->
         if (!found) post { drawn.reset() }
@@ -212,13 +249,45 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         onPageEvent(mapOf("name" to "coverHidden", "reason" to "drawn", "found" to found, "cover" to hiddenCover, "document" to hiddenDocument.toDouble()))
     }
 
+    internal var swipeCoverGeneration = 0L
+        private set
+
+    private var coverFreeWindowGeneration = 0L
+
+    internal val swipeCoverBlocksWindowCopy: Boolean
+        get() = coverFreeWindowGeneration != swipeCoverGeneration
+
+    private fun waitForCoverFreeWindow() {
+        if (!isAttachedToWindow || cover.nativeId?.startsWith(SWIPE_COVER_PREFIX) == true || !swipeCoverBlocksWindowCopy) return
+        val generation = swipeCoverGeneration
+        viewTreeObserver.registerFrameCommitCallback {
+            if (swipeCoverGeneration == generation) coverFreeWindowGeneration = generation
+        }
+        invalidate()
+    }
+
     var coverNativeId: String?
         get() = cover.nativeId
         set(value) {
             if (value == cover.nativeId) return
+            val changesSwipeCover = value?.startsWith(SWIPE_COVER_PREFIX) == true || cover.nativeId?.startsWith(SWIPE_COVER_PREFIX) == true
+            if (changesSwipeCover) swipeCoverGeneration++
+            countedBlankCover = false
+            removeCallbacks(lookAgainForContent)
             cover.cover(value)
+            if (changesSwipeCover) waitForCoverFreeWindow()
             drawn.reset()
+            releaseAbortedSwipeCover()
         }
+
+    private fun releaseAbortedSwipeCover() {
+        val id = cover.nativeId?.takeIf { it.startsWith(SWIPE_COVER_PREFIX) } ?: return
+        val opened = page as? WebViewPage ?: return
+        if (cover.handedOver || !opened.coverNavigationAborted.value) return
+        onPageEvent(mapOf("name" to "coverHidden", "reason" to "cap", "found" to true, "cover" to id, "document" to document.generation.toDouble()))
+    }
+
+    internal fun webHost(): View = host
 
     internal fun bands(): PageBands.Frame {
         val density = resources.displayMetrics.density
@@ -334,10 +403,13 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
             running.launch { logins.offer.collect { showLoginChip(logins, it) } }
         }
         running.launch { opened.state.collect(::sendState) }
+        if (opened is WebViewPage) running.launch { opened.coverNavigationAborted.collect { releaseAbortedSwipeCover() } }
         running.launch { sampleTone(opened) }
     }
 
     fun unbind() {
+        removeCallbacks(lookAgainForContent)
+        countedBlankCover = false
         cancelInsetSettlement()
         observedWeb = null
         insetSettlement.touching = false
@@ -367,6 +439,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
+        waitForCoverFreeWindow()
         page?.id?.let(PhonePages::activate)
         (page as? com.ardia.browser.WebViewPage)?.logins?.show(this)
         page?.view?.value?.let { web -> if (web.parent !== host && (web.parent == null || PhonePages.parksMedia(web))) show(web) }
@@ -376,6 +449,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     }
 
     override fun onDetachedFromWindow() {
+        removeCallbacks(lookAgainForContent)
         dismissSummary(animated = false)
         (page as? com.ardia.browser.WebViewPage)?.logins?.hide(this)
         viewTreeObserver.removeOnPreDrawListener(asksWhenShown)
@@ -762,6 +836,10 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     private companion object {
         const val TONE_SETTLE_MILLIS = 250L
         const val TONE_SAMPLE_BUDGET_MILLIS = 3_500L
+        const val SWIPE_COVER_PREFIX = "pagerArrivalCover-"
+        const val BLANK_PROBE_WIDTH = 96
+        const val BLANK_PROBE_MAX_HEIGHT = 384
+        const val BLANK_LOOK_AGAIN_MILLIS = 100L
         const val SUMMARY_EXIT_MILLIS = 300L
         const val SUMMARY_ELEVATION_DP = 16f
         const val LOGIN_CHIP_HEIGHT_DP = 48f
