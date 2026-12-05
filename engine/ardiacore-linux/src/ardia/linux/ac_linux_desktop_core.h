@@ -17,6 +17,9 @@ inline constexpr size_t kToolOutputLimit = 4096;
 inline constexpr size_t kExternalUrlLimit = 32 * 1024;
 inline constexpr int kCheckSeconds = 5;
 inline constexpr int kSetSeconds = 15;
+inline constexpr const char* kXdgSettingsDesktops[] = {"Cinnamon", "X-Cinnamon", "ENLIGHTENMENT", "KDE", "DEEPIN",
+                                                       "Deepin", "deepin", "LXDE", "LXQt", "MATE", "XFCE", "X-Generic"};
+inline constexpr const char* kLinkRouters[] = {"omarchy-browser.desktop"};
 inline constexpr const char* kSystemCapabilities[] = {
     "ArdiaSystem.isDefaultBrowser", "ArdiaSystem.setAsDefaultBrowser", "ArdiaSystem.launchAtLoginStatus",
     "ArdiaSystem.setLaunchAtLogin", "ArdiaApp.openExternalURL"};

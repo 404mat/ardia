@@ -578,7 +578,7 @@ Command-line switches win over it.
 | `HYPRLAND_INSTANCE_SIGNATURE`, `XDG_RUNTIME_DIR` | Become `--ardia-hyprland-instance` and `--ardia-hyprland-runtime-dir`, the only way the Hyprland socket reaches the PiP code. |
 | `ARDIA_CLI_HOME`, `ARDIA_CLI_BIN_DIR`, `ARDIA_CLI_URL` | Passed to the `ardia` command's installer (absolute paths only for the first two). |
 | `XDG_DATA_HOME`, `HOME` | Give the default CLI home, `${XDG_DATA_HOME:-$HOME/.local/share}/ardia/cli`. |
-| `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_DATA_DIRS`, `HOME`, `PATH` | Give the desktop folders (`LinuxDesktop()`): the autostart folder `${XDG_CONFIG_HOME:-$HOME/.config}/autostart`, the `applications` folders searched for `ardia.desktop` (the user's, then each of `${XDG_DATA_DIRS:-/usr/local/share:/usr/share}`) and the folders searched for `xdg-settings`. Relative entries are dropped. |
+| `XDG_CONFIG_HOME`, `XDG_DATA_HOME`, `XDG_DATA_DIRS`, `HOME`, `PATH`, `XDG_CURRENT_DESKTOP` | Give the desktop folders (`LinuxDesktop()`): the autostart folder `${XDG_CONFIG_HOME:-$HOME/.config}/autostart`, the `applications` folders searched for `ardia.desktop` (the user's, then each of `${XDG_DATA_DIRS:-/usr/local/share:/usr/share}`), the folders searched for `xdg-settings`, `xdg-mime` and `env`, and the desktop names that pick how `xdg-settings` is run. Relative entries are dropped. |
 | `ARDIA_PACKAGE_DIR` | Only with an explicit `--user-data-dir`: the folder read for `VERSION` and `cli/` instead of the one holding `chrome`. For tests of a raw build tree. |
 
 It also reads `VERSION` beside `chrome` and appends `DevToolsAcceptDebuggingConnections` to `--disable-features`, as
@@ -2253,6 +2253,17 @@ thread. The reply shapes are the Mac's (`packages/shell/ios/SystemModule.swift`,
 - **`ArdiaSystem.setAsDefaultBrowser`** runs `xdg-settings set default-web-browser ardia.desktop` (15 s at most), then
   the check again, and answers the check, as the Mac answers its probe. The same refusals answer false, and the reason
   is logged.
+- **Desktops `xdg-settings` has no backend for** (`XDG_CURRENT_DESKTOP` names none of `kXdgSettingsDesktops` and no
+  `GNOME*`: Hyprland, Sway, niri and other window managers). `xdg-settings` uses its generic backend there, which
+  writes `mimeapps.list` but reads back through `xdg-mime`, and `xdg-mime` reads `<desktop>-mimeapps.list` first.
+  Omarchy routes links through `omarchy-browser.desktop` in `hyprland-mimeapps.list`, so the plain call failed and
+  left the handlers half switched (#6933). Both calls therefore run as `env -u BROWSER -u XDG_CURRENT_DESKTOP
+  xdg-settings ...`, as Omarchy's own `omarchy-default-browser` does; the backend `xdg-settings` picks is unchanged,
+  since it already fell back to its own probes for these names. A `yes` then also needs `xdg-mime query default` for
+  `http` and `https`, in the real environment, to name `ardia.desktop` or a router in `kLinkRouters` that forwards to
+  `mimeapps.list`; a desktop list that names another browser answers false. Without `env` or `xdg-mime` in `PATH`
+  the plain call runs. The GPUI app's onboarding (`crates/ardia-app/src/system_setup.rs`) does the same, and
+  `test_desktop_core.py` keeps the two lists equal.
 - **`ArdiaSystem.launchAtLoginStatus`** answers `enabled`, `notRegistered` or `notFound` (never the Mac's
   `requiresApproval`). `notFound` means this copy has no launcher to start (a raw build tree) or there is no home
   folder. `enabled` means `<autostart>/ardia.desktop` is an application entry that starts this copy and is neither
@@ -2684,7 +2695,10 @@ These were open at the time of the PR.
   is written down to this build's on the next save; as on the Mac, downgrades aren't supported.
 - **Default browser.** An Ardia that isn't installed where the desktop looks (an extracted folder, a prefix outside
   `XDG_DATA_DIRS`) still shows the default browser controls, and they answer false; the reason is only in the log.
-  `xdg-settings` is the only backend: a desktop without it can't be asked or set.
+  `xdg-settings` is the only backend: a desktop without it can't be asked or set. On a desktop it has no backend for,
+  `BROWSER` is left out of the call, so apps that read `BROWSER` themselves (Python's `webbrowser`, `gh`, git) keep
+  opening whatever it names. `ENLIGHTENMENT` keeps the plain call although `xdg-settings` treats it as generic, so a
+  desktop list there still makes the set fail.
 - **Links from other apps.** The source app is never known, so link rules that match on the app don't apply, and a
   Little Ardia window opens where the compositor puts it rather than at the pointer. Whether the window that takes
   a link comes to the front on Wayland depends on the launch's activation token reaching `ArdiaShell.focusWindow`,

@@ -76,24 +76,33 @@ pub fn desktop_id(flatpak_id: Option<&str>) -> String {
     }
 }
 
+pub const XDG_SETTINGS_DESKTOPS: [&str; 12] = [
+    "Cinnamon",
+    "X-Cinnamon",
+    "ENLIGHTENMENT",
+    "KDE",
+    "DEEPIN",
+    "Deepin",
+    "deepin",
+    "LXDE",
+    "LXQt",
+    "MATE",
+    "XFCE",
+    "X-Generic",
+];
+pub const LINK_ROUTERS: [&str; 1] = ["omarchy-browser.desktop"];
+
 pub fn xdg_settings_has_no_backend_for(current_desktop: &str) -> bool {
-    const KNOWN: [&str; 11] = [
-        "Cinnamon",
-        "X-Cinnamon",
-        "ENLIGHTENMENT",
-        "KDE",
-        "DEEPIN",
-        "Deepin",
-        "deepin",
-        "LXDE",
-        "LXQt",
-        "MATE",
-        "XFCE",
-    ];
     !current_desktop.is_empty()
         && !current_desktop
             .split(':')
-            .any(|name| name.starts_with("GNOME") || KNOWN.contains(&name))
+            .any(|name| name.starts_with("GNOME") || XDG_SETTINGS_DESKTOPS.contains(&name))
+}
+
+pub fn opens_links_in(own_id: &str, handler: &[u8]) -> bool {
+    let handler = String::from_utf8_lossy(handler);
+    let handler = handler.trim();
+    handler == own_id || LINK_ROUTERS.contains(&handler)
 }
 
 pub fn says_yes(output: &[u8]) -> bool {
@@ -115,9 +124,13 @@ pub mod desktop {
     use std::process::{Command, Stdio};
     use std::time::{Duration, Instant};
 
-    use super::{LoginStatus, SystemCalls, desktop_id, says_yes, xdg_settings_has_no_backend_for};
+    use super::{
+        LoginStatus, SystemCalls, desktop_id, opens_links_in, says_yes,
+        xdg_settings_has_no_backend_for,
+    };
 
     const XDG_SETTINGS_WAIT: Duration = Duration::from_secs(10);
+    const WEB_SCHEMES: [&str; 2] = ["x-scheme-handler/http", "x-scheme-handler/https"];
 
     pub fn xdg_settings_command(args: &[&str], current_desktop: &str) -> Command {
         let mut command = Command::new("xdg-settings");
@@ -130,14 +143,28 @@ pub mod desktop {
         command
     }
 
+    fn current_desktop() -> String {
+        std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default()
+    }
+
     fn xdg_settings(args: &[&str]) -> Option<Vec<u8>> {
-        let current_desktop = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
-        let mut child = xdg_settings_command(args, &current_desktop)
+        answer(xdg_settings_command(args, &current_desktop()))
+    }
+
+    fn desktop_link_handler(scheme: &str) -> Option<Vec<u8>> {
+        let mut command = Command::new("xdg-mime");
+        command.args(["query", "default", scheme]);
+        answer(command)
+    }
+
+    fn answer(mut command: Command) -> Option<Vec<u8>> {
+        let program = command.get_program().to_string_lossy().into_owned();
+        let mut child = command
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
-            .inspect_err(|problem| log::warn!("[system] xdg-settings didn't start: {problem}"))
+            .inspect_err(|problem| log::warn!("[system] {program} didn't start: {problem}"))
             .ok()?;
         let deadline = Instant::now() + XDG_SETTINGS_WAIT;
         loop {
@@ -155,7 +182,7 @@ pub mod desktop {
                 _ => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    log::warn!("[system] xdg-settings didn't answer in time");
+                    log::warn!("[system] {program} didn't answer in time");
                     return None;
                 }
             }
@@ -170,8 +197,12 @@ pub mod desktop {
 
     impl SystemCalls for DesktopSystem {
         fn is_default_browser(&self) -> bool {
-            xdg_settings(&["check", "default-web-browser", &own_id()])
-                .is_some_and(|out| says_yes(&out))
+            let id = own_id();
+            xdg_settings(&["check", "default-web-browser", &id]).is_some_and(|out| says_yes(&out))
+                && (!xdg_settings_has_no_backend_for(&current_desktop())
+                    || WEB_SCHEMES.iter().all(|scheme| {
+                        desktop_link_handler(scheme).is_some_and(|out| opens_links_in(&id, &out))
+                    }))
         }
 
         fn set_default_browser(&self) -> bool {
@@ -825,14 +856,30 @@ mod tests {
         ] {
             assert!(!xdg_settings_has_no_backend_for(known), "{known}");
         }
-        for generic in ["Hyprland", "sway", "niri", "X-Generic", "COSMIC", "kde"] {
+        for generic in ["Hyprland", "sway", "niri", "x-generic", "COSMIC", "kde"] {
             assert!(xdg_settings_has_no_backend_for(generic), "{generic}");
         }
+        assert!(!xdg_settings_has_no_backend_for("X-Generic"));
+    }
+
+    #[test]
+    fn only_ardia_or_a_forwarding_router_counts_as_opening_links_in_ardia() {
+        assert!(opens_links_in("ardia.desktop", b"ardia.desktop\n"));
+        assert!(opens_links_in(
+            "ardia.desktop",
+            b"omarchy-browser.desktop\n"
+        ));
+        assert!(!opens_links_in("ardia.desktop", b"firefox.desktop\n"));
+        assert!(!opens_links_in("ardia.desktop", b""));
+        assert!(!opens_links_in(
+            "dev.ardia.Ardia.desktop",
+            b"ardia.desktop\n"
+        ));
     }
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn xdg_settings_on_a_generic_desktop_reads_and_writes_the_same_mimeapps_list() {
+    fn xdg_settings_drops_the_desktop_hint_and_browser_only_on_generic_desktops() {
         let removed = |current: &str| -> Vec<String> {
             desktop::xdg_settings_command(
                 &["check", "default-web-browser", "ardia.desktop"],
