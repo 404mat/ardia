@@ -306,7 +306,11 @@ fn delete(c: &AppCoordinator, connection: u64, p: Value, done: Done) {
         .get(&id)
         .map(|p| p.name.clone())
         .unwrap_or_default();
-    let answer = c.ask_in_window_seen(&window, ardia_ui::settings::delete_profile_question(&name));
+    let answer = c.ask_in_window_seen(
+        &window,
+        ardia_ui::settings::delete_profile_question(&name),
+        connection,
+    );
     let weak = c.weak();
     c.spawn(async move {
         let answer = answer.await.ok().flatten();
