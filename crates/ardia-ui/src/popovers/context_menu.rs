@@ -1011,7 +1011,20 @@ enum MenuKeyOutcome {
     Ignored,
 }
 
+#[cfg(test)]
 fn menu_key(entries: &[MenuEntry], path: &[usize], key: &str) -> MenuKeyOutcome {
+    menu_key_open(entries, path, &[], key)
+}
+
+fn menu_key_open(
+    entries: &[MenuEntry],
+    path: &[usize],
+    open_rows: &[usize],
+    key: &str,
+) -> MenuKeyOutcome {
+    if matches!(key, "left" | "escape") && !open_rows.is_empty() && open_rows.len() >= path.len() {
+        return MenuKeyOutcome::Moved(open_rows.to_vec());
+    }
     let depth = path.len().saturating_sub(1);
     let parents = &path[..depth];
     let level = entries_at(entries, parents);
@@ -1117,6 +1130,31 @@ fn reopen_at(
     }
 }
 
+fn move_keyboard(
+    entries: &[MenuEntry],
+    open: &gpui::Entity<OpenPath>,
+    keys: &gpui::Entity<MenuKeys>,
+    next: Vec<usize>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let opened = open_keys(entries, &next);
+    keys.update(cx, |keys, _| sync_scrolls(&mut keys.scrolls, &opened));
+    open.update(cx, |open, cx| {
+        open.0 = opened;
+        open.1 = None;
+        cx.notify();
+    });
+    if let Some(&row) = next.last()
+        && row != NO_ROW
+        && let Some((_, scroll)) = keys.read(cx).scrolls.get(next.len() - 1)
+    {
+        scroll.scroll_to_item(row);
+    }
+    keys.update(cx, |keys, _| keys.path = next);
+    window.refresh();
+}
+
 fn hover_paused(keys: &gpui::Entity<MenuKeys>, window: &Window, cx: &mut App) -> bool {
     match keys.read(cx).still {
         Some(at) if at == window.mouse_position() => true,
@@ -1151,6 +1189,14 @@ fn hovers_and_moves(
                 moved(&true, window, cx);
             }
         })
+}
+
+fn scrolled_offsets(offsets: &[f32], parent_scrolls: &[f32]) -> Vec<f32> {
+    offsets
+        .iter()
+        .enumerate()
+        .map(|(index, offset)| offset + parent_scrolls.get(index).copied().unwrap_or(0.0))
+        .collect()
 }
 
 fn below_back_rows(offsets: &[f32], stacked: &[bool]) -> Vec<f32> {
@@ -1431,25 +1477,12 @@ impl RenderOnce for MenuList {
                     return;
                 }
                 let path = synced_path(&entries, &keys.read(cx).path, &open.read(cx).0);
-                match menu_key(&entries, &path, event.keystroke.key.as_str()) {
+                let open_rows = open_indices(&entries, &open.read(cx).0);
+                match menu_key_open(&entries, &path, &open_rows, event.keystroke.key.as_str()) {
                     MenuKeyOutcome::Ignored => {}
                     MenuKeyOutcome::Moved(next) => {
                         cx.stop_propagation();
-                        let opened = open_keys(&entries, &next);
-                        keys.update(cx, |keys, _| sync_scrolls(&mut keys.scrolls, &opened));
-                        open.update(cx, |open, cx| {
-                            open.0 = opened;
-                            open.1 = None;
-                            cx.notify();
-                        });
-                        if let Some(&row) = next.last()
-                            && row != NO_ROW
-                            && let Some((_, scroll)) = keys.read(cx).scrolls.get(next.len() - 1)
-                        {
-                            scroll.scroll_to_item(row);
-                        }
-                        keys.update(cx, |keys, _| keys.path = next);
-                        window.refresh();
+                        move_keyboard(&entries, &open, &keys, next, window, cx);
                     }
                     MenuKeyOutcome::Close => {
                         cx.stop_propagation();
@@ -1498,8 +1531,17 @@ impl RenderOnce for MenuList {
                 panel_height(&sub.children) + if *stacked { panel::ROW_HEIGHT } else { 0.0 }
             }))
             .collect();
+        let parent_scrolls: Vec<f32> = keys
+            .read(cx)
+            .scrolls
+            .iter()
+            .map(|(_, scroll)| f32::from(scroll.offset().y) / scale)
+            .collect();
         let offsets = below_back_rows(
-            &subs.iter().map(|(offset, _)| *offset).collect::<Vec<f32>>(),
+            &scrolled_offsets(
+                &subs.iter().map(|(offset, _)| *offset).collect::<Vec<f32>>(),
+                &parent_scrolls,
+            ),
             &stacked,
         );
         let tops = submenu_tops(
@@ -1531,6 +1573,21 @@ impl RenderOnce for MenuList {
             .relative()
             .track_focus(&focus)
             .on_key_down(on_key)
+            .on_action({
+                let entries = std::rc::Rc::clone(&self.entries);
+                let open = ctx.open.clone();
+                let keys = keys.clone();
+                move |_: &crate::keybindings::Dismiss, window, cx| {
+                    let path = synced_path(&entries, &keys.read(cx).path, &open.read(cx).0);
+                    let open_rows = open_indices(&entries, &open.read(cx).0);
+                    match menu_key_open(&entries, &path, &open_rows, "escape") {
+                        MenuKeyOutcome::Moved(next) => {
+                            move_keyboard(&entries, &open, &keys, next, window, cx)
+                        }
+                        _ => cx.propagate(),
+                    }
+                }
+            })
             .on_modifiers_changed(|_, window, _| window.refresh())
             .child(level(&ctx, &self.entries, 0, "context-menu", false));
         for (depth, (_, sub)) in subs.iter().enumerate() {
@@ -2237,6 +2294,49 @@ mod key_tests {
     }
 
     #[test]
+    fn escape_and_left_close_a_submenu_the_pointer_opened_before_the_menu() {
+        let entries = sample();
+        for key in ["escape", "left"] {
+            assert_eq!(
+                menu_key_open(&entries, &[3], &[3], key),
+                MenuKeyOutcome::Moved(vec![3]),
+                "{key} with Help opened by the pointer closes Help"
+            );
+            assert_eq!(
+                menu_key_open(&entries, &[NO_ROW], &[3], key),
+                MenuKeyOutcome::Moved(vec![3])
+            );
+            assert_eq!(
+                menu_key_open(&entries, &[3, 0], &[3], key),
+                MenuKeyOutcome::Moved(vec![3])
+            );
+        }
+        assert_eq!(
+            open_keys(&entries, &[3]),
+            Vec::<SharedString>::new(),
+            "landing on Help's row leaves Help closed"
+        );
+        assert_eq!(
+            menu_key_open(&entries, &[3], &[], "escape"),
+            MenuKeyOutcome::Close,
+            "with nothing open Escape still closes the menu"
+        );
+        assert_eq!(
+            menu_key_open(&entries, &[3], &[], "left"),
+            MenuKeyOutcome::Ignored
+        );
+    }
+
+    #[test]
+    fn a_submenu_opens_level_with_its_row_in_a_scrolled_parent() {
+        assert_eq!(
+            scrolled_offsets(&[300.0, 40.0], &[-120.0, -10.0]),
+            vec![180.0, 30.0]
+        );
+        assert_eq!(scrolled_offsets(&[300.0], &[]), vec![300.0]);
+    }
+
+    #[test]
     fn open_submenus_resolve_to_their_row_indices() {
         let entries = sample();
         assert_eq!(
@@ -2581,6 +2681,33 @@ mod menu_window_tests {
         browser.keys(cx, "right");
         assert!(browser.bounds(cx, "context-submenu").is_some());
         assert!(browser.bounds(cx, "menu-back:1").is_none());
+    }
+
+    #[gpui::test]
+    fn escape_closes_only_a_submenu_the_pointer_opened(cx: &mut TestAppContext) {
+        let browser = Browser::open(cx);
+        open_app_menu(&browser, cx, gpui::point(gpui::px(40.0), gpui::px(40.0)));
+        let help = browser
+            .bounds(cx, "menu-help")
+            .expect("the app menu lists Help");
+        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_mouse_move(help.center(), None, gpui::Modifiers::none());
+        browser.redraw(cx);
+        assert!(
+            browser.bounds(cx, "context-submenu").is_some(),
+            "resting on Help opens it"
+        );
+        browser.keys(cx, "escape");
+        browser.redraw(cx);
+        assert!(
+            browser.bounds(cx, "context-submenu").is_none(),
+            "Escape closes Help"
+        );
+        let menu = browser.view(cx, |view| view.ui.menu.clone());
+        assert!(
+            matches!(menu, Some((MenuTarget::App, _))),
+            "and leaves the app menu open: {menu:?}"
+        );
     }
 
     #[gpui::test]

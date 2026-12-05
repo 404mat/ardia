@@ -113,7 +113,28 @@ fn placed(selector: &'static str, center: [f32; 2]) -> gpui::Div {
         .top(px(center[1] - BUTTON / 2.0))
 }
 
-pub fn caption_button(control: Control, center: [f32; 2], p: &Palette) -> AnyElement {
+pub type CloseWith = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
+
+pub fn removes_the_window() -> CloseWith {
+    std::rc::Rc::new(|window, _| window.remove_window())
+}
+
+pub fn press_caption(control: Control, close: &CloseWith, window: &mut Window, cx: &mut App) {
+    ardia_telemetry::counts::count("caption_buttons_pressed_by_assistive_tech");
+    match control {
+        Control::Minimize => window.minimize_window(),
+        Control::Maximize | Control::Restore => window.zoom_window(),
+        Control::Close => close(window, cx),
+        Control::Menu => {}
+    }
+}
+
+pub fn caption_button(
+    control: Control,
+    center: [f32; 2],
+    p: &Palette,
+    close_with: CloseWith,
+) -> AnyElement {
     let selector = control.selector();
     let close = control == Control::Close;
     let (hover, pressed) = if close {
@@ -127,6 +148,9 @@ pub fn caption_button(control: Control, center: [f32; 2], p: &Palette) -> AnyEle
         .id(selector)
         .group(group)
         .a11y_button(control.label())
+        .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
+            press_caption(control, &close_with, window, cx)
+        })
         .size(px(BUTTON))
         .rounded(px(BUTTON / 2.0))
         .flex()
@@ -176,8 +200,26 @@ pub fn caption_buttons(
     captions(platform, maximized, false)
         .into_iter()
         .enumerate()
-        .map(|(index, control)| caption_button(control, control_center(first_light, index), p))
+        .map(|(index, control)| {
+            caption_button(
+                control,
+                control_center(first_light, index),
+                p,
+                removes_the_window(),
+            )
+        })
         .collect()
+}
+
+fn closes_the_browser_window(c: &Chrome) -> CloseWith {
+    let emit = c.emit.clone();
+    std::rc::Rc::new(move |window, cx| {
+        emit.send(
+            Msg::command(ardia_state::commands::Command::CloseWindow.id()),
+            window,
+            cx,
+        )
+    })
 }
 
 pub fn menu_anchor(center: [f32; 2], origin: [f32; 2]) -> gpui::Point<gpui::Pixels> {
@@ -262,7 +304,7 @@ pub fn window_controls_at(
             if control == Control::Menu {
                 menu_control(c, center, origin, window, cx)
             } else {
-                caption_button(control, center, c.p)
+                caption_button(control, center, c.p, closes_the_browser_window(c))
             }
         })
         .collect()

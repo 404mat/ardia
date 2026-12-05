@@ -398,3 +398,21 @@ fn onboarding_speaks_like_the_old_app(cx: &mut TestAppContext) {
     let search = onboarding_at(cx, Step::SearchPrivacy, 0);
     assert_spoken(&search, &[(Role::RadioGroup, "Search engine")]);
 }
+
+#[gpui::test]
+#[cfg(target_os = "windows")]
+fn assistive_tech_closes_the_window_with_its_close_caption_button(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.redraw(cx);
+    let tree = spoken(cx, browser.handle.into());
+    let close = find(&tree, Role::Button, "Close").node;
+    browser.host.take_calls();
+    press(cx, browser.handle.into(), close);
+    let calls = browser.host.take_calls();
+    assert!(
+        calls.iter().any(
+            |call| matches!(call, crate::mock::HostCall::CloseWindow(window) if window == &browser.window)
+        ),
+        "pressing Close the way a screen reader does closes the window: {calls:?}"
+    );
+}
