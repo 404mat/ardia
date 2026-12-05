@@ -2444,7 +2444,7 @@ mod tests {
         assert_eq!(
             page_scan(&taken, "{", shift_cmd),
             ["downloads"],
-            "an explicit ⇧⌘[ keeps that press from Previous Tab's ⌘{"
+            "an explicit ⇧⌘[ keeps that press from Previous Tab's ⌘{{"
         );
         assert!(page_scan(&taken, "[", shift_cmd).contains(&"downloads".to_owned()));
 
