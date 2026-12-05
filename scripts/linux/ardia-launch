@@ -125,10 +125,12 @@ earlier_linux_profile() {
     for raw in "$@"; do
       argument=$(ascii_trimmed "$raw")
       [[ "$argument" == -- ]] && break
-      if [[ "$argument" == --data-dir=?* ]]; then
+      if [[ "$argument" == --data-dir=* ]]; then
         named=${argument#--data-dir=}
-      elif [[ "$argument" == -data-dir=?* ]]; then
+      elif [[ "$argument" == -data-dir=* ]]; then
         named=${argument#-data-dir=}
+      elif [[ "$argument" == --data-dir || "$argument" == -data-dir ]]; then
+        named=""
       fi
     done
   fi

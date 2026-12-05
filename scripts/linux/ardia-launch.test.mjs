@@ -253,3 +253,16 @@ test("the data folder is read from the raw arguments as the engine reads them, p
   assert.ok(!adopted(launch(t, [" --data-dir=ROOT/elsewhere"], { appLibrary: true, setup: installed })));
   assert.ok(adopted(launch(t, [" --data-dir=ROOT/data/ardia-gpui"], { appLibrary: true, setup: installed })));
 });
+
+test("a later empty or bare data-dir switch clears an earlier one, as Chromium's last switch value does", (t) => {
+  const installed = (root) => {
+    earlierProfile()(root);
+    mkdirSync(join(root, "data/ardia-gpui"), { recursive: true });
+  };
+  const adopted = (lines) => lines.some((line) => line.startsWith("browser --user-data-dir=ROOT/home"));
+  assert.ok(!adopted(launch(t, [" -data-dir=ROOT/elsewhere "], { appLibrary: true, setup: installed })));
+  assert.ok(adopted(launch(t, [" -data-dir=ROOT/elsewhere ", " -data-dir= "], { appLibrary: true, setup: installed })));
+  assert.ok(adopted(launch(t, [" -data-dir=ROOT/elsewhere ", " --data-dir "], { appLibrary: true, setup: installed })));
+  assert.ok(adopted(launch(t, [" --data-dir=ROOT/elsewhere ", " -data-dir "], { appLibrary: true, setup: installed })));
+  assert.ok(!adopted(launch(t, [" -data-dir= ", " -data-dir=ROOT/elsewhere "], { appLibrary: true, setup: installed })));
+});

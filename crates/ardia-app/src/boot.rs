@@ -63,16 +63,26 @@ fn prepare_environment(config: &LaunchConfig) {
 }
 
 pub struct OwnerWrites {
-    data_dir: std::path::PathBuf,
+    identity_dir: std::path::PathBuf,
+    io_dir: std::path::PathBuf,
     mark_onboarding: bool,
     has_saved_session: bool,
 }
 
 impl OwnerWrites {
+    fn launch_documents(&self, version: &str) -> ardia_state::ntp_extras::InspectedReleaseNotes {
+        let inspected = crate::ntp_extras::inspect_release_notes_for_launch(
+            &self.io_dir,
+            version,
+            self.has_saved_session,
+        );
+        if self.mark_onboarding {
+            crate::onboarding_doc::mark_completed_for_existing_session(&self.io_dir);
+        }
+        inspected
+    }
+
     pub fn run(self, coordinator: &Arc<AppCoordinator>) {
-        let dir = self.data_dir;
-        let mark_onboarding = self.mark_onboarding;
-        let has_saved_session = self.has_saved_session;
         let weak = coordinator.weak();
         let version = coordinator
             .config()
@@ -85,11 +95,7 @@ impl OwnerWrites {
             .name("ardia-ntp-extras".into())
             .spawn(move || {
                 let _counting = carried.enter();
-                let inspected = crate::ntp_extras::inspect_release_notes_for_launch(
-                    &dir,
-                    &version,
-                    has_saved_session,
-                );
+                let inspected = self.launch_documents(&version);
                 let doc = inspected.doc.clone();
                 if let Some(coordinator) = weak.upgrade() {
                     coordinator.post(move |me| {
@@ -97,10 +103,11 @@ impl OwnerWrites {
                         me.end_release_notes_io();
                     });
                 }
-                if mark_onboarding {
-                    crate::onboarding_doc::mark_completed_for_existing_session(&dir);
-                }
-                crate::ntp_extras::preload_from_release_notes(&dir, &doc);
+                crate::ntp_extras::preload_from_release_notes(
+                    &self.identity_dir,
+                    &self.io_dir,
+                    &doc,
+                );
             })
             .is_err()
         {
@@ -158,7 +165,8 @@ pub fn open_store(config: &LaunchConfig) -> anyhow::Result<(Arc<BrowserStore>, b
         Arc::new(store),
         onboarding,
         OwnerWrites {
-            data_dir: config.data_dir.clone(),
+            identity_dir: config.data_dir.clone(),
+            io_dir: store_dir.to_path_buf(),
             mark_onboarding,
             has_saved_session,
         },
@@ -1240,8 +1248,37 @@ mod launch_session_counts {
         config.store_dir = Some(pinned.path().to_path_buf());
         let (_, _, pinned_writes) = super::open_store(&config).expect("store by pinned folder");
         assert!(pinned_writes.has_saved_session);
-        assert_eq!(pinned_writes.data_dir, data.path());
+        assert_eq!(pinned_writes.identity_dir, data.path());
+        assert_eq!(pinned_writes.io_dir, pinned.path());
         assert!(!data.path().join("session.json").exists());
+    }
+
+    #[test]
+    fn owner_writes_read_and_write_through_the_pinned_folder_not_the_profile_path() {
+        let data = tempfile::tempdir().expect("data");
+        let pinned = tempfile::tempdir().expect("pinned");
+        std::fs::write(
+            pinned.path().join("session.json"),
+            include_str!("../../ardia-state/tests/fixtures/session-v11.json"),
+        )
+        .expect("session");
+        let mut config = launch_config(data.path());
+        config.store_dir = Some(pinned.path().to_path_buf());
+        let (_store, _, writes) = super::open_store(&config).expect("store");
+        assert!(writes.mark_onboarding);
+        writes.launch_documents("0.2.50-nightly.6");
+        assert!(
+            pinned
+                .path()
+                .join(ardia_state::persistence::documents::ONBOARDING)
+                .is_file()
+        );
+        assert!(
+            !data
+                .path()
+                .join(ardia_state::persistence::documents::ONBOARDING)
+                .exists()
+        );
     }
 
     #[test]
@@ -1251,9 +1288,10 @@ mod launch_session_counts {
         let mut config = launch_config(started.client.data_dir());
         config.store_dir = Some(pinned.path().to_path_buf());
         let (store, _, writes) = super::open_store(&config).expect("store");
-        assert_eq!(writes.data_dir, started.client.data_dir());
+        assert_eq!(writes.identity_dir, started.client.data_dir());
+        assert_eq!(writes.io_dir, pinned.path());
         assert!(crate::telemetry::set_sharing(
-            &writes.data_dir,
+            &writes.identity_dir,
             false,
             ardia_telemetry::SharingSource::Settings,
             None,

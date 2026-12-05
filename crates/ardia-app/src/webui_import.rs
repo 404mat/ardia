@@ -338,9 +338,9 @@ mod at {
         }
 
         #[cfg(target_os = "linux")]
-        pub fn rename_new(&self, from: &str, to_dir: &Dir, to: &str) -> std::io::Result<()> {
+        fn exclusive_rename(&self, from: &str, to_dir: &Dir, to: &str) -> std::io::Result<()> {
             let (cfrom, cto) = (name_of(from)?, name_of(to)?);
-            let renamed = checked(unsafe {
+            checked(unsafe {
                 libc::renameat2(
                     self.raw(),
                     cfrom.as_ptr(),
@@ -348,22 +348,67 @@ mod at {
                     cto.as_ptr(),
                     libc::RENAME_NOREPLACE,
                 )
-            });
-            match renamed {
-                Err(problem)
-                    if matches!(problem.raw_os_error(), Some(libc::EINVAL | libc::ENOSYS)) =>
-                {
+            })
+            .map(drop)
+        }
+
+        #[cfg(target_os = "macos")]
+        fn exclusive_rename(&self, from: &str, to_dir: &Dir, to: &str) -> std::io::Result<()> {
+            let (cfrom, cto) = (name_of(from)?, name_of(to)?);
+            checked(unsafe {
+                libc::renameatx_np(
+                    self.raw(),
+                    cfrom.as_ptr(),
+                    to_dir.raw(),
+                    cto.as_ptr(),
+                    libc::RENAME_EXCL,
+                )
+            })
+            .map(drop)
+        }
+
+        #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+        fn exclusive_rename(&self, _: &str, _: &Dir, _: &str) -> std::io::Result<()> {
+            Err(std::io::Error::from_raw_os_error(libc::ENOSYS))
+        }
+
+        fn exclusive_rename_unsupported(problem: &std::io::Error) -> bool {
+            problem.raw_os_error().is_some_and(|code| {
+                [libc::EINVAL, libc::ENOSYS, libc::ENOTSUP, libc::EOPNOTSUPP].contains(&code)
+            })
+        }
+
+        pub fn rename_new(&self, from: &str, to_dir: &Dir, to: &str) -> std::io::Result<()> {
+            match self.exclusive_rename(from, to_dir, to) {
+                Err(problem) if Self::exclusive_rename_unsupported(&problem) => {
                     self.link(from, to_dir, to)?;
                     self.remove_file(from)
                 }
-                other => other.map(drop),
+                other => other,
             }
         }
 
-        #[cfg(not(target_os = "linux"))]
-        pub fn rename_new(&self, from: &str, to_dir: &Dir, to: &str) -> std::io::Result<()> {
-            self.link(from, to_dir, to)?;
-            self.remove_file(from)
+        fn remove_if_there(&self, name: &str) -> std::io::Result<()> {
+            match self.remove_file(name) {
+                Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            }
+        }
+
+        pub fn moves_without_replacing(&self) -> std::io::Result<bool> {
+            const PROBE: &str = ".no-replace-probe";
+            const PROBED: &str = ".no-replace-probe-moved";
+            self.remove_if_there(PROBE)?;
+            self.remove_if_there(PROBED)?;
+            drop(self.create(PROBE)?);
+            let moved = self.exclusive_rename(PROBE, self, PROBED);
+            self.remove_if_there(PROBE)?;
+            self.remove_if_there(PROBED)?;
+            match moved {
+                Ok(()) => Ok(true),
+                Err(problem) if Self::exclusive_rename_unsupported(&problem) => Ok(false),
+                Err(problem) => Err(problem),
+            }
         }
 
         pub fn link(&self, from: &str, to_dir: &Dir, to: &str) -> std::io::Result<()> {
@@ -430,6 +475,7 @@ mod imp {
     pub const JOURNAL_WRITTEN: usize = 0;
     pub const JOURNAL_CLEARED: usize = usize::MAX;
     pub const ROLLBACK_TAKING: usize = usize::MAX - 1;
+    pub const NO_REPLACE_PROBED: usize = usize::MAX - 2;
     pub const HELD_SUFFIX: &str = ".rolled-back";
     pub const STAMPED_SESSION: &str = "session.json.stamped";
 
@@ -592,18 +638,16 @@ mod imp {
         }
     }
 
-    fn staged_by_import(name: &str) -> bool {
+    fn staged_by_import(_: &Dir, name: &str) -> bool {
         importable(name) || name == SESSION || name == STAMPED_SESSION
     }
 
     fn clear_staging(
         data: &Dir,
         staging_name: &str,
-        ours: impl Fn(&str) -> bool,
+        staging: &Dir,
+        ours: impl Fn(&Dir, &str) -> bool,
     ) -> Result<(), String> {
-        let Some(staging) = present(data, staging_name)? else {
-            return Ok(());
-        };
         let identity = staging
             .identity()
             .map_err(|problem| format!("looking at {staging_name}: {problem}"))?;
@@ -612,7 +656,7 @@ mod imp {
             .names()
             .map_err(|problem| format!("listing {staging_name}: {problem}"))?
         {
-            if ours(&name) && staging.kind(&name).ok().flatten() == Some(Kind::File) {
+            if staging.kind(&name).ok().flatten() == Some(Kind::File) && ours(staging, &name) {
                 quietly(staging.remove_file(&name))
                     .map_err(|problem| format!("removing {staging_name}/{name}: {problem}"))?;
             } else {
@@ -622,7 +666,6 @@ mod imp {
         staging
             .sync()
             .map_err(|problem| format!("syncing {staging_name}: {problem}"))?;
-        drop(staging);
         let current = data
             .identity_of(staging_name)
             .map_err(|problem| format!("looking at {staging_name}: {problem}"))?;
@@ -633,9 +676,19 @@ mod imp {
         Ok(())
     }
 
-    fn clear_transaction_staging(data: &Dir, journal: &Journal) -> Result<(), String> {
-        clear_staging(data, &journal.staging, |name| {
-            journal.targets.iter().any(|target| target == name) || name == STAMPED_SESSION
+    fn clear_transaction_staging(
+        data: &Dir,
+        journal: &Journal,
+        staging: Option<&Dir>,
+    ) -> Result<(), String> {
+        let Some(staging) = staging else {
+            return Ok(());
+        };
+        clear_staging(data, &journal.staging, staging, |dir, name| {
+            journal
+                .digests
+                .get(name)
+                .is_some_and(|digest| digest_of(dir, name).is_ok_and(|found| &found == digest))
         })
     }
 
@@ -644,8 +697,9 @@ mod imp {
         journal: &Journal,
         aside: Option<&Dir>,
         staging: Option<&Dir>,
-    ) -> Result<(), String> {
+    ) -> Result<Vec<String>, String> {
         let looked = |what: &str, problem: std::io::Error| format!("{what}: {problem}");
+        let mut restored = Vec::new();
         if let Some(aside) = aside {
             for name in &journal.in_the_way {
                 let kept = aside
@@ -655,9 +709,7 @@ mod imp {
                     .identity_of(name)
                     .map_err(|problem| looked(&format!("looking for {name}"), problem))?;
                 if kept.is_some() && kept == here {
-                    aside.remove_file(name).map_err(|problem| {
-                        looked(&format!("finishing putting {name} back"), problem)
-                    })?;
+                    restored.push(name.clone());
                 }
             }
         }
@@ -674,14 +726,11 @@ mod imp {
                     .identity_of(name)
                     .map_err(|problem| looked(&format!("looking for {name}"), problem))?;
                 if here == Some(held_identity) {
-                    staging.remove_file(&held).map_err(|problem| {
-                        looked(&format!("finishing putting {name} back"), problem)
-                    })?;
                     continue;
                 }
-                let imported = digest_of(staging, &held)
-                    .map_err(|problem| looked(&format!("reading {held}"), problem))?
-                    == journal.digests[name];
+                let imported = staging.kind(&held).ok().flatten() == Some(Kind::File)
+                    && digest_of(staging, &held)
+                        .is_ok_and(|digest| digest == journal.digests[name]);
                 if imported {
                     staging
                         .remove_file(&held)
@@ -696,24 +745,30 @@ mod imp {
                 }
             }
         }
-        Ok(())
+        Ok(restored)
     }
 
-    pub fn roll_back(data: &Dir, journal: &Journal, hook: Hook<'_>) -> Result<(), String> {
+    pub fn roll_back(
+        data: &Dir,
+        journal: &Journal,
+        staging: Option<Dir>,
+        hook: Hook<'_>,
+    ) -> Result<(), String> {
         let backups = present(data, crate::adopt::BACKUPS_DIR)?;
         let aside = match (&backups, journal.aside.as_deref()) {
             (Some(backups), Some(name)) => present(backups, name)?,
             _ => None,
         };
-        let mut staging = present(data, &journal.staging)?;
-        settle_interrupted(data, journal, aside.as_ref(), staging.as_ref())?;
+        let mut staging = staging;
+        let restored = settle_interrupted(data, journal, aside.as_ref(), staging.as_ref())?;
         let mut kept_names = Vec::new();
         if let Some(aside) = &aside {
             for name in &journal.in_the_way {
-                if aside
-                    .kind(name)
-                    .map_err(|problem| format!("looking for {name} set aside: {problem}"))?
-                    .is_some()
+                if !restored.contains(name)
+                    && aside
+                        .kind(name)
+                        .map_err(|problem| format!("looking for {name} set aside: {problem}"))?
+                        .is_some()
                 {
                     kept_names.push(name.clone());
                 }
@@ -783,8 +838,9 @@ mod imp {
                     Err(problem) if not_found(&problem) => {}
                     Err(problem) => step(format!("taking {name} back out"), Err(problem)),
                     Ok(()) => {
-                        let still_ours = digest_of(holding, &held)
-                            .is_ok_and(|digest| digest == journal.digests[name]);
+                        let still_ours = holding.kind(&held).ok().flatten() == Some(Kind::File)
+                            && digest_of(holding, &held)
+                                .is_ok_and(|digest| digest == journal.digests[name]);
                         if still_ours {
                             step(format!("dropping {held}"), holding.remove_file(&held));
                         } else if let Err(problem) = holding.rename_new(&held, data, name) {
@@ -808,26 +864,27 @@ mod imp {
         if let Some(aside) = &aside {
             step("syncing the folder set aside".into(), aside.sync());
         }
-        if let (Some(backups), Some(aside_name)) = (&backups, journal.aside.as_deref()) {
-            step(
-                format!("removing {aside_name}"),
-                backups.remove_dir(aside_name),
-            );
-            step(
-                format!("syncing {}", crate::adopt::BACKUPS_DIR),
-                backups.sync(),
-            );
+        if restored.is_empty() {
+            if let (Some(backups), Some(aside_name)) = (&backups, journal.aside.as_deref()) {
+                step(
+                    format!("removing {aside_name}"),
+                    backups.remove_dir(aside_name),
+                );
+                step(
+                    format!("syncing {}", crate::adopt::BACKUPS_DIR),
+                    backups.sync(),
+                );
+            }
+            if journal.backups_made {
+                step(
+                    format!("removing {}", crate::adopt::BACKUPS_DIR),
+                    data.remove_dir(crate::adopt::BACKUPS_DIR),
+                );
+            }
         }
-        if journal.backups_made {
-            step(
-                format!("removing {}", crate::adopt::BACKUPS_DIR),
-                data.remove_dir(crate::adopt::BACKUPS_DIR),
-            );
-        }
-        drop(staging);
         problems.extend(held_back);
         if problems.is_empty()
-            && let Err(problem) = clear_transaction_staging(data, journal)
+            && let Err(problem) = clear_transaction_staging(data, journal, staging.as_ref())
         {
             problems.push(problem);
         }
@@ -842,8 +899,8 @@ mod imp {
             .map_err(|problem| format!("removing {JOURNAL_FILE}: {problem}"))
     }
 
-    fn commit(data: &Dir, journal: &Journal) -> std::io::Result<()> {
-        clear_transaction_staging(data, journal).map_err(std::io::Error::other)?;
+    fn commit(data: &Dir, journal: &Journal, staging: Option<&Dir>) -> std::io::Result<()> {
+        clear_transaction_staging(data, journal, staging).map_err(std::io::Error::other)?;
         data.sync()?;
         data.remove_file(JOURNAL_FILE)?;
         data.sync()
@@ -864,15 +921,24 @@ mod imp {
                 });
             }
         };
+        let staging = match present(data, &journal.staging) {
+            Ok(staging) => staging,
+            Err(undo) => {
+                return Err(Failure::Stranded {
+                    problem: std::io::Error::other("an interrupted import was found"),
+                    undo,
+                });
+            }
+        };
         if marker_stamp(data) == Some(journal.stamp) {
-            return commit(data, &journal)
+            return commit(data, &journal, staging.as_ref())
                 .map(|()| Recovered::Committed)
                 .map_err(|problem| Failure::Stranded {
                     problem,
                     undo: "finishing a committed import".into(),
                 });
         }
-        roll_back(data, &journal, hook)
+        roll_back(data, &journal, staging, hook)
             .map(|()| Recovered::RolledBack)
             .map_err(|undo| Failure::Stranded {
                 problem: std::io::Error::other("an interrupted import was found"),
@@ -916,8 +982,12 @@ mod imp {
 
     fn clear_stale_staging(data: &Dir) -> std::io::Result<()> {
         for name in data.names()? {
-            if name.starts_with(STAGING_PREFIX) && data.kind(&name)? == Some(Kind::Dir) {
-                clear_staging(data, &name, staged_by_import).map_err(std::io::Error::other)?;
+            if name.starts_with(STAGING_PREFIX)
+                && data.kind(&name)? == Some(Kind::Dir)
+                && let Some(stale) = present(data, &name).map_err(std::io::Error::other)?
+            {
+                clear_staging(data, &name, &stale, staged_by_import)
+                    .map_err(std::io::Error::other)?;
             }
         }
         Ok(())
@@ -1087,10 +1157,13 @@ mod imp {
         }
         let names = listing(&source).map_err(untouched)?;
         let staging_name = format!("{STAGING_PREFIX}{stamp}");
-        let staged = (|| {
+        let staging = (|| {
             clear_stale_staging(data)?;
             data.mkdir(&staging_name)?;
-            let staging = data.child(&staging_name)?;
+            data.child(&staging_name)
+        })()
+        .map_err(untouched)?;
+        let staged = (|| {
             let mut budget = MAX_TOTAL;
             for name in &names {
                 copy_bounded(&source, name, &staging, target_name(name), &mut budget)?;
@@ -1103,14 +1176,12 @@ mod imp {
                 let target = target_name(name);
                 digests.insert(target.to_owned(), digest_of(&staging, target)?);
             }
-            Ok::<(Dir, std::collections::BTreeMap<String, String>), std::io::Error>((
-                staging, digests,
-            ))
+            Ok::<std::collections::BTreeMap<String, String>, std::io::Error>(digests)
         })();
-        let (staging, digests) = match staged {
-            Ok(staged) => staged,
+        let digests = match staged {
+            Ok(digests) => digests,
             Err(problem) => {
-                let _ = clear_staging(data, &staging_name, staged_by_import);
+                let _ = clear_staging(data, &staging_name, &staging, staged_by_import);
                 return Err(Failure::Untouched(problem));
             }
         };
@@ -1119,9 +1190,23 @@ mod imp {
             .map(|name| target_name(name).to_owned())
             .collect();
         let mut in_the_way = Vec::new();
+        let mut folder_in_the_way = None;
         for name in &targets {
-            if data.kind(name).map_err(untouched)?.is_some() {
-                in_the_way.push(name.clone());
+            match data.kind(name).map_err(untouched)? {
+                None => continue,
+                Some(Kind::Dir) => folder_in_the_way = Some(name.clone()),
+                Some(_) => {}
+            }
+            in_the_way.push(name.clone());
+        }
+        if let Some(folder) = folder_in_the_way {
+            let can_put_back = staging.moves_without_replacing().map_err(untouched)?
+                && hook(NO_REPLACE_PROBED).is_ok();
+            if !can_put_back {
+                let _ = clear_staging(data, &staging_name, &staging, staged_by_import);
+                return Err(Failure::Untouched(invalid(format!(
+                    "{folder} here is a folder, and this filesystem can't move a folder back without risking replacing what is at its name, so nothing moves"
+                ))));
             }
         }
         let backups_made = !in_the_way.is_empty()
@@ -1153,7 +1238,7 @@ mod imp {
             data.sync()
         })();
         if let Err(problem) = journaled {
-            let _ = clear_staging(data, &staging_name, staged_by_import);
+            let _ = clear_staging(data, &staging_name, &staging, staged_by_import);
             let cleared = hook(JOURNAL_CLEARED)
                 .and_then(|()| quietly(data.remove_file(JOURNAL_FILE)))
                 .and_then(|()| data.sync());
@@ -1175,12 +1260,12 @@ mod imp {
                     undo: "the marker is in place but not known to be on disk, so the journal stays and the next start finishes the import".into(),
                 });
             }
-            return match roll_back(data, &journal, hook) {
+            return match roll_back(data, &journal, Some(staging), hook) {
                 Ok(()) => Err(Failure::Untouched(problem)),
                 Err(undo) => Err(Failure::Stranded { problem, undo }),
             };
         }
-        if let Err(problem) = commit(data, &journal) {
+        if let Err(problem) = commit(data, &journal, Some(&staging)) {
             return Err(Failure::Stranded {
                 problem,
                 undo: "the import is in place but its journal couldn't be cleared, so the next start finishes it".into(),

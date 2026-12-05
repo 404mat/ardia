@@ -64,12 +64,17 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
     rather than open a half-imported store. The journal records each file's SHA-256 and must list the session and
     at most 512 files; rollback does every lookup first, keeps the journal on any error but a missing file, removes
     only files whose content matches their digest, and never restores a set-aside file over one it didn't put there.
-    Every move in or out is a no-replace rename (`renameat2` with `RENAME_NOREPLACE`), so nothing is ever renamed
-    over a name another process filled meanwhile. Replay first finishes a rollback a crash cut short: a set-aside file
-    or a held `*.rolled-back` file that is the same file (device and inode) as the live name loses its extra name,
-    and a held file whose content matches its digest is dropped. The staging folder is emptied through the
-    descriptor opened for it, of the journal's own target names and the stamped session only, and removed only if
-    nothing else is in it and it is still the folder that was opened.
+    Rollback takes files out and puts set-aside ones back with an exclusive rename (`renameat2` with
+    `RENAME_NOREPLACE`, `renameatx_np` with `RENAME_EXCL` on macOS), falling back to link then unlink for files where
+    the filesystem has neither, so nothing is ever renamed over a name another process filled meanwhile. A folder
+    in the way is only set aside after a probe in the staging folder shows exclusive renames work there; otherwise
+    the import stops before anything moves. Replay first finishes a rollback a crash cut short: a set-aside or held
+    `*.rolled-back` name that is the same file (device and inode) as the live name counts as put back and is kept,
+    never unlinked, since the live name could be replaced between the check and the unlink; a held entry whose
+    content matches its digest is dropped, and any other (a folder included) goes back to its name with an
+    exclusive rename. Recovery opens the staging folder once and hands that descriptor to rollback and commit,
+    which remove only staged files whose content matches the journal's digest for their name and remove the folder
+    only if nothing else is in it and it is still the folder that was opened.
     A marker that isn't yet synced to disk, or a journal that can't be cleared, stops the start; the next start
     finishes the import.
   - Counts: `linux_webui_imports`, `linux_webui_import_failures`, `linux_webui_import_recoveries`.

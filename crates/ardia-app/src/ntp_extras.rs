@@ -19,6 +19,7 @@ const MAX_SUGGEST_URL: usize = 2048;
 
 struct Store {
     dir: PathBuf,
+    io_dir: PathBuf,
     extras: Mutex<NtpExtras>,
     retired_release_notes: AtomicBool,
     telemetry_updated: AtomicBool,
@@ -26,9 +27,10 @@ struct Store {
 }
 
 impl Store {
-    fn new(dir: PathBuf, extras: NtpExtras) -> Self {
+    fn new(dir: PathBuf, io_dir: PathBuf, extras: NtpExtras) -> Self {
         Self {
             dir,
+            io_dir,
             extras: Mutex::new(extras),
             retired_release_notes: AtomicBool::new(false),
             telemetry_updated: AtomicBool::new(false),
@@ -75,7 +77,11 @@ fn initial_extras_for_dir(dir: &Path, version: &str) -> NtpExtras {
 fn store(dir: &Path) -> &'static Store {
     STORE.get_or_init(|| {
         let version = crate::cli::current_app_version();
-        Store::new(dir.to_path_buf(), initial_extras_for_dir(dir, &version))
+        Store::new(
+            dir.to_path_buf(),
+            dir.to_path_buf(),
+            initial_extras_for_dir(dir, &version),
+        )
     })
 }
 
@@ -108,10 +114,16 @@ pub fn commit_release_notes_for_launch(
     )
 }
 
-pub fn preload_from_release_notes(dir: &Path, release_notes: &ntp_extras::ReleaseNotesDoc) {
+pub fn preload_from_release_notes(
+    dir: &Path,
+    io_dir: &Path,
+    release_notes: &ntp_extras::ReleaseNotesDoc,
+) {
     let fresh =
-        ntp_extras::ntp_extras_with_release_notes(&DataDir::new(dir), release_notes, now_ms());
-    if STORE.set(Store::new(dir.to_path_buf(), fresh)).is_err()
+        ntp_extras::ntp_extras_with_release_notes(&DataDir::new(io_dir), release_notes, now_ms());
+    if STORE
+        .set(Store::new(dir.to_path_buf(), io_dir.to_path_buf(), fresh))
+        .is_err()
         && let Some(existing) = STORE.get()
         && existing.dir == dir
     {
@@ -152,7 +164,7 @@ pub fn change(dir: &Path, change: NtpExtrasChange) {
     if handled {
         return;
     }
-    let folder = shown.dir.clone();
+    let folder = shown.io_dir.clone();
     let version = crate::cli::current_app_version();
     std::thread::spawn(move || {
         ntp_extras::persist_change(&DataDir::new(&folder), change, now_ms(), &version, || {
@@ -166,26 +178,36 @@ pub fn sharing(dir: &Path) -> bool {
 }
 
 pub fn set_sharing(dir: &Path, on: bool, source: SharingSource, placement: Option<AskPlacement>) {
-    let shown = store(dir);
-    shown.telemetry_updated.store(true, Ordering::Release);
-    {
-        let mut extras = shown.extras.lock();
-        extras.telemetry = TelemetryChoice {
-            sharing: on,
-            decided: true,
-            ask_done: true,
-        };
+    store(dir).set_sharing(on, source, placement);
+}
+
+impl Store {
+    fn set_sharing(
+        &self,
+        on: bool,
+        source: SharingSource,
+        placement: Option<AskPlacement>,
+    ) -> Option<std::thread::JoinHandle<()>> {
+        self.telemetry_updated.store(true, Ordering::Release);
+        {
+            let mut extras = self.extras.lock();
+            extras.telemetry = TelemetryChoice {
+                sharing: on,
+                decided: true,
+                ask_done: true,
+            };
+        }
+        if crate::telemetry::set_sharing(&self.dir, on, source, placement) {
+            return None;
+        }
+        let folder = self.io_dir.clone();
+        let version = crate::cli::current_app_version();
+        Some(std::thread::spawn(move || {
+            ntp_extras::set_sharing(&DataDir::new(&folder), on, now_ms(), &version, || {
+                uuid::Uuid::new_v4().to_string()
+            });
+        }))
     }
-    if crate::telemetry::set_sharing(&shown.dir, on, source, placement) {
-        return;
-    }
-    let folder = shown.dir.clone();
-    let version = crate::cli::current_app_version();
-    std::thread::spawn(move || {
-        ntp_extras::set_sharing(&DataDir::new(&folder), on, now_ms(), &version, || {
-            uuid::Uuid::new_v4().to_string()
-        });
-    });
 }
 
 pub fn suggestion_body(reply: &Value) -> Option<String> {
@@ -376,10 +398,60 @@ mod tests {
         );
     }
 
+    fn quiet_extras() -> NtpExtras {
+        NtpExtras {
+            check_in: false,
+            telemetry: TelemetryChoice::default(),
+            existing_user: false,
+            release_notes: ntp_extras::notes_for("1.0"),
+        }
+    }
+
+    #[test]
+    fn sharing_is_matched_by_the_profiles_folder_and_written_through_the_pinned_one() {
+        let started = crate::telemetry::test_client::start(true);
+        let pinned = tempfile::tempdir().expect("pinned");
+        let live = Store::new(
+            started.client.data_dir().to_path_buf(),
+            pinned.path().to_path_buf(),
+            quiet_extras(),
+        );
+        assert!(
+            live.set_sharing(false, SharingSource::Settings, None)
+                .is_none()
+        );
+        assert!(!started.client.shown().sharing);
+
+        let identity = tempfile::tempdir().expect("identity");
+        let unwatched = Store::new(
+            identity.path().to_path_buf(),
+            pinned.path().to_path_buf(),
+            quiet_extras(),
+        );
+        unwatched
+            .set_sharing(true, SharingSource::Settings, None)
+            .expect("no live client for this folder, so the choice is written")
+            .join()
+            .expect("written");
+        assert!(
+            std::fs::read_dir(pinned.path())
+                .expect("pinned")
+                .next()
+                .is_some()
+        );
+        assert!(
+            std::fs::read_dir(identity.path())
+                .expect("identity")
+                .next()
+                .is_none()
+        );
+    }
+
     #[test]
     fn store_preload_refreshes_existing_user_without_clobbering_retired_release_notes() {
         let dir = tempfile::tempdir().expect("dir");
         let store = Store::new(
+            dir.path().to_path_buf(),
             dir.path().to_path_buf(),
             NtpExtras {
                 check_in: false,
@@ -426,6 +498,7 @@ mod tests {
         assert!(!incomplete.telemetry_ask_due(false, false));
 
         let store = Store::new(
+            dir.path().to_path_buf(),
             dir.path().to_path_buf(),
             NtpExtras {
                 existing_user: true,
