@@ -953,6 +953,7 @@ mod tests {
         use ardia_engine::mock::MockCall;
         use ardia_engine::{BrowserEngine, GlobalCommand};
         for navigates in [false, true] {
+            let _scope = crate::control_scope::ControlScope::isolated();
             let world = crate::tab_lifecycle::tests::World::new(1);
             let tab = world.hidden[0].clone();
             let page = world.engine_tab(&tab);
