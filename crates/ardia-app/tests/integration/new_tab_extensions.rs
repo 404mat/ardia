@@ -417,6 +417,10 @@ impl Harness {
     }
 
     fn engine_opens(&self, url: &str) -> (TabId, ardia_engine::EngineTabId) {
+        self.engine_opens_in(url, true)
+    }
+
+    fn engine_opens_in(&self, url: &str, foreground: bool) -> (TabId, ardia_engine::EngineTabId) {
         let window = self
             .app
             .engine_window(&self.window())
@@ -429,7 +433,7 @@ impl Harness {
                 ardia_engine::OpenTab {
                     url: url.into(),
                     profile,
-                    foreground: true,
+                    foreground,
                 },
             )
             .expect("opened");
@@ -703,7 +707,7 @@ fn a_tab_the_engine_opens_follows_its_own_profiles_new_tab_page() {
     h.app
         .dispatch_action(Action::SwitchProfile {
             window: window.clone(),
-            profile: work,
+            profile: work.clone(),
         })
         .expect("switched");
     h.listed_now();
@@ -712,8 +716,16 @@ fn a_tab_the_engine_opens_follows_its_own_profiles_new_tab_page() {
         None,
         "Work has no extension page"
     );
-    let (tab, _) = h.engine_opens("chrome://newtab/");
+    let (tab, _) = h.engine_opens_in("chrome://newtab/", false);
     assert_eq!(h.live(&tab).profile_id, personal);
+    assert_eq!(
+        h.app
+            .store()
+            .snapshot()
+            .window(window.as_str())
+            .map(|w| w.profile_id.clone()),
+        Some(work)
+    );
     h.pump_until(|h| h.url(&tab) == dial_page());
 }
 
