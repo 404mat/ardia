@@ -9,7 +9,7 @@ import { activateRow, cancelSearch, submitSearch, toggleTrayIncognito } from "..
 import { menuOpenedHaptic, trayRowActions, trayRowHoldAction } from "../../state/browse/tabMenus";
 import { rowMenuItems, useRowConfirm } from "./rowConfirm";
 import { useSurface } from "../../state/browse/hooks";
-import { useSearchCompletedFor, useSearchCompletion, useSearchFieldVersion, useSearchFromDockedMenu, useSearchInitialText, useSearchOpen, useSearchRows, useSearchSession, useSearchText } from "../../state/search/hooks";
+import { useSearchCompletedFor, useSearchCompletion, useSearchFieldVersion, useSearchFromDockedMenu, useSearchInitialText, useSearchOpen, useSearchRows, useSearchSession, useSearchText, useSearchToneCoverage } from "../../state/search/hooks";
 import { refinedText, type TrayRow } from "../../state/search/omnibox";
 import { searchState, setSearchText, typeSearch } from "../../state/search/store";
 import { coverTray, useTrayCovers } from "../../state/search/trayBack";
@@ -88,6 +88,7 @@ export function MaterialSearchTray() {
 }
 
 function StandaloneMaterialSearch({ open, onHidden }: { open: boolean; onHidden: () => void }) {
+  useSearchToneCoverage(true);
   useMaterialSearchBarVisible();
   const search = useMaterialSheetSearch(true);
   const scrollY = useSharedValue(0);
@@ -215,7 +216,7 @@ export function MaterialSearchResults({ scrollY }: { scrollY: SharedValue<number
   );
   if (incognito && !typed.trim())
     return (
-      <View testID="materialSearchIncognitoNote" style={[styles.group, styles.note, materialSegmentCorners(0, 1), { backgroundColor: scheme.surfaceContainer }]}>
+      <View testID="materialSearchIncognitoNote" style={[styles.group, styles.note]}>
         <Symbol name="eyes" size={materialSize.icon} color={scheme.onSurfaceVariant} />
         <Text style={[materialType.titleMedium, styles.noteText, { color: scheme.onSurfaceVariant }]}>You’re browsing Incognito</Text>
       </View>

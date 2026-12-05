@@ -22,6 +22,7 @@ use super::history_model::{
 use super::links::{OpenAllMode, OpenMode, open_links, open_mode_for, open_url};
 use super::shell::{PAGE_WIDTH, empty_state, page_frame_with, page_header};
 use crate::host::{ClearBrowsingData, Confirmation, NativeMenuItem, UiHost};
+use crate::keybindings::Dismiss;
 use crate::look::Palette;
 
 use crate::primitives::controls::{
@@ -741,11 +742,17 @@ fn list_key(ctx: &Ctx, event: &KeyDownEvent, _: &mut Window, cx: &mut App) {
             ui.selection = toggled_cursor(&urls, &ui.selection);
             cx.notify();
         }),
-        "a" if modifiers.platform => ctx.ui.update(cx, |ui, cx| {
-            let urls = ui.urls();
-            ui.selection = all_rows(&urls, &ui.selection);
-            cx.notify();
-        }),
+        "a" if crate::keybindings::primary_modifier_on(
+            ardia_state::shortcuts::Platform::current(),
+            &modifiers,
+        ) =>
+        {
+            ctx.ui.update(cx, |ui, cx| {
+                let urls = ui.urls();
+                ui.selection = all_rows(&urls, &ui.selection);
+                cx.notify();
+            })
+        }
         "backspace" | "delete" => ctx.delete_selected(true, cx),
         "escape" => {
             if ctx.ui.read(cx).selection.selected.is_empty() {
@@ -1320,6 +1327,7 @@ fn clear_dialog(
     let can_clear = !busy && (dialog.history || dialog.site_data);
     let leave = ctx.clone();
     let keys = ctx.clone();
+    let dismiss = ctx.clone();
     let submit = ctx.clone();
     let cancel = ctx.clone();
     let range_toggle = ctx.clone();
@@ -1376,6 +1384,7 @@ fn clear_dialog(
         .text_size(px(type_size::body()))
         .flex()
         .flex_col()
+        .on_action(move |_: &Dismiss, _, cx| close_clear(&dismiss, cx))
         .on_key_down(
             move |event: &KeyDownEvent, _, cx| match event.keystroke.key.as_str() {
                 "escape" => {

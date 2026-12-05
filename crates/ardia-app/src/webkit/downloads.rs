@@ -824,7 +824,7 @@ mod mac {
         None
     }
 
-    fn mark_downloaded(file: &Path, source: &str, referrer: Option<&str>, private: bool) {
+    pub fn mark_downloaded(file: &Path, source: &str, referrer: Option<&str>, private: bool) {
         let origins: Vec<String> = if private {
             Vec::new()
         } else {
@@ -1172,7 +1172,9 @@ mod mac {
 }
 
 #[cfg(target_os = "macos")]
-pub use mac::{adopt, answer_waiting_destinations, command, count, release_private_hosts};
+pub use mac::{
+    adopt, answer_waiting_destinations, command, count, mark_downloaded, release_private_hosts,
+};
 
 #[cfg(not(target_os = "macos"))]
 pub fn command(_: &str, _: &str) {}
