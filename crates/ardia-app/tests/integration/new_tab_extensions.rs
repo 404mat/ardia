@@ -973,3 +973,32 @@ fn an_extension_new_tab_that_commits_after_chromiums_address_shows_the_extension
     });
     h.pump_until(|h| h.live(&tab).title == "Speed Dial");
 }
+
+#[test]
+fn an_extension_page_left_for_chromiums_new_tab_page_waits_for_the_next_commit() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let options = format!("chrome-extension://{SPEED_DIAL}/options.html");
+    let (tab, engine_tab) = h.engine_opens(&options);
+    assert_eq!(h.url(&tab), options);
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", true)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.settle();
+    assert_eq!(h.url(&tab), options, "nothing has committed yet");
+    h.engine
+        .set_committed_page(engine_tab, "chrome://newtab/")
+        .expect("committed");
+    h.engine
+        .emit(EngineEvent::DocumentCommitted { tab: engine_tab });
+    h.pump_until(|h| h.url(&tab) == ardia_state::tabs::NEW_TAB_ADDRESS);
+    assert_eq!(
+        h.app.internal_page_of(&tab),
+        Some(ardia_ui::InternalPage::NewTab)
+    );
+}

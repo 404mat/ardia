@@ -505,9 +505,11 @@ impl AppCoordinator {
                     .engine()
                     .and_then(|engine| engine.tab_info(engine_tab).ok())
                     .unwrap_or_default();
-                if is_extension_page(&info.committed_url) {
+                let committed_new_tab = is_extension_page(&info.committed_url)
+                    || ardia_state::tabs::is_new_tab_address(&info.url);
+                if committed_new_tab {
                     self.flush_pages(batch);
-                    self.land_on_engine_new_tab(&tab, &info);
+                    self.land_on_engine_new_tab(&tab, &info, true);
                 }
                 false
             }
@@ -530,13 +532,13 @@ impl AppCoordinator {
                 .snapshot()
                 .tab(tab.as_str())
                 .is_some_and(|listed| ardia_state::tabs::is_new_tab_url(&listed.url));
-        self.land_on_engine_new_tab(tab, info);
+        self.land_on_engine_new_tab(tab, info, false);
         if fresh {
             self.open_new_tab_home_in(tab);
         }
     }
 
-    fn land_on_engine_new_tab(&self, tab: &TabId, info: &TabInfo) {
+    fn land_on_engine_new_tab(&self, tab: &TabId, info: &TabInfo, committed: bool) {
         let other_page = self.shows_plugin_page(tab)
             || self
                 .internal_page_of(tab)
@@ -550,6 +552,10 @@ impl AppCoordinator {
                 .snapshot()
                 .tab(tab.as_str())
                 .is_some_and(|listed| listed.url != info.committed_url);
+            if !moved && !committed {
+                self.bridge.lock().engine_new_tabs.insert(tab.clone());
+                return;
+            }
             {
                 let mut bridge = self.bridge.lock();
                 bridge.engine_new_tabs.remove(tab);
