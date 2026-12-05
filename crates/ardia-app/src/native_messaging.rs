@@ -165,6 +165,14 @@ fn is_executable(path: &str) -> bool {
 }
 
 pub fn is_usable(manifest: &Value, name: &str) -> bool {
+    is_usable_with(manifest, name, is_executable)
+}
+
+fn is_usable_with(
+    manifest: &Value,
+    name: &str,
+    check_executable: impl FnOnce(&str) -> bool,
+) -> bool {
     let Some(fields) = manifest.as_object() else {
         return false;
     };
@@ -172,7 +180,7 @@ pub fn is_usable(manifest: &Value, name: &str) -> bool {
     fields.get("name").and_then(Value::as_str) == Some(name)
         && fields.get("type").and_then(Value::as_str) == Some("stdio")
         && fields.get("allowed_origins").is_some_and(Value::is_array)
-        && path.is_some_and(|path| Path::new(path).is_absolute() && is_executable(path))
+        && path.is_some_and(|path| Path::new(path).is_absolute() && check_executable(path))
 }
 
 fn open_capped(
@@ -207,10 +215,6 @@ fn read_capped_with(path: &Path, follow: bool) -> std::io::Result<Option<Vec<u8>
         return Ok(None);
     };
     read_capped_file(file)
-}
-
-fn read_capped(path: &Path) -> Option<Vec<u8>> {
-    read_capped_with(path, true).ok().flatten()
 }
 
 fn read_own(path: &Path) -> Option<Vec<u8>> {
@@ -356,21 +360,116 @@ fn open_private_folder(path: &Path) -> std::io::Result<std::fs::File> {
     Ok(dir)
 }
 
-fn inspect_system_manifest(system_dir: &Path, name: &str) -> (Option<Vec<u8>>, Option<String>) {
-    let Some(bytes) = read_capped(&manifest_path(system_dir, name)) else {
-        return (None, None);
+enum SystemManifestRead {
+    Missing,
+    NonRegularOrOversized,
+    ReadError,
+    Loaded { bytes: Vec<u8>, stamp: FileStamp },
+}
+
+struct SystemManifestInspection {
+    usable: Option<Vec<u8>>,
+    referenced_helper: Option<HelperStamp>,
+    read_error: bool,
+    drifted: bool,
+}
+
+fn read_system_manifest(path: &Path) -> SystemManifestRead {
+    #[cfg(test)]
+    if FAILING_SYSTEM_READS.with(|names| {
+        path.file_name()
+            .and_then(|file| file.to_str())
+            .and_then(|file| file.strip_suffix(".json"))
+            .is_some_and(|name| names.borrow().contains(name))
+    }) {
+        return SystemManifestRead::ReadError;
+    }
+    let (file, stamp) = match open_capped(path, true) {
+        Ok(Some((file, meta))) => (file, file_stamp(&meta)),
+        Ok(None) => return SystemManifestRead::NonRegularOrOversized,
+        Err(error)
+            if error.kind() == std::io::ErrorKind::NotFound
+                && std::fs::symlink_metadata(path).is_err_and(|metadata_error| {
+                    metadata_error.kind() == std::io::ErrorKind::NotFound
+                }) =>
+        {
+            return SystemManifestRead::Missing;
+        }
+        Err(_) => return SystemManifestRead::ReadError,
     };
+    match read_capped_file(file) {
+        Ok(Some(bytes)) => SystemManifestRead::Loaded { bytes, stamp },
+        Ok(None) => SystemManifestRead::NonRegularOrOversized,
+        Err(_) => SystemManifestRead::ReadError,
+    }
+}
+
+fn inspect_system_manifest(
+    system_dir: &Path,
+    name: &str,
+    expected_stamp: Option<&FileStamp>,
+    known_helpers: &[HelperStamp],
+) -> SystemManifestInspection {
+    let (bytes, stamp) = match read_system_manifest(&manifest_path(system_dir, name)) {
+        SystemManifestRead::Missing => {
+            return SystemManifestInspection {
+                usable: None,
+                referenced_helper: None,
+                read_error: false,
+                drifted: expected_stamp.is_some(),
+            };
+        }
+        SystemManifestRead::NonRegularOrOversized => {
+            return SystemManifestInspection {
+                usable: None,
+                referenced_helper: None,
+                read_error: false,
+                drifted: expected_stamp.is_none(),
+            };
+        }
+        SystemManifestRead::ReadError => {
+            return SystemManifestInspection {
+                usable: None,
+                referenced_helper: None,
+                read_error: true,
+                drifted: false,
+            };
+        }
+        SystemManifestRead::Loaded { bytes, stamp } => (bytes, stamp),
+    };
+    let drifted = expected_stamp != Some(&stamp);
     let Ok(manifest) = serde_json::from_slice::<Value>(&bytes) else {
-        return (None, None);
+        return SystemManifestInspection {
+            usable: None,
+            referenced_helper: None,
+            read_error: false,
+            drifted,
+        };
     };
     let referenced_path = manifest
         .as_object()
         .and_then(|fields| fields.get("path"))
         .and_then(Value::as_str)
-        .filter(|path| Path::new(path).is_absolute())
-        .map(str::to_owned);
-    let usable = is_usable(&manifest, name).then_some(bytes);
-    (usable, referenced_path)
+        .filter(|path| Path::new(path).is_absolute());
+    let (helper_executable, referenced_helper) = match referenced_path {
+        Some(path) => {
+            if let Some(known) = known_helpers.iter().find(|entry| entry.path == path) {
+                (known.executable, None)
+            } else {
+                let observed = helper_stamp(path);
+                let executable = observed.executable;
+                (executable, Some(observed))
+            }
+        }
+        None => (false, None),
+    };
+    let usable = is_usable_with(&manifest, name, |_| helper_executable).then_some(bytes);
+    SystemManifestInspection {
+        usable,
+        referenced_helper,
+        read_error: false,
+        drifted,
+    }
 }
 
 fn app_bundle_of(path: &str) -> Option<&str> {
@@ -387,51 +486,103 @@ pub fn built_in_manifest(host: &KnownHost) -> Value {
     })
 }
 
-fn installed_hosts_with_refs(places: &Places) -> (BTreeMap<String, Vec<u8>>, usize, Vec<String>) {
+struct DiscoveredHosts {
+    hosts: BTreeMap<String, Vec<u8>>,
+    unusable: usize,
+    unreadable: BTreeSet<String>,
+    pre_source: SourceFingerprint,
+    source_drifted: bool,
+}
+
+fn discover_hosts(places: &Places, watched: &BTreeSet<String>) -> DiscoveredHosts {
+    let mut pre_source = capture_source_fingerprint(places, watched, &[]);
     let mut hosts = BTreeMap::new();
     let mut unusable = 0;
-    let known_paths: BTreeSet<&str> = places.known.iter().map(|host| host.path.as_str()).collect();
-    let mut referenced_helpers = BTreeSet::new();
-    for host in &places.known {
+    let mut unreadable = BTreeSet::new();
+    let mut source_drifted = false;
+    let mut referenced_helpers: BTreeMap<String, HelperStamp> = BTreeMap::new();
+    for (index, host) in places.known.iter().enumerate() {
         let built_in = built_in_manifest(host);
-        let (system, referenced_path) = inspect_system_manifest(&places.system_dir, &host.name);
-        if let Some(path) = referenced_path
-            && !known_paths.contains(path.as_str())
-        {
-            referenced_helpers.insert(path);
+        let expected_stamp = pre_source
+            .system_manifests
+            .get(&host.name)
+            .and_then(Option::as_ref);
+        let inspection = inspect_system_manifest(
+            &places.system_dir,
+            &host.name,
+            expected_stamp,
+            &pre_source.known_helpers,
+        );
+        if inspection.read_error {
+            unreadable.insert(host.name.clone());
         }
-        if let Some(system) = system {
+        if inspection.drifted {
+            source_drifted = true;
+        }
+        if let Some(helper) = inspection.referenced_helper
+            && let Some(existing) = referenced_helpers.insert(helper.path.clone(), helper.clone())
+            && existing != helper
+        {
+            source_drifted = true;
+        }
+        if let Some(system) = inspection.usable {
             hosts.insert(host.name.clone(), system);
-        } else if is_usable(&built_in, &host.name) {
+        } else if is_usable_with(&built_in, &host.name, |_| {
+            pre_source.known_helpers[index].executable
+        }) {
             if let Ok(bytes) = serde_json::to_vec_pretty(&built_in) {
                 hosts.insert(host.name.clone(), bytes);
             }
-        } else if app_bundle_of(&host.path).is_some_and(|bundle| Path::new(bundle).exists()) {
+        } else if pre_source.known_bundles[index].is_some() {
             unusable += 1;
         }
     }
     for name in &places.system_registered {
-        let (system, referenced_path) = inspect_system_manifest(&places.system_dir, name);
-        if let Some(path) = referenced_path
-            && !known_paths.contains(path.as_str())
-        {
-            referenced_helpers.insert(path);
+        let expected_stamp = pre_source
+            .system_manifests
+            .get(name)
+            .and_then(Option::as_ref);
+        let inspection = inspect_system_manifest(
+            &places.system_dir,
+            name,
+            expected_stamp,
+            &pre_source.known_helpers,
+        );
+        if inspection.read_error {
+            unreadable.insert(name.clone());
         }
-        if let Some(system) = system {
+        if inspection.drifted {
+            source_drifted = true;
+        }
+        if let Some(helper) = inspection.referenced_helper
+            && let Some(existing) = referenced_helpers.insert(helper.path.clone(), helper.clone())
+            && existing != helper
+        {
+            source_drifted = true;
+        }
+        if let Some(system) = inspection.usable {
             hosts.insert(name.clone(), system);
         }
     }
-    (hosts, unusable, referenced_helpers.into_iter().collect())
+    pre_source.referenced_helpers = referenced_helpers.into_values().collect();
+    DiscoveredHosts {
+        hosts,
+        unusable,
+        unreadable,
+        pre_source,
+        source_drifted,
+    }
 }
 
 pub fn installed_hosts(places: &Places) -> (BTreeMap<String, Vec<u8>>, usize) {
-    let (hosts, unusable, _) = installed_hosts_with_refs(places);
-    (hosts, unusable)
+    let watched = watched_host_names(places);
+    let discovered = discover_hosts(places, &watched);
+    (discovered.hosts, discovered.unusable)
 }
 
-fn read_managed(dir: &Path) -> BTreeSet<String> {
-    read_own(&dir.join(MANAGED_LIST))
-        .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+fn parse_managed_bytes(bytes: &[u8]) -> BTreeSet<String> {
+    serde_json::from_slice::<Value>(bytes)
+        .ok()
         .and_then(|list| {
             list.as_array().map(|names| {
                 names
@@ -445,10 +596,47 @@ fn read_managed(dir: &Path) -> BTreeSet<String> {
         .unwrap_or_default()
 }
 
+fn read_managed(dir: &Path) -> BTreeSet<String> {
+    read_own(&dir.join(MANAGED_LIST))
+        .map(|bytes| parse_managed_bytes(&bytes))
+        .unwrap_or_default()
+}
+
+fn read_managed_with_stamp(dir: &Path) -> (BTreeSet<String>, Option<FileStamp>) {
+    let path = dir.join(MANAGED_LIST);
+    match open_capped(&path, false) {
+        Ok(Some((file, meta))) => {
+            let stamp = Some(file_stamp(&meta));
+            let names = read_capped_file(file)
+                .ok()
+                .flatten()
+                .map(|bytes| parse_managed_bytes(&bytes))
+                .unwrap_or_default();
+            (names, stamp)
+        }
+        _ => (BTreeSet::new(), stat_entry(&path)),
+    }
+}
+
+#[cfg(test)]
+type SyncHook = Box<dyn FnOnce()>;
+
 #[cfg(test)]
 thread_local! {
     static FAILING_DIGEST_SAVES: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
     static FAILING_MANIFEST_CHANGES: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    static FAILING_SYSTEM_READS: std::cell::RefCell<BTreeSet<String>> = const { std::cell::RefCell::new(BTreeSet::new()) };
+    static AFTER_DISCOVERY_HOOK: std::cell::RefCell<Option<SyncHook>> = const { std::cell::RefCell::new(None) };
+    static BEFORE_OBSERVE_TARGET_HOOK: std::cell::RefCell<Option<SyncHook>> = const { std::cell::RefCell::new(None) };
+    static BEFORE_STAMP_SAVE_HOOK: std::cell::RefCell<Option<SyncHook>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(test)]
+fn run_sync_hook(slot: &'static std::thread::LocalKey<std::cell::RefCell<Option<SyncHook>>>) {
+    let hook = slot.with(|cell| cell.borrow_mut().take());
+    if let Some(hook) = hook {
+        hook();
+    }
 }
 
 fn write_atomically(path: &Path, bytes: &[u8]) -> bool {
@@ -559,6 +747,23 @@ struct HelperStamp {
     executable: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct SourceFingerprint {
+    system_dir: Option<FileStamp>,
+    system_manifests: BTreeMap<String, Option<FileStamp>>,
+    known_helpers: Vec<HelperStamp>,
+    known_bundles: Vec<Option<FileStamp>>,
+    referenced_helpers: Vec<HelperStamp>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct TargetFingerprint {
+    hosts_dir: FileStamp,
+    managed_list: Option<FileStamp>,
+    managed_digests: Option<FileStamp>,
+    target_manifests: BTreeMap<String, Option<FileStamp>>,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 struct LaunchFingerprint {
     system_dir: Option<FileStamp>,
@@ -570,6 +775,22 @@ struct LaunchFingerprint {
     managed_list: Option<FileStamp>,
     managed_digests: Option<FileStamp>,
     target_manifests: BTreeMap<String, Option<FileStamp>>,
+}
+
+impl LaunchFingerprint {
+    fn from_parts(source: SourceFingerprint, target: TargetFingerprint) -> Self {
+        Self {
+            system_dir: source.system_dir,
+            system_manifests: source.system_manifests,
+            known_helpers: source.known_helpers,
+            known_bundles: source.known_bundles,
+            referenced_helpers: source.referenced_helpers,
+            hosts_dir: target.hosts_dir,
+            managed_list: target.managed_list,
+            managed_digests: target.managed_digests,
+            target_manifests: target.target_manifests,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -670,14 +891,11 @@ fn places_digest(places: &Places) -> String {
         .collect()
 }
 
-fn capture_fingerprint(
-    user_data_dir: &Path,
+fn capture_source_fingerprint(
     places: &Places,
+    watched: &BTreeSet<String>,
     referenced_helper_paths: &[String],
-) -> Option<LaunchFingerprint> {
-    let dir = hosts_dir(user_data_dir);
-    let hosts_dir = private_hosts_dir_stamp(&dir)?;
-    let watched = watched_host_names(places);
+) -> SourceFingerprint {
     let system_dir = stat_followed(&places.system_dir);
     let system_manifests = if system_dir.is_some() {
         watched
@@ -704,21 +922,31 @@ fn capture_fingerprint(
         .iter()
         .map(|path| helper_stamp(path))
         .collect();
-    let managed_list = stat_entry(&dir.join(MANAGED_LIST));
-    let managed_digests = stat_entry(&dir.join(MANAGED_DIGESTS));
-    let target_manifests = watched
-        .into_iter()
-        .map(|name| {
-            let stat = stat_entry(&manifest_path(&dir, &name));
-            (name, stat)
-        })
-        .collect();
-    Some(LaunchFingerprint {
+    SourceFingerprint {
         system_dir,
         system_manifests,
         known_helpers,
         known_bundles,
         referenced_helpers,
+    }
+}
+
+fn capture_target_fingerprint(
+    user_data_dir: &Path,
+    watched: &BTreeSet<String>,
+) -> Option<TargetFingerprint> {
+    let dir = hosts_dir(user_data_dir);
+    let hosts_dir = private_hosts_dir_stamp(&dir)?;
+    let managed_list = stat_entry(&dir.join(MANAGED_LIST));
+    let managed_digests = stat_entry(&dir.join(MANAGED_DIGESTS));
+    let target_manifests = watched
+        .iter()
+        .map(|name| {
+            let stat = stat_entry(&manifest_path(&dir, name));
+            (name.clone(), stat)
+        })
+        .collect();
+    Some(TargetFingerprint {
         hosts_dir,
         managed_list,
         managed_digests,
@@ -726,24 +954,52 @@ fn capture_fingerprint(
     })
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn capture_fingerprint(
+    user_data_dir: &Path,
+    places: &Places,
+    referenced_helper_paths: &[String],
+) -> Option<LaunchFingerprint> {
+    let watched = watched_host_names(places);
+    let target = capture_target_fingerprint(user_data_dir, &watched)?;
+    let source = capture_source_fingerprint(places, &watched, referenced_helper_paths);
+    Some(LaunchFingerprint::from_parts(source, target))
+}
+
 fn clear_sync_stamp(user_data_dir: &Path) {
     let _ = std::fs::remove_file(stamp_path(user_data_dir));
 }
 
-fn save_sync_stamp(
+fn save_sync_stamp_if_consistent(
     user_data_dir: &Path,
     places: &Places,
-    referenced_helpers: &[String],
+    watched: &BTreeSet<String>,
+    pre_source: &SourceFingerprint,
+    observed_target: &TargetFingerprint,
     probe: Probe,
 ) {
-    let Some(fingerprint) = capture_fingerprint(user_data_dir, places, referenced_helpers) else {
+    let referenced_paths: Vec<String> = pre_source
+        .referenced_helpers
+        .iter()
+        .map(|entry| entry.path.clone())
+        .collect();
+    let post_source = capture_source_fingerprint(places, watched, &referenced_paths);
+    if post_source != *pre_source {
+        clear_sync_stamp(user_data_dir);
+        return;
+    }
+    let Some(post_target) = capture_target_fingerprint(user_data_dir, watched) else {
         clear_sync_stamp(user_data_dir);
         return;
     };
+    if post_target != *observed_target {
+        clear_sync_stamp(user_data_dir);
+        return;
+    }
     let stamp = SyncStamp {
         version: STAMP_VERSION,
         places_digest: places_digest(places),
-        fingerprint,
+        fingerprint: LaunchFingerprint::from_parts(post_source, post_target),
         probe,
     };
     let saved = serde_json::to_vec(&stamp)
@@ -796,10 +1052,32 @@ fn sync_hosts_if_stale(user_data_dir: &Path, places: &Places) -> (Probe, LaunchS
 }
 
 pub fn sync_hosts(user_data_dir: &Path, places: &Places) -> Probe {
-    let (hosts, unusable, referenced_helpers) = installed_hosts_with_refs(places);
-    let (probe, complete) = sync_manifests(user_data_dir, hosts, unusable, &BTreeSet::new());
-    if complete && probe.missing == 0 {
-        save_sync_stamp(user_data_dir, places, &referenced_helpers, probe);
+    let watched = watched_host_names(places);
+    let discovered = discover_hosts(places, &watched);
+    #[cfg(test)]
+    run_sync_hook(&AFTER_DISCOVERY_HOOK);
+    let (probe, complete, observed_target) = sync_manifests(
+        user_data_dir,
+        discovered.hosts,
+        discovered.unusable,
+        &discovered.unreadable,
+        Some(&watched),
+    );
+    #[cfg(test)]
+    run_sync_hook(&BEFORE_STAMP_SAVE_HOOK);
+    let can_stamp = complete
+        && probe.missing == 0
+        && discovered.unreadable.is_empty()
+        && !discovered.source_drifted;
+    if can_stamp && let Some(observed_target) = observed_target {
+        save_sync_stamp_if_consistent(
+            user_data_dir,
+            places,
+            &watched,
+            &discovered.pre_source,
+            &observed_target,
+            probe,
+        );
     } else {
         clear_sync_stamp(user_data_dir);
     }
@@ -811,11 +1089,12 @@ fn sync_manifests(
     hosts: BTreeMap<String, Vec<u8>>,
     unusable: usize,
     unreadable: &BTreeSet<String>,
-) -> (Probe, bool) {
-    let dir = hosts_dir(user_data_dir);
+    watched: Option<&BTreeSet<String>>,
+) -> (Probe, bool, Option<TargetFingerprint>) {
+    let target_dir = hosts_dir(user_data_dir);
     #[cfg(target_os = "linux")]
     let dir_fd = {
-        match open_private_folder(&dir) {
+        match open_private_folder(&target_dir) {
             Ok(dir_fd) => dir_fd,
             Err(error) => {
                 log::warn!("Couldn't open Ardia's native messaging directory: {error}");
@@ -827,6 +1106,7 @@ fn sync_manifests(
                         ..Probe::default()
                     },
                     false,
+                    None,
                 );
             }
         }
@@ -837,8 +1117,10 @@ fn sync_manifests(
         PathBuf::from(format!("/proc/self/fd/{}", dir_fd.as_raw_fd()))
     };
     #[cfg(not(target_os = "linux"))]
+    let dir = target_dir.clone();
+    #[cfg(not(target_os = "linux"))]
     if !private_folder(&dir) {
-        return (probe(&dir, &hosts, unusable), false);
+        return (probe(&dir, &hosts, unusable), false, None);
     }
     let managed = read_managed(&dir);
     let digests = read_digests(&dir);
@@ -924,7 +1206,85 @@ fn sync_manifests(
             complete = false;
         }
     }
-    (probe(&dir, &hosts, unusable), complete)
+    #[cfg(test)]
+    run_sync_hook(&BEFORE_OBSERVE_TARGET_HOOK);
+    match watched {
+        Some(watched) => {
+            let (probe, target) = observe_target(&target_dir, watched, &hosts, unusable);
+            (probe, complete, target)
+        }
+        None => (probe(&dir, &hosts, unusable), complete, None),
+    }
+}
+
+fn stat_manifest_entry(path: &Path) -> (Option<FileStamp>, bool) {
+    let Ok(meta) = std::fs::symlink_metadata(path) else {
+        return (None, false);
+    };
+    let stamp = file_stamp(&meta);
+    let present = if meta.file_type().is_symlink() {
+        path.exists()
+    } else {
+        true
+    };
+    (Some(stamp), present)
+}
+
+fn observe_target(
+    dir: &Path,
+    watched: &BTreeSet<String>,
+    hosts: &BTreeMap<String, Vec<u8>>,
+    unusable: usize,
+) -> (Probe, Option<TargetFingerprint>) {
+    let hosts_dir = private_hosts_dir_stamp(dir);
+    let (managed, managed_list) = read_managed_with_stamp(dir);
+    let managed_digests = stat_entry(&dir.join(MANAGED_DIGESTS));
+    let mut target_manifests = BTreeMap::new();
+    let mut observed_present = BTreeMap::new();
+    for name in watched {
+        let (stat, present) = stat_manifest_entry(&manifest_path(dir, name));
+        target_manifests.insert(name.clone(), stat);
+        observed_present.insert(name.as_str(), present);
+    }
+    let mut probe = Probe {
+        found: hosts.len(),
+        unusable,
+        ..Probe::default()
+    };
+    let mut all_required_recorded = true;
+    for name in hosts.keys() {
+        let present = match observed_present.get(name.as_str()) {
+            Some(&present) => present,
+            None => {
+                all_required_recorded = false;
+                manifest_path(dir, name).exists()
+            }
+        };
+        if present && managed.contains(name) {
+            probe.registered += 1;
+        } else if present {
+            probe.kept_theirs += 1;
+        } else {
+            probe.missing += 1;
+        }
+    }
+    let target = if let Some(hosts_dir) = hosts_dir
+        && all_required_recorded
+        && probe.missing == 0
+        && hosts
+            .keys()
+            .all(|name| target_manifests.get(name).is_some_and(Option::is_some))
+    {
+        Some(TargetFingerprint {
+            hosts_dir,
+            managed_list,
+            managed_digests,
+            target_manifests,
+        })
+    } else {
+        None
+    };
+    (probe, target)
 }
 
 fn probe(dir: &Path, hosts: &BTreeMap<String, Vec<u8>>, unusable: usize) -> Probe {
@@ -1040,7 +1400,7 @@ fn sync_linux_hosts(user_data_dir: &Path, config_root: Option<&Path>) -> Probe {
             return Probe::default();
         }
     }
-    sync_manifests(user_data_dir, hosts, unusable, &unreadable).0
+    sync_manifests(user_data_dir, hosts, unusable, &unreadable, None).0
 }
 
 #[cfg(target_os = "linux")]
