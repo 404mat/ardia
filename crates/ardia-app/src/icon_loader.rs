@@ -69,7 +69,7 @@ impl AppCoordinator {
             .filter(|icon| !icon.is_empty())?;
         match ardia_ui::primitives::favicon::favicon_of("", None, Some(custom), "") {
             ardia_ui::primitives::favicon::Favicon::Symbol(_)
-            | ardia_ui::primitives::favicon::Favicon::Emoji(_) => Some(None),
+            | ardia_ui::primitives::favicon::Favicon::Emoji(_) => Some(Some(IconTheme::Default)),
             ardia_ui::primitives::favicon::Favicon::Image(_) => {
                 Some(Some(self.data_icon_theme(custom)))
             }
@@ -414,7 +414,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             app.icon_theme_for(tab.clone()),
-            None,
+            Some(IconTheme::Default),
             "a custom emoji icon does not borrow the page icon's ring"
         );
         let custom_flat = data_url(&png(16, 16, |_, _| [220, 20, 20, 255]));

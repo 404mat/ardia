@@ -1192,8 +1192,130 @@ fn pin_as_top_app(h: &Harness, tab: &TabId) {
     h.pump();
 }
 
+fn serve_page_icon(h: &Harness, page: &'static str, icon: &[u8]) {
+    let encoded = base64::engine::general_purpose::STANDARD.encode(icon);
+    h.engine
+        .set_service_handler("ac_favicons_get", move |_, args: &Value| {
+            let pages = args["pages"].as_array().cloned().unwrap_or_default();
+            let found: serde_json::Map<String, Value> = pages
+                .iter()
+                .filter_map(Value::as_str)
+                .filter(|asked| *asked == page)
+                .map(|asked| (asked.to_owned(), json!({ "png": encoded })))
+                .collect();
+            Ok(json!({ "pages": found }))
+        });
+}
+
+fn colourful_png() -> Vec<u8> {
+    png(32, 32, |x, _| {
+        if x < 16 {
+            [255, 0, 0, 255]
+        } else {
+            [0, 0, 255, 255]
+        }
+    })
+}
+
+fn load_page_icon(h: &Harness, tab: &TabId) {
+    let listed = h.state().tab(tab.as_str()).unwrap().clone();
+    h.app.page_favicon(&listed.profile_id, &listed.url);
+    h.pump();
+    assert!(
+        h.app
+            .page_favicon(&listed.profile_id, &listed.url)
+            .is_some(),
+        "the history icon arrived"
+    );
+}
+
+#[test]
+fn a_failed_icon_download_takes_the_history_icon_theme_once_it_arrives() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let h = Harness::new();
+    let window = h.window();
+    let page = "https://broken-icon.example/";
+    let tab = h.open(&window, page);
+    h.engine.emit(EngineEvent::FaviconChanged {
+        tab: h.live(&tab),
+        url: Some("https://broken-icon.example/missing.png".into()),
+    });
+    h.pump();
+    assert_eq!(
+        h.app.icon_theme_for(tab.clone()),
+        Some(IconTheme::Default),
+        "a failed download with no history icon draws the flat ring"
+    );
+    serve_page_icon(&h, page, &colourful_png());
+    load_page_icon(&h, &tab);
+    assert!(
+        matches!(h.app.icon_theme_for(tab), Some(IconTheme::Blur { .. })),
+        "the ring follows the history icon the tile now draws"
+    );
+}
+
+#[test]
+fn an_invalid_data_favicon_takes_the_history_icon_theme() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let h = Harness::new();
+    let window = h.window();
+    let page = "https://bad-data.example/";
+    let tab = h.open(&window, page);
+    h.engine.emit(EngineEvent::FaviconChanged {
+        tab: h.live(&tab),
+        url: Some("data:image/png;base64,not-valid-base64!!!".into()),
+    });
+    h.pump();
+    assert_eq!(
+        h.state().tab(tab.as_str()).unwrap().live.icon_theme,
+        None,
+        "an unreadable data favicon caches no theme"
+    );
+    assert_eq!(h.app.icon_theme_for(tab.clone()), None);
+    serve_page_icon(&h, page, &colourful_png());
+    load_page_icon(&h, &tab);
+    assert!(
+        matches!(h.app.icon_theme_for(tab), Some(IconTheme::Blur { .. })),
+        "the tile draws the history icon, so the ring takes its theme"
+    );
+}
+
+#[test]
+fn a_custom_emoji_on_a_live_tab_drops_the_favicon_ring() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let h = Harness::new();
+    let window = h.window();
+    let tab = h.open(&window, "https://emoji.example/");
+    h.engine.emit(EngineEvent::FaviconChanged {
+        tab: h.live(&tab),
+        url: Some(data_url(&colourful_png())),
+    });
+    h.pump();
+    assert!(matches!(
+        h.state().tab(tab.as_str()).unwrap().live.icon_theme,
+        Some(IconTheme::Blur { .. })
+    ));
+    h.app
+        .dispatch_action(Action::SetTabIcon {
+            tab: tab.clone(),
+            icon: Some("🚀".into()),
+        })
+        .unwrap();
+    h.pump();
+    assert!(matches!(
+        h.state().tab(tab.as_str()).unwrap().live.icon_theme,
+        Some(IconTheme::Blur { .. })
+    ));
+    assert_eq!(
+        h.app.icon_theme_for(tab),
+        Some(IconTheme::Default),
+        "the emoji tile never borrows the hidden favicon's coloured ring"
+    );
+}
+
 #[test]
 fn a_closed_top_app_keeps_its_icon_theme_before_its_page_loads_again() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let window = h.window();
     let remote = "https://mail.example/favicon.png";
@@ -1251,6 +1373,7 @@ fn a_closed_top_app_keeps_its_icon_theme_before_its_page_loads_again() {
 
 #[test]
 fn an_unloaded_top_app_takes_the_theme_of_its_page_icon() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let window = h.window();
     let page = "https://calendar.example/";
@@ -1261,18 +1384,7 @@ fn an_unloaded_top_app_takes_the_theme_of_its_page_icon() {
             [0, 0, 255, 255]
         }
     });
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&colourful);
-    h.engine
-        .set_service_handler("ac_favicons_get", move |_, args: &Value| {
-            let pages = args["pages"].as_array().cloned().unwrap_or_default();
-            let found: serde_json::Map<String, Value> = pages
-                .iter()
-                .filter_map(Value::as_str)
-                .filter(|asked| *asked == page)
-                .map(|asked| (asked.to_owned(), json!({ "png": encoded })))
-                .collect();
-            Ok(json!({ "pages": found }))
-        });
+    serve_page_icon(&h, page, &colourful);
     let calendar = h.open(&window, page);
     h.open(&window, "https://other.example/");
     pin_as_top_app(&h, &calendar);
@@ -1297,6 +1409,7 @@ fn an_unloaded_top_app_takes_the_theme_of_its_page_icon() {
 
 #[test]
 fn a_page_on_another_site_drops_the_old_icon_theme() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
     let h = Harness::new();
     let window = h.window();
     let tab = h.open(&window, "https://first.example/");

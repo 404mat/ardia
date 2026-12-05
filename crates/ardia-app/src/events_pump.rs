@@ -2641,8 +2641,10 @@ impl AppCoordinator {
             .icon_urls
             .insert(state_tab.clone(), url.clone());
         if url.starts_with("data:") {
-            let theme = self.data_icon_theme(&url);
-            self.set_icon_theme(&state_tab, Some(theme));
+            let theme = favicons::data_url_bytes(&url)
+                .is_some()
+                .then(|| self.data_icon_theme(&url));
+            self.set_icon_theme(&state_tab, theme);
             return;
         }
         if !favicons::is_remote(&url) {
