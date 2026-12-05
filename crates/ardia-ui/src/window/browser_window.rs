@@ -2531,6 +2531,23 @@ impl BrowserWindowView {
             cx.notify();
             return;
         }
+        let key = self.window_id.as_str();
+        if crate::sidebar::search_tabs::is_open(key) {
+            crate::sidebar::search_tabs::close(key);
+            window.focus(&self.focus, cx);
+            cx.notify();
+            return;
+        }
+        if crate::sidebar::icon_picker::is_open(key) {
+            crate::sidebar::icon_picker::close(key);
+            cx.notify();
+            return;
+        }
+        if crate::sidebar::tab_switcher::is_open(key) {
+            crate::sidebar::tab_switcher::cancel(key);
+            cx.notify();
+            return;
+        }
         if (!self.panel.is_open() || self.panel.is_hero())
             && let Some(plugins) = self.host.plugins()
             && plugins.popover(&self.window_id).is_some()

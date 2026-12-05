@@ -860,4 +860,74 @@ mod tests {
             "the find bar at the page's top right leaves no hole: {holes:?}"
         );
     }
+
+    #[gpui::test]
+    fn search_tabs_the_icon_picker_and_the_switcher_close_like_any_other_overlay(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::msg::Msg;
+        let browser = slotted_browser(cx);
+        let tab = browser.active();
+        browser.new_tab(cx, "https://second.example/");
+        let key = browser.window.as_str().to_owned();
+        let send = |cx: &mut gpui::TestAppContext, msg: Msg| {
+            browser
+                .handle
+                .update(cx, |view, window, cx| view.handle(msg, window, cx))
+                .expect("the window is open");
+            browser.redraw(cx);
+            cx.run_until_parked();
+        };
+
+        send(cx, Msg::command("searchTabs"));
+        assert!(crate::sidebar::search_tabs::is_open(&key));
+        browser.host.press_page(&browser.window);
+        cx.run_until_parked();
+        assert!(
+            !crate::sidebar::search_tabs::is_open(&key),
+            "a press in the page closes Search Tabs"
+        );
+
+        send(cx, Msg::command("searchTabs"));
+        assert!(crate::sidebar::search_tabs::is_open(&key));
+        send(cx, Msg::CloseOverlays);
+        assert!(!crate::sidebar::search_tabs::is_open(&key));
+
+        browser
+            .handle
+            .update(cx, |view, window, cx| {
+                crate::sidebar::icon_picker::open(
+                    view,
+                    crate::sidebar::icon_picker::Target::Tab(tab.clone()),
+                    window,
+                    cx,
+                )
+            })
+            .expect("the window is open");
+        browser.redraw(cx);
+        cx.run_until_parked();
+        assert!(crate::sidebar::icon_picker::is_open(&key));
+        browser.host.press_page(&browser.window);
+        cx.run_until_parked();
+        assert!(
+            !crate::sidebar::icon_picker::is_open(&key),
+            "a press in the page closes the icon picker"
+        );
+
+        let switcher_keys = {
+            let state = browser.state();
+            let map = state.shortcut_map(ardia_state::shortcuts::Platform::current());
+            crate::keybindings::keystroke(map.primary("tabSwitcher:forward").expect("bound"))
+                .expect("typeable")
+        };
+        cx.simulate_keystrokes(browser.handle.into(), &switcher_keys);
+        browser.redraw(cx);
+        cx.run_until_parked();
+        assert!(crate::sidebar::tab_switcher::is_open(&key));
+        send(cx, Msg::CloseOverlays);
+        assert!(
+            !crate::sidebar::tab_switcher::is_open(&key),
+            "closing overlays cancels the tab switcher"
+        );
+    }
 }
