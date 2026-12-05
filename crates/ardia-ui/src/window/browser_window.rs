@@ -3397,39 +3397,49 @@ impl BrowserWindowView {
         }
     }
 
-    fn inset(&self, window: &Window) -> f32 {
+    fn inset(&self, window: &Window, menu_bar_shown: bool) -> f32 {
         let full_screen = self.window_full_screen(window);
         self.state.page_frame_inset_under_menu_bar(
             self.window_id.as_str(),
             full_screen,
-            self.menu_bar_shown(window),
+            menu_bar_shown,
         )
     }
 
-    fn menu_bar_shown(&self, window: &Window) -> bool {
+    fn menu_bar_shown(&self, window: &Window, page_full: bool) -> bool {
         window.is_fullscreen()
-            && self.full_screen_page().is_none()
+            && !page_full
+            && self.state.settings.page_frame_zero_in_full_screen
             && self.host.menu_bar_shown_over(window)
     }
 
-    fn remove_in_full_screen(&self, window: &Window) -> (bool, bool) {
+    fn remove_in_full_screen(
+        &self,
+        window: &Window,
+        page_full: bool,
+        menu_bar_shown: bool,
+    ) -> (bool, bool) {
         let id = self.window_id.as_str();
         if !window.is_fullscreen()
             || !self.state.settings.page_frame_zero_in_full_screen
-            || self.full_screen_page().is_some()
+            || page_full
             || self.state.page_frame_inset_in(id, false) <= 0.0
             || self.state.page_frame_inset_in(id, true) > 0.0
         {
             return (false, false);
         }
-        let menu_bar_shown = self.host.menu_bar_shown_over(window);
         let inset = self
             .state
             .page_frame_inset_under_menu_bar(id, true, menu_bar_shown);
         (inset <= 0.0, inset > 0.0)
     }
 
-    fn compute_layout(&mut self, window: &Window, now: Instant) -> ChromeLayout {
+    fn compute_layout(
+        &mut self,
+        window: &Window,
+        now: Instant,
+        menu_bar_shown: bool,
+    ) -> ChromeLayout {
         let (width, height) = crate::scale::logical_size(window.viewport_size());
         let id = self.window_id.as_str();
         let layout = self.state.effective_layout(id);
@@ -3441,7 +3451,7 @@ impl BrowserWindowView {
             width,
             height,
             layout,
-            inset: self.inset(window),
+            inset: self.inset(window, menu_bar_shown),
             sidebar_width,
             trailing: self.state.sidebar_side(id) == SidebarSide::Right,
             dock: self.dock.value(now),
@@ -4161,8 +4171,10 @@ impl BrowserWindowView {
         self.sync_page_full_screen(window, cx);
         let window_full = self.window_full_screen(window);
         let page_full = self.full_screen_page().is_some();
-        let mut layout = self.compute_layout(window, now);
-        let (removed, kept_by_menu_bar) = self.remove_in_full_screen(window);
+        let menu_bar_shown = self.menu_bar_shown(window, page_full);
+        let mut layout = self.compute_layout(window, now, menu_bar_shown);
+        let (removed, kept_by_menu_bar) =
+            self.remove_in_full_screen(window, page_full, menu_bar_shown);
         if kept_by_menu_bar && self.frame_removed_in_full_screen {
             ardia_telemetry::counts::count("full_screen_menu_bar_frames_kept");
         }
