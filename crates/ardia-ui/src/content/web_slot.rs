@@ -98,6 +98,24 @@ pub fn page_cover() -> impl IntoElement {
     page_hole(0.0)
 }
 
+fn push_hole(measured: &Shared, hole: PageHole) {
+    let mut measured = measured.borrow_mut();
+    let below = measured.frames.len();
+    measured.holes.push((below, hole));
+}
+
+fn record_hole(window_id: gpui::WindowId, measured: &Shared, hole: PageHole) {
+    push_hole(measured, hole);
+    crate::window::panes::note_hole_drawn();
+    crate::window::parts::on_reuse(|| {
+        Rc::new(move |_: &mut gpui::Window, _: &mut gpui::App| {
+            if let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned()) {
+                push_hole(&measured, hole);
+            }
+        })
+    });
+}
+
 pub fn page_hole(radius: f32) -> impl IntoElement {
     canvas(
         move |bounds, window, _| {
@@ -113,15 +131,11 @@ pub fn page_hole(radius: f32) -> impl IntoElement {
             let bounds = drawn.bounds.intersect(&drawn.content_mask.bounds);
             let scale = window.scale_factor();
             if let Some(frame) = covering_frame(bounds, scale) {
-                let mut measured = measured.borrow_mut();
-                let below = measured.frames.len();
-                measured.holes.push((
-                    below,
-                    PageHole::new(
-                        frame,
-                        hole_radius(radius, crate::scale::current(), window.paint_scale(), scale),
-                    ),
-                ));
+                let hole = PageHole::new(
+                    frame,
+                    hole_radius(radius, crate::scale::current(), window.paint_scale(), scale),
+                );
+                record_hole(window_id, &measured, hole);
             }
         },
         |_, (), _, _| {},
@@ -844,6 +858,38 @@ mod tests {
             tab,
             "a press with nothing open changes nothing"
         );
+    }
+
+    #[gpui::test]
+    fn a_hole_drawn_in_a_cached_part_is_measured_again_when_the_part_is_reused(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let visual = cx.add_empty_window();
+        visual.update(|window, cx| {
+            let window_id = window.window_handle().window_id();
+            let measured: Shared = Rc::new(RefCell::new(Measured::default()));
+            OPEN_SLOTS.with_borrow_mut(|open| open.insert(window_id, Rc::clone(&measured)));
+            let hole = PageHole::new(Rect::new(10.0, 20.0, 30.0, 40.0), 4.0);
+            let hooks = crate::window::parts::collecting_reuse_hooks(|| {
+                record_hole(window_id, &measured, hole)
+            });
+            assert_eq!(measured.borrow().holes, vec![(0, hole)]);
+            assert_eq!(
+                hooks.len(),
+                1,
+                "the hole leaves a hook for when its part is reused"
+            );
+            measured.borrow_mut().holes.clear();
+            for hook in &hooks {
+                hook(window, cx);
+            }
+            assert_eq!(
+                measured.borrow().holes,
+                vec![(0, hole)],
+                "reusing the cached part measures its hole again"
+            );
+            OPEN_SLOTS.with_borrow_mut(|open| open.remove(&window_id));
+        });
     }
 
     #[gpui::test]

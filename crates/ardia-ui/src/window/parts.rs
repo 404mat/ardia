@@ -152,6 +152,15 @@ pub fn drawing_part() -> Option<EntityId> {
     DRAWING_PART.with(Cell::get)
 }
 
+#[cfg(test)]
+pub(crate) fn collecting_reuse_hooks(collect: impl FnOnce()) -> Vec<ReuseHook> {
+    let mark = HOOKS.with(|hooks| hooks.borrow().len());
+    COLLECTING.with(|depth| depth.set(depth.get() + 1));
+    collect();
+    COLLECTING.with(|depth| depth.set(depth.get() - 1));
+    HOOKS.with(|hooks| hooks.borrow_mut().drain(mark..).collect())
+}
+
 pub fn on_reuse(hook: impl FnOnce() -> ReuseHook) {
     if COLLECTING.with(Cell::get) > 0 {
         let hook = hook();
