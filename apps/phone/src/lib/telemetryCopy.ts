@@ -185,7 +185,7 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["searches_forgotten"],
       },
       {
-        text: "In the same daily counts: how often Ardia read your history again to rebuild search suggestions, after you deleted or cleared history or a visit arrived out of order. A count only, never what you visited",
+        text: "In the same daily counts: how often Ardia read your history again to rebuild search suggestions, after a history change it couldn’t apply in place, such as deleting or clearing history, a visit arriving out of order, or a page title arriving late for an older visit. A count only, never what you visited",
         fields: ["history_rereads"],
       },
       {
