@@ -1561,7 +1561,9 @@
     const pageIsWeb = apply(test, /^https?:$/, [location.protocol]);
     const hostnameOf = getter(URL.prototype, "hostname");
     const urlHref = getter(URL.prototype, "href");
-    const querySelector = Document.prototype.querySelector;
+    const querySelectorAll = Document.prototype.querySelectorAll;
+    const nodeListLength = typeof NodeList === "function" ? getter(NodeList.prototype, "length") : (list) => list.length;
+    const nodeListItem = typeof NodeList === "function" ? NodeList.prototype.item : function (i) { return this[i] ?? null; };
     const selectionOf = Document.prototype.getSelection;
     const collapsed = getter(Selection.prototype, "isCollapsed");
     const now = () => apply(dateNow, Date, []);
@@ -1620,11 +1622,20 @@
     const plainPress = (e) => !altKey(e) && !shiftKey(e) && !metaKey(e) && !ctrlKey(e);
     const siteKey = (e) => (peekOtherSites && isTop && pageIsWeb && plainPress(e) ? "site" : null);
     const withoutWww = (host) => (apply(test, /^www\./i, [host]) ? apply(sliceText, host, [4]) : host);
+    const plainAttribute = (el, name) => apply(getAttributeNS, el, [null, name]);
+    const baseTarget = () => {
+      const bases = apply(querySelectorAll, document, ["base"]);
+      const count = nodeListLength(bases);
+      for (let i = 0; i < count; i++) {
+        const base = apply(nodeListItem, bases, [i]);
+        const target = namespace(base) === XHTML ? plainAttribute(base, "target") : null;
+        if (target !== null) return target;
+      }
+      return "";
+    };
     const targetOf = (link) => {
-      const own = apply(getAttribute, link, ["target"]);
-      if (own !== null) return own;
-      const base = apply(querySelector, document, ["base[target]"]);
-      return base ? apply(getAttribute, base, ["target"]) || "" : "";
+      const own = plainAttribute(link, "target");
+      return own !== null ? own : baseTarget();
     };
     const replacesPage = (link) => apply(test, /^(_self|_top|_parent)?$/i, [targetOf(link)]);
     const otherSite = (url) => withoutWww(hostnameOf(new URLCtor(url))) !== withoutWww(pageHost);
@@ -1736,6 +1747,23 @@
         return false;
       }
     };
+    const matches = (pattern, text) => apply(regExpExec, pattern, [text]) !== null;
+    const appLink = (url) => !!url && matches(/^[a-z][a-z0-9+.-]*:/i, url) && !matches(/^(https?|javascript|about|data|blob|file|filesystem):/i, url);
+    const effectiveTarget = (link) => plainAttribute(link, "target") || baseTarget();
+    const keepsOpener = (link) => matches(/(^|[\t\n\f\r ])opener([\t\n\f\r ]|$)/i, plainAttribute(link, "rel") || "");
+    const opensBlankWithoutOpener = (link) => namespace(link) === XHTML && matches(/^_blank$/i, effectiveTarget(link)) && !keepsOpener(link);
+    const noteAppLinkTab = (e, hit) => {
+      if (!hit || inEditable(hit.path)) return;
+      const link = hit.link;
+      apply(scheduleTimeout, window, [
+        guard(() => {
+          const url = linkUrl(link);
+          if (defaultPrevented(e) || !appLink(url) || plainAttribute(link, "download") !== null || !opensBlankWithoutOpener(link)) return;
+          send("appLinkTab", { url });
+        }),
+        0,
+      ]);
+    };
     const noteNewTabLink = (e, link, click) => {
       if (replacesPage(link)) return;
       const cancelled = defaultPrevented(e);
@@ -1750,6 +1778,7 @@
         siteClick = null;
         if (!e.isTrusted || button(e) !== 0 || altKey(e) || shiftKey(e) || metaKey(e) || ctrlKey(e)) return;
         const hit = linkAt(e);
+        noteAppLinkTab(e, hit);
         if (!peekable(hit)) return;
         const path = apply(composedPath, e, []);
         const forSite = !!site && timeStamp(e) === site.stamp && apply(includes, path, [site.link]);
