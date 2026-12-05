@@ -5414,7 +5414,7 @@ impl UiHost for AppCoordinator {
     fn app_active(&self) -> bool {
         #[cfg(target_os = "macos")]
         {
-            crate::meadow::mac::app_active()
+            crate::main_thread::mac::app_active()
         }
         #[cfg(not(target_os = "macos"))]
         {

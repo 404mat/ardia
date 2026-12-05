@@ -124,6 +124,7 @@ mod tests {
         assert_eq!(selection_label("  hello\n  world "), "hello world");
         let long = "the quick brown fox jumps over the lazy dog and keeps running far away";
         let label = selection_label(long);
+        assert_eq!(label, "the quick brown fox jumps over the lazy dog and…");
         assert!(label.ends_with('…'));
         assert!(label.chars().count() <= LABEL_LIMIT + 1);
         assert!(!label.trim_end_matches('…').ends_with(' '));

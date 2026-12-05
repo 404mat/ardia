@@ -127,12 +127,13 @@ mod mac {
 
     use block2::RcBlock;
     use objc2::rc::Retained;
-    use objc2::runtime::{AnyObject, Bool};
+    use objc2::runtime::AnyObject;
     use objc2::{class, msg_send};
     use objc2_foundation::{MainThreadMarker, NSString};
 
     use super::{Chord, wanted};
     use crate::coordinator::AppCoordinator;
+    use crate::main_thread::mac::app_active;
     use ardia_state::shortcuts::ShiftLayer;
 
     #[repr(C)]
@@ -335,17 +336,6 @@ mod mac {
             coordinator.open_little_ardia_from_shortcut();
         }
         0
-    }
-
-    pub fn app_active() -> bool {
-        unsafe {
-            let app: Option<Retained<AnyObject>> =
-                msg_send![class!(NSApplication), sharedApplication];
-            app.is_some_and(|app| {
-                let active: Bool = msg_send![&*app, isActive];
-                active.as_bool()
-            })
-        }
     }
 
     fn unregister(hot_key: &mut HotKey) {
@@ -570,7 +560,7 @@ pub fn live_shift_layer() -> ardia_state::shortcuts::ShiftLayer {
 
 #[cfg(target_os = "macos")]
 fn app_in_front() -> bool {
-    mac::app_active()
+    crate::main_thread::mac::app_active()
 }
 
 #[cfg(not(target_os = "macos"))]

@@ -1,26 +1,15 @@
 use std::path::PathBuf;
 
+use ardia_ui::pages::bookmarks::open::OpenMode;
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
+use crate::selection_search::selection_label;
+
 pub const TEST_KEY: &str = "contextMenu";
 pub const TEST_FILE: &str = "context-menu.json";
-const LABEL_LIMIT: usize = 50;
-const LABEL_SOFT_CUT: usize = 25;
 
 static TEST_DUMP: Mutex<Option<PathBuf>> = Mutex::new(None);
-static SEARCH_ENGINE: Mutex<(String, String)> = Mutex::new((String::new(), String::new()));
-
-pub fn set_search_engine(id: &str, name: &str) {
-    let mut held = SEARCH_ENGINE.lock();
-    if held.0 != id || held.1 != name {
-        *held = (id.to_owned(), name.to_owned());
-    }
-}
-
-pub fn search_engine() -> (String, String) {
-    SEARCH_ENGINE.lock().clone()
-}
 
 pub fn set_test_file(file: Option<PathBuf>) {
     *TEST_DUMP.lock() = file;
@@ -46,14 +35,6 @@ pub fn test_file_for(
 pub enum MediaKind {
     Video,
     Audio,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum LinkPlace {
-    Background,
-    Split,
-    Window,
-    Incognito,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -114,13 +95,13 @@ impl VideoFrameFailure {
 pub enum MenuCommand {
     Open {
         url: String,
-        place: LinkPlace,
+        place: OpenMode,
     },
     Share(Value),
     Search {
         text: String,
         engine: String,
-        background: bool,
+        mode: OpenMode,
     },
     Back,
     Forward,
@@ -230,22 +211,6 @@ pub fn opens_from_page(url: &str, page: Option<&str>) -> bool {
     }
 }
 
-pub fn selection_label(text: &str) -> String {
-    let line = collapsed(text);
-    let chars: Vec<char> = line.chars().collect();
-    if chars.len() <= LABEL_LIMIT {
-        return line;
-    }
-    let end = chars[..LABEL_LIMIT]
-        .iter()
-        .rposition(|c| *c == ' ')
-        .filter(|at| *at > LABEL_SOFT_CUT)
-        .unwrap_or(LABEL_LIMIT);
-    let mut label: String = chars[..end].iter().collect();
-    label.push('…');
-    label
-}
-
 impl Target {
     fn opener_page(&self) -> Option<String> {
         self.link_frame.clone().or_else(|| self.page.clone())
@@ -329,7 +294,7 @@ fn item(title: impl Into<String>, act: Act) -> Entry {
     }
 }
 
-fn open(title: &str, url: &Option<String>, place: LinkPlace, page: Option<&str>) -> Entry {
+fn open(title: &str, url: &Option<String>, place: OpenMode, page: Option<&str>) -> Entry {
     let url = url.clone().unwrap_or_default();
     Entry::Item {
         title: title.into(),
@@ -403,20 +368,15 @@ impl Builder<'_> {
         self.push(open(
             "Open Link in New Tab",
             link,
-            LinkPlace::Background,
+            OpenMode::Background,
             page,
         ));
-        self.push(open(
-            "Open Link in Split View",
-            link,
-            LinkPlace::Split,
-            page,
-        ));
+        self.push(open("Open Link in Split View", link, OpenMode::Split, page));
         self.push(Entry::Submenu {
             title: "Open Link in",
             children: vec![
-                open("New Window", link, LinkPlace::Window, page),
-                open("Incognito Window", link, LinkPlace::Incognito, page),
+                open("New Window", link, OpenMode::Window, page),
+                open("Incognito Window", link, OpenMode::Incognito, page),
             ],
         });
         self.separate();
@@ -433,7 +393,7 @@ impl Builder<'_> {
         self.push(open(
             "Open Image in New Tab",
             image,
-            LinkPlace::Background,
+            OpenMode::Background,
             page,
         ));
         let save = self.take("DownloadImage", Some("Save Image As…"));
@@ -466,7 +426,7 @@ impl Builder<'_> {
         self.push(open(
             &format!("Open {noun} in New Tab"),
             media,
-            LinkPlace::Background,
+            OpenMode::Background,
             page,
         ));
         if video {
@@ -784,60 +744,17 @@ pub fn pick_label(pick: &str) -> Option<&str> {
 
 impl crate::coordinator::AppCoordinator {
     pub(crate) fn on_webkit_menu(&self, listed: &ardia_state::tabs::Tab, command: MenuCommand) {
-        use ardia_state::actions::{Action, NewTab};
-        use ardia_state::windows::{ToastKind, WindowKind};
+        use ardia_state::actions::Action;
+        use ardia_state::windows::ToastKind;
         use ardia_ui::host::UiHost;
         if !matches!(command, MenuCommand::VideoFrameSaveFailed(_)) {
             ardia_telemetry::counts::count("webkit_context_menu_items_used");
         }
         let window = listed.window_id.clone();
         let tab = listed.id.clone();
-        let new_tab = |url: String| Action::NewTab {
-            window: window.clone(),
-            tab: NewTab {
-                url: Some(url),
-                profile: Some(listed.profile_id.clone()),
-                opener: Some(tab.clone()),
-                background: true,
-                ..NewTab::default()
-            },
-        };
-        let action = match command {
-            MenuCommand::Open { url, place } => match place {
-                LinkPlace::Background => new_tab(url),
-                LinkPlace::Split => {
-                    let shown = self
-                        .store()
-                        .snapshot()
-                        .active_tab(window.as_str())
-                        .is_some_and(|active| active.id == tab);
-                    if !shown {
-                        self.dispatch_quietly(Action::ActivateTab { tab: tab.clone() });
-                    }
-                    Action::OpenSplitPane {
-                        window: window.clone(),
-                        side: ardia_state::splits::SplitSide::Right,
-                        url: Some(url),
-                    }
-                }
-                LinkPlace::Window if !listed.is_incognito() => Action::OpenWindow {
-                    kind: WindowKind::Main,
-                    profile: Some(listed.profile_id.clone()),
-                    url: Some(url),
-                    frame: None,
-                },
-                LinkPlace::Window | LinkPlace::Incognito => Action::OpenWindow {
-                    kind: WindowKind::Incognito,
-                    profile: None,
-                    url: Some(url),
-                    frame: None,
-                },
-            },
-            MenuCommand::Search {
-                text,
-                engine,
-                background,
-            } => {
+        let (url, mode) = match command {
+            MenuCommand::Open { url, place } => (url, place),
+            MenuCommand::Search { text, engine, mode } => {
                 let state = self.store().snapshot();
                 let named = if engine.is_empty() {
                     Some(state.default_search_engine())
@@ -848,14 +765,7 @@ impl crate::coordinator::AppCoordinator {
                     log::debug!("a WebKit menu search named an engine that's gone");
                     return;
                 };
-                let url = named.search_url(&text);
-                match new_tab(url) {
-                    Action::NewTab { window, tab: made } => Action::NewTab {
-                        window,
-                        tab: NewTab { background, ..made },
-                    },
-                    other => other,
-                }
+                (named.search_url(&text), mode)
             }
             MenuCommand::Share(share) => {
                 self.share_from_tab_menu(&tab, &share);
@@ -900,8 +810,18 @@ impl crate::coordinator::AppCoordinator {
                 return;
             }
         };
-        if let Err(problem) = self.dispatch_action(action) {
-            log::debug!("a WebKit menu item didn't run: {problem}");
+        if mode == OpenMode::Split
+            && !self
+                .store()
+                .snapshot()
+                .active_tab(window.as_str())
+                .is_some_and(|active| active.id == tab)
+        {
+            self.dispatch_quietly(Action::ActivateTab { tab });
+        }
+        if let Some(me) = self.weak().upgrade() {
+            let host: std::sync::Arc<dyn UiHost> = me;
+            ardia_ui::pages::bookmarks::open::open_url(&host, &window, &url, mode);
         }
         self.mark_dirty();
     }
@@ -937,13 +857,15 @@ pub(crate) mod mac {
     use serde_json::{Value, json};
 
     use super::{
-        Act, Entry, MediaKind, MenuCommand, PageAction, Target, VideoFrameFailure, build,
+        Act, Entry, MediaKind, MenuCommand, OpenMode, PageAction, Target, VideoFrameFailure, build,
         finish_video_frame_capture, finish_video_frame_save, frame_file_name, media_script,
-        opens_from_page, pick_label, png_of_data_url, search_engine, test_file, titles,
+        opens_from_page, pick_label, png_of_data_url, test_file, titles,
     };
     use crate::webkit::answer::Answer;
 
     const NATIVE_PREFIX: &str = "WKMenuItemIdentifier";
+    const SHIFT_KEY: usize = 1 << 17;
+    const OPTION_KEY: usize = 1 << 19;
     const COMMAND_KEY: usize = 1 << 20;
 
     pub(crate) type Emit = Rc<dyn Fn(MenuCommand)>;
@@ -1042,17 +964,19 @@ pub(crate) mod mac {
         std::env::var("ARDIA_BACKGROUND").is_ok_and(|v| !v.is_empty() && v != "0")
     }
 
-    fn command_held() -> bool {
-        unsafe {
+    fn held_open_mode() -> OpenMode {
+        let flags: usize = unsafe {
             let app: Option<Retained<AnyObject>> =
                 msg_send![class!(NSApplication), sharedApplication];
             let event: Option<Retained<AnyObject>> =
                 app.and_then(|app| msg_send![&*app, currentEvent]);
-            event.is_some_and(|event| {
-                let flags: usize = msg_send![&*event, modifierFlags];
-                flags & COMMAND_KEY != 0
-            })
-        }
+            event.map_or(0, |event| msg_send![&*event, modifierFlags])
+        };
+        ardia_ui::site::selection_open_mode(
+            flags & COMMAND_KEY != 0,
+            flags & SHIFT_KEY != 0,
+            flags & OPTION_KEY != 0,
+        )
     }
 
     fn general_pasteboard() -> Option<Retained<AnyObject>> {
@@ -1283,7 +1207,7 @@ pub(crate) mod mac {
                 (ctx.emit)(MenuCommand::Search {
                     text: text.clone(),
                     engine: engine.clone(),
-                    background: command_held(),
+                    mode: held_open_mode(),
                 });
             }),
             Act::CopyAddress(url) => Box::new(move || {
@@ -1528,12 +1452,13 @@ pub(crate) mod mac {
     }
 
     fn target_of(web: &WKWebView, proposed: &NSMenu, element: &AnyObject) -> (Target, (f64, f64)) {
-        let (engine_id, engine_name) = search_engine();
+        let engine = crate::webkit::notifications::coordinator()
+            .map(|c| c.store().snapshot().default_search_engine());
         let hit = value(element, c"hitTestResult");
         let hit = hit.as_deref();
         let mut target = Target {
-            search_engine: engine_name,
-            search_engine_id: engine_id,
+            search_engine: engine.as_ref().map(|e| e.name.clone()).unwrap_or_default(),
+            search_engine_id: engine.map(|e| e.id).unwrap_or_default(),
             native: proposed
                 .itemArray()
                 .iter()
@@ -1703,7 +1628,7 @@ mod tests {
                 "Open Link in Split View",
                 Act::Command(MenuCommand::Open {
                     url: "https://example.com/next".into(),
-                    place: LinkPlace::Split
+                    place: OpenMode::Split
                 })
             )
         );
@@ -2104,17 +2029,6 @@ mod tests {
     }
 
     #[test]
-    fn long_selections_are_cut_at_a_word() {
-        assert_eq!(selection_label("short"), "short");
-        let long = "the quick brown fox jumps over the lazy dog and keeps running far away";
-        let label = selection_label(long);
-        assert_eq!(label, "the quick brown fox jumps over the lazy dog and…");
-        assert!(label.chars().count() <= LABEL_LIMIT + 1);
-        let word = "x".repeat(80);
-        assert_eq!(selection_label(&word).chars().count(), LABEL_LIMIT + 1);
-    }
-
-    #[test]
     fn a_field_whose_selection_the_page_cannot_read_keeps_cut_and_copy() {
         let target = Target {
             editable: true,
@@ -2218,63 +2132,77 @@ mod tests {
 
         let _scope = crate::control_scope::ControlScope::isolated();
         let _quiet = crate::telemetry::test_client::quiet_unless_counting();
-        let (app, window) = menu_app("bb8-split");
-        let left = app
-            .dispatch_action(Action::NewTab {
+        let search = MenuCommand::Search {
+            text: "rust".into(),
+            engine: String::new(),
+            mode: OpenMode::Split,
+        };
+        let link = MenuCommand::Open {
+            url: "https://linked.example/".into(),
+            place: OpenMode::Split,
+        };
+        for (label, command) in [("bb8-split", link), ("bb8-split-search", search)] {
+            let (app, window) = menu_app(label);
+            let opened = match &command {
+                MenuCommand::Search { text, .. } => app
+                    .store()
+                    .snapshot()
+                    .default_search_engine()
+                    .search_url(text),
+                MenuCommand::Open { url, .. } => url.clone(),
+                _ => unreachable!(),
+            };
+            let left = app
+                .dispatch_action(Action::NewTab {
+                    window: window.clone(),
+                    tab: NewTab {
+                        url: Some("https://left.example/".into()),
+                        ..NewTab::default()
+                    },
+                })
+                .expect("tab")
+                .tab
+                .expect("made");
+            app.dispatch_action(Action::ActivateTab { tab: left.clone() })
+                .expect("shown");
+            app.dispatch_action(Action::OpenSplitPane {
                 window: window.clone(),
-                tab: NewTab {
-                    url: Some("https://left.example/".into()),
-                    ..NewTab::default()
-                },
+                side: SplitSide::Right,
+                url: Some("https://right.example/".into()),
             })
-            .expect("tab")
-            .tab
-            .expect("made");
-        app.dispatch_action(Action::ActivateTab { tab: left.clone() })
-            .expect("shown");
-        app.dispatch_action(Action::OpenSplitPane {
-            window: window.clone(),
-            side: SplitSide::Right,
-            url: Some("https://right.example/".into()),
-        })
-        .expect("split");
-        let state = app.store().snapshot();
-        let right = state
-            .active_tab(window.as_str())
-            .expect("right pane")
-            .id
-            .clone();
-        assert_ne!(right, left, "the new right pane is the one shown");
+            .expect("split");
+            let state = app.store().snapshot();
+            let right = state
+                .active_tab(window.as_str())
+                .expect("right pane")
+                .id
+                .clone();
+            assert_ne!(right, left, "the new right pane is the one shown");
 
-        let listed = state.tab(left.as_str()).expect("left").as_ref().clone();
-        app.on_webkit_menu(
-            &listed,
-            MenuCommand::Open {
-                url: "https://linked.example/".into(),
-                place: LinkPlace::Split,
-            },
-        );
-        let state = app.store().snapshot();
-        let split = state.split_of(left.as_str()).expect("still split");
-        let order: Vec<String> = split
-            .tab_ids()
-            .iter()
-            .map(|id| {
-                state
-                    .tab(id.as_str())
-                    .map(|t| t.url.clone())
-                    .unwrap_or_default()
-            })
-            .collect();
-        assert_eq!(
-            order,
-            [
-                "https://left.example/",
-                "https://linked.example/",
-                "https://right.example/"
-            ],
-            "the link opens right beside the pane whose page was right-clicked"
-        );
+            let listed = state.tab(left.as_str()).expect("left").as_ref().clone();
+            app.on_webkit_menu(&listed, command);
+            let state = app.store().snapshot();
+            let split = state.split_of(left.as_str()).expect("still split");
+            let order: Vec<String> = split
+                .tab_ids()
+                .iter()
+                .map(|id| {
+                    state
+                        .tab(id.as_str())
+                        .map(|t| t.url.clone())
+                        .unwrap_or_default()
+                })
+                .collect();
+            assert_eq!(
+                order,
+                [
+                    "https://left.example/".to_owned(),
+                    opened,
+                    "https://right.example/".to_owned()
+                ],
+                "{label} opens right beside the pane whose page was right-clicked"
+            );
+        }
     }
 
     #[test]
@@ -2360,7 +2288,7 @@ mod tests {
             MenuCommand::Search {
                 text: "rust".into(),
                 engine: other.id.clone(),
-                background: false,
+                mode: OpenMode::Foreground,
             },
         );
         let state = app.store().snapshot();
@@ -2394,7 +2322,7 @@ mod tests {
             MenuCommand::Search {
                 text: "rust".into(),
                 engine: "removed-engine".into(),
-                background: false,
+                mode: OpenMode::Foreground,
             },
         );
         assert_eq!(
