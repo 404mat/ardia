@@ -18,7 +18,7 @@ export type IdleRowsDeps = {
   buildRows: () => TrayRow[];
 };
 
-const touchesSearches = (url: string | null) => url === null || searchQuery(url) !== null;
+const touchesSearches = (urls: readonly string[] | null) => urls === null || urls.some((url) => searchQuery(url) !== null);
 
 export function createIdleRowsCache(deps: IdleRowsDeps) {
   const madeByScope = new Map<string, IdleRows>();
@@ -28,8 +28,8 @@ export function createIdleRowsCache(deps: IdleRowsDeps) {
   const historySearchesRevision = (): number => {
     if (!followsSearches) {
       followsSearches = true;
-      deps.history().subscribe((url) => {
-        if (touchesSearches(url)) searchesRevision += 1;
+      deps.history().subscribe((urls) => {
+        if (touchesSearches(urls)) searchesRevision += 1;
       });
     }
     return searchesRevision;
@@ -63,8 +63,8 @@ export function createIdleRowsCache(deps: IdleRowsDeps) {
 
   const subscribe = (onChange: () => void): () => void => {
     historySearchesRevision();
-    const afterHistory = (url: string | null) => {
-      if (touchesSearches(url)) onChange();
+    const afterHistory = (urls: readonly string[] | null) => {
+      if (touchesSearches(urls)) onChange();
     };
     const stops = [
       deps.history().subscribe(afterHistory),
@@ -77,5 +77,5 @@ export function createIdleRowsCache(deps: IdleRowsDeps) {
     };
   };
 
-  return { rows, cachedRows, hasScope, isCurrent, preparedRows, preparedKey, subscribe };
+  return { rows, cachedRows, hasScope, isCurrent, preparedRows, preparedKey, subscribe, searchesRevision: historySearchesRevision };
 }

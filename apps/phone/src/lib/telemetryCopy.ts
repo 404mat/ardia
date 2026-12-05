@@ -185,6 +185,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["searches_forgotten"],
       },
       {
+        text: "In the same daily counts: how often Ardia read your history again to rebuild search suggestions, after a history change it couldn’t apply in place, such as deleting or clearing history, a visit arriving out of order, or a page title arriving late for an older visit. A count only, never what you visited",
+        fields: ["history_rereads"],
+      },
+      {
         text: "In the same daily counts, on Android with Material You: how often the tab switcher offered its Archive suggestion again when you came back from your Incognito tabs. Counts only",
         fields: ["archive_card_reoffers"],
       },
