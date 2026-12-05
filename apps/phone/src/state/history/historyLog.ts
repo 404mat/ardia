@@ -1,7 +1,6 @@
 import type { SqlDatabase } from "../../lib/sqlDatabase.ts";
 import { isSyncableUrl } from "../tabs/tabModels.ts";
 import {
-  countVisits,
   deleteVisitsBefore,
   deleteVisitsEverywhere,
   deleteVisitsFor,
@@ -16,10 +15,11 @@ import {
   type VisitTransition,
 } from "../store/browserDatabase.ts";
 import { summarizeVisits, SUMMARY_LIMIT, SUMMARY_SCAN, type HistoryRow } from "./historySummary.ts";
+import { historyWindow, type HistoryWindow } from "./historyWindow.ts";
 
 export type HistoryLog = {
   revision(): number;
-  subscribe(onChange: (url: string | null) => void): () => void;
+  subscribe(onChange: (urls: readonly string[] | null) => void): () => void;
   record(url: string, title: string, transition: VisitTransition, profileSyncId: string | null, at: number): Visit | null;
   amend(visit: Visit, patch: { url?: string; title?: string }): Visit;
   summary(limit?: number, scan?: number): HistoryRow[];
@@ -33,25 +33,44 @@ export type HistoryLog = {
 export type HistoryLogLimits = {
   summaryLimit?: number;
   summaryScan?: number;
+  onReread?: () => void;
+};
+
+const storedText = (text: string) => {
+  const end = text.indexOf("\0");
+  return end < 0 ? text : text.slice(0, end);
 };
 
 export function createHistoryLog(db: SqlDatabase, limits: HistoryLogLimits = {}): HistoryLog {
   const summaryLimit = limits.summaryLimit ?? SUMMARY_LIMIT;
   const summaryScan = limits.summaryScan ?? SUMMARY_SCAN;
   let nextId = maxVisitId(db);
-  let visitCount = countVisits(db);
-  let evictionFreeRecords = Math.max(0, Math.min(summaryLimit, summaryScan) - visitCount);
   let revision = 0;
+  let window: HistoryWindow | null = null;
+  let windowDropped = false;
   let cached: { revision: number; limit: number; scan: number; rows: HistoryRow[] } | null = null;
-  const listeners = new Set<(url: string | null) => void>();
-  const bump = (url: string | null) => {
+  const listeners = new Set<(urls: readonly string[] | null) => void>();
+  const bump = (urls: readonly string[] | null) => {
     revision += 1;
-    for (const listener of listeners) listener(url);
+    for (const listener of listeners) listener(urls);
   };
-  const resetAfterDelete = () => {
-    visitCount = countVisits(db);
-    evictionFreeRecords = Math.max(0, Math.min(summaryLimit, summaryScan) - visitCount);
-    bump(null);
+  const applied = (urls: readonly string[] | null) => {
+    if (!urls && window) {
+      window = null;
+      windowDropped = true;
+    }
+    bump(urls);
+  };
+  const resetAfterDelete = () => applied(null);
+  const readWindow = () => {
+    const read = historyWindow(newestVisits(db, summaryScan), summaryLimit, summaryScan);
+    if (windowDropped) {
+      windowDropped = false;
+      try {
+        limits.onReread?.();
+      } catch {}
+    }
+    return read;
   };
   return {
     revision: () => revision,
@@ -64,36 +83,26 @@ export function createHistoryLog(db: SqlDatabase, limits: HistoryLogLimits = {})
     record(url, title, transition, profileSyncId, at) {
       if (!isSyncableUrl(url)) return null;
       nextId += 1;
-      visitCount += 1;
-      const visit: Visit = { id: nextId, url, title, visitedAt: at, profileSyncId, transition };
+      const visit: Visit = { id: nextId, url: storedText(url), title: storedText(title), visitedAt: at, profileSyncId, transition };
       insertVisit(db, visit);
-      const safe = evictionFreeRecords > 0;
-      if (safe) evictionFreeRecords -= 1;
-      bump(safe ? url : null);
+      applied(window?.record(visit) ?? null);
       return visit;
     },
     amend(visit, patch) {
       const amended: Visit = {
         ...visit,
-        url: patch.url && isSyncableUrl(patch.url) ? patch.url : visit.url,
-        title: patch.title ? patch.title : visit.title,
+        url: patch.url && isSyncableUrl(patch.url) ? storedText(patch.url) : visit.url,
+        title: patch.title ? storedText(patch.title) : visit.title,
       };
+      if (amended.url === visit.url && amended.title === visit.title) return visit;
       updateVisit(db, amended);
-      if (amended.url !== visit.url) {
-        evictionFreeRecords = 0;
-        bump(null);
-      } else {
-        bump(amended.url);
-      }
+      applied(amended.url === visit.url ? (window?.retitle(amended) ?? null) : null);
       return amended;
     },
     summary(limit = summaryLimit, scan = summaryScan) {
       if (cached && cached.revision === revision && cached.limit === limit && cached.scan === scan) return cached.rows;
-      const rows = summarizeVisits(newestVisits(db, scan), limit);
+      const rows = limit === summaryLimit && scan === summaryScan ? (window ??= readWindow()).rows() : summarizeVisits(newestVisits(db, scan), limit);
       cached = { revision, limit, scan, rows };
-      if (limit === summaryLimit && scan === summaryScan) {
-        evictionFreeRecords = Math.max(0, Math.min(summaryLimit - rows.length, summaryScan - visitCount));
-      }
       return rows;
     },
     search(text, limit = 200) {

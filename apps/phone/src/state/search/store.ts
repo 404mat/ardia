@@ -159,7 +159,7 @@ function feedSourcesQuietly() {
   fedSources = key;
   const profile = selectedProfile();
   const local = history().summary();
-  setSources(buildSources(spaceTabs(currentTabs()), profile ? mergeSyncedHistory(local, profile.history) : local, profile ? syncedBookmarks(profile) : []));
+  setSources(buildSources(spaceTabs(currentTabs()), profile ? mergeSyncedHistory(local, profile.history) : local, profile ? syncedBookmarks(profile) : undefined));
 }
 
 export function feedSources() {
@@ -214,7 +214,7 @@ export const refreshSearchRows = () => useSearch.setState((state) => ({ rows: ro
 let searched: { revision: number; byQuery: Map<string, string[]> } | null = null;
 
 function searchedUrls(query: string): readonly string[] {
-  const revision = history().revision();
+  const revision = idleCache.searchesRevision();
   if (searched?.revision !== revision) searched = { revision, byQuery: searchesByQuery(history().summary()) };
   return searched.byQuery.get(query.trim().toLowerCase()) ?? [];
 }
