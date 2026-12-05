@@ -128,6 +128,13 @@ test("in a Flatpak zypak exposes the Widevine CDM folder of the Chromium profile
   assert.equal(widevine(["--data-dir", "ROOT/scratch"]), "widevine ROOT/scratch/Chromium/WidevineCdm");
   assert.equal(widevine([], { env: { ARDIA_DATA_DIR: "ROOT/env" } }), "widevine ROOT/env/Chromium/WidevineCdm");
   assert.equal(widevine(["--user-data-dir=ROOT/chosen"]), "widevine ROOT/chosen/WidevineCdm");
+  assert.equal(widevine(["-user-data-dir=ROOT/single"]), "widevine ROOT/single/WidevineCdm");
+  assert.equal(widevine([" --user-data-dir=ROOT/padded "]), "widevine ROOT/padded/WidevineCdm");
+  assert.equal(widevine(["--user-data-dir=ROOT/first", "--user-data-dir=ROOT/last"]), "widevine ROOT/last/WidevineCdm");
+  assert.equal(widevine(["--user-data-dir=ROOT/first", "--user-data-dir="]), "widevine ROOT/home/.config/ardia/WidevineCdm");
+  assert.equal(widevine(["--ardia-shell=webui"]), "widevine ROOT/home/.config/ardia/WidevineCdm");
+  assert.equal(widevine(["--ardia-shell=webui", "--ardia-shell"]), "widevine ROOT/data/ardia-gpui/Chromium/WidevineCdm");
+  assert.equal(widevine(["--headless"]), "widevine ROOT/home/.config/ardia/WidevineCdm");
   assert.equal(widevine([], { setup: earlierProfile() }), "widevine ROOT/home/.config/ardia/WidevineCdm");
   assert.equal(widevine([], { appLibrary: false }), "widevine ROOT/home/.config/ardia/WidevineCdm");
   assert.equal(widevine(["--", "--data-dir=ROOT/positional"]), "widevine ROOT/data/ardia-gpui/Chromium/WidevineCdm");

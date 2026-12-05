@@ -152,7 +152,9 @@ earlier_linux_profile() {
 }
 
 chromium_folder() {
-  local raw user_data="" data_dir="" wanted="" config_home=${XDG_CONFIG_HOME:-} data_home=${XDG_DATA_HOME:-}
+  local raw argument user_data="" chose_user_data="" shell="" hosts_app="" data_dir="" wanted=""
+  local config_home=${XDG_CONFIG_HOME:-} data_home=${XDG_DATA_HOME:-}
+  [[ -f "$here/libardia_app.so" ]] && hosts_app=1
   for raw in "$@"; do
     if [[ -n "$wanted" ]]; then
       wanted=""
@@ -162,15 +164,20 @@ chromium_folder() {
       fi
     fi
     [[ "$raw" == -- ]] && break
-    case "$raw" in
-      --user-data-dir=?*) user_data=${raw#--user-data-dir=} ;;
+    argument=$(ascii_trimmed "$raw")
+    gpui_skips_launch "$argument" && hosts_app=""
+    case "$argument" in
+      --user-data-dir=* | -user-data-dir=*) chose_user_data=1; user_data=${argument#*-user-data-dir=} ;;
+      --ardia-shell=* | -ardia-shell=*) shell=${argument#*-ardia-shell=} ;;
+      --ardia-shell | -ardia-shell) shell="" ;;
       --data-dir=?*) data_dir=${raw#--data-dir=} ;;
       --data-dir) wanted=1 ;;
     esac
   done
+  [[ "$shell" == webui ]] && hosts_app=""
   if [[ -n "$user_data" ]]; then
     printf '%s' "${user_data%/}"
-  elif [[ ! -f "$here/libardia_app.so" ]]; then
+  elif [[ -n "$chose_user_data" || -z "$hosts_app" ]]; then
     [[ "$config_home" == /* ]] || config_home="${HOME:-}/.config"
     printf '%s' "$config_home/ardia"
   else
