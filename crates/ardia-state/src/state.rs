@@ -221,7 +221,7 @@ impl BrowserState {
             let p = Profile::default_profile();
             profiles.insert(p.id.clone(), Arc::new(p));
         }
-        let profile_ok = |p: &ProfileId| profiles.contains_key(p) || p.is_incognito();
+        let profile_ok = |p: &ProfileId| profiles.contains_key(p);
         let mut tabs: TabMap = TabMap::new();
         for (id, mut tab) in data.tabs {
             if !data.windows.contains_key(&tab.window_id) || !profile_ok(&tab.profile_id) {
@@ -254,7 +254,9 @@ impl BrowserState {
             };
             w.active_tab_ids
                 .retain(|p, t| tab_ids.contains(t) && &tabs[&*t].profile_id == p);
-            if !tab_ids.iter().any(|t| tabs[t].profile_id == w.profile_id) {
+            if !profiles.contains_key(&w.profile_id)
+                || !tab_ids.iter().any(|t| tabs[t].profile_id == w.profile_id)
+            {
                 w.profile_id = tabs[first].profile_id.clone();
             }
             let profile = w.profile_id.clone();
@@ -292,7 +294,13 @@ impl BrowserState {
             let tab_ids: Vec<TabId> = g
                 .tab_ids
                 .iter()
-                .filter(|t| tabs.get(*t).is_some_and(|tab| tab.window_id == g.window_id))
+                .filter(|t| {
+                    tabs.get(*t).is_some_and(|tab| {
+                        tab.window_id == g.window_id
+                            && tab.profile_id == g.profile_id
+                            && tab.pin.is_none()
+                    })
+                })
                 .cloned()
                 .collect();
             discarded += g.tab_ids.len() - tab_ids.len();
@@ -403,6 +411,7 @@ impl BrowserState {
             persisted: Arc::new(persisted),
             ..BrowserState::default()
         };
+        let state = state.placed_at_load(now);
         let state = if state.settings.restore_session {
             state
         } else {
@@ -851,7 +860,16 @@ impl BrowserState {
                 }
             }
         }
-        ProfileId::new(&self.settings.default_profile_id)
+        let default = ProfileId::new(&self.settings.default_profile_id);
+        if self.profiles.contains_key(&default) {
+            return default;
+        }
+        self.profile_order
+            .iter()
+            .find(|p| self.profiles.contains_key(*p))
+            .or_else(|| self.profiles.keys().next())
+            .cloned()
+            .unwrap_or(default)
     }
 
     pub fn main_window_for(&self, profile: Option<&ProfileId>) -> Option<&WindowId> {

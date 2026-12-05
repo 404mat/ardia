@@ -280,10 +280,11 @@ pub fn session_from_doc(mut doc: Map<String, Value>, options: LoadOptions) -> (S
     let mut profiles = IndexMap::new();
     for (key, row) in profiles_raw {
         let valid = crate::ids::is_own_id(&key)
+            && !ProfileId::new(&key).is_incognito()
             && row
                 .get("id")
                 .and_then(Value::as_str)
-                .is_some_and(crate::ids::is_own_id)
+                .is_some_and(|id| id == key && crate::ids::is_own_id(id))
             && row.get("name").is_some_and(Value::is_string);
         let cleared = row.get("theme").is_some_and(Value::is_null);
         match serde_json::from_value::<Profile>(row)

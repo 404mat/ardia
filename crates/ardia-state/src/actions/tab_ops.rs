@@ -7,6 +7,9 @@ impl Tx<'_> {
         spec: NewTab,
     ) -> Result<TabId, ActionError> {
         let w = self.require_window(window)?;
+        if !w.kind.has_tabs() {
+            return Err(ActionError::Invalid("this window doesn't hold tabs"));
+        }
         if spec
             .require_profile
             .as_ref()
@@ -55,6 +58,9 @@ impl Tx<'_> {
         }
         if spec.pin.is_some() {
             tab.pin = spec.pin;
+        }
+        if profile.is_incognito() {
+            tab.pin = None;
         }
         if tab.pin.is_some() && tab.pinned_url.is_none() {
             tab.pinned_url = Some(tab.url.clone()).filter(|u| !u.is_empty());
@@ -302,6 +308,9 @@ impl Tx<'_> {
     ) -> Result<(), ActionError> {
         let tab = self.require_listed_tab(id)?;
         let target = self.require_window(window)?;
+        if !target.kind.has_tabs() {
+            return Err(ActionError::Invalid("this window doesn't hold tabs"));
+        }
         if target.kind == WindowKind::Incognito && !tab.profile_id.is_incognito()
             || (tab.profile_id.is_incognito() && target.id != tab.window_id)
         {
