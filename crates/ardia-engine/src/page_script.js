@@ -7,6 +7,10 @@
   const handlers = Object.create(null);
   const { stringify: toJSON, parse: fromJSON } = JSON;
   const apply = Reflect.apply;
+  const regExpExec = RegExp.prototype.exec;
+  const matchesPattern = function (text) {
+    return apply(regExpExec, this, [text]) !== null;
+  };
   const clock = window.performance;
   const eventTime = typeof Event === "function" &&
     Object.getOwnPropertyDescriptor(Event.prototype, "timeStamp")?.get;
@@ -1541,8 +1545,7 @@
     const hasAttribute = Element.prototype.hasAttribute;
     const getAttribute = Element.prototype.getAttribute;
     const getAttributeNS = Element.prototype.getAttributeNS;
-    const test = RegExp.prototype.test;
-    const regExpExec = RegExp.prototype.exec;
+    const test = matchesPattern;
     const includes = Array.prototype.includes;
     const sliceText = String.prototype.slice;
     const { hypot } = Math;
@@ -1557,6 +1560,7 @@
     const pageHost = location.hostname;
     const pageIsWeb = apply(test, /^https?:$/, [location.protocol]);
     const hostnameOf = getter(URL.prototype, "hostname");
+    const urlHref = getter(URL.prototype, "href");
     const querySelectorAll = Document.prototype.querySelectorAll;
     const nodeListLength = getter(NodeList.prototype, "length");
     const nodeListItem = NodeList.prototype.item;
@@ -1568,7 +1572,7 @@
       if (name !== "a" && name !== "area") return null;
       if (namespace(el) === SVG) {
         const raw = apply(getAttribute, el, ["href"]) ?? apply(getAttributeNS, el, ["http://www.w3.org/1999/xlink", "href"]);
-        return raw === null ? "" : new URLCtor(raw, baseURI(el)).href;
+        return raw === null ? "" : urlHref(new URLCtor(raw, baseURI(el)));
       }
       if (!apply(hasAttribute, el, ["href"])) return "";
       return name === "a" ? anchorHref(el) : areaHref(el);
@@ -1843,7 +1847,7 @@
       const openedByUser = (args) => {
         const raw = addressOf(args);
         if (!raw || !activated()) return;
-        const url = new URLCtor(raw, baseURI(document)).href;
+        const url = urlHref(new URLCtor(raw, baseURI(document)));
         if (apply(test, /^https?:/i, [url])) noteOpening(url);
       };
       const windowsSeen = new WeakSet();
@@ -1888,7 +1892,7 @@
     const requestAccess = NavigatorType && NavigatorType.prototype.requestMediaKeySystemAccess;
     if (typeof requestAccess === "function") {
       const protectedSystem = /^com\.(widevine\.alpha|microsoft\.playready|apple\.fps)/;
-      const { test } = RegExp.prototype;
+      const test = matchesPattern;
       const then = Promise.prototype.then;
       const GRACE_MS = 5000;
       const KEYS_GRACE_MS = 2000;
@@ -2485,7 +2489,7 @@
     const [clientX, clientY, screenX, screenY] = ["clientX", "clientY", "screenX", "screenY"].map((n) => getter(MouseEvent.prototype, n));
     const width = getter(window, "innerWidth");
     const height = getter(window, "innerHeight");
-    const test = RegExp.prototype.test;
+    const test = matchesPattern;
     const { hypot } = Math;
     let linkDrag = null;
     document.addEventListener(

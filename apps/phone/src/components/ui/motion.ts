@@ -33,6 +33,13 @@ export function moveTo(target: number, motion: Motion, done?: AnimationCallback)
 
 const rise = WorkletEasing.bezier(0.2, 0, 0, 1);
 
+const pressEase = WorkletEasing.bezier(0.23, 1, 0.32, 1);
+
+export const pressMotion = {
+  down: { duration: 90, easing: pressEase },
+  up: { duration: 140, easing: pressEase },
+} as const;
+
 export const glassFadeMs = GLASS_FADE_MS;
 
 const settleSpring = spring(SETTLE_RESPONSE, 1);
@@ -94,6 +101,7 @@ export const trayMotion = {
   resultsIn: 100,
   modeToggle: spring(0.2, 1),
   rise: trayRise,
+  arrive: { ms: 160, rise: 24 },
 } as const;
 
 export const barReturnMotion = { leaveMs: 100, fadeMs: glassFadeMs, shift: 12 } as const;
