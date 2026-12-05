@@ -27,6 +27,7 @@
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_prompts.h",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_prompts_internal.h",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_prompt_policy.h",
+    "engine/ardiacore-linux/src/ardia/linux/ac_linux_password_prompts.cc",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_call.h",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_core.cc",
     "engine/ardiacore-linux/src/ardia/linux/ac_linux_app_core.h",

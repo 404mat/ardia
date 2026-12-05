@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::ffi::c_void;
 use std::ptr::NonNull;
 use std::sync::Arc;
+use std::time::Duration;
 
 use ardia_state::WindowId;
 use ardia_state::windows::WindowKind;
@@ -16,7 +17,8 @@ use gpui::{
 
 use crate::coordinator::{AppCoordinator, HostedWindow, Presentation, ShellEffect};
 
-const FIRST_FRAME_TURN: std::time::Duration = std::time::Duration::from_millis(1);
+const FIRST_FRAME_TURN: Duration = Duration::from_millis(1);
+const CONFIRMATION_LIFETIME_CHECK: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellMode {
@@ -334,12 +336,7 @@ impl Shell {
                 }
             }
             ShellEffect::Confirm(request) => {
-                if request.import_run.is_some_and(|run| {
-                    !self
-                        .coordinator
-                        .import_progress()
-                        .is_some_and(|progress| progress.run == run && !progress.finished)
-                }) {
+                if !self.coordinator.confirmation_is_live(&request) {
                     self.coordinator.complete_confirmation(request.id, None);
                     return;
                 }
@@ -368,13 +365,17 @@ impl Shell {
                             if request.requires_visible && !window.is_visible() {
                                 return None;
                             }
-                            Some(window.prompt(
+                            let previous = window.active_prompt_id();
+                            let reply = window.prompt(
                                 gpui::PromptLevel::Warning,
                                 &request.title,
                                 Some(&request.message),
                                 &request.buttons(),
                                 cx,
-                            ))
+                            );
+                            let fallback =
+                                window.active_prompt_id().filter(|id| Some(*id) != previous);
+                            Some((reply, handle, fallback))
                         })
                         .ok()
                         .flatten()
@@ -382,9 +383,36 @@ impl Shell {
                 let id = request.id;
                 let carried = crate::counted::carried();
                 match prompt {
-                    Some(prompt) => cx
-                        .spawn(async move |_| {
-                            let chose = request.seen_answer(prompt.await.ok());
+                    Some((prompt, window, fallback)) => cx
+                        .spawn(async move |cx| {
+                            let index = if request.owner.is_some() {
+                                let executor = cx.background_executor().clone();
+                                let expired = async {
+                                    while coordinator.confirmation_is_live(&request) {
+                                        executor.timer(CONFIRMATION_LIFETIME_CHECK).await;
+                                    }
+                                };
+                                match futures::future::select(prompt, std::pin::pin!(expired)).await
+                                {
+                                    futures::future::Either::Left((answer, _))
+                                        if coordinator.confirmation_is_live(&request) =>
+                                    {
+                                        answer.ok()
+                                    }
+                                    outcome => {
+                                        drop(outcome);
+                                        if let Some(fallback) = fallback {
+                                            let _ = cx.update_window(window, |_, window, cx| {
+                                                window.dismiss_prompt(fallback, cx);
+                                            });
+                                        }
+                                        None
+                                    }
+                                }
+                            } else {
+                                prompt.await.ok()
+                            };
+                            let chose = request.seen_answer(index);
                             let _counting = carried.enter();
                             coordinator.complete_confirmation(id, chose)
                         })
@@ -1567,6 +1595,8 @@ fn app_window_surface(
 
 #[cfg(test)]
 mod tests {
+    use gpui::AppContext as _;
+
     use super::DownloadsQuestion;
 
     #[test]
@@ -1721,7 +1751,7 @@ mod tests {
             );
             let question = || ardia_ui::settings::delete_profile_question("Work");
             if background {
-                let mut reply = app.ask_in_window_seen(&window, question());
+                let mut reply = app.ask_in_window_seen(&window, question(), 0);
                 assert_eq!(reply.try_recv().unwrap(), Some(None));
                 assert!(
                     !app.take_effects().iter().any(|effect| matches!(
@@ -1739,7 +1769,7 @@ mod tests {
             let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
             cx.update(|cx| cx.reset_prompt_builder());
             for (button, expected) in [(question().confirm, true), ("Cancel".to_owned(), false)] {
-                let mut reply = app.ask_in_window_seen(&window, question());
+                let mut reply = app.ask_in_window_seen(&window, question(), 0);
                 assert_eq!(reply.try_recv().unwrap(), None);
                 cx.update(|cx| {
                     shell.apply_effects(cx);
@@ -1751,7 +1781,7 @@ mod tests {
                 assert_eq!(reply.try_recv().unwrap(), Some(Some(expected)));
             }
             cx.update(|cx| cx.set_prompt_builder(gpui::fallback_prompt_renderer));
-            let mut reply = app.ask_in_window_seen(&window, question());
+            let mut reply = app.ask_in_window_seen(&window, question(), 0);
             cx.update(|cx| {
                 shell.apply_effects(cx);
             });
@@ -1764,8 +1794,95 @@ mod tests {
             cx.run_until_parked();
             app.poll_parked();
             assert_eq!(reply.try_recv().unwrap(), Some(Some(false)));
+
+            for abandon in [false, true] {
+                let abandoned = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                let clock = crate::clock::Clock::default();
+                let start = std::time::Instant::now();
+                let at = Arc::new(parking_lot::Mutex::new(start));
+                let reading = at.clone();
+                clock.set(move || *reading.lock());
+                let wait = std::time::Duration::from_secs(2);
+                let ticket =
+                    crate::request_ticket::Ticket::admitted(clock, wait, abandoned.clone());
+                let mut reply = crate::request_ticket::under(Some(ticket), || {
+                    app.ask_in_window_seen(&window, question(), 0)
+                });
+                cx.update(|cx| shell.apply_effects(cx));
+                cx.run_until_parked();
+                cx.update_window(handle, |_, window, _| assert!(window.has_active_prompt()))
+                    .unwrap();
+                if abandon {
+                    abandoned.store(true, std::sync::atomic::Ordering::Release);
+                } else {
+                    *at.lock() = start + wait;
+                }
+                cx.executor()
+                    .advance_clock(super::CONFIRMATION_LIFETIME_CHECK);
+                cx.run_until_parked();
+                app.poll_parked();
+                cx.update_window(handle, |_, window, _| assert!(!window.has_active_prompt()))
+                    .unwrap();
+                assert_eq!(reply.try_recv().unwrap(), Some(None));
+            }
+
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::net::UnixStream;
+                app.store()
+                    .dispatch(ardia_state::Action::UpdateSettings {
+                        patch: ardia_state::settings::SettingsPatch::new().set("cliControl", true),
+                        from_sync: false,
+                    })
+                    .unwrap();
+                app.set_control_policy(crate::control_peer::Policy {
+                    same_user_is_enough: true,
+                    ..Default::default()
+                });
+                let (server, client) = UnixStream::pair().unwrap();
+                let connection = 5;
+                app.admit_control_peer(connection, &server, &Default::default())
+                    .unwrap();
+                let profile = app
+                    .store()
+                    .dispatch(ardia_state::Action::CreateProfile {
+                        name: "Work".to_owned(),
+                        color: None,
+                        icon: None,
+                    })
+                    .unwrap()
+                    .profile
+                    .unwrap();
+                let method = crate::control_ops::table::find("profiles.delete").unwrap();
+                let crate::control_ops::table::Run::Later(delete) = &method.run else {
+                    panic!("profiles.delete waits for a confirmation");
+                };
+                let (answer, mut reply) = futures::channel::oneshot::channel();
+                delete(
+                    &app,
+                    connection,
+                    serde_json::json!({ "profile": profile.as_str() }),
+                    Box::new(move |result| {
+                        let _ = answer.send(result);
+                    }),
+                );
+                cx.update(|cx| shell.apply_effects(cx));
+                cx.run_until_parked();
+                cx.update_window(handle, |_, window, _| assert!(window.has_active_prompt()))
+                    .unwrap();
+                drop(client);
+                cx.executor()
+                    .advance_clock(super::CONFIRMATION_LIFETIME_CHECK);
+                cx.run_until_parked();
+                app.poll_parked();
+                cx.update_window(handle, |_, window, _| assert!(!window.has_active_prompt()))
+                    .unwrap();
+                assert!(reply.try_recv().unwrap().unwrap().is_err());
+                assert!(app.store().snapshot().profile(profile.as_str()).is_some());
+            }
+
             cx.simulate_window_visibility_change(handle, gpui::WindowVisibility::Hidden);
-            let mut reply = app.ask_in_window_seen(&window, question());
+            let mut reply = app.ask_in_window_seen(&window, question(), 0);
             cx.update(|cx| {
                 shell.apply_effects(cx);
             });
@@ -1776,7 +1893,7 @@ mod tests {
                     .update(cx, |_, window, _| window.remove_window())
                     .unwrap()
             });
-            let mut reply = app.ask_in_window_seen(&window, question());
+            let mut reply = app.ask_in_window_seen(&window, question(), 0);
             cx.update(|cx| {
                 shell.apply_effects(cx);
             });
@@ -1879,6 +1996,64 @@ mod tests {
         app.poll_parked();
         assert!(!cx.has_pending_prompt());
         assert_eq!(reply.try_recv().unwrap(), Some(true));
+
+        let origin = WindowId::new(ardia_ui::host::SETTINGS_WINDOW_ID);
+        let settings = cx.add_window(|_, _| gpui::Empty).into();
+        shell
+            .utility
+            .insert(ardia_ui::UtilityWindowKind::Settings, settings);
+        let other = cx.add_window(|_, _| gpui::Empty).into();
+        let _unrelated = cx
+            .update_window(other, |_, window, cx| {
+                window.prompt(
+                    gpui::PromptLevel::Info,
+                    "Unrelated",
+                    None,
+                    &[gpui::PromptButton::cancel("Cancel")],
+                    cx,
+                )
+            })
+            .unwrap();
+        for superseded in [false, true] {
+            let run = app.begin_import("Asking", Vec::new());
+            {
+                let mut bridge = app.bridge.lock();
+                bridge.import_cancel = Some(Arc::default());
+                bridge.import_prompt_window = Some(origin.clone());
+            }
+            let mut old = app.ask_import_as_new(&origin, run);
+            cx.update(|cx| shell.apply_effects(cx));
+            cx.run_until_parked();
+            cx.update_window(settings, |_, window, _| assert!(window.has_active_prompt()))
+                .unwrap();
+            let newer = if superseded {
+                let run = app.begin_import("Replacement", Vec::new());
+                let reply = app.ask_import_as_new(&origin, run);
+                cx.update(|cx| shell.apply_effects(cx));
+                Some(reply)
+            } else {
+                ardia_ui::UiHost::cancel_import_in_window(&*app, origin.clone());
+                None
+            };
+            cx.executor()
+                .advance_clock(super::CONFIRMATION_LIFETIME_CHECK);
+            cx.run_until_parked();
+            app.poll_parked();
+            assert_eq!(old.try_recv().unwrap(), Some(true));
+            cx.update_window(settings, |_, window, cx| {
+                assert_eq!(window.has_active_prompt(), superseded);
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+            cx.update_window(other, |_, window, _| assert!(window.has_active_prompt()))
+                .unwrap();
+            if let Some(mut newer) = newer {
+                cx.simulate_keystrokes(settings, "escape");
+                cx.run_until_parked();
+                app.poll_parked();
+                assert_eq!(newer.try_recv().unwrap(), Some(true));
+            }
+        }
     }
 
     #[test]
