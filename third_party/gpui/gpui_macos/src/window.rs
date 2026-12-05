@@ -41,7 +41,7 @@ use objc2::{
 use objc2_app_kit::{
     NSAlert, NSAlertStyle, NSAppearance, NSAutoresizingMaskOptions, NSBackingStoreType, NSBeep,
     NSButton, NSColor, NSDragOperation, NSDraggingImageComponent, NSDraggingImageComponentIconKey,
-    NSDraggingItem, NSEventModifierFlags, NSEventType, NSPasteboardWriting,
+    NSDraggingItem, NSEventModifierFlags, NSEventType, NSModalResponseAbort, NSPasteboardWriting,
     NSRequestUserAttentionType, NSScreen, NSTrackingArea, NSTrackingAreaOptions, NSView,
     NSViewLayerContentsRedrawPolicy, NSVisualEffectBlendingMode, NSVisualEffectMaterial,
     NSVisualEffectState, NSWindow, NSWindowAnimationBehavior, NSWindowButton,
@@ -2354,12 +2354,13 @@ impl PlatformWindow for MacWindow {
             alert.window().setInitialFirstResponder(Some(&button));
         }
 
-        let (done_tx, done_rx) = oneshot::channel();
-        let done_tx = Cell::new(Some(done_tx));
+        let (mut done_tx, done_rx) = oneshot::channel();
+        let (chosen_tx, chosen_rx) = oneshot::channel();
+        let chosen_tx = Cell::new(Some(chosen_tx));
 
         let block = RcBlock::new(move |answer: NSInteger| {
-            if let Some(done_tx) = done_tx.take() {
-                let _ = done_tx.send(answer.try_into().unwrap());
+            if let Some(chosen_tx) = chosen_tx.take() {
+                let _ = chosen_tx.send(answer);
             }
         });
 
@@ -2369,10 +2370,25 @@ impl PlatformWindow for MacWindow {
         let executor = lock.foreground_executor.clone();
         executor
             .spawn(async move {
-                if !closed.load(Ordering::Acquire) {
-                    let sheet_window: &NSWindow = unsafe { &*(native_window as *const NSWindow) };
-
-                    alert.beginSheetModalForWindow_completionHandler(sheet_window, Some(&block));
+                if closed.load(Ordering::Acquire) || done_tx.is_canceled() {
+                    return;
+                }
+                let parent: &NSWindow = unsafe { &*(native_window as *const NSWindow) };
+                alert.beginSheetModalForWindow_completionHandler(parent, Some(&block));
+                let index = match futures::future::select(chosen_rx, done_tx.cancellation()).await {
+                    futures::future::Either::Left((answer, _)) => {
+                        answer.ok().and_then(|answer| usize::try_from(answer).ok())
+                    }
+                    futures::future::Either::Right(_) => {
+                        let sheet = alert.window();
+                        if let Some(parent) = sheet.sheetParent() {
+                            parent.endSheet_returnCode(&sheet, NSModalResponseAbort);
+                        }
+                        None
+                    }
+                };
+                if let Some(index) = index {
+                    let _ = done_tx.send(index);
                 }
             })
             .detach();

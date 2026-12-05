@@ -815,7 +815,7 @@ pub trait UiHost: Send + Sync + 'static {
         false
     }
 
-    fn capture_scrolled(&self, _window_id: &WindowId, _wheel: ardia_engine::PageWheel) {}
+    fn capture_scrolled(&self, _window_id: &WindowId) {}
 
     fn refresh_capture(&self, _window_id: &WindowId) {}
 

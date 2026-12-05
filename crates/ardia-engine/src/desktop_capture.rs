@@ -10,9 +10,7 @@ use crate::capture_api::*;
 use crate::engine_api::ARDIA_ENGINE_OK;
 use crate::error::{EngineError, EngineResult};
 use crate::reply::{Completion, CompletionStatus, Reply};
-use crate::{
-    BrowserEngine, CaptureArea, CaptureCapabilities, CaptureFrame, CapturedImage, EngineTabId,
-};
+use crate::{CaptureArea, CaptureCapabilities, CaptureFrame, CapturedImage, EngineTabId};
 
 fn frame_of(completion: &Completion) -> u64 {
     completion
@@ -201,14 +199,16 @@ fn png(mut completion: Completion) -> EngineResult<CapturedImage> {
 
 impl<T: DesktopTransport> DesktopEngine<T> {
     pub(super) fn capture_capabilities_now(&self) -> CaptureCapabilities {
-        if self.on_owner().is_ok() && self.is_started() {
-            CaptureCapabilities {
-                overlay: self.shared.capture_overlay.load(super::Ordering::Acquire),
-                ..self.shared.capture_capabilities
-            }
-        } else {
-            CaptureCapabilities::default()
+        if self.on_owner().is_err() {
+            return CaptureCapabilities::default();
         }
+        self.transport
+            .capture_api()
+            .map(|api| CaptureCapabilities {
+                viewport: api.viewport(),
+                full_page: api.full_page(),
+            })
+            .unwrap_or_default()
     }
 
     pub(super) fn capture_frame_now(&self, tab: EngineTabId) -> Reply<Option<CaptureFrame>> {

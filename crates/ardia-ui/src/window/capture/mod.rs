@@ -300,12 +300,7 @@ impl BrowserWindowView {
         cx.notify();
     }
 
-    pub(crate) fn capture_scrolled(
-        &mut self,
-        pane: Rect,
-        event: &ScrollEvent,
-        cx: &mut Context<Self>,
-    ) {
+    pub(crate) fn capture_scrolled(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         cx.stop_propagation();
         if event.modifiers.platform {
             if self.capture.press.is_some() || event.momentum_phase != ScrollPhase::None {
@@ -330,33 +325,7 @@ impl BrowserWindowView {
             return;
         }
         self.capture.blocks.scrolled();
-        let point = page_point(pane, event.position);
-        let input = crate::window::swipe_tracker::ScrollInput::of(
-            event,
-            crate::window::swipe_tracker::input_seconds(),
-        );
-        let phase = |phase| match phase {
-            ScrollPhase::None => ardia_engine::WheelPhase::None,
-            ScrollPhase::MayBegin => ardia_engine::WheelPhase::MayBegin,
-            ScrollPhase::Began => ardia_engine::WheelPhase::Began,
-            ScrollPhase::Changed => ardia_engine::WheelPhase::Changed,
-            ScrollPhase::Stationary => ardia_engine::WheelPhase::Stationary,
-            ScrollPhase::Ended => ardia_engine::WheelPhase::Ended,
-            ScrollPhase::Cancelled => ardia_engine::WheelPhase::Cancelled,
-        };
-        self.host.capture_scrolled(
-            &self.window_id,
-            ardia_engine::PageWheel {
-                x: f64::from(point.0.max(0.0)),
-                y: f64::from(point.1.max(0.0)),
-                dx: f64::from(input.dx),
-                dy: f64::from(input.dy),
-                precise: input.precise,
-                phase: phase(input.phase),
-                momentum: phase(input.momentum),
-                time: input.time,
-            },
-        );
+        self.host.capture_scrolled(&self.window_id);
         cx.notify();
     }
 }

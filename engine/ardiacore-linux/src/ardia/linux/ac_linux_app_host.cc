@@ -3396,10 +3396,14 @@ class LinuxAppHost : public BrowserCollectionObserver,
         if (const std::string* username = args.FindString("username")) {
           edits.Set("username", *username);
         }
-        for (auto& [name, value] : LinuxPagePromptSnapshot(contents)) {
-          if (name == "passwordPrompt" && value.is_dict()) {
-            if (const std::string* offer = value.GetDict().FindString("offer")) {
-              edits.Set("offer", *offer);
+        if (const auto* offer = args.Find("offer")) {
+          edits.Set("offer", offer->Clone());
+        } else {
+          for (auto& [name, value] : LinuxPagePromptSnapshot(contents)) {
+            if (name == "passwordPrompt" && value.is_dict()) {
+              if (const std::string* offer = value.GetDict().FindString("offer")) {
+                edits.Set("offer", *offer);
+              }
             }
           }
         }
