@@ -957,12 +957,6 @@ impl Element for Watcher {
             )
         });
         listen_for_keys(_cx);
-        let key = self.window.clone();
-        window.on_key_event(move |event: &gpui::KeyUpEvent, _, _, _| {
-            if event.keystroke.key == "w" {
-                close_key_up(&key);
-            }
-        });
     }
 }
 
