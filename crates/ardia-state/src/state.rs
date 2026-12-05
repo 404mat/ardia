@@ -427,6 +427,13 @@ impl BrowserState {
         (source_shown && own).then_some(peek)
     }
 
+    pub fn peek_source_of(&self, tab: &TabId) -> Option<&TabId> {
+        let window = self.tabs.get(tab)?.window_id.as_str();
+        let peek = self.windows.get(window)?.chrome.peek.as_ref()?;
+        (peek.tab_id == *tab).then_some(())?;
+        peek.source_tab_id.as_ref()
+    }
+
     pub fn tab_is_active_or_peek(&self, window: &str, tab: &TabId) -> bool {
         self.active_tab(window)
             .is_some_and(|active| active.id == *tab)
