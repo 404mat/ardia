@@ -1,0 +1,34 @@
+name: Save Rust cache
+description: Records unchanged source timestamps and saves the Cargo cache under a PR-scoped or main key.
+inputs:
+  key_prefix:
+    required: true
+  cache_hit:
+    required: true
+  cache_path:
+    default: |
+      ~/.cargo/registry/index
+      ~/.cargo/registry/cache
+      ~/.cargo/git/db
+      target
+  record_times:
+    default: "true"
+  times_file:
+    default: "target/gpui-source-times.json"
+runs:
+  using: composite
+  steps:
+    - name: Record cached source timestamps
+      if: ${{ inputs.record_times == 'true' && inputs.cache_hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      shell: bash
+      env:
+        TIMES_FILE: ${{ inputs.times_file }}
+      run: |
+        python_cmd=python3
+        if [ "$RUNNER_OS" = Windows ]; then python_cmd=python; fi
+        "$python_cmd" -I scripts/ci/gpui-cache-times.py record "$GITHUB_SHA" "$TIMES_FILE"
+    - if: ${{ inputs.cache_hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+      with:
+        path: ${{ inputs.cache_path }}
+        key: ${{ inputs.key_prefix }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-${{ github.sha }}
