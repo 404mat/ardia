@@ -628,6 +628,17 @@ fn an_extension_override_reached_through_history_shows_the_extensions_page() {
         title: "A".into(),
     });
     h.pump_until(|h| h.live(&tab).title == "A");
+    h.app
+        .store()
+        .dispatch(Action::UpdatePage {
+            tab: tab.clone(),
+            update: ardia_state::actions::PageUpdate {
+                favicon: Some(Some("data:image/png;base64,AA==".into())),
+                theme_color: Some(ardia_theme::RgbaColor::parse("#ff0000")),
+                ..Default::default()
+            },
+        })
+        .expect("the site's look");
     h.engine
         .set_page(engine_tab, "chrome://newtab/", true)
         .expect("page");
@@ -640,6 +651,9 @@ fn an_extension_override_reached_through_history_shows_the_extensions_page() {
     let shown = h.live(&tab);
     assert_eq!(shown.title, SPEED_DIAL, "the extension page's own title");
     assert!(shown.live.loading, "the engine's loading state");
+    assert_eq!(shown.favicon, None, "the site's icon is gone");
+    assert_eq!(shown.live.theme_color, None, "the site's color is gone");
+    assert_eq!(shown.live.icon_theme, None);
 }
 
 #[test]
@@ -901,4 +915,22 @@ fn leaving_chromiums_new_tab_page_keeps_the_same_batchs_history_flags() {
     h.settle();
     assert_eq!(h.url(&tab), "https://b.example/");
     assert!(h.live(&tab).live.can_go_back, "the same batch's flags land");
+}
+
+#[test]
+fn a_resync_that_finds_a_blank_tab_on_chromiums_new_tab_page_opens_the_extensions_page() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("");
+    h.settle();
+    assert_eq!(h.url(&tab), "");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", false)
+        .expect("page");
+    h.engine.emit(EngineEvent::EventsDropped {
+        count: 1,
+        resync: true,
+    });
+    h.pump_until(|h| h.url(&tab) == dial_page());
 }

@@ -478,16 +478,7 @@ impl AppCoordinator {
                     .engine()
                     .and_then(|engine| engine.tab_info(engine_tab).ok())
                     .unwrap_or_default();
-                let fresh = !on_new_tab
-                    && self
-                        .store
-                        .snapshot()
-                        .tab(tab.as_str())
-                        .is_some_and(|listed| listed.url.is_empty());
-                self.land_on_engine_new_tab(&tab, &info);
-                if fresh {
-                    self.open_new_tab_home_in(&tab);
-                }
+                self.arrive_on_engine_new_tab(&tab, &info);
                 true
             }
             EngineEvent::UrlChanged { .. } if on_new_tab => {
@@ -510,7 +501,20 @@ impl AppCoordinator {
         }
     }
 
-    pub(crate) fn land_on_engine_new_tab(&self, tab: &TabId, info: &TabInfo) {
+    fn arrive_on_engine_new_tab(&self, tab: &TabId, info: &TabInfo) {
+        let fresh = !self.shows_engine_new_tab(tab)
+            && self
+                .store
+                .snapshot()
+                .tab(tab.as_str())
+                .is_some_and(|listed| ardia_state::tabs::is_new_tab_url(&listed.url));
+        self.land_on_engine_new_tab(tab, info);
+        if fresh {
+            self.open_new_tab_home_in(tab);
+        }
+    }
+
+    fn land_on_engine_new_tab(&self, tab: &TabId, info: &TabInfo) {
         let other_page = self.shows_plugin_page(tab)
             || self
                 .internal_page_of(tab)
@@ -519,7 +523,20 @@ impl AppCoordinator {
             return;
         }
         if is_extension_page(&info.committed_url) {
-            self.bridge.lock().engine_new_tabs.remove(tab);
+            let moved = self
+                .store
+                .snapshot()
+                .tab(tab.as_str())
+                .is_some_and(|listed| listed.url != info.committed_url);
+            {
+                let mut bridge = self.bridge.lock();
+                bridge.engine_new_tabs.remove(tab);
+                if moved {
+                    bridge.icon_urls.remove(tab);
+                    bridge.favicon_pages.remove(tab);
+                    bridge.icon_themes.remove(tab);
+                }
+            }
             self.dispatch_quietly(Action::UpdatePage {
                 tab: tab.clone(),
                 update: PageUpdate {
@@ -528,9 +545,16 @@ impl AppCoordinator {
                     loading: Some(info.loading),
                     can_go_back: Some(info.can_go_back),
                     can_go_forward: Some(info.can_go_forward),
+                    favicon: moved.then_some(None),
+                    icon_theme: moved.then_some(None),
+                    theme_color: moved
+                        .then(|| info.theme_color.as_deref().and_then(RgbaColor::parse)),
                     ..PageUpdate::default()
                 },
             });
+            if moved {
+                self.favicon_for_tab(tab.clone(), info.favicon_url.clone());
+            }
             return;
         }
         let Some(blank) = self
@@ -2241,8 +2265,7 @@ impl AppCoordinator {
         let state_tab = state_tab.clone();
         self.bind_tab(&state_tab, tab, state_window);
         if ardia_state::tabs::is_new_tab_address(&info.url) {
-            self.land_on_engine_new_tab(&state_tab, &info);
-            self.open_new_tab_home_in(&state_tab);
+            self.arrive_on_engine_new_tab(&state_tab, &info);
         } else {
             let mut update = PageUpdate {
                 title: (!info.title.is_empty()).then(|| info.title.clone()),
@@ -3058,7 +3081,7 @@ impl AppCoordinator {
             let app_page = !left_new_tab
                 && (self.internal_page_of(&tab).is_some() || self.shows_plugin_page(&tab));
             if engine_new_tab {
-                self.land_on_engine_new_tab(&tab, &info);
+                self.arrive_on_engine_new_tab(&tab, &info);
             } else if !app_page {
                 self.dispatch_quietly(Action::UpdatePage {
                     tab: tab.clone(),
