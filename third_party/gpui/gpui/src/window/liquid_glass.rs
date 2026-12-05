@@ -89,28 +89,37 @@ impl Window {
             alpha: alpha * opacity.min(1.),
             triangle,
         };
-        let unrotated = alpha >= 1.
-            && self
-                .next_frame
+        let rotates = self
+            .next_frame
+            .scene
+            .paint_transform()
+            .is_some_and(|transform| transform.map_axis_aligned(bounds).is_none());
+        if alpha < 1. {
+            let fallback = self.capture_frost(&frost, alpha, false);
+            let group_frost = if rotates {
+                self.capture_frost(&frost, alpha, true)
+            } else {
+                fallback.clone()
+            };
+            self.next_frame
                 .scene
-                .paint_transform()
-                .is_some_and(|transform| transform.map_axis_aligned(bounds).is_none());
-        let frosted = self.capture_fallback(|window| {
+                .insert_liquid_glass_with_frosts(region, fallback, group_frost);
+        } else {
+            let group_frost = self.capture_frost(&frost, alpha, rotates);
+            self.next_frame
+                .scene
+                .insert_liquid_glass_with_group_frost(region, group_frost);
+        }
+    }
+
+    fn capture_frost(&mut self, frost: &Frost, alpha: f32, unrotated: bool) -> Vec<Primitive> {
+        self.capture_fallback(|window| {
             let rotation = unrotated.then(|| window.next_frame.scene.set_paint_transform(None));
-            window.with_element_opacity(Some(alpha), |window| window.paint_frosted_glass(&frost));
+            window.with_element_opacity(Some(alpha), |window| window.paint_frosted_glass(frost));
             if let Some(rotation) = rotation {
                 window.next_frame.scene.set_paint_transform(rotation);
             }
-        });
-        if alpha < 1. {
-            self.next_frame
-                .scene
-                .insert_liquid_glass_with_fallback(region, frosted);
-        } else {
-            self.next_frame
-                .scene
-                .insert_liquid_glass_with_group_frost(region, frosted);
-        }
+        })
     }
 
     pub(super) fn capture_fallback(&mut self, paint: impl FnOnce(&mut Self)) -> Vec<Primitive> {

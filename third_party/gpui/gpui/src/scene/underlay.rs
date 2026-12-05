@@ -766,12 +766,37 @@ fn dash_layout(length: f32, width: f32) -> Option<(f32, f32)> {
 
 fn dashed_at(position: f32, layout: Option<(f32, f32)>) -> bool {
     match layout {
-        Some((period, dash)) => position.rem_euclid(period) < dash,
+        Some((period, dash)) => f64::from(position).rem_euclid(f64::from(period)) < f64::from(dash),
         None => true,
     }
 }
 
-const MAX_DASHES: f32 = 4096.;
+const MAX_DASHES: f64 = 4096.;
+const EXACT_DASH_EXTENT: f32 = 65536.;
+
+fn dash_starts(
+    from: f32,
+    to: f32,
+    origin: f32,
+    period: f32,
+    dash: f32,
+) -> Option<impl Iterator<Item = (f32, f32)>> {
+    let (from, to, origin, period) = (
+        f64::from(from),
+        f64::from(to),
+        f64::from(origin),
+        f64::from(period),
+    );
+    let first = ((from - origin) / period).floor();
+    let count = ((to - origin) / period).ceil() - first + 1.;
+    if !(count.is_finite() && (0. ..=MAX_DASHES).contains(&count)) {
+        return None;
+    }
+    Some((0..count as usize).map(move |index| {
+        let start = origin + (first + index as f64) * period;
+        (start as f32, (start + f64::from(dash)) as f32)
+    }))
+}
 
 fn push_dashes(
     from: f32,
@@ -786,19 +811,13 @@ fn push_dashes(
     if !(from < to) {
         return;
     }
-    let Some((period, dash)) = layout else {
+    let dashes = layout.and_then(|(period, dash)| dash_starts(from, to, origin, period, dash));
+    let Some(dashes) = dashes else {
         clip_span((from, to), mask, spans);
         return;
     };
-    let first = ((from - origin) / period).floor();
-    let count = ((to - origin) / period).ceil() - first + 1.;
-    if !(count.is_finite() && count <= MAX_DASHES) {
-        clip_span((from, to), mask, spans);
-        return;
-    }
-    for index in 0..count as usize {
-        let start = origin + (first + index as f32) * period;
-        clip_span((start.max(from), (start + dash).min(to)), mask, spans);
+    for (start, end) in dashes {
+        clip_span((start.max(from), end.min(to)), mask, spans);
     }
 }
 
@@ -812,7 +831,15 @@ fn dashed_border(quad: &Quad) -> Option<(Option<(f32, f32)>, Option<(f32, f32)>)
     ]
     .iter()
     .all(|radius| radius.0 == 0.);
-    if quad.border_style != super::BorderStyle::Dashed || !unrounded {
+    let exact = [
+        quad.bounds.left().0,
+        quad.bounds.right().0,
+        quad.bounds.top().0,
+        quad.bounds.bottom().0,
+    ]
+    .iter()
+    .all(|edge| edge.abs() < EXACT_DASH_EXTENT);
+    if quad.border_style != super::BorderStyle::Dashed || !unrounded || !exact {
         return None;
     }
     let widths = quad.border_widths;
@@ -879,25 +906,26 @@ fn quad_shows_on(quad: &Quad, glass: &GlassShape) -> bool {
         quad.bounds.top().0 + widths.top.0,
         quad.bounds.bottom().0 - widths.bottom.0,
     ]);
+    let held = glass.boxed();
     let mut cost = 1;
-    if let Some((across, down)) = dashes {
-        let held = glass.boxed();
-        if let Some((period, dash)) = down {
-            let origin = quad.bounds.origin.y.0;
-            let first = ((held.top().0 - origin) / period).floor();
-            let count = (((held.bottom().0 - origin) / period).ceil() - first + 1.)
-                .clamp(0., MAX_SAMPLES) as usize;
-            for index in 0..count {
-                let start = origin + (first + index as f32) * period;
-                heights.extend([start, start + dash]);
-            }
-        }
+    let dashes = dashes.map(|(across, down)| {
+        let top = mask.top().0.max(held.top().0).max(quad.bounds.top().0);
+        let bottom = mask
+            .bottom()
+            .0
+            .min(held.bottom().0)
+            .min(quad.bounds.bottom().0);
+        let down = down.and_then(|(period, dash)| {
+            let starts = dash_starts(top, bottom, quad.bounds.origin.y.0, period, dash)?;
+            heights.extend(starts.flat_map(|(start, end)| [start, end]));
+            Some((period, dash))
+        });
         if let Some((period, _)) = across {
             cost += (held.size.width.0 / period).ceil().clamp(0., MAX_SAMPLES) as usize + 2;
         }
-    }
+        (across, down)
+    });
     let within = quad.bounds.intersect(&mask);
-    let held = glass.boxed();
     let visible = (
         mask.left().0.max(held.left().0),
         mask.right().0.min(held.right().0),

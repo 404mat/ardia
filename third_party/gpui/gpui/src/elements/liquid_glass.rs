@@ -1077,6 +1077,38 @@ mod tests {
     }
 
     #[crate::test]
+    fn a_rotated_translucent_glass_turns_to_frost_where_its_native_view_sits(
+        cx: &mut TestAppContext,
+    ) {
+        let tile = PaintLiquidGlass {
+            bounds: Bounds {
+                origin: point(px(120.), px(100.)),
+                size: size(px(20.), px(10.)),
+            },
+            ..glass_at(1, 0., 1., 0.5)
+        };
+        let fading = faded_card(cx, move |_, window| {
+            window.with_opacity(Some(0.5), true, |window| {
+                window.paint_quad(crate::fill(
+                    Bounds {
+                        origin: point(px(0.), px(0.)),
+                        size: size(px(400.), px(400.)),
+                    },
+                    rgb(0x262626),
+                ));
+                window.with_transform(
+                    point(px(100.), px(100.)),
+                    1.,
+                    crate::radians(std::f32::consts::FRAC_PI_2),
+                    |window| window.paint_liquid_glass(tile),
+                );
+            });
+        });
+        assert!(fading.native.is_empty(), "{:?}", fading.native);
+        assert!(fading.frosted(&tile), "{:?}", fading.group_quads);
+    }
+
+    #[crate::test]
     fn paint_a_fading_glass_cannot_see_leaves_it_native(cx: &mut TestAppContext) {
         let tile = PaintLiquidGlass {
             corner_radius: px(20.),

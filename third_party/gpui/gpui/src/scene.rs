@@ -449,6 +449,15 @@ impl Scene {
         self.insert_liquid_glass_or(region, Some(fallback.clone()), Some(fallback));
     }
 
+    pub fn insert_liquid_glass_with_frosts(
+        &mut self,
+        region: LiquidGlassRegion,
+        fallback: Vec<Primitive>,
+        group_frost: Vec<Primitive>,
+    ) {
+        self.insert_liquid_glass_or(region, Some(fallback), Some(group_frost));
+    }
+
     pub fn insert_liquid_glass_with_group_frost(
         &mut self,
         region: LiquidGlassRegion,
@@ -475,10 +484,12 @@ impl Scene {
         }
         if !self.open_groups.is_empty() {
             let visible = region.visible_bounds();
-            let frost = fallback.as_ref().or(group_frost.as_ref());
+            let frost = group_frost.as_ref().or(fallback.as_ref());
             let beneath = self
                 .frost_over_group_paint(&underlay::GlassShape::of(&region), frost)
-                .or_else(|| self.fallback_beneath_group(region.alpha, visible, fallback.as_ref()));
+                .or_else(|| {
+                    self.fallback_beneath_group(region.alpha, visible, fallback.as_ref().and(frost))
+                });
             self.insert_native_into_group(beneath, |scene| {
                 scene.insert_liquid_glass_or(region, None, None)
             });

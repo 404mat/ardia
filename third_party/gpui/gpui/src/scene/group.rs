@@ -1516,6 +1516,36 @@ mod tests {
         assert!(!lifted_with(glass_in(1., 0., 1., 1.), scrolled));
     }
 
+    fn dashed_ring(x: f32, y: f32, width: f32, height: f32) -> crate::Quad {
+        crate::Quad {
+            border_style: crate::BorderStyle::Dashed,
+            border_color: crate::red(),
+            border_widths: crate::Edges::all(ScaledPixels(1.)),
+            ..quad_at(x, y, width, height, Hsla::transparent_black())
+        }
+    }
+
+    #[test]
+    fn a_tall_dashed_border_counts_the_dashes_its_mask_shows() {
+        assert!(!lifted_with(glass_in(0., -14999., 1., 15000.), |scene| {
+            let mut tall = dashed_ring(0., -14999.515625, 100., 20000.);
+            tall.content_mask = ContentMask {
+                bounds: Bounds::from_corners(
+                    point(ScaledPixels(0.), ScaledPixels(-0.25)),
+                    point(ScaledPixels(100.), ScaledPixels(0.515625)),
+                ),
+            };
+            scene.insert_primitive(tall)
+        }));
+    }
+
+    #[test]
+    fn dashes_too_far_out_to_place_exactly_count_as_solid() {
+        assert!(!lifted_with(glass_in(5., 0., 1., 1.), |scene| {
+            scene.insert_primitive(dashed_ring(-10_000_000., 0., 20_000_000., 100.))
+        }));
+    }
+
     #[test]
     fn a_glass_inserted_while_its_layer_is_still_queued_sees_the_paint_before_it() {
         let lifted = |paint: crate::Quad| {
