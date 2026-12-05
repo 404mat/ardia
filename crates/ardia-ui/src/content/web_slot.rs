@@ -109,9 +109,8 @@ pub fn page_hole(radius: f32) -> impl IntoElement {
             if !has_area(bounds) {
                 return;
             }
-            let (scale_x, scale_y) = window.paint_scale_xy();
-            let bounds = scaled_about_center(bounds, scale_x, scale_y)
-                .intersect(&window.content_mask().bounds);
+            let drawn = window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal);
+            let bounds = drawn.bounds.intersect(&drawn.content_mask.bounds);
             let scale = window.scale_factor();
             if let Some(frame) = covering_frame(bounds, scale) {
                 let mut measured = measured.borrow_mut();
@@ -129,29 +128,6 @@ pub fn page_hole(radius: f32) -> impl IntoElement {
     )
     .absolute()
     .inset_0()
-}
-
-fn scaled_about_center(bounds: Bounds<Pixels>, scale_x: f32, scale_y: f32) -> Bounds<Pixels> {
-    let usable = |scale: f32| {
-        if scale.is_finite() && scale > 0.0 {
-            scale
-        } else {
-            1.0
-        }
-    };
-    let center = bounds.center();
-    let half_width = f32::from(bounds.size.width) * usable(scale_x) / 2.0;
-    let half_height = f32::from(bounds.size.height) * usable(scale_y) / 2.0;
-    Bounds::from_corners(
-        gpui::point(
-            center.x - gpui::px(half_width),
-            center.y - gpui::px(half_height),
-        ),
-        gpui::point(
-            center.x + gpui::px(half_width),
-            center.y + gpui::px(half_height),
-        ),
-    )
 }
 
 fn has_area(bounds: Bounds<Pixels>) -> bool {
@@ -672,21 +648,71 @@ mod tests {
         assert!(holes_by_tab(&frames, &[(0, menu)]).is_empty());
     }
 
-    #[test]
-    fn a_scaling_panel_cuts_only_what_it_draws_about_its_center() {
-        let bounds = Bounds::from_corners(
-            gpui::point(gpui::px(100.0), gpui::px(200.0)),
-            gpui::point(gpui::px(500.0), gpui::px(400.0)),
-        );
-        assert_eq!(scaled_about_center(bounds, 1.0, 1.0), bounds);
+    struct ScaledHoleProbe {
+        host: Arc<dyn crate::UiHost>,
+    }
+
+    impl gpui::Render for ScaledHoleProbe {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let slots = PageSlots::collect(&self.host, &WindowId::new("probe"), window, cx)
+                .expect("the mock host tracks page slots");
+            div()
+                .size_full()
+                .relative()
+                .child(slots.measure(&TabId::new("page")))
+                .child(
+                    div()
+                        .id("scaled-ancestor")
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .w(gpui::px(800.0))
+                        .h(gpui::px(600.0))
+                        .scale(0.5)
+                        .child(
+                            div()
+                                .absolute()
+                                .left(gpui::px(100.0))
+                                .top(gpui::px(100.0))
+                                .w(gpui::px(200.0))
+                                .h(gpui::px(100.0))
+                                .child(page_hole(0.0)),
+                        ),
+                )
+        }
+    }
+
+    #[gpui::test]
+    fn a_hole_follows_a_scaled_ancestor_to_where_its_surface_is_drawn(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mock = crate::mock::MockUiHost::new(Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::default(),
+            ardia_state::IdGen::with_launch("hole-probe"),
+        )));
+        mock.enable_page_slots();
+        let host: Arc<dyn crate::UiHost> = mock.clone();
+        let window = cx.add_window(|_, _| ScaledHoleProbe { host });
+        let visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(gpui::px(800.0), gpui::px(600.0)));
+        visual.simulate_scale_factor_change(1.0);
+        window
+            .update(cx, |_, window, cx| {
+                window.refresh();
+                cx.notify();
+            })
+            .expect("the probe is open");
+        cx.run_until_parked();
+        let holes = mock.measured_page_holes();
         assert_eq!(
-            scaled_about_center(bounds, 0.5, 0.5),
-            Bounds::from_corners(
-                gpui::point(gpui::px(200.0), gpui::px(250.0)),
-                gpui::point(gpui::px(400.0), gpui::px(350.0)),
-            )
+            holes.iter().map(|hole| hole.frame).collect::<Vec<_>>(),
+            vec![Rect::new(250.0, 200.0, 100.0, 50.0)],
+            "a panel at (100, 100, 200 × 100) under a half-scale ancestor about (400, 300) draws at (250, 200, 100 × 50)"
         );
-        assert_eq!(scaled_about_center(bounds, f32::NAN, 0.0), bounds);
     }
 
     #[test]
@@ -793,11 +819,21 @@ mod tests {
         browser.redraw(cx);
         cx.run_until_parked();
         assert!(browser.view(cx, |view| view.ui.menu.is_some()));
+        assert!(
+            browser.host.page_is_inert(&browser.window),
+            "an open menu holds presses away from the page"
+        );
         browser.host.press_page(&browser.window);
         cx.run_until_parked();
         assert!(
             browser.view(cx, |view| view.ui.menu.is_none()),
             "a press in the page closes the menu"
+        );
+        browser.redraw(cx);
+        cx.run_until_parked();
+        assert!(
+            !browser.host.page_is_inert(&browser.window),
+            "the page takes presses again once the menu is gone"
         );
         browser.redraw(cx);
         cx.run_until_parked();
@@ -911,6 +947,37 @@ mod tests {
             !crate::sidebar::icon_picker::is_open(&key),
             "a press in the page closes the icon picker"
         );
+    }
+
+    #[gpui::test]
+    fn the_tile_letters_editor_cuts_its_hole_and_closes_like_any_other_overlay(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::msg::Msg;
+        let browser = slotted_browser(cx);
+        let tab = browser.active();
+        let key = browser.window.as_str().to_owned();
+        crate::sidebar::tile_letters::open(&key, Some(tab));
+        browser.redraw(cx);
+        cx.run_until_parked();
+        assert!(browser.bounds(cx, "tile-letters").is_some());
+        assert!(
+            browser
+                .host
+                .measured_page_holes()
+                .iter()
+                .any(|hole| hole.radius > 0.0),
+            "the tile letters editor cuts its rounded hole"
+        );
+        assert!(browser.host.page_is_inert(&browser.window));
+        browser
+            .handle
+            .update(cx, |view, window, cx| {
+                view.handle(Msg::CloseOverlays, window, cx)
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+        assert!(crate::sidebar::tile_letters::open_tab(&key).is_none());
     }
 
     #[gpui::test]

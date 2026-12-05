@@ -5420,6 +5420,24 @@ impl UiHost for AppCoordinator {
         self.bridge.lock().page_presses.remove(window)
     }
 
+    fn set_page_inert(&self, window: WindowId, inert: bool) {
+        #[cfg(windows)]
+        {
+            let native = self.engine().and_then(|engine| {
+                let engine_window = self.engine_window(&window)?;
+                engine
+                    .native_window_handle(engine_window)
+                    .ok()
+                    .map(|native| native.handle().as_ptr() as isize)
+            });
+            if let Some(native) = native.filter(|native| *native != 0) {
+                crate::page_inert::set(self.weak(), window, native, inert);
+            }
+        }
+        #[cfg(not(windows))]
+        let _ = (window, inert);
+    }
+
     fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {
         self.take_retired_pictures()
     }

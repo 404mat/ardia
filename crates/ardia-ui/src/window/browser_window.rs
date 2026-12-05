@@ -2543,6 +2543,11 @@ impl BrowserWindowView {
             cx.notify();
             return;
         }
+        if crate::sidebar::tile_letters::open_tab(key).is_some() {
+            crate::sidebar::tile_letters::open(key, None);
+            cx.notify();
+            return;
+        }
         if crate::sidebar::tab_switcher::is_open(key) {
             crate::sidebar::tab_switcher::cancel(key);
             cx.notify();
@@ -4409,7 +4414,8 @@ impl BrowserWindowView {
             || self.host.pin_dialog_open(&self.window_id)
             || crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
             || crate::sidebar::search_tabs::is_open(self.window_id.as_str())
-            || crate::sidebar::icon_picker::is_open(self.window_id.as_str());
+            || crate::sidebar::icon_picker::is_open(self.window_id.as_str())
+            || crate::sidebar::tile_letters::open_tab(self.window_id.as_str()).is_some();
         let overlay_occludes =
             catcher_occludes || command_bar_open || plugin_popover_open || modal_occludes;
         let sidebar_address_visible =
@@ -4425,6 +4431,10 @@ impl BrowserWindowView {
             crate::window::hover_hold::retain_toolbar_fields(self.window_id.as_str(), |tab| {
                 active.as_ref().is_some_and(|a| &a.id == tab) || shown_tabs.contains(tab)
             });
+        }
+        if self.overlay_was_occluding != overlay_occludes {
+            self.host
+                .set_page_inert(self.window_id.clone(), overlay_occludes);
         }
         let overlay_just_closed = self.overlay_was_occluding && !overlay_occludes;
         self.overlay_was_occluding = overlay_occludes;

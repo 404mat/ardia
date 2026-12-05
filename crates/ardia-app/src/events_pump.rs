@@ -468,6 +468,10 @@ impl AppCoordinator {
         else {
             return;
         };
+        self.page_pressed_in(window);
+    }
+
+    pub(crate) fn page_pressed_in(&self, window: WindowId) {
         self.bridge.lock().page_presses.insert(window);
         self.signal
             .emit(ardia_ui::host_data::HostTopics::PAGE_PRESSED);
