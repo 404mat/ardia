@@ -23,20 +23,39 @@ pub enum Press {
     Up,
 }
 
-pub fn press_of(message: u32) -> Option<Press> {
-    match message {
-        WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_XBUTTONDOWN | WM_LBUTTONDBLCLK
-        | WM_RBUTTONDBLCLK | WM_MBUTTONDBLCLK | WM_XBUTTONDBLCLK | WM_NCLBUTTONDOWN
-        | WM_NCRBUTTONDOWN | WM_NCMBUTTONDOWN | WM_NCXBUTTONDOWN | WM_NCLBUTTONDBLCLK
-        | WM_NCRBUTTONDBLCLK | WM_NCMBUTTONDBLCLK | WM_NCXBUTTONDBLCLK => Some(Press::Down),
-        WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP | WM_XBUTTONUP | WM_NCLBUTTONUP
-        | WM_NCRBUTTONUP | WM_NCMBUTTONUP | WM_NCXBUTTONUP => Some(Press::Up),
-        _ => None,
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Button {
+    Left,
+    Right,
+    Middle,
+    Extra,
+}
+
+pub fn press_of(message: u32) -> Option<(Press, Button)> {
+    Some(match message {
+        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK | WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK => {
+            (Press::Down, Button::Left)
+        }
+        WM_RBUTTONDOWN | WM_RBUTTONDBLCLK | WM_NCRBUTTONDOWN | WM_NCRBUTTONDBLCLK => {
+            (Press::Down, Button::Right)
+        }
+        WM_MBUTTONDOWN | WM_MBUTTONDBLCLK | WM_NCMBUTTONDOWN | WM_NCMBUTTONDBLCLK => {
+            (Press::Down, Button::Middle)
+        }
+        WM_XBUTTONDOWN | WM_XBUTTONDBLCLK | WM_NCXBUTTONDOWN | WM_NCXBUTTONDBLCLK => {
+            (Press::Down, Button::Extra)
+        }
+        WM_LBUTTONUP | WM_NCLBUTTONUP => (Press::Up, Button::Left),
+        WM_RBUTTONUP | WM_NCRBUTTONUP => (Press::Up, Button::Right),
+        WM_MBUTTONUP | WM_NCMBUTTONUP => (Press::Up, Button::Middle),
+        WM_XBUTTONUP | WM_NCXBUTTONUP => (Press::Up, Button::Extra),
+        _ => return None,
+    })
 }
 
 struct Inert {
     windows: HashMap<WindowId, (isize, Weak<AppCoordinator>)>,
+    swallowed: HashMap<(isize, Button), WindowId>,
     hook: HHOOK,
 }
 
@@ -49,7 +68,7 @@ impl Inert {
     }
 
     fn sync_hook(&mut self) {
-        if self.windows.is_empty() {
+        if self.windows.is_empty() && self.swallowed.is_empty() {
             if !self.hook.is_null() {
                 unsafe { UnhookWindowsHookEx(self.hook) };
                 self.hook = std::ptr::null_mut();
@@ -73,6 +92,7 @@ impl Inert {
 thread_local! {
     static INERT: RefCell<Inert> = RefCell::new(Inert {
         windows: HashMap::new(),
+        swallowed: HashMap::new(),
         hook: std::ptr::null_mut(),
     });
 }
@@ -94,6 +114,18 @@ pub fn release(window: &WindowId) {
     });
 }
 
+pub fn forget(window: &WindowId) {
+    INERT.with_borrow_mut(|state| {
+        state.windows.remove(window);
+        state.swallowed.retain(|_, held| held != window);
+        state.sync_hook();
+    });
+}
+
+pub fn holds(window: &WindowId) -> bool {
+    INERT.with_borrow(|state| state.windows.contains_key(window))
+}
+
 pub fn is_inert(native: isize) -> bool {
     INERT.with_borrow(|state| state.owner(native).is_some())
 }
@@ -103,7 +135,7 @@ fn hooked() -> bool {
     INERT.with_borrow(|state| !state.hook.is_null())
 }
 
-fn inert_owner(target: HWND) -> Option<isize> {
+fn page_owner(target: HWND) -> Option<isize> {
     if target.is_null() {
         return None;
     }
@@ -112,12 +144,34 @@ fn inert_owner(target: HWND) -> Option<isize> {
         return None;
     }
     let owner = unsafe { GetWindow(root, GW_OWNER) } as isize;
-    (owner != 0 && is_inert(owner)).then_some(owner)
+    (owner != 0).then_some(owner)
 }
 
 pub fn swallows(target: HWND, message: u32) -> Option<(Press, isize)> {
-    let press = press_of(message)?;
-    inert_owner(target).map(|owner| (press, owner))
+    let (press, button) = press_of(message)?;
+    let owner = page_owner(target);
+    INERT.with_borrow_mut(|state| match press {
+        Press::Down => {
+            let owner = owner?;
+            let (window, _) = state.owner(owner)?;
+            state.swallowed.insert((owner, button), window);
+            Some((press, owner))
+        }
+        Press::Up => {
+            let mut matched = None;
+            state.swallowed.retain(|(held_owner, held_button), _| {
+                if *held_button != button {
+                    return true;
+                }
+                if Some(*held_owner) == owner {
+                    matched = Some(*held_owner);
+                }
+                false
+            });
+            state.sync_hook();
+            matched.map(|owner| (press, owner))
+        }
+    })
 }
 
 fn pressed_in(owner: isize) {
@@ -217,21 +271,40 @@ mod tests {
 
     #[test]
     fn button_presses_are_held_and_moves_and_wheels_pass() {
-        assert_eq!(press_of(WM_LBUTTONDOWN), Some(Press::Down));
-        assert_eq!(press_of(WM_RBUTTONDBLCLK), Some(Press::Down));
-        assert_eq!(press_of(WM_NCLBUTTONDOWN), Some(Press::Down));
-        assert_eq!(press_of(WM_LBUTTONUP), Some(Press::Up));
+        assert_eq!(press_of(WM_LBUTTONDOWN), Some((Press::Down, Button::Left)));
+        assert_eq!(
+            press_of(WM_RBUTTONDBLCLK),
+            Some((Press::Down, Button::Right))
+        );
+        assert_eq!(
+            press_of(WM_NCLBUTTONDOWN),
+            Some((Press::Down, Button::Left))
+        );
+        assert_eq!(press_of(WM_LBUTTONUP), Some((Press::Up, Button::Left)));
+        assert_eq!(press_of(WM_NCXBUTTONUP), Some((Press::Up, Button::Extra)));
         assert_eq!(press_of(WM_MOUSEMOVE), None);
         assert_eq!(press_of(WM_MOUSEWHEEL), None);
     }
 
-    #[test]
-    fn a_press_on_a_page_under_an_overlay_reaches_the_app_and_never_the_page() {
+    fn owned_page() -> (HWND, HWND) {
         let class = wide("STATIC");
         let app = window(&class, WS_OVERLAPPEDWINDOW);
         let page = window(&class, WS_POPUP);
         assert!(!app.is_null() && !page.is_null());
         unsafe { SetWindowLongPtrW(page, GWLP_HWNDPARENT, app as isize) };
+        (app, page)
+    }
+
+    fn close(app: HWND, page: HWND) {
+        unsafe {
+            DestroyWindow(page);
+            DestroyWindow(app);
+        }
+    }
+
+    #[test]
+    fn a_press_on_a_page_under_an_overlay_reaches_the_app_and_never_the_page() {
+        let (app, page) = owned_page();
         let (coordinator, window_id) = coordinator("page-inert");
 
         assert_eq!(
@@ -285,11 +358,98 @@ mod tests {
             0,
             "the page is pressable again"
         );
+        assert_eq!(pressed(page, WM_LBUTTONUP), 0);
+        close(app, page);
+    }
 
-        unsafe {
-            DestroyWindow(page);
-            DestroyWindow(app);
-        }
+    #[test]
+    fn a_press_held_as_its_overlay_closes_keeps_its_release_from_the_page() {
+        let (app, page) = owned_page();
+        let (coordinator, window_id) = coordinator("page-inert-mid-press");
+        hold(
+            Arc::downgrade(&coordinator),
+            window_id.clone(),
+            app as isize,
+        );
+        assert_eq!(pressed(page, WM_LBUTTONDOWN), 1);
+        release(&window_id);
+        assert!(
+            hooked(),
+            "the hook stays in until the held press is released"
+        );
+        assert_eq!(
+            pressed(page, WM_RBUTTONUP),
+            0,
+            "another button's release is not the held one"
+        );
+        assert_eq!(
+            pressed(page, WM_LBUTTONUP),
+            1,
+            "the page never gets a release for a press it never saw"
+        );
+        assert!(!hooked());
+        assert_eq!(pressed(page, WM_LBUTTONDOWN), 0);
+        assert_eq!(pressed(page, WM_LBUTTONUP), 0);
+        close(app, page);
+    }
+
+    #[test]
+    fn a_held_press_is_dropped_when_it_ends_elsewhere_or_its_window_closes() {
+        let (app, page) = owned_page();
+        let (coordinator, window_id) = coordinator("page-inert-dropped");
+        hold(
+            Arc::downgrade(&coordinator),
+            window_id.clone(),
+            app as isize,
+        );
+        assert_eq!(pressed(page, WM_LBUTTONDOWN), 1);
+        release(&window_id);
+        assert_eq!(
+            pressed(app, WM_LBUTTONUP),
+            0,
+            "a release over the app passes through"
+        );
+        assert!(!hooked(), "and ends the held press");
+        assert_eq!(pressed(page, WM_LBUTTONUP), 0);
+
+        hold(
+            Arc::downgrade(&coordinator),
+            window_id.clone(),
+            app as isize,
+        );
+        assert_eq!(pressed(page, WM_LBUTTONDOWN), 1);
+        forget(&window_id);
+        assert!(!hooked(), "a closed window holds nothing");
+        assert_eq!(pressed(page, WM_LBUTTONUP), 0);
+        close(app, page);
+    }
+
+    #[test]
+    fn an_overlay_opened_before_its_window_has_a_page_holds_the_page_once_it_does() {
+        use ardia_ui::UiHost;
+        let (coordinator, window_id) = coordinator("page-inert-early");
+        coordinator.set_page_inert(window_id.clone(), true);
+        assert!(!holds(&window_id), "there is no page window to hold yet");
+        coordinator.set_waker(|| {});
+        coordinator.start();
+        coordinator.reconcile();
+        assert!(
+            coordinator.engine_window(&window_id).is_some(),
+            "the window gets its page window"
+        );
+        assert!(
+            holds(&window_id),
+            "the overlay that opened first now holds the page"
+        );
+        coordinator.set_page_inert(window_id.clone(), false);
+        assert!(!holds(&window_id));
+        coordinator.set_page_inert(window_id.clone(), true);
+        assert!(holds(&window_id));
+        coordinator.unregister_gpui_window(window_id.clone());
+        assert!(
+            !holds(&window_id) && !hooked(),
+            "closing the window lets go of it"
+        );
     }
 
     #[test]
@@ -298,7 +458,7 @@ mod tests {
         let reused = 0x5150_isize;
         hold(Arc::downgrade(&coordinator), closed.clone(), reused);
         assert!(is_inert(reused) && hooked());
-        release(&closed);
+        forget(&closed);
         assert!(
             !is_inert(reused),
             "a new window that gets the closed one's handle takes its own clicks"
@@ -316,9 +476,9 @@ mod tests {
             Some(other.clone()),
             "a handle held again belongs only to the window that holds it now"
         );
-        release(&closed);
+        forget(&closed);
         assert!(is_inert(reused));
-        release(&other);
+        forget(&other);
         assert!(!is_inert(reused) && !hooked());
     }
 }

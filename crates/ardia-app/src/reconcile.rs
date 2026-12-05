@@ -363,6 +363,8 @@ impl AppCoordinator {
             None
         };
         self.open_new_windows(&state, &engine, only_window);
+        #[cfg(windows)]
+        self.hold_wanted_pages();
         if shows_before_tabs && self.bridge.lock().gpui_requested.len() > requested {
             self.windows_waiting_to_show
                 .store(true, std::sync::atomic::Ordering::Release);
@@ -429,6 +431,35 @@ impl AppCoordinator {
         self.apply_command_scroll_zoom(state.settings.command_scroll_zoom);
         self.apply_mouse_gestures(state.settings.mouse_gestures);
         self.apply_page_scroll_bars(state.settings.page_scroll_bars);
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn hold_page(&self, window: &WindowId) {
+        let native = self.engine().and_then(|engine| {
+            let engine_window = self.engine_window(window)?;
+            engine
+                .native_window_handle(engine_window)
+                .ok()
+                .map(|native| native.handle().as_ptr() as isize)
+        });
+        if let Some(native) = native.filter(|native| *native != 0) {
+            crate::page_inert::hold(self.weak(), window.clone(), native);
+        }
+    }
+
+    #[cfg(windows)]
+    fn hold_wanted_pages(&self) {
+        let wanted: Vec<WindowId> = self
+            .bridge
+            .lock()
+            .page_inert_wanted
+            .iter()
+            .filter(|window| !crate::page_inert::holds(window))
+            .cloned()
+            .collect();
+        for window in wanted {
+            self.hold_page(&window);
+        }
     }
 
     fn primary_tabs_released(&self, has_primary: bool, primary_tabs: Option<WindowTabs>) -> bool {
@@ -621,6 +652,8 @@ impl AppCoordinator {
                 bridge.unattached.remove(window);
                 bridge.windows.insert(window.clone(), engine_window);
                 drop(bridge);
+                #[cfg(windows)]
+                self.hold_wanted_pages();
                 self.mark_dirty();
             }
             Err(problem) => {

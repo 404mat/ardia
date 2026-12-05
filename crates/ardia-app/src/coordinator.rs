@@ -251,6 +251,8 @@ pub struct Bridge {
     pub(crate) page_slots: HashMap<WindowId, Vec<(TabId, Rect)>>,
     pub(crate) page_holes: HashMap<WindowId, Vec<(TabId, ardia_engine::PageHole)>>,
     pub(crate) page_presses: HashSet<WindowId>,
+    #[cfg(windows)]
+    pub(crate) page_inert_wanted: HashSet<WindowId>,
     pub(crate) placed_slots:
         HashMap<WindowId, HashMap<EngineTabId, crate::reconcile::SlotPlacement>>,
     pub(crate) page_slot_retries: HashMap<WindowId, std::time::Instant>,
@@ -5423,16 +5425,17 @@ impl UiHost for AppCoordinator {
     fn set_page_inert(&self, window: WindowId, inert: bool) {
         #[cfg(windows)]
         {
-            let native = self.engine().and_then(|engine| {
-                let engine_window = self.engine_window(&window)?;
-                engine
-                    .native_window_handle(engine_window)
-                    .ok()
-                    .map(|native| native.handle().as_ptr() as isize)
-            });
-            match native.filter(|native| *native != 0) {
-                Some(native) if inert => crate::page_inert::hold(self.weak(), window, native),
-                _ => crate::page_inert::release(&window),
+            let mut bridge = self.bridge.lock();
+            if inert {
+                bridge.page_inert_wanted.insert(window.clone());
+            } else {
+                bridge.page_inert_wanted.remove(&window);
+            }
+            drop(bridge);
+            if inert {
+                self.hold_page(&window);
+            } else {
+                crate::page_inert::release(&window);
             }
         }
         #[cfg(not(windows))]
@@ -5959,7 +5962,10 @@ impl UiHost for AppCoordinator {
 
     fn unregister_gpui_window(&self, window_id: WindowId) {
         #[cfg(windows)]
-        crate::page_inert::release(&window_id);
+        {
+            self.bridge.lock().page_inert_wanted.remove(&window_id);
+            crate::page_inert::forget(&window_id);
+        }
         self.end_capture_in(&window_id);
         let removed = self.bridge.lock().gpui.remove(&window_id).is_some();
         if !removed || self.config.hosts_native_windows || self.is_shutting_down() {
