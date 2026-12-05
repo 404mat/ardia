@@ -159,9 +159,15 @@ pub(crate) fn building_in_part<R>(part: EntityId, build: impl FnOnce() -> R) -> 
     in_part(part, build)
 }
 
-#[cfg(test)]
-pub(crate) fn drew_a_hole(part: EntityId) -> bool {
-    take_holed_part(part)
+pub(crate) fn reuse_size(
+    part: EntityId,
+    size: Option<gpui::Size<gpui::Pixels>>,
+    reshaped: bool,
+    live: bool,
+    was_live: bool,
+) -> Option<gpui::Size<gpui::Pixels>> {
+    let holed = take_holed_part(part);
+    size.filter(|_| reuses_cache(reshaped, live, was_live, holed))
 }
 
 pub(crate) fn reuses_cache(reshaped: bool, live: bool, was_live: bool, holed: bool) -> bool {
@@ -391,7 +397,7 @@ impl Element for PartElement {
         }
         let (pane, deps, live) = (self.pane, self.deps, self.live);
         let build = self.build.take();
-        let holed = take_holed_part(entity.entity_id());
+        let part_id = entity.entity_id();
         let (cached_size, renders) = entity.update(cx, |part, _| {
             let reshaped = part
                 .props
@@ -403,9 +409,7 @@ impl Element for PartElement {
             part.deps = deps;
             part.build = build;
             let was_live = std::mem::replace(&mut part.live, live);
-            let cached_size = part
-                .size
-                .filter(|_| reuses_cache(reshaped, live, was_live, holed));
+            let cached_size = reuse_size(part_id, part.size, reshaped, live, was_live);
             (cached_size, part.renders)
         });
         let mut element = match cached_size {

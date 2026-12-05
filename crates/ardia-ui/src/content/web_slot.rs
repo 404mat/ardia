@@ -961,20 +961,29 @@ mod tests {
             })
             .expect("the probe is open");
         cx.run_until_parked();
-        assert!(
-            !mock.measured_page_holes().is_empty(),
-            "the deferred card cuts its hole"
-        );
-        let pane_holed = crate::window::panes::drew_a_hole(pane);
-        assert!(
-            crate::window::panes::draws_fresh(false, false, pane_holed, false, false),
-            "the idle, unchanged pane the card was built in is drawn fresh next frame, though its hole was drawn in the deferred pass"
-        );
-        let part_holed = crate::window::parts::drew_a_hole(part);
-        assert!(
-            !crate::window::parts::reuses_cache(false, false, false, part_holed),
-            "and the part it was built in is not reused from its cache"
-        );
+        let size = gpui::size(gpui::px(200.0), gpui::px(100.0));
+        for frame in 1..=2 {
+            assert!(
+                !mock.measured_page_holes().is_empty(),
+                "frame {frame}: the deferred card cuts its hole"
+            );
+            assert!(
+                crate::window::panes::draws_fresh_now(pane, false, false, false, false),
+                "frame {frame}: the idle, unchanged pane the card was built in is drawn fresh, though its hole was drawn in the deferred pass"
+            );
+            assert_eq!(
+                crate::window::parts::reuse_size(part, Some(size), false, false, false),
+                None,
+                "frame {frame}: and the part it was built in is not reused from its cache"
+            );
+            window
+                .update(cx, |_, window, cx| {
+                    window.refresh();
+                    cx.notify();
+                })
+                .expect("the probe is open");
+            cx.run_until_parked();
+        }
     }
 
     #[gpui::test]

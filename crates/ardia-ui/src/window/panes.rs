@@ -282,8 +282,7 @@ impl<S: PaneSpec> PaneSlot<S> {
         let live = self.live && crate::window::parts::active(self.entity.entity_id());
         crate::window::parts::note_live(self.entity.entity_id(), live);
         let stirred = take_stirred(self.entity.entity_id());
-        let holed = take_holed(self.entity.entity_id());
-        let fresh = draws_fresh(live, stirred, holed, changed, notified);
+        let fresh = draws_fresh_now(self.entity.entity_id(), live, stirred, changed, notified);
         let view = if fresh {
             self.entity.clone().into_any_element()
         } else {
@@ -327,13 +326,18 @@ pub(crate) fn building_in_pane<R>(pane: EntityId, build: impl FnOnce() -> R) -> 
     drawing_in(pane, build)
 }
 
-#[cfg(test)]
-pub(crate) fn drew_a_hole(pane: EntityId) -> bool {
-    take_holed(pane)
-}
-
 fn take_holed(pane: EntityId) -> bool {
     HOLED.with(|holed| holed.borrow_mut().remove(&pane))
+}
+
+pub(crate) fn draws_fresh_now(
+    pane: EntityId,
+    live: bool,
+    stirred: bool,
+    changed: bool,
+    notified: bool,
+) -> bool {
+    draws_fresh(live, stirred, take_holed(pane), changed, notified)
 }
 
 pub(crate) fn draws_fresh(

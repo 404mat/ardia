@@ -7,14 +7,14 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CWPSTRUCT, CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetWindow, HC_ACTION, HHOOK,
-    MOUSEHOOKSTRUCT, MOUSEHOOKSTRUCTEX, MSG, PM_REMOVE, SetWindowsHookExW, UnhookWindowsHookEx,
-    WH_CALLWNDPROC, WH_GETMESSAGE, WH_MOUSE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP,
-    WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
-    WM_NCLBUTTONUP, WM_NCMBUTTONDBLCLK, WM_NCMBUTTONDOWN, WM_NCMBUTTONUP, WM_NCRBUTTONDBLCLK,
-    WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_NCXBUTTONDBLCLK, WM_NCXBUTTONDOWN, WM_NCXBUTTONUP,
-    WM_NULL, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN, WM_POINTERUP, WM_POINTERUPDATE,
-    WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP,
-    XBUTTON2,
+    MOUSEHOOKSTRUCT, MOUSEHOOKSTRUCTEX, MSG, PM_REMOVE, POINTER_MESSAGE_FLAG_CANCELED,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_CALLWNDPROC, WH_GETMESSAGE, WH_MOUSE,
+    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
+    WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMBUTTONDBLCLK, WM_NCMBUTTONDOWN,
+    WM_NCMBUTTONUP, WM_NCRBUTTONDBLCLK, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_NCXBUTTONDBLCLK,
+    WM_NCXBUTTONDOWN, WM_NCXBUTTONUP, WM_NULL, WM_POINTERCAPTURECHANGED, WM_POINTERDOWN,
+    WM_POINTERUP, WM_POINTERUPDATE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON2,
 };
 
 use crate::coordinator::AppCoordinator;
@@ -142,6 +142,15 @@ impl Inert {
                 log::warn!("a lost touch keeps the hooks in: the sent-message hook didn't install");
             }
         }
+        if !keeps_touch_hooks(!self.message_hook.is_null(), !self.sent_hook.is_null()) {
+            for hook in [&mut self.message_hook, &mut self.sent_hook] {
+                if !hook.is_null() {
+                    unsafe { UnhookWindowsHookEx(*hook) };
+                    *hook = std::ptr::null_mut();
+                }
+            }
+            self.touches.clear();
+        }
     }
 }
 
@@ -259,10 +268,23 @@ fn drop_pointer(pointer: u32) {
     });
 }
 
+fn pointer_of(wparam: WPARAM) -> (u32, bool) {
+    let flags = ((wparam >> 16) & 0xFFFF) as u32;
+    (
+        (wparam & 0xFFFF) as u32,
+        flags & POINTER_MESSAGE_FLAG_CANCELED != 0,
+    )
+}
+
+fn keeps_touch_hooks(message_hook_installed: bool, sent_hook_installed: bool) -> bool {
+    message_hook_installed && sent_hook_installed
+}
+
 pub fn swallows_pointer(
     target: HWND,
     message: u32,
     pointer: u32,
+    canceled: bool,
 ) -> Option<(Option<Press>, isize)> {
     let owner = page_owner(target);
     INERT.with_borrow_mut(|state| {
@@ -276,9 +298,15 @@ pub fn swallows_pointer(
                 }
                 held.map(|(owner, _)| (Some(Press::Down), owner))
             }
-            WM_POINTERUPDATE => owner
-                .filter(|owner| state.touches.contains_key(&(*owner, pointer)))
-                .map(|owner| (None, owner)),
+            WM_POINTERUPDATE => {
+                let held = owner.filter(|owner| state.touches.contains_key(&(*owner, pointer)));
+                if let Some(owner) = held
+                    && canceled
+                {
+                    state.touches.remove(&(owner, pointer));
+                }
+                held.map(|owner| (None, owner))
+            }
             WM_POINTERUP => {
                 let mut matched = None;
                 state.touches.retain(|(held_owner, held), _| {
@@ -336,8 +364,9 @@ unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM
         if matches!(
             seen.message,
             WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP
-        ) && let Some((press, owner)) =
-            swallows_pointer(seen.hwnd, seen.message, (seen.wParam & 0xFFFF) as u32)
+        ) && let (pointer, canceled) = pointer_of(seen.wParam)
+            && let Some((press, owner)) =
+                swallows_pointer(seen.hwnd, seen.message, pointer, canceled)
         {
             unsafe { std::ptr::write_unaligned(&raw mut (*queued).message, WM_NULL) };
             if press == Some(Press::Down) {
@@ -428,10 +457,14 @@ mod tests {
     }
 
     fn touched(target: HWND, message: u32, pointer: u32, removed: bool) -> u32 {
+        touched_with(target, message, pointer as WPARAM, removed)
+    }
+
+    fn touched_with(target: HWND, message: u32, wparam: WPARAM, removed: bool) -> u32 {
         let mut queued = MSG {
             hwnd: target,
             message,
-            wParam: pointer as WPARAM,
+            wParam: wparam,
             lParam: 0,
             time: 0,
             pt: POINT { x: 20, y: 20 },
@@ -847,6 +880,51 @@ mod tests {
         );
         assert_eq!(touched(page, WM_POINTERUP, 0x7ff0, true), WM_POINTERUP);
         close(app, page);
+    }
+
+    #[test]
+    fn a_canceled_touch_update_is_kept_from_the_page_and_ends_the_touch() {
+        let (app, page) = owned_page();
+        let (coordinator, window_id) = coordinator("page-inert-canceled");
+        hold(
+            Arc::downgrade(&coordinator),
+            window_id.clone(),
+            app as isize,
+        );
+        assert_eq!(touched(page, WM_POINTERDOWN, 0x7ff2, true), WM_NULL);
+        release(&window_id);
+        let canceled = ((POINTER_MESSAGE_FLAG_CANCELED as WPARAM) << 16) | 0x7ff2;
+        assert_eq!(
+            touched_with(page, WM_POINTERUPDATE, canceled, true),
+            WM_NULL,
+            "the canceled update never reaches the page"
+        );
+        assert!(
+            !hooked(),
+            "and the touch it ends no longer keeps the hooks in"
+        );
+        assert_eq!(touched(page, WM_POINTERUP, 0x7ff2, true), WM_POINTERUP);
+        close(app, page);
+    }
+
+    #[test]
+    fn a_pointer_message_reads_its_id_and_cancel_flag() {
+        assert_eq!(pointer_of(0x7ff2), (0x7ff2, false));
+        assert_eq!(
+            pointer_of(((POINTER_MESSAGE_FLAG_CANCELED as WPARAM) << 16) | 9),
+            (9, true)
+        );
+    }
+
+    #[test]
+    fn touches_are_only_tracked_while_both_touch_hooks_are_in() {
+        assert!(keeps_touch_hooks(true, true));
+        assert!(
+            !keeps_touch_hooks(true, false),
+            "without the capture hook a touch could be held for good"
+        );
+        assert!(!keeps_touch_hooks(false, true));
+        assert!(!keeps_touch_hooks(false, false));
     }
 
     #[test]
