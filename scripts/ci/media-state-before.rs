@@ -76,6 +76,7 @@ pub struct MediaState {
     pub full_screen_pip_hold: FullScreenPipHold,
     pub webkit_faults: crate::webkit::telemetry::SessionFaults,
     generation: u64,
+    native_empty_tabs: HashSet<TabId>,
 }
 
 pub const AUTOPLAY_BLOCKED_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
@@ -210,7 +211,24 @@ impl AppCoordinator {
         match event {
             EngineEvent::NowPlaying { tab, state } => {
                 if let Some(tab) = self.engine_media_tab(*tab) {
-                    self.set_now_playing(&tab, state.as_ref().and_then(NowPlaying::sanitized));
+                    let report = state.as_ref().and_then(NowPlaying::sanitized);
+                    let missing = report.is_none();
+                    let fresh = {
+                        let mut bridge = self.bridge.lock();
+                        let media = &mut bridge.media;
+                        if missing {
+                            media.native_empty_tabs.insert(tab.clone())
+                        } else {
+                            media.native_empty_tabs.remove(&tab);
+                            true
+                        }
+                    };
+                    if fresh {
+                        self.set_now_playing(&tab, report);
+                        if missing {
+                            self.refresh_frame_media(&tab);
+                        }
+                    }
                 }
             }
             EngineEvent::PageMessage { tab, message } => {
@@ -251,6 +269,28 @@ impl AppCoordinator {
                 }
             }
             _ => {}
+        }
+    }
+
+    fn refresh_frame_media(&self, tab: &TabId) {
+        let frame = self
+            .bridge
+            .lock()
+            .media
+            .frames
+            .get(tab)
+            .map(FrameReports::selected_frame)
+            .filter(|frame| !frame.is_empty())
+            .map(str::to_owned);
+        let (Some(frame), Some(engine_tab), Some(engine)) =
+            (frame, self.engine_tab(tab), self.engine())
+        else {
+            return;
+        };
+        if let Err(problem) =
+            engine.call_frame(engine_tab, &frame, "media", r#"{"action":"report"}"#)
+        {
+            log::debug!("{tab} didn't refresh its media frame: {problem}");
         }
     }
 
@@ -409,13 +449,12 @@ impl AppCoordinator {
     }
 
     pub(crate) fn reset_page_media(&self, tab: &TabId) {
-        let had = self
-            .bridge
-            .lock()
-            .media
-            .frames
-            .get_mut(tab)
-            .is_some_and(FrameReports::reset);
+        let had = {
+            let mut bridge = self.bridge.lock();
+            let media = &mut bridge.media;
+            media.native_empty_tabs.remove(tab);
+            media.frames.get_mut(tab).is_some_and(FrameReports::reset)
+        };
         if had {
             self.set_now_playing(tab, None);
         }
@@ -426,6 +465,7 @@ impl AppCoordinator {
             let mut bridge = self.bridge.lock();
             let media = &mut bridge.media;
             media.frames.remove(tab);
+            media.native_empty_tabs.remove(tab);
             media.waking.remove(tab);
             media.autoplay_blocked_at.remove(tab);
             media.full_screen_refused_at.remove(tab);
@@ -1092,6 +1132,39 @@ mod restored_media_report_tests {
             ["restored-frame", "restored-frame", "new-document"]
         );
         assert_eq!(row(), None);
+        app.note_media_event(&message(
+            "no-hello-document",
+            "nowPlaying",
+            report.to_string(),
+        ));
+        assert_eq!(row(), Some(Playback::Playing));
+        app.note_media_event(&empty);
+        app.note_media_event(&message(
+            "no-hello-document",
+            "nowPlaying",
+            report.to_string(),
+        ));
+        app.note_media_event(&empty);
+        assert_eq!(row(), Some(Playback::Playing));
+        app.note_media_event(&EngineEvent::UrlChanged {
+            tab: native,
+            url: "https://synthetic.example/media#same-document".into(),
+        });
+        assert_eq!(row(), Some(Playback::Playing));
+        let before_commit = requests();
+        engine
+            .tab_command(
+                native,
+                TabCommand::Navigate {
+                    url: "about:blank".into(),
+                },
+            )
+            .expect("non-scriptable document navigation");
+        app.pump();
+        app.note_media_event(&empty);
+        app.note_media_event(&empty);
+        assert_eq!(row(), None);
+        assert_eq!(requests(), before_commit);
         app.note_media_event(&message("detached-frame", "nowPlaying", report.to_string()));
         app.note_media_event(&positive);
         engine.remove_tab_losing_its_events(native);
