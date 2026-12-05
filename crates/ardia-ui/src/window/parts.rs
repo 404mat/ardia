@@ -154,11 +154,6 @@ pub fn note_hole_in(parts: &[EntityId]) {
     HOLED_PARTS.with_borrow_mut(|holed| holed.extend(parts.iter().copied()));
 }
 
-#[cfg(test)]
-pub(crate) fn building_in_part<R>(part: EntityId, build: impl FnOnce() -> R) -> R {
-    in_part(part, build)
-}
-
 pub(crate) fn reuse_size(
     part: EntityId,
     size: Option<gpui::Size<gpui::Pixels>>,

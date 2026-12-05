@@ -901,13 +901,47 @@ mod tests {
         });
     }
 
-    struct DeferredHoleProbe {
+    #[derive(Clone, PartialEq)]
+    struct CardSpec;
+
+    struct PanedHoleProbe {
         host: Arc<dyn crate::UiHost>,
-        pane: gpui::EntityId,
-        part: gpui::EntityId,
+        state: Arc<ardia_state::BrowserState>,
+        browser: Arc<ardia_state::windows::BrowserWindow>,
+        look: crate::look::Look,
+        layout: crate::window::layout::ChromeLayout,
+        ui: crate::window::chrome::ChromeUi,
+        sections: Rc<crate::sidebar::model::Sections>,
+        rename: gpui::Entity<crate::primitives::text_input::TextInput>,
+        emit: crate::msg::Emit,
+        pane: crate::window::panes::PaneSlot<CardSpec>,
     }
 
-    impl gpui::Render for DeferredHoleProbe {
+    impl PanedHoleProbe {
+        fn ignore(&mut self, _: crate::msg::Msg, _: &mut Window, _: &mut gpui::Context<Self>) {}
+    }
+
+    fn card_in_a_part(
+        c: &crate::window::chrome::Chrome,
+        _: &CardSpec,
+        _: &mut Window,
+        _: &mut gpui::App,
+    ) -> gpui::AnyElement {
+        crate::window::parts::sidebar_part(c, "probe-card", 0, false, |_| {
+            gpui::deferred(
+                div()
+                    .absolute()
+                    .left(gpui::px(100.0))
+                    .top(gpui::px(100.0))
+                    .w(gpui::px(200.0))
+                    .h(gpui::px(100.0))
+                    .child(page_hole(0.0)),
+            )
+            .into_any_element()
+        })
+    }
+
+    impl gpui::Render for PanedHoleProbe {
         fn render(
             &mut self,
             window: &mut Window,
@@ -915,74 +949,99 @@ mod tests {
         ) -> impl IntoElement {
             let slots = PageSlots::collect(&self.host, &WindowId::new("probe"), window, cx)
                 .expect("the mock host tracks page slots");
-            let (pane, part) = (self.pane, self.part);
-            let card = crate::window::panes::building_in_pane(pane, || {
-                crate::window::parts::building_in_part(part, || {
-                    gpui::deferred(
-                        div()
-                            .absolute()
-                            .left(gpui::px(100.0))
-                            .top(gpui::px(100.0))
-                            .w(gpui::px(200.0))
-                            .h(gpui::px(100.0))
-                            .child(page_hole(0.0)),
-                    )
-                    .into_any_element()
-                })
-            });
+            let chrome = crate::window::chrome::Chrome {
+                state: &self.state,
+                window: &self.browser,
+                look: &self.look,
+                p: &self.look.p,
+                layout: &self.layout,
+                emit: &self.emit,
+                host: &self.host,
+                ui: &self.ui,
+                active: None,
+                rename_input: &self.rename,
+                sections: &self.sections,
+                toast_focus: None,
+            };
+            let source = crate::window::panes::ChromeSource {
+                state: &self.state,
+                window: &self.browser,
+                sections: &self.sections,
+                chrome: &chrome,
+            };
+            let pane = self.pane.place(&source, &CardSpec, cx);
             div()
                 .size_full()
                 .relative()
                 .child(slots.measure(&TabId::new("page")))
-                .child(card)
+                .child(pane)
         }
     }
 
     #[gpui::test]
-    fn a_deferred_hole_keeps_the_pane_and_parts_it_was_built_in_out_of_their_caches(
+    fn a_deferred_hole_in_a_cached_pane_and_part_is_still_cut_on_the_next_frame(
         cx: &mut gpui::TestAppContext,
     ) {
+        let browser =
+            crate::tests::support::Browser::open_with(cx, |host| host.enable_page_slots());
+        let layout = browser
+            .handle
+            .read_with(cx, |view, _| {
+                *view.layout.as_ref().expect("a laid out window")
+            })
+            .expect("the window is open");
+        let state = browser.state();
+        let shown = state
+            .window(browser.window.as_str())
+            .cloned()
+            .expect("the browser window");
         let mock = crate::mock::MockUiHost::new(Arc::new(ardia_state::BrowserStore::in_memory(
             ardia_state::BrowserState::default(),
-            ardia_state::IdGen::with_launch("deferred-hole"),
+            ardia_state::IdGen::with_launch("paned-hole"),
         )));
         mock.enable_page_slots();
         let host: Arc<dyn crate::UiHost> = mock.clone();
-        let pane = cx.new(|_| ()).entity_id();
-        let part = cx.new(|_| ()).entity_id();
-        let window = cx.add_window(|_, _| DeferredHoleProbe { host, pane, part });
-        let visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        let probe = cx.add_window(|_, cx| PanedHoleProbe {
+            look: crate::look::Look::new(
+                &state,
+                browser.window.as_str(),
+                gpui::WindowAppearance::Light,
+            ),
+            host,
+            state: Arc::clone(&state),
+            browser: shown,
+            layout,
+            ui: crate::window::chrome::ChromeUi::default(),
+            sections: Rc::new(crate::sidebar::model::Sections::default()),
+            rename: cx.new(|cx| crate::primitives::text_input::TextInput::new("Name", cx)),
+            emit: crate::msg::Emit::new(cx.weak_entity(), PanedHoleProbe::ignore),
+            pane: crate::window::panes::PaneSlot::new(card_in_a_part, cx),
+        });
+        let visual = gpui::VisualTestContext::from_window(probe.into(), cx);
         visual.simulate_resize(gpui::size(gpui::px(800.0), gpui::px(600.0)));
         visual.simulate_scale_factor_change(1.0);
-        window
+        probe
             .update(cx, |_, window, cx| {
                 window.refresh();
                 cx.notify();
             })
             .expect("the probe is open");
         cx.run_until_parked();
-        let size = gpui::size(gpui::px(200.0), gpui::px(100.0));
-        for frame in 1..=2 {
-            assert!(
-                !mock.measured_page_holes().is_empty(),
-                "frame {frame}: the deferred card cuts its hole"
-            );
-            assert!(
-                crate::window::panes::draws_fresh_now(pane, false, false, false, false),
-                "frame {frame}: the idle, unchanged pane the card was built in is drawn fresh, though its hole was drawn in the deferred pass"
-            );
-            assert_eq!(
-                crate::window::parts::reuse_size(part, Some(size), false, false, false),
-                None,
-                "frame {frame}: and the part it was built in is not reused from its cache"
-            );
-            window
-                .update(cx, |_, window, cx| {
-                    window.refresh();
-                    cx.notify();
-                })
+        let cut = |mock: &crate::mock::MockUiHost| {
+            mock.measured_page_holes_for(&TabId::new("page"))
+                .iter()
+                .any(|hole| hole.frame.width >= 200.0 && hole.frame.height >= 100.0)
+        };
+        assert!(cut(&mock), "the deferred card in the part cuts its hole");
+        for frame in 2..=3 {
+            probe
+                .update(cx, |_, _, cx| cx.notify())
                 .expect("the probe is open");
             cx.run_until_parked();
+            assert!(
+                cut(&mock),
+                "frame {frame}: the pane and part are drawn fresh rather than from their caches, so the hole is still cut"
+            );
         }
     }
 

@@ -321,11 +321,6 @@ pub fn note_hole_in(pane: Option<EntityId>) {
     }
 }
 
-#[cfg(test)]
-pub(crate) fn building_in_pane<R>(pane: EntityId, build: impl FnOnce() -> R) -> R {
-    drawing_in(pane, build)
-}
-
 fn take_holed(pane: EntityId) -> bool {
     HOLED.with(|holed| holed.borrow_mut().remove(&pane))
 }
