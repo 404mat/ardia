@@ -1,7 +1,10 @@
 use std::sync::Arc;
 
 use ardia_state::windows::WindowKind;
-use gpui::{Entity, SharedString, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{
+    Bounds, Entity, Hsla, Modifiers, Pixels, Point, SharedString, TestAppContext,
+    VisualTestContext, WindowHandle, px, size,
+};
 
 use crate::host_data::{SyncDevice, SyncStatus, SyncedProfile};
 use crate::mock::{HostCall, MockUiHost};
@@ -14,8 +17,15 @@ use crate::sync_api::{
 use crate::{UiHost, bind_global_keybindings, open_settings_window};
 
 fn open(cx: &mut TestAppContext, host: &Arc<MockUiHost>) -> WindowHandle<SettingsWindowView> {
-    cx.update(bind_global_keybindings);
     host.open_window(WindowKind::Main, Some("https://example.com"));
+    open_settings(cx, host)
+}
+
+fn open_settings(
+    cx: &mut TestAppContext,
+    host: &Arc<MockUiHost>,
+) -> WindowHandle<SettingsWindowView> {
+    cx.update(bind_global_keybindings);
     let shared: Arc<dyn UiHost> = host.clone();
     let handle = cx
         .update(|cx| open_settings_window(shared, cx))
@@ -215,7 +225,7 @@ fn syncing_lists_devices_and_profiles_from_other_devices(cx: &mut TestAppContext
     cx.run_until_parked();
     assert!(shown(cx, handle, "sync-connect"));
     assert!(shown(cx, handle, "sync-advanced"));
-    assert!(shown(cx, handle, "sync-device-remove"));
+    assert!(shown(cx, handle, "sync-device-remove:PH"));
     assert!(shown(cx, handle, "sync-add-all"));
     assert!(shown(cx, handle, "sync-icon-on"));
     run(cx, handle, "addAll");
@@ -236,6 +246,176 @@ fn syncing_lists_devices_and_profiles_from_other_devices(cx: &mut TestAppContext
             .iter()
             .any(|a| matches!(a, SyncAction::RemoveDevice(id) if id == "PH"))
     );
+}
+
+fn with_other_devices_and_profiles() -> SyncStatus {
+    let mut status = on(SyncState::Updated);
+    status.engine.devices = [("first", "Phone"), ("second", "Laptop")]
+        .into_iter()
+        .map(|(id, name)| SyncedDevice {
+            id: id.into(),
+            name: name.into(),
+            ..SyncedDevice::default()
+        })
+        .collect();
+    status.engine.remote_profiles = [("first", "Personal"), ("second", "Work")]
+        .into_iter()
+        .map(|(id, name)| RemoteProfile {
+            sync_id: id.into(),
+            name: name.into(),
+            ..RemoteProfile::default()
+        })
+        .collect();
+    status
+}
+
+fn button_fills(visual: &mut VisualTestContext, bounds: Bounds<Pixels>) -> Vec<Hsla> {
+    visual.update(|window, _| {
+        let bounds = bounds.scale(window.scale_factor());
+        let center = bounds.center();
+        let near = |a: gpui::ScaledPixels, b: gpui::ScaledPixels| (a.0 - b.0).abs() <= 1.;
+        window
+            .painted_quads()
+            .into_iter()
+            .filter(|quad| {
+                quad.content_mask.bounds.contains(&center)
+                    && near(quad.bounds.left(), bounds.left())
+                    && near(quad.bounds.right(), bounds.right())
+                    && near(quad.bounds.top(), bounds.top())
+                    && near(quad.bounds.bottom(), bounds.bottom())
+            })
+            .filter_map(|quad| quad.background.as_solid())
+            .collect()
+    })
+}
+
+fn hover_second_button(
+    visual: &mut VisualTestContext,
+    first: &'static str,
+    second: &'static str,
+) -> Point<Pixels> {
+    visual.simulate_resize(size(px(850.), px(1200.)));
+    visual.run_until_parked();
+    let needed = visual.debug_bounds(second).expect(second).bottom() + px(80.);
+    if needed > px(1200.) {
+        visual.simulate_resize(size(px(850.), needed));
+        visual.run_until_parked();
+    }
+    let first_bounds = visual.debug_bounds(first).expect(first);
+    let second_bounds = visual.debug_bounds(second).expect(second);
+    let first_rest = button_fills(visual, first_bounds);
+    let second_rest = button_fills(visual, second_bounds);
+    assert!(!first_rest.is_empty(), "{first} paints a fill");
+    assert!(!second_rest.is_empty(), "{second} paints a fill");
+    let at = second_bounds.center();
+    visual.simulate_mouse_move(at, None, Modifiers::none());
+    visual.run_until_parked();
+    assert_ne!(
+        button_fills(visual, second_bounds),
+        second_rest,
+        "{second} should highlight"
+    );
+    assert_eq!(
+        button_fills(visual, first_bounds),
+        first_rest,
+        "{first} should keep its resting fill"
+    );
+    at
+}
+
+fn assert_only_confirmed(host: &MockUiHost, title: &str) {
+    let calls = host.calls();
+    let confirmations: Vec<_> = calls
+        .iter()
+        .filter_map(|call| match call {
+            HostCall::Confirm { window, question } => Some((window.as_str(), question)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(confirmations.len(), 1);
+    let (window, question) = confirmations[0];
+    assert_eq!(window, crate::host::SETTINGS_WINDOW_ID);
+    assert_eq!(question.title, title);
+    assert!(question.destructive);
+}
+
+#[gpui::test]
+fn device_remove_only_highlights_and_removes_the_clicked_device(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let host = MockUiHost::fresh();
+    host.set_sync_status(with_other_devices_and_profiles());
+    host.set_confirm_answer(true);
+    let handle = open_settings(cx, &host);
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    let at = hover_second_button(
+        &mut visual,
+        "sync-device-remove:first",
+        "sync-device-remove:second",
+    );
+    visual.simulate_click(at, Modifiers::none());
+    visual.run_until_parked();
+    assert_only_confirmed(&host, "Remove “Laptop” from Sync?");
+    let actions = host.sync_actions();
+    let removals: Vec<_> = actions
+        .iter()
+        .filter_map(|action| match action {
+            SyncAction::RemoveDevice(id) => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(removals, ["second"]);
+}
+
+#[gpui::test]
+fn remote_profile_remove_only_highlights_and_removes_the_clicked_profile(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let host = MockUiHost::fresh();
+    host.set_sync_status(with_other_devices_and_profiles());
+    host.set_confirm_answer(true);
+    let handle = open(cx, &host);
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    let at = hover_second_button(
+        &mut visual,
+        "sync-remote-remove:first",
+        "sync-remote-remove:second",
+    );
+    visual.simulate_click(at, Modifiers::none());
+    visual.run_until_parked();
+    assert_only_confirmed(&host, "Remove “Work” from Sync?");
+    let actions = host.sync_actions();
+    let removals: Vec<_> = actions
+        .iter()
+        .filter_map(|action| match action {
+            SyncAction::RemoveRemoteProfile(id) => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(removals, ["second"]);
+}
+
+#[gpui::test]
+fn remote_profile_add_only_highlights_and_adds_the_clicked_profile(cx: &mut TestAppContext) {
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let host = MockUiHost::fresh();
+    host.set_sync_status(with_other_devices_and_profiles());
+    let handle = open(cx, &host);
+    let mut visual = VisualTestContext::from_window(handle.into(), cx);
+    let at = hover_second_button(
+        &mut visual,
+        "sync-remote-add:first",
+        "sync-remote-add:second",
+    );
+    visual.simulate_click(at, Modifiers::none());
+    visual.run_until_parked();
+    let actions = host.sync_actions();
+    let adds: Vec<_> = actions
+        .iter()
+        .filter_map(|action| match action {
+            SyncAction::AddRemoteProfile(id) => Some(id.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(adds, ["second"]);
 }
 
 #[gpui::test]
@@ -354,14 +534,7 @@ fn a_missing_folder_offers_recreate_and_reports_what_it_found(cx: &mut TestAppCo
 #[gpui::test]
 fn recreate_asks_in_settings_when_no_browser_window_is_open(cx: &mut TestAppContext) {
     let host = MockUiHost::fresh();
-    cx.update(bind_global_keybindings);
-    let shared: Arc<dyn UiHost> = host.clone();
-    let handle = cx
-        .update(|cx| open_settings_window(shared, cx))
-        .expect("settings open")
-        .downcast::<SettingsWindowView>()
-        .expect("a settings window");
-    cx.run_until_parked();
+    let handle = open_settings(cx, &host);
     let mut status = on(SyncState::Offline);
     status.engine.folder_info = Some(FolderInfo {
         exists: false,

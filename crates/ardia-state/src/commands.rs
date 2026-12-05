@@ -22,6 +22,9 @@ string_enum!(Command {
     FindPrevious = "findPrevious",
     HideElement = "hideElement",
     ShowHiddenElements = "showHiddenElements",
+    Capture = "capture",
+    CaptureVisiblePage = "captureVisiblePage",
+    CaptureFullPage = "captureFullPage",
     SetAppearance = "setAppearance",
     Reload = "reload",
     ForceReload = "forceReload",
@@ -454,6 +457,18 @@ pub const COMMANDS: &[CommandSpec] = &[
         .symbol("eye")
         .keys(&["⇧⌘U"])
         .page(),
+    spec(Command::Capture, "Capture…")
+        .bar("Capture Part of Page")
+        .symbol("camera.viewfinder")
+        .keys(&["⇧⌘2", "⌘@"])
+        .page(),
+    spec(Command::CaptureVisiblePage, "Capture Visible Page")
+        .symbol("camera.viewfinder")
+        .keys(&["⇧⌘1", "⌘!"])
+        .page(),
+    spec(Command::CaptureFullPage, "Capture Full Page")
+        .symbol("camera.viewfinder")
+        .page(),
     spec(Command::SetAppearance, "Appearance").chooses("appearance", APPEARANCE),
     spec(Command::Reload, "Refresh")
         .bar("Reload Page")
@@ -772,7 +787,7 @@ pub const DESKTOP_KEYS: &[(&str, &[&str])] = &[
     ("jumpToSelection", &[]),
     ("downloads", &["⌘J", "⌥⌘L"]),
     ("javaScriptConsole", &["⇧⌘J", "⌥⌘J"]),
-    ("zoomIn", &["⌘=", "⇧⌘="]),
+    ("zoomIn", &["⌘=", "⇧⌘=", "⌘+"]),
     ("openSplitPane", &["⌘\\"]),
     ("back", &["⌘[", "⌥←"]),
     ("forward", &["⌘]", "⌥→"]),
@@ -825,6 +840,11 @@ impl Command {
                 | Command::SavePage
                 | Command::PrintWithSystemDialog
                 | Command::ToggleReader
+                | Command::FindInPage
+                | Command::FindAndReplace
+                | Command::UseSelectionForFind
+                | Command::FindNext
+                | Command::FindPrevious
         )
     }
 

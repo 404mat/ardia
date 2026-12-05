@@ -130,7 +130,12 @@ pub(crate) struct FrameCache {
 }
 
 type PasswordRows = Option<Vec<crate::settings::subpages::PasswordRow>>;
-type ShortcutInputs = (SameArc<Settings>, SameArc<Vec<ardia_state::ProfileId>>);
+type ShortcutInputs = (
+    SameArc<Settings>,
+    SameArc<Vec<ardia_state::ProfileId>>,
+    SameArc<ardia_state::state::ProfileMap>,
+    ardia_state::shortcuts::ShiftLayer,
+);
 type Settings = ardia_state::settings::Settings;
 type ShortcutRows = Vec<crate::settings::panes::ResolvedShortcut>;
 
@@ -151,6 +156,7 @@ pub(crate) struct Memos {
             Same<ShortcutRows>,
             String,
             crate::settings::panes::ShortcutFilter,
+            ardia_state::shortcuts::ShiftLayer,
         ),
         crate::settings::panes::ShortcutSections,
     >,
@@ -162,10 +168,15 @@ pub(crate) struct Memos {
 }
 
 impl Memos {
-    pub(crate) fn shortcut_inputs(state: &ardia_state::BrowserState) -> ShortcutInputs {
+    pub(crate) fn shortcut_inputs(
+        state: &ardia_state::BrowserState,
+        layer: &ardia_state::shortcuts::ShiftLayer,
+    ) -> ShortcutInputs {
         (
             SameArc(state.settings.clone()),
             SameArc(state.profile_order.clone()),
+            SameArc(state.profiles.clone()),
+            layer.clone(),
         )
     }
 }

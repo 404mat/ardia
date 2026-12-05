@@ -18,6 +18,9 @@ use crate::primitives::icons::{Icon, icon};
 use crate::window::chrome::Chrome;
 use crate::window::page_overlays::HistoryDirection;
 
+pub use crate::sidebar::header_room::indicator_room;
+use crate::sidebar::header_room::{centred_indicator_room, centred_leading};
+
 pub const INDICATOR_X: f32 = 84.0;
 pub const INDICATOR_HEIGHT: f32 = 34.0;
 pub const NAME_LIFT: f32 = 1.5;
@@ -71,17 +74,6 @@ pub fn indicator_shape(room: f32, text_width: f32, wanted: bool) -> IndicatorSha
     } else {
         IndicatorShape::Icon
     }
-}
-
-pub fn indicator_room(sidebar_width: f32, downloads_in_header: bool) -> f32 {
-    sidebar_width
-        - INDICATOR_X
-        - HEADER_RIGHT
-        - if downloads_in_header {
-            DOWNLOADS_SIZE + DOWNLOADS_GAP
-        } else {
-            0.0
-        }
 }
 
 pub fn downloads_in_footer(c: &Chrome) -> bool {
@@ -573,10 +565,16 @@ pub fn header(c: &Chrome) -> AnyElement {
         return base.children(header_tools(c)).into_any_element();
     }
     let profile_shown = !ardia_theme::theme_look::hides("profile");
-    let buttons_room = indicator_room(c.layout.sidebar_width, downloads_here);
+    let centred = c.window.is_full_screen();
+    let sides = if centred { 2.0 } else { 1.0 };
+    let buttons_room = if centred {
+        centred_indicator_room(c.layout.sidebar_width, downloads_here)
+    } else {
+        indicator_room(c.layout.sidebar_width, downloads_here)
+    };
     let fit = crate::sidebar::update_button::fit_for(
         buttons_room,
-        crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Label),
+        sides * crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Label),
         if profile_shown && indicator_wanted(c) {
             INDICATOR_ICON_WIDTH
         } else {
@@ -584,12 +582,18 @@ pub fn header(c: &Chrome) -> AnyElement {
         },
     );
     let update = crate::sidebar::update_button::update_button(c, fit);
-    let room = buttons_room - crate::sidebar::update_button::slot(c, fit);
-    base.pl(px(INDICATOR_X))
+    let room = buttons_room - sides * crate::sidebar::update_button::slot(c, fit);
+    let leading = if centred {
+        centred_leading(crate::sidebar::update_button::width(c, fit), downloads_here)
+    } else {
+        INDICATOR_X
+    };
+    base.pl(px(leading))
         .pr(px(HEADER_RIGHT))
         .pt(px(lights_y(c) - INDICATOR_HEIGHT / 2.0))
         .flex()
         .items_start()
+        .when(centred, |this| this.child(div().flex_1()))
         .when(profile_shown, |this| this.child(profile_indicator(c, room)))
         .child(div().flex_1())
         .when_some(update, |this, update| {
@@ -638,12 +642,6 @@ mod tests {
     fn the_indicator_hides_without_room_or_a_second_profile() {
         assert_eq!(indicator_shape(31.0, 10.0, true), IndicatorShape::Hidden);
         assert_eq!(indicator_shape(300.0, 10.0, false), IndicatorShape::Hidden);
-    }
-
-    #[test]
-    fn the_indicator_room_leaves_space_for_downloads_in_the_header() {
-        assert_eq!(indicator_room(240.0, false), 148.0);
-        assert_eq!(indicator_room(240.0, true), 112.0);
     }
 
     #[test]

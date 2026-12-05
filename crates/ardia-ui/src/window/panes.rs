@@ -234,6 +234,7 @@ impl<S: PaneSpec> Drop for Pane<S> {
     fn drop(&mut self) {
         if let Some(pane) = self.id {
             crate::window::parts::forget(pane);
+            take_holed(pane);
         }
     }
 }
@@ -281,7 +282,7 @@ impl<S: PaneSpec> PaneSlot<S> {
         let live = self.live && crate::window::parts::active(self.entity.entity_id());
         crate::window::parts::note_live(self.entity.entity_id(), live);
         let stirred = take_stirred(self.entity.entity_id());
-        let fresh = live || stirred || (changed && !notified);
+        let fresh = draws_fresh_now(self.entity.entity_id(), live, stirred, changed, notified);
         let view = if fresh {
             self.entity.clone().into_any_element()
         } else {
@@ -304,6 +305,44 @@ pub fn note_stirred(pane: EntityId) {
 
 fn take_stirred(pane: EntityId) -> bool {
     STIRRED.with(|stirred| stirred.borrow_mut().remove(&pane))
+}
+
+thread_local! {
+    static HOLED: RefCell<std::collections::HashSet<EntityId>> = RefCell::new(std::collections::HashSet::new());
+}
+
+pub fn drawing_pane() -> Option<EntityId> {
+    DRAWING_PANE.with(Cell::get)
+}
+
+pub fn note_hole_in(pane: Option<EntityId>) {
+    if let Some(pane) = pane.or_else(drawing_pane) {
+        HOLED.with(|holed| holed.borrow_mut().insert(pane));
+    }
+}
+
+fn take_holed(pane: EntityId) -> bool {
+    HOLED.with(|holed| holed.borrow_mut().remove(&pane))
+}
+
+pub(crate) fn draws_fresh_now(
+    pane: EntityId,
+    live: bool,
+    stirred: bool,
+    changed: bool,
+    notified: bool,
+) -> bool {
+    draws_fresh(live, stirred, take_holed(pane), changed, notified)
+}
+
+pub(crate) fn draws_fresh(
+    live: bool,
+    stirred: bool,
+    holed: bool,
+    changed: bool,
+    notified: bool,
+) -> bool {
+    live || stirred || holed || (changed && !notified)
 }
 
 thread_local! {
@@ -424,4 +463,37 @@ pub fn draw_card(c: &Chrome, spec: &CardSpec, window: &mut Window, cx: &mut App)
             )
         })
         .into_any_element()
+}
+
+#[cfg(test)]
+mod hole_tests {
+    use super::*;
+
+    #[gpui::test]
+    fn a_pane_that_drew_a_page_hole_is_drawn_fresh_on_its_next_frame(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let pane = cx.new(|_| ()).entity_id();
+        note_hole_in(None);
+        assert!(
+            !take_holed(pane),
+            "a hole drawn outside any pane marks none"
+        );
+        drawing_in(pane, || note_hole_in(None));
+        let holed = take_holed(pane);
+        assert!(
+            draws_fresh(false, false, holed, false, false),
+            "an idle, unchanged pane with a hole is drawn fresh instead of from its cache"
+        );
+        let holed = take_holed(pane);
+        assert!(
+            !draws_fresh(false, false, holed, false, false),
+            "once it stops drawing a hole it can be cached again"
+        );
+        note_hole_in(Some(pane));
+        assert!(
+            take_holed(pane),
+            "a hole drawn later, in the deferred pass, still marks the pane it was built in"
+        );
+    }
 }
