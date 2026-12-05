@@ -75,6 +75,20 @@ impl ChromeProps {
             && self.look.same(c.look)
     }
 
+    pub(crate) fn same_for_parts(&self, other: &ChromeProps) -> bool {
+        Arc::ptr_eq(&self.window, &other.window)
+            && Rc::ptr_eq(&self.sections, &other.sections)
+            && self.layout == other.layout
+            && self.ui == other.ui
+            && match (&self.active, &other.active) {
+                (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+                (None, None) => true,
+                _ => false,
+            }
+            && self.look.same(&other.look)
+            && self.state.same_apart_from_library(&other.state)
+    }
+
     pub fn chrome(&self) -> Chrome<'_> {
         Chrome {
             state: &self.state,
@@ -268,6 +282,11 @@ impl<S: PaneSpec> PaneSlot<S> {
 
     pub fn id(&self) -> EntityId {
         self.entity.entity_id()
+    }
+
+    pub fn redraw_keeping_parts(&mut self, cx: &mut App) {
+        self.notified = true;
+        cx.notify(self.entity.entity_id());
     }
 
     pub fn invalidate(&mut self, cx: &mut App) {

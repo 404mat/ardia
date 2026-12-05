@@ -296,3 +296,125 @@ fn a_title_committed_while_another_windows_change_waits_still_reaches_the_sideba
         "a skipped change for another window doesn't swallow this window's title"
     );
 }
+
+fn download_tick(i: usize) -> Action {
+    Action::UpsertDownload {
+        download: Box::new(ardia_state::downloads::Download {
+            id: ardia_state::DownloadId::new("tick-download"),
+            url: "https://example.com/big.zip".into(),
+            filename: "big.zip".into(),
+            path: "/tmp/big.zip".into(),
+            state: ardia_state::downloads::DownloadState::Downloading,
+            paused: false,
+            dangerous: None,
+            received: 1_000_000.0 * (i as f64 + 1.0),
+            total: 100_000_000.0,
+            speed: 1_000_000.0,
+            mime_type: "application/zip".into(),
+            profile: None,
+            off_the_record: None,
+            staging: None,
+            start_time: None,
+            file: None,
+            extra: Default::default(),
+        }),
+    }
+}
+
+fn library_run(
+    cx: &mut TestAppContext,
+    two: &Two,
+    name: &str,
+    action: impl Fn(usize) -> Action,
+) -> Run {
+    for handle in [two.first.handle.into(), two.second] {
+        let _ = cx.update_window(handle, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.run_until_parked();
+    let mut rows = 0;
+    let mut spent = Vec::new();
+    let sections_before = crate::sidebar::model::sections_built();
+    for i in 0..TICKS {
+        let before = crate::sidebar::tab_row::rows_built();
+        let at = Instant::now();
+        let _ = two.first.host.store().dispatch(action(i));
+        cx.run_until_parked();
+        rows += crate::sidebar::tab_row::rows_built() - before;
+        spent.push(at.elapsed());
+    }
+    let sections = crate::sidebar::model::sections_built() - sections_before;
+    println!(
+        "PERF\ttick_scope\t{name}\trows_built={rows}\tsections_built={sections}\tticks={TICKS}\tmedian_tick_us={:.0}",
+        median(spent).as_secs_f64() * 1e6
+    );
+    Run { rows, sections }
+}
+
+#[gpui::test]
+fn download_progress_and_history_visits_rebuild_no_sidebar_rows(cx: &mut TestAppContext) {
+    let two = two_windows(cx);
+    let profile = two
+        .first
+        .state()
+        .window(two.first.window.as_str())
+        .expect("the first window")
+        .profile_id
+        .clone();
+    let downloads = library_run(cx, &two, "download progress", download_tick);
+    let visits = library_run(cx, &two, "history visit", |i| Action::RecordVisit {
+        profile: profile.clone(),
+        url: format!("https://visited{i}.test/"),
+        title: format!("Visited {i}"),
+        favicon: None,
+    });
+    let drawn_received = two.first.view(cx, |view| {
+        view.sidebar_drawn()
+            .and_then(|state| state.downloads.items().first().map(|d| d.received))
+    });
+    assert_eq!(
+        drawn_received,
+        Some(1_000_000.0 * TICKS as f64),
+        "the sidebar draws the latest download progress"
+    );
+    assert_eq!(
+        (downloads.rows, visits.rows),
+        (0, 0),
+        "download progress and history visits redraw no tab rows in either window"
+    );
+    assert_eq!(
+        (downloads.sections, visits.sections),
+        (0, 0),
+        "download progress and history visits build no sidebar sections"
+    );
+}
+
+#[gpui::test]
+fn a_window_notify_sharing_an_update_with_a_library_change_still_rebuilds_rows(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    browser.redraw(cx);
+    let (_subscription, seen) = recorder(&browser);
+    let _ = browser.host.store().dispatch(download_tick(0));
+    let change = seen
+        .lock()
+        .ok()
+        .and_then(|seen| seen.first().cloned())
+        .expect("a recorded change");
+    let before = crate::sidebar::tab_row::rows_built();
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.on_store_change(change, window, cx);
+            cx.notify();
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    assert!(
+        crate::sidebar::tab_row::rows_built() > before,
+        "a window notify in the same update as a library change still invalidates the rows"
+    );
+}
