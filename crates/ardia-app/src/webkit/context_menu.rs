@@ -90,6 +90,26 @@ impl ShareKind {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum VideoFrameFailure {
+    Unavailable,
+    WriteFailed,
+}
+
+pub const VIDEO_FRAME_UNAVAILABLE: &str =
+    "Couldn't save video frame\nNo frame could be captured from this video.";
+pub const VIDEO_FRAME_WRITE_FAILED: &str =
+    "Couldn't save video frame\nThe file couldn't be written.";
+
+impl VideoFrameFailure {
+    pub fn message(self) -> &'static str {
+        match self {
+            VideoFrameFailure::Unavailable => VIDEO_FRAME_UNAVAILABLE,
+            VideoFrameFailure::WriteFailed => VIDEO_FRAME_WRITE_FAILED,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum MenuCommand {
     Open {
@@ -105,6 +125,7 @@ pub enum MenuCommand {
     Back,
     Forward,
     Reload,
+    VideoFrameSaveFailed(VideoFrameFailure),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -656,7 +677,7 @@ pub const FIND_MEDIA: &str = "const at = document.elementFromPoint(x, y)?.closes
 pub const MEDIA_FLAGS: &str = "return [m.loop, m.controls];";
 pub const TOGGLE_LOOP: &str = "m.loop = !m.loop; return m.loop;";
 pub const TOGGLE_CONTROLS: &str = "m.controls = !m.controls; return m.controls;";
-pub const FRAME_CAPTURE: &str = "if (!m.videoWidth) return null; const c = document.createElement('canvas'); c.width = m.videoWidth; c.height = m.videoHeight; c.getContext('2d').drawImage(m, 0, 0); try { return c.toDataURL('image/png'); } catch (e) { return null; }";
+pub const FRAME_CAPTURE: &str = "if (!m.videoWidth || !m.videoHeight) return null; const c = document.createElement('canvas'); c.width = m.videoWidth; c.height = m.videoHeight; const g = c.getContext('2d'); if (!g) return null; try { g.drawImage(m, 0, 0); return c.toDataURL('image/png'); } catch (e) { return null; }";
 
 pub fn media_script(point: (f64, f64), src: &str, body: &str) -> String {
     let coordinate = |v: f64| if v.is_finite() { v } else { 0.0 };
@@ -677,7 +698,57 @@ pub fn frame_file_name(media: &str) -> String {
 pub fn png_of_data_url(url: &str) -> Option<Vec<u8>> {
     use base64::Engine;
     let data = url.strip_prefix("data:image/png;base64,")?;
-    base64::engine::general_purpose::STANDARD.decode(data).ok()
+    base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .ok()
+        .filter(|bytes| !bytes.is_empty())
+}
+
+pub(crate) fn finish_video_frame_capture(
+    data_url: Option<&str>,
+    on_frame: impl FnOnce(Vec<u8>),
+    on_unavailable: impl FnOnce(),
+) -> bool {
+    if let Some(bytes) = data_url.and_then(png_of_data_url) {
+        on_frame(bytes);
+        true
+    } else {
+        ardia_telemetry::counts::count("webkit_video_frame_save_failures");
+        log::info!("[webkit] video frame unavailable for save");
+        on_unavailable();
+        false
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum SaveFrameOutcome {
+    Canceled,
+    Saved,
+    Failed,
+}
+
+pub(crate) fn finish_video_frame_save<T, E>(
+    confirmed_target: Option<T>,
+    write: impl FnOnce(&T) -> Result<(), E>,
+    on_saved: impl FnOnce(&T),
+    on_failed: impl FnOnce(E),
+) -> SaveFrameOutcome {
+    let Some(target) = confirmed_target else {
+        return SaveFrameOutcome::Canceled;
+    };
+    match write(&target) {
+        Ok(()) => {
+            ardia_telemetry::counts::count("webkit_video_frames_saved");
+            on_saved(&target);
+            SaveFrameOutcome::Saved
+        }
+        Err(error) => {
+            ardia_telemetry::counts::count("webkit_video_frame_save_failures");
+            log::info!("[webkit] video frame not saved");
+            on_failed(error);
+            SaveFrameOutcome::Failed
+        }
+    }
 }
 
 pub fn pick_label(pick: &str) -> Option<&str> {
@@ -688,9 +759,11 @@ pub fn pick_label(pick: &str) -> Option<&str> {
 impl crate::coordinator::AppCoordinator {
     pub(crate) fn on_webkit_menu(&self, listed: &ardia_state::tabs::Tab, command: MenuCommand) {
         use ardia_state::actions::{Action, NewTab};
-        use ardia_state::windows::WindowKind;
+        use ardia_state::windows::{ToastKind, WindowKind};
         use ardia_ui::host::UiHost;
-        ardia_telemetry::counts::count("webkit_context_menu_items_used");
+        if !matches!(command, MenuCommand::VideoFrameSaveFailed(_)) {
+            ardia_telemetry::counts::count("webkit_context_menu_items_used");
+        }
         let window = listed.window_id.clone();
         let tab = listed.id.clone();
         let new_tab = |url: String| Action::NewTab {
@@ -774,6 +847,17 @@ impl crate::coordinator::AppCoordinator {
                 self.reload(tab, false);
                 return;
             }
+            MenuCommand::VideoFrameSaveFailed(failure) => {
+                let toast = ardia_ui::popovers::toast::toast(
+                    failure.message(),
+                    ToastKind::Error,
+                    None,
+                    ardia_state::store::now_ms(),
+                );
+                self.dispatch_quietly(Action::PushToast { window, toast });
+                self.mark_dirty();
+                return;
+            }
         };
         if let Err(problem) = self.dispatch_action(action) {
             log::debug!("a WebKit menu item didn't run: {problem}");
@@ -802,9 +886,9 @@ pub(crate) mod mac {
     use serde_json::{Value, json};
 
     use super::{
-        Act, Entry, MediaKind, MenuCommand, PageAction, Target, build, frame_file_name,
-        media_script, opens_from_page, pick_label, png_of_data_url, search_engine, test_file,
-        titles,
+        Act, Entry, MediaKind, MenuCommand, PageAction, Target, VideoFrameFailure, build,
+        finish_video_frame_capture, finish_video_frame_save, frame_file_name, media_script,
+        opens_from_page, pick_label, png_of_data_url, search_engine, test_file, titles,
     };
     use crate::webkit::answer::Answer;
 
@@ -1025,7 +1109,19 @@ pub(crate) mod mac {
         }
     }
 
-    fn save_frame(web: Option<Retained<WKWebView>>, name: &str, bytes: &[u8], page: Option<&str>) {
+    pub(super) fn captured_data_url(value: Option<Retained<AnyObject>>) -> Option<String> {
+        value
+            .and_then(|v| v.downcast::<NSString>().ok())
+            .map(|v| v.to_string())
+    }
+
+    fn save_frame(
+        web: Option<Retained<WKWebView>>,
+        name: &str,
+        bytes: &[u8],
+        page: Option<&str>,
+        emit: Emit,
+    ) {
         if background() {
             log::info!(
                 "[webkit] save panel (background mode, not shown): {name}, {} bytes",
@@ -1062,37 +1158,48 @@ pub(crate) mod mac {
             let carried = crate::counted::carried();
             let block = RcBlock::new(move |response: isize| {
                 let _counting = carried.enter();
-                if response != 1 {
-                    return;
-                }
-                let url: Option<Retained<objc2_foundation::NSURL>> = msg_send![&*keep, URL];
-                let Some(url) = url else {
-                    return;
+                let target = if response == 1 {
+                    let url: Option<Retained<objc2_foundation::NSURL>> = msg_send![&*keep, URL];
+                    url
+                } else {
+                    None
                 };
-                let mut error: *mut NSError = std::ptr::null_mut();
-                let written: bool = msg_send![
-                    &*data,
-                    writeToURL: &*url,
-                    options: 1usize,
-                    error: std::ptr::addr_of_mut!(error)
-                ];
-                if !written {
-                    ardia_telemetry::counts::count("webkit_video_frame_save_failures");
-                    log::info!("[webkit] video frame not saved");
-                    if let Some(error) = Retained::retain(error) {
-                        let _: bool = msg_send![&*sheet_window, presentError: &*error];
-                    }
-                    return;
-                }
-                ardia_telemetry::counts::count("webkit_video_frames_saved");
-                if let Some(path) = url.path() {
-                    crate::webkit::downloads::mark_downloaded(
-                        std::path::Path::new(&path.to_string()),
-                        &source,
-                        None,
-                        private,
-                    );
-                }
+                finish_video_frame_save(
+                    target,
+                    |url| {
+                        let mut error: *mut NSError = std::ptr::null_mut();
+                        let written: bool = msg_send![
+                            &*data,
+                            writeToURL: &**url,
+                            options: 1usize,
+                            error: std::ptr::addr_of_mut!(error)
+                        ];
+                        if written {
+                            Ok(())
+                        } else {
+                            Err(Retained::retain(error))
+                        }
+                    },
+                    |url| {
+                        if let Some(path) = url.path() {
+                            crate::webkit::downloads::mark_downloaded(
+                                std::path::Path::new(&path.to_string()),
+                                &source,
+                                None,
+                                private,
+                            );
+                        }
+                    },
+                    |error| {
+                        if let Some(error) = error {
+                            let _: bool = msg_send![&*sheet_window, presentError: &*error];
+                        } else {
+                            emit(MenuCommand::VideoFrameSaveFailed(
+                                VideoFrameFailure::WriteFailed,
+                            ));
+                        }
+                    },
+                );
             });
             let _: () = msg_send![
                 &*panel,
@@ -1107,9 +1214,7 @@ pub(crate) mod mac {
             PageAction::ToggleLoop => run_media(ctx, super::TOGGLE_LOOP, |_| {}),
             PageAction::ToggleControls => run_media(ctx, super::TOGGLE_CONTROLS, |_| {}),
             PageAction::CopyVideoFrame => run_media(ctx, super::FRAME_CAPTURE, |value| {
-                let url = value
-                    .and_then(|v| v.downcast::<NSString>().ok())
-                    .map(|v| v.to_string());
+                let url = captured_data_url(value);
                 if let Some(bytes) = url.as_deref().and_then(png_of_data_url) {
                     write_png(&bytes);
                 }
@@ -1117,14 +1222,27 @@ pub(crate) mod mac {
             PageAction::SaveVideoFrame => {
                 let web = ctx.web.clone();
                 let page = ctx.page.clone();
+                let emit = Rc::clone(&ctx.emit);
                 let name = frame_file_name(&ctx.media);
                 run_media(ctx, super::FRAME_CAPTURE, move |value| {
-                    let url = value
-                        .and_then(|v| v.downcast::<NSString>().ok())
-                        .map(|v| v.to_string());
-                    if let Some(bytes) = url.as_deref().and_then(png_of_data_url) {
-                        save_frame(web.load(), &name, &bytes, page.as_deref());
-                    }
+                    let url = captured_data_url(value);
+                    finish_video_frame_capture(
+                        url.as_deref(),
+                        |bytes| {
+                            save_frame(
+                                web.load(),
+                                &name,
+                                &bytes,
+                                page.as_deref(),
+                                Rc::clone(&emit),
+                            );
+                        },
+                        || {
+                            emit(MenuCommand::VideoFrameSaveFailed(
+                                VideoFrameFailure::Unavailable,
+                            ));
+                        },
+                    );
                 })
             }
             PageAction::Print => print(ctx),
@@ -1631,6 +1749,202 @@ mod tests {
             png_of_data_url("data:image/png;base64,AAEC"),
             Some(vec![0, 1, 2])
         );
+        assert_eq!(png_of_data_url("data:image/png;base64,"), None);
+    }
+
+    #[test]
+    fn save_video_frame_reports_unavailable_capture_and_never_opens_save_sheet() {
+        use ardia_state::windows::ToastKind;
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let _telemetry = crate::telemetry::test_client::start_isolated(true);
+        let consent = ardia_telemetry::consent_now();
+        let taken = || ardia_telemetry::counts::take(consent.as_ref());
+        let count_of = |counts: &serde_json::Map<String, Value>, name: &str| {
+            counts.get(name).and_then(Value::as_u64).unwrap_or(0)
+        };
+        let (app, window) = menu_app("bb8-frame-fail");
+        let listed = app
+            .store()
+            .snapshot()
+            .active_tab(window.as_str())
+            .expect("a tab")
+            .as_ref()
+            .clone();
+        taken();
+
+        for bad in [
+            None,
+            Some(""),
+            Some("data:,"),
+            Some("data:image/png;base64,"),
+            Some("data:image/jpeg;base64,AAEC"),
+            Some("data:image/png;base64,not*base64"),
+        ] {
+            let mut opened = false;
+            let captured = finish_video_frame_capture(
+                bad,
+                |_| opened = true,
+                || {
+                    app.on_webkit_menu(
+                        &listed,
+                        MenuCommand::VideoFrameSaveFailed(VideoFrameFailure::Unavailable),
+                    );
+                },
+            );
+            assert!(!captured, "{bad:?}");
+            assert!(!opened, "{bad:?} must not open the save sheet");
+            let counts = taken();
+            assert_eq!(
+                count_of(&counts, "webkit_video_frame_save_failures"),
+                1,
+                "{bad:?}"
+            );
+            assert_eq!(count_of(&counts, "webkit_video_frames_saved"), 0, "{bad:?}");
+            assert_eq!(
+                count_of(&counts, "webkit_context_menu_items_used"),
+                0,
+                "{bad:?} must not double-count menu item usage"
+            );
+            let state = app.store().snapshot();
+            let toast = state.windows[&window]
+                .chrome
+                .toasts
+                .back()
+                .expect("a failure toast");
+            assert_eq!(toast.kind, ToastKind::Error, "{bad:?}");
+            assert_eq!(toast.message, VIDEO_FRAME_UNAVAILABLE, "{bad:?}");
+        }
+
+        let toasts_before = app.store().snapshot().windows[&window].chrome.toasts.len();
+        let mut received = None;
+        let mut notified = false;
+        assert!(finish_video_frame_capture(
+            Some("data:image/png;base64,AAEC"),
+            |bytes| received = Some(bytes),
+            || notified = true,
+        ));
+        assert_eq!(received, Some(vec![0, 1, 2]));
+        assert!(!notified);
+        let counts = taken();
+        assert_eq!(count_of(&counts, "webkit_video_frame_save_failures"), 0);
+        assert_eq!(
+            app.store().snapshot().windows[&window].chrome.toasts.len(),
+            toasts_before
+        );
+    }
+
+    #[test]
+    fn video_frame_save_outcome_tracks_cancel_write_and_failure() {
+        use ardia_state::windows::ToastKind;
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let _telemetry = crate::telemetry::test_client::start_isolated(true);
+        let consent = ardia_telemetry::consent_now();
+        let taken = || ardia_telemetry::counts::take(consent.as_ref());
+        let count_of = |counts: &serde_json::Map<String, Value>, name: &str| {
+            counts.get(name).and_then(Value::as_u64).unwrap_or(0)
+        };
+        let (app, window) = menu_app("bb8-frame-save");
+        let listed = app
+            .store()
+            .snapshot()
+            .active_tab(window.as_str())
+            .expect("a tab")
+            .as_ref()
+            .clone();
+        taken();
+
+        let mut wrote = false;
+        let mut marked = None;
+        let mut failed = false;
+        let canceled = finish_video_frame_save::<std::path::PathBuf, std::io::Error>(
+            None,
+            |_| {
+                wrote = true;
+                Ok(())
+            },
+            |path| marked = Some(path.clone()),
+            |_| failed = true,
+        );
+        assert_eq!(canceled, SaveFrameOutcome::Canceled);
+        assert!(!wrote);
+        assert!(marked.is_none());
+        assert!(!failed);
+        let counts = taken();
+        assert_eq!(count_of(&counts, "webkit_video_frames_saved"), 0);
+        assert_eq!(count_of(&counts, "webkit_video_frame_save_failures"), 0);
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dest = dir.path().join("Clip.png");
+        let png = vec![0x89, b'P', b'N', b'G'];
+        let saved = finish_video_frame_save(
+            Some(dest.clone()),
+            |path| std::fs::write(path, &png),
+            |path| marked = Some(path.clone()),
+            |_| failed = true,
+        );
+        assert_eq!(saved, SaveFrameOutcome::Saved);
+        assert_eq!(marked.as_ref(), Some(&dest));
+        assert!(!failed);
+        assert_eq!(std::fs::read(&dest).expect("written png"), png);
+        let counts = taken();
+        assert_eq!(count_of(&counts, "webkit_video_frames_saved"), 1);
+        assert_eq!(count_of(&counts, "webkit_video_frame_save_failures"), 0);
+
+        let missing_dir = dir.path().join("missing").join("Clip.png");
+        marked = None;
+        let write_failed = finish_video_frame_save(
+            Some(missing_dir),
+            |path| std::fs::write(path, &png),
+            |path| marked = Some(path.clone()),
+            |_| {
+                failed = true;
+                app.on_webkit_menu(
+                    &listed,
+                    MenuCommand::VideoFrameSaveFailed(VideoFrameFailure::WriteFailed),
+                );
+            },
+        );
+        assert_eq!(write_failed, SaveFrameOutcome::Failed);
+        assert!(marked.is_none());
+        assert!(failed);
+        let counts = taken();
+        assert_eq!(count_of(&counts, "webkit_video_frames_saved"), 0);
+        assert_eq!(count_of(&counts, "webkit_video_frame_save_failures"), 1);
+        assert_eq!(count_of(&counts, "webkit_context_menu_items_used"), 0);
+        let state = app.store().snapshot();
+        let toast = state.windows[&window]
+            .chrome
+            .toasts
+            .back()
+            .expect("a write failure toast");
+        assert_eq!(toast.kind, ToastKind::Error);
+        assert_eq!(toast.message, VIDEO_FRAME_WRITE_FAILED);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn captured_data_url_treats_null_and_non_strings_as_unavailable() {
+        use objc2::rc::Retained;
+        use objc2::runtime::AnyObject;
+        use objc2_foundation::{NSNumber, NSString};
+
+        let null: Retained<AnyObject> = unsafe { objc2::msg_send![objc2::class!(NSNull), null] };
+        assert_eq!(super::mac::captured_data_url(Some(null)), None);
+        assert_eq!(super::mac::captured_data_url(None), None);
+        let number: Retained<AnyObject> =
+            NSNumber::new_bool(false).into_super().into_super().into();
+        assert_eq!(super::mac::captured_data_url(Some(number)), None);
+        let text: Retained<AnyObject> = NSString::from_str("data:image/png;base64,AAEC")
+            .into_super()
+            .into();
+        assert_eq!(
+            super::mac::captured_data_url(Some(text)),
+            Some("data:image/png;base64,AAEC".to_owned())
+        );
+        assert!(FRAME_CAPTURE.contains("!m.videoWidth || !m.videoHeight"));
+        assert!(FRAME_CAPTURE.contains("try { g.drawImage(m, 0, 0); return c.toDataURL('image/png'); } catch (e) { return null; }"));
     }
 
     #[test]
