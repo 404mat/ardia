@@ -492,6 +492,15 @@ fn a_retry_that_cant_stage_after_documents_moved_stops_the_start_until_it_finish
     }));
     assert!(crashed.is_err());
     assert!(data.path().join(MOVING_FILE).is_file());
+    let host = engine.path().join(HOST_PROFILE);
+    let mode = |bits| std::os::unix::fs::PermissionsExt::from_mode(bits);
+    std::fs::set_permissions(&host, mode(0o000)).unwrap();
+    let unreadable = std::fs::read_dir(&host).is_err();
+    let unchecked = import(engine.path(), data.path(), 32);
+    std::fs::set_permissions(&host, mode(0o755)).unwrap();
+    if unreadable {
+        assert!(matches!(unchecked, Err(Failure::Unfinished(_))));
+    }
     let session = documents_of(engine.path()).join(WEBUI_SESSION);
     std::fs::write(&session, "not json").unwrap();
     assert!(matches!(

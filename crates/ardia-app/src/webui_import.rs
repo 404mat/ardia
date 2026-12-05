@@ -130,6 +130,14 @@ pub fn import_with(
         let _ = std::fs::remove_file(&moving);
         return Ok(Imported::AlreadyImported);
     }
+    let interrupted = std::fs::symlink_metadata(&moving).is_ok();
+    let failed = |problem| {
+        if interrupted {
+            Failure::Unfinished(problem)
+        } else {
+            Failure::Untouched(problem)
+        }
+    };
     let source = documents_of(engine_dir);
     let found = (|| {
         Ok::<bool, std::io::Error>(
@@ -138,7 +146,7 @@ pub fn import_with(
                 && crate::adopt::regular_file(&source.join(WEBUI_SESSION))?,
         )
     })()
-    .map_err(Failure::Untouched)?;
+    .map_err(failed)?;
     if !found {
         return Ok(Imported::NothingToImport);
     }
@@ -149,12 +157,10 @@ pub fn import_with(
             data_dir.display()
         ))));
     }
-    let interrupted = std::fs::symlink_metadata(&moving).is_ok();
     let staging = data_dir.join(STAGING_DIR);
     let imported = match stage(engine_dir, data_dir, &staging) {
         Ok(targets) => install(data_dir, &staging, &targets, stamp, interrupted, hook),
-        Err(problem) if interrupted => Err(Failure::Unfinished(problem)),
-        Err(problem) => Err(Failure::Untouched(problem)),
+        Err(problem) => Err(failed(problem)),
     };
     let _ = std::fs::remove_dir_all(&staging);
     imported
