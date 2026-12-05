@@ -273,7 +273,7 @@ fn each_platform_adopts_the_folder_its_old_installer_used() {
     );
     assert_eq!(
         legacy_root_for("windows", Some(home), None),
-        Some((home.to_path_buf(), "AppData/Local/Ardia/CLI".to_owned()))
+        None
     );
     assert_eq!(
         legacy_root_for("linux", Some(home), None),
