@@ -486,6 +486,7 @@ fn only_supported_document_names_are_importable() {
         "bangs.txt",
         "pins-backup.json",
         "pins-backup-1795660000000.json",
+        "pins-backup-1795660000000-3.json",
     ] {
         assert!(importable(name), "{name}");
     }
@@ -501,6 +502,9 @@ fn only_supported_document_names_are_importable() {
         "linux-fresh-profile.json",
         "pins-backup-.json",
         "pins-backup-1x.json",
+        "pins-backup-1-.json",
+        "pins-backup--3.json",
+        "pins-backup-1-2-3.json",
         "session.json.tmp",
         ".linux-session.json",
     ] {
@@ -508,4 +512,160 @@ fn only_supported_document_names_are_importable() {
     }
     assert_eq!(target_name(WEBUI_SESSION), SESSION);
     assert_eq!(target_name("onboarding.json"), "onboarding.json");
+}
+
+fn journal_with(edit: impl FnOnce(&mut serde_json::Value)) -> String {
+    let mut journal = serde_json::json!({
+        "version": 1,
+        "stamp": 5,
+        "staging": format!("{STAGING_PREFIX}5"),
+        "aside": format!("{KEPT_ASIDE_PREFIX}5"),
+        "backupsMade": true,
+        "targets": [SESSION, "onboarding.json"],
+        "inTheWay": [SESSION],
+    });
+    edit(&mut journal);
+    journal.to_string()
+}
+
+#[test]
+fn a_journal_must_name_exactly_what_its_own_import_could_have_written() {
+    let data = tempfile::tempdir().unwrap();
+    let valid = journal_with(|_| {});
+    let parsed: imp::Journal = serde_json::from_str(&valid).unwrap();
+    assert_eq!(imp::journal_problem(&parsed), None);
+    let broken: Vec<(&str, String)> = vec![
+        (
+            "staging of another stamp",
+            journal_with(|j| j["staging"] = format!("{STAGING_PREFIX}6").into()),
+        ),
+        (
+            "aside of another stamp",
+            journal_with(|j| j["aside"] = format!("{KEPT_ASIDE_PREFIX}6").into()),
+        ),
+        (
+            "aside with nothing set aside",
+            journal_with(|j| j["inTheWay"] = serde_json::json!([])),
+        ),
+        (
+            "nothing set aside but backups made",
+            journal_with(|j| {
+                j["inTheWay"] = serde_json::json!([]);
+                j["aside"] = serde_json::Value::Null;
+            }),
+        ),
+        (
+            "set aside without an aside",
+            journal_with(|j| {
+                j["aside"] = serde_json::Value::Null;
+                j["backupsMade"] = false.into();
+            }),
+        ),
+        (
+            "duplicate target",
+            journal_with(|j| j["targets"] = serde_json::json!([SESSION, SESSION])),
+        ),
+        (
+            "duplicate set aside",
+            journal_with(|j| j["inTheWay"] = serde_json::json!([SESSION, SESSION])),
+        ),
+        (
+            "set aside but not carried",
+            journal_with(|j| j["inTheWay"] = serde_json::json!(["telemetry.json"])),
+        ),
+        (
+            "the source name as a target",
+            journal_with(|j| j["targets"] = serde_json::json!([WEBUI_SESSION])),
+        ),
+        (
+            "a lock as a target",
+            journal_with(|j| j["targets"] = serde_json::json!(["ardia.lock"])),
+        ),
+        (
+            "no targets",
+            journal_with(|j| {
+                j["targets"] = serde_json::json!([]);
+                j["inTheWay"] = serde_json::json!([]);
+                j["aside"] = serde_json::Value::Null;
+                j["backupsMade"] = false.into();
+            }),
+        ),
+        (
+            "an unknown version",
+            journal_with(|j| j["version"] = 2.into()),
+        ),
+    ];
+    for (why, journal) in broken {
+        std::fs::write(data.path().join(JOURNAL_FILE), &journal).unwrap();
+        assert!(
+            matches!(recover_in(data.path()), Err(Failure::Stranded { .. })),
+            "{why} was accepted"
+        );
+        assert!(
+            data.path().join(JOURNAL_FILE).exists(),
+            "{why} lost the journal"
+        );
+    }
+}
+
+#[test]
+fn a_backups_folder_that_cant_be_read_keeps_the_journal_and_touches_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let (engine, current) = three_documents();
+    let data = fresh_nightly_start();
+    let before = snapshot(data.path());
+    let hook = |step: usize| -> std::io::Result<()> {
+        if step == ASIDE_MOVES + 2 {
+            panic!("the machine lost power at step {step}");
+        }
+        Ok(())
+    };
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        imp::import_with(engine.path(), data.path(), 31, &hook)
+    }));
+    assert!(crashed.is_err());
+    let backups = data.path().join(crate::adopt::BACKUPS_DIR);
+    std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o000)).unwrap();
+    if std::fs::read_dir(&backups).is_ok() {
+        std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o755)).unwrap();
+        return;
+    }
+    let mid_crash = (
+        read(data.path(), SESSION).len(),
+        data.path().join("sync-state.nns").exists(),
+    );
+    let result = recover_in(data.path());
+    std::fs::set_permissions(&backups, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(
+        matches!(result, Err(Failure::Stranded { .. })),
+        "{result:?}"
+    );
+    assert!(data.path().join(JOURNAL_FILE).exists());
+    assert_eq!(
+        (
+            read(data.path(), SESSION).len(),
+            data.path().join("sync-state.nns").exists()
+        ),
+        mid_crash
+    );
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::RolledBack);
+    assert_eq!(snapshot(data.path()), before);
+    assert!(matches!(
+        import(engine.path(), data.path(), 32).unwrap(),
+        Imported::Done { files: 3, .. }
+    ));
+    assert_eq!(read(data.path(), SESSION), current);
+}
+
+#[test]
+fn a_linked_data_folder_is_opened_once_and_judged_by_where_it_really_is() {
+    let real = tempfile::tempdir().unwrap();
+    let links = tempfile::tempdir().unwrap();
+    let linked = links.path().join("ardia-gpui");
+    std::os::unix::fs::symlink(real.path(), &linked).unwrap();
+    let (data, resolved) = imp::open_folder(&linked).unwrap();
+    assert_eq!(resolved, std::fs::canonicalize(real.path()).unwrap());
+    let identity = data.identity().unwrap();
+    let meta = std::fs::metadata(real.path()).unwrap();
+    assert_eq!(identity, (meta.dev(), meta.ino()));
 }

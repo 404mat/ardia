@@ -133,7 +133,7 @@ pub fn start(
 }
 
 pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<crate::instance::InstanceLock> {
-    crate::webui_import::refuse_overlap(config).map_err(anyhow::Error::msg)?;
+    let folder = crate::webui_import::DataFolder::open(config).map_err(anyhow::Error::msg)?;
     let instance = match crate::instance::claim(&config.data_dir)? {
         crate::instance::Claim::Ours(lock) => lock,
         crate::instance::Claim::Taken { pid } => anyhow::bail!(
@@ -143,7 +143,12 @@ pub fn prepare_profile(config: &LaunchConfig) -> anyhow::Result<crate::instance:
             config.data_dir.display()
         ),
     };
-    crate::webui_import::import_for_start(config).map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        folder.is(&config.data_dir),
+        "Ardia didn't start because {} changed while it was being claimed",
+        config.data_dir.display()
+    );
+    crate::webui_import::import_for_start(config, &folder).map_err(anyhow::Error::msg)?;
     let env = |name: &str| std::env::var(name).ok();
     let adopts = crate::adopt::adopts(
         config.scratch,

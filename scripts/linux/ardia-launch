@@ -67,6 +67,13 @@ same_folder() {
   first=$(readlink -m -- "$1" 2>/dev/null) && second=$(readlink -m -- "$2" 2>/dev/null) && [[ -n "$first" && "$first" == "$second" ]]
 }
 
+ascii_trimmed() {
+  local value=$1 space=$' \t\n\v\f\r'
+  while [[ -n "$value" && "$space" == *"${value:0:1}"* ]]; do value=${value:1}; done
+  while [[ -n "$value" && "$space" == *"${value: -1}"* ]]; do value=${value:0:${#value}-1}; done
+  printf '%s' "$value"
+}
+
 gpui_skips_launch() {
   local name
   [[ "$1" == -?* ]] || return 1
@@ -79,10 +86,11 @@ gpui_skips_launch() {
 }
 
 earlier_linux_profile() {
-  local config_home=${XDG_CONFIG_HOME:-} app_data_home=${XDG_DATA_HOME:-} named="" wanted="" argument
+  local config_home=${XDG_CONFIG_HOME:-} app_data_home=${XDG_DATA_HOME:-} named="" wanted="" argument raw
   [[ "$config_home" == /* ]] || { [[ -n "${HOME:-}" ]] || return 1; config_home="$HOME/.config"; }
   [[ -n "$app_data_home" ]] || app_data_home="${HOME:-}/.local/share"
-  for argument in "$@"; do
+  for raw in "$@"; do
+    argument=$(ascii_trimmed "$raw")
     if [[ -n "$wanted" ]]; then
       wanted=""
       [[ -n "$argument" && "$argument" != --* ]] && named=$argument && continue

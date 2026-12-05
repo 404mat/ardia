@@ -9,7 +9,6 @@ pub const SESSION: &str = "session.json";
 pub const UNSTAMPED_SESSION_VERSION: u64 = 9;
 pub const STAGING_PREFIX: &str = ".linux-webui-import-";
 pub const KEPT_ASIDE_PREFIX: &str = "before-linux-webui-import-";
-pub const CHECK_DIR: &str = "check";
 pub const DOCUMENTS: &[&str] = &[
     WEBUI_SESSION,
     "onboarding.json",
@@ -86,13 +85,18 @@ pub fn documents_of(engine_dir: &Path) -> PathBuf {
     engine_dir.join(HOST_PROFILE).join(DOCUMENTS_DIR)
 }
 
+fn digits(text: &str) -> bool {
+    !text.is_empty() && text.len() <= 20 && text.bytes().all(|b| b.is_ascii_digit())
+}
+
 pub fn importable(name: &str) -> bool {
     DOCUMENTS.contains(&name)
         || name
             .strip_prefix("pins-backup-")
             .and_then(|rest| rest.strip_suffix(".json"))
-            .is_some_and(|stamp| {
-                !stamp.is_empty() && stamp.len() <= 20 && stamp.bytes().all(|b| b.is_ascii_digit())
+            .is_some_and(|rest| match rest.split_once('-') {
+                Some((stamp, sequence)) => digits(stamp) && digits(sequence),
+                None => digits(rest),
             })
 }
 
@@ -148,18 +152,53 @@ mod at {
     }
 
     impl Dir {
-        pub fn open(path: &Path) -> std::io::Result<Dir> {
+        fn open_with(path: &Path, extra: libc::c_int) -> std::io::Result<Dir> {
             let path = CString::new(path.as_os_str().as_encoded_bytes())
                 .map_err(|_| std::io::Error::other("a path holds a NUL"))?;
             let fd = checked(unsafe {
                 libc::open(
                     path.as_ptr(),
-                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | extra,
                 )
             })?;
             Ok(Dir {
                 fd: unsafe { OwnedFd::from_raw_fd(fd) },
             })
+        }
+
+        pub fn open(path: &Path) -> std::io::Result<Dir> {
+            Dir::open_with(path, 0)
+        }
+
+        pub fn open_unfollowed(path: &Path) -> std::io::Result<Dir> {
+            match Dir::open_with(path, libc::O_NOFOLLOW) {
+                Err(problem) if problem.raw_os_error() == Some(libc::ELOOP) => {
+                    Dir::open_with(&std::fs::canonicalize(path)?, libc::O_NOFOLLOW)
+                }
+                other => other,
+            }
+        }
+
+        pub fn identity(&self) -> std::io::Result<(u64, u64)> {
+            let mut stat: libc::stat = unsafe { std::mem::zeroed() };
+            checked(unsafe { libc::fstat(self.raw(), &mut stat) })?;
+            Ok((stat.st_dev as u64, stat.st_ino as u64))
+        }
+
+        #[cfg(target_os = "macos")]
+        pub fn real_path(&self) -> std::io::Result<std::path::PathBuf> {
+            let mut buffer = vec![0u8; libc::PATH_MAX as usize];
+            checked(unsafe { libc::fcntl(self.raw(), libc::F_GETPATH, buffer.as_mut_ptr()) })?;
+            let end = buffer.iter().position(|b| *b == 0).unwrap_or(buffer.len());
+            buffer.truncate(end);
+            Ok(std::path::PathBuf::from(std::ffi::OsString::from(
+                std::os::unix::ffi::OsStringExt::from_vec(buffer),
+            )))
+        }
+
+        #[cfg(not(target_os = "macos"))]
+        pub fn real_path(&self) -> std::io::Result<std::path::PathBuf> {
+            std::fs::read_link(format!("/proc/self/fd/{}", self.raw()))
         }
 
         fn raw(&self) -> libc::c_int {
@@ -377,24 +416,9 @@ mod imp {
                 let journal: Journal = serde_json::from_slice(&bytes).map_err(|problem| {
                     invalid(format!("{JOURNAL_FILE} can't be read: {problem}"))
                 })?;
-                let plain = |name: &str| {
-                    !name.is_empty() && !name.contains('/') && name != "." && name != ".."
-                };
-                if journal.version != 1
-                    || !journal.staging.starts_with(STAGING_PREFIX)
-                    || !plain(&journal.staging)
-                    || journal
-                        .aside
-                        .as_deref()
-                        .is_some_and(|aside| !aside.starts_with(KEPT_ASIDE_PREFIX) || !plain(aside))
-                    || journal
-                        .targets
-                        .iter()
-                        .chain(&journal.in_the_way)
-                        .any(|name| !importable(name) && name != SESSION)
-                {
+                if let Some(problem) = journal_problem(&journal) {
                     return Err(invalid(format!(
-                        "{JOURNAL_FILE} names files it can't have written"
+                        "{JOURNAL_FILE} can't have been written by this app: {problem}"
                     )));
                 }
                 Ok(Some(journal))
@@ -403,7 +427,68 @@ mod imp {
         }
     }
 
+    pub fn journal_problem(journal: &Journal) -> Option<&'static str> {
+        let unique = |names: &[String]| {
+            let mut sorted: Vec<&String> = names.iter().collect();
+            sorted.sort();
+            sorted.windows(2).all(|pair| pair[0] != pair[1])
+        };
+        let carried =
+            |name: &String| name == SESSION || (importable(name) && name != WEBUI_SESSION);
+        if journal.version != 1 {
+            return Some("an unknown version");
+        }
+        if journal.staging != format!("{STAGING_PREFIX}{}", journal.stamp) {
+            return Some("a staging folder that isn't its own");
+        }
+        if journal.targets.is_empty()
+            || !unique(&journal.targets)
+            || !journal.targets.iter().all(carried)
+        {
+            return Some("files it doesn't carry, or the same file twice");
+        }
+        if !unique(&journal.in_the_way)
+            || !journal
+                .in_the_way
+                .iter()
+                .all(|name| journal.targets.contains(name))
+        {
+            return Some("files set aside that it didn't carry");
+        }
+        let aside = format!("{KEPT_ASIDE_PREFIX}{}", journal.stamp);
+        match (&journal.aside, journal.in_the_way.is_empty()) {
+            (None, true) if !journal.backups_made => None,
+            (Some(named), false) if *named == aside => None,
+            _ => Some("a backup that doesn't match what it set aside"),
+        }
+    }
+
+    fn present(dir: &Dir, name: &str) -> Result<Option<Dir>, String> {
+        match dir.child(name) {
+            Ok(child) => Ok(Some(child)),
+            Err(problem) if not_found(&problem) => Ok(None),
+            Err(problem) => Err(format!("opening {name}: {problem}")),
+        }
+    }
+
     pub fn roll_back(data: &Dir, journal: &Journal) -> Result<(), String> {
+        let backups = present(data, crate::adopt::BACKUPS_DIR)?;
+        let aside = match (&backups, journal.aside.as_deref()) {
+            (Some(backups), Some(name)) => present(backups, name)?,
+            _ => None,
+        };
+        let mut kept_names = Vec::new();
+        if let Some(aside) = &aside {
+            for name in &journal.in_the_way {
+                if aside
+                    .kind(name)
+                    .map_err(|problem| format!("looking for {name} set aside: {problem}"))?
+                    .is_some()
+                {
+                    kept_names.push(name.clone());
+                }
+            }
+        }
         let mut problems = Vec::new();
         let mut step = |what: String, done: std::io::Result<()>| {
             if let Err(problem) = quietly(done) {
@@ -420,17 +505,9 @@ mod imp {
             "removing the marker's staging file".into(),
             data.remove_file(&format!("{STAGING_PREFIX}marker")),
         );
-        let backups = data.child(crate::adopt::BACKUPS_DIR).ok();
-        let aside = journal
-            .aside
-            .as_deref()
-            .and_then(|aside| backups.as_ref()?.child(aside).ok());
         for name in &journal.targets {
             let was_here = journal.in_the_way.contains(name);
-            let kept = match &aside {
-                Some(aside) if was_here => matches!(aside.kind(name), Ok(Some(_))),
-                _ => false,
-            };
+            let kept = kept_names.contains(name);
             if was_here && !kept {
                 continue;
             }
@@ -444,10 +521,17 @@ mod imp {
                 );
             }
         }
+        if let Some(aside) = &aside {
+            step("syncing the folder set aside".into(), aside.sync());
+        }
         if let (Some(backups), Some(aside_name)) = (&backups, journal.aside.as_deref()) {
             step(
                 format!("removing {aside_name}"),
                 backups.remove_dir(aside_name),
+            );
+            step(
+                format!("syncing {}", crate::adopt::BACKUPS_DIR),
+                backups.sync(),
             );
         }
         if journal.backups_made {
@@ -564,35 +648,19 @@ mod imp {
         write_atomically(staging, "session.json.stamped", SESSION, &stamped)
     }
 
-    fn session_loads(staging: &Dir, staging_path: &Path) -> std::io::Result<()> {
-        staging.mkdir(CHECK_DIR)?;
-        let check = staging.child(CHECK_DIR)?;
+    fn session_loads(staging: &Dir) -> std::io::Result<()> {
         let mut bytes = Vec::new();
         staging
             .read_file(SESSION)?
             .take(MAX_FILE + 1)
             .read_to_end(&mut bytes)?;
-        {
-            let mut copy = check.create(SESSION)?;
-            copy.write_all(&bytes)?;
-        }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|elapsed| elapsed.as_millis() as i64)
-            .unwrap_or_default();
-        let (_, report, _) = ardia_state::store::load_state(
-            &ardia_state::persistence::DataDir::new(staging_path.join(CHECK_DIR)),
-            ardia_state::persistence::session::LoadOptions::default(),
-            now,
-        );
-        staging.remove_tree(CHECK_DIR)?;
-        if report.source != ardia_state::persistence::session::SessionSource::Primary {
-            return Err(invalid(format!(
-                "this app wouldn't open the earlier session ({})",
-                report.problem.unwrap_or("it loaded something else")
-            )));
-        }
-        Ok(())
+        ardia_state::persistence::session::usable_session(&bytes)
+            .map(drop)
+            .map_err(|problem| {
+                invalid(format!(
+                    "this app wouldn't open the earlier session ({problem})"
+                ))
+            })
     }
 
     fn apply(
@@ -644,18 +712,34 @@ mod imp {
         next(&mut moves)
     }
 
+    pub fn open_folder(data_dir: &Path) -> std::io::Result<(Dir, PathBuf)> {
+        std::fs::create_dir_all(data_dir)?;
+        let data = Dir::open_unfollowed(data_dir)?;
+        let real = data.real_path()?;
+        Ok((data, real))
+    }
+
     pub fn import_with(
         engine_dir: &Path,
         data_dir: &Path,
         stamp: u128,
         hook: Hook<'_>,
     ) -> Result<Imported, Failure> {
+        let (data, data_path) = open_folder(data_dir).map_err(Failure::Untouched)?;
+        import_in(engine_dir, &data, &data_path, stamp, hook)
+    }
+
+    pub fn import_in(
+        engine_dir: &Path,
+        data: &Dir,
+        data_path: &Path,
+        stamp: u128,
+        hook: Hook<'_>,
+    ) -> Result<Imported, Failure> {
         let untouched = Failure::Untouched;
-        std::fs::create_dir_all(data_dir).map_err(untouched)?;
-        let data_path = std::fs::canonicalize(data_dir).map_err(untouched)?;
         let engine_path = std::fs::canonicalize(engine_dir).ok();
         if let Some(engine_path) = &engine_path
-            && (engine_path.starts_with(&data_path) || data_path.starts_with(engine_path))
+            && (engine_path.starts_with(data_path) || data_path.starts_with(engine_path))
         {
             return Err(Failure::Untouched(invalid(format!(
                 "{} and {} overlap, so neither can be carried into the other",
@@ -663,8 +747,7 @@ mod imp {
                 data_path.display()
             ))));
         }
-        let data = Dir::open(&data_path).map_err(untouched)?;
-        recover(&data)?;
+        recover(data)?;
         if data.kind(MARKER_FILE).map_err(untouched)?.is_some() {
             return Ok(Imported::AlreadyImported);
         }
@@ -684,7 +767,7 @@ mod imp {
         let names = listing(&source).map_err(untouched)?;
         let staging_name = format!("{STAGING_PREFIX}{stamp}");
         let staged = (|| {
-            clear_stale_staging(&data)?;
+            clear_stale_staging(data)?;
             data.mkdir(&staging_name)?;
             let staging = data.child(&staging_name)?;
             let mut budget = MAX_TOTAL;
@@ -692,7 +775,7 @@ mod imp {
                 copy_bounded(&source, name, &staging, target_name(name), &mut budget)?;
             }
             stamped_session(&staging)?;
-            session_loads(&staging, &data_path.join(&staging_name))?;
+            session_loads(&staging)?;
             staging.sync()?;
             Ok::<Dir, std::io::Error>(staging)
         })();
@@ -731,7 +814,7 @@ mod imp {
             .map_err(std::io::Error::from)
             .and_then(|bytes| {
                 write_atomically(
-                    &data,
+                    data,
                     &format!("{STAGING_PREFIX}journal"),
                     JOURNAL_FILE,
                     &bytes,
@@ -743,19 +826,19 @@ mod imp {
             return Err(Failure::Untouched(problem));
         }
         let source_path = engine_path.join(HOST_PROFILE).join(DOCUMENTS_DIR);
-        if let Err(problem) = apply(&data, &staging, &journal, &source_path, hook) {
-            if marker_stamp(&data) == Some(journal.stamp) {
+        if let Err(problem) = apply(data, &staging, &journal, &source_path, hook) {
+            if marker_stamp(data) == Some(journal.stamp) {
                 log::warn!(
                     "the import finished but its journal stays for the next start: {problem}"
                 );
             } else {
-                return match roll_back(&data, &journal) {
+                return match roll_back(data, &journal) {
                     Ok(()) => Err(Failure::Untouched(problem)),
                     Err(undo) => Err(Failure::Stranded { problem, undo }),
                 };
             }
         }
-        if let Err(problem) = commit(&data, &journal) {
+        if let Err(problem) = commit(data, &journal) {
             log::warn!("the import finished but its journal stays for the next start: {problem}");
         }
         Ok(Imported::Done {
@@ -767,10 +850,10 @@ mod imp {
     }
 
     pub fn recover_in(data_dir: &Path) -> Result<Recovered, Failure> {
-        let Ok(data_path) = std::fs::canonicalize(data_dir) else {
+        if std::fs::symlink_metadata(data_dir).is_err() {
             return Ok(Recovered::Nothing);
-        };
-        let data = Dir::open(&data_path).map_err(Failure::Untouched)?;
+        }
+        let (data, _) = open_folder(data_dir).map_err(Failure::Untouched)?;
         recover(&data)
     }
 }
@@ -800,18 +883,95 @@ pub fn imported(data_dir: &Path) -> bool {
         .is_ok_and(|meta| meta.file_type().is_file())
 }
 
-pub fn refuse_overlap(config: &crate::cli::LaunchConfig) -> Result<(), String> {
-    match config.kept_engine_dir.as_deref() {
-        Some(engine_dir) if overlapping(engine_dir, &config.data_dir) => Err(format!(
-            "Ardia didn't start because its data folder {} and the earlier Linux app's profile {} overlap; point one of them elsewhere",
-            config.data_dir.display(),
+#[cfg(unix)]
+pub struct DataFolder {
+    dir: at::Dir,
+    real: PathBuf,
+    identity: (u64, u64),
+}
+
+#[cfg(not(unix))]
+pub struct DataFolder;
+
+#[cfg(unix)]
+fn overlap_refusal(engine_dir: &Path, data_dir: &Path, real: &Path) -> Option<String> {
+    let engine = crate::cli::resolved_folder(engine_dir);
+    (engine.starts_with(real) || real.starts_with(&engine)).then(|| {
+        format!(
+            "Ardia didn't start because its data folder {} ({}) and the earlier Linux app's profile {} overlap; point one of them elsewhere",
+            data_dir.display(),
+            real.display(),
             engine_dir.display()
-        )),
-        _ => Ok(()),
+        )
+    })
+}
+
+impl DataFolder {
+    #[cfg(unix)]
+    pub fn open(config: &crate::cli::LaunchConfig) -> Result<DataFolder, String> {
+        let opened = imp::open_folder(&config.data_dir).and_then(|(dir, real)| {
+            let identity = dir.identity()?;
+            Ok(DataFolder {
+                dir,
+                real,
+                identity,
+            })
+        });
+        let folder = opened.map_err(|problem| {
+            format!(
+                "Ardia didn't start because it couldn't open its data folder {}: {problem}",
+                config.data_dir.display()
+            )
+        })?;
+        if let Some(engine_dir) = config.kept_engine_dir.as_deref()
+            && let Some(refusal) = overlap_refusal(engine_dir, &config.data_dir, &folder.real)
+        {
+            return Err(refusal);
+        }
+        Ok(folder)
+    }
+
+    #[cfg(not(unix))]
+    pub fn open(_: &crate::cli::LaunchConfig) -> Result<DataFolder, String> {
+        Ok(DataFolder)
+    }
+
+    #[cfg(unix)]
+    pub fn is(&self, path: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(path).is_ok_and(|meta| (meta.dev(), meta.ino()) == self.identity)
+    }
+
+    #[cfg(not(unix))]
+    pub fn is(&self, _: &Path) -> bool {
+        true
     }
 }
 
-pub fn import_for_start(config: &crate::cli::LaunchConfig) -> Result<(), String> {
+#[cfg(unix)]
+fn recover_folder(folder: &DataFolder) -> Result<Recovered, Failure> {
+    imp::recover(&folder.dir)
+}
+
+#[cfg(not(unix))]
+fn recover_folder(_: &DataFolder) -> Result<Recovered, Failure> {
+    Ok(Recovered::Nothing)
+}
+
+#[cfg(unix)]
+fn import_folder(engine_dir: &Path, folder: &DataFolder, stamp: u128) -> Result<Imported, Failure> {
+    imp::import_in(engine_dir, &folder.dir, &folder.real, stamp, &|_| Ok(()))
+}
+
+#[cfg(not(unix))]
+fn import_folder(_: &Path, _: &DataFolder, _: u128) -> Result<Imported, Failure> {
+    Ok(Imported::NothingToImport)
+}
+
+pub fn import_for_start(
+    config: &crate::cli::LaunchConfig,
+    folder: &DataFolder,
+) -> Result<(), String> {
     let counted = |field: &'static str| {
         if let Some(pending) = crate::adopt::PendingCounts::for_start(&config.data_dir)
             && let Err(problem) = pending.record(field)
@@ -825,7 +985,7 @@ pub fn import_for_start(config: &crate::cli::LaunchConfig) -> Result<(), String>
             config.data_dir.display()
         )
     };
-    match recover_in(&config.data_dir) {
+    match recover_folder(folder) {
         Ok(Recovered::Nothing) => {}
         Ok(recovered) => {
             log::warn!(
@@ -849,7 +1009,7 @@ pub fn import_for_start(config: &crate::cli::LaunchConfig) -> Result<(), String>
         .map(|elapsed| elapsed.as_millis())
         .unwrap_or_default();
     let source = documents_of(engine_dir);
-    match import(engine_dir, &config.data_dir, stamp) {
+    match import_folder(engine_dir, folder, stamp) {
         Ok(Imported::Done { files, kept_aside }) => {
             log::info!(
                 "carried {files} documents of the earlier Linux app over from {}{}",

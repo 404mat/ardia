@@ -162,6 +162,14 @@ fn upgraded(value: Value) -> Result<(Map<String, Value>, u64), &'static str> {
 
 type ReadSession = (Map<String, Value>, u64, Vec<u8>);
 
+pub fn usable_session(bytes: &[u8]) -> Result<u64, &'static str> {
+    if bytes.len() > Limits::SESSION.max_bytes {
+        return Err("too_large");
+    }
+    let value = guard::parse(bytes, Limits::SESSION).map_err(JsonProblem::code)?;
+    upgraded(value).map(|(_, from)| from)
+}
+
 fn read_session(dir: &DataDir, name: &str) -> Result<Option<ReadSession>, &'static str> {
     let bytes = match dir.read(name, Limits::SESSION.max_bytes) {
         Ok(None) => return Ok(None),

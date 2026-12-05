@@ -283,7 +283,10 @@ pub fn prewarm_env(
     }
 }
 
+pub const MAX_LINKS_FOLLOWED: usize = 40;
+
 pub fn resolved_folder(path: &Path) -> PathBuf {
+    use std::collections::VecDeque;
     use std::path::Component;
     let absolute = if path.is_absolute() {
         path.to_path_buf()
@@ -292,24 +295,55 @@ pub fn resolved_folder(path: &Path) -> PathBuf {
             .map(|here| here.join(path))
             .unwrap_or_else(|_| path.to_path_buf())
     };
-    let parts: Vec<Component<'_>> = absolute.components().collect();
-    for kept in (1..=parts.len()).rev() {
-        let head: PathBuf = parts[..kept].iter().collect();
-        let Ok(mut resolved) = std::fs::canonicalize(&head) else {
+    if let Ok(real) = std::fs::canonicalize(&absolute) {
+        return real;
+    }
+    let owned = |part: Component<'_>| part.as_os_str().to_os_string();
+    let mut resolved = PathBuf::new();
+    let mut pending: VecDeque<std::ffi::OsString> = VecDeque::new();
+    for part in absolute.components() {
+        match part {
+            Component::Prefix(_) | Component::RootDir => resolved.push(part.as_os_str()),
+            _ => pending.push_back(owned(part)),
+        }
+    }
+    let mut followed = 0;
+    while let Some(part) = pending.pop_front() {
+        if part == "." {
+            continue;
+        }
+        if part == ".." {
+            resolved.pop();
+            continue;
+        }
+        resolved.push(&part);
+        let Ok(meta) = std::fs::symlink_metadata(&resolved) else {
             continue;
         };
-        for part in &parts[kept..] {
+        if !meta.file_type().is_symlink() || followed >= MAX_LINKS_FOLLOWED {
+            continue;
+        }
+        let Ok(target) = std::fs::read_link(&resolved) else {
+            continue;
+        };
+        followed += 1;
+        resolved.pop();
+        let mut inserted: Vec<std::ffi::OsString> = Vec::new();
+        for part in target.components() {
             match part {
-                Component::ParentDir => {
-                    resolved.pop();
+                Component::Prefix(_) | Component::RootDir => {
+                    resolved = PathBuf::new();
+                    resolved.push(part.as_os_str());
+                    inserted.clear();
                 }
-                Component::Normal(name) => resolved.push(name),
-                _ => {}
+                _ => inserted.push(owned(part)),
             }
         }
-        return resolved;
+        for part in inserted.into_iter().rev() {
+            pending.push_front(part);
+        }
     }
-    absolute
+    resolved
 }
 
 pub fn same_folder(a: &Path, b: &Path) -> bool {
@@ -1258,6 +1292,23 @@ mod tests {
         ));
         assert!(!same_folder(&linked.join("missing"), &real.join("other")));
         assert_eq!(resolved_folder(&real), real);
+
+        let target = real.join("target");
+        std::fs::create_dir(&target).unwrap();
+        std::os::unix::fs::symlink(&target, real.join("alias")).unwrap();
+        assert_eq!(
+            resolved_folder(&linked.join("missing/../alias/leaf")),
+            target.join("leaf")
+        );
+        std::os::unix::fs::symlink("target", real.join("relative")).unwrap();
+        assert_eq!(
+            resolved_folder(&linked.join("relative/../relative/leaf")),
+            target.join("leaf")
+        );
+        std::os::unix::fs::symlink("loop-b", real.join("loop-a")).unwrap();
+        std::os::unix::fs::symlink("loop-a", real.join("loop-b")).unwrap();
+        let looped = resolved_folder(&linked.join("loop-a/leaf"));
+        assert!(looped.starts_with(&real), "{}", looped.display());
     }
 
     #[cfg(unix)]

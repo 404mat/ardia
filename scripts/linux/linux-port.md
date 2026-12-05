@@ -38,26 +38,31 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
   history and site settings carry over with nothing copied, and the web UI can still open the folder. `ardia-launch`
   passes that folder as `--user-data-dir`, and the app reaches the same answer (`cli::kept_engine_dir_for`), since the
   app refuses an engine folder it doesn't expect; both compare folders the way `readlink -m` does
-  (`cli::resolved_folder`), so a missing `ardia-gpui` behind a linked parent matches on both sides. A `--user-data-dir`
+  (`cli::resolved_folder`, component by component, following links as they resolve), so a missing `ardia-gpui`
+  behind a linked parent matches on both sides. A `--user-data-dir`
   naming that same folder (a relaunch carries it) keeps it; one naming any other folder turns the rule off on both
   sides. Launches the engine doesn't host the GPUI app in (`--headless`, `--type`, `--ardia-shell=webui`, and the
-  headless-only `--dump-dom`, `--print-to-pdf`, `--screenshot`) never get it, so headless keeps Chromium's throwaway
-  profile. Without that profile, Chromium lives in `ardia-gpui/Chromium`.
+  headless-only `--dump-dom`, `--print-to-pdf`, `--screenshot`, each matched after trimming ASCII whitespace as
+  Chromium does) never get it, so headless keeps Chromium's throwaway profile. Without that profile, Chromium lives in `ardia-gpui/Chromium`.
 - **The documents are imported once** (`crates/ardia-app/src/webui_import.rs`), before the store opens.
-  - Only listed document names are read (`importable`): the session and the shared documents the GPUI app reads,
-    never `ardia.lock`, the marker, the journal or `Backups`. Folders are pinned as file descriptors and nothing is
-    opened through a link. The data folder and `~/.config/ardia` are canonicalized and must not overlap, checked
-    before the instance lock is claimed.
+  - Only listed document names are read (`importable`): the session, the shared documents the GPUI app reads and
+    `pins-backup-<ms>[-<n>].json`, never `ardia.lock`, the marker, the journal or `Backups`. The data folder is
+    opened once with `O_NOFOLLOW` (`DataFolder::open`); its real path comes from that descriptor and must not overlap
+    `~/.config/ardia`, checked before the instance lock is claimed. After the lock the path must still name that
+    folder, and recovery and the import work only through the descriptor; every folder below is opened with
+    `openat` and nothing is opened through a link.
   - The files are copied into a staging folder in `ardia-gpui`, `linux-session.json` becoming `session.json` (same
-    schema; a session without `version` is stamped 9, as the web UI read it). A copy of it must load through the
-    GPUI session loader as the primary session, or nothing moves.
+    schema; a session without `version` is stamped 9, as the web UI read it). Its bytes, read through the staging
+    descriptor, must pass the loader's own primary-session check (`usable_session`), or nothing moves.
   - `linux-webui-import.journal` is written atomically before the first rename. Files the GPUI app already had
     under those names (a 0.2.50-nightly.5 start, which opened onboarding) move to
     `Backups/before-linux-webui-import-<ms>/`, the staged files move in, `linux-webui-imported.json` records it, and
     the journal goes. The web UI's folder is only read.
   - A failure rolls back from the journal at once. A crash leaves the journal, which the next start replays before
     it opens the store: rolled back exactly, or finished if the marker is already in place. If that fails, or the
-    journal names files it couldn't have written, the start stops rather than open a half-imported store.
+    journal names anything its own stamp and the allowlist don't account for (`journal_problem`), the start stops
+    rather than open a half-imported store. Rollback does every lookup first and keeps the journal on any error but
+    a missing file.
   - Counts: `linux_webui_imports`, `linux_webui_import_failures`, `linux_webui_import_recoveries`.
 
 ## Architecture

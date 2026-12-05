@@ -185,3 +185,11 @@ test("a launch the engine won't host the GPUI app in never gets the earlier Linu
   assert.deepEqual(launch(t, ["--", "--headless"], { appLibrary: true, setup: earlierProfile() }), ["browser --ozone-platform=x11", "browser --user-data-dir=ROOT/home/.config/ardia", "browser --", "browser --headless"]);
   assert.deepEqual(launch(t, ["--headless-ish"], { appLibrary: true, setup: earlierProfile() }), ["browser --ozone-platform=x11", "browser --user-data-dir=ROOT/home/.config/ardia", "browser --headless-ish"]);
 });
+
+test("switches padded with whitespace count as Chromium reads them, trimmed", (t) => {
+  for (const switches of [[" --headless=new"], ["--headless\t"], ["\n--type=renderer "], [" --ardia-shell=webui"], ["  --dump-dom"], ["--print-to-pdf=ROOT/out.pdf "], ["\v--screenshot"], [" --user-data-dir=ROOT/mine "]]) {
+    const lines = launch(t, switches, { appLibrary: true, setup: earlierProfile() });
+    assert.ok(!lines.some((line) => line.startsWith("browser --user-data-dir=ROOT/home")), `${JSON.stringify(switches)}: ${lines.join(" | ")}`);
+  }
+  assert.deepEqual(launch(t, [" -- ", "--headless"], { appLibrary: true, setup: earlierProfile() }).slice(0, 2), ["browser --ozone-platform=x11", "browser --user-data-dir=ROOT/home/.config/ardia"]);
+});
