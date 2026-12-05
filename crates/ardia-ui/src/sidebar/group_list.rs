@@ -1,7 +1,7 @@
 pub(crate) mod folder_art;
 pub(crate) mod glyphs;
 pub(crate) mod motion;
-mod panel;
+pub(crate) mod panel;
 
 use std::sync::Arc;
 
