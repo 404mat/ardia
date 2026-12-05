@@ -39,6 +39,7 @@ pub struct LaunchConfig {
     pub program: String,
     pub data_dir: PathBuf,
     pub scratch: bool,
+    pub force_low_power: bool,
     pub data_dir_from_env: bool,
     pub engine: EngineChoice,
     pub background: bool,
@@ -521,6 +522,10 @@ pub fn parse(
         program,
         data_dir,
         scratch,
+        force_low_power: crate::system_state::low_power_forced(
+            scratch,
+            env(crate::control_peer::TEST_ENV).as_deref(),
+        ),
         data_dir_from_env,
         engine: if mock {
             EngineChoice::Mock
@@ -1299,5 +1304,26 @@ mod tests {
             run(&["--single-argument", "--remote-debugging-port=9222"], &[]),
             CliOutcome::Exit { code: 2, .. }
         ));
+    }
+
+    #[test]
+    fn energy_saver_fps_limit_from_argv_overrides_the_default_uncapped_switch() {
+        for argv in [
+            vec!["--energy-saver-fps-limit=30"],
+            vec!["--", "--energy-saver-fps-limit=30"],
+        ] {
+            let launch = config(&argv, &[("ARDIA_DATA_DIR", "/tmp/a")]);
+            assert_eq!(launch.switches, ["--energy-saver-fps-limit=30"]);
+            let args = launch.launch_options().to_args();
+            let default_pos = args
+                .iter()
+                .position(|arg| arg == ardia_engine::launch::ENERGY_SAVER_KEEPS_FULL_FRAME_RATE)
+                .expect("default uncapped switch");
+            let override_pos = args
+                .iter()
+                .position(|arg| arg == "--energy-saver-fps-limit=30")
+                .expect("argv override switch");
+            assert!(default_pos < override_pos, "{args:?}");
+        }
     }
 }
