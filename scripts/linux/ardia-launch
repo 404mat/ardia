@@ -96,24 +96,8 @@ gpui_skips_launch() {
   return 1
 }
 
-earlier_linux_profile() {
-  local config_home=${XDG_CONFIG_HOME:-} app_data_home=${XDG_DATA_HOME:-} named="" wanted="" shell="" argument raw
-  [[ "$config_home" == /* ]] || { [[ -n "${HOME:-}" ]] || return 1; config_home="$HOME/.config"; }
-  [[ -n "$app_data_home" ]] || app_data_home="${HOME:-}/.local/share"
-  for raw in "$@"; do
-    argument=$(ascii_trimmed "$raw")
-    [[ "$argument" == -- ]] && break
-    [[ "$argument" == --user-data-dir || "$argument" == --user-data-dir=* || "$argument" == -user-data-dir || "$argument" == -user-data-dir=* ]] && return 1
-    gpui_skips_launch "$argument" && return 1
-    if [[ "$argument" == --ardia-shell=* ]]; then
-      shell=${argument#--ardia-shell=}
-    elif [[ "$argument" == -ardia-shell=* ]]; then
-      shell=${argument#-ardia-shell=}
-    elif [[ "$argument" == --ardia-shell || "$argument" == -ardia-shell ]]; then
-      shell=""
-    fi
-  done
-  [[ "$shell" == webui ]] && return 1
+named_data_dir() {
+  local named="" wanted="" argument raw
   for raw in "$@"; do
     if [[ -n "$wanted" ]]; then
       wanted=""
@@ -142,6 +126,29 @@ earlier_linux_profile() {
       fi
     done
   fi
+  printf '%s' "$named"
+}
+
+earlier_linux_profile() {
+  local config_home=${XDG_CONFIG_HOME:-} app_data_home=${XDG_DATA_HOME:-} named="" shell="" argument raw
+  [[ "$config_home" == /* ]] || { [[ -n "${HOME:-}" ]] || return 1; config_home="$HOME/.config"; }
+  [[ -n "$app_data_home" ]] || app_data_home="${HOME:-}/.local/share"
+  for raw in "$@"; do
+    argument=$(ascii_trimmed "$raw")
+    [[ "$argument" == -- ]] && break
+    [[ "$argument" == --user-data-dir || "$argument" == --user-data-dir=* || "$argument" == -user-data-dir || "$argument" == -user-data-dir=* ]] && return 1
+    gpui_skips_launch "$argument" && return 1
+    if [[ "$argument" == --ardia-shell=* ]]; then
+      shell=${argument#--ardia-shell=}
+    elif [[ "$argument" == -ardia-shell=* ]]; then
+      shell=${argument#-ardia-shell=}
+    elif [[ "$argument" == --ardia-shell || "$argument" == -ardia-shell ]]; then
+      shell=""
+    fi
+  done
+  [[ "$shell" == webui ]] && return 1
+  named=$(named_data_dir "$@" && printf x)
+  named=${named%x}
   if [[ -n "$named" ]]; then
     same_folder "$named" "$app_data_home/ardia-gpui" || return 1
   elif [[ -n "${ARDIA_DATA_DIR:-}" ]]; then
@@ -152,26 +159,18 @@ earlier_linux_profile() {
 }
 
 chromium_folder() {
-  local raw argument user_data="" chose_user_data="" shell="" hosts_app="" data_dir="" wanted=""
+  local raw argument user_data="" chose_user_data="" shell="" hosts_app="" data_dir
   local config_home=${XDG_CONFIG_HOME:-} data_home=${XDG_DATA_HOME:-}
   [[ -f "$here/libardia_app.so" ]] && hosts_app=1
   for raw in "$@"; do
-    if [[ -n "$wanted" ]]; then
-      wanted=""
-      if [[ -n "$raw" && "$raw" != --* ]]; then
-        data_dir=$raw
-        continue
-      fi
-    fi
-    [[ "$raw" == -- ]] && break
     argument=$(ascii_trimmed "$raw")
+    [[ "$argument" == -- ]] && break
     gpui_skips_launch "$argument" && hosts_app=""
     case "$argument" in
       --user-data-dir=* | -user-data-dir=*) chose_user_data=1; user_data=${argument#*-user-data-dir=} ;;
+      --user-data-dir | -user-data-dir) chose_user_data=1; user_data="" ;;
       --ardia-shell=* | -ardia-shell=*) shell=${argument#*-ardia-shell=} ;;
       --ardia-shell | -ardia-shell) shell="" ;;
-      --data-dir=?*) data_dir=${raw#--data-dir=} ;;
-      --data-dir) wanted=1 ;;
     esac
   done
   [[ "$shell" == webui ]] && hosts_app=""
@@ -181,6 +180,8 @@ chromium_folder() {
     [[ "$config_home" == /* ]] || config_home="${HOME:-}/.config"
     printf '%s' "$config_home/ardia"
   else
+    data_dir=$(named_data_dir "$@" && printf x)
+    data_dir=${data_dir%x}
     [[ -n "$data_dir" ]] || data_dir=${ARDIA_DATA_DIR:-}
     if [[ -z "$data_dir" ]]; then
       [[ -n "$data_home" ]] || data_home="${HOME:-}/.local/share"
