@@ -1,3 +1,5 @@
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use crate::primitives::a11y::{Accessible, Role};
@@ -12,12 +14,12 @@ use gpui::{
 
 use super::fit::{self, ItemHit, Spot, ZoneItem};
 use super::{
-    BarCtx, BarDrag, FOLDER_MANY, Panel, chip_icon, measure, open_bookmark_url, open_mode_for,
-    panel_key,
+    BarCtx, BarDrag, FOLDER_MANY, MenuListCache, Panel, chip_icon, measure, open_bookmark_url,
+    open_mode_for, panel_key,
 };
 use crate::pages::bookmarks::edits;
 use crate::pages::bookmarks::open::OpenAll;
-use crate::primitives::virtual_list::{VirtualItem, virtual_list};
+use crate::primitives::virtual_list::{self, VirtualItem, virtual_list};
 
 thread_local! {
     static PANEL_OPENED: std::cell::RefCell<std::collections::HashMap<String, Option<std::time::Instant>>> =
@@ -471,7 +473,7 @@ fn action_row(
 
 pub fn render_panels(
     ctx: &BarCtx,
-    tree: &BookmarkTree,
+    tree: &Arc<BookmarkTree>,
     layer: fit::Rect,
     window_handle: AnyWindowHandle,
     window: &mut Window,
@@ -520,12 +522,38 @@ pub fn render_panels(
             }
             crate::primitives::tokens::Curve::Enter.ease(t)
         };
-        let ids: Vec<BookmarkId> = tree
-            .children(panel.parent.as_str())
-            .iter()
-            .skip(panel.from)
-            .cloned()
-            .collect();
+        let scroll_key = format!(
+            "bookmark-folder:{}:{}",
+            ctx.window,
+            super::appear_key(panel)
+        );
+        let (ids, revision) = ctx.ui.update(cx, |ui, _| {
+            if let Some(cached) = ui.menu_lists.get(&scroll_key)
+                && Arc::ptr_eq(&cached.tree, tree)
+                && cached.parent == panel.parent
+                && cached.from == panel.from
+            {
+                return (Rc::clone(&cached.ids), cached.revision);
+            }
+            let ids: Rc<[BookmarkId]> = tree
+                .children(panel.parent.as_str())
+                .iter()
+                .skip(panel.from)
+                .cloned()
+                .collect();
+            let revision = virtual_list::next_revision();
+            ui.menu_lists.insert(
+                scroll_key.clone(),
+                MenuListCache {
+                    tree: Arc::clone(tree),
+                    parent: panel.parent.clone(),
+                    from: panel.from,
+                    ids: Rc::clone(&ids),
+                    revision,
+                },
+            );
+            (ids, revision)
+        });
         let height = ctx
             .ui
             .read(cx)
@@ -587,26 +615,22 @@ pub fn render_panels(
             (slid, sliding)
         });
         animating |= sliding;
-        let scroll_key = format!(
-            "bookmark-folder:{}:{}",
-            ctx.window,
-            super::appear_key(panel)
-        );
         let opened_at = appear.get(&super::appear_key(panel)).copied();
         if opened_at.is_some()
             && PANEL_OPENED.with(|seen| {
                 seen.borrow_mut().insert(scroll_key.clone(), opened_at) != Some(opened_at)
             })
         {
-            crate::primitives::virtual_list::forget(&scroll_key);
+            virtual_list::forget(&scroll_key);
         }
-        let scroll = crate::primitives::virtual_list::scroll_handle(scroll_key.clone());
-        let row_items: Vec<VirtualItem> = ids
-            .iter()
-            .map(|id| VirtualItem::new(SharedString::from(id.as_str().to_owned()), fit::MENU_ROW))
-            .collect();
+        let scroll = virtual_list::scroll_handle(scroll_key.clone());
         let rows = virtual_list(scroll_key, &scroll)
-            .items(row_items)
+            .items_with(revision, ids.len(), |index| {
+                VirtualItem::new(
+                    SharedString::from(ids[index].as_str().to_owned()),
+                    fit::MENU_ROW,
+                )
+            })
             .render_all(cx.has_active_drag())
             .render(|index, _| {
                 let id = &ids[index];
@@ -834,6 +858,17 @@ pub fn render_panels(
             .into_any_element(),
         );
     }
+    ctx.ui.update(cx, |ui, _| {
+        ui.menu_lists.retain(|key, _| {
+            shown.iter().any(|(panel, _)| {
+                format!(
+                    "bookmark-folder:{}:{}",
+                    ctx.window,
+                    super::appear_key(panel)
+                ) == *key
+            })
+        });
+    });
     if animating {
         window.request_animation_frame();
     }

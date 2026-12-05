@@ -201,6 +201,7 @@ fn section_height(title: &Option<String>, subtitle: &Option<String>) -> f32 {
 struct ListEntries {
     entries: Vec<Entry>,
     rows: Vec<VirtualItem>,
+    revision: u64,
     first_index_of: HashMap<String, usize>,
     first_item: Option<usize>,
 }
@@ -234,6 +235,7 @@ impl ListEntries {
         ListEntries {
             entries,
             rows,
+            revision: virtual_list::next_revision(),
             first_index_of,
             first_item,
         }
@@ -273,6 +275,7 @@ struct ListCache {
     children: Vec<Child>,
     query: String,
     filtering: bool,
+    caption_line_height_bits: u32,
     entries: Arc<ListEntries>,
 }
 
@@ -629,8 +632,10 @@ impl PluginSurfaceView {
 
     fn list_entries_of(&mut self, path: &str, node: &PluginNode, query: &str) -> Arc<ListEntries> {
         let filtering = list_filtering(node);
+        let caption_line_height_bits = TypeSize::Caption.line_height().to_bits();
         if let Some(cache) = self.list_cache.get(path)
             && cache.filtering == filtering
+            && cache.caption_line_height_bits == caption_line_height_bits
             && cache.query == query
             && cache.children == node.children
         {
@@ -643,6 +648,7 @@ impl PluginSurfaceView {
                 children: node.children.clone(),
                 query: query.to_owned(),
                 filtering,
+                caption_line_height_bits,
                 entries: Arc::clone(&entries),
             },
         );
@@ -1319,7 +1325,9 @@ impl PluginSurfaceView {
         let selected_key = effective_index.map(|index| entries.rows[index].key.clone());
         let list_body = if !entries.entries.is_empty() {
             let body = virtual_list(list_key.clone(), &scroll)
-                .items(entries.rows.iter().cloned())
+                .items_with(entries.revision, entries.rows.len(), |index| {
+                    entries.rows[index].clone()
+                })
                 .keep(selected_key.clone())
                 .render(|index, _| match &entries.entries[index] {
                     Entry::Section {

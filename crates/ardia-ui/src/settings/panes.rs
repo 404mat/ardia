@@ -1883,6 +1883,7 @@ pub(crate) struct ShortcutSections {
     indices: Vec<usize>,
     pieces: Vec<ShortcutPiece>,
     items: Vec<VirtualItem>,
+    revision: u64,
     found_by_keyword: bool,
 }
 
@@ -2003,6 +2004,7 @@ fn shortcut_sections(
         indices,
         pieces,
         items,
+        revision: crate::primitives::virtual_list::next_revision(),
         found_by_keyword,
     }
 }
@@ -2502,7 +2504,9 @@ fn shortcut_list(view: &SettingsWindowView) -> AnyElement {
         })
         .child(
             virtual_list("settings:shortcuts", &view.scroll)
-                .items(shown.items.clone())
+                .items_with(shown.revision, shown.items.len(), |ix| {
+                    shown.items[ix].clone()
+                })
                 .render(|ix, _| match &shown.pieces[ix] {
                     ShortcutPiece::Menu(menu) => wrapped(section_header(&p, menu.clone(), None)),
                     ShortcutPiece::Entry { index, first, last } => group_piece(

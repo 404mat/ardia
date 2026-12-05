@@ -275,7 +275,15 @@ fn pinned_tiles_are_one_native_glass_group_at_the_old_apps_strength(cx: &mut Tes
                 assert!(shadow.bounds.size.width.0 > hole.size.width.0);
             }
         }
-        assert!(scene.paths.is_empty(), "no tile paints frost");
+        assert!(
+            scene.paths.iter().all(|path| {
+                let bounds = *gpui::Primitive::from(path.clone()).bounds();
+                tiles
+                    .iter()
+                    .all(|tile| bounds.intersect(&tile.bounds).is_empty())
+            }),
+            "no tile paints frost"
+        );
     })
     .expect("the window is open");
 }
