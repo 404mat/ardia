@@ -49,7 +49,7 @@ const REVIEWED: &[(&str, &str)] = &[
         "download_hooks.rs recover_download_moves thread",
         "token-captured",
     ),
-    ("favicons.rs start thread", "token-captured"),
+    ("favicons.rs start_with_prune_idle thread", "token-captured"),
     ("file_coordination.rs moving block", "synchronous"),
     ("file_coordination.rs read block", "synchronous"),
     ("file_coordination.rs with_deadline thread", "no-telemetry"),

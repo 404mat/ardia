@@ -1,11 +1,12 @@
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock, Weak, mpsc};
 
 use ardia_engine::Services;
 use ardia_state::ProfileId;
 use ardia_theme::IconTheme;
 use base64::Engine as _;
 use gpui::Image;
+use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use crate::coordinator::{AppCoordinator, Bridge};
@@ -14,6 +15,57 @@ use crate::favicons;
 pub const PAGE_ICON_BATCH: usize = 100;
 pub const PAGE_ICON_SIZE: u32 = 32;
 pub const MAX_PAGE_ICONS: usize = 4096;
+
+struct PageIconJob {
+    coordinator: Weak<AppCoordinator>,
+    profile: ProfileId,
+    answer: Value,
+}
+
+fn prepare_page_icons(
+    profile: &ProfileId,
+    answer: &Value,
+) -> Vec<(String, Option<favicons::IconEntry>)> {
+    page_icons_from(answer)
+        .into_iter()
+        .map(|(page, bytes)| (page_icon_key(profile, &page), favicons::prepare(&bytes)))
+        .collect()
+}
+
+type PageIconSender = Mutex<mpsc::Sender<crate::counted::Counted<PageIconJob>>>;
+
+fn page_icon_worker() -> Option<&'static PageIconSender> {
+    static WORKER: OnceLock<Option<PageIconSender>> = OnceLock::new();
+    WORKER
+        .get_or_init(|| {
+            let (sender, inbox) = mpsc::channel::<crate::counted::Counted<PageIconJob>>();
+            match crate::counted::thread_under("ardia-page-icons", None, move || {
+                for job in inbox {
+                    job.run(|job| {
+                        if job.coordinator.strong_count() == 0 {
+                            return;
+                        }
+                        let prepared = prepare_page_icons(&job.profile, &job.answer);
+                        if prepared.is_empty() {
+                            return;
+                        }
+                        if let Some(coordinator) = job.coordinator.upgrade() {
+                            coordinator.post(move |coordinator| {
+                                coordinator.apply_prepared_page_icons(prepared);
+                            });
+                        }
+                    });
+                }
+            }) {
+                Ok(()) => Some(Mutex::new(sender)),
+                Err(problem) => {
+                    log::warn!("page icon decoder worker didn't start: {problem}");
+                    None
+                }
+            }
+        })
+        .as_ref()
+}
 
 pub(crate) struct PageIcon {
     image: Arc<Image>,
@@ -153,6 +205,22 @@ impl AppCoordinator {
         self.wake();
     }
 
+    fn apply_prepared_page_icons(&self, prepared: Vec<(String, Option<favicons::IconEntry>)>) {
+        if prepared.is_empty() {
+            return;
+        }
+        {
+            let mut bridge = self.bridge.lock();
+            for (key, entry) in prepared {
+                bridge.remember_page_icon(key, entry);
+            }
+        }
+        for window in self.store.snapshot().window_order.iter() {
+            self.touch(window.clone());
+        }
+        self.wake();
+    }
+
     fn look_up_page_icons(&self) {
         let queued: Vec<(ProfileId, Vec<String>)> =
             self.bridge.lock().page_icon_queue.drain().collect();
@@ -183,24 +251,26 @@ impl AppCoordinator {
                             return;
                         }
                     };
-                    let Some(me) = me.upgrade() else {
+                    if answer
+                        .get("pages")
+                        .and_then(Value::as_object)
+                        .is_none_or(serde_json::Map::is_empty)
+                    {
+                        return;
+                    }
+                    let Some(me_live) = me.upgrade() else {
                         return;
                     };
-                    let found = page_icons_from(&answer);
-                    if found.is_empty() {
-                        return;
+                    let job = crate::counted::Counted::new(PageIconJob {
+                        coordinator: me,
+                        profile: profile.clone(),
+                        answer,
+                    });
+                    let queued =
+                        page_icon_worker().is_some_and(|worker| worker.lock().send(job).is_ok());
+                    if !queued {
+                        me_live.forget_unanswered_page_icons(&profile, &asked);
                     }
-                    {
-                        let mut bridge = me.bridge.lock();
-                        for (page, bytes) in found {
-                            let key = page_icon_key(&profile, &page);
-                            bridge.remember_page_icon(key, favicons::prepare(&bytes));
-                        }
-                    }
-                    for window in me.store.snapshot().window_order.iter() {
-                        me.touch(window.clone());
-                    }
-                    me.wake();
                 });
             }
         }
@@ -360,5 +430,57 @@ mod tests {
         );
         assert!(!asked.contains_key(&page_icon_key(&profile, "https://a.example/")));
         assert!(asked.contains_key(&page_icon_key(&profile, "https://b.example/")));
+    }
+
+    #[test]
+    fn page_icons_decode_off_the_main_thread_without_holding_bridge_lock() {
+        use std::time::{Duration, Instant};
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_ui::mock::fresh_state(),
+            ardia_state::ids::IdGen::with_launch("page-icons-async"),
+        ));
+        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let png = favicons::tests::png(32, 32, |x, _| {
+            if x < 16 {
+                [240, 40, 40, 255]
+            } else {
+                [40, 80, 240, 255]
+            }
+        });
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+        mock.set_service_handler("ac_favicons_get", move |_, _| {
+            Ok(json!({
+                "pages": {
+                    "https://worker.example/": { "png": encoded }
+                }
+            }))
+        });
+        let coordinator = AppCoordinator::new(
+            store,
+            mock,
+            crate::coordinator::CoordinatorConfig::default(),
+        );
+        coordinator.start();
+        coordinator.pump();
+        let profile = coordinator.store().snapshot().profile_order[0].clone();
+        let page = "https://worker.example/";
+        assert!(coordinator.page_favicon(&profile, page).is_none());
+        coordinator.pump();
+        coordinator.poll_parked();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut loaded = None;
+        while Instant::now() < deadline {
+            coordinator.pump();
+            if let Some(image) = coordinator.page_favicon(&profile, page) {
+                loaded = Some(image);
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let image = loaded.expect("worker thread must decode and deliver page icon");
+        assert_eq!(image.bytes, png);
     }
 }

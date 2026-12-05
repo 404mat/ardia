@@ -319,6 +319,7 @@ pub struct Bridge {
     pub gpui_requested: HashSet<WindowId>,
     pub cast_routes: Vec<CastRoute>,
     pub extension_lists: HashMap<ProfileId, Vec<(ExtensionItem, bool)>>,
+    pub extension_lists_revision: u64,
     pub password_app_asks: crate::password_app_pairing::Asks,
     pub(crate) extension_loads: HashMap<ProfileId, crate::extensions::ExtensionLoad>,
     pub extension_watched: HashSet<ProfileId>,
@@ -443,6 +444,8 @@ pub struct AppCoordinator {
     waker: Mutex<Option<Waker>>,
     touched: Mutex<HashSet<WindowId>>,
     dirty: AtomicBool,
+    menu_revision: AtomicU64,
+    pub(crate) reconcile_runs: AtomicU64,
     pub(crate) windows_waiting_to_show: AtomicBool,
     launch_tail: Mutex<Vec<crate::counted::Counted<Job>>>,
     pub(crate) shows_windows_before_tabs: AtomicBool,
@@ -497,6 +500,17 @@ impl std::fmt::Debug for AppCoordinator {
             .field("tabs", &bridge.tabs.len())
             .finish()
     }
+}
+
+fn event_needs_reconcile(event: &ardia_engine::EngineEvent) -> bool {
+    !matches!(
+        event,
+        ardia_engine::EngineEvent::PageScroll { .. }
+            | ardia_engine::EngineEvent::PageOverscroll { .. }
+            | ardia_engine::EngineEvent::StatusText { .. }
+            | ardia_engine::EngineEvent::ProgressChanged { .. }
+            | ardia_engine::EngineEvent::PageMessage { .. }
+    )
 }
 
 fn noop_poll(task: &mut LocalTask) -> Poll<()> {
@@ -561,6 +575,8 @@ impl AppCoordinator {
             waker: Mutex::new(None),
             touched: Mutex::new(HashSet::new()),
             dirty: AtomicBool::new(true),
+            menu_revision: AtomicU64::new(1),
+            reconcile_runs: AtomicU64::new(0),
             windows_waiting_to_show: AtomicBool::new(false),
             launch_tail: Mutex::new(Vec::new()),
             shows_windows_before_tabs: AtomicBool::new(false),
@@ -1266,6 +1282,18 @@ impl AppCoordinator {
         self.wake();
     }
 
+    pub fn menu_revision(&self) -> u64 {
+        self.menu_revision.load(Ordering::Acquire)
+    }
+
+    pub fn reconcile_runs(&self) -> u64 {
+        self.reconcile_runs.load(Ordering::Relaxed)
+    }
+
+    pub(crate) fn note_menu_change(&self) {
+        self.menu_revision.fetch_add(1, Ordering::AcqRel);
+    }
+
     pub(crate) fn touch(&self, window: WindowId) {
         self.touched.lock().insert(window);
     }
@@ -1299,6 +1327,26 @@ impl AppCoordinator {
             && (Topics::TABS | Topics::LIVE).contains(update.changes.topics);
         if structural && !page_details {
             self.dirty.store(true, Ordering::Release);
+        }
+        let progress_only = update.changes.progress_only
+            && (Topics::TABS | Topics::LIVE).contains(update.changes.topics);
+        if !progress_only
+            && update.changes.topics.intersects(
+                Topics::PROFILES
+                    | Topics::WINDOWS
+                    | Topics::TABS
+                    | Topics::GROUPS
+                    | Topics::SPLITS
+                    | Topics::CLOSED
+                    | Topics::SETTINGS
+                    | Topics::FOCUS
+                    | Topics::PINS
+                    | Topics::BOOKMARKS
+                    | Topics::LIVE
+                    | Topics::CHROME,
+            )
+        {
+            self.note_menu_change();
         }
         if update.changes.topics.intersects(Topics::SETTINGS) {
             self.post(|coordinator| coordinator.sync_control_server());
@@ -1458,6 +1506,10 @@ impl AppCoordinator {
             report.rounds += 1;
             report.events += events.len();
             report.jobs += jobs.len();
+            let events_need_reconcile = events
+                .iter()
+                .any(|event| event_needs_reconcile(event.get()));
+            let had_jobs_or_urls = !jobs.is_empty() || !urls.is_empty();
             self.apply_counted_events(events);
             for job in jobs {
                 job(self);
@@ -1465,7 +1517,11 @@ impl AppCoordinator {
             for url in urls {
                 url.run(|(url, batch)| self.open_url_at(&url, batch));
             }
-            if self.is_started() {
+            let needs_reconcile = dirty
+                || had_jobs_or_urls
+                || events_need_reconcile
+                || self.dirty.swap(false, Ordering::AcqRel);
+            if self.is_started() && needs_reconcile {
                 self.reconcile_showing_windows_first();
             }
             if self.windows_waiting_to_show.swap(false, Ordering::AcqRel) {
@@ -8033,6 +8089,83 @@ mod tests {
         assert!(
             quits(&app),
             "confirming the subsequent quit warning quits the app"
+        );
+    }
+
+    #[test]
+    fn pump_skips_reconcile_and_profile_info_on_scroll_and_progress_events() {
+        use ardia_engine::{EngineError, EngineEvent, PageMessage, PageScrollAck, ViewToken};
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, mock) = plain_app();
+        app.start();
+        app.pump();
+        let tab = app.active_tab().expect("active tab");
+        let engine_tab = app.engine_tab(&tab).expect("bound engine tab");
+        let profile = app.store().snapshot().profile_order[0].clone();
+        let engine_profile = app.engine_profile(&profile).expect("bound engine profile");
+        let _cached_dir = app
+            .service_profile_dir(&profile)
+            .expect("cached profile dir");
+
+        mock.fail_profile_info(
+            engine_profile,
+            Some(EngineError::UnknownProfile(engine_profile)),
+        );
+
+        let reconciles_before = app.reconcile_runs.load(Ordering::Relaxed);
+        let view = ViewToken::from_raw(1).expect("view token");
+        for i in 0..100 {
+            mock.emit(EngineEvent::PageScroll {
+                view,
+                ack: PageScrollAck::Update,
+                consumed: true,
+            });
+            mock.emit(EngineEvent::PageOverscroll {
+                view,
+                allows_horizontal: true,
+            });
+            mock.emit(EngineEvent::StatusText {
+                tab: engine_tab,
+                text: format!("https://link-{i}.example/"),
+            });
+            mock.emit(EngineEvent::ProgressChanged {
+                tab: engine_tab,
+                progress: f64::from(i) / 100.0,
+            });
+            mock.emit(EngineEvent::PageMessage {
+                tab: engine_tab,
+                message: PageMessage {
+                    kind: "scroll".into(),
+                    json: r#"{"y":120}"#.into(),
+                    frame_id: String::new(),
+                    origin: Some("https://example.com".into()),
+                    main_frame: true,
+                },
+            });
+            let report = app.pump();
+            assert_eq!(report.events, 5);
+        }
+        assert_eq!(
+            app.reconcile_runs.load(Ordering::Relaxed),
+            reconciles_before,
+            "pure scroll, overscroll, status, progress, and page messages must not trigger reconcile"
+        );
+        assert_eq!(
+            app.engine_profile(&profile),
+            Some(engine_profile),
+            "pump must not call profile_info on already-watched profiles during scroll and progress ticks"
+        );
+
+        mock.fail_profile_info(engine_profile, None);
+        mock.emit(EngineEvent::UrlChanged {
+            tab: engine_tab,
+            url: "https://structural.example/".into(),
+        });
+        app.pump();
+        assert!(
+            app.reconcile_runs.load(Ordering::Relaxed) > reconciles_before,
+            "structural engine events must still trigger reconcile"
         );
     }
 }

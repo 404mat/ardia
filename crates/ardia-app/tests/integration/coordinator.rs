@@ -1217,14 +1217,23 @@ fn colourful_png() -> Vec<u8> {
     })
 }
 
+fn wait_for_page_icon(h: &Harness, profile: &ProfileId, url: &str) -> bool {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    while std::time::Instant::now() < deadline {
+        h.pump();
+        if h.app.page_favicon(profile, url).is_some() {
+            return true;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.app.page_favicon(profile, url).is_some()
+}
+
 fn load_page_icon(h: &Harness, tab: &TabId) {
     let listed = h.state().tab(tab.as_str()).unwrap().clone();
     h.app.page_favicon(&listed.profile_id, &listed.url);
-    h.pump();
     assert!(
-        h.app
-            .page_favicon(&listed.profile_id, &listed.url)
-            .is_some(),
+        wait_for_page_icon(h, &listed.profile_id, &listed.url),
         "the history icon arrived"
     );
 }
@@ -1410,9 +1419,8 @@ fn an_unloaded_top_app_takes_the_theme_of_its_page_icon() {
     assert!(h.app.engine_tab(&calendar).is_none());
     let profile = h.state().tab(calendar.as_str()).unwrap().profile_id.clone();
     assert!(h.app.page_favicon(&profile, page).is_none());
-    h.pump();
     assert!(
-        h.app.page_favicon(&profile, page).is_some(),
+        wait_for_page_icon(&h, &profile, page),
         "the tile draws the page icon from history"
     );
     assert!(
