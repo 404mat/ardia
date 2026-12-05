@@ -16,12 +16,74 @@ use crate::look::Palette;
 use crate::primitives::icons::{Icon, icon};
 use crate::primitives::site_icons::{SiteIcon, site_icon};
 
-const MAX_CACHED: usize = 384;
+pub const MAX_CACHED: usize = 1024;
 pub const MAX_DATA_URI: usize = 256 * 1024;
 pub const DATA_URI_SIDE: u32 = 256;
 
+struct LruEntry<V> {
+    value: V,
+    last_used: u64,
+}
+
+pub(crate) struct BoundedLru<K, V> {
+    cap: usize,
+    clock: u64,
+    entries: HashMap<K, LruEntry<V>>,
+}
+
+impl<K: Eq + Hash + Clone, V> BoundedLru<K, V> {
+    pub(crate) fn new(cap: usize) -> Self {
+        Self {
+            cap: cap.max(1),
+            clock: 0,
+            entries: HashMap::new(),
+        }
+    }
+
+    pub(crate) fn get(&mut self, key: &K) -> Option<&V> {
+        let entry = self.entries.get_mut(key)?;
+        self.clock = self.clock.wrapping_add(1);
+        entry.last_used = self.clock;
+        Some(&entry.value)
+    }
+
+    pub(crate) fn insert(&mut self, key: K, value: V) {
+        if !self.entries.contains_key(&key) && self.entries.len() >= self.cap {
+            self.evict_oldest_batch();
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.entries.insert(
+            key,
+            LruEntry {
+                value,
+                last_used: self.clock,
+            },
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    fn evict_oldest_batch(&mut self) {
+        let target_evict = (self.cap / 4).max(1).min(self.entries.len());
+        let mut stamps: Vec<(u64, K)> = self
+            .entries
+            .iter()
+            .map(|(k, entry)| (entry.last_used, k.clone()))
+            .collect();
+        let pivot = target_evict - 1;
+        stamps.select_nth_unstable_by_key(pivot, |&(stamp, _)| stamp);
+        for (_, key) in stamps.into_iter().take(target_evict) {
+            self.entries.remove(&key);
+        }
+    }
+}
+
 thread_local! {
-    static DECODED: RefCell<HashMap<u64, Option<Arc<Image>>>> = RefCell::new(HashMap::new());
+    static DECODED: RefCell<BoundedLru<u64, Option<Arc<Image>>>> =
+        RefCell::new(BoundedLru::new(MAX_CACHED));
 }
 
 pub type InkFn = dyn Fn([u8; 4]) -> Option<Arc<Image>> + Send + Sync;
@@ -304,9 +366,6 @@ pub fn cached_data_uri(uri: &str) -> Option<Arc<Image>> {
         if let Some(found) = cache.get(&key) {
             return found.clone();
         }
-        if cache.len() >= MAX_CACHED {
-            cache.clear();
-        }
         let decoded = decode_data_uri(uri);
         cache.insert(key, decoded.clone());
         decoded
@@ -382,15 +441,15 @@ struct TabFaviconMemo {
 const MAX_TAB_FAVICONS: usize = 4096;
 
 thread_local! {
-    static TAB_FAVICONS: RefCell<HashMap<ardia_state::TabId, TabFaviconMemo>> =
-        RefCell::new(HashMap::new());
+    static TAB_FAVICONS: RefCell<BoundedLru<ardia_state::TabId, TabFaviconMemo>> =
+        RefCell::new(BoundedLru::new(MAX_TAB_FAVICONS));
 }
 
 pub fn tab_favicon_of(tab: &ardia_state::tabs::Tab) -> Favicon {
     let favicon = tab.favicon.as_deref();
     let custom_icon = tab.custom_icon.as_deref();
     let hit = TAB_FAVICONS.with(|memo| {
-        memo.borrow()
+        memo.borrow_mut()
             .get(&tab.id)
             .filter(|memo| {
                 memo.url == tab.url
@@ -404,11 +463,7 @@ pub fn tab_favicon_of(tab: &ardia_state::tabs::Tab) -> Favicon {
     }
     let shown = favicon_of(&tab.url, favicon, custom_icon, "");
     TAB_FAVICONS.with(|memo| {
-        let mut memo = memo.borrow_mut();
-        if memo.len() >= MAX_TAB_FAVICONS {
-            memo.clear();
-        }
-        memo.insert(
+        memo.borrow_mut().insert(
             tab.id.clone(),
             TabFaviconMemo {
                 url: tab.url.clone(),
@@ -447,15 +502,14 @@ pub fn white_glyph_pixels(source: &image::RgbaImage) -> image::RgbaImage {
     })
 }
 
-fn white_glyphs()
--> &'static parking_lot::Mutex<std::collections::HashMap<u64, Option<Arc<gpui::RenderImage>>>> {
+fn white_glyphs() -> &'static parking_lot::Mutex<BoundedLru<u64, Option<Arc<gpui::RenderImage>>>> {
     static GLYPHS: std::sync::OnceLock<
-        parking_lot::Mutex<std::collections::HashMap<u64, Option<Arc<gpui::RenderImage>>>>,
+        parking_lot::Mutex<BoundedLru<u64, Option<Arc<gpui::RenderImage>>>>,
     > = std::sync::OnceLock::new();
-    GLYPHS.get_or_init(Default::default)
+    GLYPHS.get_or_init(|| parking_lot::Mutex::new(BoundedLru::new(WHITE_GLYPHS_KEPT)))
 }
 
-pub const WHITE_GLYPHS_KEPT: usize = 64;
+pub const WHITE_GLYPHS_KEPT: usize = 256;
 
 pub fn white_glyph_image(source: &Image) -> Option<Arc<gpui::RenderImage>> {
     if let Some(found) = white_glyphs().lock().get(&source.id) {
@@ -473,11 +527,7 @@ pub fn white_glyph_image(source: &Image) -> Option<Arc<gpui::RenderImage>> {
     if made.is_some() {
         ardia_telemetry::counts::count("tile_white_glyphs");
     }
-    let mut kept = white_glyphs().lock();
-    if kept.len() >= WHITE_GLYPHS_KEPT {
-        kept.clear();
-    }
-    kept.insert(source.id, made.clone());
+    white_glyphs().lock().insert(source.id, made.clone());
     made
 }
 
@@ -1257,5 +1307,67 @@ mod tests {
         .expect("new tab mark PNG decodes");
         let bytes = image.as_bytes(0).expect("frame bytes");
         assert!(bytes.as_chunks::<4>().0.iter().any(|pixel| pixel[3] > 0));
+    }
+
+    #[test]
+    fn bounded_lru_evicts_coldest_batch_and_keeps_hot_entries() {
+        let mut cache = BoundedLru::new(8);
+        for key in 0..8u64 {
+            cache.insert(key, key * 10);
+        }
+        assert_eq!(cache.len(), 8);
+        for hot in [0u64, 1, 2] {
+            assert_eq!(cache.get(&hot).copied(), Some(hot * 10));
+        }
+        cache.insert(100, 1000);
+        assert_eq!(cache.len(), 7);
+        for hot in [0u64, 1, 2, 5, 6, 7, 100] {
+            assert!(cache.get(&hot).is_some(), "hot key {hot} stayed cached");
+        }
+        for cold in [3u64, 4] {
+            assert!(cache.get(&cold).is_none(), "cold key {cold} was evicted");
+        }
+    }
+
+    #[test]
+    fn five_hundred_data_uri_favicons_never_thrash_the_cache() {
+        let uri_of = |i: usize| {
+            let mut out = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(
+                4,
+                4,
+                image::Rgb([
+                    (i % 251) as u8,
+                    ((i / 251) % 251) as u8,
+                    ((i * 13) % 251) as u8,
+                ]),
+            )
+            .write_to(&mut out, image::ImageFormat::Png)
+            .unwrap();
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(out.into_inner())
+            )
+        };
+        let hot: Vec<String> = (0..500).map(uri_of).collect();
+        let first: Vec<Arc<Image>> = hot
+            .iter()
+            .map(|uri| cached_data_uri(uri).expect("decoded"))
+            .collect();
+        for _ in 0..3 {
+            for (i, uri) in hot.iter().enumerate() {
+                let again = cached_data_uri(uri).expect("cached");
+                assert!(Arc::ptr_eq(&again, &first[i]), "tab {i} stayed hot");
+            }
+        }
+        for cold_id in 500..(500 + MAX_CACHED) {
+            let _ = cached_data_uri(&uri_of(cold_id));
+            if cold_id % 128 == 0 {
+                for (i, uri) in hot.iter().take(64).enumerate() {
+                    let hit = cached_data_uri(uri).expect("hot kept");
+                    assert!(Arc::ptr_eq(&hit, &first[i]), "hot tab {i} survived");
+                }
+            }
+        }
     }
 }

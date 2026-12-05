@@ -417,3 +417,39 @@ fn a_finished_download_drags_out_as_its_file_and_drops_into_the_tab_list(cx: &mu
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[gpui::test]
+fn large_history_page_renders_selects_and_navigates_with_items_with_revision(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let prof = profile(&browser);
+    let now = ardia_state::store::now_ms();
+    let entries: Vec<ardia_state::history::HistoryEntry> = (0..2_000)
+        .map(|i| ardia_state::history::HistoryEntry {
+            url: format!("https://site{}.example/page/{i}", i % 50),
+            title: format!("{} Entry {i}", if i % 10 == 0 { "Rust" } else { "Docs" }),
+            favicon: None,
+            visits: 1,
+            last_visit: now - (i as i64) * 60_000,
+            visit_times: vec![now - (i as i64) * 60_000],
+        })
+        .collect();
+    browser.act(
+        cx,
+        Action::ReplaceHistory {
+            profile: prof,
+            entries,
+        },
+    );
+    open_history(&browser, cx);
+    assert!(browser.bounds(cx, "history-list").is_some());
+    assert!(browser.bounds(cx, "history-link-0").is_some());
+    hover(&browser, cx, "history-link-0");
+    browser.click(cx, "history-check-0");
+    assert!(browser.bounds(cx, "history-delete-selection").is_some());
+    for _ in 0..5 {
+        browser.redraw(cx);
+    }
+    assert!(browser.bounds(cx, "history-list").is_some());
+}
