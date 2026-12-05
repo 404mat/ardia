@@ -91,10 +91,17 @@ def template_close(text, opening):
     before = text[:opening].rstrip()
     if not before or not (before[-1].isalnum() or before[-1] == '_'):
         return -1
+    if text[opening + 1:opening + 2] == '=':
+        return -1
     angles = 0
     depth = 0
-    for i in range(opening, len(text)):
+    i = opening
+    while i < len(text):
         char = text[i]
+        pair = text[i:i + 2]
+        if pair in ('==', '!=', '<=', '>='):
+            i += 2
+            continue
         if char in '([{':
             depth += 1
         elif char in ')]}':
@@ -110,6 +117,7 @@ def template_close(text, opening):
             if angles == 0:
                 rest = text[i + 1:].lstrip()
                 return i if not rest or rest[0] in '({,)>' or rest.startswith('::') else -1
+        i += 1
     return -1
 
 
@@ -387,6 +395,13 @@ class TrapParserTest(unittest.TestCase):
         self.assertEqual(signature('bool small = width < limit, bool large = height > (threshold)', ''), '(bool,bool)')
         self.assertEqual(signature('int edge = Pick <int, bool>(), int flags = 0', ''), '(int,int)')
         self.assertEqual(signature('int edge = Pick <int, bool>(), int flags = 0', ''), signature('int edge, int flags', ''))
+
+    def test_comparisons_inside_template_arguments_dont_end_the_list(self):
+        for comparison in ('1 == 1', 'a != b', 'a <= b', 'a >= b'):
+            with self.subTest(comparison=comparison):
+                self.assertEqual(signature(f'int edge = Pick<{comparison}, bool>(), int flags = 0', ''), '(int,int)')
+        self.assertEqual(signature('bool small = width<limit, bool large = height>(threshold)', ''), '(bool,bool)')
+        self.assertEqual(signature('bool less = a <= b, int count = 0', ''), '(bool,int)')
 
     def test_a_leading_dot_float_separator_is_not_a_character_literal(self):
         text = (
