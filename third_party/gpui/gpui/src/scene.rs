@@ -487,9 +487,7 @@ impl Scene {
             let frost = group_frost.as_ref().or(fallback.as_ref());
             let beneath = self
                 .frost_over_group_paint(&underlay::GlassShape::of(&region), frost)
-                .or_else(|| {
-                    self.fallback_beneath_group(region.alpha, visible, fallback.as_ref().and(frost))
-                });
+                .or_else(|| self.fallback_beneath_group(region.alpha, visible, fallback.as_ref()));
             self.insert_native_into_group(beneath, |scene| {
                 scene.insert_liquid_glass_or(region, None, None)
             });
