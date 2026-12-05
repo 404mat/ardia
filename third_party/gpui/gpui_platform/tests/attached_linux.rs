@@ -971,14 +971,17 @@ mod linux_host {
         let window: Rc<dyn PlatformWindow> = Rc::from(window);
         let pointer_on_screen = Rc::new(RefCell::new(Vec::new()));
         let pressed_on_screen = Rc::new(RefCell::new(Vec::new()));
+        let released_on_screen = Rc::new(RefCell::new(Vec::new()));
         window.on_input(Box::new({
             let window = Rc::downgrade(&window);
             let pointer_on_screen = pointer_on_screen.clone();
             let pressed_on_screen = pressed_on_screen.clone();
+            let released_on_screen = released_on_screen.clone();
             move |input| {
                 let (seen, position) = match &input {
                     PlatformInput::MouseMove(event) => (&pointer_on_screen, event.position),
                     PlatformInput::MouseDown(event) => (&pressed_on_screen, event.position),
+                    PlatformInput::MouseUp(event) => (&released_on_screen, event.position),
                     _ => return DispatchEventResult::default(),
                 };
                 if let Some(window) = window.upgrade() {
@@ -1070,6 +1073,10 @@ mod linux_host {
             "a press queued between two window moves lands where the pointer was on the screen"
         );
         engine
+            .configure_window(xid, &xproto::ConfigureWindowAux::new().x(120))
+            .unwrap();
+        engine.sync().unwrap();
+        engine
             .xtest_fake_input(
                 xproto::BUTTON_RELEASE_EVENT,
                 1,
@@ -1081,7 +1088,19 @@ mod linux_host {
             )
             .unwrap();
         engine.sync().unwrap();
-        host.pump_for(Duration::from_millis(20));
+        engine
+            .configure_window(xid, &xproto::ConfigureWindowAux::new().x(400))
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_until(
+            || !released_on_screen.borrow().is_empty(),
+            "the queued release to reach the window",
+        );
+        assert_eq!(
+            released_on_screen.borrow()[0],
+            [317, 213],
+            "a release queued between two window moves lands where the pointer was on the screen"
+        );
         drop(window);
         host.pump_for(Duration::from_millis(20));
     }
