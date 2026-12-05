@@ -1,0 +1,87 @@
+#!/usr/bin/env bash
+# Publishes an engine Engine CI built on a release/ branch, from the archives tree.sh package left in <dest>, and
+# prints its table row as row-<platform>=<row> (for $GITHUB_OUTPUT); every other line goes to stderr.
+#
+#   publish-release-branch.sh --platform mac-arm64|linux-x64 --dest <dir> [--framework <Chromium Framework.framework>]
+#
+# The engine-<key:12> prerelease is created at this commit when it doesn't exist yet. Its assets are uploaded without
+# --clobber: an asset already there must be the same bytes, or the publish stops for a maintainer to look at. Every
+# uploaded asset's digest is checked against the local file, and a Mac engine's dSYMs must name the framework
+# (scripts/lib/engine-symbols-published.sh, with --framework). A key its table already pins publishes nothing.
+set -euo pipefail
+platform="" dest="" framework=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --platform) platform=$2; shift 2 ;;
+    --dest) dest=$2; shift 2 ;;
+    --framework) framework=$2; shift 2 ;;
+    -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
+    *) echo "publish-release-branch: unknown argument $1" >&2; exit 64 ;;
+  esac
+done
+repo=$(cd "$(dirname "$0")/../../.." && pwd)
+: "${GH_TOKEN:?}" "${dest:?--dest is required}"
+die() { echo "publish-release-branch: $*" >&2; exit 1; }
+[[ "${GITHUB_REF:-}" == refs/heads/release/* ]] || die "only a release/ branch publishes this way (GITHUB_REF is ${GITHUB_REF:-unset})"
+gh_repo=${GITHUB_REPOSITORY:-ardia-browser/ardia}
+commit=$(git -C "$repo" rev-parse HEAD)
+[ -z "$(git -C "$repo" status --porcelain --untracked-files=no)" ] || die "the checkout has uncommitted changes"
+
+case "$platform" in
+  mac-arm64)
+    key=$("$repo/engine/engine-key.sh" --platform macos)
+    k=${key:0:12} table=$repo/packages/ardiacore/prebuilt-engines.tsv
+    asset=ArdiaCore-$k.tar.xz
+    names=("$asset" "$asset.sha256" "ArdiaCore-$k-symbols.tar.xz" "ArdiaCore-$k-uuids.txt" "ArdiaCore-$k-source.tar.xz")
+    [ -n "$framework" ] || die "a Mac engine needs --framework for its symbols check" ;;
+  linux-x64)
+    key=$("$repo/engine/engine-key.sh" --platform linux)
+    k=${key:0:12} table=$repo/packages/ardiacore/prebuilt-engines-linux.tsv
+    asset=ArdiaCore-$k-linux-x64.tar.xz
+    names=("$asset" "$asset.sha256" "ArdiaCore-$k-linux-x64-symbols.tar.xz" "ArdiaCore-$k-linux-x64-symbols.tar.xz.sha256") ;;
+  *) die "unknown platform ${platform:-none}" ;;
+esac
+tag=engine-$k
+[ "$(cat "$dest/engine-key" 2>/dev/null)" = "$key" ] || die "$dest/engine-key isn't this checkout's $platform key $key"
+if awk -v k="$key" '$1 == k { found = 1 } END { exit !found }' "$table"; then
+  echo "publish-release-branch: $(basename "$table") already pins $key; nothing to publish" >&2
+  exit 0
+fi
+for name in "${names[@]}"; do
+  [ -s "$dest/$name" ] || die "tree.sh package left no $name in $dest"
+done
+sha=$(shasum -a 256 "$dest/$asset" | awk '{ print $1 }')
+[ "$(awk '{ print $1 }' "$dest/$asset.sha256")" = "$sha" ] || die "$asset.sha256 doesn't name $asset's SHA-256"
+
+digests() {
+  gh api "repos/$gh_repo/releases/tags/$tag" --jq '.assets[] | select(.state == "uploaded") | [.name, (.digest // "")] | @tsv'
+}
+if gh release view "$tag" -R "$gh_repo" >/dev/null 2>&1; then
+  [ "$(gh release view "$tag" -R "$gh_repo" --json isPrerelease,isDraft --jq '.isPrerelease and (.isDraft | not)')" = true ] ||
+    die "$tag exists and isn't a published prerelease"
+else
+  gh release create "$tag" -R "$gh_repo" --prerelease --latest=false --target "$commit" --title "Engine $k" \
+    --notes "ArdiaCore's $platform engine for engine key $key, built by Engine CI on ${GITHUB_REF#refs/heads/} at $commit. Not an app release." >&2
+fi
+present=$(digests)
+pending=()
+for name in "${names[@]}"; do
+  local_digest="sha256:$(shasum -a 256 "$dest/$name" | awk '{ print $1 }')"
+  remote_digest=$(awk -F '\t' -v n="$name" '$1 == n { print $2; exit }' <<<"$present")
+  if [ -z "$remote_digest" ]; then
+    pending+=("$dest/$name")
+  elif [ "$remote_digest" != "$local_digest" ]; then
+    die "$tag already holds a different $name ($remote_digest, this build's is $local_digest); check it by hand"
+  fi
+done
+[ "${#pending[@]}" = 0 ] || gh release upload "$tag" -R "$gh_repo" "${pending[@]}" >&2
+present=$(digests)
+for name in "${names[@]}"; do
+  [ "$(awk -F '\t' -v n="$name" '$1 == n { print $2; exit }' <<<"$present")" = "sha256:$(shasum -a 256 "$dest/$name" | awk '{ print $1 }')" ] ||
+    die "$tag's $name isn't the bytes this run built after the upload"
+done
+if [ "$platform" = mac-arm64 ]; then
+  "$repo/scripts/lib/engine-symbols-published.sh" "$tag" "$framework" >&2 || die "$tag's symbols don't name this engine's crashes"
+fi
+echo "publish-release-branch: published $tag at $commit" >&2
+echo "row-$platform=$(printf '%s\t%s\t%s' "$key" "$tag" "$sha")"
