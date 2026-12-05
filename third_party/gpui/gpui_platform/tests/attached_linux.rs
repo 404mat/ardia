@@ -994,6 +994,40 @@ mod linux_host {
             [426, 288, 700, 500],
             "a framed window resized after its frame moved reports the frame's new place"
         );
+        engine
+            .configure_window(frame, &xproto::ConfigureWindowAux::new().x(520).y(300))
+            .unwrap();
+        let moved_by_the_frame = xproto::ConfigureNotifyEvent {
+            response_type: xproto::CONFIGURE_NOTIFY_EVENT,
+            sequence: 0,
+            event: xid,
+            window: xid,
+            above_sibling: x11rb::NONE,
+            x: 526,
+            y: 328,
+            width: 700,
+            height: 500,
+            border_width: 0,
+            override_redirect: false,
+        };
+        engine
+            .send_event(
+                false,
+                xid,
+                xproto::EventMask::STRUCTURE_NOTIFY,
+                moved_by_the_frame,
+            )
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_until(
+            || device_bounds(window.as_ref())[..2] == [526, 328],
+            "the frame's move to reach the window",
+        );
+        assert_eq!(
+            device_bounds(window.as_ref()),
+            [526, 328, 700, 500],
+            "a framed window moved with its frame reports the frame's new place"
+        );
         drop(window);
         engine.destroy_window(frame).unwrap();
         engine.sync().unwrap();
