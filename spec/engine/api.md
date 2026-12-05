@@ -635,7 +635,7 @@ changes:
   input. A host numbers each request once per engine instance and never reuses a number. The event bus's
   prompt ledger holds at most `OPEN_PROMPT_LIMIT` (256) open prompts plus the open quit on every platform: it evicts the oldest prompt
   that may be asked again, and when only confirmations are left it doesn't hold a new confirmation for a resync
-  instead of growing. The open quit is always held.
+  instead of growing, so that confirmation's answer is not sent. The open quit is always held.
 
 Every message dropped by these checks, and every answer to a quit or confirmation that already ended, is counted:
 per engine (`DesktopEngine::rejected_host_input`) and in the `usage_counts.engine_host_input_rejected` telemetry
