@@ -1442,7 +1442,8 @@ mod imp {
         let names = listing(&source).map_err(untouched)?;
         if !exclusive_moves_work(data).map_err(untouched)? {
             return Err(Failure::Untouched(invalid(
-                "this filesystem can't move a file without risking replacing one already at its name, so nothing is carried over",
+                "this filesystem can't move a file without risking replacing one already at its name, so nothing is carried over"
+                    .to_owned(),
             )));
         }
         let staging_name = format!("{STAGING_PREFIX}{stamp}");
