@@ -693,6 +693,15 @@
      return r.submission_event();
 --- a/content/browser/renderer_host/navigation_request.cc
 +++ b/content/browser/renderer_host/navigation_request.cc
+@@ -1288,7 +1288,7 @@
+       base::TimeTicks() /* before_unload_dialog_closed */,
+       started_with_transient_activation, started_by_ad, is_container_initiated,
+       has_rel_opener, std::nullopt /* script_tool_invocation_id */,
+-      /*script_injector_host=*/"");
++      /*script_injector_host=*/"", std::nullopt);
+
+   // Shift-Reload forces bypassing caches and service workers.
+   if (common_params->navigation_type ==
 @@ -11223,6 +11223,11 @@ bool NavigationRequest::IsFormSubmission() {
    return begin_params().is_form_submission;
  }

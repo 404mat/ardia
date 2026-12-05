@@ -825,16 +825,48 @@ impl AppCoordinator {
         }
         #[cfg(target_os = "macos")]
         {
-            let _ = connection;
-            let shown = self.confirm_alert(window, &question, "Cancel");
+            let ticket = crate::request_ticket::current();
+            let coordinator = self.weak();
+            let live = move || {
+                ticket.as_ref().is_none_or(|ticket| ticket.live())
+                    && (connection == 0
+                        || coordinator.upgrade().is_some_and(|app| {
+                            app.program_control_on() && app.control_connection_live(connection)
+                        }))
+            };
+            if !live() {
+                let _ = answer.send(None);
+                return reply;
+            }
+            let mut shown = self.confirm_alert(window, &question, "Cancel");
             self.spawn_under(crate::counted::token(), async move {
-                let _ = answer.send(
-                    shown
-                        .await
-                        .ok()
-                        .filter(|choice| choice.shown)
-                        .map(|choice| choice.chose(0)),
-                );
+                let choice = loop {
+                    if !live()
+                        && let Some(id) = shown.request()
+                        && ardia_engine::macos::dialogs::Alert::take_away(id).is_ok()
+                    {
+                        break None;
+                    }
+                    let tick = crate::control_ops::targets::timer(
+                        crate::shell::CONFIRMATION_LIFETIME_CHECK,
+                    );
+                    match futures::future::select(&mut shown, tick).await {
+                        futures::future::Either::Left((result, _)) => {
+                            break result
+                                .ok()
+                                .filter(|choice| choice.shown && live())
+                                .map(|choice| choice.chose(0));
+                        }
+                        futures::future::Either::Right((Ok(()), _)) => {}
+                        futures::future::Either::Right((Err(_), _)) => {
+                            if let Some(id) = shown.request() {
+                                let _ = ardia_engine::macos::dialogs::Alert::take_away(id);
+                            }
+                            break None;
+                        }
+                    }
+                };
+                let _ = answer.send(choice);
             });
         }
         #[cfg(not(target_os = "macos"))]
