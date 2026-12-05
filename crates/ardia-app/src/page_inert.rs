@@ -7,12 +7,13 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetWindow, HC_ACTION, HHOOK, MOUSEHOOKSTRUCT,
-    MOUSEHOOKSTRUCTEX, SetWindowsHookExW, UnhookWindowsHookEx, WH_MOUSE, WM_LBUTTONDBLCLK,
-    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN, WM_MBUTTONUP,
-    WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMBUTTONDBLCLK, WM_NCMBUTTONDOWN,
-    WM_NCMBUTTONUP, WM_NCRBUTTONDBLCLK, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_NCXBUTTONDBLCLK,
-    WM_NCXBUTTONDOWN, WM_NCXBUTTONUP, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP,
-    WM_XBUTTONDBLCLK, WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON2,
+    MOUSEHOOKSTRUCTEX, MSG, PM_REMOVE, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE,
+    WH_MOUSE, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDBLCLK, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN, WM_NCLBUTTONUP, WM_NCMBUTTONDBLCLK,
+    WM_NCMBUTTONDOWN, WM_NCMBUTTONUP, WM_NCRBUTTONDBLCLK, WM_NCRBUTTONDOWN, WM_NCRBUTTONUP,
+    WM_NCXBUTTONDBLCLK, WM_NCXBUTTONDOWN, WM_NCXBUTTONUP, WM_NULL, WM_POINTERDOWN, WM_POINTERUP,
+    WM_POINTERUPDATE, WM_RBUTTONDBLCLK, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_XBUTTONDBLCLK,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, XBUTTON2,
 };
 
 use crate::coordinator::AppCoordinator;
@@ -77,7 +78,9 @@ pub fn press_of(message: u32, mouse_data: u32) -> Option<(Press, Button)> {
 struct Inert {
     windows: HashMap<WindowId, (isize, Weak<AppCoordinator>)>,
     swallowed: HashMap<(isize, Button), WindowId>,
+    touches: HashMap<(isize, u32), WindowId>,
     hook: HHOOK,
+    message_hook: HHOOK,
 }
 
 impl Inert {
@@ -89,12 +92,16 @@ impl Inert {
     }
 
     fn sync_hook(&mut self) {
-        if self.windows.is_empty() && self.swallowed.is_empty() {
-            if !self.hook.is_null() {
-                unsafe { UnhookWindowsHookEx(self.hook) };
-                self.hook = std::ptr::null_mut();
+        if self.windows.is_empty() && self.swallowed.is_empty() && self.touches.is_empty() {
+            for hook in [&mut self.hook, &mut self.message_hook] {
+                if !hook.is_null() {
+                    unsafe { UnhookWindowsHookEx(*hook) };
+                    *hook = std::ptr::null_mut();
+                }
             }
-        } else if self.hook.is_null() {
+            return;
+        }
+        if self.hook.is_null() {
             self.hook = unsafe {
                 SetWindowsHookExW(
                     WH_MOUSE,
@@ -107,6 +114,19 @@ impl Inert {
                 log::warn!("pages stay pressable under overlays: the mouse hook didn't install");
             }
         }
+        if self.message_hook.is_null() {
+            self.message_hook = unsafe {
+                SetWindowsHookExW(
+                    WH_GETMESSAGE,
+                    Some(message_hook),
+                    std::ptr::null_mut(),
+                    GetCurrentThreadId(),
+                )
+            };
+            if self.message_hook.is_null() {
+                log::warn!("pages stay touchable under overlays: the message hook didn't install");
+            }
+        }
     }
 }
 
@@ -114,7 +134,9 @@ thread_local! {
     static INERT: RefCell<Inert> = RefCell::new(Inert {
         windows: HashMap::new(),
         swallowed: HashMap::new(),
+        touches: HashMap::new(),
         hook: std::ptr::null_mut(),
+        message_hook: std::ptr::null_mut(),
     });
 }
 
@@ -139,6 +161,7 @@ pub fn forget(window: &WindowId) {
     INERT.with_borrow_mut(|state| {
         state.windows.remove(window);
         state.swallowed.retain(|_, held| held != window);
+        state.touches.retain(|_, held| held != window);
         state.sync_hook();
     });
 }
@@ -153,7 +176,7 @@ pub fn is_inert(native: isize) -> bool {
 
 #[cfg(test)]
 fn hooked() -> bool {
-    INERT.with_borrow(|state| !state.hook.is_null())
+    INERT.with_borrow(|state| !state.hook.is_null() && !state.message_hook.is_null())
 }
 
 fn page_owner(target: HWND) -> Option<isize> {
@@ -201,6 +224,46 @@ pub fn swallows(target: HWND, message: u32, mouse_data: u32) -> Option<(Press, i
     })
 }
 
+pub fn swallows_pointer(
+    target: HWND,
+    message: u32,
+    pointer: u32,
+) -> Option<(Option<Press>, isize)> {
+    let owner = page_owner(target);
+    INERT.with_borrow_mut(|state| {
+        let kept = match message {
+            WM_POINTERDOWN => {
+                state.touches.retain(|(_, held), _| *held != pointer);
+                let held =
+                    owner.and_then(|owner| state.owner(owner).map(|(window, _)| (owner, window)));
+                if let Some((owner, window)) = &held {
+                    state.touches.insert((*owner, pointer), window.clone());
+                }
+                held.map(|(owner, _)| (Some(Press::Down), owner))
+            }
+            WM_POINTERUPDATE => owner
+                .filter(|owner| state.touches.contains_key(&(*owner, pointer)))
+                .map(|owner| (None, owner)),
+            WM_POINTERUP => {
+                let mut matched = None;
+                state.touches.retain(|(held_owner, held), _| {
+                    if *held != pointer {
+                        return true;
+                    }
+                    if Some(*held_owner) == owner {
+                        matched = Some(*held_owner);
+                    }
+                    false
+                });
+                matched.map(|owner| (Some(Press::Up), owner))
+            }
+            _ => None,
+        };
+        state.sync_hook();
+        kept
+    })
+}
+
 fn pressed_in(owner: isize) {
     let found = INERT.with_borrow(|state| state.owner(owner));
     if let Some((window, coordinator)) = found
@@ -226,6 +289,25 @@ unsafe extern "system" fn mouse_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 pressed_in(owner);
             }
             return 1;
+        }
+    }
+    unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
+}
+
+unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code == HC_ACTION as i32 && wparam == PM_REMOVE as WPARAM && lparam != 0 {
+        let queued = lparam as *mut MSG;
+        let seen = unsafe { std::ptr::read_unaligned(queued) };
+        if matches!(
+            seen.message,
+            WM_POINTERDOWN | WM_POINTERUPDATE | WM_POINTERUP
+        ) && let Some((press, owner)) =
+            swallows_pointer(seen.hwnd, seen.message, (seen.wParam & 0xFFFF) as u32)
+        {
+            unsafe { std::ptr::write_unaligned(&raw mut (*queued).message, WM_NULL) };
+            if press == Some(Press::Down) {
+                pressed_in(owner);
+            }
         }
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
@@ -298,6 +380,25 @@ mod tests {
                 &info as *const MOUSEHOOKSTRUCTEX as LPARAM,
             )
         }
+    }
+
+    fn touched(target: HWND, message: u32, pointer: u32, removed: bool) -> u32 {
+        let mut queued = MSG {
+            hwnd: target,
+            message,
+            wParam: pointer as WPARAM,
+            lParam: 0,
+            time: 0,
+            pt: POINT { x: 20, y: 20 },
+        };
+        unsafe {
+            message_hook(
+                HC_ACTION as i32,
+                if removed { PM_REMOVE as WPARAM } else { 0 },
+                &mut queued as *mut MSG as LPARAM,
+            )
+        };
+        queued.message
     }
 
     fn back() -> u32 {
@@ -606,6 +707,67 @@ mod tests {
         );
         assert!(!hooked(), "also drops the held one");
         assert_eq!(pressed(page, WM_RBUTTONUP), 0);
+        close(app, page);
+    }
+
+    #[test]
+    fn a_touch_on_a_page_under_an_overlay_closes_it_and_never_reaches_the_page() {
+        let (app, page) = owned_page();
+        let (coordinator, window_id) = coordinator("page-inert-touch");
+        assert_eq!(
+            touched(page, WM_POINTERDOWN, 7, true),
+            WM_POINTERDOWN,
+            "a free page takes its touch"
+        );
+        assert_eq!(touched(page, WM_POINTERUP, 7, true), WM_POINTERUP);
+
+        hold(
+            Arc::downgrade(&coordinator),
+            window_id.clone(),
+            app as isize,
+        );
+        assert!(hooked(), "an open overlay installs both hooks");
+        assert_eq!(
+            touched(page, WM_POINTERDOWN, 7, false),
+            WM_POINTERDOWN,
+            "a peek that leaves the touch queued changes nothing"
+        );
+        assert!(!coordinator.bridge.lock().page_presses.contains(&window_id));
+        assert_eq!(
+            touched(page, WM_POINTERDOWN, 7, true),
+            WM_NULL,
+            "the touch is kept from the page"
+        );
+        assert!(
+            coordinator.bridge.lock().page_presses.contains(&window_id),
+            "and closes the overlay instead"
+        );
+        assert_eq!(
+            touched(app, WM_POINTERDOWN, 9, true),
+            WM_POINTERDOWN,
+            "a touch on the app itself passes"
+        );
+        assert_eq!(touched(page, WM_POINTERUPDATE, 7, true), WM_NULL);
+        release(&window_id);
+        assert!(hooked(), "the hooks stay in until the held touch lifts");
+        assert_eq!(
+            touched(page, WM_POINTERUP, 7, true),
+            WM_NULL,
+            "the page never gets the end of a touch it never saw"
+        );
+        assert!(!hooked());
+        assert_eq!(touched(page, WM_POINTERDOWN, 7, true), WM_POINTERDOWN);
+        assert_eq!(touched(page, WM_POINTERUP, 7, true), WM_POINTERUP);
+
+        hold(
+            Arc::downgrade(&coordinator),
+            window_id.clone(),
+            app as isize,
+        );
+        assert_eq!(touched(page, WM_POINTERDOWN, 8, true), WM_NULL);
+        forget(&window_id);
+        assert!(!hooked(), "a closed window holds no touch");
+        assert_eq!(touched(page, WM_POINTERUP, 8, true), WM_POINTERUP);
         close(app, page);
     }
 
