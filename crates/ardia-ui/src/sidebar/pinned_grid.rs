@@ -315,38 +315,39 @@ fn tile(
     let glass = c.look.glass;
     let bare = row_look::closed_top_app(c.state, tab);
     let radius = sidebar::PINNED_TILE_RADIUS;
+    let theme = icon_theme(c, tab);
     let selection = (active && !quiet).then(|| {
         let look = top_app_look(
-            selected_tile_look(icon_theme(c, tab), c),
+            selected_tile_look(theme, c),
             c.state.settings.shown_selected_top_app(),
             c.p,
         );
         if glass {
-            glass_ring(glass_selection(look), icon_theme(c, tab))
+            glass_ring(glass_selection(look), theme)
         } else {
             look
         }
     });
     let favicon = c.favicon(tab);
-    let backdrop = selection
-        .filter(|_| {
-            c.state.settings.shown_selected_top_app() == SelectedTopApp::Ring
-                && matches!(icon_theme(c, tab), IconTheme::Blur { .. })
-        })
-        .and_then(|look| {
-            c.host.pinned_backdrop(
-                &favicon,
-                crate::host::PinnedBackdrop {
-                    width,
-                    height: sidebar::pinned_tile_height(),
-                    radius,
-                    stroke: look.ring.map_or(0.0, |(_, stroke)| stroke),
-                    dark: p.dark,
-                    glass,
-                    scale: crate::primitives::cap_letter::RETINA_PIXELS_PER_POINT,
-                },
-            )
-        });
+    let blurred_ring = c.state.settings.shown_selected_top_app() == SelectedTopApp::Ring
+        && matches!(theme, IconTheme::Blur { .. });
+    if blurred_ring && !active && !quiet {
+        c.host.warm_pinned_backdrop(&favicon, p.dark);
+    }
+    let backdrop = selection.filter(|_| blurred_ring).and_then(|look| {
+        c.host.pinned_backdrop(
+            &favicon,
+            crate::host::PinnedBackdrop {
+                width,
+                height: sidebar::pinned_tile_height(),
+                radius,
+                stroke: look.ring.map_or(0.0, |(_, stroke)| stroke),
+                dark: p.dark,
+                glass,
+                scale: crate::primitives::cap_letter::RETINA_PIXELS_PER_POINT,
+            },
+        )
+    });
     let marks = row_look::row_marks(c.state, tab);
     let glyph = if quiet && c.state.settings.minimalism_pinned_icons != MinimalismPinnedIcons::Logos
     {
@@ -535,7 +536,6 @@ fn tile(
                 Vec::new()
             };
             let drawn = backdrop.clone();
-            let theme = icon_theme(c, tab);
             this.when(
                 glass && c.state.settings.shown_selected_top_app() != SelectedTopApp::Outline,
                 |this| this.child(glass_hue(theme, width, radius, p.dark)),

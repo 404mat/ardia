@@ -243,6 +243,69 @@ fn a_selected_colourful_tile_asks_for_its_blurred_backdrop(cx: &mut TestAppConte
 }
 
 #[gpui::test]
+fn a_colourful_top_app_warms_its_backdrop_before_it_is_clicked(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let colourful = browser.new_tab(cx, "https://www.google.com/");
+    let plain = browser.new_tab(cx, "https://github.com/");
+    for tab in [&colourful, &plain] {
+        browser.act(
+            cx,
+            ardia_state::Action::SetPin {
+                tab: tab.clone(),
+                pin: Some(ardia_state::model::TabPin::TILE),
+            },
+        );
+    }
+    browser.host.set_icon_theme(
+        colourful.clone(),
+        ardia_theme::IconTheme::Blur {
+            mean: ardia_theme::RgbaColor::new(0.4, 0.5, 0.6, 1.0),
+            spread: 0.2,
+        },
+    );
+    browser.host.set_icon_theme(
+        plain.clone(),
+        ardia_theme::IconTheme::Template {
+            mean: ardia_theme::RgbaColor::new(0.1, 0.1, 0.1, 1.0),
+            spread: 0.01,
+        },
+    );
+    browser.act(cx, ardia_state::Action::ActivateTab { tab: plain });
+    let warms = browser.host.pinned_backdrop_warms();
+    assert!(
+        !warms.is_empty(),
+        "the unselected colourful Top App blurs its icon ahead of its first click"
+    );
+    let state = browser.state();
+    let listed = state.tab(colourful.as_str()).unwrap();
+    let colourful_icon = crate::primitives::favicon::resolve_tab_favicon(
+        crate::primitives::favicon::tab_favicon_of(listed),
+        &listed.url,
+        listed.live.engine_tab_id.is_some(),
+        browser.host.as_ref(),
+        &listed.profile_id,
+    );
+    assert!(
+        warms.iter().all(|(icon, _)| *icon == colourful_icon),
+        "only Top Apps whose ring is blurred warm a backdrop"
+    );
+    assert!(browser.host.pinned_backdrop_asks().is_empty());
+    let before = browser.host.pinned_backdrop_warms().len();
+    browser.act(
+        cx,
+        ardia_state::Action::ActivateTab {
+            tab: colourful.clone(),
+        },
+    );
+    assert!(!browser.host.pinned_backdrop_asks().is_empty());
+    assert_eq!(
+        browser.host.pinned_backdrop_warms().len(),
+        before,
+        "the selected tile asks for its backdrop instead of warming it"
+    );
+}
+
+#[gpui::test]
 fn a_retired_backdrop_leaves_the_atlas_on_the_next_frame(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let tile = browser.new_tab(cx, "https://www.google.com/");

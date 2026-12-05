@@ -21,6 +21,7 @@ pub const MAX_ICON_FETCHES: usize = 6;
 pub const MAX_DISK_JOBS: usize = MAX_PENDING_ICONS * 2;
 pub const DISK_ICON_BUDGET: u64 = 20 * 1024 * 1024;
 pub const PRUNE_EVERY_STORES: u32 = 64;
+pub const MAX_DATA_ICON_THEMES: usize = 128;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DecodedIcon {
@@ -537,7 +538,57 @@ impl DiskCache {
 }
 
 pub fn theme_for_bytes(bytes: &[u8]) -> IconTheme {
+    if looks_like_svg(bytes) {
+        return svg_theme(bytes).unwrap_or(IconTheme::Default);
+    }
     decode(bytes).map_or(IconTheme::Default, |icon| icon.theme())
+}
+
+pub fn theme_for_data_url(url: &str) -> IconTheme {
+    data_url_bytes(url).map_or(IconTheme::Default, |bytes| theme_for_bytes(&bytes))
+}
+
+#[derive(Default)]
+pub struct DataIconThemes {
+    themes: HashMap<u64, IconTheme>,
+    order: VecDeque<u64>,
+}
+
+impl DataIconThemes {
+    pub fn key(url: &str) -> u64 {
+        use std::hash::{Hash, Hasher};
+        let mut hasher = std::hash::DefaultHasher::new();
+        url.hash(&mut hasher);
+        hasher.finish()
+    }
+
+    pub fn get(&self, key: u64) -> Option<IconTheme> {
+        self.themes.get(&key).copied()
+    }
+
+    pub fn remember(&mut self, key: u64, theme: IconTheme) {
+        if let Some(slot) = self.themes.get_mut(&key) {
+            *slot = theme;
+            return;
+        }
+        while self.themes.len() >= MAX_DATA_ICON_THEMES {
+            let Some(oldest) = self.order.pop_front() else {
+                self.themes.clear();
+                break;
+            };
+            self.themes.remove(&oldest);
+        }
+        self.themes.insert(key, theme);
+        self.order.push_back(key);
+    }
+
+    pub fn len(&self) -> usize {
+        self.themes.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.themes.is_empty()
+    }
 }
 
 #[cfg(test)]
@@ -594,6 +645,32 @@ pub(crate) mod tests {
         std::os::unix::fs::symlink(&elsewhere, dir.path().join(disk_name(url))).unwrap();
         assert_eq!(read_cached(dir.path(), url, SystemTime::now()), None);
         assert!(elsewhere.exists(), "the file behind the link is left alone");
+    }
+
+    #[test]
+    fn data_icon_themes_are_remembered_by_url_and_stay_bounded() {
+        let mut themes = DataIconThemes::default();
+        let red = data_url(&png(16, 16, |_, _| [220, 20, 20, 255]));
+        let key = DataIconThemes::key(&red);
+        assert_eq!(key, DataIconThemes::key(&red));
+        assert_eq!(themes.get(key), None);
+        let theme = theme_for_data_url(&red);
+        assert!(matches!(theme, IconTheme::Template { .. }));
+        themes.remember(key, theme);
+        assert_eq!(themes.get(key), Some(theme));
+        assert_eq!(
+            theme_for_data_url("data:image/png;base64,@@@"),
+            IconTheme::Default
+        );
+        for n in 0..MAX_DATA_ICON_THEMES * 3 {
+            themes.remember(
+                DataIconThemes::key(&format!("data:{n}")),
+                IconTheme::Default,
+            );
+            assert!(themes.len() <= MAX_DATA_ICON_THEMES);
+        }
+        themes.remember(key, theme);
+        assert_eq!(themes.get(key), Some(theme));
     }
 
     #[test]
@@ -1065,5 +1142,40 @@ pub(crate) mod tests {
         }
         assert_eq!(small.get_pixel(0, 0).0[3], 0);
         assert_eq!(small.get_pixel(16, 16).0, [234, 51, 35, 255]);
+    }
+
+    #[test]
+    fn svg_data_urls_classify_from_their_raster() {
+        let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="16" height="32" fill="#ff0000"/><rect x="16" width="16" height="32" fill="#0000ff"/></svg>"##;
+        let url = format!(
+            "data:image/svg+xml;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(svg.as_bytes())
+        );
+        assert!(matches!(theme_for_data_url(&url), IconTheme::Blur { .. }));
+        let flat = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32"><rect width="32" height="32" fill="#dc1414"/></svg>"##;
+        let flat_url = format!(
+            "data:image/svg+xml;base64,{}",
+            base64::engine::general_purpose::STANDARD.encode(flat.as_bytes())
+        );
+        assert!(matches!(
+            theme_for_data_url(&flat_url),
+            IconTheme::Template { .. }
+        ));
+    }
+
+    #[test]
+    fn data_icon_themes_evicts_oldest_without_clearing_the_cache() {
+        let mut cache = DataIconThemes::default();
+        for key in 0..MAX_DATA_ICON_THEMES as u64 {
+            cache.remember(key, IconTheme::Default);
+        }
+        cache.remember(MAX_DATA_ICON_THEMES as u64, IconTheme::Default);
+        assert_eq!(cache.len(), MAX_DATA_ICON_THEMES);
+        assert_eq!(cache.get(0), None);
+        assert_eq!(cache.get(1), Some(IconTheme::Default));
+        assert_eq!(
+            cache.get(MAX_DATA_ICON_THEMES as u64),
+            Some(IconTheme::Default)
+        );
     }
 }

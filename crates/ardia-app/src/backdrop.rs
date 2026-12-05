@@ -114,6 +114,7 @@ pub struct BackdropCache {
     blurred: HashMap<u64, (Arc<BlurredIcon>, u64)>,
     uses: u64,
     blurring: HashSet<u64>,
+    warming: HashSet<u64>,
     failed: HashSet<u64>,
     drawn: HashSet<u64>,
     retired: Vec<Arc<RenderImage>>,
@@ -145,9 +146,20 @@ impl BackdropCache {
     }
 
     pub fn begin(&mut self, source: u64) -> bool {
+        self.warming.remove(&source);
         !self.blurred.contains_key(&source)
             && !self.failed.contains(&source)
             && self.blurring.insert(source)
+    }
+
+    pub fn begin_warm(&mut self, source: u64) -> bool {
+        let start = self.blurring.is_empty()
+            && self.blurred.len() + 1 < MAX_BLURRED_ICONS
+            && self.begin(source);
+        if start {
+            self.warming.insert(source);
+        }
+        start
     }
 
     pub fn drew_before(&self, source: u64) -> bool {
@@ -156,10 +168,15 @@ impl BackdropCache {
 
     pub fn abandon(&mut self, source: u64) {
         self.blurring.remove(&source);
+        self.warming.remove(&source);
     }
 
     pub fn finish(&mut self, source: u64, blurred: Option<BlurredIcon>) {
         self.blurring.remove(&source);
+        let warmed = self.warming.remove(&source);
+        if warmed && blurred.is_some() && self.blurred.len() + 1 >= MAX_BLURRED_ICONS {
+            return;
+        }
         match blurred {
             Some(blurred) => {
                 if self.blurred.len() >= MAX_BLURRED_ICONS {
@@ -587,6 +604,18 @@ impl AppCoordinator {
         Some(image)
     }
 
+    pub fn warm_pinned_backdrop(&self, icon: &Favicon, dark: bool) {
+        let Some(source) = BackdropSource::of(icon, dark) else {
+            return;
+        };
+        let id = source.identity();
+        let start = self.bridge.lock().backdrops.begin_warm(id);
+        if start {
+            ardia_telemetry::counts::count("selected_tile_backdrops_warmed");
+            self.blur_backdrop_source(source, id);
+        }
+    }
+
     pub fn has_retired_backdrops(&self) -> bool {
         self.bridge.lock().backdrops.has_retired()
     }
@@ -618,11 +647,7 @@ impl AppCoordinator {
     }
 
     fn backdrop_blurred(&self, source: u64, blurred: Option<BlurredIcon>) {
-        let drawn = blurred.is_some();
         self.bridge.lock().backdrops.finish(source, blurred);
-        if !drawn {
-            return;
-        }
         for window in self.store.snapshot().window_order.iter() {
             self.touch(window.clone());
         }
@@ -1148,6 +1173,124 @@ mod tests {
                 "rings already drawn start no more work"
             );
         }
+    }
+
+    #[test]
+    fn warming_blurs_one_icon_at_a_time_and_never_evicts_a_kept_blur() {
+        let mut cache = BackdropCache::default();
+        let id = |n: u64| n;
+        assert!(cache.begin_warm(id(0)));
+        assert!(
+            !cache.begin_warm(id(1)),
+            "a second warm waits for the first blur to finish"
+        );
+        cache.finish(id(0), None);
+        assert!(
+            !cache.begin_warm(id(0)),
+            "an icon that failed to blur is not warmed again"
+        );
+        let blurred = || Some(BlurredIcon::of(&flat(4, [200, 40, 40, 255])));
+        let mut warmed = 0;
+        for n in 1..(MAX_BLURRED_ICONS as u64 * 3) {
+            if cache.begin_warm(id(n)) {
+                cache.finish(id(n), blurred());
+                warmed += 1;
+            }
+        }
+        assert_eq!(
+            warmed,
+            MAX_BLURRED_ICONS - 1,
+            "warming leaves room for the selected tile's blur"
+        );
+        assert!(
+            cache.blurred(id(1)).is_some(),
+            "warming never evicts a blur it kept"
+        );
+        assert!(
+            cache.begin(id(1000)),
+            "a selected tile still blurs once warming is full"
+        );
+    }
+
+    #[test]
+    fn a_warm_blur_finishing_into_a_full_cache_never_evicts_a_kept_blur() {
+        let mut cache = BackdropCache::default();
+        let blurred = || Some(BlurredIcon::of(&flat(4, [200, 40, 40, 255])));
+        let kept = MAX_BLURRED_ICONS as u64 - 2;
+        for n in 0..kept {
+            assert!(cache.begin(n));
+            cache.finish(n, blurred());
+        }
+        let warm = 900;
+        assert!(cache.begin_warm(warm));
+        assert!(cache.begin(901));
+        assert!(cache.begin(902));
+        cache.finish(901, blurred());
+        cache.finish(902, blurred());
+        assert_eq!(cache.blurred.len(), MAX_BLURRED_ICONS);
+        cache.finish(warm, blurred());
+        assert!(
+            cache.blurred(warm).is_none(),
+            "a warm blur that would evict a kept blur is dropped"
+        );
+        for n in (0..kept).chain([901, 902]) {
+            assert!(
+                cache.blurred(n).is_some(),
+                "kept blur {n} survives the warm completion"
+            );
+        }
+        assert!(
+            cache.begin(warm),
+            "a dropped warm blur can still be blurred when its tile is selected"
+        );
+    }
+
+    #[test]
+    fn a_selected_tile_promotes_its_warm_blur() {
+        let mut cache = BackdropCache::default();
+        let blurred = || Some(BlurredIcon::of(&flat(4, [200, 40, 40, 255])));
+        let kept = MAX_BLURRED_ICONS as u64 - 2;
+        for n in 0..kept {
+            assert!(cache.begin(n));
+            cache.finish(n, blurred());
+        }
+        let warm = 900;
+        assert!(cache.begin_warm(warm));
+        assert!(
+            !cache.begin(warm),
+            "the selected tile reuses the blur already in flight"
+        );
+        assert!(cache.begin(901));
+        cache.finish(901, blurred());
+        cache.finish(warm, blurred());
+        assert!(
+            cache.blurred(warm).is_some(),
+            "a promoted warm blur is kept like a selected one"
+        );
+    }
+
+    #[test]
+    fn a_warmed_icon_draws_its_first_ring_at_once() {
+        let app = coordinator();
+        let icon = Favicon::Site(SiteIcon::Github);
+        app.warm_pinned_backdrop(&Favicon::Letter('X'), true);
+        assert!(!app.bridge.lock().backdrops.is_blurring());
+        app.warm_pinned_backdrop(&icon, true);
+        assert!(app.bridge.lock().backdrops.is_blurring());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        while app.bridge.lock().backdrops.is_blurring() {
+            app.pump();
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the warm blur never finished"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        app.pump();
+        assert!(
+            app.pinned_backdrop(&icon, look(true)).is_some(),
+            "the first click on a warmed Top App draws its blurred ring"
+        );
     }
 
     #[test]
