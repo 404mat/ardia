@@ -35,7 +35,9 @@ class AutofillLifetimeTests(unittest.TestCase):
   bool renderer=true, form=true, error=false;
   int process=7, previous=11;
   std::optional<int> token=42;
+  std::optional<int> submission_token=123;
   GURL target{"https://forms.test/saved"};
+  std::optional<int> GetArdiaFormSubmissionToken() const { return submission_token; }
   bool IsRendererInitiated() const { return renderer; }
   bool IsFormSubmission() const { return form; }
   bool IsErrorPage() const { return error; }

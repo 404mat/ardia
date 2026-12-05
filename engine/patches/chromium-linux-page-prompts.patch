@@ -394,3 +394,617 @@
    if (TabDialogs* tab_dialogs = TabDialogs::FromWebContents(web_contents())) {
      tab_dialogs->HideManagePasswordsBubble();
    }
+--- a/chrome/browser/ui/autofill/address_bubbles_controller.cc
++++ b/chrome/browser/ui/autofill/address_bubbles_controller.cc
+@@ -34,6 +34,7 @@
+ #include "chrome/grit/theme_resources.h"
+ #include "components/application_locale_storage/application_locale_storage.h"
+ #include "components/autofill/content/browser/content_autofill_client.h"
++#include "components/autofill/content/browser/content_autofill_driver.h"
+ #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
+ #include "components/autofill/core/browser/field_types.h"
+ #include "components/autofill/core/browser/foundations/autofill_client.h"
+@@ -278,6 +279,16 @@ AddressBubblesController::GetBubbleControllerBaseWeakPtr() {
+   return weak_ptr_factory_.GetWeakPtr();
+ }
+
++std::optional<base::UnguessableToken>
++AddressBubblesController::ArdiaSubmissionToken() const {
++  if (!web_contents() ||
++      ardia_submission_document_.AsRenderFrameHostIfValid() !=
++          web_contents()->GetPrimaryMainFrame()) {
++    return std::nullopt;
++  }
++  return ardia_submission_token_;
++}
++
+ void AddressBubblesController::SetUpAndShowBubble(
+     ShowBubbleViewCallback show_bubble_view_callback,
+     std::u16string page_action_icon_tooltip,
+@@ -307,6 +318,12 @@ void AddressBubblesController::SetUpAndShowBubble(
+   }
+
+   was_bubble_shown_ = false;
++  const auto submission =
++      ContentAutofillDriver::GetArdiaSubmission(web_contents());
++  ardia_submission_document_ =
++      submission ? submission->document : content::WeakDocumentPtr();
++  ardia_submission_token_ =
++      submission ? std::make_optional(submission->token) : std::nullopt;
+
+   SetUpBubble(std::move(show_bubble_view_callback),
+               std::move(page_action_icon_tooltip), is_migration_to_account,
+--- a/chrome/browser/ui/autofill/address_bubbles_controller.h
++++ b/chrome/browser/ui/autofill/address_bubbles_controller.h
+@@ -5,14 +5,17 @@
+ #ifndef CHROME_BROWSER_UI_AUTOFILL_ADDRESS_BUBBLES_CONTROLLER_H_
+ #define CHROME_BROWSER_UI_AUTOFILL_ADDRESS_BUBBLES_CONTROLLER_H_
+
++#include <optional>
+ #include <string>
+
+ #include "base/functional/callback.h"
++#include "base/unguessable_token.h"
+ #include "chrome/browser/ui/autofill/address_bubble_controller_delegate.h"
+ #include "chrome/browser/ui/autofill/address_bubbles_icon_controller.h"
+ #include "chrome/browser/ui/autofill/autofill_bubble_controller_base.h"
+ #include "components/autofill/core/browser/data_model/addresses/autofill_profile.h"
+ #include "components/autofill/core/browser/foundations/autofill_client.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "content/public/browser/web_contents_user_data.h"
+
+ namespace autofill {
+@@ -74,6 +77,8 @@ class AddressBubblesController
+
+   base::WeakPtr<AddressBubbleControllerDelegate> GetWeakPtr();
+
++  std::optional<base::UnguessableToken> ArdiaSubmissionToken() const;
++
+  protected:
+   // AutofillBubbleControllerBase:
+   void WebContentsDestroyed() override;
+@@ -149,6 +154,9 @@ class AddressBubblesController
+
+   std::string app_locale_;
+
++  content::WeakDocumentPtr ardia_submission_document_;
++  std::optional<base::UnguessableToken> ardia_submission_token_;
++
+   base::WeakPtrFactory<AddressBubblesController> weak_ptr_factory_{this};
+
+   WEB_CONTENTS_USER_DATA_KEY_DECL();
+--- a/components/autofill/content/browser/content_autofill_driver.cc
++++ b/components/autofill/content/browser/content_autofill_driver.cc
+@@ -10,6 +10,7 @@
+ #include <utility>
+ #include <variant>
+
++#include "base/auto_reset.h"
+ #include "base/barrier_callback.h"
+ #include "base/functional/callback.h"
+ #include "base/logging.h"
+@@ -55,6 +56,9 @@ struct ContentAutofillDriverAttorney {
+
+ namespace {
+
++thread_local const ContentAutofillDriver::ArdiaSubmission* ardia_submission =
++    nullptr;
++
+ template <typename T, typename... Ts>
+ concept AnyOf =
+     (std::same_as<std::remove_cvref_t<T>, std::remove_cvref_t<Ts>> || ...);
+@@ -646,9 +650,27 @@ void ContentAutofillDriver::FormsSeen(
+                  &AutofillManager::OnFormsSeen, updated_forms, removed_forms);
+ }
+
++std::optional<ContentAutofillDriver::ArdiaSubmission>
++ContentAutofillDriver::GetArdiaSubmission(content::WebContents* contents) {
++  if (!ardia_submission || !contents ||
++      ardia_submission->document.AsRenderFrameHostIfValid() !=
++          contents->GetPrimaryMainFrame()) {
++    return std::nullopt;
++  }
++  return *ardia_submission;
++}
++
+ void ContentAutofillDriver::FormSubmitted(
+     const FormData& form,
+     mojom::SubmissionSource submission_source) {
++  std::optional<ArdiaSubmission> submission;
++  if (submission_source == mojom::SubmissionSource::FORM_SUBMISSION &&
++      form.ardia_form_submission_token()) {
++    submission.emplace(render_frame_host_->GetWeakDocumentPtr(),
++                       *form.ardia_form_submission_token());
++  }
++  base::AutoReset<const ArdiaSubmission*> submission_scope(
++      &ardia_submission, submission ? &*submission : nullptr);
+   RouteToManager(*this, router(), &AutofillDriverRouter::FormSubmitted,
+                  &AutofillManager::OnFormSubmitted, form, submission_source);
+ }
+--- a/components/autofill/content/browser/content_autofill_driver.h
++++ b/components/autofill/content/browser/content_autofill_driver.h
+@@ -22,6 +22,7 @@
+ #include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
+ #include "content/public/browser/render_frame_host.h"
+ #include "content/public/browser/render_widget_host.h"
++#include "content/public/browser/weak_document_ptr.h"
+ #include "mojo/public/cpp/bindings/associated_receiver.h"
+ #include "mojo/public/cpp/bindings/associated_remote.h"
+ #include "mojo/public/cpp/bindings/pending_associated_receiver.h"
+@@ -130,6 +131,13 @@ class ContentAutofillDriver : public AutofillDriver,
+
+   // Gets the driver for |render_frame_host|.
+   // If |render_frame_host| is currently being deleted, this may be nullptr.
++  struct ArdiaSubmission {
++    content::WeakDocumentPtr document;
++    base::UnguessableToken token;
++  };
++  static std::optional<ArdiaSubmission> GetArdiaSubmission(
++      content::WebContents* contents);
++
+   static ContentAutofillDriver* GetForRenderFrameHost(
+       content::RenderFrameHost* render_frame_host);
+
+--- a/components/autofill/content/renderer/form_submission_tracker.cc
++++ b/components/autofill/content/renderer/form_submission_tracker.cc
+@@ -10,6 +10,7 @@
+
+ #include "base/check.h"
+ #include "base/feature_list.h"
++#include "base/auto_reset.h"
+ #include "base/functional/bind.h"
+ #include "base/metrics/histogram_functions.h"
+ #include "base/notreached.h"
+@@ -399,10 +400,20 @@ void FormSubmissionTracker::WillSendSubmitEvent(const WebFormElement& form) {
+   // submit event handler could change it. We don't clear submitted_forms_
+   // because OnFormSubmitted will normally be invoked afterwards and we don't
+   // want to fire the same event twice.
++  const auto token = form.ArdiaSubmitEventToken();
++  base::AutoReset<std::optional<base::UnguessableToken>> submission_scope(
++      &ardia_form_submission_token_,
++      token.is_empty() ? std::nullopt : std::make_optional(token));
+   FireFormSubmission(mojom::SubmissionSource::FORM_SUBMISSION, form);
+ }
+
+ void FormSubmissionTracker::WillSubmitForm(const WebFormElement& form) {
++  WillSubmitFormWithArdiaToken(form, std::nullopt);
++}
++
++void FormSubmissionTracker::WillSubmitFormWithArdiaToken(
++    const WebFormElement& form,
++    const std::optional<base::UnguessableToken>& token) {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(form_submission_tracker_sequence_checker_);
+   // A form submission may target a frame other than the frame that owns |form|.
+   // The WillSubmitForm() event is only fired on the target frame's FormTracker
+@@ -413,6 +424,8 @@ void FormSubmissionTracker::WillSubmitForm(const WebFormElement& form) {
+   if (!form_util::IsOwnedByFrame(form, unsafe_render_frame())) {
+     return;
+   }
++  base::AutoReset<std::optional<base::UnguessableToken>> submission_scope(
++      &ardia_form_submission_token_, token);
+   FireFormSubmission(mojom::SubmissionSource::FORM_SUBMISSION, form);
+ }
+
+@@ -450,6 +463,9 @@ void FormSubmissionTracker::FireFormSubmission(
+     return;
+   }
+
++  if (source == SubmissionSource::FORM_SUBMISSION) {
++    form_data->set_ardia_form_submission_token(ardia_form_submission_token_);
++  }
+   FireHostSubmitEvents(*form_data, source);
+   switch (source) {
+     // Resetting here would hurt PasswordManager submissions because it ignores
+--- a/components/autofill/content/renderer/form_submission_tracker.h
++++ b/components/autofill/content/renderer/form_submission_tracker.h
+@@ -115,8 +115,13 @@ class FormSubmissionTracker : public content::RenderFrameObserver,
+       std::optional<blink::WebNavigationType> navigation_type) override;
+   void WillDetach(blink::DetachReason detach_reason) override;
+   void WillSubmitForm(const blink::WebFormElement& form) override;
++  void WillSubmitFormWithArdiaToken(
++      const blink::WebFormElement& form,
++      const std::optional<base::UnguessableToken>& token) override;
+   void OnDestruct() override;
+
++  std::optional<base::UnguessableToken> ardia_form_submission_token_;
++
+   // The RenderFrame* is nullptr while the AutofillAgent that owns this
+   // FormSubmissionTracker is pending deletion, between OnDestruct() and
+   // ~FormSubmissionTracker().
+--- a/components/autofill/core/common/form_data.h
++++ b/components/autofill/core/common/form_data.h
+@@ -6,11 +6,13 @@
+ #define COMPONENTS_AUTOFILL_CORE_COMMON_FORM_DATA_H_
+
+ #include <limits>
++#include <optional>
+ #include <string>
+ #include <string_view>
+ #include <utility>
+ #include <vector>
+
++#include "base/unguessable_token.h"
+ #include "build/build_config.h"
+ #include "components/autofill/core/common/form_field_data.h"
+ #include "components/autofill/core/common/mojom/autofill_types.mojom-shared.h"
+@@ -283,6 +285,15 @@ class FormData {
+   // The type of the event that was taken as an indication that this form is
+   // being or has already been submitted. This field is filled only in Password
+   // Manager for submitted password forms.
++  const std::optional<base::UnguessableToken>& ardia_form_submission_token()
++      const {
++    return ardia_form_submission_token_;
++  }
++  void set_ardia_form_submission_token(
++      const std::optional<base::UnguessableToken>& token) {
++    ardia_form_submission_token_ = token;
++  }
++
+   mojom::SubmissionIndicatorEvent submission_event() const {
+     return submission_event_;
+   }
+@@ -372,6 +383,7 @@ class FormData {
+   GURL action_;
+   bool is_action_empty_ = false;
+   url::Origin main_frame_origin_;
++  std::optional<base::UnguessableToken> ardia_form_submission_token_;
+   mojom::SubmissionIndicatorEvent submission_event_ =
+       mojom::SubmissionIndicatorEvent::NONE;
+   std::vector<FieldRendererId> username_predictions_;
+--- a/components/autofill/core/common/mojom/autofill_types.mojom
++++ b/components/autofill/core/common/mojom/autofill_types.mojom
+@@ -353,6 +353,7 @@ struct FormData {
+   FormRendererId renderer_id;
+   array<FrameTokenWithPredecessor> child_frames;
+   SubmissionIndicatorEvent submission_event;
++  mojo_base.mojom.UnguessableToken? ardia_form_submission_token;
+   array<FormFieldData> fields;
+   array<FieldRendererId> username_predictions;
+   bool is_gaia_with_skip_save_password_form;
+--- a/components/autofill/core/common/mojom/autofill_types_mojom_traits.cc
++++ b/components/autofill/core/common/mojom/autofill_types_mojom_traits.cc
+@@ -412,6 +412,13 @@ bool StructTraits<autofill::mojom::FormDataDataView, autofill::FormData>::Read(
+     }
+     out->set_child_frames(std::move(child_frames));
+   }
++  {
++    std::optional<base::UnguessableToken> token;
++    if (!data.ReadArdiaFormSubmissionToken(&token)) {
++      return false;
++    }
++    out->set_ardia_form_submission_token(token);
++  }
+   {
+     autofill::mojom::SubmissionIndicatorEvent submission_event;
+     if (!data.ReadSubmissionEvent(&submission_event)) {
+--- a/components/autofill/core/common/mojom/autofill_types_mojom_traits.h
++++ b/components/autofill/core/common/mojom/autofill_types_mojom_traits.h
+@@ -393,6 +393,11 @@ struct StructTraits<autofill::mojom::FormDataDataView, autofill::FormData> {
+     return r.child_frames();
+   }
+
++  static const std::optional<base::UnguessableToken>&
++  ardia_form_submission_token(const autofill::FormData& r) {
++    return r.ardia_form_submission_token();
++  }
++
+   static autofill::mojom::SubmissionIndicatorEvent submission_event(
+       const autofill::FormData& r) {
+     return r.submission_event();
+--- a/content/browser/renderer_host/navigation_request.cc
++++ b/content/browser/renderer_host/navigation_request.cc
+@@ -11223,6 +11223,11 @@ bool NavigationRequest::IsFormSubmission() {
+   return begin_params().is_form_submission;
+ }
+
++std::optional<base::UnguessableToken>
++NavigationRequest::GetArdiaFormSubmissionToken() const {
++  return begin_params().ardia_form_submission_token;
++}
++
+ bool NavigationRequest::WasInitiatedByLinkClick() {
+   return begin_params().was_initiated_by_link_click;
+ }
+--- a/content/browser/renderer_host/navigation_request.h
++++ b/content/browser/renderer_host/navigation_request.h
+@@ -502,6 +502,8 @@ class CONTENT_EXPORT NavigationRequest
+   const GlobalRequestID& GetGlobalRequestID() override;
+   bool IsDownload() override;
+   bool IsFormSubmission() override;
++  std::optional<base::UnguessableToken> GetArdiaFormSubmissionToken()
++      const override;
+   bool WasInitiatedByLinkClick() override;
+   bool IsSignedExchangeInnerResponse() override;
+   bool HasPrefetchedAlternativeSubresourceSignedExchange() override;
+--- a/content/public/browser/navigation_handle.h
++++ b/content/public/browser/navigation_handle.h
+@@ -630,6 +630,11 @@ class CONTENT_EXPORT NavigationHandle : public base::SupportsUserData {
+   // Returns true if this navigation was initiated by a form submission.
+   virtual bool IsFormSubmission() = 0;
+
++  virtual std::optional<base::UnguessableToken> GetArdiaFormSubmissionToken()
++      const {
++    return std::nullopt;
++  }
++
+   // Returns true if this navigation was initiated by a link click.
+   virtual bool WasInitiatedByLinkClick() = 0;
+
+--- a/content/public/renderer/render_frame_observer.h
++++ b/content/public/renderer/render_frame_observer.h
+@@ -15,6 +15,7 @@
+ #include "base/memory/raw_ptr.h"
+ #include "base/memory/read_only_shared_memory_region.h"
+ #include "base/time/time.h"
++#include "base/unguessable_token.h"
+ #include "build/build_config.h"
+ #include "content/common/buildflags.h"
+ #include "content/common/content_export.h"
+@@ -143,6 +144,11 @@ class CONTENT_EXPORT RenderFrameObserver {
+   virtual void DidClearWindowObject() {}
+   virtual void DidChangeScrollOffset(blink::mojom::ScrollType) {}
+   virtual void WillSubmitForm(const blink::WebFormElement& form) {}
++  virtual void WillSubmitFormWithArdiaToken(
++      const blink::WebFormElement& form,
++      const std::optional<base::UnguessableToken>&) {
++    WillSubmitForm(form);
++  }
+   virtual void DidMatchCSS(
+       const std::vector<blink::WebString>& newly_matching_selectors,
+       const std::vector<blink::WebString>& stopped_matching_selectors) {}
+--- a/content/renderer/render_frame_impl.cc
++++ b/content/renderer/render_frame_impl.cc
+@@ -5877,7 +5877,8 @@ void RenderFrameImpl::BeginNavigation(
+
+   if (!info->form.IsNull()) {
+     for (auto& observer : observers_) {
+-      observer.WillSubmitForm(info->form);
++      observer.WillSubmitFormWithArdiaToken(
++          info->form, info->url_request.ArdiaFormSubmissionToken());
+     }
+   }
+
+@@ -6511,7 +6512,8 @@ void RenderFrameImpl::BeginNavigationInternal(
+           /*started_by_ad=*/
+           (info->initiator_frame_is_ad || info->is_ad_script_in_stack),
+           info->is_container_initiated, info->has_rel_opener,
+-          info->script_tool_invocation_id, info->script_injector_host.Utf8());
++          info->script_tool_invocation_id, info->script_injector_host.Utf8(),
++          info->url_request.ArdiaFormSubmissionToken());
+
+   bool current_frame_has_download_sandbox_flag = !frame_->IsAllowedToDownload();
+   bool has_download_sandbox_flag =
+--- a/third_party/blink/public/mojom/navigation/navigation_params.mojom
++++ b/third_party/blink/public/mojom/navigation/navigation_params.mojom
+@@ -215,6 +215,7 @@ struct BeginNavigationParams {
+   // navigation, or empty if none. This is only populated when the initiator
+   // document's ScriptInjectionPolicy is kNavigationProtection.
+   string script_injector_host;
++  mojo_base.mojom.UnguessableToken? ardia_form_submission_token;
+ };
+
+ // Provided by the browser or the renderer -------------------------------------
+--- a/third_party/blink/public/platform/web_url_request.h
++++ b/third_party/blink/public/platform/web_url_request.h
+@@ -130,6 +130,7 @@ class BLINK_PLATFORM_EXPORT WebURLRequest {
+
+   WebString HttpContentType() const;
+
++  std::optional<base::UnguessableToken> ArdiaFormSubmissionToken() const;
+   bool IsFormSubmission() const;
+
+   WebString HttpHeaderField(const WebString& name) const;
+--- a/third_party/blink/public/web/web_form_element.h
++++ b/third_party/blink/public/web/web_form_element.h
+@@ -33,6 +33,7 @@
+
+ #include <vector>
+
++#include "base/unguessable_token.h"
+ #include "third_party/blink/public/platform/web_common.h"
+ #include "third_party/blink/public/web/web_element.h"
+
+@@ -58,6 +59,7 @@ class BLINK_EXPORT WebFormElement final : public WebElement {
+   }
+   void Assign(const WebFormElement& element) { WebElement::Assign(element); }
+
++  base::UnguessableToken ArdiaSubmitEventToken() const;
+   bool AutoComplete() const;
+   WebString Action() const;
+   WebString GetName() const;
+--- a/third_party/blink/renderer/core/exported/web_form_element.cc
++++ b/third_party/blink/renderer/core/exported/web_form_element.cc
+@@ -41,6 +41,10 @@
+
+ namespace blink {
+
++base::UnguessableToken WebFormElement::ArdiaSubmitEventToken() const {
++  return ConstUnwrap<HTMLFormElement>()->ArdiaSubmitEventToken();
++}
++
+ bool WebFormElement::AutoComplete() const {
+   return ConstUnwrap<HTMLFormElement>()->ShouldAutocomplete();
+ }
+--- a/third_party/blink/renderer/core/html/forms/html_form_element.cc
++++ b/third_party/blink/renderer/core/html/forms/html_form_element.cc
+@@ -754,6 +754,7 @@ void HTMLFormElement::PrepareForSubmission(const Event* event,
+     }
+   }
+
++  base::UnguessableToken submission_token;
+   bool should_submit;
+   Member<HTMLFormMcpTool> executing_tool;
+   bool declarative_webmcp_call = false;
+@@ -819,7 +820,12 @@ void HTMLFormElement::PrepareForSubmission(const Event* event,
+                             error_message.ToString())));
+       }
+     } else {
+-      frame->Client()->DispatchWillSendSubmitEvent(this);
++      submission_token = base::UnguessableToken::Create();
++      {
++        base::AutoReset<base::UnguessableToken> submit_event_token(
++            &ardia_submit_event_token_, submission_token);
++        frame->Client()->DispatchWillSendSubmitEvent(this);
++      }
+       SubmitEventInit* submit_event_init = SubmitEventInit::Create();
+       submit_event_init->setBubbles(true);
+       submit_event_init->setCancelable(true);
+@@ -882,7 +888,7 @@ void HTMLFormElement::PrepareForSubmission(const Event* event,
+     if (cancel_last_submission_) {
+       std::move(cancel_last_submission_).Run();
+     }
+-    ScheduleFormSubmission(event, submitter);
++    ScheduleFormSubmission(event, submitter, submission_token);
+     if (executing_tool && executing_tool->CurrentlyRunning()) {
+       CHECK(ModelContext::IsDeclarativeWebMCPEnabled(GetExecutionContext()));
+       // Return a null string to indicate that a navigation has been
+@@ -893,7 +899,7 @@ void HTMLFormElement::PrepareForSubmission(const Event* event,
+ }
+
+ void HTMLFormElement::submitFromJavaScript() {
+-  ScheduleFormSubmission(nullptr, nullptr);
++  ScheduleFormSubmission(nullptr, nullptr, base::UnguessableToken::Create());
+
+   // If a WebMCP tool is running, resolving it here handles the case where
+   // the site manually called form.submit() from inside a submit handler.
+@@ -940,8 +946,10 @@ void HTMLFormElement::SubmitDialog(FormSubmission* form_submission) {
+   return;
+ }
+
+-void HTMLFormElement::ScheduleFormSubmission(const Event* event,
+-                                             Element* submitter) {
++void HTMLFormElement::ScheduleFormSubmission(
++    const Event* event,
++    Element* submitter,
++    const base::UnguessableToken& submission_token) {
+   LocalFrame* frame = GetDocument().GetFrame();
+   if (!GetDocument().View() || !frame || !frame->GetPage()) {
+     return;
+@@ -994,7 +1002,8 @@ void HTMLFormElement::ScheduleFormSubmission(const Event* event,
+   }
+
+   FormSubmission* form_submission =
+-      FormSubmission::Create(this, attributes_, event, submitter);
++      FormSubmission::Create(this, attributes_, event, submitter,
++                             submission_token);
+   if (!form_submission) {
+     // Form submission is not allowed for some NavigationPolicies, e.g. Link
+     // Preview. If an user triggered such user event for form submission, just
+--- a/third_party/blink/renderer/core/html/forms/html_form_element.h
++++ b/third_party/blink/renderer/core/html/forms/html_form_element.h
+@@ -107,6 +107,9 @@ class CORE_EXPORT HTMLFormElement final : public HTMLElement {
+   // For native form controls, pass the submit button as submitter. For custom
+   // elements with `HTMLSubmitButtonBehavior`, pass the custom element as
+   // submitter.
++  const base::UnguessableToken& ArdiaSubmitEventToken() const {
++    return ardia_submit_event_token_;
++  }
+   void PrepareForSubmission(const Event* event, Element* submitter);
+   void submitFromJavaScript();
+   void requestSubmit(ExceptionState& exception_state);
+@@ -206,7 +209,11 @@ class CORE_EXPORT HTMLFormElement final : public HTMLElement {
+   }
+
+   void SubmitDialog(FormSubmission*);
+-  void ScheduleFormSubmission(const Event*, Element* submitter);
++  void ScheduleFormSubmission(const Event*,
++                              Element* submitter,
++                              const base::UnguessableToken& submission_token);
++
++  base::UnguessableToken ardia_submit_event_token_;
+
+   void CollectListedElementsForReferenceTarget(
+       const Node& root,
+--- a/third_party/blink/renderer/core/loader/form_submission.cc
++++ b/third_party/blink/renderer/core/loader/form_submission.cc
+@@ -211,10 +211,12 @@ inline FormSubmission::FormSubmission(
+ inline FormSubmission::FormSubmission(const String& result)
+     : method_(kDialogMethod), result_(result) {}
+
+-FormSubmission* FormSubmission::Create(HTMLFormElement* form,
+-                                       const Attributes& attributes,
+-                                       const Event* event,
+-                                       Element* submitter) {
++FormSubmission* FormSubmission::Create(
++    HTMLFormElement* form,
++    const Attributes& attributes,
++    const Event* event,
++    Element* submitter,
++    const base::UnguessableToken& submission_token) {
+   DCHECK(form);
+
+   FormSubmission::Attributes copied_attributes;
+@@ -350,6 +352,7 @@ FormSubmission* FormSubmission::Create(HTMLFormElement* form,
+   }
+   LocalFrame* form_local_frame = form->GetDocument().GetFrame();
+   resource_request->SetFormSubmission(true);
++  resource_request->SetArdiaFormSubmissionToken(submission_token);
+
+   mojom::blink::TriggeringEventInfo triggering_event_info;
+   if (event) {
+--- a/third_party/blink/renderer/core/loader/form_submission.h
++++ b/third_party/blink/renderer/core/loader/form_submission.h
+@@ -33,6 +33,7 @@
+
+ #include "base/time/time.h"
+ #include "mojo/public/cpp/bindings/pending_remote.h"
++#include "base/unguessable_token.h"
+ #include "third_party/blink/public/common/tokens/tokens.h"
+ #include "third_party/blink/public/mojom/frame/remote_frame.mojom-blink-forward.h"
+ #include "third_party/blink/public/mojom/frame/triggering_event_info.mojom-blink-forward.h"
+@@ -106,10 +107,12 @@ class FormSubmission final : public GarbageCollected<FormSubmission> {
+   //
+   // This returns nullptr if form submission is not allowed for the given
+   // arguments.
+-  static FormSubmission* Create(HTMLFormElement*,
+-                                const Attributes&,
+-                                const Event*,
+-                                Element* submitter);
++  static FormSubmission* Create(
++      HTMLFormElement*,
++      const Attributes&,
++      const Event*,
++      Element* submitter,
++      const base::UnguessableToken& submission_token = {});
+
+   FormSubmission(
+       SubmitMethod,
+--- a/third_party/blink/renderer/platform/exported/web_url_request.cc
++++ b/third_party/blink/renderer/platform/exported/web_url_request.cc
+@@ -189,6 +189,12 @@ WebString WebURLRequest::HttpContentType() const {
+   return resource_request_->HttpContentType();
+ }
+
++std::optional<base::UnguessableToken> WebURLRequest::ArdiaFormSubmissionToken()
++    const {
++  const auto& token = resource_request_->ArdiaFormSubmissionToken();
++  return token.is_empty() ? std::nullopt : std::make_optional(token);
++}
++
+ bool WebURLRequest::IsFormSubmission() const {
+   return resource_request_->IsFormSubmission();
+ }
+--- a/third_party/blink/renderer/platform/loader/fetch/resource_request.h
++++ b/third_party/blink/renderer/platform/loader/fetch/resource_request.h
+@@ -207,6 +207,13 @@ class PLATFORM_EXPORT ResourceRequestHead {
+     SetHttpHeaderField(http_names::kContentType, http_content_type);
+   }
+
++  const base::UnguessableToken& ArdiaFormSubmissionToken() const {
++    return ardia_form_submission_token_;
++  }
++  void SetArdiaFormSubmissionToken(const base::UnguessableToken& token) {
++    ardia_form_submission_token_ = token;
++  }
++
+   bool IsFormSubmission() const { return is_form_submission_; }
+   void SetFormSubmission(bool is_form_submission) {
+     is_form_submission_ = is_form_submission;
+@@ -686,6 +693,7 @@ class PLATFORM_EXPORT ResourceRequestHead {
+   bool download_to_cache_only_ : 1;
+   bool site_for_cookies_set_ : 1;
+   bool is_form_submission_ : 1;
++  base::UnguessableToken ardia_form_submission_token_;
+   bool priority_incremental_ : 1;
+   bool upgrade_if_insecure_ : 1;
+   bool is_revalidating_ : 1;
