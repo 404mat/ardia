@@ -970,18 +970,23 @@ mod linux_host {
         );
         let window: Rc<dyn PlatformWindow> = Rc::from(window);
         let pointer_on_screen = Rc::new(RefCell::new(Vec::new()));
+        let pressed_on_screen = Rc::new(RefCell::new(Vec::new()));
         window.on_input(Box::new({
             let window = Rc::downgrade(&window);
             let pointer_on_screen = pointer_on_screen.clone();
+            let pressed_on_screen = pressed_on_screen.clone();
             move |input| {
-                if let (PlatformInput::MouseMove(event), Some(window)) = (input, window.upgrade()) {
+                let (seen, position) = match &input {
+                    PlatformInput::MouseMove(event) => (&pointer_on_screen, event.position),
+                    PlatformInput::MouseDown(event) => (&pressed_on_screen, event.position),
+                    _ => return DispatchEventResult::default(),
+                };
+                if let Some(window) = window.upgrade() {
                     let origin = window.bounds().origin;
                     let scale = window.scale_factor();
-                    pointer_on_screen.borrow_mut().push([
-                        ((f32::from(origin.x) + f32::from(event.position.x)) * scale).round()
-                            as i32,
-                        ((f32::from(origin.y) + f32::from(event.position.y)) * scale).round()
-                            as i32,
+                    seen.borrow_mut().push([
+                        ((f32::from(origin.x) + f32::from(position.x)) * scale).round() as i32,
+                        ((f32::from(origin.y) + f32::from(position.y)) * scale).round() as i32,
                     ]);
                 }
                 DispatchEventResult::default()
@@ -1035,6 +1040,48 @@ mod linux_host {
             || device_bounds(window.as_ref()) == [420, 100, 400, 300],
             "the second move to reach the window",
         );
+        engine
+            .configure_window(xid, &xproto::ConfigureWindowAux::new().x(150))
+            .unwrap();
+        engine.sync().unwrap();
+        engine
+            .xtest_fake_input(
+                xproto::BUTTON_PRESS_EVENT,
+                1,
+                x11rb::CURRENT_TIME,
+                x11rb::NONE,
+                0,
+                0,
+                0,
+            )
+            .unwrap();
+        engine.sync().unwrap();
+        engine
+            .configure_window(xid, &xproto::ConfigureWindowAux::new().x(380))
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_until(
+            || !pressed_on_screen.borrow().is_empty(),
+            "the queued press to reach the window",
+        );
+        assert_eq!(
+            pressed_on_screen.borrow()[0],
+            [317, 213],
+            "a press queued between two window moves lands where the pointer was on the screen"
+        );
+        engine
+            .xtest_fake_input(
+                xproto::BUTTON_RELEASE_EVENT,
+                1,
+                x11rb::CURRENT_TIME,
+                x11rb::NONE,
+                0,
+                0,
+                0,
+            )
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_for(Duration::from_millis(20));
         drop(window);
         host.pump_for(Duration::from_millis(20));
     }

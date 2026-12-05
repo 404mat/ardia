@@ -1324,8 +1324,13 @@ impl X11WindowStatePtr {
             state.bounds.origin = origin;
             moved
         };
-        if moved && let Some(ref mut fun) = self.callbacks.borrow_mut().moved {
+        if !moved {
+            return;
+        }
+        let callback = self.callbacks.borrow_mut().moved.take();
+        if let Some(mut fun) = callback {
             fun();
+            self.callbacks.borrow_mut().moved = Some(fun);
         }
     }
 
