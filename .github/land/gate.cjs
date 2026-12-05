@@ -60,8 +60,8 @@ const FENCE_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
 const QUOTE_MARKS = /^(?: {0,3}>[ \t]?)+/;
 const LIST_MARKER = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/;
 const BLOCK_START = /^(?:#{1,6}(?:[ \t]|$)|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$)/;
-const LINK_REF_DEF = /^\[[^\]\n]+\]:(?:[ \t]|$)/;
-const LINK_REF_CONT = /^(?:<https?:\/\/|https?:\/\/|["'(])/i;
+const LINK_REF_DEF = /^\[[^\]\n]+\]:(.*)$/;
+const LINK_REF_DEST = /^(?:<https?:\/\/|https?:\/\/)/i;
 const TRAILING_PUNCT = new Set([".", ",", ";", ":", "!", "?", "*", "_", "~"]);
 const LINK = /https?:\/\/(?:[^\s<>"'()[\]{}|\\^`]|\([^\s<>"'()[\]{}|\\^`]*\))+/gi;
 const VIDEO_ELEMENT = /<video\b[^<>]*(?:>(?:[^<]|<(?!\/video[\s>]))*(?:<\/video[^<>]*>?)?)?/gi;
@@ -424,14 +424,17 @@ function visibleText(body) {
       continue;
     }
     if (openFence(rest, width)) continue;
-    if (flow !== "paragraph" && LINK_REF_DEF.test(rest)) {
-      flush();
-      flow = "linkref";
-      continue;
+    if (flow !== "paragraph") {
+      const refDef = LINK_REF_DEF.exec(rest);
+      if (refDef) {
+        flush();
+        flow = refDef[1].trim() ? "none" : "linkref";
+        continue;
+      }
     }
     if (flow === "linkref") {
-      if (LINK_REF_CONT.test(rest)) continue;
       flow = "none";
+      if (LINK_REF_DEST.test(rest)) continue;
     }
     if (BLOCK_START.test(rest)) {
       flush();
@@ -547,14 +550,14 @@ function mediaKey(link) {
 
 function visualProof(body, repoName = "") {
   const media = new Map();
-  const note = (link, kind) => {
+  const note = (link, kind, upgrade = false) => {
     const key = mediaKey(link);
-    if (kind && media.get(key) !== "video") media.set(key, kind);
+    if (kind && (!media.has(key) || (upgrade && kind === "video"))) media.set(key, kind);
   };
   let text = visibleText(body);
   text = text.replace(VIDEO_ELEMENT, (element) => {
     for (const [, link] of element.matchAll(ELEMENT_SOURCE)) {
-      if (linkedKind(link, repoName) === "video") note(link, "video");
+      if (linkedKind(link, repoName) === "video") note(link, "video", true);
     }
     return " ";
   });
@@ -659,7 +662,10 @@ async function resolveVisual(github, repo, pull, visualCache) {
         return { ...pull, visual: { state: proof, files: listed, more: true } };
       }
       count += files.nodes.length;
-      if (Number.isInteger(files.totalCount)) total = files.totalCount;
+      if (Number.isInteger(files.totalCount)) {
+        if (total !== null && files.totalCount !== total) return { ...pull, visual: { state: "unknown", detail: "GitHub changed its file count while paging changed files" } };
+        total = files.totalCount;
+      }
       const info = files.pageInfo;
       if (!info) return { ...pull, visual: { state: "unknown", detail: "a page of its changed files came back without paging info" } };
       if (!info.hasNextPage) {
@@ -860,7 +866,11 @@ async function readPullContexts(github, repo, number) {
     const data = await github.graphql(PULL_QUERY, { owner: repo.owner, name: repo.repo, number, after });
     const node = data && data.repository && data.repository.pullRequest;
     if (!node) return null;
-    if (pull && node.headRefOid !== pull.headRefOid) return toPull(pull, contexts, false);
+    if (pull && (node.headRefOid !== pull.headRefOid || (pull.baseRefOid && node.baseRefOid !== pull.baseRefOid))) {
+      const moved = toPull(pull, contexts, false);
+      if (pull.baseRefOid && node.baseRefOid !== pull.baseRefOid) moved.visual = { state: "unknown", detail: "its base moved while its checks were read" };
+      return moved;
+    }
     pull = pull || node;
     const commit = commitOf(node);
     if (!commit) return toPull(pull, contexts, true);

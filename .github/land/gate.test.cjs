@@ -1242,10 +1242,22 @@ test("unvouched, draft, held or unqueued large PRs never page extra files, and c
 
 test("unused link reference definitions, short file totals and long punctuation runs are handled safely", async () => {
   assert.equal(gate.visualProof(`Closes #12\n\n[unused]: ${ATTACHMENT}`), "none");
+  assert.equal(gate.visualProof(`Closes #12\n\n[unused]:${ATTACHMENT}`), "none");
   assert.equal(gate.visualProof(`Closes #12\n\n[unused]:\n  ${ATTACHMENT}`), "none");
+  assert.equal(gate.visualProof(`Closes #12\n\n[ref]: https://example.com\n${ATTACHMENT}`), "shown");
+  assert.equal(gate.visualProof(`Closes #12\n\n![shot](${SHOT})\n\n${SHOT}`), "single");
   assert.equal(gate.visualFacts(graphNode({ files: ["scripts/a.sh"], fileTotal: 5, moreFiles: false })).state, "unknown");
   const shortLast = fakeGithub({ pulls: { 1: graphNode({ files: ["scripts/a.sh"], fileTotal: 5, moreFiles: true }) }, filePages: { 1: { f1: [sha(1), ["docs/a.md"], false, undefined, sha(9), 5] } } });
   assert.equal((await gate.readPull(shortLast, REPO, 1)).visual.state, "unknown");
+  const shrinkingTotal = fakeGithub({ pulls: { 1: graphNode({ files: ["scripts/a.sh"], fileTotal: 5, moreFiles: true }) }, filePages: { 1: { f1: [sha(1), ["docs/a.md"], false, undefined, sha(9), 2] } } });
+  assert.equal((await gate.readPull(shrinkingTotal, REPO, 1)).visual.state, "unknown");
+  const baseMovedInChecks = fakeGithub({
+    pulls: { 1: graphNode({ baseOid: sha(2), files: ["docs/a.md"], hasNextPage: true }) },
+    pages: { 1: graphNode({ baseOid: sha(3), files: [UI_FILE], hasNextPage: false }) },
+  });
+  const shifted = await gate.readPull(baseMovedInChecks, REPO, 1);
+  assert.equal(shifted.complete, false);
+  assert.equal(shifted.visual.state, "unknown");
   const punct = `Closes #12\n\n${MEDIA}/a.png${".".repeat(50000)}`;
   const started = process.hrtime.bigint();
   assert.equal(gate.visualProof(punct), "single");
