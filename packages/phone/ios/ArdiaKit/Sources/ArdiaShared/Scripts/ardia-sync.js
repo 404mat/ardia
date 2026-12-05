@@ -1660,7 +1660,7 @@ const { syncScope, visible } = __require("packages/sync/src/scope.ts");
 const { emptyScope } = __require("packages/sync/src/scopeState.ts");
 const { bookmarksAdapter, deviceAdapter, deviceTabsAdapter, historyAdapter, historyExpired, HISTORY_WINDOW_MS, isWebUrl, sendsAdapter, SEND_LIFETIME_MS, DAY_MS } = __require("packages/sync/src/companion/adapters.ts");
 const { fromLegacyUrl } = __require("packages/sync/src/companion/legacy.ts");
-const { expireQueuedLogins, queuedLogins } = __require("packages/sync/src/companion/saves.ts");
+const { pruneQueuedLogins, queuedLogins } = __require("packages/sync/src/companion/saves.ts");
 const { buildView, dataOwner, defaultProfileId, liveProfiles } = __require("packages/sync/src/companion/view.ts");
 const { host, loaded, save, viewIsNew } = __require("packages/sync/src/companion/state.ts");
 
@@ -1800,6 +1800,7 @@ async function runCompanionCycle(input            )                       {
   c.ghosts = (c.ghosts ?? []).filter((g) => now() - g.since < GHOST_MS);
   const ghosts = c.ghosts.map((g) => g.id);
   const app = await run(APP, [deviceAdapter(device, input.name, retiring, ghosts)], false);
+  pruneQueuedLogins(c, app, now());
   if (retiring) {
     for (const scope of Object.keys(c.scopes).filter((s) => s.startsWith("p:"))) await run(scope, [deviceTabsAdapter(device, input.name, [], true, ghosts), queuedLogins(c, scope)], true);
   } else {
@@ -1807,7 +1808,6 @@ async function runCompanionCycle(input            )                       {
     const ids = new Set(profiles.keys());
     const fallback = defaultProfileId(profiles);
     const owner = new Map([...ids].map((id) => [id, dataOwner(app, id)]));
-    expireQueuedLogins(c, now());
     const tabsOf = new Map                    ();
     for (const t of input.tabs ?? []) {
       const p = profileOf(app, ids, fallback, t.p);
@@ -2065,7 +2065,7 @@ const SAME_VISIT_MS = 1;
                                                                                                    
                                                  
                                                              
-                                                                                                              
+                                                                                                                               
 
 const isWebUrl = (url        ) => /^https?:\/\//i.test(url);
 
@@ -2389,8 +2389,9 @@ function fromLegacy   (value   )    {
 });
 __define("packages/sync/src/companion/saves.ts", function (exports, __require) {
   __export(exports, "queuedLogins", () => queuedLogins);
-  __export(exports, "expireQueuedLogins", () => expireQueuedLogins);
+  __export(exports, "pruneQueuedLogins", () => pruneQueuedLogins);
   __export(exports, "companionSaveLogin", () => companionSaveLogin);
+                                                   
 const { loginsAdapter } = __require("packages/sync/src/companion/adapters.ts");
 const { escapedBytes, fillableOrigin, isSeal, LOGIN_SAVE_LIFETIME_MS, LONGEST_USERNAME, MOST_PENDING_LOGINS } = __require("packages/sync/src/companion/logins.ts");
 const { loaded, save } = __require("packages/sync/src/companion/state.ts");
@@ -2408,8 +2409,11 @@ const queuedLogins = (c                , scope        ) =>
     },
   });
 
-function expireQueuedLogins(c                , now        ) {
-  c.logins = (c.logins ?? []).filter((l) => now - l.at < LOGIN_SAVE_LIFETIME_MS);
+function pruneQueuedLogins(c                , app            , now        ) {
+  const profiles = liveProfiles(app);
+  c.logins = (c.logins ?? []).filter(
+    (l) => now - l.at < LOGIN_SAVE_LIFETIME_MS && typeof l.profile === "string" && profiles.has(l.profile) && ownerScope(dataOwner(app, l.profile)) === l.scope,
+  );
 }
 
 function companionSaveLogin(input                                                                                                   ) {
@@ -2427,7 +2431,7 @@ function companionSaveLogin(input                                               
   const previous = c.logins;
   const at = typeof input.at === "number" && Number.isFinite(input.at) ? input.at : Date.now();
   const seen = c.scopes[scope]?.records[key]?.h ?? null;
-  c.logins = [...others, { scope, key, value: { o: origin, u: username, s: sealed }, seen, at }];
+  c.logins = [...others, { profile: input.profile, scope, key, value: { o: origin, u: username, s: sealed }, seen, at }];
   let saved = false;
   try {
     saved = save(true);

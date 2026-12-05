@@ -900,6 +900,46 @@ test("a login saved on the phone reaches the Mac as one upsert in its owner's sc
   assert.equal(phone.state().logins!.length, 0);
 });
 
+test("a queued login save is discarded if its source profile changes owner or is deleted before sync", async () => {
+  const { folder, mac, phone } = await joined();
+  await phone.cycle();
+  const retargeted = { o: "https://school.example", u: "ada", s: "c2Nob29sLWFkYQ==" };
+  assert.deepEqual(companionSaveLogin({ profile: P3, owner: P1, origin: retargeted.o, username: retargeted.u, sealed: retargeted.s, at: folder.now }), { saved: true });
+  folder.now += 1000;
+  mac.put("app", `share:${P3}`, { o: P2 });
+  await mac.sync();
+  folder.now += 1000;
+  await phone.cycle();
+  await mac.sync();
+  assert.equal(mac.store[s1]?.has("pws:https://school.example\nada") ?? false, false);
+  assert.equal(mac.store[s2]?.has("pws:https://school.example\nada") ?? false, false);
+  assert.equal(phone.state().logins!.length, 0);
+
+  const orphaned = { o: "https://club.example", u: "ada", s: "Y2x1Yi1hZGE=" };
+  assert.deepEqual(companionSaveLogin({ profile: P3, owner: P2, origin: orphaned.o, username: orphaned.u, sealed: orphaned.s, at: folder.now }), { saved: true });
+  folder.now += 1000;
+  mac.remove("app", `prof:${P3}`);
+  await mac.sync();
+  folder.now += 1000;
+  await phone.cycle();
+  await mac.sync();
+  assert.equal(mac.store[s1]?.has("pws:https://club.example\nada") ?? false, false);
+  assert.equal(mac.store[s2]?.has("pws:https://club.example\nada") ?? false, false);
+  assert.equal(phone.state().logins!.length, 0);
+});
+
+test("retiring does not publish an expired queued login save", async () => {
+  const { folder, mac, phone } = await joined();
+  await phone.cycle();
+  const expired = { o: "https://expired.example", u: "ada", s: "ZXhwaXJlZC1hZGE=" };
+  assert.deepEqual(companionSaveLogin({ profile: P1, owner: P1, origin: expired.o, username: expired.u, sealed: expired.s, at: folder.now }), { saved: true });
+  folder.now += 11 * 60_000;
+  await phone.cycle({ retiring: true });
+  await mac.sync();
+  assert.equal(mac.store[s1]?.has("pws:https://expired.example\nada") ?? false, false);
+  assert.equal(phone.state().logins!.length, 0);
+});
+
 test("pinning a page that already has a bookmark adds nothing, whether a Mac or the iPhone made it", async () => {
   const { folder, mac, phone } = await joined();
   await phone.cycle();

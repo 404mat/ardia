@@ -1,3 +1,4 @@
+import type { ScopeState } from "../scopeState.ts";
 import { loginsAdapter } from "./adapters.ts";
 import { escapedBytes, fillableOrigin, isSeal, LOGIN_SAVE_LIFETIME_MS, LONGEST_USERNAME, MOST_PENDING_LOGINS } from "./logins.ts";
 import { loaded, save, type CompanionState } from "./state.ts";
@@ -15,8 +16,11 @@ export const queuedLogins = (c: CompanionState, scope: string) =>
     },
   });
 
-export function expireQueuedLogins(c: CompanionState, now: number) {
-  c.logins = (c.logins ?? []).filter((l) => now - l.at < LOGIN_SAVE_LIFETIME_MS);
+export function pruneQueuedLogins(c: CompanionState, app: ScopeState, now: number) {
+  const profiles = liveProfiles(app);
+  c.logins = (c.logins ?? []).filter(
+    (l) => now - l.at < LOGIN_SAVE_LIFETIME_MS && typeof l.profile === "string" && profiles.has(l.profile) && ownerScope(dataOwner(app, l.profile)) === l.scope,
+  );
 }
 
 export function companionSaveLogin(input: { profile: string; owner: string; origin: string; username: string; sealed: string; at?: number }) {
@@ -34,7 +38,7 @@ export function companionSaveLogin(input: { profile: string; owner: string; orig
   const previous = c.logins;
   const at = typeof input.at === "number" && Number.isFinite(input.at) ? input.at : Date.now();
   const seen = c.scopes[scope]?.records[key]?.h ?? null;
-  c.logins = [...others, { scope, key, value: { o: origin, u: username, s: sealed }, seen, at }];
+  c.logins = [...others, { profile: input.profile, scope, key, value: { o: origin, u: username, s: sealed }, seen, at }];
   let saved = false;
   try {
     saved = save(true);
