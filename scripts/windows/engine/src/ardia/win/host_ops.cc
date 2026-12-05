@@ -509,7 +509,8 @@ void Host::CallOp(const std::string& verb, base::DictValue args,
     if (args.contains("password")) {
       return Fail(std::move(reply), "Passwords never travel on the page command route");
     }
-    const auto* offer = prompt ? prompt->FindString("offer") : nullptr;
+    const auto* offer = args.FindString("offer");
+    if (!args.contains("offer") && prompt) offer = prompt->FindString("offer");
     const auto* action = args.FindString("action");
     if (!offer || !action) {
       return Fail(std::move(reply), "invalid password prompt answer");

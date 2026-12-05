@@ -2060,6 +2060,14 @@ impl<T: DesktopTransport> DesktopEngine<T> {
                     "the page replaced that password prompt",
                 ));
             }
+            if let TabCommand::ResolvePasswordPrompt { .. } = command
+                && let Some(offer) = entry
+                    .password_prompt
+                    .as_ref()
+                    .and_then(|p| p.extra.get("offer"))
+            {
+                args["offer"] = offer.clone();
+            }
             args["key"] = json!(entry.key);
             if let TabCommand::ResolveAutofillPrompt { prompt_id, .. } = command {
                 args["promptId"] = json!(prompt_id.to_string());
@@ -5064,7 +5072,7 @@ mod tests {
         let (engine, host, window, profile) = desktop();
         let tab = open(&engine, window, profile, true);
         let key = key_of(&engine, tab);
-        let prompt = |origin: &str| json!({ "event": "passwordPrompt", "key": key, "windowHandle": "20480", "prompt": { "state": "save", "origin": origin } });
+        let prompt = |origin: &str| json!({ "event": "passwordPrompt", "key": key, "windowHandle": "20480", "prompt": { "state": "save", "origin": origin, "offer": format!("offer-{origin}") } });
         send(&host, "bridge", prompt("https://a.test"));
         let shown = engine.password_prompt(tab).unwrap().unwrap();
         send(&host, "bridge", prompt("https://b.test"));
@@ -5088,8 +5096,8 @@ mod tests {
             )
             .unwrap();
         assert_eq!(
-            host.calls.lock().last().unwrap().1["op"],
-            json!("resolvePasswordPrompt")
+            host.calls.lock().last().unwrap().1["offer"],
+            json!("offer-https://b.test")
         );
         assert_eq!(engine.password_prompt(tab).unwrap(), None);
     }
