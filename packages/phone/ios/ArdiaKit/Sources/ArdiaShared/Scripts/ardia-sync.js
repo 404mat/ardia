@@ -52,7 +52,7 @@ function canonical(value         )         {
 }
 
 function write(value         )                     {
-  if (Array.isArray(value)) return `[${value.map((item) => write(item) ?? "null").join(",")}]`;
+  if (Array.isArray(value)) return `[${Array.from(value, (item) => write(item) ?? "null").join(",")}]`;
   if (value && typeof value === "object") {
     const members           = [];
     for (const key of Object.keys(value).sort()) {
@@ -1039,13 +1039,13 @@ function parseSyncFile(payload        )                  {
   return null;
 }
 
-const vvTotal = (vv                        ) => Object.values(vv).reduce((total, seq) => total + seq, 0);
-const textOrder = (a        , b        ) => (a < b ? -1 : a > b ? 1 : 0);
+const vvTotal = (vv                        ) => Object.values(vv).reduce((total, seq) => total + BigInt(seq), 0n);
+const ascending =                            (a   , b   ) => (a < b ? -1 : a > b ? 1 : 0);
 
 function ingestOrder(a                                , b                                ) {
   if (a.file.kind !== b.file.kind) return a.file.kind === "snapshot" ? -1 : 1;
   if (a.file.kind === "log" || b.file.kind === "log") return 0;
-  return vvTotal(a.file.vv) - vvTotal(b.file.vv) || a.file.at - b.file.at || textOrder(a.file.device, b.file.device) || textOrder(a.id, b.id);
+  return ascending(vvTotal(a.file.vv), vvTotal(b.file.vv)) || a.file.at - b.file.at || ascending(a.file.device, b.file.device) || ascending(a.id, b.id);
 }
 
 });

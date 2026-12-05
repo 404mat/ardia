@@ -36,3 +36,9 @@ test("numbers print the same as canon.rs", () => {
   ];
   for (const [value, text] of table) assert.equal(canonical(value), text, String(value));
 });
+
+test("empty array slots are written as null, like JSON.stringify", () => {
+  assert.equal(canonical([, 1]), "[null,1]");
+  assert.equal(canonical({ a: [1, , 3] }), '{"a":[1,null,3]}');
+  assert.equal(canonical(new Array(2)), "[null,null]");
+});

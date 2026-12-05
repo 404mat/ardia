@@ -3,7 +3,7 @@ export function canonical(value: unknown): string {
 }
 
 function write(value: unknown): string | undefined {
-  if (Array.isArray(value)) return `[${value.map((item) => write(item) ?? "null").join(",")}]`;
+  if (Array.isArray(value)) return `[${Array.from(value, (item) => write(item) ?? "null").join(",")}]`;
   if (value && typeof value === "object") {
     const members: string[] = [];
     for (const key of Object.keys(value).sort()) {

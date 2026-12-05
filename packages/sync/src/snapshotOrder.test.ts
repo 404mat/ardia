@@ -48,3 +48,13 @@ test("a snapshot whose write is already applied never brings it back over a loca
   assert.equal(state.records["kv:k"]?.v, "vc");
   assert.equal(changed.has("kv:k"), false);
 });
+
+test("version-vector totals past 2^53 still order snapshots exactly, like the Rust u128 total", async () => {
+  const big = Number.MAX_SAFE_INTEGER;
+  const older = snapshot("A", NOW - 1_000, { A: 1, X: big }, { "kv:k": { h: stamp(NOW - 4_000, "A"), v: "v1", o: ["A", 1] } });
+  const newer = snapshot("B", NOW - 2_000, { A: 1, X: big, B: 1 }, {});
+  for (const files of [[["sa", older], ["sb", newer]], [["sb", newer], ["sa", older]]] as [string, SnapshotFile][][]) {
+    const state = await pulledIn(files);
+    assert.equal(state.records["kv:k"], undefined, files.map(([id]) => id).join(","));
+  }
+});
