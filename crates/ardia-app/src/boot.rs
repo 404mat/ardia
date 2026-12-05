@@ -431,19 +431,27 @@ fn persist_and_stop_by(
         Settled::RUNNING
     };
     let release_notes = settle_release_notes_rollback(release_notes.as_ref(), deadline);
+    #[cfg(unix)]
+    let native_messaging = Settled::of(
+        crate::native_messaging::wait_for_launch_sync_by(deadline),
+        true,
+    );
+    #[cfg(not(unix))]
+    let native_messaging = Settled::DONE;
     let fenced = coordinator.store().close_files_by(deadline);
     let required = services
         .and(history)
         .and(stored)
         .and(Settled::of(fenced, true))
-        .and(release_notes);
+        .and(release_notes)
+        .and(native_messaging);
     if !required.finished {
         log::warn!(
-            "a profile write was still running at the deadline (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?}, folder closed {fenced}, release notes {release_notes:?})"
+            "a profile write was still running at the deadline (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?}, folder closed {fenced}, release notes {release_notes:?}, native messaging {native_messaging:?})"
         );
     } else if !required.succeeded {
         log::warn!(
-            "a profile write finished but failed (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?}, release notes {release_notes:?})"
+            "a profile write finished but failed (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?}, release notes {release_notes:?}, native messaging {native_messaging:?})"
         );
         ardia_telemetry::counts::add(budget.failed_counter, 1);
     }

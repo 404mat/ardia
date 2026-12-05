@@ -909,3 +909,53 @@ fn mac_sync_repairs_an_owned_group_writable_hosts_directory() {
         0o755
     );
 }
+
+static LAUNCH_SYNC_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+#[test]
+fn launch_sync_runs_in_background_and_delivers_props_after_sync() {
+    let _serial = LAUNCH_SYNC_TEST_LOCK.lock();
+    let s = scratch();
+    install(&s.places.known[0].path, 0o755);
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    let (release_tx, release_rx) = std::sync::mpsc::channel();
+    let data = s.data.clone();
+    let places = s.places.clone();
+    start_launch_sync(move || {
+        let _ = started_tx.send(());
+        let _ = release_rx.recv_timeout(Duration::from_secs(5));
+        Some(sync_hosts(&data, &places))
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("launch sync worker started on background thread");
+    assert!(
+        !wait_for_launch_sync_by(std::time::Instant::now()),
+        "expired deadline reports in-flight launch sync"
+    );
+    release_tx.send(()).unwrap();
+    let props = launch_props_after_sync(Duration::from_secs(5));
+    assert_eq!(props["native_messaging_hosts"], 1);
+    assert_eq!(props["native_messaging_registered"], 1);
+    assert!(wait_for_launch_sync_by(
+        std::time::Instant::now() + Duration::from_secs(5)
+    ));
+    assert!(manifest(&s, "com.vault.one").is_some());
+}
+
+#[test]
+fn launch_sync_guard_clears_in_flight_even_if_worker_panics() {
+    let _serial = LAUNCH_SYNC_TEST_LOCK.lock();
+    let (started_tx, started_rx) = std::sync::mpsc::channel();
+    start_launch_sync(move || {
+        let _ = started_tx.send(());
+        panic!("simulated native messaging worker panic");
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("worker started");
+    assert!(
+        wait_for_launch_sync_by(std::time::Instant::now() + Duration::from_secs(5)),
+        "guard must release waiters even after a worker panic"
+    );
+}

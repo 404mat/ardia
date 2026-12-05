@@ -8,7 +8,7 @@ use ardia_ui::primitives::symbol_glyphs::{
 use gpui::Image;
 use parking_lot::Mutex;
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct SymbolKey {
     name: String,
     point_tenths: u32,
@@ -17,11 +17,174 @@ struct SymbolKey {
     rgba: u32,
 }
 
-const CACHE_LIMIT: usize = 512;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+struct SymbolKeyRef<'a> {
+    name: &'a str,
+    point_tenths: u32,
+    box_tenths: u32,
+    weight: SymbolWeight,
+    rgba: u32,
+}
 
-fn cache() -> &'static Mutex<HashMap<SymbolKey, Option<Arc<Image>>>> {
-    static CACHE: OnceLock<Mutex<HashMap<SymbolKey, Option<Arc<Image>>>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+trait SymbolLookup {
+    fn as_ref_key(&self) -> SymbolKeyRef<'_>;
+}
+
+impl SymbolLookup for SymbolKey {
+    fn as_ref_key(&self) -> SymbolKeyRef<'_> {
+        SymbolKeyRef {
+            name: &self.name,
+            point_tenths: self.point_tenths,
+            box_tenths: self.box_tenths,
+            weight: self.weight,
+            rgba: self.rgba,
+        }
+    }
+}
+
+impl SymbolLookup for SymbolKeyRef<'_> {
+    fn as_ref_key(&self) -> SymbolKeyRef<'_> {
+        *self
+    }
+}
+
+impl std::hash::Hash for SymbolKey {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_ref_key().hash(state);
+    }
+}
+
+impl<'a> std::borrow::Borrow<dyn SymbolLookup + 'a> for SymbolKey {
+    fn borrow(&self) -> &(dyn SymbolLookup + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn SymbolLookup + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_ref_key() == other.as_ref_key()
+    }
+}
+
+impl Eq for dyn SymbolLookup + '_ {}
+
+impl std::hash::Hash for dyn SymbolLookup + '_ {
+    fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
+        self.as_ref_key().hash(state);
+    }
+}
+
+const CACHE_LIMIT: usize = 1024;
+
+struct LruEntry<K, V> {
+    key: K,
+    value: V,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+struct LruCache<K, V> {
+    entries: Vec<LruEntry<K, V>>,
+    index: HashMap<K, usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
+    limit: usize,
+}
+
+impl<K, V> LruCache<K, V>
+where
+    K: Eq + std::hash::Hash + Clone,
+{
+    fn new(limit: usize) -> Self {
+        Self {
+            entries: Vec::new(),
+            index: HashMap::new(),
+            head: None,
+            tail: None,
+            limit: limit.max(1),
+        }
+    }
+
+    fn get<Q>(&mut self, key: &Q) -> Option<&V>
+    where
+        K: std::borrow::Borrow<Q>,
+        Q: Eq + std::hash::Hash + ?Sized,
+    {
+        let &slot = self.index.get(key)?;
+        self.move_to_front(slot);
+        Some(&self.entries[slot].value)
+    }
+
+    fn insert(&mut self, key: K, value: V) {
+        if let Some(&slot) = self.index.get(&key) {
+            self.entries[slot].value = value;
+            self.move_to_front(slot);
+            return;
+        }
+        if self.entries.len() < self.limit {
+            let slot = self.entries.len();
+            self.entries.push(LruEntry {
+                key: key.clone(),
+                value,
+                prev: None,
+                next: None,
+            });
+            self.index.insert(key, slot);
+            self.attach_front(slot);
+            return;
+        }
+        let Some(slot) = self.tail else {
+            return;
+        };
+        self.detach(slot);
+        let evicted = std::mem::replace(&mut self.entries[slot].key, key.clone());
+        self.index.remove(&evicted);
+        self.entries[slot].value = value;
+        self.index.insert(key, slot);
+        self.attach_front(slot);
+    }
+
+    fn move_to_front(&mut self, slot: usize) {
+        if self.head == Some(slot) {
+            return;
+        }
+        self.detach(slot);
+        self.attach_front(slot);
+    }
+
+    fn detach(&mut self, slot: usize) {
+        let prev = self.entries[slot].prev.take();
+        let next = self.entries[slot].next.take();
+        match prev {
+            Some(prev_slot) => self.entries[prev_slot].next = next,
+            None => self.head = next,
+        }
+        match next {
+            Some(next_slot) => self.entries[next_slot].prev = prev,
+            None => self.tail = prev,
+        }
+    }
+
+    fn attach_front(&mut self, slot: usize) {
+        let old_head = self.head;
+        self.entries[slot].prev = None;
+        self.entries[slot].next = old_head;
+        match old_head {
+            Some(head_slot) => self.entries[head_slot].prev = Some(slot),
+            None => self.tail = Some(slot),
+        }
+        self.head = Some(slot);
+    }
+
+    #[cfg(test)]
+    fn len(&self) -> usize {
+        self.index.len()
+    }
+}
+
+fn cache() -> &'static Mutex<LruCache<SymbolKey, Option<Arc<Image>>>> {
+    static CACHE: OnceLock<Mutex<LruCache<SymbolKey, Option<Arc<Image>>>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(LruCache::new(CACHE_LIMIT)))
 }
 
 fn tenths(value: f32) -> u32 {
@@ -32,23 +195,26 @@ pub fn symbol_image(request: SymbolRequest<'_>) -> Option<Arc<Image>> {
     if request.name.is_empty() || request.box_size <= 0.0 || request.point_size <= 0.0 {
         return None;
     }
-    let key = SymbolKey {
-        name: request.name.to_owned(),
+    let key_ref = SymbolKeyRef {
+        name: request.name,
         point_tenths: tenths(request.point_size),
         box_tenths: tenths(request.box_size),
         weight: request.weight,
         rgba: request.rgba,
     };
-    if let Some(found) = cache().lock().get(&key) {
+    if let Some(found) = cache().lock().get(&key_ref as &dyn SymbolLookup) {
         return found.clone();
     }
     let rendered =
         render(&request).map(|png| Arc::new(Image::from_bytes(gpui::ImageFormat::Png, png)));
-    let mut cache = cache().lock();
-    if cache.len() >= CACHE_LIMIT {
-        cache.clear();
-    }
-    cache.insert(key, rendered.clone());
+    let key = SymbolKey {
+        name: request.name.to_owned(),
+        point_tenths: key_ref.point_tenths,
+        box_tenths: key_ref.box_tenths,
+        weight: key_ref.weight,
+        rgba: key_ref.rgba,
+    };
+    cache().lock().insert(key, rendered.clone());
     rendered
 }
 
@@ -683,5 +849,73 @@ mod tests {
             })
             .is_none()
         );
+    }
+
+    #[test]
+    fn lru_cache_evicts_only_the_least_recently_used_entry() {
+        let mut lru = LruCache::new(3);
+        lru.insert("a".to_owned(), 1u32);
+        lru.insert("b".to_owned(), 2u32);
+        lru.insert("c".to_owned(), 3u32);
+        assert_eq!(lru.len(), 3);
+        assert_eq!(lru.get("a"), Some(&1));
+        lru.insert("d".to_owned(), 4u32);
+        assert_eq!(lru.len(), 3);
+        assert_eq!(lru.get("b"), None);
+        assert_eq!(lru.get("a"), Some(&1));
+        assert_eq!(lru.get("c"), Some(&3));
+        assert_eq!(lru.get("d"), Some(&4));
+
+        lru.insert("c".to_owned(), 30u32);
+        assert_eq!(lru.len(), 3);
+        assert_eq!(lru.get("c"), Some(&30));
+        lru.insert("e".to_owned(), 5u32);
+        assert_eq!(lru.get("a"), None);
+        assert_eq!(lru.get("d"), Some(&4));
+        assert_eq!(lru.get("c"), Some(&30));
+        assert_eq!(lru.get("e"), Some(&5));
+
+        let mut single = LruCache::new(1);
+        single.insert("x".to_owned(), 10u32);
+        assert_eq!(single.get("x"), Some(&10));
+        single.insert("y".to_owned(), 20u32);
+        assert_eq!(single.len(), 1);
+        assert_eq!(single.get("x"), None);
+        assert_eq!(single.get("y"), Some(&20));
+    }
+
+    #[test]
+    fn symbol_cache_limit_is_1024_and_preserves_hot_entries_on_overflow() {
+        assert_eq!(CACHE_LIMIT, 1024);
+        let mut lru: LruCache<SymbolKey, usize> = LruCache::new(CACHE_LIMIT);
+        let make_key = |i: usize| SymbolKey {
+            name: format!("sym.{i}"),
+            point_tenths: 110,
+            box_tenths: 260,
+            weight: SymbolWeight::Semibold,
+            rgba: 0xffff_ffff,
+        };
+        for i in 0..CACHE_LIMIT {
+            lru.insert(make_key(i), i);
+        }
+        let hot_ref = SymbolKeyRef {
+            name: "sym.0",
+            point_tenths: 110,
+            box_tenths: 260,
+            weight: SymbolWeight::Semibold,
+            rgba: 0xffff_ffff,
+        };
+        assert_eq!(lru.get(&hot_ref as &dyn SymbolLookup), Some(&0));
+        lru.insert(make_key(CACHE_LIMIT), CACHE_LIMIT);
+        assert_eq!(lru.len(), CACHE_LIMIT);
+        assert_eq!(lru.get(&hot_ref as &dyn SymbolLookup), Some(&0));
+        let cold_ref = SymbolKeyRef {
+            name: "sym.1",
+            point_tenths: 110,
+            box_tenths: 260,
+            weight: SymbolWeight::Semibold,
+            rgba: 0xffff_ffff,
+        };
+        assert_eq!(lru.get(&cold_ref as &dyn SymbolLookup), None);
     }
 }

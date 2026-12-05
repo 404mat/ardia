@@ -15,6 +15,7 @@ pub const SPARKLE_INTERVAL_DEFAULTS_KEY: &str = "SUScheduledCheckInterval";
 pub const TEST_PENDING_UPDATE_ENV: &str = "ARDIA_TEST_PENDING_UPDATE";
 pub const SHOWN_DEFAULTS_KEY: &str = "ACUpdateButtonShownVersion";
 pub const FIRST_TICK_AFTER: Duration = Duration::from_secs(10);
+pub const SPARKLE_START_DELAY: Duration = Duration::from_secs(3);
 pub const BUSY_RETRY_AFTER: Duration = Duration::from_secs(60);
 pub const NOT_SET_UP_TITLE: &str = "Updates aren't set up for this build";
 pub const SWITCH_RETRY_EVERY: Duration = Duration::from_secs(1);
@@ -64,6 +65,56 @@ impl SwitchRetry {
 
     pub fn gave_up(&self) -> bool {
         self.retries >= SWITCH_RETRY_LIMIT
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct DeferredSparkleStart {
+    attempted: bool,
+    scheduled_generation: Option<u64>,
+}
+
+impl DeferredSparkleStart {
+    pub fn schedule(
+        &mut self,
+        configured: bool,
+        stopped: bool,
+        next_generation: impl FnOnce() -> u64,
+    ) -> Option<u64> {
+        if self.attempted || !configured || stopped || self.scheduled_generation.is_some() {
+            return None;
+        }
+        let generation = next_generation();
+        self.scheduled_generation = Some(generation);
+        Some(generation)
+    }
+
+    pub fn should_start_for_timer(
+        &mut self,
+        generation: u64,
+        configured: bool,
+        stopped: bool,
+    ) -> bool {
+        if stopped || self.attempted || !configured || self.scheduled_generation != Some(generation)
+        {
+            return false;
+        }
+        self.scheduled_generation = None;
+        self.attempted = true;
+        true
+    }
+
+    pub fn should_start_now(&mut self, configured: bool) -> bool {
+        if self.attempted || !configured {
+            return false;
+        }
+        self.scheduled_generation = None;
+        self.attempted = true;
+        true
+    }
+
+    pub fn attempted(&self) -> bool {
+        self.attempted
     }
 }
 
@@ -216,6 +267,7 @@ pub struct Updater {
     switch: SwitchCheck,
     retry: SwitchRetry,
     sparkle: Option<platform::Sparkle>,
+    sparkle_start: DeferredSparkleStart,
     installed_at: Option<i64>,
     just_installed: bool,
     first_tick: bool,
@@ -272,6 +324,7 @@ thread_local! {
     static PENDING: RefCell<Option<PendingUpdate>> = const { RefCell::new(None) };
     static ON_PENDING: RefCell<Option<PendingListener>> = const { RefCell::new(None) };
     static TICK_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+    static START_GENERATION: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
     static STAGED: RefCell<Option<Staged>> = const { RefCell::new(None) };
     static STAGED_ACTION: RefCell<Option<(String, StagedAction)>> = const { RefCell::new(None) };
     static DROPPED_FOR: RefCell<Option<(String, String, i64)>> = const { RefCell::new(None) };
@@ -1007,8 +1060,55 @@ pub(crate) fn start_for(coordinator: &std::sync::Arc<crate::coordinator::AppCoor
     let scratch = coordinator.config.scratch;
     let background = coordinator.config.background;
     coordinator.after_first_windows(move |_| {
-        with(scratch, background, |_| ());
+        with_deferred_start(scratch, background);
     });
+}
+
+fn next_start_generation() -> u64 {
+    START_GENERATION.with(|current| {
+        let next = current.get().wrapping_add(1);
+        current.set(next);
+        next
+    })
+}
+
+fn with_deferred_start(isolated: bool, background: bool) {
+    UPDATER.with(|cell| {
+        let mut cell = cell.borrow_mut();
+        let updater = cell.get_or_insert_with(|| Updater::new(isolated, background));
+        updater.schedule_sparkle_start();
+        updater.settle_noted();
+        CHANNEL.with(|current| current.set(updater.channel()));
+    });
+}
+
+fn start_deferred_sparkle(generation: u64) {
+    if retries_stopped() {
+        return;
+    }
+    let ran = UPDATER.with(|cell| match cell.try_borrow_mut() {
+        Ok(mut cell) => {
+            if let Some(updater) = cell.as_mut() {
+                let configured = updater.configured_by_bundle();
+                if updater.sparkle_start.should_start_for_timer(
+                    generation,
+                    configured,
+                    retries_stopped(),
+                ) {
+                    updater.start_sparkle();
+                    updater.settle_noted();
+                    CHANNEL.with(|current| current.set(updater.channel()));
+                }
+            }
+            true
+        }
+        Err(_) => false,
+    });
+    if !ran && !retries_stopped() {
+        platform::later(SWITCH_RETRY_EVERY, move || {
+            start_deferred_sparkle(generation);
+        });
+    }
 }
 
 pub fn pending_update() -> Option<PendingUpdate> {
@@ -1094,6 +1194,7 @@ pub fn with<T>(isolated: bool, background: bool, run: impl FnOnce(&mut Updater) 
     UPDATER.with(|cell| {
         let mut cell = cell.borrow_mut();
         let updater = cell.get_or_insert_with(|| Updater::new(isolated, background));
+        updater.ensure_sparkle_started();
         updater.settle_noted();
         CHANNEL.with(|current| current.set(updater.channel()));
         let result = run(updater);
@@ -1147,6 +1248,7 @@ impl Updater {
             switch: SwitchCheck::default(),
             retry: SwitchRetry::default(),
             sparkle: None,
+            sparkle_start: DeferredSparkleStart::default(),
             installed_at: None,
             just_installed: false,
             first_tick: true,
@@ -1175,27 +1277,43 @@ impl Updater {
                 downloaded: true,
             }));
         }
-        if updater.configured_by_bundle() {
-            updater.sparkle = platform::Sparkle::start();
-            if let Some(feed) = updater
-                .sparkle
-                .as_ref()
-                .and_then(platform::Sparkle::feed_url)
-            {
-                FEED.with(|slot| *slot.borrow_mut() = Some(feed));
-            }
-            if updater.sparkle.is_some() {
-                arm_tick(FIRST_TICK_AFTER);
-            }
-            match &updater.sparkle {
-                Some(_) => log::info!(
-                    "[updater] Sparkle started on the {} channel",
-                    channel_name(updater.channel())
-                ),
-                None => log::warn!("[updater] Sparkle didn't start"),
-            }
-        }
         updater
+    }
+
+    fn start_sparkle(&mut self) {
+        self.sparkle = platform::Sparkle::start();
+        if let Some(feed) = self.sparkle.as_ref().and_then(platform::Sparkle::feed_url) {
+            FEED.with(|slot| *slot.borrow_mut() = Some(feed));
+        }
+        if self.sparkle.is_some() {
+            arm_tick(FIRST_TICK_AFTER);
+        }
+        match &self.sparkle {
+            Some(_) => log::info!(
+                "[updater] Sparkle started on the {} channel",
+                channel_name(self.channel())
+            ),
+            None => log::warn!("[updater] Sparkle didn't start"),
+        }
+    }
+
+    fn ensure_sparkle_started(&mut self) {
+        let configured = self.configured_by_bundle();
+        if self.sparkle_start.should_start_now(configured) {
+            self.start_sparkle();
+        }
+    }
+
+    fn schedule_sparkle_start(&mut self) {
+        let configured = self.configured_by_bundle();
+        if let Some(generation) =
+            self.sparkle_start
+                .schedule(configured, retries_stopped(), next_start_generation)
+        {
+            platform::later(SPARKLE_START_DELAY, move || {
+                start_deferred_sparkle(generation);
+            });
+        }
     }
 
     fn remember_install(now: i64) -> (i64, bool) {
@@ -2765,5 +2883,59 @@ mod tests {
         recheck_skip_probe_for_test();
         assert!(!rejected_update_outstanding());
         reset();
+    }
+
+    #[test]
+    fn deferred_sparkle_start_waits_for_timer_and_runs_once() {
+        let mut deferred = DeferredSparkleStart::default();
+        let mut next = 0u64;
+        let mut mint = || {
+            next += 1;
+            next
+        };
+        assert_eq!(deferred.schedule(false, false, &mut mint), None);
+        assert_eq!(deferred.schedule(true, true, &mut mint), None);
+        let generation = deferred
+            .schedule(true, false, &mut mint)
+            .expect("configured launch schedules deferred Sparkle start");
+        assert_eq!(
+            deferred.schedule(true, false, &mut mint),
+            None,
+            "a second launch-tail call doesn't stack another timer"
+        );
+        assert!(!deferred.attempted());
+        assert!(!deferred.should_start_for_timer(generation + 1, true, false));
+        assert!(!deferred.should_start_for_timer(generation, true, true));
+        assert!(!deferred.attempted());
+        assert!(deferred.should_start_for_timer(generation, true, false));
+        assert!(deferred.attempted());
+        assert!(!deferred.should_start_for_timer(generation, true, false));
+        assert!(!deferred.should_start_now(true));
+        assert_eq!(deferred.schedule(true, false, &mut mint), None);
+    }
+
+    #[test]
+    fn explicit_updater_action_starts_sparkle_immediately_and_cancels_deferred_timer() {
+        let mut deferred = DeferredSparkleStart::default();
+        let generation = deferred
+            .schedule(true, false, || 7)
+            .expect("launch schedules timer");
+        assert!(
+            deferred.should_start_now(true),
+            "explicit user action starts Sparkle immediately"
+        );
+        assert!(deferred.attempted());
+        assert!(
+            !deferred.should_start_for_timer(generation, true, false),
+            "the earlier deferred timer becomes a no-op"
+        );
+        assert!(!deferred.should_start_now(true));
+    }
+
+    #[test]
+    fn updater_new_defers_sparkle_start_until_triggered() {
+        let updater = Updater::new(true, true);
+        assert!(!updater.sparkle_start.attempted());
+        assert!(updater.sparkle.is_none());
     }
 }

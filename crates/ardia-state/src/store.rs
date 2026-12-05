@@ -178,23 +178,93 @@ impl Drop for Subscription {
     }
 }
 
+fn load_bookmarks_arc(
+    dir: &DataDir,
+    now: Millis,
+) -> indexmap::IndexMap<String, Arc<crate::bookmarks::BookmarkTree>> {
+    documents::load_bookmarks(dir, now)
+        .into_iter()
+        .map(|(k, t)| (k, Arc::new(t)))
+        .collect()
+}
+
 pub fn load_state(
     dir: &DataDir,
     options: LoadOptions,
     now: Millis,
 ) -> (BrowserState, LoadReport, SessionFiles) {
-    let loaded = session::load(dir, options, now, |data| BrowserState::hydrate(data, now));
+    let (loaded, (downloads, refused), air_traffic, typed_redirects, bookmarks) =
+        std::thread::scope(|scope| {
+            let downloads = dir
+                .exists(documents::DOWNLOADS)
+                .then(|| {
+                    std::thread::Builder::new()
+                        .name("ardia-load-downloads".into())
+                        .spawn_scoped(scope, || documents::load_downloads(dir))
+                        .ok()
+                })
+                .flatten();
+            let bookmarks = dir
+                .exists(documents::BOOKMARKS_CACHE)
+                .then(|| {
+                    std::thread::Builder::new()
+                        .name("ardia-load-bookmarks".into())
+                        .spawn_scoped(scope, || load_bookmarks_arc(dir, now))
+                        .ok()
+                })
+                .flatten();
+            let air_traffic = dir
+                .exists(crate::air_traffic::DOCUMENT)
+                .then(|| {
+                    std::thread::Builder::new()
+                        .name("ardia-load-air-traffic".into())
+                        .spawn_scoped(scope, || documents::load_air_traffic(dir))
+                        .ok()
+                })
+                .flatten();
+            let typed_redirects = dir
+                .exists(crate::omnibox::typed_redirects::DOCUMENT)
+                .then(|| {
+                    std::thread::Builder::new()
+                        .name("ardia-load-redirects".into())
+                        .spawn_scoped(scope, || documents::load_typed_redirects(dir))
+                        .ok()
+                })
+                .flatten();
+
+            let loaded = session::load(dir, options, now, |data| BrowserState::hydrate(data, now));
+
+            let downloads = match downloads {
+                Some(handle) => handle
+                    .join()
+                    .unwrap_or_else(|_| documents::load_downloads(dir)),
+                None => documents::load_downloads(dir),
+            };
+            let air_traffic = match air_traffic {
+                Some(handle) => handle
+                    .join()
+                    .unwrap_or_else(|_| documents::load_air_traffic(dir)),
+                None => documents::load_air_traffic(dir),
+            };
+            let typed_redirects = match typed_redirects {
+                Some(handle) => handle
+                    .join()
+                    .unwrap_or_else(|_| documents::load_typed_redirects(dir)),
+                None => documents::load_typed_redirects(dir),
+            };
+            let bookmarks = match bookmarks {
+                Some(handle) => handle
+                    .join()
+                    .unwrap_or_else(|_| load_bookmarks_arc(dir, now)),
+                None => load_bookmarks_arc(dir, now),
+            };
+            (loaded, downloads, air_traffic, typed_redirects, bookmarks)
+        });
     let mut state = loaded.value;
-    let (downloads, refused) = documents::load_downloads(dir);
     state.downloads = Arc::new(downloads);
-    state.air_traffic = Arc::new(documents::load_air_traffic(dir));
-    state.typed_redirects = Arc::new(documents::load_typed_redirects(dir));
-    state.bookmarks = Arc::new(
-        documents::load_bookmarks(dir, now)
-            .into_iter()
-            .map(|(k, t)| (k, Arc::new(t)))
-            .collect(),
-    );
+    state.air_traffic = Arc::new(air_traffic);
+    state.typed_redirects = Arc::new(typed_redirects);
+    state.bookmarks = Arc::new(bookmarks);
     let mut files = loaded.files;
     files.downloads_aside = refused;
     (state, loaded.report, files)
@@ -1258,5 +1328,132 @@ mod fence_tests {
             before,
             "session.json is never overwritten when the pin backup fails even though session.json is writable"
         );
+    }
+
+    #[test]
+    fn parallel_load_state_loads_all_documents_and_preserves_download_refusals() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        let now = 1_795_000_000_000;
+        let ids = IdGen::with_launch("pl");
+        let state = BrowserState::from_session(
+            crate::persistence::session::SessionData::fresh(LoadOptions::default()),
+            now,
+        );
+        let (state, _) = state
+            .reduce(
+                Action::OpenWindow {
+                    kind: WindowKind::Main,
+                    profile: None,
+                    url: Some("https://parallel.example/".into()),
+                    frame: None,
+                },
+                now,
+                &ids,
+            )
+            .unwrap();
+        let mut files = SessionFiles::new(data.clone(), SESSION.to_owned());
+        files.write_session(&state.session_json(), now).unwrap();
+
+        let downloads_doc = serde_json::json!({
+            "version": documents::DOWNLOADS_VERSION,
+            "downloads": [
+                {
+                    "id": "dl-ok",
+                    "url": "https://example.com/a.zip",
+                    "filename": "a.zip",
+                    "path": "/tmp/a.zip",
+                    "state": "finished",
+                    "received": 1024,
+                    "total": 1024
+                },
+                {
+                    "not_a_download": true
+                }
+            ]
+        });
+        data.write_atomic(
+            documents::DOWNLOADS,
+            &serde_json::to_vec(&downloads_doc).unwrap(),
+        )
+        .unwrap();
+
+        let air_traffic = crate::air_traffic::AirTrafficConfig {
+            rules: vec![crate::air_traffic::Rule {
+                id: crate::ids::RuleId::new("r1"),
+                enabled: true,
+                from: None,
+                when: crate::air_traffic::LinkCondition::Site("work.example".into()),
+                target: crate::air_traffic::Target {
+                    profile_id: None,
+                    open: crate::air_traffic::OpenAs::Tab,
+                    group_key: None,
+                },
+            }],
+            fallback: None,
+            fallback_chosen: false,
+        };
+        documents::save_air_traffic(&data, &air_traffic).unwrap();
+
+        let mut redirects = crate::omnibox::typed_redirects::TypedRedirects::default();
+        assert!(redirects.upsert(
+            "Default",
+            crate::omnibox::typed_redirects::RedirectVisit {
+                url: "https://go.example/",
+                target_url: "https://docs.ardia.dev/",
+                title: "Ardia Docs",
+                favicon: None,
+                at: now,
+                counts_visit: true,
+            },
+        ));
+        documents::save_typed_redirects(&data, &redirects).unwrap();
+
+        let tree = crate::bookmarks::BookmarkTree::from_nodes(
+            "Default",
+            vec![crate::bookmarks::BookmarkNode::Url {
+                id: crate::ids::BookmarkId::new("bm-1"),
+                parent_id: crate::ids::BookmarkId::new(crate::bookmarks::BAR_ROOT),
+                title: "Ardia".into(),
+                url: "https://ardia.dev/".into(),
+                favicon: None,
+                added_at: now,
+                sync_key: None,
+            }],
+            now,
+        );
+        let key = "Default".to_owned();
+        documents::save_bookmarks(&data, [(&key, &tree)]).unwrap();
+
+        let (loaded, report, loaded_files) = load_state(&data, LoadOptions::default(), now);
+        assert_eq!(
+            report.source,
+            crate::persistence::session::SessionSource::Primary
+        );
+        assert_eq!(loaded.windows.len(), state.windows.len());
+        assert_eq!(loaded.tabs.len(), state.tabs.len());
+        assert_eq!(loaded.downloads.items().len(), 1);
+        assert!(loaded_files.downloads_aside);
+        assert_eq!(*loaded.air_traffic, air_traffic);
+        assert_eq!(*loaded.typed_redirects, redirects);
+        assert_eq!(loaded.bookmarks.len(), 1);
+        assert!(loaded.bookmarks.contains_key("Default"));
+    }
+
+    #[test]
+    fn parallel_load_state_handles_empty_directory_cleanly() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        let (loaded, report, loaded_files) =
+            load_state(&data, LoadOptions::default(), 1_795_000_000_000);
+        assert_eq!(
+            report.source,
+            crate::persistence::session::SessionSource::Fresh
+        );
+        assert!(loaded.downloads.items().is_empty());
+        assert!(!loaded_files.downloads_aside);
+        assert!(loaded.air_traffic.rules.is_empty());
+        assert!(loaded.typed_redirects.is_empty());
+        assert!(loaded.bookmarks.is_empty());
     }
 }

@@ -209,9 +209,7 @@ pub fn start(data_dir: &Path, io_dir: &Path, scratch: bool, has_saved_session: b
         ardia_profile::notify_consent_change();
     });
     warm_off_main();
-    let mut launch_props = launch_props(recorded_engine_match().as_deref());
-    #[cfg(unix)]
-    launch_props.extend(crate::native_messaging::launch_props());
+    let launch_props = launch_props(recorded_engine_match().as_deref());
     ardia_telemetry::start_probing_launch(
         Config {
             data_dir: data_dir.to_path_buf(),
@@ -222,7 +220,14 @@ pub fn start(data_dir: &Path, io_dir: &Path, scratch: bool, has_saved_session: b
             launch_props,
             io_dir: Some(io_dir.to_path_buf()),
         },
-        Box::new(crate::telemetry_events::hardware_props_after_first_window),
+        Box::new(|| {
+            let mut props = crate::telemetry_events::hardware_props_after_first_window();
+            #[cfg(unix)]
+            props.extend(crate::native_messaging::launch_props_after_sync(
+                std::time::Duration::from_secs(5),
+            ));
+            props
+        }),
     );
     crate::webkit::telemetry::set_allowed(crate::counted::current_period().is_some());
     share_native_consent();

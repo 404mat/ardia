@@ -599,13 +599,98 @@ fn probe(dir: &Path, hosts: &BTreeMap<String, Vec<u8>>, unusable: usize) -> Prob
     probe
 }
 
-static LAUNCH_PROBE: Mutex<Option<Probe>> = Mutex::new(None);
+struct LaunchSyncState {
+    probe: Option<Probe>,
+    in_flight: usize,
+}
+
+static LAUNCH_SYNC: (Mutex<LaunchSyncState>, parking_lot::Condvar) = (
+    Mutex::new(LaunchSyncState {
+        probe: None,
+        in_flight: 0,
+    }),
+    parking_lot::Condvar::new(),
+);
+
+struct LaunchSyncGuard {
+    probe: Option<Probe>,
+}
+
+impl Drop for LaunchSyncGuard {
+    fn drop(&mut self) {
+        let (lock, done) = &LAUNCH_SYNC;
+        let mut state = lock.lock();
+        if let Some(probe) = self.probe.take() {
+            state.probe = Some(probe);
+        }
+        state.in_flight = state.in_flight.saturating_sub(1);
+        if state.in_flight == 0 {
+            done.notify_all();
+        }
+    }
+}
+
+#[cfg(any(target_os = "macos", target_os = "linux", test))]
+fn start_launch_sync<F>(run: F)
+where
+    F: FnOnce() -> Option<Probe> + Send + 'static,
+{
+    {
+        let (lock, _) = &LAUNCH_SYNC;
+        let mut state = lock.lock();
+        state.probe = None;
+        state.in_flight += 1;
+    }
+    let job = std::sync::Arc::new(Mutex::new(Some(run)));
+    let worker_job = std::sync::Arc::clone(&job);
+    let spawned = crate::counted::thread_under(
+        "ardia-native-messaging-launch",
+        crate::counted::token(),
+        move || {
+            let mut guard = LaunchSyncGuard { probe: None };
+            if let Some(run) = worker_job.lock().take() {
+                guard.probe = run();
+            }
+        },
+    );
+    if spawned.is_err() {
+        let mut guard = LaunchSyncGuard { probe: None };
+        if let Some(run) = job.lock().take() {
+            guard.probe = run();
+        }
+    }
+}
 
 pub fn launch_props() -> Map<String, Value> {
-    LAUNCH_PROBE
+    LAUNCH_SYNC
+        .0
         .lock()
+        .probe
         .map(|probe| probe.props())
         .unwrap_or_default()
+}
+
+pub fn launch_props_after_sync(wait: Duration) -> Map<String, Value> {
+    let deadline = std::time::Instant::now() + wait;
+    let (lock, done) = &LAUNCH_SYNC;
+    let mut state = lock.lock();
+    while state.in_flight > 0 {
+        if done.wait_until(&mut state, deadline).timed_out() {
+            break;
+        }
+    }
+    state.probe.map(|probe| probe.props()).unwrap_or_default()
+}
+
+pub fn wait_for_launch_sync_by(deadline: std::time::Instant) -> bool {
+    let (lock, done) = &LAUNCH_SYNC;
+    let mut state = lock.lock();
+    while state.in_flight > 0 {
+        if done.wait_until(&mut state, deadline).timed_out() {
+            break;
+        }
+    }
+    state.in_flight == 0
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -717,7 +802,6 @@ pub fn sync_at_launch(user_data_dir: &Path) -> Option<LinuxHostWatch> {
         .map(|browser| root.join(browser).join(HOSTS_DIR))
         .collect();
     let active = std::sync::Arc::new(Mutex::new(true));
-    let initial = active.lock();
     let watcher = crate::folder_watch::FolderWatcher::new(Box::new({
         let running = active.clone();
         let config_root = root.clone();
@@ -732,8 +816,15 @@ pub fn sync_at_launch(user_data_dir: &Path) -> Option<LinuxHostWatch> {
         }
     }));
     watcher.watch_paths(paths);
-    *LAUNCH_PROBE.lock() = Some(sync_linux_hosts(user_data_dir, Some(&root)));
-    drop(initial);
+    let running = active.clone();
+    let data_dir = user_data_dir.to_path_buf();
+    start_launch_sync(move || {
+        let running = running.lock();
+        if !*running {
+            return None;
+        }
+        Some(sync_linux_hosts(&data_dir, Some(&root)))
+    });
     Some(LinuxHostWatch { watcher, active })
 }
 
@@ -746,18 +837,15 @@ static WATCHED: Mutex<Option<PathBuf>> = Mutex::new(None);
 
 #[cfg(target_os = "macos")]
 pub fn sync_at_launch(user_data_dir: &Path) {
-    let probe = {
-        let _one_at_a_time = SYNCING.lock();
-        sync_hosts(user_data_dir, &Places::default())
-    };
-    *LAUNCH_PROBE.lock() = Some(probe);
-    let first = WATCHED
-        .lock()
-        .replace(user_data_dir.to_path_buf())
-        .is_none();
+    let dir = user_data_dir.to_path_buf();
+    let first = WATCHED.lock().replace(dir.clone()).is_none();
     if first {
         platform::observe_activation(resync_after_activation);
     }
+    start_launch_sync(move || {
+        let _one_at_a_time = SYNCING.lock();
+        Some(sync_hosts(&dir, &Places::default()))
+    });
 }
 
 #[cfg(target_os = "macos")]
