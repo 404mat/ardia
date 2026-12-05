@@ -1012,16 +1012,6 @@ pub struct DataFolder {
     dir: at::Dir,
     real: PathBuf,
     identity: (u64, u64),
-}
-
-#[cfg(not(unix))]
-pub struct DataFolder;
-
-#[cfg(unix)]
-pub struct DataFolder {
-    dir: at::Dir,
-    real: PathBuf,
-    identity: (u64, u64),
     engine: Option<(at::Dir, PathBuf)>,
 }
 
