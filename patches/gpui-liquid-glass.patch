@@ -68400,10 +68400,10 @@ index 0b2dde5296d851710eaeb8b9b457606b74b50fb1..3cd522fda458669b821cea087cf6fb7d
  /// It starts windowed in the process's own environment, or headless if that names no allowed
 diff --git a/third_party/gpui/gpui_platform/tests/attached_linux.rs b/third_party/gpui/gpui_platform/tests/attached_linux.rs
 new file mode 100644
-index 0000000000000000000000000000000000000000..1a1596208412b40531f69f040cf3666ca7a4be6e
+index 0000000000000000000000000000000000000000..9e002dbbe4db15f397a150931e78cb6a302ba097
 --- /dev/null
 +++ b/third_party/gpui/gpui_platform/tests/attached_linux.rs
-@@ -0,0 +1,1034 @@
+@@ -0,0 +1,1020 @@
 +#[cfg(not(target_os = "linux"))]
 +fn main() {}
 +
@@ -69389,30 +69389,16 @@ index 0000000000000000000000000000000000000000..1a1596208412b40531f69f040cf3666c
 +        engine
 +            .configure_window(frame, &xproto::ConfigureWindowAux::new().x(420).y(260))
 +            .unwrap();
-+        engine
-+            .send_event(
-+                false,
-+                xid,
-+                xproto::EventMask::STRUCTURE_NOTIFY,
-+                xproto::ConfigureNotifyEvent {
-+                    response_type: xproto::CONFIGURE_NOTIFY_EVENT,
-+                    sequence: 0,
-+                    event: xid,
-+                    window: xid,
-+                    above_sibling: x11rb::NONE,
-+                    x: 426,
-+                    y: 288,
-+                    width: 680,
-+                    height: 480,
-+                    border_width: 0,
-+                    override_redirect: false,
-+                },
-+            )
-+            .unwrap();
-+        engine.sync().unwrap();
++        let regrown = [6, 28, 700, 500];
++        place(engine, xid, regrown);
 +        host.pump_until(
-+            || device_bounds(window.as_ref())[..2] == [426, 288],
-+            "the frame's move to reach the window",
++            || device_bounds(window.as_ref())[2..] == regrown[2..],
++            "the regrown size to reach the window",
++        );
++        assert_eq!(
++            device_bounds(window.as_ref()),
++            [426, 288, 700, 500],
++            "a framed window resized after its frame moved reports the frame's new place"
 +        );
 +        drop(window);
 +        engine.destroy_window(frame).unwrap();

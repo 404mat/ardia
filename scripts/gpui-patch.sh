@@ -41,20 +41,24 @@ apply_into() {
   git -C "$dir" apply --whitespace=nowarn "$patch"
 }
 
+scratch_git() {
+  GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null GIT_ATTR_NOSYSTEM=1 \
+    git -C "$scratch" -c core.attributesFile=/dev/null "$@"
+}
+
 write_patch() {
-  local -x GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
   scratch=$(mktemp -d)
   bootstrap_into "$scratch"
-  git init -q "$scratch"
-  git -C "$scratch" add -A
-  git -C "$scratch" -c user.name=gpui-patch -c user.email=gpui-patch@localhost commit -q -m base
+  scratch_git init -q
+  scratch_git add -A
+  scratch_git -c user.name=gpui-patch -c user.email=gpui-patch@localhost commit -q -m base
   rm -rf "$scratch/third_party/gpui"
   mkdir -p "$scratch/third_party/gpui"
   tar -C "$root/third_party/gpui" "${excludes[@]}" -cf - . | tar -C "$scratch/third_party/gpui" -xf -
-  git -C "$scratch" add -A
+  scratch_git add -A
   {
     sed '/^diff --git /,$d' "$patch"
-    git -C "$scratch" diff --cached --binary --full-index -M
+    scratch_git diff --cached --binary --full-index -M --no-ext-diff
   } > "$patch.new"
   mv "$patch.new" "$patch"
   echo "gpui-patch: wrote $patch"

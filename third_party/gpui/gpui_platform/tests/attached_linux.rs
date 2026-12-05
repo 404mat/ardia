@@ -983,30 +983,16 @@ mod linux_host {
         engine
             .configure_window(frame, &xproto::ConfigureWindowAux::new().x(420).y(260))
             .unwrap();
-        engine
-            .send_event(
-                false,
-                xid,
-                xproto::EventMask::STRUCTURE_NOTIFY,
-                xproto::ConfigureNotifyEvent {
-                    response_type: xproto::CONFIGURE_NOTIFY_EVENT,
-                    sequence: 0,
-                    event: xid,
-                    window: xid,
-                    above_sibling: x11rb::NONE,
-                    x: 426,
-                    y: 288,
-                    width: 680,
-                    height: 480,
-                    border_width: 0,
-                    override_redirect: false,
-                },
-            )
-            .unwrap();
-        engine.sync().unwrap();
+        let regrown = [6, 28, 700, 500];
+        place(engine, xid, regrown);
         host.pump_until(
-            || device_bounds(window.as_ref())[..2] == [426, 288],
-            "the frame's move to reach the window",
+            || device_bounds(window.as_ref())[2..] == regrown[2..],
+            "the regrown size to reach the window",
+        );
+        assert_eq!(
+            device_bounds(window.as_ref()),
+            [426, 288, 700, 500],
+            "a framed window resized after its frame moved reports the frame's new place"
         );
         drop(window);
         engine.destroy_window(frame).unwrap();
