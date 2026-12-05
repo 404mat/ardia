@@ -10,7 +10,8 @@ const repository = join(dirname(fileURLToPath(import.meta.url)), "../../..");
 const swift = readFileSync(join(repository, "packages/phone/ios/ArdiaKit/Sources/ArdiaBrowser/Web/PageMediaScript.swift"), "utf8");
 const swiftConstant = (name) => swift.match(new RegExp(`static let ${name} = "([^"]+)"`))[1];
 const iphoneTransport = swift.split('static let transport = #"""\n')[1].split('\n  """#')[0].replaceAll("\\#(commandName)", swiftConstant("commandName")).replaceAll("\\#(handlerName)", swiftConstant("handlerName"));
-const core = readFileSync(join(repository, "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/PageMedia/ardia-page-media.js"), "utf8");
+const rawCore = readFileSync(join(repository, "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/PageMedia/ardia-page-media.js"), "utf8");
+const core = rawCore.replace("__ARDIA_MEDIA_CONTROLS__", readFileSync(join(repository, "packages/phone/ios/ArdiaKit/Sources/ArdiaShared/Scripts/PageMedia/ardia-page-media-controls.js"), "utf8"));
 const iphonePausedHoldMs = String(Number(swift.match(/public static let pausedHold: TimeInterval = ([0-9.]+)/)[1]) * 1000);
 const body = core.replace("__ARDIA_MEDIA_TRANSPORT__", iphoneTransport).replaceAll("__ARDIA_MEDIA_PAUSED_HOLD_MS__", iphonePausedHoldMs);
 const scriptFor = (keepsPlaying) => body.replaceAll("__ARDIA_MEDIA_KEEPS_PLAYING__", String(keepsPlaying));
@@ -31,7 +32,7 @@ const firstReportHead = androidPrefix + JSON.parse(`"${androidSource("PageMediaM
 v8.setFlagsFromString("--expose-gc");
 const collect = vm.runInNewContext("gc");
 
-function page({ keepsPlaying = true, android = false } = {}) {
+function page({ keepsPlaying = true, android = false, sound = false } = {}) {
   const mutationObservers = [];
   class MutationObserver {
     constructor(callback) {
@@ -39,6 +40,7 @@ function page({ keepsPlaying = true, android = false } = {}) {
       mutationObservers.push(this);
     }
     observe() {}
+    disconnect() {}
   }
   let hidden = true;
   const timers = [];
@@ -152,11 +154,17 @@ function page({ keepsPlaying = true, android = false } = {}) {
       this.dispatchEvent(new Event("webkitpresentationmodechanged"));
     }
     play() {
+      if (this.silentRepeat && !this.stopped) return Promise.resolve();
       if (this.refuses) return Promise.reject(new Error("NotAllowedError"));
       if (this.hangs) return new Promise(() => {});
+      if (this.defer) return new Promise((resolve, reject) => {
+        this.accept = () => { this.stopped = false; this.dispatchEvent(new Event("play")); this.dispatchEvent(new Event("playing")); resolve(); };
+        this.reject = reject;
+      });
       this.stopped = false;
-      this.dispatchEvent(new Event("play"));
-      this.dispatchEvent(new Event("playing"));
+      const startEvents = () => { this.dispatchEvent(new Event("play")); this.dispatchEvent(new Event("playing")); };
+      if (this.holdStartEvents) this.startEvents = startEvents;
+      else startEvents();
       return Promise.resolve();
     }
     pause() {
@@ -186,13 +194,21 @@ function page({ keepsPlaying = true, android = false } = {}) {
   }, addEventListener: (name, listener) => { if (name === "message") bridgeListeners.push(listener); } };
   const deliver = (order) => bridgeListeners.forEach((listener) => listener({ data: androidPrefix + JSON.stringify(order) }));
   const deliverRaw = (data) => bridgeListeners.forEach((listener) => listener({ data }));
-  const context = vm.createContext({ ...(android ? { ardiaPage } : {}), window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession }, MutationObserver, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => { timerIds += 1; timers.push({ id: timerIds, run, at: clock + delay }); return timerIds; }, requestAnimationFrame: (run) => { timerIds += 1; timers.push({ id: timerIds, run: () => run(clock), at: clock + 16 }); return timerIds; }, clearTimeout: (id) => { const at = timers.findIndex((one) => one.id === id); if (at >= 0) timers.splice(at, 1); }, Date: class extends Date {
+  const intervals = new Set();
+  const context = vm.createContext({ EventTarget: Target, addEventListener: window.addEventListener.bind(window), ...(android ? { ardiaPage } : {}), window, document, Document, HTMLMediaElement: Media, HTMLVideoElement: Video, MediaSession, navigator: { mediaSession }, MutationObserver, performance: { now: () => clock }, console, Event, URL, queueMicrotask, Math, JSON, Map, Set, WeakMap, WeakSet, Object, Array, Number, String, isFinite, setTimeout: (run, delay = 0) => { timerIds += 1; timers.push({ id: timerIds, run, at: clock + delay }); return timerIds; }, requestAnimationFrame: (run) => { timerIds += 1; timers.push({ id: timerIds, run: () => run(clock), at: clock + 16 }); return timerIds; }, setInterval: (run, delay) => { timerIds += 1; const id = timerIds; intervals.add(id); const repeat = () => { if (!intervals.has(id)) return; run(); if (intervals.has(id)) timers.push({ id, run: repeat, at: clock + delay }); }; timers.push({ id, run: repeat, at: clock + delay }); return id; }, clearInterval: (id) => { intervals.delete(id); }, clearTimeout: (id) => { const at = timers.findIndex((one) => one.id === id); if (at >= 0) timers.splice(at, 1); }, Date: class extends Date {
     static now() {
       return clock;
     }
   } });
-  vm.runInContext(android ? androidBody : scriptFor(keepsPlaying), context);
   let timerIds = 0;
+  vm.runInContext(android ? androidBody : scriptFor(keepsPlaying), context);
+  if (sound) {
+    const source = soundSource.split('val script: String = """\n')[1].split('\n""".trim()')[0]
+      .replaceAll("$PREFIX", "sound:").replaceAll("$QUIET", "0").replaceAll("$SOUNDING", "1").replaceAll("$PAUSE", "pause")
+      .replaceAll("$RECHECK_MILLIS", "5000").replaceAll("${PageMediaDocument.REFRESH}", androidDocumentPrefix + "refresh");
+    assert.doesNotMatch(source, /\$/);
+    vm.runInContext(source, context);
+  }
   const flush = (ms = 0) => {
     const end = clock + ms;
     for (let guard = 0; guard < 10_000; guard += 1) {
@@ -224,7 +240,7 @@ function page({ keepsPlaying = true, android = false } = {}) {
   const leave = () => {
     window.dispatchEvent(new Event("pagehide"));
   };
-  return { Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, tap: (name = "pointerdown", isTrusted = true) => window.dispatchEvent(new Event(name, { isTrusted })), remove: (element, removedNode = element) => { element.isConnected = false; mutationObservers.forEach((one) => one.callback([{ removedNodes: [removedNode] }])); }, observers: () => mutationObservers.length, pendingTimers: () => timers.length };
+  return { restore: () => window.dispatchEvent(new Event("pageshow", { persisted: true })), Media, Video, Event, flush, sent, posted, deliver, deliverRaw, command, now: () => clock, wait, mediaSession, show, hide, leave, tap: (name = "pointerdown", isTrusted = true, target) => window.dispatchEvent(new Event(name, { isTrusted, target })), remove: (element, removedNode = element) => { element.isConnected = false; mutationObservers.forEach((one) => one.callback([{ removedNodes: [removedNode] }])); }, observers: () => mutationObservers.length, pendingTimers: () => timers.length };
 }
 
 async function retained(refs) {
@@ -646,6 +662,34 @@ test("a pause WebKit makes when Ardia enters the background long after it went i
   await Promise.resolve();
   one.flush();
   assert.equal(one.video.paused, false);
+});
+
+test("on iPhone leave recovery keeps its start count and an independent restart waits for native start events", async () => {
+  for (const holdStartEvents of [false, true]) {
+    const one = keptPlaying();
+    const report = () => one.sent.filter((body) => body.type === "media").at(-1);
+    const first = report().plays;
+    one.command("leave", 0);
+    one.video.pause();
+    await new Promise(setImmediate);
+    one.flush();
+    assert.equal(report().state, "playing");
+    assert.equal(report().plays, first);
+    one.command("returned");
+    one.video.pause();
+    one.flush();
+    assert.equal(report().state, "paused");
+    one.video.holdStartEvents = holdStartEvents;
+    await one.video.play();
+    one.flush();
+    if (holdStartEvents) {
+      assert.equal(report().state, "paused");
+      one.video.startEvents();
+      one.flush();
+    }
+    assert.equal(report().state, "playing");
+    assert.equal(report().plays, first + 1);
+  }
 });
 
 test("a pause the page or the Lock Screen's Media Session asked for is not undone when Ardia enters the background", async () => {
@@ -1669,3 +1713,539 @@ test("on iPhone the controls' Pause of an already paused video claims nothing, a
   assert.equal(one.music.paused, false);
 });
 
+
+
+const systemPlayback = () => {
+  const one = page({ android: true, sound: true });
+  const token = one.sent.find((body) => body.type === "hello").token;
+  one.deliver({ token, name: "keepPlaying", seconds: 1 });
+  const media = new one.Media();
+  media.play();
+  one.flush();
+  const report = () => one.sent.filter((body) => body.type === "media").at(-1);
+  const order = (name, request, overrides = {}) => one.deliver({ token, name, request, stamp: report().playback, deadline: one.now() + 3000, ...overrides });
+  const pause = (request = 1) => { order("systemPause", request); one.deliverRaw("sound:pause"); one.flush(); };
+  return { ...one, token, media, report, order, pause };
+};
+
+test("both Android scripts offer Play only for the controls' observed Pause, before the broad sound pause", async () => {
+  const one = systemPlayback();
+  one.pause();
+  assert.equal(one.media.paused, true);
+  assert.equal(one.report().systemPause, 1);
+  assert.ok(one.posted.includes("sound:0"));
+  one.order("systemPlay", 2);
+  await new Promise(setImmediate);
+  one.flush();
+  assert.equal(one.media.paused, false);
+  assert.equal(one.report().systemPause, undefined);
+  assert.equal(one.sent.find((body) => body.type === "controlAnswer" && body.request === 2).accepted, true);
+});
+
+test("a page Pause, Stop-shaped pause, ended playback and a duplicate system Pause never mint an offer", () => {
+  for (const reason of ["page", "stop", "ended", "duplicate"]) {
+    const one = systemPlayback();
+    if (reason === "page") one.media.pause();
+    if (reason === "stop") one.order("pause", 9);
+    if (reason === "ended") { one.media.finished = true; one.media.stopped = true; one.media.dispatchEvent(new one.Event("ended")); }
+    if (reason === "duplicate") one.pause();
+    one.order("systemPause", 2);
+    one.flush();
+    assert.equal(one.sent.filter((body) => body.type === "controlAnswer" && body.request === 2).at(-1).accepted, false, reason);
+    assert.equal(one.report().systemPause, undefined, reason);
+  }
+});
+
+test("queued quiet and metadata reports never create or restore a system Play offer", () => {
+  const one = systemPlayback();
+  one.media.pause();
+  one.flush();
+  one.order("report", 10);
+  assert.equal(one.report().systemPause, undefined);
+  one.media.play();
+  one.flush();
+  one.pause();
+  one.order("report", 11);
+  assert.equal(one.report().systemPause, 1);
+  one.media.dispatchEvent(new one.Event("seeked"));
+  one.flush();
+  one.order("report", 12);
+  assert.equal(one.report().systemPause, undefined);
+});
+
+test("refused independent Play invalidates the exact system Pause even without a play event", async () => {
+  const one = systemPlayback();
+  one.pause();
+  one.media.refuses = true;
+  await one.media.play().catch(() => {});
+  one.flush();
+  assert.equal(one.report().systemPause, undefined);
+  one.order("systemPlay", 2);
+  assert.equal(one.sent.find((body) => body.type === "controlAnswer" && body.request === 2).accepted, false);
+});
+
+test("system Play refusal withdraws the offer and acknowledges refusal", async () => {
+  const one = systemPlayback();
+  one.pause();
+  one.media.refuses = true;
+  one.order("systemPlay", 2);
+  await new Promise(setImmediate);
+  one.flush();
+  assert.equal(one.media.paused, true);
+  assert.equal(one.report().systemPause, undefined);
+  assert.equal(one.sent.find((body) => body.type === "controlAnswer" && body.request === 2).accepted, false);
+});
+
+test("the system Play deadline cancels the operation and its late promise cannot start playback", async () => {
+  const one = systemPlayback();
+  one.pause();
+  one.media.defer = true;
+  one.order("systemPlay", 2);
+  one.flush(3000);
+  await new Promise(setImmediate);
+  assert.equal(one.sent.find((body) => body.type === "controlAnswer" && body.request === 2).accepted, false);
+  one.media.accept();
+  await new Promise(setImmediate);
+  one.flush();
+  assert.equal(one.media.paused, true);
+});
+
+test("a late system Play answer cannot pause a newer independent play session", async () => {
+  const one = systemPlayback();
+  one.pause();
+  const old = one.report().playback;
+  one.media.defer = true;
+  one.order("systemPlay", 2);
+  const late = one.media.accept;
+  one.flush(3000);
+  one.media.defer = false;
+  await one.media.play();
+  one.flush();
+  assert.notEqual(one.report().playback, old);
+  late();
+  await new Promise(setImmediate);
+  one.flush();
+  assert.equal(one.media.paused, false);
+});
+
+test("a command queued beyond its deadline and a command naming another frame or playback do nothing", () => {
+  const one = systemPlayback();
+  const invalid = [{ deadline: -1 }, { token: "anotherframe" }, { stamp: one.report().playback + 1 }];
+  for (const [index, overrides] of invalid.entries()) {
+    const request = index + 1;
+    one.order("systemPause", request, overrides);
+    assert.equal(one.media.paused, false);
+    assert.deepEqual(one.sent.filter((body) => body.type === "controlAnswer" && body.request === request).map((body) => body.accepted), [false]);
+  }
+});
+
+test("source replacement, replay after ended, seek, removal, pagehide, PiP and setting off revoke a system Pause", () => {
+  const changes = [
+    (one) => { one.media.currentSrc = "other"; one.order("report", 10); },
+    (one) => { one.media.finished = true; one.media.dispatchEvent(new one.Event("ended")); one.media.finished = false; one.media.play(); },
+    (one) => { one.media.currentTime = 10; },
+    (one) => { one.remove(one.media); one.media.ownerDocument = {}; one.order("report", 10); },
+    (one) => one.leave(),
+    (one) => one.order("pictureInPicture", 10),
+    (one) => one.deliver({ token: one.token, name: "keepPlaying", seconds: 0 }),
+  ];
+  for (const change of changes) {
+    const one = systemPlayback();
+    one.pause();
+    change(one);
+    one.flush();
+    one.order("systemPlay", 2);
+    assert.equal(one.sent.filter((body) => body.type === "controlAnswer" && body.request === 2).at(-1).accepted, false);
+  }
+});
+
+test("a verified system Pause expires at ten minutes and metadata cannot extend its deadline", () => {
+  const one = systemPlayback();
+  one.pause();
+  one.flush(599999);
+  one.order("report", 10);
+  assert.equal(one.report().systemPause, 1);
+  one.flush(1);
+  one.order("report", 11);
+  assert.equal(one.report().systemPause, undefined);
+  one.order("systemPlay", 2);
+  assert.equal(one.media.paused, true);
+});
+
+test("a successful page Play without native confirmation is cancelled at the original deadline", async () => {
+  const one = systemPlayback();
+  one.pause();
+  one.order("systemPlay", 2);
+  await new Promise(setImmediate);
+  assert.equal(one.media.paused, false);
+  one.flush(3000);
+  assert.equal(one.media.paused, true);
+  const confirmed = systemPlayback();
+  confirmed.pause();
+  confirmed.order("systemPlay", 2);
+  await new Promise(setImmediate);
+  confirmed.order("confirmSystem", 2);
+  confirmed.flush(3000);
+  assert.equal(confirmed.media.paused, false);
+});
+
+test("the built-in browser Play control works after a rejected checked Play", async () => {
+  const one = systemPlayback();
+  one.pause();
+  one.media.refuses = true;
+  one.order("systemPlay", 2);
+  await new Promise(setImmediate);
+  one.media.refuses = false;
+  one.media.stopped = false;
+  one.media.dispatchEvent(new one.Event("play"));
+  one.media.dispatchEvent(new one.Event("playing"));
+  one.flush();
+  assert.equal(one.media.paused, false);
+  assert.equal(one.report().state, "playing");
+});
+
+test("a timed-out Play loses its guard once its real promise settles, so browser controls can start again", async () => {
+  const one = systemPlayback();
+  one.pause();
+  one.media.defer = true;
+  one.order("systemPlay", 2);
+  one.flush(3000);
+  one.media.accept();
+  await new Promise(setImmediate);
+  assert.equal(one.media.paused, true);
+  one.media.stopped = false;
+  one.media.dispatchEvent(new one.Event("play"));
+  one.media.dispatchEvent(new one.Event("playing"));
+  one.flush();
+  assert.equal(one.media.paused, false);
+});
+
+
+test("two playing elements keep the exact targeted Pause receipt while the broad pause stops both", () => {
+  const one = systemPlayback();
+  const other = new one.Media();
+  other.play();
+  one.flush();
+  const targeted = one.report().playback;
+  one.pause();
+  const answer = one.sent.find((body) => body.type === "controlAnswer" && body.request === 1);
+  assert.equal(answer.accepted, true);
+  assert.equal(answer.receipt.playback, targeted);
+  assert.equal(answer.receipt.systemPause, 1);
+  assert.equal(one.media.paused, true);
+  assert.equal(other.paused, true);
+  one.order("systemPlay", 2, { stamp: targeted });
+  assert.equal(other.paused, false);
+  assert.equal(one.media.paused, true);
+});
+
+test("a stale system command cannot withdraw the live exact Pause receipt", () => {
+  const one = systemPlayback();
+  one.pause();
+  const playback = one.report().playback;
+  one.order("systemPause", 7, { stamp: playback + 100 });
+  one.order("systemPlay", 8, { stamp: playback + 100 });
+  one.order("cancelSystem", 1, { stamp: playback + 100 });
+  one.order("report", 9);
+  one.flush();
+  assert.equal(one.report().systemPause, 1);
+});
+
+test("formerly attached audio loses its offer when removed while deliberately detached audio remains controllable", () => {
+  const attached = systemPlayback();
+  attached.pause();
+  attached.remove(attached.media);
+  attached.order("systemPlay", 2);
+  assert.equal(attached.media.paused, true);
+  const detached = systemPlayback();
+  const audio = new detached.Media();
+  audio.isConnected = false;
+  audio.play();
+  detached.flush();
+  detached.pause();
+  assert.equal(detached.sent.filter((body) => body.type === "controlAnswer").at(-1).accepted, true);
+  detached.order("systemPlay", 2);
+  assert.equal(audio.paused, false);
+});
+
+test("a newer independent page play and mini-player play own their identity before cancelling a pending checked Play", async () => {
+  for (const start of ["page", "mini", "pip"]) {
+    const one = systemPlayback();
+    one.pause();
+    one.media.defer = true;
+    one.order("systemPlay", 2);
+    const late = one.media.accept;
+    one.media.defer = false;
+    if (start === "page") await one.media.play();
+    else if (start === "mini") one.order("play", 10);
+    else { one.order("pictureInPicture", 10); one.flush(); one.order("play", 11); }
+    one.flush();
+    assert.equal(one.media.paused, false, start);
+    late();
+    await new Promise(setImmediate);
+    one.flush();
+    assert.equal(one.media.paused, false, start);
+  }
+});
+
+test("a restored history document cannot reuse its former system Pause receipt", () => {
+  const one = systemPlayback();
+  one.pause();
+  const playback = one.report().playback;
+  one.leave();
+  one.restore();
+  one.flush();
+  one.order("systemPlay", 2, { stamp: playback });
+  assert.equal(one.media.paused, true);
+  assert.equal(one.sent.filter((body) => body.type === "controlAnswer" && body.request === 2).at(-1).accepted, false);
+});
+
+test("a confirmation reply delivered late or dropped still leaves rollback addressable by the original request", async () => {
+  for (const independent of [false, true]) {
+    const one = systemPlayback();
+    one.pause();
+    const original = one.report().playback;
+    one.order("systemPlay", 2);
+    await new Promise(setImmediate);
+    one.order("confirmSystem", 2, { stamp: original });
+    assert.ok(one.sent.some((body) => body.type === "controlConfirmed" && body.request === 2));
+    if (independent) await one.media.play();
+    one.flush(4000);
+    one.order("cancelSystem", 2, { stamp: original });
+    assert.equal(one.media.paused, !independent);
+  }
+});
+
+test("removing playing audio preserves ordinary reporting while its system Pause offer cannot survive removal", () => {
+  const one = systemPlayback();
+  one.remove(one.media);
+  one.order("report", 9);
+  one.flush();
+  assert.equal(one.report().state, "playing");
+  one.order("systemPause", 1);
+  assert.equal(one.sent.filter((body) => body.type === "controlAnswer" && body.request === 1).at(-1).accepted, false);
+  assert.equal(one.media.paused, false);
+});
+
+
+test("an independent play call that emits no event still publishes its renewed playback identity", async () => {
+  const one = systemPlayback();
+  one.media.silentRepeat = true;
+  const before = one.report().playback;
+  await one.media.play();
+  one.flush();
+  assert.notEqual(one.report().playback, before);
+  one.pause();
+  assert.equal(one.sent.filter((body) => body.type === "controlAnswer" && body.request === 1).at(-1).accepted, true);
+});
+
+function floatingPlayback() {
+  const one = page({ android: true, sound: true });
+  const token = one.sent.find((body) => body.type === "hello").token;
+  one.deliver({ token, name: "keepPlaying", seconds: 1 });
+  const video = new one.Video();
+  video.videoWidth = 1920;
+  video.videoHeight = 1080;
+  video.audioTracks = { length: 1 };
+  one.Media.fullscreen = video;
+  video.play();
+  one.flush();
+  const report = () => one.sent.filter((body) => body.type === "media").at(-1);
+  const element = report().element;
+  const action = (action, seconds, scope = 1, target = element) => one.deliver({ token, name: "floating", action, seconds, scope, element: target });
+  action("bind");
+  return { ...one, token, video, report, element, action };
+}
+
+test("PiP Play Skip and Pause act atomically on the bound element before its renewed playback report arrives", () => {
+  const one = floatingPlayback();
+  const old = one.report().playback;
+  one.action("pause");
+  one.action("play");
+  assert.equal(one.report().playback, old);
+  one.action("skip", 15);
+  one.action("pause");
+  assert.equal(one.video.currentTime, 15);
+  assert.equal(one.video.paused, true);
+  one.flush();
+  assert.notEqual(one.report().playback, old);
+});
+
+test("a replaced floating element and old window scope cannot inherit atomic PiP controls", () => {
+  const one = floatingPlayback();
+  const replacement = new one.Video();
+  replacement.videoWidth = 1920;
+  replacement.audioTracks = { length: 1 };
+  one.Media.fullscreen = replacement;
+  replacement.play();
+  one.flush();
+  one.action("pause");
+  assert.equal(replacement.paused, false);
+  const current = one.report().element;
+  one.action("bind", undefined, 2, current);
+  one.action("pause", undefined, 1, one.element);
+  assert.equal(replacement.paused, false);
+  one.action("pause", undefined, 2, current);
+  assert.equal(replacement.paused, true);
+  one.action("unbind", undefined, 2, current);
+  one.action("bind", undefined, 1, one.element);
+  one.action("play", undefined, 1, one.element);
+  assert.equal(replacement.paused, true);
+});
+
+test("leave recovery cannot restart a checked Play rolled back by timeout or late cancellation", async () => {
+  for (const confirmed of [false, true]) {
+    const one = systemPlayback();
+    one.pause();
+    const original = one.report().playback;
+    one.order("systemPlay", 2);
+    await new Promise(setImmediate);
+    if (confirmed) one.order("confirmSystem", 2, { stamp: original });
+    one.deliver({ token: one.token, name: "leave", stamp: 9, clock: 10000 });
+    one.flush(4000);
+    if (confirmed) one.order("cancelSystem", 2, { stamp: original });
+    await new Promise(setImmediate);
+    one.flush(500);
+    assert.equal(one.media.paused, true, String(confirmed));
+    await one.media.play();
+    one.flush();
+    assert.equal(one.media.paused, false);
+  }
+});
+
+test("a Started PiP exit defers its exact element until close while expansion and later independent play remain untouched", async () => {
+  const closed = floatingPlayback();
+  closed.Media.fullscreen = null;
+  closed.action("defer");
+  closed.action("close");
+  assert.equal(closed.video.paused, true);
+  const expanded = floatingPlayback();
+  expanded.Media.fullscreen = null;
+  expanded.action("defer");
+  expanded.action("unbind");
+  expanded.action("close");
+  assert.equal(expanded.video.paused, false);
+  for (const silentRepeat of [false, true]) {
+    const independent = floatingPlayback();
+    independent.video.silentRepeat = silentRepeat;
+    independent.Media.fullscreen = null;
+    independent.action("defer");
+    await independent.video.play();
+    independent.action("close");
+    assert.equal(independent.video.paused, false, String(silentRepeat));
+  }
+});
+
+test("deferred PiP close cannot pause a new native playback after an eventless repeated play and pause", async () => {
+  for (const silentRepeat of [false, true]) {
+    const native = floatingPlayback();
+    native.video.silentRepeat = silentRepeat;
+    await native.video.play();
+    native.action("defer");
+    native.flush();
+    const before = native.report().playback;
+    native.video.stopped = true;
+    native.video.dispatchEvent({ type: "pause" });
+    native.video.stopped = false;
+    native.video.dispatchEvent({ type: "play" });
+    native.video.dispatchEvent({ type: "playing" });
+    native.action("close");
+    native.flush();
+    assert.equal(native.video.paused, false, String(silentRepeat));
+    assert.notEqual(native.report().playback, before, String(silentRepeat));
+  }
+});
+
+test("deferred PiP close cannot pause native playback after a rejected play on a paused video", async () => {
+  const one = floatingPlayback();
+  one.video.pause();
+  one.video.refuses = true;
+  await assert.rejects(one.video.play(), /NotAllowedError/);
+  one.action("defer");
+  one.flush();
+  const deferred = one.report().playback;
+  one.video.stopped = false;
+  one.video.dispatchEvent({ type: "play" });
+  one.video.dispatchEvent({ type: "playing" });
+  one.flush();
+  const restarted = one.report().playback;
+  one.action("close");
+  assert.equal(one.video.paused, false);
+  assert.notEqual(restarted, deferred);
+});
+
+test("history restoration cannot reuse a floating binding from before pagehide", () => {
+  const one = floatingPlayback();
+  one.leave();
+  one.restore();
+  one.flush();
+  one.video.stopped = true;
+  one.action("play");
+  assert.equal(one.video.paused, true);
+  one.action("bind", undefined, 2);
+  one.action("play", undefined, 2);
+  assert.equal(one.video.paused, false);
+});
+
+test("deferred PiP close pauses its old element while a replacement window and same-element reentry stay independent", () => {
+  const one = floatingPlayback();
+  one.action("defer");
+  const replacement = new one.Video();
+  replacement.videoWidth = 1920;
+  replacement.audioTracks = { length: 1 };
+  one.Media.fullscreen = replacement;
+  replacement.play();
+  one.flush();
+  const next = one.report().element;
+  one.action("bind", undefined, 2, next);
+  one.action("close", undefined, 1, one.element);
+  assert.equal(one.video.paused, true);
+  assert.equal(replacement.paused, false);
+  const same = floatingPlayback();
+  same.action("defer");
+  same.action("bind", undefined, 2);
+  same.action("close", undefined, 1);
+  assert.equal(same.video.paused, false);
+});
+
+test("a new play attempt on another element revokes the old page Pause offer even when the new promise rejects", async () => {
+  for (const refuses of [false, true]) {
+    const one = systemPlayback();
+    one.pause();
+    const paused = one.report().playback;
+    const other = new one.Media();
+    other.refuses = refuses;
+    await other.play().catch(() => {});
+    one.flush();
+    one.order("systemPlay", 2, { stamp: paused });
+    assert.equal(one.media.paused, true);
+    assert.equal(one.sent.filter((body) => body.type === "controlAnswer" && body.request === 2).at(-1).accepted, false);
+    assert.equal(other.paused, refuses);
+  }
+});
+
+test("a trusted press preserves a system pause until the element actually changes playback", () => {
+  const one = systemPlayback();
+  one.pause();
+  one.tap("pointerdown", true, one.media);
+  one.flush();
+  assert.equal(one.report().systemPause, 1);
+  one.media.currentTime = 5;
+  one.flush();
+  assert.equal(one.report().systemPause, undefined);
+  assert.equal(one.report().revokedPause, 1);
+});
+
+test("track controls reach the session handler only for the currently selected playback", () => {
+  const one = systemPlayback();
+  const old = one.report().playback;
+  const seen = [];
+  for (const action of ["nexttrack", "previoustrack"]) one.mediaSession.setActionHandler(action, () => seen.push(action));
+  const replacement = new one.Media();
+  replacement.play();
+  one.flush();
+  for (const name of ["next", "previous"]) one.order(name, 1, { stamp: old });
+  assert.deepEqual(seen, []);
+  for (const name of ["next", "previous"]) one.order(name, 2);
+  assert.deepEqual(seen, ["nexttrack", "previoustrack"]);
+});

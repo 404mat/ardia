@@ -283,6 +283,8 @@ struct Recorded {
     tracks_page_slots: bool,
     page_slots: Vec<(TabId, ardia_engine::Rect)>,
     tab_pictures: HashMap<TabId, Arc<gpui::RenderImage>>,
+    retired_tab_pictures: Vec<Arc<gpui::RenderImage>>,
+    wanted_pictures: Vec<TabId>,
     media_access: HashMap<TabId, crate::host_data::MediaCapture>,
     remembered_pictures: Vec<TabId>,
     finished_tab_switches: Vec<(WindowId, TabId)>,
@@ -389,11 +391,31 @@ impl MockUiHost {
     }
 
     pub fn set_tab_picture(&self, tab: &TabId, picture: Arc<gpui::RenderImage>) {
-        self.recorded
-            .lock()
-            .tab_pictures
-            .insert(tab.clone(), picture);
+        {
+            let mut recorded = self.recorded.lock();
+            let replaced = recorded.tab_pictures.insert(tab.clone(), picture);
+            recorded.retired_tab_pictures.extend(replaced);
+        }
         self.signal.emit(HostTopics::PICTURES);
+    }
+
+    pub fn wanted_pictures(&self) -> Vec<TabId> {
+        self.recorded.lock().wanted_pictures.clone()
+    }
+
+    fn retire_closed_tab_pictures(&self) {
+        let state = self.store.snapshot();
+        let mut recorded = self.recorded.lock();
+        let closed: Vec<TabId> = recorded
+            .tab_pictures
+            .keys()
+            .filter(|tab| state.tab(tab.as_str()).is_none())
+            .cloned()
+            .collect();
+        for tab in closed {
+            let retired = recorded.tab_pictures.remove(&tab);
+            recorded.retired_tab_pictures.extend(retired);
+        }
     }
 
     pub fn set_capture_shown(&self, shown: Option<crate::window::capture::CaptureShown>) {
@@ -999,7 +1021,19 @@ impl UiHost for MockUiHost {
     }
 
     fn tab_picture(&self, tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {
-        self.recorded.lock().tab_pictures.get(tab_id).cloned()
+        let mut recorded = self.recorded.lock();
+        recorded.wanted_pictures.push(tab_id.clone());
+        recorded.tab_pictures.get(tab_id).cloned()
+    }
+
+    fn has_retired_tab_pictures(&self) -> bool {
+        self.retire_closed_tab_pictures();
+        !self.recorded.lock().retired_tab_pictures.is_empty()
+    }
+
+    fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {
+        self.retire_closed_tab_pictures();
+        std::mem::take(&mut self.recorded.lock().retired_tab_pictures)
     }
 
     fn remember_tab_picture(&self, tab_id: &TabId) {

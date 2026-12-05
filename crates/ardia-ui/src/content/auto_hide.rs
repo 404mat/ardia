@@ -98,10 +98,12 @@ impl HideMotion {
     }
 
     pub fn running(&self, now: std::time::Instant) -> bool {
+        self.gliding(now) || self.hover_since.is_some() || self.leave_at.is_some()
+    }
+
+    pub fn gliding(&self, now: std::time::Instant) -> bool {
         self.start
             .is_some_and(|at| now.saturating_duration_since(at) < GLIDE)
-            || self.hover_since.is_some()
-            || self.leave_at.is_some()
     }
 }
 

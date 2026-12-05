@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from "react-native-safe-area-context";
 import { BAR_SHOWN, barShown, bottomBarCollapses, followScroll, obscuredBottom, pageInsets, type BarCollapse } from "../../lib/barCollapse";
 import type { Design } from "../../lib/design";
 import { neighbours, PAGER } from "../../lib/pagerPhysics";
-import { useSystemBars } from "../../state/app/systemBars";
+import { SystemBarsFor } from "../../state/app/systemBars";
 import { notePageBar } from "../../state/toasts/store";
 import { useNavigation, usePageTone } from "../../state/browse/hooks";
 import { armDeckPull, beginDeckPull, deckCutOwns, deckPull, disarmDeckPull, pageBarPreviewShown, pageBarShown, pageBodyShown, previewPageBar, releaseDeckPull, trackDeckPull, usePageBarPreview, type PullSettled } from "../../state/browse/deckPull";
@@ -16,7 +16,7 @@ import { refreshHiddenDeck } from "../../state/browse/deckHold";
 import { closePageMenu, editPageQuery, openDockedSiteSettings, openPageMenu } from "../../state/page/actions";
 import { useDrawnMenuOpen, useFindOpen, useMenuDocked, usePressOpen, useReaderTabId } from "../../state/page/hooks";
 import { ARRIVAL_COVER_ID, arriveAtNeighbour, holdBarAction, type BarAction, takeCommittedBarAction, captureCurrentCover, deckPullBegan, deckPullReleased, deckPullSettled, newTab, pageLaidOut, pageLayoutLeft, showDeck, swipeOrder, swipeToNeighbour, switchToNeighbour, useBrowse } from "../../state/browse/store";
-import { useSearchFromDockedMenu, useSearchOpen } from "../../state/search/hooks";
+import { useSearchCoversTone, useSearchFromDockedMenu, useSearchOpen } from "../../state/search/hooks";
 import { shownPageTone, usePages } from "../../state/pages/store";
 import { reportBarPill } from "../../state/search/stageBar";
 import { searchStageIsNative } from "../../platform/searchStage";
@@ -57,6 +57,7 @@ import {
   type MenuItem,
   useReduceMotion,
 } from "../ui";
+import { useDrawnOverlay } from "../ui/Overlay";
 import { BottomBar } from "./BottomBar";
 import { barAddress, FloatingBar, spokenAddress, type HandOverFocus } from "./FloatingBar";
 import { MaterialBarBand } from "./MaterialPageBar";
@@ -68,10 +69,11 @@ import { hostPillLayout } from "./hostPillTokens";
 import { FindBar } from "./FindBar";
 import { MaterialFindBar } from "./MaterialFindBar";
 import { PageMenu, usesWarmPageMenu, WarmPageMenuHost } from "./PageMenu";
+import { usePageMenuTone } from "./pageMenuTone";
 import { SystemPageMenuHost, usesSystemPageMenu } from "./SystemPageMenu";
 import { PageRequestHost, PressMenu } from "./PageRequests";
 import { usePageParked } from "./pageParked";
-import { ReaderView, useLeavingReader } from "./ReaderView";
+import { ReaderView, useBrowsingReader } from "./ReaderView";
 import { PageFailureView } from "./PageFailureView";
 import { DestinationFace, PageCover } from "./PageCover";
 import { barFencedForDestination, destination, destinationAddresses, destinationFaceIds, destinationFaceKey, destinationHeldFill, destinationHeldUntil, destinationLiftPending, dropPreparedDestination, publishDestinationAddresses, releaseDestination, routeBarToDestination, useDestination, useDestinationFaces, type DestinationAddress } from "../../state/browse/destination";
@@ -96,11 +98,6 @@ import { MINI_PLAYER_BESIDE } from "../media/miniPlayerTokens";
 export function BrowsingScreen({ tabId }: { tabId: string }) {
   const tab = useChromeTab(tabId);
   return tab ? <BrowsingPage tab={tab} /> : null;
-}
-
-function SystemBarsFor({ lightStatus, lightNavigation }: { lightStatus: boolean; lightNavigation: boolean }) {
-  useSystemBars(lightStatus, lightNavigation);
-  return null;
 }
 
 function PageSystemBars({ kept, lightStatus, lightNavigation }: { kept: boolean; lightStatus: boolean; lightNavigation: boolean }) {
@@ -232,7 +229,7 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
   const menuDocked = useMenuDocked();
   const finding = useFindOpen();
   const readerId = useReaderTabId();
-  const reader = useLeavingReader(readerId === tab.id ? tab.id : null);
+  const reader = useBrowsingReader(readerId === tab.id ? tab.id : null);
   const pressing = usePressOpen();
   const tone = usePageTone(tab.id);
   const separatesIncognito = design !== "original";
@@ -243,6 +240,11 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
   const dockedSearch = design === "material" && menuDocked && searching && searchFromMenu;
   const [tabsMenu, setTabsMenu] = useState(false);
   const menu = usePresence(menuOpen || dockedSearch);
+  const menuTone = usePageMenuTone();
+  const searchCoversTone = useSearchCoversTone();
+  const portalDrawn = useDrawnOverlay();
+  const toneSamplingPaused = menuTone.paused || reader.coversTone || searchCoversTone || portalDrawn || (Platform.OS === "android" && finding);
+  const toneCoverage = Platform.OS === "android" ? menuTone.changed : undefined;
   useEffect(() => closePageMenu, [tab.id]);
   const lineKey = useBrowse(() => {
     const sameKind = separatesIncognito ? new Set(swipeIds) : null;
@@ -424,7 +426,7 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
   const statusStyle = useAnimatedStyle(() => ({ backgroundColor: painted.value && !toneSwitchesTab ? withTiming(top, { duration: tabsMotion.barTone }) : top }), [top, toneSwitchesTab]);
   const barStyle = useAnimatedStyle(() => ({ backgroundColor: painted.value && !toneSwitchesTab ? withTiming(bottom, { duration: tabsMotion.barTone }) : bottom }), [bottom, toneSwitchesTab]);
   const { scheme: materialScheme } = useMaterialTheme(tab.isPrivate);
-  const pageMenu = systemMenu ? <SystemPageMenuHost tabId={tab.id} /> : usesWarmPageMenu(design, systemMenu) ? <WarmPageMenuHost tabId={tab.id} /> : menu.mounted ? <PageMenu tabId={tab.id} open={menuOpen} onHidden={menu.hidden} /> : null;
+  const pageMenu = systemMenu ? <SystemPageMenuHost tabId={tab.id} /> : usesWarmPageMenu(design, systemMenu) ? <WarmPageMenuHost tabId={tab.id} onToneCoverage={toneCoverage} /> : menu.mounted ? <PageMenu tabId={tab.id} open={menuOpen} onHidden={menu.hidden} onToneCoverage={toneCoverage} /> : null;
   const siteSettingsSheet = design === "material" && menuDocked ? pageMenu : null;
   const barBlocked = collapse.hidden || siteSettingsSheet !== null;
   const materialBarFold = useMaterialBarFold(design === "material" ? collapse.fold.progress : null);
@@ -451,7 +453,7 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
         <Animated.View style={[StyleSheet.absoluteFill, styles.outgoing, { backgroundColor: pageTheme.canvas }, pager.outgoingCorner, pager.outgoing]}>
           {underBar ? null : <Animated.View testID="pageStatusStrip" style={[{ height: insets.top }, statusStyle]} />}
           <View testID="pageArea" style={[styles.page, { marginBottom: layout.pageBottom }]}>
-            <PageSurface key={tab.id} tab={tab} toneBottom={layout.toneBottom} obscured={obscured} summaryBottomInset={summaryBottomInset} pinsSafeArea={pulls ? true : undefined} parked={parked || undefined} onLaidOut={() => pageLaidOut(tab.id)} />
+            <PageSurface key={tab.id} tab={tab} toneBottom={layout.toneBottom} toneSamplingPaused={toneSamplingPaused} obscured={obscured} summaryBottomInset={summaryBottomInset} pinsSafeArea={pulls ? true : undefined} parked={parked || undefined} onLaidOut={() => pageLaidOut(tab.id)} />
             <PageCover key={`${tab.id}:cover`} tab={tab} />
             <PageFailureView key={`${tab.id}:failure`} tabId={tab.id} />
           </View>
@@ -578,7 +580,7 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
       ) : null}
       <PressMenu width={width} height={height} glassSource={PAGE_FROST} />
       {materialBarHosted && siteSettingsSheet ? null : pageMenu}
-      {reader.shown ? <ReaderView tabId={reader.shown} closing={reader.closing} /> : null}
+      {reader.shown ? <ReaderView key={reader.onHidden ? reader.shown : undefined} tabId={reader.shown} closing={reader.closing} onHidden={reader.onHidden} /> : null}
       <PageRequestHost tabId={tab.id} parked={parked} />
       <PageBodyOwner kept={barKept} />
       <PageSystemBars kept={barKept} lightStatus={isDarkColor(top)} lightNavigation={barDark} />

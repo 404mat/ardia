@@ -82,7 +82,6 @@ pub const DOCKED_ROW_PAD: f32 = 6.0;
 pub const DOCKED_LIST_PAD: f32 = 24.0;
 pub const TILES_TO_LIST: f32 = 6.0;
 pub const DOCKED_TILES_GAP: f32 = 6.0;
-pub const FIELD_RADIUS: f32 = 10.0;
 pub const FIELD_BORDER: f32 = 0.5;
 pub const FIELD_PLACEHOLDER: &str = "Search or enter address";
 pub const FIELD_CONTROL_BOX: f32 = 24.0;
@@ -316,7 +315,24 @@ fn list_scrolling(window: &str, key: &str, offset: f32, now: Instant) -> bool {
     })
 }
 
-pub(crate) struct Frames(pub bool);
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Frames {
+    Still,
+    Ambient,
+    Interactive,
+}
+
+impl Frames {
+    pub(crate) fn for_motion(interactive: bool, ambient: bool) -> Self {
+        if interactive {
+            Frames::Interactive
+        } else if ambient {
+            Frames::Ambient
+        } else {
+            Frames::Still
+        }
+    }
+}
 
 impl Element for Frames {
     type RequestLayoutState = ();
@@ -353,8 +369,10 @@ impl Element for Frames {
         window: &mut Window,
         _cx: &mut App,
     ) -> Self::PrepaintState {
-        if self.0 {
-            window.request_animation_frame();
+        match self {
+            Frames::Interactive => window.request_interactive_frame(),
+            Frames::Ambient => window.request_animation_frame(),
+            Frames::Still => {}
         }
     }
 
@@ -391,7 +409,7 @@ fn address_field(c: &Chrome) -> AnyElement {
         .h(px(ARC_FIELD_ROW))
         .mb(px(ARC_FIELD_GAP))
         .relative()
-        .rounded(px(FIELD_RADIUS))
+        .rounded(px(row_look::chrome_radius()))
         .child(crate::window::hover_hold::sidebar_field_probe(
             c.window.id.as_str().to_owned(),
         ))
@@ -407,7 +425,7 @@ fn address_field(c: &Chrome) -> AnyElement {
                 this.group(crate::primitives::glass_states::GLASS_CONTROL_GROUP)
                     .child(crate::primitives::glass_states::stateful_glass(
                         c.look,
-                        FIELD_RADIUS,
+                        row_look::chrome_radius(),
                         states,
                         crate::primitives::glass_states::GlassBacking::Native,
                     ))
@@ -559,7 +577,7 @@ fn field_load(c: &Chrome, tab: &ardia_state::tabs::Tab) -> AnyElement {
             width,
             height: ARC_FIELD_ROW,
             color: crate::content::toolbar::field_load_color(c),
-            radius: FIELD_RADIUS,
+            radius: row_look::chrome_radius(),
         })
         .into_any_element()
 }
@@ -575,7 +593,10 @@ fn field_control(
     let p = c.p;
     crate::primitives::controls::IconButton::new(id, glyph, p)
         .selector(id)
-        .square(FIELD_CONTROL_BOX, FIELD_RADIUS - FIELD_CONTROL_INSET)
+        .square(
+            FIELD_CONTROL_BOX,
+            row_look::concentric(row_look::chrome_radius(), FIELD_CONTROL_INSET),
+        )
         .glyph(13.0)
         .toggled(active.then_some(p.toolbar_pressed))
         .tooltip(tip, p)
@@ -1902,7 +1923,7 @@ pub fn sidebar_body(c: &Chrome) -> AnyElement {
         0.0
     };
     let page_height = (c.layout.height - c.layout.header - field - footer_height(c)).max(0.0);
-    let moving = pager_moving || footer_moving(&window_key, now);
+    let frames = Frames::for_motion(pager_moving, footer_moving(&window_key, now));
     let swipe: SwipeHandler = std::rc::Rc::new(swipe_handler(c, c.layout.sidebar_width));
     let surface = c;
     let ink = c.ink();
@@ -1933,7 +1954,7 @@ pub fn sidebar_body(c: &Chrome) -> AnyElement {
         .when(arc, |this| this.child(address_field(c)))
         .child(pages(c, position, index, page_height))
         .children(footer(c, position))
-        .child(Frames(moving))
+        .child(frames)
         .child(folders::folder_panel(
             surface,
             &surface.sections.tiles,
