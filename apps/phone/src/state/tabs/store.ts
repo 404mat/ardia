@@ -453,7 +453,8 @@ export function setAutoArchiveInterval(interval: AutoArchiveInterval) {
 }
 
 export function setIncognito(incognito: boolean): boolean {
-  if (incognito && !useTabs.getState().incognito && privatePagesRefused()) {
+  if (incognito === useTabs.getState().incognito) return true;
+  if (incognito && privatePagesRefused()) {
     refuseIncognito();
     return false;
   }
