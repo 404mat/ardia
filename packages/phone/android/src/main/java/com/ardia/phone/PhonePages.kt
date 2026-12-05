@@ -188,8 +188,14 @@ object PhonePages {
 
     fun forgetSnapshots(pageId: String) = visuals.forget(pageId)
 
-    fun open(context: Context, pageId: String, setup: PageSetup): Page {
+    fun open(context: Context, pageId: String, url: String?, title: String?, isPrivate: Boolean, savedState: String?, waitForSavedState: Boolean = false): Page? {
         val engine = engine(context)
+        val existing = engine.existing(pageId)
+        val setup = when {
+            existing != null -> PageSetup(isPrivate = existing.isPrivate)
+            waitForSavedState -> return null
+            else -> setup(url, title, isPrivate, savedState)
+        }
         val page = try {
             engine.open(pageId, setup)
         } catch (refused: PrivatePagesUnavailableException) {
@@ -199,7 +205,7 @@ object PhonePages {
         return page
     }
 
-    fun setup(url: String?, title: String?, isPrivate: Boolean, savedState: String?): PageSetup {
+    private fun setup(url: String?, title: String?, isPrivate: Boolean, savedState: String?): PageSetup {
         val saved = savedState?.let { runCatching { Base64.decode(it, Base64.NO_WRAP) }.getOrNull() ?: throw PagePayloads.badArgs("savedState is not base64") }
         return when {
             saved != null -> PageSetup(url = url, title = title.orEmpty(), isPrivate = isPrivate, savedState = saved, firstVisit = VisitKind.Restored)

@@ -1,5 +1,3 @@
-#![cfg(target_os = "macos")]
-
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::Arc;
@@ -7,6 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use ardia_app::control_ops::offscreen::CLOSE_AFTER;
+use ardia_app::control_peer::Policy;
 use ardia_app::control_scope::{ControlScope, Entered};
 use ardia_app::hidden_windows::State as HiddenState;
 use ardia_app::{AppCoordinator, CoordinatorConfig};
@@ -87,6 +86,10 @@ fn running_on(engine: MockBrowserEngine) -> Running {
     app.set_hidden_timers(false);
     app.start();
     pump(&app);
+    app.set_control_policy(Policy {
+        same_user_is_enough: true,
+        ..Policy::default()
+    });
     app.dispatch_action(Action::UpdateSettings {
         patch: SettingsPatch::new().set("cliControl", true),
         from_sync: false,

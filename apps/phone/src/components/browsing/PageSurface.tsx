@@ -4,7 +4,7 @@ import { ARRIVAL_COVER_ID, forgetNativeHosting, notePageHosted, OPENING_COVER_ID
 import { useArrivalCover, useNavigation, useOpeningCover, usePageArriving, usePageCovered, usePageTone, usePageVeiled } from "../../state/browse/hooks";
 import { shownTone } from "../../lib/pageTone";
 import { destinationPageFailed, useDestinationCover } from "../../state/browse/destination";
-import { registerPageHandle, type PageState, type PageTone } from "../../state/pages/store";
+import { pageNavigation, registerPageHandle, type PageState, type PageTone } from "../../state/pages/store";
 import { tabSavedState } from "../../state/tabs/store";
 import { useMiniPlayerRoom } from "../../state/media/store";
 import { useToastRoom } from "../../state/toasts/store";
@@ -55,7 +55,14 @@ export function PageSurface({ tab, toneBottom, toneSamplingPaused, obscured, sum
     [id],
   );
   const onPageCoverHidden = useCallback((reason: "drawn" | "cap", found: boolean, cover?: string, document?: number) => pageCoverHidden(id, reason, cover, found, document), [id]);
-  const [setup] = useState(() => ({ url: tab.url, title: tab.title, saved: tabSavedState(id) ?? undefined }));
+  const [setup] = useState(() => ({ url: tab.url, title: tab.title }));
+  const [restoration, setRestoration] = useState(() => {
+    const deferred = Platform.OS === "android" && pageNavigation(id)?.isLive === true;
+    return { deferred, saved: deferred ? undefined : (tabSavedState(id) ?? undefined) };
+  });
+  const onSavedStateNeeded = useCallback((pageId: string) => {
+    if (pageId === id) setRestoration({ deferred: false, saved: tabSavedState(id) ?? undefined });
+  }, [id]);
   const surfaceMounted = useRef(false);
   const onPageHosted = useCallback(() => {
     if (surfaceMounted.current) pageHostedNatively(id);
@@ -83,7 +90,9 @@ export function PageSurface({ tab, toneBottom, toneSamplingPaused, obscured, sum
       initialUrl={setup.url}
       title={setup.title}
       isPrivate={tab.isPrivate}
-      savedState={setup.saved}
+      savedState={restoration.saved}
+      waitForSavedState={restoration.deferred || undefined}
+      onSavedStateNeeded={onSavedStateNeeded}
       toneInsets={toneInsets}
       toneSamplingPaused={toneSamplingPaused}
       obscuredInsets={obscuredInsets}

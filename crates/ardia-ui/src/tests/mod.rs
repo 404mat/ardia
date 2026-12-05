@@ -15,6 +15,7 @@ mod capture_blocks;
 mod close_tab_entry;
 mod command_routes;
 mod config_matrix;
+mod control_pill;
 mod download_files;
 mod downloads_press;
 mod drag_autohide;

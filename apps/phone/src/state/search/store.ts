@@ -280,8 +280,11 @@ export function presentSearch(origin: SearchOrigin, text = "", incognitoOnCancel
 }
 
 export function dismissSearch(ending: SearchEnding = "cancelled") {
-  if (useSearch.getState().open) markSearchClosing();
-  useSearch.setState({ open: false, ending, incognitoOnCancel: null });
+  const current = useSearch.getState();
+  if (current.open) markSearchClosing();
+  if (current.open || ending !== current.ending || current.incognitoOnCancel !== null) {
+    useSearch.setState({ open: false, ending, incognitoOnCancel: null });
+  }
   paste = null;
   dropQueuedDraft();
 }

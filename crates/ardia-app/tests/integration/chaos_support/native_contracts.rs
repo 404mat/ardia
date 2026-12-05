@@ -85,7 +85,7 @@ fn chromium_auto_pip_eligibility_matrix() {
     use std::fmt::Write as _;
     use std::process::Command;
 
-    let patch = include_str!("../../../../engine/patches/chromium-auto-pip-global-switch.patch");
+    let patch = include_str!("../../../../../engine/patches/chromium-auto-pip-global-switch.patch");
     let mut code = String::from(
         r#"
 #include <initializer_list>
