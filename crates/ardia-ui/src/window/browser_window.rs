@@ -4637,11 +4637,10 @@ impl BrowserWindowView {
             .on_modifiers_changed(cx.listener(
                 |view, event: &gpui::ModifiersChangedEvent, window, cx| {
                     let modifiers = event.modifiers;
-                    let held = crate::sidebar::tab_switcher::keys_held(
+                    let held = crate::sidebar::tab_switcher::keys_held_in(
+                        ardia_state::shortcuts::Platform::current(),
                         view.switcher_modifiers,
-                        modifiers.control,
-                        modifiers.platform,
-                        modifiers.alt,
+                        &modifiers,
                     );
                     if !held && crate::sidebar::tab_switcher::is_open(view.window_id.as_str()) {
                         view.handle(
@@ -4665,7 +4664,13 @@ impl BrowserWindowView {
                 }
             }))
             .on_key_down(cx.listener(Self::tab_into_toast))
-            .on_key_up(|event, _, _| crate::content::split_empty::note_key_up(&event.keystroke.key))
+            .on_key_up(cx.listener(|view, event: &gpui::KeyUpEvent, _, _| {
+                let key = event.keystroke.key.as_str();
+                crate::content::split_empty::note_key_up(key);
+                if key == "w" {
+                    crate::sidebar::tab_switcher::close_key_up(view.window_id.as_str());
+                }
+            }))
             .on_action(cx.listener(Self::on_run_command))
             .on_action(cx.listener(Self::on_reserved_command))
             .on_action(cx.listener(Self::on_dismiss))

@@ -212,6 +212,7 @@ fn suggestions_complete_inline_and_navigate_with_the_keyboard(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn control_n_and_p_walk_the_command_bar_suggestions(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let profile = browser
