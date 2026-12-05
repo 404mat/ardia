@@ -135,12 +135,12 @@ impl HostPolicy for AppPolicy {
 
     fn context_menu_items(
         &self,
-        _tab: EngineTabId,
+        tab: EngineTabId,
         target: &ardia_engine::ContextMenuTarget,
     ) -> Vec<ardia_engine::ContextMenuItem> {
         self.coordinator
             .upgrade()
-            .map(|coordinator| coordinator.context_menu_items_for(target))
+            .map(|coordinator| coordinator.context_menu_items_for(tab, target))
             .unwrap_or_default()
     }
 

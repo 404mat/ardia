@@ -787,7 +787,7 @@ pub const DESKTOP_KEYS: &[(&str, &[&str])] = &[
     ("jumpToSelection", &[]),
     ("downloads", &["⌘J", "⌥⌘L"]),
     ("javaScriptConsole", &["⇧⌘J", "⌥⌘J"]),
-    ("zoomIn", &["⌘=", "⇧⌘="]),
+    ("zoomIn", &["⌘=", "⇧⌘=", "⌘+"]),
     ("openSplitPane", &["⌘\\"]),
     ("back", &["⌘[", "⌥←"]),
     ("forward", &["⌘]", "⌥→"]),

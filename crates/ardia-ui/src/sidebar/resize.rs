@@ -131,7 +131,7 @@ pub fn resize_handle(emit: &Emit, spec: HandleSpec) -> AnyElement {
                 let x = crate::scale::points(event.event.position.x);
                 let grab = GRABS.with(|g| g.borrow().get(&move_key).copied().unwrap_or_default());
                 let width = if trailing {
-                    crate::scale::points(window.viewport_size().width) - x - grab.from_edge
+                    sidebar_x + sidebar_width - x - grab.from_edge
                 } else {
                     x - sidebar_x - grab.from_edge
                 };
