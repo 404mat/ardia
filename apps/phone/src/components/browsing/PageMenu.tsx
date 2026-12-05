@@ -1,7 +1,6 @@
 import { countUsage } from "../../state/telemetry/telemetry";
 import { Activity, memo, useCallback, useEffect, useLayoutEffect, useState, type ReactNode } from "react";
 import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
-import { Pressable as GesturePressable } from "react-native-gesture-handler";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import Animated, { FadeIn, FadeOut, LayoutAnimationConfig, useAnimatedScrollHandler, useAnimatedStyle, useSharedValue, type SharedValue } from "react-native-reanimated";
 import { copy } from "../../lib/platformCopy";
@@ -40,7 +39,7 @@ import {
   confirmTranslation,
 } from "../../state/page/actions";
 import { menuSwitchHint, type MenuModel, type MenuSwitch } from "../../state/page/pageMenu";
-import { useMenuDocked, useMenuModel, useMenuOpen, useMenuOpening, useMenuPage, useMenuTitle, usePageQuiet, useTitleFeedback, useTranslationAsk } from "../../state/page/hooks";
+import { useMenuDocked, useMenuModel, useMenuOpen, useMenuOpening, useMenuPage, usePageQuiet, useTitleFeedback, useTranslationAsk } from "../../state/page/hooks";
 import { endMenuTiming, markMenuPhase } from "../../state/page/menuTiming";
 import { pageUi, type MenuPage } from "../../state/page/store";
 import { ThisSiteSections } from "../settings/ThisSite";
@@ -54,6 +53,8 @@ import { MaterialPageMenu, MaterialPageMenuItems, MaterialSiteSettingsContent, M
 import { countSearchExpansion, MaterialSearchField, MaterialSearchResults, useMaterialSheetSearch } from "../search/MaterialSearchView";
 import { barAddress } from "./FloatingBar";
 import { PageMenuWords, usePageMenuInk } from "./PageMenuWords";
+import { useMenuToneCoverage, type MenuToneCoverage } from "./pageMenuTone";
+import { AddressButton, useMenuAddress } from "./pageMenuAddress";
 import { classicPageMenu, pageMenuCards } from "./pageMenuTokens";
 import { SystemPageMenu, usesSystemPageMenu } from "./SystemPageMenu";
 import { MaterialAddressContent } from "../ui/MaterialBottomBar";
@@ -71,19 +72,19 @@ const menuArrived = () => markMenuPhase("appeared");
 const MENU_CATCH_UP_PING_MS = Platform.OS === "android" ? FABRIC_CATCH_UP_PING_MS : undefined;
 const FLOATING_MENU = Platform.OS === "android";
 
-type PageMenuProps = { tabId: string; open: boolean; onHidden: (showing: number) => void };
+type PageMenuProps = { tabId: string; open: boolean; onHidden: (showing: number) => void; onToneCoverage?: MenuToneCoverage };
 
 export const usesWarmPageMenu = (design: Design, systemMenu: boolean) => design === "redesigned" && !systemMenu;
 
-export const WarmPageMenuHost = memo(function WarmPageMenuHost({ tabId }: { tabId: string }) {
+export const WarmPageMenuHost = memo(function WarmPageMenuHost({ tabId, onToneCoverage }: { tabId: string; onToneCoverage?: MenuToneCoverage }) {
   const open = useMenuOpen();
   const [armed, setArmed] = useState(open);
   const quiet = usePageQuiet(tabId, armed);
   if (!armed && (open || quiet)) setArmed(true);
-  return armed ? <ArmedPageMenu tabId={tabId} open={open} /> : null;
+  return armed ? <ArmedPageMenu tabId={tabId} open={open} onToneCoverage={onToneCoverage} /> : null;
 });
 
-function ArmedPageMenu({ tabId, open }: { tabId: string; open: boolean }) {
+function ArmedPageMenu({ tabId, open, onToneCoverage }: { tabId: string; open: boolean; onToneCoverage?: MenuToneCoverage }) {
   const opening = useMenuOpening();
   const [showing, setShowing] = useState<number | null>(open ? opening : null);
   if (open && showing !== opening) setShowing(opening);
@@ -92,7 +93,7 @@ function ArmedPageMenu({ tabId, open }: { tabId: string; open: boolean }) {
   const model = useMenuModel(tabId, live);
   return (
     <Activity mode={live ? "visible" : "hidden"}>
-      <DrawnPageMenu tabId={tabId} model={model} open={open} onHidden={hidden} />
+      <DrawnPageMenu tabId={tabId} model={model} open={open} onHidden={hidden} onToneCoverage={onToneCoverage} />
     </Activity>
   );
 }
@@ -111,7 +112,7 @@ function presentSystemPageMenu(event: MenuPresentation, onHidden: (showing: numb
   if (event.phase === "dismiss") onHidden(event.token);
 }
 
-function DrawnPageMenu({ tabId, model, open, onHidden }: PageMenuProps & { model: MenuModel }) {
+function DrawnPageMenu({ tabId, model, open, onHidden, onToneCoverage }: PageMenuProps & { model: MenuModel }) {
   const opening = useMenuOpening();
   useLayoutEffect(() => {
     if (open) markMenuPhase("rendered");
@@ -125,7 +126,9 @@ function DrawnPageMenu({ tabId, model, open, onHidden }: PageMenuProps & { model
   const design = useDesign();
   const redesigned = design === "redesigned";
   const ink = usePageMenuInk();
+  const toneHidden = useMenuToneCoverage(open, design === "material" && docked ? undefined : onToneCoverage);
   const hidden = () => {
+    toneHidden();
     onHidden(opening);
     pageMenuHidden(opening);
     if (!pageUi().menuOpen && pageUi().menuOpening === opening) endMenuTiming();
@@ -138,7 +141,7 @@ function DrawnPageMenu({ tabId, model, open, onHidden }: PageMenuProps & { model
   ) : null;
   const tappedAway = isPrivate ? undefined : () => countUsage("page_menu_tapped_away");
   if (design === "material" && docked) {
-    return <DockedPageMenu tabId={tabId} tab={tab} model={model} page={page} open={open} onHidden={hidden} onTranslate={translate}>{confirmation}</DockedPageMenu>;
+    return <DockedPageMenu tabId={tabId} tab={tab} model={model} page={page} open={open} onHidden={hidden} onTranslate={translate} onToneCoverage={onToneCoverage}>{confirmation}</DockedPageMenu>;
   }
   if (redesigned) {
     return (
@@ -170,10 +173,12 @@ function DrawnPageMenu({ tabId, model, open, onHidden }: PageMenuProps & { model
 
 const SHEET_MENU_EDGES = { top: concentricRadius(menuLayout.sheetRadius, pageMenuCards.padding), bottom: pageMenuCards.groupRadius } as const;
 
-function DockedPageMenu({ tabId, tab, model, page, open, onHidden, onTranslate, children }: { tabId: string; tab: BrowserTab | null; model: MenuModel; page: MenuPage; open: boolean; onHidden: () => void; onTranslate: () => void; children: ReactNode }) {
+function DockedPageMenu({ tabId, tab, model, page, open, onHidden, onTranslate, onToneCoverage, children }: { tabId: string; tab: BrowserTab | null; model: MenuModel; page: MenuPage; open: boolean; onHidden: () => void; onTranslate: () => void; onToneCoverage?: MenuToneCoverage; children: ReactNode }) {
   const { height } = useWindowDimensions();
   const { top, bottom } = useSafeAreaInsets();
+  const { scheme: sheetScheme, dark: sheetDark } = useMaterialTheme();
   const { scheme } = useMaterialTheme(tab?.isPrivate);
+  const lightIncognitoBar = !sheetDark && Boolean(tab?.isPrivate);
   const scrollY = useSharedValue(0);
   const searchOpen = useSearchOpen();
   const searchFromMenu = useSearchFromDockedMenu();
@@ -182,6 +187,12 @@ function DockedPageMenu({ tabId, tab, model, page, open, onHidden, onTranslate, 
   const [keepsSearch, setKeepsSearch] = useState(false);
   const searching = startsSearch || (!open && keepsSearch && searchFromMenu);
   const search = useMaterialSheetSearch(searching);
+  const sheetOpen = searching ? searchOpen : open;
+  const toneHidden = useMenuToneCoverage(sheetOpen, onToneCoverage);
+  const hidden = () => {
+    toneHidden();
+    onHidden();
+  };
   useEffect(() => {
     if (startsSearch || open) setKeepsSearch(startsSearch);
   }, [startsSearch, open]);
@@ -196,15 +207,15 @@ function DockedPageMenu({ tabId, tab, model, page, open, onHidden, onTranslate, 
   const compactMaxHeight = listHeight + materialSize.touchTarget + addressHeight + bottom;
   return (
     <MaterialSheet
-      open={searching ? searchOpen : open}
+      open={sheetOpen}
       onDismiss={searching ? cancelSearch : closePageMenu}
       onBack={!searching && page === "siteSettings" ? closeMenuSubpage : undefined}
-      onHidden={onHidden}
+      onHidden={hidden}
       search={searching ? search : undefined}
       expandableList={{ scrollY, compactMaxHeight, onExpand: searching ? countSearchExpansion : tab?.isPrivate ? undefined : countPageMenuExpansion }}
       dockedBar={tab ? (spread) => searching ? <MaterialSearchField key={session} open={searchOpen} dockedMenu spread={spread} /> : <DockedMainPageMenuBar tab={tab} model={model} spread={spread} /> : undefined}
       dockedBarReserved={searching || page !== "siteSettings"}
-      dockedBarColor={!searching && page !== "siteSettings" ? scheme.surfaceContainerHigh : undefined}
+      dockedBarColor={!searching && page !== "siteSettings" ? (lightIncognitoBar ? sheetScheme.surfaceContainerLow : scheme.surfaceContainerHigh) : undefined}
     >
       {children}
       {searching ? <MaterialSearchResults key={session} scrollY={scrollY} /> : page === "siteSettings" ? (
@@ -226,10 +237,12 @@ function DockedPageMenu({ tabId, tab, model, page, open, onHidden, onTranslate, 
 const DOCKED_BUTTON = materialSize.iconButton;
 
 function DockedMainPageMenuBar({ tab, model, spread }: { tab: BrowserTab; model: MenuModel; spread: SharedValue<number> }) {
-  const { scheme } = useMaterialTheme(tab.isPrivate);
+  const { scheme: sheetScheme, dark: sheetDark } = useMaterialTheme();
+  const { scheme: tabScheme } = useMaterialTheme(tab.isPrivate);
+  const scheme = !sheetDark && tab.isPrivate ? sheetScheme : tabScheme;
   const ripple = useMaterialRipple(true);
   const address = barAddress(tab);
-  const title = useMenuTitle(tab.id);
+  const title = useMenuAddress(tab.id);
   const feedback = useTitleFeedback();
   const pinned = useIsPinned(tab.id);
   const labelColor = scheme.onSurface;
@@ -254,9 +267,9 @@ function DockedMainPageMenuBar({ tab, model, spread }: { tab: BrowserTab; model:
       </Animated.View>
       <View style={styles.dockedTitleSlot}>
         <Animated.View testID="dockedPageMenuTitleSlot" style={[StyleSheet.absoluteFill, expandedStyle]}>
-          <GesturePressable testID="dockedPageMenuTitle" accessibilityRole="button" accessibilityLabel={feedback ?? title} accessibilityHint="Edits the search" android_ripple={ripple} onPress={Platform.OS === "android" ? editDockedPageQuery : editPageQuery} style={styles.dockedTitleButton}>
-            <Text numberOfLines={1} ellipsizeMode="tail" style={[materialType.bodyLarge, styles.centered, { color: feedback && !address.isPrivate ? scheme.primary : labelColor }]}>{feedback ?? title}</Text>
-          </GesturePressable>
+          <AddressButton testID="dockedPageMenuTitle" label={address.isPrivate ? `${feedback ?? title}, Incognito` : feedback ?? title} hint="Edits the search" ripple={ripple} onPress={Platform.OS === "android" ? editDockedPageQuery : editPageQuery} style={styles.dockedTitleButton} lineHeight={materialType.bodyMedium.lineHeight} lines={pageMenuCards.dockedAddressLines} leading={address.isPrivate ? <Symbol name="eyes" size={materialSize.icon} color={iconColor} /> : undefined}>
+            <Text numberOfLines={feedback ? 1 : undefined} style={[feedback ? materialType.bodyLarge : materialType.bodyMedium, styles.centered, { color: feedback && !address.isPrivate ? scheme.primary : labelColor }]}>{feedback ?? title}</Text>
+          </AddressButton>
         </Animated.View>
       </View>
       {syncOffered() ? (
@@ -356,24 +369,23 @@ function MenuSiteSettings() {
 function NavigationCapsule({ tabId }: { tabId: string }) {
   const theme = useTheme();
   const model = useMenuModel(tabId);
-  const title = useMenuTitle(tabId);
+  const title = useMenuAddress(tabId);
   const feedback = useTitleFeedback();
   const { fontScale } = useWindowDimensions();
   const below = copy().menuTitleBelowAtLargeText && fontScale > ACCESSIBILITY_TEXT;
   const shown = feedback ?? title;
-  const titleStyle = usePressStyle("text", { style: below ? styles.titleBelow : styles.title });
   const titleButton = (
-    <Pressable testID="pageMenuTitle" accessibilityRole="button" accessibilityLabel={shown} accessibilityHint="Edits the search" onPress={editPageQuery} style={titleStyle}>
+    <AddressButton testID="pageMenuTitle" label={shown} hint="Edits the search" onPress={editPageQuery} pressKind="text" style={below ? styles.titleBelow : styles.title} lineHeight={font.subheadline.lineHeight} lines={below ? pageMenuCards.addressLinesBelow : pageMenuCards.addressLines}>
       <Animated.Text
         key={shown}
         entering={TITLE_IN}
         exiting={TITLE_OUT}
-        style={[font.body, styles.centered, feedback ? styles.feedback : null, { color: feedback ? theme.spaceAccentInk : theme.label }]}
-        numberOfLines={below ? 3 : feedback ? pageMenuCards.feedbackLines : 1}
+        style={[feedback ? font.body : font.subheadline, styles.centered, feedback ? styles.feedback : null, { color: feedback ? theme.spaceAccentInk : theme.label }]}
+        numberOfLines={feedback ? pageMenuCards.feedbackLines : undefined}
       >
         {shown}
       </Animated.Text>
-    </Pressable>
+    </AddressButton>
   );
   return (
     <>
@@ -528,7 +540,7 @@ const styles = StyleSheet.create({
   subpageSwap: { flexShrink: 1 },
   siteAddressBar: { flex: 1, flexDirection: "row", alignItems: "center", borderRadius: materialShape.full, paddingRight: 4, overflow: "hidden" },
   dockedTitleSlot: { flex: 1, minWidth: 0, height: "100%" },
-  dockedTitleButton: { flex: 1, justifyContent: "center", paddingHorizontal: 4 },
+  dockedTitleButton: { flex: 1, flexDirection: "row", alignItems: "center", justifyContent: "center", gap: 6, paddingHorizontal: 4 },
   dockedMenuItems: { paddingBottom: 16 },
   siteAddressContent: { ...StyleSheet.absoluteFill, right: materialSize.touchTarget, flexDirection: "row", alignItems: "center", gap: 8, paddingLeft: 12 },
   siteNavGroup: { width: 0, opacity: 0, flexDirection: "row", height: materialSize.touchTarget, overflow: "hidden" },
@@ -549,7 +561,7 @@ const styles = StyleSheet.create({
     paddingHorizontal: space.xs,
   },
   capsuleButton: { minWidth: 44, minHeight: menuLayout.capsuleHeight, alignItems: "center", justifyContent: "center" },
-  title: { flex: 1, paddingHorizontal: space.xs, justifyContent: "center", minHeight: menuLayout.capsuleHeight },
+  title: { flex: 1, paddingHorizontal: space.xs, paddingVertical: space.xs, justifyContent: "center", minHeight: menuLayout.capsuleHeight },
   titleBelow: { paddingHorizontal: space.l, paddingTop: space.s, justifyContent: "center" },
   fill: { flex: 1 },
   centered: { textAlign: "center" },
