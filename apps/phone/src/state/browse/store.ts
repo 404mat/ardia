@@ -9,6 +9,7 @@ import {
   isRefusedSnapshot,
   livePageIds,
   listenToPages,
+  pageHandle,
   pageNavigation,
   settled,
   snapshotIsCurrent,
@@ -65,7 +66,7 @@ import { noteViewMoved, noteWarmPicture } from "../tabs/warmPictures";
 import { deckOrder, findTab, isPrivateOnScreen, isPrivateTab, selectedTab, tabBefore } from "../tabs/tabsState";
 import { setHidesFromRecents } from "../../platform/links";
 import { copyText, pasteForGo } from "../../platform/system";
-import { pasteTap } from "../search/pasteRow";
+import { canCompleteCurrentTabPaste, pasteTap } from "../search/pasteRow";
 import { anyPicturePainted, noteSnapshotPageTop, noteSnapshotShown, pictureKey, picturePainted } from "../../lib/shownSnapshots";
 import { DECK_PULL } from "../../lib/deckPull";
 import { tabWords } from "../../lib/sharedWords";
@@ -240,6 +241,27 @@ export function searchFor(query: string) {
   const trimmed = query.trim();
   const resolution = trimmed ? resolve(`?${trimmed}`) : null;
   if (resolution) openPage(resolution.url, "search");
+}
+
+export function pasteAndGoCurrentTab() {
+  const tab = findTab(currentTabs(), currentTabs().selectedId ?? "");
+  const startedIncognito = useTabs.getState().incognito;
+  void settled(() => pasteForGo(), "").then((pasted) => {
+    const tap = pasteTap(pasted, (text) => enterTarget(text)?.origin === "typed");
+    if (!startedIncognito && !useTabs.getState().incognito) countUsage(tap.count);
+    if (!tap.go) return;
+    const target = enterTarget(tap.go);
+    if (!target) return;
+    const current = tab ? findTab(currentTabs(), tab.id) : null;
+    if (!canCompleteCurrentTabPaste(tab, current, startedIncognito, useTabs.getState().incognito)) return;
+    const handle = current ? pageHandle(current.id) : null;
+    if (handle) {
+      if (target.origin === "search" && !current!.isPrivate) countUsage("searches");
+      void handle.loadUrl(target.url);
+    } else {
+      openPage(target.url, target.origin);
+    }
+  });
 }
 
 export function activateRow(row: TrayRow) {
