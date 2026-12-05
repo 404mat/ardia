@@ -1322,6 +1322,41 @@ fn native_page_views_mount_with_the_frame_radius(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn zoom_follows_every_key_that_types_plus_minus_and_zero(cx: &mut TestAppContext) {
+    use ardia_state::shortcuts::Platform;
+
+    let browser = Browser::open(cx);
+    let tab = browser.active();
+    let zoom = |browser: &Browser| browser.state().tab(tab.as_str()).expect("tab").zoom;
+    let mut presses = vec![
+        ("cmd-=", 1.1),
+        ("cmd--", 1.0),
+        ("cmd-+", 1.1),
+        ("cmd-0", 1.0),
+    ];
+    let unbound = if Platform::current().is_mac() {
+        "ctrl-="
+    } else {
+        "super-="
+    };
+    if Platform::current() == Platform::Linux {
+        presses.extend([("ctrl-add", 1.1), ("ctrl-subtract", 1.0), ("ctrl-add", 1.1)]);
+        presses.push(("ctrl-0", 1.0));
+    }
+    for (keys, expected) in presses {
+        browser.keys(cx, keys);
+        assert_eq!(zoom(&browser), expected, "{keys}");
+    }
+    browser.keys(cx, unbound);
+    assert_eq!(
+        zoom(&browser),
+        1.0,
+        "{unbound} isn't the command key on {:?}",
+        Platform::current()
+    );
+}
+
+#[gpui::test]
 fn every_core_shortcut_reaches_its_command(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let tab = browser.active();

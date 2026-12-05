@@ -480,6 +480,86 @@ pub fn default_sources(platform: Platform, profiles: &[ProfileId]) -> Vec<Shortc
     sources
 }
 
+const US_UNSHIFTED: &str = "`1234567890-=[]\\;',./";
+const US_SHIFTED: &str = "~!@#$%^&*()_+{}|:\"<>?";
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct ShiftLayer {
+    pairs: Vec<(char, char)>,
+}
+
+impl ShiftLayer {
+    pub fn us() -> Self {
+        Self::from_keys(US_UNSHIFTED.chars().zip(US_SHIFTED.chars()))
+    }
+
+    pub fn from_keys(keys: impl IntoIterator<Item = (char, char)>) -> Self {
+        let keys: Vec<(char, char)> = keys.into_iter().collect();
+        let plain = |c: char| keys.iter().any(|(unshifted, _)| *unshifted == c);
+        let symbol = |c: char| !c.is_alphabetic() && !c.is_control() && !c.is_whitespace();
+        let mut pairs: Vec<(char, char)> = Vec::new();
+        for &(base, typed) in &keys {
+            if typed != base
+                && symbol(typed)
+                && symbol(base)
+                && !plain(typed)
+                && !pairs.iter().any(|(known, _)| *known == typed)
+            {
+                pairs.push((typed, base));
+            }
+        }
+        Self { pairs }
+    }
+
+    pub fn from_layout(unshifted: &[Option<String>], shifted: &[Option<String>]) -> Self {
+        let single = |typed: &Option<String>| {
+            let mut chars = typed.as_deref()?.chars();
+            let c = chars.next()?;
+            chars.next().is_none().then_some(c)
+        };
+        Self::from_keys(
+            unshifted
+                .iter()
+                .zip(shifted)
+                .filter_map(|(base, typed)| Some((single(base)?, single(typed)?))),
+        )
+    }
+
+    pub fn base_of(&self, typed: char) -> Option<char> {
+        self.pairs
+            .iter()
+            .find(|(known, _)| *known == typed)
+            .map(|(_, base)| *base)
+    }
+
+    pub fn typed_with_shift(&self, base: char) -> Option<char> {
+        self.pairs
+            .iter()
+            .find(|(_, known)| *known == base)
+            .map(|(typed, _)| *typed)
+    }
+
+    pub fn pressed(&self, shortcut: Shortcut) -> Shortcut {
+        match shortcut.key {
+            Key::Char(c) => match self.base_of(c) {
+                Some(base) => Shortcut {
+                    key: Key::Char(base),
+                    modifiers: Modifiers {
+                        shift: true,
+                        ..shortcut.modifiers
+                    },
+                },
+                None => shortcut,
+            },
+            _ => shortcut,
+        }
+    }
+
+    pub fn same_press(&self, a: Shortcut, b: Shortcut) -> bool {
+        self.pressed(a) == self.pressed(b)
+    }
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct ShortcutMap {
     bindings: IndexMap<String, Vec<Shortcut>>,
@@ -489,12 +569,21 @@ pub struct ShortcutMap {
 
 impl ShortcutMap {
     pub fn resolve(sources: &[ShortcutSource], overrides: &IndexMap<String, Vec<String>>) -> Self {
+        Self::resolve_on(sources, overrides, &ShiftLayer::us())
+    }
+
+    pub fn resolve_on(
+        sources: &[ShortcutSource],
+        overrides: &IndexMap<String, Vec<String>>,
+        layer: &ShiftLayer,
+    ) -> Self {
         let rebindable = |id: &str| sources.iter().any(|s| s.id == id && !s.fixed);
         let taken: Vec<Shortcut> = overrides
             .iter()
             .filter(|(id, stored)| rebindable(id) && stored.first().is_some_and(|k| !k.is_empty()))
             .filter_map(|(_, stored)| Shortcut::from_stored(stored))
             .collect();
+        let taken_press = |key: &Shortcut| taken.iter().any(|held| layer.same_press(*held, *key));
         let mut map = ShortcutMap::default();
         for source in sources {
             let keys: Vec<Shortcut> = match overrides.get(&source.id).filter(|_| !source.fixed) {
@@ -502,7 +591,7 @@ impl ShortcutMap {
                 None => source
                     .keys
                     .iter()
-                    .filter(|k| source.fixed || !taken.contains(k))
+                    .filter(|k| source.fixed || !taken_press(k))
                     .copied()
                     .collect(),
             };
@@ -824,6 +913,98 @@ mod tests {
         assert_eq!(
             linux.hint("zoomIn", Platform::Linux).as_deref(),
             Some("Ctrl+=")
+        );
+    }
+
+    fn norwegian() -> ShiftLayer {
+        ShiftLayer::from_keys([
+            ('1', '!'),
+            ('7', '/'),
+            ('0', '='),
+            ('+', '?'),
+            ('-', '_'),
+            ('<', '>'),
+            ('a', 'A'),
+        ])
+    }
+
+    fn azerty() -> ShiftLayer {
+        ShiftLayer::from_keys([('&', '1'), ('é', '2'), ('(', '5'), ('-', '_'), ('=', '+')])
+    }
+
+    #[test]
+    fn a_shift_layer_knows_which_symbols_need_shift_and_on_which_key() {
+        let us = ShiftLayer::us();
+        for (typed, base) in [('+', '='), ('{', '['), ('}', ']'), ('_', '-'), ('?', '/')] {
+            assert_eq!(us.base_of(typed), Some(base), "{typed} on US");
+            assert_eq!(us.typed_with_shift(base), Some(typed), "{base} on US");
+        }
+        for plain in ['=', '[', '1', 'a', 'A', '/'] {
+            assert_eq!(us.base_of(plain), None, "{plain} needs no Shift on US");
+        }
+        let norwegian = norwegian();
+        assert_eq!(norwegian.base_of('/'), Some('7'));
+        assert_eq!(norwegian.base_of('?'), Some('+'));
+        assert_eq!(norwegian.base_of('+'), None, "+ has its own key");
+        assert_eq!(norwegian.base_of('A'), None, "letters keep their case rule");
+        assert_eq!(azerty().base_of('1'), Some('&'), "AZERTY digits need Shift");
+        let german = ShiftLayer::from_keys([('+', '*'), ('0', '='), ('ß', '?')]);
+        assert_eq!(german.base_of('+'), None);
+        assert_eq!(german.base_of('='), Some('0'));
+        assert_eq!(
+            ShiftLayer::from_layout(
+                &[Some("7".into()), Some("a".into()), None, Some("ab".into())],
+                &[
+                    Some("/".into()),
+                    Some("A".into()),
+                    Some("x".into()),
+                    Some("AB".into())
+                ],
+            ),
+            ShiftLayer::from_keys([('7', '/')])
+        );
+        assert!(us.same_press(glyph("⌘{"), glyph("⇧⌘[")));
+        assert!(!us.same_press(glyph("⌘["), glyph("⇧⌘[")));
+        assert!(!us.same_press(glyph("⌘T"), glyph("⇧⌘T")));
+        assert!(norwegian.same_press(glyph("⌘/"), glyph("⇧⌘7")));
+        assert!(!us.same_press(glyph("⌘/"), glyph("⇧⌘7")));
+    }
+
+    #[test]
+    fn an_override_takes_every_default_that_is_the_same_press() {
+        let sources = default_sources(Platform::Mac, &[]);
+        let mut overrides = IndexMap::new();
+        set_override(&mut overrides, "downloads", Some(&glyph("⇧⌘[")));
+        set_override(&mut overrides, "bookmarkPage", Some(&glyph("⇧⌘=")));
+        let map = ShortcutMap::resolve(&sources, &overrides);
+        assert_eq!(map.bindings("previousTab"), &[glyph("⌃⇞"), glyph("⌥⌘↑")]);
+        assert_eq!(map.bindings("zoomIn"), &[glyph("⌘=")]);
+        assert_eq!(map.bindings("nextTab")[..2], [glyph("⇧⌘]"), glyph("⌘}")]);
+        assert_eq!(map.command_for(&glyph("⇧⌘[")), Some("downloads"));
+        assert_eq!(map.command_for(&glyph("⌘{")), None);
+        let custom = [
+            ShortcutSource {
+                id: "slash".into(),
+                keys: vec![glyph("⌘/")],
+                fixed: false,
+            },
+            ShortcutSource {
+                id: "seven".into(),
+                keys: Vec::new(),
+                fixed: false,
+            },
+        ];
+        let mut seven = IndexMap::new();
+        set_override(&mut seven, "seven", Some(&glyph("⇧⌘7")));
+        assert!(
+            ShortcutMap::resolve_on(&custom, &seven, &norwegian())
+                .bindings("slash")
+                .is_empty(),
+            "on a Norwegian layout ⌘/ is pressed as ⇧⌘7"
+        );
+        assert_eq!(
+            ShortcutMap::resolve_on(&custom, &seven, &ShiftLayer::us()).bindings("slash"),
+            &[glyph("⌘/")]
         );
     }
 

@@ -111,6 +111,7 @@ mod mac {
 
     use super::{Chord, wanted};
     use crate::coordinator::AppCoordinator;
+    use ardia_state::shortcuts::ShiftLayer;
 
     #[repr(C)]
     #[derive(Clone, Copy, Default)]
@@ -185,10 +186,38 @@ mod mac {
     }
 
     const KEY_ACTION_DISPLAY: u16 = 3;
+    const KEY_ACTION_DOWN: u16 = 0;
+    const NO_DEAD_KEYS: u32 = 1;
     const INPUT_SOURCE_CHANGED: &str =
         "com.apple.Carbon.TISNotifySelectedKeyboardInputSourceChanged";
 
+    const SHIFT_KEY_STATE: u32 = 0x02;
+
+    thread_local! {
+        static SHIFT_LAYER: RefCell<Option<ShiftLayer>> = const { RefCell::new(None) };
+    }
+
+    pub fn shift_layer() -> ShiftLayer {
+        SHIFT_LAYER.with(|layer| {
+            layer
+                .borrow_mut()
+                .get_or_insert_with(|| {
+                    ShiftLayer::from_layout(&live_layout(), &translated_layout(SHIFT_KEY_STATE))
+                })
+                .clone()
+        })
+    }
+
     pub fn live_layout() -> Vec<Option<String>> {
+        translated_layout(0)
+    }
+
+    fn translated_layout(modifier_state: u32) -> Vec<Option<String>> {
+        let (action, options) = if modifier_state == 0 {
+            (KEY_ACTION_DISPLAY, 0)
+        } else {
+            (KEY_ACTION_DOWN, NO_DEAD_KEYS)
+        };
         let mut typed = vec![None; usize::from(super::LAYOUT_KEY_CODES)];
         unsafe {
             let source = TISCopyCurrentKeyboardLayoutInputSource();
@@ -210,10 +239,10 @@ mod mac {
                     let status = UCKeyTranslate(
                         layout.cast(),
                         code as u16,
-                        KEY_ACTION_DISPLAY,
-                        0,
+                        action,
+                        modifier_state,
                         keyboard,
-                        0,
+                        options,
                         &mut dead,
                         chars.len(),
                         &mut length,
@@ -348,6 +377,11 @@ mod mac {
                 let block = RcBlock::new(move |_: NonNull<AnyObject>| {
                     if layout_changed {
                         HOT_KEY.with(|h| h.borrow_mut().layout = None);
+                        SHIFT_LAYER.with(|layer| layer.borrow_mut().take());
+                        let coordinator = HOT_KEY.with(|h| h.borrow().coordinator.upgrade());
+                        if let Some(coordinator) = coordinator {
+                            coordinator.effect(crate::coordinator::ShellEffect::InstallMenu);
+                        }
                     }
                     refresh();
                 });
@@ -497,6 +531,11 @@ pub fn landed(keyed: bool, app_in_front: bool) -> bool {
 }
 
 #[cfg(target_os = "macos")]
+pub fn live_shift_layer() -> ardia_state::shortcuts::ShiftLayer {
+    mac::shift_layer()
+}
+
+#[cfg(target_os = "macos")]
 fn app_in_front() -> bool {
     mac::app_active()
 }
@@ -631,6 +670,23 @@ mod tests {
         let typed = live.iter().filter(|t| t.is_some()).count();
         assert!(typed > 30, "only {typed} keys typed anything");
         assert!(key_code(Key::Char('1'), &live).is_some());
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_macs_own_layout_knows_which_symbols_need_shift() {
+        let layer = live_shift_layer();
+        let shifted: Vec<(char, char)> = mac::live_layout()
+            .iter()
+            .flatten()
+            .filter_map(|typed| typed.chars().next())
+            .filter_map(|base| Some((base, layer.typed_with_shift(base)?)))
+            .collect();
+        assert!(shifted.len() >= 5, "only {shifted:?} need Shift");
+        for (base, typed) in shifted {
+            assert_eq!(layer.base_of(typed), Some(base), "{typed} sits on {base}");
+            assert!(!typed.is_alphabetic(), "{typed} is a letter");
+        }
     }
 
     #[test]

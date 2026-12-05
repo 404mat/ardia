@@ -898,9 +898,11 @@ impl Shell {
         if draws_its_own_menus {
             native::apply_availability(&mut bar, &available);
         } else {
-            native::apply_shortcuts(
+            let layer = crate::global_hotkey::live_shift_layer();
+            native::apply_shortcuts_on(
                 &mut bar,
-                &state.shortcut_map(ardia_state::shortcuts::Platform::Mac),
+                &state.shortcut_map_on(ardia_state::shortcuts::Platform::Mac, &layer),
+                &layer,
             );
         }
         if routes_undo {

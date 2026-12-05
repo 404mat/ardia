@@ -580,6 +580,8 @@ mod macos {
             (24, shift_cmd, "zoomIn"),
             (69, Modifiers::NUMERIC_PAD | cmd, "zoomIn"),
             (27, cmd, "zoomOut"),
+            (33, shift_cmd, "previousTab"),
+            (30, shift_cmd, "nextTab"),
             (37, shift_cmd, "toggleSidebar"),
         ] {
             let (performed, commands) = press(code, mods);

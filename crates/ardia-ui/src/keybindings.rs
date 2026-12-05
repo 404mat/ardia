@@ -262,6 +262,24 @@ pub fn keystroke_on(platform: Platform, shortcut: &Shortcut) -> Option<String> {
     Some(out)
 }
 
+pub fn keypad_keystroke_on(platform: Platform, shortcut: &Shortcut) -> Option<String> {
+    if platform != Platform::Linux {
+        return None;
+    }
+    let keypad = match shortcut.key {
+        Key::Char('+') => "add",
+        Key::Char('-') => "subtract",
+        Key::Char('*') => "multiply",
+        Key::Char('/') => "divide",
+        Key::Char('=') => "equal",
+        Key::Char('.') => "decimal",
+        _ => return None,
+    };
+    let keys = keystroke_on(platform, shortcut)?;
+    let modifiers = keys.strip_suffix(&key_name(shortcut.key)?)?;
+    Some(format!("{modifiers}{keypad}"))
+}
+
 pub fn resolve_bindings<'a>(
     sources: &[ShortcutSource],
     overrides: impl IntoIterator<Item = (&'a String, &'a Vec<String>)>,
@@ -382,10 +400,12 @@ fn command_bindings_on(
             let page_scoped = *name != APP_CONTEXT;
             let switcher = matches!(source.id.as_str(), SWITCHER_FORWARD | SWITCHER_BACKWARD);
             let over_full_page = RESERVED_OVER_A_FULL_SCREEN_PAGE.contains(&source.id.as_str());
-            for shortcut in map.bindings(&source.id) {
-                let Some(keys) = keystroke_on(platform, shortcut) else {
-                    continue;
-                };
+            for (shortcut, keys) in map.bindings(&source.id).iter().flat_map(|shortcut| {
+                keystroke_on(platform, shortcut)
+                    .into_iter()
+                    .chain(keypad_keystroke_on(platform, shortcut))
+                    .map(move |keys| (shortcut, keys))
+            }) {
                 let modifiers = shortcut.modifiers;
                 let reserved = is_reserved_on(platform, &source.id)
                     || (platform.is_mac()
