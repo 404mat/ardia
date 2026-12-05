@@ -2,20 +2,6 @@ name: Engine CI
 
 on:
   workflow_dispatch:
-    inputs:
-      platforms:
-        description: The engines to build from a fresh Chromium tree
-        type: choice
-        options: [both, mac-arm64, linux-x64]
-        default: both
-      publish:
-        description: Publish each engine as its engine-<key> prerelease and print its prebuilt-engines row
-        type: boolean
-        default: true
-      series_base:
-        description: Also pack the series base from each fresh tree, and publish it when publish is on
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -27,6 +13,7 @@ concurrency:
 env:
   TREE_ROOT_LINUX: /home/runner/cb
   TREE_ROOT_MAC: /Users/runner/cb
+  PUBLISH_REF: refs/heads/release/rn-chromium-158-8127-107
 
 jobs:
   plan:
@@ -35,7 +22,8 @@ jobs:
     outputs:
       mac: ${{ steps.plan.outputs.mac }}
       linux: ${{ steps.plan.outputs.linux }}
-      chromium: ${{ steps.plan.outputs.chromium }}
+      generation-mac: ${{ steps.plan.outputs.generation-mac }}
+      generation-linux: ${{ steps.plan.outputs.generation-linux }}
       sha: ${{ steps.plan.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -45,59 +33,54 @@ jobs:
       - id: plan
         env:
           REF: ${{ github.ref }}
-          PLATFORMS: ${{ inputs.platforms }}
         run: |
           case "$REF" in refs/heads/release/*) ;; *) echo "::error::this Engine CI builds release/ branches only; main's Engine CI builds main"; exit 1 ;; esac
-          chromium=$(sed -n 's/^export CHROMIUM_VERSION=//p' engine/patches/build/env.sh)
-          [ -n "$chromium" ] || { echo "::error::engine/patches/build/env.sh sets no CHROMIUM_VERSION"; exit 1; }
           mac_key=$(engine/engine-key.sh --platform macos)
           linux_key=$(engine/engine-key.sh --platform linux)
+          generation_mac=$(python3 -I scripts/engine/ci/plan.py --generation-only --only mac-arm64 | sed -n 's/^value=//p')
+          generation_linux=$(python3 -I scripts/engine/ci/plan.py --generation-only --only linux-x64 | sed -n 's/^value=//p')
+          [ -n "$generation_mac" ] && [ -n "$generation_linux" ] || { echo "::error::plan.py gave no generation"; exit 1; }
           pinned() { awk -v k="$1" '$1 == k { found = 1 } END { exit !found }' "$2"; }
-          mac=false linux=false
-          if [ "$PLATFORMS" != linux-x64 ]; then
-            if pinned "$mac_key" packages/ardiacore/prebuilt-engines.tsv; then echo "::notice::mac-arm64 $mac_key is already pinned"; else mac=true; fi
-          fi
-          if [ "$PLATFORMS" != mac-arm64 ]; then
-            if pinned "$linux_key" packages/ardiacore/prebuilt-engines-linux.tsv; then echo "::notice::linux-x64 $linux_key is already pinned"; else linux=true; fi
-          fi
+          mac=true linux=true
+          if pinned "$mac_key" packages/ardiacore/prebuilt-engines.tsv; then mac=false; echo "::notice::mac-arm64 $mac_key is already pinned"; fi
+          if pinned "$linux_key" packages/ardiacore/prebuilt-engines-linux.tsv; then linux=false; echo "::notice::linux-x64 $linux_key is already pinned"; fi
           {
             echo "mac=$mac"
             echo "linux=$linux"
-            echo "chromium=$chromium"
+            echo "generation-mac=$generation_mac"
+            echo "generation-linux=$generation_linux"
             echo "sha=$(git rev-parse HEAD)"
           } | tee -a "$GITHUB_OUTPUT"
-          echo "mac-arm64 key $mac_key, linux-x64 key $linux_key, Chromium $chromium" >> "$GITHUB_STEP_SUMMARY"
+          {
+            echo "mac-arm64: key $mac_key, generation $generation_mac, build $mac"
+            echo "linux-x64: key $linux_key, generation $generation_linux, build $linux"
+          } >> "$GITHUB_STEP_SUMMARY"
 
-  mac:
+  build-mac:
     needs: plan
     if: needs.plan.outputs.mac == 'true'
     runs-on: blacksmith-12vcpu-macos-27
     timeout-minutes: 350
     permissions:
-      contents: write
-    outputs:
-      row: ${{ steps.publish.outputs.row-mac-arm64 }}
+      contents: read
     env:
       CHROMIUM_SRC: /Users/runner/cb/chromium_git/chromium/src
+      GENERATION: ${{ needs.plan.outputs.generation-mac }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           ref: ${{ needs.plan.outputs.sha }}
           persist-credentials: false
           fetch-depth: 0
-      - name: Disk before the checkout
-        run: df -h "$HOME"
+      - run: df -h "$HOME"
       - name: Seed a fresh tree (Helium, step 1, step 3, capture, step 4, step 2)
-        run: scripts/engine/ci/tree.sh seed --platform mac-arm64 --root "$TREE_ROOT_MAC" --generation "release-${{ needs.plan.outputs.chromium }}"
-      - id: build
+        run: scripts/engine/ci/tree.sh seed --platform mac-arm64 --root "$TREE_ROOT_MAC" --generation "$GENERATION"
+      - name: Build
         run: |
           df -h "$HOME"
-          code=0
-          scripts/engine/ci/tree.sh build --platform mac-arm64 --root "$TREE_ROOT_MAC" --budget-minutes 280 || code=$?
+          scripts/engine/ci/tree.sh build --platform mac-arm64 --root "$TREE_ROOT_MAC" --generation "$GENERATION" --budget-minutes 280
           df -h "$HOME"
-          [ "$code" = 0 ] && echo "result=built" >> "$GITHUB_OUTPUT"
-          exit "$code"
-      - id: package
+      - name: Package
         run: scripts/engine/ci/tree.sh package --platform mac-arm64 --root "$TREE_ROOT_MAC" --dest "$RUNNER_TEMP/engine"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -106,43 +89,29 @@ jobs:
           retention-days: 14
           compression-level: 0
           if-no-files-found: error
-      - id: publish
-        if: inputs.publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/engine/ci/publish-release-branch.sh --platform mac-arm64 --dest "$RUNNER_TEMP/engine" --framework "$CHROMIUM_SRC/out/Release_GN_arm64/Chromium Framework.framework" >> "$GITHUB_OUTPUT"
-      - id: series-base
-        if: inputs.series_base
-        continue-on-error: true
+      - name: Pack the series base
         env:
           AC_CHROMIUM_BUILD: ${{ env.TREE_ROOT_MAC }}
           AC_SERIES_BASE: ${{ env.TREE_ROOT_MAC }}/series-base
         run: python3 scripts/engine/series-base-pack.py pack --platform mac --cpu arm64 --base "$AC_SERIES_BASE" --src "$CHROMIUM_SRC" --dest "$RUNNER_TEMP/series-base"
-      - if: steps.series-base.outcome == 'success'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: series-base-mac-arm64
           path: ${{ runner.temp }}/series-base
           retention-days: 14
           compression-level: 0
           if-no-files-found: error
-      - if: steps.series-base.outcome == 'success' && inputs.publish
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: for archive in "$RUNNER_TEMP"/series-base/series-base-*.tar.xz; do python3 scripts/engine/series-base-pack.py publish "$archive" --repo "$GITHUB_REPOSITORY"; done
 
-  linux:
+  build-linux:
     needs: plan
     if: needs.plan.outputs.linux == 'true'
     runs-on: blacksmith-32vcpu-ubuntu-2404
     timeout-minutes: 350
     permissions:
-      contents: write
-    outputs:
-      row: ${{ steps.publish.outputs.row-linux-x64 }}
+      contents: read
     env:
       CHROMIUM_SRC: /home/runner/cb/chromium_git/chromium/src
+      GENERATION: ${{ needs.plan.outputs.generation-linux }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -151,21 +120,17 @@ jobs:
           fetch-depth: 0
       - uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26
         with:
-          key: engine-release-tree-linux-x64-${{ needs.plan.outputs.chromium }}
+          key: engine-release-tree-linux-x64-${{ needs.plan.outputs.generation-linux }}
           path: ${{ env.TREE_ROOT_LINUX }}
           commit: "true"
-      - name: Disk before the seed
-        run: df -h "$TREE_ROOT_LINUX" /
-      - name: Seed the tree, or resume the one this release branch seeded before
-        run: scripts/engine/ci/tree.sh seed --platform linux-x64 --root "$TREE_ROOT_LINUX" --generation "release-${{ needs.plan.outputs.chromium }}"
-      - id: build
+      - run: df -h "$TREE_ROOT_LINUX" /
+      - name: Seed the tree, or resume one seeded for this generation
+        run: scripts/engine/ci/tree.sh seed --platform linux-x64 --root "$TREE_ROOT_LINUX" --generation "$GENERATION"
+      - name: Build
         run: |
-          code=0
-          scripts/engine/ci/tree.sh build --platform linux-x64 --root "$TREE_ROOT_LINUX" --budget-minutes 280 || code=$?
+          scripts/engine/ci/tree.sh build --platform linux-x64 --root "$TREE_ROOT_LINUX" --generation "$GENERATION" --budget-minutes 280
           df -h "$TREE_ROOT_LINUX"
-          [ "$code" = 0 ] && echo "result=built" >> "$GITHUB_OUTPUT"
-          exit "$code"
-      - id: package
+      - name: Package
         run: scripts/engine/ci/tree.sh package --platform linux-x64 --root "$TREE_ROOT_LINUX" --dest "$RUNNER_TEMP/engine"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
@@ -174,52 +139,130 @@ jobs:
           retention-days: 14
           compression-level: 0
           if-no-files-found: error
-      - id: publish
-        if: inputs.publish
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: scripts/engine/ci/publish-release-branch.sh --platform linux-x64 --dest "$RUNNER_TEMP/engine" >> "$GITHUB_OUTPUT"
-      - id: series-base
-        if: inputs.series_base
-        continue-on-error: true
+      - name: Pack the series base
         env:
           AC_CHROMIUM_BUILD: ${{ env.TREE_ROOT_LINUX }}
           AC_SERIES_BASE: ${{ env.TREE_ROOT_LINUX }}/series-base-linux-x64
         run: python3 scripts/engine/series-base-pack.py pack --platform linux --cpu x64 --base "$AC_SERIES_BASE" --src "$CHROMIUM_SRC" --dest "$RUNNER_TEMP/series-base"
-      - if: steps.series-base.outcome == 'success'
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
           name: series-base-linux-x64
           path: ${{ runner.temp }}/series-base
           retention-days: 14
           compression-level: 0
           if-no-files-found: error
-      - if: steps.series-base.outcome == 'success' && inputs.publish
-        continue-on-error: true
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: for archive in "$RUNNER_TEMP"/series-base/series-base-*.tar.xz; do python3 scripts/engine/series-base-pack.py publish "$archive" --repo "$GITHUB_REPOSITORY"; done
       - if: always()
         run: scripts/engine/ci/tree.sh release --root "$TREE_ROOT_LINUX"
 
+  publish-mac:
+    needs: [plan, build-mac]
+    if: github.ref == 'refs/heads/release/rn-chromium-158-8127-107' && needs.build-mac.result == 'success'
+    runs-on: blacksmith-6vcpu-macos-27
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    outputs:
+      row: ${{ steps.engine.outputs.row-mac-arm64 }}
+      series-row: ${{ steps.series-base.outputs.row }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: engine-release-mac-arm64
+          path: ${{ runner.temp }}/engine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: series-base-mac-arm64
+          path: ${{ runner.temp }}/series-base
+      - id: engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ "$GITHUB_REF" = "$PUBLISH_REF" ] || { echo "::error::only $PUBLISH_REF publishes"; exit 1; }
+          key=$(engine/engine-key.sh --platform macos)
+          mkdir -p "$RUNNER_TEMP/framework"
+          tar -xJf "$RUNNER_TEMP/engine/ArdiaCore-${key:0:12}.tar.xz" -C "$RUNNER_TEMP/framework"
+          scripts/engine/ci/publish-release-branch.sh --platform mac-arm64 --dest "$RUNNER_TEMP/engine" --framework "$RUNNER_TEMP/framework/Chromium Framework.framework" >> "$GITHUB_OUTPUT"
+      - id: series-base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for archive in "$RUNNER_TEMP"/series-base/series-base-*.tar.xz; do
+            (cd "$RUNNER_TEMP/series-base" && shasum -a 256 -c "$(basename "$archive").sha256")
+            python3 scripts/engine/series-base-pack.py publish "$archive" --repo "$GITHUB_REPOSITORY"
+            echo "row=$(grep -F "$(basename "$archive")" scripts/engine/series-bases.tsv)" >> "$GITHUB_OUTPUT"
+          done
+
+  publish-linux:
+    needs: [plan, build-linux]
+    if: github.ref == 'refs/heads/release/rn-chromium-158-8127-107' && needs.build-linux.result == 'success'
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    outputs:
+      row: ${{ steps.engine.outputs.row-linux-x64 }}
+      series-row: ${{ steps.series-base.outputs.row }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: engine-release-linux-x64
+          path: ${{ runner.temp }}/engine
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: series-base-linux-x64
+          path: ${{ runner.temp }}/series-base
+      - id: engine
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ "$GITHUB_REF" = "$PUBLISH_REF" ] || { echo "::error::only $PUBLISH_REF publishes"; exit 1; }
+          scripts/engine/ci/publish-release-branch.sh --platform linux-x64 --dest "$RUNNER_TEMP/engine" >> "$GITHUB_OUTPUT"
+      - id: series-base
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for archive in "$RUNNER_TEMP"/series-base/series-base-*.tar.xz; do
+            (cd "$RUNNER_TEMP/series-base" && shasum -a 256 -c "$(basename "$archive").sha256")
+            python3 scripts/engine/series-base-pack.py publish "$archive" --repo "$GITHUB_REPOSITORY"
+            echo "row=$(grep -F "$(basename "$archive")" scripts/engine/series-bases.tsv)" >> "$GITHUB_OUTPUT"
+          done
+
   rows:
-    needs: [plan, mac, linux]
+    needs: [plan, build-mac, build-linux, publish-mac, publish-linux]
     if: ${{ always() && needs.plan.result == 'success' }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
     steps:
       - env:
-          MAC: ${{ needs.mac.result }}
-          LINUX: ${{ needs.linux.result }}
-          MAC_ROW: ${{ needs.mac.outputs.row }}
-          LINUX_ROW: ${{ needs.linux.outputs.row }}
+          RESULTS: ${{ toJSON(needs) }}
         run: |
-          {
-            echo "mac-arm64: $MAC"
-            echo "linux-x64: $LINUX"
-            if [ -n "$MAC_ROW" ]; then echo 'packages/ardiacore/prebuilt-engines.tsv:'; echo '```'; printf '%s\n' "$MAC_ROW"; echo '```'; fi
-            if [ -n "$LINUX_ROW" ]; then echo 'packages/ardiacore/prebuilt-engines-linux.tsv:'; echo '```'; printf '%s\n' "$LINUX_ROW"; echo '```'; fi
-          } | tee -a "$GITHUB_STEP_SUMMARY"
-          bad=0
-          for result in "$MAC" "$LINUX"; do case "$result" in success | skipped) ;; *) bad=1 ;; esac; done
-          exit "$bad"
+          python3 -I - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import json, os, sys
+          needs = json.loads(os.environ["RESULTS"])
+          bad = False
+          for job in ("build-mac", "build-linux", "publish-mac", "publish-linux"):
+              result = needs[job]["result"]
+              print(f"- {job}: {result}")
+              bad |= result not in ("success", "skipped")
+          tables = [("publish-mac", "row", "packages/ardiacore/prebuilt-engines.tsv"),
+                    ("publish-linux", "row", "packages/ardiacore/prebuilt-engines-linux.tsv"),
+                    ("publish-mac", "series-row", "scripts/engine/series-bases.tsv"),
+                    ("publish-linux", "series-row", "scripts/engine/series-bases.tsv")]
+          for job, output, table in tables:
+              row = needs[job].get("outputs", {}).get(output, "")
+              if row:
+                  print(f"\n{table}:\n```\n{row}\n```")
+          if bad:
+              print("::error::a build or publish job didn't succeed")
+          sys.exit(1 if bad else 0)
+          PY

@@ -5,10 +5,12 @@
 #   tree.sh seed --platform <p> --root <dir> --generation <g>      a fresh tree: Helium at its pins, steps 1, 3 (with
 #                                                                   its stamp and capture), 4 and 2; then writes the
 #                                                                   marker warm checks. Steps 1, 3 and 4 leave a stamp
-#                                                                   in .ardia-ci-seed, so a rerun skips them
+#                                                                   in .ardia-ci-seed, so a rerun skips them; a tree
+#                                                                   already seeded for another generation fails
 #   tree.sh warm --platform <p> --root <dir> --generation <g>      fails fast when the tree is cold or another
 #                                                                   generation
-#   tree.sh build --platform <p> --root <dir> --budget-minutes <n> sync the series (sync_tree.py, sync_tree_win.py),
+#   tree.sh build --platform <p> --root <dir> --budget-minutes <n> [--generation <g>]
+#                                                                   sync the series (sync_tree.py, sync_tree_win.py),
 #                                                                   gn gen, build. Writes status= to $GITHUB_OUTPUT:
 #                                                                   complete (siso ended by itself, built or failed),
 #                                                                   stopped (the budget ran out and siso stopped on
@@ -23,6 +25,8 @@
 # artifacts; a Mac host builds V8's arm64 snapshot natively, which an x64 host can't).
 # gn gen runs every build (about a minute): unchanged inputs leave every command line, so nothing rebuilds, and changed
 # graph inputs are picked up even when args.gn's bytes stay the same.
+# On macOS gn gen runs under scripts/agent/python-worker-cap, as scripts/agent/engine-build's build does, so gn sizes
+# lld's --read-workers for two CPUs on every Mac and the CI link flags match a local build's.
 set -euo pipefail
 cmd=${1:-}; shift || true
 platform="" root="" generation="" budget=60 dest=""
@@ -101,6 +105,20 @@ clone_pinned() {
   fi
 }
 
+gn_args() {
+  if [ "$os" = mac ]; then
+    PYTHONPATH="$repo/scripts/agent/python-worker-cap${PYTHONPATH:+:$PYTHONPATH}" locked "$repo/engine/patches/build/02-gn-args.sh" --apply
+  else
+    locked "$repo/engine/patches/build/02-gn-args.sh" --apply
+  fi
+}
+
+same_generation() {
+  [ -f "$root/.ardia-ci-tree.json" ] || return 1
+  python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("generation")==sys.argv[2] and d.get("platform")==sys.argv[3] else 1)' \
+    "$root/.ardia-ci-tree.json" "$generation" "$platform"
+}
+
 seed_step() {
   local name=$1; shift
   if [ -f "$root/.ardia-ci-seed/$name" ]; then echo "tree.sh: seed step $name already done"; return 0; fi
@@ -140,7 +158,8 @@ case "$cmd" in
     [ -n "$generation" ] || { echo "tree.sh: --generation is required" >&2; exit 64; }
     mkdir -p "$root"
     if [ -f "$root/.ardia-ci-tree.json" ]; then
-      echo "tree.sh: $root is already seeded; build resumes it"
+      same_generation || { echo "::error::$root was seeded for another generation than $generation: empty it and seed again"; exit 1; }
+      echo "tree.sh: $root is already seeded for $generation; build resumes it"
       exit 0
     fi
     case "$os" in
@@ -153,7 +172,7 @@ case "$cmd" in
         seed_step helium locked python3 "$repo/scripts/engine/run-step3.py" --platform "$os" --apply
         seed_step capture locked python3 "$repo/scripts/engine/run-capture.py" --platform "$os"
         seed_step series locked "$repo/engine/patches/build/04-series.sh" --apply
-        locked "$repo/engine/patches/build/02-gn-args.sh" --apply
+        gn_args
         ;;
       win)
         win=$repo/scripts/windows/engine
@@ -177,10 +196,12 @@ case "$cmd" in
   warm)
     marker=$root/.ardia-ci-tree.json
     [ -f "$marker" ] || { echo "::error::the $platform tree is cold: a maintainer runs the Engine seed workflow"; exit 1; }
-    python3 -I -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("generation")==sys.argv[2] and d.get("platform")==sys.argv[3] else 1)' \
-      "$marker" "$generation" "$platform" || { echo "::error::the $platform tree is another generation: reseed it"; exit 1; }
+    same_generation || { echo "::error::the $platform tree is another generation: reseed it"; exit 1; }
     ;;
   build)
+    if [ -n "$generation" ]; then
+      same_generation || { echo "::error::the $platform tree at $root isn't seeded for $generation: seed it first"; exit 1; }
+    fi
     if [ "$os" = win ]; then
       python3 -I "$here/sync_tree_win.py" --src "$CHROMIUM_SRC" --build-root "$root"
       locked "$repo/scripts/windows/engine/02-gn-args.sh" --apply </dev/null
@@ -188,7 +209,7 @@ case "$cmd" in
         "$repo/scripts/windows/engine/05-build.sh" --apply </dev/null
     else
       python3 -I "$here/sync_tree.py" --src "$CHROMIUM_SRC" --base "$base" --platform "$os"
-      locked "$repo/engine/patches/build/02-gn-args.sh" --apply
+      gn_args
       if [ "$os" = mac ]; then
         bounded "$repo/scripts/agent/engine-build" --as ci --wait 60 --no-series-check chrome_framework
       else

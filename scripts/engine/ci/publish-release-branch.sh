@@ -5,9 +5,11 @@
 #   publish-release-branch.sh --platform mac-arm64|linux-x64 --dest <dir> [--framework <Chromium Framework.framework>]
 #
 # The engine-<key:12> prerelease is created at this commit when it doesn't exist yet. Its assets are uploaded without
-# --clobber: an asset already there must be the same bytes, or the publish stops for a maintainer to look at. Every
-# uploaded asset's digest is checked against the local file, and a Mac engine's dSYMs must name the framework
-# (scripts/lib/engine-symbols-published.sh, with --framework). A key its table already pins publishes nothing.
+# --clobber: an asset already there must be the same bytes, or the publish stops for a maintainer to look at. Before
+# the upload every .sha256 must name its file, and a Mac framework's UUIDs (--framework, the packed one will do: strip
+# keeps them) must be in its -uuids.txt; after it, every asset's digest is checked against the local file and the
+# release's dSYMs must name the framework (scripts/lib/engine-symbols-published.sh). A key its table already pins
+# publishes nothing.
 set -euo pipefail
 platform="" dest="" framework=""
 while [ $# -gt 0 ]; do
@@ -51,7 +53,23 @@ for name in "${names[@]}"; do
   [ -s "$dest/$name" ] || die "tree.sh package left no $name in $dest"
 done
 sha=$(shasum -a 256 "$dest/$asset" | awk '{ print $1 }')
-[ "$(awk '{ print $1 }' "$dest/$asset.sha256")" = "$sha" ] || die "$asset.sha256 doesn't name $asset's SHA-256"
+for name in "${names[@]}"; do
+  case "$name" in
+    *.sha256)
+      [ "$(awk '{ print $1 }' "$dest/$name")" = "$(shasum -a 256 "$dest/${name%.sha256}" | awk '{ print $1 }')" ] ||
+        die "$name doesn't name ${name%.sha256}'s SHA-256" ;;
+  esac
+done
+if [ "$platform" = mac-arm64 ]; then
+  binary="$framework/Versions/Current/Chromium Framework"
+  [ -f "$binary" ] || die "no Chromium Framework at $framework"
+  uuids=$(dwarfdump --uuid "$binary" | awk '/^UUID: / { gsub(/[()]/, "", $3); print tolower($2) "\t" $3 }')
+  [ -n "$uuids" ] || die "dwarfdump found no UUID in $binary"
+  while IFS=$'\t' read -r uuid arch; do
+    awk -F '\t' -v u="$uuid" -v a="$arch" '$1 == u && $2 == a { found = 1 } END { exit !found }' "$dest/ArdiaCore-$k-uuids.txt" ||
+      die "ArdiaCore-$k-uuids.txt doesn't list the framework's $uuid ($arch): the symbols are from another build"
+  done <<<"$uuids"
+fi
 
 digests() {
   gh api "repos/$gh_repo/releases/tags/$tag" --jq '.assets[] | select(.state == "uploaded") | [.name, (.digest // "")] | @tsv'
