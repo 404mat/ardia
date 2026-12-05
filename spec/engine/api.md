@@ -599,12 +599,9 @@ changes:
 - **Prompts.** A prompt-carrying event (`permissionRequest`, `extensionInstallPrompt`, `deviceChooser`,
   `castDialog`, `passwordPrompt`, `autofillPrompt`, `externalApp`, `confirmCloseWithDownloads`) over
   `MAX_PROMPT_EVENT_BYTES` (64 KiB) is dropped, and so is a `tab.opened` offer over `MAX_OFFER_EVENT_BYTES`
-  (2 MiB, Chromium's URL limit, plus 64 KiB). Both limits apply before the payload is copied: the sink trampoline
-  measures the C string without copying it, and for a large `bridge` event it reads the top-level `event` name
-  with a byte scan that skips nested objects and string contents (`admits`). A `bridge` event over 64 KiB gets the
-  4 MiB limit only when that scan finds a plain name that isn't a prompt (the last top-level `event`, as the decoder
-  reads it) and no top-level key is escaped, so an oversized prompt is never copied or parsed, however its name is
-  written. The prompts the ledger can replay (permissions, extension installs,
+  (2 MiB, Chromium's URL limit, plus 64 KiB). The sink trampoline measures the C string without copying it and
+  drops an offer over its limit there; a prompt is dropped once its parsed `event` name says it is one.
+  The prompts the ledger can replay (permissions, extension installs,
   device choosers, cast dialogs, offers) count toward each subscriber's byte budget; they are never dropped one at a
   time, but a queue whose bytes pass four times its budget drops everything and resyncs, and the resync replays
   them from the ledger. Password and autofill prompts have no ledger entry; they count toward the budget like
@@ -623,15 +620,10 @@ changes:
   the app keeps it on screen to answer again. An engine that can't answer leaves the prompt as it was. Password and autofill prompts are never dropped one at a time
   by the soft byte budget, only by the hard limit, whose resync re-reads them. The ledger itself holds at most `OPEN_PROMPT_BYTES` (16 MiB) of prompts, evicting the
   oldest evictable ones past it.
-- **Unanswered confirmations.** At most `PENDING_CONFIRMATION_LIMIT` (16) `confirmCloseWithDownloads` requests wait
-  for an answer at once. A new request past that waits, in arrival order, and is published as soon as a slot frees (an answer the host
-  accepts, or a closed window; a hard drop keeps the ledger, so a replayed confirmation holds its slot until it is
-  answered); an update to a request already open still arrives, and one to a
-  request still waiting replaces it. A waiting request whose window closes is never published and frees its waiting place at once. At most
-  `WAITING_CONFIRMATION_LIMIT` (256) requests for open windows wait; past that a new one is dropped and counted. That
-  limit is the input bound against a host that floods requests: a request dropped there gets no answer from the app.
+- **Unanswered confirmations.** Each `confirmCloseWithDownloads` request is published as it arrives and held in the
+  prompt ledger until it is answered or its window closes.
   Answering one (`resolve_close_with_downloads`, sent as `engine.op resolveCloseWithDownloads` with `request` as a
-  decimal string, inline) frees its slot once the host answers `{"ok": true, ...}`; a refusal keeps the request
+  decimal string, inline) settles it once the host answers `{"ok": true, ...}`; a refusal keeps the request
   open in the ledger. The app then shows the question again, through the shell rather than on the same stack, when
   a person chose the answer (not a dialog that closed unanswered or a fallback with no window) and the ledger still
   holds the request; an automatic answer (a hidden instance, or a
@@ -639,9 +631,8 @@ changes:
   on screen (an update or a resync's replay) never opens a second dialog, so a replaced dialog can't answer for it,
   and a request the engine already took an answer for (an update queued behind it) is never asked again: the app
   keeps the last 64 answered request ids, since the ledger can't say (it may not hold a request at its bound). An answer to a
-  request that isn't open is not sent. A host numbers each request once per engine instance and never reuses a
-  number: `DesktopEngine` keeps the last 64 answered request numbers too and drops a request that repeats one (a
-  request sent again after its answer), counted as refused host input. Under that, the event bus's
+  request that isn't open, already answered or for a closed window, is not sent and is counted as refused host
+  input. A host numbers each request once per engine instance and never reuses a number. The event bus's
   prompt ledger holds at most `OPEN_PROMPT_LIMIT` (256) open prompts plus the open quit on every platform: it evicts the oldest prompt
   that may be asked again, and when only confirmations are left it doesn't hold a new confirmation for a resync
   instead of growing. The open quit is always held.

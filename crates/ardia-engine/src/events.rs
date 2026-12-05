@@ -1173,16 +1173,6 @@ impl EventBus {
             .any(|(open, _, _, _)| open == key)
     }
 
-    pub fn open_confirmations(&self) -> usize {
-        self.inner
-            .ledger
-            .lock()
-            .open
-            .iter()
-            .filter(|(key, _, _, _)| matches!(key, PromptKey::CloseWithDownloads(_)))
-            .count()
-    }
-
     pub fn quit_cancellations(&self) -> u64 {
         self.inner.ledger.lock().quit_cancellations
     }
