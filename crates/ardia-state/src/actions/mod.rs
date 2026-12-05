@@ -96,6 +96,8 @@ pub struct Tx<'a> {
     pub(crate) out: Outcome,
     pub(crate) keeps_top_apps: Option<bool>,
     sidebar_moves: HashSet<TabId>,
+    noted_tabs: HashSet<TabId>,
+    noted_tabs_len: usize,
 }
 
 impl<'a> Tx<'a> {
@@ -125,6 +127,8 @@ impl<'a> Tx<'a> {
             out: Outcome::default(),
             keeps_top_apps: None,
             sidebar_moves: HashSet::new(),
+            noted_tabs: HashSet::new(),
+            noted_tabs_len: 0,
         }
     }
 
@@ -135,11 +139,32 @@ impl<'a> Tx<'a> {
 
     fn note_tab(&mut self, id: &TabId, topics: Topics, cosmetic: bool) {
         self.out.changes.note(topics, cosmetic);
-        push_unique(&mut self.out.changes.tabs, id);
+        let list = &mut self.out.changes.tabs;
+        if list.len() < 16 && self.noted_tabs.is_empty() {
+            push_unique(list, id);
+            return;
+        }
+        if self.noted_tabs_len != list.len() {
+            if self.noted_tabs_len < list.len() && !self.noted_tabs.is_empty() {
+                self.noted_tabs
+                    .extend(list[self.noted_tabs_len..].iter().cloned());
+            } else {
+                self.noted_tabs = list.iter().cloned().collect();
+            }
+            self.noted_tabs_len = list.len();
+        }
+        if self.noted_tabs.insert(id.clone()) {
+            list.push(id.clone());
+            self.noted_tabs_len = list.len();
+        }
     }
 
     fn note_window(&mut self, id: &WindowId, topics: Topics) {
-        self.out.changes.note(topics, false);
+        self.note_window_as(id, topics, false);
+    }
+
+    fn note_window_as(&mut self, id: &WindowId, topics: Topics, cosmetic: bool) {
+        self.out.changes.note(topics, cosmetic);
         push_unique(&mut self.out.changes.windows, id);
     }
 
@@ -162,10 +187,19 @@ impl<'a> Tx<'a> {
     }
 
     fn window_mut_as(&mut self, id: &WindowId, topics: Topics) -> Option<&mut BrowserWindow> {
+        self.window_mut_with(id, topics, false)
+    }
+
+    fn window_mut_with(
+        &mut self,
+        id: &WindowId,
+        topics: Topics,
+        cosmetic: bool,
+    ) -> Option<&mut BrowserWindow> {
         if !self.s.windows.contains_key(id) {
             return None;
         }
-        self.note_window(id, topics);
+        self.note_window_as(id, topics, cosmetic);
         Arc::make_mut(&mut self.s.windows)
             .get_mut(id)
             .map(Arc::make_mut)
