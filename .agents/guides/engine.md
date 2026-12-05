@@ -69,3 +69,7 @@ The hosted-window feature mask must preserve `CanSupportWindowFeature(kFeatureTa
 ## Profile retirement keep-alives
 
 Removing the last Chromium browser from the global collection can precede release of its browser-window or off-the-record profile keep-alive. Linux profile deletion must drain those retirement origins after the captured browsers and private profiles are gone, rather than report a foreign-owner failure at that boundary. Keep the exclusive-owner check and reject other origins; never request the durable deletion mark while any retirement count remains. Bound this late wait separately from beforeunload, stop its timer before the irreversible handoff, and make an already-posted deadline harmless after marking begins. The actual-class deletion fixture exercises deferred release, a stuck retirement owner, a foreign owner arriving during the drain, and stale deadlines.
+
+## Windows precision touchpad release
+
+Chromium's `DirectManipulationEventHandler::TransitionToState` emits momentum begin when scrolling enters inertia. The Windows page-input bridge uses that event to end the direct gesture and forwards the original momentum and deltas. Explicit direct phases take precedence, including cancellation. The bridge ignores timer-synthesized phases. Verify the release on a page with back and forward history, and verify ordinary horizontal and vertical scrolling on content that consumes the gesture. Windows can translate a cancelled synthetic contact into ordinary inertia before the event reaches this bridge.
