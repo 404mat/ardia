@@ -452,9 +452,7 @@ fn assistive_tech_close_on_little_ardia_asks_before_the_window_goes(cx: &mut Tes
     );
 }
 
-#[gpui::test]
-fn enter_on_a_focused_menu_row_runs_that_row(cx: &mut TestAppContext) {
-    let browser = Browser::open(cx);
+fn open_app_menu_with_settings_focused(browser: &Browser, cx: &mut TestAppContext) {
     browser
         .handle
         .update(cx, |view, window, cx| {
@@ -478,16 +476,62 @@ fn enter_on_a_focused_menu_row_runs_that_row(cx: &mut TestAppContext) {
         })
         .expect("the window is open");
     cx.run_until_parked();
-    browser.host.take_calls();
+}
+
+fn press_enter(browser: &Browser, cx: &mut TestAppContext) {
     browser.keys(cx, "enter");
+    let mut visual = gpui::VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").expect("a keystroke"),
+    });
+    cx.run_until_parked();
+}
+
+fn settings_opened(calls: &[crate::mock::HostCall]) -> usize {
+    calls
+        .iter()
+        .filter(|call| {
+            matches!(
+                call,
+                crate::mock::HostCall::Utility(crate::UtilityWindowKind::Settings)
+            )
+        })
+        .count()
+}
+
+#[gpui::test]
+fn enter_on_a_focused_menu_row_runs_that_row_once(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    open_app_menu_with_settings_focused(&browser, cx);
+    browser.host.take_calls();
+    press_enter(&browser, cx);
     let calls = browser.host.take_calls();
-    assert!(
-        calls.iter().any(|call| matches!(
-            call,
-            crate::mock::HostCall::Utility(crate::UtilityWindowKind::Settings)
-        )),
-        "Enter on the focused Settings row opens Settings: {calls:?}"
+    assert_eq!(
+        settings_opened(&calls),
+        1,
+        "a full Enter press on the focused Settings row opens Settings exactly once: {calls:?}"
     );
     let menu = browser.view(cx, |view| view.ui.menu.clone());
     assert!(menu.is_none(), "and closes the menu: {menu:?}");
+}
+
+#[gpui::test]
+fn arrows_after_a_row_took_focus_run_the_row_they_reach(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    open_app_menu_with_settings_focused(&browser, cx);
+    browser.keys(cx, "up");
+    browser.host.take_calls();
+    press_enter(&browser, cx);
+    let calls = browser.host.take_calls();
+    assert!(
+        calls.iter().any(|call| {
+            matches!(call, crate::mock::HostCall::AppCommand { command, .. } if command == "std:quit:")
+        }),
+        "Up from the focused Settings row highlights Quit, and Enter runs it: {calls:?}"
+    );
+    assert_eq!(
+        settings_opened(&calls),
+        0,
+        "not the row that had focus: {calls:?}"
+    );
 }

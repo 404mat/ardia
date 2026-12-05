@@ -11,17 +11,6 @@ use crate::primitives::icons::{Icon, icon};
 
 use super::*;
 
-fn activation_key(keystroke: &gpui::Keystroke) -> Option<gpui::KeyboardButton> {
-    if !presses_focused_button(keystroke) {
-        return None;
-    }
-    Some(if keystroke.key == "space" {
-        gpui::KeyboardButton::Space
-    } else {
-        gpui::KeyboardButton::Enter
-    })
-}
-
 #[derive(IntoElement)]
 pub struct MenuRow {
     id: ElementId,
@@ -129,28 +118,8 @@ impl RenderOnce for MenuRow {
         let selector = self.id.to_string();
         let slot = menu_row_reserves_icon_slot(self.glyph.is_some(), self.checked);
         let title = self.title.clone();
-        let activate = self.on_click.clone().filter(|_| !self.disabled);
         div().px(px(panel::ROW_INSET)).child(
-            div()
-                .id(self.id)
-                .track_focus(&focus)
-                .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
-                    window.prevent_default()
-                })
-                .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
-                    let Some(button) = activation_key(&event.keystroke) else {
-                        return;
-                    };
-                    cx.stop_propagation();
-                    window.prevent_default();
-                    if let Some(activate) = &activate {
-                        let click = ClickEvent::Keyboard(gpui::KeyboardClickEvent {
-                            button,
-                            bounds: gpui::Bounds::default(),
-                        });
-                        activate(&click, window, cx);
-                    }
-                })
+            keyboard_only(div().id(self.id), &focus)
                 .debug_selector(move || selector)
                 .a11y(Role::MenuItem, title)
                 .aria_disabled(self.disabled)

@@ -1788,7 +1788,7 @@ impl PlatformWindow for X11Window {
     }
 
     fn titlebar_double_click(&self, is_resizable: bool, _is_minimizable: bool) {
-        if is_resizable {
+        if is_resizable && !self.0.state.borrow().fullscreen {
             self.zoom();
         }
     }

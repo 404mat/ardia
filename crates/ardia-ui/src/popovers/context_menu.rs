@@ -1130,6 +1130,13 @@ fn reopen_at(
     }
 }
 
+fn shown_item(item: &MenuItem, alternates: bool) -> &MenuItem {
+    match (&item.alternate, alternates) {
+        (Some(alternate), true) => alternate.as_ref(),
+        _ => item,
+    }
+}
+
 fn move_keyboard(
     entries: &[MenuEntry],
     open: &gpui::Entity<OpenPath>,
@@ -1152,10 +1159,14 @@ fn move_keyboard(
         scroll.scroll_to_item(row);
     }
     let still = window.mouse_position();
-    keys.update(cx, |keys, _| {
+    let focus = keys.update(cx, |keys, _| {
         keys.path = next;
         keys.still = Some(still);
+        keys.focus.clone()
     });
+    if !focus.is_focused(window) {
+        window.focus(&focus, cx);
+    }
     window.refresh();
 }
 
@@ -1502,6 +1513,7 @@ impl RenderOnce for MenuList {
                         if let Some(MenuEntry::Item(item)) =
                             picked.last().and_then(|&i| level.get(i))
                         {
+                            let item = shown_item(item, window.modifiers().alt);
                             crate::press_telemetry::note_menu_pick(&item.key);
                             emit.send(Msg::Menu(None), window, cx);
                             for msg in item.msgs.iter().cloned() {
@@ -1762,10 +1774,7 @@ fn level_rows<'a>(
             )
             .into_any_element(),
             MenuEntry::Item(item) => {
-                let shown = match (&item.alternate, ctx.alternates) {
-                    (Some(alternate), true) => alternate.as_ref(),
-                    _ => item,
-                };
+                let shown = shown_item(item, ctx.alternates);
                 item_row(ctx, shown, depth, index, selected).into_any_element()
             }
             MenuEntry::Submenu(sub) => {
@@ -2359,6 +2368,21 @@ mod key_tests {
             0.0,
             "a parent that cannot scroll never moves it"
         );
+    }
+
+    #[test]
+    fn keyboard_picks_run_the_alternate_alt_shows() {
+        let alternate = MenuItem::new("closeAll", "Close All");
+        let mut item = MenuItem::new("close", "Close");
+        item.alternate = Some(Box::new(alternate));
+        assert_eq!(shown_item(&item, false).key.as_ref(), "close");
+        assert_eq!(
+            shown_item(&item, true).key.as_ref(),
+            "closeAll",
+            "with Alt held Enter runs the row Alt shows"
+        );
+        let plain = MenuItem::new("plain", "Plain");
+        assert_eq!(shown_item(&plain, true).key.as_ref(), "plain");
     }
 
     #[test]

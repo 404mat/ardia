@@ -43990,7 +43990,7 @@ index 0000000000000000000000000000000000000000..3394d0d12fe3da61f3503d56794a065f
 +    }
 +}
 diff --git a/third_party/gpui/gpui_linux/src/linux/x11/window.rs b/third_party/gpui/gpui_linux/src/linux/x11/window.rs
-index fc280b8057d8fff05d43f72daa82f0d549096f89..6a76537b6ac1243416dc1351e24e9f36a810a859 100644
+index fc280b8057d8fff05d43f72daa82f0d549096f89..dbf6b0816ba886dd0c8f5e37b68fc048a099895c 100644
 --- a/third_party/gpui/gpui_linux/src/linux/x11/window.rs
 +++ b/third_party/gpui/gpui_linux/src/linux/x11/window.rs
 @@ -318,6 +318,7 @@ pub(crate) struct X11WindowStatePtr {
@@ -44157,7 +44157,7 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..6a76537b6ac1243416dc1351e24e9f36
      }
  
 +    fn titlebar_double_click(&self, is_resizable: bool, _is_minimizable: bool) {
-+        if is_resizable {
++        if is_resizable && !self.0.state.borrow().fullscreen {
 +            self.zoom();
 +        }
 +    }
