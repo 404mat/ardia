@@ -37,7 +37,25 @@ const app = "crates/ardia-app/src";
 const ui = "crates/ardia-ui/src";
 const state = "crates/ardia-state/src";
 const browser = "apps/browser/src";
-const production = (text) => withoutComments(text.split(/^#\[cfg\((?:test|all\([^)]*\btest\b[^)]*\))\)\]\s*\n(?:pub(?:\([^)]*\))?\s+)?mod tests\b/m)[0]);
+const testModule = /^[ \t]*#\[cfg\((?:test|all\([^)]*\btest\b[^)]*\))\)\]\s*\n[ \t]*(?:pub(?:\([^)]*\))?\s+)?mod \w+\s*\{/gm;
+const production = (text) => {
+  const code = withoutComments(text);
+  const literal = /\bb?r(#*)"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'/g;
+  const blank = code.replace(literal, (token) => token.replace(/[^\n]/g, " "));
+  let kept = "";
+  let from = 0;
+  for (const match of blank.matchAll(testModule)) {
+    if (match.index < from) continue;
+    let at = match.index + match[0].length - 1;
+    for (let depth = 0; at < blank.length; at++) {
+      if (blank[at] === "{") depth++;
+      else if (blank[at] === "}" && --depth === 0) break;
+    }
+    kept += code.slice(from, match.index) + code.slice(match.index, at + 1).replace(/[^\n]/g, "");
+    from = at + 1;
+  }
+  return kept + code.slice(from);
+};
 
 const settingsTargets = () => {
   const rows = read(`${ui}/settings/rows.rs`);
@@ -280,6 +298,65 @@ test("app and UI timers and loops never add a dedicated worker thread", () => {
   assert.deepEqual(Object.keys(approved).filter((key) => !found.has(key)), [], "remove unused worker exemptions");
 });
 
+function threadSleeps(source) {
+  const code = production(source).replace(/"(?:\\.|[^"\\])*"/g, '""');
+  const { threadModules, spawnNames, builderNames, sleepNames } = threadImports(code);
+  const mods = threadModules.join("|");
+  const bare = (names) => names.map((name) => String.raw`(?<![.:])\b${name}\s*\(`);
+  const spawns = [
+    String.raw`\b(?:${mods})\s*::\s*(?:spawn\s*\(|Builder\b)`,
+    ...builderNames.map((name) => String.raw`\b${name}::new\b`),
+    ...bare(spawnNames),
+  ];
+  if (!new RegExp(spawns.join("|")).test(code)) return 0;
+  const sleeps = [String.raw`\b(?:${mods})\s*::\s*sleep\s*\(`, ...bare(sleepNames)];
+  return code.match(new RegExp(sleeps.join("|"), "g"))?.length ?? 0;
+}
+
+test("production code drops test modules at any indent", () => {
+  const source = "fn live() {}\nmod inner {\n    #[cfg(test)]\n    mod tests {\n        fn t() { sleep(); }\n    }\n}\n";
+  assert.ok(!production(source).includes("sleep"));
+  assert.ok(production(source).includes("fn live"));
+});
+
+test("app and UI files that spawn threads keep their thread::sleep budget", () => {
+  const found = Object.fromEntries([...rust(app), ...rust(ui)]
+    .map((path) => [path.replace(/^crates\/ardia-app\/src\//, ""), threadSleeps(read(path))])
+    .filter(([, count]) => count > 0));
+  assert.deepEqual(found, {
+    "context_menu_share.rs": 1,
+    "control_decide.rs": 1,
+    "control_events.rs": 2,
+    "control_holds.rs": 1,
+    "import_readers/dia_tabs.rs": 2,
+    "intro_music.rs": 2,
+    "ipc.rs": 1,
+    "native_messaging.rs": 1,
+    "plugins/official.rs": 1,
+    "plugins/service.rs": 5,
+    "plugins/service/hooks.rs": 1,
+    "plugins/service/official_updates.rs": 1,
+    "plugins/service/program_links.rs": 1,
+    "program_control_recovery.rs": 1,
+    "report.rs": 1,
+    "scripting.rs": 1,
+    "shutdown_watchdog.rs": 1,
+    "symbols.rs": 1,
+    "sync_engine/drive/oauth.rs": 1,
+    "sync_engine/mod.rs": 2,
+    "webkit/page_safety.rs": 1,
+  }, "use counted::schedule_under or counted::sleep_under instead of a sleeping thread");
+});
+
+test("UI window-rect hit tests never pick from an unordered HashMap", () => {
+  const offenders = rust(ui).filter((path) => {
+    const code = production(read(path)).replace(/\s+/g, "");
+    return /HashMap<(?:WindowId,(?:ScreenRect,?>|Bounds<)|String,ScreenRect,?>)/.test(code) &&
+      /\.(?:iter|values)\(\)\.find(?:_map)?\(/.test(code);
+  });
+  assert.deepEqual(offenders, []);
+});
+
 function unbudgetedRows(source, horizontalByDefault = false) {
   const code = production(source).replace(/"(?:\\.|[^"\\])*"/g, '""');
   return [...code.matchAll(/\bdiv\(\)/g)].flatMap((match) => {
@@ -389,6 +466,10 @@ test("workflow and smoke commands reference existing repository files", () => {
 test("the lint rules reject the nightly regressions they target", () => {
   assert.deepEqual(threadTimers("std::thread::spawn(move || loop { std::thread::sleep(t); });"), [{ owner: "<module>", line: 1 }]);
   assert.deepEqual(threadTimers("thread::Builder::new().name(name).spawn(move || dispatch_once());"), []);
+  assert.equal(threadSleeps("fn pause() { std::thread::sleep(t); }\nfn f() { std::thread::spawn(pause); }"), 1);
+  assert.equal(threadSleeps("#[cfg(test)]\nmod tests;\nfn f() { std::thread::spawn(|| std::thread::sleep(t)); }"), 1);
+  assert.equal(threadSleeps("#[cfg(test)]\nmod tests {\n    fn t() { let _ = \"}\"; }\n}\nfn pause() { std::thread::sleep(t); }\nfn f() { std::thread::spawn(pause); }"), 1);
+  assert.equal(threadSleeps("fn f() { std::thread::spawn(g); }\n#[cfg(test)]\nmod tests {\n    fn t() { std::thread::sleep(t); }\n}"), 0);
   assert.equal(unbudgetedRows("div().flex().flex_row().flex_none().child(action),").length, 1);
   assert.equal(unbudgetedRows("div().flex_row().child(action).flex_none(),").length, 1);
   assert.equal(unbudgetedRows("div().flex().flex_none().children(actions),", true).length, 1);
