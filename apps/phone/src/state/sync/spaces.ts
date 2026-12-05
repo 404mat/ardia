@@ -1,6 +1,7 @@
 import { landingKey } from "../../lib/url.ts";
 import type { BookmarkItem, PinnedSection, PinnedTile, SyncedDevice, SyncedHistoryItem, SyncedProfile, SyncedView } from "../../platform/sync.ts";
 import { destinationWords } from "../../lib/sharedWords.ts";
+import type { SourceBookmark } from "../search/sources.ts";
 
 export const COLLAPSED_LIMIT = 8;
 export const IDLE_MAC_TABS = 3;
@@ -134,14 +135,12 @@ export function mergeSyncedHistory(local: readonly HistoryRowLike[], synced: rea
   return [...merged.values()];
 }
 
-type SyncedBookmark = { url: string; title: string; favicon: string | null };
+const bookmarksByProfile = new WeakMap<SyncedProfile, readonly SourceBookmark[]>();
 
-const bookmarksByProfile = new WeakMap<SyncedProfile, readonly SyncedBookmark[]>();
-
-export function syncedBookmarks(profile: SyncedProfile): readonly SyncedBookmark[] {
+export function syncedBookmarks(profile: SyncedProfile): readonly SourceBookmark[] {
   const made = bookmarksByProfile.get(profile);
   if (made) return made;
-  const out: SyncedBookmark[] = [];
+  const out: SourceBookmark[] = [];
   const walk = (items: readonly BookmarkItem[]) => {
     for (const item of items) {
       if (item.url) out.push({ url: item.url, title: item.title, favicon: null });
