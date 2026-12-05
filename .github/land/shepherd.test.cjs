@@ -177,7 +177,7 @@ const failedNode = { __typename: "CheckRun", databaseId: 3, name: "GPUI crates",
 const gateNode = (status = "COMPLETED", conclusion = "SUCCESS", databaseId = 9) => ({ __typename: "CheckRun", databaseId, name: gate.GATE, status, conclusion, title: "", checkSuite: { databaseId: 90, app: { slug: "github-actions" }, workflowRun: null } });
 const passing = [conventionsNode, greptileNode, gateNode()];
 
-function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base = "main", baseOid = "9".repeat(40), threads = [], totalThreads, labels = ["vouch:trusted", "land"], author = "mantrakp04", autoMerge = true, contexts = passing, hasNextPage = false, state = "OPEN", body = "Closes #12", closing = [12], files = [], moreFiles = false } = {}) {
+function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base = "main", baseOid = "9".repeat(40), threads = [], totalThreads, labels = ["vouch:trusted", "land"], author = "mantrakp04", autoMerge = true, contexts = passing, hasNextPage = false, state = "OPEN", body = "Closes #12", bodyHTML = `<p>${body}</p>`, closing = [12], files = [], moreFiles = false } = {}) {
   const head = String(number).repeat(40).slice(0, 40);
   return {
     number,
@@ -191,6 +191,7 @@ function node({ number = 1, updatedAt = ago(45), mergeable = "MERGEABLE", base =
     baseRefName: base,
     baseRefOid: baseOid,
     body,
+    bodyHTML,
     baseRepository: { nameWithOwner: "o/r", defaultBranchRef: { name: "main" } },
     closingIssuesReferences: { totalCount: closing.length, nodes: closing.map((issue) => ({ number: issue, repository: { nameWithOwner: "o/r" } })) },
     files: { totalCount: files.length + (moreFiles ? 1 : 0), pageInfo: { hasNextPage: moreFiles, endCursor: moreFiles ? "f1" : null }, nodes: files.map((path) => ({ path })) },
@@ -545,7 +546,7 @@ test("the board judges the closing issue as the gate does: a PR that closes none
 
 test("the board judges visual proof as the gate does: a UI PR without screenshots or a video is red, also beside a green head outside the read", async () => {
   const ui = ["crates/ardia-ui/src/sidebar/row.rs"];
-  const pages = [[node({ number: 1, files: ui }), node({ number: 2, files: ui, body: "Closes #12\n\nhttps://github.com/user-attachments/assets/1f0c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f" }), node({ number: 4, files: ui, labels: ["vouch:trusted", "land", "visual-proof-waived"] })]];
+  const pages = [[node({ number: 1, files: ui }), node({ number: 2, files: ui, bodyHTML: "<p>Closes #12</p><p><a href=\"https://github.com/user-attachments/assets/1f0c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f\">video</a></p>" }), node({ number: 4, files: ui, labels: ["vouch:trusted", "land", "visual-proof-waived"] })]];
   const board = await shepherd.run({ github: fakeGithub({ pages }), context, core, now: NOW, appToken: "", dryRun: true });
   const entry = (number) => board.prs.find((item) => item.number === number);
   assert.equal(entry(1).gate, "failure");

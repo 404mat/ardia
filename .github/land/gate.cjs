@@ -55,18 +55,7 @@ const UI_AREAS = [
   { prefix: "apps/site/src/", kinds: /\.(?:astro|[cm]?[jt]sx?|css|svg|png|jpe?g|webp|gif|avif|woff2?|ttf|otf)$/, skip: /^apps\/site\/src\/(?:content\/release-notes\/|pages\/.*\.(?:txt|xml)\.ts$)/ },
 ];
 const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|__snapshots__|androidTest)\/|(?:^|\/)tests\.rs$|\.(?:test|spec)\.[^/]+$|_tests?\.rs$|Tests?\.(?:swift|kt|java)$/;
-const FENCE_OPEN = /^(`{3,}|~{3,})(.*)$/;
-const FENCE_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
-const QUOTE_MARKS = /^(?: {0,3}>[ \t]?)+/;
-const LIST_MARKER = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/;
-const BLOCK_START = /^(?:#{1,6}(?:[ \t]|$)|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$)/;
-const ASCII_PUNCT = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
-const TRAILING_PUNCT = new Set([".", ",", ";", ":", "!", "?", "*", "_", "~"]);
-const LINK = /https?:\/\/(?:[^\s<>"'()[\]{}|\\^`]|\([^\s<>"'()[\]{}|\\^`]*\))+/gi;
-const VIDEO_ELEMENT = /<video\b[^<>]*(?:>(?:[^<]|<(?!\/video[\s>]))*(?:<\/video[^<>]*>?)?)?/gi;
-const ELEMENT_SOURCE = /\bsrc[ \t\n]*=[ \t\n]*["']?(https?:\/\/[^\s"'<>]+)/gi;
-const MARKDOWN_IMAGE = /!\[[^[\]\n]*\]\([ \t]*<?(https?:\/\/(?:[^\s<>()]|\([^\s<>()]*\))+)(?:>)?(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'))?[ \t]*\)?/g;
-const HTML_IMAGE = /<img\b[^<>]*>?/gi;
+const NAMED_ENTITIES = { amp: "&", lt: "<", gt: ">", quot: "\"", apos: "'" };
 const VIDEO_FILE = /\.(?:mp4|m4v|mov|webm|gif)$/i;
 const IMAGE_FILE = /\.(?:png|jpe?g|webp|avif|heic)$/i;
 const ATTACHMENT_HOSTS = new Set(["user-images.githubusercontent.com", "private-user-images.githubusercontent.com"]);
@@ -95,7 +84,7 @@ const SUITE_FIELDS = `checkSuites(first: ${SUITE_PAGE}) { totalCount nodes { dat
 
 const ISSUE_FIELDS = `baseRefName baseRefOid body author { __typename login } baseRepository { nameWithOwner defaultBranchRef { name } } closingIssuesReferences(first: ${CLOSING_PAGE}) { totalCount nodes { number repository { nameWithOwner } } }`;
 
-const VISUAL_FIELDS = `files(first: ${FILE_PAGE}) { totalCount pageInfo { hasNextPage endCursor } nodes { path } }`;
+const VISUAL_FIELDS = `bodyHTML files(first: ${FILE_PAGE}) { totalCount pageInfo { hasNextPage endCursor } nodes { path } }`;
 
 const FACT_FIELDS = `${ISSUE_FIELDS} ${VISUAL_FIELDS}`;
 
@@ -311,305 +300,79 @@ function isUiFile(file) {
   return UI_AREAS.some((area) => file.startsWith(area.prefix) && area.kinds.test(file) && !(area.skip && area.skip.test(file)));
 }
 
-function indentOf(text) {
-  let width = 0;
-  let index = 0;
-  while (index < text.length && (text[index] === " " || text[index] === "\t")) {
-    width = text[index] === "\t" ? width + 4 - (width % 4) : width + 1;
-    index += 1;
-  }
-  return { width, rest: text.slice(index) };
-}
-
-function visibleInline(text) {
-  const runs = [];
-  for (const match of text.matchAll(/`+/g)) runs.push({ start: match.index, end: match.index + match[0].length, length: match[0].length });
-  const byLength = new Map();
-  runs.forEach((run, index) => {
-    if (!byLength.has(run.length)) byLength.set(run.length, []);
-    byLength.get(run.length).push(index);
+function decodeEntities(text) {
+  return String(text || "").replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]{2,8}));/gi, (all, hex, dec, name) => {
+    if (hex) {
+      const code = parseInt(hex, 16);
+      return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : all;
+    }
+    if (dec) {
+      const code = parseInt(dec, 10);
+      return code >= 0 && code <= 0x10ffff ? String.fromCodePoint(code) : all;
+    }
+    return NAMED_ENTITIES[name.toLowerCase()] || all;
   });
-  const pointers = new Map();
-  const pieces = [];
-  let from = 0;
-  let at = 0;
-  let run = 0;
-  let comment = text.indexOf("<!--");
-  let unclosed = false;
-  for (;;) {
-    while (run < runs.length && runs[run].start < at) run += 1;
-    if (comment !== -1 && comment < at) comment = text.indexOf("<!--", at);
-    const tick = run < runs.length ? runs[run].start : Infinity;
-    const open = comment === -1 || unclosed ? Infinity : comment;
-    if (tick === Infinity && open === Infinity) break;
-    if (open < tick) {
-      const close = text.indexOf("-->", open + 2);
-      if (close === -1) {
-        unclosed = true;
-        continue;
-      }
-      pieces.push(text.slice(from, open), " ");
-      from = at = close + 3;
-      continue;
-    }
-    const opener = runs[run];
-    const same = byLength.get(opener.length);
-    let next = pointers.get(opener.length) || 0;
-    while (next < same.length && same[next] <= run) next += 1;
-    pointers.set(opener.length, next);
-    if (next < same.length) {
-      pieces.push(text.slice(from, opener.start), " ");
-      from = at = runs[same[next]].end;
-    } else at = opener.end;
-  }
-  pieces.push(text.slice(from));
-  return pieces.join("");
 }
 
-function isBlockInterrupt(rest) {
-  if (!rest) return true;
-  if (rest.startsWith("<!--") || BLOCK_START.test(rest) || LIST_MARKER.test(rest)) return true;
-  const fence = FENCE_OPEN.exec(rest);
-  return Boolean(fence && !(fence[1][0] === "`" && fence[2].includes("`")));
+function isSpace(ch) {
+  return ch === " " || ch === "\t" || ch === "\n" || ch === "\r" || ch === "\f";
 }
 
-function consumeLinkRefDef(lines, start, base, firstRest = null) {
-  const at = (index) => {
-    if (index >= lines.length) return null;
-    if (index === start && firstRest !== null) return { width: base, rest: firstRest };
-    const { width, rest } = indentOf(lines[index]);
-    return { width, rest };
-  };
-  let line = start;
-  let cur = at(line);
-  if (!cur || cur.width - base >= 4 || !cur.rest.startsWith("[")) return -1;
-  let pos = 1;
-  let labelLen = 0;
-  let hasNonSpace = false;
-  let closed = false;
-  for (;;) {
-    while (pos < cur.rest.length) {
-      const ch = cur.rest[pos];
-      if (ch === "\\" && pos + 1 < cur.rest.length && ASCII_PUNCT.test(cur.rest[pos + 1])) {
-        hasNonSpace = true;
-        labelLen += 2;
-        if (labelLen > 999) return -1;
-        pos += 2;
-        continue;
-      }
-      if (ch === "[") return -1;
-      if (ch === "]") {
-        pos += 1;
-        closed = true;
-        break;
-      }
-      if (ch !== " " && ch !== "\t") hasNonSpace = true;
-      labelLen += 1;
-      if (labelLen > 999) return -1;
-      pos += 1;
-    }
-    if (closed) break;
-    line += 1;
-    cur = at(line);
-    if (!cur || !cur.rest || (cur.width - base < 4 && isBlockInterrupt(cur.rest))) return -1;
-    labelLen += 1;
-    if (labelLen > 999) return -1;
-    pos = 0;
-  }
-  if (!hasNonSpace || cur.rest[pos] !== ":") return -1;
-  pos += 1;
-  const skipSpace = () => {
-    while (pos < cur.rest.length && (cur.rest[pos] === " " || cur.rest[pos] === "\t")) pos += 1;
-  };
-  skipSpace();
-  if (pos === cur.rest.length) {
-    line += 1;
-    cur = at(line);
-    if (!cur || !cur.rest || (cur.width - base < 4 && isBlockInterrupt(cur.rest))) return -1;
-    pos = 0;
-  }
-  if (cur.rest[pos] === "<") {
+function readTag(text, start) {
+  const len = text.length;
+  let pos = start + 1;
+  const closing = text[pos] === "/";
+  if (closing) pos += 1;
+  const nameStart = pos;
+  while (pos < len) {
+    const code = text.charCodeAt(pos);
+    const alpha = (code >= 65 && code <= 90) || (code >= 97 && code <= 122);
+    const cont = alpha || (pos > nameStart && ((code >= 48 && code <= 57) || code === 45));
+    if (!cont) break;
     pos += 1;
-    let ended = false;
-    while (pos < cur.rest.length) {
-      const ch = cur.rest[pos];
-      if (ch === "\\" && pos + 1 < cur.rest.length && ASCII_PUNCT.test(cur.rest[pos + 1])) {
-        pos += 2;
-        continue;
-      }
-      if (ch === "<") return -1;
-      if (ch === ">") {
+  }
+  if (pos === nameStart) return null;
+  if (pos < len && !isSpace(text[pos]) && text[pos] !== ">" && text[pos] !== "/") return null;
+  const name = text.slice(nameStart, pos).toLowerCase();
+  const attrs = new Map();
+  while (pos < len) {
+    while (pos < len && isSpace(text[pos])) pos += 1;
+    if (pos >= len) return { name, closing, attrs, selfClosing: false, next: len };
+    if (text[pos] === ">") return { name, closing, attrs, selfClosing: false, next: pos + 1 };
+    if (text[pos] === "/") {
+      if (text[pos + 1] === ">") return { name, closing, attrs, selfClosing: true, next: pos + 2 };
+      pos += 1;
+      continue;
+    }
+    const attrStart = pos;
+    while (pos < len && !isSpace(text[pos]) && text[pos] !== "=" && text[pos] !== ">" && text[pos] !== "/") pos += 1;
+    const attrName = text.slice(attrStart, pos).toLowerCase();
+    while (pos < len && isSpace(text[pos])) pos += 1;
+    let value = "";
+    if (text[pos] === "=") {
+      pos += 1;
+      while (pos < len && isSpace(text[pos])) pos += 1;
+      if (text[pos] === "\"" || text[pos] === "'") {
+        const quote = text[pos];
         pos += 1;
-        ended = true;
-        break;
-      }
-      pos += 1;
-    }
-    if (!ended) return -1;
-  } else {
-    const destStart = pos;
-    let depth = 0;
-    while (pos < cur.rest.length) {
-      const ch = cur.rest[pos];
-      if (ch === " " || ch === "\t" || ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f) break;
-      if (ch === "\\" && pos + 1 < cur.rest.length && ASCII_PUNCT.test(cur.rest[pos + 1])) {
-        pos += 2;
-        continue;
-      }
-      if (ch === "(") depth += 1;
-      else if (ch === ")") {
-        if (depth === 0) return -1;
-        depth -= 1;
-      }
-      pos += 1;
-    }
-    if (pos === destStart || depth !== 0) return -1;
-  }
-  const destLine = line;
-  const beforeGap = pos;
-  skipSpace();
-  const destEndsLine = pos === cur.rest.length;
-  const hadSpace = pos > beforeGap;
-  let titleLine = line;
-  let titleCur = cur;
-  let titlePos = pos;
-  let canTitle = hadSpace;
-  if (destEndsLine) {
-    titleLine = line + 1;
-    titleCur = at(titleLine);
-    if (titleCur && titleCur.rest && !(titleCur.width - base < 4 && isBlockInterrupt(titleCur.rest))) {
-      titlePos = 0;
-      canTitle = true;
-    } else return destLine + 1;
-  }
-  if (canTitle && (titleCur.rest[titlePos] === "\"" || titleCur.rest[titlePos] === "'" || titleCur.rest[titlePos] === "(")) {
-    const open = titleCur.rest[titlePos];
-    const close = open === "(" ? ")" : open;
-    titlePos += 1;
-    let titleClosed = false;
-    for (;;) {
-      while (titlePos < titleCur.rest.length) {
-        const ch = titleCur.rest[titlePos];
-        if (ch === "\\" && titlePos + 1 < titleCur.rest.length && ASCII_PUNCT.test(titleCur.rest[titlePos + 1])) {
-          titlePos += 2;
-          continue;
+        const valStart = pos;
+        const close = text.indexOf(quote, pos);
+        if (close === -1) {
+          value = text.slice(valStart);
+          pos = len;
+        } else {
+          value = text.slice(valStart, close);
+          pos = close + 1;
         }
-        if (open === "(" && ch === "(") break;
-        if (ch === close) {
-          titlePos += 1;
-          titleClosed = true;
-          break;
-        }
-        titlePos += 1;
+      } else {
+        const valStart = pos;
+        while (pos < len && !isSpace(text[pos]) && text[pos] !== ">") pos += 1;
+        value = text.slice(valStart, pos);
       }
-      if (titleClosed || (open === "(" && titlePos < titleCur.rest.length && titleCur.rest[titlePos] === "(")) break;
-      titleLine += 1;
-      titleCur = at(titleLine);
-      if (!titleCur || !titleCur.rest || (titleCur.width - base < 4 && isBlockInterrupt(titleCur.rest))) break;
-      titlePos = 0;
     }
-    if (titleClosed) {
-      while (titlePos < titleCur.rest.length && (titleCur.rest[titlePos] === " " || titleCur.rest[titlePos] === "\t")) titlePos += 1;
-      if (titlePos === titleCur.rest.length) return titleLine + 1;
-    }
+    if (attrName && !attrs.has(attrName)) attrs.set(attrName, decodeEntities(value));
   }
-  return destEndsLine ? destLine + 1 : -1;
-}
-
-function visibleText(body) {
-  const kept = [];
-  let paragraph = [];
-  let fence = null;
-  let comment = false;
-  let flow = "none";
-  let listIndent = -1;
-  let afterBlank = true;
-  const flush = () => {
-    if (paragraph.length) kept.push(visibleInline(paragraph.join("\n")));
-    paragraph = [];
-  };
-  const openFence = (text, base) => {
-    const match = FENCE_OPEN.exec(text);
-    if (!match || (match[1][0] === "`" && match[2].includes("`"))) return false;
-    flush();
-    fence = { mark: match[1][0], length: match[1].length, base };
-    flow = "none";
-    return true;
-  };
-  const lines = String(body || "").split(/\r\n?|\n/).map((raw) => raw.replace(QUOTE_MARKS, ""));
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    const { width, rest } = indentOf(line);
-    if (comment) {
-      if (line.includes("-->")) comment = false;
-      continue;
-    }
-    if (fence) {
-      const close = FENCE_CLOSE.exec(rest);
-      if (close && width - fence.base <= 3 && close[1][0] === fence.mark && close[1].length >= fence.length) fence = null;
-      continue;
-    }
-    if (!rest) {
-      flush();
-      flow = "none";
-      afterBlank = true;
-      continue;
-    }
-    const marker = LIST_MARKER.exec(rest);
-    let base = 0;
-    if (listIndent >= 0) {
-      if (width >= listIndent) base = listIndent;
-      else if (afterBlank && !marker) listIndent = -1;
-    }
-    afterBlank = false;
-    if (width - base >= 4) {
-      if (flow === "paragraph") paragraph.push(rest);
-      else flow = "code";
-      continue;
-    }
-    if (rest.startsWith("<!--")) {
-      flush();
-      flow = "none";
-      comment = !rest.slice(2).includes("-->");
-      continue;
-    }
-    if (openFence(rest, width)) continue;
-    if (flow !== "paragraph") {
-      const afterRef = consumeLinkRefDef(lines, index, base);
-      if (afterRef > index) {
-        flush();
-        flow = "none";
-        index = afterRef - 1;
-        continue;
-      }
-    }
-    if (BLOCK_START.test(rest)) {
-      flush();
-      kept.push(visibleInline(rest));
-      flow = "none";
-      continue;
-    }
-    if (marker) {
-      flush();
-      const after = indentOf(rest.slice(marker[0].length));
-      const gap = after.rest && after.width <= 4 ? after.width : 1;
-      listIndent = width + marker[0].length + gap;
-      if (openFence(after.rest, listIndent)) continue;
-      const afterRef = consumeLinkRefDef(lines, index, listIndent, after.rest);
-      if (afterRef > index) {
-        flow = "none";
-        index = afterRef - 1;
-        continue;
-      }
-      paragraph.push(after.rest);
-      flow = after.rest ? "paragraph" : "none";
-      continue;
-    }
-    paragraph.push(rest);
-    flow = "paragraph";
-  }
-  flush();
-  return kept.join("\n");
+  return { name, closing, attrs, selfClosing: false, next: len };
 }
 
 function parsedLink(link) {
@@ -683,12 +446,6 @@ function linkedKind(link, repoName) {
   return "";
 }
 
-function trimTrailingPunct(text) {
-  let end = text.length;
-  while (end > 0 && TRAILING_PUNCT.has(text[end - 1])) end -= 1;
-  return text.slice(0, end);
-}
-
 function mediaKey(link) {
   const url = parsedLink(link);
   if (!url) return link;
@@ -701,32 +458,81 @@ function mediaKey(link) {
   return `${url.origin.toLowerCase()}${pathname}`;
 }
 
-function visualProof(body, repoName = "") {
+function imageSource(attrs) {
+  const src = (attrs.get("src") || "").trim();
+  const canonical = (attrs.get("data-canonical-src") || "").trim();
+  const url = parsedLink(src);
+  if (url && url.hostname.toLowerCase() === "camo.githubusercontent.com" && canonical) return canonical;
+  return src;
+}
+
+function visualProof(html, repoName = "") {
   const media = new Map();
   const note = (link, kind, upgrade = false) => {
     const key = mediaKey(link);
     if (kind && (!media.has(key) || (upgrade && kind === "video"))) media.set(key, kind);
   };
-  let text = visibleText(body);
-  text = text.replace(VIDEO_ELEMENT, (element) => {
-    for (const [, link] of element.matchAll(ELEMENT_SOURCE)) {
-      if (linkedKind(link, repoName) === "video") note(link, "video", true);
+  const text = String(html || "");
+  const videos = [];
+  const images = [];
+  const links = [];
+  const prose = [];
+  let codeDepth = 0;
+  let videoDepth = 0;
+  let i = 0;
+  while (i < text.length) {
+    if (text.startsWith("<!--", i)) {
+      const close = text.indexOf("-->", i + 4);
+      i = close === -1 ? text.length : close + 3;
+      continue;
     }
-    return " ";
-  });
-  text = text.replace(MARKDOWN_IMAGE, (_, link) => (note(link, embeddedKind(link, repoName)), " "));
-  text = text.replace(HTML_IMAGE, (element) => {
-    for (const [, link] of element.matchAll(ELEMENT_SOURCE)) note(link, embeddedKind(link, repoName));
-    return " ";
-  });
-  text = text.replace(LINK, (found) => {
-    const link = trimTrailingPunct(found);
-    note(link, linkedKind(link, repoName));
-    return " ";
-  });
+    if (text[i] === "<") {
+      const tag = readTag(text, i);
+      if (tag) {
+        i = tag.next;
+        if (tag.closing) {
+          if (tag.name === "pre" || tag.name === "code") codeDepth = Math.max(0, codeDepth - 1);
+          else if (tag.name === "video") videoDepth = Math.max(0, videoDepth - 1);
+          continue;
+        }
+        if (tag.name === "pre" || tag.name === "code") {
+          if (!tag.selfClosing) codeDepth += 1;
+          continue;
+        }
+        if (codeDepth > 0) continue;
+        if (tag.name === "video") {
+          if (!tag.selfClosing) videoDepth += 1;
+          const src = (tag.attrs.get("src") || "").trim();
+          if (src) videos.push(src);
+        } else if (tag.name === "source" && videoDepth > 0) {
+          const src = (tag.attrs.get("src") || "").trim();
+          if (src) videos.push(src);
+        } else if (tag.name === "img") {
+          const src = imageSource(tag.attrs);
+          if (src) images.push(src);
+          const alt = tag.attrs.get("alt");
+          if (alt) prose.push(" ", alt, " ");
+        } else if (tag.name === "a") {
+          const href = (tag.attrs.get("href") || "").trim();
+          if (href) links.push(href);
+        }
+        continue;
+      }
+    }
+    const next = text.indexOf("<", i + 1);
+    const end = next === -1 ? text.length : next;
+    if (codeDepth === 0) prose.push(decodeEntities(text.slice(i, end)));
+    i = end;
+  }
+  for (const link of videos) if (linkedKind(link, repoName) === "video") note(link, "video", true);
+  for (const link of images) note(link, embeddedKind(link, repoName));
+  for (const link of links) note(link, linkedKind(link, repoName));
   const kinds = [...media.values()];
   if (kinds.includes("video") || kinds.length >= 2) return "shown";
-  if (kinds.length === 1) return /\bbefore\b/i.test(text) && /\bafter\b/i.test(text) ? "shown" : "single";
+  if (kinds.length === 1) {
+    const words = prose.join(" ").replace(/https?:\/\/\S+/gi, " ");
+    return /\bbefore\b/i.test(words) && /\bafter\b/i.test(words) ? "shown" : "single";
+  }
   return "none";
 }
 
@@ -748,9 +554,9 @@ function isVisualExempt(node) {
 function visualFacts(node) {
   if (isVisualExempt(node)) return { state: "exempt" };
   if (labelNames(node).includes(VISUAL_PROOF_WAIVED)) return { state: "waived" };
-  if (!node || typeof node.body !== "string") return { state: "unknown", detail: "its description wasn't read" };
+  if (!node || typeof node.bodyHTML !== "string") return { state: "unknown", detail: "its rendered description wasn't read" };
   const repoName = (node.baseRepository && node.baseRepository.nameWithOwner) || "";
-  const proof = visualProof(node.body, repoName);
+  const proof = visualProof(node.bodyHTML, repoName);
   if (proof === "shown") return { state: "shown" };
   const files = node.files;
   if (!files || !Array.isArray(files.nodes)) return { state: "unknown", detail: "its changed files weren't read" };
@@ -1225,7 +1031,6 @@ module.exports = {
   FACT_FIELDS,
   closingIssueNumbers,
   issueFacts,
-  visibleText,
   resolveIssue,
   isUiFile,
   visualProof,

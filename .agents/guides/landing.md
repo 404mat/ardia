@@ -68,9 +68,10 @@ or calls a script other than its reviewed entry point.
 ## Visual proof
 
 The gate reads the PR's changed files (100 per page, paged further only while no UI file has turned up, the
-description shows no proof and the PR isn't waived, up to GitHub's 3,000) and its description on every run, so
-editing the description re-checks it. A file list GitHub can't page to the end (no cursor, or one that doesn't move)
-waits instead of passing.
+description shows no proof, the PR isn't waived, and the PR is vouched and queued with `land`, up to 1,000 files;
+larger non-UI PRs wait for visual proof in the description or `visual-proof-waived`) and GitHub's rendered HTML
+description (`bodyHTML`) on every run, so editing the description re-checks it. A file list GitHub can't page to the
+end (no cursor, a cursor that doesn't move, or a changed total count) waits instead of passing.
 
 - **UI files.** `crates/ardia-ui/src/**` and `crates/ardia-theme/src/**` Rust; `apps/browser/src/components/**`;
   `apps/phone/src`, `assets`, `ios` and `android` source, layouts and images; `apps/site/src/**` pages, components,
@@ -80,15 +81,15 @@ waits instead of passing.
   `*.spec.*`, `*Tests.swift`, `*Test.kt`), and neither do JSON data, docs, phone scripts and config (`res/xml/` backup
   rules, the manifest), the site's release notes and `data/*.json`, or its `.txt`/`.xml` endpoints. Every other directory
   (`crates/ardia-state`, `engine/`, `scripts/`, `.github/`) needs no proof.
-- **What counts.** Text in HTML comments, fenced and indented code blocks and code spans is ignored, read the way
-  GitHub's Markdown renders it. The description passes with any of: a video (a `<video>` tag whose `src` or a
-  `<source src>` inside it is an `https://` link, a link to `.mp4`, `.mov`, `.webm`, `.m4v` or `.gif`, or a GitHub
-  upload pasted as a bare `https://github.com/user-attachments/assets/...` link, which is how GitHub embeds a
-  video); two or more screenshots (`.png`, `.jpg`, `.jpeg`, `.webp`, `.avif`, `.heic`, a GitHub upload embedded as
-  `![...](...)` or `<img src>`, including `raw.githubusercontent.com/ardia-browser/ardia/media/...` links from
-  [Git and PRs](git-and-prs.md)); or one screenshot with the words "before" and "after" (a side-by-side image).
-  An empty `<video>` tag and status badges (shields.io, badgen, Codecov, Coveralls, workflow `badge.svg`, deploy
-  buttons, review bots' images) never count.
+- **What counts.** The gate scans GitHub's rendered `bodyHTML`, ignoring `<pre>`, `<code>`, and HTML comments, so
+  unused link reference definitions and code blocks never count while reference-style images and `alt` text do. Only
+  HTTPS links on GitHub's user-attachment hosts (`github.com/user-attachments/assets/...`,
+  `user-images.githubusercontent.com`, `private-user-images.githubusercontent.com`) or this repository's `/assets/...`
+  or `media/` branch (`raw.githubusercontent.com`, `github.com/.../(raw|blob)/media/...`, `media.githubusercontent.com`)
+  count. The description passes with any of: a video (`<video>`/`<source>` or link to `.mp4`, `.mov`, `.webm`, `.m4v`,
+  `.gif`, or a GitHub upload link); two or more screenshots (`.png`, `.jpg`, `.jpeg`, `.webp`, `.avif`, `.heic`, or
+  embedded GitHub upload `<img>`); or one screenshot with "before" and "after" in visible prose or the image's `alt`
+  text (a side-by-side image). An empty `<video>` tag, external hosts, and status badges never count.
 - **What fails.** No media: `Missing before/after visual proof for UI changes`. One screenshot with no before and
   after: `Only one screenshot for UI changes`. Both name the first UI files the PR changes.
 - Dependabot's PRs are exempt. When the files or the description can't be read, the gate waits instead of passing.
