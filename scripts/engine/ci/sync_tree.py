@@ -6,8 +6,8 @@ symlink target and bytes already match, so siso rebuilds only what the change to
 
 1. Refuses a series with a patch series.py can't inventory (one that deletes, renames, copies or only changes a mode:
    series.py reads only +++ lines, so capture-base and check can't cover it either).
-2. Materializes the whole series from the base into a scratch dir (series.py materialize --until <last step>): every
-   touched file, and every file under the layers' own directories, as the series leaves them.
+2. Captures newly touched files from the seeded tree when the base lacks them, then materializes the whole series
+   into a scratch dir (series.py materialize --until <last step>).
 3. Reconciles the tree over the union of what the series touches now, what it touched last time (the ledger,
    .ardia-ci-touched.json beside src) and what sits under the layers' directories: writes a path only when it differs,
    removes what the series no longer makes there, and puts a path the series stopped touching back to the base (or
@@ -84,6 +84,15 @@ def remove(target):
         os.unlink(target)
 
 
+def capture_new_bases(tree, base, inventory, previous):
+    earlier = set(previous["paths"]) if previous else set()
+    layer_dirs = tuple(f"{rel}/" for rel in inventory["dirs"])
+    for rel in sorted(set(inventory["files"]) - set(inventory["created"]) - earlier):
+        seeded, original = tree / rel, base / rel
+        if not rel.startswith(layer_dirs) and os.path.lexists(seeded) and not os.path.lexists(original):
+            place(seeded, original)
+
+
 def reconcile(tree, want, inventory, previous, original_of):
     desired = set(inventory["files"]) | files_under(want, inventory["dirs"])
     owned_now = files_under(tree, inventory["dirs"])
@@ -126,6 +135,8 @@ def main():
     p.add_argument("--cpu", choices=["arm64", "x64"])
     a = p.parse_args()
     src, base = pathlib.Path(a.src).resolve(), pathlib.Path(a.base).resolve()
+    if not base.is_dir():
+        sys.exit(f"sync: no series base at {base}")
     ledger = src.parent / ".ardia-ci-touched.json"
     env = dict(os.environ, CHROMIUM_SRC=str(src), AC_SERIES_BASE=str(base), AC_TARGET_OS=a.platform,
                AC_CHROMIUM_BUILD=str(src.parents[2]))
@@ -136,6 +147,7 @@ def main():
         if UNSUPPORTED.search(text):
             sys.exit(f"sync: {patch} deletes, renames, copies or changes a mode, which series.py can't inventory")
     previous = json.loads(ledger.read_text()) if ledger.exists() else None
+    capture_new_bases(src, base, inventory, previous)
     with tempfile.TemporaryDirectory(prefix="ci-sync-") as tmp:
         scratch = pathlib.Path(tmp)
         want = scratch / "want"
