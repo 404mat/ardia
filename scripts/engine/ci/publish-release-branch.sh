@@ -3,7 +3,11 @@
 # prints its table row as row-<platform>=<row> (for $GITHUB_OUTPUT); every other line goes to stderr.
 #
 #   publish-release-branch.sh --platform mac-arm64|linux-x64 --dest <dir> [--framework <Chromium Framework.framework>]
+#   publish-release-branch.sh --platform mac-arm64|linux-x64 --dest <dir> --check-only
 #
+# --check-only checks <dest> against this checkout and stops: its engine-key is the checkout's key, every asset is
+# there, and each .sha256 is the one line `<SHA-256>  <the file's own name>` for its file. Run it before unpacking an
+# archive from <dest>; a full run checks the same again.
 # The engine-<key:12> prerelease is created at this commit when it doesn't exist yet. Its assets are uploaded without
 # --clobber: an asset already there must be the same bytes, or the publish stops for a maintainer to look at. Before
 # the upload every .sha256 must name its file, and a Mac framework's UUIDs (--framework, the packed one will do: strip
@@ -11,18 +15,20 @@
 # release's dSYMs must name the framework (scripts/lib/engine-symbols-published.sh). A key its table already pins
 # publishes nothing.
 set -euo pipefail
-platform="" dest="" framework=""
+platform="" dest="" framework="" check_only=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --platform) platform=$2; shift 2 ;;
     --dest) dest=$2; shift 2 ;;
     --framework) framework=$2; shift 2 ;;
+    --check-only) check_only=1; shift ;;
     -h | --help) awk 'NR == 1 { next } /^#/ { sub(/^# ?/, ""); print; next } { exit }' "$0"; exit 0 ;;
     *) echo "publish-release-branch: unknown argument $1" >&2; exit 64 ;;
   esac
 done
 repo=$(cd "$(dirname "$0")/../../.." && pwd)
-: "${GH_TOKEN:?}" "${dest:?--dest is required}"
+: "${dest:?--dest is required}"
+[ "$check_only" = 1 ] || : "${GH_TOKEN:?}"
 die() { echo "publish-release-branch: $*" >&2; exit 1; }
 [[ "${GITHUB_REF:-}" == refs/heads/release/* ]] || die "only a release/ branch publishes this way (GITHUB_REF is ${GITHUB_REF:-unset})"
 gh_repo=${GITHUB_REPOSITORY:-ardia-browser/ardia}
@@ -35,7 +41,7 @@ case "$platform" in
     k=${key:0:12} table=$repo/packages/ardiacore/prebuilt-engines.tsv
     asset=ArdiaCore-$k.tar.xz
     names=("$asset" "$asset.sha256" "ArdiaCore-$k-symbols.tar.xz" "ArdiaCore-$k-uuids.txt" "ArdiaCore-$k-source.tar.xz")
-    [ -n "$framework" ] || die "a Mac engine needs --framework for its symbols check" ;;
+    [ -n "$framework" ] || [ "$check_only" = 1 ] || die "a Mac engine needs --framework for its symbols check" ;;
   linux-x64)
     key=$("$repo/engine/engine-key.sh" --platform linux)
     k=${key:0:12} table=$repo/packages/ardiacore/prebuilt-engines-linux.tsv
@@ -45,7 +51,7 @@ case "$platform" in
 esac
 tag=engine-$k
 [ "$(cat "$dest/engine-key" 2>/dev/null)" = "$key" ] || die "$dest/engine-key isn't this checkout's $platform key $key"
-if awk -v k="$key" '$1 == k { found = 1 } END { exit !found }' "$table"; then
+if [ "$check_only" = 0 ] && awk -v k="$key" '$1 == k { found = 1 } END { exit !found }' "$table"; then
   echo "publish-release-branch: $(basename "$table") already pins $key; nothing to publish" >&2
   exit 0
 fi
@@ -56,10 +62,16 @@ sha=$(shasum -a 256 "$dest/$asset" | awk '{ print $1 }')
 for name in "${names[@]}"; do
   case "$name" in
     *.sha256)
-      [ "$(awk '{ print $1 }' "$dest/$name")" = "$(shasum -a 256 "$dest/${name%.sha256}" | awk '{ print $1 }')" ] ||
-        die "$name doesn't name ${name%.sha256}'s SHA-256" ;;
+      target=${name%.sha256}
+      expected="$(shasum -a 256 "$dest/$target" | awk '{ print $1 }')  $target"
+      [ "$(wc -l <"$dest/$name" | tr -d ' ')" = 1 ] && [ "$(cat "$dest/$name")" = "$expected" ] ||
+        die "$name isn't the one line '$expected'" ;;
   esac
 done
+if [ "$check_only" = 1 ]; then
+  echo "publish-release-branch: $dest holds $platform's $key engine with matching checksums" >&2
+  exit 0
+fi
 if [ "$platform" = mac-arm64 ]; then
   binary="$framework/Versions/Current/Chromium Framework"
   [ -f "$binary" ] || die "no Chromium Framework at $framework"

@@ -9,10 +9,13 @@
                                                every Linux-runner tree to mount, the ones whose key isn't published
                                                yet to build, macrunner= the Mac-runner platforms (mac-arm64, win-arm64)
                                                to build; with --only, needed=true|false for one platform
-  plan.py --generation-only --only <platform>  value=<chromium version>-<digest of the pins and the seed-only inputs>
+  plan.py --generation-only --only <platform>  value=<chromium version>-<full SHA-256 of the pins, the seed-only inputs
+                                               and, on macOS and Linux, every path the series touches>
 
 A tree's generation covers everything its seed reads that a build doesn't sync again: the Helium pins, step 1 and
-step 3 with the resources it copies, and on Windows its own step 1, toolchain, step 3 and resource list. A change to any
+step 3 with the resources it copies, and on Windows its own step 1, toolchain, step 3 and resource list. On macOS and
+Linux it also covers the series base the seed captures: the scripts that capture and check it, and the list of paths
+the series touches (series.py files), since the seed records only those paths and a build can't add one later. A change to any
 of them is a new generation, so a build never runs on a tree seeded from older inputs: a pull request leaves that
 platform out (reseed=), and main fails until the tree is reseeded.
 
@@ -21,11 +24,14 @@ It fails when a key can't be computed where it should be, so no platform is sile
 
 import argparse
 import hashlib
+import io
 import json
 import pathlib
 import re
 import subprocess
 import sys
+import tarfile
+import tempfile
 
 ROOT = pathlib.Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "scripts" / "engine"))
@@ -39,9 +45,12 @@ PINS = ["engine/patches/build/helium-pins.ini", "scripts/windows/engine/helium-p
 STEP3 = [f"engine/patches/build/{name}" for name in series_base.STEP3_FILES] + ["engine/patches/build/01-sync.sh"]
 WIN_STEP3 = [f"scripts/windows/engine/{name}" for name in
              ("01-sync.sh", "toolchain.sh", "cipd.ensure", "03-helium.py", "ardia_resources_win.txt", "env.sh")]
+CAPTURE = ["engine/patches/series.py", "scripts/engine/run-step3.py", "scripts/engine/run-capture.py",
+           "scripts/engine/series_base.py", "scripts/engine/series-base-pack.py", "scripts/engine/ci/series_inventory.py"]
+INVENTORY = {"mac-arm64": ("mac", "arm64"), "linux-x64": ("linux", "x64")}
 SEED_INPUTS = {
-    "mac-arm64": (STEP3, ["engine/patches/build/ardia_resources.txt"]),
-    "linux-x64": (STEP3, ["engine/patches/build/ardia_resources.txt"]),
+    "mac-arm64": (STEP3 + CAPTURE, ["engine/patches/build/ardia_resources.txt"]),
+    "linux-x64": (STEP3 + CAPTURE, ["engine/patches/build/ardia_resources.txt"]),
     "win-x64": (STEP3 + WIN_STEP3, ["engine/patches/build/ardia_resources.txt", "scripts/windows/engine/ardia_resources_win.txt"]),
     "win-arm64": (STEP3 + WIN_STEP3, ["engine/patches/build/ardia_resources.txt", "scripts/windows/engine/ardia_resources_win.txt"]),
 }
@@ -75,7 +84,33 @@ def resource_sources(text):
     return sources
 
 
-def generation(name, commit=None):
+def touched_paths(listing):
+    return sorted({line.strip() for line in listing.splitlines() if line.startswith("  ") and line.strip()})
+
+
+def series_inventory(name, commit=None):
+    if name not in INVENTORY:
+        return []
+    platform, cpu = INVENTORY[name]
+
+    def listing(root):
+        p = subprocess.run([sys.executable, "-B", str(root / "engine/patches/series.py"), "files", "--platform", platform,
+                            "--cpu", cpu], cwd=root, capture_output=True, text=True)
+        if p.returncode:
+            sys.exit(f"plan: series.py files --platform {platform} failed at {commit or 'the checkout'}:\n{p.stderr}")
+        return touched_paths(p.stdout)
+
+    if commit is None:
+        return listing(ROOT)
+    with tempfile.TemporaryDirectory() as tmp:
+        archive = subprocess.run(["git", "-C", str(ROOT), "archive", "--format=tar", commit, "engine"], check=True,
+                                 capture_output=True).stdout
+        with tarfile.open(fileobj=io.BytesIO(archive)) as tar:
+            tar.extractall(tmp)
+        return listing(pathlib.Path(tmp))
+
+
+def generation(name, commit=None, inventory=None):
     read = reader(commit)
     env = read("engine/patches/build/env.sh") or b""
     match = re.search(rb'CHROMIUM_VERSION="?([0-9.]+)', env)
@@ -89,7 +124,9 @@ def generation(name, commit=None):
     for path in sorted(paths):
         data = read(path)
         digest.update(path.encode() + b"\0" + (hashlib.sha256(data).digest() if data is not None else b"-") + b"\0")
-    return f"{match.group(1).decode()}-{digest.hexdigest()[:12]}"
+    for path in series_inventory(name, commit) if inventory is None else inventory:
+        digest.update(b"touched\0" + path.encode() + b"\0")
+    return f"{match.group(1).decode()}-{digest.hexdigest()}"
 
 
 def published(platform, k):

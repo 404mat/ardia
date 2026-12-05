@@ -182,20 +182,27 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           [ "$GITHUB_REF" = "$PUBLISH_REF" ] || { echo "::error::only $PUBLISH_REF publishes"; exit 1; }
+          scripts/engine/ci/publish-release-branch.sh --platform mac-arm64 --dest "$RUNNER_TEMP/engine" --check-only
           key=$(engine/engine-key.sh --platform macos)
           mkdir -p "$RUNNER_TEMP/framework"
           tar -xJf "$RUNNER_TEMP/engine/ArdiaCore-${key:0:12}.tar.xz" -C "$RUNNER_TEMP/framework"
-          scripts/engine/ci/publish-release-branch.sh --platform mac-arm64 --dest "$RUNNER_TEMP/engine" --framework "$RUNNER_TEMP/framework/Chromium Framework.framework" >> "$GITHUB_OUTPUT"
+          row=$(scripts/engine/ci/publish-release-branch.sh --platform mac-arm64 --dest "$RUNNER_TEMP/engine" --framework "$RUNNER_TEMP/framework/Chromium Framework.framework")
+          tab=$(printf '\t')
+          pattern="^row-mac-arm64=${key}${tab}engine-${key:0:12}${tab}[0-9a-f]{64}\$"
+          [[ "$row" =~ $pattern ]] || { echo "::error::the publish printed no prebuilt-engines.tsv row for $key"; exit 1; }
+          echo "$row" >> "$GITHUB_OUTPUT"
       - id: series-base
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for archive in "$RUNNER_TEMP"/series-base/series-base-*.tar.xz; do
-            (cd "$RUNNER_TEMP/series-base" && shasum -a 256 -c "$(basename "$archive").sha256")
-            python3 scripts/engine/series-base-pack.py publish "$archive" --repo "$GITHUB_REPOSITORY"
-            echo "row=$(grep -F "$(basename "$archive")" scripts/engine/series-bases.tsv)" >> "$GITHUB_OUTPUT"
-          done
+          set -euo pipefail
+          row=$(scripts/engine/ci/publish-series-base.sh --dir "$RUNNER_TEMP/series-base")
+          tab=$(printf '\t')
+          pattern="^row=.+${tab}series-base-[^${tab}]+\\.tar\\.xz${tab}[0-9a-f]{64}\$"
+          [[ "$row" =~ $pattern ]] || { echo "::error::the series base publish printed no series-bases.tsv row"; exit 1; }
+          echo "$row" >> "$GITHUB_OUTPUT"
 
   publish-linux:
     needs: [plan, build-linux]
@@ -225,17 +232,25 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          set -euo pipefail
           [ "$GITHUB_REF" = "$PUBLISH_REF" ] || { echo "::error::only $PUBLISH_REF publishes"; exit 1; }
-          scripts/engine/ci/publish-release-branch.sh --platform linux-x64 --dest "$RUNNER_TEMP/engine" >> "$GITHUB_OUTPUT"
+          scripts/engine/ci/publish-release-branch.sh --platform linux-x64 --dest "$RUNNER_TEMP/engine" --check-only
+          key=$(engine/engine-key.sh --platform linux)
+          row=$(scripts/engine/ci/publish-release-branch.sh --platform linux-x64 --dest "$RUNNER_TEMP/engine")
+          tab=$(printf '\t')
+          pattern="^row-linux-x64=${key}${tab}engine-${key:0:12}${tab}[0-9a-f]{64}\$"
+          [[ "$row" =~ $pattern ]] || { echo "::error::the publish printed no prebuilt-engines-linux.tsv row for $key"; exit 1; }
+          echo "$row" >> "$GITHUB_OUTPUT"
       - id: series-base
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          for archive in "$RUNNER_TEMP"/series-base/series-base-*.tar.xz; do
-            (cd "$RUNNER_TEMP/series-base" && shasum -a 256 -c "$(basename "$archive").sha256")
-            python3 scripts/engine/series-base-pack.py publish "$archive" --repo "$GITHUB_REPOSITORY"
-            echo "row=$(grep -F "$(basename "$archive")" scripts/engine/series-bases.tsv)" >> "$GITHUB_OUTPUT"
-          done
+          set -euo pipefail
+          row=$(scripts/engine/ci/publish-series-base.sh --dir "$RUNNER_TEMP/series-base")
+          tab=$(printf '\t')
+          pattern="^row=.+${tab}series-base-[^${tab}]+\\.tar\\.xz${tab}[0-9a-f]{64}\$"
+          [[ "$row" =~ $pattern ]] || { echo "::error::the series base publish printed no series-bases.tsv row"; exit 1; }
+          echo "$row" >> "$GITHUB_OUTPUT"
 
   rows:
     needs: [plan, build-mac, build-linux, publish-mac, publish-linux]
@@ -243,9 +258,11 @@ jobs:
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
     steps:
-      - env:
+      - shell: bash
+        env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
+          set -euo pipefail
           python3 -I - <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
           import json, os, sys
           needs = json.loads(os.environ["RESULTS"])
