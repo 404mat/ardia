@@ -862,9 +862,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn search_tabs_the_icon_picker_and_the_switcher_close_like_any_other_overlay(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn search_tabs_and_the_icon_picker_close_like_any_other_overlay(cx: &mut gpui::TestAppContext) {
         use crate::msg::Msg;
         let browser = slotted_browser(cx);
         let tab = browser.active();
@@ -913,7 +911,26 @@ mod tests {
             !crate::sidebar::icon_picker::is_open(&key),
             "a press in the page closes the icon picker"
         );
+    }
 
+    #[gpui::test]
+    fn closing_overlays_cancels_an_open_tab_switcher(cx: &mut gpui::TestAppContext) {
+        use crate::msg::Msg;
+        use ardia_state::Action;
+        let browser = crate::tests::support::Browser::open(cx);
+        browser.act(
+            cx,
+            Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new()
+                    .set("tabSwitcherOrder", "inOrder"),
+                from_sync: false,
+            },
+        );
+        let first = browser.active();
+        for i in 0..3 {
+            browser.new_tab(cx, &format!("https://switch{i}.example/"));
+        }
+        browser.act(cx, Action::ActivateTab { tab: first.clone() });
         let switcher_keys = {
             let state = browser.state();
             let map = state.shortcut_map(ardia_state::shortcuts::Platform::current());
@@ -923,13 +940,20 @@ mod tests {
         gpui::VisualTestContext::from_window(browser.handle.into(), cx)
             .simulate_modifiers_change(gpui::Modifiers::control());
         cx.simulate_keystrokes(browser.handle.into(), &switcher_keys);
-        browser.redraw(cx);
         cx.run_until_parked();
+        let key = browser.window.as_str().to_owned();
         assert!(crate::sidebar::tab_switcher::is_open(&key));
-        send(cx, Msg::CloseOverlays);
+        browser
+            .handle
+            .update(cx, |view, window, cx| {
+                view.handle(Msg::CloseOverlays, window, cx)
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
         assert!(
             !crate::sidebar::tab_switcher::is_open(&key),
             "closing overlays cancels the tab switcher"
         );
+        assert_eq!(browser.active(), first, "a cancelled switch stays put");
     }
 }
