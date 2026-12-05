@@ -37,7 +37,7 @@ const app = "crates/ardia-app/src";
 const ui = "crates/ardia-ui/src";
 const state = "crates/ardia-state/src";
 const browser = "apps/browser/src";
-const testModule = /^#\[cfg\((?:test|all\([^)]*\btest\b[^)]*\))\)\]\s*\n(?:pub(?:\([^)]*\))?\s+)?mod \w+\s*\{/gm;
+const testModule = /^[ \t]*#\[cfg\((?:test|all\([^)]*\btest\b[^)]*\))\)\]\s*\n[ \t]*(?:pub(?:\([^)]*\))?\s+)?mod \w+\s*\{/gm;
 const production = (text) => {
   const code = withoutComments(text);
   const literal = /\bb?r(#*)"[\s\S]*?"\1|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'/g;
@@ -313,6 +313,12 @@ function threadSleeps(source) {
   return code.match(new RegExp(sleeps.join("|"), "g"))?.length ?? 0;
 }
 
+test("production code drops test modules at any indent", () => {
+  const source = "fn live() {}\nmod inner {\n    #[cfg(test)]\n    mod tests {\n        fn t() { sleep(); }\n    }\n}\n";
+  assert.ok(!production(source).includes("sleep"));
+  assert.ok(production(source).includes("fn live"));
+});
+
 test("app and UI files that spawn threads keep their thread::sleep budget", () => {
   const found = Object.fromEntries([...rust(app), ...rust(ui)]
     .map((path) => [path.replace(/^crates\/ardia-app\/src\//, ""), threadSleeps(read(path))])
@@ -324,7 +330,7 @@ test("app and UI files that spawn threads keep their thread::sleep budget", () =
     "control_holds.rs": 1,
     "import_readers/dia_tabs.rs": 2,
     "intro_music.rs": 2,
-    "ipc.rs": 4,
+    "ipc.rs": 1,
     "native_messaging.rs": 1,
     "plugins/official.rs": 1,
     "plugins/service.rs": 5,
