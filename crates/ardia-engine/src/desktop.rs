@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::ffi::{c_char, c_void};
+use std::ffi::{CString, c_char, c_void};
 use std::marker::PhantomData;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -11,7 +11,9 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::{Value, json};
 
 use crate::BrowserEngine;
-use crate::abi::{self, AcEngineDispatch, AcEngineSetEventSink, ServiceRoute, c_string, text_of};
+use crate::abi::{
+    self, AcEngineDispatch, AcEngineReply, AcEngineSetEventSink, ServiceRoute, c_string, text_of,
+};
 use crate::bridge_event::{
     APP_OWNED_EVENTS, DECIMAL_ID_FIELDS, MAC_ONLY_EVENTS, TAB_TOPIC_EVENTS, decode_bridge_value,
 };
@@ -46,6 +48,7 @@ pub enum HostPayload<'a> {
 }
 
 pub type Sink = Arc<dyn Fn(&str, HostPayload<'_>) + Send + Sync>;
+pub type Questions = Arc<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
 
 pub const MAX_HOST_EVENT_BYTES: usize = 4 * 1024 * 1024;
 pub const PENDING_CONFIRMATION_LIMIT: usize = 16;
@@ -167,6 +170,8 @@ pub trait DesktopTransport: Send + Sync + 'static {
     ) -> Reply<SecretValue>;
     fn install_sink(&self, sink: Sink) -> EngineResult<()>;
     fn remove_sink(&self) {}
+    fn install_questions(&self, _questions: Questions) {}
+    fn remove_questions(&self) {}
     fn abandon_host_calls(&self);
     fn cancel_service_calls(&self);
     fn attach_surface(&self, _window_handle: u64) -> EngineResult<()> {
@@ -195,9 +200,18 @@ pub fn surface_status(status: i32) -> EngineResult<()> {
 }
 
 static ATTACHMENT: Mutex<Option<(u64, Sink)>> = Mutex::new(None);
+static QUESTIONER: Mutex<Option<(u64, Questions)>> = Mutex::new(None);
 static NEXT_ATTACHMENT: AtomicU64 = AtomicU64::new(1);
 static NEXT_TAB_KEY: AtomicU64 = AtomicU64::new(1);
 static NEXT_TRANSPORT: AtomicU64 = AtomicU64::new(1);
+
+thread_local! {
+    static ANSWERING: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
+}
+
+fn answering_a_question() -> bool {
+    ANSWERING.with(|depth| depth.get() > 0)
+}
 
 pub fn wire_profile_name(folder: &str) -> &str {
     if folder == "Default" {
@@ -266,6 +280,43 @@ unsafe extern "C" fn desktop_event(
     }));
 }
 
+unsafe extern "C" fn desktop_ask(
+    context: *mut c_void,
+    question: *const c_char,
+    answer: AcEngineReply,
+    answer_context: *mut c_void,
+) {
+    if question.is_null() {
+        return;
+    }
+    let installed = context as usize as u64;
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        let questions = QUESTIONER
+            .lock()
+            .as_ref()
+            .filter(|(current, _)| *current == installed)
+            .map(|(_, questions)| questions.clone());
+        let Some(questions) = questions else {
+            return;
+        };
+        let Some(length) = length_within(question, MAX_HOST_EVENT_BYTES) else {
+            return;
+        };
+        let bytes = unsafe { std::slice::from_raw_parts(question.cast::<u8>(), length) };
+        let Ok(question) = serde_json::from_slice::<Value>(bytes) else {
+            return;
+        };
+        ANSWERING.with(|depth| depth.set(depth.get() + 1));
+        let answered = Finally::new(|| ANSWERING.with(|depth| depth.set(depth.get() - 1)));
+        let reply = questions(&question);
+        drop(answered);
+        let Some(reply) = reply.and_then(|reply| CString::new(reply.to_string()).ok()) else {
+            return;
+        };
+        unsafe { answer(answer_context, reply.as_ptr()) };
+    }));
+}
+
 struct NativeLink {
     owner: ThreadId,
     set_sink: SetSinkFn,
@@ -310,7 +361,7 @@ impl NativeLink {
         if id == 0 {
             return;
         }
-        if self.check().is_ok() {
+        if self.check().is_ok() && !answering_a_question() {
             unsafe { (self.set_sink)(None, std::ptr::null_mut()) };
         }
         let mut slot = ATTACHMENT.lock();
@@ -325,6 +376,7 @@ pub struct ApiTransport {
     backend: EngineBackend,
     link: NativeLink,
     instance: u64,
+    questioner: AtomicU64,
     stopped: std::sync::atomic::AtomicBool,
 }
 
@@ -384,13 +436,18 @@ impl ApiTransport {
             backend,
             link: NativeLink::here(set_sink),
             instance: NEXT_TRANSPORT.fetch_add(1, Ordering::Relaxed),
+            questioner: AtomicU64::new(0),
             stopped: std::sync::atomic::AtomicBool::new(false),
         })
     }
 
     fn usable(&self) -> EngineResult<()> {
         self.link.check()?;
-        if self.stopped.load(Ordering::Acquire) {
+        if answering_a_question() {
+            Err(EngineError::failed(
+                "the app called the engine while answering one of its questions",
+            ))
+        } else if self.stopped.load(Ordering::Acquire) {
             Err(EngineError::NotStarted)
         } else {
             Ok(())
@@ -406,6 +463,7 @@ impl ApiTransport {
 
 impl Drop for ApiTransport {
     fn drop(&mut self) {
+        self.remove_questions();
         self.link.detach();
         abi::abandon_host_calls(self.instance);
         abi::cancel_service_calls(self.instance);
@@ -494,6 +552,45 @@ impl DesktopTransport for ApiTransport {
 
     fn remove_sink(&self) {
         self.link.detach();
+    }
+
+    fn install_questions(&self, questions: Questions) {
+        let Some(set_handler) = self.api.set_question_handler else {
+            return;
+        };
+        if self.usable().is_err() {
+            return;
+        }
+        let installed = NEXT_ATTACHMENT.fetch_add(1, Ordering::Relaxed);
+        {
+            let mut slot = QUESTIONER.lock();
+            if slot.is_some() {
+                return;
+            }
+            *slot = Some((installed, questions));
+        }
+        self.questioner.store(installed, Ordering::Release);
+        unsafe { set_handler(Some(desktop_ask), installed as usize as *mut c_void) };
+    }
+
+    fn remove_questions(&self) {
+        let installed = self.questioner.swap(0, Ordering::AcqRel);
+        if installed == 0 {
+            return;
+        }
+        if self.link.check().is_ok()
+            && !answering_a_question()
+            && let Some(set_handler) = self.api.set_question_handler
+        {
+            unsafe { set_handler(None, std::ptr::null_mut()) };
+        }
+        let mut slot = QUESTIONER.lock();
+        if slot
+            .as_ref()
+            .is_some_and(|(current, _)| *current == installed)
+        {
+            *slot = None;
+        }
     }
 
     fn abandon_host_calls(&self) {
@@ -648,6 +745,8 @@ struct DesktopTab {
     frame: Option<Rect>,
     frame_request: u64,
     pending_frame: Option<Rect>,
+    slot_frame: Option<Rect>,
+    slot_holes: Vec<PageHole>,
     opener: Option<EngineTabId>,
     disposition: String,
     host_documents: u64,
@@ -957,6 +1056,46 @@ impl DesktopShared {
         log::debug!("dropped a message from the desktop host: {why}");
     }
 
+    fn answer(&self, question: &Value) -> Option<Value> {
+        let Value::Object(question) = question else {
+            return None;
+        };
+        if question.get("question").and_then(Value::as_str) == Some("holdsTerminate") {
+            return None;
+        }
+        let mut question = question.clone();
+        {
+            let state = self.state.try_lock()?;
+            let tab = match question.remove("tab") {
+                None | Some(Value::Null) => None,
+                Some(key) => Some(*state.keys.get(key.as_str()?)?),
+            };
+            let window = match question.remove("window") {
+                None | Some(Value::Null) => None,
+                Some(handle) => {
+                    let native = handle.as_str()?.parse::<u64>().ok()?;
+                    let (id, _) = state
+                        .windows
+                        .iter()
+                        .find(|(_, window)| window.native == native)?;
+                    Some(*id)
+                }
+            };
+            if let Some(tab) = tab {
+                question.insert("tab".into(), json!(tab.get()));
+            }
+            if let Some(window) = window {
+                question.insert("window".into(), json!(window.get()));
+            }
+        }
+        let policy = self.policy.read().clone();
+        crate::policy::answer(
+            &*policy,
+            &|| self.bus.has_subscribers(),
+            &Value::Object(question),
+        )
+    }
+
     fn deliver(&self, topic: &str, payload: HostPayload<'_>) {
         let json = match payload {
             HostPayload::Json(json) if admits(topic, json.as_bytes()) => json,
@@ -966,6 +1105,7 @@ impl DesktopShared {
             "tab" => self.deliver_tab(json),
             "tab.opened" => self.deliver_offer(json),
             "bridge" => self.deliver_bridge(json),
+            "relaunch" => self.deliver_relaunch(json),
             "engine" => {
                 let payload: Value = serde_json::from_str(json).unwrap_or(Value::Null);
                 let inner = payload
@@ -981,6 +1121,17 @@ impl DesktopShared {
             _ => self.bus.publish(abi::decode_service_event(topic, json)),
         }
         self.release_waiting_confirmations();
+    }
+
+    fn deliver_relaunch(&self, json: &str) {
+        let urls = serde_json::from_str::<Value>(json)
+            .ok()
+            .and_then(|payload| payload.get("urls").cloned())
+            .filter(Value::is_array);
+        let Some(urls) = urls else {
+            return self.reject("a relaunch without a list of urls");
+        };
+        self.deliver_bridge(&json!({ "event": "openUrls", "urls": urls }).to_string());
     }
 
     fn deliver_bridge(&self, json: &str) {
@@ -1593,6 +1744,7 @@ impl<T: DesktopTransport> Drop for DesktopEngine<T> {
         let _abandoned = Finally::new(|| self.transport.abandon_host_calls());
         if self.on_owner().is_ok() {
             let _detached = Finally::new(|| self.transport.remove_sink());
+            let _unasked = Finally::new(|| self.transport.remove_questions());
             let open: Vec<(String, u64)> = {
                 let mut state = self.shared.state.lock();
                 state.keys.clear();
@@ -1630,6 +1782,30 @@ fn show_args(key: &str, frame: Option<Rect>) -> Value {
     args
 }
 
+fn slot_args(key: &str, frame: Option<Rect>, holes: &[PageHole]) -> Value {
+    let mut args = show_args(key, frame);
+    if frame.is_some() {
+        args["unit"] = json!("px");
+        let cut: Vec<Value> = holes
+            .iter()
+            .filter(|hole| hole.is_valid())
+            .map(|hole| {
+                json!([
+                    hole.frame.x,
+                    hole.frame.y,
+                    hole.frame.width,
+                    hole.frame.height,
+                    hole.radius
+                ])
+            })
+            .collect();
+        if !cut.is_empty() {
+            args["holes"] = Value::Array(cut);
+        }
+    }
+    args
+}
+
 impl<T: DesktopTransport> DesktopEngine<T> {
     pub fn new(transport: T) -> EngineResult<Self> {
         Self::with_bus(transport, EventBus::new())
@@ -1649,6 +1825,14 @@ impl<T: DesktopTransport> DesktopEngine<T> {
                 shared.deliver(topic, payload);
             }
         }))?;
+        let weak: Weak<DesktopShared> = Arc::downgrade(&shared);
+        let owner = std::thread::current().id();
+        transport.install_questions(Arc::new(move |question| {
+            if std::thread::current().id() != owner {
+                return None;
+            }
+            weak.upgrade()?.answer(question)
+        }));
         Ok(Self {
             shared,
             transport: Arc::new(transport),
@@ -1685,6 +1869,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         if self.on_owner().is_err() {
             return;
         }
+        self.transport.remove_questions();
         self.transport.remove_sink();
         let attached: Vec<u64> = {
             let mut state = self.shared.state.lock();
@@ -2032,15 +2217,20 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         let Some(home) = home else {
             return;
         };
-        let frame = {
+        let args = {
             let state = self.shared.state.lock();
             if state.windows.get(&home).map(|window| window.shown) != Some(Some(tab)) {
                 return;
             }
-            state.tabs.get(&tab).and_then(|entry| entry.frame)
+            state.tabs.get(&tab).and_then(|entry| {
+                entry
+                    .slot_frame
+                    .map(|frame| slot_args(key, Some(frame), &entry.slot_holes))
+                    .or_else(|| entry.frame.map(|frame| show_args(key, Some(frame))))
+            })
         };
-        let shown_again = frame.is_some_and(|frame| {
-            self.sync("tab.show", show_args(key, Some(frame)), native)
+        let shown_again = args.is_some_and(|args| {
+            self.sync("tab.show", args, native)
                 .and_then(|reply| acknowledged("tab.show", &reply))
                 .is_ok()
         });
@@ -2433,15 +2623,23 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                     if entry.window != Some(window) {
                         return Err(EngineError::UnknownTab(tab));
                     }
-                    let frame = entry.frame.or(content).ok_or_else(|| {
-                        EngineError::bad_argument("show the tab with a frame before activating it")
-                    })?;
+                    let frame = if entry.slot_frame.is_some() {
+                        None
+                    } else {
+                        Some(entry.frame.or(content).ok_or_else(|| {
+                            EngineError::bad_argument(
+                                "show the tab with a frame before activating it",
+                            )
+                        })?)
+                    };
                     let key = entry.key.clone();
                     let request = state.request_visibility(tab, true).expect("checked above");
                     (key, native, frame, request)
                 };
-                let shown = self.sync("tab.show", show_args(&key, Some(frame)), native)?;
-                acknowledged("tab.show", &shown)?;
+                if let Some(frame) = frame {
+                    let shown = self.sync("tab.show", show_args(&key, Some(frame)), native)?;
+                    acknowledged("tab.show", &shown)?;
+                }
                 self.shared.note_shown(tab, request, true);
                 Ok(())
             }
@@ -2600,6 +2798,8 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             }
             if let Some(entry) = state.tabs.get_mut(&tab) {
                 entry.window = Some(window);
+                entry.slot_frame = None;
+                entry.slot_holes.clear();
             }
             state.request_visibility(tab, false);
             if let Some(entry) = state.windows.get_mut(&window) {
@@ -2929,6 +3129,52 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
 
     fn app_owns_windows(&self) -> bool {
         self.transport.has_host_calls()
+    }
+
+    fn set_tab_slot(
+        &self,
+        window: EngineWindowId,
+        tab: EngineTabId,
+        frame: Option<Rect>,
+        holes: &[PageHole],
+    ) -> EngineResult<()> {
+        self.on_owner()?;
+        if frame.is_some_and(|frame| !frame.is_valid() || frame.width <= 0.0 || frame.height <= 0.0)
+        {
+            return Err(EngineError::bad_argument(
+                "the page slot must be finite and nonempty",
+            ));
+        }
+        let (key, native) = {
+            let state = self.shared.state.lock();
+            let entry = state.live_tab(tab)?;
+            if entry.window != Some(window) {
+                return Err(EngineError::UnknownTab(tab));
+            }
+            (entry.key.clone(), state.window(window)?.native)
+        };
+        let answer = self.sync("tab.show", slot_args(&key, frame, holes), native)?;
+        acknowledged("tab.show", &answer)?;
+        let mut state = self.shared.state.lock();
+        if let Some(entry) = state
+            .tabs
+            .get_mut(&tab)
+            .filter(|entry| entry.window == Some(window))
+        {
+            entry.slot_frame = frame;
+            entry.slot_holes = if frame.is_some() {
+                holes.to_vec()
+            } else {
+                Vec::new()
+            };
+        }
+        if frame.is_none()
+            && let Some(window) = state.windows.get_mut(&window)
+            && window.shown == Some(tab)
+        {
+            window.shown = None;
+        }
+        Ok(())
     }
 
     fn attach_app_window(
@@ -3389,6 +3635,85 @@ mod tests {
     }
 
     #[test]
+    fn desktop_page_slots_send_physical_frames_without_activating_each_pane() {
+        let (engine, host, window, profile) = desktop();
+        let left = open(&engine, window, profile, true);
+        let right = open(&engine, window, profile, false);
+        let frames = [
+            (left, Rect::new(189.0, 62.0, 400.0, 601.0)),
+            (right, Rect::new(597.0, 62.0, 401.0, 601.0)),
+        ];
+        let events = engine.subscribe();
+        for (tab, frame) in frames {
+            engine.set_tab_slot(window, tab, Some(frame), &[]).unwrap();
+        }
+        assert!(
+            !events
+                .drain()
+                .iter()
+                .any(|event| matches!(event, EngineEvent::TabActivated { .. }))
+        );
+        let shows = || {
+            host.calls
+                .lock()
+                .iter()
+                .filter(|(verb, _, _)| verb == "tab.show")
+                .map(|(_, args, _)| args.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            shows(),
+            frames.map(|(tab, frame)| slot_args(&key_of(&engine, tab), Some(frame), &[]))
+        );
+        assert_eq!(shows()[0]["unit"], json!("px"));
+        assert!(shows()[0].get("holes").is_none());
+        engine.activate_tab(window, right).unwrap();
+        assert_eq!(shows().len(), 2);
+        engine.set_tab_slot(window, left, None, &[]).unwrap();
+        assert_eq!(
+            shows().last(),
+            Some(&json!({"key": key_of(&engine, left), "visible": false}))
+        );
+    }
+
+    #[test]
+    fn desktop_page_slots_cut_holes_for_ui_drawn_over_the_page() {
+        let (engine, host, window, profile) = desktop();
+        let tab = open(&engine, window, profile, true);
+        let frame = Rect::new(189.0, 62.0, 800.0, 601.0);
+        let menu = PageHole::new(Rect::new(170.0, 300.0, 240.0, 320.0), 12.0);
+        let bar = PageHole::new(Rect::new(300.0, 120.0, 600.0, 48.0), 0.0);
+        let empty = PageHole::new(Rect::new(10.0, 10.0, 0.0, 40.0), 0.0);
+        let broken = PageHole::new(Rect::new(f64::NAN, 10.0, 20.0, 40.0), 0.0);
+        engine
+            .set_tab_slot(window, tab, Some(frame), &[menu, empty, broken, bar])
+            .unwrap();
+        let last_show = || {
+            host.calls
+                .lock()
+                .iter()
+                .rev()
+                .find(|(verb, _, _)| verb == "tab.show")
+                .map(|(_, args, _)| args.clone())
+                .unwrap()
+        };
+        let shown = last_show();
+        assert_eq!(shown["unit"], json!("px"));
+        assert_eq!(
+            shown["holes"],
+            json!([
+                [170.0, 300.0, 240.0, 320.0, 12.0],
+                [300.0, 120.0, 600.0, 48.0, 0.0]
+            ])
+        );
+        engine.set_tab_slot(window, tab, None, &[menu]).unwrap();
+        assert_eq!(
+            last_show(),
+            json!({"key": key_of(&engine, tab), "visible": false})
+        );
+    }
+
+    #[test]
     fn commands_map_onto_host_verbs() {
         let (engine, host, window, profile) = desktop();
         let tab = open(&engine, window, profile, true);
@@ -3760,6 +4085,29 @@ mod tests {
         assert_eq!(
             engine.window_info(window),
             Err(EngineError::UnknownWindow(window))
+        );
+    }
+
+    #[test]
+    fn a_relaunch_with_links_opens_them_like_open_urls() {
+        let (engine, host, _window, _profile) = desktop();
+        let events = engine.subscribe();
+        send(
+            &host,
+            "relaunch",
+            json!({ "urls": ["https://ardia.dev/", "file:///C:/Users/a/page.html"] }),
+        );
+        send(&host, "relaunch", json!({ "urls": "https://ardia.dev/" }));
+        send(&host, "relaunch", json!({}));
+        assert_eq!(
+            events.drain(),
+            [EngineEvent::OpenUrls {
+                urls: vec![
+                    "https://ardia.dev/".to_owned(),
+                    "file:///C:/Users/a/page.html".to_owned()
+                ],
+                sender: None,
+            }]
         );
     }
 

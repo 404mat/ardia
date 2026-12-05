@@ -35,8 +35,7 @@ const FLAKY_PATH = path.join(__dirname, "flaky.json");
 const TEAM_PATH = path.join(__dirname, "..", "TEAM.td");
 
 const PR_FIELDS = `
-  number title url updatedAt isDraft isCrossRepository headRefName headRefOid baseRefName mergeable state
-  author { login }
+  number title url updatedAt isDraft isCrossRepository headRefName headRefOid mergeable state ${gate.ISSUE_FIELDS}
   autoMergeRequest { enabledAt }
   labels(first: 100) { totalCount nodes { name } }
   reviewThreads(first: ${THREAD_PAGE}) { totalCount nodes { isResolved } }
@@ -284,6 +283,11 @@ async function contextsFor(github, repo, node) {
 
 async function readPrs(github, repo, now) {
   const prs = [];
+  const issueCache = new Map();
+  const read = async (node) => {
+    const { contexts, complete } = await contextsFor(github, repo, node);
+    return gate.resolveIssue(github, repo, describe(node, contexts, complete), issueCache);
+  };
   let cursor = null;
   let defaultBranch = "main";
   let mainSha = "";
@@ -300,8 +304,7 @@ async function readPrs(github, repo, now) {
         older = true;
         break;
       }
-      const read = await contextsFor(github, repo, node);
-      prs.push(describe(node, read.contexts, read.complete));
+      prs.push(await read(node));
     }
     if (older || !connection.pageInfo.hasNextPage) break;
     cursor = connection.pageInfo.endCursor;
@@ -313,8 +316,7 @@ async function readPrs(github, repo, now) {
     const data = await github.graphql(ONE_PR_QUERY, { owner: repo.owner, name: repo.repo, number: hit.number });
     const node = data.repository.pullRequest;
     if (!node || node.state !== "OPEN") continue;
-    const read = await contextsFor(github, repo, node);
-    prs.push(describe(node, read.contexts, read.complete));
+    prs.push(await read(node));
     seen.add(hit.number);
   }
   return { prs, defaultBranch, mainSha, autoMergeAllowed };
@@ -325,7 +327,7 @@ async function siblingsOutsideRead(github, repo, prs, byHead) {
   const found = new Map();
   for (let start = 0; start < greenHeads.length; start += SIBLING_BATCH) {
     const batch = greenHeads.slice(start, start + SIBLING_BATCH);
-    const fields = batch.map((head, index) => `h${index}: object(oid: "${head}") { ... on Commit { associatedPullRequests(first: 20) { nodes { number state isDraft headRefOid labels(first: 100) { totalCount nodes { name } } } } } }`);
+    const fields = batch.map((head, index) => `h${index}: object(oid: "${head}") { ... on Commit { associatedPullRequests(first: 20) { nodes { number state isDraft headRefOid ${gate.ISSUE_FIELDS} labels(first: 100) { totalCount nodes { name } } } } } }`);
     const data = await github.graphql(`query($owner: String!, $name: String!) { repository(owner: $owner, name: $name) { ${fields.join(" ")} } }`, { owner: repo.owner, name: repo.repo });
     batch.forEach((head, index) => {
       const known = new Set(byHead.get(head).map((pr) => pr.number));
@@ -333,9 +335,15 @@ async function siblingsOutsideRead(github, repo, prs, byHead) {
       const nodes = (commit && commit.associatedPullRequests && commit.associatedPullRequests.nodes) || [];
       const extra = nodes
         .filter((node) => node && node.state === "OPEN" && node.headRefOid === head && !known.has(node.number))
-        .map((node) => ({ number: node.number, isDraft: node.isDraft, labels: node.labels.nodes.map((item) => item.name), labelsComplete: node.labels.totalCount <= node.labels.nodes.length }));
+        .map((node) => ({ number: node.number, isDraft: node.isDraft, labels: node.labels.nodes.map((item) => item.name), labelsComplete: node.labels.totalCount <= node.labels.nodes.length, issue: gate.issueFacts(node) }));
       if (extra.length) found.set(head, extra);
     });
+  }
+  const issueCache = new Map();
+  for (const [head, extra] of found) {
+    const resolved = [];
+    for (const sibling of extra) resolved.push(await gate.resolveIssue(github, repo, sibling, issueCache));
+    found.set(head, resolved);
   }
   return found;
 }
@@ -460,7 +468,8 @@ async function run({ github, context, core, now = Date.now(), appToken = process
     prs.map((pr) => {
       const known = byHead.get(pr.head).map((sibling) => [sibling.number, gate.evaluate(sibling)]);
       const unseen = (unseenSiblings.get(pr.head) || []).map((sibling) => [sibling.number, gate.evaluate({ ...pr, ...sibling })]);
-      return [pr.number, gate.combineVerdicts([...known, ...unseen])];
+      const headContexts = byHead.get(pr.head).flatMap((sibling) => sibling.contexts);
+      return [pr.number, gate.confirmedVerdict(gate.combineVerdicts([...known, ...unseen]), headContexts)];
     }),
   );
   const actions = [];

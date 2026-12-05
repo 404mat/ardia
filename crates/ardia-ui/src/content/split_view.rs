@@ -681,7 +681,7 @@ pub fn note_strip_drag(window: &str, tab: &TabId) {
     STRIP_DRAGS.with(|d| d.borrow_mut().insert(window.to_owned(), tab.clone()));
 }
 
-fn strip_drag(window: &str) -> Option<TabId> {
+pub(crate) fn strip_drag(window: &str) -> Option<TabId> {
     STRIP_DRAGS.with(|d| d.borrow().get(window).cloned())
 }
 
@@ -1340,6 +1340,7 @@ pub fn split_view(
     page: Rect,
     radius: f32,
     panes: Vec<(TabId, Rect, AnyElement)>,
+    hovered: Option<&TabId>,
 ) -> AnyElement {
     let p = c.p;
     let ring: Hsla = c
@@ -1432,6 +1433,9 @@ pub fn split_view(
                     .border_color(ring),
             )
         })
+        .children(crate::content::pane_handle::pane_handles(
+            c, &rects, page, hovered,
+        ))
         .child(page_drop_targets(c, rects.clone()))
         .child(crate::content::pane_drag::pane_drag_layer(
             rects,
