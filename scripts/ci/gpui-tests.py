@@ -465,8 +465,8 @@ def standard_nextest_filter(packages, *, root=REPO):
         for target in manifest_custom_harnesses(pkg, root=root)
     })
     if excluded:
-        excl_expr = " & ".join(f"not(binary_id(={bid}))" for bid in excluded)
-        return f"({pkg_expr}) & {excl_expr}"
+        excl_expr = " | ".join(f"binary_id(={bid})" for bid in excluded)
+        return f"({pkg_expr}) - ({excl_expr})"
     return pkg_expr
 
 
