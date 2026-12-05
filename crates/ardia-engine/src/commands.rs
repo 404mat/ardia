@@ -293,6 +293,9 @@ pub enum GlobalCommand {
     SetAutoPictureInPicture {
         enabled: bool,
     },
+    SetPictureInPictureClosePausesVideo {
+        pauses: bool,
+    },
     SetVideoUpscaling {
         enabled: bool,
     },
