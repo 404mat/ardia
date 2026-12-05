@@ -920,6 +920,8 @@ mod tests {
             crate::keybindings::keystroke(map.primary("tabSwitcher:forward").expect("bound"))
                 .expect("typeable")
         };
+        gpui::VisualTestContext::from_window(browser.handle.into(), cx)
+            .simulate_modifiers_change(gpui::Modifiers::control());
         cx.simulate_keystrokes(browser.handle.into(), &switcher_keys);
         browser.redraw(cx);
         cx.run_until_parked();
