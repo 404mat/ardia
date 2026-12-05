@@ -97,7 +97,7 @@ fn the_shortcuts_list_keeps_a_row_found_by_its_press(cx: &mut TestAppContext) {
             })
             .expect("bound");
     };
-    let listed = |cx: &mut TestAppContext, query: &str| -> Vec<&'static str> {
+    let listed = |cx: &mut TestAppContext, query: &str| -> Vec<gpui::SharedString> {
         let query = query.to_owned();
         handle
             .update(cx, |view, _, _| {
@@ -114,23 +114,23 @@ fn the_shortcuts_list_keeps_a_row_found_by_its_press(cx: &mut TestAppContext) {
     bind("downloads", "⌘{");
     cx.run_until_parked();
     assert!(
-        listed(cx, "⇧⌘[").contains(&"downloads"),
+        listed(cx, "⇧⌘[").iter().any(|id| id == "downloads"),
         "⇧⌘[ is the press Downloads' ⌘{{ makes on US"
     );
     bind("downloads", "⌘/");
     cx.run_until_parked();
     assert!(
-        !listed(cx, "⇧⌘7").contains(&"downloads"),
+        !listed(cx, "⇧⌘7").iter().any(|id| id == "downloads"),
         "on US ⌘/ isn't the ⇧⌘7 press"
     );
     let norwegian = ShiftLayer::from_keys([('7', '/'), ('0', '='), ('+', '?')]);
     cx.update(|cx| crate::keybindings::set_shift_layer(norwegian, cx));
     cx.run_until_parked();
     assert!(
-        listed(cx, "⇧⌘7").contains(&"downloads"),
+        listed(cx, "⇧⌘7").iter().any(|id| id == "downloads"),
         "⇧⌘7 is the press Downloads' ⌘/ makes on Norwegian"
     );
-    assert!(!listed(cx, "⇧⌘8").contains(&"downloads"));
+    assert!(!listed(cx, "⇧⌘8").iter().any(|id| id == "downloads"));
 }
 
 #[gpui::test]
@@ -147,7 +147,7 @@ fn settings_key_search_resolves_with_the_active_layout(cx: &mut TestAppContext) 
         })
         .expect("bound");
     cx.run_until_parked();
-    let hits = |cx: &mut TestAppContext, query: &str| -> Vec<&'static str> {
+    let hits = |cx: &mut TestAppContext, query: &str| -> Vec<gpui::SharedString> {
         let query = query.to_owned();
         handle
             .update(cx, |view, _, _| {
@@ -160,10 +160,10 @@ fn settings_key_search_resolves_with_the_active_layout(cx: &mut TestAppContext) 
             .expect("open")
     };
     assert!(
-        hits(cx, "⌘+").contains(&"zoomIn"),
+        hits(cx, "⌘+").iter().any(|id| id == "zoomIn"),
         "German + has its own key, so ⇧⌘= elsewhere leaves Zoom In's ⌘+"
     );
-    assert!(hits(cx, "⇧⌘=").contains(&"bookmarkPage"));
+    assert!(hits(cx, "⇧⌘=").iter().any(|id| id == "bookmarkPage"));
 }
 
 #[gpui::test]
@@ -179,15 +179,16 @@ fn settings_lists_two_keys_on_the_same_press_as_conflicting(cx: &mut TestAppCont
             })
             .expect("bound");
     };
-    let conflicts = |cx: &mut TestAppContext, id: &str| -> (Vec<&'static str>, &'static str) {
-        handle
-            .read_with(cx, |view, _| {
-                let entries = crate::settings::panes::shortcut_entries(view);
-                let entry = entries.iter().find(|entry| entry.id == id).expect("listed");
-                (entry.conflicts.clone(), entry.title)
-            })
-            .expect("open")
-    };
+    let conflicts =
+        |cx: &mut TestAppContext, id: &str| -> (Vec<gpui::SharedString>, gpui::SharedString) {
+            handle
+                .read_with(cx, |view, _| {
+                    let entries = crate::settings::panes::shortcut_entries(view);
+                    let entry = entries.iter().find(|entry| entry.id == id).expect("listed");
+                    (entry.conflicts.clone(), entry.title.clone())
+                })
+                .expect("open")
+        };
     click(cx, handle.into(), "settings-pane:Shortcuts");
 
     let us = ShiftLayer::us();
@@ -199,7 +200,7 @@ fn settings_lists_two_keys_on_the_same_press_as_conflicting(cx: &mut TestAppCont
     let (_, downloads) = conflicts(cx, "downloads");
     assert_eq!(
         conflicts(cx, "downloads").0,
-        [search_tabs],
+        std::slice::from_ref(&search_tabs),
         "⌘{{ is ⇧⌘[ on US"
     );
     assert_eq!(conflicts(cx, "searchTabs").0, [downloads]);
@@ -781,12 +782,12 @@ fn search_by_keys_filters_the_shortcut_list_to_that_combo(cx: &mut TestAppContex
 fn the_app_menu_group_lists_show_all_like_the_old_pane(cx: &mut TestAppContext) {
     let (_, handle) = settings(cx);
     click(cx, handle.into(), "settings-pane:Shortcuts");
-    let ids: Vec<&str> = handle
+    let ids: Vec<String> = handle
         .read_with(cx, |view, _| {
             crate::settings::panes::shortcut_entries(view)
                 .into_iter()
                 .filter(|entry| entry.menu == "Ardia")
-                .map(|entry| entry.id)
+                .map(|entry| entry.id.to_string())
                 .collect()
         })
         .expect("open");

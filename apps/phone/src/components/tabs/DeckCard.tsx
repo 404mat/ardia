@@ -6,7 +6,7 @@ import { isUnseenReceived } from "../../lib/tabFace";
 import { DECK, DECK_HEADER, deckArcHeaderPlacement, deckArcTitleReveal, deckBarBand, deckCloseReserve, deckCloseReveal, deckPileScale, deckFlyLift, deckHeaderIconReveal, deckHeaderReveal, deckLeaveFade, deckStatusStrip, deckHeaderLeading, deckHeaderPlacement, deckLeading, deckSlot, deckVisibleWidth, lerp, titleReveal, type DeckGeometry, type DeckLeaving, type DeckSlots } from "../../lib/deckGeometry";
 import { pullTuck } from "../../lib/deckPull";
 import { CARD_MOVE_RESPONSE } from "../../lib/sharedMotion";
-import { useHeldPageTone } from "../../state/browse/deckHold";
+import { useHeldDeckPicture, useHeldPageTone } from "../../state/browse/deckHold";
 import { display } from "../../state/search/omnibox";
 import type { BrowserTab } from "../../state/tabs/tabModels";
 import { shownTone } from "../../lib/pageTone";
@@ -156,6 +156,7 @@ export function deckCardMotion(now: DeckNow, index: number, id: string): CardMot
 
 type Props = {
   tab: BrowserTab;
+  selected?: boolean;
   index: number;
   geometry: DeckGeometry;
   motion: DeckMotion;
@@ -255,7 +256,7 @@ export function useCardPlacement(id: string, g: DeckGeometry, motion: DeckMotion
 
 export type DeckCardProps = Props;
 
-export const DeckCard = memo(function DeckCard({ tab, index, geometry: g, motion, onOpen, onClose, onCloseNow, onMenu, indexOf }: Props) {
+export const DeckCard = memo(function DeckCard({ tab, selected = false, index, geometry: g, motion, onOpen, onClose, onCloseNow, onMenu, indexOf }: Props) {
   const placeNow = () => (indexOf ? indexOf(tab.id) : index);
   const reach = useRef<ViewInstance>(null);
   countRender("DeckCard");
@@ -313,7 +314,8 @@ export const DeckCard = memo(function DeckCard({ tab, index, geometry: g, motion
   const titleAreaStyle = useAnimatedStyle(() => ({ right: deckCloseReserve(placed.value.place.available) }));
   const closeStyle = useAnimatedStyle(() => ({ opacity: deckCloseReveal(placed.value.place.available) }));
   const underBars = usePageUnderBars();
-  const pageTop = (tab.snapshotFileName ? snapshotPageTop(tab.snapshotFileName) : null) ?? (underBars ? 0 : g.safeTop);
+  const picture = useHeldDeckPicture(tab, selected);
+  const pageTop = (picture ? snapshotPageTop(picture) : null) ?? (underBars ? 0 : g.safeTop);
   const faceStyle = useAnimatedStyle(() => ({ transform: [{ translateY: placed.value.expanded ? deckStatusStrip(g, scaleProgress.value, pageTop) : 0 }] }), [g, pageTop]);
   const bar = deckBarBand(g, barHeight(g.safeBottom), 1);
   const bandStyle = useAnimatedStyle(() => ({ transform: [{ scaleY: placed.value.expanded && !underBars ? deckBarBand(g, 0, scaleProgress.value).grown : 0 }] }), [g, underBars]);
@@ -323,12 +325,12 @@ export const DeckCard = memo(function DeckCard({ tab, index, geometry: g, motion
   const cardContents = (
     <>
       <Animated.View testID="deckCardFace" style={[StyleSheet.absoluteFill, faceStyle]}>
-        <TabFace tab={tab} title={title} host={host} tone={tone.top} roles={theme} paintedAs={`deck:${tab.id}`} />
+        <TabFace tab={tab} title={title} host={host} tone={tone.top} roles={theme} paintedAs={`deck:${tab.id}`} picture={picture} />
       </Animated.View>
       <Animated.View testID="deckCardBarBand" pointerEvents="none" style={[styles.band, { height: bar.height, backgroundColor: tone.bottom ?? theme.canvas }, bandStyle]}>
         {design === "original" ? <View testID="deckCardBarShade" style={[StyleSheet.absoluteFill, { backgroundColor: isDarkColor(tone.bottom ?? theme.canvas) ? tabsInk.barShadeOnDark : tabsInk.barShadeOnLight }]} /> : null}
       </Animated.View>
-      {underBars && tab.snapshotFileName ? <View testID="deckCardStatusBand" pointerEvents="none" style={[styles.statusBand, { height: (g.safeTop * g.cardWidth) / g.width, backgroundColor: tone.top ?? theme.pageSurface }]} /> : null}
+      {underBars && picture ? <View testID="deckCardStatusBand" pointerEvents="none" style={[styles.statusBand, { height: (g.safeTop * g.cardWidth) / g.width, backgroundColor: tone.top ?? theme.pageSurface }]} /> : null}
       {isUnseenReceived(tab) ? <ReceivedBadge cardCorner={g.cardCorner} /> : null}
     </>
   );
@@ -538,7 +540,8 @@ export function OpeningCard({ tab, geometry: g, centerX, centerY, growsAtMount =
   useEffect(() => {
     if (grown) onGrowing();
   }, [grown]);
-  const pageTop = (tab.snapshotFileName ? snapshotPageTop(tab.snapshotFileName) : null) ?? (underBars ? 0 : g.safeTop);
+  const picture = useHeldDeckPicture(tab, true);
+  const pageTop = (picture ? snapshotPageTop(picture) : null) ?? (underBars ? 0 : g.safeTop);
   const full = frame.scale;
   const bar = deckBarBand(inner, barHeight(g.safeBottom), 1);
   const host = display(tab.url).host;
@@ -559,9 +562,9 @@ export function OpeningCard({ tab, geometry: g, centerX, centerY, growsAtMount =
       style={[styles.opening, endsSquare ? null : styles.openingEdge, { left: frame.left, top: frame.top, width: frame.width, height: frame.height, borderColor: theme.cardEdge, backgroundColor: tone.top ?? theme.canvas }]}
     >
       <MotionView testID="openingCardFace" style={StyleSheet.absoluteFill} from={growsAtMount ? { translateY: 0 } : undefined} to={{ translateY: grown ? deckStatusStrip(inner, 0, pageTop) : 0 }} motion={OPENING_CARD_MOTION}>
-        <TabFace tab={tab} title={title} host={host} tone={tone.top} roles={theme} paintedAs={`deck:${tab.id}`} />
+        <TabFace tab={tab} title={title} host={host} tone={tone.top} roles={theme} paintedAs={`deck:${tab.id}`} picture={picture} />
       </MotionView>
-      {underBars && tab.snapshotFileName ? <View testID="openingCardStatusBand" pointerEvents="none" style={[styles.statusBand, { height: (g.safeTop * frame.width) / g.width, backgroundColor: tone.top ?? theme.pageSurface }]} /> : null}
+      {underBars && picture ? <View testID="openingCardStatusBand" pointerEvents="none" style={[styles.statusBand, { height: (g.safeTop * frame.width) / g.width, backgroundColor: tone.top ?? theme.pageSurface }]} /> : null}
       {underBars ? null : (
         <MotionView testID="openingCardBand" pointerEvents="none" style={StyleSheet.absoluteFill} from={growsAtMount ? { translateY: bar.height } : undefined} to={{ translateY: grown ? 0 : bar.height }} motion={OPENING_CARD_MOTION}>
           <View testID="openingCardBandFill" style={[styles.openingBand, { top: frame.height - bar.height, width: frame.width, height: bar.height, backgroundColor: tone.bottom ?? theme.canvas }]}>

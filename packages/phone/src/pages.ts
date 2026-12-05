@@ -55,6 +55,7 @@ type PagesNative = {
   launchOptions(): { pageLab: boolean; syncDemo?: boolean; lab?: boolean; arguments?: Record<string, LaunchArgumentValue> } | null;
   appRelease?(): AppRelease | null;
   captureOffscreen?(url: string, pageId: string): Promise<OffscreenCapture | null>;
+  prepareNewPage?(): Promise<void>;
   openPage(pageId: string, setup: PageSetup): Promise<void>;
   closePage(pageId: string): Promise<void>;
   pageIds(): Promise<string[]>;
@@ -97,6 +98,7 @@ type PagesNative = {
   deleteSnapshots(pageId: string): Promise<void>;
   deleteSnapshotsFor?(pageIds: string[]): Promise<void>;
   snapshotIsCurrent?(pageId: string): boolean | null;
+  snapshotUriIsCurrent?(pageId: string, uri: string): boolean | null;
   snapshotsCommitted?(entries: Record<string, string>): void;
   saveState(pageId: string): Promise<string | null>;
   answerRequest(pageId: string, requestId: string, answer: PageRequestAnswer): Promise<boolean>;
@@ -151,6 +153,7 @@ export const pages = {
     const options = native().launchOptions();
     return options ? { pageLab: options.pageLab, syncDemo: options.syncDemo ?? false, lab: options.lab ?? false, arguments: options.arguments ?? {} } : null;
   },
+  prepareNewPage: () => native().prepareNewPage?.(),
   open: (pageId: string, setup: PageSetup = {}) => native().openPage(pageId, setup),
   close: (pageId: string) => native().closePage(pageId),
   ids: () => native().pageIds(),
@@ -215,7 +218,10 @@ export const pages = {
   deleteSnapshots: (pageId: string) => native().deleteSnapshots(pageId),
   deletesSnapshotsTogether: (): boolean => typeof native().deleteSnapshotsFor === "function",
   deleteSnapshotsFor: (pageIds: string[]) => native().deleteSnapshotsFor!(pageIds),
-  snapshotIsCurrent: (pageId: string): boolean | null => native().snapshotIsCurrent?.(pageId) ?? null,
+  snapshotIsCurrent: (pageId: string, uri: string): boolean | null => {
+    const module = native();
+    return (module.snapshotUriIsCurrent ? module.snapshotUriIsCurrent(pageId, uri) : module.snapshotIsCurrent?.(pageId)) ?? null;
+  },
   snapshotsCommitted: (entries: Record<string, string>): void => native().snapshotsCommitted?.(entries),
   saveState: (pageId: string) => native().saveState(pageId),
   answerRequest: (pageId: string, requestId: string, answer: PageRequestAnswer) => native().answerRequest(pageId, requestId, answer),

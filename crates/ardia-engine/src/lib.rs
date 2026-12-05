@@ -149,6 +149,7 @@ pub trait BrowserEngine {
         _window: EngineWindowId,
         _tab: EngineTabId,
         _frame: Option<Rect>,
+        _holes: &[PageHole],
     ) -> EngineResult<()> {
         Err(EngineError::Unsupported(
             "placing tabs in app-owned windows",

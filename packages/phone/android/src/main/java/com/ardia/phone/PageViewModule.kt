@@ -141,6 +141,10 @@ class PageViewModule : Module() {
             )
         }
 
+        AsyncFunction("prepareNewPage") {
+            PhonePages.prepareNewPage()
+        }.runOnQueue(Queues.MAIN)
+
         AsyncFunction("openPage") { pageId: String, setup: PageSetupRecord ->
             PhonePages.open(context, pageId, setup.url, setup.title, setup.isPrivate, setup.savedState)
             Unit
@@ -255,6 +259,7 @@ class PageViewModule : Module() {
         }
 
         Function("snapshotIsCurrent") { pageId: String -> PhonePages.snapshotIsCurrent(pageId) }
+        Function("snapshotUriIsCurrent") { pageId: String, uri: String -> PhonePages.snapshotIsCurrent(pageId, uri) }
 
         AsyncFunction("deleteSnapshots") { pageId: String ->
             PhonePages.engine(context)

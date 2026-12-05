@@ -274,6 +274,26 @@ impl Rect {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PageHole {
+    pub frame: Rect,
+    pub radius: f64,
+}
+
+impl PageHole {
+    pub const fn new(frame: Rect, radius: f64) -> Self {
+        Self { frame, radius }
+    }
+
+    pub fn is_valid(&self) -> bool {
+        self.frame.is_valid()
+            && self.frame.width > 0.0
+            && self.frame.height > 0.0
+            && self.radius.is_finite()
+            && self.radius >= 0.0
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Size {
     pub width: f64,
     pub height: f64,
@@ -991,6 +1011,7 @@ pub enum ServiceTopic {
     CliControl,
     CliDevTools,
     EngineCounts,
+    PagePressed,
     Other,
 }
 
@@ -1009,6 +1030,7 @@ impl ServiceEvent {
             "cliControl" => ServiceTopic::CliControl,
             "cliDevTools" => ServiceTopic::CliDevTools,
             "engine.counts" => ServiceTopic::EngineCounts,
+            "tab.pagePress" => ServiceTopic::PagePressed,
             _ => ServiceTopic::Other,
         }
     }

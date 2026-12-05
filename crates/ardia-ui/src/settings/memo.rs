@@ -133,6 +133,7 @@ type PasswordRows = Option<Vec<crate::settings::subpages::PasswordRow>>;
 type ShortcutInputs = (
     SameArc<Settings>,
     SameArc<Vec<ardia_state::ProfileId>>,
+    SameArc<ardia_state::state::ProfileMap>,
     ardia_state::shortcuts::ShiftLayer,
 );
 type Settings = ardia_state::settings::Settings;
@@ -174,6 +175,7 @@ impl Memos {
         (
             SameArc(state.settings.clone()),
             SameArc(state.profile_order.clone()),
+            SameArc(state.profiles.clone()),
             layer.clone(),
         )
     }

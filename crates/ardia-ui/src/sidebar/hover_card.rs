@@ -624,7 +624,7 @@ pub fn frame_of(c: &Chrome) -> Frame {
     let side = c.state.settings.sidebar_side;
     let scale = crate::scale::current();
     let window_width = c.layout.width * scale;
-    let sidebar_edge = match (c.layout.sidebar, side) {
+    let sidebar_edge = match (c.layout.shown_sidebar(), side) {
         (Some(rect), SidebarSide::Right) => rect.x * scale,
         (Some(rect), SidebarSide::Left) => (rect.x + rect.w) * scale,
         (None, SidebarSide::Right) => window_width - c.layout.sidebar_width * scale,
@@ -732,6 +732,7 @@ fn card_for(c: &Chrome, tab: &Arc<Tab>) -> Option<AnyElement> {
         .debug_selector(|| "tab-hover-card".into())
         .opacity_group()
         .occlude()
+        .child(crate::content::web_slot::page_hole(PANEL_RADIUS))
         .on_hover(card_hover(hover_key, generation))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(card_probe(key))
@@ -837,6 +838,7 @@ fn card_shell(
         .debug_selector(|| "live-hover-card".into())
         .opacity_group()
         .occlude()
+        .child(crate::content::web_slot::page_hole(PANEL_RADIUS))
         .on_hover(card_hover(hover_key, generation))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(card_probe(window_key))

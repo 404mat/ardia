@@ -561,7 +561,7 @@ pub(crate) fn button_rect_in(
             size,
         ));
     }
-    let sidebar = layout.sidebar.or(layout.peek)?;
+    let sidebar = layout.shown_sidebar()?;
     if footer {
         let inset = footer_downloads_inset();
         return Some(Rect::new(
