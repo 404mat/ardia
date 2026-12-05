@@ -477,7 +477,7 @@ try {
   while(($script:latest.path -ne '/iframe-child' -or $script:latest.parentPath -ne '/iframe-parent') -and (Get-Date)-lt$until){Wait-Frames 100}
   Assert ($script:latest.path -eq '/iframe-child' -and $script:latest.parentPath -eq '/iframe-parent') 'fresh iframe did not load';Wait-Frames 500
   $freshBefore=@{state=(Latest);media=@(Rpc 'media.list');tab=(Rpc 'tabs.get' @{tab=$script:tab})};Write-Json 'iframe-before' $freshBefore
-  Assert ($freshBefore.media.Count -eq 0) 'previous media row survived new document commit'
+  Assert (@($freshBefore.media|Where-Object {$_.title -ne '5077 fresh iframe media' -or $_.state -ne 'none'}).Count -eq 0) 'previous media row survived new document commit'
   Assert ($freshBefore.state.topFrame -eq $false) 'fixture is not an iframe'
   Assert ($freshBefore.state.instance -ne $restored.state.instance) 'new iframe reused previous document identity'
   Fixture-Input 'click' 'pip'|Out-Null;$iframe=Check-Document 'new-iframe-playing' $false

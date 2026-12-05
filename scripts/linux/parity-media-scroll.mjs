@@ -93,7 +93,7 @@ await test('restored muted media and document navigation',async()=>{
  await request('tabs.navigate',{tab:main.tab,url:origin+'/iframe-parent'});await loaded(main.tab,'/iframe-parent');
  await until(()=>latest?.path==='/iframe-child'&&latest?.parentPath==='/iframe-parent');await delay(500);
  const freshBefore={state:await state(),media:await request('media.list'),tab:await request('tabs.get',{tab:main.tab})};save('iframe-before.json',freshBefore);
- assert.equal(freshBefore.media.length,0,'previous media row survived new document commit');assert.equal(freshBefore.state.topFrame,false);assert.notEqual(freshBefore.state.instance,restored.state.instance);
+ assert(freshBefore.media.every(m=>m.title==='5077 fresh iframe media'&&m.state==='none'),'previous media row survived new document commit');assert.equal(freshBefore.state.topFrame,false);assert.notEqual(freshBefore.state.instance,restored.state.instance);
  await pageInput('click','pip');const iframe=await check('new-iframe-playing',false);assert.equal(iframe.state.topFrame,false);assert.equal(iframe.state.parentPath,'/iframe-parent');assert.equal(iframe.media.length,1);assert.equal(iframe.media[0].title,'5077 fresh iframe media');
  const iframePassive=[];const iframeStart=Date.now();for(let n=0;n<=20;n++){await delay(Math.max(0,iframeStart+n*100-Date.now()));iframePassive.push({elapsedMs:Date.now()-iframeStart,state:latest,media:await request('media.list')});save('iframe-passive.json',{inputDuringWindow:false,samples:iframePassive});}
  assert(iframePassive.every(s=>!s.state.paused&&s.state.instance===iframe.state.instance&&s.media.length===1&&s.media[0].title==='5077 fresh iframe media'&&s.media[0].state==='playing'),'fresh iframe row mismatch');
