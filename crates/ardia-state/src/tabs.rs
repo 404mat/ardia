@@ -249,6 +249,65 @@ fn url_label(url: &str) -> String {
 }
 
 impl Tab {
+    pub fn differs_only_in_page_details(&self, other: &Tab) -> bool {
+        let Tab {
+            id,
+            window_id,
+            profile_id,
+            profile_generation,
+            url,
+            title: _,
+            favicon: _,
+            pin,
+            muted: _,
+            zoom,
+            custom_title,
+            custom_icon,
+            tile_letters,
+            pinned_url,
+            reopen_at_pinned_url,
+            page,
+            opener_id,
+            close_return_to,
+            link_opener_id,
+            live_item,
+            pin_key,
+            engine,
+            chrome_opened,
+            created_at,
+            last_active_at: _,
+            restored_at,
+            unseen: _,
+            live,
+            extra,
+        } = self;
+        !live.peek
+            && !other.live.peek
+            && url.is_empty() == other.url.is_empty()
+            && *id == other.id
+            && *window_id == other.window_id
+            && *profile_id == other.profile_id
+            && *profile_generation == other.profile_generation
+            && *pin == other.pin
+            && zoom.to_bits() == other.zoom.to_bits()
+            && *custom_title == other.custom_title
+            && *custom_icon == other.custom_icon
+            && *tile_letters == other.tile_letters
+            && *pinned_url == other.pinned_url
+            && *reopen_at_pinned_url == other.reopen_at_pinned_url
+            && *page == other.page
+            && *opener_id == other.opener_id
+            && *close_return_to == other.close_return_to
+            && *link_opener_id == other.link_opener_id
+            && *live_item == other.live_item
+            && *pin_key == other.pin_key
+            && *engine == other.engine
+            && *chrome_opened == other.chrome_opened
+            && *created_at == other.created_at
+            && *restored_at == other.restored_at
+            && *extra == other.extra
+    }
+
     pub fn new(
         id: TabId,
         window_id: WindowId,
@@ -832,5 +891,45 @@ mod tests {
         assert!(TabSnapshot::row_is_valid(&value));
         let back: TabSnapshot = serde_json::from_value(value).unwrap();
         assert_eq!(back, snap);
+    }
+
+    #[test]
+    fn only_a_tab_s_own_page_details_count_as_page_details() {
+        let before = Tab::new(
+            TabId::new("t"),
+            WindowId::new("w"),
+            ProfileId::default_profile(),
+            "https://mail.example/",
+            0,
+        );
+        let changed = |edit: fn(&mut Tab)| {
+            let mut after = before.clone();
+            edit(&mut after);
+            before.differs_only_in_page_details(&after)
+        };
+        assert!(changed(|t| t.title = "Inbox (3)".into()));
+        assert!(changed(|t| t.favicon = Some("data:icon".into())));
+        assert!(changed(|t| t.live.unread_count = 3));
+        assert!(changed(|t| t.live.audible = true));
+        assert!(changed(|t| t.live.loading = true));
+        assert!(changed(|t| t.url = "https://mail.example/inbox".into()));
+        assert!(
+            !changed(|t| t.pin = Some(TabPin::Row)),
+            "a pin moves the row between lanes"
+        );
+        assert!(
+            !changed(|t| t.engine = Some(PageEngine::Chromium)),
+            "children inherit an opener's engine"
+        );
+        assert!(
+            !changed(|t| t.url.clear()),
+            "an opener's empty address decides its children's engine"
+        );
+        assert!(
+            !changed(|t| t.live.peek = true),
+            "a Peek tab's icon is drawn on its source row"
+        );
+        assert!(!changed(|t| t.opener_id = Some(TabId::new("o"))));
+        assert!(!changed(|t| t.custom_title = Some("Mail".into())));
     }
 }

@@ -418,3 +418,172 @@ fn a_window_notify_sharing_an_update_with_a_library_change_still_rebuilds_rows(
         "a window notify in the same update as a library change still invalidates the rows"
     );
 }
+
+fn detail_tick(i: usize) -> PageUpdate {
+    match i % 3 {
+        0 => PageUpdate {
+            title: Some(format!("Inbox ({i})")),
+            ..PageUpdate::default()
+        },
+        1 => PageUpdate {
+            unread_count: Some(i as u32),
+            ..PageUpdate::default()
+        },
+        _ => PageUpdate {
+            audible: Some(i.is_multiple_of(2)),
+            ..PageUpdate::default()
+        },
+    }
+}
+
+#[gpui::test]
+fn a_background_tab_changing_rebuilds_only_its_own_row(cx: &mut TestAppContext) {
+    let two = two_windows(cx);
+    let tab = two.first_tabs[1].clone();
+    for handle in [two.first.handle.into(), two.second] {
+        let _ = cx.update_window(handle, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.run_until_parked();
+    let mut rows = 0;
+    let mut spent = Vec::new();
+    for i in 0..TICKS {
+        let (built, took) = tick(cx, &two, &tab, detail_tick(i));
+        rows += built;
+        spent.push(took);
+    }
+    println!(
+        "PERF\ttick_scope\tbackground tab details in the 200-tab window\trows_built={rows}\tticks={TICKS}\tmedian_tick_us={:.0}",
+        median(spent).as_secs_f64() * 1e6
+    );
+    title(&two.first, &tab, "Renamed in place");
+    cx.run_until_parked();
+    assert_eq!(
+        drawn_title(cx, &two.first, &tab).as_deref(),
+        Some("Renamed in place"),
+        "the sidebar draws the tab's new title"
+    );
+    assert_eq!(
+        rows, TICKS as u64,
+        "a shown background tab's title, unread count or sound rebuilds its own row, and only it, each tick"
+    );
+}
+
+#[gpui::test]
+fn pinning_a_tab_still_rebuilds_the_other_rows(cx: &mut TestAppContext) {
+    let two = two_windows(cx);
+    let tab = two.first_tabs[1].clone();
+    for handle in [two.first.handle.into(), two.second] {
+        let _ = cx.update_window(handle, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.run_until_parked();
+    let before = crate::sidebar::tab_row::rows_built();
+    let _ = two.first.host.store().dispatch(Action::SetPin {
+        tab,
+        pin: Some(ardia_state::model::TabPin::Row),
+    });
+    cx.run_until_parked();
+    let rows = crate::sidebar::tab_row::rows_built() - before;
+    assert!(
+        rows > 1,
+        "a pin moves rows between lanes, so every row's drag tables are built again ({rows} rows)"
+    );
+}
+
+#[gpui::test]
+fn a_peek_tab_s_favicon_redraws_its_source_row(cx: &mut TestAppContext) {
+    let two = two_windows(cx);
+    let source = two.first_tabs[1].clone();
+    let _ = two.first.host.store().dispatch(Action::OpenPeek {
+        window: two.first.window.clone(),
+        url: "https://peeked.test/".into(),
+        source: Some(source),
+    });
+    cx.run_until_parked();
+    let peek = two
+        .first
+        .state()
+        .window(two.first.window.as_str())
+        .and_then(|w| w.chrome.peek.as_ref().map(|p| p.tab_id.clone()))
+        .expect("a Peek opens");
+    for handle in [two.first.handle.into(), two.second] {
+        let _ = cx.update_window(handle, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.run_until_parked();
+    let before = crate::sidebar::tab_row::rows_built();
+    let _ = two.first.host.store().dispatch(Action::UpdatePage {
+        tab: peek,
+        update: PageUpdate {
+            favicon: Some(Some("data:image/png;base64,AAAA".into())),
+            ..PageUpdate::default()
+        },
+    });
+    cx.run_until_parked();
+    let rows = crate::sidebar::tab_row::rows_built() - before;
+    assert!(
+        rows >= 1,
+        "the source row draws the Peek's icon, so a Peek favicon rebuilds the rows ({rows} rows)"
+    );
+}
+
+#[gpui::test]
+fn a_structural_change_skipped_for_another_window_still_rebuilds_rows_later(
+    cx: &mut TestAppContext,
+) {
+    let two = two_windows(cx);
+    let local = two.first_tabs[1].clone();
+    for handle in [two.first.handle.into(), two.second] {
+        let _ = cx.update_window(handle, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    cx.run_until_parked();
+    let _ = two.first.host.store().dispatch(Action::SetEngine {
+        tab: two.second_tab.clone(),
+        engine: Some(ardia_state::model::PageEngine::Chromium),
+    });
+    cx.run_until_parked();
+    let before = crate::sidebar::tab_row::rows_built();
+    title(&two.first, &local, "After an engine change elsewhere");
+    cx.run_until_parked();
+    let rows = crate::sidebar::tab_row::rows_built() - before;
+    assert!(
+        rows > 1,
+        "a change another window absorbed quietly can still change rows here, so the next tick rebuilds them ({rows} rows)"
+    );
+}
+
+#[gpui::test]
+fn a_redraw_after_a_skipped_change_still_leaves_the_next_tick_to_rebuild_rows(
+    cx: &mut TestAppContext,
+) {
+    let two = two_windows(cx);
+    let local = two.first_tabs[1].clone();
+    let _ = two.first.host.store().dispatch(Action::RenameTab {
+        tab: two.second_tab.clone(),
+        title: Some("Renamed elsewhere".into()),
+    });
+    cx.run_until_parked();
+    let _ = cx.update_window(two.first.handle.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+    });
+    cx.run_until_parked();
+    let before = crate::sidebar::tab_row::rows_built();
+    title(&two.first, &local, "After a redraw");
+    cx.run_until_parked();
+    let rows = crate::sidebar::tab_row::rows_built() - before;
+    assert!(
+        rows > 1,
+        "rows are reused only against the state they were built from, whatever was drawn in between ({rows} rows)"
+    );
+}

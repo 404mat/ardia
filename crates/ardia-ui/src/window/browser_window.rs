@@ -784,6 +784,8 @@ impl BrowserWindowView {
         }
         let changed = !Arc::ptr_eq(&next, &self.state);
         let library_only = changed && self.state.same_apart_from_library(&next);
+        let tab_details_only =
+            changed && !library_only && crate::window::panes::page_details_only(&self.state, &next);
         let shown_before = changed.then(|| self.shown_page_ids());
         self.state = next;
         self.applied_revision = self.applied_revision.max(revision);
@@ -972,6 +974,11 @@ impl BrowserWindowView {
             self.sidebar_state = None;
             self.sidebar_pane.redraw_keeping_parts(cx);
             self.card_pane.redraw_keeping_parts(cx);
+        } else if tab_details_only {
+            ardia_telemetry::counts::count("window_tab_updates_kept_rows");
+            self.sidebar_state = None;
+            self.sidebar_pane.redraw_keeping_parts(cx);
+            self.card_pane.invalidate(cx);
         } else {
             self.sidebar_state = None;
             cx.notify();

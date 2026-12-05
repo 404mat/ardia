@@ -164,6 +164,23 @@ fn sanitized_splits(splits: IndexMap<SplitId, SplitView>, tabs: &TabMap) -> (Spl
 
 impl BrowserState {
     pub fn same_apart_from_library(&self, other: &BrowserState) -> bool {
+        self.same_apart_from(other, false)
+    }
+
+    pub fn same_apart_from_library_and_tabs(&self, other: &BrowserState) -> bool {
+        self.same_apart_from(other, true)
+    }
+
+    pub fn tabs_differ_only_in_page_details(&self, other: &BrowserState) -> bool {
+        self.tabs.len() == other.tabs.len()
+            && other.tabs.iter().all(|(id, next)| {
+                self.tabs.get(id).is_some_and(|before| {
+                    Arc::ptr_eq(before, next) || before.differs_only_in_page_details(next)
+                })
+            })
+    }
+
+    fn same_apart_from(&self, other: &BrowserState, tabs_may_differ: bool) -> bool {
         let BrowserState {
             profiles,
             profile_order,
@@ -192,7 +209,7 @@ impl BrowserState {
             && Arc::ptr_eq(windows, &other.windows)
             && Arc::ptr_eq(window_order, &other.window_order)
             && Arc::ptr_eq(focus_order, &other.focus_order)
-            && Arc::ptr_eq(tabs, &other.tabs)
+            && (tabs_may_differ || Arc::ptr_eq(tabs, &other.tabs))
             && Arc::ptr_eq(groups, &other.groups)
             && Arc::ptr_eq(splits, &other.splits)
             && Arc::ptr_eq(closed, &other.closed)

@@ -35,6 +35,32 @@ pub struct ChromeProps {
     toast_focus: Option<[FocusHandle; 2]>,
 }
 
+type PageDetailsVerdict = (Arc<BrowserState>, Arc<BrowserState>, bool);
+
+thread_local! {
+    static PAGE_DETAILS_ONLY: RefCell<Option<PageDetailsVerdict>> = const { RefCell::new(None) };
+}
+
+pub(crate) fn page_details_only(before: &Arc<BrowserState>, after: &Arc<BrowserState>) -> bool {
+    if Arc::ptr_eq(before, after) {
+        return true;
+    }
+    let known = PAGE_DETAILS_ONLY.with_borrow(|verdict| {
+        verdict.as_ref().and_then(|(old, new, same)| {
+            (Arc::ptr_eq(old, before) && Arc::ptr_eq(new, after)).then_some(*same)
+        })
+    });
+    if let Some(same) = known {
+        return same;
+    }
+    let same = before.same_apart_from_library_and_tabs(after)
+        && before.tabs_differ_only_in_page_details(after);
+    PAGE_DETAILS_ONLY.with_borrow_mut(|verdict| {
+        *verdict = Some((Arc::clone(before), Arc::clone(after), same));
+    });
+    same
+}
+
 pub struct ChromeSource<'a> {
     pub state: &'a Arc<BrowserState>,
     pub window: &'a Arc<BrowserWindow>,
@@ -73,6 +99,15 @@ impl ChromeProps {
                 _ => false,
             }
             && self.look.same(c.look)
+    }
+
+    pub(crate) fn same_for_tab_keyed_parts(&self, other: &ChromeProps) -> bool {
+        Arc::ptr_eq(&self.window, &other.window)
+            && self.layout == other.layout
+            && self.ui == other.ui
+            && self.active.as_ref().map(|tab| &tab.id) == other.active.as_ref().map(|tab| &tab.id)
+            && self.look.same(&other.look)
+            && page_details_only(&self.state, &other.state)
     }
 
     pub(crate) fn same_for_parts(&self, other: &ChromeProps) -> bool {
