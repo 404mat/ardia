@@ -83,48 +83,22 @@ fn is_still_opening(problem: &EngineError) -> bool {
     matches!(problem, EngineError::Failed(message) if message.contains("still opening"))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SlotTarget {
     pub(crate) frame: Rect,
-    pub(crate) cut: u64,
-}
-
-impl SlotTarget {
-    pub(crate) fn new(frame: Rect, holes: &[ardia_engine::PageHole]) -> Self {
-        Self {
-            frame,
-            cut: cut_key(holes),
-        }
-    }
+    pub(crate) holes: Vec<ardia_engine::PageHole>,
 }
 
 impl From<Rect> for SlotTarget {
     fn from(frame: Rect) -> Self {
-        Self { frame, cut: 0 }
-    }
-}
-
-pub(crate) fn cut_key(holes: &[ardia_engine::PageHole]) -> u64 {
-    use std::hash::{Hash, Hasher};
-    if holes.is_empty() {
-        return 0;
-    }
-    let mut hasher = std::collections::hash_map::DefaultHasher::new();
-    for hole in holes {
-        for value in [
-            hole.frame.x,
-            hole.frame.y,
-            hole.frame.width,
-            hole.frame.height,
-            hole.radius,
-        ] {
-            value.to_bits().hash(&mut hasher);
+        Self {
+            frame,
+            holes: Vec::new(),
         }
     }
-    hasher.finish().max(1)
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) enum SlotPlacement {
     #[default]
     Hidden,
@@ -160,27 +134,27 @@ impl SlotPlacement {
         now: Instant,
         apply: impl FnOnce(Option<Rect>) -> Result<(), EngineError>,
     ) -> Option<Result<(), EngineError>> {
-        let attempts = match *self {
+        let attempts = match self {
             Self::Hidden if target.is_none() => return None,
-            Self::Placed(placed) if target == Some(placed) => return None,
+            Self::Placed(placed) if target.as_ref() == Some(placed) => return None,
             Self::Pending {
                 target: pending,
                 attempts,
                 retry_at,
-            } if pending == target => {
-                if attempts >= PAGE_SLOT_ATTEMPTS || now < retry_at {
+            } if *pending == target => {
+                if *attempts >= PAGE_SLOT_ATTEMPTS || now < *retry_at {
                     return None;
                 }
-                attempts
+                *attempts
             }
             _ => 0,
         };
-        let outcome = apply(target.map(|target| target.frame));
+        let outcome = apply(target.as_ref().map(|target| target.frame));
         *self = match (&outcome, target) {
             (Ok(()), Some(placed)) => Self::Placed(placed),
             (Ok(()), None) => Self::Hidden,
             (Err(problem), _) if problem.is_gone() || is_still_opening(problem) => Self::Hidden,
-            (Err(_), _) => Self::Pending {
+            (Err(_), target) => Self::Pending {
                 target,
                 attempts: attempts.saturating_add(1),
                 retry_at: now + PAGE_SLOT_RETRY_DELAY,
@@ -1040,9 +1014,12 @@ impl AppCoordinator {
                 .filter(|(cut, _)| cut == state_tab)
                 .map(|(_, hole)| *hole)
                 .collect();
-            let mut placement = placed.get(&tab).copied().unwrap_or_default();
+            let mut placement = placed.get(&tab).cloned().unwrap_or_default();
             let was_visible = placement.is_visible();
-            let target = SlotTarget::new(frame, &tab_holes);
+            let target = SlotTarget {
+                frame,
+                holes: tab_holes.clone(),
+            };
             match placement.try_update(Some(target), now, |frame| {
                 engine.set_tab_slot(engine_window, tab, frame, &tab_holes)
             }) {
@@ -4256,18 +4233,6 @@ mod tests {
             "a hole-only change places nothing on Linux"
         );
         assert!(!h.app.bridge.lock().page_holes.contains_key(&h.window));
-    }
-
-    #[test]
-    fn hole_keys_tell_cut_shapes_apart_and_keep_no_holes_at_zero() {
-        let menu = ardia_engine::PageHole::new(Rect::new(300.0, 200.0, 240.0, 320.0), 12.0);
-        let square = ardia_engine::PageHole::new(Rect::new(300.0, 200.0, 240.0, 320.0), 0.0);
-        assert_eq!(cut_key(&[]), 0);
-        assert_ne!(cut_key(&[menu]), 0);
-        assert_ne!(cut_key(&[menu]), cut_key(&[square]));
-        assert_eq!(cut_key(&[menu]), cut_key(&[menu]));
-        let frame = Rect::new(1.0, 2.0, 3.0, 4.0);
-        assert_eq!(SlotTarget::from(frame), SlotTarget::new(frame, &[]));
     }
 
     #[test]

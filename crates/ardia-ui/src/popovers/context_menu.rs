@@ -14,6 +14,7 @@ use crate::msg::{Emit, MenuTarget, Msg};
 use crate::popovers::menu_items;
 use crate::primitives::controls::{MenuRow, popover, section_label, separator};
 use crate::primitives::icons::{Icon, icon};
+use crate::primitives::list::wrapped_step;
 use crate::window::chrome::Chrome;
 
 pub const MENU_WIDTH: f32 = 240.0;
@@ -991,16 +992,8 @@ fn step(level: &[MenuEntry], from: Option<usize>, forward: bool) -> Option<usize
     let picks: Vec<usize> = (0..level.len())
         .filter(|&i| actionable(&level[i]))
         .collect();
-    if picks.is_empty() {
-        return None;
-    }
     let at = from.and_then(|from| picks.iter().position(|&i| i == from));
-    Some(match (at, forward) {
-        (None, true) => picks[0],
-        (None, false) => picks[picks.len() - 1],
-        (Some(at), true) => picks[(at + 1) % picks.len()],
-        (Some(at), false) => picks[(at + picks.len() - 1) % picks.len()],
-    })
+    wrapped_step(at, picks.len(), if forward { 1 } else { -1 }).map(|at| picks[at])
 }
 
 #[derive(Clone, Debug, PartialEq)]
