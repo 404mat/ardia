@@ -1,13 +1,14 @@
 use ardia_state::bookmarks::{BookmarkError, BookmarkNode, BookmarkTree};
-use ardia_state::history::{History, HistoryEntry, MAX_ENTRIES};
+use ardia_state::history::{History, HistoryEntry, MAX_ENTRIES, MAX_VISIT_TIMES};
 use ardia_state::ids::{BookmarkId, IdGen, SplitId, TabId, WindowId};
 use ardia_state::model::{Millis, Orientation};
 use ardia_state::omnibox::engines::built_in_engines;
 use ardia_state::omnibox::site_search::{ScopeKind, ScopeSources, find_scope};
 use ardia_state::omnibox::suggest::{
-    OpenTabRow, SuggestOptions, Suggestion, SuggestionIndex, build_suggestions,
+    OpenTabRow, SuggestOptions, Suggestion, SuggestionIndex, build_suggestions, page_key,
 };
 use ardia_state::splits::{SplitSlot, SplitView};
+use indexmap::IndexMap;
 use std::collections::HashSet;
 use std::hint::black_box;
 use std::time::Instant;
@@ -288,6 +289,195 @@ fn history_trim_evicts_exact_oldest_entries_for_single_and_bulk_overflow() {
     assert!(history.get("https://newest-single.example.com/").is_some());
     assert!(history.get(&expected_victim).is_none());
     assert!(history.entries().all(|e| e.last_visit >= min_before));
+}
+
+struct ReferenceHistory {
+    entries: IndexMap<String, HistoryEntry>,
+}
+
+impl ReferenceHistory {
+    fn from_entries(entries: impl IntoIterator<Item = HistoryEntry>) -> Self {
+        let mut history = Self {
+            entries: IndexMap::new(),
+        };
+        for entry in entries {
+            history.entries.insert(page_key(&entry.url), entry);
+        }
+        history.trim();
+        history
+    }
+
+    fn record_visit(&mut self, url: &str, title: &str, favicon: Option<&str>, at: Millis) {
+        let key = page_key(url);
+        let entry = self.entries.entry(key).or_insert_with(|| HistoryEntry {
+            url: url.to_owned(),
+            title: String::new(),
+            favicon: None,
+            visits: 0,
+            last_visit: at,
+            visit_times: Vec::new(),
+        });
+        entry.url = url.to_owned();
+        if !title.is_empty() {
+            entry.title = title.to_owned();
+        }
+        if favicon.is_some() {
+            entry.favicon = favicon.map(str::to_owned);
+        }
+        entry.visits = entry.visits.saturating_add(1);
+        entry.last_visit = entry.last_visit.max(at);
+        entry.visit_times.push(at);
+        let over = entry.visit_times.len().saturating_sub(MAX_VISIT_TIMES);
+        entry.visit_times.drain(..over);
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        if self.entries.len() <= MAX_ENTRIES {
+            return;
+        }
+        self.entries
+            .sort_by(|_, a, _, b| b.last_visit.cmp(&a.last_visit));
+        self.entries.truncate(MAX_ENTRIES);
+    }
+
+    fn urls(&self) -> HashSet<String> {
+        self.entries.values().map(|e| e.url.clone()).collect()
+    }
+
+    fn recent(&self, limit: usize) -> Vec<String> {
+        let mut list: Vec<&HistoryEntry> = self.entries.values().collect();
+        list.sort_by_key(|e| std::cmp::Reverse(e.last_visit));
+        list.truncate(limit);
+        list.into_iter().map(|e| e.url.clone()).collect()
+    }
+
+    fn top_sites(&self, limit: usize, now: Millis) -> Vec<String> {
+        let mut list: Vec<&HistoryEntry> = self.entries.values().collect();
+        list.sort_by(|a, b| reference_frecency(b, now).total_cmp(&reference_frecency(a, now)));
+        list.truncate(limit);
+        list.into_iter().map(|e| e.url.clone()).collect()
+    }
+}
+
+#[test]
+fn history_trim_consecutive_overflows_preserve_tie_order_and_top_sites() {
+    let t_old = NOW - 15 * DAY_MS;
+    let t_tie = NOW - 5 * DAY_MS;
+    let t_mid = NOW - 4 * DAY_MS;
+    let t_new = NOW;
+
+    let mut initial = Vec::with_capacity(MAX_ENTRIES);
+    initial.push(HistoryEntry {
+        url: "https://o.example/".into(),
+        title: "O".into(),
+        favicon: None,
+        visits: 1,
+        last_visit: t_old,
+        visit_times: vec![t_old],
+    });
+    initial.push(HistoryEntry {
+        url: "https://a.example/".into(),
+        title: "A".into(),
+        favicon: None,
+        visits: 2,
+        last_visit: t_tie,
+        visit_times: vec![t_tie, t_tie],
+    });
+    for i in 0..(MAX_ENTRIES - 2) {
+        initial.push(HistoryEntry {
+            url: format!("https://mid-{i}.example/"),
+            title: format!("Mid {i}"),
+            favicon: None,
+            visits: 1,
+            last_visit: t_mid,
+            visit_times: vec![t_mid],
+        });
+    }
+
+    let mut history = History::from_entries(initial.clone());
+    let mut reference = ReferenceHistory::from_entries(initial);
+
+    history.record_visit("https://b.example/", "B", None, t_tie);
+    reference.record_visit("https://b.example/", "B", None, t_tie);
+    history.record_visit("https://b.example/", "B", None, t_tie);
+    reference.record_visit("https://b.example/", "B", None, t_tie);
+
+    assert_eq!(history.len(), MAX_ENTRIES);
+    assert!(history.get("https://o.example/").is_none());
+    assert!(history.get("https://a.example/").is_some());
+    assert!(history.get("https://b.example/").is_some());
+    let urls_after_b: HashSet<String> = history.entries().map(|e| e.url.clone()).collect();
+    assert_eq!(urls_after_b, reference.urls());
+    let top_after_b: Vec<String> = history
+        .top_sites(2, NOW)
+        .into_iter()
+        .map(|e| e.url.clone())
+        .collect();
+    assert_eq!(top_after_b, reference.top_sites(2, NOW));
+    assert_eq!(
+        top_after_b,
+        vec![
+            "https://a.example/".to_owned(),
+            "https://b.example/".to_owned()
+        ]
+    );
+    let recent_after_b: Vec<String> = history
+        .recent(10)
+        .into_iter()
+        .map(|e| e.url.clone())
+        .collect();
+    assert_eq!(recent_after_b, reference.recent(10));
+
+    history.record_visit("https://c.example/", "C", None, t_new);
+    reference.record_visit("https://c.example/", "C", None, t_new);
+
+    assert_eq!(history.len(), MAX_ENTRIES);
+    assert!(history.get("https://a.example/").is_some());
+    assert!(history.get("https://b.example/").is_none());
+    assert!(history.get("https://c.example/").is_some());
+    let urls_after_c: HashSet<String> = history.entries().map(|e| e.url.clone()).collect();
+    assert_eq!(urls_after_c, reference.urls());
+    let top_after_c: Vec<String> = history
+        .top_sites(4, NOW)
+        .into_iter()
+        .map(|e| e.url.clone())
+        .collect();
+    assert_eq!(top_after_c, reference.top_sites(4, NOW));
+    assert_eq!(
+        top_after_c,
+        vec![
+            "https://a.example/".to_owned(),
+            "https://c.example/".to_owned(),
+            "https://mid-0.example/".to_owned(),
+            "https://mid-1.example/".to_owned(),
+        ]
+    );
+    let recent_after_c: Vec<String> = history
+        .recent(10)
+        .into_iter()
+        .map(|e| e.url.clone())
+        .collect();
+    assert_eq!(recent_after_c, reference.recent(10));
+
+    for (url, at) in [
+        ("https://d1.example/", t_tie - 1),
+        ("https://d2.example/", t_mid),
+        ("https://d3.example/", t_mid),
+        ("https://d4.example/", t_new + 1),
+        ("https://d5.example/", t_new + 2),
+    ] {
+        history.record_visit(url, "D", None, at);
+        reference.record_visit(url, "D", None, at);
+        let actual_urls: HashSet<String> = history.entries().map(|e| e.url.clone()).collect();
+        assert_eq!(actual_urls, reference.urls(), "after inserting {url}");
+        let actual_recent: Vec<String> = history
+            .recent(10)
+            .into_iter()
+            .map(|e| e.url.clone())
+            .collect();
+        assert_eq!(actual_recent, reference.recent(10), "recent after {url}");
+    }
 }
 
 #[test]

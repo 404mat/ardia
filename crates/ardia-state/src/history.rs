@@ -271,7 +271,7 @@ impl History {
                 .min_by(|(ia, a), (ib, b)| a.last_visit.cmp(&b.last_visit).then_with(|| ib.cmp(ia)))
                 .map(|(i, _)| i);
             if let Some(i) = victim {
-                self.entries.swap_remove_index(i);
+                self.entries.shift_remove_index(i);
             }
             return;
         }
