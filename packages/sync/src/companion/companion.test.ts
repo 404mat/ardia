@@ -939,7 +939,6 @@ test("retiring does not publish an expired queued login save", async () => {
   assert.equal(mac.store[s1]?.has("pws:https://expired.example\nada") ?? false, false);
   assert.equal(phone.state().logins!.length, 0);
 });
-
 test("pinning a page that already has a bookmark adds nothing, whether a Mac or the iPhone made it", async () => {
   const { folder, mac, phone } = await joined();
   await phone.cycle();

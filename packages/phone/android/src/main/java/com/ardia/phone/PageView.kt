@@ -61,6 +61,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     private val hideSummary = Runnable { if (!summaryPresenter.shown) hideSummaryNow() }
     private var loginChip: android.widget.TextView? = null
     private var touchesLoginChip = false
+    private val savePrompt = com.ardia.logins.LoginSavePrompt()
 
     var pageId: String? = null
     var initialUrl: String? = null
@@ -412,6 +413,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         (opened as? com.ardia.browser.WebViewPage)?.logins?.let { logins ->
             if (isAttachedToWindow) logins.show(this) else logins.hide(this)
             running.launch { logins.offer.collect { showLoginChip(logins, it) } }
+            running.launch { logins.saveAsk.collect { savePrompt.update(appContext.currentActivity, logins, it) } }
         }
         running.launch { opened.state.collect(::sendState) }
         if (opened is WebViewPage) running.launch { opened.coverNavigationAborted.collect { releaseAbortedSwipeCover() } }
@@ -428,6 +430,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         dismissSummary(animated = false)
         (page as? com.ardia.browser.WebViewPage)?.logins?.hide(this)
         showLoginChip(null, null)
+        savePrompt.update(null, null, null)
         drawn.reset()
         page?.id?.let { PhonePages.viewLeaves(it, this) }
         scope?.cancel()

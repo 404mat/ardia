@@ -164,7 +164,7 @@ internal class WebViewPage(
     }
     private var lastCommitAt = Long.MIN_VALUE / 2
     private var lastCommittedUrl: String? = null
-    internal val logins = com.ardia.logins.PageLogins(engine.appContext, isPrivate, committedUrl = { lastCommittedUrl })
+    internal val logins = com.ardia.logins.PageLogins(engine.appContext, isPrivate, committedUrl = { lastCommittedUrl }, tabId = id)
     private var failedUrl: String? = null
     private var titledUrl: String? = setup.url.takeIf { setup.title.isNotBlank() }
     private var findQuery = ""
@@ -735,7 +735,8 @@ internal class WebViewPage(
 
     @SuppressLint("RequiresFeature")
     private fun installLogins(web: WebView) {
-        com.ardia.logins.PageLoginScript.install(web, { web === webView }, { data, origin, isMainFrame, reply -> logins.heard(data, origin, isMainFrame, reply, web) }, logins::navigationEvent)
+        val installed = com.ardia.logins.PageLoginScript.install(web, { web === webView }, { data, origin, isMainFrame, reply -> logins.heard(data, origin, isMainFrame, reply, web) }, logins::navigationEvent) { logins.committed(web) }
+        logins.listensForCommits = installed?.navigationListener == true
     }
 
     @SuppressLint("RequiresFeature")
@@ -824,7 +825,7 @@ internal class WebViewPage(
         installedBundle = null
         web.stopLoading()
         (web.parent as? ViewGroup)?.removeView(web)
-        logins.navigated()
+        logins.forget()
         lastCommittedUrl = null
         engine.beforeDestroyWebView(web)
         web.destroy()
@@ -924,6 +925,7 @@ internal class WebViewPage(
         if (web !== webView) return
         coverNavigation.legacyPageStarted(url)
         logins.navigated()
+        logins.documentStarted()
         mediaDocument?.started()
         viewMoved()
         filterPageUrl = url
@@ -1003,6 +1005,7 @@ internal class WebViewPage(
             )
         }
         if (ErrorPages.takesFromPage(failedUrl)) readPageLook(web)
+        if (failedUrl == null) logins.finished(web)
         if (desktopSite) {
             val load = desktopLoad
             web.postDelayed({ if (load == desktopLoad) fitDesktopWidth(web, DESKTOP_FINISHED) }, FIT_WIDTH_DELAY_MILLIS)
@@ -1012,6 +1015,10 @@ internal class WebViewPage(
             restoringScroll = null
             web.postDelayed({ checkRestoredScroll(web, atDiscard) }, RESTORED_SCROLL_CHECK_MILLIS)
         }
+    }
+
+    internal fun pageCommitVisible(web: WebView) {
+        if (web === webView) logins.commitVisible(web)
     }
 
     internal fun scaleChanged(web: WebView) {
