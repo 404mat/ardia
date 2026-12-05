@@ -959,13 +959,15 @@ fn group_drop(
 ) -> impl Fn(&TabDrag, &mut gpui::Window, &mut gpui::App) + 'static {
     let emit = c.emit.clone();
     let window_id = c.window.id.clone();
-    let first = c.state.window(c.window.id.as_str()).and_then(|w| {
-        let members = c.state.group(group.as_str())?;
-        w.tab_ids
-            .iter()
-            .find(|t| members.tab_ids.contains(t))
-            .cloned()
-    });
+    let (first, next) = c
+        .state
+        .window(c.window.id.as_str())
+        .and_then(|w| {
+            let members = c.state.group(group.as_str())?;
+            let at = w.tab_ids.iter().position(|t| members.tab_ids.contains(t))?;
+            Some((w.tab_ids.get(at).cloned(), w.tab_ids.get(at + 1).cloned()))
+        })
+        .unwrap_or_default();
     move |drag: &TabDrag, window, cx| {
         if local_commit(&window_id, &emit, window, cx) {
             return;
@@ -975,7 +977,11 @@ fn group_drop(
             &window_id,
             &drag.tab,
             StripDrop::Beside {
-                before: first.clone().filter(|t| *t != drag.tab),
+                before: if first.as_ref() == Some(&drag.tab) {
+                    next.clone()
+                } else {
+                    first.clone()
+                },
             },
             window,
             cx,
@@ -2044,7 +2050,10 @@ fn pinned_dock(c: &Chrome, ids: &[TabId]) -> AnyElement {
             }
         })
         .when(
-            crate::sidebar::dock_drag::moving(c.window.id.as_str(), std::time::Instant::now()),
+            crate::sidebar::dock_drag::moving(
+                c.window.id.as_str(),
+                crate::sidebar::motion_clock::now(),
+            ),
             |this| this.child(crate::sidebar::tab_row::frame_pump()),
         )
         .children(ids.iter().enumerate().filter_map(|(index, id)| {
@@ -2053,7 +2062,7 @@ fn pinned_dock(c: &Chrome, ids: &[TabId]) -> AnyElement {
                 c.window.id.as_str(),
                 index,
                 id,
-                std::time::Instant::now(),
+                crate::sidebar::motion_clock::now(),
             );
             let cells = all_cells.clone();
             if let Some(ardia_state::model::TabPin::Tile {
@@ -2164,7 +2173,7 @@ fn dock_moved<T: 'static>(
     let window = c.window.id.as_str().to_owned();
     move |event, w, _| {
         let (x, y) = crate::scale::logical_point(event.event.position);
-        if crate::sidebar::dock_drag::moved(&window, x, y, std::time::Instant::now()) {
+        if crate::sidebar::dock_drag::moved(&window, x, y, crate::sidebar::motion_clock::now()) {
             w.refresh();
         }
     }
@@ -2180,7 +2189,7 @@ pub fn dock_commit(
         return false;
     }
     let Some((moving, before)) =
-        crate::sidebar::dock_drag::release(window, std::time::Instant::now())
+        crate::sidebar::dock_drag::release(window, crate::sidebar::motion_clock::now())
     else {
         return false;
     };
@@ -3814,14 +3823,14 @@ fn reveal_peek(window: &WindowId) -> (bool, bool) {
         let was_out = p.out;
         let changed = !was_out || p.leave_at.is_some();
         if changed {
-            p.show(std::time::Instant::now());
+            p.show(crate::sidebar::motion_clock::now());
         }
         (changed, !was_out)
     })
 }
 
 pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
-    let now = std::time::Instant::now();
+    let now = crate::sidebar::motion_clock::now();
     let (slide, running, sliding) = with_peek(&c.window.id, |p| {
         p.tick(now);
         (p.value(now), p.running(now), p.sliding(now))
@@ -3851,7 +3860,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                         if phase == gpui::DispatchPhase::Capture {
                             let dragging = cx.has_active_drag();
                             with_peek(&exit_window, |p| {
-                                p.leave_from(std::time::Instant::now(), dragging)
+                                p.leave_from(crate::sidebar::motion_clock::now(), dragging)
                             });
                             w.refresh();
                         }
@@ -3863,7 +3872,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                         let inside = over_peek(event.position, window_width);
                         let dragging = event.pressed_button.is_some() || cx.has_active_drag();
                         let changed = with_peek(&pointer_window, |p| {
-                            p.pointer_moved(inside, dragging, std::time::Instant::now())
+                            p.pointer_moved(inside, dragging, crate::sidebar::motion_clock::now())
                         });
                         if changed {
                             w.refresh();
@@ -3875,7 +3884,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                         }
                         let inside = over_peek(event.position, window_width);
                         let changed = with_peek(&release_window, |p| {
-                            p.pointer_moved(inside, false, std::time::Instant::now())
+                            p.pointer_moved(inside, false, crate::sidebar::motion_clock::now())
                         });
                         if changed {
                             w.refresh();
@@ -3929,6 +3938,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                     .bg(hsla(c.look.theme.window_tint[0]))
                     .shadow(crate::primitives::controls::panel_shadows(&p))
                     .occlude()
+                    .child(crate::content::web_slot::page_hole(12.))
                     .overflow_hidden()
                     .on_mouse_move(move |event, w, cx| {
                         if event.pressed_button.is_some() || cx.has_active_drag() {

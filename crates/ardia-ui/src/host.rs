@@ -63,7 +63,13 @@ pub trait UiHost: Send + Sync + 'static {
     fn tracks_page_slots(&self) -> bool {
         false
     }
-    fn page_slots(&self, _window: WindowId, _frames: Vec<(TabId, ardia_engine::Rect)>) {}
+    fn page_slots(
+        &self,
+        _window: WindowId,
+        _frames: Vec<(TabId, ardia_engine::Rect)>,
+        _holes: Vec<(TabId, ardia_engine::PageHole)>,
+    ) {
+    }
     fn devtools_layout(
         &self,
         _tab_id: TabId,
@@ -783,6 +789,12 @@ pub trait UiHost: Send + Sync + 'static {
     fn has_retired_tab_pictures(&self) -> bool {
         false
     }
+
+    fn take_page_press(&self, _window: &WindowId) -> bool {
+        false
+    }
+
+    fn set_page_inert(&self, _window: WindowId, _inert: bool) {}
 
     fn take_retired_tab_pictures(&self) -> Vec<Arc<gpui::RenderImage>> {
         Vec::new()

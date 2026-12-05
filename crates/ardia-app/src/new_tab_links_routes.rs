@@ -4,7 +4,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use ardia_engine::{BrowserEngine, EngineEvent, EngineTabId, MockBrowserEngine};
+use ardia_engine::mock::MockCall;
+use ardia_engine::{BrowserEngine, EngineEvent, EngineTabId, MockBrowserEngine, WindowCommand};
 use ardia_state::actions::Action;
 use ardia_state::ids::IdGen;
 use ardia_state::persistence::session::{LoadOptions, SessionData};
@@ -695,6 +696,13 @@ fn a_link_peek_that_lands_on_the_blocked_page_goes_behind_its_page() {
     });
     assert!(f.until(Duration::from_secs(2), || peeked(&f, link) == Some(false)));
     assert_eq!(f.active_in(&main), opener, "the page stays in front");
+    assert!(
+        !f.engine.calls().iter().any(|call| matches!(
+            call,
+            MockCall::Window(_, WindowCommand::ActivateTab { tab }) if *tab == link
+        )),
+        "the blocked tab never takes the selection"
+    );
     let counts = link_counts();
     assert_eq!(
         count_of(&counts, "content_blocker_pages_behind"),

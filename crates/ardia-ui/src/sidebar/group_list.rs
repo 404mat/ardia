@@ -390,14 +390,18 @@ impl RenderOnce for WiggleTitle {
             if let Some(left) = minutes_left
                 && marks.due(&self.group, left)
             {
-                started.insert(self.group.clone(), std::time::Instant::now());
+                started.insert(self.group.clone(), crate::sidebar::motion_clock::now());
             }
             started.get(&self.group).copied()
         });
         let value = started
-            .and_then(|at| wiggle_value(at.elapsed().as_secs_f32() * 1000.0))
+            .and_then(|at| {
+                wiggle_value(crate::sidebar::motion_clock::since(at).as_secs_f32() * 1000.0)
+            })
             .unwrap_or(0.0);
-        if value != 0.0 || started.is_some_and(|at| at.elapsed().as_millis() < 600) {
+        if value != 0.0
+            || started.is_some_and(|at| crate::sidebar::motion_clock::since(at).as_millis() < 600)
+        {
             window.request_animation_frame();
         }
         div()

@@ -141,6 +141,10 @@ class PageViewModule : Module() {
             )
         }
 
+        AsyncFunction("prepareNewPage") {
+            PhonePages.prepareNewPage()
+        }.runOnQueue(Queues.MAIN)
+
         AsyncFunction("openPage") { pageId: String, setup: PageSetupRecord ->
             PhonePages.open(context, pageId, setup.url, setup.title, setup.isPrivate, setup.savedState)
             Unit
