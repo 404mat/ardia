@@ -683,7 +683,7 @@ internal class WebViewPage(
                     media.forget(reply)
                     sound.forget(reply)
                 },
-                receive = { reply, data -> if (!media.heard(data, reply, generation)) sound.heard(data, reply) },
+                receive = { reply, isMainFrame, data -> if (!media.heard(data, reply, generation, isMainFrame)) sound.heard(data, reply) },
             ).also { mediaDocument = it }
         } else null
         if (documents != null) {
