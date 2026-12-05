@@ -19,7 +19,11 @@ inline constexpr int kCheckSeconds = 5;
 inline constexpr int kSetSeconds = 15;
 inline constexpr const char* kXdgSettingsDesktops[] = {"Cinnamon", "X-Cinnamon", "ENLIGHTENMENT", "KDE", "DEEPIN",
                                                        "Deepin", "deepin", "LXDE", "LXQt", "MATE", "XFCE", "X-Generic"};
-inline constexpr const char* kLinkRouters[] = {"omarchy-browser.desktop"};
+struct LinkRouter {
+  const char* entry;
+  const char* resolver;
+};
+inline constexpr LinkRouter kLinkRouters[] = {{"omarchy-browser.desktop", "omarchy-cmd-default-browser"}};
 inline constexpr const char* kSystemCapabilities[] = {
     "ArdiaSystem.isDefaultBrowser", "ArdiaSystem.setAsDefaultBrowser", "ArdiaSystem.launchAtLoginStatus",
     "ArdiaSystem.setLaunchAtLogin", "ArdiaApp.openExternalURL"};

@@ -2260,10 +2260,12 @@ thread. The reply shapes are the Mac's (`packages/shell/ios/SystemModule.swift`,
   left the handlers half switched (#6933). Both calls therefore run as `env -u BROWSER -u XDG_CURRENT_DESKTOP
   xdg-settings ...`, as Omarchy's own `omarchy-default-browser` does; the backend `xdg-settings` picks is unchanged,
   since it already fell back to its own probes for these names. A `yes` then also needs `xdg-mime query default` for
-  `http` and `https`, in the real environment, to name `ardia.desktop` or a router in `kLinkRouters` that forwards to
-  `mimeapps.list`; a desktop list that names another browser answers false. Without `env` or `xdg-mime` in `PATH`
-  the plain call runs. The GPUI app's onboarding (`crates/ardia-app/src/system_setup.rs`) does the same, and
-  `test_desktop_core.py` keeps the two lists equal.
+  `http` and `https`, in the real environment, to name `ardia.desktop` or a router in `kLinkRouters`; for a router,
+  its resolver (`omarchy-cmd-default-browser`) must name `ardia.desktop` too, since Omarchy's router also follows
+  entries listed after it. Anything else answers false. Each of these calls has the 5 s bound, so a check takes up to
+  20 s and a set up to 35 s. Without `env` or `xdg-mime` in `PATH` the engine runs the plain call. The GPUI app's
+  onboarding (`crates/ardia-app/src/system_setup.rs`) clears the variables itself and answers false when `xdg-mime`
+  can't be run; `test_desktop_core.py` keeps the two desktop and router lists equal.
 - **`ArdiaSystem.launchAtLoginStatus`** answers `enabled`, `notRegistered` or `notFound` (never the Mac's
   `requiresApproval`). `notFound` means this copy has no launcher to start (a raw build tree) or there is no home
   folder. `enabled` means `<autostart>/ardia.desktop` is an application entry that starts this copy and is neither

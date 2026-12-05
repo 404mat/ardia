@@ -90,7 +90,8 @@ pub const XDG_SETTINGS_DESKTOPS: [&str; 12] = [
     "XFCE",
     "X-Generic",
 ];
-pub const LINK_ROUTERS: [&str; 1] = ["omarchy-browser.desktop"];
+pub const LINK_ROUTERS: [(&str, &str); 1] =
+    [("omarchy-browser.desktop", "omarchy-cmd-default-browser")];
 
 pub fn xdg_settings_has_no_backend_for(current_desktop: &str) -> bool {
     !current_desktop.is_empty()
@@ -99,10 +100,33 @@ pub fn xdg_settings_has_no_backend_for(current_desktop: &str) -> bool {
             .any(|name| name.starts_with("GNOME") || XDG_SETTINGS_DESKTOPS.contains(&name))
 }
 
-pub fn opens_links_in(own_id: &str, handler: &[u8]) -> bool {
-    let handler = String::from_utf8_lossy(handler);
-    let handler = handler.trim();
-    handler == own_id || LINK_ROUTERS.contains(&handler)
+pub fn links_open_in(
+    own_id: &str,
+    handlers: &[Option<Vec<u8>>],
+    router_destination: impl Fn(&str) -> Option<Vec<u8>>,
+) -> bool {
+    let names = |output: &[u8]| String::from_utf8_lossy(output).trim() == own_id;
+    let mut router = None;
+    for handler in handlers {
+        let Some(handler) = handler else {
+            return false;
+        };
+        if names(handler) {
+            continue;
+        }
+        let handler = String::from_utf8_lossy(handler);
+        let Some(found) = LINK_ROUTERS
+            .iter()
+            .find(|(entry, _)| *entry == handler.trim())
+        else {
+            return false;
+        };
+        if router.is_some_and(|known| known != found) {
+            return false;
+        }
+        router = Some(found);
+    }
+    router.is_none_or(|(_, resolver)| router_destination(resolver).is_some_and(|out| names(&out)))
 }
 
 pub fn says_yes(output: &[u8]) -> bool {
@@ -125,7 +149,7 @@ pub mod desktop {
     use std::time::{Duration, Instant};
 
     use super::{
-        LoginStatus, SystemCalls, desktop_id, opens_links_in, says_yes,
+        LoginStatus, SystemCalls, desktop_id, links_open_in, says_yes,
         xdg_settings_has_no_backend_for,
     };
 
@@ -200,8 +224,8 @@ pub mod desktop {
             let id = own_id();
             xdg_settings(&["check", "default-web-browser", &id]).is_some_and(|out| says_yes(&out))
                 && (!xdg_settings_has_no_backend_for(&current_desktop())
-                    || WEB_SCHEMES.iter().all(|scheme| {
-                        desktop_link_handler(scheme).is_some_and(|out| opens_links_in(&id, &out))
+                    || links_open_in(&id, &WEB_SCHEMES.map(desktop_link_handler), |resolver| {
+                        answer(Command::new(resolver))
                     }))
         }
 
@@ -863,18 +887,47 @@ mod tests {
     }
 
     #[test]
-    fn only_ardia_or_a_forwarding_router_counts_as_opening_links_in_ardia() {
-        assert!(opens_links_in("ardia.desktop", b"ardia.desktop\n"));
-        assert!(opens_links_in(
+    fn only_ardia_or_a_router_that_resolves_to_ardia_counts_as_opening_links_in_ardia() {
+        let ardia = || Some(b"ardia.desktop\n".to_vec());
+        let router = || Some(b"omarchy-browser.desktop\n".to_vec());
+        let firefox = || Some(b"firefox.desktop\n".to_vec());
+        let never = |_: &str| -> Option<Vec<u8>> { panic!("the router was asked") };
+        assert!(links_open_in("ardia.desktop", &[ardia(), ardia()], never));
+        assert!(!links_open_in(
             "ardia.desktop",
-            b"omarchy-browser.desktop\n"
+            &[ardia(), firefox()],
+            never
         ));
-        assert!(!opens_links_in("ardia.desktop", b"firefox.desktop\n"));
-        assert!(!opens_links_in("ardia.desktop", b""));
-        assert!(!opens_links_in(
+        assert!(!links_open_in("ardia.desktop", &[None, ardia()], never));
+        assert!(!links_open_in(
             "dev.ardia.Ardia.desktop",
-            b"ardia.desktop\n"
+            &[ardia(), ardia()],
+            never
         ));
+        let asked = std::cell::Cell::new(0);
+        let resolves_to = |answer: Option<Vec<u8>>| {
+            move |resolver: &str| {
+                assert_eq!(resolver, "omarchy-cmd-default-browser");
+                asked.set(asked.get() + 1);
+                answer.clone()
+            }
+        };
+        assert!(links_open_in(
+            "ardia.desktop",
+            &[router(), ardia()],
+            resolves_to(ardia())
+        ));
+        assert!(!links_open_in(
+            "ardia.desktop",
+            &[router(), router()],
+            resolves_to(firefox())
+        ));
+        assert!(!links_open_in(
+            "ardia.desktop",
+            &[router(), ardia()],
+            resolves_to(None)
+        ));
+        assert_eq!(asked.get(), 3);
     }
 
     #[cfg(target_os = "linux")]

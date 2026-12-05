@@ -80,8 +80,8 @@ class DesktopCoreTests(unittest.TestCase):
         core = (LINUX / 'ac_linux_desktop_core.h').read_text()
         rust = (REPO / 'crates/ardia-app/src/system_setup.rs').read_text()
         for cpp_name, rust_name in (('kXdgSettingsDesktops', 'XDG_SETTINGS_DESKTOPS'), ('kLinkRouters', 'LINK_ROUTERS')):
-            cpp_list = re.search(cpp_name + r'\[\] = \{([^}]*)\}', core).group(1)
-            rust_list = re.search(rust_name + r': \[&str; \d+\] = \[([^\]]*)\]', rust).group(1)
+            cpp_list = re.search(cpp_name + r'\[\] = \{(.*?)\};', core, re.S).group(1)
+            rust_list = re.search(rust_name + r': \[[^=]*\] =\s*\[(.*?)\];', rust, re.S).group(1)
             self.assertEqual(re.findall(r'"([^"]+)"', cpp_list), re.findall(r'"([^"]+)"', rust_list))
             self.assertTrue(re.findall(r'"([^"]+)"', cpp_list))
 
