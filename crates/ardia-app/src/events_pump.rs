@@ -175,6 +175,17 @@ fn is_extension_page(url: &str) -> bool {
         .is_some_and(|scheme| scheme.eq_ignore_ascii_case("chrome-extension://"))
 }
 
+fn extension_of(url: &str) -> Option<&str> {
+    let rest = url.get(19..).filter(|_| is_extension_page(url))?;
+    let id = &rest[..rest.find(['/', '?', '#']).unwrap_or(rest.len())];
+    (!id.is_empty()).then_some(id)
+}
+
+fn same_extension(a: &str, b: &str) -> bool {
+    extension_of(a)
+        .is_some_and(|id| extension_of(b).is_some_and(|other| id.eq_ignore_ascii_case(other)))
+}
+
 fn link_opening_gated(disposition: &str) -> bool {
     !matches!(
         disposition,
@@ -558,13 +569,16 @@ impl AppCoordinator {
                     can_go_forward: Some(info.can_go_forward),
                     favicon: moved.then_some(None),
                     icon_theme: moved.then_some(None),
-                    theme_color: moved
-                        .then(|| info.theme_color.as_deref().and_then(RgbaColor::parse)),
+                    theme_color: moved.then_some(None),
                     ..PageUpdate::default()
                 },
             });
-            if moved {
-                self.favicon_for_tab(tab.clone(), info.favicon_url.clone());
+            let own_icon = info
+                .favicon_url
+                .clone()
+                .filter(|icon| same_extension(icon, &info.committed_url));
+            if moved && own_icon.is_some() {
+                self.favicon_for_tab(tab.clone(), own_icon);
             }
             return;
         }

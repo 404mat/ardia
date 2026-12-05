@@ -640,6 +640,13 @@ fn an_extension_override_reached_through_history_shows_the_extensions_page() {
         })
         .expect("the site's look");
     h.engine
+        .set_page_look(
+            engine_tab,
+            Some("https://a.example/favicon.ico"),
+            Some("#00ff00"),
+        )
+        .expect("the engine's stale look");
+    h.engine
         .set_page(engine_tab, "chrome://newtab/", true)
         .expect("page");
     h.engine.emit(EngineEvent::UrlChanged {
@@ -952,9 +959,14 @@ fn an_extension_new_tab_that_commits_after_chromiums_address_shows_the_extension
     h.engine
         .set_committed_page(engine_tab, &dial_page())
         .expect("committed");
+    let own_icon = format!("chrome-extension://{SPEED_DIAL}/icon.png");
+    h.engine
+        .set_page_look(engine_tab, Some(&own_icon), None)
+        .expect("the extension's icon");
     h.engine
         .emit(EngineEvent::DocumentCommitted { tab: engine_tab });
     h.pump_until(|h| h.url(&tab) == dial_page());
+    assert_eq!(h.live(&tab).favicon.as_deref(), Some(own_icon.as_str()));
     h.engine.emit(EngineEvent::TitleChanged {
         tab: engine_tab,
         title: "Speed Dial".into(),
