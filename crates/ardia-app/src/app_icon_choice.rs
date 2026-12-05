@@ -553,13 +553,13 @@ mod platform {
     static WORKSPACE_ICON_LOCK: Mutex<()> = Mutex::new(());
 
     pub fn probe(bundle: &std::path::Path) -> IconProbe {
-        crate::bundle_icon::probe_icon(bundle, |icns| {
-            autoreleasepool(|_| {
-                let data = NSData::with_bytes(icns);
-                let reps: Option<Retained<NSArray<AnyObject>>> =
-                    unsafe { msg_send![class!(NSBitmapImageRep), imageRepsWithData: &*data] };
-                reps.is_some_and(|reps| !reps.is_empty())
-            })
+        crate::bundle_icon::probe_icon(bundle, icns_decodes)
+    }
+
+    pub(super) fn icns_decodes(icns: &[u8]) -> bool {
+        autoreleasepool(|_| {
+            !objc2_app_kit::NSBitmapImageRep::imageRepsWithData(&NSData::with_bytes(icns))
+                .is_empty()
         })
     }
 
@@ -1013,6 +1013,18 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_decoder_keeps_a_real_icns_and_rejects_a_bare_header() {
+        let real = std::fs::read(
+            "/System/Library/CoreServices/CoreTypes.bundle/Contents/Resources/GenericApplicationIcon.icns",
+        )
+        .unwrap();
+        assert!(platform::icns_decodes(&real));
+        assert!(!platform::icns_decodes(b"icns\0\0\0\x08"));
+        assert!(!platform::icns_decodes(b"icnsGOOD but not an icon"));
+    }
 
     #[test]
     fn variants_match_the_old_list_and_unknown_ids_fall_back() {
