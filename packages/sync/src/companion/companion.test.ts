@@ -6,7 +6,7 @@ import { compact, syncScope, visible } from "../scope.ts";
 import { emptyScope, type Adapter, type SyncRecord, type Listing, type LogFile, type ScopeState, type Transport } from "../scopeState.ts";
 import { companionAcknowledge, companionAddBookmark, companionRemoveBookmark, companionRemovalsDone, companionSend, runCompanionCycle, type CycleInput } from "./cycle.ts";
 import { companionChangeFolder, companionForgetView, companionLoad, companionUnload, loaded, type CompanionState, type Host } from "./state.ts";
-import { escapedBytes, fillableOrigin, INDEX_HEADER_BYTES, LONGEST_PROFILE_ESCAPED_BYTES, LONGEST_SEALED, LONGEST_USERNAME, MOST_INDEX_BYTES, MOST_LOGIN_BYTES, MOST_LOGINS, ROW_OVERHEAD } from "./logins.ts";
+import { escapedBytes, fillableOrigin, INDEX_HEADER_BYTES, LONGEST_OWNER_ESCAPED_BYTES, LONGEST_PROFILE_ESCAPED_BYTES, LONGEST_SEALED, LONGEST_USERNAME, MOST_INDEX_BYTES, MOST_LOGIN_BYTES, MOST_LOGINS, ROW_OVERHEAD } from "./logins.ts";
 import { buildView, type ViewBookmark } from "./view.ts";
 import type { LocalTab, LocalVisit } from "./adapters.ts";
 
@@ -1424,6 +1424,15 @@ test("one budget across owners bounds the logins a phone gets, and says when it 
   const bytes = buildView({ app, [`p:${P1}`]: heavy }, PHONE);
   assert.equal(bytes.logins.find((o) => o.owner === P1)?.logins.length, fits);
   assert.equal(bytes.loginsTruncated, true);
+  const longOwner = "0" + '"'.repeat(LONGEST_OWNER_ESCAPED_BYTES / 2);
+  put(app, `prof:${longOwner}`, { n: "Long", c: "green", i: null, d: false });
+  const capped = buildView({ app, [`p:${longOwner}`]: first, [`p:${P1}`]: second }, PHONE);
+  assert.deepEqual(capped.logins.find((o) => o.owner === longOwner)?.logins, [], "the phone refuses an owner over its cap, so it costs nothing here");
+  assert.equal(capped.logins.find((o) => o.owner === P1)?.logins.length, 5);
+  assert.equal(capped.loginsTruncated, false);
+  const atCap = '"'.repeat(LONGEST_OWNER_ESCAPED_BYTES / 2);
+  put(app, `prof:${atCap}`, { n: "At cap", c: "green", i: null, d: false });
+  assert.equal(buildView({ app, [`p:${atCap}`]: second }, PHONE).logins.find((o) => o.owner === atCap)?.logins.length, 5);
 });
 
 test("only Base64 seals are offered, and origin, username and seal are charged by their JSON-escaped UTF-8 bytes", () => {
@@ -1473,7 +1482,7 @@ test("the worst list the companion can emit fits the phone's index file, with ro
     const logins = view.logins.flatMap((o) => o.logins);
     const charged = logins.reduce((sum, l) => sum + escapedBytes(l.origin) + escapedBytes(l.username) + escapedBytes(l.sealed), 0);
     assert.ok(charged <= MOST_LOGIN_BYTES && charged > MOST_LOGIN_BYTES * 0.95, `${charged}`);
-    const rows = logins.map((l) => written(JSON.stringify({ id: "f".repeat(64), owner: "o".repeat(64), profile, origin: l.origin, username: l.username, sealed: l.sealed })) + 1);
+    const rows = logins.map((l) => written(JSON.stringify({ id: Buffer.alloc(16, 0xff).toString("base64url"), owner: "\"".repeat(LONGEST_OWNER_ESCAPED_BYTES / 2), profile, origin: l.origin, username: l.username, sealed: l.sealed })) + 1);
     for (const [i, row] of rows.entries()) assert.ok(row <= escapedBytes(logins[i]!.origin) + escapedBytes(logins[i]!.username) + escapedBytes(logins[i]!.sealed) + ROW_OVERHEAD, `row ${i}: ${row}`);
     assert.ok(rows.reduce((a, b) => a + b, 0) + header <= MOST_INDEX_BYTES, `${logins.length} rows`);
     return { count: logins.length, truncated: view.loginsTruncated };

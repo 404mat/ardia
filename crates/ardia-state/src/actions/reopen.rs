@@ -377,6 +377,7 @@ impl Tx<'_> {
                 };
             }
             self.activate(&tile);
+            self.reopened_into_emptied(&tile);
             return Ok(tile);
         }
         let fits = |w: &BrowserWindow| {
@@ -495,7 +496,27 @@ impl Tx<'_> {
             self.reorder_window(&window);
         }
         self.activate(&id);
+        self.reopened_into_emptied(&id);
         Ok(id)
+    }
+
+    pub(super) fn reopened_into_emptied(&mut self, tab: &TabId) {
+        let Some((window, profile)) = self
+            .s
+            .tabs
+            .get(tab)
+            .map(|t| (t.window_id.clone(), t.profile_id.clone()))
+        else {
+            return;
+        };
+        let stacked = self
+            .s
+            .windows
+            .get(&window)
+            .is_some_and(|w| w.emptied_profiles.iter().any(|e| e.profile_id == profile));
+        if stacked && let Some(w) = self.window_mut(&window) {
+            w.emptied_profiles.retain(|e| e.profile_id != profile);
+        }
     }
 
     fn free_sync_key_of_cleaned(&self, entry: &ClosedTab) -> Option<String> {
@@ -569,6 +590,8 @@ impl Tx<'_> {
         w.maximized = entry.window.maximized;
         w.tab_layout = entry.window.tab_layout;
         w.auto_hide_tabs = entry.window.auto_hide_tabs;
+        w.profiles_left_at = entry.window.profiles_left_at.clone();
+        w.emptied_profiles = entry.window.emptied_profiles.clone();
         let mut made = Vec::with_capacity(entry.tabs.len());
         let tabs = Arc::make_mut(&mut self.s.tabs);
         for closed in &entry.tabs {
@@ -668,9 +691,11 @@ impl Tx<'_> {
                         .and_then(|i| made.get(i).cloned())
                 })
                 .collect();
-            let Some(panes) =
-                panes.filter(|p| p.len() >= 2 && p.iter().all(|t| !taken.contains(t)))
-            else {
+            let Some(panes) = panes.filter(|p| {
+                p.len() >= 2
+                    && p.iter().collect::<HashSet<_>>().len() == p.len()
+                    && p.iter().all(|t| !taken.contains(t))
+            }) else {
                 continue;
             };
             if panes
