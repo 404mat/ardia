@@ -329,21 +329,22 @@ impl AppCoordinator {
         let ran = Ok(CommandOutcome::Ran);
         let state = self.store().snapshot();
         let window = target_window.or_else(|| focused_window(&state));
-        let aimed_elsewhere = target_tab
-            .as_ref()
-            .filter(|aimed| {
-                window
-                    .as_ref()
-                    .and_then(|w| state.active_tab(w.as_str()))
-                    .is_none_or(|active| active.id != **aimed)
-            })
-            .cloned();
         let untargeted = target_tab.is_none();
         let peek_page = window
             .as_ref()
             .filter(|_| Command::from_key(command).is_some_and(|c| c.acts_on_peek()))
             .and_then(|w| state.shown_peek(w.as_str()))
             .map(|card| card.tab_id.clone());
+        let front_page = peek_page.clone().or_else(|| {
+            window
+                .as_ref()
+                .and_then(|w| state.active_tab(w.as_str()))
+                .map(|t| t.id.clone())
+        });
+        let aimed_elsewhere = target_tab
+            .as_ref()
+            .filter(|aimed| front_page.as_ref() != Some(*aimed))
+            .cloned();
         *on_peek = untargeted && peek_page.is_some();
         let tab = target_tab.or(peek_page).or_else(|| {
             window
