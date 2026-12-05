@@ -613,6 +613,25 @@ class SyncReconcileTest(Scratch):
             return p if p.exists() else None
         return sync_tree.reconcile(self.tree, self.want, inventory, previous, original_of)
 
+    def test_new_patch_keeps_the_seeded_base_through_repeat_and_removal(self):
+        added = "chrome/newly-touched.cc"
+        tracked = "chrome/already-touched.cc"
+        write(self.tree / added, "Helium privacy code")
+        write(self.tree / tracked, "old series edit")
+        write(self.want / added, "Helium privacy code and Ardia edit")
+        write(self.want / tracked, "new series edit")
+        inventory = {"files": [added, tracked], "dirs": [], "created": []}
+        previous = {"paths": [tracked]}
+
+        sync_tree.capture_new_bases(self.tree, self.base, inventory, previous)
+        self.assertEqual((self.base / added).read_text(), "Helium privacy code")
+        self.assertFalse((self.base / tracked).exists())
+        result = self.reconcile(inventory, previous)
+        sync_tree.capture_new_bases(self.tree, self.base, inventory, result)
+        self.assertEqual(self.reconcile(inventory, result)["changed"], [])
+        self.assertEqual(self.reconcile({"files": [tracked], "dirs": []}, result)["restored"], [added])
+        self.assertEqual((self.tree / added).read_text(), "Helium privacy code")
+
     def test_only_differing_paths_are_written_and_others_keep_their_mtime(self):
         same = write(self.tree / "chrome/same.cc", "same")
         write(self.want / "chrome/same.cc", "same")
