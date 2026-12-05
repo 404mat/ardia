@@ -187,7 +187,7 @@ function Pump-Http {
    $ctx.Response.ContentType = 'image/svg+xml'
   } else {
    $seed = if ($path.StartsWith('/seed')) { "localStorage.setItem('parity5077','synthetic');document.cookie='parity5077=synthetic;path=/';" } else { '' }
-   $html=[IO.File]::ReadAllText((Join-Path $PSScriptRoot '../media-fixture.html'))
+   $html=if($path -eq '/iframe-parent'){'<html><head><title>Fresh iframe host</title></head><body style="margin:0"><iframe src="/iframe-child" style="display:block;border:0;width:100vw;height:100vh"></iframe></body></html>'}else{[IO.File]::ReadAllText((Join-Path $PSScriptRoot '../media-fixture.html'))}
    $body = [Text.Encoding]::UTF8.GetBytes($html)
    $ctx.Response.ContentType = 'text/html; charset=utf-8'
   }
@@ -472,11 +472,28 @@ try {
   }
   Assert (@($passive|Where-Object {$_.media.Count -ne 0 -or $_.tab.url -ne 'about:blank'}).Count -eq 0) 'blank row returned'
   Capture-Window 'blank-empty'
-  $session=(Rpc 'devtools.attach' @{tab=$script:tab}).session
-  $renderer=Evaluate $session 'JSON.stringify({url:location.href,videos:document.querySelectorAll("video").length})';Write-Json 'blank-renderer' $renderer
-  Rpc 'devtools.detach' @{session=$session}|Out-Null
-  Write-Json 'regression-verdict' @{passed=$true;historyPersisted=$true;hashRetained=$true;blankSamples=$passive.Count;blankDurationMs=$passive[$passive.Count-1].elapsedMs;resumeAdvance=$advance}
-  'history restoration, resume, hash retention and blank cleanup passed'
+  Rpc 'tabs.navigate' @{tab=$script:tab;url="$script:origin/iframe-parent"}|Out-Null;Wait-Tab $script:tab '/iframe-parent'|Out-Null
+  $until=(Get-Date).AddSeconds(10)
+  while(($script:latest.path -ne '/iframe-child' -or $script:latest.parentPath -ne '/iframe-parent') -and (Get-Date)-lt$until){Wait-Frames 100}
+  Assert ($script:latest.path -eq '/iframe-child' -and $script:latest.parentPath -eq '/iframe-parent') 'fresh iframe did not load';Wait-Frames 500
+  $freshBefore=@{state=(Latest);media=@(Rpc 'media.list');tab=(Rpc 'tabs.get' @{tab=$script:tab})};Write-Json 'iframe-before' $freshBefore
+  Assert ($freshBefore.media.Count -eq 0) 'previous media row survived new document commit'
+  Assert ($freshBefore.state.topFrame -eq $false) 'fixture is not an iframe'
+  Assert ($freshBefore.state.instance -ne $restored.state.instance) 'new iframe reused previous document identity'
+  Fixture-Input 'click' 'pip'|Out-Null;$iframe=Check-Document 'new-iframe-playing' $false
+  Assert ($iframe.state.topFrame -eq $false -and $iframe.state.parentPath -eq '/iframe-parent') 'playing media is not in fresh iframe'
+  Assert ($iframe.media.Count -eq 1 -and $iframe.media[0].title -eq '5077 fresh iframe media') 'fresh iframe media row did not replace old media'
+  $iframePassive=[Collections.Generic.List[object]]::new();$clock=[Diagnostics.Stopwatch]::StartNew()
+  foreach($n in 0..20){
+   while($clock.ElapsedMilliseconds -lt $n*100){Wait-Frames 40};Pump-Http
+   $iframePassive.Add(@{elapsedMs=$clock.ElapsedMilliseconds;state=$script:latest;media=@(Rpc 'media.list')})
+   Write-Json 'iframe-passive' @{inputDuringWindow=$false;samples=$iframePassive}
+  }
+  Assert (@($iframePassive|Where-Object {$_.state.paused -or $_.state.instance -ne $iframe.state.instance -or $_.media.Count -ne 1 -or $_.media[0].title -ne '5077 fresh iframe media' -or $_.media[0].state -ne 'playing'}).Count -eq 0) 'fresh iframe row mismatch'
+  $iframeAdvance=($iframePassive[$iframePassive.Count-1].state.time-$iframe.state.time+$iframe.state.duration)%$iframe.state.duration
+  Assert ($iframeAdvance -gt 0.5) 'iframe playback time did not advance';Capture-Window 'new-iframe-playing'
+  Write-Json 'regression-verdict' @{passed=$true;historyPersisted=$true;hashRetained=$true;blankSamples=$passive.Count;blankDurationMs=$passive[$passive.Count-1].elapsedMs;resumeAdvance=$advance;iframeSamples=$iframePassive.Count;iframeDurationMs=$iframePassive[$iframePassive.Count-1].elapsedMs;iframeAdvance=$iframeAdvance}
+  'history restoration, resume, hash retention, blank cleanup and fresh iframe media passed'
  }
  Case 'clean-quit-before-restore' {Quit-App;'first phase exited 0'}
  if($Slice -in @('full','profiles')) {Start-App}

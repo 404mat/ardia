@@ -24,7 +24,9 @@ When a bug or feature belongs in the engine, make the change in the same branch,
 
 ### Linux and Windows address submission prompts
 
-Both desktop hosts compile `ac_linux_autofill_prompts.cc`. Address save/update offers may follow one renderer-initiated primary-frame form submission from their exact source document into a successful same-origin document. `ReadyToCommitNavigation` verifies the live source document and initiator process/frame; commit verifies the approved navigation ID, previous frame and resulting origin. The host rotates the prompt ID and binds the resulting document, rejecting replies to the old ID. Unrelated navigation, errors, replacement, closure and a second document transition still end the offer. Card prompts keep their existing lifetime.
+Linux and Windows compile `ac_linux_autofill_prompts.cc`. Blink gives each form submission attempt a token. The pre-submit Autofill notification carries that token even if JavaScript cancels the submit event to send an XHR. Only the default navigation for that attempt carries the same token. `ReadyToCommitNavigation` requires that token, the live source document, the exact initiating frame and a successful same-origin renderer form submission. At commit the prompt verifies the approved navigation ID, previous frame and resulting origin before rotating the prompt ID and binding the new document. A later submission from the same form gets a fresh token and closes the old offer when it commits.
+
+Chromium's tab discard callback closes the old contents' prompt before the tab swaps its `WebContents` and the host loses the old event route. The replacement contents keep their own prompt.
 
 Check both a full-document POST/redirect and a same-document successful XHR with form removal. The latter can show a stable offer while an overbroad document-close observer silently removes the former. Compare native offer timing with the synthetic server's submission/commit timing, visible UI and saved-store readback. The focused `test_autofill_lifetime.py` extracts the production prompt class and exercises continuation plus stale ownership rejection; it does not replace packaged form acceptance.
 
@@ -89,7 +91,7 @@ To distinguish this from ordinary asynchronous convergence, retain the first ren
 
 A committed document event resets media frame ownership and the native-empty episode even if the replacement cannot send a JavaScript handshake, such as `about:blank`. Same-document URL changes preserve playback state. The lifecycle regression navigates to a real mock committed blank document after the fresh frame reply and checks that duplicate native empty events neither preserve the former row nor requery its old frame.
 
-Hard event-queue overflow can discard the document commit. Media reports record the native document count when reporting starts. Resync compares it with the live tab before keeping a cached frame or a native no-session decision.
+Hard event-queue overflow can discard the document commit while an older media report is already in a drained batch. The subscription tracks media ownership when it drains each batch and invalidates that ownership under the queue lock if a later commit is dropped. Resync clears the invalidated row, cached frames, and native no-session decision. Reports still in flight for that ownership are ignored. Playback in other tabs survives the resync.
 
 ## Windows precision touchpad release
 

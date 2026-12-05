@@ -32,7 +32,7 @@ const tree=spawnSync('xwininfo',['-root','-tree'],{timeout:10000,encoding:'utf8'
 spawnSync('import',['-descend','-window','root',join(out,'01-root-descend.png')],{timeout:10000});
 let count=0;for(const line of (tree.stdout||'').split('\n')){const match=/^\s*(0x[0-9a-f]+).*?(\d+)x(\d+)\+?-?\d+\+?-?\d+/.exec(line);if(!match||+match[2]<300||+match[3]<200||count>=12)continue;const id=match[1];if(line.includes(' - Ardia'))nativePage=id;const attrs=spawnSync('xwininfo',['-id',id,'-all'],{timeout:10000,encoding:'utf8'});writeFileSync(join(out,`x11-child-${id}.txt`),attrs.stdout||attrs.stderr||'');spawnSync('import',['-window',id,join(out,`01-child-${id}.png`)],{timeout:10000});count++;}
 }
-const report=()=>{save('results.json',{engineRun:47422053757,appRun:47455218515,nativeSource:'c4cc6de14325a093e288de18b121546289350462',nativeBuild:'opt-in shared-client build on X11',appSource:'df4729ee3da402c3277ac362d98d2ea8191e6b12',phase,rows,hits,exit});save('calls.json',calls);writeFileSync(join(out,'features.md'),rows.map(r=>`${r.status}: ${r.name}: ${r.detail}`).join('\n'));};
+const report=()=>{save('results.json',{engineRun:47422053757,appRun:47458862093,nativeSource:'c4cc6de14325a093e288de18b121546289350462',nativeBuild:'opt-in shared-client build on X11',appSource:'cb89a05f73d4eedd088f138acfab2364326756f6',phase,rows,hits,exit});save('calls.json',calls);writeFileSync(join(out,'features.md'),rows.map(r=>`${r.status}: ${r.name}: ${r.detail}`).join('\n'));};
 async function test(name,fn){if(phase!=='all'&&!['catalogue','loopback initial navigation'].includes(name)&&!phaseCases[phase]?.includes(name))return;if(exit){rows.push({name,status:'BLOCKED',detail:JSON.stringify(exit)});report();return;}try{stage=name;const result=await fn();rows.push({name,status:result?.status||'PASS',detail:result?.detail??result??'verified'});}catch(e){rows.push({name,status:'FAIL',detail:e.stack});}report();console.log(JSON.stringify(rows.at(-1)));}
 function request(method,params={},timeoutMs=12000){return new Promise((resolve,reject)=>{const id=++seq;const timer=setTimeout(()=>{pending.delete(id);reject(Error(`${method} timed out`));},timeoutMs);pending.set(id,{resolve:v=>{clearTimeout(timer);calls.push({method,params,result:v});resolve(v);},reject:e=>{clearTimeout(timer);calls.push({method,params,error:e.message});reject(e);}});socket.write(JSON.stringify({id,method,params})+'\n');});}
 async function until(fn,ms=15000){const deadline=Date.now()+ms;let last;while(Date.now()<deadline){last=await fn();if(last)return last;await delay(150);}throw Error(`condition timed out: ${JSON.stringify(last)}`);}
@@ -40,7 +40,7 @@ const server=http.createServer((req,res)=>{hits.push(req.url);if(req.url.startsW
 if(path==='/navigation-report'){try{navigationReports.push({stage,received:Date.now(),data:JSON.parse(new URL(req.url,'http://localhost').searchParams.get('data'))});save('navigation-reports.json',navigationReports);}catch{}}
 if(path==='/navigation-report'||path==='/extension-report'){res.writeHead(204);res.end();return;}
 if(path==='/submit'){res.writeHead(303,{Location:'/saved'});res.end();return;}
-let body=readFileSync(resolve('scripts/media-fixture.html'),'utf8');
+let body=path==='/iframe-parent'?'<html><head><title>Fresh iframe host</title></head><body style="margin:0"><iframe src="/iframe-child" style="display:block;border:0;width:100vw;height:100vh"></iframe></body></html>':readFileSync(resolve('scripts/media-fixture.html'),'utf8');
 if(path==='/saved')body=body.replace(/<form[\s\S]*?<\/form>/g,'');
 res.writeHead(200,{'Content-Type':'text/html'});res.end(body);});
 await new Promise(r=>server.listen(0,'127.0.0.1',r));
@@ -90,8 +90,15 @@ await test('restored muted media and document navigation',async()=>{
  await request('tabs.navigate',{tab:main.tab,url:'about:blank'});await until(async()=>{const t=await request('tabs.get',{tab:main.tab});return t.url==='about:blank'&&!t.loading;});
  await delay(500);const passive=[];const start=Date.now();for(let n=0;n<=50;n++){await delay(Math.max(0,start+n*100-Date.now()));passive.push({elapsedMs:Date.now()-start,media:await request('media.list'),tab:await request('tabs.get',{tab:main.tab})});save('blank-passive.json',{inputDuringWindow:false,samples:passive});}
  assert(passive.every(s=>s.media.length===0&&s.tab.url==='about:blank'),'blank row returned');screenshot('blank-empty');
- const session=(await request('devtools.attach',{tab:main.tab})).session;const renderer=await request('devtools.send',{session,method:'Runtime.evaluate',params:{expression:'JSON.stringify({url:location.href,videos:document.querySelectorAll("video").length})',returnByValue:true},timeoutMs:5000});save('blank-renderer.json',renderer);await request('devtools.detach',{session});
- save('regression-verdict.json',{passed:true,historyPersisted:true,hashRetained:true,blankSamples:passive.length,blankDurationMs:passive.at(-1).elapsedMs,resumeAdvance:advance});return 'history restoration, resume, hash retention and blank cleanup passed';
+ await request('tabs.navigate',{tab:main.tab,url:origin+'/iframe-parent'});await loaded(main.tab,'/iframe-parent');
+ await until(()=>latest?.path==='/iframe-child'&&latest?.parentPath==='/iframe-parent');await delay(500);
+ const freshBefore={state:await state(),media:await request('media.list'),tab:await request('tabs.get',{tab:main.tab})};save('iframe-before.json',freshBefore);
+ assert.equal(freshBefore.media.length,0,'previous media row survived new document commit');assert.equal(freshBefore.state.topFrame,false);assert.notEqual(freshBefore.state.instance,restored.state.instance);
+ await pageInput('click','pip');const iframe=await check('new-iframe-playing',false);assert.equal(iframe.state.topFrame,false);assert.equal(iframe.state.parentPath,'/iframe-parent');assert.equal(iframe.media.length,1);assert.equal(iframe.media[0].title,'5077 fresh iframe media');
+ const iframePassive=[];const iframeStart=Date.now();for(let n=0;n<=20;n++){await delay(Math.max(0,iframeStart+n*100-Date.now()));iframePassive.push({elapsedMs:Date.now()-iframeStart,state:latest,media:await request('media.list')});save('iframe-passive.json',{inputDuringWindow:false,samples:iframePassive});}
+ assert(iframePassive.every(s=>!s.state.paused&&s.state.instance===iframe.state.instance&&s.media.length===1&&s.media[0].title==='5077 fresh iframe media'&&s.media[0].state==='playing'),'fresh iframe row mismatch');
+ const iframeAdvance=(iframePassive.at(-1).state.time-iframe.state.time+iframe.state.duration)%iframe.state.duration;assert(iframeAdvance>0.5,'iframe playback time did not advance');screenshot('new-iframe-playing');
+ save('regression-verdict.json',{passed:true,historyPersisted:true,hashRetained:true,blankSamples:passive.length,blankDurationMs:passive.at(-1).elapsedMs,resumeAdvance:advance,iframeSamples:iframePassive.length,iframeDurationMs:iframePassive.at(-1).elapsedMs,iframeAdvance});return 'history restoration, resume, hash retention, blank cleanup and fresh iframe media passed';
 });
 await test('clean quit',async()=>{await quitApp();return 'exit 0';});save('states.json',states);
 }catch(e){rows.push({name:'harness',status:'FAIL',detail:e.stack});}
