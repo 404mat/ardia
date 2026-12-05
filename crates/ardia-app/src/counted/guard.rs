@@ -57,6 +57,10 @@ const REVIEWED: &[(&str, &str)] = &[
     ("folder_watch.rs drop dispatch", "per-event"),
     ("folder_watch.rs post dispatch", "per-event"),
     ("folder_watch.rs post dispatch", "per-event"),
+    (
+        "full_screen_menu_bar.rs observe_space_changes block",
+        "per-event",
+    ),
     ("global_hotkey.rs watch_activation block", "per-event"),
     ("hidden_frames.rs nudge_on_demand executor", "per-event"),
     ("import.rs save_imported_folders thread", "no-telemetry"),

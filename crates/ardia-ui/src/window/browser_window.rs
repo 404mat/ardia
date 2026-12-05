@@ -140,6 +140,7 @@ pub struct BrowserWindowView {
     toast_stack: crate::popovers::toast::ToastStack,
     toast_focus: [FocusHandle; 2],
     pub(crate) removed: bool,
+    frame_removed_in_full_screen: bool,
     sidebar_field: bool,
     sidebar_state: Option<(Arc<BrowserState>, Rc<Sections>)>,
     applied_revision: u64,
@@ -150,7 +151,11 @@ pub struct BrowserWindowView {
     last_bar: Option<CommandBarState>,
     find_tab: Option<TabId>,
     replace_drafts: crate::content::find_bar::ReplaceDrafts,
-    synced: Option<(Arc<ardia_state::settings::Settings>, Arc<Vec<ProfileId>>)>,
+    synced: Option<(
+        Arc<ardia_state::settings::Settings>,
+        Arc<Vec<ProfileId>>,
+        u64,
+    )>,
     page_full_screen: crate::window::page_full_screen::PageFullScreen,
     full_screen_counts: crate::window::page_full_screen::EntryCounts,
     peek_focus: Option<(TabId, Option<TabId>)>,
@@ -269,6 +274,7 @@ impl BrowserWindowView {
         let toast_focus = [cx.focus_handle(), cx.focus_handle()];
         let focus = cx.focus_handle();
         let mut subscriptions = vec![
+            cx.observe_global::<keybindings::ActiveShiftLayer>(|this, cx| this.sync_shortcuts(cx)),
             cx.on_focus(&focus, window, |_, window, cx| {
                 cx.defer_in(window, |this, window, cx| {
                     this.return_focus_to_page(window, cx)
@@ -348,7 +354,8 @@ impl BrowserWindowView {
                 | HostTopics::SITE
                 | HostTopics::UPDATES
                 | HostTopics::PICTURES
-                | HostTopics::MENU_CLOSED,
+                | HostTopics::MENU_CLOSED
+                | HostTopics::MENU_BAR,
             window,
             cx,
             Self::on_host_data,
@@ -420,6 +427,7 @@ impl BrowserWindowView {
             toast_stack: crate::popovers::toast::ToastStack::default(),
             toast_focus,
             removed: false,
+            frame_removed_in_full_screen: false,
             sidebar_field: false,
             sidebar_state: None,
             applied_revision,
@@ -960,10 +968,16 @@ impl BrowserWindowView {
         let current = (
             Arc::clone(&self.state.settings),
             Arc::clone(&self.state.profile_order),
+            keybindings::shift_layer_mark(cx),
         );
-        let same = self.synced.as_ref().is_some_and(|(settings, profiles)| {
-            Arc::ptr_eq(settings, &current.0) && Arc::ptr_eq(profiles, &current.1)
-        });
+        let same = self
+            .synced
+            .as_ref()
+            .is_some_and(|(settings, profiles, layer)| {
+                Arc::ptr_eq(settings, &current.0)
+                    && Arc::ptr_eq(profiles, &current.1)
+                    && *layer == current.2
+            });
         if !same {
             keybindings::sync(&self.state, cx);
             self.synced = Some(current);
@@ -3415,13 +3429,49 @@ impl BrowserWindowView {
         }
     }
 
-    fn inset(&self, window: &Window) -> f32 {
+    fn inset(&self, window: &Window, menu_bar_shown: bool) -> f32 {
         let full_screen = self.window_full_screen(window);
-        self.state
-            .page_frame_inset_in(self.window_id.as_str(), full_screen)
+        self.state.page_frame_inset_under_menu_bar(
+            self.window_id.as_str(),
+            full_screen,
+            menu_bar_shown,
+        )
     }
 
-    fn compute_layout(&mut self, window: &Window, now: Instant) -> ChromeLayout {
+    fn menu_bar_shown(&self, window: &Window, page_full: bool) -> bool {
+        window.is_fullscreen()
+            && !page_full
+            && self.state.settings.page_frame_zero_in_full_screen
+            && self.host.menu_bar_shown_over(window)
+    }
+
+    fn remove_in_full_screen(
+        &self,
+        window: &Window,
+        page_full: bool,
+        menu_bar_shown: bool,
+    ) -> (bool, bool) {
+        let id = self.window_id.as_str();
+        if !window.is_fullscreen()
+            || !self.state.settings.page_frame_zero_in_full_screen
+            || page_full
+            || self.state.page_frame_inset_in(id, false) <= 0.0
+            || self.state.page_frame_inset_in(id, true) > 0.0
+        {
+            return (false, false);
+        }
+        let inset = self
+            .state
+            .page_frame_inset_under_menu_bar(id, true, menu_bar_shown);
+        (inset <= 0.0, inset > 0.0)
+    }
+
+    fn compute_layout(
+        &mut self,
+        window: &Window,
+        now: Instant,
+        menu_bar_shown: bool,
+    ) -> ChromeLayout {
         let (width, height) = crate::scale::logical_size(window.viewport_size());
         let id = self.window_id.as_str();
         let layout = self.state.effective_layout(id);
@@ -3433,7 +3483,7 @@ impl BrowserWindowView {
             width,
             height,
             layout,
-            inset: self.inset(window),
+            inset: self.inset(window, menu_bar_shown),
             sidebar_width,
             trailing: self.state.sidebar_side(id) == SidebarSide::Right,
             dock: self.dock.value(now),
@@ -4165,7 +4215,14 @@ impl BrowserWindowView {
         self.sync_page_full_screen(window, cx);
         let window_full = self.window_full_screen(window);
         let page_full = self.full_screen_page().is_some();
-        let mut layout = self.compute_layout(window, now);
+        let menu_bar_shown = self.menu_bar_shown(window, page_full);
+        let mut layout = self.compute_layout(window, now, menu_bar_shown);
+        let (removed, kept_by_menu_bar) =
+            self.remove_in_full_screen(window, page_full, menu_bar_shown);
+        if kept_by_menu_bar && self.frame_removed_in_full_screen {
+            ardia_telemetry::counts::count("full_screen_menu_bar_frames_kept");
+        }
+        self.frame_removed_in_full_screen = removed;
         crate::sidebar::drag::note_sidebar_shown(
             self.window_id.as_str(),
             layout.sidebar.or(layout.peek).map(|rect| (rect.x, rect.w)),
@@ -4708,6 +4765,7 @@ impl BrowserWindowView {
                     window.refresh();
                 }
             }))
+            .children(self.backdrop.fallback(window))
             .child(pointer_tracker(cx))
             .size_full()
             .relative()

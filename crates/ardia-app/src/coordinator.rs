@@ -50,6 +50,7 @@ pub struct CoordinatorConfig {
     pub default_frame: Rect,
     pub data_dir: Option<std::path::PathBuf>,
     pub scratch: bool,
+    pub force_low_power: bool,
     pub favicon_dir: Option<PathBuf>,
     pub delays_new_tab_pages: bool,
     pub reads_config_at_launch: bool,
@@ -69,6 +70,7 @@ impl Default for CoordinatorConfig {
             default_frame: Rect::new(0.0, 0.0, 1360.0, 860.0),
             data_dir: None,
             scratch: false,
+            force_low_power: false,
             favicon_dir: None,
             delays_new_tab_pages: false,
             reads_config_at_launch: false,
@@ -5055,6 +5057,15 @@ impl UiHost for AppCoordinator {
 
     fn dismiss_player(&self, tab_id: TabId) {
         self.dismiss_media_player(&tab_id);
+    }
+
+    fn menu_bar_shown_over(&self, window: &gpui::Window) -> bool {
+        let me = self.weak();
+        crate::full_screen_menu_bar::shown_over(window, move || {
+            if let Some(me) = me.upgrade() {
+                me.signal.emit(ardia_ui::host_data::HostTopics::MENU_BAR);
+            }
+        })
     }
 
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {

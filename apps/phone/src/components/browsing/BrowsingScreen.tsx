@@ -166,18 +166,19 @@ function DestinationSlot({ shownId, statusHeight, statusOver }: { shownId: strin
   const ids = useDestinationFaceIds(shownId);
   const arriving = useDestination((s) => s.arriving);
   const cover = useDestination((s) => (s.arriving !== null && s.arriving === s.prepared ? s.cover : null));
+  const cardWidth = useDestination((s) => s.cardWidth);
   const spent = useDestination((s) => s.spent);
   useEffect(() => {
     const now = useDestination.getState().arriving;
     if (now !== null && currentTabs().selectedId !== now) releaseDestination(now);
   }, [shownId, arriving]);
   useEffect(() => () => releaseDestination(), []);
-  return ids.map((id) => <PremountedFace key={destinationFaceKey(id, spent)} id={id} cover={id === arriving ? (cover ?? undefined) : undefined} statusHeight={statusHeight} statusOver={statusOver} />);
+  return ids.map((id) => <PremountedFace key={destinationFaceKey(id, spent)} id={id} cover={id === arriving ? (cover ?? undefined) : undefined} cardWidth={id === arriving ? cardWidth : null} statusHeight={statusHeight} statusOver={statusOver} />);
 }
 
-const PremountedFace = memo(function PremountedFace({ id, cover, statusHeight, statusOver }: { id: string; cover: string | undefined; statusHeight: number; statusOver: boolean }) {
+const PremountedFace = memo(function PremountedFace({ id, cover, cardWidth, statusHeight, statusOver }: { id: string; cover: string | undefined; cardWidth: number | null; statusHeight: number; statusOver: boolean }) {
   const tab = useTabWhile(id, true);
-  return tab ? <DestinationFace tab={tab} cover={cover} statusHeight={statusHeight} statusOver={statusOver} /> : null;
+  return tab ? <DestinationFace tab={tab} cover={cover} cardWidth={cardWidth} statusHeight={statusHeight} statusOver={statusOver} /> : null;
 });
 
 

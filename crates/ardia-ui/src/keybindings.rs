@@ -5,7 +5,7 @@ use ardia_state::BrowserState;
 use ardia_state::commands::Command;
 use ardia_state::ctrl_tab_keys::{SWITCHER_BACKWARD, SWITCHER_FORWARD};
 use ardia_state::shortcuts::{
-    Key, Modifiers, Platform, Shortcut, ShortcutMap, ShortcutSource, default_sources,
+    Key, Modifiers, Platform, ShiftLayer, Shortcut, ShortcutMap, ShortcutSource, default_sources,
 };
 use gpui::{Action, App, Global, KeyBinding, KeyBindingContextPredicate, SharedString, actions};
 
@@ -262,15 +262,170 @@ pub fn keystroke_on(platform: Platform, shortcut: &Shortcut) -> Option<String> {
     Some(out)
 }
 
+pub fn keypad_keystroke_on(platform: Platform, shortcut: &Shortcut) -> Option<String> {
+    if platform != Platform::Linux {
+        return None;
+    }
+    let keypad = match shortcut.key {
+        Key::Char('+') => "add",
+        Key::Char('-') => "subtract",
+        Key::Char('*') => "multiply",
+        Key::Char('/') => "divide",
+        Key::Char('=') => "equal",
+        Key::Char('.') => "decimal",
+        _ => return None,
+    };
+    let keys = keystroke_on(platform, shortcut)?;
+    let modifiers = keys.strip_suffix(&key_name(shortcut.key)?)?;
+    Some(format!("{modifiers}{keypad}"))
+}
+
+pub fn typed_keystroke_on(
+    platform: Platform,
+    shortcut: &Shortcut,
+    layer: &ShiftLayer,
+) -> Option<String> {
+    let (reported, _) = layer.reported_symbol(*shortcut)?;
+    let typed = Shortcut {
+        key: Key::Char(reported),
+        modifiers: Modifiers {
+            shift: false,
+            ..shortcut.modifiers
+        },
+    };
+    keystroke_on(platform, &typed)
+}
+
+fn keystrokes_on(platform: Platform, shortcut: &Shortcut, layer: &ShiftLayer) -> Vec<String> {
+    let mut out: Vec<String> = Vec::with_capacity(3);
+    for keys in keystroke_on(platform, shortcut)
+        .into_iter()
+        .chain(typed_keystroke_on(platform, shortcut, layer))
+        .chain(keypad_keystroke_on(platform, shortcut))
+    {
+        if !out.contains(&keys) {
+            out.push(keys);
+        }
+    }
+    out
+}
+
+pub(crate) struct ActiveShiftLayer(ShiftLayer);
+
+impl Global for ActiveShiftLayer {}
+
+thread_local! {
+    static HINT_LAYER: std::cell::RefCell<Option<ShiftLayer>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn hint_layer(platform: Platform) -> ShiftLayer {
+    HINT_LAYER
+        .with_borrow(Option::clone)
+        .unwrap_or_else(|| default_shift_layer(platform))
+}
+
+pub fn set_shift_layer(layer: ShiftLayer, cx: &mut App) -> bool {
+    HINT_LAYER.with_borrow_mut(|held| *held = Some(layer.clone()));
+    if cx
+        .try_global::<ActiveShiftLayer>()
+        .is_some_and(|active| active.0 == layer)
+    {
+        return false;
+    }
+    cx.set_global(ActiveShiftLayer(layer));
+    true
+}
+
+pub fn shift_layer_mark(cx: &App) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    shift_layer(cx).hash(&mut hasher);
+    hasher.finish()
+}
+
+pub fn default_shift_layer(platform: Platform) -> ShiftLayer {
+    if platform.is_mac() {
+        ShiftLayer::us()
+    } else {
+        ShiftLayer::default()
+    }
+}
+
+pub fn platform_shift_layer(cx: &App) -> ShiftLayer {
+    ShiftLayer::from_keys(cx.keyboard_layout().shifted_symbols())
+}
+
+pub fn shift_layer(cx: &App) -> ShiftLayer {
+    cx.try_global::<ActiveShiftLayer>().map_or_else(
+        || {
+            if Platform::current().is_mac() {
+                default_shift_layer(Platform::Mac)
+            } else {
+                platform_shift_layer(cx)
+            }
+        },
+        |active| active.0.clone(),
+    )
+}
+
+pub fn follow_platform_shift_layer(cx: &mut App) {
+    if Platform::current().is_mac() {
+        return;
+    }
+    let layer = platform_shift_layer(cx);
+    set_shift_layer(layer, cx);
+    cx.on_keyboard_layout_change(|cx| {
+        let layer = platform_shift_layer(cx);
+        set_shift_layer(layer, cx);
+    })
+    .detach();
+}
+
+fn shifted_press_owners(
+    platform: Platform,
+    sources: &[ShortcutSource],
+    map: &ShortcutMap,
+) -> Vec<(String, String)> {
+    let mut owners: Vec<(String, String)> = Vec::new();
+    for exact in [true, false] {
+        for source in sources {
+            for shortcut in map.bindings(&source.id) {
+                if map
+                    .layer()
+                    .reported_symbol(*shortcut)
+                    .is_none_or(|(_, is_exact)| is_exact != exact)
+                {
+                    continue;
+                }
+                let Some(keys) = typed_keystroke_on(platform, shortcut, map.layer()) else {
+                    continue;
+                };
+                if !owners.iter().any(|(owned, _)| *owned == keys) {
+                    owners.push((keys, source.id.clone()));
+                }
+            }
+        }
+    }
+    owners
+}
+
 pub fn resolve_bindings<'a>(
     sources: &[ShortcutSource],
     overrides: impl IntoIterator<Item = (&'a String, &'a Vec<String>)>,
+) -> ShortcutMap {
+    resolve_bindings_on(sources, overrides, &ShiftLayer::us())
+}
+
+pub fn resolve_bindings_on<'a>(
+    sources: &[ShortcutSource],
+    overrides: impl IntoIterator<Item = (&'a String, &'a Vec<String>)>,
+    layer: &ShiftLayer,
 ) -> ShortcutMap {
     let overrides = overrides
         .into_iter()
         .map(|(id, stored)| (id.clone(), stored.clone()))
         .collect();
-    ShortcutMap::resolve(sources, &overrides)
+    ShortcutMap::resolve_on(sources, &overrides, layer)
 }
 
 pub fn is_reserved(id: &str) -> bool {
@@ -369,6 +524,7 @@ fn command_bindings_on(
     cx: &App,
 ) -> Vec<KeyBinding> {
     let predicates = predicates();
+    let owners = shifted_press_owners(platform, sources, map);
     let mut out = Vec::with_capacity(sources.len() * 2);
     let mut late = Vec::new();
     for source in sources {
@@ -382,10 +538,19 @@ fn command_bindings_on(
             let page_scoped = *name != APP_CONTEXT;
             let switcher = matches!(source.id.as_str(), SWITCHER_FORWARD | SWITCHER_BACKWARD);
             let over_full_page = RESERVED_OVER_A_FULL_SCREEN_PAGE.contains(&source.id.as_str());
-            for shortcut in map.bindings(&source.id) {
-                let Some(keys) = keystroke_on(platform, shortcut) else {
+            let mut bound: Vec<String> = Vec::new();
+            for (shortcut, keys) in map.bindings(&source.id).iter().flat_map(|shortcut| {
+                keystrokes_on(platform, shortcut, map.layer())
+                    .into_iter()
+                    .map(move |keys| (shortcut, keys))
+            }) {
+                let owned_elsewhere = owners
+                    .iter()
+                    .any(|(owned, owner)| *owned == keys && *owner != source.id);
+                if owned_elsewhere || bound.contains(&keys) {
                     continue;
-                };
+                }
+                bound.push(keys.clone());
                 let modifiers = shortcut.modifiers;
                 let reserved = is_reserved_on(platform, &source.id)
                     || (platform.is_mac()
@@ -532,8 +697,16 @@ pub fn signature(state: &BrowserState) -> u64 {
     hasher.finish()
 }
 
+pub fn signature_on(state: &BrowserState, layer: &ShiftLayer) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    signature(state).hash(&mut hasher);
+    layer.hash(&mut hasher);
+    hasher.finish()
+}
+
 pub fn sync(state: &BrowserState, cx: &mut App) -> bool {
-    let signature = signature(state);
+    let layer = shift_layer(cx);
+    let signature = signature_on(state, &layer);
     if cx
         .try_global::<BoundKeys>()
         .is_some_and(|bound| bound.signature == Some(signature))
@@ -542,7 +715,7 @@ pub fn sync(state: &BrowserState, cx: &mut App) -> bool {
     }
     let platform = Platform::current();
     let sources = default_sources(platform, &state.profile_order);
-    let map = resolve_bindings(&sources, &state.settings.shortcuts);
+    let map = resolve_bindings_on(&sources, &state.settings.shortcuts, &layer);
     install(&sources, &map, signature, cx);
     true
 }
@@ -615,21 +788,24 @@ fn with_hint_map<R>(state: &BrowserState, read: impl FnOnce(&ShortcutMap, Platfo
             const { std::cell::RefCell::new(None) };
     }
     let platform = Platform::current();
-    let key = hint_key(state, platform);
+    let layer = hint_layer(platform);
+    let key = {
+        let mut hasher = DefaultHasher::new();
+        hint_key(state, platform).hash(&mut hasher);
+        layer.hash(&mut hasher);
+        hasher.finish()
+    };
+    let resolve = || {
+        let sources = default_sources(platform, &state.profile_order);
+        resolve_bindings_on(&sources, &state.settings.shortcuts, &layer)
+    };
     RESOLVED.with_borrow_mut(|resolved| {
         if resolved.as_ref().is_none_or(|(held, _)| *held != key) {
-            let sources = default_sources(platform, &state.profile_order);
-            *resolved = Some((key, resolve_bindings(&sources, &state.settings.shortcuts)));
+            *resolved = Some((key, resolve()));
         }
         match resolved.as_ref() {
             Some((_, map)) => read(map, platform),
-            None => {
-                let sources = default_sources(platform, &state.profile_order);
-                read(
-                    &resolve_bindings(&sources, &state.settings.shortcuts),
-                    platform,
-                )
-            }
+            None => read(&resolve(), platform),
         }
     })
 }
@@ -650,6 +826,119 @@ fn hint_key(state: &BrowserState, platform: Platform) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    fn hints_resolve_with_the_active_layout(cx: &mut gpui::TestAppContext) {
+        let glyph = |text: &str| Shortcut::parse_glyphs(text).expect("keys");
+        let mut state = BrowserState::default();
+        let shortcuts = &mut std::sync::Arc::make_mut(&mut state.settings).shortcuts;
+        ardia_state::shortcuts::set_override(shortcuts, "downloads", Some(&glyph("⇧⌘=")));
+        cx.update(|cx| set_shift_layer(ShiftLayer::us(), cx));
+        assert_eq!(
+            hint(&state, "zoomIn"),
+            Some(glyph("⌘=").format(Platform::current())),
+            "on US ⇧⌘= is ⌘+, so Zoom In shows ⌘="
+        );
+        let german = ShiftLayer::from_keys([('+', '*'), ('0', '='), ('7', '/'), ('ß', '?')]);
+        cx.update(|cx| set_shift_layer(german, cx));
+        assert_eq!(
+            hint(&state, "zoomIn"),
+            Some(glyph("⌘+").format(Platform::current())),
+            "German + has its own key while = is Shift and 0, so Zoom In shows ⌘+"
+        );
+    }
+
+    #[test]
+    fn a_desktop_layout_binds_the_symbols_its_shifted_keys_type() {
+        let glyph = |text: &str| Shortcut::parse_glyphs(text).expect("keys");
+        let us = ShiftLayer::from_keys([
+            ('[', '{'),
+            (']', '}'),
+            ('\\', '|'),
+            ('=', '+'),
+            ('7', '&'),
+            ('a', 'A'),
+        ]);
+        for platform in [Platform::Linux, Platform::Windows] {
+            for (keys, symbol) in [("⇧⌘[", "ctrl-{"), ("⇧⌘]", "ctrl-}"), ("⇧⌘\\", "ctrl-|")]
+            {
+                assert!(
+                    keystrokes_on(platform, &glyph(keys), &us).contains(&symbol.to_owned()),
+                    "{keys} on a US {platform:?} layout reaches GPUI as {symbol}"
+                );
+            }
+        }
+        let norwegian = ShiftLayer::from_keys([('7', '/'), ('0', '='), ('+', '?')]);
+        let keys = keystrokes_on(Platform::Linux, &glyph("⇧⌘7"), &norwegian);
+        assert_eq!(keys, ["ctrl-shift-7", "ctrl-/"]);
+        assert!(!keys.contains(&"ctrl-&".to_owned()));
+    }
+
+    #[test]
+    fn a_desktop_override_of_shift_and_equals_takes_zoom_ins_plus() {
+        let glyph = |text: &str| Shortcut::parse_glyphs(text).expect("keys");
+        let us = ShiftLayer::from_keys([('=', '+'), ('[', '{'), (']', '}')]);
+        let print = ("print".to_owned(), glyph("⇧⌘=").to_stored());
+        for platform in [Platform::Windows, Platform::Linux] {
+            let sources = default_sources(platform, &[]);
+            let map = resolve_bindings_on(&sources, [(&print.0, &print.1)], &us);
+            assert!(
+                !map.bindings("zoomIn").contains(&glyph("⌘+")),
+                "Print's Ctrl+Shift+= is Zoom In's Ctrl++ on a US {platform:?} layout"
+            );
+            assert!(map.bindings("zoomIn").contains(&glyph("⌘=")));
+            assert_eq!(map.command_for(&glyph("⌘+")), Some("print"));
+            assert!(
+                keystrokes_on(platform, &glyph("⇧⌘="), map.layer()).contains(&"ctrl-+".to_owned()),
+                "Print binds the ctrl-+ GPUI reports"
+            );
+            assert!(
+                map.bindings("zoomIn")
+                    .iter()
+                    .all(|key| !keystrokes_on(platform, key, map.layer())
+                        .contains(&"ctrl-+".to_owned())),
+                "Zoom In keeps no binding on ctrl-+"
+            );
+        }
+    }
+
+    #[test]
+    fn a_shifted_key_binds_its_symbol_only_where_the_layout_is_known() {
+        let glyph = |text: &str| Shortcut::parse_glyphs(text).expect("keys");
+        for platform in [Platform::Windows, Platform::Linux] {
+            let layer = default_shift_layer(platform);
+            assert_eq!(
+                layer,
+                ShiftLayer::default(),
+                "{platform:?} has no live layout"
+            );
+            assert_eq!(
+                keystrokes_on(platform, &glyph("⇧⌘7"), &layer),
+                ["ctrl-shift-7"],
+                "Norwegian Ctrl+Shift+7 never becomes ctrl-& on {platform:?}"
+            );
+            assert_eq!(keystrokes_on(platform, &glyph("⌘+"), &layer)[0], "ctrl-+");
+        }
+        assert_eq!(
+            keystrokes_on(Platform::Linux, &glyph("⌘+"), &ShiftLayer::default()),
+            ["ctrl-+", "ctrl-add"]
+        );
+        assert_eq!(
+            keystrokes_on(Platform::Linux, &glyph("⌘-"), &ShiftLayer::default()),
+            ["ctrl--", "ctrl-subtract"]
+        );
+        let mac = default_shift_layer(Platform::Mac);
+        assert_eq!(
+            keystrokes_on(Platform::Mac, &glyph("⇧⌘7"), &mac),
+            ["shift-cmd-7", "cmd-&"]
+        );
+        let azerty = ShiftLayer::from_keys([('&', '1'), ('é', '2')]);
+        assert_eq!(
+            keystrokes_on(Platform::Mac, &glyph("⇧⌘2"), &azerty),
+            ["shift-cmd-2", "cmd-2"],
+            "AZERTY reports Shift and é as 2"
+        );
+    }
 
     #[test]
     fn mouse_shortcuts_match_buttons_and_modifiers_like_the_old_table() {
