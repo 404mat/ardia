@@ -102,7 +102,7 @@ try {
  }
  $cases=@(@{name='results';settings=$false},@{name='settings-shutdown';settings=$true})
  if($SettingsOnly){$cases=@(@{name='settings-shutdown';settings=$true})}
- if($FeaturesOnly){$cases=@('escape','space','replace','tab-space','tab-enter','close','close-window') | ForEach-Object {@{name="results/$_";settings=$false;modal=$_}}}
+ if($FeaturesOnly){$cases=@('escape','escape-safe','space','replace','tab-space','tab-enter','close','close-window') | ForEach-Object {@{name="results/$_";settings=$false;modal=$_}}}
  foreach($item in $cases){
   $code=Invoke-Proof (Join-Path $Out $item.name) $item.settings $item.modal
   $state.runs+=@{name=$item.name;exitCode=$code}

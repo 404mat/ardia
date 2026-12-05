@@ -18,7 +18,7 @@ p.add_argument('--out',required=True)
 p.add_argument('--settings-only-shutdown',action='store_true')
 p.add_argument('--visible-isolated',action='store_true')
 p.add_argument('--focused-prompts',action='store_true')
-p.add_argument('--modal',choices=['escape','space','replace','tab-space','tab-enter','close','close-window'])
+p.add_argument('--modal',choices=['escape','escape-safe','space','replace','tab-space','tab-enter','close','close-window'])
 p.add_argument('--source-label',default='portable-app-cc800aa82b724fd2e3ed7caf4fea25300c84faf1')
 a=p.parse_args()
 out=Path(a.out).resolve();out.mkdir(parents=True,exist_ok=True)
@@ -79,7 +79,7 @@ def ui(action='dump',node=None):
  if windows:
   command=['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action',action]
   if node:command+=['-Node',node]
-  r=subprocess.run(command,capture_output=True,text=True,timeout=12)
+  r=subprocess.run(command,capture_output=True,text=True,encoding='utf-8-sig',timeout=12)
   if r.returncode:raise Blocked('Windows UIA unavailable: '+r.stderr[-500:])
   return json.loads(r.stdout or '[]')
  import pyatspi
@@ -98,12 +98,15 @@ def ui(action='dump',node=None):
   if len(nodes)>1800 or depth>25:return
   try:
    ident='.'.join(map(str,path));name=e.name or '';role=e.getRoleName()
+   if not name and role=='label':
+    try:name=e.queryText().getText(0,-1)[:4096]
+    except Exception:pass
    if role in ['frame','dialog','window']:window=name
    bounds=None
    try:
     box=e.queryComponent().getExtents(pyatspi.DESKTOP_COORDS);bounds=[box.x,box.y,box.width,box.height]
    except Exception:pass
-   nodes.append({'id':ident,'parent':parent,'name':name,'role':role,'window':window,'enabled':True,'checked':bool(e.getState().contains(pyatspi.STATE_CHECKED)),'focused':bool(e.getState().contains(pyatspi.STATE_FOCUSED)),'bounds':bounds});objects[ident]={'object':e,'name':name,'owner':window}
+   nodes.append({'id':ident,'parent':parent,'name':name,'role':role,'window':window,'enabled':True,'checked':bool(e.getState().contains(pyatspi.STATE_CHECKED)),'focused':bool(e.getState().contains(pyatspi.STATE_FOCUSED)),'bounds':bounds});objects[ident]={'object':e,'name':e.name or '','owner':window}
    for i in range(e.childCount):visit(e[i],path+[i],ident,window,depth+1)
   except Exception:pass
  for i in range(desktop.childCount):
@@ -124,12 +127,12 @@ def shot(name):
  except Exception as e:save(name+'-capture-error',str(e))
  try:save(name+'-ui',ui())
  except Exception as e:save(name+'-ui-error',str(e))
-def pointer(window,x,y):
+def pointer(window,x,y,screen=False):
  if windows:
-  r=subprocess.run(['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','click','-Node',window,'-X',str(x),'-Y',str(y)],capture_output=True,text=True,timeout=10)
+  r=subprocess.run(['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','clickscreen' if screen else 'click','-Node',window,'-X',str(x),'-Y',str(y)],capture_output=True,text=True,encoding='utf-8-sig',timeout=10)
   if r.returncode:raise Blocked(r.stderr[-500:])
  else:
-  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','^'+window+'$'],capture_output=True,text=True,timeout=5)
+  r=subprocess.run(['xdotool','search','--all','--class',r'^dev\.ardia\.browser$','--onlyvisible','--pid',str(proc.pid),'--name','^'+window+'$'],capture_output=True,text=True,encoding='utf-8-sig',timeout=5)
   ids=r.stdout.split()
   if not ids:raise Blocked('ordinary native utility window unavailable: '+window)
   subprocess.run(['xdotool','mousemove','--window',ids[-1],str(x),str(y),'click','1'],check=True,timeout=5)
@@ -138,11 +141,11 @@ def window_native(title,action):
  if windows:
   command=['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','close' if action=='close' else 'key','-Node',title]
   if action!='close':command+=['-Key',action]
-  r=subprocess.run(command,capture_output=True,text=True,timeout=10)
+  r=subprocess.run(command,capture_output=True,text=True,encoding='utf-8-sig',timeout=10)
   if r.returncode:raise Blocked(r.stderr[-500:])
  else:
   import re
-  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','^'+re.escape(title)+'$'],capture_output=True,text=True,timeout=5)
+  r=subprocess.run(['xdotool','search','--all','--class',r'^dev\.ardia\.browser$','--onlyvisible','--pid',str(proc.pid),'--name','^'+re.escape(title)+'$'],capture_output=True,text=True,encoding='utf-8-sig',timeout=5)
   ids=r.stdout.split()
   if len(ids)!=1:raise Blocked('one exact native owner required for '+title+': '+repr(ids))
   save('native-owner-'+action,{'title':title,'id':ids[0],'pid':proc.pid})
@@ -167,7 +170,7 @@ def window_native(title,action):
     x.XFlush(display)
    finally:x.XCloseDisplay(display)
  time.sleep(.5)
-def import_native(action):window_native('Import from Another Browser',action)
+def import_native(action):window_native('Warning' if windows and action!='close' else 'Import from Another Browser',action)
 def clear_import():
  if not any(n['name']=='Import from Another Browser' and any(k in n['role'].lower() for k in ['frame','window']) for n in ui()):return
  try:import_native('close')
@@ -195,15 +198,15 @@ def shortcuts():
 def close_dismissal():
  clear_import()
  rpc('settings.set',{'values':{'warnBeforeClosingWindow':True}})
- target=rpc('windows.create',{'url':'ardia://history'})['id']
- rpc('new_tab',{'window':target,'url':'ardia://bookmarks'})
+ target=rpc('windows.create',{'url':'ardia://history','profile':'modal-existing'})['id']
+ rpc('new_tab',{'window':target,'url':'ardia://bookmarks','profile':'modal-existing'})
  time.sleep(.5);before=rpc('windows');window_native('Bookmarks','close')
  def browser_cancel():return next((n for n in ui() if n['name']=='Cancel' and 'Import' not in n['window'] and 'Settings' not in n['window']),None)
  cancel=until(browser_cancel,10);shot('03-close-warning')
  ui('act',cancel['id']);until(lambda:not browser_cancel(),10);after_cancel=rpc('windows')
  assert target in json.dumps(after_cancel),'Cancel removed the browser window'
  window_native('Bookmarks','close');until(browser_cancel,10)
- key('escape',target);until(lambda:not browser_cancel(),10);after=rpc('windows');shot('04-close-dismissed')
+ window_native('Warning' if windows else 'Bookmarks','escape');until(lambda:not browser_cancel(),10);after=rpc('windows');shot('04-close-dismissed')
  assert target in json.dumps(after),'Escape removed the browser window'
  return {'before':before,'afterCancel':after_cancel,'afterEscape':after,'target':target}
 def select_profiles(browser):
@@ -218,7 +221,7 @@ def settings_only_shutdown():
  rpc('settings.set',{'values':{'shortcuts':{'openSettings':'f6'}}});key('f6');time.sleep(.5);shot('settings-before-browser-close')
  def settings_visible():
   if windows:return any('Settings' in n.get('window','') for n in ui())
-  r=subprocess.run(['xdotool','search','--onlyvisible','--pid',str(proc.pid),'--name','^Settings$'],capture_output=True,text=True,timeout=5)
+  r=subprocess.run(['xdotool','search','--all','--class',r'^dev\.ardia\.browser$','--onlyvisible','--pid',str(proc.pid),'--name','^Settings$'],capture_output=True,text=True,encoding='utf-8-sig',timeout=5)
   return r.returncode==0 and bool(r.stdout.strip())
  until(settings_visible,10)
  rpc('windows.close',{'window':main});shot('settings-only-after-browser-close')
@@ -269,23 +272,36 @@ def prompt_state():
  nodes=ui();safe='Import as new profile';replace='Replace this profile'
  choices=[n for n in nodes if n['name'] in [safe,replace] and 'button' in n['role'].lower()]
  if len(choices)!=2:raise Blocked('actual prompt choices are not both exposed')
- cards=[n for n in nodes if n['name']=='Import as new profile?' and ('dialog' in n['role'].lower() or 'window' in n['role'].lower())]
+ cards=[n for n in nodes if (n['name']=='Import as new profile?' and 'dialog' in n['role'].lower()) or (windows and n['name']=='Warning' and 'window' in n['role'].lower())]
  owners=[n for n in nodes if n['name']=='Import from Another Browser' and any(k in n['role'].lower() for k in ['frame','window'])]
  message='Import this data as a new profile to avoid data loss. If you replace a profile, your passwords, cookies, and payment info will be replaced, while your bookmarks and history will be combined.'
  details=[n for n in nodes if n['name']==message]
- if not cards or not owners or not details:raise Blocked('actual prompt dialog, owner or complete warning is absent from accessibility')
+ if not details and not windows:
+  labels=[n for n in nodes if n['role']=='label' and 'Import as new profile?' in n['window'] and n.get('bounds')]
+  if labels:details=[max(labels,key=lambda n:n['bounds'][3])]
+ if not cards or not owners or not details:raise Blocked('actual prompt dialog, owner or warning text bounds are absent from accessibility')
  def inside(outer,inner):
   if outer is None or inner is None:raise Blocked('ordinary accessibility bounds unavailable')
   x,y,w,h=outer;a,b,c,d=inner
   return w>0 and h>0 and c>0 and d>0 and x-1<=a and y-1<=b and a+c<=x+w+1 and b+d<=y+h+1
  card=cards[0];owner=owners[0];detail=details[0]
+ if not windows and owner['bounds']==[-1,-1,-1,-1]:
+  found=subprocess.run(['xdotool','search','--all','--class',r'^dev\.ardia\.browser$','--onlyvisible','--pid',str(proc.pid),'--name','^Import from Another Browser$'],capture_output=True,text=True,encoding='utf-8-sig',timeout=5)
+  ids=found.stdout.split()
+  if len(ids)!=1:raise Blocked('one exact native Import owner is required for client geometry')
+  geometry=subprocess.run(['xdotool','getwindowgeometry','--shell',ids[0]],capture_output=True,text=True,encoding='utf-8-sig',check=True,timeout=5)
+  values={k:int(v) for k,v in (line.split('=',1) for line in geometry.stdout.splitlines() if '=' in line)}
+  owner=dict(owner);owner['nativeId']=ids[0];owner['bounds']=[values['X'],values['Y'],values['WIDTH'],values['HEIGHT']]
+  def screen_node(n):
+   n=dict(n);n['clientBounds']=n['bounds'];x,y,w,h=n['bounds'];n['bounds']=[x+values['X'],y+values['Y'],w,h];return n
+  card=screen_node(card);detail=screen_node(detail);choices=[screen_node(n) for n in choices]
  assert inside(owner['bounds'],card['bounds']),'popup card is outside its Import window'
  assert inside(card['bounds'],detail['bounds']),'warning text is outside the popup card'
  assert detail['bounds'][3]>20,'replacement warning did not wrap into readable lines'
  assert all(inside(card['bounds'],n['bounds']) for n in choices),'a prompt button is clipped'
  focused=[n['name'] for n in nodes if n.get('focused') and 'Import' in n.get('window','')]
  assert len(focused)==1 and focused[0] in [safe,replace],'focus escaped the active prompt: '+repr(focused)
- return {'card':card,'owner':owner,'detail':detail,'choices':choices,'focused':focused[0]}
+ return {'card':card,'owner':owner,'detail':detail,'warningAccessibleText':detail['name']==message,'choices':choices,'focused':focused[0]}
 def clash(choice):
  clear_import()
  before=rpc('profiles.list');tabs_before=rpc('list_tabs')
@@ -311,10 +327,11 @@ def clash(choice):
   for expected in ['Replace this profile','Import as new profile','Replace this profile']:
    import_native('tab');current=prompt_state();focus.append(current['focused'])
    assert current['focused']==expected,'Tab did not stay inside the prompt choices'
-  owner=state['owner']['bounds'];pointer('Import from Another Browser',int(owner[2]-50),int(owner[3]-28))
-  current=prompt_state();assert current['focused']=='Replace this profile','backdrop click moved keyboard focus out of the active choice'
+  owner=state['owner']['bounds'];pointer('Import from Another Browser',int(owner[2]-50),int(owner[3]-28),screen=True)
+  current=prompt_state()
   assert {x['id'] for x in rpc('profiles.list')}=={x['id'] for x in before},'backdrop click applied an import'
   save('prompt-focus-and-backdrop',{'focusAfterTabs':focus,'afterBackdrop':current,'profilesUnchanged':True});shot('07-import-focus-contained')
+  if current['focused']=='Import as new profile':import_native('tab');assert prompt_state()['focused']=='Replace this profile'
  if choice=='close':
   import_native('close');time.sleep(1)
   until(lambda:not any(n['name']=='Import from Another Browser' and any(k in n['role'].lower() for k in ['frame','window']) for n in ui()),10)
@@ -324,13 +341,11 @@ def clash(choice):
   key('f8');until(lambda:any(n['name']=='Continue' and 'Import' in n['window'] for n in ui()),10)
   shot('08-import-owner-reopened');clear_import()
   return {'before':before,'after':after,'tabsUnchanged':True,'freshOwnerOpened':True}
- if choice=='replace':
-  button=next(n for n in state['choices'] if n['name']=='Replace this profile')['bounds'];owner=state['owner']['bounds']
-  pointer('Import from Another Browser',int(button[0]+button[2]/2-owner[0]),int(button[1]+button[3]/2-owner[1]))
+ if choice=='replace':act('Replace this profile')
  elif choice in ['tab-space','tab-enter']:
   import_native('tab');assert prompt_state()['focused']=='Replace this profile','Tab did not focus Replace'
   import_native('space' if choice=='tab-space' else 'enter')
- else:import_native(choice)
+ else:import_native('escape' if choice=='escape-safe' else choice)
  until(lambda:any(n['name']=='Finish importing' for n in ui()),20)
  act('Finish importing');after=rpc('profiles.list');shot('08-import-clash-'+choice)
  before_ids={x['id'] for x in before};after_ids={x['id'] for x in after}

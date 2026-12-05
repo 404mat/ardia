@@ -14,9 +14,10 @@ if($Action -eq 'shot') {
 }
 $c=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ProcessIdProperty,$AppPid)
 $roots=[Windows.Automation.AutomationElement]::RootElement.FindAll([Windows.Automation.TreeScope]::Children,$c)
-if($Action -in @('click','key','close')) {
- Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class FeaturePointer { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,int m,IntPtr w,IntPtr l); }'
- $target=@($roots | Where-Object {$_.Current.Name -eq $Node})
+if($Action -in @('click','clickscreen','key','close')) {
+ Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class FeaturePointer { [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,int m,IntPtr w,IntPtr l); [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow(); [DllImport("user32.dll")] public static extern bool SetCursorPos(int x,int y); [DllImport("user32.dll")] public static extern void mouse_event(uint flags,uint x,uint y,uint data,UIntPtr extra); [DllImport("user32.dll")] public static extern void keybd_event(byte key,byte scan,uint flags,UIntPtr extra); }'
+ if(-not $env:ARDIA_FEATURE_PRIVATE_DESKTOP){throw 'Native input requires the private test desktop'}
+ $target=@(foreach($root in $roots){$root.FindAll([Windows.Automation.TreeScope]::Subtree,[Windows.Automation.Condition]::TrueCondition) | Where-Object {$_.Current.Name -eq $Node -and $_.Current.ControlType -eq [Windows.Automation.ControlType]::Window -and $_.Current.NativeWindowHandle -ne 0}})
  if($target.Count -ne 1){throw 'Expected one native utility window'}
  $h=[IntPtr]$target[0].Current.NativeWindowHandle
  if($Action -eq 'close'){
@@ -26,8 +27,16 @@ if($Action -in @('click','key','close')) {
  if($Action -eq 'key'){
   $codes=@{escape=27;tab=9;space=32;enter=13}
   if(-not $codes.ContainsKey($Key)){throw 'Unsupported ordinary utility key'}
-  [void][FeaturePointer]::PostMessage($h,0x100,[IntPtr]$codes[$Key],[IntPtr]1)
-  [void][FeaturePointer]::PostMessage($h,0x101,[IntPtr]$codes[$Key],[IntPtr]1)
+  if([FeaturePointer]::GetForegroundWindow() -ne $h){throw 'Native keyboard owner is not foreground'}
+  [FeaturePointer]::keybd_event([byte]$codes[$Key],0,0,[UIntPtr]::Zero)
+  [FeaturePointer]::keybd_event([byte]$codes[$Key],0,2,[UIntPtr]::Zero)
+  exit
+ }
+ if($Action -eq 'clickscreen'){
+  $r=$target[0].Current.BoundingRectangle
+  [void][FeaturePointer]::SetCursorPos([int]($r.X+$X),[int]($r.Y+$Y))
+  [FeaturePointer]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+  [FeaturePointer]::mouse_event(4,0,0,0,[UIntPtr]::Zero)
   exit
  }
  $point=[IntPtr](($Y -shl 16) -bor $X)

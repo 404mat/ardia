@@ -111,7 +111,7 @@ jobs:
           dbus-run-session -- bash -ec '
             printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null
             status=0
-            for modal in escape space replace tab-space tab-enter close close-window; do
+            for modal in escape escape-safe space replace tab-space tab-enter close close-window; do
               xvfb-run -a -s "-screen 0 1280x1024x24" bash scripts/linux/parity-app-modal.sh "$1" "$modal" || status=$?
             done
             exit "$status"
