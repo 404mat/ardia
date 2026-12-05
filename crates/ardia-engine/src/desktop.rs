@@ -53,6 +53,7 @@ pub type Questions = Arc<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
 pub const MAX_HOST_EVENT_BYTES: usize = 4 * 1024 * 1024;
 pub const PENDING_CONFIRMATION_LIMIT: usize = 16;
 pub const WAITING_CONFIRMATION_LIMIT: usize = 256;
+const ANSWERED_CONFIRMATION_MEMORY: usize = 64;
 pub const MAX_PROMPT_EVENT_BYTES: usize = 64 * 1024;
 pub const MAX_OFFER_EVENT_BYTES: usize = 2 * 1024 * 1024 + 64 * 1024;
 
@@ -970,6 +971,7 @@ struct DesktopShared {
     policy: RwLock<Arc<dyn HostPolicy>>,
     state: Mutex<DesktopState>,
     waiting_confirmations: Mutex<std::collections::VecDeque<EngineEvent>>,
+    answered_confirmations: Mutex<std::collections::VecDeque<u64>>,
     rejected: AtomicU64,
 }
 
@@ -1235,6 +1237,9 @@ impl DesktopShared {
             return self.reject("a bridge event naming a tab with another window or profile");
         }
         match decode_bridge_value(&Value::Object(event)) {
+            Some(decoded) if confirmation && self.was_answered(&decoded) => {
+                self.reject("a download confirmation the app already answered");
+            }
             Some(decoded) if confirmation && self.must_wait_for_a_slot(&decoded) => {
                 self.hold_confirmation(decoded);
             }
@@ -1244,6 +1249,19 @@ impl DesktopShared {
             }
             None => self.reject("a bridge event its decoder refused"),
         }
+    }
+
+    fn was_answered(&self, event: &EngineEvent) -> bool {
+        matches!(event, EngineEvent::ConfirmCloseWithDownloads { request, .. }
+            if self.answered_confirmations.lock().contains(request))
+    }
+
+    fn note_answered_confirmation(&self, request: u64) {
+        let mut answered = self.answered_confirmations.lock();
+        if answered.len() >= ANSWERED_CONFIRMATION_MEMORY {
+            answered.pop_front();
+        }
+        answered.push_back(request);
     }
 
     fn must_wait_for_a_slot(&self, event: &EngineEvent) -> bool {
@@ -1817,6 +1835,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             policy: RwLock::new(Arc::new(DefaultPolicy::new())),
             state: Mutex::new(DesktopState::default()),
             waiting_confirmations: Mutex::new(std::collections::VecDeque::new()),
+            answered_confirmations: Mutex::new(std::collections::VecDeque::new()),
             rejected: AtomicU64::new(0),
         });
         let weak: Weak<DesktopShared> = Arc::downgrade(&shared);
@@ -2276,6 +2295,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             }
         }
         self.shared.bus.settle_prompt(&prompt);
+        self.shared.note_answered_confirmation(request);
         self.shared.release_waiting_confirmations();
         Ok(())
     }
@@ -4709,6 +4729,23 @@ mod tests {
             "an answered confirmation isn't answered twice"
         );
         assert_eq!(engine.rejected_host_input(), 1);
+        engine.resolve_close_with_downloads(7, true).unwrap();
+        confirm(1 << 40);
+        assert!(
+            events.drain().is_empty(),
+            "a confirmation sent again after its answer isn't asked again"
+        );
+        assert_eq!(engine.rejected_host_input(), 2);
+        confirm(8);
+        assert_eq!(
+            events.drain(),
+            vec![EngineEvent::ConfirmCloseWithDownloads {
+                window,
+                count: 1,
+                request: 8
+            }],
+            "nor does it hold a slot from the next one"
+        );
     }
 
     #[test]
