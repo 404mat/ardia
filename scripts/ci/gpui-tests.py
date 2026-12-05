@@ -457,8 +457,24 @@ def is_macos_selected(target_selectors, target, test_name):
     return False
 
 
-def list_nextest(flags, allowed_packages=None, custom_harnesses=()):
-    data = json.loads(capture(["cargo", "nextest", "list", *flags, "--message-format", "json"]))
+def standard_nextest_filter(packages, *, root=REPO):
+    pkg_expr = " | ".join(f"package(={pkg})" for pkg in sorted(set(packages)))
+    excluded = sorted({
+        f"{pkg}::{target}"
+        for pkg in packages
+        for target in manifest_custom_harnesses(pkg, root=root)
+    })
+    if excluded:
+        excl_expr = " & ".join(f"not(binary_id(={bid}))" for bid in excluded)
+        return f"({pkg_expr}) & {excl_expr}"
+    return pkg_expr
+
+
+def list_nextest(flags, allowed_packages=None, custom_harnesses=(), filter_expr=None):
+    command = ["cargo", "nextest", "list", *flags, "--message-format", "json"]
+    if filter_expr:
+        command += ["-E", filter_expr]
+    data = json.loads(capture(command))
     expected, ignored, identities = set(), set(), {}
     allowed_binaries = []
     custom_set = set(custom_harnesses)
@@ -541,12 +557,13 @@ def run_linux(packages, output, *, run_harnesses=False):
     pkg_flags = package_flags(packages, harnesses)
     flags = ["--locked", *pkg_flags, "--lib", "--bins", "--tests"]
     executables = build_all_tests(pkg_flags, harnesses)
-    data, expected, ignored, identities, allowed_binaries = list_nextest(
-        flags, allowed_packages=set(packages), custom_harnesses=harnesses,
+    base_filter = standard_nextest_filter(packages)
+    _, expected, ignored, identities, _ = list_nextest(
+        flags, allowed_packages=set(packages), custom_harnesses=harnesses, filter_expr=base_filter,
     )
     with tempfile.TemporaryDirectory(prefix="gpui-linux-") as tmp:
         passed = run_nextest(
-            flags, identities, Path(tmp), expr=binary_filter_expr(data, allowed_binaries),
+            flags, identities, Path(tmp), expr=base_filter,
         ) if expected else set()
     if passed != expected:
         raise ValueError(f"linux: missing {sorted(expected - passed)}, unexpected {sorted(passed - expected)}")
@@ -582,12 +599,13 @@ def run_windows(packages, output, *, run_harnesses=False):
     pkg_flags = package_flags(packages, harnesses)
     flags = ["--locked", *pkg_flags, "--lib", "--bins", "--tests"]
     executables = build_all_tests(pkg_flags, harnesses)
-    data, expected, ignored, identities, allowed_binaries = list_nextest(
-        flags, allowed_packages=set(packages), custom_harnesses=harnesses,
+    base_filter = standard_nextest_filter(packages)
+    _, expected, ignored, identities, _ = list_nextest(
+        flags, allowed_packages=set(packages), custom_harnesses=harnesses, filter_expr=base_filter,
     )
     with tempfile.TemporaryDirectory(prefix="gpui-windows-") as tmp:
         passed = run_nextest(
-            flags, identities, Path(tmp), expr=binary_filter_expr(data, allowed_binaries),
+            flags, identities, Path(tmp), expr=base_filter,
         ) if expected else set()
     if passed != expected:
         raise ValueError(f"windows: missing {sorted(expected - passed)}, unexpected {sorted(passed - expected)}")
@@ -612,8 +630,9 @@ def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attach
         pkg_flags, harnesses, require_translate_shim=("ardia-app" in packages),
     )
     allowed_packages = set(packages)
+    base_filter = standard_nextest_filter(packages)
     data, expected, ignored, identities, allowed_binaries = list_nextest(
-        flags, allowed_packages=allowed_packages, custom_harnesses=harnesses,
+        flags, allowed_packages=allowed_packages, custom_harnesses=harnesses, filter_expr=base_filter,
     )
     nextest_expected = set(expected)
 
@@ -660,7 +679,7 @@ def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attach
                     ]
                     expr = " | ".join(parts)
                 else:
-                    expr = binary_filter_expr(data, allowed_binaries)
+                    expr = base_filter
                 passed = run_nextest(flags, identities, Path(tmp), expr=expr, serial_bundle_script=True)
                 if passed != selected:
                     raise ValueError(f"macos: missing {sorted(selected - passed)}, unexpected {sorted(passed - selected)}")

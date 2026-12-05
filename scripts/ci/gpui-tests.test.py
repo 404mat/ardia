@@ -256,6 +256,11 @@ class DiscoveryTest(unittest.TestCase):
         self.assertEqual(ignored, set())
         self.assertEqual(allowed, ["ardia-app"])
         self.assertEqual(gpui.binary_filter_expr(data, allowed), "binary_id(=ardia-app)")
+        flt = gpui.standard_nextest_filter(["ardia-app", "ardia-engine"])
+        self.assertIn("package(=ardia-app)", flt)
+        self.assertIn("package(=ardia-engine)", flt)
+        self.assertIn("not(binary_id(=ardia-engine::framework_load))", flt)
+        self.assertIn("not(binary_id(=ardia-app::refusal_dialog_attached))", flt)
 
     def test_discovers_nested_inline_mod_and_braces_in_strings(self):
         with tempfile.TemporaryDirectory() as directory:
