@@ -316,9 +316,8 @@ mod tests {
             ),
             ardia_state::ids::IdGen::with_launch(launch),
         ));
-        let window_id = store.snapshot().window_order[0].clone();
         let engine: Arc<dyn ardia_engine::BrowserEngine> =
-            Arc::new(ardia_engine::MockBrowserEngine::new());
+            Arc::new(ardia_engine::MockBrowserEngine::started());
         let coordinator = AppCoordinator::new(
             store,
             engine,
@@ -327,6 +326,20 @@ mod tests {
                 ..Default::default()
             },
         );
+        coordinator.set_waker(|| {});
+        coordinator.start();
+        for _ in 0..12 {
+            if coordinator.pump().rounds == 0 {
+                break;
+            }
+        }
+        let window_id = coordinator
+            .store()
+            .snapshot()
+            .window_order
+            .first()
+            .cloned()
+            .expect("a started app opens a window");
         (coordinator, window_id)
     }
 
@@ -630,11 +643,24 @@ mod tests {
     #[test]
     fn an_overlay_opened_before_its_window_has_a_page_holds_the_page_once_it_does() {
         use ardia_ui::UiHost;
-        let (coordinator, window_id) = coordinator("page-inert-early");
+        let (coordinator, _) = coordinator("page-inert-early");
+        let window_id = coordinator
+            .store()
+            .dispatch(ardia_state::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .expect("a second window opens")
+            .window
+            .expect("the open names its window");
+        assert!(
+            coordinator.engine_window(&window_id).is_none(),
+            "the new window has no page window yet"
+        );
         coordinator.set_page_inert(window_id.clone(), true);
         assert!(!holds(&window_id), "there is no page window to hold yet");
-        coordinator.set_waker(|| {});
-        coordinator.start();
         coordinator.reconcile();
         assert!(
             coordinator.engine_window(&window_id).is_some(),
