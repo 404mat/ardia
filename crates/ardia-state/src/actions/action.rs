@@ -458,6 +458,10 @@ pub enum Action {
     RememberFolderLooks {
         looks: Vec<(BookmarkId, FolderLook)>,
     },
+    ForgetFolderLooks {
+        engine: String,
+        folders: Vec<BookmarkId>,
+    },
     ForgetSyncRetired {
         profiles: Vec<String>,
     },

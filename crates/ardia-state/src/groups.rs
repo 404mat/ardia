@@ -26,6 +26,40 @@ fn group_color<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Grou
     Ok(value.as_str().and_then(GroupColor::from_key))
 }
 
+pub const FOLDER_LOOKS: &str = "folderLooks";
+const MAX_FOLDER_LOOK_TEXT: usize = 1024;
+
+pub(crate) fn bounded_folder_looks(table: &Value) -> Option<Value> {
+    let rows: serde_json::Map<String, Value> = table
+        .as_object()?
+        .iter()
+        .filter(|(folder, _)| !folder.is_empty() && folder.len() <= MAX_FOLDER_LOOK_TEXT)
+        .filter_map(|(folder, row)| Some((folder.clone(), bounded_folder_look(row)?)))
+        .collect();
+    (!rows.is_empty()).then_some(Value::Object(rows))
+}
+
+fn bounded_folder_look(row: &Value) -> Option<Value> {
+    let row = row.as_object()?;
+    let text = |key: &str| match row.get(key) {
+        None | Some(Value::Null) => Some(None),
+        Some(Value::String(s)) if s.len() <= MAX_FOLDER_LOOK_TEXT => Some(Some(s.clone())),
+        _ => None,
+    };
+    let color = match row.get("color") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(key)) => Some(GroupColor::from_key(key)?),
+        _ => return None,
+    };
+    FolderLook::new(text("icon")?, color)?;
+    text("engine")?;
+    let kept: serde_json::Map<String, Value> = ["icon", "color", "engine"]
+        .into_iter()
+        .filter_map(|key| Some((key.to_owned(), row.get(key)?.clone())))
+        .collect();
+    Some(Value::Object(kept))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct FolderLook {
     pub icon: Option<String>,
