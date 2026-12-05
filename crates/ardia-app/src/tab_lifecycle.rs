@@ -376,6 +376,15 @@ pub fn battery_saver_wanted(
     (on, low)
 }
 
+fn battery_saver_reply_counter<E>(on: bool, reply: &Result<Value, E>) -> Option<&'static str> {
+    match reply {
+        Ok(answer) if answer.get("active").and_then(Value::as_bool) == Some(on) => {
+            on.then_some("battery_saver_on")
+        }
+        Ok(_) | Err(_) => Some("battery_saver_switch_failed"),
+    }
+}
+
 pub fn memory_saver_request(settings: &Settings) -> Value {
     json!({
         "state": if settings.memory_saver { "on" } else { "off" },
@@ -1211,17 +1220,17 @@ impl AppCoordinator {
                 &json!({ "mode": if on { "on" } else { "off" } }).to_string(),
             );
             self.spawn(async move {
-                match reply.await {
+                let outcome = reply.await;
+                match &outcome {
                     Ok(answer) => {
                         log::info!("Battery Saver {}: {answer}", if on { "on" } else { "off" });
-                        if on && answer.get("active").and_then(Value::as_bool) == Some(true) {
-                            ardia_telemetry::counts::count("battery_saver_on");
-                        }
                     }
                     Err(problem) => {
-                        ardia_telemetry::counts::count("battery_saver_switch_failed");
                         log::debug!("Battery Saver didn't switch: {problem}");
                     }
+                }
+                if let Some(counter) = battery_saver_reply_counter(on, &outcome) {
+                    ardia_telemetry::counts::count(counter);
                 }
             });
         }
@@ -2116,6 +2125,42 @@ pub(crate) mod tests {
         assert_eq!(
             battery_saver_wanted(BatterySaverWhen::LowBattery, None, true),
             (false, false)
+        );
+    }
+
+    #[test]
+    fn battery_saver_reply_counter_records_mismatched_active_state_as_a_failure() {
+        assert_eq!(
+            battery_saver_reply_counter::<&str>(true, &Ok(json!({ "active": true }))),
+            Some("battery_saver_on")
+        );
+        assert_eq!(
+            battery_saver_reply_counter::<&str>(true, &Ok(json!({ "active": false }))),
+            Some("battery_saver_switch_failed")
+        );
+        assert_eq!(
+            battery_saver_reply_counter::<&str>(true, &Ok(json!({}))),
+            Some("battery_saver_switch_failed")
+        );
+        assert_eq!(
+            battery_saver_reply_counter::<&str>(false, &Ok(json!({ "active": false }))),
+            None
+        );
+        assert_eq!(
+            battery_saver_reply_counter::<&str>(false, &Ok(json!({ "active": true }))),
+            Some("battery_saver_switch_failed")
+        );
+        assert_eq!(
+            battery_saver_reply_counter::<&str>(false, &Ok(json!({}))),
+            Some("battery_saver_switch_failed")
+        );
+        assert_eq!(
+            battery_saver_reply_counter(true, &Err("engine error")),
+            Some("battery_saver_switch_failed")
+        );
+        assert_eq!(
+            battery_saver_reply_counter(false, &Err("engine error")),
+            Some("battery_saver_switch_failed")
         );
     }
 
@@ -3625,6 +3670,61 @@ pub(crate) mod tests {
             world.app.bridge.lock().lifecycle.last_pressure,
             MemoryPressure::Normal
         );
+    }
+
+    #[test]
+    fn battery_saver_switch_counts_inactive_reply_after_enable_as_failed() {
+        let _started = crate::telemetry::test_client::start(true);
+        let consent = ardia_telemetry::consent_now();
+        let world = World::new(0);
+        world.pump();
+        let _ = taken(consent.as_ref());
+
+        let active_reply = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let reply_flag = Arc::clone(&active_reply);
+        world
+            .engine
+            .set_service_handler("ac_battery_saver", move |_, _| {
+                Ok(json!({ "active": reply_flag.load(std::sync::atomic::Ordering::SeqCst) }))
+            });
+
+        let ac = SystemState {
+            on_battery: false,
+            battery_level: Some(1.0),
+            low_power_mode: false,
+            memory_pressure: MemoryPressure::Normal,
+            physical_memory: 16 << 30,
+        };
+        let low_power = SystemState {
+            low_power_mode: true,
+            ..ac
+        };
+        let t0: Millis = 1_000 * UNUSED_SWEEP_MS + 10_000;
+
+        world.app.lifecycle_tick_at(low_power, None, t0);
+        world.pump();
+        let counts = taken(consent.as_ref());
+        assert_eq!(field(&counts, "battery_saver_on"), 0);
+        assert_eq!(field(&counts, "battery_saver_switch_failed"), 1);
+
+        world.app.lifecycle_tick_at(ac, None, t0 + 1_000);
+        world.pump();
+        let counts = taken(consent.as_ref());
+        assert_eq!(field(&counts, "battery_saver_on"), 0);
+        assert_eq!(field(&counts, "battery_saver_switch_failed"), 0);
+
+        active_reply.store(true, std::sync::atomic::Ordering::SeqCst);
+        world.app.lifecycle_tick_at(low_power, None, t0 + 2_000);
+        world.pump();
+        let counts = taken(consent.as_ref());
+        assert_eq!(field(&counts, "battery_saver_on"), 1);
+        assert_eq!(field(&counts, "battery_saver_switch_failed"), 0);
+
+        world.app.lifecycle_tick_at(ac, None, t0 + 3_000);
+        world.pump();
+        let counts = taken(consent.as_ref());
+        assert_eq!(field(&counts, "battery_saver_on"), 0);
+        assert_eq!(field(&counts, "battery_saver_switch_failed"), 1);
     }
 
     #[test]

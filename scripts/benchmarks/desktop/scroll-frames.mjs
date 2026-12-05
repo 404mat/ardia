@@ -3,12 +3,14 @@
 // driven animations, a smooth-scroll library, inner scrollers) keep up with the compositor on a 120 Hz display? Local
 // pages, real event paths, Chrome's own trace, apps run one after another in the same process (rounds alternate order).
 //
-//   node scripts/benchmarks/desktop/scroll-frames.mjs --out <dir> --arm <label>=<app>[,K=V...] [--arm ...] [options]
+//   node scripts/benchmarks/desktop/scroll-frames.mjs --out <dir> --arm <label>=<app>[,K=V][,battery][,--switch...] [--arm ...] [options]
 //
-//     --arm <label>=<app>[,K=V][,battery]
-//                        repeatable: an app and extra environment for it (ARDIA_SWITCHES=…, ...); battery
-//                        launches it as if macOS Low Power Mode were on (ARDIA_TEST=lowPowerMode), so Ardia turns
-//                        Chrome's Battery Saver on as it does in Low Power Mode, and fails unless the engine says it's on
+//     --arm <label>=<app>[,K=V][,battery][,--switch...]
+//                        repeatable: an app, extra environment (ARDIA_SWITCHES=…, ...) and Chromium switches
+//                        (--energy-saver-fps-limit=30, or ARDIA_INSTANCE=chromiumSwitches=… forwarded in argv for GPUI);
+//                        battery launches it as if macOS Low Power Mode were on (ARDIA_TEST=lowPowerMode), so Ardia
+//                        turns Chrome's Battery Saver on as it does in Low Power Mode, and fails unless the engine says
+//                        it's on
 //     --reps <n>         gestures per case (default 3)
 //     --rounds <n>       default 1; odd rounds run the arms in reverse order
 //     --cases <a,b>      case ids or page names (default all; --list prints them)
@@ -55,7 +57,7 @@ import { parseArgs } from "node:util";
 import { devtools, launch, sleep } from "../../lib/instance.mjs";
 import { frameRates, rate, scrollDrawFailure } from "./frame-rates.mjs";
 import { medianOrNull as median } from "./median.mjs";
-import { gpuiSeedSession } from "./gpui-driver.mjs";
+import { armLaunchOptions, parseArm } from "./scroll-frames-arm.mjs";
 import { pdfFrameTargets, pdfRates, pdfRep, servePdf } from "./scroll-frames-pdf.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -160,11 +162,7 @@ if (minDrawRatio !== null && !drawCases.length) {
 }
 const out = resolve(opt.out);
 mkdirSync(out, { recursive: true });
-const arms = opt.arm.map((spec) => {
-  const [label, rest] = spec.split(/=(.*)/s);
-  const [app, ...envs] = rest.split(",");
-  return { label, app: resolve(app), battery: envs.includes("battery"), env: Object.fromEntries(envs.filter((e) => e !== "battery").map((e) => e.split(/=(.*)/s).slice(0, 2))) };
-});
+const arms = opt.arm.map(parseArm);
 
 const toolDir = join(out, ".tools");
 function acperfBin() {
@@ -298,8 +296,7 @@ try {
     for (const arm of round % 2 ? [...arms].reverse() : arms) {
       const data = join(out, `data-${arm.label}`);
       const startUrl = `http://127.0.0.1:${pagePort}/article`;
-      const inst = await launch(arm.app, { data, port, js: "none", ready: false, fresh: true, onboarded: true, session: gpuiSeedSession(startUrl, { warnBeforeQuitting: false }),
-        files: { "telemetry.json": { sharing: false, installId: null, decidedAt: 1, askDoneAt: 1 } }, env: arm.env, ...(arm.battery ? { test: { lowPowerMode: true } } : {}) });
+      const inst = await launch(arm.app, armLaunchOptions(arm, { data, port, startUrl }));
       try {
         let b = null;
         for (const end = Date.now() + 60000; !b && Date.now() < end; await sleep(200)) b = await inst.browser().catch(() => null);
@@ -351,7 +348,7 @@ try {
           }
           const events = await traceStop(b);
           const saver = arm.battery ? batterySaverLines(inst).at(-1) : null;
-          if (saver && !(saver.on && saver.active)) throw new Error(`Battery Saver turned off during ${c.id}: ${JSON.stringify(saver)}`);
+          if (arm.battery && !(saver?.on && saver.active)) throw new Error(`Battery Saver turned off during ${c.id}: ${JSON.stringify(saver)}`);
           for (const rep of done)
             for (const found of c.pdf ? pdfRates(events, rep, refreshMs) : [analyse(events, rep, refreshMs)]) {
               const row = { round, arm: arm.label, case: c.id, ...found };

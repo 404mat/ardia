@@ -1305,4 +1305,25 @@ mod tests {
             CliOutcome::Exit { code: 2, .. }
         ));
     }
+
+    #[test]
+    fn energy_saver_fps_limit_from_argv_overrides_the_default_uncapped_switch() {
+        for argv in [
+            vec!["--energy-saver-fps-limit=30"],
+            vec!["--", "--energy-saver-fps-limit=30"],
+        ] {
+            let launch = config(&argv, &[("ARDIA_DATA_DIR", "/tmp/a")]);
+            assert_eq!(launch.switches, ["--energy-saver-fps-limit=30"]);
+            let args = launch.launch_options().to_args();
+            let default_pos = args
+                .iter()
+                .position(|arg| arg == ardia_engine::launch::ENERGY_SAVER_KEEPS_FULL_FRAME_RATE)
+                .expect("default uncapped switch");
+            let override_pos = args
+                .iter()
+                .position(|arg| arg == "--energy-saver-fps-limit=30")
+                .expect("argv override switch");
+            assert!(default_pos < override_pos, "{args:?}");
+        }
+    }
 }
