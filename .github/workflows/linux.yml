@@ -374,10 +374,10 @@ jobs:
           if [ "$FULL" = true ] && command -v rpmbuild >/dev/null; then
             args+=(--rpm "$out/Ardia-$VERSION-linux-x64.rpm")
           fi
-          python3 scripts/linux/package.py "${args[@]}"
-          if [ "$FULL" = true ] && [ "${{ steps.build.outputs.has_loader }}" = true ]; then
-            timeout -k 1m 25m python3 scripts/linux/linux_formats.py from-tarball --tarball "$out/Ardia-$VERSION-linux-x64.tar.xz" --version "$VERSION" --flatpak "$out/Ardia-$VERSION-linux-x64.flatpak"
+          if [ "$FULL" = true ] && [ "${{ steps.build.outputs.has_loader }}" = true ] && command -v flatpak >/dev/null && command -v flatpak-builder >/dev/null; then
+            args+=(--flatpak "$out/Ardia-$VERSION-linux-x64.flatpak")
           fi
+          timeout -k 1m 25m python3 scripts/linux/package.py "${args[@]}"
       - name: Smoke test GPUI on Linux
         id: smoke
         if: ${{ !cancelled() && steps.ci-package.outcome == 'success' }}
@@ -393,7 +393,7 @@ jobs:
           if [ -f "$RUNNER_TEMP/smoke-gpui/smoke-gpui.md" ]; then
             cat "$RUNNER_TEMP/smoke-gpui/smoke-gpui.md" >> "$GITHUB_STEP_SUMMARY"
           fi
-      - name: Install tests (.deb and .rpm in parallel, then Flatpak)
+      - name: Install tests (.deb, .rpm and Flatpak in parallel)
         id: install-tests
         if: ${{ !cancelled() && (steps.release-build.outcome == 'success' || (steps.ci-package.outcome == 'success' && env.FULL == 'true')) }}
         timeout-minutes: 35
@@ -402,31 +402,31 @@ jobs:
           out="$RUNNER_TEMP/linux"
           logs="$RUNNER_TEMP/install-logs"
           mkdir -p "$logs"
-          deb_pid="" rpm_pid=""
+          deb_pid="" rpm_pid="" flatpak_pid=""
           scripts/linux/deb-install-test.sh "$out/Ardia-$VERSION-linux-x64.deb" >"$logs/deb.log" 2>&1 &
           deb_pid=$!
           if [ -f "$out/Ardia-$VERSION-linux-x64.rpm" ]; then
             timeout -k 1m 15m scripts/linux/rpm-install-test.sh "$out/Ardia-$VERSION-linux-x64.rpm" >"$logs/rpm.log" 2>&1 &
             rpm_pid=$!
           fi
+          if [ -f "$out/Ardia-$VERSION-linux-x64.flatpak" ]; then
+            timeout -k 1m 15m scripts/linux/flatpak-install-test.sh "$out/Ardia-$VERSION-linux-x64.flatpak" >"$logs/flatpak.log" 2>&1 &
+            flatpak_pid=$!
+          elif [ "$RELEASE_MODE" = true ]; then
+            echo "::error::release.sh couldn't build the Flatpak ($(grep -m1 '^flatpak dropped' "$out/provenance.txt" || echo 'see its log')), so the release ships without it"
+            echo "- Linux: the Flatpak didn't build and is left out" >> "$GITHUB_STEP_SUMMARY"
+          fi
           deb_rc=0 rpm_rc=0 flatpak_rc=0
           wait "$deb_pid" || deb_rc=$?
           [ -z "$rpm_pid" ] || wait "$rpm_pid" || rpm_rc=$?
-          for kind in deb rpm; do
+          [ -z "$flatpak_pid" ] || wait "$flatpak_pid" || flatpak_rc=$?
+          for kind in deb rpm flatpak; do
             if [ -f "$logs/$kind.log" ]; then
               echo "::group::$kind install test"
               cat "$logs/$kind.log"
               echo "::endgroup::"
             fi
           done
-          if [ -f "$out/Ardia-$VERSION-linux-x64.flatpak" ]; then
-            echo "::group::flatpak install test"
-            timeout -k 1m 15m scripts/linux/flatpak-install-test.sh "$out/Ardia-$VERSION-linux-x64.flatpak" || flatpak_rc=$?
-            echo "::endgroup::"
-          elif [ "$RELEASE_MODE" = true ]; then
-            echo "::error::release.sh couldn't build the Flatpak ($(grep -m1 '^flatpak dropped' "$out/provenance.txt" || echo 'see its log')), so the release ships without it"
-            echo "- Linux: the Flatpak didn't build and is left out" >> "$GITHUB_STEP_SUMMARY"
-          fi
           failed=0
           if [ "$deb_rc" != 0 ]; then
             if [ "$RELEASE_MODE" = true ]; then
@@ -463,12 +463,13 @@ jobs:
         with:
           key_prefix: ${{ steps.env.outputs.key_prefix }}
           cache_hit: ${{ steps.env.outputs.cache_hit }}
+          matched_key: ${{ steps.env.outputs.matched_key }}
       - if: ${{ success() && steps.apt-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: ~/.cache/ardia-apt
           key: apt-v1-ubuntu-24.04-x86_64-linux-gpui-${{ steps.apt-meta.outputs.week }}-${{ env.FULL }}-${{ env.RELEASE_MODE }}
-      - if: ${{ success() && steps.tools-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call' || github.event.pull_request.head.repo.full_name == github.repository) }}
+      - if: ${{ success() && steps.tools-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call' || (github.event.pull_request.head.repo.full_name == github.repository && steps.tools-cache.outputs.cache-matched-key != format('linux-tools-v1-main-{0}-{1}', (env.FULL == 'true' || env.RELEASE_MODE == 'true') && 'full' || 'fast', hashFiles('scripts/linux/linux_formats.py', 'scripts/linux/build-gpui.sh')))) }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |

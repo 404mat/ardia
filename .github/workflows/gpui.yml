@@ -154,6 +154,7 @@ jobs:
         with:
           key_prefix: ${{ steps.env.outputs.key_prefix }}
           cache_hit: ${{ steps.env.outputs.cache_hit }}
+          matched_key: ${{ steps.env.outputs.matched_key }}
 
   linux:
     name: GPUI Linux (x64)
@@ -175,7 +176,7 @@ jobs:
       - id: env
         uses: ./.github/actions/rust-env
         with:
-          cache_prefix: gpui-linux-v2
+          cache_prefix: gpui-linux-v3
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock', 'packages/plugin-broker/Cargo.lock') }}
           cache_path: |
             ~/.cargo/registry/index
@@ -217,6 +218,7 @@ jobs:
         with:
           key_prefix: ${{ steps.env.outputs.key_prefix }}
           cache_hit: ${{ steps.env.outputs.cache_hit }}
+          matched_key: ${{ steps.env.outputs.matched_key }}
           cache_path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
@@ -286,6 +288,7 @@ jobs:
         with:
           key_prefix: ${{ steps.env.outputs.key_prefix }}
           cache_hit: ${{ steps.env.outputs.cache_hit }}
+          matched_key: ${{ steps.env.outputs.matched_key }}
 
   bundle:
     name: GPUI macOS bundle
@@ -311,6 +314,7 @@ jobs:
         with:
           key_prefix: ${{ steps.env.outputs.key_prefix }}
           cache_hit: ${{ steps.env.outputs.cache_hit }}
+          matched_key: ${{ steps.env.outputs.matched_key }}
 
   windows-lint:
     name: GPUI lint (Windows)
@@ -348,6 +352,7 @@ jobs:
         with:
           key_prefix: ${{ steps.env.outputs.key_prefix }}
           cache_hit: ${{ steps.env.outputs.cache_hit }}
+          matched_key: ${{ steps.env.outputs.matched_key }}
 
   windows:
     name: GPUI Windows (x64)
@@ -360,7 +365,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_PROFILE_TEST_DEBUG: "0"
-      CARGO_PROFILE_TEST_OPT_LEVEL: "1"
+      CARGO_PROFILE_TEST_OPT_LEVEL: "0"
       GPUI_CRATES: ${{ needs.plan.outputs.crates_csv }}
     defaults:
       run:
@@ -374,7 +379,7 @@ jobs:
       - id: env
         uses: ./.github/actions/rust-env
         with:
-          cache_prefix: gpui-windows-v2
+          cache_prefix: gpui-windows-v3
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           use_lld: "true"
       - name: Windows plugin host
@@ -398,6 +403,7 @@ jobs:
         with:
           key_prefix: ${{ steps.env.outputs.key_prefix }}
           cache_hit: ${{ steps.env.outputs.cache_hit }}
+          matched_key: ${{ steps.env.outputs.matched_key }}
 
   coverage:
     name: GPUI crates

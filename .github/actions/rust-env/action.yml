@@ -32,6 +32,8 @@ inputs:
 outputs:
   cache_hit:
     value: ${{ steps.cache.outputs.cache-hit }}
+  matched_key:
+    value: ${{ steps.cache.outputs.cache-matched-key }}
   xcode_build:
     value: ${{ steps.xcode.outputs.build }}
   key_prefix:
@@ -59,7 +61,7 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ inputs.cache_path }}
-        key: ${{ steps.key.outputs.prefix }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-${{ github.sha }}
+        key: ${{ steps.key.outputs.prefix }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('main-{0}', github.sha) }}
         restore-keys: |
           ${{ steps.key.outputs.prefix }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-
           ${{ steps.key.outputs.prefix }}-main-

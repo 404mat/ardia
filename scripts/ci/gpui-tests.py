@@ -127,9 +127,19 @@ def workspace_manifest_names():
     }
 
 
+def cargo_profile_flags():
+    if os.environ.get("CARGO_PROFILE_TEST_OPT_LEVEL") == "0":
+        return [
+            "--config", "profile.test.package.gpui.opt-level=1",
+            "--config", "profile.test.package.ardia-ui.opt-level=1",
+        ]
+    return []
+
+
 def build_all_tests(flags, expected_harnesses=(), *, require_translate_shim=False):
     command = [
         "cargo", "test", "--locked", "--no-run",
+        *cargo_profile_flags(),
         "--message-format=json-render-diagnostics",
         *flags, "--lib", "--bins", "--tests",
     ]
@@ -493,7 +503,7 @@ def standard_nextest_filter(packages, *, root=REPO):
 
 
 def list_nextest(flags, allowed_packages=None, custom_harnesses=(), filter_expr=None):
-    command = ["cargo", "nextest", "list", *flags, "--message-format", "json"]
+    command = ["cargo", "nextest", "list", *cargo_profile_flags(), *flags, "--message-format", "json"]
     if filter_expr:
         command += ["-E", filter_expr]
     data = json.loads(capture(command))
@@ -535,7 +545,7 @@ def run_nextest(flags, identities, scratch, expr=None, *, serial_bundle_script=F
     config = scratch / "nextest.toml"
     config.write_text(nextest_config(junit, serial_bundle_script=serial_bundle_script))
     command = [
-        "cargo", "nextest", "run", *flags,
+        "cargo", "nextest", "run", *cargo_profile_flags(), *flags,
         "--config-file", str(config),
         "--profile", "ci",
         "--no-fail-fast",
@@ -569,7 +579,7 @@ def report(expected=(), ignored=(), passed=(), doctests=0, ignored_doctests=0):
 
 
 def run_doctests(pkg_flags):
-    doc_log = capture(["cargo", "test", "--locked", "--no-fail-fast", *pkg_flags, "--doc"], show=True)
+    doc_log = capture(["cargo", "test", "--locked", "--no-fail-fast", *cargo_profile_flags(), *pkg_flags, "--doc"], show=True)
     doc_results = [tuple(map(int, match)) for match in SUMMARY.findall(doc_log)]
     return sum(row[0] for row in doc_results), sum(row[2] for row in doc_results)
 
@@ -631,13 +641,17 @@ def run_windows(packages, output, *, run_harnesses=False):
         for pkg, name, kinds, exe, manifest_dir in standard
         if pkg in allowed_packages and not ("test" in kinds and (pkg, name) in custom_targets)
     ]
-    race_bins = [item for item in bins if item[0] == "ardia-app" and "lib" in item[2]]
+    race_runs = []
+    ui_runs = []
     rest_runs = []
     for pkg, name, kinds, exe, manifest_dir in bins:
         if pkg == "ardia-app" and "lib" in kinds:
-            rest_runs.append((exe, manifest_dir, ("--skip", "race_lab::")))
+            race_runs.append((exe, manifest_dir, ("race_lab::", "--test-threads=2")))
+            rest_runs.append((exe, manifest_dir, ("--skip", "race_lab::", "--test-threads=2")))
+        elif pkg == "ardia-ui":
+            ui_runs.append((exe, manifest_dir, ("--test-threads=2",)))
         else:
-            rest_runs.append((exe, manifest_dir, ()))
+            rest_runs.append((exe, manifest_dir, ("--test-threads=2",)))
 
     def run_lane(runs):
         logs = []
@@ -645,17 +659,17 @@ def run_windows(packages, output, *, run_harnesses=False):
             logs.append(run_test_binary(exe, manifest_dir, args, capture_output=True))
         return "".join(logs)
 
-    race_runs = [(exe, manifest_dir, ("race_lab::",)) for _, _, _, exe, manifest_dir in race_bins]
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        race_future = pool.submit(run_lane, race_runs) if race_runs else None
-        rest_future = pool.submit(run_lane, rest_runs) if rest_runs else None
-        race_log = race_future.result() if race_future else ""
-        rest_log = rest_future.result() if rest_future else ""
-    if race_log:
-        print(race_log, end="", flush=True)
-    if rest_log:
-        print(rest_log, end="", flush=True)
-    results = [tuple(map(int, match)) for match in SUMMARY.findall(race_log + rest_log)]
+    lanes = [runs for runs in (race_runs, ui_runs, rest_runs) if runs]
+    combined_logs = []
+    if lanes:
+        with ThreadPoolExecutor(max_workers=len(lanes)) as pool:
+            futures = [pool.submit(run_lane, runs) for runs in lanes]
+            for future in futures:
+                log = future.result()
+                if log:
+                    print(log, end="", flush=True)
+                    combined_logs.append(log)
+    results = [tuple(map(int, match)) for match in SUMMARY.findall("".join(combined_logs))]
     passed_count = sum(row[0] for row in results)
     ignored_count = sum(row[2] for row in results)
     if bins and passed_count == 0:

@@ -263,6 +263,19 @@ class DiscoveryTest(unittest.TestCase):
         self.assertIn("binary_id(=ardia-engine::framework_load)", flt)
         self.assertIn("binary_id(=ardia-app::refusal_dialog_attached)", flt)
 
+    def test_cargo_profile_flags_optimize_ui_and_gpui_when_test_opt_is_zero(self):
+        with patch.dict(gpui.os.environ, {"CARGO_PROFILE_TEST_OPT_LEVEL": "0"}, clear=False):
+            flags = gpui.cargo_profile_flags()
+        self.assertEqual(
+            flags,
+            [
+                "--config", "profile.test.package.gpui.opt-level=1",
+                "--config", "profile.test.package.ardia-ui.opt-level=1",
+            ],
+        )
+        with patch.dict(gpui.os.environ, {"CARGO_PROFILE_TEST_OPT_LEVEL": "1"}, clear=False):
+            self.assertEqual(gpui.cargo_profile_flags(), [])
+
     def test_discovers_nested_inline_mod_and_braces_in_strings(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

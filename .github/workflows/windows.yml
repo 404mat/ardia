@@ -218,7 +218,7 @@ jobs:
       - id: env
         uses: ./.github/actions/rust-env
         with:
-          cache_prefix: gpui-win-app-v2-${{ env.SLUG }}
+          cache_prefix: gpui-win-app-v3-${{ env.SLUG }}
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           target: ${{ env.TARGET }}
           use_lld: "true"
@@ -317,6 +317,7 @@ jobs:
         with:
           key_prefix: ${{ steps.env.outputs.key_prefix }}
           cache_hit: ${{ steps.env.outputs.cache_hit }}
+          matched_key: ${{ steps.env.outputs.matched_key }}
       - if: ${{ success() && steps.verify-cache.outputs.cache-hit != 'true' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch' || github.event_name == 'workflow_call') }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
