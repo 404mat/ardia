@@ -240,20 +240,21 @@ enum DepthHit {
 fn depths_by_index(groups: &Groups) -> Vec<usize> {
     const UNSET: usize = usize::MAX;
     let mut known = vec![UNSET; groups.len()];
+    let mut in_path = vec![UNSET; groups.len()];
     let mut path: Vec<usize> = Vec::new();
     for start in 0..groups.len() {
         if known[start] != UNSET {
             continue;
         }
-        path.clear();
         let mut at = start;
         let hit = loop {
             if known[at] != UNSET {
                 break DepthHit::Known(known[at]);
             }
-            if let Some(cycle_start) = path.iter().position(|&i| i == at) {
-                break DepthHit::Cycle(cycle_start);
+            if in_path[at] != UNSET {
+                break DepthHit::Cycle(in_path[at]);
             }
+            in_path[at] = path.len();
             path.push(at);
             match groups[at]
                 .parent_id
@@ -285,6 +286,10 @@ fn depths_by_index(groups: &Groups) -> Vec<usize> {
                 }
             }
         }
+        for &idx in &path {
+            in_path[idx] = UNSET;
+        }
+        path.clear();
     }
     known
 }
@@ -559,8 +564,7 @@ fn build_innermost_index(groups: &Groups) -> HashMap<TabId, GroupId> {
     if groups.is_empty() {
         return HashMap::new();
     }
-    let capacity: usize = groups.values().map(|g| g.tab_ids.len()).sum();
-    let mut out: HashMap<TabId, GroupId> = HashMap::with_capacity(capacity);
+    let mut out: HashMap<TabId, GroupId> = HashMap::new();
     if groups.values().all(|g| g.parent_id.is_none()) {
         for group in groups.values() {
             for tab in &group.tab_ids {
@@ -1083,5 +1087,65 @@ mod tests {
         let mut synced = groups;
         sync_group_order(&mut synced, &WindowId::new("w"), &ids(&["4", "1", "2"]));
         assert_eq!(synced["a"].tab_ids, ids(&["4", "2"]));
+    }
+
+    #[test]
+    fn depths_by_index_handles_deep_child_first_chains_and_cycle_tails() {
+        const CHAIN_LEN: usize = 2000;
+        let mut groups = Groups::new();
+        for i in (0..CHAIN_LEN).rev() {
+            let id = format!("g-{i}");
+            let parent = (i > 0).then(|| format!("g-{}", i - 1));
+            let (gid, g) = group(&id, parent.as_deref(), &[]);
+            groups.insert(gid, g);
+        }
+        let extra = [
+            group("tail-1", Some("tail-0"), &[]),
+            group("tail-0", Some("cyc-0"), &[]),
+            group("cyc-0", Some("cyc-1"), &[]),
+            group("cyc-1", Some("cyc-0"), &[]),
+            group("self", Some("self"), &[]),
+        ];
+        for (gid, g) in extra {
+            groups.insert(gid, g);
+        }
+
+        let by_index = depths_by_index(&groups);
+        for i in 0..CHAIN_LEN {
+            let id = format!("g-{i}");
+            let idx = groups.get_index_of(id.as_str()).unwrap();
+            assert_eq!(by_index[idx], i);
+        }
+        for (id, expected) in [
+            ("tail-1", 3),
+            ("tail-0", 2),
+            ("cyc-0", 1),
+            ("cyc-1", 1),
+            ("self", 0),
+        ] {
+            let idx = groups.get_index_of(id).unwrap();
+            assert_eq!(by_index[idx], expected, "{id}");
+            assert_eq!(by_index[idx], depth(&groups, id), "{id}");
+        }
+    }
+
+    #[test]
+    fn build_innermost_index_sizes_to_distinct_tabs_not_ancestor_memberships() {
+        let tabs: Vec<String> = (0..64).map(|i| format!("t-{i}")).collect();
+        let tab_refs: Vec<&str> = tabs.iter().map(String::as_str).collect();
+        let mut groups = Groups::new();
+        for level in 0..=MAX_GROUP_DEPTH {
+            let id = format!("nested-{level}");
+            let parent = (level > 0).then(|| format!("nested-{}", level - 1));
+            let (gid, g) = group(&id, parent.as_deref(), &tab_refs);
+            groups.insert(gid, g);
+        }
+        let innermost = build_innermost_index(&groups);
+        assert_eq!(innermost.len(), tabs.len());
+        assert_eq!(
+            innermost.get("t-0"),
+            Some(&GroupId::new(format!("nested-{MAX_GROUP_DEPTH}")))
+        );
+        assert!(innermost.capacity() < tabs.len() * 4);
     }
 }
