@@ -112,6 +112,7 @@ impl Render for FallbackPromptRenderer {
             .id("fallback-prompt")
             .role(accesskit::Role::Dialog)
             .aria_label(self.message.clone())
+            .aria_description(self.detail.clone().unwrap_or_default())
             .debug_selector(|| "fallback-prompt".into())
             .cursor_default()
             .track_focus(&self.focus)

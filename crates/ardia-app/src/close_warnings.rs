@@ -461,14 +461,15 @@ pub fn test_answer(warning: &Warning, file: &Path) -> Option<WarningAnswer> {
 
 impl AppCoordinator {
     pub fn ask_warning(&self, warning: &Warning) -> oneshot::Receiver<WarningAnswer> {
-        self.ask_warning_with(warning, false).0
+        self.ask_warning_with(warning, None).0
     }
 
     pub fn ask_warning_with(
         &self,
         warning: &Warning,
-        sheet_only: bool,
+        connection: Option<u64>,
     ) -> (oneshot::Receiver<WarningAnswer>, WarningAsk) {
+        let sheet_only = connection.is_some();
         let ask = WarningAsk::default();
         let (answer, reply) = oneshot::channel();
         let test = std::env::var(crate::control_peer::TEST_ENV).ok();
@@ -543,13 +544,18 @@ impl AppCoordinator {
                 let _ = answer.send(WarningAnswer::default());
                 return (reply, ask);
             }
-            let confirmed = self.ask_confirm_with(
-                warning.window.clone(),
-                warning.title.clone(),
-                warning.message.clone(),
-                warning.confirm.clone(),
-                CANCEL,
-            );
+            use crate::webkit::tabs::{ConfirmRequest, ConfirmationOwner};
+            let confirmed = self.ask_confirmation(ConfirmRequest {
+                id: 0,
+                owner: connection.map(ConfirmationOwner::Control),
+                requires_visible: false,
+                window: warning.window.clone(),
+                title: warning.title.clone(),
+                message: warning.message.clone(),
+                confirm: warning.confirm.clone(),
+                cancel: CANCEL.to_owned(),
+                unshown: false,
+            });
             self.spawn(async move {
                 let _ = answer.send(WarningAnswer {
                     confirmed: confirmed.await.unwrap_or_default(),

@@ -75,9 +75,16 @@ pub struct EngineOffer {
 }
 
 #[derive(Clone, Debug, PartialEq)]
+pub enum ConfirmationOwner {
+    Import(u64),
+    #[cfg(not(target_os = "macos"))]
+    Control(u64),
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub struct ConfirmRequest {
     pub id: u64,
-    pub import_run: Option<u64>,
+    pub owner: Option<ConfirmationOwner>,
     pub requires_visible: bool,
     pub window: Option<WindowId>,
     pub title: String,
@@ -171,6 +178,11 @@ enum ConfirmationAnswer {
     Seen(oneshot::Sender<Option<bool>>),
 }
 
+struct PendingConfirmation {
+    answer: ConfirmationAnswer,
+    ticket: Option<crate::request_ticket::Ticket>,
+}
+
 impl ConfirmationAnswer {
     fn complete(self, choice: Option<bool>) {
         match self {
@@ -202,7 +214,7 @@ pub struct WebKitBook {
     reported_urls: HashMap<TabId, String>,
     mode_generation: u64,
     probing_video: HashSet<TabId>,
-    confirms: HashMap<u64, ConfirmationAnswer>,
+    confirms: HashMap<u64, PendingConfirmation>,
     next_confirm: u64,
     visited: HashMap<TabId, String>,
     applied_zoom: HashMap<TabId, f64>,
@@ -2073,7 +2085,7 @@ impl AppCoordinator {
     ) -> oneshot::Receiver<bool> {
         self.ask_confirmation(ConfirmRequest {
             id: 0,
-            import_run: None,
+            owner: None,
             requires_visible: false,
             window,
             title,
@@ -2110,7 +2122,17 @@ impl AppCoordinator {
             let mut bridge = self.bridge.lock();
             bridge.webkit.next_confirm += 1;
             let id = bridge.webkit.next_confirm;
-            bridge.webkit.confirms.insert(id, answer);
+            bridge.webkit.confirms.insert(
+                id,
+                PendingConfirmation {
+                    answer,
+                    ticket: match request.owner {
+                        #[cfg(not(target_os = "macos"))]
+                        Some(ConfirmationOwner::Control(_)) => crate::request_ticket::current(),
+                        _ => None,
+                    },
+                },
+            );
             id
         };
         self.effect(ShellEffect::Confirm(request));
@@ -2121,8 +2143,33 @@ impl AppCoordinator {
     }
 
     pub(crate) fn complete_confirmation(&self, id: u64, choice: Option<bool>) {
-        if let Some(answer) = self.bridge.lock().webkit.confirms.remove(&id) {
-            answer.complete(choice);
+        if let Some(pending) = self.bridge.lock().webkit.confirms.remove(&id) {
+            pending.answer.complete(choice);
+        }
+    }
+
+    pub(crate) fn confirmation_is_live(&self, request: &ConfirmRequest) -> bool {
+        let Some(owner) = &request.owner else {
+            return true;
+        };
+        let bridge = self.bridge.lock();
+        let Some(pending) = bridge.webkit.confirms.get(&request.id) else {
+            return false;
+        };
+        if pending.ticket.as_ref().is_some_and(|ticket| !ticket.live()) {
+            return false;
+        }
+        match owner {
+            ConfirmationOwner::Import(run) => bridge
+                .import
+                .as_ref()
+                .is_some_and(|progress| progress.run == *run && !progress.finished),
+            #[cfg(not(target_os = "macos"))]
+            ConfirmationOwner::Control(connection) => {
+                drop(bridge);
+                *connection == 0
+                    || (self.program_control_on() && self.control_connection_live(*connection))
+            }
         }
     }
 
