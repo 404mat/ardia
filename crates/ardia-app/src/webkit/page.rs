@@ -796,7 +796,23 @@ mod mac {
 
             #[unsafe(method(ardiaShowNextDialog))]
             fn show_next_dialog_now(&self) {
-                show_next_dialog(self);
+                show_next_dialog_later(self);
+            }
+
+            #[unsafe(method(ardiaAnswerDialog:))]
+            fn answer_dialog_button(&self, sender: &AnyObject) {
+                let response: isize = unsafe { msg_send![sender, tag] };
+                answer_dialog_from(self, sender, response);
+            }
+
+            #[unsafe(method(control:textView:doCommandBySelector:))]
+            fn dialog_field_command_now(
+                &self,
+                control: &AnyObject,
+                _view: &AnyObject,
+                command: Sel,
+            ) -> Bool {
+                Bool::new(dialog_field_command(self, control, command))
             }
 
             #[unsafe(method(ardiaSaveHistory))]
@@ -1798,8 +1814,20 @@ mod mac {
                 hit
             }
 
+            #[unsafe(method(becomeFirstResponder))]
+            fn become_first_responder(&self) -> Bool {
+                let became: Bool = unsafe { msg_send![super(self), becomeFirstResponder] };
+                if became.as_bool() {
+                    dialog_takes_focus_from(self);
+                }
+                became
+            }
+
             #[unsafe(method(keyDown:))]
             fn key_down(&self, event: &NSEvent) {
+                if dialog_takes_key(self, event) {
+                    return;
+                }
                 let key = self as *const Self as usize;
                 let plain = event_is_plain_escape(event);
                 PLAIN_ESCAPE_PENDING.with(|pending| {
@@ -1817,6 +1845,9 @@ mod mac {
 
             #[unsafe(method(performKeyEquivalent:))]
             fn perform_key_equivalent(&self, event: &NSEvent) -> Bool {
+                if dialog_holds_keys(self) {
+                    return Bool::NO;
+                }
                 if !event_is_plain_escape(event) {
                     let key = self as *const Self as usize;
                     PLAIN_ESCAPE_PENDING.with(|pending| {
@@ -1833,6 +1864,36 @@ mod mac {
                     pending.borrow_mut().remove(&key);
                 });
                 unsafe { msg_send![super(self), resignFirstResponder] }
+            }
+
+            #[unsafe(method_id(accessibilityAttributeValue:))]
+            fn accessibility_attribute_value(
+                &self,
+                attribute: &NSString,
+            ) -> Option<Retained<AnyObject>> {
+                let base: Option<Retained<AnyObject>> =
+                    unsafe { msg_send![super(self), accessibilityAttributeValue: attribute] };
+                if attribute.to_string() == "AXChildren" {
+                    dialog_accessibility_children(self, base)
+                } else {
+                    base
+                }
+            }
+
+            #[unsafe(method_id(accessibilityFocusedUIElement))]
+            fn accessibility_focused_element(&self) -> Option<Retained<AnyObject>> {
+                match dialog_accessibility_focus(self) {
+                    Some(focused) => Some(focused),
+                    None => unsafe { msg_send![super(self), accessibilityFocusedUIElement] },
+                }
+            }
+
+            #[unsafe(method_id(accessibilityHitTest:))]
+            fn accessibility_hit_test(&self, point: NSPoint) -> Option<Retained<AnyObject>> {
+                match dialog_accessibility_hit(self, point) {
+                    Some(hit) => Some(hit),
+                    None => unsafe { msg_send![super(self), accessibilityHitTest: point] },
+                }
             }
 
             #[unsafe(method(cancelOperation:))]
@@ -2688,6 +2749,7 @@ mod mac {
 
     pub fn hold_retiring(tab: &TabId) -> Option<NativeViewHandle> {
         let page = PAGES.with(|pages| pages.borrow_mut().remove(tab))?;
+        retire_dialogs(&page.delegate);
         forget_external_asks_for_delegate(&page.delegate);
         *page.delegate.ivars().sink.borrow_mut() = None;
         let handle = handle_of(&page.web);
@@ -2726,19 +2788,35 @@ mod mac {
     }
 
     pub fn load(tab: &TabId, url: &str) {
-        with_page(tab, |page| start_loading(&page.web, url));
+        with_page(tab, |page| {
+            if !url.is_empty() && NSURL::URLWithString(&NSString::from_str(url)).is_some() {
+                cancel_dialogs(&page.delegate);
+            }
+            start_loading(&page.web, url);
+        });
     }
 
     pub fn go_back(tab: &TabId) {
-        with_page(tab, |page| unsafe { page.web.goBack() });
+        with_page(tab, |page| unsafe {
+            if page.web.canGoBack() {
+                cancel_dialogs(&page.delegate);
+            }
+            page.web.goBack();
+        });
     }
 
     pub fn go_forward(tab: &TabId) {
-        with_page(tab, |page| unsafe { page.web.goForward() });
+        with_page(tab, |page| unsafe {
+            if page.web.canGoForward() {
+                cancel_dialogs(&page.delegate);
+            }
+            page.web.goForward();
+        });
     }
 
     pub fn reload(tab: &TabId, ignore_cache: bool) {
         with_page(tab, |page| unsafe {
+            cancel_dialogs(&page.delegate);
             if reload_error(&page.delegate, &page.web) {
                 return;
             }
@@ -3022,6 +3100,9 @@ mod mac {
 
     pub fn focus(tab: &TabId) -> Option<bool> {
         with_page(tab, |page| unsafe {
+            if focus_dialog(&page.delegate) {
+                return Some(true);
+            }
             let window: Option<Retained<AnyObject>> = msg_send![&*page.web, window];
             window.map(|window| -> bool { msg_send![&*window, makeFirstResponder: &*page.web] })
         })
