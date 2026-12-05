@@ -20,6 +20,7 @@ __define("packages/sync/src/companion/index.ts", function (exports, __require) {
   __exportAll(exports, __require("packages/sync/src/scopeState.ts"));
   __exportAll(exports, __require("packages/sync/src/companion/state.ts"));
   __exportAll(exports, __require("packages/sync/src/companion/cycle.ts"));
+  __export(exports, "companionSaveLogin", () => __require("packages/sync/src/companion/saves.ts")["companionSaveLogin"]);
   __export(exports, "buildView", () => __require("packages/sync/src/companion/view.ts")["buildView"]);
   __export(exports, "escapedBytes", () => __require("packages/sync/src/companion/logins.ts")["escapedBytes"]);
   __export(exports, "fillableOrigin", () => __require("packages/sync/src/companion/logins.ts")["fillableOrigin"]);
@@ -32,6 +33,7 @@ __define("packages/sync/src/companion/index.ts", function (exports, __require) {
   __export(exports, "MOST_LOGIN_BYTES", () => __require("packages/sync/src/companion/logins.ts")["MOST_LOGIN_BYTES"]);
   __export(exports, "MOST_LOGINS", () => __require("packages/sync/src/companion/logins.ts")["MOST_LOGINS"]);
   __export(exports, "ROW_OVERHEAD", () => __require("packages/sync/src/companion/logins.ts")["ROW_OVERHEAD"]);
+
 
 
 
@@ -1454,7 +1456,7 @@ const { canonical } = __require("packages/sync/src/canon.ts");
 const { restoreJournal } = __require("packages/sync/src/scope.ts");
 const { dropBase, putBase, putRecord } = __require("packages/sync/src/scopeKeys.ts");
 const { emptyScope } = __require("packages/sync/src/scopeState.ts");
-                                                                  
+                                                                                
 
                     
                         
@@ -1473,6 +1475,7 @@ const { emptyScope } = __require("packages/sync/src/scopeState.ts");
                                      
                        
               
+                          
                           
                                                  
                                
@@ -1510,6 +1513,7 @@ function companionLoad(input                                                    
   state.sends ??= [];
   state.acks ??= [];
   state.bookmarks ??= [];
+  state.logins ??= [];
   state.floors ??= {};
   state.pulled ??= {};
   state.scopes ??= {};
@@ -1617,7 +1621,7 @@ function fingerprint(c                )         {
       const s = c.scopes[name] ;
       return [name, s.seq, s.journal?.length ?? 0, s.outbox.length, Object.keys(s.files).length, s.pending, Object.keys(s.damaged).length, s.unapplied.length, s.joined, JSON.stringify(s.vv), JSON.stringify(s.extra), JSON.stringify(s.seen), JSON.stringify(s.skippedOversized)].join("|");
     });
-  return JSON.stringify([c.folder, c.clock, scopes, c.sends, c.acks, c.bookmarks, c.floors, c.pulled, c.visited, c.due, c.removals, c.ghosts, c.sent]);
+  return JSON.stringify([c.folder, c.clock, scopes, c.sends, c.acks, c.bookmarks, c.logins, c.floors, c.pulled, c.visited, c.due, c.removals, c.ghosts, c.sent]);
 }
 
 function save(force = false)          {
@@ -1656,6 +1660,7 @@ const { syncScope, visible } = __require("packages/sync/src/scope.ts");
 const { emptyScope } = __require("packages/sync/src/scopeState.ts");
 const { bookmarksAdapter, deviceAdapter, deviceTabsAdapter, historyAdapter, historyExpired, HISTORY_WINDOW_MS, isWebUrl, sendsAdapter, SEND_LIFETIME_MS, DAY_MS } = __require("packages/sync/src/companion/adapters.ts");
 const { fromLegacyUrl } = __require("packages/sync/src/companion/legacy.ts");
+const { pruneQueuedLogins, queuedLogins } = __require("packages/sync/src/companion/saves.ts");
 const { buildView, dataOwner, defaultProfileId, liveProfiles } = __require("packages/sync/src/companion/view.ts");
 const { host, loaded, save, viewIsNew } = __require("packages/sync/src/companion/state.ts");
 
@@ -1795,8 +1800,9 @@ async function runCompanionCycle(input            )                       {
   c.ghosts = (c.ghosts ?? []).filter((g) => now() - g.since < GHOST_MS);
   const ghosts = c.ghosts.map((g) => g.id);
   const app = await run(APP, [deviceAdapter(device, input.name, retiring, ghosts)], false);
+  pruneQueuedLogins(c, app, now());
   if (retiring) {
-    for (const scope of Object.keys(c.scopes).filter((s) => s.startsWith("p:"))) await run(scope, [deviceTabsAdapter(device, input.name, [], true, ghosts)], true);
+    for (const scope of Object.keys(c.scopes).filter((s) => s.startsWith("p:"))) await run(scope, [deviceTabsAdapter(device, input.name, [], true, ghosts), queuedLogins(c, scope)], true);
   } else {
     const profiles = liveProfiles(app);
     const ids = new Set(profiles.keys());
@@ -1873,6 +1879,7 @@ async function runCompanionCycle(input            )                       {
                   c.bookmarks = dropFrom(c.bookmarks, s, keys);
                 },
               }),
+              queuedLogins(c, scope),
             ]
           : []),
       ];
@@ -2030,6 +2037,7 @@ __define("packages/sync/src/companion/adapters.ts", function (exports, __require
   __export(exports, "deviceTabsAdapter", () => deviceTabsAdapter);
   __export(exports, "historyAdapter", () => historyAdapter);
   __export(exports, "sendsAdapter", () => sendsAdapter);
+  __export(exports, "loginsAdapter", () => loginsAdapter);
   __export(exports, "bookmarksAdapter", () => bookmarksAdapter);
 const { assignPositions } = __require("packages/sync/src/order.ts");
 const { hlcWall } = __require("packages/sync/src/hlc.ts");
@@ -2056,6 +2064,8 @@ const SAME_VISIT_MS = 1;
                         
                                                                                                    
                                                  
+                                                             
+                                                                                                                               
 
 const isWebUrl = (url        ) => /^https?:\/\//i.test(url);
 
@@ -2237,6 +2247,40 @@ function sendsAdapter(ctx             )          {
   };
 }
 
+                     
+                
+                              
+                                                   
+  
+
+const sameLogin = (record         , value            ) => {
+  const r = record                                          ;
+  return !!r && typeof r === "object" && r.o === value.o && r.u === value.u && r.s === value.s;
+};
+
+function loginsAdapter(ctx              )          {
+  return {
+    prefix: "pws:",
+    publishAfterPull: true,
+    extract: (_base, _queued, _now, _known, remote, stamp) => {
+      const values = new Map                 ();
+      const settled = new Set        ();
+      for (const l of ctx.saves()) {
+        if (l.scope !== ctx.scope) continue;
+        if (sameLogin(remote(l.key), l.value) || (stamp(l.key) ?? null) !== l.seen) settled.add(l.key);
+        else values.set(l.key, l.value);
+      }
+      if (settled.size) ctx.drop(ctx.scope, settled);
+      return {
+        values,
+        ignore: (k) => !values.has(k),
+        published: (keys) => ctx.drop(ctx.scope, new Set(keys)),
+      };
+    },
+    apply: () => true,
+  };
+}
+
                         
                 
                     
@@ -2340,6 +2384,169 @@ function fromLegacy   (value   )    {
     return out     ;
   }
   return value;
+}
+
+});
+__define("packages/sync/src/companion/saves.ts", function (exports, __require) {
+  __export(exports, "queuedLogins", () => queuedLogins);
+  __export(exports, "pruneQueuedLogins", () => pruneQueuedLogins);
+  __export(exports, "companionSaveLogin", () => companionSaveLogin);
+                                                   
+const { loginsAdapter } = __require("packages/sync/src/companion/adapters.ts");
+const { escapedBytes, fillableOrigin, isSeal, LOGIN_SAVE_LIFETIME_MS, LONGEST_USERNAME, MOST_PENDING_LOGINS } = __require("packages/sync/src/companion/logins.ts");
+const { loaded, save } = __require("packages/sync/src/companion/state.ts");
+const { dataOwner, liveProfiles } = __require("packages/sync/src/companion/view.ts");
+
+const ownerScope = (syncId        ) => `p:${syncId}`;
+const refused = { saved: false, refused: true }         ;
+
+const queuedLogins = (c                , scope        ) =>
+  loginsAdapter({
+    scope,
+    saves: () => c.logins ?? [],
+    drop: (s, keys) => {
+      c.logins = (c.logins ?? []).filter((l) => l.scope !== s || !keys.has(l.key));
+    },
+  });
+
+function pruneQueuedLogins(c                , app            , now        ) {
+  const profiles = liveProfiles(app);
+  c.logins = (c.logins ?? []).filter(
+    (l) => now - l.at < LOGIN_SAVE_LIFETIME_MS && typeof l.profile === "string" && profiles.has(l.profile) && ownerScope(dataOwner(app, l.profile)) === l.scope,
+  );
+}
+
+function companionSaveLogin(input                                                                                                   ) {
+  const c = loaded();
+  const app = c.scopes.app;
+  if (!liveProfiles(app).has(input.profile)) return refused;
+  const { owner, origin, username, sealed } = input;
+  if (typeof owner !== "string" || typeof origin !== "string" || typeof username !== "string" || typeof sealed !== "string") return refused;
+  if (!fillableOrigin(origin) || escapedBytes(username) > LONGEST_USERNAME || !isSeal(sealed)) return refused;
+  const scope = ownerScope(dataOwner(app, input.profile));
+  if (scope !== ownerScope(owner)) return refused;
+  const key = `pws:${origin}\n${username}`;
+  const others = (c.logins ?? []).filter((l) => l.scope !== scope || l.key !== key);
+  if (others.length >= MOST_PENDING_LOGINS) return refused;
+  const previous = c.logins;
+  const at = typeof input.at === "number" && Number.isFinite(input.at) ? input.at : Date.now();
+  const seen = c.scopes[scope]?.records[key]?.h ?? null;
+  c.logins = [...others, { profile: input.profile, scope, key, value: { o: origin, u: username, s: sealed }, seen, at }];
+  let saved = false;
+  try {
+    saved = save(true);
+  } finally {
+    if (!saved) c.logins = previous;
+  }
+  return { saved };
+}
+
+});
+__define("packages/sync/src/companion/logins.ts", function (exports, __require) {
+  __export(exports, "LONGEST_SEALED", () => LONGEST_SEALED);
+  __export(exports, "LONGEST_USERNAME", () => LONGEST_USERNAME);
+  __export(exports, "LONGEST_PROFILE_ESCAPED_BYTES", () => LONGEST_PROFILE_ESCAPED_BYTES);
+  __export(exports, "LONGEST_OWNER_ESCAPED_BYTES", () => LONGEST_OWNER_ESCAPED_BYTES);
+  __export(exports, "MOST_LOGINS", () => MOST_LOGINS);
+  __export(exports, "MOST_LOGIN_BYTES", () => MOST_LOGIN_BYTES);
+  __export(exports, "ROW_OVERHEAD", () => ROW_OVERHEAD);
+  __export(exports, "INDEX_HEADER_BYTES", () => INDEX_HEADER_BYTES);
+  __export(exports, "MOST_INDEX_BYTES", () => MOST_INDEX_BYTES);
+  __export(exports, "escapedBytes", () => escapedBytes);
+  __export(exports, "isSeal", () => isSeal);
+  __export(exports, "fillableOrigin", () => fillableOrigin);
+  __export(exports, "MOST_PENDING_LOGINS", () => MOST_PENDING_LOGINS);
+  __export(exports, "LOGIN_SAVE_LIFETIME_MS", () => LOGIN_SAVE_LIFETIME_MS);
+  __export(exports, "viewLogins", () => viewLogins);
+const { visible } = __require("packages/sync/src/scope.ts");
+                                                   
+
+                                                                             
+                                                                    
+                                                                          
+
+const LONGEST_SEALED = 8192;
+const LONGEST_USERNAME = 512;
+const LONGEST_PROFILE_ESCAPED_BYTES = 384;
+const LONGEST_OWNER_ESCAPED_BYTES = 128;
+const MOST_LOGINS = 5000;
+const MOST_LOGIN_BYTES = 4 * 1024 * 1024;
+const ROW_OVERHEAD = 640;
+const INDEX_HEADER_BYTES = 1024;
+const MOST_INDEX_BYTES = MOST_LOGIN_BYTES + MOST_LOGINS * ROW_OVERHEAD + INDEX_HEADER_BYTES;
+
+const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
+
+function escapedBytes(text        )         {
+  let bytes = 0;
+  for (let i = 0; i < text.length; i++) {
+    const unit = text.charCodeAt(i);
+    if (unit === 0x22 || unit === 0x5c || unit === 0x2f) bytes += 2;
+    else if (unit < 0x20 || unit === 0x2028 || unit === 0x2029) bytes += 6;
+    else if (unit < 0x80) bytes += 1;
+    else if (unit < 0x800) bytes += 2;
+    else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
+      bytes += 4;
+      i += 1;
+    } else if (unit >= 0xd800 && unit <= 0xdfff) bytes += 6;
+    else bytes += 3;
+  }
+  return bytes;
+}
+
+const isSeal = (s        ) => s.length >= 4 && s.length <= LONGEST_SEALED && s.length % 4 === 0 && BASE64.test(s);
+
+const HOST_LABEL = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/;
+const DOTTED_QUAD = /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/;
+const HTTPS_ORIGIN = /^https:\/\/([^/:@\s]{1,253})(?::([1-9]\d{0,4}))?$/;
+
+function fillableOrigin(origin        )          {
+  const match = HTTPS_ORIGIN.exec(origin);
+  if (!match) return false;
+  const [, host, port] = match                                                   ;
+  if (port !== undefined && (Number(port) > 65535 || port === "443")) return false;
+  const labels = (host.endsWith(".") ? host.slice(0, -1) : host).split(".");
+  if (!labels.every((label) => HOST_LABEL.test(label))) return false;
+  if (/^\d+$/.test(labels[labels.length - 1] ) || /^0x[0-9a-f]*$/.test(labels[labels.length - 1] )) return DOTTED_QUAD.test(host) && labels.every((label) => Number(label) <= 255);
+  return true;
+}
+
+const byKey = (a           , z           ) => (a.origin < z.origin ? -1 : a.origin > z.origin ? 1 : a.username < z.username ? -1 : a.username > z.username ? 1 : 0);
+
+function ownerLogins(scope                        )              {
+  const sealed              = [];
+  for (const [k, v] of scope ? visible(scope, "pws:") : []) {
+    const { o, u, s } = (v && typeof v === "object" ? v : {})                                             ;
+    if (typeof o !== "string" || typeof u !== "string" || typeof s !== "string" || !isSeal(s)) continue;
+    if (k !== `pws:${o}\n${u}` || !fillableOrigin(o) || escapedBytes(u) > LONGEST_USERNAME) continue;
+    sealed.push({ origin: o, username: u, sealed: s });
+  }
+  return sealed.sort(byKey);
+}
+
+const MOST_PENDING_LOGINS = 64;
+const LOGIN_SAVE_LIFETIME_MS = 10 * 60_000;
+
+function viewLogins(owners          , scopes                            )             {
+  let count = 0;
+  let bytes = 0;
+  let truncated = false;
+  const listed = [...new Set(owners)].sort().map((owner) => {
+    const logins              = [];
+    if (escapedBytes(owner) > LONGEST_OWNER_ESCAPED_BYTES) return { owner, logins };
+    for (const login of ownerLogins(scopes[`p:${owner}`])) {
+      const charge = escapedBytes(login.origin) + escapedBytes(login.username) + escapedBytes(login.sealed);
+      if (count >= MOST_LOGINS || bytes + charge > MOST_LOGIN_BYTES) {
+        truncated = true;
+        continue;
+      }
+      count += 1;
+      bytes += charge;
+      logins.push(login);
+    }
+    return { owner, logins };
+  });
+  return { owners: listed, truncated };
 }
 
 });
@@ -2761,108 +2968,6 @@ function folderChildren(parentOf                     , keys          , fallback 
     else children.set(parentOf.get(key) , [key]);
   }
   return children;
-}
-
-});
-__define("packages/sync/src/companion/logins.ts", function (exports, __require) {
-  __export(exports, "LONGEST_SEALED", () => LONGEST_SEALED);
-  __export(exports, "LONGEST_USERNAME", () => LONGEST_USERNAME);
-  __export(exports, "LONGEST_PROFILE_ESCAPED_BYTES", () => LONGEST_PROFILE_ESCAPED_BYTES);
-  __export(exports, "LONGEST_OWNER_ESCAPED_BYTES", () => LONGEST_OWNER_ESCAPED_BYTES);
-  __export(exports, "MOST_LOGINS", () => MOST_LOGINS);
-  __export(exports, "MOST_LOGIN_BYTES", () => MOST_LOGIN_BYTES);
-  __export(exports, "ROW_OVERHEAD", () => ROW_OVERHEAD);
-  __export(exports, "INDEX_HEADER_BYTES", () => INDEX_HEADER_BYTES);
-  __export(exports, "MOST_INDEX_BYTES", () => MOST_INDEX_BYTES);
-  __export(exports, "escapedBytes", () => escapedBytes);
-  __export(exports, "fillableOrigin", () => fillableOrigin);
-  __export(exports, "viewLogins", () => viewLogins);
-const { visible } = __require("packages/sync/src/scope.ts");
-                                                   
-
-                                                                             
-                                                                    
-                                                                          
-
-const LONGEST_SEALED = 8192;
-const LONGEST_USERNAME = 512;
-const LONGEST_PROFILE_ESCAPED_BYTES = 384;
-const LONGEST_OWNER_ESCAPED_BYTES = 128;
-const MOST_LOGINS = 5000;
-const MOST_LOGIN_BYTES = 4 * 1024 * 1024;
-const ROW_OVERHEAD = 640;
-const INDEX_HEADER_BYTES = 1024;
-const MOST_INDEX_BYTES = MOST_LOGIN_BYTES + MOST_LOGINS * ROW_OVERHEAD + INDEX_HEADER_BYTES;
-
-const BASE64 = /^[A-Za-z0-9+/]+={0,2}$/;
-
-function escapedBytes(text        )         {
-  let bytes = 0;
-  for (let i = 0; i < text.length; i++) {
-    const unit = text.charCodeAt(i);
-    if (unit === 0x22 || unit === 0x5c || unit === 0x2f) bytes += 2;
-    else if (unit < 0x20 || unit === 0x2028 || unit === 0x2029) bytes += 6;
-    else if (unit < 0x80) bytes += 1;
-    else if (unit < 0x800) bytes += 2;
-    else if (unit >= 0xd800 && unit <= 0xdbff && i + 1 < text.length && (text.charCodeAt(i + 1) & 0xfc00) === 0xdc00) {
-      bytes += 4;
-      i += 1;
-    } else if (unit >= 0xd800 && unit <= 0xdfff) bytes += 6;
-    else bytes += 3;
-  }
-  return bytes;
-}
-
-const isSeal = (s        ) => s.length >= 4 && s.length <= LONGEST_SEALED && s.length % 4 === 0 && BASE64.test(s);
-
-const HOST_LABEL = /^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$/;
-const DOTTED_QUAD = /^(?:0|[1-9]\d{0,2})(?:\.(?:0|[1-9]\d{0,2})){3}$/;
-const HTTPS_ORIGIN = /^https:\/\/([^/:@\s]{1,253})(?::([1-9]\d{0,4}))?$/;
-
-function fillableOrigin(origin        )          {
-  const match = HTTPS_ORIGIN.exec(origin);
-  if (!match) return false;
-  const [, host, port] = match                                                   ;
-  if (port !== undefined && (Number(port) > 65535 || port === "443")) return false;
-  const labels = (host.endsWith(".") ? host.slice(0, -1) : host).split(".");
-  if (!labels.every((label) => HOST_LABEL.test(label))) return false;
-  if (/^\d+$/.test(labels[labels.length - 1] ) || /^0x[0-9a-f]*$/.test(labels[labels.length - 1] )) return DOTTED_QUAD.test(host) && labels.every((label) => Number(label) <= 255);
-  return true;
-}
-
-const byKey = (a           , z           ) => (a.origin < z.origin ? -1 : a.origin > z.origin ? 1 : a.username < z.username ? -1 : a.username > z.username ? 1 : 0);
-
-function ownerLogins(scope                        )              {
-  const sealed              = [];
-  for (const [k, v] of scope ? visible(scope, "pws:") : []) {
-    const { o, u, s } = (v && typeof v === "object" ? v : {})                                             ;
-    if (typeof o !== "string" || typeof u !== "string" || typeof s !== "string" || !isSeal(s)) continue;
-    if (k !== `pws:${o}\n${u}` || !fillableOrigin(o) || escapedBytes(u) > LONGEST_USERNAME) continue;
-    sealed.push({ origin: o, username: u, sealed: s });
-  }
-  return sealed.sort(byKey);
-}
-
-function viewLogins(owners          , scopes                            )             {
-  let count = 0;
-  let bytes = 0;
-  let truncated = false;
-  const listed = [...new Set(owners)].sort().map((owner) => {
-    const logins              = [];
-    if (escapedBytes(owner) > LONGEST_OWNER_ESCAPED_BYTES) return { owner, logins };
-    for (const login of ownerLogins(scopes[`p:${owner}`])) {
-      const charge = escapedBytes(login.origin) + escapedBytes(login.username) + escapedBytes(login.sealed);
-      if (count >= MOST_LOGINS || bytes + charge > MOST_LOGIN_BYTES) {
-        truncated = true;
-        continue;
-      }
-      count += 1;
-      bytes += charge;
-      logins.push(login);
-    }
-    return { owner, logins };
-  });
-  return { owners: listed, truncated };
 }
 
 });
