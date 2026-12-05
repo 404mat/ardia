@@ -60,6 +60,7 @@ const FENCE_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
 const QUOTE_MARKS = /^(?: {0,3}>[ \t]?)+/;
 const LIST_MARKER = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/;
 const BLOCK_START = /^(?:#{1,6}(?:[ \t]|$)|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$)/;
+const ASCII_PUNCT = /^[!"#$%&'()*+,\-./:;<=>?@[\\\]^_`{|}~]$/;
 const TRAILING_PUNCT = new Set([".", ",", ";", ":", "!", "?", "*", "_", "~"]);
 const LINK = /https?:\/\/(?:[^\s<>"'()[\]{}|\\^`]|\([^\s<>"'()[\]{}|\\^`]*\))+/gi;
 const VIDEO_ELEMENT = /<video\b[^<>]*(?:>(?:[^<]|<(?!\/video[\s>]))*(?:<\/video[^<>]*>?)?)?/gi;
@@ -365,9 +366,17 @@ function visibleInline(text) {
   return pieces.join("");
 }
 
-function consumeLinkRefDef(lines, start, base) {
+function isBlockInterrupt(rest) {
+  if (!rest) return true;
+  if (rest.startsWith("<!--") || BLOCK_START.test(rest) || LIST_MARKER.test(rest)) return true;
+  const fence = FENCE_OPEN.exec(rest);
+  return Boolean(fence && !(fence[1][0] === "`" && fence[2].includes("`")));
+}
+
+function consumeLinkRefDef(lines, start, base, firstRest = null) {
   const at = (index) => {
     if (index >= lines.length) return null;
+    if (index === start && firstRest !== null) return { width: base, rest: firstRest };
     const { width, rest } = indentOf(lines[index]);
     return { width, rest };
   };
@@ -375,13 +384,16 @@ function consumeLinkRefDef(lines, start, base) {
   let cur = at(line);
   if (!cur || cur.width - base >= 4 || !cur.rest.startsWith("[")) return -1;
   let pos = 1;
+  let labelLen = 0;
   let hasNonSpace = false;
   let closed = false;
   for (;;) {
     while (pos < cur.rest.length) {
       const ch = cur.rest[pos];
-      if (ch === "\\" && pos + 1 < cur.rest.length) {
+      if (ch === "\\" && pos + 1 < cur.rest.length && ASCII_PUNCT.test(cur.rest[pos + 1])) {
         hasNonSpace = true;
+        labelLen += 2;
+        if (labelLen > 999) return -1;
         pos += 2;
         continue;
       }
@@ -392,12 +404,16 @@ function consumeLinkRefDef(lines, start, base) {
         break;
       }
       if (ch !== " " && ch !== "\t") hasNonSpace = true;
+      labelLen += 1;
+      if (labelLen > 999) return -1;
       pos += 1;
     }
     if (closed) break;
     line += 1;
     cur = at(line);
-    if (!cur || !cur.rest) return -1;
+    if (!cur || !cur.rest || (cur.width - base < 4 && isBlockInterrupt(cur.rest))) return -1;
+    labelLen += 1;
+    if (labelLen > 999) return -1;
     pos = 0;
   }
   if (!hasNonSpace || cur.rest[pos] !== ":") return -1;
@@ -409,7 +425,7 @@ function consumeLinkRefDef(lines, start, base) {
   if (pos === cur.rest.length) {
     line += 1;
     cur = at(line);
-    if (!cur || !cur.rest) return -1;
+    if (!cur || !cur.rest || (cur.width - base < 4 && isBlockInterrupt(cur.rest))) return -1;
     pos = 0;
   }
   if (cur.rest[pos] === "<") {
@@ -417,7 +433,7 @@ function consumeLinkRefDef(lines, start, base) {
     let ended = false;
     while (pos < cur.rest.length) {
       const ch = cur.rest[pos];
-      if (ch === "\\" && pos + 1 < cur.rest.length) {
+      if (ch === "\\" && pos + 1 < cur.rest.length && ASCII_PUNCT.test(cur.rest[pos + 1])) {
         pos += 2;
         continue;
       }
@@ -436,7 +452,7 @@ function consumeLinkRefDef(lines, start, base) {
     while (pos < cur.rest.length) {
       const ch = cur.rest[pos];
       if (ch === " " || ch === "\t" || ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f) break;
-      if (ch === "\\" && pos + 1 < cur.rest.length) {
+      if (ch === "\\" && pos + 1 < cur.rest.length && ASCII_PUNCT.test(cur.rest[pos + 1])) {
         pos += 2;
         continue;
       }
@@ -461,7 +477,7 @@ function consumeLinkRefDef(lines, start, base) {
   if (destEndsLine) {
     titleLine = line + 1;
     titleCur = at(titleLine);
-    if (titleCur && titleCur.rest) {
+    if (titleCur && titleCur.rest && !(titleCur.width - base < 4 && isBlockInterrupt(titleCur.rest))) {
       titlePos = 0;
       canTitle = true;
     } else return destLine + 1;
@@ -474,7 +490,7 @@ function consumeLinkRefDef(lines, start, base) {
     for (;;) {
       while (titlePos < titleCur.rest.length) {
         const ch = titleCur.rest[titlePos];
-        if (ch === "\\" && titlePos + 1 < titleCur.rest.length) {
+        if (ch === "\\" && titlePos + 1 < titleCur.rest.length && ASCII_PUNCT.test(titleCur.rest[titlePos + 1])) {
           titlePos += 2;
           continue;
         }
@@ -489,7 +505,7 @@ function consumeLinkRefDef(lines, start, base) {
       if (titleClosed || (open === "(" && titlePos < titleCur.rest.length && titleCur.rest[titlePos] === "(")) break;
       titleLine += 1;
       titleCur = at(titleLine);
-      if (!titleCur || !titleCur.rest) break;
+      if (!titleCur || !titleCur.rest || (titleCur.width - base < 4 && isBlockInterrupt(titleCur.rest))) break;
       titlePos = 0;
     }
     if (titleClosed) {
@@ -579,6 +595,12 @@ function visibleText(body) {
       const gap = after.rest && after.width <= 4 ? after.width : 1;
       listIndent = width + marker[0].length + gap;
       if (openFence(after.rest, listIndent)) continue;
+      const afterRef = consumeLinkRefDef(lines, index, listIndent, after.rest);
+      if (afterRef > index) {
+        flow = "none";
+        index = afterRef - 1;
+        continue;
+      }
       paragraph.push(after.rest);
       flow = after.rest ? "paragraph" : "none";
       continue;

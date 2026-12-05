@@ -1247,6 +1247,11 @@ test("unused link reference definitions, short file totals and long punctuation 
   assert.equal(gate.visualProof(`Closes #12\n\n[ref]: https://example.com\n  "Demo ${ATTACHMENT}"`), "none");
   assert.equal(gate.visualProof(`Closes #12\n\n[ref]: https://example.com\n  "Demo \\"quoted\\" ${ATTACHMENT}"`), "none");
   assert.equal(gate.visualProof(`Closes #12\n\n[ref]: https://example.com\n  "Line 1\n  ${ATTACHMENT}"`), "none");
+  assert.equal(gate.visualProof(`Closes #12\n\n[ref]: /recording "See details\n\`\`\`\n"\n${ATTACHMENT}\n\`\`\``), "none");
+  assert.equal(gate.visualProof(`Closes #12\n\n[ref]: /recording "See details\n# Recording ${ATTACHMENT}\n"`), "shown");
+  assert.equal(gate.visualProof(`Closes #12\n\n[ref]: /recording\\ ${ATTACHMENT}`), "shown");
+  assert.equal(gate.visualProof(`Closes #12\n\n- [ref]: /recording "Demo\n  ${ATTACHMENT}"`), "none");
+  assert.equal(gate.visualProof(`Closes #12\n\n[${"a".repeat(1000)}\n${ATTACHMENT}]: /recording`), "shown");
   assert.equal(gate.visualProof(`Closes #12\n\n[ ]: ${ATTACHMENT}`), "shown");
   assert.equal(gate.visualProof(`Closes #12\n\n[demo]:see ${ATTACHMENT} for the recording`), "shown");
   assert.equal(gate.visualProof(`Closes #12\n\n[ref]: https://example.com\n${ATTACHMENT}`), "shown");
