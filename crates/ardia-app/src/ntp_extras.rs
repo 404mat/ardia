@@ -38,8 +38,8 @@ impl Store {
         }
     }
 
-    fn for_dir(dir: &Path, version: &str) -> Self {
-        let io_dir = documents_dir_for(dir);
+    fn for_dir(dir: &Path, bound: Option<&(PathBuf, PathBuf)>, version: &str) -> Self {
+        let io_dir = documents_dir_for(dir, bound);
         let extras = initial_extras_for_dir(&io_dir, version);
         Self::new(dir.to_path_buf(), io_dir, extras)
     }
@@ -65,12 +65,10 @@ impl Store {
 }
 
 static STORE: OnceLock<Store> = OnceLock::new();
-static DOCUMENTS: Mutex<Vec<(PathBuf, PathBuf)>> = Mutex::new(Vec::new());
+static DOCUMENTS: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
 
 pub fn bind_documents(dir: &Path, io_dir: &Path) {
-    let mut bound = DOCUMENTS.lock();
-    bound.retain(|(identity, _)| identity != dir);
-    bound.push((dir.to_path_buf(), io_dir.to_path_buf()));
+    let _ = DOCUMENTS.set((dir.to_path_buf(), io_dir.to_path_buf()));
     if let Some(existing) = STORE.get()
         && existing.dir == dir
     {
@@ -78,11 +76,9 @@ pub fn bind_documents(dir: &Path, io_dir: &Path) {
     }
 }
 
-fn documents_dir_for(dir: &Path) -> PathBuf {
-    DOCUMENTS
-        .lock()
-        .iter()
-        .find(|(identity, _)| identity == dir)
+fn documents_dir_for(dir: &Path, bound: Option<&(PathBuf, PathBuf)>) -> PathBuf {
+    bound
+        .filter(|(identity, _)| identity == dir)
         .map_or_else(|| dir.to_path_buf(), |(_, io_dir)| io_dir.clone())
 }
 static NEXT_SUGGEST: AtomicU64 = AtomicU64::new(1);
@@ -106,7 +102,7 @@ fn initial_extras_for_dir(dir: &Path, version: &str) -> NtpExtras {
 }
 
 fn store(dir: &Path) -> &'static Store {
-    STORE.get_or_init(|| Store::for_dir(dir, &crate::cli::current_app_version()))
+    STORE.get_or_init(|| Store::for_dir(dir, DOCUMENTS.get(), &crate::cli::current_app_version()))
 }
 
 pub fn inspect_release_notes_for_launch(
@@ -476,8 +472,8 @@ mod tests {
     fn a_store_made_before_preload_reads_and_writes_the_bound_documents_folder() {
         let identity = tempfile::tempdir().expect("identity");
         let pinned = tempfile::tempdir().expect("pinned");
-        bind_documents(identity.path(), pinned.path());
-        let early = Store::for_dir(identity.path(), "0.2.50-nightly.6");
+        let bound = (identity.path().to_path_buf(), pinned.path().to_path_buf());
+        let early = Store::for_dir(identity.path(), Some(&bound), "0.2.50-nightly.6");
         assert_eq!(early.io_dir(), pinned.path());
         early
             .set_sharing(true, SharingSource::Settings, None)
