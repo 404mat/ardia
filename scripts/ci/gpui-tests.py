@@ -39,6 +39,7 @@ MACOS_HARNESSES = {
         "native_windows",
         "plugin_offline_page",
         "plugin_page_files",
+        "quit_question_attached",
         "webkit_native",
         "webkit_tab_stores",
     ),
