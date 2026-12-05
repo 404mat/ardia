@@ -317,6 +317,8 @@ impl AppCoordinator {
         if !engine.is_started() || self.is_shutting_down() {
             return;
         }
+        self.reconcile_runs
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let state = self.store().snapshot();
         let requested = self.bridge.lock().gpui_requested.len();
         let shows_before_tabs = show_windows_first
@@ -1960,6 +1962,9 @@ impl AppCoordinator {
             if let Some(id) = loaded {
                 {
                     let mut bridge = self.bridge.lock();
+                    if bridge.profiles.engine_of(profile) != Some(id) {
+                        bridge.profile_paths.remove(profile);
+                    }
                     bridge.profiles.insert(profile.clone(), id);
                     bridge.profile_keys.insert(profile.clone(), folder);
                     bridge.profile_failures.remove(profile);
@@ -2168,6 +2173,9 @@ impl AppCoordinator {
                         }
                     };
                     if still_matches {
+                        if bridge.profiles.engine_of(profile) != Some(id) {
+                            bridge.profile_paths.remove(profile);
+                        }
                         bridge.profiles.insert(profile.clone(), id);
                         bridge.profile_failures.remove(profile);
                         bridge.lifecycle.profiles.orphaned.remove(&canonical);

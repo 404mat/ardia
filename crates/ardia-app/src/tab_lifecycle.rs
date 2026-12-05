@@ -490,11 +490,29 @@ struct SeenSinceWake {
     heard: HashSet<TabId>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct TabLifecycleFlags {
+    audible: bool,
+    loading: bool,
+    discarded: bool,
+}
+
+impl TabLifecycleFlags {
+    fn of(tab: &Tab) -> Self {
+        Self {
+            audible: tab.live.audible,
+            loading: tab.live.loading,
+            discarded: tab.live.discarded,
+        }
+    }
+}
+
 #[derive(Default)]
 struct LifecycleWake {
     notified: Mutex<bool>,
     condvar: Condvar,
     seen: Mutex<SeenSinceWake>,
+    tab_flags: Mutex<HashMap<TabId, TabLifecycleFlags>>,
 }
 
 impl std::fmt::Debug for LifecycleWake {
@@ -504,13 +522,54 @@ impl std::fmt::Debug for LifecycleWake {
 }
 
 impl LifecycleWake {
+    fn seed_tab_flags(&self, state: &BrowserState) {
+        let mut flags = self.tab_flags.lock();
+        flags.clear();
+        for (id, tab) in state.tabs.iter() {
+            flags.insert(id.clone(), TabLifecycleFlags::of(tab));
+        }
+    }
+
+    fn note_page_details(&self, state: &BrowserState, tabs: &[TabId]) -> bool {
+        let mut flags = self.tab_flags.lock();
+        let mut changed = false;
+        let mut newly_heard = Vec::new();
+        for id in tabs {
+            let Some(tab) = state.tab(id.as_str()) else {
+                if flags.remove(id).is_some() {
+                    changed = true;
+                }
+                continue;
+            };
+            let current = TabLifecycleFlags::of(tab);
+            if flags.insert(id.clone(), current) != Some(current) {
+                changed = true;
+                if current.audible {
+                    newly_heard.push(id.clone());
+                }
+            }
+        }
+        drop(flags);
+        if !newly_heard.is_empty() {
+            self.seen.lock().heard.extend(newly_heard);
+        }
+        changed
+    }
+
     fn note_update(&self, state: &BrowserState) {
         let profiles = crate::idle_profiles::shown_engine_profiles(state);
-        let heard = state
-            .tabs
-            .values()
-            .filter(|tab| tab.live.audible)
-            .map(|tab| tab.id.clone());
+        let mut heard = Vec::new();
+        {
+            let mut flags = self.tab_flags.lock();
+            flags.clear();
+            for (id, tab) in state.tabs.iter() {
+                let current = TabLifecycleFlags::of(tab);
+                if current.audible {
+                    heard.push(id.clone());
+                }
+                flags.insert(id.clone(), current);
+            }
+        }
         let mut seen = self.seen.lock();
         seen.profiles.extend(profiles);
         seen.heard.extend(heard);
@@ -919,6 +978,7 @@ impl AppCoordinator {
     }
 
     fn subscribe_lifecycle_store(&self, wake: Arc<LifecycleWake>) -> Subscription {
+        wake.seed_tab_flags(&self.store().snapshot());
         self.store().subscribe(
             Interest::Topics(
                 Topics::TABS
@@ -931,6 +991,16 @@ impl AppCoordinator {
                     | Topics::LIVE,
             ),
             move |update| {
+                let live_only = (Topics::TABS | Topics::LIVE).contains(update.changes.topics);
+                if live_only && update.changes.progress_only {
+                    return;
+                }
+                if live_only && update.changes.page_details_only {
+                    if wake.note_page_details(&update.state, &update.changes.tabs) {
+                        wake.notify();
+                    }
+                    return;
+                }
                 wake.note_update(&update.state);
                 wake.notify();
             },
@@ -4487,6 +4557,68 @@ pub(crate) mod tests {
             wake.wait(Some(Duration::from_millis(100))),
             "orphaned profile insertion must wake parked lifecycle"
         );
+    }
+
+    #[test]
+    fn lifecycle_store_subscription_ignores_progress_and_cosmetic_updates() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let world = World::new(2);
+        let wake = private_wake(&world);
+        let _store_watch = world
+            .app
+            .subscribe_lifecycle_store(std::sync::Arc::clone(&wake));
+        wake.wait(Some(Duration::ZERO));
+
+        for step in 1..=20 {
+            world.app.dispatch_quietly(Action::UpdatePage {
+                tab: world.front.clone(),
+                update: PageUpdate {
+                    progress: Some(step as f32 / 20.0),
+                    ..PageUpdate::default()
+                },
+            });
+        }
+        assert!(
+            !wake.wait(Some(Duration::ZERO)),
+            "progress-only updates must not wake tab lifecycle"
+        );
+
+        world.app.dispatch_quietly(Action::UpdatePage {
+            tab: world.front.clone(),
+            update: PageUpdate {
+                title: Some("Updated Title".into()),
+                ..PageUpdate::default()
+            },
+        });
+        assert!(
+            !wake.wait(Some(Duration::ZERO)),
+            "cosmetic page-detail updates must not wake tab lifecycle"
+        );
+
+        world.app.dispatch_quietly(Action::UpdatePage {
+            tab: world.front.clone(),
+            update: PageUpdate {
+                loading: Some(true),
+                ..PageUpdate::default()
+            },
+        });
+        assert!(
+            wake.wait(Some(Duration::ZERO)),
+            "loading state changes must wake tab lifecycle"
+        );
+
+        world.app.dispatch_quietly(Action::UpdatePage {
+            tab: world.front.clone(),
+            update: PageUpdate {
+                audible: Some(true),
+                ..PageUpdate::default()
+            },
+        });
+        assert!(
+            wake.wait(Some(Duration::ZERO)),
+            "audible state changes must wake tab lifecycle"
+        );
+        assert!(wake.take_seen().heard.contains(&world.front));
     }
 }
 
