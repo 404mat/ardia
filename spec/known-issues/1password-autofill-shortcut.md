@@ -41,6 +41,7 @@ Not on the trusted list, for comparison: Chrome with a scratch profile and T3 Co
 - Alternatively, add `com.ardia.browser` (team `U5L5T3NGVV`) to the built-in browser list.
 
 ## Reproducing
-1. Add a Chromium browser outside 1Password's built-in list (Helium works) under 1Password › Settings › Browser › Add Browser, and open an http login page in it with a scratch profile.
+1. Add a Chromium browser outside 1Password's built-in list that 1Password has never filled into (Helium works) under 1Password › Settings › Browser › Add Browser, and open an http login page in it. A scratch profile doesn't help: the state is kept per bundle ID.
 2. Press ⌘\, pick any item in Quick Access, and watch it fail to fill. Press ⌘\ again: Quick Access no longer opens, and the shortcut is dead in every app until the log shows `Done filling`.
+   In a browser that already has the bad state (Ardia here), skip the Quick Access step: the first ⌘\ already goes into the failing fill.
 3. To script the press, post ⌘\ with CGEvent (key code `0x2A` with the Command flag, key-down then key-up with ~20 ms between events) from a process with Accessibility access. Keep only one copy of a bundle ID running: 1Password looks the app up by bundle ID and may check the wrong copy's signature.
