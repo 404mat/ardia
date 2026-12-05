@@ -229,18 +229,22 @@ pub fn keystroke(shortcut: &Shortcut) -> Option<String> {
     Some(out)
 }
 
-pub(crate) fn desktop_quit_modifiers(
-    platform: Platform,
-    id: &str,
-    mut shortcut: Shortcut,
-) -> Shortcut {
-    if !platform.is_mac() && id == Command::Quit.id() {
+pub(crate) fn platform_shortcut_modifiers(platform: Platform, mut shortcut: Shortcut) -> Shortcut {
+    if !platform.is_mac() {
         std::mem::swap(
             &mut shortcut.modifiers.command,
             &mut shortcut.modifiers.control,
         );
     }
     shortcut
+}
+
+pub(crate) fn desktop_quit_modifiers(platform: Platform, id: &str, shortcut: Shortcut) -> Shortcut {
+    if id == Command::Quit.id() {
+        platform_shortcut_modifiers(platform, shortcut)
+    } else {
+        shortcut
+    }
 }
 
 pub fn resolve_bindings<'a>(
