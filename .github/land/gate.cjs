@@ -40,6 +40,7 @@ const GATE_UNCONFIRMED = "The Land gate hasn't written this verdict on the head 
 const NO_PROOF = "Missing before/after visual proof for UI changes";
 const ONE_SIDE = "Only one screenshot for UI changes";
 const PROOF_UNCHECKED = "Couldn't check whether it changes UI files";
+const UNPAGED = "GitHub said more changed files follow but gave no cursor that reaches them";
 const FILE_PAGE = 100;
 const FILE_PAGES = 30;
 const NAMED_FILES = 3;
@@ -50,15 +51,28 @@ const UI_AREAS = [
   { prefix: "apps/phone/src/", kinds: /\.[cm]?[jt]sx?$/ },
   { prefix: "apps/phone/assets/", kinds: /\.(?:png|jpe?g|webp|gif|svg|ttf|otf)$/ },
   { prefix: "apps/phone/ios/", kinds: /\.(?:swift|storyboard|xib|png|jpe?g|webp|svg)$/ },
-  { prefix: "apps/phone/android/", kinds: /\.(?:kt|java|xml|png|jpe?g|webp|svg)$/ },
+  { prefix: "apps/phone/android/", kinds: /\.(?:kt|java|png|jpe?g|webp|svg)$|\/res\/(?:layout|drawable|values|color|anim|menu|navigation|mipmap|font)[^/]*\/[^/]+\.xml$/ },
   { prefix: "apps/site/src/", kinds: /\.(?:astro|[cm]?[jt]sx?|css|svg|png|jpe?g|webp|gif|avif|woff2?|ttf|otf)$/, skip: /^apps\/site\/src\/(?:content\/release-notes\/|pages\/.*\.(?:txt|xml)\.ts$)/ },
 ];
-const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|androidTest)\/|(?:^|\/)tests\.rs$|\.(?:test|spec)\.[^/]+$|_tests?\.rs$|Tests?\.(?:swift|kt|java)$/;
-const HIDDEN_TEXT = /<!--[\s\S]*?(?:-->|$)|```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)|`[^`\n]*`/g;
+const TEST_PATH = /(?:^|\/)(?:tests?|__tests__|__snapshots__|androidTest)\/|(?:^|\/)tests\.rs$|\.(?:test|spec)\.[^/]+$|_tests?\.rs$|Tests?\.(?:swift|kt|java)$/;
+const FENCE_OPEN = /^(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
+const QUOTE_MARKS = /^(?: {0,3}>[ \t]?)+/;
+const LIST_MARKER = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/;
+const BLOCK_START = /^(?:#{1,6}(?:[ \t]|$)|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$)/;
 const LINK = /https?:\/\/[^\s<>"'()[\]{}|\\^`]+/gi;
+const VIDEO_ELEMENT = /<video\b[^<>]*(?:>(?:[^<]|<(?!\/video[\s>]))*(?:<\/video[^<>]*>?)?)?/gi;
+const ELEMENT_SOURCE = /\bsrc[ \t\n]*=[ \t\n]*["']?(https?:\/\/[^\s"'<>]+)/gi;
+const MARKDOWN_IMAGE = /!\[[^[\]\n]*\]\([ \t]*<?(https?:\/\/[^\s<>()]+)[^()\n]*\)?/g;
+const HTML_IMAGE = /<img\b[^<>]*>?/gi;
 const VIDEO_FILE = /\.(?:mp4|m4v|mov|webm|gif)$/i;
 const IMAGE_FILE = /\.(?:png|jpe?g|webp|avif|heic)$/i;
 const ATTACHMENT_HOSTS = new Set(["user-images.githubusercontent.com", "private-user-images.githubusercontent.com"]);
+const ATTACHMENT_PATH = /^\/user-attachments\/assets\/[0-9a-f-]+\/?$|^\/[^/]+\/[^/]+\/assets\/\d+\/[0-9a-f-]+\/?$/i;
+const BADGE_HOSTS = new Set(["img.shields.io", "shields.io", "badgen.net", "badge.fury.io", "codecov.io", "app.codecov.io", "coveralls.io", "api.netlify.com", "sonarcloud.io", "app.codacy.com", "api.codacy.com", "snyk.io", "deepscan.io", "circleci.com", "dl.circleci.com", "travis-ci.com", "travis-ci.org", "api.securityscorecards.dev", "www.bestpractices.dev", "bestpractices.coreinfrastructure.org", "deploy.workers.cloudflare.com", "gitpod.io", "api.star-history.com", "contrib.rocks"]);
+const BADGE_PATH = /(?:^|\/)badges?(?:\.[a-z]+)?(?:\/|$)/i;
+const REVIEW_BOT_ASSETS = /^\/(?:coderabbit|greptile)/i;
+const BUTTON_HOSTS = new Set(["vercel.com", "www.vercel.com"]);
 const SWEEP_DAYS = 3;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const STATE_ORDER = { success: 0, pending: 1, failure: 2 };
@@ -291,32 +305,202 @@ function isUiFile(file) {
   return UI_AREAS.some((area) => file.startsWith(area.prefix) && area.kinds.test(file) && !(area.skip && area.skip.test(file)));
 }
 
-function mediaKind(link) {
-  let url;
-  try {
-    url = new URL(link);
-  } catch {
-    return "";
+function indentOf(text) {
+  let width = 0;
+  let index = 0;
+  while (index < text.length && (text[index] === " " || text[index] === "\t")) {
+    width = text[index] === "\t" ? width + 4 - (width % 4) : width + 1;
+    index += 1;
   }
+  return { width, rest: text.slice(index) };
+}
+
+function visibleInline(text) {
+  const runs = [];
+  for (const match of text.matchAll(/`+/g)) runs.push({ start: match.index, end: match.index + match[0].length, length: match[0].length });
+  const byLength = new Map();
+  runs.forEach((run, index) => {
+    if (!byLength.has(run.length)) byLength.set(run.length, []);
+    byLength.get(run.length).push(index);
+  });
+  const pointers = new Map();
+  const pieces = [];
+  let from = 0;
+  let at = 0;
+  let run = 0;
+  let comment = text.indexOf("<!--");
+  let unclosed = false;
+  for (;;) {
+    while (run < runs.length && runs[run].start < at) run += 1;
+    if (comment !== -1 && comment < at) comment = text.indexOf("<!--", at);
+    const tick = run < runs.length ? runs[run].start : Infinity;
+    const open = comment === -1 || unclosed ? Infinity : comment;
+    if (tick === Infinity && open === Infinity) break;
+    if (open < tick) {
+      const close = text.indexOf("-->", open + 2);
+      if (close === -1) {
+        unclosed = true;
+        continue;
+      }
+      pieces.push(text.slice(from, open), " ");
+      from = at = close + 3;
+      continue;
+    }
+    const opener = runs[run];
+    const same = byLength.get(opener.length);
+    let next = pointers.get(opener.length) || 0;
+    while (next < same.length && same[next] <= run) next += 1;
+    pointers.set(opener.length, next);
+    if (next < same.length) {
+      pieces.push(text.slice(from, opener.start), " ");
+      from = at = runs[same[next]].end;
+    } else at = opener.end;
+  }
+  pieces.push(text.slice(from));
+  return pieces.join("");
+}
+
+function visibleText(body) {
+  const kept = [];
+  let paragraph = [];
+  let fence = null;
+  let comment = false;
+  let flow = "none";
+  let listIndent = -1;
+  let afterBlank = true;
+  const flush = () => {
+    if (paragraph.length) kept.push(visibleInline(paragraph.join("\n")));
+    paragraph = [];
+  };
+  const openFence = (text, base) => {
+    const match = FENCE_OPEN.exec(text);
+    if (!match || (match[1][0] === "`" && match[2].includes("`"))) return false;
+    flush();
+    fence = { mark: match[1][0], length: match[1].length, base };
+    flow = "none";
+    return true;
+  };
+  for (const raw of String(body || "").split(/\r\n?|\n/)) {
+    const line = raw.replace(QUOTE_MARKS, "");
+    const { width, rest } = indentOf(line);
+    if (comment) {
+      if (line.includes("-->")) comment = false;
+      continue;
+    }
+    if (fence) {
+      const close = FENCE_CLOSE.exec(rest);
+      if (close && width - fence.base <= 3 && close[1][0] === fence.mark && close[1].length >= fence.length) fence = null;
+      continue;
+    }
+    if (!rest) {
+      flush();
+      flow = "none";
+      afterBlank = true;
+      continue;
+    }
+    const marker = LIST_MARKER.exec(rest);
+    let base = 0;
+    if (listIndent >= 0) {
+      if (width >= listIndent) base = listIndent;
+      else if (afterBlank && !marker) listIndent = -1;
+    }
+    afterBlank = false;
+    if (width - base >= 4) {
+      if (flow === "paragraph") paragraph.push(rest);
+      else flow = "code";
+      continue;
+    }
+    if (rest.startsWith("<!--")) {
+      flush();
+      flow = "none";
+      comment = !rest.slice(2).includes("-->");
+      continue;
+    }
+    if (openFence(rest, width)) continue;
+    if (BLOCK_START.test(rest)) {
+      flush();
+      kept.push(visibleInline(rest));
+      flow = "none";
+      continue;
+    }
+    if (marker) {
+      flush();
+      const after = indentOf(rest.slice(marker[0].length));
+      const gap = after.rest && after.width <= 4 ? after.width : 1;
+      listIndent = width + marker[0].length + gap;
+      if (openFence(after.rest, listIndent)) continue;
+      paragraph.push(after.rest);
+      flow = after.rest ? "paragraph" : "none";
+      continue;
+    }
+    paragraph.push(rest);
+    flow = "paragraph";
+  }
+  flush();
+  return kept.join("\n");
+}
+
+function parsedLink(link) {
+  try {
+    return new URL(link);
+  } catch {
+    return null;
+  }
+}
+
+function isBadge(url) {
   const host = url.hostname.toLowerCase();
-  const file = url.pathname;
-  if (host === "github.com" && (/^\/user-attachments\/assets\/[0-9a-f-]+\/?$/i.test(file) || /^\/[^/]+\/[^/]+\/assets\/\d+\/[0-9a-f-]+\/?$/i.test(file))) return "attachment";
-  if (VIDEO_FILE.test(file)) return "video";
-  if (IMAGE_FILE.test(file) || ATTACHMENT_HOSTS.has(host)) return "image";
+  if (BADGE_HOSTS.has(host) || host.endsWith(".shields.io") || host.startsWith("greptile-static-assets.")) return true;
+  if (host === "storage.googleapis.com" && REVIEW_BOT_ASSETS.test(url.pathname)) return true;
+  if (BUTTON_HOSTS.has(host) && /^\/(?:new\/clone|button)/i.test(url.pathname)) return true;
+  return BADGE_PATH.test(url.pathname);
+}
+
+function isAttachment(url) {
+  return url.hostname.toLowerCase() === "github.com" && ATTACHMENT_PATH.test(url.pathname);
+}
+
+function embeddedKind(link) {
+  const url = parsedLink(link);
+  if (!url || isBadge(url)) return "";
+  if (VIDEO_FILE.test(url.pathname)) return "video";
+  if (isAttachment(url) || IMAGE_FILE.test(url.pathname) || ATTACHMENT_HOSTS.has(url.hostname.toLowerCase())) return "image";
+  return "";
+}
+
+function linkedKind(link) {
+  const url = parsedLink(link);
+  if (!url || isBadge(url)) return "";
+  if (isAttachment(url) || VIDEO_FILE.test(url.pathname)) return "video";
+  if (IMAGE_FILE.test(url.pathname) || ATTACHMENT_HOSTS.has(url.hostname.toLowerCase())) return "image";
   return "";
 }
 
 function visualProof(body) {
-  const text = String(body || "").replace(HIDDEN_TEXT, " ");
   const media = new Map();
+  const note = (link, kind) => {
+    if (kind && media.get(link) !== "video") media.set(link, kind);
+  };
+  let text = visibleText(body);
+  text = text.replace(VIDEO_ELEMENT, (element) => {
+    for (const [, link] of element.matchAll(ELEMENT_SOURCE)) {
+      const url = parsedLink(link);
+      if (url && url.protocol === "https:" && !isBadge(url)) note(link, "video");
+    }
+    return " ";
+  });
+  text = text.replace(MARKDOWN_IMAGE, (_, link) => (note(link, embeddedKind(link)), " "));
+  text = text.replace(HTML_IMAGE, (element) => {
+    for (const [, link] of element.matchAll(ELEMENT_SOURCE)) note(link, embeddedKind(link));
+    return " ";
+  });
   for (const [found] of text.matchAll(LINK)) {
     const link = found.replace(/[.,;:!?*_~]+$/, "");
-    const kind = mediaKind(link);
-    if (kind) media.set(link, kind);
+    note(link, linkedKind(link));
   }
   const kinds = [...media.values()];
-  if (/<video[\s>]/i.test(text) || kinds.includes("video") || kinds.includes("attachment") || media.size >= 2) return "shown";
-  if (media.size === 1) return /\bbefore\b/i.test(text) && /\bafter\b/i.test(text) ? "shown" : "single";
+  if (kinds.includes("video") || kinds.length >= 2) return "shown";
+  if (kinds.length === 1) return /\bbefore\b/i.test(text) && /\bafter\b/i.test(text) ? "shown" : "single";
   return "none";
 }
 
@@ -324,25 +508,41 @@ function uiFiles(nodes) {
   return nodes.map((file) => file && file.path).filter(isUiFile);
 }
 
-function visualFacts(node) {
+function labelNames(node) {
+  const labels = node && node.labels;
+  const list = Array.isArray(labels) ? labels : labels && Array.isArray(labels.nodes) ? labels.nodes.map((item) => item && item.name) : [];
+  return list.filter((name) => typeof name === "string");
+}
+
+function isVisualExempt(node) {
   const author = node && node.author;
-  if (author && author.__typename === "Bot" && ISSUE_EXEMPT_BOTS.has(author.login)) return { state: "exempt" };
+  return Boolean(author && author.__typename === "Bot" && ISSUE_EXEMPT_BOTS.has(author.login));
+}
+
+function visualFacts(node) {
+  if (isVisualExempt(node)) return { state: "exempt" };
+  if (labelNames(node).includes(VISUAL_PROOF_WAIVED)) return { state: "waived" };
   if (!node || typeof node.body !== "string") return { state: "unknown", detail: "its description wasn't read" };
   const proof = visualProof(node.body);
   if (proof === "shown") return { state: "shown" };
   const files = node.files;
   if (!files || !Array.isArray(files.nodes)) return { state: "unknown", detail: "its changed files weren't read" };
+  const info = files.pageInfo;
   const ui = uiFiles(files.nodes);
-  if (ui.length) return { state: proof, files: ui.slice(0, NAMED_FILES), more: Boolean(files.pageInfo && files.pageInfo.hasNextPage) || ui.length > NAMED_FILES };
-  if (files.pageInfo && files.pageInfo.hasNextPage && files.pageInfo.endCursor) return { state: "lookup", proof, after: files.pageInfo.endCursor };
-  if (!files.pageInfo && Number.isInteger(files.totalCount) && files.totalCount > files.nodes.length) return { state: "unknown", detail: "its changed files past the first page weren't listed" };
-  return { state: "unneeded" };
+  if (ui.length) return { state: proof, files: ui.slice(0, NAMED_FILES), more: Boolean(info && info.hasNextPage) || ui.length > NAMED_FILES };
+  if (!info) return Number.isInteger(files.totalCount) && files.totalCount <= files.nodes.length ? { state: "unneeded" } : { state: "unknown", detail: "its changed files past the first page weren't listed" };
+  if (!info.hasNextPage) return { state: "unneeded" };
+  if (typeof info.endCursor !== "string" || !info.endCursor) return { state: "unknown", detail: UNPAGED };
+  return { state: "lookup", proof, after: info.endCursor };
 }
 
 async function resolveVisual(github, repo, pull) {
   if (!pull || !pull.visual || pull.visual.state !== "lookup") return pull;
+  if (isVisualExempt(pull)) return { ...pull, visual: { state: "exempt" } };
+  if (labelNames(pull).includes(VISUAL_PROOF_WAIVED)) return { ...pull, visual: { state: "waived" } };
   const { proof } = pull.visual;
   let after = pull.visual.after;
+  const seen = new Set([after]);
   try {
     for (let page = 1; page < FILE_PAGES; page += 1) {
       const data = await github.graphql(FILES_QUERY, { owner: repo.owner, name: repo.repo, number: pull.number, after });
@@ -352,8 +552,12 @@ async function resolveVisual(github, repo, pull) {
       if (pull.head && node.headRefOid !== pull.head) return { ...pull, visual: { state: "unknown", detail: "its head moved while its changed files were read" } };
       const ui = uiFiles(files.nodes);
       if (ui.length) return { ...pull, visual: { state: proof, files: ui.slice(0, NAMED_FILES), more: true } };
-      if (!files.pageInfo || !files.pageInfo.hasNextPage) return { ...pull, visual: { state: "unneeded" } };
-      after = files.pageInfo.endCursor;
+      const info = files.pageInfo;
+      if (!info) return { ...pull, visual: { state: "unknown", detail: "a page of its changed files came back without paging info" } };
+      if (!info.hasNextPage) return { ...pull, visual: { state: "unneeded" } };
+      if (typeof info.endCursor !== "string" || !info.endCursor || seen.has(info.endCursor)) return { ...pull, visual: { state: "unknown", detail: UNPAGED } };
+      seen.add(info.endCursor);
+      after = info.endCursor;
     }
   } catch (error) {
     return { ...pull, visual: { state: "unknown", detail: String((error && error.message) || error).slice(0, 200) } };
@@ -366,7 +570,7 @@ async function resolveFacts(github, repo, pull, issueCache) {
 }
 
 function visualReason(visual, waived) {
-  if (waived || (visual && ["shown", "unneeded", "exempt"].includes(visual.state))) return {};
+  if (waived || (visual && ["shown", "unneeded", "exempt", "waived"].includes(visual.state))) return {};
   const waiver = `add \`${VISUAL_PROOF_WAIVED}\``;
   if (!visual || visual.state === "unknown" || visual.state === "lookup") {
     const detail = visual && visual.state === "unknown" ? visual.detail : "its changed files past the first page weren't read";
@@ -738,6 +942,7 @@ module.exports = {
   FACT_FIELDS,
   closingIssueNumbers,
   issueFacts,
+  visibleText,
   resolveIssue,
   isUiFile,
   visualProof,
@@ -757,6 +962,7 @@ module.exports = {
   toPull,
   pullFromSweepNode,
   readPull,
+  readPullContexts,
   openPullsAtHead,
   gateHead,
   gatePull,

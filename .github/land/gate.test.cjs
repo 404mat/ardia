@@ -265,7 +265,7 @@ const linkedNode = { __typename: "CheckRun", databaseId: 4, name: "linked-issue"
 const failedNode = { __typename: "CheckRun", databaseId: 40, name: "late", status: "COMPLETED", conclusion: "FAILURE", checkSuite: { databaseId: 41, app: { slug: "github-actions" }, workflowRun: { databaseId: 400, event: "pull_request", workflow: { name: "Mac" } } } };
 const gateNode = (status, conclusion, title, id = 9) => ({ __typename: "CheckRun", databaseId: id, name: gate.GATE, status, conclusion, title, checkSuite: { databaseId: 90, app: { slug: "github-actions" }, workflowRun: null } });
 
-function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(number), labels = [], contexts = [conventionsNode, greptileNode], hasNextPage = false, oid, updatedAt = new Date().toISOString(), suites = [], autoMerge = false, base = "main", body = "Closes #12", closing = [12], closingTotal, author = { __typename: "User", login: "someone" }, files = ["crates/ardia-state/src/lib.rs"], moreFiles = false } = {}) {
+function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(number), labels = [], contexts = [conventionsNode, greptileNode], hasNextPage = false, oid, updatedAt = new Date().toISOString(), suites = [], autoMerge = false, base = "main", body = "Closes #12", closing = [12], closingTotal, author = { __typename: "User", login: "someone" }, files = ["crates/ardia-state/src/lib.rs"], moreFiles = false, fileCursor = "f1" } = {}) {
   return {
     number,
     updatedAt,
@@ -277,7 +277,7 @@ function graphNode({ number = 1, state = "OPEN", isDraft = false, head = sha(num
     author,
     baseRepository: { nameWithOwner: "o/r", defaultBranchRef: { name: "main" } },
     closingIssuesReferences: { totalCount: closingTotal === undefined ? closing.length : closingTotal, nodes: closing.map((issue) => (typeof issue === "number" ? { number: issue, repository: { nameWithOwner: "o/r" } } : issue)) },
-    files: { totalCount: files.length + (moreFiles ? 1 : 0), pageInfo: { hasNextPage: moreFiles, endCursor: moreFiles ? "f1" : null }, nodes: files.map((file) => ({ path: file })) },
+    files: { totalCount: files.length + (moreFiles ? 1 : 0), pageInfo: { hasNextPage: moreFiles, endCursor: moreFiles ? fileCursor : null }, nodes: files.map((file) => ({ path: file })) },
     autoMergeRequest: autoMerge ? { enabledAt: updatedAt } : null,
     labels: { totalCount: labels.length + 2, nodes: ["vouch:trusted", "land", ...labels].map((name) => ({ name })) },
     commits: { nodes: [{ commit: { oid: oid || head, checkSuites: { totalCount: suites.length, nodes: suites }, statusCheckRollup: { contexts: { pageInfo: { hasNextPage, endCursor: "c" }, nodes: contexts } } } }] },
@@ -308,9 +308,12 @@ function fakeGithub({ pulls = {}, search = {}, sweepPages = [], listPages = [[]]
         return { repository: { object: { associatedPullRequests: { nodes: (search[variables.sha] || []).map((number) => ({ number, state: "OPEN", headRefOid: variables.sha })) } } } };
       }
       if (query.includes("headRefOid files(")) {
-        const [head, paths, more] = (filePages[variables.number] || {})[variables.after] || [null, null, false];
+        const [head, paths, more, pageInfo] = (filePages[variables.number] || {})[variables.after] || [null, null, false];
         if (!paths) throw new Error(`no file page after ${variables.after}`);
-        return { repository: { pullRequest: { headRefOid: head, files: { pageInfo: { hasNextPage: more, endCursor: more ? `${variables.after}+` : null }, nodes: paths.map((file) => ({ path: file })) } } } };
+        const files = { nodes: paths.map((file) => ({ path: file })) };
+        if (pageInfo === undefined) files.pageInfo = { hasNextPage: more, endCursor: more ? `${variables.after}+` : null };
+        else if (pageInfo !== null) files.pageInfo = pageInfo;
+        return { repository: { pullRequest: { headRefOid: head, files } } };
       }
       if (query.includes("pullRequest(number")) {
         if (pullError) throw pullError;
@@ -905,6 +908,7 @@ test("the privilege check catches a head checkout, an unpinned or unknown action
 const UI_FILE = "crates/ardia-ui/src/sidebar/row.rs";
 const MEDIA = "https://raw.githubusercontent.com/ardia-browser/ardia/media/6859-sidebar";
 const ATTACHMENT = "https://github.com/user-attachments/assets/1f0c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f";
+const SHOT = "https://github.com/user-attachments/assets/2a3b4c5d-6e7f-4a8b-9c0d-1e2f3a4b5c6d";
 const uiPull = ({ body = "Closes #12", files = [UI_FILE], labels = [], author } = {}) => gate.toPull(graphNode({ body, files, labels, author }), [conventionsNode, greptileNode].map(gate.normalizeContext), true);
 const verdictOf = (pull) => gate.evaluate(pull);
 
@@ -923,6 +927,7 @@ test("a UI PR with a before/after video passes, whether GitHub hosts it or the m
   const bodies = [
     `Closes #12\n\n${ATTACHMENT}`,
     `Closes #12\n\n<video src="${ATTACHMENT}" controls></video>`,
+    `Closes #12\n\n<video controls>\n  <source src="${ATTACHMENT}" type="video/mp4">\n</video>`,
     `Closes #12\n\nBefore/after: ${MEDIA}/before-after.mp4`,
     `Closes #12\n\n[recording](${MEDIA}/sidebar.mov)`,
     `Closes #12\n\n<video src="${MEDIA}/sidebar.webm"></video>`,
@@ -1051,4 +1056,108 @@ test("the sweep judges a UI PR's visual proof the way its own run does", async (
   const dispatched = [];
   await gate.sweep(github, REPO, null, { dispatch: async (head) => dispatched.push(head) });
   assert.deepEqual(dispatched, []);
+});
+
+test("an empty video tag, a single uploaded screenshot and status badges are never proof", () => {
+  const none = [
+    "Closes #12\n\n<video></video>",
+    "Closes #12\n\n<video controls width=\"600\"></video>",
+    "Closes #12\n\n<video src=\"\"><source src=\"before.mp4\"></video>",
+    "Closes #12\n\n![tests](https://img.shields.io/badge/tests-passing-green.png) ![cov](https://codecov.io/gh/o/r/branch/main/graph/badge.png)",
+    "Closes #12\n\n<img src=\"https://github.com/ardia-browser/ardia/actions/workflows/checks.yml/badge.svg\"> <img src=\"https://badgen.net/badge/a/b.jpg\">",
+    "Closes #12\n\n[![Deploy](https://vercel.com/button)](https://vercel.com/new/clone) ![g](https://greptile-static-assets.s3.amazonaws.com/badge.png) ![r](https://storage.googleapis.com/coderabbit_public_assets/review.png) ![c](https://coveralls.io/repos/github/o/r/badge.png)",
+  ];
+  for (const body of none) assert.equal(gate.visualProof(body), "none", body);
+  const single = [
+    `Closes #12\n\n![After](${SHOT})`,
+    `Closes #12\n\n<img width="600" alt="After" src="${SHOT}">`,
+    `Closes #12\n\n![shot](${SHOT}) ![ci](https://img.shields.io/badge/ci-green.png) <video></video>`,
+  ];
+  for (const body of single) {
+    assert.equal(gate.visualProof(body), "single", body);
+    assert.equal(verdictOf(uiPull({ body })).state, "failure", body);
+  }
+  const shown = [
+    `Closes #12\n\n![one](${SHOT}) ![two](${ATTACHMENT})`,
+    `Closes #12\n\n| Before | After |\n| --- | --- |\n| <img src="${SHOT}"> | <img src="${ATTACHMENT}"> |`,
+    `Closes #12\n\nBefore it clipped, after it fits:\n\n![fixed](${SHOT})`,
+    `Closes #12\n\nRecording:\n\n${ATTACHMENT}`,
+  ];
+  for (const body of shown) assert.equal(gate.visualProof(body), "shown", body);
+});
+
+test("media inside any Markdown code block, code span or comment is hidden, and text that only looks like code is read", () => {
+  const hidden = [
+    `Closes #12\n\n\`\`\`\`md\n\`\`\`\n${ATTACHMENT}\n\`\`\`\n${MEDIA}/a.mp4\n\`\`\`\``,
+    `Closes #12\n\n~~~\n\`\`\`\n~~~\n`,
+    `Closes #12\n\n~~~~\n~~~\n${ATTACHMENT}\n~~~~`,
+    `Closes #12\n\nRun \`\`${ATTACHMENT}\`\` and \`\`\`${MEDIA}/a.mov\`\`\` to see it, or \`\`a \` ${MEDIA}/b.mp4\`\`.`,
+    `Closes #12\n\n    ${ATTACHMENT}\n    <video src="${MEDIA}/a.mp4"></video>`,
+    `Closes #12\n\nOutput:\n\n\t${MEDIA}/a.png ${MEDIA}/b.png`,
+    `Closes #12\n\n<!--\n${ATTACHMENT}\n-->`,
+    `Closes #12 <!-- ${ATTACHMENT} --> done`,
+    `Closes #12\n\n> \`\`\`\n> ${ATTACHMENT}\n> \`\`\``,
+    `Closes #12\n\n- steps:\n\n  \`\`\`\n  ${ATTACHMENT}\n  \`\`\``,
+  ];
+  for (const body of hidden) assert.equal(gate.visualProof(body), "none", body);
+  const shown = [
+    `Closes #12\n\nThe ~~~ marker stays inline here.\n\n${ATTACHMENT}`,
+    `Closes #12\n\nSee \`gate.cjs\` and a stray \`\` pair.\n\n${ATTACHMENT}`,
+    `Closes #12\n\nA lone \` tick.\n${ATTACHMENT}`,
+    `Closes #12\nA paragraph that wraps\n    ${ATTACHMENT}`,
+    `Closes #12\n\n- Before and after:\n\n    ![before](${MEDIA}/before.png) ![after](${MEDIA}/after.png)`,
+    `Closes #12\n\n\`\`\`\nlog\n\`\`\`\n\n${ATTACHMENT}`,
+    `Closes #12 <!-- note -->\n\n${ATTACHMENT}`,
+  ];
+  for (const body of shown) assert.equal(gate.visualProof(body), "shown", body);
+  const long = `Closes #12\n${"\`a ".repeat(20000)}${"<!-- ".repeat(20000)}${"![x](".repeat(20000)}${"<img ".repeat(20000)}`;
+  const started = process.hrtime.bigint();
+  assert.equal(gate.visualProof(long), "none");
+  assert.ok(Number(process.hrtime.bigint() - started) / 1e6 < 1000);
+});
+
+test("a changed-file list GitHub can't page to the end waits instead of passing as no UI change", async () => {
+  const pageOne = graphNode({ files: ["scripts/a.sh"], moreFiles: true, fileCursor: null });
+  assert.equal(gate.visualFacts(pageOne).state, "unknown");
+  assert.equal(gate.evaluate(gate.toPull(pageOne, [conventionsNode, greptileNode].map(gate.normalizeContext), true)).state, "pending");
+  assert.equal(gate.visualFacts(graphNode({ files: ["scripts/a.sh"], moreFiles: true, fileCursor: "" })).state, "unknown");
+  const unpaged = { body: "Closes #12", files: { nodes: [{ path: "scripts/a.sh" }] } };
+  assert.equal(gate.visualFacts(unpaged).state, "unknown");
+  assert.equal(gate.visualFacts({ ...unpaged, files: { ...unpaged.files, totalCount: 1 } }).state, "unneeded");
+  const cases = {
+    "no paging info": { f1: [sha(1), ["docs/a.md"], false, null] },
+    "no cursor": { f1: [sha(1), ["docs/a.md"], true, { hasNextPage: true, endCursor: null }] },
+    "a cursor that doesn't move": { f1: [sha(1), ["docs/a.md"], true, { hasNextPage: true, endCursor: "f1" }] },
+    "a cursor that loops back": { f1: [sha(1), ["docs/a.md"], true, { hasNextPage: true, endCursor: "f2" }], f2: [sha(1), ["docs/b.md"], true, { hasNextPage: true, endCursor: "f1" }] },
+  };
+  for (const [name, filePages] of Object.entries(cases)) {
+    const github = fakeGithub({ pulls: { 1: graphNode({ files: ["scripts/a.sh"], moreFiles: true }) }, filePages: { 1: filePages } });
+    const pull = await gate.readPull(github, REPO, 1);
+    assert.equal(pull.visual.state, "unknown", name);
+    assert.equal(gate.evaluate(pull).state, "pending", name);
+    assert.ok(github.calls.filter((call) => call.query && call.query.includes("headRefOid files(")).length <= 2, name);
+  }
+});
+
+test("a waived or Dependabot PR never pages its changed files", async () => {
+  for (const options of [{ labels: [gate.VISUAL_PROOF_WAIVED] }, { author: { __typename: "Bot", login: "dependabot" } }]) {
+    const github = fakeGithub({ pulls: { 1: graphNode({ files: ["scripts/a.sh"], moreFiles: true, ...options }) } });
+    const pull = await gate.readPull(github, REPO, 1);
+    assert.ok(["waived", "exempt"].includes(pull.visual.state));
+    assert.equal(gate.evaluate(pull).state, "success");
+    assert.equal(github.calls.filter((call) => call.query && call.query.includes("headRefOid files(")).length, 0);
+  }
+  const lookup = { number: 1, head: sha(1), labels: [gate.VISUAL_PROOF_WAIVED], visual: { state: "lookup", proof: "none", after: "f1" } };
+  const github = fakeGithub();
+  assert.equal((await gate.resolveVisual(github, REPO, lookup)).visual.state, "waived");
+  assert.equal(github.calls.length, 0);
+});
+
+test("snapshot images and Android config XML aren't UI changes, while Android resources are", () => {
+  for (const file of ["apps/browser/src/components/__snapshots__/Omnibox.png", "apps/browser/src/components/__snapshots__/Omnibox.tsx.snap", "apps/phone/android/app/src/main/res/xml/backup_rules.xml", "apps/phone/android/app/src/main/res/xml/data_extraction_rules.xml", "apps/phone/android/app/src/main/AndroidManifest.xml", "apps/phone/android/app/build.xml"]) {
+    assert.equal(gate.isUiFile(file), false, file);
+  }
+  for (const file of ["apps/phone/android/app/src/main/res/layout-land/bar.xml", "apps/phone/android/app/src/main/res/drawable-v24/splash.xml", "apps/phone/android/app/src/main/res/values-night/colors.xml", "apps/phone/android/app/src/main/res/color/tint.xml", "apps/phone/android/app/src/main/res/anim/slide.xml", "apps/phone/android/app/src/main/res/menu/tabs.xml", "apps/phone/android/app/src/main/res/navigation/graph.xml", "apps/phone/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml"]) {
+    assert.equal(gate.isUiFile(file), true, file);
+  }
 });

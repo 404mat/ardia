@@ -277,7 +277,7 @@ async function writeBoard(github, repo, board, expectedSha) {
 async function contextsFor(github, repo, node) {
   const pulled = gate.pullFromSweepNode(node);
   if (pulled) return { contexts: pulled.contexts, complete: true };
-  const full = await gate.readPull(github, repo, node.number);
+  const full = await gate.readPullContexts(github, repo, node.number);
   return full && full.head === node.headRefOid ? { contexts: full.contexts, complete: full.complete } : { contexts: [], complete: false };
 }
 
