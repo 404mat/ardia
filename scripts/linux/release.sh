@@ -252,16 +252,18 @@ missing_rpm_tools=""
 for tool in rpmbuild rpm rpm2cpio cpio; do
   command -v "$tool" >/dev/null || missing_rpm_tools+=" $tool"
 done
+rpm_pid=""
 if [ -n "$missing_rpm_tools" ]; then
   drop_rpm "building it needs${missing_rpm_tools}"
 else
-  timeout -k 1m 10m python3 scripts/linux/linux_formats.py from-tarball --tarball "$out/$package_name" --version "$version" --rpm "$out/$rpm_name" >"$out/rpm-build.log" 2>&1 \
-    || { status=$?; tail -20 "$out/rpm-build.log" >&2; if [ "$status" = 124 ] || [ "$status" = 137 ]; then drop_rpm "building it took over 10 minutes or was killed (rpm-build.log)"; else drop_rpm "building it failed (rpm-build.log)"; fi; }
+  timeout -k 1m 10m python3 scripts/linux/linux_formats.py from-tarball --tarball "$out/$package_name" --version "$version" --rpm "$out/$rpm_name" >"$out/rpm-build.log" 2>&1 &
+  rpm_pid=$!
 fi
 flatpak_built=1
+flatpak_pid=""
 if command -v flatpak >/dev/null && command -v flatpak-builder >/dev/null; then
-  timeout -k 1m 20m python3 scripts/linux/linux_formats.py from-tarball --tarball "$out/$package_name" --version "$version" --flatpak "$out/$flatpak_name" >"$out/flatpak-build.log" 2>&1 \
-    || { status=$?; { [ "$status" = 124 ] || [ "$status" = 137 ]; } && echo "release.sh: stopped after 20 minutes or killed" >>"$out/flatpak-build.log"; flatpak_built=0; rm -f "$out/$flatpak_name"; tail -20 "$out/flatpak-build.log" >&2; warn "building the Flatpak failed ($out/flatpak-build.log): the release goes without it"; }
+  timeout -k 1m 20m python3 scripts/linux/linux_formats.py from-tarball --tarball "$out/$package_name" --version "$version" --flatpak "$out/$flatpak_name" >"$out/flatpak-build.log" 2>&1 &
+  flatpak_pid=$!
 else
   flatpak_built=0
   warn "flatpak or flatpak-builder is not installed: the release goes without the Flatpak"
@@ -272,6 +274,29 @@ scripts/linux/arch/update-pkgbuild.sh "$version" --package "$out/$package_name" 
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -C "$srcpkg" -cf - ardia-bin \
   | gzip -n -9 > "$out/$srcpkg_name"
 rm -rf "$srcpkg"
+if [ -n "$rpm_pid" ]; then
+  rpm_rc=0
+  wait "$rpm_pid" || rpm_rc=$?
+  if [ "$rpm_rc" != 0 ]; then
+    tail -20 "$out/rpm-build.log" >&2
+    if [ "$rpm_rc" = 124 ] || [ "$rpm_rc" = 137 ]; then
+      drop_rpm "building it took over 10 minutes or was killed (rpm-build.log)"
+    else
+      drop_rpm "building it failed (rpm-build.log)"
+    fi
+  fi
+fi
+if [ -n "$flatpak_pid" ]; then
+  flatpak_rc=0
+  wait "$flatpak_pid" || flatpak_rc=$?
+  if [ "$flatpak_rc" != 0 ]; then
+    { [ "$flatpak_rc" = 124 ] || [ "$flatpak_rc" = 137 ]; } && echo "release.sh: stopped after 20 minutes or killed" >>"$out/flatpak-build.log"
+    flatpak_built=0
+    rm -f "$out/$flatpak_name"
+    tail -20 "$out/flatpak-build.log" >&2
+    warn "building the Flatpak failed ($out/flatpak-build.log): the release goes without it"
+  fi
+fi
 built_names=("$package_name" "$deb_name" "$appimage_name" "$srcpkg_name")
 [ -n "$rpm_dropped" ] || built_names+=("$rpm_name")
 [ "$flatpak_built" = 0 ] || built_names+=("$flatpak_name")
@@ -312,11 +337,25 @@ write_provenance
 
 if [ "$skip_smoke" = 0 ]; then
   echo "==> Smoke (GPUI)"
-  node scripts/linux/smoke-gpui.mjs --package "$out/$package_name" --out "$out/smoke" --expected-version "$version" --require-ubo \
-    || die "the GPUI smoke gate failed ($out/smoke/results.json)"
-  node scripts/linux/smoke-gpui.mjs --package "$out/$deb_name" --out "$out/smoke-deb" --expected-version "$version" --require-ubo \
-    || die "the GPUI smoke gate failed for the .deb ($out/smoke-deb/results.json)"
-  if [ -z "$rpm_dropped" ] && ! node scripts/linux/smoke-gpui.mjs --package "$out/$rpm_name" --out "$out/smoke-rpm" --expected-version "$version" --require-ubo; then
+  node scripts/linux/smoke-gpui.mjs --package "$out/$package_name" --out "$out/smoke" --expected-version "$version" --require-ubo &
+  smoke_tar_pid=$!
+  node scripts/linux/smoke-gpui.mjs --package "$out/$deb_name" --out "$out/smoke-deb" --expected-version "$version" --require-ubo &
+  smoke_deb_pid=$!
+  smoke_rpm_pid=""
+  if [ -z "$rpm_dropped" ]; then
+    node scripts/linux/smoke-gpui.mjs --package "$out/$rpm_name" --out "$out/smoke-rpm" --expected-version "$version" --require-ubo &
+    smoke_rpm_pid=$!
+  fi
+  node scripts/linux/smoke-gpui.mjs --package "$out/$appimage_name" --out "$out/smoke-appimage" --expected-version "$version" --require-ubo &
+  smoke_app_pid=$!
+  smoke_tar_rc=0 smoke_deb_rc=0 smoke_rpm_rc=0 smoke_app_rc=0
+  wait "$smoke_tar_pid" || smoke_tar_rc=$?
+  wait "$smoke_deb_pid" || smoke_deb_rc=$?
+  [ -z "$smoke_rpm_pid" ] || wait "$smoke_rpm_pid" || smoke_rpm_rc=$?
+  wait "$smoke_app_pid" || smoke_app_rc=$?
+  [ "$smoke_tar_rc" = 0 ] || die "the GPUI smoke gate failed ($out/smoke/results.json)"
+  [ "$smoke_deb_rc" = 0 ] || die "the GPUI smoke gate failed for the .deb ($out/smoke-deb/results.json)"
+  if [ -n "$smoke_rpm_pid" ] && [ "$smoke_rpm_rc" != 0 ]; then
     drop_rpm "it failed the GPUI smoke gate (smoke-rpm/results.json)"
     kept=()
     for built in "${built_names[@]}"; do
@@ -325,8 +364,7 @@ if [ "$skip_smoke" = 0 ]; then
     built_names=("${kept[@]}")
     write_provenance
   fi
-  node scripts/linux/smoke-gpui.mjs --package "$out/$appimage_name" --out "$out/smoke-appimage" --expected-version "$version" --require-ubo \
-    || die "the GPUI smoke gate failed for the AppImage ($out/smoke-appimage/results.json)"
+  [ "$smoke_app_rc" = 0 ] || die "the GPUI smoke gate failed for the AppImage ($out/smoke-appimage/results.json)"
 fi
 
 release_build=1

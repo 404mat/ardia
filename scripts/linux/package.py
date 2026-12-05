@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -288,13 +289,20 @@ def package(output, app_lib, destination, content_blocker=None, version=None, cl
         if plugin_launcher is not None:
             check_plugin_launcher(runtime / 'ardia-plugin-launcher')
         normalize_modes(root)
-        write_archive(root, destination, xz_level)
+        tasks = [(write_archive, (root, destination, xz_level))]
         if deb is not None:
-            linux_formats.build_deb(root, deb, version)
+            tasks.append((linux_formats.build_deb, (root, deb, version)))
         if appimage is not None:
-            linux_formats.build_appimage(root, appimage)
+            tasks.append((linux_formats.build_appimage, (root, appimage)))
         if rpm is not None:
-            linux_formats.build_rpm(root, rpm, version)
+            tasks.append((linux_formats.build_rpm, (root, rpm, version)))
+        if len(tasks) == 1:
+            tasks[0][0](*tasks[0][1])
+        else:
+            with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+                futures = [pool.submit(fn, *fn_args) for fn, fn_args in tasks]
+                for future in futures:
+                    future.result()
     return destination
 
 
