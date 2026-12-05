@@ -51,9 +51,6 @@ pub type Sink = Arc<dyn Fn(&str, HostPayload<'_>) + Send + Sync>;
 pub type Questions = Arc<dyn Fn(&Value) -> Option<Value> + Send + Sync>;
 
 pub const MAX_HOST_EVENT_BYTES: usize = 4 * 1024 * 1024;
-pub const PENDING_CONFIRMATION_LIMIT: usize = 16;
-pub const WAITING_CONFIRMATION_LIMIT: usize = 256;
-const ANSWERED_CONFIRMATION_MEMORY: usize = 64;
 pub const MAX_PROMPT_EVENT_BYTES: usize = 64 * 1024;
 pub const MAX_OFFER_EVENT_BYTES: usize = 2 * 1024 * 1024 + 64 * 1024;
 
@@ -79,81 +76,11 @@ fn length_within(text: *const c_char, limit: usize) -> Option<usize> {
     (0..=limit).find(|&at| unsafe { *bytes.add(at) } == 0)
 }
 
-fn string_end(json: &[u8], mut at: usize) -> Option<usize> {
-    while at < json.len() {
-        match json[at] {
-            b'\\' => at += 2,
-            b'"' => return Some(at),
-            _ => at += 1,
-        }
-    }
-    None
-}
-
-fn skip_space(json: &[u8], mut at: usize) -> usize {
-    while json.get(at).is_some_and(u8::is_ascii_whitespace) {
-        at += 1;
-    }
-    at
-}
-
-fn top_level_event_name(json: &[u8]) -> Option<&[u8]> {
-    let (mut depth, mut at, mut expecting_key) = (0usize, 0usize, false);
-    let mut found = None;
-    let mut escaped_key = false;
-    while at < json.len() {
-        match json[at] {
-            b'"' => {
-                let end = string_end(json, at + 1)?;
-                if depth == 1 && expecting_key && json[at + 1..end].contains(&b'\\') {
-                    escaped_key = true;
-                }
-                if depth == 1 && expecting_key && &json[at + 1..end] == b"event" {
-                    let colon = skip_space(json, end + 1);
-                    if json.get(colon) != Some(&b':') {
-                        return None;
-                    }
-                    let open = skip_space(json, colon + 1);
-                    if json.get(open) != Some(&b'"') {
-                        return None;
-                    }
-                    let close = string_end(json, open + 1)?;
-                    found = Some(&json[open + 1..close]);
-                    expecting_key = false;
-                    at = close + 1;
-                    continue;
-                }
-                expecting_key = false;
-                at = end + 1;
-                continue;
-            }
-            b'{' => {
-                depth += 1;
-                expecting_key = depth == 1;
-            }
-            b'[' => depth += 1,
-            b'}' | b']' => depth = depth.saturating_sub(1),
-            b',' => expecting_key = depth == 1,
-            _ => {}
-        }
-        at += 1;
-    }
-    if escaped_key { None } else { found }
-}
-
 fn admits(topic: &str, json: &[u8]) -> bool {
-    let limit = match topic {
-        "tab.opened" => MAX_OFFER_EVENT_BYTES,
-        "bridge"
-            if json.len() > MAX_PROMPT_EVENT_BYTES
-                && !top_level_event_name(json).is_some_and(|name| {
-                    !name.contains(&b'\\')
-                        && !PROMPT_EVENTS.iter().any(|prompt| prompt.as_bytes() == name)
-                }) =>
-        {
-            MAX_PROMPT_EVENT_BYTES
-        }
-        _ => MAX_HOST_EVENT_BYTES,
+    let limit = if topic == "tab.opened" {
+        MAX_OFFER_EVENT_BYTES
+    } else {
+        MAX_HOST_EVENT_BYTES
     };
     json.len() <= limit
 }
@@ -966,22 +893,10 @@ fn origin_of(url: &str) -> Option<String> {
     })
 }
 
-fn forget_closed_windows(
-    waiting: &mut std::collections::VecDeque<EngineEvent>,
-    windows: &BTreeMap<EngineWindowId, DesktopWindow>,
-) {
-    waiting.retain(|held| {
-        held.window()
-            .is_some_and(|window| windows.contains_key(&window))
-    });
-}
-
 struct DesktopShared {
     bus: EventBus,
     policy: RwLock<Arc<dyn HostPolicy>>,
     state: Mutex<DesktopState>,
-    waiting_confirmations: Mutex<std::collections::VecDeque<EngineEvent>>,
-    answered_confirmations: Mutex<std::collections::VecDeque<u64>>,
     rejected: AtomicU64,
 }
 
@@ -1132,7 +1047,6 @@ impl DesktopShared {
             }
             _ => self.bus.publish(abi::decode_service_event(topic, json)),
         }
-        self.release_waiting_confirmations();
     }
 
     fn deliver_relaunch(&self, json: &str) {
@@ -1159,7 +1073,6 @@ impl DesktopShared {
         {
             return self.reject("an event the bridge topic doesn't carry on desktop");
         }
-        let confirmation = name == "confirmCloseWithDownloads";
         if name == "menuCommand" {
             let terminate = matches!(
                 event.get("command").and_then(Value::as_str),
@@ -1247,85 +1160,11 @@ impl DesktopShared {
             return self.reject("a bridge event naming a tab with another window or profile");
         }
         match decode_bridge_value(&Value::Object(event)) {
-            Some(decoded) if confirmation && self.was_answered(&decoded) => {
-                self.reject("a download confirmation the app already answered");
-            }
-            Some(decoded) if confirmation && self.must_wait_for_a_slot(&decoded) => {
-                self.hold_confirmation(decoded);
-            }
             Some(mut decoded) => {
                 self.remember_prompt(&mut decoded);
                 self.bus.publish(decoded);
             }
             None => self.reject("a bridge event its decoder refused"),
-        }
-    }
-
-    fn was_answered(&self, event: &EngineEvent) -> bool {
-        matches!(event, EngineEvent::ConfirmCloseWithDownloads { request, .. }
-            if self.answered_confirmations.lock().contains(request))
-    }
-
-    fn note_answered_confirmation(&self, request: u64) {
-        let mut answered = self.answered_confirmations.lock();
-        if answered.len() >= ANSWERED_CONFIRMATION_MEMORY {
-            answered.pop_front();
-        }
-        answered.push_back(request);
-    }
-
-    fn must_wait_for_a_slot(&self, event: &EngineEvent) -> bool {
-        let EngineEvent::ConfirmCloseWithDownloads { request, .. } = event else {
-            return false;
-        };
-        if self
-            .bus
-            .has_open_prompt(&PromptKey::CloseWithDownloads(*request))
-        {
-            return false;
-        }
-        self.bus.open_confirmations() >= PENDING_CONFIRMATION_LIMIT
-            || !self.waiting_confirmations.lock().is_empty()
-    }
-
-    fn hold_confirmation(&self, event: EngineEvent) {
-        let EngineEvent::ConfirmCloseWithDownloads { request, .. } = &event else {
-            return;
-        };
-        let state = self.state.lock();
-        let mut waiting = self.waiting_confirmations.lock();
-        forget_closed_windows(&mut waiting, &state.windows);
-        drop(state);
-        let same_request = waiting.iter().position(|held| {
-            matches!(held, EngineEvent::ConfirmCloseWithDownloads { request: other, .. } if other == request)
-        });
-        match same_request {
-            Some(at) => waiting[at] = event,
-            None if waiting.len() >= WAITING_CONFIRMATION_LIMIT => {
-                drop(waiting);
-                self.reject("too many download confirmations waiting for a slot");
-            }
-            None => waiting.push_back(event),
-        }
-    }
-
-    fn release_waiting_confirmations(&self) {
-        loop {
-            let next = {
-                let state = self.state.lock();
-                let mut waiting = self.waiting_confirmations.lock();
-                forget_closed_windows(&mut waiting, &state.windows);
-                drop(state);
-                if waiting.is_empty() || self.bus.open_confirmations() >= PENDING_CONFIRMATION_LIMIT
-                {
-                    return;
-                }
-                waiting.pop_front()
-            };
-            let Some(next) = next else {
-                return;
-            };
-            self.bus.publish(next);
         }
     }
 
@@ -1869,8 +1708,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             bus,
             policy: RwLock::new(Arc::new(DefaultPolicy::new())),
             state: Mutex::new(DesktopState::default()),
-            waiting_confirmations: Mutex::new(std::collections::VecDeque::new()),
-            answered_confirmations: Mutex::new(std::collections::VecDeque::new()),
             rejected: AtomicU64::new(0),
         });
         let weak: Weak<DesktopShared> = Arc::downgrade(&shared);
@@ -2333,8 +2170,6 @@ impl<T: DesktopTransport> DesktopEngine<T> {
             }
         }
         self.shared.bus.settle_prompt(&prompt);
-        self.shared.note_answered_confirmation(request);
-        self.shared.release_waiting_confirmations();
         Ok(())
     }
 
@@ -2735,7 +2570,6 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 self.shared
                     .bus
                     .publish(EngineEvent::WindowClosed { window });
-                self.shared.release_waiting_confirmations();
                 failed.map_or(Ok(()), Err)
             }
             WindowCommand::PrepareProfile { profile } => {
@@ -4788,90 +4622,36 @@ mod tests {
     }
 
     #[test]
-    fn download_confirmations_past_the_pending_limit_wait_for_a_slot() {
+    fn a_download_confirmation_is_answered_once_and_never_after_its_window_closes() {
         let (engine, host, window, _) = desktop();
+        let second = engine
+            .attach_window(NativeWindowHandle(0x6000 as *mut c_void))
+            .unwrap();
         let events = engine.subscribe();
-        let confirm = |request: u64, count: u64| {
+        let confirm = |handle: &str, request: u64| {
             send(
                 &host,
                 "bridge",
-                json!({ "event": "confirmCloseWithDownloads", "windowHandle": "20480", "count": count, "request": request.to_string() }),
+                json!({ "event": "confirmCloseWithDownloads", "windowHandle": handle, "count": 1, "request": request.to_string() }),
             );
         };
-        let limit = PENDING_CONFIRMATION_LIMIT as u64;
-        for request in 0..limit + 3 {
-            confirm(request, 1);
-        }
-        assert_eq!(events.drain().len(), PENDING_CONFIRMATION_LIMIT);
-        assert_eq!(
-            engine.events().open_prompts().len(),
-            PENDING_CONFIRMATION_LIMIT
-        );
-        assert_eq!(engine.rejected_host_input(), 0, "nothing is dropped");
-        confirm(0, 2);
-        confirm(limit + 1, 5);
+        confirm("20480", 1 << 40);
+        confirm("24576", 7);
         assert_eq!(
             events.drain(),
-            vec![EngineEvent::ConfirmCloseWithDownloads {
-                window,
-                count: 2,
-                request: 0
-            }],
-            "an update to a confirmation already open still arrives, and one still waiting stays waiting"
+            vec![
+                EngineEvent::ConfirmCloseWithDownloads {
+                    window,
+                    count: 1,
+                    request: 1 << 40
+                },
+                EngineEvent::ConfirmCloseWithDownloads {
+                    window: second,
+                    count: 1,
+                    request: 7
+                },
+            ]
         );
-        engine.resolve_close_with_downloads(0, true).unwrap();
-        assert_eq!(
-            events.drain(),
-            vec![EngineEvent::ConfirmCloseWithDownloads {
-                window,
-                count: 1,
-                request: limit
-            }],
-            "the freed slot takes the oldest waiting request"
-        );
-        engine.resolve_close_with_downloads(1, true).unwrap();
-        assert_eq!(
-            events.drain(),
-            vec![EngineEvent::ConfirmCloseWithDownloads {
-                window,
-                count: 5,
-                request: limit + 1
-            }],
-            "a waiting request arrives with its latest update"
-        );
-        for request in 0..WAITING_CONFIRMATION_LIMIT as u64 {
-            confirm(request + (1 << 40), 1);
-        }
-        assert_eq!(
-            engine.rejected_host_input(),
-            1,
-            "past the waiting limit a request is dropped and counted"
-        );
-        engine.window_command(window, WindowCommand::Close).unwrap();
-        assert!(
-            events
-                .drain()
-                .iter()
-                .all(|event| !matches!(event, EngineEvent::ConfirmCloseWithDownloads { .. })),
-            "requests for a closed window are never published"
-        );
-    }
-
-    #[test]
-    fn answering_a_download_confirmation_frees_its_slot() {
-        let (engine, host, window, _) = desktop();
-        let events = engine.subscribe();
-        let confirm = |request: u64| {
-            send(
-                &host,
-                "bridge",
-                json!({ "event": "confirmCloseWithDownloads", "windowHandle": "20480", "count": 1, "request": request.to_string() }),
-            );
-        };
-        for request in 0..PENDING_CONFIRMATION_LIMIT as u64 {
-            confirm(request + (1 << 40));
-        }
-        events.drain();
         engine.resolve_close_with_downloads(1 << 40, true).unwrap();
         let (verb, args, _) = host.calls.lock().last().cloned().unwrap();
         assert_eq!(verb, "engine.op");
@@ -4879,41 +4659,16 @@ mod tests {
             args,
             json!({ "op": "resolveCloseWithDownloads", "request": "1099511627776", "closeAnyway": true })
         );
-        confirm(7);
-        assert_eq!(
-            events.drain(),
-            vec![EngineEvent::ConfirmCloseWithDownloads {
-                window,
-                count: 1,
-                request: 7
-            }],
-            "the answered confirmation's slot takes the next one"
-        );
+        engine.window_command(second, WindowCommand::Close).unwrap();
         let calls = host.calls.lock().len();
         engine.resolve_close_with_downloads(1 << 40, false).unwrap();
+        engine.resolve_close_with_downloads(7, true).unwrap();
         assert_eq!(
             host.calls.lock().len(),
             calls,
-            "an answered confirmation isn't answered twice"
-        );
-        assert_eq!(engine.rejected_host_input(), 1);
-        engine.resolve_close_with_downloads(7, true).unwrap();
-        confirm(1 << 40);
-        assert!(
-            events.drain().is_empty(),
-            "a confirmation sent again after its answer isn't asked again"
+            "neither an answered confirmation nor one for a closed window is answered"
         );
         assert_eq!(engine.rejected_host_input(), 2);
-        confirm(8);
-        assert_eq!(
-            events.drain(),
-            vec![EngineEvent::ConfirmCloseWithDownloads {
-                window,
-                count: 1,
-                request: 8
-            }],
-            "nor does it hold a slot from the next one"
-        );
     }
 
     #[test]
@@ -5365,46 +5120,6 @@ mod tests {
     }
 
     #[test]
-    fn waiting_confirmations_for_a_closed_window_free_the_waiting_queue() {
-        let (engine, host, _, _) = desktop();
-        let second = engine
-            .attach_window(NativeWindowHandle(0x6000 as *mut c_void))
-            .unwrap();
-        engine
-            .attach_window(NativeWindowHandle(0x7000 as *mut c_void))
-            .unwrap();
-        let confirm = |handle: &str, request: u64| {
-            send(
-                &host,
-                "bridge",
-                json!({ "event": "confirmCloseWithDownloads", "windowHandle": handle, "count": 1, "request": request.to_string() }),
-            );
-        };
-        for request in 0..PENDING_CONFIRMATION_LIMIT as u64 {
-            confirm("20480", request);
-        }
-        for request in 0..WAITING_CONFIRMATION_LIMIT as u64 {
-            confirm("24576", request + 1000);
-        }
-        engine.window_command(second, WindowCommand::Close).unwrap();
-        let events = engine.subscribe();
-        confirm("28672", 5000);
-        assert_eq!(
-            engine.rejected_host_input(),
-            0,
-            "requests for a closed window never hold a waiting place"
-        );
-        engine.resolve_close_with_downloads(0, true).unwrap();
-        assert!(
-            events.drain().iter().any(|event| matches!(
-                event,
-                EngineEvent::ConfirmCloseWithDownloads { request: 5000, .. }
-            )),
-            "the live window's request takes the freed slot"
-        );
-    }
-
-    #[test]
     fn an_autofill_prompt_without_its_id_is_dropped() {
         let (engine, host, window, profile) = desktop();
         let tab = open(&engine, window, profile, true);
@@ -5819,66 +5534,11 @@ mod tests {
     }
 
     #[test]
-    fn per_kind_limits_apply_before_the_payload_is_copied() {
+    fn oversized_prompts_and_offers_from_the_engine_are_dropped() {
         let prompt = format!(
             "{{\"request\":{{\"note\":\"{}\"}},\"event\":\"permissionRequest\"}}",
             "x".repeat(MAX_PROMPT_EVENT_BYTES)
         );
-        assert!(
-            !admits("bridge", prompt.as_bytes()),
-            "the name is found after the payload"
-        );
-        let nested = format!(
-            "{{\"event\":\"pageMessage\",\"payload\":{{\"event\":\"permissionRequest\"}},\"json\":\"{}\"}}",
-            "x".repeat(MAX_PROMPT_EVENT_BYTES)
-        );
-        assert!(
-            admits("bridge", nested.as_bytes()),
-            "only the top-level name counts"
-        );
-        let quoted = format!(
-            "{{\"json\":\"\\\"event\\\":\\\"permissionRequest\\\"{}\",\"event\":\"pageMessage\"}}",
-            "x".repeat(MAX_PROMPT_EVENT_BYTES)
-        );
-        assert!(
-            admits("bridge", quoted.as_bytes()),
-            "a name inside a string doesn't count"
-        );
-        let escaped = format!(
-            "{{\"event\":\"perm\\u0069ssionRequest\",\"request\":{{\"note\":\"{}\"}}}}",
-            "x".repeat(MAX_PROMPT_EVENT_BYTES)
-        );
-        assert!(
-            !admits("bridge", escaped.as_bytes()),
-            "an escaped name gets the prompt limit"
-        );
-        let unnamed = format!(
-            "{{\"\\u0065vent\":\"permissionRequest\",\"x\":\"{}\"}}",
-            "x".repeat(MAX_PROMPT_EVENT_BYTES)
-        );
-        assert!(
-            !admits("bridge", unnamed.as_bytes()),
-            "a large event with no plain name gets the prompt limit"
-        );
-        let duplicated = format!(
-            "{{\"event\":\"pageMessage\",\"x\":\"{}\",\"event\":\"permissionRequest\"}}",
-            "x".repeat(MAX_PROMPT_EVENT_BYTES)
-        );
-        assert!(
-            !admits("bridge", duplicated.as_bytes()),
-            "the last name counts, as the decoder reads it"
-        );
-        let respelled = format!(
-            "{{\"event\":\"pageMessage\",\"x\":\"{}\",\"\\u0065vent\":\"permissionRequest\"}}",
-            "x".repeat(MAX_PROMPT_EVENT_BYTES)
-        );
-        assert!(
-            !admits("bridge", respelled.as_bytes()),
-            "an escaped key may respell the name, so the prompt limit applies"
-        );
-        let offer = vec![b'x'; MAX_OFFER_EVENT_BYTES + 1];
-        assert!(!admits("tab.opened", &offer));
-        assert!(admits("engine", &offer));
         let _attached = ATTACHING.lock();
         let good = table(
             ARDIA_ENGINE_API_VERSION,
