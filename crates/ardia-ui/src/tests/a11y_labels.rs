@@ -17,6 +17,7 @@ struct Spoken {
     node: NodeId,
     role: Role,
     label: String,
+    description: String,
     presses: bool,
     selected: Option<bool>,
     disabled: bool,
@@ -44,6 +45,7 @@ fn spoken(cx: &mut TestAppContext, window: AnyWindowHandle) -> Vec<Spoken> {
             node: *node,
             role: data.role(),
             label: data.label().unwrap_or_default().to_owned(),
+            description: data.description().unwrap_or_default().to_owned(),
             presses: data.supports_action(A11yAction::Click),
             selected: data.is_selected(),
             disabled: data.is_disabled(),
@@ -122,6 +124,10 @@ fn fallback_confirmation_wraps_and_exposes_the_actual_safe_and_replace_choices(
             (Role::Button, "Import as new profile"),
             (Role::Button, "Replace this profile"),
         ],
+    );
+    assert_eq!(
+        find(&tree, Role::Dialog, "Import as new profile?").description,
+        MESSAGE
     );
     handle
         .update(cx, |_, window, _| {

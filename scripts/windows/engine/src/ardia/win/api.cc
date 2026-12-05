@@ -368,6 +368,7 @@ void BeginEngineApi() {
     StartExtensionViews();
     StartMediaObserver();
     StartDevToolsHosting();
+    ardiacore::linux_page_prompts::InstallPasswordPrompts();
     ardiacore::linux_page_prompts::InstallAutofillPrompts();
   }
 }

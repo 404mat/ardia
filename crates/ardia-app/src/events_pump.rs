@@ -2898,7 +2898,6 @@ impl AppCoordinator {
             self.publish_prompts(&tab);
         }
         for (tab, engine_tab, info) in live_tabs {
-            self.resync_media_document(&tab, info.committed_document_count);
             if info.discarded {
                 self.mark_slept(&tab);
             }

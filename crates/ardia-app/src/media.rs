@@ -76,8 +76,6 @@ pub struct MediaState {
     pub full_screen_pip_hold: FullScreenPipHold,
     pub webkit_faults: crate::webkit::telemetry::SessionFaults,
     generation: u64,
-    native_empty_tabs: HashSet<TabId>,
-    report_documents: HashMap<TabId, Option<i32>>,
 }
 
 pub const AUTOPLAY_BLOCKED_EVERY: std::time::Duration = std::time::Duration::from_secs(1);
@@ -208,77 +206,21 @@ impl AppCoordinator {
         self.media_tab_is_live(&tab).then_some(tab)
     }
 
-    fn media_report_tab(&self, native: EngineTabId) -> Option<TabId> {
-        let tab = self.engine_media_tab(native)?;
-        if !self.bridge.lock().media.report_documents.contains_key(&tab) {
-            let count = self
-                .engine()
-                .and_then(|engine| engine.tab_info(native).ok())
-                .map(|info| info.committed_document_count);
-            self.bridge
-                .lock()
-                .media
-                .report_documents
-                .insert(tab.clone(), count);
-        }
-        Some(tab)
-    }
-
-    pub(crate) fn resync_media_document(&self, tab: &TabId, current: i32) {
-        let replaced = self
-            .bridge
-            .lock()
-            .media
-            .report_documents
-            .get(tab)
-            .is_some_and(|observed| *observed != Some(current));
-        if replaced {
-            self.media_document_committed(tab);
-        }
-    }
-
-    fn media_document_committed(&self, tab: &TabId) {
-        self.reset_page_media(tab);
-        self.set_now_playing(tab, None);
-    }
-
     pub(crate) fn note_media_event(&self, event: &EngineEvent) {
         match event {
             EngineEvent::NowPlaying { tab, state } => {
-                if let Some(tab) = self.media_report_tab(*tab) {
-                    let report = state.as_ref().and_then(NowPlaying::sanitized);
-                    let missing = report.is_none();
-                    let fresh = {
-                        let mut bridge = self.bridge.lock();
-                        let media = &mut bridge.media;
-                        if missing {
-                            media.native_empty_tabs.insert(tab.clone())
-                        } else {
-                            media.native_empty_tabs.remove(&tab);
-                            true
-                        }
-                    };
-                    if fresh {
-                        self.set_now_playing(&tab, report);
-                        if missing {
-                            self.refresh_frame_media(&tab);
-                        }
-                    }
+                if let Some(tab) = self.engine_media_tab(*tab) {
+                    self.set_now_playing(&tab, state.as_ref().and_then(NowPlaying::sanitized));
                 }
             }
             EngineEvent::PageMessage { tab, message } => {
                 let tab = if message.kind == "nowPlaying" {
-                    self.media_report_tab(*tab)
+                    self.engine_media_tab(*tab)
                 } else {
                     self.state_tab(*tab)
                 };
                 if let Some(tab) = tab {
                     self.media_page_message(&tab, message);
-                }
-            }
-            EngineEvent::DocumentCommitted { tab } => {
-                if let Some(tab) = self.state_tab(*tab) {
-                    self.media_document_committed(&tab);
                 }
             }
             EngineEvent::RendererGone { tab, .. } => {
@@ -309,28 +251,6 @@ impl AppCoordinator {
                 }
             }
             _ => {}
-        }
-    }
-
-    fn refresh_frame_media(&self, tab: &TabId) {
-        let frame = self
-            .bridge
-            .lock()
-            .media
-            .frames
-            .get(tab)
-            .map(FrameReports::selected_frame)
-            .filter(|frame| !frame.is_empty())
-            .map(str::to_owned);
-        let (Some(frame), Some(engine_tab), Some(engine)) =
-            (frame, self.engine_tab(tab), self.engine())
-        else {
-            return;
-        };
-        if let Err(problem) =
-            engine.call_frame(engine_tab, &frame, "media", r#"{"action":"report"}"#)
-        {
-            log::debug!("{tab} didn't refresh its media frame: {problem}");
         }
     }
 
@@ -489,13 +409,13 @@ impl AppCoordinator {
     }
 
     pub(crate) fn reset_page_media(&self, tab: &TabId) {
-        let had = {
-            let mut bridge = self.bridge.lock();
-            let media = &mut bridge.media;
-            media.native_empty_tabs.remove(tab);
-            media.report_documents.remove(tab);
-            media.frames.get_mut(tab).is_some_and(FrameReports::reset)
-        };
+        let had = self
+            .bridge
+            .lock()
+            .media
+            .frames
+            .get_mut(tab)
+            .is_some_and(FrameReports::reset);
         if had {
             self.set_now_playing(tab, None);
         }
@@ -506,8 +426,6 @@ impl AppCoordinator {
             let mut bridge = self.bridge.lock();
             let media = &mut bridge.media;
             media.frames.remove(tab);
-            media.native_empty_tabs.remove(tab);
-            media.report_documents.remove(tab);
             media.waking.remove(tab);
             media.autoplay_blocked_at.remove(tab);
             media.full_screen_refused_at.remove(tab);
@@ -1031,213 +949,5 @@ mod full_screen_refusal_tests {
                 "{hostile:?}"
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod restored_media_report_tests {
-    use super::*;
-    use ardia_state::{BrowserState, BrowserStore};
-    use serde_json::json;
-
-    #[test]
-    fn a_native_empty_session_refreshes_once_and_never_replays_cached_media_after_document_changes()
-    {
-        let store = Arc::new(BrowserStore::in_memory(
-            BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(Default::default()),
-                1_795_000_000_000,
-            ),
-            ardia_state::ids::IdGen::with_launch("restored-media"),
-        ));
-        let engine = Arc::new(ardia_engine::MockBrowserEngine::with_bus(
-            ardia_engine::EventBus::with_capacity(32),
-        ));
-        engine.run_with_args(&[]).expect("start synthetic engine");
-        let app = AppCoordinator::new(
-            store,
-            engine.clone(),
-            crate::coordinator::CoordinatorConfig {
-                scratch: true,
-                ..Default::default()
-            },
-        );
-        app.set_waker(|| {});
-        app.start();
-        app.pump();
-        let window = app
-            .dispatch_action(Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: None,
-                url: Some("https://synthetic.example/media".into()),
-                frame: None,
-            })
-            .expect("synthetic media window")
-            .window
-            .expect("window id");
-        app.pump();
-        let tab = app
-            .store
-            .snapshot()
-            .active_tab(window.as_str())
-            .expect("media tab")
-            .id
-            .clone();
-        let native = app.engine_tab(&tab).expect("native media tab");
-        let report = json!({
-            "title": "Synthetic restored video",
-            "playbackState": "playing",
-            "hasVideo": true,
-            "controllable": false,
-            "position": 2,
-            "duration": 12,
-            "playbackRate": 1,
-            "timestamp": 1_795_000_000_000.0
-        });
-        let message = |frame: &str, kind: &str, json: String| EngineEvent::PageMessage {
-            tab: native,
-            message: PageMessage {
-                kind: kind.into(),
-                json,
-                frame_id: frame.into(),
-                main_frame: true,
-                origin: Some("https://synthetic.example".into()),
-            },
-        };
-        let requests = || {
-            engine
-                .page_calls(native)
-                .into_iter()
-                .filter(|(kind, _, data)| {
-                    kind == "media"
-                        && serde_json::from_str::<Value>(data)
-                            .is_ok_and(|data| data == json!({ "action": "report" }))
-                })
-                .map(|(_, frame, _)| frame)
-                .collect::<Vec<_>>()
-        };
-        let empty = EngineEvent::NowPlaying {
-            tab: native,
-            state: None,
-        };
-        let positive = EngineEvent::NowPlaying {
-            tab: native,
-            state: Some(report.clone()),
-        };
-        let row = || {
-            app.bridge
-                .lock()
-                .media
-                .book
-                .session(&tab)
-                .map(|s| s.now.playback)
-        };
-        app.note_media_event(&message("restored-frame", "nowPlaying", report.to_string()));
-        assert_eq!(row(), Some(Playback::Playing));
-        app.note_media_event(&empty);
-        assert_eq!(row(), None);
-        assert_eq!(requests(), ["restored-frame"]);
-        app.note_media_event(&empty);
-        assert_eq!(row(), None);
-        assert_eq!(requests(), ["restored-frame"]);
-        app.note_media_event(&message("restored-frame", "nowPlaying", report.to_string()));
-        assert_eq!(row(), Some(Playback::Playing));
-        app.note_media_event(&empty);
-        assert_eq!(row(), Some(Playback::Playing));
-        assert_eq!(requests(), ["restored-frame"]);
-        app.note_media_event(&positive);
-        app.note_media_event(&empty);
-        assert_eq!(row(), None);
-        assert_eq!(requests(), ["restored-frame", "restored-frame"]);
-        app.note_media_event(&message("restored-frame", "nowPlaying", report.to_string()));
-        app.note_media_event(&message("restored-frame", "nowPlaying", "null".into()));
-        app.note_media_event(&empty);
-        assert_eq!(requests(), ["restored-frame", "restored-frame"]);
-        assert_eq!(row(), None);
-        app.note_media_event(&message("new-document", "hello", "{}".into()));
-        app.note_media_event(&empty);
-        assert_eq!(requests(), ["restored-frame", "restored-frame"]);
-        assert_eq!(row(), None);
-        app.note_media_event(&message("new-document", "nowPlaying", report.to_string()));
-        app.note_media_event(&empty);
-        assert_eq!(row(), Some(Playback::Playing));
-        assert_eq!(requests(), ["restored-frame", "restored-frame"]);
-        app.note_media_event(&positive);
-        app.note_media_event(&empty);
-        assert_eq!(
-            requests(),
-            ["restored-frame", "restored-frame", "new-document"]
-        );
-        assert_eq!(row(), None);
-        app.note_media_event(&message("new-document", "nowPlaying", report.to_string()));
-        app.clear_page_media(&tab);
-        app.note_media_event(&empty);
-        assert_eq!(
-            requests(),
-            ["restored-frame", "restored-frame", "new-document"]
-        );
-        assert_eq!(row(), None);
-        app.note_media_event(&message(
-            "no-hello-document",
-            "nowPlaying",
-            report.to_string(),
-        ));
-        assert_eq!(row(), Some(Playback::Playing));
-        app.note_media_event(&empty);
-        app.note_media_event(&message(
-            "no-hello-document",
-            "nowPlaying",
-            report.to_string(),
-        ));
-        app.note_media_event(&empty);
-        assert_eq!(row(), Some(Playback::Playing));
-        app.note_media_event(&EngineEvent::UrlChanged {
-            tab: native,
-            url: "https://synthetic.example/media#same-document".into(),
-        });
-        assert_eq!(row(), Some(Playback::Playing));
-        let before_commit = requests();
-        engine
-            .load_url(native, "about:blank", true)
-            .expect("non-scriptable document navigation");
-        app.pump();
-        assert!(!app.bridge.lock().media.native_empty_tabs.contains(&tab));
-        assert_eq!(row(), None);
-        app.note_media_event(&empty);
-        app.note_media_event(&empty);
-        assert_eq!(requests(), before_commit);
-        app.note_media_event(&message(
-            "before-overflow",
-            "nowPlaying",
-            report.to_string(),
-        ));
-        app.resync();
-        assert_eq!(row(), Some(Playback::Playing));
-        let observed = engine.events().subscribe();
-        engine
-            .load_url(native, "about:blank", true)
-            .expect("blank reload");
-        for id in 1000..1130 {
-            engine.emit(EngineEvent::TabWillClose {
-                tab: EngineTabId::from_raw(id).expect("synthetic id"),
-            });
-        }
-        let events = observed.drain();
-        assert!(matches!(
-            events.first(),
-            Some(EngineEvent::EventsDropped { resync: true, .. })
-        ));
-        assert!(!events.contains(&EngineEvent::DocumentCommitted { tab: native }));
-        app.pump();
-        assert!(!app.bridge.lock().media.native_empty_tabs.contains(&tab));
-        assert_eq!(row(), None);
-        app.note_media_event(&empty);
-        assert_eq!(requests(), before_commit);
-        app.note_media_event(&message("detached-frame", "nowPlaying", report.to_string()));
-        app.note_media_event(&positive);
-        engine.remove_tab_losing_its_events(native);
-        app.note_media_event(&empty);
-        app.note_media_event(&empty);
-        assert_eq!(row(), None);
     }
 }

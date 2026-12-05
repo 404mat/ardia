@@ -1625,7 +1625,9 @@ impl SettingsWindowView {
                 return;
             };
             cx.stop_propagation();
-            let keys = shortcut.format(ardia_state::shortcuts::Platform::current());
+            let platform = ardia_state::shortcuts::Platform::current();
+            let keys =
+                keybindings::platform_shortcut_modifiers(platform, shortcut).format(platform);
             let _ = view.update(cx, |view, cx| {
                 view.key_searching = false;
                 view.interceptor = None;

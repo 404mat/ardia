@@ -78,7 +78,7 @@ fn url_sender(event: &Value) -> Option<crate::events::UrlSender> {
 }
 
 fn view(event: &Value) -> Option<ViewToken> {
-    ViewToken::from_raw(wire_u64(event.get("view")?)?)
+    ViewToken::from_raw(event.get("view").and_then(Value::as_u64)?)
 }
 
 fn typed<T: for<'de> serde::Deserialize<'de> + Default>(event: &Value, field: &str) -> Option<T> {
@@ -117,7 +117,12 @@ pub const TAB_TOPIC_EVENTS: &[&str] = &[
     "willClose",
 ];
 
-pub const MAC_ONLY_EVENTS: &[&str] = &["windowCreatedByEngine", "windowClosed"];
+pub const MAC_ONLY_EVENTS: &[&str] = &[
+    "windowCreatedByEngine",
+    "windowClosed",
+    "scrollAck",
+    "overscroll",
+];
 
 pub const APP_OWNED_EVENTS: &[&str] = &["started"];
 
@@ -272,16 +277,12 @@ pub fn decode_bridge_value(event: &Value) -> Option<EngineEvent> {
         },
         "scrollAck" => EngineEvent::PageScroll {
             view: view(event)?,
-            ack: match event.get("ack")?.as_i64()? {
-                0 => PageScrollAck::Begin,
-                1 => PageScrollAck::Update,
-                _ => return None,
-            },
-            consumed: event.get("consumed")?.as_bool()?,
+            ack: PageScrollAck::from_raw(event.get("ack").and_then(Value::as_i64).unwrap_or(1)),
+            consumed: flag(event, "consumed"),
         },
         "overscroll" => EngineEvent::PageOverscroll {
             view: view(event)?,
-            allows_horizontal: event.get("allowed")?.as_bool()?,
+            allows_horizontal: flag(event, "allowed"),
         },
         tab_event => return decode_tab_event(tab_event, tab?, event),
     })
@@ -499,23 +500,6 @@ mod tests {
 
     fn decoded(value: Value) -> Option<EngineEvent> {
         decode_bridge_event(&value.to_string())
-    }
-
-    #[test]
-    fn desktop_scroll_feedback_requires_a_view_and_real_renderer_flags() {
-        assert!(matches!(
-            decode_bridge_value(
-                &serde_json::json!({"event": "scrollAck", "view": "42", "ack": 0, "consumed": true})
-            ),
-            Some(EngineEvent::PageScroll { consumed: true, .. })
-        ));
-        for event in [
-            serde_json::json!({"event": "scrollAck", "view": "42", "ack": 99, "consumed": true}),
-            serde_json::json!({"event": "scrollAck", "view": "42", "ack": 0}),
-            serde_json::json!({"event": "overscroll", "view": "42"}),
-        ] {
-            assert!(decode_bridge_value(&event).is_none());
-        }
     }
 
     #[test]

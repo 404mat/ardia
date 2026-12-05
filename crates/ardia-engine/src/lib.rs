@@ -12,7 +12,6 @@ pub mod loader;
 pub mod menu;
 pub mod mock;
 pub mod mock_gate;
-pub mod page_input;
 pub mod policy;
 pub mod reply;
 pub mod services;
@@ -43,7 +42,6 @@ pub use events::{
 };
 pub use launch::{LaunchOptions, is_background, merge_feature_lists};
 pub use mock::MockBrowserEngine;
-pub use page_input::{PageWheel, WheelPhase};
 pub use policy::{
     ArmedPanel, DefaultPolicy, FileChooserAsk, FilePanelAsk, HostPolicy, NewBrowserWindow,
 };
@@ -267,18 +265,7 @@ pub trait BrowserEngine {
         CaptureCapabilities {
             viewport: cfg!(target_os = "macos"),
             full_page: cfg!(target_os = "macos"),
-            overlay: cfg!(target_os = "macos"),
         }
-    }
-    fn capture_blocks(
-        &self,
-        tab: EngineTabId,
-        frame: u64,
-        point: (f64, f64),
-        backing: f64,
-    ) -> Reply<serde_json::Value> {
-        let _ = (tab, frame, point, backing);
-        Reply::err(EngineError::Unsupported("look up capture blocks"))
     }
     fn copy_full_page(&self, tab: EngineTabId, job: u64) -> Reply<CapturedImage> {
         let _ = (tab, job);
@@ -343,15 +330,6 @@ pub trait BrowserEngine {
     fn page_frame(&self, view: &NativeView) -> EngineResult<PageFrame> {
         let _ = view;
         Ok(PageFrame::default())
-    }
-    fn history_swipes_available(&self) -> bool {
-        cfg!(target_os = "macos")
-    }
-    fn forward_page_wheel(&self, tab: EngineTabId, wheel: PageWheel) -> EngineResult<()> {
-        let _ = (tab, wheel);
-        Err(EngineError::Unsupported(
-            "forward wheel input on this platform",
-        ))
     }
     fn set_scroll_observer(&self, enabled: bool) -> EngineResult<()>;
 
@@ -771,59 +749,6 @@ mod tests {
                 .any(|line| line.trim_start().starts_with("//"))
         );
         assert!(!PAGE_SCRIPT.contains("/*"));
-    }
-
-    #[test]
-    fn a_restored_page_reannounces_its_frames_before_refreshing_media() {
-        let script_path =
-            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/page_script.js");
-        let harness = r#"
-import assert from 'node:assert/strict';
-import {readFileSync} from 'node:fs';
-import {runInNewContext} from 'node:vm';
-const source=readFileSync(process.argv[1],'utf8');
-const refresh=source.slice(source.indexOf('  const refreshNowPlaying = () => {'),source.indexOf('  handlers.media ='));
-const start=source.indexOf('  send("hello", { top: isTop, url: location.href });');
-const end=source.indexOf('  const documentGetter =',start);
-assert(start>0&&end>start);
-for(const isTop of [true,false]){
- const sent=[],listeners=[],reports=[];
- const context={isTop,location:{href:'https://media.test/restored'},lastNowPlaying:{frame:'cached-frame'},guard:fn=>fn,send:(kind,data)=>sent.push({kind,data}),addEventListener:(type,fn)=>{if(type==='pageshow')listeners.push(fn);},reportNowPlaying:()=>reports.push(()=>sent.push({kind:'nowPlaying'}))};
- runInNewContext(refresh+source.slice(start,end),context);
- assert.equal(sent.length,1);
- assert.equal(sent[0].kind,'hello');
- assert.equal(sent[0].data.top,isTop);
- sent.length=0;
- const emit=event=>listeners.forEach(fn=>fn(event));
- emit({isTrusted:false,persisted:true});
- emit({isTrusted:true,persisted:false});
- assert.equal(sent.length,0);
- assert.equal(reports.length,0);
- emit({isTrusted:true,persisted:true});
- assert.deepEqual(sent.map(e=>e.kind),['hello']);
- assert.equal(sent[0].data.top,isTop);
- assert.equal(sent[0].data.url,'https://media.test/restored');
- assert.equal(context.lastNowPlaying,null);
- assert.equal(reports.length,1);
- reports.shift()();
- assert.deepEqual(sent.map(e=>e.kind),['hello','nowPlaying']);
- context.lastNowPlaying={frame:'same-restored-frame'};
- emit({isTrusted:true,persisted:true});
- assert.equal(context.lastNowPlaying,null);
- assert.equal(reports.length,1);
-}
-process.stdout.write('trusted persisted pageshow resets frame selection before replaying media, in main and child frames\n');
-"#;
-        let output = std::process::Command::new("node")
-            .args(["--input-type=module", "-e", harness])
-            .arg(&script_path)
-            .output()
-            .expect("node runs the restored page media check");
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
     }
 
     #[test]

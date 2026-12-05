@@ -93,6 +93,14 @@ fn settings_search_resolves_text_chords_and_both_tab_switcher_directions(cx: &mu
             for (id, query) in queries
                 .into_iter()
                 .chain((!platform.is_mac()).then(|| ("reload", "F5".to_owned())))
+                .chain((!platform.is_mac()).then(|| {
+                    let physical = gpui::Keystroke::parse("ctrl-shift-q").unwrap();
+                    let recorded = crate::settings::shortcut_of(&physical).unwrap();
+                    let query = crate::keybindings::platform_shortcut_modifiers(platform, recorded)
+                        .format(platform);
+                    assert_eq!(query, "Ctrl+Shift+Q");
+                    (ardia_state::commands::Command::Quit.id(), query)
+                }))
             {
                 view.query = query.clone();
                 view.shortcut_query = query;
