@@ -132,7 +132,7 @@ def pointer(window,x,y,screen=False):
   r=subprocess.run(['pwsh','-NoProfile','-File',str(root/'scripts/windows/parity-app-ui.ps1'),'-AppPid',str(proc.pid),'-Action','clickscreen' if screen else 'click','-Node',window,'-X',str(x),'-Y',str(y)],capture_output=True,text=True,encoding='utf-8-sig',timeout=10)
   if r.returncode:raise Blocked(r.stderr[-500:])
  else:
-  r=subprocess.run(['xdotool','search','--all','--class',r'^dev\.ardia\.browser$','--onlyvisible','--pid',str(proc.pid),'--name','^'+window+'$'],capture_output=True,text=True,encoding='utf-8-sig',timeout=5)
+  r=subprocess.run(['xdotool','search','--all','--onlyvisible','--pid',str(proc.pid),'--name','^'+window+'$'],capture_output=True,text=True,encoding='utf-8-sig',timeout=5)
   ids=r.stdout.split()
   if not ids:raise Blocked('ordinary native utility window unavailable: '+window)
   subprocess.run(['xdotool','mousemove','--window',ids[-1],str(x),str(y),'click','1'],check=True,timeout=5)
@@ -145,7 +145,7 @@ def window_native(title,action):
   if r.returncode:raise Blocked(r.stderr[-500:])
  else:
   import re
-  r=subprocess.run(['xdotool','search','--all','--class',r'^dev\.ardia\.browser$','--onlyvisible','--pid',str(proc.pid),'--name','^'+re.escape(title)+'$'],capture_output=True,text=True,encoding='utf-8-sig',timeout=5)
+  r=subprocess.run(['xdotool','search','--all','--onlyvisible','--pid',str(proc.pid),'--name','^'+re.escape(title)+'$'],capture_output=True,text=True,encoding='utf-8-sig',timeout=5)
   ids=r.stdout.split()
   if len(ids)!=1:raise Blocked('one exact native owner required for '+title+': '+repr(ids))
   save('native-owner-'+action,{'title':title,'id':ids[0],'pid':proc.pid})
@@ -199,7 +199,7 @@ def close_dismissal():
  clear_import()
  rpc('settings.set',{'values':{'warnBeforeClosingWindow':True}})
  target=rpc('windows.create',{'url':'ardia://history','profile':'modal-existing'})['id']
- rpc('new_tab',{'window':target,'url':'ardia://bookmarks','profile':'modal-existing'})
+ rpc('new_tab',{'window':target,'url':'ardia://bookmarks'})
  time.sleep(.5);before=rpc('windows');window_native('Bookmarks','close')
  def browser_cancel():return next((n for n in ui() if n['name']=='Cancel' and 'Import' not in n['window'] and 'Settings' not in n['window']),None)
  cancel=until(browser_cancel,10);shot('03-close-warning')
@@ -221,7 +221,7 @@ def settings_only_shutdown():
  rpc('settings.set',{'values':{'shortcuts':{'openSettings':'f6'}}});key('f6');time.sleep(.5);shot('settings-before-browser-close')
  def settings_visible():
   if windows:return any('Settings' in n.get('window','') for n in ui())
-  r=subprocess.run(['xdotool','search','--all','--class',r'^dev\.ardia\.browser$','--onlyvisible','--pid',str(proc.pid),'--name','^Settings$'],capture_output=True,text=True,encoding='utf-8-sig',timeout=5)
+  r=subprocess.run(['xdotool','search','--all','--onlyvisible','--pid',str(proc.pid),'--name','^Settings$'],capture_output=True,text=True,encoding='utf-8-sig',timeout=5)
   return r.returncode==0 and bool(r.stdout.strip())
  until(settings_visible,10)
  rpc('windows.close',{'window':main});shot('settings-only-after-browser-close')
@@ -286,7 +286,7 @@ def prompt_state():
   return w>0 and h>0 and c>0 and d>0 and x-1<=a and y-1<=b and a+c<=x+w+1 and b+d<=y+h+1
  card=cards[0];owner=owners[0];detail=details[0]
  if not windows and owner['bounds']==[-1,-1,-1,-1]:
-  found=subprocess.run(['xdotool','search','--all','--class',r'^dev\.ardia\.browser$','--onlyvisible','--pid',str(proc.pid),'--name','^Import from Another Browser$'],capture_output=True,text=True,encoding='utf-8-sig',timeout=5)
+  found=subprocess.run(['xdotool','search','--all','--onlyvisible','--pid',str(proc.pid),'--name','^Import from Another Browser$'],capture_output=True,text=True,encoding='utf-8-sig',timeout=5)
   ids=found.stdout.split()
   if len(ids)!=1:raise Blocked('one exact native Import owner is required for client geometry')
   geometry=subprocess.run(['xdotool','getwindowgeometry','--shell',ids[0]],capture_output=True,text=True,encoding='utf-8-sig',check=True,timeout=5)

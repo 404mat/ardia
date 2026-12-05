@@ -22,13 +22,13 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: 47431628263
+          run-id: 47433591563
           name: engine-dev-win-x64
           path: ${{ runner.temp }}/ardia-5077-app/engine
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: 47445522003
+          run-id: 47445087087
           name: parity-dev-windows-app-host
           path: ${{ runner.temp }}/ardia-5077-app/app
       - name: Ordinary app features
@@ -47,7 +47,7 @@ jobs:
           if($chrome.Count -ne 1){throw 'Expected one existing native executable'}
           scripts/windows/assemble-gpui.ps1 -Engine $chrome[0].DirectoryName -AppDll "$taskDir/app/ardia_app_host.dll" -Out "$taskDir/runtime" -TestBuild -LauncherName Ardia.exe
           Get-FileHash "$taskDir/runtime/Ardia.exe","$taskDir/runtime/ArdiaApp.dll" | ConvertTo-Json | Set-Content "$taskDir/artifact-hashes.json"
-          scripts/windows/parity-app-private-desktop.ps1 -App "$taskDir/runtime" -Out $taskDir -FeaturesOnly -SourceLabel portable-app-cc800aa82b724fd2e3ed7caf4fea25300c84faf1-source-supported-debug-shaders
+          scripts/windows/parity-app-private-desktop.ps1 -App "$taskDir/runtime" -Out $taskDir -FeaturesOnly -SourceLabel integrated-app-run-47445087087-native-run-47433591563-prompt-identical-cc800aa82b
           if($LASTEXITCODE -ne 0){exit 1}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
