@@ -1,8 +1,5 @@
-Warning: truncated output (original token count: 14075)
-Total output lines: 1317
-
 diff --git a/chrome/browser/component_updater/chrome_component_updater_configurator.cc b/chrome/browser/component_updater/chrome_component_updater_configurator.cc
-index b31d76782debdb5dff9cdd2cfe18ca97bf478700..a20a2b36bcc92d608cebcbee585b68c1fbdc3d46 100644
+index b31d76782debdb5dff9cdd2cfe18ca97bf478700..6b7184b6ff3d0bc8b4d5afd0db43999be88aa173 100644
 --- a/chrome/browser/component_updater/chrome_component_updater_configurator.cc
 +++ b/chrome/browser/component_updater/chrome_component_updater_configurator.cc
 @@ -4,21 +4,28 @@
@@ -179,7 +176,16 @@ index b31d76782debdb5dff9cdd2cfe18ca97bf478700..a20a2b36bcc92d608cebcbee585b68c1
  
  class ChromeConfigurator : public update_client::Configurator {
   public:
-@@ -131,8 +212,6 @@ class ChromeConfigurator : public update_client::Configurator {
+@@ -111,8 +192,6 @@ class ChromeConfigurator : public update_client::Configurator {
+   scoped_refptr<update_client::PatcherFactory> GetPatcherFactory() override;
+   bool EnabledBackgroundDownloader() const override;
+   bool EnabledCupSigning() const override;
+-  std::optional<update_client::CupKey> GetCupKey(
+-      const GURL& url) const override;
+   PrefService* GetPrefService() const override;
+   update_client::PersistedData* GetPersistedData() const override;
+   bool IsPerUserInstall() const override;
+@@ -131,8 +210,6 @@ class ChromeConfigurator : public update_client::Configurator {
  
    ~ChromeConfigurator() override = default;
  
@@ -188,7 +194,7 @@ index b31d76782debdb5dff9cdd2cfe18ca97bf478700..a20a2b36bcc92d608cebcbee585b68c1
    SEQUENCE_CHECKER(sequence_checker_);
    ConfiguratorImpl configurator_impl_;
    raw_ptr<PrefService, LeakedDanglingUntriaged> pref_service_;
-@@ -188,12 +267,12 @@ base::TimeDelta ChromeConfigurator::UpdateDelay() const {
+@@ -188,12 +265,12 @@ base::TimeDelta ChromeConfigurator::UpdateDelay() const {
  
  std::vector<GURL> ChromeConfigurator::UpdateUrl() const {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -203,7 +209,7 @@ index b31d76782debdb5dff9cdd2cfe18ca97bf478700..a20a2b36bcc92d608cebcbee585b68c1
  }
  
  std::string ChromeConfigurator::GetProdId() const {
-@@ -255,7 +334,8 @@ ChromeConfigurator::GetNetworkFetcherFactory() {
+@@ -255,7 +332,8 @@ ChromeConfigurator::GetNetworkFetcherFactory() {
              g_browser_process->system_network_context_manager()
                  ->GetSharedURLLoaderFactory(),
              // Never send cookies for component update downloads.
@@ -213,7 +219,7 @@ index b31d76782debdb5dff9cdd2cfe18ca97bf478700..a20a2b36bcc92d608cebcbee585b68c1
    }
    return network_fetcher_factory_;
  }
-@@ -265,7 +345,7 @@ ChromeConfigurator::GetCrxDownloaderFactory() {
+@@ -265,7 +343,7 @@ ChromeConfigurator::GetCrxDownloaderFactory() {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
    if (!crx_downloader_factory_) {
      crx_downloader_factory_ = update_client::MakeCrxDownloaderFactory(
@@ -222,16 +228,33 @@ index b31d76782debdb5dff9cdd2cfe18ca97bf478700..a20a2b36bcc92d608cebcbee585b68c1
    }
    return crx_downloader_factory_;
  }
-@@ -294,7 +374,7 @@ ChromeConfigurator::GetPatcherFactory() {
+@@ -294,23 +372,12 @@ ChromeConfigurator::GetPatcherFactory() {
  
  bool ChromeConfigurator::EnabledBackgroundDownloader() const {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 -  return configurator_impl_.EnabledBackgroundDownloader();
-+  return false;
+-}
+-
+-bool ChromeConfigurator::EnabledCupSigning() const {
+-  DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+-  // Only Helium's component server signs, see GetCupKey().
+   return false;
  }
  
- bool ChromeConfigurator::EnabledCupSigning() const {
-@@ -331,7 +411,7 @@ bool ChromeConfigurator::IsPerUserInstall() const {
+-std::optional<update_client::CupKey> ChromeConfigurator::GetCupKey(
+-    const GURL& url) const {
++bool ChromeConfigurator::EnabledCupSigning() const {
+   DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
+-  // Other servers can't sign with Helium's key.
+-  if (!helium::IsHeliumComponentServerURL(url)) {
+-    return std::nullopt;
+-  }
+-  return update_client::CupKey{helium::kCupKeyVersion, helium::kCupPublicKey};
++  return configurator_impl_.EnabledCupSigning();
+ }
+ 
+ PrefService* ChromeConfigurator::GetPrefService() const {
+@@ -331,7 +398,7 @@ bool ChromeConfigurator::IsPerUserInstall() const {
  std::unique_ptr<update_client::ProtocolHandlerFactory>
  ChromeConfigurator::GetProtocolHandlerFactory() const {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
@@ -240,7 +263,7 @@ index b31d76782debdb5dff9cdd2cfe18ca97bf478700..a20a2b36bcc92d608cebcbee585b68c1
  }
  
  std::optional<bool> ChromeConfigurator::IsMachineExternallyManaged() const {
-@@ -354,16 +434,6 @@ scoped_refptr<update_client::CrxCache> ChromeConfigurator::GetCrxCache() const {
+@@ -354,16 +421,6 @@ scoped_refptr<update_client::CrxCache> ChromeConfigurator::GetCrxCache() const {
    return crx_cache_;
  }
  
@@ -258,7 +281,7 @@ index b31d76782debdb5dff9cdd2cfe18ca97bf478700..a20a2b36bcc92d608cebcbee585b68c1
  std::vector<std::string> ChromeConfigurator::GetRequiredComponents() const {
    DCHECK_CALLED_ON_VALID_SEQUENCE(sequence_checker_);
 diff --git a/chrome/browser/component_updater/chrome_component_updater_configurator_unittest.cc b/chrome/browser/component_updater/chrome_component_updater_configurator_unittest.cc
-index 70c9d7fc38fa8ea5c6429b5a8b5c99d63008bd90..0ade81254766268d22bb6417c1879bdef39272ab 100644
+index 70c9d7fc38fa8ea5c6429b5a8b5c99d63008bd90..1994ac8b3187e147f1ca9d018b345f61a23f1519 100644
 --- a/chrome/browser/component_updater/chrome_component_updater_configurator_unittest.cc
 +++ b/chrome/browser/component_updater/chrome_component_updater_configurator_unittest.cc
 @@ -4,20 +4,35 @@
@@ -404,7 +427,15 @@ index 70c9d7fc38fa8ea5c6429b5a8b5c99d63008bd90..0ade81254766268d22bb6417c1879bde
  }
  
  TEST_F(ChromeComponentUpdaterConfiguratorTest, TestSwitchRequestParam) {
-@@ -120,11 +199,9 @@ TEST_F(ChromeComponentUpdaterConfiguratorTest, TestUseEncryption) {
+@@ -112,6 +191,7 @@ TEST_F(ChromeComponentUpdaterConfiguratorTest, TestEnabledCupSigning) {
+       MakeChromeComponentUpdaterConfigurator(&cmdline, pref_service()));
+ 
+   EXPECT_TRUE(config->EnabledCupSigning());
++  EXPECT_FALSE(config->GetCupKey(GURL(kComponentUpdateUrl)).has_value());
+ }
+ 
+ TEST_F(ChromeComponentUpdaterConfiguratorTest, TestUseEncryption) {
+@@ -120,11 +200,9 @@ TEST_F(ChromeComponentUpdaterConfiguratorTest, TestUseEncryption) {
    {
      const auto config(
          MakeChromeComponentUpdaterConfigurator(cmdline, pref_service()));
@@ -419,7 +450,7 @@ index 70c9d7fc38fa8ea5c6429b5a8b5c99d63008bd90..0ade81254766268d22bb6417c1879bde
    }
  
    // Use the configurator implementation to test the filtering of
-@@ -149,6 +226,66 @@ TEST_F(ChromeComponentUpdaterConfiguratorTest, TestUseEncryption) {
+@@ -149,6 +227,66 @@ TEST_F(ChromeComponentUpdaterConfiguratorTest, TestUseEncryption) {
    }
  }
  
@@ -667,7 +698,16 @@ index 6b4d65b66baa2c545777519cd7b89b82499703c7..db18f8519aa29ed27547edc83a35d5c9
 @@ -20,6 +20,7 @@
  #include "base/memory/ref_counted.h"
  #include "base/run_loop.h"
- #include "base/task/sequen…75 tokens truncated…ityComponentsReachUpdateClient) {
+ #include "base/task/sequenced_task_runner.h"
++#include "base/test/bind.h"
+ #include "base/test/metrics/histogram_tester.h"
+ #include "base/test/task_environment.h"
+ #include "base/test/test_future.h"
+@@ -757,4 +758,57 @@ TEST_F(ComponentUpdaterTest,
+   EXPECT_TRUE(item.component);
+ }
+ 
++TEST_F(ComponentUpdaterTest, OnlySecurityComponentsReachUpdateClient) {
 +  ON_CALL(scheduler(), Schedule(_, _, _, _)).WillByDefault(Return());
 +  EXPECT_CALL(scheduler(), Schedule(_, _, _, _));
 +  EXPECT_CALL(update_client(), Stop());
