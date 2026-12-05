@@ -134,6 +134,7 @@ jobs:
               - ".github/workflows/rust.yml"
             plugin_broker:
               - "packages/plugin-broker/**"
+              - "packages/shaders/package.json"
               - ".github/workflows/rust.yml"
 
   core-linux:

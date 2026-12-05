@@ -344,7 +344,7 @@ jobs:
       - name: Install tests (.deb and .rpm in parallel, then Flatpak)
         id: install-tests
         if: ${{ !cancelled() && (steps.release-build.outcome == 'success' || (steps.ci-package.outcome == 'success' && env.FULL == 'true')) }}
-        timeout-minutes: 20
+        timeout-minutes: 35
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/linux"

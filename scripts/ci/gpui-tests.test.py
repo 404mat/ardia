@@ -56,6 +56,12 @@ class CoverageTest(unittest.TestCase):
             gpui.verify(macos, None)
         self.assertIn("Coverage: 1/1 passed", output.getvalue())
 
+    def test_missing_explicit_linux_report_fails(self):
+        test_a = "ardia-app/ardia_app/webkit::case"
+        macos = self.write("macos", [test_a], [test_a])
+        with self.assertRaises(FileNotFoundError):
+            gpui.verify(macos, self.reports / "missing.json")
+
 
 class DiscoveryTest(unittest.TestCase):
     def test_discovers_macos_modules_and_direct_tests(self):
@@ -206,6 +212,38 @@ class DiscoveryTest(unittest.TestCase):
         self.assertIn("max-threads = 1", mac)
         self.assertIn('filter = "test(bundle_script::)"', mac)
         self.assertIn('test-group = "serial-bundle-script"', mac)
+
+    def test_discovers_nested_inline_mod_and_braces_in_strings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            src = root / "crates" / "ardia-demo" / "src"
+            src.mkdir(parents=True)
+            (src / "foo.rs").write_text(
+                '#[cfg(target_os = "macos")]\n'
+                'mod top {\n'
+                '    #[test]\n'
+                '    fn control() {}\n'
+                '}\n\n'
+                'mod tests {\n'
+                '    #[cfg(target_os = "macos")]\n'
+                '    mod native {\n'
+                '        #[test]\n'
+                '        fn smoke() {}\n'
+                '    }\n\n'
+                '    #[test]\n'
+                '    fn after_brace_literal() {\n'
+                '        let fixture = "}";\n'
+                '        let _ = fixture;\n'
+                '        assert!(cfg!(target_os = "macos"));\n'
+                '    }\n'
+                '}\n',
+                encoding="utf-8",
+            )
+            selectors = gpui.discover_macos_selectors("ardia-demo", root=root)
+            self.assertTrue(gpui.is_macos_selected(selectors, "ardia_demo", "foo::top::control"))
+            self.assertTrue(gpui.is_macos_selected(selectors, "ardia_demo", "foo::tests::native::smoke"))
+            self.assertTrue(gpui.is_macos_selected(selectors, "ardia_demo", "foo::tests::after_brace_literal"))
+            self.assertFalse(gpui.is_macos_selected(selectors, "ardia_demo", "foo::tests::portable_case"))
 
 
 class CacheTimeTest(unittest.TestCase):

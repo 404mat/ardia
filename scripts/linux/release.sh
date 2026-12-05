@@ -36,6 +36,47 @@ manifest Ardia-<version>-linux-update.txt (scripts/linux/sign-update.mjs).
 die() { echo "release.sh: $*" >&2; exit 1; }
 warn() { echo "warning: $*" >&2; }
 
+bg_pids=()
+srcpkg=""
+start_bg() {
+  local log="$1"
+  shift
+  python3 -I -c 'import os, sys; os.setsid(); os.execvp(sys.argv[1], sys.argv[1:])' "$@" >"$log" 2>&1 &
+  bg_pid=$!
+  bg_pids+=("$bg_pid")
+}
+clear_bg() {
+  local drop="$1" pid kept=()
+  for pid in "${bg_pids[@]+"${bg_pids[@]}"}"; do
+    [ "$pid" = "$drop" ] || kept+=("$pid")
+  done
+  bg_pids=("${kept[@]+"${kept[@]}"}")
+}
+stop_bg_group() {
+  local pgid="$1"
+  kill -TERM -- -"$pgid" 2>/dev/null || kill -TERM "$pgid" 2>/dev/null || true
+  for _ in $(seq 1 50); do
+    pgrep -g "$pgid" >/dev/null 2>&1 || break
+    sleep 0.1
+  done
+  if pgrep -g "$pgid" >/dev/null 2>&1; then
+    kill -KILL -- -"$pgid" 2>/dev/null || kill -KILL "$pgid" 2>/dev/null || true
+    for _ in $(seq 1 20); do
+      pgrep -g "$pgid" >/dev/null 2>&1 || break
+      sleep 0.1
+    done
+  fi
+  wait "$pgid" 2>/dev/null || true
+}
+cleanup_linux_release() {
+  local pid
+  for pid in "${bg_pids[@]+"${bg_pids[@]}"}"; do
+    stop_bg_group "$pid"
+  done
+  [ -z "$srcpkg" ] || rm -rf "$srcpkg"
+}
+trap cleanup_linux_release EXIT
+
 version=""
 engine_mode=exact
 app_lib=""
@@ -256,27 +297,29 @@ rpm_pid=""
 if [ -n "$missing_rpm_tools" ]; then
   drop_rpm "building it needs${missing_rpm_tools}"
 else
-  timeout -k 1m 10m python3 scripts/linux/linux_formats.py from-tarball --tarball "$out/$package_name" --version "$version" --rpm "$out/$rpm_name" >"$out/rpm-build.log" 2>&1 &
-  rpm_pid=$!
+  start_bg "$out/rpm-build.log" timeout -k 1m 10m python3 scripts/linux/linux_formats.py from-tarball --tarball "$out/$package_name" --version "$version" --rpm "$out/$rpm_name"
+  rpm_pid="$bg_pid"
 fi
 flatpak_built=1
 flatpak_pid=""
 if command -v flatpak >/dev/null && command -v flatpak-builder >/dev/null; then
-  timeout -k 1m 20m python3 scripts/linux/linux_formats.py from-tarball --tarball "$out/$package_name" --version "$version" --flatpak "$out/$flatpak_name" >"$out/flatpak-build.log" 2>&1 &
-  flatpak_pid=$!
+  start_bg "$out/flatpak-build.log" timeout -k 1m 20m python3 scripts/linux/linux_formats.py from-tarball --tarball "$out/$package_name" --version "$version" --flatpak "$out/$flatpak_name"
+  flatpak_pid="$bg_pid"
 else
   flatpak_built=0
   warn "flatpak or flatpak-builder is not installed: the release goes without the Flatpak"
 fi
 srcpkg=$(mktemp -d)
 scripts/linux/arch/update-pkgbuild.sh "$version" --package "$out/$package_name" --out "$srcpkg/ardia-bin" >/dev/null \
-  || { rm -rf "$srcpkg"; die "writing the Arch PKGBUILD for $package_name failed (above)"; }
+  || die "writing the Arch PKGBUILD for $package_name failed (above)"
 tar --sort=name --owner=0 --group=0 --numeric-owner --mtime="@$SOURCE_DATE_EPOCH" -C "$srcpkg" -cf - ardia-bin \
   | gzip -n -9 > "$out/$srcpkg_name"
 rm -rf "$srcpkg"
+srcpkg=""
 if [ -n "$rpm_pid" ]; then
   rpm_rc=0
   wait "$rpm_pid" || rpm_rc=$?
+  clear_bg "$rpm_pid"
   if [ "$rpm_rc" != 0 ]; then
     tail -20 "$out/rpm-build.log" >&2
     if [ "$rpm_rc" = 124 ] || [ "$rpm_rc" = 137 ]; then
@@ -289,6 +332,7 @@ fi
 if [ -n "$flatpak_pid" ]; then
   flatpak_rc=0
   wait "$flatpak_pid" || flatpak_rc=$?
+  clear_bg "$flatpak_pid"
   if [ "$flatpak_rc" != 0 ]; then
     { [ "$flatpak_rc" = 124 ] || [ "$flatpak_rc" = 137 ]; } && echo "release.sh: stopped after 20 minutes or killed" >>"$out/flatpak-build.log"
     flatpak_built=0

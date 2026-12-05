@@ -330,6 +330,9 @@ jobs:
           cache_prefix: gpui-windows-v2
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           components: clippy
+      - name: Check workspace
+        if: needs.plan.outputs.full == 'true'
+        run: scripts/gpui-checks.sh check
       - name: Clippy
         run: scripts/gpui-checks.sh --crates "$GPUI_CRATES" clippy
       - name: Windows plugin host
@@ -362,10 +365,32 @@ jobs:
   coverage:
     name: GPUI crates
     needs: [plan, lint, linux, macos, bundle]
-    if: ${{ !cancelled() && needs.plan.result == 'success' && needs.lint.result == 'success' && needs.macos.result == 'success' && (needs.linux.result == 'success' || needs.plan.outputs.desktop == 'false') && (needs.bundle.result == 'success' || needs.plan.outputs.bundle == 'false') }}
+    if: ${{ always() && !cancelled() && needs.plan.result == 'success' }}
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
     steps:
+      - name: Upstream GPUI jobs succeeded
+        env:
+          LINT_RESULT: ${{ needs.lint.result }}
+          MACOS_RESULT: ${{ needs.macos.result }}
+          LINUX_RESULT: ${{ needs.linux.result }}
+          BUNDLE_RESULT: ${{ needs.bundle.result }}
+          NEED_LINUX: ${{ needs.plan.outputs.desktop }}
+          NEED_BUNDLE: ${{ needs.plan.outputs.bundle }}
+        run: |
+          set -euo pipefail
+          failed=0
+          [ "$LINT_RESULT" = success ] || { echo "::error::GPUI lint ended $LINT_RESULT"; failed=1; }
+          [ "$MACOS_RESULT" = success ] || { echo "::error::GPUI macOS ended $MACOS_RESULT"; failed=1; }
+          if [ "$NEED_LINUX" = true ] && [ "$LINUX_RESULT" != success ]; then
+            echo "::error::GPUI Linux ended $LINUX_RESULT"
+            failed=1
+          fi
+          if [ "$NEED_BUNDLE" = true ] && [ "$BUNDLE_RESULT" != success ]; then
+            echo "::error::GPUI macOS bundle ended $BUNDLE_RESULT"
+            failed=1
+          fi
+          exit "$failed"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
@@ -375,10 +400,12 @@ jobs:
           path: ${{ runner.temp }}/gpui-reports
           merge-multiple: true
       - name: Account for every selected test
+        env:
+          NEED_LINUX: ${{ needs.plan.outputs.desktop }}
         run: |
           python3 -IB scripts/ci/gpui-tests.test.py
           args=(verify --macos "$RUNNER_TEMP/gpui-reports/macos.json")
-          if [ -f "$RUNNER_TEMP/gpui-reports/linux.json" ]; then
+          if [ "$NEED_LINUX" = true ]; then
             args+=(--linux "$RUNNER_TEMP/gpui-reports/linux.json")
           fi
           python3 -I scripts/ci/gpui-tests.py "${args[@]}"

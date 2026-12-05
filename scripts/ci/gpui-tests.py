@@ -182,17 +182,100 @@ def test_flags(targets):
     return [flag for target in targets for flag in ("--test", target)]
 
 
-def brace_body(text, open_pos):
+INLINE_MOD_DECL = re.compile(r'\b(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)\s*\{')
+
+
+def skip_rust_non_code(text, idx):
+    length = len(text)
+    if text.startswith("//", idx):
+        nl = text.find("\n", idx + 2)
+        return length if nl == -1 else nl + 1
+    if text.startswith("/*", idx):
+        idx += 2
+        nest = 1
+        while idx < length and nest > 0:
+            if text.startswith("/*", idx):
+                nest += 1
+                idx += 2
+            elif text.startswith("*/", idx):
+                nest -= 1
+                idx += 2
+            else:
+                idx += 1
+        return idx
+    if text[idx] in {"r", "b"}:
+        pos = idx + 1
+        if text[idx] == "b" and pos < length and text[pos] == "r":
+            pos += 1
+        if text[idx] == "r" or pos > idx + 1:
+            hashes = 0
+            while pos < length and text[pos] == "#":
+                hashes += 1
+                pos += 1
+            if pos < length and text[pos] == '"':
+                closing = '"' + ("#" * hashes)
+                end = text.find(closing, pos + 1)
+                return length if end == -1 else end + len(closing)
+        elif pos < length and text[pos] == '"':
+            idx = pos
+    if text[idx] == '"':
+        idx += 1
+        while idx < length:
+            if text[idx] == "\\":
+                idx += 2
+            elif text[idx] == '"':
+                return idx + 1
+            else:
+                idx += 1
+        return length
+    if text[idx] == "'" and idx + 1 < length:
+        if text[idx + 1] == "\\":
+            end = text.find("'", idx + 2)
+            if end != -1 and end - idx <= 12:
+                return end + 1
+        elif idx + 2 < length and text[idx + 2] == "'" and text[idx + 1] != "'":
+            return idx + 3
+    return None
+
+
+def brace_end(text, open_pos):
     depth = 0
-    for idx in range(open_pos, len(text)):
+    idx = open_pos
+    length = len(text)
+    while idx < length:
+        skipped = skip_rust_non_code(text, idx)
+        if skipped is not None:
+            idx = skipped
+            continue
         ch = text[idx]
         if ch == "{":
             depth += 1
         elif ch == "}":
             depth -= 1
             if depth == 0:
-                return text[open_pos:idx + 1]
-    return text[open_pos:]
+                return idx + 1
+        idx += 1
+    return length
+
+
+def brace_body(text, open_pos):
+    return text[open_pos:brace_end(text, open_pos)]
+
+
+def inline_mod_spans(text):
+    spans = []
+    for match in INLINE_MOD_DECL.finditer(text):
+        open_pos = match.end() - 1
+        spans.append((open_pos, brace_end(text, open_pos), match.group(1)))
+    return spans
+
+
+def enclosing_mod_prefix(base_mod, spans, pos):
+    parts = [base_mod] if base_mod else []
+    for start, end, name in spans:
+        if start < pos < end:
+            parts.append(name)
+    return "::".join(parts)
 
 
 def module_prefix_for(root, filepath):
@@ -245,13 +328,15 @@ def scan_macos_source_tree(root):
         if 'target_os = "macos"' not in text:
             continue
         base_mod = mod_prefixes[filepath.resolve()]
+        spans = inline_mod_spans(text)
         for match in MACOS_CFG_ATTR.finditer(text):
             if match.group(1) == "!":
                 prefixes.add(f"{base_mod}::" if base_mod else "")
                 break
         for match in MOD_DECL.finditer(text):
             name = match.group(1)
-            sub = f"{base_mod}::{name}::" if base_mod else f"{name}::"
+            owner = enclosing_mod_prefix(base_mod, spans, match.start())
+            sub = f"{owner}::{name}::" if owner else f"{name}::"
             prefixes.add(sub)
         if 'cfg!(target_os = "macos")' in text and "macro_rules!" in text:
             prefixes.add(f"{base_mod}::" if base_mod else "")
@@ -259,12 +344,13 @@ def scan_macos_source_tree(root):
             attrs, fn_name = match.group(1), match.group(2)
             if not TEST_ATTR.search(attrs):
                 continue
+            owner = enclosing_mod_prefix(base_mod, spans, match.start())
             if MACOS_CFG_ATTR.search(attrs):
-                direct_tests.add((base_mod, fn_name))
+                direct_tests.add((owner, fn_name))
                 continue
             open_pos = text.find("{", match.end())
             if open_pos != -1 and 'target_os = "macos"' in brace_body(text, open_pos):
-                direct_tests.add((base_mod, fn_name))
+                direct_tests.add((owner, fn_name))
     return prefixes, direct_tests
 
 
@@ -453,7 +539,7 @@ def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attach
 
 def verify(macos_path, linux_path=None):
     macos = json.loads(macos_path.read_text())
-    linux = json.loads(linux_path.read_text()) if linux_path and linux_path.exists() else None
+    linux = json.loads(linux_path.read_text()) if linux_path is not None else None
 
     macos_expected = set(macos["expected"])
     macos_passed = set(macos["passed"])
