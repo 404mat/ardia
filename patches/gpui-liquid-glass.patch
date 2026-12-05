@@ -40639,7 +40639,7 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..d4f69adf49dc54b339cd433a694ebe22
                  drop(state);
                  window.handle_input(input);
 diff --git a/third_party/gpui/gpui_linux/src/linux/wayland/window.rs b/third_party/gpui/gpui_linux/src/linux/wayland/window.rs
-index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91971ac047 100644
+index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..a009335508269ee6d36a4c24b30234becd3619af 100644
 --- a/third_party/gpui/gpui_linux/src/linux/wayland/window.rs
 +++ b/third_party/gpui/gpui_linux/src/linux/wayland/window.rs
 @@ -963,6 +963,7 @@ impl WaylandWindowStatePtr {
@@ -40664,7 +40664,20 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
      fn request_attention(&self) {}
  
      fn is_active(&self) -> bool {
-@@ -2047,11 +2055,11 @@ impl PlatformWindow for WaylandWindow {
+@@ -1970,6 +1978,12 @@ impl PlatformWindow for WaylandWindow {
+         }
+     }
+ 
++    fn titlebar_double_click(&self, is_resizable: bool, _is_minimizable: bool) {
++        if is_resizable {
++            self.zoom();
++        }
++    }
++
+     fn zoom(&self) {
+         let state = self.borrow();
+         if let Some(toplevel) = state.surface_state.toplevel() {
+@@ -2047,11 +2061,11 @@ impl PlatformWindow for WaylandWindow {
          self.0.callbacks.borrow_mut().button_layout_changed = Some(callback);
      }
  
@@ -40678,7 +40691,7 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
          };
  
          if renderer.device_lost() {
-@@ -2073,7 +2081,7 @@ impl PlatformWindow for WaylandWindow {
+@@ -2073,7 +2087,7 @@ impl PlatformWindow for WaylandWindow {
              }
  
              state.redraw_requested = true;
@@ -40687,7 +40700,7 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
          }
  
          // Surface state changed during this GPUI tick is included in this presentation.
-@@ -2082,7 +2090,8 @@ impl PlatformWindow for WaylandWindow {
+@@ -2082,7 +2096,8 @@ impl PlatformWindow for WaylandWindow {
              let callback = state.surface.frame(&state.globals.qh, state.surface.id());
              state.pending_frame_callback = Some(callback);
          }
@@ -40697,7 +40710,7 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
              state.presentation = PresentationState::Presented;
              self.0.frame_loop.set(FrameLoop::AwaitingCallback);
          } else {
-@@ -2093,6 +2102,7 @@ impl PlatformWindow for WaylandWindow {
+@@ -2093,6 +2108,7 @@ impl PlatformWindow for WaylandWindow {
          if renderer.needs_redraw() {
              state.redraw_requested = true;
          }
@@ -40705,7 +40718,7 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
      }
  
      fn schedule_frame(&self) {
-@@ -2507,7 +2517,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
+@@ -2507,7 +2523,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
      // since KDE Plasma 6.7.
      // https://invent.kde.org/plasma/kwin/-/commit/7f9e0aa1cd2c2ab4fea1097800893b6f780089eb
      if let Some(ref background_effects_manager) = state.globals.background_effects_manager {
@@ -40717,7 +40730,7 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
              if state.background_effects.is_none() {
                  log::debug!("Using ext-background-effect protocol");
                  let background_effects = background_effects_manager.get_background_effect(
-@@ -2531,7 +2544,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
+@@ -2531,7 +2550,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
              background_effects.destroy();
          }
      } else if let Some(ref blur_manager) = state.globals.kde_blur_manager {
@@ -41612,7 +41625,7 @@ index 0000000000000000000000000000000000000000..3394d0d12fe3da61f3503d56794a065f
 +    }
 +}
 diff --git a/third_party/gpui/gpui_linux/src/linux/x11/window.rs b/third_party/gpui/gpui_linux/src/linux/x11/window.rs
-index fc280b8057d8fff05d43f72daa82f0d549096f89..214f1049d228d050413771c2738e1f238fe43960 100644
+index fc280b8057d8fff05d43f72daa82f0d549096f89..caf6e982fd1e61b6c7bada2abecbdad11d5fcbe9 100644
 --- a/third_party/gpui/gpui_linux/src/linux/x11/window.rs
 +++ b/third_party/gpui/gpui_linux/src/linux/x11/window.rs
 @@ -318,6 +318,7 @@ pub(crate) struct X11WindowStatePtr {
@@ -41683,7 +41696,20 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..214f1049d228d050413771c2738e1f23
  impl PlatformWindow for X11Window {
      fn bounds(&self) -> Bounds<Pixels> {
          self.0.state.borrow().bounds
-@@ -1779,38 +1819,33 @@ impl PlatformWindow for X11Window {
+@@ -1702,6 +1742,12 @@ impl PlatformWindow for X11Window {
+         .log_err();
+     }
+ 
++    fn titlebar_double_click(&self, is_resizable: bool, _is_minimizable: bool) {
++        if is_resizable {
++            self.zoom();
++        }
++    }
++
+     fn zoom(&self) {
+         let state = self.0.state.borrow();
+         self.set_wm_hints(
+@@ -1779,38 +1825,33 @@ impl PlatformWindow for X11Window {
          self.0.callbacks.borrow_mut().button_layout_changed = Some(callback);
      }
  

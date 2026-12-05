@@ -747,6 +747,16 @@ pub fn entries_menu(
     entries: impl Into<std::rc::Rc<Vec<MenuEntry>>>,
     at: Point<Pixels>,
 ) -> AnyElement {
+    entries_menu_with(c, id, entries, at, false)
+}
+
+pub fn entries_menu_with(
+    c: &Chrome,
+    id: impl Into<SharedString>,
+    entries: impl Into<std::rc::Rc<Vec<MenuEntry>>>,
+    at: Point<Pixels>,
+    takes_focus: bool,
+) -> AnyElement {
     deferred(
         anchored()
             .position(at)
@@ -756,10 +766,15 @@ pub fn entries_menu(
                 entries: entries.into(),
                 p: *c.p,
                 emit: c.emit.clone(),
+                takes_focus,
             }),
     )
     .with_priority(3)
     .into_any_element()
+}
+
+pub fn takes_keyboard_focus(target: &MenuTarget) -> bool {
+    *target == MenuTarget::App
 }
 
 struct CachedMenu {
@@ -915,7 +930,13 @@ pub fn context_menu_cached(
         });
         entries
     });
-    entries_menu(c, format!("menu:{:?}:{:?}", target, at), entries, at)
+    entries_menu_with(
+        c,
+        format!("menu:{:?}:{:?}", target, at),
+        entries,
+        at,
+        takes_keyboard_focus(target),
+    )
 }
 
 pub fn forget_cached_menu(window: &ardia_state::WindowId) {
@@ -937,7 +958,110 @@ pub(crate) fn kept_for(window: &ardia_state::WindowId) -> Vec<(&'static str, usi
 
 pub fn context_menu(c: &Chrome, target: &MenuTarget, at: Point<Pixels>) -> AnyElement {
     let entries = target_entries(c, target).unwrap_or_default();
-    entries_menu(c, format!("menu:{:?}:{:?}", target, at), entries, at)
+    entries_menu_with(
+        c,
+        format!("menu:{:?}:{:?}", target, at),
+        entries,
+        at,
+        takes_keyboard_focus(target),
+    )
+}
+
+fn actionable(entry: &MenuEntry) -> bool {
+    match entry {
+        MenuEntry::Item(item) => item.enabled && !item.msgs.is_empty(),
+        MenuEntry::Submenu(sub) => sub.enabled && !sub.children.is_empty(),
+        _ => false,
+    }
+}
+
+fn entries_at<'a>(entries: &'a [MenuEntry], parents: &[usize]) -> &'a [MenuEntry] {
+    let mut level = entries;
+    for &index in parents {
+        match level.get(index) {
+            Some(MenuEntry::Submenu(sub)) => level = &sub.children,
+            _ => return &[],
+        }
+    }
+    level
+}
+
+fn step(level: &[MenuEntry], from: Option<usize>, forward: bool) -> Option<usize> {
+    let picks: Vec<usize> = (0..level.len())
+        .filter(|&i| actionable(&level[i]))
+        .collect();
+    if picks.is_empty() {
+        return None;
+    }
+    let at = from.and_then(|from| picks.iter().position(|&i| i == from));
+    Some(match (at, forward) {
+        (None, true) => picks[0],
+        (None, false) => picks[picks.len() - 1],
+        (Some(at), true) => picks[(at + 1) % picks.len()],
+        (Some(at), false) => picks[(at + picks.len() - 1) % picks.len()],
+    })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum MenuKeyOutcome {
+    Moved(Vec<usize>),
+    Pick(Vec<usize>),
+    Close,
+    Ignored,
+}
+
+fn menu_key(entries: &[MenuEntry], path: &[usize], key: &str) -> MenuKeyOutcome {
+    let depth = path.len().saturating_sub(1);
+    let parents = &path[..depth];
+    let level = entries_at(entries, parents);
+    let current = path.last().copied();
+    let with = |last: usize| {
+        let mut next = parents.to_vec();
+        next.push(last);
+        next
+    };
+    match key {
+        "down" | "up" => step(level, current, key == "down")
+            .map_or(MenuKeyOutcome::Ignored, |next| {
+                MenuKeyOutcome::Moved(with(next))
+            }),
+        "right" | "enter" | "space" => match current.and_then(|index| level.get(index)) {
+            Some(MenuEntry::Submenu(sub)) if sub.enabled && !sub.children.is_empty() => {
+                match step(&sub.children, None, true) {
+                    Some(first) => {
+                        let mut next = path.to_vec();
+                        next.push(first);
+                        MenuKeyOutcome::Moved(next)
+                    }
+                    None => MenuKeyOutcome::Ignored,
+                }
+            }
+            Some(MenuEntry::Item(_)) if key != "right" => MenuKeyOutcome::Pick(path.to_vec()),
+            _ => MenuKeyOutcome::Ignored,
+        },
+        "left" if path.len() > 1 => MenuKeyOutcome::Moved(parents.to_vec()),
+        "escape" if path.len() > 1 => MenuKeyOutcome::Moved(parents.to_vec()),
+        "escape" => MenuKeyOutcome::Close,
+        _ => MenuKeyOutcome::Ignored,
+    }
+}
+
+fn open_keys(entries: &[MenuEntry], path: &[usize]) -> Vec<SharedString> {
+    let mut keys = Vec::new();
+    for depth in 0..path.len().saturating_sub(1) {
+        if let Some(MenuEntry::Submenu(sub)) = entries_at(entries, &path[..depth]).get(path[depth])
+        {
+            keys.push(sub.key.clone());
+        }
+    }
+    keys
+}
+
+struct MenuKeys {
+    focus: gpui::FocusHandle,
+    path: Vec<usize>,
+    restore: Option<gpui::FocusHandle>,
+    focused: bool,
 }
 
 #[derive(IntoElement)]
@@ -946,6 +1070,7 @@ struct MenuList {
     entries: std::rc::Rc<Vec<MenuEntry>>,
     p: Palette,
     emit: Emit,
+    takes_focus: bool,
 }
 
 #[derive(Default)]
@@ -958,15 +1083,88 @@ impl RenderOnce for MenuList {
         });
         let path = open.read(cx).0.clone();
         let alternates = window.modifiers().alt;
+        let keys = window.use_keyed_state(
+            ElementId::Name(SharedString::from(format!("{}:keys", self.id))),
+            cx,
+            |_, cx| MenuKeys {
+                focus: cx.focus_handle(),
+                path: Vec::new(),
+                restore: None,
+                focused: false,
+            },
+        );
+        if self.takes_focus && !keys.read(cx).focused {
+            let restore = window.focused(cx);
+            let focus = keys.update(cx, |keys, _| {
+                keys.focused = true;
+                keys.restore = restore;
+                keys.focus.clone()
+            });
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
+        let (focus, highlight) = {
+            let keys = keys.read(cx);
+            (keys.focus.clone(), keys.path.clone())
+        };
+        let on_key = {
+            let entries = std::rc::Rc::clone(&self.entries);
+            let open = open.clone();
+            let keys = keys.clone();
+            let emit = self.emit.clone();
+            move |event: &gpui::KeyDownEvent, window: &mut Window, cx: &mut App| {
+                let path = keys.read(cx).path.clone();
+                let restore = keys.read(cx).restore.clone();
+                let give_back = |window: &mut Window, cx: &mut App| {
+                    if let Some(restore) = &restore {
+                        window.focus(restore, cx);
+                    }
+                };
+                match menu_key(&entries, &path, event.keystroke.key.as_str()) {
+                    MenuKeyOutcome::Ignored => {}
+                    MenuKeyOutcome::Moved(next) => {
+                        cx.stop_propagation();
+                        let opened = open_keys(&entries, &next);
+                        open.update(cx, |open, cx| {
+                            open.0 = opened;
+                            cx.notify();
+                        });
+                        keys.update(cx, |keys, _| keys.path = next);
+                        window.refresh();
+                    }
+                    MenuKeyOutcome::Close => {
+                        cx.stop_propagation();
+                        emit.send(Msg::Menu(None), window, cx);
+                        give_back(window, cx);
+                    }
+                    MenuKeyOutcome::Pick(picked) => {
+                        cx.stop_propagation();
+                        let level = entries_at(&entries, &picked[..picked.len() - 1]);
+                        if let Some(MenuEntry::Item(item)) =
+                            picked.last().and_then(|&i| level.get(i))
+                        {
+                            crate::press_telemetry::note_menu_pick(&item.key);
+                            emit.send(Msg::Menu(None), window, cx);
+                            give_back(window, cx);
+                            for msg in item.msgs.iter().cloned() {
+                                emit.send(msg, window, cx);
+                            }
+                        }
+                    }
+                }
+            }
+        };
         let ctx = MenuCtx {
             p: self.p,
             emit: self.emit,
             open,
             path,
             alternates,
+            highlight,
         };
         let mut root = div()
             .relative()
+            .track_focus(&focus)
+            .on_key_down(on_key)
             .on_modifiers_changed(|_, window, _| window.refresh())
             .child(level(&ctx, &self.entries, 0, "context-menu"));
         let mut entries: &[MenuEntry] = &self.entries;
@@ -1021,6 +1219,7 @@ struct MenuCtx {
     open: gpui::Entity<OpenPath>,
     path: Vec<SharedString>,
     alternates: bool,
+    highlight: Vec<usize>,
 }
 
 fn level(
@@ -1037,7 +1236,8 @@ fn level(
         p,
     )
     .debug_selector(move || selector.into())
-    .children(entries.iter().map(|entry| {
+    .children(entries.iter().enumerate().map(|(index, entry)| {
+        let selected = ctx.highlight.get(depth) == Some(&index);
         match entry {
             MenuEntry::Separator => separator(p).into_any_element(),
             MenuEntry::Header(title) => div()
@@ -1051,9 +1251,9 @@ fn level(
                     (Some(alternate), true) => alternate.as_ref(),
                     _ => item,
                 };
-                item_row(ctx, shown, depth).into_any_element()
+                item_row(ctx, shown, depth, selected).into_any_element()
             }
-            MenuEntry::Submenu(sub) => submenu_row(ctx, sub, depth).into_any_element(),
+            MenuEntry::Submenu(sub) => submenu_row(ctx, sub, depth, selected).into_any_element(),
         }
     }))
 }
@@ -1072,13 +1272,14 @@ fn hover_closes(ctx: &MenuCtx, depth: usize) -> impl Fn(&bool, &mut Window, &mut
     }
 }
 
-fn item_row(ctx: &MenuCtx, item: &MenuItem, depth: usize) -> impl IntoElement {
+fn item_row(ctx: &MenuCtx, item: &MenuItem, depth: usize, selected: bool) -> impl IntoElement {
     let p = &ctx.p;
     let mut row = MenuRow::new(
         ElementId::Name(SharedString::from(format!("menu-{}", item.key))),
         item.title.clone(),
         p,
     )
+    .selected(selected)
     .checked(item.checked)
     .destructive(item.destructive)
     .disabled(!item.enabled || item.msgs.is_empty());
@@ -1123,7 +1324,7 @@ fn swatch_dot(swatch: Hsla, p: &Palette) -> impl IntoElement {
         .border_color(p.chip_border)
 }
 
-fn submenu_row(ctx: &MenuCtx, sub: &Submenu, depth: usize) -> impl IntoElement {
+fn submenu_row(ctx: &MenuCtx, sub: &Submenu, depth: usize, selected: bool) -> impl IntoElement {
     let p = &ctx.p;
     let enabled = sub.enabled && !sub.children.is_empty();
     let mut row = MenuRow::new(
@@ -1131,6 +1332,7 @@ fn submenu_row(ctx: &MenuCtx, sub: &Submenu, depth: usize) -> impl IntoElement {
         sub.title.clone(),
         p,
     )
+    .selected(selected)
     .disabled(!enabled);
     if let Some(glyph) = sub.icon {
         row = row.icon(glyph);
@@ -1207,5 +1409,96 @@ fn shared_folder_menu(
             },
         },
         None => menu_items::SharedFolderMenu::Share,
+    }
+}
+
+#[cfg(test)]
+mod key_tests {
+    use super::*;
+
+    fn item(key: &'static str) -> MenuEntry {
+        MenuItem::new(key, key).msg(Msg::command("newTab")).entry()
+    }
+
+    fn sample() -> Vec<MenuEntry> {
+        vec![
+            item("first"),
+            MenuEntry::Separator,
+            MenuItem::new("off", "off").enabled(false).entry(),
+            MenuEntry::submenu("help", "Help", None, vec![item("keys"), item("notes")]),
+            item("last"),
+        ]
+    }
+
+    #[test]
+    fn arrows_walk_the_actionable_rows_and_wrap() {
+        let entries = sample();
+        assert_eq!(
+            menu_key(&entries, &[], "down"),
+            MenuKeyOutcome::Moved(vec![0])
+        );
+        assert_eq!(
+            menu_key(&entries, &[], "up"),
+            MenuKeyOutcome::Moved(vec![4])
+        );
+        assert_eq!(
+            menu_key(&entries, &[0], "down"),
+            MenuKeyOutcome::Moved(vec![3])
+        );
+        assert_eq!(
+            menu_key(&entries, &[4], "down"),
+            MenuKeyOutcome::Moved(vec![0])
+        );
+        assert_eq!(
+            menu_key(&entries, &[3], "up"),
+            MenuKeyOutcome::Moved(vec![0])
+        );
+    }
+
+    #[test]
+    fn enter_picks_a_row_and_opens_a_submenu_that_left_and_escape_close() {
+        let entries = sample();
+        assert_eq!(
+            menu_key(&entries, &[0], "enter"),
+            MenuKeyOutcome::Pick(vec![0])
+        );
+        assert_eq!(
+            menu_key(&entries, &[3], "right"),
+            MenuKeyOutcome::Moved(vec![3, 0])
+        );
+        assert_eq!(
+            menu_key(&entries, &[3], "enter"),
+            MenuKeyOutcome::Moved(vec![3, 0])
+        );
+        assert_eq!(
+            menu_key(&entries, &[3, 0], "down"),
+            MenuKeyOutcome::Moved(vec![3, 1])
+        );
+        assert_eq!(
+            menu_key(&entries, &[3, 1], "enter"),
+            MenuKeyOutcome::Pick(vec![3, 1])
+        );
+        assert_eq!(
+            open_keys(&entries, &[3, 1]),
+            vec![SharedString::from("help")]
+        );
+        assert_eq!(
+            menu_key(&entries, &[3, 1], "left"),
+            MenuKeyOutcome::Moved(vec![3])
+        );
+        assert_eq!(
+            menu_key(&entries, &[3, 1], "escape"),
+            MenuKeyOutcome::Moved(vec![3])
+        );
+        assert_eq!(menu_key(&entries, &[3], "escape"), MenuKeyOutcome::Close);
+        assert_eq!(menu_key(&entries, &[], "escape"), MenuKeyOutcome::Close);
+        assert_eq!(menu_key(&entries, &[0], "right"), MenuKeyOutcome::Ignored);
+    }
+
+    #[test]
+    fn only_the_app_menu_takes_keyboard_focus_when_it_opens() {
+        assert!(takes_keyboard_focus(&MenuTarget::App));
+        assert!(!takes_keyboard_focus(&MenuTarget::SidebarOverflow));
+        assert!(!takes_keyboard_focus(&MenuTarget::NewTab));
     }
 }

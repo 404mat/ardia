@@ -45,6 +45,7 @@ pub fn app_menu(state: &BrowserState) -> Vec<MenuEntry> {
         MenuEntry::Separator,
         item(state, Command::ShowHistory, "clock"),
         item(state, Command::Downloads, "arrow.down.circle"),
+        item(state, Command::ManageExtensions, "puzzlepiece.extension"),
         MenuEntry::Separator,
         item(state, Command::FindInPage, "magnifyingglass"),
         item(state, Command::Print, "printer"),
@@ -61,6 +62,8 @@ pub fn app_menu(state: &BrowserState) -> Vec<MenuEntry> {
             ],
         )
         .symbol("questionmark.circle"),
+        MenuEntry::Separator,
+        item(state, Command::Quit, "power"),
     ]
 }
 
@@ -92,6 +95,8 @@ mod tests {
             Command::OpenSettings,
             Command::ShowHistory,
             Command::Downloads,
+            Command::ManageExtensions,
+            Command::Quit,
         ] {
             assert!(
                 listed.iter().any(|id| id == command.id()),

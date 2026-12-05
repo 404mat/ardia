@@ -3822,7 +3822,23 @@ fn reveal_peek(window: &WindowId) -> (bool, bool) {
     })
 }
 
-pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
+pub fn peek_controls_first() -> [f32; 2] {
+    use crate::window::caption_buttons::{BUTTON, LEAD};
+    [PEEK_CONTROLS_LEFT + LEAD + BUTTON / 2.0, PEEK_HEIGHT / 2.0]
+}
+
+pub const PEEK_CONTROLS_LEFT: f32 = 8.0;
+
+pub fn peek_controls_room(count: usize) -> f32 {
+    if count == 0 {
+        0.0
+    } else {
+        count as f32 * crate::window::caption_buttons::PITCH + 4.0
+    }
+}
+
+pub fn strip_peek(c: &Chrome, window_width: f32, controls: Vec<AnyElement>) -> AnyElement {
+    let controls_room = peek_controls_room(controls.len());
     let now = std::time::Instant::now();
     let (slide, running, sliding) = with_peek(&c.window.id, |p| {
         p.tick(now);
@@ -3955,12 +3971,13 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                                 StripFrame {
                                     origin: PEEK_LEFT + PEEK_BORDER,
                                     width: window_width - 12.0 - PEEK_BORDER * 2.0,
-                                    left: 8.0,
+                                    left: PEEK_CONTROLS_LEFT + controls_room,
                                     right: 8.0,
                                     floating: true,
                                 },
                             )),
-                    ),
+                    )
+                    .children(controls),
             )
         })
         .into_any_element()

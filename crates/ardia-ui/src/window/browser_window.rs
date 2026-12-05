@@ -4606,6 +4606,49 @@ impl BrowserWindowView {
             },
             cx,
         );
+        let control_platform = ardia_state::shortcuts::Platform::current();
+        let (maximized, full_screen) = (window.is_maximized(), window.is_fullscreen());
+        let peek_controls = layout
+            .peek
+            .map(|rect| {
+                crate::window::caption_buttons::window_controls(
+                    &chrome,
+                    control_platform,
+                    maximized,
+                    full_screen,
+                    [rect.x, rect.y],
+                    window,
+                    cx,
+                )
+            })
+            .unwrap_or_default();
+        let window_controls = if layout.peek.is_none() {
+            crate::window::caption_buttons::window_controls(
+                &chrome,
+                control_platform,
+                maximized,
+                full_screen,
+                [0.0, 0.0],
+                window,
+                cx,
+            )
+        } else {
+            Vec::new()
+        };
+        let strip_peek_controls = if strip_peek {
+            crate::window::caption_buttons::window_controls_at(
+                &chrome,
+                tab_strip::peek_controls_first(),
+                control_platform,
+                maximized,
+                full_screen,
+                [tab_strip::PEEK_LEFT, tab_strip::PEEK_TOP],
+                window,
+                cx,
+            )
+        } else {
+            Vec::new()
+        };
         let body = div()
             .id("browser-window")
             .key_context(
@@ -4837,25 +4880,17 @@ impl BrowserWindowView {
                     rect,
                     crate::window::looks_active_in(window, cx),
                     self.holds_key_appearance(cx),
-                    crate::window::caption_buttons::window_controls(
-                        &chrome,
-                        ardia_state::shortcuts::Platform::current(),
-                        window.is_maximized(),
-                        [rect.x, rect.y],
-                    ),
+                    peek_controls,
                 ))
             })
-            .when(layout.peek.is_none(), |this| {
-                this.children(crate::window::caption_buttons::window_controls(
-                    &chrome,
-                    ardia_state::shortcuts::Platform::current(),
-                    window.is_maximized(),
-                    [0.0, 0.0],
-                ))
-            })
+            .children(window_controls)
             .children(floating_resize.map(&resize_handle))
             .when(strip_peek, |this| {
-                this.child(tab_strip::strip_peek(&chrome.ink(), layout.width))
+                this.child(tab_strip::strip_peek(
+                    &chrome.ink(),
+                    layout.width,
+                    strip_peek_controls,
+                ))
             })
             .when(downloads_open || downloads_appear > 0.0, |this| {
                 this.child(

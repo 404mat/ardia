@@ -1742,6 +1742,12 @@ impl PlatformWindow for X11Window {
         .log_err();
     }
 
+    fn titlebar_double_click(&self, is_resizable: bool, _is_minimizable: bool) {
+        if is_resizable {
+            self.zoom();
+        }
+    }
+
     fn zoom(&self) {
         let state = self.0.state.borrow();
         self.set_wm_hints(

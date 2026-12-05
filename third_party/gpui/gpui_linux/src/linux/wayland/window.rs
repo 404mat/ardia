@@ -1978,6 +1978,12 @@ impl PlatformWindow for WaylandWindow {
         }
     }
 
+    fn titlebar_double_click(&self, is_resizable: bool, _is_minimizable: bool) {
+        if is_resizable {
+            self.zoom();
+        }
+    }
+
     fn zoom(&self) {
         let state = self.borrow();
         if let Some(toplevel) = state.surface_state.toplevel() {

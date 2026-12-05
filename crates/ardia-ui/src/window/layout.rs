@@ -67,6 +67,7 @@ pub struct ChromeLayout {
     pub toolbar: f32,
     pub strip: Option<Rect>,
     pub lights: Option<[f32; 2]>,
+    pub controls: Option<[f32; 2]>,
     pub peek: Option<Rect>,
     pub edge_band: f32,
     pub resize: Option<Rect>,
@@ -163,6 +164,7 @@ pub fn chrome_layout(input: LayoutInput) -> ChromeLayout {
     out.strip = None;
     out.sidebar = None;
     out.lights = None;
+    out.controls = None;
     out
 }
 
@@ -216,6 +218,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
             lights: strip
                 .filter(|_| !input.full_screen)
                 .map(|_| lights::TOP_STRIP_CENTER),
+            controls: strip.map(|_| lights::TOP_STRIP_CENTER),
             peek: None,
             edge_band: frame.edge_watch_band(),
             resize: None,
@@ -278,9 +281,9 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
                 (rect.h - sidebar::HEADER).max(0.0),
             )
         });
-    let visible_lights = light_spot.filter(|spot| {
-        !input.full_screen && spot[0] > -lights::REACH && spot[0] < width + lights::REACH
-    });
+    let reachable_spot =
+        light_spot.filter(|spot| spot[0] > -lights::REACH && spot[0] < width + lights::REACH);
+    let visible_lights = reachable_spot.filter(|_| !input.full_screen);
     ChromeLayout {
         layout: input.layout,
         width,
@@ -297,6 +300,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
         toolbar: if arc { 0.0 } else { row.height },
         strip: None,
         lights: visible_lights,
+        controls: reachable_spot,
         peek: peek_rect,
         edge_band: frame.edge_watch_band(),
         resize,
@@ -475,9 +479,24 @@ mod tests {
         assert_eq!(layout.header, 46.0);
         assert_eq!(layout.first_row_top, 54.0);
         assert_eq!(layout.lights, Some([25.0, 30.0]));
+        assert_eq!(layout.controls, layout.lights);
         assert_eq!(layout.sidebar, Some(Rect::new(0.0, 0.0, 190.0, 949.0)));
         assert!(layout.resize.is_some());
         assert_eq!(layout.page().y, 50.0);
+        let mut full = input(EffectiveLayout::Sidebar, 9.0);
+        full.full_screen = true;
+        let full = chrome_layout(full);
+        assert_eq!(full.lights, None, "full screen hides the traffic lights");
+        assert_eq!(
+            full.controls,
+            Some([25.0, 30.0]),
+            "full screen keeps the window controls' spot for the menu"
+        );
+        let mut strip = input(EffectiveLayout::TopStrip, 9.0);
+        strip.full_screen = true;
+        let strip = chrome_layout(strip);
+        assert_eq!(strip.lights, None);
+        assert_eq!(strip.controls, Some(lights::TOP_STRIP_CENTER));
     }
 
     #[test]

@@ -2549,6 +2549,12 @@ impl SettingsWindowView {
             .when(self.rename_sheet.is_some(), |this| {
                 this.child(panes::rename_sheet(self))
             })
+            .children(crate::window::caption_buttons::caption_buttons(
+                ardia_theme::layout::lights::SETTINGS_CENTER,
+                &p,
+                ardia_state::shortcuts::Platform::current(),
+                window.is_maximized(),
+            ))
             .children(subpages::sheet(self, cx))
             .children(sync_sheets::sheet(self, cx))
             .child(self.people.clone())

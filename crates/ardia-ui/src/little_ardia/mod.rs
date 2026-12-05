@@ -1163,7 +1163,13 @@ impl LittleArdiaWindowView {
                 copied: self.copied.is_some(),
                 panel_open: self.panel.is_open(),
             },
-        );
+        )
+        .children(crate::window::caption_buttons::caption_buttons(
+            ardia_theme::layout::lights::LITTLE_ARDIA_CENTER,
+            &p,
+            ardia_state::shortcuts::Platform::current(),
+            window.is_maximized(),
+        ));
         let page_slots = PageSlots::collect(&self.host, &self.window_id, window, cx);
         let content = match &active {
             Some(tab) => web_slot(
