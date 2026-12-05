@@ -42811,7 +42811,7 @@ index 5fd2bd7334b1dd0dc45e9550534036ad8ea3692c..ca8d2143be068332226ad30e63ef2e65
                  drop(state);
                  window.handle_input(input);
 diff --git a/third_party/gpui/gpui_linux/src/linux/wayland/window.rs b/third_party/gpui/gpui_linux/src/linux/wayland/window.rs
-index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91971ac047 100644
+index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..dd373f22a9ff7818bbaa057f1b62a80a54dddb65 100644
 --- a/third_party/gpui/gpui_linux/src/linux/wayland/window.rs
 +++ b/third_party/gpui/gpui_linux/src/linux/wayland/window.rs
 @@ -963,6 +963,7 @@ impl WaylandWindowStatePtr {
@@ -42836,7 +42836,20 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
      fn request_attention(&self) {}
  
      fn is_active(&self) -> bool {
-@@ -2047,11 +2055,11 @@ impl PlatformWindow for WaylandWindow {
+@@ -1970,6 +1978,12 @@ impl PlatformWindow for WaylandWindow {
+         }
+     }
+ 
++    fn titlebar_double_click(&self, is_resizable: bool, _is_minimizable: bool) {
++        if double_click_zooms(is_resizable, self.is_fullscreen()) {
++            self.zoom();
++        }
++    }
++
+     fn zoom(&self) {
+         let state = self.borrow();
+         if let Some(toplevel) = state.surface_state.toplevel() {
+@@ -2047,11 +2061,11 @@ impl PlatformWindow for WaylandWindow {
          self.0.callbacks.borrow_mut().button_layout_changed = Some(callback);
      }
  
@@ -42850,7 +42863,7 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
          };
  
          if renderer.device_lost() {
-@@ -2073,7 +2081,7 @@ impl PlatformWindow for WaylandWindow {
+@@ -2073,7 +2087,7 @@ impl PlatformWindow for WaylandWindow {
              }
  
              state.redraw_requested = true;
@@ -42859,7 +42872,7 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
          }
  
          // Surface state changed during this GPUI tick is included in this presentation.
-@@ -2082,7 +2090,8 @@ impl PlatformWindow for WaylandWindow {
+@@ -2082,7 +2096,8 @@ impl PlatformWindow for WaylandWindow {
              let callback = state.surface.frame(&state.globals.qh, state.surface.id());
              state.pending_frame_callback = Some(callback);
          }
@@ -42869,7 +42882,7 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
              state.presentation = PresentationState::Presented;
              self.0.frame_loop.set(FrameLoop::AwaitingCallback);
          } else {
-@@ -2093,6 +2102,7 @@ impl PlatformWindow for WaylandWindow {
+@@ -2093,6 +2108,7 @@ impl PlatformWindow for WaylandWindow {
          if renderer.needs_redraw() {
              state.redraw_requested = true;
          }
@@ -42877,7 +42890,30 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
      }
  
      fn schedule_frame(&self) {
-@@ -2507,7 +2517,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
+@@ -2397,6 +2413,22 @@ fn add_rounded_rect(
+     }
+ }
+ 
++fn double_click_zooms(is_resizable: bool, is_fullscreen: bool) -> bool {
++    is_resizable && !is_fullscreen
++}
++
++#[cfg(test)]
++mod double_click_tests {
++    use super::double_click_zooms;
++
++    #[test]
++    fn a_titlebar_double_click_never_zooms_a_full_screen_window() {
++        assert!(double_click_zooms(true, false));
++        assert!(!double_click_zooms(true, true));
++        assert!(!double_click_zooms(false, false));
++    }
++}
++
+ #[cfg(test)]
+ mod rounded_rect_tests {
+     use super::add_rounded_rect;
+@@ -2507,7 +2539,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
      // since KDE Plasma 6.7.
      // https://invent.kde.org/plasma/kwin/-/commit/7f9e0aa1cd2c2ab4fea1097800893b6f780089eb
      if let Some(ref background_effects_manager) = state.globals.background_effects_manager {
@@ -42889,7 +42925,7 @@ index df2476dfbc667e7e1676aff64c0cd6dd7a754b78..d75d856dc60282f767c799b0d1c84f91
              if state.background_effects.is_none() {
                  log::debug!("Using ext-background-effect protocol");
                  let background_effects = background_effects_manager.get_background_effect(
-@@ -2531,7 +2544,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
+@@ -2531,7 +2566,10 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
              background_effects.destroy();
          }
      } else if let Some(ref blur_manager) = state.globals.kde_blur_manager {
@@ -43977,7 +44013,7 @@ index 0000000000000000000000000000000000000000..3394d0d12fe3da61f3503d56794a065f
 +    }
 +}
 diff --git a/third_party/gpui/gpui_linux/src/linux/x11/window.rs b/third_party/gpui/gpui_linux/src/linux/x11/window.rs
-index fc280b8057d8fff05d43f72daa82f0d549096f89..0dc7fcea84c642336c8e4be16282817475d31886 100644
+index fc280b8057d8fff05d43f72daa82f0d549096f89..dbf6b0816ba886dd0c8f5e37b68fc048a099895c 100644
 --- a/third_party/gpui/gpui_linux/src/linux/x11/window.rs
 +++ b/third_party/gpui/gpui_linux/src/linux/x11/window.rs
 @@ -318,6 +318,7 @@ pub(crate) struct X11WindowStatePtr {
@@ -43996,7 +44032,30 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..0dc7fcea84c642336c8e4be162828174
          let mut state = self.0.state.borrow_mut();
  
          if let Some(parent) = state.parent.as_ref() {
-@@ -963,6 +965,7 @@ impl X11Window {
+@@ -916,12 +918,20 @@ impl Drop for X11Window {
+     }
+ }
+ 
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ enum WmHintPropertyState {
+-    // Remove = 0,
+-    // Add = 1,
++    Add = 1,
+     Toggle = 2,
+ }
+ 
++fn zoom_hint(maximized_vertical: bool, maximized_horizontal: bool) -> WmHintPropertyState {
++    if maximized_vertical == maximized_horizontal {
++        WmHintPropertyState::Toggle
++    } else {
++        WmHintPropertyState::Add
++    }
++}
++
+ impl X11Window {
+     pub fn new(
+         handle: AnyWindowHandle,
+@@ -963,6 +973,7 @@ impl X11Window {
              callbacks: Rc::new(RefCell::new(Callbacks::default())),
              xcb: xcb.clone(),
              x_window,
@@ -44004,7 +44063,7 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..0dc7fcea84c642336c8e4be162828174
          };
  
          let state = ptr.state.borrow_mut();
-@@ -1312,7 +1315,41 @@ impl X11WindowStatePtr {
+@@ -1312,7 +1323,41 @@ impl X11WindowStatePtr {
          bounds.map(|b| b.scale(scale_factor))
      }
  
@@ -44046,7 +44105,7 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..0dc7fcea84c642336c8e4be162828174
          let (is_resize, content_size, scale_factor) = {
              let mut state = self.state.borrow_mut();
              let bounds = bounds.map(|f| px(f as f32 / state.scale_factor));
-@@ -1320,15 +1357,18 @@ impl X11WindowStatePtr {
+@@ -1320,15 +1365,18 @@ impl X11WindowStatePtr {
              let is_resize = bounds.size.width != state.bounds.size.width
                  || bounds.size.height != state.bounds.size.height;
  
@@ -44072,7 +44131,7 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..0dc7fcea84c642336c8e4be162828174
              if let Some(renderer) = &mut state.renderer {
                  renderer.update_drawable_size(gpu_size);
              }
-@@ -1418,6 +1458,43 @@ impl X11WindowStatePtr {
+@@ -1418,6 +1466,43 @@ impl X11WindowStatePtr {
      }
  }
  
@@ -44116,7 +44175,26 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..0dc7fcea84c642336c8e4be162828174
  impl PlatformWindow for X11Window {
      fn bounds(&self) -> Bounds<Pixels> {
          self.0.state.borrow().bounds
-@@ -1779,38 +1856,33 @@ impl PlatformWindow for X11Window {
+@@ -1702,11 +1787,17 @@ impl PlatformWindow for X11Window {
+         .log_err();
+     }
+ 
++    fn titlebar_double_click(&self, is_resizable: bool, _is_minimizable: bool) {
++        if is_resizable && !self.0.state.borrow().fullscreen {
++            self.zoom();
++        }
++    }
++
+     fn zoom(&self) {
+         let state = self.0.state.borrow();
+         self.set_wm_hints(
+             || "X11 SendEvent to maximize a window failed.",
+-            WmHintPropertyState::Toggle,
++            zoom_hint(state.maximized_vertical, state.maximized_horizontal),
+             state.atoms._NET_WM_STATE_MAXIMIZED_VERT,
+             state.atoms._NET_WM_STATE_MAXIMIZED_HORZ,
+         )
+@@ -1779,38 +1870,33 @@ impl PlatformWindow for X11Window {
          self.0.callbacks.borrow_mut().button_layout_changed = Some(callback);
      }
  
@@ -44178,6 +44256,31 @@ index fc280b8057d8fff05d43f72daa82f0d549096f89..0dc7fcea84c642336c8e4be162828174
      }
  
      fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+@@ -2096,3 +2182,24 @@ impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
+         (self.callback)();
+     }
+ }
++
++#[cfg(test)]
++mod zoom_tests {
++    use super::*;
++
++    #[test]
++    fn zoom_toggles_when_both_axes_agree_and_fills_a_half_maximized_window() {
++        assert_eq!(zoom_hint(true, true), WmHintPropertyState::Toggle);
++        assert_eq!(
++            zoom_hint(false, false),
++            WmHintPropertyState::Toggle,
++            "a second zoom before the state arrives still flips back server side"
++        );
++        assert_eq!(
++            zoom_hint(true, false),
++            WmHintPropertyState::Add,
++            "a window maximized only vertically fills both axes instead of swapping"
++        );
++        assert_eq!(zoom_hint(false, true), WmHintPropertyState::Add);
++    }
++}
 diff --git a/third_party/gpui/gpui_macos/Cargo.toml b/third_party/gpui/gpui_macos/Cargo.toml
 index c4c03f252d60c067ed62c4fe527d171779f4bc35..fca9789e211eda31b4495e9bf588fb112d0fb50c 100644
 --- a/third_party/gpui/gpui_macos/Cargo.toml
@@ -79563,7 +79666,7 @@ index e849773b1095d1f997058c473fe5587aa7ff3887..c01e22e5551445e74b7f962eb2902201
 +    return float4(0., 0., 0., input.opacity);
 +}
 diff --git a/third_party/gpui/gpui_windows/src/window.rs b/third_party/gpui/gpui_windows/src/window.rs
-index 34181383bc3016ccfb3c05441581c12fcb00f7a7..929911f9e7493c8fa908cf034d6ce77506333838 100644
+index 34181383bc3016ccfb3c05441581c12fcb00f7a7..d284bbb977d3e8b3d9eb7d264db6d0f6ebdcbacf 100644
 --- a/third_party/gpui/gpui_windows/src/window.rs
 +++ b/third_party/gpui/gpui_windows/src/window.rs
 @@ -109,6 +109,7 @@ pub(crate) struct WindowsWindowInner {
@@ -79601,7 +79704,7 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..929911f9e7493c8fa908cf034d6ce775
          unsafe { ShowWindowAsync(self.0.hwnd, SW_HIDE).ok().log_err() };
          // `DestroyWindow` below sends `WM_SHOWWINDOW`; without a callback the
          // resulting visibility report has nothing to notify.
-@@ -622,9 +629,9 @@ impl Drop for WindowsWindow {
+@@ -622,15 +629,38 @@ impl Drop for WindowsWindow {
              .spawn(async move {
                  this.dialog_owner.when_idle().await;
                  let handle = this.hwnd;
@@ -79614,7 +79717,36 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..929911f9e7493c8fa908cf034d6ce775
                  }
              })
              .detach();
-@@ -937,6 +944,11 @@ impl PlatformWindow for WindowsWindow {
+     }
+ }
+ 
++fn zoom_show_command(is_maximized: bool) -> SHOW_WINDOW_CMD {
++    if is_maximized { SW_NORMAL } else { SW_MAXIMIZE }
++}
++
++fn window_move_command(is_movable: bool, is_fullscreen: bool) -> Option<u32> {
++    (is_movable && !is_fullscreen).then_some(SC_MOVE | HTCAPTION)
++}
++
++fn titlebar_double_click_command(
++    is_resizable: bool,
++    is_fullscreen: bool,
++    is_maximized: bool,
++) -> Option<u32> {
++    if !is_resizable || is_fullscreen {
++        return None;
++    }
++    Some(if is_maximized {
++        SC_RESTORE
++    } else {
++        SC_MAXIMIZE
++    })
++}
++
+ impl PlatformWindow for WindowsWindow {
+     fn bounds(&self) -> Bounds<Pixels> {
+         self.state.bounds()
+@@ -937,6 +967,11 @@ impl PlatformWindow for WindowsWindow {
                  // DWMSBT_TABBEDWINDOW => MicaAlt
                  dwm_set_window_composition_attribute(hwnd, 4);
              }
@@ -79626,7 +79758,58 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..929911f9e7493c8fa908cf034d6ce775
          }
      }
  
-@@ -1033,20 +1045,81 @@ impl PlatformWindow for WindowsWindow {
+@@ -947,7 +982,9 @@ impl PlatformWindow for WindowsWindow {
+     fn zoom(&self) {
+         unsafe {
+             if IsWindowVisible(self.0.hwnd).as_bool() {
+-                ShowWindowAsync(self.0.hwnd, SW_MAXIMIZE).ok().log_err();
++                ShowWindowAsync(self.0.hwnd, zoom_show_command(self.state.is_maximized()))
++                    .ok()
++                    .log_err();
+             } else if let Some(mut status) = self.state.initial_placement.take() {
+                 status.state = WindowOpenState::Maximized;
+                 self.state.initial_placement.set(Some(status));
+@@ -955,6 +992,39 @@ impl PlatformWindow for WindowsWindow {
+         }
+     }
+ 
++    fn start_window_move(&self) {
++        if let Some(command) = window_move_command(self.0.is_movable, self.state.is_fullscreen()) {
++            unsafe {
++                ReleaseCapture().log_err();
++                PostMessageW(
++                    Some(self.0.hwnd),
++                    WM_SYSCOMMAND,
++                    WPARAM(command as usize),
++                    LPARAM(0),
++                )
++                .log_err();
++            }
++        }
++    }
++
++    fn titlebar_double_click(&self, is_resizable: bool, _is_minimizable: bool) {
++        if let Some(command) = titlebar_double_click_command(
++            is_resizable,
++            self.state.is_fullscreen(),
++            self.state.is_maximized(),
++        ) {
++            unsafe {
++                PostMessageW(
++                    Some(self.0.hwnd),
++                    WM_SYSCOMMAND,
++                    WPARAM(command as usize),
++                    LPARAM(0),
++                )
++                .log_err();
++            }
++        }
++    }
++
+     fn toggle_fullscreen(&self) {
+         if unsafe { IsWindowVisible(self.0.hwnd).as_bool() } {
+             self.0.toggle_fullscreen();
+@@ -1033,20 +1103,81 @@ impl PlatformWindow for WindowsWindow {
              .set(Some(callback));
      }
  
@@ -79714,7 +79897,7 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..929911f9e7493c8fa908cf034d6ce775
      }
  
      fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
-@@ -1601,27 +1674,24 @@ fn retrieve_window_placement(
+@@ -1601,27 +1732,24 @@ fn retrieve_window_placement(
      Ok(placement)
  }
  
@@ -79747,3 +79930,51 @@ index 34181383bc3016ccfb3c05441581c12fcb00f7a7..929911f9e7493c8fa908cf034d6ce775
      }
  }
  
+@@ -1705,9 +1833,14 @@ fn is_cloaked(hwnd: HWND) -> bool {
+ 
+ #[cfg(test)]
+ mod tests {
+-    use super::ClickState;
++    use super::{
++        ClickState, titlebar_double_click_command, window_move_command, zoom_show_command,
++    };
+     use gpui::{DevicePixels, MouseButton, point};
+     use std::time::Duration;
++    use windows::Win32::UI::WindowsAndMessaging::{
++        HTCAPTION, SC_MAXIMIZE, SC_MOVE, SC_RESTORE, SW_MAXIMIZE, SW_NORMAL,
++    };
+ 
+     #[test]
+     fn test_double_click_interval() {
+@@ -1757,4 +1890,31 @@ mod tests {
+             1
+         );
+     }
++
++    #[test]
++    fn a_drag_moves_only_a_movable_window_that_is_not_full_screen() {
++        assert_eq!(window_move_command(true, false), Some(SC_MOVE | HTCAPTION));
++        assert_eq!(window_move_command(false, false), None);
++        assert_eq!(window_move_command(true, true), None);
++    }
++
++    #[test]
++    fn a_titlebar_double_click_maximizes_or_restores_like_the_system_caption() {
++        assert_eq!(
++            titlebar_double_click_command(true, false, false),
++            Some(SC_MAXIMIZE)
++        );
++        assert_eq!(
++            titlebar_double_click_command(true, false, true),
++            Some(SC_RESTORE)
++        );
++        assert_eq!(titlebar_double_click_command(false, false, false), None);
++        assert_eq!(titlebar_double_click_command(true, true, false), None);
++    }
++
++    #[test]
++    fn zoom_restores_a_maximized_window_and_maximizes_any_other() {
++        assert_eq!(zoom_show_command(true), SW_NORMAL);
++        assert_eq!(zoom_show_command(false), SW_MAXIMIZE);
++    }
+ }

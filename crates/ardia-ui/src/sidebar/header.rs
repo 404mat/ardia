@@ -104,6 +104,14 @@ pub fn move_window_natively(window: &gpui::Window) {
     hand_window_drag_to_system(window, gpui::Window::start_window_move);
 }
 
+pub fn native_window_drag(this: gpui::Div) -> gpui::Div {
+    this.on_mouse_down(MouseButton::Left, |event, window, _| {
+        if event.click_count < 2 {
+            hand_window_drag_to_system(window, |_| {});
+        }
+    })
+}
+
 pub fn hand_window_drag_to_system(window: &gpui::Window, start: impl FnOnce(&gpui::Window)) {
     if !window.is_fullscreen() {
         ardia_telemetry::counts::count("window_drags_native");
@@ -121,15 +129,24 @@ pub fn window_drag(this: gpui::Div) -> gpui::Div {
     })
 }
 
+pub fn native_drag_areas(platform: ardia_state::shortcuts::Platform) -> bool {
+    platform == ardia_state::shortcuts::Platform::Windows
+}
+
 pub fn frame_drag_strips(
     strips: Vec<crate::window::layout::FrameDragStrip>,
 ) -> Vec<gpui::AnyElement> {
+    let native = native_drag_areas(ardia_state::shortcuts::Platform::current());
     strips
         .into_iter()
         .map(|strip| {
             let id = strip.id;
-            window_drag(div())
-                .id(id)
+            let base = if native {
+                native_window_drag(div())
+            } else {
+                window_drag(div())
+            };
+            base.id(id)
                 .debug_selector(move || id.into())
                 .window_control_area(gpui::WindowControlArea::Drag)
                 .absolute()
@@ -445,7 +462,10 @@ fn header_tools(c: &Chrome) -> Vec<AnyElement> {
         && !minimal
         && !ardia_theme::theme_look::hides("sidebarButton");
     let right = c.layout.trailing;
-    let at = toggle_x(c.window.is_full_screen());
+    let at = toggle_x(
+        c.window.is_full_screen()
+            && !crate::sidebar::app_menu::shown_on(ardia_state::shortcuts::Platform::current()),
+    );
     let (buttons, step) = nav_buttons_fitting(width, toggle, at);
     let last = width - TOOLS_EDGE - TOOLS_BUTTON / 2.0;
     let plate = TOOLS_PLATE.min(step);
@@ -658,6 +678,14 @@ mod tests {
         assert_eq!(narrow, vec![HeaderButton::Back]);
         let (without_toggle, _) = nav_buttons_fitting(160.0, false, TOOLS_TOGGLE_X);
         assert_eq!(without_toggle.len(), 2);
+    }
+
+    #[test]
+    fn only_windows_leaves_frame_drags_and_their_double_clicks_to_the_system_caption() {
+        use ardia_state::shortcuts::Platform;
+        assert!(native_drag_areas(Platform::Windows));
+        assert!(!native_drag_areas(Platform::Linux));
+        assert!(!native_drag_areas(Platform::Mac));
     }
 
     #[test]
