@@ -17,7 +17,7 @@ of scope creep and don't be scared to push back.
 - Default: 2 rounds total. Round 1 is full. Later rounds check only
   changed code and open findings.
 - Extend to 3 only for security, permissions, auth, data loss, or
-  state/concurrency, while a blocker or should stays open with a repro. Or when
+  state/concurrency, while a blocker stays open with a repro. Or when
   the user asks.
 - Stop early if a round returns only nits. Declined nits and comment,
   doc, or format-only fixes need no new round.
