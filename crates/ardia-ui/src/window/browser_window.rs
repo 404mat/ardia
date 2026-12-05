@@ -4632,6 +4632,7 @@ impl BrowserWindowView {
                     window.refresh();
                 }
             }))
+            .children(self.backdrop.fallback(window))
             .child(pointer_tracker(cx))
             .size_full()
             .relative()

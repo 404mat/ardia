@@ -1,6 +1,6 @@
 use ardia_state::Action;
 use ardia_state::windows::WindowKind;
-use gpui::{BackdropAppearance, TestAppContext, WindowBackgroundAppearance, point, px};
+use gpui::{BackdropAppearance, TestAppContext, point, px};
 
 use super::support::Browser;
 use crate::UiHost;
@@ -35,7 +35,7 @@ fn the_browser_window_mounts_with_the_profile_backdrop(cx: &mut TestAppContext) 
     assert!(options.deep_color);
     assert_eq!(
         options.window_background,
-        WindowBackgroundAppearance::LiquidGlass
+        crate::window::chrome_background()
     );
     assert!(!options.focus);
     assert!(

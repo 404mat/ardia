@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use super::support::Browser;
+use super::support::MacGlass;
 
 #[derive(Debug)]
 struct CardPaint {
@@ -209,7 +210,7 @@ fn the_hover_cards_tiles_are_native_glass_at_rest_and_frost_while_the_card_fades
     cx: &mut TestAppContext,
 ) {
     let browser = Browser::open(cx);
-    VisualTestContext::from_window(browser.handle.into(), cx).set_composites_liquid_glass(true);
+    VisualTestContext::from_window(browser.handle.into(), cx).composite_mac_glass(true);
     crate::look::note_liquid_glass_available(true);
     let first = browser.new_tab(cx, "https://example.org/");
     browser.new_tab(cx, "https://example.net/");

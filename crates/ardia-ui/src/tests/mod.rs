@@ -5,6 +5,7 @@ mod a11y_scenes_browser;
 mod a11y_scenes_onboarding;
 mod a11y_scenes_settings;
 mod activation_cost;
+mod backdrop_fallback;
 mod bar_key_loss;
 mod bookmarks_bar;
 mod bookmarks_page;
