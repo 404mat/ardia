@@ -2039,42 +2039,96 @@ __define("packages/core/src/fuzzy.ts", function (exports, __require) {
 
 const words = (text        ) => text.toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
 
-function isSubsequence(needle        , haystack        )          {
-  let from = 0;
-  for (let i = 0; i < needle.length; i++) {
-    const at = haystack.indexOf(needle[i] , from);
-    if (at < 0) return false;
-    from = at + 1;
+const isAlnum = (c        ) => (c >= 97 && c <= 122) || (c >= 48 && c <= 57);
+
+function wordStarts(t        , out          )         {
+  let n = 0;
+  let prev = false;
+  for (let p = 0; p < t.length; p++) {
+    const on = isAlnum(t.charCodeAt(p));
+    if (on && !prev) out[n++] = p;
+    prev = on;
   }
-  return true;
+  return n;
+}
+
+function isSubsequenceOfAlnum(token        , t        )          {
+  let k = 0;
+  for (let p = 0; p < t.length && k < token.length; p++) {
+    const c = t.charCodeAt(p);
+    if (c === token.charCodeAt(k) && isAlnum(c)) k++;
+  }
+  return k === token.length;
+}
+
+                                                     
+
+function makePlan(q        )       {
+  return { q, tokens: words(q) };
+}
+
+let memoRaw                    ;
+let memoPlan                  ;
+
+function planFor(query        )       {
+  if (query !== memoRaw || !memoPlan) {
+    memoRaw = query;
+    memoPlan = makePlan(query.trim().toLowerCase());
+  }
+  return memoPlan;
+}
+
+let scratch           = [];
+
+function scoreLowered(plan      , t        , starts                   , wc        )         {
+  if (t === plan.q) return 1000;
+  let score = t.startsWith(plan.q) ? 200 : 0;
+  const tokens = plan.tokens;
+  for (let k = 0; k < tokens.length; k++) {
+    const token = tokens[k] ;
+    let i = 0;
+    while (i < wc && !t.startsWith(token, starts[i] )) i++;
+    if (i < wc) {
+      score += 60 + token.length * 4 - i * 2;
+    } else if (token.length >= 3 && t.includes(token)) {
+      score += 25 + token.length;
+    } else if (token.length >= 2 && isSubsequenceOfAlnum(token, t)) {
+      score += 8;
+    } else {
+      return 0;
+    }
+  }
+  return score - wc;
 }
 
 function fuzzyScore(query        , text        )         {
-  const q = query.trim().toLowerCase();
+  const plan = planFor(query);
+  if (!plan.q) return 0;
   const t = text.toLowerCase();
-  if (!q) return 0;
-  if (t === q) return 1000;
-  const tw = words(t);
-  let score = t.startsWith(q) ? 200 : 0;
-  for (const token of words(q)) {
-    const i = tw.findIndex((w) => w.startsWith(token));
-    if (i >= 0) score += 60 + token.length * 4 - i * 2;
-    else if (token.length >= 3 && t.includes(token)) score += 25 + token.length;
-    else if (token.length >= 2 && isSubsequence(token, t.replace(/[^a-z0-9]/g, ""))) score += 8;
-    else return 0;
-  }
-  return score - tw.length;
+  if (t === plan.q) return 1000;
+  const wc = wordStarts(t, scratch);
+  return scoreLowered(plan, t, scratch, wc);
 }
 
-                                                               
+                                                            
 
 function nameOf(text        )       {
   const lower = text.toLowerCase();
-  return { lower, words: words(lower) };
+  const starts           = [];
+  const wc = wordStarts(lower, starts);
+  return { lower, starts, wc };
 }
 
-                                                                                                                   
+                                                                                                                                          
 const prepared = new WeakMap                                        ();
+
+function sameKeywords(p          , keywords                               )          {
+  if (p.keywords !== keywords) return false;
+  if (!keywords) return true;
+  if (keywords.length !== p.kw.length) return false;
+  for (let k = 0; k < keywords.length; k++) if (keywords[k] !== p.kw[k]) return false;
+  return true;
+}
 
 function preparedNames(actions                            )             {
   let list = prepared.get(actions);
@@ -2082,36 +2136,29 @@ function preparedNames(actions                            )             {
   for (let a = 0; a < actions.length; a++) {
     const action = actions[a] ;
     let p = list[a];
-    if (!p || p.action !== action || p.title !== action.title || p.keywords !== action.keywords) {
-      p = list[a] = { action, title: action.title, keywords: action.keywords, names: [action.title, ...(action.keywords ?? [])].map(nameOf) };
+    if (!p || p.action !== action || p.title !== action.title || !sameKeywords(p, action.keywords)) {
+      const kw = action.keywords ?? [];
+      p = list[a] = {
+        action,
+        title: action.title,
+        keywords: action.keywords,
+        kw: [...kw],
+        names: [action.title, ...kw].map(nameOf),
+      };
     }
   }
   list.length = actions.length;
   return list;
 }
 
-function scoreName(q        , tokens                   , n      )         {
-  const t = n.lower;
-  if (t === q) return 1000;
-  const tw = n.words;
-  let score = t.startsWith(q) ? 200 : 0;
-  for (const token of tokens) {
-    let i = 0;
-    while (i < tw.length && !tw[i] .startsWith(token)) i++;
-    if (i < tw.length) score += 60 + token.length * 4 - i * 2;
-    else if (token.length >= 3 && t.includes(token)) score += 25 + token.length;
-    else if (token.length >= 2 && isSubsequence(token, (n.plain ??= t.replace(/[^a-z0-9]/g, "")))) score += 8;
-    else return 0;
-  }
-  return score - tw.length;
-}
-
 function matchActions                           (query        , actions              , limit = 3)                   {
   const q = query.trim().toLowerCase().replace(/\s+/g, " ");
   if (q.length < 2) return [];
-  const tokens = words(q);
+  const plan = makePlan(q);
   const names = preparedNames(actions);
-  const hits                   = [];
+  const cap = Math.trunc(limit);
+  const top                   = [];
+  const all                   = [];
   for (let a = 0; a < actions.length; a++) {
     const list = names[a] .names;
     let score = -Infinity;
@@ -2119,12 +2166,23 @@ function matchActions                           (query        , actions         
     for (let i = 0; i < list.length; i++) {
       const n = list[i] ;
       if (n.lower === q) exact = true;
-      const s = scoreName(q, tokens, n) - (i > 0 ? 5 : 0);
+      const s = scoreLowered(plan, n.lower, n.starts, n.wc) - (i > 0 ? 5 : 0);
       if (s > score) score = s;
     }
-    if (score > 0) hits.push({ action: actions[a] , score, exact });
+    if (score <= 0) continue;
+    const hit                 = { action: actions[a] , score, exact };
+    if (!(cap >= 1)) {
+      all.push(hit);
+      continue;
+    }
+    let at = top.length;
+    while (at > 0 && top[at - 1] .score < score) at--;
+    if (at >= cap) continue;
+    top.splice(at, 0, hit);
+    if (top.length > cap) top.length = cap;
   }
-  return hits.sort((a, b) => b.score - a.score).slice(0, limit);
+  if (!(cap >= 1)) return all.sort((x, y) => y.score - x.score).slice(0, limit);
+  return top;
 }
 
 });
