@@ -137,7 +137,7 @@ fn autofill_external_app_and_engine_offer_answer(cx: &mut TestAppContext) {
     assert!(answers.contains(&SiteAnswer::ExternalApp {
         id: "x1".into(),
         open: true,
-        remember: true
+        remember: true,
     }));
     assert!(answers.contains(&SiteAnswer::EngineOffer {
         accept: false,

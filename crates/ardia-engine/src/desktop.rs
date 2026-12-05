@@ -967,6 +967,7 @@ impl DesktopShared {
             "tab" => self.deliver_tab(json),
             "tab.opened" => self.deliver_offer(json),
             "bridge" => self.deliver_bridge(json),
+            "relaunch" => self.deliver_relaunch(json),
             "engine" => {
                 let payload: Value = serde_json::from_str(json).unwrap_or(Value::Null);
                 let inner = payload
@@ -982,6 +983,17 @@ impl DesktopShared {
             _ => self.bus.publish(abi::decode_service_event(topic, json)),
         }
         self.release_waiting_confirmations();
+    }
+
+    fn deliver_relaunch(&self, json: &str) {
+        let urls = serde_json::from_str::<Value>(json)
+            .ok()
+            .and_then(|payload| payload.get("urls").cloned())
+            .filter(Value::is_array);
+        let Some(urls) = urls else {
+            return self.reject("a relaunch without a list of urls");
+        };
+        self.deliver_bridge(&json!({ "event": "openUrls", "urls": urls }).to_string());
     }
 
     fn deliver_bridge(&self, json: &str) {
@@ -3864,6 +3876,29 @@ mod tests {
         assert_eq!(
             engine.window_info(window),
             Err(EngineError::UnknownWindow(window))
+        );
+    }
+
+    #[test]
+    fn a_relaunch_with_links_opens_them_like_open_urls() {
+        let (engine, host, _window, _profile) = desktop();
+        let events = engine.subscribe();
+        send(
+            &host,
+            "relaunch",
+            json!({ "urls": ["https://ardia.dev/", "file:///C:/Users/a/page.html"] }),
+        );
+        send(&host, "relaunch", json!({ "urls": "https://ardia.dev/" }));
+        send(&host, "relaunch", json!({}));
+        assert_eq!(
+            events.drain(),
+            [EngineEvent::OpenUrls {
+                urls: vec![
+                    "https://ardia.dev/".to_owned(),
+                    "file:///C:/Users/a/page.html".to_owned()
+                ],
+                sender: None,
+            }]
         );
     }
 

@@ -791,7 +791,9 @@ Ardia never runs a plugin's program itself, with one exception for official plug
 - **Adopting an old install.** The program registry's `legacyInstalls` come from the pin's `legacyInstall` on a plugin
   (`{ "program": "ardia", "root": "Library/Application Support/Ardia/CLI", "current": "current" }`); `root` must be one
   of the known legacy app-data roots (`KNOWN_LEGACY_ROOTS` in `official-plugins.py`, `knownLegacyRoots` in Swift) and
-  `current` one file name. Native checks the exact old layout, walking from the home folder with no-follow checks on
+  `current` one file name. Each platform adopts from the folder its old installer used: `Library/Application Support/Ardia/CLI`
+  on macOS, `AppData/Local/Ardia/CLI` on Windows, and `$XDG_DATA_HOME/ardia/cli` (when it is absolute) or
+  `.local/share/ardia/cli` on Linux. Native checks the exact old layout, walking from the home folder with no-follow checks on
   every folder: `<root>/<current>` is a link to a version folder beside it, and that folder's `bin/<program>` is a
   regular file. JS asks `legacyProgramsInstalled()` once per launch, which answers the owners found, and installs an
   always-on owner that isn't installed yet (only while control is on; an Off you chose is never overridden). Once the
@@ -1322,3 +1324,39 @@ the UI thread), `plugin_state_intent_refusals` against `plugin_state_intents`, `
 `plugin_net_fetches`, `plugin_url_refusals_open` and `plugin_url_refusals_group_create`
 (a plugin trying addresses it may not open), `program_link_failures` against `program_links`, and `program_after_update_quit_kills` against
 `program_after_update_quit_exits` (afterUpdate commands that ignore TERM at quit).
+
+The GPUI Linux x64 host looks for a statically linked `ardia-plugin-launcher`
+beside the application (or `../lib/ardia/ardia-plugin-launcher`; pass
+`--plugin-launcher` to `scripts/linux/package.py` to bundle it). The launcher
+reuses the plugin broker's Landlock and seccomp policy. Native sidecars also
+need a compatible bubblewrap (`ARDIA_PLUGIN_BWRAP`, `ardia-bwrap` beside the
+app, or `/usr/bin/bwrap`). A `.deb` or `.rpm` that bundles the launcher depends on
+`bubblewrap`; the tarball and AppImage use the system's `/usr/bin/bwrap`. Script hosts stay offline; native sidecars stay
+offline by default and, when granted `permissions.network`, receive IPv4/IPv6
+stream and datagram sockets with read-only resolver files. `socket(AF_UNIX, ...)`,
+`AF_PACKET`, and raw sockets stay denied, while `socketpair(AF_UNIX, ...)` for
+stream and seqpacket pairs stays allowed online and offline.
+
+Build the Linux launcher with
+`RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --manifest-path packages/plugin-broker/Cargo.toml --target x86_64-unknown-linux-gnu --bin ardia-plugin-launcher`.
+
+The GPUI Windows x64/arm64 host looks for `ardia-plugin-host.exe` beside
+`ardia.exe` (or `ARDIA_PLUGIN_HOST`), launches helpers inside an AppContainer
+named for the plugin and Ardia's data folder (so a scratch instance never shares a
+container, or its grants, with the normal one) and a Job Object (`KILL_ON_JOB_CLOSE`, UI restrictions, single
+process for script hosts) over an overlapped duplex named pipe passed via
+`PROC_THREAD_ATTRIBUTE_HANDLE_LIST`, and grants network capabilities only to
+native sidecars with `permissions.network`. `scripts/windows/assemble-gpui.ps1`
+(#6200) doesn't copy `ardia-plugin-host.exe` yet, so put it beside `ardia.exe` (or
+in `..\Helpers`) in the assembled directory.
+A sidecar shipped inside its plugin's folder runs with that folder's inherited read
+and execute grant, so its sibling files are readable to it; if the executable blocks
+inheritance, it gets its own read and execute grant. A sidecar has to be a native
+program: a script (`.bat`, `.cmd`, `.ps1`, `.vbs`, `.js`, `.wsf`, `.py` and the like,
+in any case) is refused before any grant is made, so name its interpreter first, as in
+`["powershell.exe", "-File", "bin/helper.ps1"]`. A command line over Windows' 32,767
+characters is refused before any grant too. An external sidecar
+installed below `Program Files`, `Program Files (x86)` or `%LOCALAPPDATA%\Programs`
+gets read and execute on its install folder; any other external program gets a grant
+on the executable alone, so files beside it stay unreadable unless they already grant
+AppContainer access.

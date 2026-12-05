@@ -894,12 +894,54 @@ pub fn action(coordinator: &AppCoordinator, action: SyncAction) -> SyncReply {
             ardia_telemetry::counts::count("sync_choices_held_for_cold_init");
         }
     }
+    on_sync_thread(
+        coordinator,
+        SyncAnswer::Failed("Sync isn’t available in this build.".to_owned()),
+        move |engine| super::actions::run(engine, action),
+    )
+}
+
+pub fn add_remote_profile(
+    coordinator: &AppCoordinator,
+    sync_id: String,
+    still_wanted: impl FnOnce() -> bool + Send + 'static,
+) -> futures::channel::oneshot::Receiver<Option<ProfileId>> {
+    on_sync_thread(coordinator, None, move |engine| {
+        engine.add_remote_profile_if(&sync_id, still_wanted)
+    })
+}
+
+pub fn send_tab(
+    coordinator: &AppCoordinator,
+    tab: ardia_state::TabId,
+    device: String,
+    checked_url: String,
+    still_wanted: impl FnOnce() -> bool + Send + 'static,
+) -> futures::channel::oneshot::Receiver<bool> {
+    on_sync_thread(coordinator, false, move |engine| {
+        engine.send_tab_if(&tab, &device, Some(&checked_url), still_wanted)
+    })
+}
+
+pub fn remove_remote_profile(
+    coordinator: &AppCoordinator,
+    sync_id: String,
+    still_wanted: impl FnOnce() -> bool + Send + 'static,
+) -> futures::channel::oneshot::Receiver<Option<bool>> {
+    on_sync_thread(coordinator, None, move |engine| {
+        engine.remove_remote_profile_saved_if(&sync_id, still_wanted)
+    })
+}
+
+fn on_sync_thread<T: Send + 'static>(
+    coordinator: &AppCoordinator,
+    unavailable: T,
+    work: impl FnOnce(&Arc<SyncEngine>) -> T + Send + 'static,
+) -> futures::channel::oneshot::Receiver<T> {
     let (sender, reply) = futures::channel::oneshot::channel();
     when_ready(coordinator, move |engine| {
         let Some(engine) = engine else {
-            let _ = sender.send(SyncAnswer::Failed(
-                "Sync isn’t available in this build.".to_owned(),
-            ));
+            let _ = sender.send(unavailable);
             return;
         };
         let carried = crate::counted::carried();
@@ -907,7 +949,7 @@ pub fn action(coordinator: &AppCoordinator, action: SyncAction) -> SyncReply {
             .name("ardia-sync-action".into())
             .spawn(move || {
                 let _counting = carried.enter();
-                let answer = super::actions::run(&engine, action);
+                let answer = work(&engine);
                 engine.publish(None);
                 let _ = sender.send(answer);
             });
