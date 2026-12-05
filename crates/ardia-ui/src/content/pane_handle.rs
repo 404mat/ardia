@@ -18,12 +18,12 @@ use crate::primitives::tokens::hover_fade;
 use crate::scale::px;
 use crate::window::chrome::Chrome;
 use crate::window::layout::Rect;
-use crate::window::page_overlays::{HAIRLINE, HudShape, LOADING_HEIGHT, LOADING_TOP, hud_plate};
+use crate::window::page_overlays::{HudShape, hud_plate};
 
 pub const USES: &str = "split_pane_handle_uses";
 pub const HEIGHT: f32 = 30.0;
 pub const BUTTON: f32 = 26.0;
-pub const TOP: f32 = LOADING_TOP + LOADING_HEIGHT + 2.0 * HAIRLINE + space::XS;
+pub const TOP: f32 = space::M;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HandleDrag {
