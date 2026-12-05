@@ -49,17 +49,20 @@ scratch_git() {
 reuse_unchanged_binaries() {
   awk '
     function close_section() {
-      if (head == "") return
-      if (!reading_new) old[head] = body
-      else if (index(body, "\nGIT binary patch\n") && (head in old)) printf "%s", old[head]
+      if (!in_section) return
+      if (!reading_new) { if (binary) old[head] = body }
+      else if (binary && (head in old)) printf "%s", old[head]
       else printf "%s", body
       head = ""
       body = ""
+      binary = 0
+      in_section = 0
     }
-    FNR == 1 && NR != 1 { close_section(); reading_new = 1 }
-    /^diff --git / { close_section(); head = $0 }
-    /^index / && head != "" && index(head, "\n") == 0 { head = head "\n" $0 }
-    head == "" { if (reading_new) print; next }
+    !reading_new && FILENAME == ARGV[2] { close_section(); reading_new = 1 }
+    /^diff --git / { close_section(); in_section = 1; in_header = 1 }
+    !in_section { if (reading_new) print; next }
+    $0 == "GIT binary patch" { binary = 1; in_header = 0 }
+    in_header { head = head $0 "\n" }
     { body = body $0 "\n" }
     END { close_section() }
   ' "$1" "$2"
