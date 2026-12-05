@@ -573,6 +573,15 @@ test("a PR whose checks span pages has its changed files paged once per read, an
   const quiet = fakeGithub({ pages: [[waived]], singles: { 1: waived }, contextPages: { 1: { ...waived, commits: rest.commits } } });
   await shepherd.run({ github: quiet, context, core, now: NOW, appToken: "", dryRun: true });
   assert.equal(quiet.queries.filter(({ query }) => query.includes("headRefOid baseRefOid files(")).length, 0);
+  const movedBase = node({ number: 1, hasNextPage: true, files: ["scripts/a.sh"], moreFiles: true });
+  const shifted = { ...rest, baseRefOid: "f".repeat(40) };
+  const shiftedBoard = await shepherd.run({ github: fakeGithub({ pages: [[movedBase]], singles: { 1: shifted }, contextPages: { 1: shifted } }), context, core, now: NOW, appToken: "", dryRun: true });
+  assert.equal(shiftedBoard.prs[0].gate, "pending");
+  const shown = node({ number: 3 });
+  const outside = { ...node({ number: 79, files: ["scripts/a.sh"], moreFiles: true }), headRefOid: shown.headRefOid };
+  const outsidePage = { headRefOid: outside.headRefOid, baseRefOid: outside.baseRefOid, files: { totalCount: 2, pageInfo: { hasNextPage: false, endCursor: null }, nodes: [{ path: "docs/a.md" }] } };
+  const siblingBoard = await shepherd.run({ github: fakeGithub({ pages: [[shown]], siblings: { [shown.headRefOid]: [outside] }, filePages: { 79: { f1: outsidePage } } }), context, core, now: NOW, appToken: "", dryRun: true });
+  assert.ok(siblingBoard.state.visualByHead[`79:${outside.headRefOid}:${outside.baseRefOid}`]);
 });
 
 test("the board never shows a head greener than its Land gate check: one the gate marked unread, or hasn't written yet, reads pending", async () => {

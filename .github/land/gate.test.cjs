@@ -1171,7 +1171,7 @@ test("snapshot images and Android config XML aren't UI changes, while Android re
   for (const file of ["apps/browser/src/components/__snapshots__/Omnibox.png", "apps/browser/src/components/__snapshots__/Omnibox.tsx.snap", "apps/phone/android/app/src/main/res/xml/backup_rules.xml", "apps/phone/android/app/src/main/res/xml/data_extraction_rules.xml", "apps/phone/android/app/src/main/AndroidManifest.xml", "apps/phone/android/app/build.xml"]) {
     assert.equal(gate.isUiFile(file), false, file);
   }
-  for (const file of ["apps/phone/android/app/src/main/res/layout-land/bar.xml", "apps/phone/android/app/src/main/res/drawable-v24/splash.xml", "apps/phone/android/app/src/main/res/values-night/colors.xml", "apps/phone/android/app/src/main/res/color/tint.xml", "apps/phone/android/app/src/main/res/anim/slide.xml", "apps/phone/android/app/src/main/res/menu/tabs.xml", "apps/phone/android/app/src/main/res/navigation/graph.xml", "apps/phone/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml"]) {
+  for (const file of ["apps/phone/android/app/src/main/res/layout-land/bar.xml", "apps/phone/android/app/src/main/res-system/layout/widget_mac_tabs_initial.xml", "apps/phone/android/app/src/main/res/drawable-v24/splash.xml", "apps/phone/android/app/src/main/res/values-night/colors.xml", "apps/phone/android/app/src/main/res/color/tint.xml", "apps/phone/android/app/src/main/res/anim/slide.xml", "apps/phone/android/app/src/main/res/menu/tabs.xml", "apps/phone/android/app/src/main/res/navigation/graph.xml", "apps/phone/android/app/src/main/res/mipmap-anydpi-v26/ic_launcher.xml"]) {
     assert.equal(gate.isUiFile(file), true, file);
   }
 });
@@ -1194,6 +1194,8 @@ test("arbitrary external hosts, non-media branches and other repositories never 
   const accepted = [
     `<p><a href="https://raw.githubusercontent.com/ardia-browser/ardia/refs/heads/media/demo/before.mp4">clip</a></p>`,
     `<p><a href="https://github.com/ardia-browser/ardia/raw/media/demo/before.mp4">clip</a></p>`,
+    `<p><a href="https://github.com/ardia-browser/ardia/raw/refs/heads/media/demo/before.mp4">clip</a></p>`,
+    `<p><a href="https://github.com/ardia-browser/ardia/blob/refs/heads/media/demo/before.mp4">clip</a></p>`,
     `<p><a href="https://github.com/ardia-browser/ardia/assets/123456/1f0c2d3e-4a5b-6c7d-8e9f-0a1b2c3d4e5f">clip</a></p>`,
   ];
   for (const bodyHTML of accepted) {

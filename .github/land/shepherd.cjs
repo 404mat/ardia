@@ -279,7 +279,7 @@ async function contextsFor(github, repo, node) {
   const pulled = gate.pullFromSweepNode(node);
   if (pulled) return { contexts: pulled.contexts, complete: true };
   const full = await gate.readPullContexts(github, repo, node.number);
-  return full && full.head === node.headRefOid ? { contexts: full.contexts, complete: full.complete } : { contexts: [], complete: false };
+  return full && full.head === node.headRefOid && full.baseOid === (node.baseRefOid || "") ? { contexts: full.contexts, complete: full.complete } : { contexts: [], complete: false };
 }
 
 async function readPrs(github, repo, now, visualCache) {
@@ -574,7 +574,11 @@ async function run({ github, context, core, now = Date.now(), appToken = process
   }
 
   const open = new Set(prs.map((pr) => String(pr.number)));
-  const activeVisual = new Set(prs.filter((pr) => pr.baseOid).map((pr) => `${pr.number}:${pr.head}:${pr.baseOid}`));
+  const activeVisual = new Set(
+    [...prs, ...[...unseenSiblings.values()].flat()]
+      .filter((pr) => pr.baseOid)
+      .map((pr) => `${pr.number}:${pr.head}:${pr.baseOid}`),
+  );
   for (const number of Object.keys(stalledState)) if (!open.has(number)) delete stalledState[number];
   for (const number of Object.keys(tried)) if (!open.has(number)) delete tried[number];
   for (const key of Object.keys(visualCache)) if (!activeVisual.has(key)) delete visualCache[key];
