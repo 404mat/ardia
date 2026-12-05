@@ -716,3 +716,62 @@ fn a_tab_the_engine_opens_follows_its_own_profiles_new_tab_page() {
     assert_eq!(h.live(&tab).profile_id, personal);
     h.pump_until(|h| h.url(&tab) == dial_page());
 }
+
+#[test]
+fn chromiums_new_tab_page_after_an_unfinished_navigation_shows_ardias() {
+    let h = Harness::new();
+    h.list(false, true);
+    h.listed_now();
+    let (tab, engine_tab) = h.engine_opens("https://a.example/");
+    h.engine
+        .set_page(engine_tab, "chrome://newtab/", false)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.pump_until(|h| h.url(&tab) == ardia_state::tabs::NEW_TAB_ADDRESS);
+    h.app
+        .store()
+        .dispatch(Action::Navigate {
+            tab: tab.clone(),
+            input: "https://b.example/".into(),
+        })
+        .expect("navigate");
+    assert!(h.live(&tab).live.navigation.is_some());
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: engine_tab,
+        url: "chrome://newtab/".into(),
+    });
+    h.settle();
+    assert_eq!(h.live(&tab).live.navigation, None);
+    assert_eq!(h.url(&tab), ardia_state::tabs::NEW_TAB_ADDRESS);
+    assert_eq!(
+        h.app.internal_page_of(&tab),
+        Some(ardia_ui::InternalPage::NewTab)
+    );
+}
+
+#[test]
+fn a_page_opened_tab_that_lands_on_chromiums_new_tab_page_opens_the_extensions_page() {
+    let h = Harness::new();
+    h.list(true, true);
+    h.listed_now();
+    let (_, opener) = h.engine_opens("https://a.example/");
+    let window = h.app.engine_window(&h.window()).expect("engine window");
+    let link = h
+        .engine
+        .simulate_link_tab(window, opener, "foreground_tab")
+        .expect("link tab");
+    h.settle();
+    h.engine
+        .set_page(link, "chrome://newtab/", false)
+        .expect("page");
+    h.engine.emit(EngineEvent::UrlChanged {
+        tab: link,
+        url: "chrome://newtab/".into(),
+    });
+    h.pump_until(|h| h.listed_as(link).is_some());
+    let tab = h.listed_as(link).expect("listed");
+    h.pump_until(|h| h.url(&tab) == dial_page());
+}

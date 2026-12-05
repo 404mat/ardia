@@ -246,10 +246,11 @@ impl AppCoordinator {
 
     pub(crate) fn open_new_tab_home_in(&self, tab: &TabId) {
         let state = self.store().snapshot();
-        let Some(listed) = state
-            .tab(tab.as_str())
-            .filter(|listed| crate::tab_lifecycle::is_blank_new_tab(listed))
-        else {
+        let Some(listed) = state.tab(tab.as_str()).filter(|listed| {
+            ardia_state::tabs::is_new_tab_url(&listed.url)
+                && listed.live.navigation.is_none()
+                && listed.page.pending_restore().is_none()
+        }) else {
             return;
         };
         let window = listed.window_id.clone();
