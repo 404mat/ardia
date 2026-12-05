@@ -60,8 +60,12 @@ const FENCE_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
 const QUOTE_MARKS = /^(?: {0,3}>[ \t]?)+/;
 const LIST_MARKER = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/;
 const BLOCK_START = /^(?:#{1,6}(?:[ \t]|$)|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$)/;
-const LINK_REF_DEF = /^\[[^\]\n]+\]:(.*)$/;
-const LINK_REF_DEST = /^(?:<https?:\/\/|https?:\/\/)/i;
+const LINK_REF_DEF = /^\[[^\]\n]+\]:[ \t]*(?:(?:<[^<>\n]*>|[^\s<>]+)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?)?[ \t]*$/;
+const LINK_REF_EMPTY = /^\[[^\]\n]+\]:[ \t]*$/;
+const LINK_REF_HAS_TITLE = /^\[[^\]\n]+\]:[ \t]*(?:<[^<>\n]*>|[^\s<>]+)[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))[ \t]*$/;
+const LINK_REF_DEST = /^(?:<[^<>\n]*>|[^\s<>]+)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*$/;
+const LINK_REF_DEST_TITLE = /^(?:<[^<>\n]*>|[^\s<>]+)[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))[ \t]*$/;
+const LINK_REF_TITLE = /^(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))[ \t]*$/;
 const TRAILING_PUNCT = new Set([".", ",", ";", ":", "!", "?", "*", "_", "~"]);
 const LINK = /https?:\/\/(?:[^\s<>"'()[\]{}|\\^`]|\([^\s<>"'()[\]{}|\\^`]*\))+/gi;
 const VIDEO_ELEMENT = /<video\b[^<>]*(?:>(?:[^<]|<(?!\/video[\s>]))*(?:<\/video[^<>]*>?)?)?/gi;
@@ -424,17 +428,21 @@ function visibleText(body) {
       continue;
     }
     if (openFence(rest, width)) continue;
-    if (flow !== "paragraph") {
-      const refDef = LINK_REF_DEF.exec(rest);
-      if (refDef) {
-        flush();
-        flow = refDef[1].trim() ? "none" : "linkref";
+    if (flow === "linkref_dest") {
+      if (LINK_REF_DEST.test(rest)) {
+        flow = LINK_REF_DEST_TITLE.test(rest) ? "none" : "linkref_title";
         continue;
       }
-    }
-    if (flow === "linkref") {
       flow = "none";
-      if (LINK_REF_DEST.test(rest)) continue;
+    }
+    if (flow === "linkref_title") {
+      flow = "none";
+      if (LINK_REF_TITLE.test(rest)) continue;
+    }
+    if (flow !== "paragraph" && LINK_REF_DEF.test(rest)) {
+      flush();
+      flow = LINK_REF_EMPTY.test(rest) ? "linkref_dest" : LINK_REF_HAS_TITLE.test(rest) ? "none" : "linkref_title";
+      continue;
     }
     if (BLOCK_START.test(rest)) {
       flush();
@@ -655,6 +663,10 @@ async function resolveVisual(github, repo, pull, visualCache) {
       if (!files || !Array.isArray(files.nodes)) return { ...pull, visual: { state: "unknown", detail: "its changed files weren't read" } };
       if (pull.head && node.headRefOid !== pull.head) return { ...pull, visual: { state: "unknown", detail: "its head moved while its changed files were read" } };
       if (baseOid && node.baseRefOid !== baseOid) return { ...pull, visual: { state: "unknown", detail: "its base moved while its changed files were read" } };
+      if (Number.isInteger(files.totalCount)) {
+        if (total !== null && files.totalCount !== total) return { ...pull, visual: { state: "unknown", detail: "GitHub changed its file count while paging changed files" } };
+        total = files.totalCount;
+      }
       const ui = uiFiles(files.nodes);
       if (ui.length) {
         const listed = ui.slice(0, NAMED_FILES);
@@ -662,10 +674,6 @@ async function resolveVisual(github, repo, pull, visualCache) {
         return { ...pull, visual: { state: proof, files: listed, more: true } };
       }
       count += files.nodes.length;
-      if (Number.isInteger(files.totalCount)) {
-        if (total !== null && files.totalCount !== total) return { ...pull, visual: { state: "unknown", detail: "GitHub changed its file count while paging changed files" } };
-        total = files.totalCount;
-      }
       const info = files.pageInfo;
       if (!info) return { ...pull, visual: { state: "unknown", detail: "a page of its changed files came back without paging info" } };
       if (!info.hasNextPage) {
