@@ -987,11 +987,11 @@ mod tests {
     fn a_damaged_icon_is_replaced_by_a_pick_or_cleared_for_default() {
         assert_eq!(state("default", &Disk::Damaged), "missing");
         assert_eq!(state("plum", &Disk::Damaged), "missing");
-        for (shown, chosen, expected, left) in [
-            ("default", false, Step::Clear, None),
-            ("default", true, Step::Clear, None),
-            ("plum", false, Step::Write, Some("plum")),
-            ("plum", true, Step::Write, Some("plum")),
+        for (shown, chosen, expected, left, settled) in [
+            ("default", false, Step::Clear, None, "default"),
+            ("default", true, Step::Clear, None, "default"),
+            ("plum", false, Step::Write, Some("plum"), "picked"),
+            ("plum", true, Step::Write, Some("plum"), "picked"),
         ] {
             let disk = fake(None, true);
             disk.damaged.store(true, Ordering::SeqCst);
@@ -1007,7 +1007,6 @@ mod tests {
             );
             assert_eq!(disk.icon.lock().unwrap().as_deref(), left);
             assert_eq!(reregistered(&disk), 1);
-            let settled = if shown == "default" { "default" } else { "picked" };
             assert_eq!(writer.state_now(shown), settled);
         }
     }
