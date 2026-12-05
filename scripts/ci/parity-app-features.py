@@ -170,11 +170,13 @@ def find(name,window=None):
 def act(name,window=None):
  n=find(name,window);ui('act',n['id']);time.sleep(.5)
 
-submissions=[];events=[];geometry=[]
+submissions=[];events=[];geometry=[];continuation_gate=threading.Event()
 class Fixture(BaseHTTPRequestHandler):
  def log_message(self,*args):pass
  def do_GET(self):
   path=urlsplit(self.path).path
+  if path=='/continuation-gate':
+   allowed=continuation_gate.wait(40);self.send_response(200 if allowed else 408);self.end_headers();return
   if path=='/geometry':
    geometry.append({'at':time.time(),**json.loads(parse_qs(urlsplit(self.path).query)['data'][0])});save('fixture-geometry',geometry)
    self.send_response(204);self.end_headers();return
@@ -186,7 +188,8 @@ class Fixture(BaseHTTPRequestHandler):
   if path=='/forms':body+='''<form method="post" action="/submit"><input name="username" autocomplete="username" placeholder="Synthetic user"><input name="password" type="password" autocomplete="current-password" placeholder="Synthetic password"><button>Sign in</button></form>'''
   elif path in ['/address','/address-xhr']:
    body+='''<form method="post" action="/submit"><input name="name" autocomplete="name" placeholder="Name"><input name="street" autocomplete="street-address" placeholder="Street"><input name="city" autocomplete="address-level2" placeholder="City"><input name="state" autocomplete="address-level1" placeholder="State"><input name="zip" autocomplete="postal-code" placeholder="Postal"><input name="country" autocomplete="country-name" placeholder="Country"><button>Save address</button></form>'''
-   if path=='/address-xhr':body+='''<script>document.querySelector('form').addEventListener('submit',async event=>{event.preventDefault();const form=event.target;fetch('/event?kind=submit&trusted='+event.isTrusted);const response=await fetch('/submit?xhr=1',{method:'POST',body:new URLSearchParams(new FormData(form))});if(response.ok){form.remove();const confirmation=document.createElement('h2');confirmation.textContent='Order placed: thank you';document.body.prepend(confirmation);reportGeometry();fetch('/event?kind=confirmed');}});</script>'''
+   if a.phase=='address-xhr-subsequent':body+='''<form id="distinct" method="post" action="/subsequent"><input type="hidden" name="receipt" value="synthetic-5077-distinct"><button>Continue order</button></form>'''
+   if path=='/address-xhr':body+='''<script>document.querySelector('form').addEventListener('submit',async event=>{event.preventDefault();const form=event.target;fetch('/event?kind=submit&trusted='+event.isTrusted);const response=await fetch('/submit?xhr=1',{method:'POST',body:new URLSearchParams(new FormData(form))});if(response.ok){form.remove();const confirmation=document.createElement('h2');confirmation.textContent='Order placed: thank you';document.body.prepend(confirmation);reportGeometry();fetch('/event?kind=confirmed');if(document.querySelector('#distinct')){const gate=await fetch('/continuation-gate');if(gate.ok)document.querySelector('#distinct').requestSubmit();}}});</script>'''
   else:body+='<h2>Order placed: thank you</h2>'
   body+='''<button id="restored" onclick="this.textContent='Page restored';fetch('/event?kind=restored&trusted='+event.isTrusted)">Restored page</button><script>for(const type of ['click','input','submit'])addEventListener(type,event=>{fetch('/event?kind='+type+'&trusted='+event.isTrusted+'&target='+encodeURIComponent(event.target.name||event.target.textContent.slice(0,40)));});function reportGeometry(){fetch('/geometry?data='+encodeURIComponent(JSON.stringify({path:location.pathname,viewport:{width:innerWidth,height:innerHeight},refs:[...document.querySelectorAll('input,button,h2')].map((element,index)=>{const rect=element.getBoundingClientRect();return {ref:'f'+index,name:element.placeholder||element.textContent,role:element.tagName==='INPUT'?'textbox':element.tagName==='BUTTON'?'button':'heading',box:[rect.x,rect.y,rect.width,rect.height]};})})));}addEventListener('load',reportGeometry);addEventListener('resize',reportGeometry);addEventListener('focusin',event=>fetch('/event?kind=focus&target='+encodeURIComponent(event.target.placeholder||event.target.textContent)));</script></body></html>'''
   self.send_response(200);self.send_header('Content-Type','text/html');self.end_headers();self.wfile.write(body.encode())
@@ -195,7 +198,7 @@ class Fixture(BaseHTTPRequestHandler):
   if 'password' in fields:fields['passwordLength']=len(fields.pop('password'))
   submissions.append({'at':time.time(),'fields':fields});save('form-submissions',submissions)
   if 'xhr=1' in self.path:self.send_response(200);self.send_header('Content-Type','application/json');self.end_headers();self.wfile.write(b'{"ok":true}')
-  else:self.send_response(303);self.send_header('Location','/saved');self.end_headers()
+  else:self.send_response(303);self.send_header('Location','/saved-subsequent' if urlsplit(self.path).path=='/subsequent' else '/saved');self.end_headers()
 server=ThreadingHTTPServer(('127.0.0.1',0),Fixture)
 threading.Thread(target=server.serve_forever,daemon=True).start()
 origin='http://localhost:'+str(server.server_port)
@@ -260,12 +263,15 @@ def click_fixture(name):
  save('last-fixture-click',{'name':name,'ref':ref,'native':host})
  if ref.get('role')=='textbox':until(lambda:next((event.get('target')==name for event in reversed(events) if event.get('kind')=='focus'),False),4)
 
-def popup_click(label):
+def observe_popup(label):
  def target():
   nodes=ui();save('offer-ui',nodes)
   return next((n for n in nodes if n.get('name','').casefold()==label.casefold() and n.get('enabled') and n.get('role')=='ControlType.Button' and n.get('bounds',[0,0,0,0])[2]>0),None)
- button=until(target,12);shot('offer-visible');save('choice',{'label':label,'button':button,'prompts':rpc(prompt_method)})
- x,y,w,h=button['bounds'];physical_click(x+w/2,y+h/2);shot('choice-after')
+ button=until(target,12);shot('offer-visible');save('offer-target',{'label':label,'button':button,'prompts':rpc(prompt_method)})
+ return button
+
+def popup_click(label):
+ button=observe_popup(label);x,y,w,h=button['bounds'];physical_click(x+w/2,y+h/2);save('choice',{'label':label,'button':button,'nativeClick':True});shot('choice-after')
 
 def form_case():
  global tab
@@ -292,6 +298,7 @@ def form_case():
  save('offer-timeline',timeline);save('offers',prompts);shot('submitted-page')
  if not prompts:save('unoffered-store',rpc(store_method));raise Blocked('No ordinary prompt after validated synthetic submission')
  assert any(p.get('tab')==tab for p in prompts)
+ if a.phase=='address-xhr-subsequent':return subsequent_case(prompts)
  popup_click('Save' if accept else 'No thanks' if address else 'Not Now')
  until(lambda:not rpc(prompt_method),10);save('dismissed-offers',rpc(prompt_method))
  def observed_store():
@@ -303,6 +310,17 @@ def form_case():
  save('restored-pixels',{'fixturePixels':pixels,'width':image.width,'height':image.height});assert pixels>100
  click_fixture('Restored page');until(lambda:any(e.get('kind')=='restored' and e.get('trusted')=='true' for e in events),5);shot('restored-input-confirmed')
  return {'choice':'Save' if accept else 'No thanks' if address else 'Not Now','nativeInput':True,'validatedSubmission':True,'storeMatched':True,'pageRestored':True,'fixturePixels':pixels}
+
+def subsequent_case(prompts):
+ original=next(p for p in prompts if p.get('tab')==tab);button=observe_popup('Save');save('original-xhr-offer',{'offer':original,'visibleSave':button,'submissions':submissions.copy()});shot('xhr-before-distinct-submission')
+ continuation_gate.set()
+ until(lambda:len(submissions)==2,15);assert submissions[1]['fields']=={'receipt':'synthetic-5077-distinct'},submissions
+ until(lambda:any(t['id']==tab and t['url']==origin+'/saved-subsequent' and not t['loading'] for t in rpc('list_tabs')),20)
+ until(lambda:not rpc(prompt_method),10);after=rpc(prompt_method);save('subsequent-offers',after);assert not after
+ store=rpc(store_method);save('subsequent-store',store);assert store['addresses']==[] and store['cards']==[],store
+ until(lambda:geometry and geometry[-1]['path']=='/saved-subsequent',5);time.sleep(.6);save('restored-page',page_snapshot());file=shot('restored-page');image=Image.open(file).convert('RGB');counts=image.getcolors(image.width*image.height) or [];pixels=sum(n for n,color in counts if color in [(51,102,153),(226,255,226)]);save('restored-pixels',{'fixturePixels':pixels});assert pixels>100
+ click_fixture('Restored page');until(lambda:any(e.get('kind')=='restored' and e.get('trusted')=='true' for e in events),5);shot('restored-input-confirmed')
+ return {'originalOffer':original,'distinctSubmission':submissions[1],'oldOfferClosed':True,'savedAddresses':0,'pageRestored':True,'fixturePixels':pixels}
 
 env=os.environ.copy()
 seed={'version':2,'profiles':{'default':{'id':'default','name':'Personal','color':'#007AFF','createdAt':1}},'profileOrder':['default'],'windows':[{'id':'forms-w1','profileId':'default','incognito':False,'sidebarOpen':True,'frame':[30,30,1080,850],'createdAt':1,'tabIds':[],'activeTabIds':{}}],'windowOrder':['forms-w1'],'focusedWindowId':'forms-w1','tabs':[],'groups':[],'splits':[],'closedTabs':[],'closedWindows':[],'closedGroups':[],'cleanedTabs':[],'settings':{'defaultProfileId':'default','onboardingCompleted':True,'cliControl':True,'restoreSession':True,'warnBeforeQuitting':False,'warnBeforeClosingWindow':False,'warnBeforeClosingLastTab':False}}

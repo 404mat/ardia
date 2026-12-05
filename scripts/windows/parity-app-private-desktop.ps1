@@ -99,7 +99,7 @@ try {
   $state.isolationFailure=$_.Exception.Message
   Write-Output 'Private desktop unavailable; retaining background-only proof'
  }
- $cases=@('password-save','password-decline','address-xhr-save','address-xhr-decline','address-post-save','address-post-decline') | ForEach-Object {@{name=$_;settings=$false}}
+ $cases=@('password-save','password-decline','address-xhr-save','address-xhr-decline','address-post-save','address-post-decline','address-xhr-subsequent') | ForEach-Object {@{name=$_;settings=$false}}
  if($SettingsOnly){$cases=@(@{name='settings-shutdown';settings=$true})}
  if($FeaturesOnly){$cases=@(@{name='results';settings=$false})}
  foreach($item in $cases){

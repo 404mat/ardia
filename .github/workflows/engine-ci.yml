@@ -1,5 +1,5 @@
 name: Engine CI
-run-name: Windows 5077 ordinary form popup decisions
+run-name: Windows 5077 final ordinary forms and distinct submission
 on:
   push:
     branches: [agent-check/parity-5077-win-forms]
@@ -22,13 +22,13 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: 47455561471
+          run-id: 47461473057
           name: engine-dev-win-x64
           path: ${{ runner.temp }}/ardia-5077-app/engine
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: 47452764907
+          run-id: 47458871118
           name: parity-dev-windows-app-host
           path: ${{ runner.temp }}/ardia-5077-app/app
       - name: Install screenshot reader
@@ -45,19 +45,27 @@ jobs:
           if($LASTEXITCODE){throw 'Native archive extraction failed'}
           $chrome=@(Get-ChildItem "$taskDir/unpacked" -Filter chrome.exe -File -Recurse)
           if($chrome.Count -ne 1){throw 'Expected one existing native executable'}
+          Get-FileHash $archive[0].FullName,"$taskDir/app/ardia_app_host.dll" | ConvertTo-Json | Set-Content "$taskDir/input-package-hashes.json"
+          if(Test-Path "$taskDir/engine/engine-key"){Copy-Item "$taskDir/engine/engine-key" "$taskDir/native-engine-key.txt"}
           scripts/windows/assemble-gpui.ps1 -Engine $chrome[0].DirectoryName -AppDll "$taskDir/app/ardia_app_host.dll" -Out "$taskDir/runtime" -TestBuild -LauncherName Ardia.exe
           Get-ChildItem "$taskDir/unpacked" -Filter build-info.json -Recurse | ForEach-Object {Copy-Item $_.FullName "$taskDir/native-build-info.json"}
           Get-FileHash "$taskDir/runtime/Ardia.exe","$taskDir/runtime/ArdiaApp.dll" | ConvertTo-Json | Set-Content "$taskDir/artifact-hashes.json"
-          scripts/windows/parity-app-private-desktop.ps1 -App "$taskDir/runtime" -Out $taskDir -SourceLabel integrated-app-run-47452764907-native-run-47455561471
+          scripts/windows/parity-app-private-desktop.ps1 -App "$taskDir/runtime" -Out $taskDir -SourceLabel integrated-app-run-47458871118-native-run-47461473057
           if($LASTEXITCODE -ne 0){exit 1}
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: form-decisions-windows-5077
+          name: final-form-decisions-windows-5077
           path: |
             ${{ runner.temp }}/ardia-5077-app/artifact-hashes.json
+            ${{ runner.temp }}/ardia-5077-app/input-package-hashes.json
+            ${{ runner.temp }}/ardia-5077-app/native-engine-key.txt
             ${{ runner.temp }}/ardia-5077-app/native-build-info.json
-            ${{ runner.temp }}/ardia-5077-app/password-*
-            ${{ runner.temp }}/ardia-5077-app/address-*
+            ${{ runner.temp }}/ardia-5077-app/password-*/*.json
+            ${{ runner.temp }}/ardia-5077-app/password-*/*.png
+            ${{ runner.temp }}/ardia-5077-app/password-*/*.log
+            ${{ runner.temp }}/ardia-5077-app/address-*/*.json
+            ${{ runner.temp }}/ardia-5077-app/address-*/*.png
+            ${{ runner.temp }}/ardia-5077-app/address-*/*.log
             ${{ runner.temp }}/ardia-5077-app/desktop-isolation.json
           retention-days: 3
