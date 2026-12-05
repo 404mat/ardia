@@ -1,3 +1,4 @@
+pub mod app_menu;
 pub mod away_title;
 pub mod clean_up_upsell;
 pub mod clear_divider;
@@ -2004,6 +2005,7 @@ pub fn floating_sidebar(
     rect: Rect,
     window_active: bool,
     keep_vibrancy_active: bool,
+    window_controls: Vec<AnyElement>,
 ) -> AnyElement {
     drag::note_sidebar(c.window.id.as_str(), Some((rect.x, rect.w)));
     let radius = c.layout.frame.peek.radius;
@@ -2066,6 +2068,7 @@ pub fn floating_sidebar(
                     c.look.theme.roles.panel_border,
                 )),
         )
+        .children(window_controls)
         .into_any_element()
 }
 

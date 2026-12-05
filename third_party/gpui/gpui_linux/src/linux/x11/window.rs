@@ -918,10 +918,18 @@ impl Drop for X11Window {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WmHintPropertyState {
-    // Remove = 0,
-    // Add = 1,
+    Add = 1,
     Toggle = 2,
+}
+
+fn zoom_hint(maximized_vertical: bool, maximized_horizontal: bool) -> WmHintPropertyState {
+    if maximized_vertical == maximized_horizontal {
+        WmHintPropertyState::Toggle
+    } else {
+        WmHintPropertyState::Add
+    }
 }
 
 impl X11Window {
@@ -1779,11 +1787,17 @@ impl PlatformWindow for X11Window {
         .log_err();
     }
 
+    fn titlebar_double_click(&self, is_resizable: bool, _is_minimizable: bool) {
+        if is_resizable && !self.0.state.borrow().fullscreen {
+            self.zoom();
+        }
+    }
+
     fn zoom(&self) {
         let state = self.0.state.borrow();
         self.set_wm_hints(
             || "X11 SendEvent to maximize a window failed.",
-            WmHintPropertyState::Toggle,
+            zoom_hint(state.maximized_vertical, state.maximized_horizontal),
             state.atoms._NET_WM_STATE_MAXIMIZED_VERT,
             state.atoms._NET_WM_STATE_MAXIMIZED_HORZ,
         )
@@ -2166,5 +2180,26 @@ struct TrivialDeactivationHandler {
 impl accesskit::DeactivationHandler for TrivialDeactivationHandler {
     fn deactivate_accessibility(&mut self) {
         (self.callback)();
+    }
+}
+
+#[cfg(test)]
+mod zoom_tests {
+    use super::*;
+
+    #[test]
+    fn zoom_toggles_when_both_axes_agree_and_fills_a_half_maximized_window() {
+        assert_eq!(zoom_hint(true, true), WmHintPropertyState::Toggle);
+        assert_eq!(
+            zoom_hint(false, false),
+            WmHintPropertyState::Toggle,
+            "a second zoom before the state arrives still flips back server side"
+        );
+        assert_eq!(
+            zoom_hint(true, false),
+            WmHintPropertyState::Add,
+            "a window maximized only vertically fills both axes instead of swapping"
+        );
+        assert_eq!(zoom_hint(false, true), WmHintPropertyState::Add);
     }
 }

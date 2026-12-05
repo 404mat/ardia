@@ -2596,12 +2596,19 @@ fn scroll_of(window: &WindowId) -> ScrollMemo {
     })
 }
 
-pub fn strip_left(full_screen: bool) -> f32 {
-    if full_screen {
-        8.0
-    } else {
+pub fn strip_left(full_screen: bool, menu: bool) -> f32 {
+    if !full_screen {
         TRAFFIC_LIGHTS_WIDTH + LIGHTS_GAP
+    } else if menu {
+        full_screen_menu_right() + LIGHTS_GAP
+    } else {
+        8.0
     }
+}
+
+pub fn full_screen_menu_right() -> f32 {
+    use crate::window::caption_buttons::{BUTTON, control_center};
+    control_center(ardia_theme::layout::lights::TOP_STRIP_CENTER, 0)[0] + BUTTON / 2.0
 }
 
 pub fn strip_right(controls: f32) -> f32 {
@@ -3629,7 +3636,10 @@ pub const STRIP_LABEL_FROM: f32 = 700.0;
 
 pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
     let full_screen = c.window.is_full_screen();
-    let left = strip_left(full_screen);
+    let left = strip_left(
+        full_screen,
+        crate::sidebar::app_menu::shown_on(ardia_state::shortcuts::Platform::current()),
+    );
     let downloads = crate::sidebar::header::has_downloads(c);
     let fit = if rect.w < STRIP_LABEL_FROM {
         crate::sidebar::update_button::Fit::Icon
@@ -3829,7 +3839,23 @@ fn reveal_peek(window: &WindowId) -> (bool, bool) {
     })
 }
 
-pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
+pub fn peek_controls_first() -> [f32; 2] {
+    use crate::window::caption_buttons::{BUTTON, LEAD};
+    [PEEK_CONTROLS_LEFT + LEAD + BUTTON / 2.0, PEEK_HEIGHT / 2.0]
+}
+
+pub const PEEK_CONTROLS_LEFT: f32 = 8.0;
+
+pub fn peek_controls_room(count: usize) -> f32 {
+    if count == 0 {
+        0.0
+    } else {
+        count as f32 * crate::window::caption_buttons::PITCH + 4.0
+    }
+}
+
+pub fn strip_peek(c: &Chrome, window_width: f32, controls: Vec<AnyElement>) -> AnyElement {
+    let controls_room = peek_controls_room(controls.len());
     let now = crate::sidebar::motion_clock::now();
     let (slide, running, sliding) = with_peek(&c.window.id, |p| {
         p.tick(now);
@@ -3963,12 +3989,13 @@ pub fn strip_peek(c: &Chrome, window_width: f32) -> AnyElement {
                                 StripFrame {
                                     origin: PEEK_LEFT + PEEK_BORDER,
                                     width: window_width - 12.0 - PEEK_BORDER * 2.0,
-                                    left: 8.0,
+                                    left: PEEK_CONTROLS_LEFT + controls_room,
                                     right: 8.0,
                                     floating: true,
                                 },
                             )),
-                    ),
+                    )
+                    .children(controls),
             )
         })
         .into_any_element()
@@ -4048,8 +4075,14 @@ mod tests {
 
     #[test]
     fn the_strip_starts_after_the_window_buttons() {
-        assert_eq!(strip_left(false), 86.0);
-        assert_eq!(strip_left(true), 8.0);
+        assert_eq!(strip_left(false, false), 86.0);
+        assert_eq!(strip_left(false, true), 86.0);
+        assert_eq!(strip_left(true, false), 8.0);
+        assert!(
+            strip_left(true, true) >= full_screen_menu_right() + LIGHTS_GAP,
+            "a full-screen strip leaves the Menu its own room"
+        );
+        assert!(full_screen_menu_right() > 8.0);
         assert_eq!(strip_right(0.0), 84.0);
         assert_eq!(strip_right(130.0), 144.0);
     }
