@@ -1993,6 +1993,15 @@ impl AppCoordinator {
         url: Option<String>,
         by_page: bool,
     ) -> Option<TabId> {
+        let splits = disposition == "split_view";
+        let split_from = opener.clone().filter(|_| splits);
+        let opener = match opener {
+            Some(tab) if splits => {
+                let page = self.store.snapshot().peek_source_of(&tab).cloned();
+                Some(page.unwrap_or(tab))
+            }
+            other => other,
+        };
         let page_opener = opener.clone();
         let outcome = self.store.dispatch(Action::NewTab {
             window: window.clone(),
@@ -2000,7 +2009,8 @@ impl AppCoordinator {
                 url: url.filter(|url| !is_blank_link(url)),
                 profile,
                 opener,
-                background: opened_behind(disposition),
+                background: opened_behind(disposition) || splits,
+                opens_split: splits,
                 ..NewTab::default()
             },
         });
@@ -2009,10 +2019,30 @@ impl AppCoordinator {
             self.note_page_made_tab(&created, ardia_state::model::PageEngine::Chromium);
             self.note_link_tab_in_front(window, &created, disposition);
         }
+        if let Some(page) = split_from.as_ref() {
+            self.split_link_tab_beside(&created, page);
+        }
         if let Some(source) = page_opener.filter(|_| opened_behind(disposition)) {
             self.note_background_tab(window, &created, source);
         }
         Some(created)
+    }
+
+    fn split_link_tab_beside(&self, tab: &TabId, page: &TabId) {
+        let joined = self.store.dispatch(Action::SplitLinkTab {
+            tab: tab.clone(),
+            page: page.clone(),
+        });
+        match joined {
+            Ok(outcome) if outcome.split.is_some() => {
+                ardia_telemetry::counts::count("link_tabs_opened_in_split")
+            }
+            Ok(_) => {
+                ardia_telemetry::counts::count("link_tabs_split_refused");
+                log::debug!("{tab} stays a background tab beside {page}: its split can't take it");
+            }
+            Err(problem) => log::debug!("{tab} couldn't be listed as {page}'s link: {problem}"),
+        }
     }
 
     fn list_link_tab(

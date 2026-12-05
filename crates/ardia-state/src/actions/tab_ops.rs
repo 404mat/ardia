@@ -103,7 +103,7 @@ impl Tx<'_> {
                 .or_insert_with(|| id.clone());
         }
         if let Some(opener) = opener {
-            self.group_with_opener(&id, &opener, spec.background);
+            self.group_with_opener(&id, &opener, spec.background && !spec.opens_split);
         }
         self.reorder_window(window);
         if !spec.background {
