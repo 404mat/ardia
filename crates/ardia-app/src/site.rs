@@ -949,6 +949,65 @@ mod tests {
     }
 
     #[test]
+    fn binding_a_tab_replays_only_app_links_from_its_current_document() {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{BrowserEngine, GlobalCommand};
+        for navigates in [false, true] {
+            let _scope = crate::control_scope::ControlScope::isolated();
+            let world = crate::tab_lifecycle::tests::World::new(1);
+            let tab = world.hidden[0].clone();
+            let page = world.engine_tab(&tab);
+            let window = world.app.window_of(&tab).expect("window");
+            world.app.unbind_tab(&tab);
+            world.app.apply_counted_events(vec![crate::counted::Counted::new(
+                EngineEvent::ExternalAppRequest {
+                    tab: page,
+                    request: json!({ "id": "before-listing", "app": "Music", "title": "Open Music?" }),
+                },
+            )]);
+            assert!(
+                world
+                    .app
+                    .bridge
+                    .lock()
+                    .prompts
+                    .holds(&ardia_engine::PromptKey::ExternalApp(
+                        "before-listing".into()
+                    ))
+            );
+            if navigates {
+                world
+                    .engine
+                    .load_url(page, "https://next.example", true)
+                    .expect("navigated");
+            }
+            world.app.bind_tab(&tab, page, &window);
+            assert_eq!(
+                world
+                    .app
+                    .site_page_for(&tab)
+                    .and_then(|page| page.external_app)
+                    .map(|ask| ask.id),
+                (!navigates).then(|| "before-listing".to_owned())
+            );
+            assert_eq!(
+                world
+                    .engine
+                    .calls()
+                    .iter()
+                    .filter(|call| **call
+                        == MockCall::Global(GlobalCommand::ResolveExternalApp {
+                            request_id: "before-listing".into(),
+                            open: false,
+                            remember: false,
+                        }))
+                    .count(),
+                usize::from(navigates)
+            );
+        }
+    }
+
+    #[test]
     fn an_app_link_ask_leaves_when_its_tab_commits_another_document() {
         use ardia_engine::mock::MockCall;
         use ardia_engine::{BrowserEngine, GlobalCommand, PromptKey};

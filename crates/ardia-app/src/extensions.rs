@@ -1992,6 +1992,7 @@ impl AppCoordinator {
 
     pub(crate) fn drop_tab_held_prompts(&self, tab: EngineTabId) {
         let dropped = self.bridge.lock().prompts.forget_engine_tab(tab);
+        self.decline_held_app_links(dropped.external_apps);
         if !dropped.installs.is_empty() {
             if let Some(engine) = self.engine() {
                 for request_id in &dropped.installs {
