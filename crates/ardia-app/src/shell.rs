@@ -18,7 +18,7 @@ use gpui::{
 use crate::coordinator::{AppCoordinator, HostedWindow, Presentation, ShellEffect};
 
 const FIRST_FRAME_TURN: Duration = Duration::from_millis(1);
-const CONFIRMATION_LIFETIME_CHECK: Duration = Duration::from_millis(100);
+pub(crate) const CONFIRMATION_LIFETIME_CHECK: Duration = Duration::from_millis(100);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellMode {
