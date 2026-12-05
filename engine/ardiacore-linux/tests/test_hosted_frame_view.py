@@ -87,17 +87,48 @@ def matching(text, start, opening, closing):
     return -1
 
 
+def template_close(text, opening):
+    if opening == 0 or not (text[opening - 1].isalnum() or text[opening - 1] == '_'):
+        return -1
+    angles = 0
+    depth = 0
+    for i in range(opening, len(text)):
+        char = text[i]
+        if char in '([{':
+            depth += 1
+        elif char in ')]}':
+            if depth == 0:
+                return -1
+            depth -= 1
+        elif char == ';':
+            return -1
+        elif depth == 0 and char == '<':
+            angles += 1
+        elif depth == 0 and char == '>':
+            angles -= 1
+            if angles == 0:
+                rest = text[i + 1:].lstrip()
+                return i if not rest or rest[0] in '({,)>' or rest.startswith('::') else -1
+    return -1
+
+
 def parameters_of(text):
     parts = []
     depth = 0
     angles = 0
     in_default = False
     start = 0
-    for i, char in enumerate(text):
+    i = 0
+    while i < len(text):
+        char = text[i]
         if char in '([{':
             depth += 1
         elif char in ')]}':
             depth -= 1
+        elif depth == 0 and in_default and char == '<':
+            close = template_close(text, i)
+            if close != -1:
+                i = close
         elif depth == 0 and not in_default and char == '<':
             angles += 1
         elif depth == 0 and not in_default and char == '>':
@@ -109,6 +140,7 @@ def parameters_of(text):
             start = i + 1
             angles = 0
             in_default = False
+        i += 1
     parts.append(text[start:])
     return parts
 
@@ -340,6 +372,14 @@ class TrapParserTest(unittest.TestCase):
         self.assertEqual(signature('int x = a < b, int y', ''), '(int,int)')
         self.assertEqual(signature('bool small = width < 10, std::vector<int> sizes = {}', ''), '(bool,std::vector<int>)')
         self.assertEqual(signature('std::map<int, bool> flags, int count = (a > b)', ''), '(std::map<int,bool>,int)')
+
+    def test_a_template_call_in_a_default_value_stays_one_parameter(self):
+        self.assertEqual(signature('int edge = Pick<int, bool>(), int flags = 0', ''), signature('int edge, int flags', ''))
+        self.assertEqual(signature('int edge = Pick<int, bool>(), int flags = 0', ''), '(int,int)')
+        self.assertEqual(signature('Size size = Size::Make<int, int>{1, 2}, bool wide = std::is_same<A, B>::value', ''), '(Size,bool)')
+        self.assertEqual(signature('int x = a<b, int y', ''), '(int,int)')
+        self.assertEqual(signature('int x = a < b, int y', ''), '(int,int)')
+        self.assertEqual(signature('bool small = width<limit, int count = 3', ''), '(bool,int)')
 
     def test_a_leading_dot_float_separator_is_not_a_character_literal(self):
         text = (
