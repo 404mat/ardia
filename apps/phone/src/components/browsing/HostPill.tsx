@@ -50,7 +50,7 @@ export function HostPill({ tab, dark, wash = null, shown, anchors = false, sampl
       <Animated.View testID="hostPillCentreGlyphs" collapsable={false} style={[styles.content, back.centreGlyphs]}>
       <Animated.View testID="hostPillContent" nativeID={ids?.face} collapsable={false} style={[styles.content, styles.contentRow, contentStyle]}>
       {wash ? <LoadWash testID="hostPillLoadWash" values={wash} tint={washTint} cornerRadius={capsule(hostPillLayout.height)} /> : null}
-      <AddressMenuTrigger tab={tab} onMore={onMore}>
+      <AddressMenuTrigger tab={tab} onMore={onMore} previewRadius={capsule(hostPillLayout.height)}>
         {({ onLongPress, screenReaderActions: menuActions }) => (
           <Pressable testID="hostPillButton" accessibilityRole="button" accessibilityLabel="Show Toolbar" accessibilityValue={{ text: spokenAddress(address) }} accessibilityState={{ busy }} accessibilityHint="Touch and hold for link options." {...screenReaderActions([{ name: "activate", run: onExpand }, ...menuActions])} onPress={onExpand} onLongPress={onLongPress} onPressIn={pressIn} onPressOut={pressOut} style={[styles.hit, pressedLook("text", pressed, false, rowPressed, reduceMotion)]}>
             <PlateInk>

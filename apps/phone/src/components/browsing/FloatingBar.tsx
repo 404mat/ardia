@@ -317,7 +317,7 @@ export function FloatingBar({ tab, preview = null, standsIn = false, privateLook
         {wash ? <LoadWash testID="floatingBarLoadWash" values={wash} tint={washTint} cornerRadius={capsule(floatingBarLayout.control)} /> : null}
         <Animated.View testID="floatingBarAddressFade" collapsable={false} style={[styles.addressFade, addressFade]} pointerEvents={squeezed ? "none" : "box-none"} importantForAccessibility={squeezed ? "no-hide-descendants" : "auto"} accessibilityElementsHidden={squeezed}>
         <Animated.View testID="floatingBarAddressStack" collapsable={false} style={[styles.addressStack, landedHere, previewHides]} pointerEvents="box-none">
-          <AddressMenuTrigger tab={tab} onMore={() => openPageMenuFrom(() => menuButton.current, onMore)} style={styles.addressStack}>
+          <AddressMenuTrigger tab={tab} onMore={() => openPageMenuFrom(() => menuButton.current, onMore)} previewRadius={capsule(floatingBarLayout.control)} style={styles.addressStack}>
             {({ onLongPress, screenReaderActions }) => (
               <AddressFace address={address} testIDPrefix="floatingBar" style={styles.addressHit} onPress={onAddress} onLongPress={onLongPress} onPressIn={haptics.barPress} actions={screenReaderActions} hasMenu pressRef={addressButton} spoken={SPEAKS_LANDED_ADDRESS && tabSwitchCuts() ? spoken : undefined} />
             )}
@@ -555,7 +555,7 @@ export function FloatingPlusButton({ tab, dark, testID, glass, glyphs, fold = nu
   }, [incognito, tabId, layout, testID, touch, swipeOffset, pressAccepted, holdPlus, hidden]);
   return (
     <View testID={`${testID}Slot`} collapsable={false} pointerEvents={hidden ? "none" : "box-none"} importantForAccessibility={hidden ? "no-hide-descendants" : "auto"} accessibilityElementsHidden={hidden} style={[styles.circleHit, hidden ? styles.plusHidden : null]}>
-    <BrowsingPlusMenuTrigger incognito={tab.isPrivate}>
+    <BrowsingPlusMenuTrigger incognito={tab.isPrivate} previewRadius={capsule(floatingBarLayout.control)}>
       {({ onLongPress }) => {
         holdNow.current = onLongPress;
         return (

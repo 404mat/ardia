@@ -1210,6 +1210,8 @@ export const TabDeck = memo(function TabDeck() {
   const longPressEnabled = !nativeMenus();
   const deckGesture = useMemo(() => {
     const barBand = { bottom: barBandBottom };
+    const closeHeaderGap = tabsLayout.headerGap;
+    const closeHeaderHeight = tabsLayout.headerHeight;
     const withCard = (id: string, act: (at: number) => void) => {
       const at = gestureActions.current.order.indexOf(id);
       if (at >= 0) act(at);
@@ -1321,7 +1323,7 @@ export const TabDeck = memo(function TabDeck() {
         if (touch && deckIsTap(touch.x - tapFrom.value.x, touch.y - tapFrom.value.y)) {
           const closing = material
             ? materialCloseAt(g, count, scroll.value, touch.x, touch.y)
-            : deckCloseAt(g, count, orderIds.value, fromSlots.value, shiftBy.value, gap.value, scroll.value, tabsLayout.headerGap, tabsLayout.headerHeight, touch.x, touch.y);
+            : deckCloseAt(g, count, orderIds.value, fromSlots.value, shiftBy.value, gap.value, scroll.value, closeHeaderGap, closeHeaderHeight, touch.x, touch.y);
           const card = deckCardAt(g, count, scroll.value, touch.x, touch.y, anchor, DECK_MOUNT_REACH);
           const closingId = closing >= 0 ? orderIds.value[closing] : undefined;
           const cardId = card >= 0 ? orderIds.value[card] : undefined;

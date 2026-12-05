@@ -342,6 +342,26 @@ export const DECK_HEADER = {
   closeShownFrom: 112,
 } as const;
 
+export function deckHeaderReveal(available: number): number {
+  "worklet";
+  return Math.min(Math.max((available - DECK_HEADER.wholeHidden) / (DECK_HEADER.wholeShown - DECK_HEADER.wholeHidden), 0), 1);
+}
+
+export function deckHeaderPlacement(cardLeft: number, visible: number): { available: number; left: number } {
+  "worklet";
+  const width = Math.max(visible, 0);
+  const available = Math.max(width - DECK_HEADER.inset, 0);
+  const centerX = Math.max(cardLeft + width / 2, DECK_HEADER.edge);
+  return { available, left: centerX - available / 2 };
+}
+
+export const DECK_ARC_HEADER = { inset: 16, trailing: 8, titleHidden: 36, titleShown: 48 } as const;
+
+export function deckArcHeaderPlacement(cardLeft: number, visible: number): { available: number; left: number } {
+  "worklet";
+  return { available: Math.max(visible - DECK_ARC_HEADER.inset - DECK_ARC_HEADER.trailing, 0), left: cardLeft + DECK_ARC_HEADER.inset };
+}
+
 export function deckCloseReveal(available: number): number {
   "worklet";
   return Math.min(Math.max((available - DECK_HEADER.closeShownFrom) / DECK_HEADER.iconFade + 1, 0), 1);
@@ -393,26 +413,6 @@ export function deckCloseAt(
     if (deckCloseHit(g, relative, index === count - 1, headerGap, headerHeight, x, y)) return index;
   }
   return -1;
-}
-
-export function deckHeaderReveal(available: number): number {
-  "worklet";
-  return Math.min(Math.max((available - DECK_HEADER.wholeHidden) / (DECK_HEADER.wholeShown - DECK_HEADER.wholeHidden), 0), 1);
-}
-
-export function deckHeaderPlacement(cardLeft: number, visible: number): { available: number; left: number } {
-  "worklet";
-  const width = Math.max(visible, 0);
-  const available = Math.max(width - DECK_HEADER.inset, 0);
-  const centerX = Math.max(cardLeft + width / 2, DECK_HEADER.edge);
-  return { available, left: centerX - available / 2 };
-}
-
-export const DECK_ARC_HEADER = { inset: 16, trailing: 8, titleHidden: 36, titleShown: 48 } as const;
-
-export function deckArcHeaderPlacement(cardLeft: number, visible: number): { available: number; left: number } {
-  "worklet";
-  return { available: Math.max(visible - DECK_ARC_HEADER.inset - DECK_ARC_HEADER.trailing, 0), left: cardLeft + DECK_ARC_HEADER.inset };
 }
 
 export function deckArcTitleReveal(available: number, icon: number, spacing: number): number {

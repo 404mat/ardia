@@ -39,11 +39,13 @@ export type LongPressMenuHandlers = {
 export function AddressMenuTrigger({
   tab,
   onMore,
+  previewRadius,
   style,
   children,
 }: {
   tab: BrowserTab;
   onMore?: () => void;
+  previewRadius?: number;
   style?: StyleProp<ViewStyle>;
   children: (handlers: LongPressMenuHandlers) => ReactElement;
 }) {
@@ -62,12 +64,12 @@ export function AddressMenuTrigger({
   );
   if (!nativeMenus())
     return (
-      <MenuTrigger testID="addressBarMenu" items={items} trigger="longPress" frost={null} haptic={menuOpenedHaptic} privately={tab.isPrivate} style={style}>
+      <MenuTrigger testID="addressBarMenu" items={items} trigger="longPress" frost={null} haptic={menuOpenedHaptic} privately={tab.isPrivate} previewRadius={previewRadius} style={style}>
         {({ onLongPress }) => children({ onLongPress, screenReaderActions: actions })}
       </MenuTrigger>
     );
   return (
-    <MenuTrigger testID="addressBarMenu" items={items} trigger="longPress" frost={null} privately={tab.isPrivate} style={style}>
+    <MenuTrigger testID="addressBarMenu" items={items} trigger="longPress" frost={null} privately={tab.isPrivate} previewRadius={previewRadius} style={style}>
       {() => children({ screenReaderActions: actions })}
     </MenuTrigger>
   );
@@ -75,10 +77,12 @@ export function AddressMenuTrigger({
 
 export function BrowsingPlusMenuTrigger({
   incognito,
+  previewRadius,
   style,
   children,
 }: {
   incognito: boolean;
+  previewRadius?: number;
   style?: StyleProp<ViewStyle>;
   children: (handlers: LongPressMenuHandlers) => ReactElement;
 }) {
@@ -86,12 +90,12 @@ export function BrowsingPlusMenuTrigger({
   const items = useMemo(() => plusMenu(incognito, canReopen), [incognito, canReopen]);
   if (!nativeMenus())
     return (
-      <MenuTrigger testID="browsingPlusMenu" items={items} trigger="longPress" frost={null} haptic={menuOpenedHaptic} privately={incognito} style={style}>
+      <MenuTrigger testID="browsingPlusMenu" items={items} trigger="longPress" frost={null} haptic={menuOpenedHaptic} privately={incognito} previewRadius={previewRadius} style={style}>
         {({ onLongPress }) => children({ onLongPress, screenReaderActions: [] })}
       </MenuTrigger>
     );
   return (
-    <MenuTrigger testID="browsingPlusMenu" items={items} trigger="longPress" frost={null} privately={incognito} style={style}>
+    <MenuTrigger testID="browsingPlusMenu" items={items} trigger="longPress" frost={null} privately={incognito} previewRadius={previewRadius} style={style}>
       {() => children({ screenReaderActions: [] })}
     </MenuTrigger>
   );
