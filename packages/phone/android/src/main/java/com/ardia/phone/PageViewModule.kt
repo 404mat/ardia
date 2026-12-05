@@ -142,7 +142,7 @@ class PageViewModule : Module() {
         }
 
         AsyncFunction("openPage") { pageId: String, setup: PageSetupRecord ->
-            PhonePages.open(context, pageId, PhonePages.setup(setup.url, setup.title, setup.isPrivate, setup.savedState))
+            PhonePages.open(context, pageId, setup.url, setup.title, setup.isPrivate, setup.savedState)
             Unit
         }.runOnQueue(Queues.MAIN)
 
@@ -432,6 +432,8 @@ class PageViewModule : Module() {
             Prop("isPrivate") { view: PageView, isPrivate: Boolean? -> view.isPrivate = isPrivate == true }
 
             Prop("savedState") { view: PageView, savedState: String? -> view.savedState = savedState }
+
+            Prop("waitForSavedState") { view: PageView, wait: Boolean? -> view.waitForSavedState = wait == true }
 
             Prop("toneInsets") { view: PageView, insets: List<Double>? ->
                 view.toneInsets = insets?.takeIf { it.size == 2 }?.let { it[0] to it[1] } ?: (0.0 to 0.0)

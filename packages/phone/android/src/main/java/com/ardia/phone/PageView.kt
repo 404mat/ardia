@@ -52,6 +52,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     internal val glassTone: PageTone? get() = sentTone
     private var toneSampledSinceBind = false
     private var failedId: String? = null
+    private var restoreRequestedId: String? = null
     private var document = PageDocument()
     private val summaryPresenter = PageSummaryPresenter().also { it.onClose = { dismissSummary(animated = true) } }
     private var summaryLayer: View? = null
@@ -66,6 +67,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     var title: String? = null
     var isPrivate: Boolean = false
     var savedState: String? = null
+    var waitForSavedState: Boolean = false
     private val toneResamples = MutableStateFlow(0L)
     private var toneSampleRevision = 0L
     private val countDiscardedTone = PendingCounts.counter(context, "page_tone_samples_discarded")
@@ -382,12 +384,18 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
     fun bind() {
         val id = pageId ?: return
         if (page?.id == id || failedId == id) return
+        if (waitForSavedState && restoreRequestedId == id) return
         unbind()
         val opened = try {
-            PhonePages.open(context, id, PhonePages.setup(initialUrl, title, isPrivate, savedState))
+            PhonePages.open(context, id, initialUrl, title, isPrivate, savedState, waitForSavedState)
         } catch (error: CodedException) {
             failedId = id
             onPageEvent(mapOf("name" to "error", "code" to error.code, "message" to (error.message ?: error.code)))
+            return
+        }
+        if (opened == null) {
+            restoreRequestedId = id
+            onPageEvent(mapOf("name" to "savedStateNeeded", "pageId" to id))
             return
         }
         page = opened
@@ -425,6 +433,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         gestures.page = null
         gestures.detach()
         failedId = null
+        restoreRequestedId = null
         sampled = null
         sentTone = null
         toneSampledSinceBind = false

@@ -875,6 +875,10 @@ impl Shell {
                     .ok()
             })
             .unwrap_or(false);
+        let layer = crate::global_hotkey::live_shift_layer();
+        if ardia_ui::keybindings::set_shift_layer(layer.clone(), cx) {
+            cx.refresh_windows();
+        }
         let draws_its_own_menus = self.mode == ShellMode::Standalone;
         let initial_bar = draws_its_own_menus.then(|| native::menu_bar(&context));
         let availability = initial_bar
@@ -898,9 +902,10 @@ impl Shell {
         if draws_its_own_menus {
             native::apply_availability(&mut bar, &available);
         } else {
-            native::apply_shortcuts(
+            native::apply_shortcuts_on(
                 &mut bar,
-                &state.shortcut_map(ardia_state::shortcuts::Platform::Mac),
+                &state.shortcut_map_on(ardia_state::shortcuts::Platform::Mac, &layer),
+                &layer,
             );
         }
         if routes_undo {
