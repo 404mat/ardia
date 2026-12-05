@@ -3777,6 +3777,7 @@ impl BrowserWindowView {
         &mut self,
         layout: &ChromeLayout,
         native_page: Rect,
+        page_overhang: f32,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> HashMap<TabId, (Option<NativeView>, Option<NativeView>)> {
@@ -3828,7 +3829,9 @@ impl BrowserWindowView {
                 }));
             }
             let is_peek = tab.live.peek && !tab.live.fullscreen;
-            let clipped_viewport = !is_peek && native_page.w > layout.page().w;
+            let is_split = self.state.split_of(tab.id.as_str()).is_some();
+            let clipped_viewport =
+                !is_peek && (native_page.w > layout.page().w || (page_overhang > 0.0 && !is_split));
             if let Some(view) = &page {
                 view.set_round_visible_clip(clipped_viewport);
             }
@@ -3885,6 +3888,11 @@ impl BrowserWindowView {
                 view.set_round_visible_clip(clipped_viewport);
             }
             let pane_rect = self.active_pane(native_page, &tab.id);
+            let pane_rect = if !is_split {
+                crate::content::auto_hide::held_page(pane_rect, page_overhang)
+            } else {
+                pane_rect
+            };
             let dt_size = self.devtools_container_size(pane_rect);
             let dt_layout = devtools
                 .as_ref()
@@ -3954,8 +3962,8 @@ impl BrowserWindowView {
     fn page_content(
         &self,
         chrome: &Chrome,
-        page: Rect,
         native_page: Rect,
+        glide: crate::content::auto_hide::PageGlide,
         natives: &HashMap<TabId, (Option<NativeView>, Option<NativeView>)>,
         slots: Option<&PageSlots>,
         window: &Window,
@@ -3963,6 +3971,7 @@ impl BrowserWindowView {
         let Some(active) = chrome.active else {
             return div().into_any_element();
         };
+        let page = chrome.layout.page();
         let radius = chrome.layout.frame.radius;
         let corners = SlotCorners {
             top: if chrome.layout.toolbar > 0.0 {
@@ -4136,7 +4145,21 @@ impl BrowserWindowView {
                         )
                     },
                 )
-                .child(slot(active, page, native_page))
+                .when(glide.overhang > 0.0, |this| this.overflow_hidden())
+                .child({
+                    let held = crate::content::auto_hide::held_page(page, glide.overhang);
+                    let held_native =
+                        crate::content::auto_hide::held_page(native_page, glide.overhang);
+                    div()
+                        .id("page-held")
+                        .debug_selector(|| "page-held".into())
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .w(px(held.w))
+                        .h(px(held.h))
+                        .child(slot(active, held, held_native))
+                })
                 .child(crate::content::split_view::page_drop_targets(
                     chrome,
                     vec![(active.id.clone(), Rect::new(0.0, 0.0, page.w, page.h))],
@@ -4324,6 +4347,9 @@ impl BrowserWindowView {
                 )
             });
         let toolbar_moving = toolbar_height.as_ref().is_some_and(|height| height.moving);
+        let page_glide = toolbar_height
+            .as_ref()
+            .map_or_else(Default::default, |height| height.page);
         let collapsed_toolbar = toolbar_height.and_then(|height| height.collapsed);
         if developer_bar || plugin_page_bar.is_some() {
             layout.toolbar = crate::content::developer_bar::HEIGHT;
@@ -4489,7 +4515,7 @@ impl BrowserWindowView {
         self.drive_peek(&layout, peek_page_of(layout.page(), peek_lift), window, cx);
         let sidebar_edge = self.sync_sidebar_edge(&layout, window, cx);
         let native_page = layout.native_page(self.dock.running(now));
-        let natives = self.attach_natives(&layout, native_page, window, cx);
+        let natives = self.attach_natives(&layout, native_page, page_glide.overhang, window, cx);
         self.sync_window_title(window);
         crate::content::pane_drag::forget_unless_shown(&self.shown_split_panes(), window, cx);
         self.settle_pending_page_focus(window, cx);
@@ -4865,8 +4891,8 @@ impl BrowserWindowView {
                 self.swipe_panes(page),
                 self.page_content(
                     &chrome,
-                    page,
                     native_page,
+                    page_glide,
                     &natives,
                     page_slots.as_ref(),
                     window,
