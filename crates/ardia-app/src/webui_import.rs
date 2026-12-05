@@ -529,6 +529,8 @@ mod imp {
         pub backups_identity: Option<(u64, u64)>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pub aside_identity: Option<(u64, u64)>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pub staging_identity: Option<(u64, u64)>,
         #[serde(default)]
         pub identities: std::collections::BTreeMap<String, (u64, u64)>,
         #[serde(default)]
@@ -609,12 +611,20 @@ mod imp {
         Ok(bytes)
     }
 
-    fn marker_stamp(data: &Dir) -> Option<u64> {
-        let bytes = read_small(data, MARKER_FILE).ok()?;
-        serde_json::from_slice::<serde_json::Value>(&bytes)
-            .ok()?
-            .get("importedAt")?
-            .as_u64()
+    fn marker_stamp(data: &Dir) -> std::io::Result<Option<u64>> {
+        match data.kind(MARKER_FILE)? {
+            None => return Ok(None),
+            Some(Kind::File) => {}
+            Some(_) => return Err(invalid(format!("{MARKER_FILE} isn't a regular file"))),
+        }
+        let bytes = read_small(data, MARKER_FILE)?;
+        let marker: serde_json::Value = serde_json::from_slice(&bytes)
+            .map_err(|problem| invalid(format!("{MARKER_FILE} can't be read: {problem}")))?;
+        marker
+            .get("importedAt")
+            .and_then(serde_json::Value::as_u64)
+            .map(Some)
+            .ok_or_else(|| invalid(format!("{MARKER_FILE} doesn't say when it was written")))
     }
 
     pub fn journal(data: &Dir) -> std::io::Result<Option<Journal>> {
@@ -886,6 +896,9 @@ mod imp {
     }
 
     fn forget_removed(journal: &mut Journal, within: Within, name: &str) {
+        if within == Within::Data && name == journal.staging {
+            journal.staging_identity = None;
+        }
         if within == Within::Backups && journal.aside.as_deref() == Some(name) {
             journal.aside_identity = None;
         }
@@ -1266,8 +1279,18 @@ mod imp {
         hook: Hook<'_>,
     ) -> Result<(), String> {
         let mut journal = journal.clone();
+        let marker_ours = marker_stamp(data).map_err(|problem| {
+            format!("{problem}, so whether the import finished can't be told and the journal stays")
+        })? == Some(journal.stamp);
         finish_recorded_retirement(data, &mut journal, staging.as_ref(), false)?;
-        let backups = present(data, crate::adopt::BACKUPS_DIR)?;
+        let needs_backups = journal.aside_identity.is_some()
+            || journal.backups_identity.is_some()
+            || journal.backups_made;
+        let backups = if needs_backups {
+            present(data, crate::adopt::BACKUPS_DIR)?
+        } else {
+            None
+        };
         let aside = match journal.aside_identity {
             None => None,
             Some(identity) => {
@@ -1339,7 +1362,14 @@ mod imp {
         if !ours.is_empty() && staging.is_none() {
             data.mkdir(&journal.staging)
                 .and_then(|()| data.child(&journal.staging))
-                .map(|made| staging = Some(made))
+                .and_then(|made| {
+                    made.sync()?;
+                    data.sync()?;
+                    journal.staging_identity = Some(made.identity()?);
+                    rewrite_journal(data, &journal)?;
+                    staging = Some(made);
+                    Ok(())
+                })
                 .map_err(|problem| {
                     format!(
                         "making {} to hold what rollback takes out: {problem}",
@@ -1356,7 +1386,7 @@ mod imp {
             })?);
         }
         let mut problems = Vec::new();
-        if marker_stamp(data) == Some(journal.stamp) {
+        if marker_ours {
             step(
                 &mut problems,
                 format!("removing {MARKER_FILE}"),
@@ -1540,6 +1570,15 @@ mod imp {
                 });
             }
         };
+        let committed = match marker_stamp(data) {
+            Ok(stamp) => stamp == Some(journal.stamp),
+            Err(problem) => {
+                return Err(Failure::Stranded {
+                    problem,
+                    undo: "whether the import finished can't be told, so the journal and the folder stay as they are".into(),
+                });
+            }
+        };
         let staging = match present(data, &journal.staging) {
             Ok(staging) => staging,
             Err(undo) => {
@@ -1549,7 +1588,22 @@ mod imp {
                 });
             }
         };
-        if marker_stamp(data) == Some(journal.stamp) {
+        let staging = match (staging, journal.staging_identity) {
+            (Some(opened), Some(identity)) if opened.identity().ok() == Some(identity) => {
+                Some(opened)
+            }
+            (Some(_), _) if !committed => {
+                return Err(Failure::Stranded {
+                    problem: std::io::Error::other("an interrupted import was found"),
+                    undo: format!(
+                        "{} isn't the staging folder the import made, so it is left alone and the journal stays",
+                        journal.staging
+                    ),
+                });
+            }
+            _ => None,
+        };
+        if committed {
             return commit(data, &journal, staging.as_ref())
                 .map(|()| Recovered::Committed)
                 .map_err(|problem| Failure::Stranded {
@@ -1897,6 +1951,7 @@ mod imp {
             kept: Vec::new(),
             backups_identity: None,
             aside_identity: None,
+            staging_identity: Some(staging.identity().map_err(untouched)?),
             phase: Phase::Staging,
             retiring: None,
             identities: made
@@ -1958,11 +2013,22 @@ mod imp {
             &mut installed,
             hook,
         ) {
-            if marker_stamp(data) == Some(journal.stamp) {
-                return Err(Failure::Stranded {
-                    problem,
-                    undo: "the marker is in place but not known to be on disk, so the journal stays and the next start finishes the import".into(),
-                });
+            match marker_stamp(data) {
+                Ok(stamp) if stamp == Some(journal.stamp) => {
+                    return Err(Failure::Stranded {
+                        problem,
+                        undo: "the marker is in place but not known to be on disk, so the journal stays and the next start finishes the import".into(),
+                    });
+                }
+                Ok(_) => {}
+                Err(unreadable) => {
+                    return Err(Failure::Stranded {
+                        problem,
+                        undo: format!(
+                            "{unreadable}, so whether the import finished can't be told and the journal stays"
+                        ),
+                    });
+                }
             }
             return match roll_back(data, &journal, Some(staging), Some(&installed), hook) {
                 Ok(()) => Err(Failure::Untouched(problem)),

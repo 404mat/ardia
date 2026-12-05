@@ -1905,3 +1905,79 @@ fn a_versionless_session_that_stamping_would_push_over_the_cap_leaves_nothing_be
     assert!(matches!(result, Err(Failure::Untouched(_))), "{result:?}");
     assert_eq!(snapshot(data.path()), before);
 }
+
+#[test]
+fn a_file_named_backups_never_blocks_an_import_that_set_nothing_aside() {
+    let (engine, _) = three_documents();
+    let data = fresh_nightly_start();
+    std::fs::write(
+        data.path().join(crate::adopt::BACKUPS_DIR),
+        "a file, not a folder",
+    )
+    .unwrap();
+    let before = snapshot(data.path());
+    let result = import(engine.path(), data.path(), 125);
+    assert!(matches!(result, Err(Failure::Untouched(_))), "{result:?}");
+    assert_eq!(snapshot(data.path()), before);
+}
+
+fn crashed_after_the_marker(stamp: u128) -> (tempfile::TempDir, tempfile::TempDir, String) {
+    let (engine, current) = three_documents();
+    let data = fresh_nightly_start();
+    let crashing = |step: usize| -> std::io::Result<()> {
+        if step == AFTER_MARKER {
+            panic!("the machine lost power after the marker");
+        }
+        Ok(())
+    };
+    let crashed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        imp::import_with(engine.path(), data.path(), stamp, &crashing)
+    }));
+    assert!(crashed.is_err());
+    assert!(data.path().join(JOURNAL_FILE).is_file());
+    (engine, data, current)
+}
+
+#[test]
+fn a_marker_that_cant_be_read_stops_the_start_and_undoes_nothing() {
+    let (_engine, data, current) = crashed_after_the_marker(126);
+    std::fs::write(data.path().join(MARKER_FILE), "not json").unwrap();
+    assert!(matches!(
+        recover_in(data.path()),
+        Err(Failure::Stranded { .. })
+    ));
+    assert!(data.path().join(JOURNAL_FILE).is_file());
+    assert_eq!(read(data.path(), SESSION), current);
+    assert_eq!(read(data.path(), MARKER_FILE), "not json");
+    assert!(data.path().join("sync-state.nns").exists());
+}
+
+#[test]
+fn a_folder_put_at_the_staging_name_after_a_commit_is_left_alone() {
+    let (_engine, data, current) = crashed_after_the_marker(127);
+    let staging = data.path().join(format!("{STAGING_PREFIX}127"));
+    let moved = data.path().join("moved-staging");
+    std::fs::rename(&staging, &moved).unwrap();
+    std::fs::create_dir(&staging).unwrap();
+    assert_eq!(recover_in(data.path()).unwrap(), Recovered::Committed);
+    assert!(staging.is_dir());
+    assert!(moved.is_dir());
+    assert_eq!(read(data.path(), SESSION), current);
+    assert!(!data.path().join(JOURNAL_FILE).exists());
+}
+
+#[test]
+fn a_folder_put_at_the_staging_name_before_a_rollback_stops_the_start() {
+    let (_engine, data) = crashed_before_the_marker(128);
+    let staging = data.path().join(format!("{STAGING_PREFIX}128"));
+    let moved = data.path().join("moved-staging");
+    std::fs::rename(&staging, &moved).unwrap();
+    std::fs::create_dir(&staging).unwrap();
+    assert!(matches!(
+        recover_in(data.path()),
+        Err(Failure::Stranded { .. })
+    ));
+    assert!(staging.is_dir());
+    assert!(moved.is_dir());
+    assert!(data.path().join(JOURNAL_FILE).is_file());
+}
