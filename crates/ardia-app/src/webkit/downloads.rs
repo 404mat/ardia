@@ -1173,7 +1173,8 @@ mod mac {
 
 #[cfg(target_os = "macos")]
 pub use mac::{
-    adopt, answer_waiting_destinations, command, count, mark_downloaded, release_private_hosts,
+    FileIdentity, adopt, answer_waiting_destinations, command, count, identity, mark_downloaded,
+    place_checked, release_private_hosts,
 };
 
 #[cfg(not(target_os = "macos"))]

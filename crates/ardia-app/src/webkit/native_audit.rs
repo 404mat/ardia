@@ -307,6 +307,7 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"NSSavePanel", "setNameFieldStringValue:", (&NSString) -> ());
     inst!(a, c"NSSavePanel", "URL", () -> *mut NSURL);
     inst!(a, c"NSSavePanel", "beginWithCompletionHandler:", (&block2::DynBlock<dyn Fn(isize)>) -> ());
+    inst!(a, c"NSSavePanel", "setCanCreateDirectories:", (Bool) -> ());
     inst!(a, c"NSSavePanel", "beginSheetModalForWindow:completionHandler:", (Object, &block2::DynBlock<dyn Fn(isize)>) -> ());
     inst!(a, c"NSSavePanel", "setAllowedContentTypes:", (Object) -> ());
     inst!(a, c"NSData", "writeToURL:options:error:", (&NSURL, usize, *mut *mut NSError) -> Bool);
@@ -314,6 +315,20 @@ fn message_sends(a: &mut Audit) {
     inst!(a, c"WKWebView", "configuration", () -> Got);
     inst!(a, c"WKWebViewConfiguration", "websiteDataStore", () -> Got);
     inst!(a, c"WKWebsiteDataStore", "isPersistent", () -> Bool);
+    inst!(a, c"WKWebView", "createWebArchiveDataWithCompletionHandler:", (&block2::DynBlock<dyn Fn(*mut AnyObject, *mut NSError)>) -> ());
+    inst!(a, c"WKWebView", "printOperationWithPrintInfo:", (Object) -> MaybeGot);
+    class!(a, c"NSPrintInfo", "sharedPrintInfo", () -> Got);
+    inst!(a, c"NSPrintOperation", "view", () -> MaybeGot);
+    inst!(a, c"NSPrintOperation", "runOperation", () -> Bool);
+    inst!(a, c"NSPrintOperation", "runOperationModalForWindow:delegate:didRunSelector:contextInfo:", (Object, Maybe, Option<Sel>, *mut c_void) -> ());
+    inst!(a, ?c"WKWebView", "_inspector", () -> MaybeGot);
+    inst!(a, ?c"WKPreferences", "_setDeveloperExtrasEnabled:", (Bool) -> ());
+    inst!(a, ?c"_WKInspector", "isVisible", () -> Bool);
+    inst!(a, ?c"_WKInspector", "isElementSelectionActive", () -> Bool);
+    inst!(a, ?c"_WKInspector", "show", () -> ());
+    inst!(a, ?c"_WKInspector", "close", () -> ());
+    inst!(a, ?c"_WKInspector", "showConsole", () -> ());
+    inst!(a, ?c"_WKInspector", "toggleElementSelection", () -> ());
     class!(a, c"NSMutableDictionary", "dictionary", () -> Got);
     inst!(a, c"NSMutableDictionary", "setObject:forKey:", (Object, &NSString) -> ());
     class!(a, c"NSBundle", "mainBundle", () -> Got);

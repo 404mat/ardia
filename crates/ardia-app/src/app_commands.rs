@@ -7,6 +7,7 @@ use ardia_ui::{DevToolsPanel, UtilityWindowKind};
 
 use crate::coordinator::{AppCoordinator, ShellEffect};
 use crate::menu_bridge::{CommandOutcome, focused_window};
+use crate::webkit::page_file::InspectorPanel;
 
 pub const IDC_DEV_TOOLS_CONSOLE: i32 = 40005;
 pub const IDC_DEV_TOOLS_INSPECT: i32 = 40023;
@@ -218,6 +219,12 @@ pub fn email_page_link(title: Option<&str>, url: &str) -> Option<String> {
         encode_component(&subject),
         encode_component(&clean)
     ))
+}
+
+pub fn show_web_inspector(tab: &TabId, panel: InspectorPanel) -> Result<(), String> {
+    crate::webkit::page_file::show_inspector(tab, panel)
+        .then_some(())
+        .ok_or_else(|| "Web Inspector isn't available for this page".into())
 }
 
 pub fn chrome_command_for_panel(panel: DevToolsPanel) -> i32 {
@@ -529,6 +536,13 @@ impl AppCoordinator {
     }
 
     pub fn show_devtools_for(&self, tab: &TabId, panel: DevToolsPanel) -> Result<(), String> {
+        if self.runs_in_webkit(tab) {
+            let panel = match panel {
+                DevToolsPanel::Console => InspectorPanel::Console,
+                DevToolsPanel::Inspect => InspectorPanel::Inspect,
+            };
+            return show_web_inspector(tab, panel);
+        }
         let (Some(engine), Some(engine_tab)) = (self.engine(), self.engine_tab(tab)) else {
             return Err("the page isn't open in the engine".into());
         };

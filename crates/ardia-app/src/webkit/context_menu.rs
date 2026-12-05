@@ -125,6 +125,9 @@ pub enum MenuCommand {
     Back,
     Forward,
     Reload,
+    SavePage,
+    ViewSource,
+    Inspect,
     VideoFrameSaveFailed(VideoFrameFailure),
 }
 
@@ -613,6 +616,16 @@ impl Builder<'_> {
         });
         self.push(item("Reload", Act::Command(MenuCommand::Reload)));
         self.separate();
+        self.push(Entry::Item {
+            title: "Save As…".into(),
+            act: Act::Command(MenuCommand::SavePage),
+            enabled: self
+                .target
+                .page
+                .as_deref()
+                .is_some_and(super::page_file::saves_page),
+            checked: None,
+        });
         self.push(item("Print…", Act::Page(PageAction::Print)));
         self.share(ShareKind::Page);
     }
@@ -647,8 +660,21 @@ pub fn build(target: &Target) -> Vec<Entry> {
         }
     }
     b.separate();
-    let inspect = b.take("InspectElement", Some("Inspect"));
-    b.add(inspect);
+    if !target.editable && target.is_plain_page() {
+        b.push(Entry::Item {
+            title: "View Page Source".into(),
+            act: Act::Command(MenuCommand::ViewSource),
+            enabled: target
+                .page
+                .as_deref()
+                .is_some_and(crate::history_sync::is_web_page_url),
+            checked: None,
+        });
+    }
+    let inspect = b
+        .take("InspectElement", Some("Inspect"))
+        .unwrap_or_else(|| item("Inspect", Act::Command(MenuCommand::Inspect)));
+    b.push(inspect);
     if !target.selection.is_empty()
         && let Some(speech) = b.take("SpeechMenu", Some("Speech"))
     {
@@ -847,6 +873,21 @@ impl crate::coordinator::AppCoordinator {
                 self.reload(tab, false);
                 return;
             }
+            MenuCommand::SavePage => {
+                self.run_webkit_menu_page_command(&tab, ardia_ui::PageCommand::SavePage);
+                return;
+            }
+            MenuCommand::ViewSource => {
+                self.run_webkit_menu_page_command(&tab, ardia_ui::PageCommand::ViewSource);
+                return;
+            }
+            MenuCommand::Inspect => {
+                let _ = crate::app_commands::show_web_inspector(
+                    &tab,
+                    super::page_file::InspectorPanel::Inspect,
+                );
+                return;
+            }
             MenuCommand::VideoFrameSaveFailed(failure) => {
                 let toast = ardia_ui::popovers::toast::toast(
                     failure.message(),
@@ -864,13 +905,23 @@ impl crate::coordinator::AppCoordinator {
         }
         self.mark_dirty();
     }
+
+    fn run_webkit_menu_page_command(
+        &self,
+        tab: &ardia_state::TabId,
+        command: ardia_ui::PageCommand,
+    ) {
+        if let Err(problem) = self.run_page_command(tab, command) {
+            log::debug!("a WebKit menu page command didn't run: {problem}");
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]
 pub(crate) mod mac {
     use std::cell::RefCell;
     use std::collections::HashMap;
-    use std::ffi::{CStr, c_void};
+    use std::ffi::CStr;
     use std::rc::Rc;
 
     use block2::RcBlock;
@@ -1074,41 +1125,6 @@ pub(crate) mod mac {
         }
     }
 
-    fn print(ctx: &Ctx) {
-        if background() {
-            log::info!("[webkit] print panel (background mode, not shown)");
-            return;
-        }
-        let Some(web) = ctx.web.load() else {
-            return;
-        };
-        unsafe {
-            let info: Retained<AnyObject> = msg_send![class!(NSPrintInfo), sharedPrintInfo];
-            let operation: Retained<AnyObject> =
-                msg_send![&*web, printOperationWithPrintInfo: &*info];
-            let view: Option<Retained<AnyObject>> = msg_send![&*operation, view];
-            let bounds: NSRect = msg_send![&*web, bounds];
-            if let Some(view) = view {
-                let _: () = msg_send![&*view, setFrame: bounds];
-            }
-            let window: Option<Retained<AnyObject>> = msg_send![&*web, window];
-            match window {
-                Some(window) => {
-                    let _: () = msg_send![
-                        &*operation,
-                        runOperationModalForWindow: &*window,
-                        delegate: Option::<&AnyObject>::None,
-                        didRunSelector: Option::<Sel>::None,
-                        contextInfo: std::ptr::null_mut::<c_void>()
-                    ];
-                }
-                None => {
-                    let _: bool = msg_send![&*operation, runOperation];
-                }
-            }
-        }
-    }
-
     pub(super) fn captured_data_url(value: Option<Retained<AnyObject>>) -> Option<String> {
         value
             .and_then(|v| v.downcast::<NSString>().ok())
@@ -1208,7 +1224,6 @@ pub(crate) mod mac {
             ];
         }
     }
-
     fn page_action(ctx: &Ctx, action: PageAction) {
         match action {
             PageAction::ToggleLoop => run_media(ctx, super::TOGGLE_LOOP, |_| {}),
@@ -1245,7 +1260,11 @@ pub(crate) mod mac {
                     );
                 })
             }
-            PageAction::Print => print(ctx),
+            PageAction::Print => {
+                if let Some(web) = ctx.web.load() {
+                    crate::webkit::page_file::print_web(&web);
+                }
+            }
         }
     }
 
@@ -2025,7 +2044,7 @@ mod tests {
         let menu = build(&target);
         assert_eq!(
             titles(&menu),
-            "Emoji & Symbols | Undo | Redo | Cut | Copy | Paste | Paste and Match Style | Select All | Print… | Writing Direction"
+            "Emoji & Symbols | Undo | Redo | Cut | Copy | Paste | Paste and Match Style | Select All | Print… | Writing Direction | Inspect"
         );
         assert!(menu.contains(&responder("Redo", c"redo:", false)));
         assert!(menu.contains(&Entry::Native {
@@ -2044,7 +2063,7 @@ mod tests {
         let menu = build(&target);
         assert_eq!(
             titles(&menu),
-            "Back | Forward | Reload | Print… | Share… | Inspect"
+            "Back | Forward | Reload | Save As… | Print… | Share… | View Page Source | Inspect"
         );
         assert!(matches!(&menu[1], Entry::Item { enabled: false, .. }));
         let local = Target {
@@ -2053,7 +2072,15 @@ mod tests {
         };
         assert_eq!(
             titles(&build(&local)),
-            "Back | Forward | Reload | Print… | Inspect"
+            "Back | Forward | Reload | Save As… | Print… | View Page Source | Inspect"
+        );
+        let uninspectable = Target {
+            native: Vec::new(),
+            ..page()
+        };
+        assert_eq!(
+            build(&uninspectable).last(),
+            Some(&item("Inspect", Act::Command(MenuCommand::Inspect)))
         );
     }
 
