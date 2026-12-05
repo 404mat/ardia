@@ -1315,7 +1315,41 @@ impl X11WindowStatePtr {
         bounds.map(|b| b.scale(scale_factor))
     }
 
+    pub fn note_origin_at_pointer_event(&self, origin: Point<i32>) {
+        let moved = {
+            let mut state = self.state.borrow_mut();
+            let scale_factor = state.scale_factor;
+            let origin = origin.map(|f| px(f as f32 / scale_factor));
+            let moved = state.bounds.origin != origin;
+            state.bounds.origin = origin;
+            moved
+        };
+        if !moved {
+            return;
+        }
+        let callback = self.callbacks.borrow_mut().moved.take();
+        if let Some(mut fun) = callback {
+            fun();
+            self.callbacks.borrow_mut().moved = Some(fun);
+        }
+    }
+
     pub fn set_bounds(&self, bounds: Bounds<i32>) -> anyhow::Result<()> {
+        let root = self.state.borrow().x_root_window;
+        let origin_request = self.xcb.translate_coordinates(self.x_window, root, 0, 0);
+        let gpu_size = query_render_extent(&self.xcb, self.x_window);
+        let origin_on_screen = get_reply(
+            || "X11 TranslateCoordinates to the root window failed.",
+            origin_request,
+        )
+        .and_then(|reply| {
+            anyhow::ensure!(
+                reply.same_screen,
+                "X11 window is not on its root window's screen."
+            );
+            Ok(Point::new(i32::from(reply.dst_x), i32::from(reply.dst_y)))
+        })
+        .log_err();
         let (is_resize, content_size, scale_factor) = {
             let mut state = self.state.borrow_mut();
             let bounds = bounds.map(|f| px(f as f32 / state.scale_factor));
@@ -1323,15 +1357,18 @@ impl X11WindowStatePtr {
             let is_resize = bounds.size.width != state.bounds.size.width
                 || bounds.size.height != state.bounds.size.height;
 
-            // If it's a resize event (only width/height changed), we ignore `bounds.origin`
-            // because it contains wrong values.
-            if is_resize {
-                state.bounds.size = bounds.size;
-            } else {
-                state.bounds = bounds;
+            match origin_on_screen {
+                Some(origin) => {
+                    state.bounds = Bounds {
+                        origin: origin.map(|f| px(f as f32 / state.scale_factor)),
+                        size: bounds.size,
+                    };
+                }
+                None if is_resize => state.bounds.size = bounds.size,
+                None => state.bounds = bounds,
             }
 
-            let gpu_size = query_render_extent(&self.xcb, self.x_window)?;
+            let gpu_size = gpu_size?;
             if let Some(renderer) = &mut state.renderer {
                 renderer.update_drawable_size(gpu_size);
             }
