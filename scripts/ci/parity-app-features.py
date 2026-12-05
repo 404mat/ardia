@@ -369,11 +369,13 @@ edit.onclick=async e=>{{if(!e.isTrusted || !navigator.userActivation.hasBeenActi
   tab_ids.append(rpc('new_tab',{'window':main,'url':url})['tab'])
   until(lambda:'/'+doc in hits);time.sleep(1)
   normal_page_click();until(lambda:'/report/edited/'+doc in hits)
- save('edited',{'tabs':tab_ids,'reports':hits})
+ save('edited',{'profile':profile,'tabs':tab_ids,'reports':hits})
+ save('before-deletion-state',{'status':rpc('status'),'windows':rpc('windows'),'tabs':rpc('list_tabs'),'profiles':rpc('profiles.list')})
  result=queue.Queue()
  def request():
-  try:result.put(rpc('profiles.delete',{'profile':profile}))
-  except Exception as e:result.put(e)
+  try:
+   reply=rpc('profiles.delete',{'profile':profile});save('profile-delete-reply',reply);result.put(reply)
+  except Exception as e:save('profile-delete-reply',repr(e));result.put(e)
  threading.Thread(target=request,daemon=True).start()
  def choose(name,stage):
   def button():
@@ -381,17 +383,22 @@ edit.onclick=async e=>{{if(!e.isTrusted || !navigator.userActivation.hasBeenActi
    matches=[n for n in nodes if n['role'].endswith('Button') and n['name'].casefold()==name.casefold()]
    return matches[0] if len(matches)==1 else None
   node=until(button,8);shot(stage)
+  save(stage+'-reports',list(hits))
   ui('act',node['id'])
+  save(stage+'-choice',{'button':node,'reports':list(hits)})
  choose('Delete Profile','profile-confirmation')
  for index in range(2):
   choose('Leave',f'page-leave-{index}')
  reply=result.get(timeout=45)
+ save('profile-delete-reply',repr(reply) if isinstance(reply,Exception) else reply)
+ save('after-deletion-state',{'status':rpc('status'),'windows':rpc('windows'),'tabs':rpc('list_tabs'),'profiles':rpc('profiles.list'),'reports':list(hits)})
+ shot('after-deletion')
  if isinstance(reply,Exception):raise reply
  assert reply.get('deleted') is True,reply
  assert set(['/report/leave/first','/report/leave/second']).issubset(hits),hits
  assert profile not in [p['id'] for p in rpc('profiles.list')]
  server.shutdown()
- return {'reply':reply,'reports':hits,'tabs':tab_ids}
+ return {'profile':profile,'reply':reply,'reports':hits,'tabs':tab_ids}
 
 env=os.environ.copy();fixtures=root/'packages/import/fixtures/home/Library/Application Support'
 for browser,source in [('firefox','Firefox'),('zen','zen')]:
@@ -477,6 +484,11 @@ finally:
   except subprocess.TimeoutExpired:
    if windows:subprocess.run(['taskkill','/PID',str(proc.pid),'/T','/F'],capture_output=True)
    else:os.killpg(proc.pid,signal.SIGKILL)
+ quit_calls=[c for c in calls if c['method']=='quit' and not c['reply'].get('error')]
+ quit_detail={'exitCode':proc.returncode if proc else None,'normalQuitReply':quit_calls[-1]['reply'] if quit_calls else None,'rustPanic':'panicked at' in (out/'stderr.log').read_text(errors='replace')}
+ save('normal-quit',quit_detail)
+ rows.append({'name':'normal-quit','status':'PASS' if quit_detail['exitCode']==0 and quit_calls and not quit_detail['rustPanic'] else 'FAIL','detail':quit_detail})
+ if (data/'session.json').exists():save('persisted-store',json.loads((data/'session.json').read_text(encoding='utf-8-sig')))
  favicon_pages=[];favicon_bitmaps=0
  for db in data.rglob('Favicons'):
   try:
