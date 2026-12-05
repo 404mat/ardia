@@ -1,14 +1,18 @@
 use crate::icon_picker::symbols::SymbolWeight;
 pub use crate::primitives::symbol_glyphs::symbol_fit;
 use crate::primitives::symbol_glyphs::{
-    SymbolGlyph, SymbolRaster, drawn_symbol_name, fitted_symbol_glyph, glyph_bounds,
+    InkGained, SymbolGlyph, SymbolMask, SymbolRaster, cached_symbol_mask, drawn_symbol_name,
+    fitted_symbol_glyph, glyph_bounds, ink_gained_for,
 };
 use crate::scale::px;
+use std::rc::Rc;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gpui::{
-    App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId, LayoutId, Pixels,
-    SharedString, Style, TimedTransformation, Transformation, TransformationMatrix, Window, size,
+    App, Bounds, ContentMask, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
+    LayoutId, Pixels, SharedString, Style, TimedTransformation, Transformation,
+    TransformationMatrix, Window, size,
 };
 
 macro_rules! glyph {
@@ -170,6 +174,7 @@ icons! {
     Stethoscope => "stethoscope", "<path d=\"M3.5 2v3.5a2.75 2.75 0 0 0 5.5 0V2M6.25 8.25v1.5a3 3 0 0 0 6 0V8\"/><circle cx=\"12.25\" cy=\"6.75\" r=\"1.25\"/>";
     TextSearch => "text.magnifyingglass", "<path d=\"M2 4h7M2 7h4M2 10h3\"/><circle cx=\"10.5\" cy=\"9.5\" r=\"2.75\"/><path d=\"m12.5 11.5 2 2\"/>";
     Pencil => "pencil", "<path d=\"M10.75 2.75l2.5 2.5-7.5 7.5-3.25.75.75-3.25Z\"/><path d=\"M9.25 4.25l2.5 2.5\"/>";
+    CameraViewfinder => "camera.viewfinder", "<path d=\"M1.75 4.75v-1.5a1.5 1.5 0 0 1 1.5-1.5h1.5M11.25 1.75h1.5a1.5 1.5 0 0 1 1.5 1.5v1.5M14.25 11.25v1.5a1.5 1.5 0 0 1-1.5 1.5h-1.5M4.75 14.25h-1.5a1.5 1.5 0 0 1-1.5-1.5v-1.5\"/><rect x=\"4.25\" y=\"5.5\" width=\"7.5\" height=\"5.5\" rx=\"1\"/><circle cx=\"8\" cy=\"8.25\" r=\"1.4\"/>";
     Photo => "photo", "<rect x=\"1.75\" y=\"2.75\" width=\"12.5\" height=\"10.5\" rx=\"2\"/><circle cx=\"5.5\" cy=\"6.25\" r=\"1.25\"/><path d=\"M1.75 11.5 5.5 8.5l2.5 2 2.75-2.75 3.5 3.25\"/>";
     EyeSlash => "eye.slash", "<path d=\"M1.5 8s2.4-4.75 6.5-4.75S14.5 8 14.5 8s-2.4 4.75-6.5 4.75S1.5 8 1.5 8Z\"/><circle cx=\"8\" cy=\"8\" r=\"2\"/><path d=\"M2.75 2.75l10.5 10.5\"/>";
     PersonCropCircle => "person.crop.circle", "<circle cx=\"8\" cy=\"8\" r=\"6.25\"/><circle cx=\"8\" cy=\"6.5\" r=\"2.25\"/><path d=\"M4 12.4a4.6 4.6 0 0 1 8 0\"/>";
@@ -188,7 +193,40 @@ pub struct IconElement {
     symbol: Option<SharedString>,
     spin: Option<Duration>,
     fit: Option<(f32, f32)>,
+    pieces: Option<GlyphPieces>,
+    under: Option<&'static str>,
 }
+
+pub struct PlacedGlyph {
+    pub bounds: Bounds<Pixels>,
+    pub scale_factor: f32,
+    pub point: f32,
+    pub mask: Option<Arc<SymbolMask>>,
+    pub gained: Option<Arc<InkGained>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GlyphPiece {
+    pub clip: Bounds<Pixels>,
+    pub opacity: f32,
+    pub scale: f32,
+    pub glyph: Option<&'static str>,
+    pub over: Option<f32>,
+}
+
+impl GlyphPiece {
+    pub fn of_own(clip: Bounds<Pixels>, opacity: f32, scale: f32) -> Self {
+        GlyphPiece {
+            clip,
+            opacity,
+            scale,
+            glyph: None,
+            over: None,
+        }
+    }
+}
+
+pub type GlyphPieces = Rc<dyn Fn(&PlacedGlyph) -> Vec<GlyphPiece>>;
 
 pub const SPINNER_TURN: Duration = Duration::from_millis(1000);
 
@@ -216,6 +254,8 @@ pub fn icon(icon: Icon, side: f32, color: impl Into<Hsla>) -> IconElement {
         symbol: None,
         spin: None,
         fit: None,
+        pieces: None,
+        under: None,
     }
 }
 
@@ -256,6 +296,143 @@ impl IconElement {
         self
     }
 
+    pub fn in_pieces(mut self, pieces: GlyphPieces) -> Self {
+        self.pieces = Some(pieces);
+        self
+    }
+
+    pub fn over_glyph(mut self, under: &'static str) -> Self {
+        self.under = Some(under);
+        self
+    }
+
+    fn paint_pieces(
+        &self,
+        pieces: &GlyphPieces,
+        glyph: SymbolGlyph,
+        (frame, placed): (Bounds<Pixels>, Bounds<Pixels>),
+        fit: f32,
+        window: &mut Window,
+    ) -> Result<(), anyhow::Error> {
+        let scale_factor = window.scale_factor();
+        let (point_size, weight) = (f32::from(self.size), self.weight);
+        fn raster(
+            name: &str,
+            point_size: f32,
+            weight: SymbolWeight,
+            scale: f32,
+        ) -> SymbolRaster<'_> {
+            SymbolRaster {
+                name,
+                point_size,
+                weight,
+                scale,
+            }
+        }
+        let own_name = self.symbol_raster_name();
+        let mask = own_name.as_ref().and_then(|name| {
+            cached_symbol_mask(&raster(name, point_size, weight, scale_factor), fit)
+        });
+        let other = |name: &str| {
+            let drawn = drawn_symbol_name(name);
+            fitted_symbol_glyph(
+                &raster(&drawn, point_size, weight, scale_factor),
+                fit,
+                gpui::white(),
+            )
+            .map(|other| {
+                let at = glyph_bounds(frame, &other, scale_factor, self.centres_ink);
+                (other.image, at)
+            })
+        };
+        let gained = self.under.and_then(|under| {
+            other(under)?;
+            let under = drawn_symbol_name(under);
+            ink_gained_for(
+                &raster(own_name.as_deref()?, point_size, weight, scale_factor),
+                &raster(&under, point_size, weight, scale_factor),
+                fit,
+            )
+        });
+        let shown = pieces(&PlacedGlyph {
+            bounds: placed,
+            scale_factor,
+            point: f32::from(self.size),
+            mask,
+            gained: gained.clone(),
+        });
+        for piece in shown {
+            if piece.opacity <= 0.0 || piece.scale <= 0.0 || piece.clip.is_empty() {
+                continue;
+            }
+            let base = match piece.glyph {
+                None => Some((glyph.image.clone(), placed)),
+                Some(name) => other(name),
+            };
+            let Some((image, at)) = base else {
+                continue;
+            };
+            let over = piece.over.and_then(|share| {
+                let gained = gained.as_ref()?;
+                let column = |x: Pixels| {
+                    (f32::from(x - at.origin.x) * scale_factor).round().max(0.0) as usize
+                };
+                gained
+                    .any_in_columns(column(piece.clip.left()), column(piece.clip.right()))
+                    .then(|| (gained.image.clone(), share))
+            });
+            let color = self.color;
+            let paint = |window: &mut Window| {
+                window.with_content_mask(Some(ContentMask { bounds: piece.clip }), |window| {
+                    let unit = TransformationMatrix::unit();
+                    match over {
+                        None => window.paint_image_mask(
+                            at,
+                            image,
+                            0,
+                            unit,
+                            color.opacity(piece.opacity.min(1.0)),
+                        ),
+                        Some((gained, share)) => window.with_opacity(
+                            Some(color.a * piece.opacity.min(1.0)),
+                            true,
+                            |window| {
+                                let solid = Hsla { a: 1.0, ..color };
+                                window.paint_image_mask(at, image, 0, unit, solid)?;
+                                window.paint_image_mask(
+                                    at,
+                                    gained,
+                                    0,
+                                    unit,
+                                    solid.opacity(share.clamp(0.0, 1.0)),
+                                )
+                            },
+                        ),
+                    }
+                })
+            };
+            if piece.scale < 1.0 {
+                window.with_transform(
+                    piece.clip.center(),
+                    piece.scale,
+                    gpui::radians(0.0),
+                    paint,
+                )?;
+            } else {
+                paint(window)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn symbol_raster_name(&self) -> Option<String> {
+        Some(drawn_symbol_name(
+            self.symbol
+                .as_ref()
+                .map_or(self.icon.symbol_name(), |name| name.as_ref()),
+        ))
+    }
+
     fn system_symbol(&self, window: &Window) -> Option<SymbolGlyph> {
         self.system_symbol_at(window.scale_factor(), 1.0)
     }
@@ -279,11 +456,7 @@ impl IconElement {
     }
 
     fn system_symbol_at(&self, scale: f32, fit: f32) -> Option<SymbolGlyph> {
-        let name = drawn_symbol_name(
-            self.symbol
-                .as_ref()
-                .map_or(self.icon.symbol_name(), |name| name.as_ref()),
-        );
+        let name = self.symbol_raster_name()?;
         fitted_symbol_glyph(
             &SymbolRaster {
                 name: &name,
@@ -348,25 +521,30 @@ impl Element for IconElement {
         if self.color.a <= 0.0 {
             return;
         }
-        if let Some((glyph, _)) = self.fitted_symbol(window) {
+        if let Some((glyph, fit)) = self.fitted_symbol(window) {
             let placed = glyph_bounds(bounds, &glyph, window.scale_factor(), self.centres_ink);
-            let painted = match self.spin {
-                Some(turn) => window.paint_animated_image_mask(
-                    placed,
-                    glyph.image,
-                    0,
-                    TimedTransformation::rotation(turn, Transformation::default())
-                        .with_max_fps(30.0),
-                    self.color,
-                    cx,
-                ),
-                None => window.paint_image_mask(
-                    placed,
-                    glyph.image,
-                    0,
-                    TransformationMatrix::unit(),
-                    self.color,
-                ),
+            let painted = match (&self.pieces, self.spin) {
+                (Some(pieces), _) => {
+                    self.paint_pieces(pieces, glyph, (bounds, placed), fit, window)
+                }
+                (None, spin) => match spin {
+                    Some(turn) => window.paint_animated_image_mask(
+                        placed,
+                        glyph.image,
+                        0,
+                        TimedTransformation::rotation(turn, Transformation::default())
+                            .with_max_fps(30.0),
+                        self.color,
+                        cx,
+                    ),
+                    None => window.paint_image_mask(
+                        placed,
+                        glyph.image,
+                        0,
+                        TransformationMatrix::unit(),
+                        self.color,
+                    ),
+                },
             };
             match painted {
                 Ok(()) => return,

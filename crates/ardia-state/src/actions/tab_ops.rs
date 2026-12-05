@@ -25,6 +25,10 @@ impl Tx<'_> {
             self.forget_openers(window, &profile);
         }
         let shown_before = w.active_tab_ids.get(&profile).cloned();
+        let shown_top_app = shown_before
+            .as_ref()
+            .filter(|_| !spec.background)
+            .and_then(|id| self.shown_top_app(id));
         let link_opener = spec.opener.clone().filter(|_| !spec.background);
         let id = self.ids.tab();
         let opener = spec
@@ -57,17 +61,38 @@ impl Tx<'_> {
         }
         tab.opener_id = spec.opener.clone();
         tab.link_opener_id = spec.opener;
+        tab.close_return_to = shown_top_app.filter(|_| tab.pin.is_none());
         tab.unseen = spec.background;
-        let index = spec.index.unwrap_or_else(|| {
-            if tab.pin.is_some() {
-                w.tab_ids
-                    .iter()
-                    .rposition(|t| self.s.tabs.get(t).is_some_and(|t| t.is_pinned()))
-                    .map_or(0, |i| i + 1)
-            } else {
-                self.insertion_index(&w, &tab, spec.background)
-            }
-        });
+        let index =
+            spec.index.unwrap_or_else(|| {
+                let same_profile =
+                    |id: &TabId| self.s.tabs.get(id).is_some_and(|t| t.profile_id == profile);
+                if tab.pin.is_some() {
+                    let row_after = tab
+                        .pin
+                        .as_ref()
+                        .is_some_and(TabPin::is_row)
+                        .then_some(spec.after.as_ref())
+                        .flatten()
+                        .filter(|id| {
+                            w.tab_ids.contains(id) && same_profile(id) && self.lane_of(id) == 1
+                        });
+                    if let Some(after) = row_after {
+                        self.outside_split(&w, self.after_panes_in_section(&w, after))
+                    } else {
+                        w.tab_ids
+                            .iter()
+                            .rposition(|t| self.s.tabs.get(t).is_some_and(|t| t.is_pinned()))
+                            .map_or(0, |i| i + 1)
+                    }
+                } else if let Some(after) = spec.after.as_ref().filter(|id| {
+                    w.tab_ids.contains(id) && same_profile(id) && self.lane_of(id) == 2
+                }) {
+                    self.outside_split(&w, self.after_panes_in_section(&w, after))
+                } else {
+                    self.insertion_index(&w, &tab, spec.background)
+                }
+            });
         Arc::make_mut(&mut self.s.tabs).insert(id.clone(), Arc::new(tab));
         self.note_tab(&id, Topics::TABS, false);
         if let Some(w) = self.window_mut(window) {
@@ -618,6 +643,14 @@ impl Tx<'_> {
         Ok(())
     }
 
+    pub(super) fn shown_top_app(&self, shown: &TabId) -> Option<TabId> {
+        self.s
+            .tabs
+            .get(shown)
+            .filter(|t| crate::pin_share::is_top_app(t))
+            .map(|t| t.id.clone())
+    }
+
     pub(super) fn switch_keeps_openers(&self, from: &TabId, to: &TabId) -> bool {
         let opener = |id: &TabId| self.s.tabs.get(id).and_then(|t| t.opener_id.clone());
         let (a, b) = (opener(from), opener(to));
@@ -844,8 +877,13 @@ impl Tx<'_> {
             .get(&window)
             .and_then(|w| w.tab_ids.iter().position(|t| t == id))
             .map(|i| i + 1);
+        let page_holder = crate::pin_share::holder_of_page(Some(&*tab))
+            .and_then(|holder| self.s.tabs.get(holder))
+            .cloned()
+            .unwrap_or_else(|| tab.clone());
         let snapshot = TabSnapshot {
             pin: None,
+            engine: page_holder.engine,
             ..tab.snapshot()
         };
         let new = self.new_tab(
@@ -863,6 +901,7 @@ impl Tx<'_> {
             } else {
                 let mut copied = TabPage::ADOPTED;
                 copied.request(&requested);
+                copied.made_by = page_holder.page.adopted_from();
                 copied
             };
         }
@@ -1149,14 +1188,11 @@ impl Tx<'_> {
     pub(super) fn cycle(&mut self, window: &WindowId, delta: i32) -> Result<(), ActionError> {
         let w = self.require_window(window)?;
         let active = w.active_tab().cloned();
-        let eligible = |t: &Tab| {
-            Some(&t.id) == active.as_ref()
-                || (!t.page.is_asleep() && !crate::pin_share::is_page_unloaded(self.s, &t.id))
-        };
+        let eligible = |_: &Tab| true;
         let rows: Vec<TabId> = self
             .numbered_tabs(window, &eligible)
             .into_iter()
-            .filter(|t| self.s.tabs.get(t).is_some_and(|t| eligible(t)))
+            .filter(|t| self.s.tabs.contains_key(t))
             .collect();
         let owners = self.collapsed_owners(window);
         let newest = |group: &GroupId| {
@@ -1205,6 +1241,11 @@ impl Tx<'_> {
         } as usize;
         let next = stops[next].clone();
         if Some(&next) != active.as_ref() {
+            if self.s.tabs.get(&next).is_some_and(|t| {
+                t.page.is_asleep() || crate::pin_share::is_page_unloaded(self.s, &t.id)
+            }) {
+                self.out.counts.push(("tab_steps_to_unloaded", 1));
+            }
             self.switch_to(&next);
         }
         Ok(())
@@ -1228,14 +1269,6 @@ impl Tx<'_> {
             Some(i) => view.get(i).cloned(),
             None => view.last().cloned(),
         }
-    }
-}
-
-impl BrowserState {
-    pub fn numbered_tab(&self, window: &WindowId, index: Option<usize>) -> Option<TabId> {
-        let mut scratch = self.clone();
-        let ids = IdGen::with_launch("");
-        Tx::new(&mut scratch, 0, &ids).numbered_pick(window, index)
     }
 }
 

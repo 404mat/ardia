@@ -1,3 +1,4 @@
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub type OnChange = Box<dyn Fn(Vec<String>) + Send + Sync>;
@@ -43,14 +44,15 @@ pub fn touches(changed: &str, root: &str) -> bool {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Root {
-    watched: String,
-    real: String,
-    stream: String,
+    watched: PathBuf,
+    real: PathBuf,
+    stream: PathBuf,
 }
 
 impl Root {
-    fn new(watched: String) -> Root {
-        let (stream, real) = existing_ancestor(trimmed(&watched));
+    fn new(watched: impl Into<PathBuf>) -> Root {
+        let watched = watched.into();
+        let (stream, real) = existing_ancestor(&watched);
         Root {
             stream,
             real,
@@ -59,33 +61,51 @@ impl Root {
     }
 }
 
-fn existing_ancestor(path: &str) -> (String, String) {
-    let full = std::path::Path::new(path);
-    let mut at = full;
+fn existing_ancestor(path: &Path) -> (PathBuf, PathBuf) {
+    let mut at = path;
     while std::fs::symlink_metadata(at).is_err() {
         match at.parent() {
             Some(parent) if !parent.as_os_str().is_empty() => at = parent,
             _ => break,
         }
     }
-    let stream = resolved(&at.to_string_lossy());
-    let rest = full.strip_prefix(at).unwrap_or(std::path::Path::new(""));
+    let stream = std::fs::canonicalize(at)
+        .ok()
+        .filter(|path| !cfg!(target_os = "macos") || path.to_str().is_some())
+        .unwrap_or_else(|| at.to_path_buf());
+    let rest = path.strip_prefix(at).unwrap_or(Path::new(""));
     let real = if rest.as_os_str().is_empty() {
         stream.clone()
     } else {
-        std::path::Path::new(&stream)
-            .join(rest)
-            .to_string_lossy()
-            .into_owned()
+        stream.join(rest)
     };
     (stream, real)
 }
 
-fn stream_paths(roots: &[Root]) -> Vec<String> {
-    let mut paths: Vec<String> = roots.iter().map(|r| r.stream.clone()).collect();
+fn stream_paths(roots: &[Root]) -> Vec<PathBuf> {
+    let mut paths: Vec<_> = roots.iter().map(|r| r.stream.clone()).collect();
     paths.sort();
     paths.dedup();
     paths
+}
+
+fn path_is_below(path: &Path, ancestor: &Path) -> bool {
+    path != ancestor && path.starts_with(ancestor)
+}
+
+fn paths_touch(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}
+
+fn reported_paths(paths: Vec<PathBuf>) -> Vec<String> {
+    paths
+        .into_iter()
+        .map(|path| {
+            path.into_os_string()
+                .into_string()
+                .unwrap_or_else(|path| path.to_string_lossy().into_owned())
+        })
+        .collect()
 }
 
 const MUST_SCAN_SUB_DIRS: u32 = 0x0000_0001;
@@ -95,17 +115,16 @@ const UNMOUNT: u32 = 0x80;
 const REANCHOR_FLAGS: u32 = ROOT_CHANGED | MOUNT | UNMOUNT;
 const PASS_THROUGH_FLAGS: u32 = MUST_SCAN_SUB_DIRS | REANCHOR_FLAGS;
 
-fn hits(roots: &[Root], changed: &[(String, u32)]) -> Vec<String> {
+fn hits(roots: &[Root], changed: &[(PathBuf, u32)]) -> Vec<PathBuf> {
     roots
         .iter()
         .filter(|root| {
             let waiting_for_root = root.stream != root.real;
             changed.iter().any(|(path, flags)| {
-                let path = trimmed(path);
-                if !touches(path, &root.real) {
+                if !paths_touch(path, &root.real) {
                     return false;
                 }
-                if waiting_for_root && is_below(&root.real, path) {
+                if waiting_for_root && path_is_below(&root.real, path) {
                     return (flags & PASS_THROUGH_FLAGS) != 0
                         || std::fs::symlink_metadata(&root.real).is_ok();
                 }
@@ -122,6 +141,7 @@ mod platform {
     use objc2_foundation::{NSArray, NSString};
     use parking_lot::Mutex;
     use std::ffi::{CStr, c_char, c_void};
+    use std::os::unix::ffi::OsStrExt;
 
     type Stream = *mut c_void;
     type Queue = *mut c_void;
@@ -146,6 +166,7 @@ mod platform {
     const NO_DEFER: u32 = 0x02;
     const WATCH_ROOT: u32 = 0x04;
     const FILE_EVENTS: u32 = 0x10;
+    const HISTORY_DONE: u32 = 0x10;
     const LATENCY: f64 = 0.2;
 
     #[link(name = "CoreServices", kind = "framework")]
@@ -165,6 +186,13 @@ mod platform {
         fn FSEventStreamInvalidate(stream: Stream);
         fn FSEventStreamRelease(stream: Stream);
         fn FSEventStreamGetLatestEventId(stream: Stream) -> u64;
+        fn FSEventsGetCurrentEventId() -> u64;
+        fn FSEventsCopyUUIDForDevice(dev: i32) -> *const c_void;
+    }
+
+    #[link(name = "CoreFoundation", kind = "framework")]
+    unsafe extern "C" {
+        fn CFRelease(object: *const c_void);
     }
 
     unsafe extern "C" {
@@ -178,6 +206,8 @@ mod platform {
         queue: usize,
         on_change: OnChange,
         state: Mutex<State>,
+        #[cfg(test)]
+        refuse_restarts: std::sync::atomic::AtomicU32,
     }
 
     struct State {
@@ -234,19 +264,19 @@ mod platform {
         }
         let inner = unsafe { &*(info as *const Inner) };
         let paths = paths as *const *const c_char;
-        let changed: Vec<(String, u32)> = (0..count)
+        let changed: Vec<_> = (0..count)
             .filter_map(|i| {
                 let path = unsafe { *paths.add(i) };
-                (!path.is_null()).then(|| {
-                    let flag = if flags.is_null() {
-                        0
-                    } else {
-                        unsafe { *flags.add(i) }
-                    };
+                let flag = if flags.is_null() {
+                    0
+                } else {
+                    unsafe { *flags.add(i) }
+                };
+                (!path.is_null() && flag & HISTORY_DONE == 0).then(|| {
                     (
-                        unsafe { CStr::from_ptr(path) }
-                            .to_string_lossy()
-                            .into_owned(),
+                        PathBuf::from(std::ffi::OsStr::from_bytes(unsafe {
+                            CStr::from_ptr(path).to_bytes()
+                        })),
                         flag,
                     )
                 })
@@ -259,10 +289,9 @@ mod platform {
             let mut state = inner.state.lock();
             let ancestor_moved = state.roots.iter().any(|root| {
                 root.stream != root.real
-                    && changed.iter().any(|(path, _)| {
-                        let path = trimmed(path);
-                        is_below(&root.real, path)
-                    })
+                    && changed
+                        .iter()
+                        .any(|(path, _)| path_is_below(&root.real, path))
             });
             let hit = hits(&state.roots, &changed);
             if (needs_reanchor || ancestor_moved) && !state.roots.is_empty() {
@@ -275,14 +304,15 @@ mod platform {
                     .iter()
                     .map(|r| (&r.real, &r.stream))
                     .eq(state.roots.iter().map(|r| (&r.real, &r.stream)));
-                if !same && restart(inner, &mut state, &next) {
+                let asked_at = unsafe { FSEventsGetCurrentEventId() };
+                if !same && restart(inner, &mut state, &next, asked_at) {
                     state.roots = next;
                 }
             }
             hit
         };
         if !hit.is_empty() {
-            on_queue(|| (inner.on_change)(hit));
+            on_queue(|| (inner.on_change)(reported_paths(hit)));
         }
     }
 
@@ -303,12 +333,38 @@ mod platform {
         state.stream = 0;
     }
 
-    fn restart(inner: &Inner, state: &mut State, roots: &[Root]) -> bool {
+    fn keeps_history(path: &Path) -> bool {
+        use std::os::unix::fs::MetadataExt;
+        let Ok(meta) = std::fs::metadata(path) else {
+            return false;
+        };
+        let uuid = unsafe { FSEventsCopyUUIDForDevice(meta.dev() as i32) };
+        if uuid.is_null() {
+            return false;
+        }
+        unsafe { CFRelease(uuid) };
+        true
+    }
+
+    fn restart(inner: &Inner, state: &mut State, roots: &[Root], asked_at: u64) -> bool {
         if roots.is_empty() {
             stop_stream(state);
             return true;
         }
-        let since = if state.stream != 0 {
+        #[cfg(test)]
+        if inner
+            .refuse_restarts
+            .try_update(
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+                |left| left.checked_sub(1),
+            )
+            .is_ok()
+        {
+            return false;
+        }
+        let paths = stream_paths(roots);
+        let carried = if state.stream != 0 {
             let latest = unsafe { FSEventStreamGetLatestEventId(state.stream as Stream) };
             if latest != 0 {
                 latest
@@ -318,9 +374,14 @@ mod platform {
         } else {
             state.last_event
         };
-        let names: Vec<_> = stream_paths(roots)
+        let since = if paths.iter().any(|path| keeps_history(path)) {
+            carried.min(asked_at)
+        } else {
+            SINCE_NOW
+        };
+        let names: Vec<_> = paths
             .iter()
-            .map(|path| NSString::from_str(path))
+            .filter_map(|path| path.to_str().map(NSString::from_str))
             .collect();
         let array = NSArray::from_retained_slice(&names);
         let mut context = Context {
@@ -370,6 +431,8 @@ mod platform {
                     last_event: SINCE_NOW,
                     roots: Vec::new(),
                 }),
+                #[cfg(test)]
+                refuse_restarts: std::sync::atomic::AtomicU32::new(0),
             });
             FolderWatcher {
                 inner: Arc::into_raw(inner),
@@ -394,7 +457,17 @@ mod platform {
             }
         }
 
+        #[cfg(test)]
+        pub(super) fn hold_queue(&self) -> std::sync::mpsc::Sender<()> {
+            let (release, held) = std::sync::mpsc::channel::<()>();
+            self.post(false, move |_| {
+                let _ = held.recv();
+            });
+            release
+        }
+
         pub fn watch(&self, paths: Vec<String>) {
+            let asked_at = unsafe { FSEventsGetCurrentEventId() };
             self.post(false, move |inner| {
                 let next: Vec<Root> = paths.into_iter().map(Root::new).collect();
                 let mut state = inner.state.lock();
@@ -403,10 +476,37 @@ mod platform {
                     .map(|r| (&r.real, &r.stream))
                     .eq(state.roots.iter().map(|r| (&r.real, &r.stream)));
                 let missing = state.stream == 0 && !next.is_empty();
-                if (same && !missing) || restart(inner, &mut state, &next) {
+                if (same && !missing) || restart(inner, &mut state, &next, asked_at) {
                     state.roots = next;
                 }
             });
+        }
+
+        pub fn rearm(&self) {
+            let asked_at = unsafe { FSEventsGetCurrentEventId() };
+            self.post(false, move |inner| {
+                let mut state = inner.state.lock();
+                if state.roots.is_empty() {
+                    return;
+                }
+                let next: Vec<Root> = state
+                    .roots
+                    .iter()
+                    .map(|r| Root::new(r.watched.clone()))
+                    .collect();
+                if restart(inner, &mut state, &next, asked_at) {
+                    state.roots = next;
+                } else {
+                    stop_stream(&mut state);
+                }
+            });
+        }
+
+        #[cfg(test)]
+        pub(crate) fn refuse_restarts(&self, count: u32) {
+            unsafe { &*self.inner }
+                .refuse_restarts
+                .store(count, std::sync::atomic::Ordering::Release);
         }
 
         pub fn stop(&self) {
@@ -477,14 +577,14 @@ mod platform {
 
     struct State {
         watcher: Option<notify::RecommendedWatcher>,
-        streams: Vec<String>,
+        streams: Vec<PathBuf>,
         root_streams: usize,
         roots: Vec<Root>,
     }
 
     enum Delivery {
         Changes {
-            hits: Vec<String>,
+            hits: Vec<PathBuf>,
             refresh: bool,
             reopen: bool,
         },
@@ -497,6 +597,15 @@ mod platform {
         roots: Mutex<Vec<Root>>,
         state: Mutex<State>,
         deliveries: Mutex<Option<Deliveries>>,
+        delivery_alive: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    struct DeliveryAlive(Arc<std::sync::atomic::AtomicBool>);
+
+    impl Drop for DeliveryAlive {
+        fn drop(&mut self) {
+            self.0.store(false, std::sync::atomic::Ordering::Release);
+        }
     }
 
     pub struct FolderWatcher {
@@ -533,11 +642,7 @@ mod platform {
             EventKind::Modify(ModifyKind::Name(_)) | EventKind::Remove(_)
         );
         let flags = if moved { ROOT_CHANGED } else { 0 };
-        let changed: Vec<(String, u32)> = event
-            .paths
-            .iter()
-            .map(|path| (path.to_string_lossy().into_owned(), flags))
-            .collect();
+        let changed: Vec<_> = event.paths.into_iter().map(|path| (path, flags)).collect();
         let roots = shared.roots.lock();
         let hit = if rescan {
             roots.iter().map(|root| root.watched.clone()).collect()
@@ -547,21 +652,18 @@ mod platform {
         let reopen = rescan
             || (moved
                 && changed.iter().any(|(path, _)| {
-                    let path = trimmed(path);
                     roots
                         .iter()
-                        .any(|root| root.stream == path || is_below(&root.stream, path))
+                        .any(|root| root.stream == *path || path_is_below(&root.stream, path))
                 }));
         let refresh = rescan
             || ((moved || matches!(event.kind, EventKind::Create(_)))
                 && changed.iter().any(|(path, _)| {
-                    let path = trimmed(path);
                     roots.iter().any(|root| {
-                        touches(path, &root.real)
+                        paths_touch(path, &root.real)
                             || (cfg!(windows)
                                 && root.real != root.stream
-                                && std::path::Path::new(path).parent()
-                                    == Some(std::path::Path::new(&root.stream)))
+                                && path.parent() == Some(root.stream.as_path()))
                     })
                 }));
         drop(roots);
@@ -599,7 +701,7 @@ mod platform {
                     if !hits.is_empty() {
                         DELIVERING.with(|delivering| {
                             let previous = delivering.replace(shared.as_ptr());
-                            on_change(hits);
+                            on_change(reported_paths(hits));
                             delivering.set(previous);
                         });
                     }
@@ -611,26 +713,26 @@ mod platform {
         }
     }
 
-    fn ancestor_paths(streams: &[String]) -> std::collections::BTreeSet<String> {
-        use std::path::Path;
-
+    fn ancestor_paths(streams: &[PathBuf]) -> std::collections::BTreeSet<PathBuf> {
         streams
             .iter()
-            .flat_map(|stream| Path::new(stream).ancestors().skip(1))
+            .flat_map(|stream| stream.ancestors().skip(1))
             .filter(|parent| {
                 !parent.as_os_str().is_empty()
                     && !streams.iter().any(|stream| parent.starts_with(stream))
             })
-            .map(|parent| parent.to_string_lossy().into_owned())
+            .map(Path::to_path_buf)
             .collect()
     }
 
     impl FolderWatcher {
         pub fn new(on_change: OnChange) -> FolderWatcher {
             let (sender, receiver) = mpsc::channel();
+            let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
             let shared = Arc::new(Shared {
                 roots: Mutex::new(Vec::new()),
                 deliveries: Mutex::new(None),
+                delivery_alive: Arc::clone(&alive),
                 state: Mutex::new(State {
                     watcher: None,
                     streams: Vec::new(),
@@ -639,19 +741,24 @@ mod platform {
                 }),
             });
             let weak = Arc::downgrade(&shared);
+            let guard_alive = Arc::clone(&alive);
             let started = crate::counted::thread_under(
                 "ardia-folder-watch",
                 crate::counted::token(),
-                move || deliver_each(on_change, weak, receiver),
+                move || {
+                    let _alive = DeliveryAlive(guard_alive);
+                    deliver_each(on_change, weak, receiver);
+                },
             );
             if let Err(problem) = &started {
+                alive.store(false, std::sync::atomic::Ordering::Release);
                 log::warn!("[watch] folder changes can't be delivered: {problem}");
             }
             *shared.deliveries.lock() = started.ok().map(|()| sender);
             FolderWatcher { shared }
         }
 
-        fn refresh(shared: &Arc<Shared>, reopen: bool) -> Vec<String> {
+        fn refresh(shared: &Arc<Shared>, reopen: bool) -> Vec<PathBuf> {
             let mut state = shared.state.lock();
             let next = state
                 .roots
@@ -670,7 +777,7 @@ mod platform {
         fn stop_streams(state: &mut State) {
             if let Some(watcher) = state.watcher.as_mut() {
                 for stream in state.streams.drain(..) {
-                    let _ = watcher.unwatch(std::path::Path::new(&stream));
+                    let _ = watcher.unwatch(&stream);
                 }
             }
             state.streams.clear();
@@ -707,7 +814,7 @@ mod platform {
                     .map(|path| (path, RecursiveMode::NonRecursive)),
             );
             for (stream, mode) in watches {
-                match watcher.watch(std::path::Path::new(&stream), mode) {
+                match watcher.watch(&stream, mode) {
                     Ok(()) => {
                         state.streams.push(stream);
                         state.root_streams += usize::from(mode == RecursiveMode::Recursive);
@@ -740,6 +847,14 @@ mod platform {
         }
 
         pub fn watch(&self, paths: Vec<String>) {
+            self.watch_paths(paths.into_iter().map(PathBuf::from).collect());
+        }
+
+        pub fn rearm(&self) {
+            let _ = Self::refresh(&self.shared, true);
+        }
+
+        pub(crate) fn watch_paths(&self, paths: Vec<PathBuf>) {
             let next = paths.into_iter().map(Root::new).collect();
             Self::set_roots(&self.shared, &mut self.shared.state.lock(), next, false);
         }
@@ -774,7 +889,45 @@ mod platform {
         }
 
         pub fn watching(&self) -> bool {
-            self.shared.state.lock().root_streams != 0
+            let delivering = self.shared.deliveries.lock().is_some()
+                && self
+                    .shared
+                    .delivery_alive
+                    .load(std::sync::atomic::Ordering::Acquire);
+            let state = self.shared.state.lock();
+            delivering
+                && state.root_streams != 0
+                && state.root_streams >= stream_paths(&state.roots).len()
+        }
+    }
+
+    #[cfg(test)]
+    #[test]
+    fn a_watcher_whose_delivery_thread_died_is_not_live() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("plugins");
+        std::fs::create_dir(&root).unwrap();
+        let armed = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let watcher = FolderWatcher::new(Box::new({
+            let armed = Arc::clone(&armed);
+            move |_| {
+                if armed.load(std::sync::atomic::Ordering::Acquire) {
+                    panic!("a delivery that never returns");
+                }
+            }
+        }));
+        watcher.watch(vec![root.to_str().unwrap().to_owned()]);
+        assert!(watcher.watching());
+        armed.store(true, std::sync::atomic::Ordering::Release);
+        let event = notify::Event::new(EventKind::Other).set_flag(notify::event::Flag::Rescan);
+        noticed(&watcher.shared, Ok(event));
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while watcher.watching() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the dead delivery thread was still reported live"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(5));
         }
     }
 
@@ -800,6 +953,31 @@ mod platform {
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .unwrap(),
             roots
+        );
+    }
+
+    #[cfg(all(test, target_os = "linux"))]
+    #[test]
+    fn a_non_utf8_folder_is_watched_for_manifest_changes() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir
+            .path()
+            .join(OsStr::from_bytes(b"config-\xff"))
+            .join("chromium/NativeMessagingHosts");
+        std::fs::create_dir_all(&folder).unwrap();
+        let (changed, received) = mpsc::channel();
+        let watcher = FolderWatcher::new(Box::new(move |_| {
+            let _ = changed.send(());
+        }));
+        watcher.watch_paths(vec![folder.clone()]);
+        assert!(watcher.watching());
+        write_until_seen(
+            |touch| std::fs::write(folder.join("host.json"), touch.to_string()).unwrap(),
+            || received.try_recv().is_ok(),
+            "a manifest change under a non-UTF-8 config folder",
         );
     }
 
@@ -1194,9 +1372,28 @@ mod tests {
         }];
         assert_eq!(
             hits(&roots, &[("/r/x/one".into(), 0)]),
-            vec!["/w/x".to_owned()]
+            vec![PathBuf::from("/w/x")]
         );
         assert!(hits(&roots, &[("/r/y".into(), 0)]).is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn watch_matching_preserves_non_utf8_path_components() {
+        use std::ffi::OsStr;
+        use std::os::unix::ffi::OsStrExt;
+
+        let dir = tempfile::tempdir().unwrap();
+        let root = Root::new(dir.path().join(OsStr::from_bytes(b"config-\xff")));
+        let beside = root.stream.join(OsStr::from_bytes(b"config-\xfe"));
+        assert!(hits(std::slice::from_ref(&root), &[(beside, 0)]).is_empty());
+        assert_eq!(
+            hits(
+                std::slice::from_ref(&root),
+                &[(root.real.join("host.json"), 0)]
+            ),
+            vec![root.watched]
+        );
     }
 
     #[test]
@@ -1210,18 +1407,32 @@ mod tests {
             let _ = tx.lock().send(paths);
         }));
         let watched = folder.to_str().unwrap().to_owned();
-        watcher.watch(vec![watched.clone()]);
-        assert!(watcher.watching());
-        let mut got = None;
-        write_until_seen(
-            |touch| std::fs::write(folder.join("a.webloc"), touch.to_string()).unwrap(),
-            || {
-                got = rx.try_recv().ok();
-                got.is_some()
-            },
-            "an event for the watched folder",
-        );
-        assert_eq!(got, Some(vec![watched.clone()]));
+        #[cfg(target_os = "macos")]
+        let got = {
+            let release = watcher.hold_queue();
+            watcher.watch(vec![watched.clone()]);
+            std::fs::write(folder.join("a.webloc"), "x").unwrap();
+            std::thread::sleep(Duration::from_secs(1));
+            release.send(()).unwrap();
+            assert!(watcher.watching());
+            rx.recv_timeout(EVENT_CEILING).expect("no event")
+        };
+        #[cfg(not(target_os = "macos"))]
+        let got = {
+            watcher.watch(vec![watched.clone()]);
+            assert!(watcher.watching());
+            let mut got = None;
+            write_until_seen(
+                |touch| std::fs::write(folder.join("a.webloc"), touch.to_string()).unwrap(),
+                || {
+                    got = rx.try_recv().ok();
+                    got.is_some()
+                },
+                "an event for the watched folder",
+            );
+            got.unwrap()
+        };
+        assert_eq!(got, vec![watched.clone()]);
         watcher.watch(vec![watched]);
         assert!(watcher.watching());
         watcher.stop();
@@ -1285,42 +1496,36 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let missing = dir.join("config/plugins");
         let root = Root::new(missing.to_str().unwrap().to_owned());
-        assert_eq!(root.stream, resolved(dir.to_str().unwrap()));
-        assert_eq!(
-            root.real,
-            format!("{}/config/plugins", resolved(dir.to_str().unwrap()))
-        );
+        assert_eq!(root.stream, dir.canonicalize().unwrap());
+        assert_eq!(root.real, root.stream.join("config/plugins"));
         assert_eq!(stream_paths(&[root.clone(), root.clone()]).len(), 1);
-        let beside = (format!("{}/session.json", root.stream), 0);
+        let beside = (root.stream.join("session.json"), 0);
         assert!(hits(std::slice::from_ref(&root), &[beside]).is_empty());
-        let ancestors = [
-            (root.stream.clone(), 0),
-            (format!("{}/config", root.stream), 0),
-        ];
+        let ancestors = [(root.stream.clone(), 0), (root.stream.join("config"), 0)];
         assert!(hits(std::slice::from_ref(&root), &ancestors).is_empty());
         assert_eq!(
             hits(
                 std::slice::from_ref(&root),
                 &[(root.stream.clone(), MUST_SCAN_SUB_DIRS)]
             ),
-            vec![missing.to_str().unwrap().to_owned()]
+            vec![missing.clone()]
         );
         assert_eq!(
             hits(
                 std::slice::from_ref(&root),
                 &[(root.stream.clone(), ROOT_CHANGED)]
             ),
-            vec![missing.to_str().unwrap().to_owned()]
+            vec![missing.clone()]
         );
-        let inside = (format!("{}/agent-inbox/plugin.json", root.real), 0);
+        let inside = (root.real.join("agent-inbox/plugin.json"), 0);
         assert_eq!(
             hits(std::slice::from_ref(&root), &[inside]),
-            vec![missing.to_str().unwrap().to_owned()]
+            vec![missing.clone()]
         );
         std::fs::create_dir_all(&missing).unwrap();
         assert_eq!(
             hits(std::slice::from_ref(&root), &[(root.stream.clone(), 0)]),
-            vec![missing.to_str().unwrap().to_owned()]
+            vec![missing]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

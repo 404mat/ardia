@@ -39,8 +39,10 @@ pub const HELD_BAND: f32 = 0.1;
 pub const SPLIT_REST_SLOP: f32 = 4.0;
 pub const PANE_ZONE_SLOP: f32 = 6.0;
 pub const SPLIT_GAP: f32 = 14.0;
-pub const EDGE_BAND: f32 = 16.0;
-pub const EDGE_HOLD_MS: u64 = 550;
+pub const EDGE_BAND: f32 = 24.0;
+pub const EDGE_REACH: f32 = 32.0;
+pub const EDGE_SLOP: f32 = 10.0;
+pub const EDGE_HOLD_MS: u64 = 320;
 pub const EDGE_GLOW_WIDTH: f32 = 36.0;
 pub const GHOST_OPACITY: f32 = 0.96;
 pub const GHOST_STEP_DEEPER: f64 = 0.07;
@@ -70,21 +72,10 @@ pub struct FoldedHead {
     pub first: TabId,
     pub last: TabId,
     pub parent: Option<GroupId>,
+    pub collapsed: bool,
 }
 
 pub type FoldedHeads = Rc<HashMap<TabId, FoldedHead>>;
-
-fn shown_fold(state: &ardia_state::BrowserState, tab: &str) -> Option<(GroupId, Option<GroupId>)> {
-    let inner = ardia_state::groups::innermost_group_of(&state.groups, tab)?;
-    let mut chain = ardia_state::groups::ancestors(&state.groups, inner.as_str());
-    chain.reverse();
-    chain.push(inner);
-    let at = chain
-        .iter()
-        .position(|g| state.groups.get(g.as_str()).is_some_and(|g| g.collapsed))?;
-    let parent = at.checked_sub(1).map(|p| chain[p].clone());
-    Some((chain.swap_remove(at), parent))
-}
 
 pub fn drags_split(s: &DragState) -> bool {
     s.dragging
@@ -554,7 +545,7 @@ pub fn header_shown_shift(window: &str, group: &GroupId) -> f32 {
         let pinned = s.list_top.is_some_and(|list_top| top < list_top);
         let above = |key: &RoomKey| match key {
             RoomKey::Above(t) => anchor(t).is_some_and(|at| at <= top),
-            RoomKey::Below(t) => anchor(t).is_some_and(|at| at < top),
+            RoomKey::Below(t) => drag_motion::group_tail(&s.frames, t).is_some_and(|f| f.top < top),
             RoomKey::PinnedEnd => !pinned,
             RoomKey::Source => s
                 .source
@@ -698,6 +689,7 @@ pub fn begin(
                 drops.pins.clone(),
                 drops.groups.clone(),
                 drops.splits.clone(),
+                drops.folded.clone(),
             )),
             scroll: Some(crate::sidebar::scroll_edge::handle(&format!(
                 "{window}:{}",
@@ -808,6 +800,8 @@ pub fn follow_page(
     s.page = Some(profile.clone());
     s.tiles = None;
     s.over_tiles = false;
+    s.edge = None;
+    s.edge_since = None;
     s.lanes = Some(lanes);
     s.order = order;
     s.scroll = Some(scroll);
@@ -829,6 +823,7 @@ type LaneTables = (
     Rc<HashMap<TabId, Option<TabPin>>>,
     Rc<HashMap<TabId, GroupId>>,
     SplitRows,
+    FoldedHeads,
 );
 
 pub fn row_snapshot(
@@ -836,7 +831,7 @@ pub fn row_snapshot(
     tab: &TabId,
     lanes: &LaneTables,
 ) -> (Vec<RowFrame>, Option<RowFrame>) {
-    let (pins, groups, splits) = lanes;
+    let (pins, groups, splits, folded_heads) = lanes;
     let panes: HashSet<&TabId> = splits
         .iter()
         .filter(|(key, _)| split_row_id(key).is_some())
@@ -854,15 +849,20 @@ pub fn row_snapshot(
             if pin.as_ref().is_some_and(TabPin::is_tile) {
                 return None;
             }
-            let folded = folded_group_id(&id).is_some();
+            let group_key = folded_group_id(&id);
+            let open_group = folded_heads.get(&id).is_some_and(|head| !head.collapsed);
             Some(RowFrame {
                 lane: Lane {
                     pinned: matches!(pin, Some(TabPin::Row)),
-                    group: groups.get(&lead).cloned(),
+                    group: folded_heads
+                        .get(&id)
+                        .and_then(|head| head.parent.clone())
+                        .or_else(|| groups.get(&lead).cloned()),
                 },
                 pinned_section: matches!(pin, Some(TabPin::Row)),
-                splits: !folded,
+                splits: group_key.is_none(),
                 panes,
+                open_group,
                 tab: id,
                 top,
                 left,
@@ -1275,6 +1275,7 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
             }
         }
         s.over_tiles = over_tiles;
+        let edge_dropped = disarm_edge_over_tiles(s);
         let pin_gap_to = if over_tiles && s.pin_zone {
             pin_slot_pitch()
         } else {
@@ -1307,7 +1308,7 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
             s.gap.clone(),
             s.preview.as_ref().map(|p| (p.tab.clone(), p.half)),
         );
-        moved || pin_gap_moved || panes_moved || before != after
+        moved || pin_gap_moved || panes_moved || edge_dropped || before != after
     });
     note_drop_aim(window);
     if let Some(after) = hold {
@@ -1405,13 +1406,41 @@ pub fn over_pins(y: f32, list_top: f32, was_over: bool) -> bool {
         }
 }
 
-pub fn edge_at(sidebar_x: f32, sidebar_w: f32, x: f32) -> Option<Edge> {
-    if sidebar_w < EDGE_BAND * 3.0 {
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct EdgeZone {
+    pub left: f32,
+    pub width: f32,
+    pub window_width: f32,
+    pub scale: f32,
+}
+
+pub fn edge_at(zone: EdgeZone, x: f32, armed: Option<Edge>) -> Option<Edge> {
+    let band = EDGE_BAND * zone.scale;
+    if zone.width < band * 3.0 {
         return None;
     }
-    if x >= sidebar_x && x < sidebar_x + EDGE_BAND {
+    let right = zone.left + zone.width;
+    let grow = |edge: Edge| {
+        if armed == Some(edge) {
+            EDGE_SLOP * zone.scale
+        } else {
+            0.0
+        }
+    };
+    let reach = EDGE_REACH * zone.scale;
+    let left_rim = if zone.left <= reach { 0.0 } else { zone.left };
+    let right_rim = if right >= zone.window_width - reach {
+        zone.window_width
+    } else {
+        right
+    };
+    let left_inner = zone.left + band + grow(Edge::Left);
+    let left_outer = left_rim - reach - grow(Edge::Left);
+    let right_inner = right - band - grow(Edge::Right);
+    let right_outer = right_rim + reach + grow(Edge::Right);
+    if x >= left_outer && x < left_inner {
         Some(Edge::Left)
-    } else if x <= sidebar_x + sidebar_w && x > sidebar_x + sidebar_w - EDGE_BAND {
+    } else if x > right_inner && x <= right_outer {
         Some(Edge::Right)
     } else {
         None
@@ -1436,7 +1465,7 @@ fn set_spot(window: &str, spot: Option<DropSpot>, over_tiles: bool, win: &mut Wi
         let changed = s.spot != spot || s.over_tiles != over_tiles;
         s.spot = spot;
         s.over_tiles = over_tiles;
-        changed
+        disarm_edge_over_tiles(s) || changed
     });
     note_drop_aim(window);
     if changed {
@@ -1444,7 +1473,20 @@ fn set_spot(window: &str, spot: Option<DropSpot>, over_tiles: bool, win: &mut Wi
     }
 }
 
-fn aim_edge(
+fn edge_may_hop(s: &DragState) -> bool {
+    s.dragging.is_some() && s.lifted && !s.over_tiles && s.over_profile.is_none() && !drags_split(s)
+}
+
+fn disarm_edge_over_tiles(s: &mut DragState) -> bool {
+    if !s.over_tiles || s.edge.is_none() {
+        return false;
+    }
+    s.edge = None;
+    s.edge_since = None;
+    true
+}
+
+pub(crate) fn aim_edge(
     c_window: &str,
     emit: &Emit,
     sidebar: Option<(f32, f32)>,
@@ -1456,9 +1498,15 @@ fn aim_edge(
         return;
     };
     let scale = crate::scale::current();
-    let edge = edge_at(x * scale, w * scale, f32::from(pointer.x));
+    let zone = EdgeZone {
+        left: x * scale,
+        width: w * scale,
+        window_width: f32::from(win.viewport_size().width),
+        scale,
+    };
+    let pointer_x = f32::from(pointer.x);
     let start = with_drag(c_window, |s| {
-        let edge = edge.filter(|_| s.over_profile.is_none() && !drags_split(s));
+        let edge = edge_at(zone, pointer_x, s.edge).filter(|_| edge_may_hop(s));
         if edge.is_none() {
             s.edge_spent = false;
         }
@@ -1467,6 +1515,9 @@ fn aim_edge(
             return None;
         }
         s.edge = edge;
+        if edge.is_some() {
+            s.rest = None;
+        }
         s.edge_since = edge.map(|_| crate::sidebar::motion_clock::now());
         Some(edge)
     });
@@ -1486,6 +1537,7 @@ fn aim_edge(
         let _ = cx.update(|window, cx| {
             let fire = with_drag(&key, |s| {
                 let held = s.edge == Some(edge)
+                    && edge_may_hop(s)
                     && s.edge_since.is_some_and(|t| {
                         crate::sidebar::motion_clock::since(t)
                             >= Duration::from_millis(EDGE_HOLD_MS)
@@ -1546,9 +1598,9 @@ impl RowTarget {
 
     pub fn moved(&self, event: &DragMoveEvent<TabDrag>, win: &mut Window, cx: &mut App) {
         let pointer = event.event.position;
-        aim_edge(&self.window, &self.emit, self.sidebar, pointer, win, cx);
         note_sidebar(&self.window, self.sidebar);
         point_moved(&self.window, pointer, win, cx);
+        aim_edge(&self.window, &self.emit, self.sidebar, pointer, win, cx);
     }
 }
 
@@ -1590,7 +1642,8 @@ pub fn incoming_before(rows: &[(TabId, f32)], y: f32, row_height: f32) -> Incomi
 }
 
 pub fn incoming(c: &Chrome) -> Option<Incoming> {
-    let (_, y) = crate::sidebar::strip_drag::incoming(&c.window.id)?;
+    let state = c.host.store().snapshot();
+    let (_, y) = crate::sidebar::strip_drag::incoming(&c.window.id, &state.focus_order)?;
     let drops = DropContext::new(c);
     let window = c.window.id.as_str();
     let rows: Vec<(TabId, f32)> = drops
@@ -1613,9 +1666,11 @@ pub fn incoming(c: &Chrome) -> Option<Incoming> {
 
 pub fn note_window_bounds(c: &Chrome) -> AnyElement {
     let window = c.window.id.clone();
+    let order = c.state.focus_order.clone();
     gpui::canvas(
         move |_, w, _| {
             let b = w.bounds();
+            crate::sidebar::strip_drag::note_window_order(order.clone());
             crate::sidebar::strip_drag::note_bounds(
                 &window,
                 crate::sidebar::strip_drag::ScreenRect {
@@ -1653,9 +1708,15 @@ pub fn note_cross_move(
     }
 }
 
-pub fn land_cross(window: &ardia_state::WindowId, emit: &Emit, win: &mut Window, cx: &mut App) {
+pub fn land_cross(
+    window: &ardia_state::WindowId,
+    store: &ardia_state::BrowserStore,
+    emit: &Emit,
+    win: &mut Window,
+    cx: &mut App,
+) {
     let moving = with_drag(window.as_str(), |s| s.moving.clone());
-    let msg = match crate::sidebar::strip_drag::release(window) {
+    let msg = match crate::sidebar::strip_drag::release(window, &store.snapshot().focus_order) {
         Some(crate::sidebar::strip_drag::Release::Across(landing)) => {
             let tabs = carried(&moving, &landing.tab);
             let last = tabs.last().cloned().unwrap_or_else(|| landing.tab.clone());
@@ -2011,7 +2072,7 @@ impl DropContext {
                 follow_page(
                     s,
                     &profile,
-                    (pins.clone(), groups.clone(), splits.clone()),
+                    (pins.clone(), groups.clone(), splits.clone(), folded.clone()),
                     order.clone(),
                     crate::sidebar::scroll_edge::handle(&format!("{window}:{profile}")),
                 )
@@ -2091,21 +2152,32 @@ impl DropContext {
             if let Some(tab) = state.tab(id.as_str()) {
                 pins.insert(id.clone(), tab.pin.clone());
             }
-            if let Some((group, parent)) = shown_fold(state, id.as_str()) {
-                let key = drag_motion::group_row_key(&group);
-                match folded.get_mut(&key) {
-                    Some(FoldedHead { last, .. }) => *last = id.clone(),
-                    None => {
-                        let pin = state.tab(id.as_str()).and_then(|t| t.pin.clone());
-                        pins.insert(key.clone(), pin);
-                        folded.insert(
-                            key,
-                            FoldedHead {
-                                first: id.clone(),
-                                last: id.clone(),
-                                parent,
-                            },
-                        );
+            if let Some(inner) = ardia_state::groups::innermost_group_of(&state.groups, id.as_str())
+            {
+                let mut chain = ardia_state::groups::ancestors(&state.groups, inner.as_str());
+                chain.reverse();
+                chain.push(inner);
+                for (at, group) in chain.iter().enumerate() {
+                    let key = drag_motion::group_row_key(group);
+                    match folded.get_mut(&key) {
+                        Some(FoldedHead { last, .. }) => *last = id.clone(),
+                        None => {
+                            let parent = at.checked_sub(1).map(|p| chain[p].clone());
+                            let info = state.groups.get(group);
+                            let pinned = info.is_some_and(|g| g.pinned);
+                            let collapsed = info.is_some_and(|g| g.collapsed);
+                            let pin = (pinned && parent.is_none()).then_some(TabPin::Row);
+                            pins.insert(key.clone(), pin);
+                            folded.insert(
+                                key,
+                                FoldedHead {
+                                    first: id.clone(),
+                                    last: id.clone(),
+                                    parent,
+                                    collapsed,
+                                },
+                            );
+                        }
                     }
                 }
             }
@@ -2293,11 +2365,18 @@ impl DropContext {
             return None;
         }
         let before = match self.row_spot(state.spot.clone()?) {
-            DropSpot::BeforeRow(target) if panes.contains(&target) => {
-                next_outside(&self.order, &target, &panes)
+            DropSpot::BeforeRow(target) => match self.folded.get(&target) {
+                Some(head) if panes.contains(&head.first) => {
+                    next_outside(&self.order, &head.first, &panes)
+                }
+                Some(head) => Some(head.first.clone()),
+                None if panes.contains(&target) => next_outside(&self.order, &target, &panes),
+                None => Some(target),
+            },
+            DropSpot::AfterRow(target) => {
+                let last = self.folded.get(&target).map_or(&target, |head| &head.last);
+                next_outside(&self.order, last, &panes)
             }
-            DropSpot::BeforeRow(target) => Some(target),
-            DropSpot::AfterRow(target) => next_outside(&self.order, &target, &panes),
             DropSpot::RowsEnd | DropSpot::PinnedEnd => None,
             DropSpot::Tile(_)
             | DropSpot::Folder(..)
@@ -2375,10 +2454,31 @@ impl DropContext {
 
     fn placed_at(&self, tab: &TabId, state: &DragState, spot: DropSpot) -> Vec<Msg> {
         if let Some(group) = state.group.clone() {
+            if let Some(home) = state.home.as_ref().filter(|home| *home != &self.profile) {
+                let place = group_drop_place(
+                    &self.order,
+                    &self.pins,
+                    &self.groups,
+                    &self.folded,
+                    &group,
+                    &spot,
+                    &state.group_members,
+                );
+                return cross_profile_group_drop(group, home, &self.profile, place);
+            }
             return self.group_messages(group, &spot, &state.group_members);
         }
         if let Some((_, members)) = state.folder.clone() {
-            return folder_drop_messages(&self.tiles, &self.order, &self.pins, &spot, &members);
+            return folder_drop_messages(
+                &self.tiles,
+                &self.order,
+                &self.pins,
+                &self.groups,
+                &self.folded,
+                &self.window,
+                &spot,
+                &members,
+            );
         }
         let moving: Vec<TabId> = match spot {
             DropSpot::Split(..) => vec![tab.clone()],
@@ -2559,7 +2659,15 @@ impl DropContext {
         spot: &DropSpot,
         members: &HashSet<TabId>,
     ) -> Vec<Msg> {
-        group_drop_messages(&self.order, &self.pins, &self.groups, group, spot, members)
+        group_drop_messages(
+            &self.order,
+            &self.pins,
+            &self.groups,
+            &self.folded,
+            group,
+            spot,
+            members,
+        )
     }
 }
 
@@ -2658,10 +2766,24 @@ fn note_drop_counts(state: &DragState, messages: &[Msg]) {
     let made = |made: fn(&Msg) -> bool| messages.iter().any(made);
     match &state.spot {
         Some(DropSpot::Group(_)) => ardia_telemetry::counts::count("tab_hold_groups_made"),
-        Some(DropSpot::BeforeRow(key) | DropSpot::AfterRow(key))
-            if folded_group_id(key).is_some() && !messages.is_empty() =>
+        Some(spot @ (DropSpot::BeforeRow(key) | DropSpot::AfterRow(key)))
+            if !messages.is_empty() =>
         {
-            ardia_telemetry::counts::count("tab_drops_beside_folded_group")
+            let tab_before = matches!(spot, DropSpot::BeforeRow(_))
+                && state.group.is_none()
+                && state.folder.is_none();
+            match state
+                .lanes
+                .as_ref()
+                .and_then(|lanes| lanes.3.get(key))
+                .map(|head| head.collapsed)
+            {
+                Some(true) => ardia_telemetry::counts::count("tab_drops_beside_folded_group"),
+                Some(false) if tab_before => {
+                    ardia_telemetry::counts::count("tab_drops_before_open_group")
+                }
+                _ => {}
+            }
         }
         Some(DropSpot::Split(..))
             if made(|m| matches!(m, Msg::Store(Action::DropIntoSplit { .. }))) =>
@@ -2679,10 +2801,14 @@ fn pinned_row_messages(moving: &[TabId], before: Option<TabId>) -> Vec<Msg> {
     })]
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn folder_drop_messages(
     tiles: &[TabId],
     order: &[TabId],
     pins: &HashMap<TabId, Option<TabPin>>,
+    groups: &HashMap<TabId, GroupId>,
+    folded: &HashMap<TabId, FoldedHead>,
+    window: &str,
     spot: &DropSpot,
     members: &[TabId],
 ) -> Vec<Msg> {
@@ -2692,27 +2818,54 @@ pub fn folder_drop_messages(
         DropSpot::BeforeRow(target) | DropSpot::AfterRow(target)
             if matches!(pins.get(target), Some(Some(TabPin::Row)))
     );
-    let (before, pin) = match spot {
+    let folded_target = matches!(
+        spot,
+        DropSpot::BeforeRow(target) | DropSpot::AfterRow(target) if folded.contains_key(target)
+    );
+    let (before, group, pin) = match spot {
         DropSpot::Tile(index) => (
             tiles.iter().filter(outside).nth(*index).cloned(),
+            None,
             Some(true),
         ),
-        DropSpot::BeforeRow(target) => (Some(target.clone()), Some(false)),
-        DropSpot::AfterRow(target) => (
-            order
-                .iter()
-                .skip_while(|id| *id != target)
-                .skip(1)
-                .find(outside)
-                .cloned(),
-            Some(false),
-        ),
-        DropSpot::RowsEnd => (None, Some(false)),
+        DropSpot::BeforeRow(target) => match folded.get(target) {
+            Some(head) => (Some(head.first.clone()), head.parent.clone(), Some(false)),
+            None => (
+                Some(target.clone()),
+                groups.get(target).cloned(),
+                Some(false),
+            ),
+        },
+        DropSpot::AfterRow(target) => {
+            let (last, group) = match folded.get(target) {
+                Some(head) => (&head.last, head.parent.clone()),
+                None => (target, groups.get(target).cloned()),
+            };
+            (
+                order
+                    .iter()
+                    .skip_while(|id| *id != last)
+                    .skip(1)
+                    .find(outside)
+                    .cloned(),
+                group,
+                Some(false),
+            )
+        }
+        DropSpot::RowsEnd => (None, None, Some(false)),
         DropSpot::PinnedEnd => return pinned_row_messages(members, None),
         DropSpot::Folder(..) | DropSpot::Split(..) | DropSpot::Group(_) | DropSpot::Pane(..) => {
             return Vec::new();
         }
     };
+    let leaves_groups = pin != Some(true)
+        && group.is_none()
+        && before.as_ref().is_some_and(|b| groups.contains_key(b));
+    if onto_row && (folded_target || leaves_groups) {
+        return pinned_row_messages(members, before);
+    }
+    let placed_before = before.clone();
+    let before = if leaves_groups { None } else { before };
     let mut out = Vec::new();
     if onto_row {
         out.push(Msg::Store(Action::PinTabs {
@@ -2723,52 +2876,124 @@ pub fn folder_drop_messages(
     out.extend(members.iter().map(|tab| Msg::DropTab {
         tab: tab.clone(),
         before: before.clone(),
-        group: None,
+        group: group.clone(),
         pin: if onto_row { None } else { pin },
     }));
+    if leaves_groups {
+        out.push(Msg::Store(Action::MoveTabs {
+            tabs: members.to_vec(),
+            window: ardia_state::WindowId::from(window),
+            before: placed_before,
+        }));
+    }
     out
+}
+
+pub fn cross_profile_group_drop(
+    group: GroupId,
+    home: &ardia_state::ProfileId,
+    target: &ardia_state::ProfileId,
+    place: Option<ardia_state::actions::GroupPlace>,
+) -> Vec<Msg> {
+    let Some(place) = place else {
+        return Vec::new();
+    };
+    if home == target || home.is_incognito() || target.is_incognito() {
+        return Vec::new();
+    }
+    vec![Msg::Store(Action::MoveGroupToProfile {
+        group,
+        profile: target.clone(),
+        background: false,
+        place: Some(place),
+    })]
 }
 
 pub fn group_drop_messages(
     order: &[TabId],
     pins: &HashMap<TabId, Option<TabPin>>,
     groups: &HashMap<TabId, GroupId>,
+    folded: &HashMap<TabId, FoldedHead>,
     group: ardia_state::GroupId,
     spot: &DropSpot,
     members: &HashSet<TabId>,
 ) -> Vec<Msg> {
-    let (before, anchor) = match spot {
-        DropSpot::BeforeRow(target) => (Some(target.clone()), Some(target.clone())),
-        DropSpot::AfterRow(target) => {
-            let after = order
-                .iter()
-                .skip_while(|id| *id != target)
-                .skip(1)
-                .find(|id| !members.contains(*id))
-                .cloned();
-            (after, Some(target.clone()))
-        }
-        DropSpot::RowsEnd | DropSpot::PinnedEnd => (None, None),
+    group_drop_place(order, pins, groups, folded, &group, spot, members)
+        .map(|place| {
+            Msg::Store(Action::MoveGroup {
+                group,
+                before: place.before,
+                pinned: place.pinned,
+                parent: place.parent,
+            })
+        })
+        .into_iter()
+        .collect()
+}
+
+pub fn group_drop_place(
+    order: &[TabId],
+    pins: &HashMap<TabId, Option<TabPin>>,
+    groups: &HashMap<TabId, GroupId>,
+    folded: &HashMap<TabId, FoldedHead>,
+    group: &GroupId,
+    spot: &DropSpot,
+    members: &HashSet<TabId>,
+) -> Option<ardia_state::actions::GroupPlace> {
+    let after = |target: &TabId| {
+        order
+            .iter()
+            .skip_while(|id| *id != target)
+            .skip(1)
+            .find(|id| !members.contains(*id))
+            .cloned()
+    };
+    let (before, anchor, parent) = match spot {
+        DropSpot::BeforeRow(target) => match folded.get(target) {
+            Some(head) => (
+                if members.contains(&head.first) {
+                    after(&head.first)
+                } else {
+                    Some(head.first.clone())
+                },
+                Some(target.clone()),
+                head.parent.clone(),
+            ),
+            None => (
+                if members.contains(target) {
+                    after(target)
+                } else {
+                    Some(target.clone())
+                },
+                Some(target.clone()),
+                groups.get(target).cloned(),
+            ),
+        },
+        DropSpot::AfterRow(target) => match folded.get(target) {
+            Some(head) => (after(&head.last), Some(target.clone()), head.parent.clone()),
+            None => (
+                after(target),
+                Some(target.clone()),
+                groups.get(target).cloned(),
+            ),
+        },
+        DropSpot::RowsEnd | DropSpot::PinnedEnd => (None, None, None),
         DropSpot::Tile(_)
         | DropSpot::Folder(..)
         | DropSpot::Split(..)
         | DropSpot::Group(_)
-        | DropSpot::Pane(..) => return Vec::new(),
+        | DropSpot::Pane(..) => return None,
     };
     let pinned = *spot == DropSpot::PinnedEnd
         || anchor
             .as_ref()
             .is_some_and(|t| matches!(pins.get(t), Some(Some(TabPin::Row))));
-    let parent = anchor
-        .as_ref()
-        .and_then(|t| groups.get(t).cloned())
-        .filter(|g| *g != group);
-    vec![Msg::Store(Action::MoveGroup {
-        group,
+    let parent = parent.filter(|g| g != group);
+    Some(ardia_state::actions::GroupPlace {
         before,
         pinned,
         parent,
-    })]
+    })
 }
 
 pub fn settle_after(window: &str, tab: &TabId, state: &DragState, cancel: bool) {
@@ -2924,9 +3149,9 @@ impl GridTarget {
             return;
         }
         let pointer = event.event.position;
-        aim_edge(&self.window, &self.emit, self.sidebar, pointer, win, cx);
         note_sidebar(&self.window, self.sidebar);
         self.aim(event.bounds, pointer, event.drag(cx).tab.clone(), win, cx);
+        aim_edge(&self.window, &self.emit, self.sidebar, pointer, win, cx);
     }
 
     pub fn aim_resting(self) -> AnyElement {
@@ -3034,7 +3259,7 @@ impl GridTarget {
                     (
                         !same,
                         hold.is_some_and(|h| h.ready),
-                        hold.map_or_else(Instant::now, |h| h.since),
+                        hold.map_or_else(crate::sidebar::motion_clock::now, |h| h.since),
                     )
                 });
                 if fresh && !ready {
@@ -3937,7 +4162,7 @@ pub fn edge_fade(edge: Edge) -> Vec<(f32, f32)> {
 
 pub fn edge_glow(c: &Chrome) -> Option<AnyElement> {
     let edge = with_drag(c.window.id.as_str(), |s| s.edge)?;
-    let rect = c.layout.sidebar?;
+    let rect = c.layout.sidebar.or(c.layout.peek)?;
     let color = row_look::tokens_of(c).edge_glow;
     let fade = edge_fade(edge);
     let x = match edge {
@@ -4002,7 +4227,7 @@ pub fn pin_field_zone(c: &Chrome) -> Option<AnyElement> {
     }
     let tokens = row_look::tokens_of(c);
     let emit = c.emit.clone();
-    let sidebar = c.layout.sidebar.map(|r| (r.x, r.w));
+    let sidebar = c.layout.sidebar.or(c.layout.peek).map(|r| (r.x, r.w));
     let drops = DropContext::new(c);
     Some(
         div()
@@ -4056,7 +4281,6 @@ fn pin_zone_moved(
     win: &mut Window,
     cx: &mut App,
 ) {
-    aim_edge(window, emit, sidebar, pointer, win, cx);
     note_sidebar(window, sidebar);
     let width = f32::from(zone.size.width) / crate::scale::current();
     let placed = with_drag(window, |s| {
@@ -4067,6 +4291,7 @@ fn pin_zone_moved(
         placed
     });
     point_moved(window, pointer, win, cx);
+    aim_edge(window, emit, sidebar, pointer, win, cx);
     if placed && retarget(window, win, cx) {
         win.refresh();
     }
@@ -4119,7 +4344,7 @@ pub fn pin_slot_overlay(c: &Chrome) -> Option<AnyElement> {
     };
     let tokens = row_look::tokens_of(c);
     let emit = c.emit.clone();
-    let sidebar_rect = c.layout.sidebar.map(|r| (r.x, r.w));
+    let sidebar_rect = c.layout.sidebar.or(c.layout.peek).map(|r| (r.x, r.w));
     let drops = DropContext::new(c);
     Some(
         div()
@@ -4195,6 +4420,7 @@ mod tests {
             pinned_section: pinned,
             splits: true,
             panes: 1,
+            open_group: false,
         }
     }
 
@@ -4317,11 +4543,12 @@ mod tests {
                 pinned_section: false,
                 splits: false,
                 panes: 1,
+                open_group: false,
             }]),
             scroll: Some(old_scroll),
             ..DragState::default()
         };
-        let lanes: LaneTables = (Rc::default(), Rc::default(), Rc::default());
+        let lanes: LaneTables = (Rc::default(), Rc::default(), Rc::default(), Rc::default());
         let order = Rc::new(vec![TabId::from("w")]);
         assert!(!follow_page(
             &mut s,
@@ -4366,7 +4593,7 @@ mod tests {
             },
         )]
         .into();
-        let lanes: LaneTables = (Rc::new(pins), Rc::default(), Rc::new(splits));
+        let lanes: LaneTables = (Rc::new(pins), Rc::default(), Rc::new(splits), Rc::default());
         let rows = vec![
             (a, 40.0, 0.0, 100.0),
             (key.clone(), 40.0, 0.0, 100.0),
@@ -4580,8 +4807,9 @@ mod tests {
             .into_iter()
             .collect();
         let pins = HashMap::new();
+        let folded = HashMap::new();
         let messages = |group: GroupId, spot: DropSpot, members: &HashSet<TabId>| {
-            group_drop_messages(&order, &pins, &groups, group, &spot, members)
+            group_drop_messages(&order, &pins, &groups, &folded, group, &spot, members)
         };
         let members: HashSet<TabId> = [id("g1"), id("g2")].into_iter().collect();
         let group = ardia_state::GroupId::new("g");
@@ -4605,6 +4833,84 @@ mod tests {
     }
 
     #[test]
+    fn a_dropped_group_beside_a_folded_pinned_group_resolves_its_tabs_and_stays_pinned() {
+        let order = vec![id("a1"), id("a2"), id("b1"), id("b2"), id("u1")];
+        let key = drag_motion::group_row_key(&GroupId::new("top"));
+        let pins: HashMap<TabId, Option<TabPin>> = [(key.clone(), Some(TabPin::Row))].into();
+        let groups = HashMap::new();
+        let folded: HashMap<TabId, FoldedHead> = [(
+            key.clone(),
+            FoldedHead {
+                first: id("a1"),
+                last: id("a2"),
+                parent: None,
+                collapsed: true,
+            },
+        )]
+        .into();
+        let members: HashSet<TabId> = [id("b1"), id("b2")].into_iter().collect();
+        let group = GroupId::new("bottom");
+        let before = group_drop_messages(
+            &order,
+            &pins,
+            &groups,
+            &folded,
+            group.clone(),
+            &DropSpot::BeforeRow(key.clone()),
+            &members,
+        );
+        assert!(matches!(
+            &before[..],
+            [Msg::Store(Action::MoveGroup { before: Some(b), pinned: true, parent: None, .. })] if *b == id("a1")
+        ));
+        let after = group_drop_messages(
+            &order,
+            &pins,
+            &groups,
+            &folded,
+            group,
+            &DropSpot::AfterRow(key),
+            &members,
+        );
+        assert!(matches!(
+            &after[..],
+            [Msg::Store(Action::MoveGroup { before: Some(b), pinned: true, parent: None, .. })] if *b == id("u1")
+        ));
+    }
+
+    #[test]
+    fn a_first_nested_group_dropped_before_its_parent_head_anchors_before_the_parents_next_tab() {
+        let order = vec![id("a1"), id("a2"), id("rest"), id("outside")];
+        let parent_key = drag_motion::group_row_key(&GroupId::new("outer"));
+        let pins: HashMap<TabId, Option<TabPin>> = [(parent_key.clone(), Some(TabPin::Row))].into();
+        let groups = HashMap::new();
+        let folded: HashMap<TabId, FoldedHead> = [(
+            parent_key.clone(),
+            FoldedHead {
+                first: id("a1"),
+                last: id("rest"),
+                parent: None,
+                collapsed: false,
+            },
+        )]
+        .into();
+        let members: HashSet<TabId> = [id("a1"), id("a2")].into_iter().collect();
+        let before = group_drop_messages(
+            &order,
+            &pins,
+            &groups,
+            &folded,
+            GroupId::new("inner"),
+            &DropSpot::BeforeRow(parent_key),
+            &members,
+        );
+        assert!(matches!(
+            &before[..],
+            [Msg::Store(Action::MoveGroup { before: Some(b), pinned: true, parent: None, .. })] if *b == id("rest")
+        ));
+    }
+
+    #[test]
     fn a_folder_dropped_before_a_pinned_row_becomes_pinned_rows() {
         let tiles = vec![id("f1"), id("f2")];
         let order = vec![id("f1"), id("f2"), id("r"), id("l")];
@@ -4616,11 +4922,16 @@ mod tests {
         ]
         .into_iter()
         .collect();
+        let groups = HashMap::new();
+        let folded = HashMap::new();
         let members = vec![id("f1"), id("f2")];
         let onto_row = folder_drop_messages(
             &tiles,
             &order,
             &pins,
+            &groups,
+            &folded,
+            "w",
             &DropSpot::BeforeRow(id("r")),
             &members,
         );
@@ -4635,6 +4946,9 @@ mod tests {
             &tiles,
             &order,
             &pins,
+            &groups,
+            &folded,
+            "w",
             &DropSpot::BeforeRow(id("l")),
             &members,
         );
@@ -4644,14 +4958,112 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_dropped_beside_a_folded_unpinned_or_nested_group_keeps_its_target_lane() {
+        let tiles = vec![id("f1"), id("f2")];
+        let order = vec![id("f1"), id("f2"), id("g1"), id("g2"), id("n1"), id("n2")];
+        let members = vec![id("f1"), id("f2")];
+        let pins: HashMap<TabId, Option<TabPin>> = [
+            (id("f1"), Some(TabPin::TILE)),
+            (id("f2"), Some(TabPin::TILE)),
+            (id("g1"), None),
+            (id("g2"), None),
+            (id("n1"), None),
+            (id("n2"), None),
+        ]
+        .into_iter()
+        .collect();
+        let groups: HashMap<TabId, GroupId> = [
+            (id("g1"), GroupId::new("g")),
+            (id("g2"), GroupId::new("g")),
+            (id("n1"), GroupId::new("inner")),
+            (id("n2"), GroupId::new("inner")),
+        ]
+        .into_iter()
+        .collect();
+        let g_key = drag_motion::group_row_key(&GroupId::new("g"));
+        let n_key = drag_motion::group_row_key(&GroupId::new("inner"));
+        let folded: HashMap<TabId, FoldedHead> = [
+            (
+                g_key.clone(),
+                FoldedHead {
+                    first: id("g1"),
+                    last: id("g2"),
+                    parent: None,
+                    collapsed: true,
+                },
+            ),
+            (
+                n_key.clone(),
+                FoldedHead {
+                    first: id("n1"),
+                    last: id("n2"),
+                    parent: Some(GroupId::new("outer")),
+                    collapsed: true,
+                },
+            ),
+        ]
+        .into_iter()
+        .collect();
+        let outside = folder_drop_messages(
+            &tiles,
+            &order,
+            &pins,
+            &groups,
+            &folded,
+            "w",
+            &DropSpot::BeforeRow(g_key),
+            &members,
+        );
+        assert_eq!(outside.len(), 3);
+        assert!(outside[..2].iter().all(|m| matches!(
+            m,
+            Msg::DropTab {
+                before: None,
+                group: None,
+                pin: Some(false),
+                ..
+            }
+        )));
+        assert!(matches!(
+            &outside[2],
+            Msg::Store(Action::MoveTabs { tabs, before: Some(b), .. }) if *tabs == members && *b == id("g1")
+        ));
+        let nested = folder_drop_messages(
+            &tiles,
+            &order,
+            &pins,
+            &groups,
+            &folded,
+            "w",
+            &DropSpot::BeforeRow(n_key),
+            &members,
+        );
+        assert_eq!(nested.len(), 2);
+        assert!(nested.iter().all(|m| matches!(
+            m,
+            Msg::DropTab {
+                before: Some(b),
+                group: Some(p),
+                pin: Some(false),
+                ..
+            } if *b == id("n1") && p.as_str() == "outer"
+        )));
+    }
+
+    #[test]
     fn a_dragged_folder_moves_all_its_members_together() {
         let tiles = vec![id("a"), id("f1"), id("f2"), id("b")];
         let order = vec![id("a"), id("f1"), id("f2"), id("b"), id("r")];
         let members = vec![id("f1"), id("f2")];
+        let groups = HashMap::new();
+        let folded = HashMap::new();
         let first = folder_drop_messages(
             &tiles,
             &order,
             &HashMap::new(),
+            &groups,
+            &folded,
+            "w",
             &DropSpot::Tile(0),
             &members,
         );
@@ -4663,6 +5075,9 @@ mod tests {
             &tiles,
             &order,
             &HashMap::new(),
+            &groups,
+            &folded,
+            "w",
             &DropSpot::RowsEnd,
             &members,
         );
@@ -4711,11 +5126,139 @@ mod tests {
     }
 
     #[test]
-    fn edges_are_sixteen_point_bands_inside_the_sidebar() {
-        assert_eq!(edge_at(0., 200., 5.), Some(Edge::Left));
-        assert_eq!(edge_at(0., 200., 195.), Some(Edge::Right));
-        assert_eq!(edge_at(0., 200., 100.), None);
-        assert_eq!(edge_at(0., 40., 5.), None);
+    fn edges_are_wide_bands_inside_the_sidebar() {
+        let zone = edge_zone(0., 200., 1000., 1.);
+        assert_eq!(edge_at(zone, 5., None), Some(Edge::Left));
+        assert_eq!(edge_at(zone, 23., None), Some(Edge::Left));
+        assert_eq!(edge_at(zone, 25., None), None);
+        assert_eq!(edge_at(zone, 195., None), Some(Edge::Right));
+        assert_eq!(edge_at(zone, 177., None), Some(Edge::Right));
+        assert_eq!(edge_at(zone, 100., None), None);
+        assert_eq!(edge_at(edge_zone(0., 60., 1000., 1.), 5., None), None);
+    }
+
+    #[test]
+    fn overshooting_the_sidebar_keeps_the_edge() {
+        let floating = edge_zone(300., 200., 1000., 1.);
+        assert_eq!(edge_at(floating, 280., None), Some(Edge::Left));
+        assert_eq!(edge_at(floating, 260., None), None);
+        assert_eq!(edge_at(floating, 530., None), Some(Edge::Right));
+        assert_eq!(edge_at(floating, 540., None), None);
+        let docked_left = edge_zone(0., 240., 1000., 1.);
+        assert_eq!(edge_at(docked_left, -20., None), Some(Edge::Left));
+        assert_eq!(edge_at(docked_left, -32., None), Some(Edge::Left));
+        let peeking_left = edge_zone(8., 240., 1000., 1.);
+        assert_eq!(edge_at(peeking_left, -20., None), Some(Edge::Left));
+        let docked_right = edge_zone(760., 240., 1000., 1.);
+        assert_eq!(edge_at(docked_right, 1020., None), Some(Edge::Right));
+        assert_eq!(edge_at(docked_right, 1032., None), Some(Edge::Right));
+        let peeking_right = edge_zone(752., 240., 1000., 1.);
+        assert_eq!(edge_at(peeking_right, 1020., None), Some(Edge::Right));
+    }
+
+    #[test]
+    fn a_docked_sidebar_ignores_a_pointer_far_outside_its_window() {
+        let docked_left = edge_zone(0., 240., 1000., 1.);
+        assert_eq!(edge_at(docked_left, -33., None), None);
+        assert_eq!(edge_at(docked_left, -400., None), None);
+        assert_eq!(edge_at(docked_left, -400., Some(Edge::Left)), None);
+        let peeking_left = edge_zone(8., 240., 1000., 1.);
+        assert_eq!(edge_at(peeking_left, -400., None), None);
+        let docked_right = edge_zone(760., 240., 1000., 1.);
+        assert_eq!(edge_at(docked_right, 1033., None), None);
+        assert_eq!(edge_at(docked_right, 1600., None), None);
+        assert_eq!(edge_at(docked_right, 1600., Some(Edge::Right)), None);
+        let peeking_right = edge_zone(752., 240., 1000., 1.);
+        assert_eq!(edge_at(peeking_right, 1600., None), None);
+        let scaled = edge_zone(0., 300., 1000., 1.5);
+        assert_eq!(edge_at(scaled, -47., None), Some(Edge::Left));
+        assert_eq!(edge_at(scaled, -49., None), None);
+    }
+
+    #[test]
+    fn dropping_a_group_in_another_profile_moves_the_group_to_the_aimed_slot_and_lane() {
+        let home = ardia_state::ProfileId::default_profile();
+        let work = ardia_state::ProfileId::new("work");
+        let incognito = ardia_state::ProfileId::incognito(&ardia_state::WindowId::new("w1"), &work);
+        let group = GroupId::new("g1");
+        let order = vec![id("pinned"), id("w1"), id("w2")];
+        let pins = HashMap::from([
+            (id("pinned"), Some(TabPin::Row)),
+            (id("w1"), None),
+            (id("w2"), None),
+        ]);
+        let members = HashSet::from([id("g-a"), id("g-b")]);
+        let drop_on = |target: &ardia_state::ProfileId, spot: DropSpot| {
+            let place = group_drop_place(
+                &order,
+                &pins,
+                &HashMap::new(),
+                &HashMap::new(),
+                &group,
+                &spot,
+                &members,
+            );
+            cross_profile_group_drop(group.clone(), &home, target, place)
+        };
+        let placed = |spot: DropSpot| match drop_on(&work, spot).as_slice() {
+            [
+                Msg::Store(Action::MoveGroupToProfile {
+                    group: g,
+                    profile: p,
+                    background: false,
+                    place: Some(place),
+                }),
+            ] if *g == group && *p == work => place.clone(),
+            other => panic!("{other:?}"),
+        };
+        let before_w1 = placed(DropSpot::BeforeRow(id("w1")));
+        let before_w2 = placed(DropSpot::BeforeRow(id("w2")));
+        assert_eq!(before_w1.before, Some(id("w1")));
+        assert_eq!(before_w2.before, Some(id("w2")));
+        assert!(!before_w1.pinned && !before_w2.pinned);
+        let pinned_end = placed(DropSpot::PinnedEnd);
+        assert!(pinned_end.pinned, "a drop on the pinned end pins the group");
+        assert_eq!(pinned_end.before, None);
+        assert!(placed(DropSpot::AfterRow(id("pinned"))).pinned);
+        let rows_end = placed(DropSpot::RowsEnd);
+        assert!(!rows_end.pinned, "a drop on the list end unpins the group");
+        assert!(drop_on(&incognito, DropSpot::RowsEnd).is_empty());
+        assert!(drop_on(&work, DropSpot::Tile(0)).is_empty());
+        assert!(drop_on(&home, DropSpot::RowsEnd).is_empty());
+    }
+
+    #[test]
+    fn an_armed_edge_survives_a_wobble_out_of_its_band() {
+        let zone = edge_zone(300., 200., 1000., 1.);
+        assert_eq!(edge_at(zone, 330., None), None);
+        assert_eq!(edge_at(zone, 330., Some(Edge::Left)), Some(Edge::Left));
+        assert_eq!(edge_at(zone, 335., Some(Edge::Left)), None);
+        assert_eq!(edge_at(zone, 262., Some(Edge::Left)), Some(Edge::Left));
+        assert_eq!(edge_at(zone, 470., Some(Edge::Right)), Some(Edge::Right));
+        assert_eq!(edge_at(zone, 330., Some(Edge::Right)), None);
+    }
+
+    #[test]
+    fn edge_bands_follow_the_ui_scale() {
+        let zone = edge_zone(0., 300., 1000., 1.5);
+        assert_eq!(edge_at(zone, 30., None), Some(Edge::Left));
+        assert_eq!(edge_at(zone, 37., None), None);
+        assert_eq!(edge_at(zone, 265., None), Some(Edge::Right));
+    }
+
+    #[test]
+    fn the_edge_hold_is_short() {
+        const { assert!(EDGE_HOLD_MS <= 350) };
+        const { assert!(EDGE_HOLD_MS > SPLIT_HOLD_MS) };
+    }
+
+    fn edge_zone(left: f32, width: f32, window_width: f32, scale: f32) -> EdgeZone {
+        EdgeZone {
+            left,
+            width,
+            window_width,
+            scale,
+        }
     }
 
     #[test]
