@@ -1504,6 +1504,19 @@ mod tests {
     }
 
     #[test]
+    fn a_long_dashed_border_counts_the_dashes_under_the_glass() {
+        let scrolled = |scene: &mut Scene| {
+            scene.insert_primitive(crate::Quad {
+                border_style: crate::BorderStyle::Dashed,
+                border_color: crate::red(),
+                border_widths: crate::Edges::all(ScaledPixels(1.)),
+                ..quad_at(-15000., 0., 20000., 100., Hsla::transparent_black())
+            })
+        };
+        assert!(!lifted_with(glass_in(1., 0., 1., 1.), scrolled));
+    }
+
+    #[test]
     fn a_glass_inserted_while_its_layer_is_still_queued_sees_the_paint_before_it() {
         let lifted = |paint: crate::Quad| {
             let mut scene = Scene::default();

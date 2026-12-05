@@ -771,21 +771,32 @@ fn dashed_at(position: f32, layout: Option<(f32, f32)>) -> bool {
     }
 }
 
+const MAX_DASHES: f32 = 4096.;
+
 fn push_dashes(
     from: f32,
     to: f32,
     origin: f32,
     layout: Option<(f32, f32)>,
+    visible: (f32, f32),
     mask: Bounds<ScaledPixels>,
     spans: &mut Vec<(f32, f32)>,
 ) {
+    let (from, to) = (from.max(visible.0), to.min(visible.1));
+    if !(from < to) {
+        return;
+    }
     let Some((period, dash)) = layout else {
         clip_span((from, to), mask, spans);
         return;
     };
     let first = ((from - origin) / period).floor();
-    let count = (((to - origin) / period).ceil() - first + 1.).clamp(0., MAX_SAMPLES) as usize;
-    for index in 0..count {
+    let count = ((to - origin) / period).ceil() - first + 1.;
+    if !(count.is_finite() && count <= MAX_DASHES) {
+        clip_span((from, to), mask, spans);
+        return;
+    }
+    for index in 0..count as usize {
         let start = origin + (first + index as f32) * period;
         clip_span((start.max(from), (start + dash).min(to)), mask, spans);
     }
@@ -816,6 +827,7 @@ fn push_border(
     dashes: Option<(Option<(f32, f32)>, Option<(f32, f32)>)>,
     border: (f32, f32),
     y: f32,
+    visible: (f32, f32),
     spans: &mut Vec<(f32, f32)>,
 ) {
     let mask = quad.content_mask.bounds;
@@ -837,7 +849,15 @@ fn push_border(
     }
     let (from, to) = (border.0.max(across_from), border.1.min(across_to));
     if from < to {
-        push_dashes(from, to, quad.bounds.origin.x.0, across, mask, spans);
+        push_dashes(
+            from,
+            to,
+            quad.bounds.origin.x.0,
+            across,
+            visible,
+            mask,
+            spans,
+        );
     }
 }
 
@@ -877,6 +897,11 @@ fn quad_shows_on(quad: &Quad, glass: &GlassShape) -> bool {
         }
     }
     let within = quad.bounds.intersect(&mask);
+    let held = glass.boxed();
+    let visible = (
+        mask.left().0.max(held.left().0),
+        mask.right().0.min(held.right().0),
+    );
     glass.overlaps(heights, within, cost, |y, spans| {
         if !(mask.top().0 <= y && y <= mask.bottom().0) {
             return;
@@ -890,10 +915,24 @@ fn quad_shows_on(quad: &Quad, glass: &GlassShape) -> bool {
         }
         match metal_opening_span(quad, y) {
             Some((open_from, open_to)) => {
-                push_border(quad, dashes, (outer.0, open_from.min(outer.1)), y, spans);
-                push_border(quad, dashes, (open_to.max(outer.0), outer.1), y, spans);
+                push_border(
+                    quad,
+                    dashes,
+                    (outer.0, open_from.min(outer.1)),
+                    y,
+                    visible,
+                    spans,
+                );
+                push_border(
+                    quad,
+                    dashes,
+                    (open_to.max(outer.0), outer.1),
+                    y,
+                    visible,
+                    spans,
+                );
             }
-            None => push_border(quad, dashes, outer, y, spans),
+            None => push_border(quad, dashes, outer, y, visible, spans),
         }
     })
 }
