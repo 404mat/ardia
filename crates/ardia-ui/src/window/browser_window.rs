@@ -460,9 +460,13 @@ impl BrowserWindowView {
         view.sync_shortcuts(cx);
         view.sync_app_appearance(cx);
         view.sync_key_appearance(window, cx);
+        view.backdrop.aim(
+            view.backdrop_spec(window, cx),
+            false,
+            crate::sidebar::motion_clock::now(),
+        );
         view.backdrop
-            .aim(view.backdrop_spec(window, cx), false, Instant::now());
-        view.backdrop.apply(window, Instant::now());
+            .apply(window, crate::sidebar::motion_clock::now());
         window.focus(&view.focus, cx);
         view
     }
@@ -556,8 +560,11 @@ impl BrowserWindowView {
 
     fn sync_theme_key_look(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sync_key_appearance(window, cx);
-        self.backdrop
-            .aim(self.backdrop_spec(window, cx), false, Instant::now());
+        self.backdrop.aim(
+            self.backdrop_spec(window, cx),
+            false,
+            crate::sidebar::motion_clock::now(),
+        );
         cx.notify();
     }
 
@@ -567,8 +574,11 @@ impl BrowserWindowView {
         self.look
             .refresh(&self.state, self.window_id.as_str(), window.appearance());
         self.sync_key_appearance(window, cx);
-        self.backdrop
-            .aim(self.backdrop_spec(window, cx), false, Instant::now());
+        self.backdrop.aim(
+            self.backdrop_spec(window, cx),
+            false,
+            crate::sidebar::motion_clock::now(),
+        );
         cx.notify();
     }
 
@@ -659,7 +669,7 @@ impl BrowserWindowView {
     }
 
     fn page_swipes(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let now = Instant::now();
+        let now = crate::sidebar::motion_clock::now();
         for swipe in self.host.take_page_swipes(&self.window_id) {
             let host = Arc::clone(&self.host);
             let items = crate::window::swipe_overlay::items_for(host.as_ref(), &swipe.tab);
@@ -2414,7 +2424,7 @@ impl BrowserWindowView {
         if browser.profile_id.is_incognito() || self.state.profile_order.len() < 2 {
             return;
         }
-        let now = Instant::now();
+        let now = crate::sidebar::motion_clock::now();
         let outcome = if precise {
             if phase == gpui::TouchPhase::Started {
                 self.pager.begin(&self.state, &browser.profile_id);
@@ -2524,7 +2534,7 @@ impl BrowserWindowView {
             &self.state,
             &self.window_id,
             &order,
-            Instant::now(),
+            crate::sidebar::motion_clock::now(),
         );
         if let Some(command) = command {
             self.run_command(command, window, cx);
@@ -4649,7 +4659,7 @@ impl BrowserWindowView {
             cx.background_executor().now(),
             window,
         );
-        let downloads_now = cx.background_executor().now();
+        let downloads_now = crate::sidebar::motion_clock::now();
         let downloads_open = matches!(popover, Some(Popover::Downloads));
         self.downloads_motion.update(
             downloads_open,
