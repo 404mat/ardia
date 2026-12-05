@@ -748,6 +748,8 @@ struct DesktopTab {
     pending_frame: Option<Rect>,
     slot_frame: Option<Rect>,
     slot_holes: Vec<PageHole>,
+    app_places: bool,
+    slot_shown: bool,
     opener: Option<EngineTabId>,
     disposition: String,
     host_documents: u64,
@@ -1723,6 +1725,9 @@ impl DesktopShared {
             let mut state = self.state.lock();
             if !state.is_current(tab, request, visible) {
                 return;
+            }
+            if !visible && let Some(entry) = state.tabs.get_mut(&tab) {
+                entry.slot_shown = false;
             }
             let Some(window) = state.tabs.get(&tab).and_then(|entry| entry.window) else {
                 return;
@@ -2820,6 +2825,8 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                 entry.window = Some(window);
                 entry.slot_frame = None;
                 entry.slot_holes.clear();
+                entry.app_places = false;
+                entry.slot_shown = false;
             }
             state.request_visibility(tab, false);
             if let Some(entry) = state.windows.get_mut(&window) {
@@ -2892,8 +2899,15 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
 
     fn native_view_handle(&self, tab: EngineTabId) -> EngineResult<NativeView> {
         self.shared.state.lock().tab(tab)?;
-        self.native_view_op(tab, 0)?
-            .ok_or_else(|| EngineError::failed("the tab has no page view yet"))
+        let view = self
+            .native_view_op(tab, 0)?
+            .ok_or_else(|| EngineError::failed("the tab has no page view yet"))?;
+        if self.transport.backend() == EngineBackend::Linux
+            && let Some(entry) = self.shared.state.lock().tabs.get_mut(&tab)
+        {
+            entry.app_places = true;
+        }
+        Ok(view)
     }
 
     fn devtools_view_handle(&self, tab: EngineTabId) -> EngineResult<Option<NativeView>> {
@@ -3031,6 +3045,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
                                 .map_or(0, |w| w.native)
                         };
                         let entry = state.tabs.get_mut(&tab).expect("checked above");
+                        entry.slot_shown = false;
                         if let Phase::Opening { close, .. } = entry.phase {
                             entry.phase = Phase::Opening { close, show: false };
                             return Ok(());
@@ -3166,12 +3181,25 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             ));
         }
         let (key, native) = {
-            let state = self.shared.state.lock();
+            let mut state = self.shared.state.lock();
             let entry = state.live_tab(tab)?;
             if entry.window != Some(window) {
                 return Err(EngineError::UnknownTab(tab));
             }
-            (entry.key.clone(), state.window(window)?.native)
+            let only_moved = frame.is_some()
+                && entry.app_places
+                && entry.slot_shown
+                && entry.slot_frame.is_some()
+                && entry.slot_holes == holes;
+            let key = entry.key.clone();
+            let native = state.window(window)?.native;
+            if only_moved {
+                if let Some(entry) = state.tabs.get_mut(&tab) {
+                    entry.slot_frame = frame;
+                }
+                return Ok(());
+            }
+            (key, native)
         };
         let answer = self.sync("tab.show", slot_args(&key, frame, holes), native)?;
         acknowledged("tab.show", &answer)?;
@@ -3182,6 +3210,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
             .filter(|entry| entry.window == Some(window))
         {
             entry.slot_frame = frame;
+            entry.slot_shown = frame.is_some();
             entry.slot_holes = if frame.is_some() {
                 holes.to_vec()
             } else {
@@ -3313,13 +3342,23 @@ mod tests {
         bad_replies: Mutex<Vec<String>>,
         replies_once: Mutex<Vec<(String, Value)>>,
         during: Mutex<Option<(String, Value)>>,
+        linux: Mutex<bool>,
+        v2: Mutex<bool>,
     }
 
     struct FakeTransport(Arc<FakeHost>);
 
     impl DesktopTransport for FakeTransport {
         fn backend(&self) -> EngineBackend {
-            EngineBackend::Windows
+            if *self.0.linux.lock() {
+                EngineBackend::Linux
+            } else {
+                EngineBackend::Windows
+            }
+        }
+
+        fn speaks_v2(&self) -> bool {
+            *self.0.v2.lock()
         }
 
         fn has_host_calls(&self) -> bool {
@@ -3694,6 +3733,69 @@ mod tests {
             shows().last(),
             Some(&json!({"key": key_of(&engine, left), "visible": false}))
         );
+    }
+
+    #[test]
+    fn a_linux_page_the_app_places_moves_without_a_tab_show_per_frame() {
+        for linux in [true, false] {
+            let (engine, host, window, profile) = desktop();
+            *host.linux.lock() = linux;
+            *host.v2.lock() = true;
+            host.replies
+                .lock()
+                .insert("tab.op:".into(), json!({ "handle": "4660" }));
+            let tab = open(&engine, window, profile, true);
+            let shows = || {
+                host.calls
+                    .lock()
+                    .iter()
+                    .filter(|(verb, _, _)| verb == "tab.show")
+                    .count()
+            };
+            engine
+                .set_tab_slot(window, tab, Some(Rect::new(0.0, 0.0, 400.0, 600.0)), &[])
+                .unwrap();
+            engine.native_view_handle(tab).unwrap();
+            let before = shows();
+            for step in 1..=30 {
+                let x = f64::from(step) * 4.0;
+                engine
+                    .set_tab_slot(window, tab, Some(Rect::new(x, 0.0, 400.0 - x, 600.0)), &[])
+                    .unwrap();
+            }
+            let moved = shows() - before;
+            if linux {
+                assert_eq!(
+                    moved, 0,
+                    "the app moves the page itself, so the engine isn't asked each frame"
+                );
+            } else {
+                assert_eq!(
+                    moved, 30,
+                    "Windows places pages from the slot, so every frame is sent"
+                );
+            }
+            BrowserEngine::note_shown(&engine, tab, false).unwrap();
+            let hidden = shows();
+            engine
+                .set_tab_slot(window, tab, Some(Rect::new(8.0, 0.0, 392.0, 600.0)), &[])
+                .unwrap();
+            assert_eq!(
+                shows(),
+                hidden + 1,
+                "after the page was hidden, the next slot shows it again"
+            );
+            engine.set_tab_slot(window, tab, None, &[]).unwrap();
+            let hidden = shows();
+            engine
+                .set_tab_slot(window, tab, Some(Rect::new(0.0, 0.0, 400.0, 600.0)), &[])
+                .unwrap();
+            assert_eq!(
+                shows(),
+                hidden + 1,
+                "showing it again after a hide always asks the engine"
+            );
+        }
     }
 
     #[test]
