@@ -28,6 +28,10 @@ on:
         description: Also build the pinned iPhone TestFlight version. Enable only when the owner asks for TestFlight. A real run uploads to Internal after the Mac release publishes.
         type: boolean
         default: false
+      engine_floor:
+        description: Optional Chromium version floor override (RELEASE_ENGINE_FLOOR) when shipping a nightly on an older patch of the same milestone than the latest stable.
+        type: string
+        default: ""
 
 concurrency:
   group: release
@@ -42,6 +46,7 @@ env:
   TURBO_TELEMETRY_DISABLED: 1
   VERSION: ${{ inputs.version }}
   DRY_RUN: ${{ inputs.dry_run }}
+  RELEASE_ENGINE_FLOOR: ${{ inputs.engine_floor }}
 
 jobs:
   preflight:
