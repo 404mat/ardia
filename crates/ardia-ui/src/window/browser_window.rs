@@ -150,7 +150,11 @@ pub struct BrowserWindowView {
     last_bar: Option<CommandBarState>,
     find_tab: Option<TabId>,
     replace_drafts: crate::content::find_bar::ReplaceDrafts,
-    synced: Option<(Arc<ardia_state::settings::Settings>, Arc<Vec<ProfileId>>)>,
+    synced: Option<(
+        Arc<ardia_state::settings::Settings>,
+        Arc<Vec<ProfileId>>,
+        u64,
+    )>,
     page_full_screen: crate::window::page_full_screen::PageFullScreen,
     full_screen_counts: crate::window::page_full_screen::EntryCounts,
     peek_focus: Option<(TabId, Option<TabId>)>,
@@ -960,10 +964,16 @@ impl BrowserWindowView {
         let current = (
             Arc::clone(&self.state.settings),
             Arc::clone(&self.state.profile_order),
+            keybindings::shift_layer_mark(cx),
         );
-        let same = self.synced.as_ref().is_some_and(|(settings, profiles)| {
-            Arc::ptr_eq(settings, &current.0) && Arc::ptr_eq(profiles, &current.1)
-        });
+        let same = self
+            .synced
+            .as_ref()
+            .is_some_and(|(settings, profiles, layer)| {
+                Arc::ptr_eq(settings, &current.0)
+                    && Arc::ptr_eq(profiles, &current.1)
+                    && *layer == current.2
+            });
         if !same {
             keybindings::sync(&self.state, cx);
             self.synced = Some(current);

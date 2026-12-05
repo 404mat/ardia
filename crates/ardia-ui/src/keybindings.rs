@@ -330,6 +330,12 @@ pub fn set_shift_layer(layer: ShiftLayer, cx: &mut App) -> bool {
     true
 }
 
+pub fn shift_layer_mark(cx: &App) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    shift_layer(cx).hash(&mut hasher);
+    hasher.finish()
+}
+
 pub fn shift_layer(cx: &App) -> ShiftLayer {
     cx.try_global::<ActiveShiftLayer>()
         .map_or_else(ShiftLayer::us, |active| active.0.clone())

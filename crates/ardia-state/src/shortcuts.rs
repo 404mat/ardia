@@ -1004,7 +1004,11 @@ mod tests {
         assert_eq!(map.bindings("zoomIn"), &[glyph("⌘=")]);
         assert_eq!(map.bindings("nextTab")[..2], [glyph("⇧⌘]"), glyph("⌘}")]);
         assert_eq!(map.command_for(&glyph("⇧⌘[")), Some("downloads"));
-        assert_eq!(map.command_for(&glyph("⌘{")), None);
+        assert_eq!(
+            map.command_for(&glyph("⌘{")),
+            Some("downloads"),
+            "⌘{{ is the same press as Downloads' ⇧⌘["
+        );
         let custom = [
             ShortcutSource {
                 id: "slash".into(),
