@@ -255,6 +255,7 @@ class PageViewModule : Module() {
         }
 
         Function("snapshotIsCurrent") { pageId: String -> PhonePages.snapshotIsCurrent(pageId) }
+        Function("snapshotUriIsCurrent") { pageId: String, uri: String -> PhonePages.snapshotIsCurrent(pageId, uri) }
 
         AsyncFunction("deleteSnapshots") { pageId: String ->
             PhonePages.engine(context)

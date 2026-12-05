@@ -67,7 +67,7 @@ import { deckOrder, findTab, isPrivateOnScreen, isPrivateTab, selectedTab, tabBe
 import { setHidesFromRecents } from "../../platform/links";
 import { copyText, pasteForGo } from "../../platform/system";
 import { canCompleteCurrentTabPaste, pasteTap } from "../search/pasteRow";
-import { anyPicturePainted, noteSnapshotPageTop, noteSnapshotShown, pictureKey, picturePainted } from "../../lib/shownSnapshots";
+import { anyPicturePainted, noteSnapshotPageTop, noteSnapshotShown, pictureKey, picturePainted, whenPicturePainted } from "../../lib/shownSnapshots";
 import { DECK_PULL } from "../../lib/deckPull";
 import { tabWords } from "../../lib/sharedWords";
 import { runOnJS, runOnUI } from "react-native-reanimated";
@@ -75,7 +75,7 @@ import { showToast } from "../toasts/store";
 import { PRIVATE_PAGES_UNAVAILABLE, refuseIncognito } from "../tabs/privatePages";
 import { hideArchiveCard } from "./archiveCard";
 import { tabSwitchCuts } from "./tabSwitch";
-import { cutDeckPullFromRest, deckPull, deckPullArmed, deckPullFades, deckPullGrowing, deckStandbyId, endDeckPull, fadeDeckPullFromRest, landDeckPullFromRest, noteDeckPullEntrance, pageBarPreviewShown, pageBarShown, pageBodyShown, peekDeckPullEntrance, previewPageBar, PULL_STAGE, restorePageAfterRefusedCut, showPulledPage, whenDeckStandby } from "./deckPull";
+import { cutDeckPullFromRest, deckPull, deckPullArmed, deckPullFades, deckPullGrowing, deckStandbyId, endDeckPull, fadeDeckPullFromRest, landDeckPullFromRest, noteDeckPullEntrance, pageBarPreviewShown, pageBarShown, pageBodyShown, peekDeckPullEntrance, previewPageBar, PULL_STAGE, releaseLiveDeckPreview, restorePageAfterRefusedCut, showPulledPage, whenDeckStandby } from "./deckPull";
 import { advancePhoneGeneration, currentPhoneGeneration, deckHitLive, settleDeckCommand, deckReadyFor, deckRevisionOf, deckTurn, noteDeckRevision, deckTurnReconciled, dropDeckHits, noteDeckTurnReconciled, queueDeckHit, type DeckHitCommand } from "./deckTurn";
 import { useScreenLayout } from "../app/screenLayout";
 import { dropEarlyStandby } from "../search/standbyReveal";
@@ -744,7 +744,7 @@ function enterDeck() {
   useBrowse.setState({ surface: "deck", deckEntrance: leaving, frozenOrder: null, opening: null, veiled: null, covered: null, leaving });
 }
 
-type DeckCapture = { id: string; pageTop: number | null; done: Promise<void> | null };
+type DeckCapture = { id: string; pageTop: number | null; done: Promise<string | null> | null };
 
 let deckCapture: DeckCapture | null = null;
 let landingFromRest: string | null = null;
@@ -821,7 +821,10 @@ const PULL_PERF = "deck pull";
 const PULLED_PAGE_TOP = 0;
 const PULL_LANDING_PERF = "deck pull landing";
 
-const pictureIsCurrent = (id: string) => Boolean(findTab(currentTabs(), id)?.snapshotFileName) && snapshotIsCurrent(id) === true;
+const pictureIsCurrent = (id: string) => {
+  const picture = findTab(currentTabs(), id)?.snapshotFileName;
+  return Boolean(picture && snapshotIsCurrent(id, picture) === true);
+};
 
 export function keepFrontPictureCurrent() {
   const id = currentTabs().selectedId;
@@ -842,10 +845,12 @@ function latchDeckCapture(id: string, covered: boolean, pageTop: number | null, 
 
 function takeDeckCapture(latched: DeckCapture) {
   if (latched.done) return latched.done;
-  latched.done = captureSnapshot(latched.id, latched.pageTop, true).then(() => {
+  const previous = findTab(currentTabs(), latched.id)?.snapshotFileName;
+  latched.done = captureSnapshot(latched.id, latched.pageTop, true).then((published) => {
     if (deckCapture === latched) deckCapture = null;
+    if (!published) return null;
     const fresh = findTab(currentTabs(), latched.id)?.snapshotFileName;
-    if (fresh) noteSnapshotShown(fresh);
+    return fresh && fresh !== previous ? fresh : null;
   });
   return latched.done;
 }
@@ -856,6 +861,7 @@ const cardPictureShown = (id: string) => {
 };
 
 export function deckMotionDone(id: string) {
+  if (Platform.OS === "android" && (useBrowse.getState().surface !== "deck" || useBrowse.getState().leaving !== id)) return;
   if (!cardPictureShown(id) && pullCounts(id)) countUsage("deck_pictures_late");
   const latched = deckCapture?.id === id ? deckCapture : null;
   if (!latched || latched.done) {
@@ -882,7 +888,7 @@ export function deckPullBegan(id: string, tracked = true, captureLater = false) 
     pullBusySince = Date.now();
     beginInteraction(PULL_PERF, INTERACTION_WINDOW_MS.deckPull);
   }
-  if (!PULL_COPIES_PAGE) deckCapture = null;
+  if (!PULL_COPIES_PAGE) latchDeckCapture(id, pageCovered(), null, true);
   else if (captureLater) requestAnimationFrame(() => latchDeckCapture(id, pageCovered(), PULLED_PAGE_TOP, false));
   else latchDeckCapture(id, pageCovered(), PULLED_PAGE_TOP, false);
 }
@@ -972,7 +978,7 @@ export function deckPullSettled(id: string, landed: boolean, worstFrameMs: numbe
     refreshHiddenDeck();
     return;
   }
-  if (deckCapture?.id === id) void takeDeckCapture(deckCapture);
+  if (Platform.OS !== "android" && deckCapture?.id === id) void takeDeckCapture(deckCapture);
   if (deckTurnReconciled(turn)) return;
   if (!cardPictureShown(id)) {
     if (pullCounts(id)) countUsage("deck_pictures_late");
@@ -992,13 +998,44 @@ function enterDeckOnTurn(id: string, turn: number): boolean {
     else if (deckPullGrowing() === null) endDeckPull();
     return false;
   }
+  const capture = Platform.OS === "android" && deckCapture?.id === id ? deckCapture : null;
   noteDeckTurnReconciled(turn);
   dismissSearch();
   noteDeckPullEntrance({ id, turn, phone: currentPhoneGeneration() });
   labTrace(`PAGELAB deck shown with ${currentTabs().open.length} tabs, ${currentTabs().privates.length} private`);
   markTiming("deck taps");
   useBrowse.setState({ surface: "deck", deckEntrance: null, frozenOrder: null, opening: null, veiled: null, covered: null, leaving: null });
+  if (Platform.OS === "android") {
+    if (turn !== 0) finishLiveDeckPreview(id, turn, capture);
+    else if (capture) void takeDeckCapture(capture);
+  }
   return true;
+}
+
+function finishLiveDeckPreview(id: string, turn: number, capture: DeckCapture | null) {
+  const release = () => runOnUI(releaseLiveDeckPreview)(turn, true);
+  if (capture === null) {
+    release();
+    return;
+  }
+  const done = () => {
+    clearTimeout(hold);
+    release();
+  };
+  const hold = setTimeout(release, CAPTURE_HOLDS_PAGE_MS);
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    if (deckTurn.live.value !== turn || useBrowse.getState().surface !== "deck") {
+      done();
+      return;
+    }
+    void takeDeckCapture(capture).then((picture) => {
+      if (!picture || findTab(currentTabs(), id)?.snapshotFileName !== picture) {
+        done();
+        return;
+      }
+      whenPicturePainted(pictureKey(`deck:${id}`, picture), CAPTURE_HOLDS_PAGE_MS, done);
+    });
+  }));
 }
 
 export function deckHitAccepted(hit: DeckHitCommand) {
@@ -1333,6 +1370,7 @@ export async function captureSnapshot(id: string, pageTop: number | null = null,
   if (step) publishedCaptureStarted.set(id, startedAt);
   if (step && step.show === snapshot.uri) noteWarmPicture(id, { uri: snapshot.uri, url: capturedUrl, window: capturedWindow, frame: snapshot.frame, settled: snapshot.viewSettled, view: snapshot.view, viewId: snapshot.viewId, generation: snapshot.generation });
   if (step && tab.snapshotFileName !== step.show) {
+    if (latched && step.show === snapshot.uri) noteSnapshotShown(snapshot.uri);
     updateTabById(id, { snapshotFileName: step.show });
     showHiddenDeckThePicture(id);
   }
