@@ -134,6 +134,7 @@ mod update_button;
 mod usage_counts;
 pub(crate) mod usage_sharing;
 mod visual_invariants;
+mod vlist_staleness;
 mod webkit_focus_restores;
 mod window_forget;
 mod window_frame_drag;

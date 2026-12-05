@@ -69,7 +69,17 @@ fn glass_in(browser: &Browser, cx: &mut TestAppContext, area: Bounds<Pixels>) ->
                 .iter()
                 .filter(|region| inside(region.bounds, scale, area))
                 .count(),
-            frost: scene.paths.len(),
+            frost: scene
+                .paths
+                .iter()
+                .filter(|path| {
+                    inside(
+                        *gpui::Primitive::from((*path).clone()).bounds(),
+                        scale,
+                        area,
+                    )
+                })
+                .count(),
         }
     })
     .expect("the window is open")

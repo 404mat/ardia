@@ -886,7 +886,7 @@ pub fn downloads(c: &Chrome, appear: f32, closes_on_outside_press: bool) -> AnyE
     let clearance = arrow_clearance(button_rect(c).is_some());
     let shift = if upward { SHIFT } else { -SHIFT } * (1.0 - appear);
     let shown = crate::pages::downloads::shown_downloads(c.state, &c.window.id);
-    let (items, keys) = (shown.items, shown.keys);
+    let (items, keys, revision) = (shown.items, shown.keys, shown.revision);
     let clearable = items.iter().any(|d| d.state != DownloadState::Downloading);
     let chrome_height =
         PAD_TOP + HEADER + 0.5 + panel::SEPARATOR_GAP * 2.0 + panel::ROW_HEIGHT + PAD_BOTTOM;
@@ -979,7 +979,9 @@ pub fn downloads(c: &Chrome, appear: f32, closes_on_outside_press: bool) -> AnyE
             let key = list_key(&c.window.id);
             let handle = virtual_list::scroll_handle(key.clone());
             let rows = virtual_list(key, &handle)
-                .items(keys.iter().map(|key| VirtualItem::new(key.clone(), ROW)))
+                .items_with(revision, keys.len(), |ix| {
+                    VirtualItem::new(keys[ix].clone(), ROW)
+                })
                 .render(|ix, _| row(c, &items[ix]));
             this.child(
                 div()

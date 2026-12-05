@@ -2322,6 +2322,14 @@ impl SettingsWindowView {
             .chain(&hit_listed.items)
             .nth(self.selected_result)
             .map(|item| item.key.clone());
+        let revision = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            key_listed.revision.hash(&mut hasher);
+            hit_listed.revision.hash(&mut hasher);
+            hasher.finish()
+        };
+        let count = key_listed.items.len() + hit_listed.items.len();
         div()
             .id("settings-results")
             .flex_1()
@@ -2336,7 +2344,13 @@ impl SettingsWindowView {
             .gap(px(2.))
             .child(
                 crate::primitives::virtual_list::virtual_list(RESULTS_LIST, &handle)
-                    .items(key_listed.items.iter().chain(&hit_listed.items).cloned())
+                    .items_with(revision, count, |index| {
+                        if index < key_listed.items.len() {
+                            key_listed.items[index].clone()
+                        } else {
+                            hit_listed.items[index - key_listed.items.len()].clone()
+                        }
+                    })
                     .gap(2.)
                     .keep(selected)
                     .render(|index, _| match key_hits.get(index) {

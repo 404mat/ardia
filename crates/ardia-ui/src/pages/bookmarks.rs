@@ -104,7 +104,7 @@ pub struct Listing {
     folder: Option<BookmarkId>,
     query: String,
     pub ids: Rc<Vec<BookmarkId>>,
-    items: Vec<VirtualItem>,
+    revision: u64,
     members: HashSet<BookmarkId>,
 }
 
@@ -131,7 +131,7 @@ pub struct TreeRows {
     tree: Option<Arc<BookmarkTree>>,
     expanded: HashSet<BookmarkId>,
     rows: Vec<model::FolderRow>,
-    items: Vec<VirtualItem>,
+    revision: u64,
 }
 
 fn same_tree(a: Option<&Arc<BookmarkTree>>, b: Option<&Arc<BookmarkTree>>) -> bool {
@@ -193,10 +193,7 @@ impl BookmarksUi {
             tree: tree.cloned(),
             folder: self.folder.clone(),
             query: query.to_owned(),
-            items: ids
-                .iter()
-                .map(|id| VirtualItem::new(item_key(id), model::ROW))
-                .collect(),
+            revision: virtual_list::next_revision(),
             members: ids.iter().cloned().collect(),
             ids: Rc::new(ids),
         });
@@ -217,10 +214,7 @@ impl BookmarksUi {
         let built = Rc::new(TreeRows {
             tree: tree.cloned(),
             expanded: self.expanded.clone(),
-            items: rows
-                .iter()
-                .map(|row| VirtualItem::new(item_key(&row.id), model::TREE_ROW))
-                .collect(),
+            revision: virtual_list::next_revision(),
             rows,
         });
         self.tree_rows = Some(Rc::clone(&built));
@@ -964,7 +958,9 @@ fn folder_tree(
         .py(px(space::XS))
         .child(
             virtual_list(key, &scroll)
-                .items(rows.items.iter().cloned())
+                .items_with(rows.revision, rows.rows.len(), |index| {
+                    VirtualItem::new(item_key(&rows.rows[index].id), model::TREE_ROW)
+                })
                 .render(|index, _| {
                     let row = &rows.rows[index];
                     let id = row.id.clone();
@@ -1378,7 +1374,9 @@ fn rows_view(ctx: &PageCtx, tree: &BookmarkTree, view: &ListView) -> AnyElement 
                 .p(px(space::S))
                 .child(
                     virtual_list(key, &scroll)
-                        .items(listing.items.iter().cloned())
+                        .items_with(listing.revision, listed.len(), |index| {
+                            VirtualItem::new(item_key(&listed[index]), model::ROW)
+                        })
                         .small_list_rows(0)
                         .render(|index, _| {
                             let row = row_data(

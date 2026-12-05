@@ -6,6 +6,7 @@ pub mod native;
 pub mod popup;
 
 use std::collections::HashMap;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -55,6 +56,14 @@ pub fn panel_key(parent: &BookmarkId, from: usize) -> String {
     }
 }
 
+pub struct MenuListCache {
+    pub tree: Arc<BookmarkTree>,
+    pub parent: BookmarkId,
+    pub from: usize,
+    pub ids: Rc<[BookmarkId]>,
+    pub revision: u64,
+}
+
 pub struct BarUi {
     pub panels: Vec<Panel>,
     pub sprung: bool,
@@ -77,6 +86,7 @@ pub struct BarUi {
     pub sidebar_edge: SidebarEdge,
     pub appear: HashMap<String, Instant>,
     pub closing: Vec<(Panel, Instant)>,
+    pub menu_lists: HashMap<String, MenuListCache>,
 }
 
 pub fn appear_key(panel: &Panel) -> String {
@@ -141,6 +151,7 @@ impl BarUi {
             sidebar_edge: SidebarEdge::default(),
             appear: HashMap::new(),
             closing: Vec::new(),
+            menu_lists: HashMap::new(),
         }
     }
 
@@ -1926,7 +1937,7 @@ impl RenderOnce for LayerView {
         if active_changed {
             ctx.ui.update(cx, |ui, _| ui.close_all(false));
         }
-        let menus = self.tree.as_deref().map(|tree| {
+        let menus = self.tree.as_ref().map(|tree| {
             menus::render_panels(&ctx, tree, self.layer, self.window_handle, window, cx)
         });
         let dialog_view = dialog::render(&ctx, self.tree.as_deref(), self.dialog_place, window, cx);

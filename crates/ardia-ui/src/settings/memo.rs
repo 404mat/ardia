@@ -11,7 +11,7 @@ use crate::host::UiHost;
 use crate::look::Palette;
 use crate::primitives::list::{divider, group};
 use crate::primitives::tokens::{THICK_HAIRLINE, radius, space};
-use crate::primitives::virtual_list::{VirtualItem, virtual_list};
+use crate::primitives::virtual_list::{self, VirtualItem, virtual_list};
 use crate::scale::px;
 use crate::settings::data::SettingsQuery;
 
@@ -108,6 +108,7 @@ impl<T> PartialEq for SameArc<T> {
 pub(crate) struct Listed<T> {
     pub rows: Vec<T>,
     pub items: Vec<VirtualItem>,
+    pub revision: u64,
 }
 
 impl<T> Listed<T> {
@@ -120,7 +121,11 @@ impl<T> Listed<T> {
             .iter()
             .map(|row| VirtualItem::new(key(row), height(row)))
             .collect();
-        Listed { rows, items }
+        Listed {
+            rows,
+            items,
+            revision: virtual_list::next_revision(),
+        }
     }
 }
 
@@ -191,15 +196,17 @@ pub(crate) fn divided(p: &Palette, divide: bool, row: AnyElement) -> AnyElement 
         .into_any_element()
 }
 
-pub(crate) fn grouped_list(
+pub(crate) fn grouped_list<T>(
     p: &Palette,
     key: impl Into<SharedString>,
     scroll: &ScrollHandle,
-    items: Vec<VirtualItem>,
+    listed: &Listed<T>,
     mut row: impl FnMut(usize) -> AnyElement,
 ) -> AnyElement {
     let list = virtual_list(key, scroll)
-        .items(items)
+        .items_with(listed.revision, listed.items.len(), |ix| {
+            listed.items[ix].clone()
+        })
         .render(|index, _| divided(p, index > 0, row(index)));
     group(p, [list]).into_any_element()
 }

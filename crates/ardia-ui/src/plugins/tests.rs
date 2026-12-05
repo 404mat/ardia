@@ -784,3 +784,147 @@ fn the_settings_window_restyles_when_the_theme_changes(cx: &mut TestAppContext) 
     drop(themed);
     assert_ne!(before, after, "Settings kept its old palette");
 }
+
+#[gpui::test]
+fn plugin_list_and_quick_pick_virtual_lists_skip_rebuilds_and_invalidate(cx: &mut TestAppContext) {
+    use crate::primitives::virtual_list;
+
+    let (fake, view, mut visual) = open_surface(
+        cx,
+        json!({
+            "type": "List",
+            "props": { "filtering": true },
+            "children": [
+                { "type": "ListItem", "props": { "id": "a", "title": "Alpha" } },
+                { "type": "ListItem", "props": { "id": "b", "title": "Beta" } }
+            ]
+        }),
+    );
+    let list_key = view.read_with(&visual, |v, _| format!("plugin-list:{}:root", v.instance));
+    let initial_builds = virtual_list::sync_builds(&list_key);
+    assert_eq!(initial_builds, 1);
+    assert_eq!(
+        virtual_list::item_keys(&list_key),
+        vec![
+            gpui::SharedString::from("i\u{0}a"),
+            gpui::SharedString::from("i\u{0}b")
+        ]
+    );
+
+    for _ in 0..3 {
+        visual.update(|window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        });
+    }
+    assert_eq!(virtual_list::sync_builds(&list_key), initial_builds);
+
+    *fake.tree.lock() = check_plugin_node(&json!({
+        "type": "List",
+        "props": { "filtering": true },
+        "children": [
+            { "type": "ListItem", "props": { "id": "a", "title": "Alpha" } },
+            { "type": "ListItem", "props": { "id": "b", "title": "Beta" } },
+            { "type": "ListItem", "props": { "id": "c", "title": "Gamma" } }
+        ]
+    }))
+    .ok();
+    view.update(&mut visual, |_, cx| cx.notify());
+    visual.run_until_parked();
+    assert_eq!(virtual_list::sync_builds(&list_key), initial_builds + 1);
+    assert_eq!(virtual_list::item_keys(&list_key).len(), 3);
+
+    *fake.tree.lock() = check_plugin_node(&json!({
+        "type": "List",
+        "props": { "filtering": true, "searchText": "Gamma" },
+        "children": [
+            { "type": "ListItem", "props": { "id": "a", "title": "Alpha" } },
+            { "type": "ListItem", "props": { "id": "b", "title": "Beta" } },
+            { "type": "ListItem", "props": { "id": "c", "title": "Gamma" } }
+        ]
+    }))
+    .ok();
+    view.update(&mut visual, |_, cx| cx.notify());
+    visual.run_until_parked();
+    assert_eq!(virtual_list::sync_builds(&list_key), initial_builds + 2);
+    assert_eq!(
+        virtual_list::item_keys(&list_key),
+        vec![gpui::SharedString::from("i\u{0}c")]
+    );
+
+    *fake.tree.lock() = check_plugin_node(&json!({
+        "type": "List",
+        "props": { "filtering": true, "searchText": "" },
+        "children": [
+            { "type": "ListItem", "props": { "id": "a", "title": "Alpha" } }
+        ]
+    }))
+    .ok();
+    view.update(&mut visual, |_, cx| cx.notify());
+    visual.run_until_parked();
+    assert_eq!(virtual_list::sync_builds(&list_key), initial_builds + 3);
+    assert_eq!(
+        virtual_list::item_keys(&list_key),
+        vec![gpui::SharedString::from("i\u{0}a")]
+    );
+
+    let qp_request = QuickPickRequest {
+        id: 4242,
+        plugin: "p".into(),
+        plugin_title: Some("Plugin".into()),
+        window: WindowId::new("w"),
+        items: vec![
+            QuickPickItem {
+                id: "x".into(),
+                title: "Apple".into(),
+                subtitle: None,
+                icon: None,
+                badge: None,
+                keywords: Vec::new(),
+                picked: false,
+            },
+            QuickPickItem {
+                id: "y".into(),
+                title: "Banana".into(),
+                subtitle: None,
+                icon: None,
+                badge: None,
+                keywords: Vec::new(),
+                picked: false,
+            },
+        ],
+        options: QuickPickOptions::default(),
+    };
+    let qp_plugins: Arc<dyn PluginHost> = fake;
+    let qp_handle = cx
+        .add_window(|window, cx| QuickPickView::new(qp_plugins, qp_request, palette(), window, cx));
+    cx.run_until_parked();
+    let qp_key = "quick-pick-list:4242";
+    let qp_builds = virtual_list::sync_builds(qp_key);
+    assert_eq!(qp_builds, 1);
+    assert_eq!(virtual_list::item_keys(qp_key).len(), 2);
+
+    for _ in 0..3 {
+        qp_handle
+            .update(cx, |view, _, cx| {
+                view.model.arrow(1);
+                cx.notify();
+            })
+            .expect("open");
+        cx.run_until_parked();
+    }
+    assert_eq!(virtual_list::sync_builds(qp_key), qp_builds);
+
+    qp_handle
+        .update(cx, |view, _, cx| {
+            view.model.set_query("Ban".into());
+            cx.notify();
+        })
+        .expect("open");
+    cx.run_until_parked();
+    assert_eq!(virtual_list::sync_builds(qp_key), qp_builds + 1);
+    assert_eq!(
+        virtual_list::item_keys(qp_key),
+        vec![gpui::SharedString::from("1")]
+    );
+}
