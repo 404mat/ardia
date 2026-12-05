@@ -205,6 +205,7 @@ mod at {
             self.fd.as_raw_fd()
         }
 
+        #[cfg(target_os = "linux")]
         pub fn raw_fd(&self) -> libc::c_int {
             self.raw()
         }
