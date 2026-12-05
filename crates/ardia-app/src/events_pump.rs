@@ -465,6 +465,23 @@ impl AppCoordinator {
             EngineEvent::UrlChanged { tab, url } if ardia_state::tabs::is_new_tab_address(url) => {
                 self.state_tab(*tab)
             }
+            EngineEvent::TitleChanged { tab, .. }
+            | EngineEvent::ShownTitleChanged { tab, .. }
+            | EngineEvent::FaviconChanged { tab, .. }
+            | EngineEvent::ThemeColorChanged { tab, .. } => {
+                let listed = self.state_tab(*tab)?;
+                let shows_new_tab = self
+                    .store
+                    .snapshot()
+                    .tab(listed.as_str())
+                    .is_some_and(|t| ardia_state::tabs::is_new_tab_url(&t.url));
+                let engine_new_tab = shows_new_tab
+                    && self
+                        .engine()?
+                        .tab_info(*tab)
+                        .is_ok_and(|info| ardia_state::tabs::is_new_tab_address(&info.url));
+                engine_new_tab.then_some(listed)
+            }
             _ => None,
         }
     }
