@@ -60,12 +60,6 @@ const FENCE_CLOSE = /^(`{3,}|~{3,})[ \t]*$/;
 const QUOTE_MARKS = /^(?: {0,3}>[ \t]?)+/;
 const LIST_MARKER = /^(?:[-+*]|\d{1,9}[.)])(?=[ \t]|$)/;
 const BLOCK_START = /^(?:#{1,6}(?:[ \t]|$)|(?:\*[ \t]*){3,}$|(?:-[ \t]*){3,}$|(?:_[ \t]*){3,}$)/;
-const LINK_REF_DEF = /^\[[^\]\n]+\]:[ \t]*(?:(?:<[^<>\n]*>|[^\s<>]+)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?)?[ \t]*$/;
-const LINK_REF_EMPTY = /^\[[^\]\n]+\]:[ \t]*$/;
-const LINK_REF_HAS_TITLE = /^\[[^\]\n]+\]:[ \t]*(?:<[^<>\n]*>|[^\s<>]+)[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))[ \t]*$/;
-const LINK_REF_DEST = /^(?:<[^<>\n]*>|[^\s<>]+)(?:[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*$/;
-const LINK_REF_DEST_TITLE = /^(?:<[^<>\n]*>|[^\s<>]+)[ \t]+(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))[ \t]*$/;
-const LINK_REF_TITLE = /^(?:"[^"\n]*"|'[^'\n]*'|\([^()\n]*\))[ \t]*$/;
 const TRAILING_PUNCT = new Set([".", ",", ";", ":", "!", "?", "*", "_", "~"]);
 const LINK = /https?:\/\/(?:[^\s<>"'()[\]{}|\\^`]|\([^\s<>"'()[\]{}|\\^`]*\))+/gi;
 const VIDEO_ELEMENT = /<video\b[^<>]*(?:>(?:[^<]|<(?!\/video[\s>]))*(?:<\/video[^<>]*>?)?)?/gi;
@@ -371,6 +365,141 @@ function visibleInline(text) {
   return pieces.join("");
 }
 
+function consumeLinkRefDef(lines, start, base) {
+  const at = (index) => {
+    if (index >= lines.length) return null;
+    const { width, rest } = indentOf(lines[index]);
+    return { width, rest };
+  };
+  let line = start;
+  let cur = at(line);
+  if (!cur || cur.width - base >= 4 || !cur.rest.startsWith("[")) return -1;
+  let pos = 1;
+  let hasNonSpace = false;
+  let closed = false;
+  for (;;) {
+    while (pos < cur.rest.length) {
+      const ch = cur.rest[pos];
+      if (ch === "\\" && pos + 1 < cur.rest.length) {
+        hasNonSpace = true;
+        pos += 2;
+        continue;
+      }
+      if (ch === "[") return -1;
+      if (ch === "]") {
+        pos += 1;
+        closed = true;
+        break;
+      }
+      if (ch !== " " && ch !== "\t") hasNonSpace = true;
+      pos += 1;
+    }
+    if (closed) break;
+    line += 1;
+    cur = at(line);
+    if (!cur || !cur.rest) return -1;
+    pos = 0;
+  }
+  if (!hasNonSpace || cur.rest[pos] !== ":") return -1;
+  pos += 1;
+  const skipSpace = () => {
+    while (pos < cur.rest.length && (cur.rest[pos] === " " || cur.rest[pos] === "\t")) pos += 1;
+  };
+  skipSpace();
+  if (pos === cur.rest.length) {
+    line += 1;
+    cur = at(line);
+    if (!cur || !cur.rest) return -1;
+    pos = 0;
+  }
+  if (cur.rest[pos] === "<") {
+    pos += 1;
+    let ended = false;
+    while (pos < cur.rest.length) {
+      const ch = cur.rest[pos];
+      if (ch === "\\" && pos + 1 < cur.rest.length) {
+        pos += 2;
+        continue;
+      }
+      if (ch === "<") return -1;
+      if (ch === ">") {
+        pos += 1;
+        ended = true;
+        break;
+      }
+      pos += 1;
+    }
+    if (!ended) return -1;
+  } else {
+    const destStart = pos;
+    let depth = 0;
+    while (pos < cur.rest.length) {
+      const ch = cur.rest[pos];
+      if (ch === " " || ch === "\t" || ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f) break;
+      if (ch === "\\" && pos + 1 < cur.rest.length) {
+        pos += 2;
+        continue;
+      }
+      if (ch === "(") depth += 1;
+      else if (ch === ")") {
+        if (depth === 0) return -1;
+        depth -= 1;
+      }
+      pos += 1;
+    }
+    if (pos === destStart || depth !== 0) return -1;
+  }
+  const destLine = line;
+  const beforeGap = pos;
+  skipSpace();
+  const destEndsLine = pos === cur.rest.length;
+  const hadSpace = pos > beforeGap;
+  let titleLine = line;
+  let titleCur = cur;
+  let titlePos = pos;
+  let canTitle = hadSpace;
+  if (destEndsLine) {
+    titleLine = line + 1;
+    titleCur = at(titleLine);
+    if (titleCur && titleCur.rest) {
+      titlePos = 0;
+      canTitle = true;
+    } else return destLine + 1;
+  }
+  if (canTitle && (titleCur.rest[titlePos] === "\"" || titleCur.rest[titlePos] === "'" || titleCur.rest[titlePos] === "(")) {
+    const open = titleCur.rest[titlePos];
+    const close = open === "(" ? ")" : open;
+    titlePos += 1;
+    let titleClosed = false;
+    for (;;) {
+      while (titlePos < titleCur.rest.length) {
+        const ch = titleCur.rest[titlePos];
+        if (ch === "\\" && titlePos + 1 < titleCur.rest.length) {
+          titlePos += 2;
+          continue;
+        }
+        if (open === "(" && ch === "(") break;
+        if (ch === close) {
+          titlePos += 1;
+          titleClosed = true;
+          break;
+        }
+        titlePos += 1;
+      }
+      if (titleClosed || (open === "(" && titlePos < titleCur.rest.length && titleCur.rest[titlePos] === "(")) break;
+      titleLine += 1;
+      titleCur = at(titleLine);
+      if (!titleCur || !titleCur.rest) break;
+      titlePos = 0;
+    }
+    if (titleClosed) {
+      while (titlePos < titleCur.rest.length && (titleCur.rest[titlePos] === " " || titleCur.rest[titlePos] === "\t")) titlePos += 1;
+      if (titlePos === titleCur.rest.length) return titleLine + 1;
+    }
+  }
+  return destEndsLine ? destLine + 1 : -1;
+}
+
 function visibleText(body) {
   const kept = [];
   let paragraph = [];
@@ -391,8 +520,9 @@ function visibleText(body) {
     flow = "none";
     return true;
   };
-  for (const raw of String(body || "").split(/\r\n?|\n/)) {
-    const line = raw.replace(QUOTE_MARKS, "");
+  const lines = String(body || "").split(/\r\n?|\n/).map((raw) => raw.replace(QUOTE_MARKS, ""));
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index];
     const { width, rest } = indentOf(line);
     if (comment) {
       if (line.includes("-->")) comment = false;
@@ -428,21 +558,14 @@ function visibleText(body) {
       continue;
     }
     if (openFence(rest, width)) continue;
-    if (flow === "linkref_dest") {
-      if (LINK_REF_DEST.test(rest)) {
-        flow = LINK_REF_DEST_TITLE.test(rest) ? "none" : "linkref_title";
+    if (flow !== "paragraph") {
+      const afterRef = consumeLinkRefDef(lines, index, base);
+      if (afterRef > index) {
+        flush();
+        flow = "none";
+        index = afterRef - 1;
         continue;
       }
-      flow = "none";
-    }
-    if (flow === "linkref_title") {
-      flow = "none";
-      if (LINK_REF_TITLE.test(rest)) continue;
-    }
-    if (flow !== "paragraph" && LINK_REF_DEF.test(rest)) {
-      flush();
-      flow = LINK_REF_EMPTY.test(rest) ? "linkref_dest" : LINK_REF_HAS_TITLE.test(rest) ? "none" : "linkref_title";
-      continue;
     }
     if (BLOCK_START.test(rest)) {
       flush();
