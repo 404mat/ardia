@@ -28,6 +28,7 @@ def module(name, path):
 target = module('target', BUILD / 'target_config.py')
 series = module('series', BUILD.parent / 'series.py')
 helium = module('helium', BUILD / '03-helium.py')
+chromium_pin = module('chromium_pin', BUILD / 'chromium-pin.py')
 ARDIA_THEME = REPO / 'engine/chromium/src/chrome/app/theme'
 LINUX_LOGOS = {f'chrome/app/theme/chromium/linux/product_logo_{size}.png': ARDIA_THEME / f'chromium/product_logo_{size}.png' for size in (24, 48, 64, 128, 256)}
 LINUX_LOGOS.update({f'chrome/app/theme/default_100_percent/chromium/linux/product_logo_{size}.png': ARDIA_THEME / f'default_100_percent/chromium/product_logo_{size}.png' for size in (16, 32)})
@@ -90,6 +91,30 @@ class RetireSeriesBaseTests(unittest.TestCase):
         sync = (BUILD / '01-sync.sh').read_text()
         self.assertLess(sync.index('retire-series-base.sh'), sync.index('gclient sync'))
         self.assertLess(sync.index('retire-series-base.sh'), sync.index('git -C src fetch'))
+
+class ChromiumPinTests(unittest.TestCase):
+    def test_pins_hold_a_full_commit(self):
+        self.assertRegex(chromium_pin.pinned_commit(), r'^[0-9a-f]{40}$')
+
+    def test_a_pin_without_a_commit_stops(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            pins = pathlib.Path(tmp, 'helium-pins.ini')
+            pins.write_text('[chromium]\nversion = 1.2.3.4\ncommit = 0312\n')
+            with self.assertRaises(SystemExit):
+                chromium_pin.pinned_commit(pins)
+
+    def test_the_peeled_commit_wins_for_an_annotated_tag(self):
+        direct, peeled = 'a' * 40, 'b' * 40
+        self.assertEqual(chromium_pin.tagged_commit(f'{direct}\trefs/tags/1.2.3.4\n{peeled}\trefs/tags/1.2.3.4^{{}}\n'), peeled)
+        self.assertEqual(chromium_pin.tagged_commit(f'{direct}\trefs/tags/1.2.3.4\n'), direct)
+        self.assertEqual(chromium_pin.tagged_commit(''), '')
+
+    def test_sync_checks_the_tag_before_and_the_checkout_after(self):
+        sync = (BUILD / '01-sync.sh').read_text()
+        self.assertLess(sync.index('chromium-pin.py" tagged'), sync.index('gclient sync'))
+        self.assertLess(sync.index('gclient sync'), sync.index('git -C src rev-parse HEAD'))
+        self.assertLess(sync.index('git -C src rev-parse HEAD'), sync.index('gclient runhooks'))
+
 
 class TargetTests(unittest.TestCase):
     def test_mac_defaults(self):
