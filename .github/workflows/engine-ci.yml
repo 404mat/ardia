@@ -2,7 +2,7 @@ name: Engine CI
 run-name: Linux X11 feature acceptance for 5077 existing artifacts
 on:
   push:
-    branches: [agent-check/parity-5077-linux-features]
+    branches: [agent-check/parity-5077-linux-address-post]
 permissions:
   contents: read
   actions: read
@@ -20,13 +20,13 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: 47448870739
+          run-id: 47455536877
           name: engine-dev-linux-x64
           path: ${{ runner.temp }}/parity-5077/engine
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           github-token: ${{ github.token }}
-          run-id: 47448445483
+          run-id: 47455218515
           name: parity-dev-linux-app-host
           path: ${{ runner.temp }}/parity-5077/app
       - name: Exercise Linux X11 features with synthetic data
@@ -64,11 +64,9 @@ jobs:
           mkdir -m 700 "$XDG_DATA_HOME" "$XDG_RUNTIME_DIR"
           mkdir -m 700 "$scratch/results"
           sha256sum "$scratch/app/libardia_app_host.so" "${archives[0]}" > "$scratch/results/artifact-sha256.txt"
-          for stock in /usr/bin/google-chrome /usr/bin/google-chrome-stable /usr/bin/chromium /usr/bin/chromium-browser /opt/google/chrome/chrome; do
-            if [[ -x "$stock" ]]; then "$stock" --version >> "$scratch/results/stock-browser-versions.txt" 2>&1 || true; fi
-          done
           failed=0
-          for phase in address-xhr-save; do
+          printf '%s  %s\n' 'a35cb3ec7245f319027eac4d77eaa72b2a95b05fe7cabb46839e9f306c44be36' "${archives[0]}" 'f8296e1c07d86b27ba923b473927e5e90f196ee97d919cc7efcd50d576819cf3' "$scratch/app/libardia_app_host.so" | sha256sum -c -
+          for phase in address-post-save address-post-decline; do
             if ! ARDIA_PARITY_PHASE="$phase" dbus-run-session -- bash -ec 'printf ardia-ci | gnome-keyring-daemon --unlock --components=secrets >/dev/null; exec xvfb-run -a -s "-screen 0 1440x1000x24" timeout 150 node scripts/linux/parity-features.mjs "$1/results/$2"' _ "$scratch" "$phase" >"$scratch/results/$phase-phase.log" 2>&1; then
               failed=1
             fi
@@ -90,7 +88,7 @@ jobs:
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: parity-5077-linux-features
+          name: parity-5077-linux-address-post
           path: |
             ${{ runner.temp }}/parity-5077/results/**/*.json
             ${{ runner.temp }}/parity-5077/results/**/*.md
