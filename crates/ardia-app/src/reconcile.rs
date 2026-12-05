@@ -2633,6 +2633,7 @@ impl AppCoordinator {
                 ardia_telemetry::counts::count("tab_loading_backdrops_applied");
             }
         }
+        self.replay_asks_held_for(engine_tab);
         self.note_tab_had_page(tab);
         self.dispatch_quietly(Action::UpdatePage {
             tab: tab.clone(),

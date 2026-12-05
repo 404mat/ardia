@@ -5,6 +5,7 @@
 #import <objc/runtime.h>
 
 #import "ArdiaCore.h"
+#import "answers.h"
 #import "bridge.h"
 #import "pip/ACPiPHost.h"
 #import "capture/ACCapture.h"
@@ -718,10 +719,9 @@ id Answer(NSDictionary *question) {
   if (!json) return nil;
   char *reply = gHost.answer(gHost.context, json.UTF8String);
   if (!reply) return nil;
-  NSData *data = [NSData dataWithBytes:reply length:strlen(reply)];
+  id parsed = ardia_answers::ParseAnswer(reply);
   if (gHost.release_answer) gHost.release_answer(gHost.context, reply);
-  id parsed = [NSJSONSerialization JSONObjectWithData:data options:NSJSONReadingFragmentsAllowed error:nil];
-  return parsed == NSNull.null ? nil : parsed;
+  return parsed;
 }
 
 void Complete(uint64_t request, int32_t status, NSDictionary *payload, NSData *bytes) {
@@ -1368,20 +1368,6 @@ NSColor *ColorFrom(id value) {
   return [NSColor colorWithSRGBRed:OptNum(color, @"r", 0) green:OptNum(color, @"g", 0) blue:OptNum(color, @"b", 0) alpha:OptNum(color, @"a", 1)];
 }
 
-NSArray<NSDictionary<NSString *, NSString *> *> *MenuItems(id answer) {
-  NSMutableArray *items = [NSMutableArray array];
-  if (![answer isKindOfClass:NSArray.class]) return items;
-  for (id item in (NSArray *)answer) {
-    if (![item isKindOfClass:NSDictionary.class]) continue;
-    NSString *ident = OptStr(item, @"id");
-    NSString *title = OptStr(item, @"title");
-    if (!ident.length || !title.length) continue;
-    NSString *replaces = OptStr(item, @"replaces");
-    [items addObject:replaces.length ? @{@"id" : ident, @"title" : title, @"replaces" : replaces} : @{@"id" : ident, @"title" : title}];
-  }
-  return items;
-}
-
 void ApplyPageScript() {
   ArdiaCoreEngine *engine = SharedEngine();
   if (!engine) return;
@@ -1768,11 +1754,11 @@ static void EmitTitle(ArdiaCoreTab *tab, NSString *event) {
 }
 
 - (NSArray<NSDictionary<NSString *, NSString *> *> *)tab:(ArdiaCoreTab *)tab contextMenuItemsForSelection:(NSString *)text {
-  return MenuItems(Answer(@{@"question" : @"contextMenuItems", @"tab" : @(TabIdent(tab)), @"on" : @"selection", @"value" : text ?: @""}));
+  return ardia_answers::MenuItems(Answer(@{@"question" : @"contextMenuItems", @"tab" : @(TabIdent(tab)), @"on" : @"selection", @"value" : text ?: @""}));
 }
 
 - (NSArray<NSDictionary<NSString *, NSString *> *> *)tab:(ArdiaCoreTab *)tab contextMenuItemsForPage:(NSString *)url {
-  return MenuItems(Answer(@{@"question" : @"contextMenuItems", @"tab" : @(TabIdent(tab)), @"on" : @"page", @"value" : url ?: @""}));
+  return ardia_answers::MenuItems(Answer(@{@"question" : @"contextMenuItems", @"tab" : @(TabIdent(tab)), @"on" : @"page", @"value" : url ?: @""}));
 }
 
 - (void)tab:(ArdiaCoreTab *)tab
@@ -1802,8 +1788,7 @@ static void EmitTitle(ArdiaCoreTab *tab, NSString *event) {
 }
 
 - (NSDictionary<NSString *, id> *)tab:(ArdiaCoreTab *)tab runContextMenu:(NSDictionary<NSString *, id> *)menu {
-  id answer = Answer(@{@"question" : @"runContextMenu", @"tab" : @(TabIdent(tab)), @"menu" : menu ?: @{}});
-  return [answer isKindOfClass:NSDictionary.class] ? answer : nil;
+  return ardia_answers::ContextMenuRun(Answer(@{@"question" : @"runContextMenu", @"tab" : @(TabIdent(tab)), @"menu" : menu ?: @{}}));
 }
 
 static uint64_t OwnerWindowIdent(ArdiaCoreTab *tab) {
@@ -1821,11 +1806,8 @@ static uint64_t OwnerWindowIdent(ArdiaCoreTab *tab) {
   question[@"tab"] = @(TabIdent(tab));
   const uint64_t window = OwnerWindowIdent(tab);
   if (window) question[@"window"] = @(window);
-  id answer = Answer(question);
-  if (![answer isKindOfClass:NSDictionary.class] || ![answer[@"handled"] isEqual:@YES]) return nil;
-  NSMutableArray<NSString *> *picks = [NSMutableArray array];
-  for (id path in [answer[@"paths"] isKindOfClass:NSArray.class] ? answer[@"paths"] : @[])
-    if ([path isKindOfClass:NSString.class] && [path length]) [picks addObject:path];
+  NSArray<NSString *> *picks = ardia_answers::ChosenPaths(Answer(question));
+  if (!picks) return nil;
   NSLog(@"[ardia-engine] file chooser answered for the ardia command: %@",
         picks.count ? [NSString stringWithFormat:@"chose %lu", (unsigned long)picks.count] : @"cancelled");
   return picks;
@@ -3479,7 +3461,7 @@ bool Answered(NSSavePanel *panel, NSWindow *parent, NSModalResponse *response) {
   const uint64_t window = ParentIdent(parent);
   if (!window || !FromChromium()) return false;
   if ([panel isKindOfClass:NSOpenPanel.class]) return false;
-  id answer = Answer(@{
+  NSArray<NSString *> *paths = ardia_answers::ChosenPaths(Answer(@{
     @"question" : @"armedFilePanel",
     @"window" : @(window),
     @"save" : @YES,
@@ -3488,11 +3470,10 @@ bool Answered(NSSavePanel *panel, NSWindow *parent, NSModalResponse *response) {
     @"message" : @(panel.message.length > 0),
     @"accessory" : @(panel.accessoryView != nil),
     @"name" : panel.nameFieldStringValue ?: @"",
-  });
-  if (![answer isKindOfClass:NSDictionary.class] || ![answer[@"handled"] isEqual:@YES]) return false;
+  }));
+  if (!paths) return false;
   NSMutableArray<NSURL *> *picks = [NSMutableArray array];
-  for (id path in [answer[@"paths"] isKindOfClass:NSArray.class] ? answer[@"paths"] : @[])
-    if ([path isKindOfClass:NSString.class] && [path length]) [picks addObject:[NSURL fileURLWithPath:path isDirectory:NO]];
+  for (NSString *path in paths) [picks addObject:[NSURL fileURLWithPath:path isDirectory:NO]];
   NSLog(@"[ardia-engine] save panel answered for the ardia command: %@",
         picks.count ? [NSString stringWithFormat:@"chose %lu", (unsigned long)picks.count] : @"cancelled");
   if (picks.count) ReturnPicks(panel, picks);

@@ -1,6 +1,6 @@
 use ardia_state::Action;
 use ardia_state::windows::WindowKind;
-use gpui::{BackdropAppearance, TestAppContext, WindowBackgroundAppearance, point, px};
+use gpui::{BackdropAppearance, TestAppContext, point, px};
 
 use super::support::Browser;
 use crate::UiHost;
@@ -35,7 +35,7 @@ fn the_browser_window_mounts_with_the_profile_backdrop(cx: &mut TestAppContext) 
     assert!(options.deep_color);
     assert_eq!(
         options.window_background,
-        WindowBackgroundAppearance::LiquidGlass
+        crate::window::chrome_background()
     );
     assert!(!options.focus);
     assert!(
@@ -212,6 +212,7 @@ fn suggestions_complete_inline_and_navigate_with_the_keyboard(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+#[cfg(target_os = "macos")]
 fn control_n_and_p_walk_the_command_bar_suggestions(cx: &mut TestAppContext) {
     let browser = Browser::open(cx);
     let profile = browser

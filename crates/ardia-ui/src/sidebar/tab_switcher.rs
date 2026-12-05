@@ -59,6 +59,15 @@ pub fn keys_held(binding: Modifiers, control: bool, command: bool, option: bool)
     (binding.control && control) || (binding.command && command) || (binding.option && option)
 }
 
+pub fn keys_held_in(
+    platform: ardia_state::shortcuts::Platform,
+    binding: Modifiers,
+    pressed: &gpui::Modifiers,
+) -> bool {
+    let pressed = crate::keybindings::pressed_modifiers_on(platform, pressed);
+    keys_held(binding, pressed.control, pressed.command, pressed.option)
+}
+
 pub fn shot_height() -> f32 {
     (CARD / SHOT_ASPECT).round()
 }
@@ -948,12 +957,6 @@ impl Element for Watcher {
             )
         });
         listen_for_keys(_cx);
-        let key = self.window.clone();
-        window.on_key_event(move |event: &gpui::KeyUpEvent, _, _, _| {
-            if event.keystroke.key == "w" {
-                close_key_up(&key);
-            }
-        });
     }
 }
 
@@ -1387,6 +1390,35 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_ctrl_tab_switcher_stays_held_through_shift_on_windows_and_linux() {
+        use ardia_state::shortcuts::Platform;
+        let binding = Modifiers {
+            command: true,
+            ..Modifiers::NONE
+        };
+        let ctrl_shift = gpui::Modifiers {
+            control: true,
+            shift: true,
+            ..gpui::Modifiers::none()
+        };
+        for platform in [Platform::Windows, Platform::Linux] {
+            assert!(keys_held_in(platform, binding, &ctrl_shift), "{platform:?}");
+            assert!(!keys_held_in(platform, binding, &gpui::Modifiers::shift()));
+            assert!(!keys_held_in(
+                platform,
+                binding,
+                &gpui::Modifiers::command()
+            ));
+        }
+        let mac_control = Modifiers {
+            control: true,
+            ..Modifiers::NONE
+        };
+        assert!(keys_held_in(Platform::Mac, mac_control, &ctrl_shift));
+        assert!(!keys_held_in(Platform::Mac, binding, &ctrl_shift));
+    }
+
     use super::*;
     use ardia_state::actions::NewTab;
     use ardia_state::ids::{IdGen, WindowId};
