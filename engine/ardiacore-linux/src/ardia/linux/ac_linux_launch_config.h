@@ -39,6 +39,7 @@ struct LinuxDesktopEnvironment {
   std::vector<std::string> search_path;
 };
 
+void CaptureLinuxLaunchArgs();
 void InitializeLinuxLaunchConfig();
 
 std::optional<std::string> WellFormedLinuxVersion(std::string_view text);
@@ -48,6 +49,10 @@ const LinuxPackageInfo& LinuxPackage();
 const LinuxCliEnvironment& LinuxCli();
 
 const LinuxDesktopEnvironment& LinuxDesktop();
+
+bool LinuxAppLibraryMode();
+
+base::FilePath LinuxAppLibraryPath();
 
 base::FilePath LinuxConfigFolder(const base::FilePath& user_data_directory);
 

@@ -857,6 +857,48 @@ fn a_page_opened_tab_joins_the_space_it_was_opened_in_when_spaces_share_data() {
 }
 
 #[test]
+fn a_link_the_engine_opens_in_a_new_split_view_splits_with_its_page() {
+    let _scope = crate::control_scope::ControlScope::isolated();
+    let f = Fixture::new("split-link");
+    let main = f.window_of(WindowKind::Main);
+    let opener = page_opener(&f);
+    let engine_window = f.app.engine_window(&main).expect("engine window");
+    let engine_opener = f.app.engine_tab(&opener).expect("engine tab");
+    let open_in_split = |url: &str| {
+        let link = f
+            .engine
+            .simulate_link_tab(engine_window, engine_opener, "split_view")
+            .expect("link tab");
+        f.engine.set_page(link, url, false).expect("page");
+        f.engine.emit(EngineEvent::UrlChanged {
+            tab: link,
+            url: url.into(),
+        });
+        assert!(f.until(Duration::from_secs(3), || f.app.state_tab(link).is_some()));
+        f.app.state_tab(link).expect("listed")
+    };
+    let first = open_in_split("https://b.example/first");
+    let state = f.app.store().snapshot();
+    let split = state
+        .split_of(first.as_str())
+        .expect("Open Link in Split View opens the link in a split");
+    assert_eq!(split.tab_ids(), vec![opener.clone(), first.clone()]);
+    assert_eq!(f.active_in(&main), opener, "the page keeps focus");
+    let second = open_in_split("https://b.example/second");
+    let state = f.app.store().snapshot();
+    let split = state.split_of(opener.as_str()).expect("still split");
+    assert_eq!(split.tab_ids(), vec![opener.clone(), second.clone()]);
+    let order = &state.window(main.as_str()).expect("window").tab_ids;
+    let after = |tab: &TabId| order.iter().position(|t| t == tab).expect("listed");
+    assert_eq!(
+        after(&first),
+        after(&second) + 1,
+        "the link the next pane held stays in the list right after the split"
+    );
+    assert_eq!(f.active_in(&main), opener);
+}
+
+#[test]
 fn a_window_the_engine_opens_joins_the_space_in_front_when_spaces_share_data() {
     let _scope = crate::control_scope::ControlScope::isolated();
     let _started = crate::telemetry::test_client::start_isolated(true);

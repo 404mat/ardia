@@ -26,7 +26,9 @@ internal class WebViewPageClient(private val page: WebViewPage) : WebViewClient(
         if (view !== page.webViewOrNull) return true
         val url = request.url.toString()
         val isMainFrame = request.isForMainFrame
-        when (val route = ExternalLinks.route(url, isMainFrame)) {
+        val route = ExternalLinks.route(url, isMainFrame)
+        if (isMainFrame && request.isRedirect && route != LinkRoute.Web) page.cancelLegacyRedirectCover(view)
+        when (route) {
             LinkRoute.Blocked -> return true
             is LinkRoute.External -> {
                 if (ExternalLinks.asksBeforeOpening(isMainFrame, request.hasGesture())) page.askToOpenExternal(url, route)
@@ -36,7 +38,7 @@ internal class WebViewPageClient(private val page: WebViewPage) : WebViewClient(
         }
         if (!isMainFrame) return false
         if (request.hasGesture() && !request.isRedirect && page.opensInApp(url)) return true
-        page.startRendererNavigation(view, url, if (request.isRedirect) null else page.rendererNavigationKind(request.hasGesture()))
+        page.startRendererNavigation(view, url, request.isRedirect, request.hasGesture())
         return false
     }
 
@@ -75,6 +77,7 @@ internal class WebViewPageClient(private val page: WebViewPage) : WebViewClient(
 
     override fun onReceivedError(view: WebView, request: WebResourceRequest, error: WebResourceError) {
         if (!request.isForMainFrame) return
+        page.logins.navigated()
         if (error.errorCode == ERROR_UNSUPPORTED_SCHEME || error.description?.contains("ERR_ABORTED") == true) return
         page.failed(view, request.url.toString(), NetworkFailure.fromWebViewError(error.errorCode, page.engine.isOnline()))
     }
@@ -253,7 +256,7 @@ internal class WebViewPageChromeClient(private val page: WebViewPage) : WebChrom
             callback.onCustomViewHidden()
             return
         }
-        page.mutableFullscreen.value = FullscreenVideo(view) {
+        page.mutableFullscreen.value = heldFullscreenVideo(page.webViewOrNull, view) {
             if (page.mutableFullscreen.value?.view === view) {
                 page.mutableFullscreen.value = null
                 callback.onCustomViewHidden()
