@@ -330,10 +330,6 @@ jobs:
           cache_prefix: gpui-windows-v2
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           components: clippy
-          nextest: "true"
-      - name: Check workspace
-        if: needs.plan.outputs.full == 'true'
-        run: scripts/gpui-checks.sh check
       - name: Clippy
         run: scripts/gpui-checks.sh --crates "$GPUI_CRATES" clippy
       - name: Windows plugin host

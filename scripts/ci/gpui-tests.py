@@ -24,6 +24,10 @@ MOD_DECL = re.compile(
     r'#\[cfg\((?!not\()[^\]]*target_os\s*=\s*"macos"[^\]]*\)\]\s*'
     r'(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)\s*([;{])'
 )
+PATH_MOD_DECL = re.compile(
+    r'#\[path\s*=\s*"([^"]+)"\]\s*'
+    r'(?:#\[[^\]]*\]\s*)*(?:pub(?:\([^)]*\))?\s+)?mod\s+([A-Za-z0-9_]+)\s*;'
+)
 TEST_FN = re.compile(
     r'((?:#\[[^\]]*\]\s*)+)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z0-9_]+)\s*\('
 )
@@ -199,16 +203,48 @@ def module_prefix_for(root, filepath):
     return "::".join(parts)
 
 
+def resolve_mod_prefixes(root, files):
+    prefixes = {filepath.resolve(): module_prefix_for(root, filepath) for filepath in files}
+    edges = []
+    for filepath in files:
+        text = filepath.read_text(encoding="utf-8")
+        if "#[path" not in text:
+            continue
+        owner = filepath.resolve()
+        for match in PATH_MOD_DECL.finditer(text):
+            rel, name = match.group(1), match.group(2)
+            candidate = (filepath.parent / rel).resolve()
+            if not candidate.exists():
+                alt = (filepath.parent / filepath.stem / rel).resolve()
+                if alt.exists():
+                    candidate = alt
+            if candidate in prefixes:
+                edges.append((owner, candidate, name))
+    for _ in range(len(edges) + 1):
+        changed = False
+        for owner, target, name in edges:
+            parent = prefixes[owner]
+            mapped = f"{parent}::{name}" if parent else name
+            if prefixes[target] != mapped:
+                prefixes[target] = mapped
+                changed = True
+        if not changed:
+            break
+    return prefixes
+
+
 def scan_macos_source_tree(root):
     prefixes = set()
     direct_tests = set()
     if not root.exists():
         return prefixes, direct_tests
-    for filepath in sorted(root.rglob("*.rs")):
+    files = sorted(root.rglob("*.rs"))
+    mod_prefixes = resolve_mod_prefixes(root, files)
+    for filepath in files:
         text = filepath.read_text(encoding="utf-8")
         if 'target_os = "macos"' not in text:
             continue
-        base_mod = module_prefix_for(root, filepath)
+        base_mod = mod_prefixes[filepath.resolve()]
         for match in MACOS_CFG_ATTR.finditer(text):
             if match.group(1) == "!":
                 prefixes.add(f"{base_mod}::" if base_mod else "")

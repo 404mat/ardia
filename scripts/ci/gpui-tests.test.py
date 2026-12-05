@@ -91,6 +91,10 @@ class DiscoveryTest(unittest.TestCase):
         self.assertTrue(gpui.is_macos_selected(
             app_selectors, "integration", "control_areas::a_webkit_upload_arm_answers_only_its_own_tabs_file_chooser",
         ))
+        self.assertTrue(gpui.is_macos_selected(
+            app_selectors, "ardia_app",
+            "import_run::cases::arc_on_duckduckgo_makes_it_the_search_engine_unless_one_was_chosen",
+        ))
         self.assertFalse(gpui.is_macos_selected(
             app_selectors, "ardia_app", "race_lab::wakes::wakes_once",
         ))

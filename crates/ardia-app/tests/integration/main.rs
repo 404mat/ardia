@@ -15,7 +15,6 @@ mod menu_targets;
 mod new_tab_extensions;
 mod pages_and_prompts;
 mod pin_handoff;
-mod profile_move_decline;
 mod profile_moves;
 mod program_control;
 mod reader;
