@@ -60,6 +60,8 @@ pub struct CardState {
     pub aim_generation: u64,
     pub aiming: bool,
     pub aim_row: Option<TabId>,
+    pub drag_bar: Option<gpui::EntityId>,
+    pub left_during_drag: bool,
 }
 
 thread_local! {
@@ -171,6 +173,8 @@ pub fn dismiss(window_key: &str, window: &mut Window, cx: &mut App) {
     let leaving = with_state(window_key, |s| {
         s.pending = None;
         s.card_hovered = false;
+        s.drag_bar = None;
+        s.left_during_drag = false;
         s.generation += 1;
         s.aim_generation += 1;
         s.aiming = false;
@@ -223,6 +227,7 @@ fn row_hovered(
     if hovered {
         if crate::window::hover_hold::hover_held(window_key)
             || crate::window::hover_hold::sidebar_sliding(window_key)
+            || with_state(window_key, |s| card_dragging(s, window))
         {
             return;
         }
@@ -314,7 +319,17 @@ fn row_hovered(
     });
     let crossing = calendar_crossing(&shown, mouse, side);
     if !crossing && left_away_from_card(shown.anchor, card, mouse, side) {
-        dismiss(window_key, window, cx);
+        let held = with_state(window_key, |s| {
+            if card_dragging(s, window) {
+                s.left_during_drag = true;
+                true
+            } else {
+                false
+            }
+        });
+        if !held {
+            dismiss(window_key, window, cx);
+        }
         return;
     }
     let key = window_key.to_owned();
@@ -329,9 +344,14 @@ fn row_hovered(
             cx.background_executor().timer(wait).await;
             let _ = cx.update(|window, cx| {
                 let stale = with_state(&key, |s| {
-                    !pointer_in_card(s, window.mouse_position())
-                        && !s.aiming
-                        && s.shown.as_ref().is_some_and(|x| x.generation == generation)
+                    if s.shown.as_ref().is_none_or(|x| x.generation != generation) {
+                        return false;
+                    }
+                    if card_dragging(s, window) {
+                        s.left_during_drag = true;
+                        return false;
+                    }
+                    !pointer_in_card(s, window.mouse_position()) && !s.aiming
                 });
                 if stale {
                     dismiss(&key, window, cx);
@@ -416,6 +436,46 @@ fn pointer_in_card(state: &CardState, pointer: Point<Pixels>) -> bool {
     state.card_hovered || state.card.is_some_and(|card| card.contains(&pointer))
 }
 
+fn card_dragging(state: &mut CardState, window: &Window) -> bool {
+    if state.shown.is_none() {
+        state.drag_bar = None;
+        state.left_during_drag = false;
+        return false;
+    }
+    if let Some(bar) = state.drag_bar {
+        if crate::primitives::scroll_bar::is_dragging_bar(window, bar) {
+            return true;
+        }
+        state.drag_bar = None;
+    }
+    if let Some((bar, origin)) = crate::primitives::scroll_bar::active_drag(window)
+        && state.card.is_some_and(|card| card.contains(&origin))
+    {
+        state.drag_bar = Some(bar);
+        return true;
+    }
+    false
+}
+
+fn finish_card_drag(key: &str, position: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    let should_dismiss = with_state(key, |s| {
+        if s.shown.is_none() {
+            s.drag_bar = None;
+            s.left_during_drag = false;
+            return false;
+        }
+        let was_holding = s.left_during_drag || s.drag_bar.is_some();
+        if !was_holding || card_dragging(s, window) {
+            return false;
+        }
+        s.left_during_drag = false;
+        !pointer_in_card(s, position)
+    });
+    if should_dismiss {
+        dismiss(key, window, cx);
+    }
+}
+
 fn hold_for_aim(
     window_key: &str,
     tab: &TabId,
@@ -445,7 +505,13 @@ fn hold_for_aim(
                     if current {
                         s.aiming = false;
                     }
-                    (current, pointer_in_card(s, window.mouse_position()))
+                    let held = if card_dragging(s, window) {
+                        s.left_during_drag = true;
+                        true
+                    } else {
+                        pointer_in_card(s, window.mouse_position())
+                    };
+                    (current, held)
                 });
                 if !current || on_card {
                     return;
@@ -472,7 +538,18 @@ fn card_hover(key: String, generation: u64) -> impl Fn(&bool, &mut Window, &mut 
                 return false;
             }
             let was_hovered = std::mem::replace(&mut s.card_hovered, *hovered);
-            was_hovered && !*hovered
+            if *hovered {
+                s.left_during_drag = false;
+                return false;
+            }
+            if !was_hovered {
+                return false;
+            }
+            if card_dragging(s, window) {
+                s.left_during_drag = true;
+                return false;
+            }
+            true
         });
         if left {
             dismiss(&key, window, cx);
@@ -481,10 +558,31 @@ fn card_hover(key: String, generation: u64) -> impl Fn(&bool, &mut Window, &mut 
 }
 
 pub fn card_probe(window_key: &str) -> AnyElement {
-    let key = window_key.to_owned();
+    let prepaint_key = window_key.to_owned();
+    let paint_key = window_key.to_owned();
     canvas(
-        move |bounds, _, _| with_state(&key, |s| s.card = Some(bounds)),
-        |_, _, _, _| {},
+        move |bounds, window, _| {
+            with_state(&prepaint_key, |s| {
+                s.card = Some(bounds);
+                card_dragging(s, window);
+            })
+        },
+        move |_, _, window, _| {
+            let up_key = paint_key.clone();
+            window.on_mouse_event(move |event: &gpui::MouseUpEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Bubble && event.button == MouseButton::Left {
+                    finish_card_drag(&up_key, event.position, window, cx);
+                }
+            });
+            let move_key = paint_key;
+            window.on_mouse_event(move |event: &gpui::MouseMoveEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Bubble
+                    && event.pressed_button != Some(MouseButton::Left)
+                {
+                    finish_card_drag(&move_key, event.position, window, cx);
+                }
+            });
+        },
     )
     .absolute()
     .inset_0()
@@ -526,7 +624,7 @@ pub fn frame_of(c: &Chrome) -> Frame {
     let side = c.state.settings.sidebar_side;
     let scale = crate::scale::current();
     let window_width = c.layout.width * scale;
-    let sidebar_edge = match (c.layout.sidebar, side) {
+    let sidebar_edge = match (c.layout.shown_sidebar(), side) {
         (Some(rect), SidebarSide::Right) => rect.x * scale,
         (Some(rect), SidebarSide::Left) => (rect.x + rect.w) * scale,
         (None, SidebarSide::Right) => window_width - c.layout.sidebar_width * scale,
@@ -558,15 +656,13 @@ pub fn attach(
                     if *hovered {
                         note_skipped_hover_player(&key, host.as_ref(), &id);
                     }
-                    crate::sidebar::hover_wake::pointed(&id, *hovered, &host, window, cx);
                     row_look::set_hovered(&key, id.as_str(), *hovered, redraw, window, cx)
                 },
             ))
             .tooltip(crate::primitives::controls::tooltip(
                 row_look::plain_tooltip(tab).into(),
                 c.p,
-            ))
-            .child(crate::sidebar::hover_wake::probe(&tab.id));
+            ));
     }
     let side = c.state.settings.sidebar_side;
     let calendar_preview = crate::live::views::calendar_tab(tab)
@@ -576,10 +672,12 @@ pub fn attach(
         key.clone(),
         id.as_str().to_owned(),
         move |hovered, window, cx| {
+            if *hovered && with_state(&key, |s| card_dragging(s, window)) {
+                return;
+            }
             if *hovered {
                 note_skipped_hover_player(&key, host.as_ref(), &id);
             }
-            crate::sidebar::hover_wake::pointed(&id, *hovered, &host, window, cx);
             row_look::set_hovered(&key, id.as_str(), *hovered, redraw, window, cx);
             row_hovered(&key, &id, *hovered, side, calendar_preview, window, cx)
         },
@@ -596,7 +694,6 @@ pub fn attach(
         }
     })
     .child(anchor_probe(c.window.id.as_str(), &tab.id))
-    .child(crate::sidebar::hover_wake::probe(&tab.id))
     .children(card)
 }
 
@@ -635,6 +732,7 @@ fn card_for(c: &Chrome, tab: &Arc<Tab>) -> Option<AnyElement> {
         .debug_selector(|| "tab-hover-card".into())
         .opacity_group()
         .occlude()
+        .child(crate::content::web_slot::page_hole(PANEL_RADIUS))
         .on_hover(card_hover(hover_key, generation))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(card_probe(key))
@@ -692,6 +790,9 @@ pub fn attach_card(
         window_key.clone(),
         key.as_str().to_owned(),
         move |hovered, window, cx| {
+            if *hovered && with_state(&window_key, |s| card_dragging(s, window)) {
+                return;
+            }
             also(hovered, window, cx);
             row_hovered(&window_key, &id, *hovered, side, false, window, cx)
         },
@@ -737,6 +838,7 @@ fn card_shell(
         .debug_selector(|| "live-hover-card".into())
         .opacity_group()
         .occlude()
+        .child(crate::content::web_slot::page_hole(PANEL_RADIUS))
         .on_hover(card_hover(hover_key, generation))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .child(card_probe(window_key))

@@ -8,6 +8,7 @@ pub mod adopt;
 pub mod app_commands;
 pub mod app_icon_choice;
 pub mod app_icons;
+pub mod app_link_tabs;
 pub mod approval_notices;
 pub mod arc_themes;
 pub mod auto_clean_up;
@@ -21,6 +22,7 @@ pub mod boot;
 pub mod bundle_icon;
 pub mod busy_tabs;
 pub mod calendar;
+pub mod capture;
 pub mod cast;
 pub mod child_cpu;
 pub mod cli;
@@ -61,6 +63,7 @@ pub mod file_coordination;
 pub mod find_replace;
 pub mod folder_watch;
 pub(crate) mod fs_modes;
+pub mod full_screen_menu_bar;
 pub mod global_hotkey;
 pub mod hidden_frames;
 pub mod hidden_pages;
@@ -70,7 +73,6 @@ mod host_idn;
 pub mod hosted_desktop;
 #[cfg(target_os = "macos")]
 pub mod hosted_input;
-pub mod hover_wake;
 mod icon_loader;
 pub mod idle_profiles;
 pub mod import;
@@ -102,6 +104,7 @@ pub mod menu_marks;
 pub mod menu_swatch;
 pub mod menu_test;
 pub mod menu_tracking;
+pub mod mouse_gestures;
 pub mod mouse_shortcuts;
 #[cfg(unix)]
 pub mod native_messaging;
@@ -116,6 +119,8 @@ pub mod opened_file;
 pub mod os_secrets;
 pub mod page_actions;
 pub mod page_icons;
+#[cfg(windows)]
+pub mod page_inert;
 pub mod page_notifications;
 pub mod page_overlays;
 pub mod page_script;
@@ -191,6 +196,8 @@ pub mod typed_redirects;
 pub mod undo_reopen;
 pub mod webkit;
 pub mod webui_pages;
+#[cfg(test)]
+mod webui_pages_tests;
 
 pub use boot::run;
 pub use coordinator::{
@@ -198,7 +205,9 @@ pub use coordinator::{
 };
 pub mod synthetic_input;
 pub mod update_cadence;
+pub mod update_prewarm;
 pub mod updater;
+pub mod user_scripts;
 pub mod window_frames;
 pub mod window_occlusion;
 pub mod window_roles;
