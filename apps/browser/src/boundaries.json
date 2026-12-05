@@ -372,9 +372,9 @@
     "crates/ardia-engine/src/policy.rs#pub fn from_question",
     "crates/ardia-app/src/file_arms/mod.rs#pub fn answer_chooser",
     "crates/ardia-app/src/control_ops/files.rs#pub fn answer_armed_webkit_panel",
-    "crates/ardia-app/tests/control_areas.rs#files_arm_upload_answers_only_the_armed_tabs_own_document",
-    "crates/ardia-app/tests/control_areas.rs#files_arm_upload_ends_when_its_tab_leaves_the_armed_document",
-    "crates/ardia-app/tests/control_areas.rs#a_webkit_upload_arm_answers_only_its_own_tabs_file_chooser"
+    "crates/ardia-app/tests/integration/control_areas.rs#files_arm_upload_answers_only_the_armed_tabs_own_document",
+    "crates/ardia-app/tests/integration/control_areas.rs#files_arm_upload_ends_when_its_tab_leaves_the_armed_document",
+    "crates/ardia-app/tests/integration/control_areas.rs#a_webkit_upload_arm_answers_only_its_own_tabs_file_chooser"
    ]
   },
   {
@@ -1456,7 +1456,7 @@
   {
    "id": "control-socket:devtools-endpoint",
    "source": "socket",
-   "guard": "control.devtoolsEndpoint hands the engine's DevTools port, token and generation only to a connection the control socket admitted (peer UID, then on macOS the bundled ardia, Team-signed code or a doorbell approval; same-user test instances as for every method). Native checks again on the socket queue, before and after reading, that the connection is still open and its approval live (ControlSocket.admits), drops any reply to a connection whose approval ran out (ControlSocket.reply), and checks the approval again before the writer starts each line (ControlConnection mayWrite), so a line queued behind a slow reader never starts after the approval ends. The token is read from the engine's dedicated ac_cli_devtools_endpoint call when the engine has it (callForSecretReply, bytes wiped), never from the shared ac_cli_control status, else from ArdiaControl.json opened O_NOFOLLOW, required a regular file of the user's with no group or other bits and no access list letting others in (PrivateFolder.privateFile), at most 64 KiB, whose port, generation and pid match the running server (DevtoolsEndpoint.read); it must be 16 to 256 base64url characters. Refused while control is off, at arrival and again after the read; turning control off cuts native off synchronously (ControlSocket.cutOff, one lock shared by the writer, replies, admission and the token read) before the asynchronous stop; where the socket has no doorbell (Linux, Windows) the method is unlisted and answers unknown_method. In JS it is a Secret of kind devtoolsToken from the moment it arrives (platform/automation.ts) and is revealed only on that one reply line (socketDevtools.devtoolsEndpointLine). Legacy desktop tests are archived with their app source. The GPUI app asks the engine (ac_cli_devtools_endpoint) for a token bound to the connection's approval: the server's own token only for Ardia's own code and same-user test instances, a token per saved approval (with its 30-minute deadline) for a doorbell-approved program, and a token per connection for Allow Once and for GPUI Windows named pipes; a granted connection never falls back to ArdiaControl.json. The Windows pipe verifies engine revocation support before requesting a grant and revokes grants when the pipe closes or program control turns off. Removing the approval or closing an Allow Once connection revokes the token in the engine (ac_cli_token_revoke), which refuses it and closes its open DevTools connections; a deadline that passes does the same in the engine (TokenGrants). Tests in crates/ardia-app/tests/control_doorbell.rs and engine/chromium/src/chrome/browser/ardia/tests/test_token_grants.py.",
+   "guard": "control.devtoolsEndpoint hands the engine's DevTools port, token and generation only to a connection the control socket admitted (peer UID, then on macOS the bundled ardia, Team-signed code or a doorbell approval; same-user test instances as for every method). Native checks again on the socket queue, before and after reading, that the connection is still open and its approval live (ControlSocket.admits), drops any reply to a connection whose approval ran out (ControlSocket.reply), and checks the approval again before the writer starts each line (ControlConnection mayWrite), so a line queued behind a slow reader never starts after the approval ends. The token is read from the engine's dedicated ac_cli_devtools_endpoint call when the engine has it (callForSecretReply, bytes wiped), never from the shared ac_cli_control status, else from ArdiaControl.json opened O_NOFOLLOW, required a regular file of the user's with no group or other bits and no access list letting others in (PrivateFolder.privateFile), at most 64 KiB, whose port, generation and pid match the running server (DevtoolsEndpoint.read); it must be 16 to 256 base64url characters. Refused while control is off, at arrival and again after the read; turning control off cuts native off synchronously (ControlSocket.cutOff, one lock shared by the writer, replies, admission and the token read) before the asynchronous stop; where the socket has no doorbell (Linux, Windows) the method is unlisted and answers unknown_method. In JS it is a Secret of kind devtoolsToken from the moment it arrives (platform/automation.ts) and is revealed only on that one reply line (socketDevtools.devtoolsEndpointLine). Legacy desktop tests are archived with their app source. The GPUI app asks the engine (ac_cli_devtools_endpoint) for a token bound to the connection's approval: the server's own token only for Ardia's own code and same-user test instances, a token per saved approval (with its 30-minute deadline) for a doorbell-approved program, and a token per connection for Allow Once and for GPUI Windows named pipes; a granted connection never falls back to ArdiaControl.json. The Windows pipe verifies engine revocation support before requesting a grant and revokes grants when the pipe closes or program control turns off. Removing the approval or closing an Allow Once connection revokes the token in the engine (ac_cli_token_revoke), which refuses it and closes its open DevTools connections; a deadline that passes does the same in the engine (TokenGrants). Tests in crates/ardia-app/tests/integration/control_doorbell.rs and engine/chromium/src/chrome/browser/ardia/tests/test_token_grants.py.",
    "checks": [
     "apps/browser/src/state/automation/socketDevtools.ts#devtoolsEndpointMethod",
     "apps/browser/src/platform/automation.ts#controlDevtoolsEndpoint",
@@ -2643,10 +2643,10 @@
     "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
     "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
     "crates/ardia-app/src/ipc.rs#fn alias_url",
-    "crates/ardia-app/tests/coordinator.rs#the_socket_aliases_take_only_what_tabs_navigate_takes",
+    "crates/ardia-app/tests/integration/coordinator.rs#the_socket_aliases_take_only_what_tabs_navigate_takes",
     "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn checked_input",
     "crates/ardia-app/src/control_ops/redact.rs#pub fn redact_text",
-    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
+    "crates/ardia-app/tests/integration/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
    ],
    "count": 27
   },
@@ -2672,7 +2672,7 @@
     "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
     "crates/ardia-app/src/control_ops/targets.rs#pub fn tab_of",
     "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
-    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
+    "crates/ardia-app/tests/integration/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
    ],
    "count": 12
   },
@@ -2697,7 +2697,7 @@
     "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
     "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
     "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
-    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
+    "crates/ardia-app/tests/integration/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
    ],
    "count": 3
   },
@@ -2802,7 +2802,7 @@
     "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
     "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
     "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
-    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
+    "crates/ardia-app/tests/integration/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
    ],
    "count": 4
   },
@@ -2935,7 +2935,7 @@
     "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
     "crates/ardia-app/src/control_ops/targets.rs#pub fn tab_of",
     "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
-    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
+    "crates/ardia-app/tests/integration/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
    ],
    "count": 3
   },
@@ -2950,7 +2950,7 @@
     "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
     "crates/ardia-app/src/control_ops/targets.rs#pub fn tab_of",
     "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
-    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
+    "crates/ardia-app/tests/integration/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
    ],
    "count": 2
   },
@@ -2967,7 +2967,7 @@
     "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
     "crates/ardia-app/src/control_ops/devtools.rs#fn checked_method",
     "crates/ardia-app/src/control_ops/devtools_inspect.rs#pub const INSPECTION_METHODS",
-    "crates/ardia-app/tests/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
+    "crates/ardia-app/tests/integration/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked"
    ],
    "count": 14
   },

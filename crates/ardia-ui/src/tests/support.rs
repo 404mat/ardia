@@ -46,6 +46,23 @@ fn mac_chords_press_the_keys_their_shortcuts_bind_on_windows_and_linux() {
     }
 }
 
+pub trait MacGlass {
+    fn composite_mac_glass(&mut self, composites: bool);
+}
+
+impl MacGlass for VisualTestContext {
+    fn composite_mac_glass(&mut self, composites: bool) {
+        self.set_composites_liquid_glass(composites);
+        self.update(|window, _| {
+            window.set_background_appearance(if composites {
+                gpui::WindowBackgroundAppearance::LiquidGlass
+            } else {
+                crate::window::chrome_background()
+            });
+        });
+    }
+}
+
 pub const CLICK_REACH: std::time::Duration = std::time::Duration::from_millis(200);
 
 pub struct Browser {

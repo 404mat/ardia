@@ -1,5 +1,3 @@
-#![cfg(target_os = "macos")]
-
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::UnixStream;
 use std::path::Path;
@@ -300,6 +298,7 @@ fn test_instances_let_every_program_of_yours_in_without_asking() {
     );
 }
 
+#[cfg(target_os = "macos")]
 #[test]
 fn ardia_itself_gets_in_through_the_real_peer_check() {
     let rig = Rig::new(Policy::for_launch(false, None));
@@ -308,8 +307,10 @@ fn ardia_itself_gets_in_through_the_real_peer_check() {
     assert!(rig.reply(&got).expect("a reply")["result"].is_object());
 }
 
+#[cfg(target_os = "macos")]
 struct SystemPeerProbe;
 
+#[cfg(target_os = "macos")]
 impl PeerSource for SystemPeerProbe {
     fn identify(&self, fd: std::os::fd::RawFd) -> Option<(ControlPeer, PeerToken)> {
         let token = ardia_app::control_peer::peer_token(fd)?;
