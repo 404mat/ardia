@@ -536,7 +536,7 @@ const BrowsingPage = memo(function BrowsingPage({ tab }: { tab: BrowserTab }) {
                     <GlassBranch attached={collapse.fold.attached.pill}>
                     <GlassBehind />
                     <FoldLayer testID="hostPillFoldLayer" textured={collapse.fold.attached.pill} style={styles.pillLayer}>
-                      <HostPill tab={tab} dark={barDark} wash={wash} shown={collapse.fold.pillGlass} anchors={collapse.collapsed} sampleHold={pillHold} contentStyle={collapse.fold.pillContent} onExpand={collapse.expand} />
+                      <HostPill tab={tab} dark={barDark} wash={wash} shown={collapse.fold.pillGlass} anchors={collapse.collapsed} sampleHold={pillHold} contentStyle={collapse.fold.pillContent} onExpand={collapse.expand} onMore={openPageMenu} />
                     </FoldLayer>
                     </GlassBranch>
                   </Animated.View>

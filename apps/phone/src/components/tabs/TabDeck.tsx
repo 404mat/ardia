@@ -20,6 +20,7 @@ import { measuredOr } from "../../state/app/rootSize";
 import {
   DECK,
   deckCardAt,
+  deckCloseAt,
   deckCurtain,
   deckGeometry,
   archiveCardEdgeY,
@@ -1318,7 +1319,9 @@ export const TabDeck = memo(function TabDeck() {
       .onTouchesUp((e, manager) => {
         const touch = e.changedTouches[0];
         if (touch && deckIsTap(touch.x - tapFrom.value.x, touch.y - tapFrom.value.y)) {
-          const closing = material ? materialCloseAt(g, count, scroll.value, touch.x, touch.y) : -1;
+          const closing = material
+            ? materialCloseAt(g, count, scroll.value, touch.x, touch.y)
+            : deckCloseAt(g, count, scroll.value, tabsLayout.headerGap, tabsLayout.headerHeight, touch.x, touch.y);
           const card = deckCardAt(g, count, scroll.value, touch.x, touch.y, anchor, DECK_MOUNT_REACH);
           const closingId = closing >= 0 ? orderIds.value[closing] : undefined;
           const cardId = card >= 0 ? orderIds.value[card] : undefined;

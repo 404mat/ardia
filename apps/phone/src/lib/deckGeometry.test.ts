@@ -23,6 +23,10 @@ import {
   redesignedBarCenterFromBottom,
   floatingBarCenter,
   deckCardAt,
+  deckCloseAt,
+  deckCloseCenter,
+  deckCloseReveal,
+  DECK_HEADER,
   deckCurtain,
   deckCurtainOpacity,
   DECK_STRIP_CURTAIN,
@@ -505,4 +509,17 @@ test("with no strip there is no curtain, so a plain iPhone keeps its deck", () =
     assert.equal(deckCurtain(g), null);
     assert.deepEqual([g.cardsLeft, g.cardsRight], [0, g.width]);
   }
+});
+
+test("stacked deck cards expose a tappable close button when their header is wide enough", () => {
+  const g = deckGeometry(402, 874, 62, 34, 0, "ios", "redesigned", 48, 55, "arc");
+  const focused = deckCloseCenter(g, 0, false, 8, 20);
+  assert.equal(deckCloseReveal(focused.available), 1);
+  assert.equal(deckCloseAt(g, 3, 1, 8, 20, focused.x, focused.y), 1);
+  assert.equal(deckCloseAt(g, 3, 1, 8, 20, focused.x, g.cardCenterY), -1);
+  const narrow = DECK_HEADER.closeShownFrom - DECK_HEADER.iconFade - 1;
+  assert.equal(deckCloseReveal(narrow), 0);
+  const behind = deckCloseCenter(g, -1, false, 8, 20);
+  assert.ok(behind.available < DECK_HEADER.closeShownFrom);
+  assert.equal(deckCloseAt(g, 3, 1, 8, 20, behind.x, behind.y), -1);
 });
