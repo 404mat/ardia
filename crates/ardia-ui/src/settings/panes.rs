@@ -1860,13 +1860,10 @@ pub fn shortcut_entries(view: &SettingsWindowView) -> Vec<ShortcutEntry> {
 }
 
 fn shortcut_state(view: &SettingsWindowView) -> (Rc<Vec<ResolvedShortcut>>, Rc<ShortcutSections>) {
-    let resolved = view
-        .sub
-        .memo
-        .shortcuts
-        .get(Memos::shortcut_inputs(&view.state), |_| {
-            resolve_shortcuts(view)
-        });
+    let resolved = view.sub.memo.shortcuts.get(
+        Memos::shortcut_inputs(&view.state, &view.shift_layer),
+        |_| resolve_shortcuts(view),
+    );
     let shown = view.sub.memo.shortcuts_shown.get(
         (
             Same(resolved.clone()),
@@ -1962,7 +1959,7 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
     let platform = Platform::current();
     let sources = ardia_state::shortcuts::default_sources(platform, &view.state.profile_order);
     let overrides = &view.state.settings.shortcuts;
-    let map = crate::keybindings::resolve_bindings(&sources, overrides);
+    let map = crate::keybindings::resolve_bindings_on(&sources, overrides, &view.shift_layer);
     let paths = menu_paths();
     let mut listed: Vec<(
         &'static str,
@@ -1997,7 +1994,12 @@ fn resolve_shortcuts(view: &SettingsWindowView) -> Vec<ResolvedShortcut> {
             let path = paths.get(*id).cloned().unwrap_or_default();
             let conflicts = listed
                 .iter()
-                .filter(|(other, _, keys, _)| other != id && keys.is_some() && *keys == *primary)
+                .filter(|(other, _, keys, _)| {
+                    other != id
+                        && keys
+                            .zip(*primary)
+                            .is_some_and(|(theirs, ours)| map.layer().same_press(theirs, ours))
+                })
                 .map(|(_, title, _, _)| *title)
                 .collect();
             ShortcutEntry {
@@ -3662,7 +3664,10 @@ pub fn key_hits(view: &SettingsWindowView) -> Vec<KeyHit> {
 
 pub(crate) fn key_hit_list(view: &SettingsWindowView) -> Rc<Listed<KeyHit>> {
     view.sub.memo.key_hits.get(
-        (view.query.clone(), Memos::shortcut_inputs(&view.state)),
+        (
+            view.query.clone(),
+            Memos::shortcut_inputs(&view.state, &view.shift_layer),
+        ),
         |_| {
             Listed::new(
                 resolve_key_hits(view),

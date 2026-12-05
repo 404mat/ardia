@@ -285,14 +285,19 @@ pub fn typed_keystroke_on(
     shortcut: &Shortcut,
     layer: &ShiftLayer,
 ) -> Option<String> {
-    let Key::Char(base) = shortcut.key else {
+    let Key::Char(key) = shortcut.key else {
         return None;
     };
     if !shortcut.modifiers.shift {
         return None;
     }
+    let reported = if layer.base_of(key).is_some() {
+        key
+    } else {
+        layer.typed_with_shift(key)?
+    };
     let typed = Shortcut {
-        key: Key::Char(layer.typed_with_shift(base)?),
+        key: Key::Char(reported),
         modifiers: Modifiers {
             shift: false,
             ..shortcut.modifiers
@@ -336,9 +341,38 @@ pub fn shift_layer_mark(cx: &App) -> u64 {
     hasher.finish()
 }
 
+pub fn default_shift_layer(platform: Platform) -> ShiftLayer {
+    if platform.is_mac() {
+        ShiftLayer::us()
+    } else {
+        ShiftLayer::default()
+    }
+}
+
 pub fn shift_layer(cx: &App) -> ShiftLayer {
-    cx.try_global::<ActiveShiftLayer>()
-        .map_or_else(ShiftLayer::us, |active| active.0.clone())
+    cx.try_global::<ActiveShiftLayer>().map_or_else(
+        || default_shift_layer(Platform::current()),
+        |active| active.0.clone(),
+    )
+}
+
+fn shifted_press_owners(
+    platform: Platform,
+    sources: &[ShortcutSource],
+    map: &ShortcutMap,
+) -> Vec<(String, String)> {
+    let mut owners: Vec<(String, String)> = Vec::new();
+    for source in sources {
+        for shortcut in map.bindings(&source.id) {
+            let Some(keys) = typed_keystroke_on(platform, shortcut, map.layer()) else {
+                continue;
+            };
+            if !owners.iter().any(|(owned, _)| *owned == keys) {
+                owners.push((keys, source.id.clone()));
+            }
+        }
+    }
+    owners
 }
 
 pub fn resolve_bindings<'a>(
@@ -456,6 +490,7 @@ fn command_bindings_on(
     cx: &App,
 ) -> Vec<KeyBinding> {
     let predicates = predicates();
+    let owners = shifted_press_owners(platform, sources, map);
     let mut out = Vec::with_capacity(sources.len() * 2);
     let mut late = Vec::new();
     for source in sources {
@@ -475,7 +510,10 @@ fn command_bindings_on(
                     .into_iter()
                     .map(move |keys| (shortcut, keys))
             }) {
-                if bound.contains(&keys) {
+                let owned_elsewhere = owners
+                    .iter()
+                    .any(|(owned, owner)| *owned == keys && *owner != source.id);
+                if owned_elsewhere || bound.contains(&keys) {
                     continue;
                 }
                 bound.push(keys.clone());
@@ -751,6 +789,44 @@ fn hint_key(state: &BrowserState, platform: Platform) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_shifted_key_binds_its_symbol_only_where_the_layout_is_known() {
+        let glyph = |text: &str| Shortcut::parse_glyphs(text).expect("keys");
+        for platform in [Platform::Windows, Platform::Linux] {
+            let layer = default_shift_layer(platform);
+            assert_eq!(
+                layer,
+                ShiftLayer::default(),
+                "{platform:?} has no live layout"
+            );
+            assert_eq!(
+                keystrokes_on(platform, &glyph("⇧⌘7"), &layer),
+                ["ctrl-shift-7"],
+                "Norwegian Ctrl+Shift+7 never becomes ctrl-& on {platform:?}"
+            );
+            assert_eq!(keystrokes_on(platform, &glyph("⌘+"), &layer)[0], "ctrl-+");
+        }
+        assert_eq!(
+            keystrokes_on(Platform::Linux, &glyph("⌘+"), &ShiftLayer::default()),
+            ["ctrl-+", "ctrl-add"]
+        );
+        assert_eq!(
+            keystrokes_on(Platform::Linux, &glyph("⌘-"), &ShiftLayer::default()),
+            ["ctrl--", "ctrl-subtract"]
+        );
+        let mac = default_shift_layer(Platform::Mac);
+        assert_eq!(
+            keystrokes_on(Platform::Mac, &glyph("⇧⌘7"), &mac),
+            ["shift-cmd-7", "cmd-&"]
+        );
+        let azerty = ShiftLayer::from_keys([('&', '1'), ('é', '2')]);
+        assert_eq!(
+            keystrokes_on(Platform::Mac, &glyph("⇧⌘2"), &azerty),
+            ["shift-cmd-2", "cmd-2"],
+            "AZERTY reports Shift and é as 2"
+        );
+    }
 
     #[test]
     fn mouse_shortcuts_match_buttons_and_modifiers_like_the_old_table() {

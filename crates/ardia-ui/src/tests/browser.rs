@@ -1368,15 +1368,55 @@ fn rebind(browser: &Browser, cx: &mut TestAppContext, id: &str, glyphs: &str) {
 }
 
 #[gpui::test]
-fn a_rebound_shift_and_base_key_fires_on_the_symbol_the_platform_reports(cx: &mut TestAppContext) {
+fn a_rebound_shift_and_base_key_fires_on_its_symbol_where_the_layout_is_known(
+    cx: &mut TestAppContext,
+) {
+    use ardia_state::shortcuts::Platform;
+
     let browser = Browser::open(cx);
     let tab = browser.active();
     let zoom = |browser: &Browser| browser.state().tab(tab.as_str()).expect("tab").zoom;
     rebind(&browser, cx, "zoomIn", "⇧⌘=");
     browser.keys(cx, "cmd-+");
-    assert_eq!(zoom(&browser), 1.1, "Shift and = reach GPUI as +");
+    if Platform::current().is_mac() {
+        assert_eq!(zoom(&browser), 1.1, "Shift and = reach GPUI as +");
+    } else {
+        assert_eq!(
+            zoom(&browser),
+            1.0,
+            "without a live layout, Shift and = isn't guessed to be +"
+        );
+    }
     browser.keys(cx, "cmd-=");
-    assert_eq!(zoom(&browser), 1.1, "plain = is no longer Zoom In's");
+    assert_eq!(
+        zoom(&browser) > 1.0,
+        Platform::current().is_mac(),
+        "plain = is no longer Zoom In's"
+    );
+}
+
+#[gpui::test]
+fn on_azerty_an_explicit_shift_key_keeps_the_press_a_plain_key_shares(cx: &mut TestAppContext) {
+    use ardia_state::shortcuts::ShiftLayer;
+
+    let browser = Browser::open(cx);
+    browser.new_tab(cx, "https://two.example/");
+    browser.new_tab(cx, "https://three.example/");
+    let before = browser.active();
+    let azerty = ShiftLayer::from_keys([('&', '1'), ('é', '2'), ('-', '_'), ('=', '+')]);
+    cx.update(|cx| crate::keybindings::set_shift_layer(azerty, cx));
+    browser.redraw(cx);
+    super::capture::capture_calls(&browser);
+    browser.keys(cx, "cmd-2");
+    assert_eq!(
+        browser.active(),
+        before,
+        "Select Tab 2's ⌘2 is the press Capture's ⇧⌘2 owns on AZERTY"
+    );
+    assert!(
+        !super::capture::capture_calls(&browser).is_empty(),
+        "the press reaches Capture, as the menu sends it"
+    );
 }
 
 #[gpui::test]

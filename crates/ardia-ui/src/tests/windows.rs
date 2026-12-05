@@ -85,6 +85,61 @@ fn settings(cx: &mut TestAppContext) -> (Arc<MockUiHost>, WindowHandle<SettingsW
 }
 
 #[gpui::test]
+fn settings_lists_two_keys_on_the_same_press_as_conflicting(cx: &mut TestAppContext) {
+    use ardia_state::shortcuts::{ShiftLayer, Shortcut};
+
+    let (host, handle) = settings(cx);
+    let bind = |id: &str, glyphs: &str| {
+        host.store()
+            .dispatch(ardia_state::Action::SetShortcut {
+                id: id.to_owned(),
+                shortcut: Shortcut::parse_glyphs(glyphs),
+            })
+            .expect("bound");
+    };
+    let conflicts = |cx: &mut TestAppContext, id: &str| -> (Vec<&'static str>, &'static str) {
+        handle
+            .read_with(cx, |view, _| {
+                let entries = crate::settings::panes::shortcut_entries(view);
+                let entry = entries.iter().find(|entry| entry.id == id).expect("listed");
+                (entry.conflicts.clone(), entry.title)
+            })
+            .expect("open")
+    };
+    click(cx, handle.into(), "settings-pane:Shortcuts");
+
+    let us = ShiftLayer::us();
+    cx.update(|cx| crate::keybindings::set_shift_layer(us, cx));
+    bind("downloads", "⌘{");
+    bind("searchTabs", "⇧⌘[");
+    cx.run_until_parked();
+    let (_, search_tabs) = conflicts(cx, "searchTabs");
+    let (_, downloads) = conflicts(cx, "downloads");
+    assert_eq!(
+        conflicts(cx, "downloads").0,
+        [search_tabs],
+        "⌘{{ is ⇧⌘[ on US"
+    );
+    assert_eq!(conflicts(cx, "searchTabs").0, [downloads]);
+
+    bind("downloads", "⌘/");
+    bind("searchTabs", "⇧⌘7");
+    cx.run_until_parked();
+    assert!(
+        conflicts(cx, "downloads").0.is_empty(),
+        "⌘/ isn't ⇧⌘7 on US"
+    );
+    let norwegian = ShiftLayer::from_keys([('7', '/'), ('0', '='), ('+', '?')]);
+    cx.update(|cx| crate::keybindings::set_shift_layer(norwegian, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        conflicts(cx, "downloads").0,
+        [search_tabs],
+        "a layout switch refreshes the list: ⌘/ is ⇧⌘7 on Norwegian"
+    );
+}
+
+#[gpui::test]
 fn settings_panes_switch_and_controls_write_to_the_store(cx: &mut TestAppContext) {
     let (host, handle) = settings(cx);
     assert_eq!(

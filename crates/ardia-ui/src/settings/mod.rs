@@ -226,6 +226,7 @@ pub struct SettingsWindowView {
     profile_name_shown: String,
     pub(crate) shortcut_query: String,
     pub(crate) shortcut_filter: panes::ShortcutFilter,
+    pub(crate) shift_layer: ardia_state::shortcuts::ShiftLayer,
     history: PaneHistory,
     pub(crate) sub: subpages::SubState,
     flash: Option<&'static str>,
@@ -280,6 +281,10 @@ impl SettingsWindowView {
         let profile_name_focus = profile_name.read(cx).focus_handle(cx);
         let new_tab_focus = new_tab_url.read(cx).focus_handle(cx);
         let subscriptions = vec![
+            cx.observe_global::<keybindings::ActiveShiftLayer>(|this, cx| {
+                this.shift_layer = keybindings::shift_layer(cx);
+                cx.notify();
+            }),
             cx.on_blur(&profile_name_focus, window, |this, _, cx| {
                 this.commit_profile_name(cx)
             }),
@@ -395,6 +400,7 @@ impl SettingsWindowView {
             profile_name_shown: String::new(),
             shortcut_query: String::new(),
             shortcut_filter: panes::ShortcutFilter::All,
+            shift_layer: keybindings::shift_layer(cx),
             history: PaneHistory::default(),
             sub: subpages::SubState::default(),
             flash: None,
