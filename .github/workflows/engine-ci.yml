@@ -103,6 +103,8 @@ jobs:
       generation-win-x64: ${{ steps.plan.outputs.generation-win-x64 }}
       generation-mac-arm64: ${{ steps.plan.outputs.generation-mac-arm64 }}
       generation-win-arm64: ${{ steps.plan.outputs.generation-win-arm64 }}
+      generation-mac-x64: ${{ steps.plan.outputs.generation-mac-x64 }}
+      generation-linux-arm64: ${{ steps.plan.outputs.generation-linux-arm64 }}
       sha: ${{ steps.plan.outputs.sha }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -293,8 +295,10 @@ jobs:
     outputs:
       row-linux-x64: ${{ steps.publish.outputs.row-linux-x64 }}
       row-win-x64: ${{ steps.publish.outputs.row-win-x64 }}
+      row-linux-arm64: ${{ steps.publish.outputs.row-linux-arm64 }}
       verdict-linux-x64: ${{ steps.verdict.outputs.verdict-linux-x64 }}
       verdict-win-x64: ${{ steps.verdict.outputs.verdict-win-x64 }}
+      verdict-linux-arm64: ${{ steps.verdict.outputs.verdict-linux-arm64 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -412,6 +416,7 @@ jobs:
     outputs:
       row-mac-arm64: ${{ steps.publish.outputs.row-mac-arm64 }}
       row-win-arm64: ${{ steps.publish.outputs.row-win-arm64 }}
+      row-mac-x64: ${{ steps.publish.outputs.row-mac-x64 }}
     env:
       TRIPWIRE_KEY: ${{ secrets.ENGINE_TRIPWIRE_KEY }}
     steps:
