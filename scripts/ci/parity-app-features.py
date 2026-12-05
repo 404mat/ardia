@@ -17,6 +17,7 @@ p.add_argument('--app',required=True)
 p.add_argument('--out',required=True)
 p.add_argument('--settings-only-shutdown',action='store_true')
 p.add_argument('--shortcuts-only',action='store_true')
+p.add_argument('--correction',choices=['keys','discovery','description','disconnect'])
 p.add_argument('--visible-isolated',action='store_true')
 p.add_argument('--focused-prompts',action='store_true')
 p.add_argument('--modal',choices=['escape','escape-safe','space','replace','tab-space','tab-enter','close','close-window'])
@@ -104,10 +105,14 @@ def ui(action='dump',node=None):
     except Exception:pass
    if role in ['frame','dialog','window']:window=name
    bounds=None
+   description=getattr(e,'description','') or ''
+   text=''
+   try:text=e.queryText().getText(0,-1)[:4096]
+   except Exception:pass
    try:
     box=e.queryComponent().getExtents(pyatspi.DESKTOP_COORDS);bounds=[box.x,box.y,box.width,box.height]
    except Exception:pass
-   nodes.append({'id':ident,'parent':parent,'name':name,'role':role,'window':window,'enabled':True,'checked':bool(e.getState().contains(pyatspi.STATE_CHECKED)),'focused':bool(e.getState().contains(pyatspi.STATE_FOCUSED)),'bounds':bounds});objects[ident]={'object':e,'name':e.name or '','owner':window}
+   nodes.append({'id':ident,'parent':parent,'name':name,'description':description,'text':text,'role':role,'window':window,'enabled':True,'checked':bool(e.getState().contains(pyatspi.STATE_CHECKED)),'focused':bool(e.getState().contains(pyatspi.STATE_FOCUSED)),'bounds':bounds});objects[ident]={'object':e,'name':e.name or '','owner':window}
    for i in range(e.childCount):visit(e[i],path+[i],ident,window,depth+1)
   except Exception:pass
  for i in range(desktop.childCount):
@@ -196,6 +201,84 @@ def shortcuts():
  before=rpc('list_tabs');key('escape','settings');key('f7');after=rpc('list_tabs')
  assert len(after)>len(before),'rebound New Tab shortcut did not create a tab'
  return {'list':names,'persisted':s,'tabsBefore':len(before),'tabsAfter':len(after)}
+def bookmark_snapshot():
+ try:return rpc('bookmarks.tree')
+ except Blocked as error:
+  if "bookmarks haven't loaded yet" in str(error):return {'unavailable':str(error)}
+  raise
+def unchanged_state():
+ return {'profiles':rpc('profiles.list'),'tabs':[{k:v for k,v in t.items() if k in ['id','window','profile','url','title','pinned','split']} for t in rpc('list_tabs')],'history':rpc('history.search',{'query':'example','limit':100}),'bookmarks':bookmark_snapshot()}
+def physical_quit_search():
+ rpc('settings.set',{'values':{'shortcuts':{'openSettings':'f6'}}});key('f6')
+ until(lambda:any(n['name']=='Search' and 'Settings' in n['window'] for n in ui()),10)
+ rpc('input',{'window':'settings','actions':[{'type':'click','x':80,'y':308}]})
+ until(lambda:any(n['name']=='Search by Keys' for n in ui()),10)
+ act('Search by Keys');shot('correction-recorder-armed')
+ if windows:window_native('Settings','ctrl-shift-q')
+ else:
+  result=subprocess.run(['xdotool','search','--all','--onlyvisible','--pid',str(proc.pid),'--name','^Settings$'],capture_output=True,text=True,encoding='utf-8-sig',check=True,timeout=5)
+  ids=result.stdout.split()
+  if len(ids)!=1:raise Blocked('one actual Settings owner is required for physical chord')
+  subprocess.run(['xdotool','windowactivate','--sync',ids[0]],check=True,timeout=5)
+  subprocess.run(['xdotool','key','--clearmodifiers','ctrl+shift+q'],check=True,timeout=5)
+ time.sleep(.5);shot('correction-physical-ctrl-shift-q')
+ nodes=ui();shortcuts=[n['name'] for n in nodes if n['name'].startswith('Shortcut ')]
+ assert shortcuts==['Shortcut Ctrl+Shift+Q'],'physical chord did not filter to the Quit shortcut: '+repr(shortcuts)
+ assert proc.poll() is None,'recording the physical chord quit the app'
+ return {'physicalKeys':'Ctrl+Shift+Q','filteredShortcutRows':shortcuts,'queryText':[n.get('text','') for n in nodes if n.get('text')],'appStillRunning':True}
+def xdg_discovery():
+ before=unchanged_state();observed={}
+ rpc('settings.set',{'values':{'shortcuts':{'importBrowserData':'f8'}}})
+ for browser,title,expected in [('firefox','Firefox',['Synthetic Firefox','Synthetic Firefox secondary']),('zen','Zen',['Space 1','Space 2'])]:
+  key('f8');until(lambda:any(n['name']=='Continue' and 'Import' in n['window'] for n in ui()),10)
+  shot('discovery-'+browser+'-sources')
+  pointer('Import from Another Browser',200,170 if browser=='firefox' else 230)
+  act('Continue');time.sleep(.6);shot('discovery-'+browser+'-profiles')
+  nodes=ui();text=' '.join(n['name']+' '+n.get('text','') for n in nodes)
+  assert any(n['name']=='Back' for n in nodes) and any(n['name']=='Continue' for n in nodes),'source selection did not reach the normal profile/space picker'
+  observed[browser]={'expectedVisibleNames':expected,'namesAccessible':all(name in text for name in expected),'requiresVisualInspection':True,'nodes':nodes}
+  clear_import();until(lambda:not any(n['name']=='Import from Another Browser' and any(k in n['role'].lower() for k in ['window','frame']) for n in ui()),10)
+ after=unchanged_state();assert before==after,'source discovery mutated profile/tab/bookmark/history state'
+ return {'observed':observed,'legacyRegistries':[str(x) for x in legacy_registries],'noDataMutation':True}
+def description_and_cancel():
+ before=unchanged_state();rpc('settings.set',{'values':{'shortcuts':{'importBrowserData':'f8'}}})
+ key('f8');time.sleep(.7);pointer('Import from Another Browser',200,170);act('Continue');time.sleep(.7)
+ picked=False
+ for attempt in range(4):
+  names=[n['name'] for n in ui()]
+  if 'Replace this profile' in names:break
+  if 'Continue' in names:
+   if not picked:select_profiles('firefox');picked=True
+   act('Continue');time.sleep(.6)
+  else:break
+ until(lambda:any(n['name']=='Replace this profile' for n in ui()),10)
+ nodes=ui();dialogs=[n for n in nodes if n['role']=='dialog' and n['name']=='Import as new profile?']
+ assert len(dialogs)==1,'one actual fallback dialog is required'
+ expected='Import this data as a new profile to avoid data loss. If you replace a profile, your passwords, cookies, and payment info will be replaced, while your bookmarks and history will be combined.'
+ assert dialogs[0].get('description')==expected,'actual AT-SPI dialog description is missing or incomplete'
+ assert before==unchanged_state(),'showing the unanswered import question mutated data'
+ shot('correction-dialog-description');save('actual-dialog-description',dialogs[0])
+ import_native('close');until(lambda:not any(n['name']=='Replace this profile' for n in ui()),10)
+ shot('correction-import-owner-cancelled');assert before==unchanged_state(),'cancelling the import owner mutated data'
+ return {'dialog':dialogs[0],'actualDescription':True,'ownerClosed':True,'noDataMutation':True,'supersession':'not exposed by ordinary public UI: Import utility is deduplicated and no socket run method exists'}
+def disconnect_confirmation():
+ before=unchanged_state();other=connect()
+ try:
+  other.write((json.dumps({'id':9100,'method':'hello','params':{'protocol':4}})+'\n').encode())
+  hello=queue.Queue()
+  def read_hello():
+   try:hello.put(json.loads(other.readline()))
+   except Exception as e:hello.put(repr(e))
+  threading.Thread(target=read_hello,daemon=True).start();answer=hello.get(timeout=10);save('disconnect-client-hello',answer)
+  if not isinstance(answer,dict) or answer.get('error'):raise Blocked('second ordinary client was not admitted: '+repr(answer))
+  other.write((json.dumps({'id':9101,'method':'profiles.delete','params':{'profile':'modal-existing'}})+'\n').encode())
+  until(lambda:any(n['name']=='Delete Profile' for n in ui()),12)
+  shot('correction-client-confirmation-visible');save('disconnect-before',before)
+ finally:other.close()
+ until(lambda:not any(n['name']=='Delete Profile' for n in ui()),12)
+ shot('correction-client-disconnected-dismissed');after=unchanged_state();save('disconnect-after',after)
+ assert before==after,'disconnecting an unanswered destructive request mutated data'
+ return {'request':'profiles.delete','target':'modal-existing','clientDisconnectedWithoutAnswer':True,'visiblePromptDismissed':True,'noDataMutation':True}
 def close_dismissal():
  clear_import()
  rpc('settings.set',{'values':{'warnBeforeClosingWindow':True}})
@@ -364,8 +447,14 @@ for browser,source in [('firefox','Firefox'),('zen','zen')]:
   shutil.copytree(source_profile,base/'Profiles'/'secondary')
   with (base/'profiles.ini').open('a') as f:f.write('\n[Profile1]\nName=Synthetic Firefox secondary\nIsRelative=1\nPath=Profiles/secondary\nDefault=0\n')
 for k in ['APPDATA' if windows else 'XDG_CONFIG_HOME']:env[k]=str(out/'sources')
+legacy_registries=[]
+if a.correction and not windows:
+ env['HOME']=str(out/'synthetic-home');Path(env['HOME']).mkdir()
+ for relative in ['.mozilla/firefox','.zen']:
+  registry=Path(env['HOME'])/relative/'profiles.ini';registry.parent.mkdir(parents=True);registry.write_text('[General]\nStartWithLastProfile=1\n');legacy_registries.append(registry)
+ save('synthetic-discovery-roots',{'home':env['HOME'],'xdg':env['XDG_CONFIG_HOME'],'legacyRegistries':[{str(x):x.read_text()} for x in legacy_registries]})
 seed={'version':2,'profiles':{'default':{'id':'default','name':'Personal','color':'#007AFF','createdAt':1}},'profileOrder':['default'],'windows':[{'id':'app-features-w1','profileId':'default','incognito':False,'sidebarOpen':True,'frame':[80,80,1080,720],'createdAt':1,'tabIds':[],'activeTabIds':{}}],'windowOrder':['app-features-w1'],'focusedWindowId':'app-features-w1','tabs':[],'groups':[],'splits':[],'closedTabs':[],'closedWindows':[],'closedGroups':[],'cleanedTabs':[],'settings':{'defaultProfileId':'default','onboardingCompleted':True,'cliControl':True,'restoreSession':True,'warnBeforeQuitting':False,'warnBeforeClosingWindow':False,'warnBeforeClosingLastTab':False}}
-if a.modal:
+if a.modal or a.correction in ['description','disconnect']:
  seed['profiles']['modal-existing']={'id':'modal-existing','name':'Synthetic Firefox secondary','color':'#007AFF','createdAt':2}
  seed['profileOrder'].append('modal-existing')
 (data/'session.json').write_text(json.dumps(seed))
@@ -408,8 +497,9 @@ try:
  ui();time.sleep(.3)
  try:act('Not now')
  except Blocked:pass
- rpc('new_tab',{'window':main,'url':'about:blank'})
+ if a.correction!='disconnect':rpc('new_tab',{'window':main,'url':'about:blank'})
  if a.settings_only_shutdown:case('settings-only-shutdown',settings_only_shutdown)
+ elif a.correction:case('portable-correction-'+a.correction,{'keys':physical_quit_search,'discovery':xdg_discovery,'description':description_and_cancel,'disconnect':disconnect_confirmation}[a.correction])
  elif a.shortcuts_only:case('ordinary-shortcuts-list-and-rebind',shortcuts)
  elif a.modal:
   rpc('settings.set',{'values':{'shortcuts':{'importBrowserData':'f8'}}})
@@ -428,7 +518,8 @@ try:
   case('close-confirmation-Escape-keeps-window',close_dismissal)
 except Exception as e:
  names=['settings-only-shutdown'] if a.settings_only_shutdown else ['ordinary-shortcuts-list-and-rebind','close-confirmation-Escape-keeps-window','synthetic-firefox-import','synthetic-zen-import','import-clash-safe-dismissal','import-clash-explicit-replace','import-clash-close-cancels-run']
- if a.shortcuts_only:names=['ordinary-shortcuts-list-and-rebind']
+ if a.correction:names=['portable-correction-'+a.correction]
+ elif a.shortcuts_only:names=['ordinary-shortcuts-list-and-rebind']
  elif a.modal:names=['normal-window-Cancel-and-Escape' if a.modal=='close-window' else 'import-clash-'+a.modal]
  elif a.focused_prompts:
   names=[n for n in names if n!='synthetic-zen-import']+['import-clash-immediate-Space-is-safe','import-clash-Tab-Space-replaces','import-clash-Tab-Enter-replaces']
@@ -456,7 +547,7 @@ finally:
    favicon_pages.extend(x[0] for x in mappings);favicon_bitmaps+=count
    save('favicons-'+hashlib.sha256(str(db).encode()).hexdigest()[:8],{'path':str(db),'pages':mappings,'bitmaps':count})
   except Exception as e:save('favicon-read-error',repr(e))
- expected_icons=[] if a.settings_only_shutdown or a.shortcuts_only or a.modal else [('firefox','https://www.mozilla.example/')]+([] if a.focused_prompts else [('zen','https://chat.example/room')])
+ expected_icons=[] if a.settings_only_shutdown or a.shortcuts_only or a.modal or a.correction else [('firefox','https://www.mozilla.example/')]+([] if a.focused_prompts else [('zen','https://chat.example/room')])
  for browser,expected in expected_icons:
   imported=any(r['name']=='synthetic-'+browser+'-import' and r['status']=='PASS' for r in rows)
   rows.append({'name':browser+'-import-favicons','status':('PASS' if expected in favicon_pages and favicon_bitmaps>0 else 'FAIL') if imported else 'BLOCKED','detail':{'expectedPage':expected,'storedPages':favicon_pages,'bitmaps':favicon_bitmaps}})

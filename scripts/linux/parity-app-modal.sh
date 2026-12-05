@@ -12,4 +12,4 @@ for attempt in {1..20}; do
   sleep 0.1
 done
 [[ $ready == 1 ]]
-/usr/bin/python3 scripts/ci/parity-app-features.py --app /usr/lib/ardia --out "$taskDir/results/$modal" --visible-isolated --focused-prompts --modal "$modal"
+/usr/bin/python3 scripts/ci/parity-app-features.py --app /usr/lib/ardia --out "$taskDir/results/$modal" --visible-isolated --correction "$modal" --source-label portable-app-60bac8ab91c0e683183cd89e163d79097e0d2b00-app-run-47458772340-native-run-47422053757

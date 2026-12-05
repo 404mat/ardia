@@ -26,6 +26,12 @@ if($Action -in @('click','clickscreen','key','close')) {
  }
  if($Action -eq 'key'){
   $codes=@{escape=27;tab=9;space=32;enter=13}
+  if($Key -eq 'ctrl-shift-q'){
+   if([FeaturePointer]::GetForegroundWindow() -ne $h){throw 'Physical chord owner is not foreground'}
+   foreach($k in @(17,16,81)){[FeaturePointer]::keybd_event([byte]$k,0,0,[UIntPtr]::Zero)}
+   foreach($k in @(81,16,17)){[FeaturePointer]::keybd_event([byte]$k,0,2,[UIntPtr]::Zero)}
+   exit
+  }
   if(-not $codes.ContainsKey($Key)){throw 'Unsupported ordinary utility key'}
   if([FeaturePointer]::GetForegroundWindow() -ne $h){throw 'Native keyboard owner is not foreground'}
   [FeaturePointer]::keybd_event([byte]$codes[$Key],0,0,[UIntPtr]::Zero)
