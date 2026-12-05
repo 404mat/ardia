@@ -30,6 +30,37 @@ fn write_number(n: &serde_json::Number, out: &mut String) {
     }
 }
 
+fn scientific(text: &str) -> (String, i32) {
+    let (mantissa, exponent) = text.split_once('e').unwrap_or((text, "0"));
+    (
+        mantissa.chars().filter(char::is_ascii_digit).collect(),
+        exponent.parse().unwrap_or(0),
+    )
+}
+
+fn ecma_digits(f: f64) -> (String, i32) {
+    let (digits, exponent) = scientific(&format!("{f:e}"));
+    let (prefix, last) = digits.split_at(digits.len() - 1);
+    let last = last.as_bytes()[0] - b'0';
+    if last.is_multiple_of(2) {
+        return (digits, exponent);
+    }
+    let (exact, exact_exponent) = scientific(&format!("{f:.800e}"));
+    if exact_exponent != exponent {
+        return (digits, exponent);
+    }
+    let exact = exact.trim_end_matches('0');
+    for even in [last - 1, last + 1].into_iter().filter(|d| *d <= 9) {
+        let candidate = format!("{prefix}{even}");
+        let midpoint = format!("{prefix}{}5", last.min(even));
+        let reads_back = format!("0.{candidate}e{}", exponent + 1).parse::<f64>() == Ok(f);
+        if exact == midpoint && reads_back {
+            return (candidate.trim_end_matches('0').to_owned(), exponent);
+        }
+    }
+    (digits, exponent)
+}
+
 fn write_js_float(f: f64, out: &mut String) {
     if f == 0.0 {
         out.push('0');
@@ -38,11 +69,9 @@ fn write_js_float(f: f64, out: &mut String) {
     if f < 0.0 {
         out.push('-');
     }
-    let shortest = format!("{:e}", f.abs());
-    let (mantissa, exponent) = shortest.split_once('e').unwrap_or((&shortest, "0"));
-    let digits: String = mantissa.chars().filter(char::is_ascii_digit).collect();
+    let (digits, exponent) = ecma_digits(f.abs());
     let k = digits.len() as i32;
-    let n = exponent.parse::<i32>().unwrap_or(0) + 1;
+    let n = exponent + 1;
     if k <= n && n <= 21 {
         out.push_str(&digits);
         out.extend(std::iter::repeat_n('0', (n - k) as usize));
@@ -169,6 +198,8 @@ mod tests {
             (json!(123.456), "123.456"),
             (json!(1.2345678901234568e20), "123456789012345680000"),
             (json!(1e21), "1e+21"),
+            (json!(2f64.powi(-25)), "2.9802322387695312e-8"),
+            (json!(-(2f64.powi(-25))), "-2.9802322387695312e-8"),
             (json!(1.5e300), "1.5e+300"),
             (json!(-42), "-42"),
             (json!(9_007_199_254_740_993u64), "9007199254740992"),
