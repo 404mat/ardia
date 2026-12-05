@@ -439,6 +439,7 @@ pub struct AppCoordinator {
     #[cfg(not(target_os = "macos"))]
     sync_pickers: Mutex<HashMap<uuid::Uuid, SyncFolderReply>>,
     effects: Mutex<Vec<ShellEffect>>,
+    pub(crate) undone_closes: Mutex<Vec<crate::undo_reopen::UndoneClose>>,
     jobs: Mutex<VecDeque<Job>>,
     pub(crate) feed: Arc<EngineFeed>,
     waker: Mutex<Option<Waker>>,
@@ -570,6 +571,7 @@ impl AppCoordinator {
             #[cfg(not(target_os = "macos"))]
             sync_pickers: Mutex::default(),
             effects: Mutex::new(Vec::new()),
+            undone_closes: Mutex::default(),
             jobs: Mutex::new(VecDeque::new()),
             feed,
             waker: Mutex::new(None),

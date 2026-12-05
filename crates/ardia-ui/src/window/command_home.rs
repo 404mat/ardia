@@ -12,6 +12,7 @@ pub const APP_MENU_COMMANDS: &[&str] = &[
     "checkForUpdates",
     "toggleKeepOnTop",
     "undo",
+    "redo",
     "quit",
     "closeWindow",
 ];

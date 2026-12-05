@@ -379,6 +379,10 @@ impl AppCoordinator {
                 self.undo_or_reopen_closed_tab();
                 ran
             }
+            "redo" => {
+                self.redo_or_close_reopened_tab();
+                ran
+            }
             "openSettings" => {
                 let profile = run_window
                     .as_ref()
@@ -1345,13 +1349,18 @@ pub mod native {
 
     pub fn route_undo(bar: &mut MenuBar) {
         use ardia_engine::macos::menu::{CommandItem, MenuItem};
-        fn walk(items: &mut [MenuItem]) -> bool {
+        fn walk(items: &mut [MenuItem]) {
             for item in items {
                 match item {
-                    MenuItem::Standard(standard) if standard.action == "undo:" => {
+                    MenuItem::Standard(standard) => {
+                        let command = match standard.action.as_str() {
+                            "undo:" => "undo",
+                            "redo:" => "redo",
+                            _ => continue,
+                        };
                         *item = MenuItem::Command(CommandItem {
                             title: standard.title.clone(),
-                            command: "undo".to_owned(),
+                            command: command.to_owned(),
                             arg: None,
                             shortcut: standard.shortcut.clone(),
                             hidden: standard.hidden,
@@ -1359,22 +1368,14 @@ pub mod native {
                             enabled: true,
                             checked: false,
                         });
-                        return true;
                     }
-                    MenuItem::Submenu(menu) => {
-                        if walk(&mut menu.items) {
-                            return true;
-                        }
-                    }
+                    MenuItem::Submenu(menu) => walk(&mut menu.items),
                     _ => {}
                 }
             }
-            false
         }
         for menu in &mut bar.menus {
-            if walk(&mut menu.items) {
-                return;
-            }
+            walk(&mut menu.items);
         }
     }
 
