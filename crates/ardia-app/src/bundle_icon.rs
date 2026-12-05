@@ -238,13 +238,7 @@ pub fn remembered(
 pub trait IconDisk: Send + Sync {
     fn written(&self) -> Vec<(String, String)>;
     fn remember(&self, written: Vec<(String, String)>);
-    fn fingerprint(&self) -> Option<String>;
-    fn probe(&self) -> IconProbe {
-        match self.fingerprint() {
-            Some(digest) => IconProbe::Valid(digest),
-            None => IconProbe::None,
-        }
-    }
+    fn probe(&self) -> IconProbe;
     fn writable(&self) -> bool;
     fn set_icon(&self, id: Option<&str>) -> bool;
     fn reregister(&self) -> Registration {
@@ -319,7 +313,7 @@ impl BundleIconWriter {
             Step::Keep => true,
             Step::Write => {
                 let ok = can_write && self.disk.set_icon(Some(shown));
-                if ok && let Some(written) = self.disk.fingerprint() {
+                if ok && let IconProbe::Valid(written) = self.disk.probe() {
                     self.disk
                         .remember(remembered(&self.disk.written(), &written, shown));
                 }
@@ -465,19 +459,12 @@ mod tests {
         fn remember(&self, written: Vec<(String, String)>) {
             *self.written.lock().unwrap() = written;
         }
-        fn fingerprint(&self) -> Option<String> {
-            self.icon
-                .lock()
-                .unwrap()
-                .as_ref()
-                .map(|id| format!("fp-{id}"))
-        }
         fn probe(&self) -> IconProbe {
             if self.damaged.load(Ordering::SeqCst) {
                 return IconProbe::Damaged;
             }
-            match self.fingerprint() {
-                Some(digest) => IconProbe::Valid(digest),
+            match self.icon.lock().unwrap().as_ref() {
+                Some(id) => IconProbe::Valid(format!("fp-{id}")),
                 None => IconProbe::None,
             }
         }

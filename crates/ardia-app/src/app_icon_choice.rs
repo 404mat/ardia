@@ -621,13 +621,6 @@ mod platform {
             });
         }
 
-        fn fingerprint(&self) -> Option<String> {
-            match self.probe() {
-                IconProbe::Valid(digest) => Some(digest),
-                _ => None,
-            }
-        }
-
         fn probe(&self) -> IconProbe {
             probe(&self.path)
         }
