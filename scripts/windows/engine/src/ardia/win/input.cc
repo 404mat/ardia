@@ -83,12 +83,22 @@ std::optional<Wheel::Phase> Phase(const std::string* text) {
   return std::nullopt;
 }
 
+Wheel::Phase DirectPhase(const Wheel& event) {
+  if (event.has_synthetic_phase) return Wheel::kPhaseNone;
+  if (event.phase == Wheel::kPhaseNone &&
+      event.momentum_phase == Wheel::kPhaseBegan &&
+      event.delta_units == ui::ScrollGranularity::kScrollByPrecisePixel) {
+    return Wheel::kPhaseEnded;
+  }
+  return event.phase;
+}
+
 bool Intercept(content::RenderWidgetHost* widget, const Wheel& event) {
   auto* contents = Page(widget);
   if (!g_observer || !contents || event.delta_units == ui::ScrollGranularity::kScrollByPage) return false;
   NoteDocument(contents);
   const bool precise = event.delta_units == ui::ScrollGranularity::kScrollByPrecisePixel;
-  const auto phase = event.has_synthetic_phase ? Wheel::kPhaseNone : event.phase;
+  const auto phase = DirectPhase(event);
   const bool began = phase == Wheel::kPhaseBegan || phase == Wheel::kPhaseMayBegin;
   const bool reserved = began ? Reserve(contents) : content::ArdiaDesktopHistoryReserved(widget);
   const auto point = event.PositionInWidget();
