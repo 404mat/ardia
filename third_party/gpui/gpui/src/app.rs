@@ -176,7 +176,7 @@ impl AppCell {
             };
             self.borrow_origin
                 .set(Some((std::panic::Location::caller(), "mutable")));
-            work(&mut app);
+            app.update(work);
         }
     }
 
@@ -3980,10 +3980,16 @@ mod test {
         let _displays = cx.update(|cx| {
             cx.on_system_notification_response({
                 let delivered = delivered.clone();
-                move |response, _| {
+                move |response, cx| {
                     delivered
                         .borrow_mut()
-                        .push(format!("response {}", response.tag))
+                        .push(format!("response {}", response.tag));
+                    let delivered = delivered.clone();
+                    cx.defer(move |_| {
+                        delivered
+                            .borrow_mut()
+                            .push("deferred by the response".into())
+                    });
                 }
             });
             cx.observe_displays({
@@ -4010,6 +4016,7 @@ mod test {
                     crate::DisplayEvent::Added(crate::DisplayId::new(7))
                 ),
                 "response download".to_string(),
+                "deferred by the response".to_string(),
             ]
         );
     }

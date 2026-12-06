@@ -4425,7 +4425,7 @@ index 0000000000000000000000000000000000000000..156240bc907aa14571afb18b4b1bde62
 +FROM, OUT OF THE USE OR INABILITY TO USE THE FONT SOFTWARE OR FROM
 +OTHER DEALINGS IN THE FONT SOFTWARE.
 diff --git a/third_party/gpui/gpui/src/app.rs b/third_party/gpui/gpui/src/app.rs
-index e017195ef58410717baeb25f6d8719e32678d1d3..9d109dc713770128e5980dc76473e83e5dec89fb 100644
+index e017195ef58410717baeb25f6d8719e32678d1d3..481467a4ceff143e1f1244a8bd4f48b61621cc2a 100644
 --- a/third_party/gpui/gpui/src/app.rs
 +++ b/third_party/gpui/gpui/src/app.rs
 @@ -13,7 +13,6 @@ use std::{
@@ -4478,7 +4478,7 @@ index e017195ef58410717baeb25f6d8719e32678d1d3..9d109dc713770128e5980dc76473e83e
 +            };
 +            self.borrow_origin
 +                .set(Some((std::panic::Location::caller(), "mutable")));
-+            work(&mut app);
++            app.update(work);
 +        }
 +    }
 +
@@ -4902,7 +4902,7 @@ index e017195ef58410717baeb25f6d8719e32678d1d3..9d109dc713770128e5980dc76473e83e
      /// Gets the cursor style of the currently active drag operation.
      pub fn active_drag_cursor_style(&self) -> Option<CursorStyle> {
          self.active_drag.as_ref().and_then(|drag| drag.cursor_style)
-@@ -3851,6 +3974,67 @@ mod test {
+@@ -3851,6 +3974,74 @@ mod test {
          TestAppContext, Window,
      };
  
@@ -4912,10 +4912,16 @@ index e017195ef58410717baeb25f6d8719e32678d1d3..9d109dc713770128e5980dc76473e83e
 +        let _displays = cx.update(|cx| {
 +            cx.on_system_notification_response({
 +                let delivered = delivered.clone();
-+                move |response, _| {
++                move |response, cx| {
 +                    delivered
 +                        .borrow_mut()
-+                        .push(format!("response {}", response.tag))
++                        .push(format!("response {}", response.tag));
++                    let delivered = delivered.clone();
++                    cx.defer(move |_| {
++                        delivered
++                            .borrow_mut()
++                            .push("deferred by the response".into())
++                    });
 +                }
 +            });
 +            cx.observe_displays({
@@ -4942,6 +4948,7 @@ index e017195ef58410717baeb25f6d8719e32678d1d3..9d109dc713770128e5980dc76473e83e
 +                    crate::DisplayEvent::Added(crate::DisplayId::new(7))
 +                ),
 +                "response download".to_string(),
++                "deferred by the response".to_string(),
 +            ]
 +        );
 +    }
@@ -4970,7 +4977,7 @@ index e017195ef58410717baeb25f6d8719e32678d1d3..9d109dc713770128e5980dc76473e83e
      #[gpui::test]
      fn app_borrow_diagnostics(cx: &mut TestAppContext) {
          use std::panic::{AssertUnwindSafe, catch_unwind};
-@@ -4041,4 +4225,102 @@ mod test {
+@@ -4041,4 +4232,102 @@ mod test {
      fn missing_glyph(grapheme: &'static str) -> MissingGlyph {
          MissingGlyph::new(grapheme.into(), FallbackFontClass::Proportional)
      }
