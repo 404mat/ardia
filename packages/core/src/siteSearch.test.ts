@@ -1,7 +1,18 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BUILT_IN_ENGINES } from "./engines.ts";
-import { asksForBackspace, findScope, keywordBySpace, offeredSiteSearch, scopedSearchUrl, siteSearchKey, type SearchScope, type SiteSearchKeyState } from "./siteSearch.ts";
+import {
+  asksForBackspace,
+  findScope,
+  keywordBySpace,
+  makeCustomSiteSearch,
+  offeredSiteSearch,
+  scopedSearchUrl,
+  siteSearchKey,
+  validateSiteSearch,
+  type SearchScope,
+  type SiteSearchKeyState,
+} from "./siteSearch.ts";
 
 const sources = { engines: BUILT_IN_ENGINES };
 
@@ -127,4 +138,63 @@ test("Tab-to-search on claude.ai opens a prompt on Claude instead of falling bac
   const action = siteSearchKey("Tab", {}, bar("cla", "ude.ai"));
   assert.deepEqual(action?.kind === "enter" && [action.scope.kind, action.scope.name, action.from], ["engine", "Claude", "claude.ai"]);
   assert.equal(findScope("claude", sources)?.engineId, "claude");
+});
+
+test("custom site search resolves by host, shortcut, and completion with optional brandColor", () => {
+  const customSites = [
+    makeCustomSiteSearch(
+      { name: "Prshv", keyword: "p", url: "https://prshv.com/search?q=%s", brandColor: "#6366f1" },
+      "site-prshv",
+    ),
+  ];
+  const withCustom = { engines: BUILT_IN_ENGINES, customSites, hosts: ["prshv.com"] };
+
+  const byHost = findScope("prshv.com", withCustom);
+  assert.deepEqual(byHost, {
+    kind: "site",
+    name: "Prshv",
+    host: "prshv.com",
+    url: "https://prshv.com/search?q=%s",
+    brandColor: "#6366F1",
+  });
+  assert.equal(scopedSearchUrl(byHost!, "test xyz", BUILT_IN_ENGINES[0]!), "https://prshv.com/search?q=test%20xyz");
+  assert.deepEqual(findScope("p", withCustom), byHost);
+  assert.deepEqual(findScope("www.prshv.com", withCustom), byHost);
+  assert.deepEqual(offeredSiteSearch("prsh", "v.com", withCustom), byHost);
+  assert.deepEqual(findScope("prshv", withCustom), byHost);
+});
+
+test("custom search engine host and optional brandColor resolve in Tab-to-search", () => {
+  const custom = {
+    id: "custom-phind",
+    name: "Phind",
+    keyword: "ph",
+    url: "https://www.phind.com/search?q=%s",
+    brandColor: "#20808d",
+    custom: true,
+  };
+  const withCustom = { engines: [...BUILT_IN_ENGINES, custom], hosts: ["phind.com"] };
+  const byHost = findScope("phind.com", withCustom);
+  assert.equal(byHost?.kind, "engine");
+  assert.equal(byHost?.engineId, "custom-phind");
+  assert.equal(byHost?.brandColor, "#20808D");
+  assert.equal(scopedSearchUrl(byHost!, "rust", BUILT_IN_ENGINES[0]!), "https://www.phind.com/search?q=rust");
+});
+
+test("validateSiteSearch validates URL, brandColor, and duplicate keywords", () => {
+  const existing = [
+    makeCustomSiteSearch({ name: "Prshv", keyword: "prshv", url: "https://prshv.com/search?q=%s" }, "s1"),
+  ];
+  assert.equal(
+    validateSiteSearch({ name: "Bad", keyword: "b", url: "https://b.example/?q=%s", brandColor: "nope" }, existing, BUILT_IN_ENGINES),
+    "Enter a hex colour like #D97757.",
+  );
+  assert.match(
+    validateSiteSearch({ name: "Dup", keyword: "prshv", url: "https://other.example/?q=%s" }, existing, BUILT_IN_ENGINES) ?? "",
+    /already used/,
+  );
+  assert.equal(
+    validateSiteSearch({ name: "Self", keyword: "prshv", url: "https://prshv.com/search?q=%s", brandColor: "f0a" }, existing, BUILT_IN_ENGINES, "s1"),
+    null,
+  );
 });

@@ -474,6 +474,7 @@ fn suggestions_complete_inline_respect_scopes_and_navigate(cx: &mut TestAppConte
                 url: String::new(),
                 engine_id: None,
                 provider_id: Some("notes".into()),
+                brand_color: None,
             });
             let state = Arc::clone(&v.state);
             v.panel.remote_request(&state, &v.window_id).is_some()
@@ -493,6 +494,34 @@ fn suggestions_complete_inline_respect_scopes_and_navigate(cx: &mut TestAppConte
     b.keys_all(cx, "down up enter");
     let calls = b.host.calls();
     assert!(b.active_tab().url.contains("github.com"), "{calls:?}");
+}
+
+#[gpui::test]
+fn custom_site_search_tab_to_search_uses_site_url_while_keeping_google_default(
+    cx: &mut TestAppContext,
+) {
+    let b = H::open_gh(cx, &[("https://prshv.com/", "Prshv")], "");
+    b.set(
+        cx,
+        "customSiteSearches",
+        serde_json::json!([{
+            "id": "site-prshv",
+            "name": "Prshv",
+            "keyword": "p",
+            "url": "https://prshv.com/search?q=%s",
+            "brandColor": "#6366F1"
+        }]),
+    );
+    b.typed(cx, "prshv.com");
+    b.keys(cx, "tab");
+    let scope = b.view(cx, |v| v.panel().scope.clone()).expect("scope");
+    assert_eq!(scope.kind, ScopeKind::Site);
+    assert_eq!(scope.name, "Prshv");
+    assert_eq!(scope.brand_color.as_deref(), Some("#6366F1"));
+    b.typed(cx, "test xyz");
+    b.keys(cx, "enter");
+    assert_eq!(b.active_tab().url, "https://prshv.com/search?q=test%20xyz");
+    assert_eq!(b.state().default_search_engine().id, "google");
 }
 
 #[gpui::test]

@@ -21,8 +21,8 @@ use crate::omnibox::frame::{
 };
 use crate::omnibox::labels::{destination_label, removable_url, row_hint, suggestion_labels};
 use crate::omnibox::pulse::{
-    FILL_DARK, FILL_LIGHT, REST, RING_DARK, RING_LIGHT, RING_WIDTH, RISE_MS, SETTLE_MS,
-    brand_color_for, pulse_ink,
+    FILL_DARK, FILL_LIGHT, REST, RING_DARK, RING_LIGHT, RING_WIDTH, RISE_MS, SETTLE_MS, pulse_ink,
+    scope_brand_color,
 };
 use crate::omnibox::{CommandPanel, PanelKey, PanelMsg, other_open_tabs};
 use crate::popovers::context_menu::{MenuEntry, MenuItem, entries_menu, sections};
@@ -454,7 +454,7 @@ fn scope_pulse(c: &Chrome, scope: &SearchScope, radius: f32) -> AnyElement {
         .power_up_color
         .unwrap_or(c.look.theme.roles.accent);
     let ink = hsla(pulse_ink(
-        brand_color_for(&scope.host),
+        scope_brand_color(scope),
         c.look.dark,
         neutral,
         fallback,

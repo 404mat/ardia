@@ -71,6 +71,9 @@
      },
      "url": {
       "type": "string"
+     },
+     "brandColor": {
+      "type": "string"
      }
     },
     "required": [
@@ -84,6 +87,42 @@
   "default": [],
   "writable": false,
   "why": "customSearchEngines is set with search.add, search.update and search.remove",
+  "synced": true
+ },
+ {
+  "key": "customSiteSearches",
+  "schema": {
+   "type": "array",
+   "items": {
+    "type": "object",
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "name": {
+      "type": "string"
+     },
+     "keyword": {
+      "type": "string"
+     },
+     "url": {
+      "type": "string"
+     },
+     "brandColor": {
+      "type": "string"
+     }
+    },
+    "required": [
+     "id",
+     "name",
+     "keyword",
+     "url"
+    ]
+   }
+  },
+  "default": [],
+  "writable": false,
+  "why": "customSiteSearches is set with search.addSite, search.updateSite and search.removeSite",
   "synced": true
  },
  {

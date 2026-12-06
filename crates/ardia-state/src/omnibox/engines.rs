@@ -11,14 +11,18 @@ pub struct SearchEngine {
     pub suggest_url: Option<String>,
     pub custom: bool,
     pub extension: Option<(String, String)>,
+    pub brand_color: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct CustomSearchEngine {
     pub id: String,
     pub name: String,
     pub keyword: String,
     pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand_color: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -143,11 +147,12 @@ pub fn built_in_engines() -> Vec<SearchEngine> {
             suggest_url: suggest.map(str::to_owned),
             custom: false,
             extension: None,
+            brand_color: None,
         })
         .collect()
 }
 
-fn web_prefix(url: &str) -> bool {
+pub(crate) fn web_prefix(url: &str) -> bool {
     let head = url.get(..8).unwrap_or(url).to_ascii_lowercase();
     let rest = if head.starts_with("https://") {
         &url[8..]
@@ -165,11 +170,45 @@ pub fn valid_search_template(url: &str) -> bool {
     web_prefix(url) && url.contains("%s")
 }
 
+pub fn normalize_brand_color(raw: &str) -> Result<Option<String>, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err("Enter a hex colour like #D97757.".into());
+    }
+    match digits.len() {
+        3 => {
+            let mut out = String::with_capacity(7);
+            out.push('#');
+            for b in digits.bytes() {
+                let c = (b as char).to_ascii_uppercase();
+                out.push(c);
+                out.push(c);
+            }
+            Ok(Some(out))
+        }
+        6 => Ok(Some(format!("#{}", digits.to_ascii_uppercase()))),
+        _ => Err("Enter a hex colour like #D97757.".into()),
+    }
+}
+
 pub fn custom_engines_from(engines: &[CustomSearchEngine]) -> Vec<CustomSearchEngine> {
     engines
         .iter()
         .filter(|e| valid_search_template(&e.url))
-        .cloned()
+        .map(|e| CustomSearchEngine {
+            id: e.id.clone(),
+            name: e.name.clone(),
+            keyword: e.keyword.clone(),
+            url: e.url.clone(),
+            brand_color: e
+                .brand_color
+                .as_deref()
+                .and_then(|c| normalize_brand_color(c).ok().flatten()),
+        })
         .collect()
 }
 
@@ -194,6 +233,7 @@ pub fn all_engines(
                 suggest_url: None,
                 custom: true,
                 extension: None,
+                brand_color: e.brand_color,
             }),
     );
     if valid_search_template(legacy_custom_url) {
@@ -205,6 +245,7 @@ pub fn all_engines(
             suggest_url: None,
             custom: true,
             extension: None,
+            brand_color: None,
         });
     }
     let mut seen = std::collections::HashSet::new();
@@ -220,6 +261,7 @@ pub fn all_engines(
             suggest_url: e.suggest_url.clone().filter(|s| !s.is_empty()),
             custom: false,
             extension: Some((e.extension_id.clone(), e.extension_name.clone())),
+            brand_color: None,
         });
     }
     engines
@@ -306,6 +348,17 @@ pub fn validate_engine(
     engines: &[SearchEngine],
     ignore_id: Option<&str>,
 ) -> Result<CustomSearchEngine, String> {
+    validate_engine_with_color(name, keyword, url, "", engines, ignore_id)
+}
+
+pub fn validate_engine_with_color(
+    name: &str,
+    keyword: &str,
+    url: &str,
+    brand_color: &str,
+    engines: &[SearchEngine],
+    ignore_id: Option<&str>,
+) -> Result<CustomSearchEngine, String> {
     let name = name.trim();
     let keyword = keyword.trim().to_lowercase();
     let url = url.trim();
@@ -324,6 +377,7 @@ pub fn validate_engine(
     if !url.contains("%s") {
         return Err("The URL must contain %s where the search terms go.".into());
     }
+    let brand_color = normalize_brand_color(brand_color)?;
     if engines
         .iter()
         .any(|e| Some(e.id.as_str()) != ignore_id && e.keyword.to_lowercase() == keyword)
@@ -337,6 +391,7 @@ pub fn validate_engine(
         name: name.into(),
         keyword,
         url: url.into(),
+        brand_color,
     })
 }
 
@@ -351,16 +406,22 @@ mod tests {
             name: "Docs".into(),
             keyword: "d".into(),
             url: "https://docs.rs/releases/search?query=%s".into(),
+            brand_color: Some("#20808d".into()),
         }];
         let broken = vec![CustomSearchEngine {
             id: "e2".into(),
             name: "Bad".into(),
             keyword: "b".into(),
             url: "ftp://x/%s".into(),
+            brand_color: None,
         }];
         let engines = all_engines(&[custom, broken].concat(), &[], "");
         assert_eq!(engines.len(), 14);
         assert_eq!(engine_by_id(&engines, "e1").name, "Docs");
+        assert_eq!(
+            engine_by_id(&engines, "e1").brand_color.as_deref(),
+            Some("#20808D")
+        );
         assert_eq!(engine_by_id(&engines, "missing").id, "google");
         assert_eq!(
             engine_by_id(&engines, "google").search_url("a b"),

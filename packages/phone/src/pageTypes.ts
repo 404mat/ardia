@@ -237,8 +237,7 @@ export type PageEngineEvent =
   | { name: "pages.fullPagePdf" }
   | { name: "pages.scrollCapture"; outcome: string }
   | { name: "pages.scriptlets"; isPrivate: boolean }
-  | { name: "pages.tabWritesFailed" }
-  | { name: "pages.hostHidden" };
+  | { name: "pages.tabWritesFailed" };
 
 export type WebVideoOutcome = "floated" | "keptPlaying" | "playingInBackground" | "resumeRefused" | "pausedOnLeaving" | "answerLate" | "departureUndone" | "departureUndoRefused" | "pictureInPictureStarted" | "pictureInPictureRefused" | "returnedToTab";
 

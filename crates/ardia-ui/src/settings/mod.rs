@@ -981,7 +981,6 @@ impl SettingsWindowView {
     fn sync(&mut self, topics: Topics, window: &mut Window, cx: &mut Context<Self>) {
         let shown_before = panes::selected_profile(self);
         self.state = self.host.store().snapshot();
-        crate::settings::general_subpages::follow_filters_profile(self, cx);
         if topics.intersects(Topics::FOCUS)
             && shown_before.is_some()
             && panes::selected_profile(self) != shown_before

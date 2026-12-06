@@ -418,8 +418,6 @@ pub struct TextInput {
     substitutions: Substitutions,
     free_scroll: bool,
     words: Option<std::sync::Arc<dyn editing::TextFieldServices>>,
-    max_len: Option<usize>,
-    refused_long: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -853,8 +851,6 @@ impl TextInput {
                 .unwrap_or_default(),
             free_scroll: false,
             words: TextServices::get(cx),
-            max_len: None,
-            refused_long: false,
         }
     }
 
@@ -1233,19 +1229,6 @@ impl TextInput {
         pointer as u64
     }
 
-    pub fn max_len(mut self, max_len: usize) -> Self {
-        self.max_len = Some(max_len);
-        self
-    }
-
-    pub fn set_max_len(&mut self, max_len: Option<usize>) {
-        self.max_len = max_len;
-    }
-
-    pub fn refused_long(&self) -> bool {
-        self.refused_long
-    }
-
     pub fn multiline(mut self) -> Self {
         self.multiline = true;
         self
@@ -1519,17 +1502,6 @@ impl TextInput {
         if start == end && insert.is_empty() {
             return;
         }
-        let grown = self.text.len() - (end - start) + insert.len();
-        if let Some(max_len) = self.max_len
-            && insert.len() > end - start
-            && grown > max_len
-        {
-            self.refused_long = true;
-            cx.emit(InputEvent::Changed { deleting });
-            cx.notify();
-            return;
-        }
-        self.refused_long = false;
         if let Some(kind) = kind {
             let mut before = self.snapshot();
             if let Some(marked) = self.marked.as_ref() {
@@ -4117,18 +4089,6 @@ mod tests {
 
     fn text_of(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> String {
         input.read_with(cx, |i, _| i.text().to_owned())
-    }
-
-    #[gpui::test]
-    fn a_capped_field_refuses_growing_edits_but_still_deletes(cx: &mut TestAppContext) {
-        let (input, cx) = field(cx, true);
-        input.update(cx, |i, _| i.set_max_len(Some(5)));
-        cx.simulate_input("abcdefg");
-        assert_eq!(text_of(&input, cx), "abcde");
-        assert!(input.read_with(cx, |i, _| i.refused_long()));
-        cx.simulate_keystrokes("backspace");
-        assert_eq!(text_of(&input, cx), "abcd");
-        assert!(!input.read_with(cx, |i, _| i.refused_long()));
     }
 
     #[gpui::test]

@@ -139,16 +139,7 @@ pub enum SettingsCall {
         profile: ProfileId,
         filters: Vec<String>,
     },
-    ReadUserFilters(ProfileId),
-    SaveUserFilters {
-        profile: ProfileId,
-        expected: String,
-        text: String,
-    },
 }
-
-pub const USER_FILTERS_CHANGED: &str = "user filters changed since they were read";
-pub const USER_FILTERS_LIMIT: usize = 1 << 18;
 
 impl SettingsCall {
     pub fn profile(&self) -> Option<&ProfileId> {
@@ -158,8 +149,7 @@ impl SettingsCall {
             | SettingsCall::ExportPasswords(p)
             | SettingsCall::ExportBookmarks(p)
             | SettingsCall::AddExtensionFromLink(p)
-            | SettingsCall::ChooseUnpackedExtension(p)
-            | SettingsCall::ReadUserFilters(p) => p,
+            | SettingsCall::ChooseUnpackedExtension(p) => p,
             SettingsCall::RevealPassword { profile, .. }
             | SettingsCall::UpdatePassword { profile, .. }
             | SettingsCall::RemovePassword { profile, .. }
@@ -177,8 +167,7 @@ impl SettingsCall {
             | SettingsCall::ReloadExtension { profile, .. }
             | SettingsCall::UninstallExtension { profile, .. }
             | SettingsCall::InstallUnpackedExtension { profile, .. }
-            | SettingsCall::RestoreHiddenElements { profile, .. }
-            | SettingsCall::SaveUserFilters { profile, .. } => profile,
+            | SettingsCall::RestoreHiddenElements { profile, .. } => profile,
             SettingsCall::ResetAnonymousId
             | SettingsCall::StopWatch
             | SettingsCall::ViewMyData
@@ -224,9 +213,7 @@ impl SettingsCall {
             | SettingsCall::ReloadExtension { .. }
             | SettingsCall::UninstallExtension { .. }
             | SettingsCall::InstallUnpackedExtension { .. } => vec![SettingsQuery::Extensions(p)],
-            SettingsCall::RestoreHiddenElements { .. } | SettingsCall::SaveUserFilters { .. } => {
-                vec![SettingsQuery::HiddenElements(p)]
-            }
+            SettingsCall::RestoreHiddenElements { .. } => vec![SettingsQuery::HiddenElements(p)],
             SettingsCall::RevealPassword { .. }
             | SettingsCall::ExportPasswords(_)
             | SettingsCall::CardNumber { .. }
@@ -234,7 +221,6 @@ impl SettingsCall {
             | SettingsCall::ExportBookmarks(_)
             | SettingsCall::AddExtensionFromLink(_)
             | SettingsCall::ChooseUnpackedExtension(_)
-            | SettingsCall::ReadUserFilters(_)
             | SettingsCall::ResetAnonymousId
             | SettingsCall::StopWatch
             | SettingsCall::ViewMyData

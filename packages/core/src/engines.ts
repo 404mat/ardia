@@ -8,9 +8,10 @@ export type SearchEngine = {
   suggestUrl?: string;
   custom?: boolean;
   extension?: { id: string; name: string };
+  brandColor?: string;
 };
 
-export type CustomSearchEngine = { id: string; name: string; keyword: string; url: string };
+export type CustomSearchEngine = { id: string; name: string; keyword: string; url: string; brandColor?: string };
 
 export type ExtensionSearchEngine = {
   profile: string;
@@ -89,11 +90,30 @@ export const BUILT_IN_ENGINES: readonly SearchEngine[] = [
 
 export const validSearchTemplate = (url: unknown): url is string => typeof url === "string" && /^https?:\/\/[^/?#\s]+/i.test(url) && url.includes("%s");
 
+export function normalizeBrandColor(raw: unknown): string | undefined {
+  if (typeof raw !== "string") return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  const digits = trimmed.startsWith("#") ? trimmed.slice(1) : trimmed;
+  if (!/^[0-9a-f]+$/i.test(digits)) return undefined;
+  if (digits.length === 3) {
+    return `#${digits[0]}${digits[0]}${digits[1]}${digits[1]}${digits[2]}${digits[2]}`.toUpperCase();
+  }
+  if (digits.length === 6) return `#${digits.toUpperCase()}`;
+  return undefined;
+}
+
+export function validateBrandColor(raw: string | undefined): string | null {
+  if (raw === undefined || !raw.trim()) return null;
+  return normalizeBrandColor(raw) ? null : "Enter a hex colour like #D97757.";
+}
+
 export function customEngineFrom(raw: unknown): CustomSearchEngine | null {
   if (!raw || typeof raw !== "object") return null;
-  const { id, name, keyword, url } = raw as Record<string, unknown>;
+  const { id, name, keyword, url, brandColor } = raw as Record<string, unknown>;
   if (typeof id !== "string" || typeof name !== "string" || typeof keyword !== "string" || !validSearchTemplate(url)) return null;
-  return { id, name, keyword, url };
+  const normalized = normalizeBrandColor(brandColor);
+  return normalized ? { id, name, keyword, url, brandColor: normalized } : { id, name, keyword, url };
 }
 
 export const customEnginesFrom = (raw: unknown): CustomSearchEngine[] =>
@@ -171,7 +191,7 @@ export function parseRemoteSuggestions(body: unknown): RemoteSuggestions {
 
 export const parseSuggestions = (body: unknown): string[] => parseRemoteSuggestions(body).queries;
 
-export type EngineInput = { name: string; keyword: string; url: string };
+export type EngineInput = { name: string; keyword: string; url: string; brandColor?: string };
 
 export function validateEngine(input: EngineInput, engines: readonly SearchEngine[], ignoreId?: string): string | null {
   const name = input.name.trim();
@@ -182,10 +202,14 @@ export function validateEngine(input: EngineInput, engines: readonly SearchEngin
   if (/\s/.test(keyword)) return "The shortcut can't contain spaces.";
   if (!/^https?:\/\/[^/?#\s]+/i.test(url)) return "Enter a URL that starts with http:// or https://.";
   if (!url.includes("%s")) return "The URL must contain %s where the search terms go.";
+  const colorError = validateBrandColor(input.brandColor);
+  if (colorError) return colorError;
   if (engines.some((e) => e.id !== ignoreId && e.keyword.toLowerCase() === keyword)) return `“${keyword}” is already used by another search engine.`;
   return null;
 }
 
 export function makeCustomEngine(input: EngineInput, id: string): CustomSearchEngine {
-  return { id, name: input.name.trim(), keyword: input.keyword.trim().toLowerCase(), url: input.url.trim() };
+  const brandColor = normalizeBrandColor(input.brandColor);
+  const base: CustomSearchEngine = { id, name: input.name.trim(), keyword: input.keyword.trim().toLowerCase(), url: input.url.trim() };
+  return brandColor ? { ...base, brandColor } : base;
 }

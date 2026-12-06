@@ -7,7 +7,6 @@ import android.net.Uri
 import com.ardia.browser.NightShadeMode
 import com.ardia.browser.PageRequest
 import com.ardia.browser.PageZoom
-import com.ardia.browser.SiteStorage
 import com.ardia.browser.ReadableContentException
 import com.ardia.browser.WebsiteDataKind
 import expo.modules.interfaces.permissions.PermissionsStatus
@@ -287,8 +286,6 @@ class PageViewModule : Module() {
         AsyncFunction("mediaCommand") { pageId: String, command: String, seconds: Double? -> PhonePages.mediaCommand(pageId, command, seconds) }.runOnQueue(Queues.MAIN)
 
         Function("pictureInPictureSupported") { -> PictureInPicture.supported(context) }
-
-        Function("confirmsWebsiteDataDeletion") { -> SiteStorage.confirmsDeletion }
 
         AsyncFunction("setMediaSettings") { settings: Map<String, Any?> -> PhonePages.setMediaSettings(context, settings).also { PictureInPicture.settingsChanged() } }.runOnQueue(Queues.MAIN)
 

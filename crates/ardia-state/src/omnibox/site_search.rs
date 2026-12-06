@@ -1,5 +1,6 @@
-use super::engines::SearchEngine;
+use super::engines::{SearchEngine, normalize_brand_color, valid_search_template, web_prefix};
 use super::url::{host_of, search_url_for};
+use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SiteSearch {
@@ -134,6 +135,99 @@ pub enum ScopeKind {
     Provider,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CustomSiteSearch {
+    pub id: String,
+    pub name: String,
+    pub keyword: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub brand_color: Option<String>,
+}
+
+impl CustomSiteSearch {
+    pub fn host(&self) -> String {
+        host_of(&self.url.replace("%s", "q"))
+    }
+}
+
+pub fn custom_site_searches_from(sites: &[CustomSiteSearch]) -> Vec<CustomSiteSearch> {
+    sites
+        .iter()
+        .filter(|s| {
+            !s.id.trim().is_empty()
+                && !s.name.trim().is_empty()
+                && !s.keyword.trim().is_empty()
+                && !s.keyword.trim().chars().any(char::is_whitespace)
+                && valid_search_template(&s.url)
+        })
+        .map(|s| CustomSiteSearch {
+            id: s.id.clone(),
+            name: s.name.trim().to_owned(),
+            keyword: s.keyword.trim().to_lowercase(),
+            url: s.url.trim().to_owned(),
+            brand_color: s
+                .brand_color
+                .as_deref()
+                .and_then(|c| normalize_brand_color(c).ok().flatten()),
+        })
+        .collect()
+}
+
+pub fn validate_site_search(
+    name: &str,
+    keyword: &str,
+    url: &str,
+    brand_color: &str,
+    sites: &[CustomSiteSearch],
+    engines: &[SearchEngine],
+    ignore_id: Option<&str>,
+) -> Result<CustomSiteSearch, String> {
+    let name = name.trim();
+    let keyword = keyword.trim().to_lowercase();
+    let url = url.trim();
+    if name.is_empty() {
+        return Err("Enter a name.".into());
+    }
+    if keyword.is_empty() {
+        return Err("Enter a shortcut.".into());
+    }
+    if keyword.chars().any(char::is_whitespace) {
+        return Err("The shortcut can't contain spaces.".into());
+    }
+    if !web_prefix(url) {
+        return Err("Enter a URL that starts with http:// or https://.".into());
+    }
+    if !url.contains("%s") {
+        return Err("The URL must contain %s where the search terms go.".into());
+    }
+    let brand_color = normalize_brand_color(brand_color)?;
+    if sites
+        .iter()
+        .any(|s| Some(s.id.as_str()) != ignore_id && s.keyword.trim().to_lowercase() == keyword)
+    {
+        return Err(format!(
+            "“{keyword}” is already used by another site search."
+        ));
+    }
+    if engines
+        .iter()
+        .any(|e| e.custom && e.keyword.trim().to_lowercase() == keyword)
+    {
+        return Err(format!(
+            "“{keyword}” is already used by another search engine."
+        ));
+    }
+    Ok(CustomSiteSearch {
+        id: String::new(),
+        name: name.into(),
+        keyword,
+        url: url.into(),
+        brand_color,
+    })
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SearchScope {
     pub kind: ScopeKind,
@@ -142,6 +236,7 @@ pub struct SearchScope {
     pub url: String,
     pub engine_id: Option<String>,
     pub provider_id: Option<String>,
+    pub brand_color: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -155,6 +250,7 @@ pub struct KeywordProvider {
 
 pub struct ScopeSources<'a> {
     pub engines: &'a [SearchEngine],
+    pub custom_sites: &'a [CustomSiteSearch],
     pub hosts: &'a [String],
     pub providers: &'a [KeywordProvider],
     pub hosts_sorted: bool,
@@ -175,6 +271,7 @@ pub fn provider_scope(text: &str, providers: &[KeywordProvider]) -> Option<Searc
             url: p.url.clone(),
             engine_id: None,
             provider_id: Some(p.id.clone()),
+            brand_color: None,
         })
 }
 
@@ -210,23 +307,97 @@ fn engine_scope(engine: &SearchEngine) -> SearchScope {
         url: engine.url.clone(),
         engine_id: Some(engine.id.clone()),
         provider_id: None,
+        brand_color: engine.brand_color.clone(),
     }
 }
 
-fn find_custom_engine<'a>(
+fn custom_site_scope(site: &CustomSiteSearch) -> SearchScope {
+    SearchScope {
+        kind: ScopeKind::Site,
+        name: site.name.clone(),
+        host: site.host(),
+        url: site.url.clone(),
+        engine_id: None,
+        provider_id: None,
+        brand_color: site.brand_color.clone(),
+    }
+}
+
+fn find_custom_keyword_scope(
     text: &str,
     normalized: &str,
-    engines: &'a [SearchEngine],
-) -> Option<&'a SearchEngine> {
+    sources: &ScopeSources<'_>,
+) -> Option<SearchScope> {
     let exact = text.trim().to_lowercase();
-    engines
+    if let Some(site) = sources
+        .custom_sites
+        .iter()
+        .find(|s| s.keyword.trim().to_lowercase() == exact)
+    {
+        return Some(custom_site_scope(site));
+    }
+    if let Some(engine) = sources
+        .engines
         .iter()
         .find(|e| e.custom && e.keyword.trim().to_lowercase() == exact)
-        .or_else(|| {
-            engines
-                .iter()
-                .find(|e| e.custom && normalize(&e.keyword) == normalized)
+    {
+        return Some(engine_scope(engine));
+    }
+    if let Some(site) = sources
+        .custom_sites
+        .iter()
+        .find(|s| normalize(&s.keyword) == normalized)
+    {
+        return Some(custom_site_scope(site));
+    }
+    sources
+        .engines
+        .iter()
+        .find(|e| e.custom && normalize(&e.keyword) == normalized)
+        .map(engine_scope)
+}
+
+fn find_custom_host_scope(host: &str, sources: &ScopeSources<'_>) -> Option<SearchScope> {
+    if let Some(site) = sources.custom_sites.iter().find(|s| {
+        let site_host = s.host();
+        !site_host.is_empty() && site_host == host
+    }) {
+        return Some(custom_site_scope(site));
+    }
+    sources
+        .engines
+        .iter()
+        .find(|e| {
+            if !e.custom {
+                return false;
+            }
+            let engine_host = e.host();
+            !engine_host.is_empty() && engine_host == host
         })
+        .map(engine_scope)
+}
+
+fn find_custom_label_scope(t: &str, host: &str, sources: &ScopeSources<'_>) -> Option<SearchScope> {
+    if t != host || t.chars().count() < 3 {
+        return None;
+    }
+    if let Some(site) = sources.custom_sites.iter().find(|s| {
+        let site_host = s.host();
+        site_host.split('.').count() == 2 && site_label(&site_host) == t
+    }) {
+        return Some(custom_site_scope(site));
+    }
+    sources
+        .engines
+        .iter()
+        .find(|e| {
+            if !e.custom {
+                return false;
+            }
+            let engine_host = e.host();
+            engine_host.split('.').count() == 2 && site_label(&engine_host) == t
+        })
+        .map(engine_scope)
 }
 
 pub fn find_scope(text: &str, sources: &ScopeSources<'_>) -> Option<SearchScope> {
@@ -239,8 +410,11 @@ pub fn find_scope(text: &str, sources: &ScopeSources<'_>) -> Option<SearchScope>
     }
     let parsed = host_of(&format!("https://{t}"));
     let host = if parsed.is_empty() { t.clone() } else { parsed };
-    if let Some(engine) = find_custom_engine(text, &t, sources.engines) {
-        return Some(engine_scope(engine));
+    if let Some(scope) = find_custom_keyword_scope(text, &t, sources) {
+        return Some(scope);
+    }
+    if let Some(scope) = find_custom_host_scope(&host, sources) {
+        return Some(scope);
     }
     for engine in sources.engines.iter().filter(|e| !e.custom) {
         let engine_host = engine.host();
@@ -267,8 +441,12 @@ pub fn find_scope(text: &str, sources: &ScopeSources<'_>) -> Option<SearchScope>
                 url: s.url.to_owned(),
                 engine_id: None,
                 provider_id: None,
+                brand_color: None,
             });
         }
+    }
+    if let Some(scope) = find_custom_label_scope(&t, &host, sources) {
+        return Some(scope);
     }
     if host.contains('.')
         && if sources.hosts_sorted {
@@ -284,6 +462,7 @@ pub fn find_scope(text: &str, sources: &ScopeSources<'_>) -> Option<SearchScope>
             url: String::new(),
             engine_id: None,
             provider_id: None,
+            brand_color: None,
         });
     }
     None
@@ -316,8 +495,8 @@ pub fn offered_site_search(
         return Some(provider);
     }
     let normalized = normalize(typed);
-    if let Some(engine) = find_custom_engine(typed, &normalized, sources.engines) {
-        return Some(engine_scope(engine));
+    if let Some(scope) = find_custom_keyword_scope(typed, &normalized, sources) {
+        return Some(scope);
     }
     let completed = find_scope(&format!("{typed}{completion}"), sources);
     if let Some(direct) = find_scope(typed, sources)
@@ -365,6 +544,15 @@ pub fn keyword_scope(text: &str, sources: &ScopeSources<'_>) -> Option<SearchSco
     let scope = find_scope(text, sources)?;
     if scope.kind == ScopeKind::Provider || bare.contains('.') {
         return Some(scope);
+    }
+    if scope.kind == ScopeKind::Site {
+        let lower = text.trim().to_lowercase();
+        let norm = normalize(text);
+        let matches_custom_keyword = sources
+            .custom_sites
+            .iter()
+            .any(|s| s.keyword.trim().to_lowercase() == lower || normalize(&s.keyword) == norm);
+        return matches_custom_keyword.then_some(scope);
     }
     if scope.kind != ScopeKind::Engine {
         return None;
@@ -441,6 +629,21 @@ mod tests {
     fn sources<'a>(engines: &'a [SearchEngine], hosts: &'a [String]) -> ScopeSources<'a> {
         ScopeSources {
             engines,
+            custom_sites: &[],
+            hosts,
+            providers: &[],
+            hosts_sorted: false,
+        }
+    }
+
+    fn sources_with_sites<'a>(
+        engines: &'a [SearchEngine],
+        custom_sites: &'a [CustomSiteSearch],
+        hosts: &'a [String],
+    ) -> ScopeSources<'a> {
+        ScopeSources {
+            engines,
+            custom_sites,
             hosts,
             providers: &[],
             hosts_sorted: false,
@@ -486,6 +689,7 @@ mod tests {
             url: String::new(),
             engine_id: None,
             provider_id: None,
+            brand_color: None,
         };
         assert!(scoped_search_url(&history, "serde", &engines[0]).contains("site%3Adocs.rs"));
     }
@@ -522,6 +726,7 @@ mod tests {
                 url: "https://claude.ai/new?q=%s".into(),
                 engine_id: Some("claude".into()),
                 provider_id: None,
+                brand_color: None,
             }
         );
         assert_eq!(
@@ -616,6 +821,7 @@ mod tests {
             suggest_url: None,
             custom: true,
             extension: None,
+            brand_color: None,
         });
         let custom_sources = sources(&engines, &hosts);
         let offered_custom =
@@ -640,6 +846,7 @@ mod tests {
             suggest_url: None,
             custom: true,
             extension: None,
+            brand_color: None,
         });
         engines.push(SearchEngine {
             id: "exact-docs".into(),
@@ -649,6 +856,7 @@ mod tests {
             suggest_url: None,
             custom: true,
             extension: None,
+            brand_color: None,
         });
         let s = sources(&engines, &[]);
         assert_eq!(
@@ -670,6 +878,177 @@ mod tests {
         assert_eq!(
             find_scope("https://docs.rs/", &s).and_then(|scope| scope.engine_id),
             Some("www-docs".into())
+        );
+    }
+
+    #[test]
+    fn custom_engine_host_beats_history_site_fallback() {
+        let mut engines = built_in_engines();
+        engines.push(SearchEngine {
+            id: "custom-prshv".into(),
+            name: "Prshv".into(),
+            keyword: "prshv".into(),
+            url: "https://prshv.com/search?q=%s".into(),
+            suggest_url: None,
+            custom: true,
+            extension: None,
+            brand_color: Some("#6366F1".into()),
+        });
+        let hosts = vec!["prshv.com".to_owned()];
+        let s = sources(&engines, &hosts);
+        let scope = find_scope("prshv.com", &s).expect("prshv.com scope");
+        assert_eq!(scope.brand_color.as_deref(), Some("#6366F1"));
+        assert_eq!(
+            scoped_search_url(&scope, "test xyz", &engines[0]),
+            "https://prshv.com/search?q=test%20xyz"
+        );
+    }
+
+    #[test]
+    fn custom_site_search_resolves_by_keyword_host_completion_and_space() {
+        let engines = built_in_engines();
+        let custom_sites = vec![CustomSiteSearch {
+            id: "site-prshv".into(),
+            name: "Prshv".into(),
+            keyword: "p".into(),
+            url: "https://prshv.com/search?q=%s".into(),
+            brand_color: Some("#6366F1".into()),
+        }];
+        let hosts = vec!["prshv.com".to_owned()];
+        let s = sources_with_sites(&engines, &custom_sites, &hosts);
+
+        let by_host = find_scope("prshv.com", &s).expect("host scope");
+        assert_eq!(by_host.kind, ScopeKind::Site);
+        assert_eq!(by_host.name, "Prshv");
+        assert_eq!(by_host.host, "prshv.com");
+        assert_eq!(by_host.brand_color.as_deref(), Some("#6366F1"));
+        assert_eq!(
+            scoped_search_url(&by_host, "test xyz", &engines[0]),
+            "https://prshv.com/search?q=test%20xyz"
+        );
+
+        let by_keyword = find_scope("p", &s).expect("keyword scope");
+        assert_eq!(by_keyword, by_host);
+
+        let by_www = find_scope("www.prshv.com", &s).expect("www host");
+        assert_eq!(by_www, by_host);
+
+        let by_completion = offered_site_search("prsh", "v.com", &s).expect("completion");
+        assert_eq!(by_completion, by_host);
+
+        let by_label = find_scope("prshv", &s).expect("label scope");
+        assert_eq!(by_label, by_host);
+
+        assert_eq!(keyword_scope("p", &s), Some(by_host.clone()));
+        assert_eq!(keyword_scope("prshv.com", &s), Some(by_host));
+        assert_eq!(keyword_scope("prshv", &s), None);
+    }
+
+    #[test]
+    fn validate_site_search_checks_fields_brand_color_and_duplicates() {
+        let mut engines = built_in_engines();
+        engines.push(SearchEngine {
+            id: "e1".into(),
+            name: "Custom Docs".into(),
+            keyword: "docs".into(),
+            url: "https://docs.rs/?q=%s".into(),
+            suggest_url: None,
+            custom: true,
+            extension: None,
+            brand_color: None,
+        });
+        let existing = vec![CustomSiteSearch {
+            id: "s1".into(),
+            name: "Prshv".into(),
+            keyword: "prshv".into(),
+            url: "https://prshv.com/search?q=%s".into(),
+            brand_color: None,
+        }];
+        let created = validate_site_search(
+            "Phind",
+            "ph",
+            "https://www.phind.com/search?q=%s",
+            "#20808d",
+            &existing,
+            &engines,
+            None,
+        )
+        .expect("valid");
+        assert_eq!(created.brand_color.as_deref(), Some("#20808D"));
+
+        let short_hex = validate_site_search(
+            "Short",
+            "sh",
+            "https://short.example/?q=%s",
+            "f0a",
+            &existing,
+            &engines,
+            None,
+        )
+        .expect("short hex");
+        assert_eq!(short_hex.brand_color.as_deref(), Some("#FF00AA"));
+
+        assert!(
+            validate_site_search(
+                "Bad Color",
+                "bc",
+                "https://bad.example/?q=%s",
+                "#12345",
+                &existing,
+                &engines,
+                None
+            )
+            .is_err()
+        );
+        assert!(
+            validate_site_search(
+                "Dup Site",
+                "prshv",
+                "https://other.example/?q=%s",
+                "",
+                &existing,
+                &engines,
+                None
+            )
+            .unwrap_err()
+            .contains("site search")
+        );
+        assert!(
+            validate_site_search(
+                "Self Edit",
+                "prshv",
+                "https://prshv.com/search?q=%s",
+                "",
+                &existing,
+                &engines,
+                Some("s1")
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_site_search(
+                "Dup Custom Engine",
+                "docs",
+                "https://docs.example/?q=%s",
+                "",
+                &existing,
+                &engines,
+                None
+            )
+            .unwrap_err()
+            .contains("search engine")
+        );
+        assert!(
+            validate_site_search(
+                "Custom GitHub",
+                "github.com",
+                "https://github.com/search?q=%s&type=code",
+                "#24292F",
+                &existing,
+                &engines,
+                None
+            )
+            .is_ok()
         );
     }
 }
