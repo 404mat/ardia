@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Request, RequestAnswer } from "../page/pagePrompts.ts";
+import { launchClearWarning, LAUNCH_CLEAR_UNFINISHED } from "./copy.ts";
 import { answerLeavesForPage, exitClear, LAUNCH_CLEAR_LONGEST_MS, leavingSignal, mediaKeepsPageAlive, pageTrips, settledOrLongest, type ExitClearMoment, type MediaOnLeaving } from "./exitClear.ts";
 
 type Phone = {
@@ -37,7 +38,9 @@ function phone(start: Partial<Phone> = {}) {
       if (state.websiteFails) return Promise.reject(new Error("store unavailable"));
       if (state.holdsWebsite)
         return new Promise<void>((resolve) => {
+          const before = state.finishWebsite;
           state.finishWebsite = () => {
+            before?.();
             state.websiteData = false;
             resolve();
           };
@@ -175,7 +178,6 @@ test("a failed tab write keeps the session marked, so the next launch clears the
   assert.equal(await clear.left(), false);
   assert.equal(state.marked, true);
   assert.deepEqual(state.cleared, []);
-  assert.equal(state.websiteData, true);
   const relaunched = phone({ marked: state.marked });
   assert.equal(await relaunched.clear.launched(), true);
 });
@@ -184,6 +186,50 @@ test("a failed tab write at launch reports the launch clear as not done", async 
   const { state, clear } = phone({ marked: true, tabWritesFail: true });
   assert.equal(await clear.launched(), false);
   assert.equal(state.marked, true);
+});
+
+test("a failed tab write still clears website data, at launch and on leaving, before reporting the clear as not done", async () => {
+  for (const moment of ["launch", "leaving"] as const) {
+    const { state, clear } = phone({ marked: true, tabWritesFail: true });
+    assert.equal(await (moment === "launch" ? clear.launched() : clear.left()), false);
+    assert.deepEqual(state.calls, ["tabsAndHistory", "websiteData"]);
+    assert.equal(state.websiteData, false);
+    assert.equal(state.marked, true);
+  }
+});
+
+test("a tab clear that throws still clears website data and keeps the session marked", async () => {
+  const state = { marked: true, websiteData: true, cleared: [] as ExitClearMoment[] };
+  const throwing = exitClear({
+    enabled: () => true,
+    sessionMarked: () => state.marked,
+    markSession: (marked) => void (state.marked = marked),
+    mustWait: () => false,
+    clearTabsAndHistory: () => {
+      throw new Error("database locked");
+    },
+    clearWebsiteData: async () => void (state.websiteData = false),
+    cleared: (moment) => void state.cleared.push(moment),
+  });
+  assert.equal(await throwing.left(), false);
+  assert.equal(state.websiteData, false);
+  assert.equal(state.marked, true);
+  assert.deepEqual(state.cleared, []);
+});
+
+test("leaving while the launch clear runs starts no second clear and can't remove the mark for a session that came back", async () => {
+  const { state, clear } = phone({ marked: true, holdsWebsite: true });
+  const launching = clear.launched()!;
+  const leaving = clear.left();
+  assert.deepEqual(state.calls.filter((call) => call === "tabsAndHistory"), ["tabsAndHistory"]);
+  clear.becameActive();
+  state.finishWebsite?.();
+  assert.equal(await leaving, false);
+  assert.equal(await launching, true);
+  assert.equal(state.marked, true);
+  state.holdsWebsite = false;
+  assert.equal(await clear.left(), true);
+  assert.equal(state.marked, false);
 });
 
 test("the launch clear is handed back as a promise only when there is something to clear", () => {
@@ -206,6 +252,7 @@ test("startup waits for website data to finish clearing before going on", async 
   await Promise.resolve();
   assert.equal(went, false);
   state.finishWebsite?.();
+  assert.equal(await settledOrLongest(Promise.resolve(true), () => new Promise<void>(() => undefined)), "cleared");
   await going;
   assert.equal(went, true);
   assert.equal(state.websiteData, false);
@@ -213,16 +260,31 @@ test("startup waits for website data to finish clearing before going on", async 
   assert.ok(longest);
 });
 
-test("startup goes on after a failed launch clear, and after the longest wait when the clear never answers", async () => {
-  await settledOrLongest(Promise.reject(new Error("store unavailable")), () => new Promise<void>(() => undefined));
-  let went = false;
+test("startup goes on after a failed launch clear, and after the longest wait when the clear never answers, and says which", async () => {
+  const never = () => new Promise<void>(() => undefined);
+  assert.equal(await settledOrLongest(Promise.reject(new Error("store unavailable")), never), "failed");
+  assert.equal(await settledOrLongest(Promise.resolve(false), never), "failed");
+  let outcome: string | null = null;
   let longest: () => void = () => undefined;
-  const going = settledOrLongest(new Promise<boolean>(() => undefined), () => new Promise<void>((resolve) => (longest = resolve))).then(() => (went = true));
+  const going = settledOrLongest(new Promise<boolean>(() => undefined), () => new Promise<void>((resolve) => (longest = resolve))).then((settled) => (outcome = settled));
   await Promise.resolve();
-  assert.equal(went, false);
+  assert.equal(outcome, null);
   longest();
   await going;
-  assert.equal(went, true);
+  assert.equal(outcome, "timedOut");
+});
+
+test("a launch clear that failed or ran out of time warns that sign-ins may remain, and one that finished says nothing", () => {
+  assert.equal(launchClearWarning("cleared"), null);
+  assert.deepEqual(launchClearWarning("failed"), LAUNCH_CLEAR_UNFINISHED);
+  assert.deepEqual(launchClearWarning("timedOut"), LAUNCH_CLEAR_UNFINISHED);
+});
+
+test("an open Picture in Picture window holds off the clear even while paused", () => {
+  for (const settings of [{ keepsPlaying: false, autoPictureInPicture: false }, { keepsPlaying: true, autoPictureInPicture: true }]) {
+    assert.equal(mediaKeepsPageAlive([playing({ state: "paused", inPictureInPicture: true })], settings), true);
+  }
+  assert.equal(mediaKeepsPageAlive([playing({ state: "paused", fullscreen: true })], { keepsPlaying: true, autoPictureInPicture: true }), false);
 });
 
 test("a page trip holds off the clear only while the native request is out", async () => {

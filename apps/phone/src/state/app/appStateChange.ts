@@ -1,4 +1,5 @@
 export type AppStateSteps = {
+  sessionReturned: () => void;
   becameActive: () => void;
   resignActive: () => void;
   reportShownPage: () => void;
@@ -6,7 +7,9 @@ export type AppStateSteps = {
   wentToBackground: () => void;
 };
 
-export function appStateChanged(next: string, steps: AppStateSteps) {
+export function appStateChanged(next: string, steps: AppStateSteps, ready = true) {
+  if (next === "active") steps.sessionReturned();
+  if (!ready) return;
   if (next === "active") {
     steps.becameActive();
     steps.reportShownPage();

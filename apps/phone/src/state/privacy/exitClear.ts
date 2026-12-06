@@ -27,15 +27,25 @@ export type ExitClear = {
 
 export function exitClear(steps: ExitClearSteps): ExitClear {
   let sessions = 0;
+  let launching: Promise<boolean> | null = null;
+
+  function forgetTabsAndHistory() {
+    try {
+      return steps.clearTabsAndHistory();
+    } catch {
+      return false;
+    }
+  }
 
   async function clear(moment: ExitClearMoment): Promise<boolean> {
     const session = sessions;
+    const tabsGone = forgetTabsAndHistory();
     try {
-      if (!steps.clearTabsAndHistory()) return false;
       await steps.clearWebsiteData();
     } catch {
       return false;
     }
+    if (!tabsGone) return false;
     steps.cleared(moment);
     if (moment === "leaving" && session === sessions) steps.markSession(false);
     return true;
@@ -52,14 +62,18 @@ export function exitClear(steps: ExitClearSteps): ExitClear {
         steps.markSession(true);
         return null;
       }
-      return clear("launch");
+      const clearing = clear("launch").finally(() => {
+        if (launching === clearing) launching = null;
+      });
+      launching = clearing;
+      return clearing;
     },
     becameActive() {
       sessions += 1;
       if (steps.enabled()) markIfUnmarked();
     },
     async left() {
-      if (!steps.enabled() || steps.mustWait()) return false;
+      if (!steps.enabled() || launching || steps.mustWait()) return false;
       return clear("leaving");
     },
     turnedOn: markIfUnmarked,
@@ -71,22 +85,26 @@ export function exitClear(steps: ExitClearSteps): ExitClear {
 
 export const LAUNCH_CLEAR_LONGEST_MS = 15_000;
 
-export function settledOrLongest(clearing: Promise<unknown>, wait: (ms: number) => Promise<void>): Promise<void> {
-  return Promise.race([clearing.then(
-    () => undefined,
-    () => undefined,
-  ), wait(LAUNCH_CLEAR_LONGEST_MS)]);
+export type LaunchClearOutcome = "cleared" | "failed" | "timedOut";
+
+export function settledOrLongest(clearing: Promise<boolean>, wait: (ms: number) => Promise<void>): Promise<LaunchClearOutcome> {
+  return Promise.race([
+    clearing.then(
+      (cleared): LaunchClearOutcome => (cleared ? "cleared" : "failed"),
+      (): LaunchClearOutcome => "failed",
+    ),
+    wait(LAUNCH_CLEAR_LONGEST_MS).then((): LaunchClearOutcome => "timedOut"),
+  ]);
 }
 
 export type MediaOnLeaving = Pick<PlayingMedia, "state" | "hasVideo" | "canPictureInPicture" | "inPictureInPicture"> & { fullscreen: boolean };
 
 export type MediaSettingsOnLeaving = { keepsPlaying: boolean; autoPictureInPicture: boolean };
 
-const floatsOnLeaving = (media: MediaOnLeaving, settings: MediaSettingsOnLeaving) =>
-  media.inPictureInPicture || (settings.autoPictureInPicture && media.hasVideo && media.fullscreen && media.canPictureInPicture);
+const floatsOnLeaving = (media: MediaOnLeaving, settings: MediaSettingsOnLeaving) => settings.autoPictureInPicture && media.hasVideo && media.fullscreen && media.canPictureInPicture;
 
 export function mediaKeepsPageAlive(media: readonly MediaOnLeaving[], settings: MediaSettingsOnLeaving): boolean {
-  return media.some((item) => item.state === "playing" && (settings.keepsPlaying || floatsOnLeaving(item, settings)));
+  return media.some((item) => item.inPictureInPicture || (item.state === "playing" && (settings.keepsPlaying || floatsOnLeaving(item, settings))));
 }
 
 const PICKER_ANSWERS: ReadonlySet<RequestAnswer["type"]> = new Set(["pickFiles", "takePhoto", "recordVideo"]);

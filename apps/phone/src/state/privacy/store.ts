@@ -10,6 +10,8 @@ import { browserDatabase } from "../store/database";
 import { listenToPages, pageIsFullscreen } from "../pages/store";
 import { forgetEveryTab } from "../tabs/store";
 import { countUsage } from "../telemetry/telemetry";
+import { showToast } from "../toasts/store";
+import { launchClearWarning } from "./copy";
 import { exitClear, leavingSignal, mediaKeepsPageAlive, settledOrLongest } from "./exitClear";
 import { awayForPage } from "./pageTrips";
 
@@ -64,7 +66,11 @@ export function afterLaunchClear(run: () => void): Promise<void> | null {
     run();
     return null;
   }
-  return settledOrLongest(clearing, waitFor).then(run);
+  return settledOrLongest(clearing, waitFor).then((outcome) => {
+    run();
+    const warning = launchClearWarning(outcome);
+    if (warning) showToast({ ...warning, icon: "warning" });
+  });
 }
 
 export const exitClearBecameActive = () => clearer.becameActive();

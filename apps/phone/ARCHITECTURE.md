@@ -98,15 +98,18 @@ The code is shared in `src/state/privacy`.
   or a theme or font change, since `AppState` reports `background` on every pause, a permission dialog or the passkey
   sheet included.
 - **The mark.** The session is marked uncleared (`privacy.clearDataOnExitPending`) when the switch turns on, at launch
-  and each time Ardia comes back. It is removed only after a clear on leaving has committed the tab removal to the
-  database (a failed tab write keeps it) and the website data is gone, with no return in between.
+  and each time Ardia comes back, including a return before startup finishes. It is removed only after a clear on
+  leaving has committed the tab removal to the database and the website data is gone, with no return in between. A
+  failed tab write still clears the website data but keeps the mark.
 - **The launch fallback.** A launch that finds the mark (killed while leaving, a crash in front, a failed clear)
   clears everything right after the tabs load and holds the app's start until the website data is gone: no interface,
   incoming link, launch scenario or page until then, or until 15 s pass (`LAUNCH_CLEAR_LONGEST_MS`), so a native clear
-  that never answers can't keep Ardia from opening.
+  that never answers can't keep Ardia from opening. A launch clear that failed or ran out of time keeps the mark and
+  shows the warning toast "Website Data Not Cleared". Leaving while the launch clear runs starts no second clear.
 - **What holds it off.** Leaving does not clear while a page's picker, camera, recorder or permission request is out
-  (from the answer until the native call settles), or while media will keep playing: Keep playing in the background, a
-  video already in Picture in Picture, or, with automatic Picture in Picture on, a full-screen video that can float.
+  (from the answer until the native call settles), while a Picture in Picture window is open, playing or paused, or
+  while media will keep playing: Keep playing in the background, or, with automatic Picture in Picture on, a
+  full-screen video that can float.
   An inline video with background playback off is paused on leaving and doesn't hold it off. The mark stays, so the
   next leaving or launch clears.
 - **Tests.** `exitClear.test.ts`, `launchRules.test.ts`, `appStateChange.test.ts`, `tabsState.test.ts`,

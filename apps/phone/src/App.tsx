@@ -133,17 +133,18 @@ export default function App() {
   useEffect(() => {
     const back = BackHandler.addEventListener("hardwareBackPress", () => useBoot.getState().ready && handleSystemBack());
     const state = AppState.addEventListener("change", (next) => {
-      if (!useBoot.getState().ready) return;
-      appStateChanged(next, {
-        becameActive: () => {
-          appBecameActive();
-          exitClearBecameActive();
+      appStateChanged(
+        next,
+        {
+          sessionReturned: exitClearBecameActive,
+          becameActive: appBecameActive,
+          resignActive: appWillResignActive,
+          reportShownPage,
+          rememberLaunchLook: rememberLaunchLookOnLeaving,
+          wentToBackground: clearDataOnLeaving,
         },
-        resignActive: appWillResignActive,
-        reportShownPage,
-        rememberLaunchLook: rememberLaunchLookOnLeaving,
-        wentToBackground: clearDataOnLeaving,
-      });
+        useBoot.getState().ready,
+      );
     });
     return () => {
       back.remove();
