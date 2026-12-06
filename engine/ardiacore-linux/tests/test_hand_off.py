@@ -71,10 +71,19 @@ class HandOffTests(unittest.TestCase):
     def test_a_restart_becomes_the_browser_only_once_both_locks_come_free(self):
         self.run_case('profile-restart')
 
-    def test_open_url_requests_are_one_escaped_json_line(self):
+    def test_open_url_open_urls_and_open_window_requests_are_one_escaped_json_line(self):
         self.run_case('requests')
 
-    def test_each_url_goes_as_open_url_and_interrupted_polls_are_retried(self):
+    def test_a_launch_is_planned_as_links_a_window_of_its_own_or_a_refusal(self):
+        self.run_case('plans')
+
+    def test_a_launch_hands_its_links_over_as_one_ordered_batch_and_falls_back_to_one_by_one_for_an_older_ardia(self):
+        self.run_case('batch')
+
+    def test_a_launch_with_no_link_a_window_switch_or_a_foreign_link_asks_for_a_window_of_its_own(self):
+        self.run_case('window')
+
+    def test_the_links_go_as_one_batch_and_interrupted_polls_are_retried(self):
         self.run_case('deliver')
 
     def test_a_refused_link_leaves_it_unopened_and_the_rest_still_go(self):
@@ -161,7 +170,7 @@ class HandOffTests(unittest.TestCase):
     def test_links_go_only_to_the_process_the_lock_file_names(self):
         self.run_case('peer')
 
-    def test_a_launch_with_a_switch_chromium_must_honour_even_padded_is_refused_before_anything_is_sent(self):
+    def test_a_launch_with_a_switch_no_window_can_honour_even_padded_is_refused_before_anything_is_sent(self):
         self.run_case('switches')
 
     def test_a_held_engine_lock_leaves_the_launch_to_chromiums_singleton(self):
@@ -193,6 +202,14 @@ class HandOffTests(unittest.TestCase):
     def test_launch_arguments_lose_the_data_dir_value_and_only_shell_urls_go(self):
         self.run_case('args')
 
+    def test_the_launch_only_refusal_it_falls_back_on_is_the_one_the_running_ardia_sends(self):
+        header = (LINUX / 'ac_linux_hand_off.h').read_text()
+        refusal = 'inline constexpr std::string_view kLaunchOnlyRefusal = "This connection can only open links.";'
+        self.assertIn(refusal, header)
+        app = (REPO / 'crates/ardia-app/src/launch_open.rs').read_text()
+        self.assertIn('pub const LAUNCH_ONLY_REFUSAL: &str = "This connection can only open links.";', app)
+        self.assertIn('crate::launch_open::LAUNCH_ONLY_REFUSAL', (REPO / 'crates/ardia-app/src/ipc.rs').read_text())
+
     def test_every_message_the_hand_off_prints_begins_with_the_marker(self):
         core = (LINUX / 'ac_linux_hand_off.cc').read_text()
         self.assertIn('inline constexpr std::string_view kMarker = "Ardia hand-off: ";',
@@ -200,8 +217,8 @@ class HandOffTests(unittest.TestCase):
         self.assertIn('return std::string(kHandOffSentinel, kMarker.size()) + Printable(message);', core)
         self.assertEqual(core.count('outcome.err ='), 1)
         self.assertIn('outcome.err = Line(message);', core)
-        self.assertEqual(core.count('outcome.out ='), 3)
-        self.assertEqual(core.count('outcome.out = Line(who + '), 3)
+        self.assertEqual(core.count('outcome.out ='), 4)
+        self.assertEqual(core.count('outcome.out = Line(who + '), 4)
         self.assertEqual(core.count('kMarker'), 1)
         glue = (LINUX / 'ac_linux_hand_off_launch.cc').read_text()
         self.assertEqual(glue.count('fprintf('), 2)
@@ -316,7 +333,10 @@ class HandOffTests(unittest.TestCase):
         self.assertLess(earlier.index('AwaitGrace('), earlier.index('release_singleton();'))
         self.assertEqual(earlier.count('release_singleton();'), 1)
         hand = core[core.index('Outcome Hand(const Launch& launch,'):core.index('std::string_view TrimmedAsChromiumReadsIt(')]
-        self.assertLess(hand.index('SwitchNeedingOwnLaunch(launch.argv)'), hand.index('ReachSocket('))
+        self.assertLess(hand.index('PlanLaunch(launch.argv'), hand.index('ReachSocket('))
+        self.assertLess(hand.index('if (plan.kind == Plan::Kind::kRefuse) return refuse_as('), hand.index('ReachSocket('))
+        window = hand[hand.index('if (plan.kind == Plan::Kind::kWindow) {'):hand.index('const Takeable& takeable = plan.takeable;')]
+        self.assertLess(window.index('plan.bare && Released(recheck)'), window.index('OpenWindowRequest('))
         guard = core[core.index('OwnerSocket GuardProfile('):core.index('Outcome RefuseBesideSilentOwner(')]
         for call in ('release_singleton', 'Failed(', 'Outcome'):
             self.assertNotIn(call, guard)

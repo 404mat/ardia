@@ -24,6 +24,7 @@ inline constexpr std::string_view kSingletonSocketName = "SingletonSocket";
 inline constexpr std::string_view kProfileOwnerName = "ardia-profile-owner";
 inline constexpr std::string_view kChromiumBrowserName = "chrome";
 inline constexpr std::string_view kBrowserName = "ardia";
+inline constexpr std::string_view kLaunchOnlyRefusal = "This connection can only open links.";
 inline constexpr size_t kLineLimit = 1024 * 1024;
 inline constexpr size_t kJsonDepth = 32;
 inline constexpr int64_t kWaitMilliseconds = 15000;
@@ -95,6 +96,24 @@ struct Takeable {
 
 Takeable TakeableUrls(const std::vector<std::string>& candidates);
 std::string OpenUrlRequest(size_t id, std::string_view url);
+std::string OpenUrlsRequest(size_t id, const std::vector<std::string>& urls);
+std::string OpenWindowRequest(size_t id, bool private_window, const std::vector<std::string>& urls);
+bool SentAsOneBatch(const std::vector<std::string>& urls);
+std::string LinksRequest(size_t id, const std::vector<std::string>& urls);
+
+struct Plan {
+  enum class Kind { kLinks, kWindow, kRefuse };
+  Kind kind = Kind::kLinks;
+  Takeable takeable;
+  bool private_window = false;
+  std::vector<std::string> window_urls;
+  size_t unread = 0;
+  bool switched = false;
+  bool bare = false;
+  std::string reason;
+};
+
+Plan PlanLaunch(const std::vector<std::string>& argv, const std::vector<std::string>& candidates);
 
 using Recheck = std::function<LockState(std::string* problem)>;
 using Holder = std::function<std::optional<pid_t>()>;
