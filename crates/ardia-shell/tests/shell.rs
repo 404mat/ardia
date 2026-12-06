@@ -954,7 +954,7 @@ export default function App(_props: {}, cx: any) {
   const [draft, setDraft] = cx.useState("");
   const [statusNote, setStatusNote] = cx.useState("");
   const [thenDraft, setThenDraft] = cx.useState("");
-  const [objDraft, setObjDraft] = cx.useState({ text: "" });
+  const [objDraft, setObjDraft] = cx.useState({ items: [{ v: "" }] });
   const [objStatus, setObjStatus] = cx.useState("");
   const shared = cx.useRef(null);
   const objGate = cx.useRef(null);
@@ -1014,16 +1014,17 @@ export default function App(_props: {}, cx: any) {
       />
       <ProbeInput
         name="objectDraft"
-        value={objDraft.text}
+        value={objDraft.items[0].v}
         onChange={async (next: string) => {
           if (next === "prime-obj") {
-            setObjDraft({ text: "seed-obj" });
+            setObjDraft({ items: [{ v: "seed-obj" }] });
             setObjStatus("seed-obj-status");
             return;
           }
           await objGate.current;
           if (next === "old-obj") {
-            const payload: any = { items: Array.from({ length: 65 }, (_, i) => ({ v: i })), text: "same" };
+            const items = Array.from({ length: 65 }, (_, i) => ({ v: i === 0 ? "same" : "x" + i }));
+            const payload: any = { items };
             Object.defineProperty(payload, "boom", {
               enumerable: true,
               get() {
@@ -1333,6 +1334,9 @@ export default function App(_props: {}, cx: any) {
               next() {
                 return Promise.reject(new Error("orig-next-err"));
               },
+              get return() {
+                throw new Error("return-getter-boom");
+              },
             };
           },
         } as any);
@@ -1371,13 +1375,42 @@ export default function App(_props: {}, cx: any) {
       seen.push(`dnt:${awaitedReturn}:${dntErr}`);
       let thenReads = 0;
       const nonCallableThen = {
+        tag: "plain",
         get then() {
           thenReads += 1;
-          return 123;
+          if (thenReads === 1) return 123;
+          return (resolve: any) => resolve("flipped");
         },
       };
-      await nonCallableThen;
-      seen.push(`thenreads:${thenReads}`);
+      const returnedPlain = await (async () => nonCallableThen)();
+      seen.push(`thenreads:${thenReads}:${returnedPlain === nonCallableThen}`);
+      const closeOrder: string[] = [];
+      try {
+        for await (const _x of ({
+          [Symbol.iterator]() {
+            return {
+              next() {
+                return {
+                  done: false,
+                  value: {
+                    then(_res: any, rej: any) {
+                      closeOrder.push("before");
+                      rej(new Error("stop"));
+                      closeOrder.push("after");
+                    },
+                  },
+                };
+              },
+              return() {
+                closeOrder.push("return");
+                return { done: true, value: undefined };
+              },
+            };
+          },
+        } as any)) {
+        }
+      } catch {}
+      seen.push(`order:${closeOrder.join(">")}`);
       setOut(seen.join("|"));
     })();
   }
@@ -1402,7 +1435,7 @@ export default function App(_props: {}, cx: any) {
     wait_for_text(
         &view,
         &mut cx,
-        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom|deleg:promise|fake:TypeError|rejnext:orig-next-err|dnt:true:TypeError|thenreads:1",
+        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom|deleg:promise|fake:TypeError|rejnext:orig-next-err|dnt:true:TypeError|thenreads:1:true|order:before>after>return",
     );
     click_center(&mut cx);
     wait_for_text(&view, &mut cx, "thenable-ok");

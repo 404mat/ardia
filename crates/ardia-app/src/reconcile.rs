@@ -4122,10 +4122,6 @@ mod tests {
             (press(0x57, "w", ctrl), "closeTab"),
             (press(0x54, "T", ctrl | Modifiers::SHIFT), "reopenClosedTab"),
             (press(0x09, "\t", ctrl), "tabSwitcher:forward"),
-            (
-                press(0x53, "S", ctrl | Modifiers::OPTION | Modifiers::SHIFT),
-                ardia_ui::keybindings::SAFE_MODE_COMMAND,
-            ),
         ] {
             assert!(
                 h.app.take_linux_page_shortcut(engine_window, &event),
@@ -4142,6 +4138,29 @@ mod tests {
             };
             assert_eq!((window, command.as_str()), (&h.window, id));
         }
+        let safe_mode_key = press(0x53, "S", ctrl | Modifiers::OPTION | Modifiers::SHIFT);
+        assert!(
+            !h.app
+                .take_linux_page_shortcut(engine_window, &safe_mode_key),
+            "stock window leaves safe mode shortcut to the page"
+        );
+        assert!(h.app.take_effects().is_empty());
+        h.app
+            .bridge
+            .lock()
+            .chrome_recoverable
+            .insert(h.window.clone());
+        assert!(
+            h.app
+                .take_linux_page_shortcut(engine_window, &safe_mode_key),
+            "recoverable window claims safe mode shortcut from the page"
+        );
+        let safe_effects = h.app.take_effects();
+        assert!(matches!(
+            safe_effects.as_slice(),
+            [ShellEffect::RunPageShortcut { window, command, .. }]
+                if window == &h.window && command == ardia_ui::keybindings::SAFE_MODE_COMMAND
+        ));
         for event in [
             press(0x31, "&", ctrl),
             press(0x43, "c", ctrl),

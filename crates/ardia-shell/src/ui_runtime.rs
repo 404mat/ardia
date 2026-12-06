@@ -310,6 +310,40 @@ const withOrigin = (captured, run) => {
   origin = captured;
   try { return run(); } finally { origin = previous; }
 };
+const findStaticThen = (value) => {
+  let cur = value;
+  while (cur != null) {
+    const desc = Object.getOwnPropertyDescriptor(cur, "then");
+    if (desc) return "value" in desc && typeof desc.value === "function" ? desc.value : null;
+    cur = Object.getPrototypeOf(cur);
+  }
+  return null;
+};
+const resolveThenable = (value, then, captured) => new NativePromise((resolve, reject) => {
+  nativeThen.call(nativeResolve(), () => {
+    let settled = false;
+    const onReject = (error) => { if (!settled) { settled = true; reject(error); } };
+    const onResolve = (next) => {
+      if (settled) return;
+      settled = true;
+      resolveReturn(next, captured, resolve, reject);
+    };
+    try { withOrigin(captured, () => then.call(value, onResolve, onReject)); } catch (error) { onReject(error); }
+  });
+});
+const resolveReturn = (value, captured, resolve, reject) => {
+  if (captured === NO_ORIGIN || value instanceof NativePromise || !isObjectLike(value)) {
+    withOrigin(captured, () => resolve(value));
+    return;
+  }
+  let staticThen = null;
+  try { staticThen = findStaticThen(value); } catch {}
+  if (staticThen) {
+    nativeThen.call(resolveThenable(value, staticThen, captured), resolve, reject);
+    return;
+  }
+  withOrigin(captured, () => resolve(value));
+};
 const thenAssimilate = (value, captured, onFulfilled, onRejected) => {
   if (value instanceof NativePromise || !isObjectLike(value)) {
     return nativeThen.call(nativeResolve(value), onFulfilled, onRejected);
@@ -321,26 +355,7 @@ const thenAssimilate = (value, captured, onFulfilled, onRejected) => {
   if (typeof then !== "function") {
     return nativeThen.call(nativeResolve(), () => (onFulfilled ? onFulfilled(value) : undefined), onRejected);
   }
-  return new NativePromise((resolve, reject) => {
-    nativeThen.call(nativeResolve(), () => {
-      const doneOk = (resolved) => {
-        if (!onFulfilled) { resolve(undefined); return; }
-        try { resolve(onFulfilled(resolved)); } catch (err) { reject(err); }
-      };
-      const doneErr = (error) => {
-        if (!onRejected) { reject(error); return; }
-        try { resolve(onRejected(error)); } catch (err) { reject(err); }
-      };
-      let settled = false;
-      const onReject = (error) => { if (!settled) { settled = true; doneErr(error); } };
-      const onResolve = (next) => {
-        if (settled) return;
-        settled = true;
-        thenAssimilate(next, captured, doneOk, doneErr);
-      };
-      try { withOrigin(captured, () => then.call(value, onResolve, onReject)); } catch (error) { onReject(error); }
-    });
-  });
+  return nativeThen.call(resolveThenable(value, then, captured), onFulfilled, onRejected);
 };
 NativePromise.prototype.then = function then(onFulfilled, onRejected) {
   const captured = origin;
@@ -355,7 +370,7 @@ const asyncToGenerator = (body) => function (...args) {
     const step = (key, arg) => {
       let result;
       try { result = withOrigin(captured, () => gen[key](arg)); } catch (error) { reject(error); return; }
-      if (result.done) thenAssimilate(result.value, captured, resolve, reject);
+      if (result.done) resolveReturn(result.value, captured, resolve, reject);
       else thenAssimilate(result.value, captured, (value) => step("next", value), (error) => step("throw", error));
     };
     step("next", undefined);
@@ -509,14 +524,23 @@ const asyncGeneratorDelegate = (inner) => {
       }
       return { done: false, value: new OverloadYield(closing, 1) };
     },
+    return: (value) => {
+      if (waiting) {
+        waiting = false;
+        return value;
+      }
+      let close;
+      try { close = inner.return; } catch (error) {
+        waiting = true;
+        return { done: false, value: new OverloadYield(nativeReject(error), 1) };
+      }
+      if (close == null) return { done: true, value };
+      waiting = true;
+      let next;
+      try { next = close.call(inner, value); } catch (error) { next = nativeReject(error); }
+      return { done: false, value: new OverloadYield(next, 1) };
+    },
   };
-  if (typeof inner.return === "function") {
-    delegate.return = (value) => {
-      if (!waiting) return pump("return", value);
-      waiting = false;
-      return value;
-    };
-  }
   return delegate;
 };
 Object.defineProperty(G, "babelHelpers", {

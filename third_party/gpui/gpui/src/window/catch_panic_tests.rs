@@ -676,13 +676,10 @@ fn outer_deferred_paint_panic_discards_nested_guarded_deferred_and_recomputes_hi
 fn guarded_deferred_depth_overflow_is_caught_without_panicking_window_draw(
     cx: &mut TestAppContext,
 ) {
-    struct DeepDeferred(usize);
-
-    impl IntoElement for DeepDeferred {
-        type Element = Self;
-        fn into_element(self) -> Self::Element {
-            self
-        }
+    struct DeepDeferred {
+        remaining: usize,
+        reached: Rc<Cell<usize>>,
+        child: Option<AnyElement>,
     }
 
     impl Element for DeepDeferred {
@@ -704,7 +701,15 @@ fn guarded_deferred_depth_overflow_is_caught_without_panicking_window_draw(
             window: &mut Window,
             cx: &mut App,
         ) -> (LayoutId, ()) {
-            (window.request_layout(Style::default(), [], cx), ())
+            let mut style = Style::default();
+            style.size.width = px(10.).into();
+            style.size.height = px(10.).into();
+            if let Some(child) = self.child.as_mut() {
+                let child_id = child.request_layout(window, cx);
+                (window.request_layout(style, [child_id], cx), ())
+            } else {
+                (window.request_layout(style, [], cx), ())
+            }
         }
 
         fn prepaint(
@@ -714,15 +719,21 @@ fn guarded_deferred_depth_overflow_is_caught_without_panicking_window_draw(
             _: Bounds<Pixels>,
             _: &mut (),
             window: &mut Window,
-            _: &mut App,
+            cx: &mut App,
         ) {
-            if self.0 > 0 {
-                window.defer_draw(
-                    DeepDeferred(self.0 - 1).into_any_element(),
-                    Point::default(),
-                    1,
-                    None,
-                );
+            self.reached.set(self.reached.get() + 1);
+            if let Some(child) = self.child.as_mut() {
+                child.prepaint(window, cx);
+            }
+            if self.remaining > 0 {
+                let mut next = DeepDeferred {
+                    remaining: self.remaining - 1,
+                    reached: self.reached.clone(),
+                    child: None,
+                }
+                .into_any_element();
+                next.layout_as_root(crate::AvailableSpace::min_size(), window, cx);
+                window.defer_draw(next, point(px(0.), px(0.)), 1, None);
             }
         }
 
@@ -733,21 +744,37 @@ fn guarded_deferred_depth_overflow_is_caught_without_panicking_window_draw(
             _: Bounds<Pixels>,
             _: &mut (),
             _: &mut (),
-            _: &mut Window,
-            _: &mut App,
+            window: &mut Window,
+            cx: &mut App,
         ) {
+            if let Some(child) = self.child.as_mut() {
+                child.paint(window, cx);
+            }
         }
     }
 
-    struct OverflowStage;
+    struct OverflowStage {
+        reached: Rc<Cell<usize>>,
+    }
 
     impl Render for OverflowStage {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            div().size(px(100.0)).child(Guarded::new(DeepDeferred(12)))
+            div().size(px(100.0)).child(Guarded::new(
+                DeepDeferred {
+                    remaining: 12,
+                    reached: self.reached.clone(),
+                    child: None,
+                }
+                .into_any_element(),
+            ))
         }
     }
 
-    let window = cx.add_window(|_, _| OverflowStage);
+    let reached = Rc::new(Cell::new(0));
+    let window = cx.add_window({
+        let reached = reached.clone();
+        move |_, _| OverflowStage { reached }
+    });
     cx.run_until_parked();
     let mut visual = VisualTestContext::from_window(window.into(), cx);
     let live_draws = window
@@ -760,17 +787,89 @@ fn guarded_deferred_depth_overflow_is_caught_without_panicking_window_draw(
                 .count()
         })
         .unwrap();
+    assert_eq!(
+        reached.get(),
+        11,
+        "initial prepaint plus 10 deferred rounds must run before tripping the depth 10 guard"
+    );
     assert_eq!(live_draws, 0);
+
+    struct CachedChain {
+        depth: usize,
+        renders: Rc<Cell<usize>>,
+    }
+
+    impl Render for CachedChain {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
+            let mut node = div().size(px(10.)).into_any_element();
+            for _ in 0..self.depth {
+                node = deferred(node).with_priority(1).into_any_element();
+            }
+            div().size(px(10.)).child(node)
+        }
+    }
+
+    struct CachedOverflowStage {
+        chain: Entity<CachedChain>,
+        wrap_outer: bool,
+    }
+
+    impl Render for CachedOverflowStage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let cached = self
+                .chain
+                .clone()
+                .cached(crate::StyleRefinement::default().size(px(10.)));
+            let inner = if self.wrap_outer {
+                deferred(cached).with_priority(1).into_any_element()
+            } else {
+                cached.into_any_element()
+            };
+            div().size(px(100.0)).child(Guarded::new(inner))
+        }
+    }
+
+    let chain_renders = Rc::new(Cell::new(0));
+    let chain = cx.new({
+        let chain_renders = chain_renders.clone();
+        move |_| CachedChain {
+            depth: 10,
+            renders: chain_renders,
+        }
+    });
+    let cached_window = cx.add_window(move |_, _| CachedOverflowStage {
+        chain,
+        wrap_outer: false,
+    });
+    cx.run_until_parked();
+    assert_eq!(chain_renders.get(), 1);
+    let mut cached_visual = VisualTestContext::from_window(cached_window.into(), cx);
+    cached_window
+        .update(&mut cached_visual, |stage, _, cx| {
+            stage.wrap_outer = true;
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert_eq!(
+        chain_renders.get(),
+        1,
+        "cached 10-deep deferred subtree must replay from cache when pushed past depth 10"
+    );
 }
 
 #[crate::test]
 fn cached_guarded_deferred_replay_propagates_raised_priority_and_guard_to_grandchild(
     cx: &mut TestAppContext,
 ) {
-    struct CachedGrandchild;
+    struct CachedGrandchild {
+        renders: Rc<Cell<usize>>,
+    }
 
     impl Render for CachedGrandchild {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            self.renders.set(self.renders.get() + 1);
             deferred(
                 div()
                     .absolute()
@@ -778,7 +877,7 @@ fn cached_guarded_deferred_replay_propagates_raised_priority_and_guard_to_grandc
                     .top(px(0.0))
                     .w(px(DEFERRED_QUAD))
                     .h(px(DEFERRED_QUAD))
-                    .bg(blue()),
+                    .bg(green()),
             )
             .with_priority(1)
         }
@@ -786,24 +885,26 @@ fn cached_guarded_deferred_replay_propagates_raised_priority_and_guard_to_grandc
 
     struct CachedMiddle {
         grandchild: Entity<CachedGrandchild>,
+        renders: Rc<Cell<usize>>,
     }
 
     impl Render for CachedMiddle {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            deferred(div().size_full().child(self.grandchild.clone())).with_priority(1)
+            self.renders.set(self.renders.get() + 1);
+            deferred(
+                div().size(px(120.0)).child(
+                    self.grandchild
+                        .clone()
+                        .cached(crate::StyleRefinement::default().size(px(120.0))),
+                ),
+            )
+            .with_priority(1)
         }
     }
 
     struct OuterBomb {
         middle: AnyElement,
         armed: bool,
-    }
-
-    impl IntoElement for OuterBomb {
-        type Element = Self;
-        fn into_element(self) -> Self::Element {
-            self
-        }
     }
 
     impl Element for OuterBomb {
@@ -868,7 +969,11 @@ fn cached_guarded_deferred_replay_propagates_raised_priority_and_guard_to_grandc
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             div().size(px(120.0)).child(Guarded::new(
                 deferred(OuterBomb {
-                    middle: self.middle.clone().into_any_element(),
+                    middle: self
+                        .middle
+                        .clone()
+                        .cached(crate::StyleRefinement::default().size(px(120.0)))
+                        .into_any_element(),
                     armed: self.armed,
                 })
                 .with_priority(self.outer_priority)
@@ -877,15 +982,36 @@ fn cached_guarded_deferred_replay_propagates_raised_priority_and_guard_to_grandc
         }
     }
 
-    let grandchild = cx.new(|_| CachedGrandchild);
-    let middle = cx.new(|_| CachedMiddle { grandchild });
+    let middle_renders = Rc::new(Cell::new(0));
+    let grandchild_renders = Rc::new(Cell::new(0));
+    let grandchild = cx.new({
+        let grandchild_renders = grandchild_renders.clone();
+        move |_| CachedGrandchild {
+            renders: grandchild_renders,
+        }
+    });
+    let middle = cx.new({
+        let middle_renders = middle_renders.clone();
+        move |_| CachedMiddle {
+            grandchild,
+            renders: middle_renders,
+        }
+    });
     let window = cx.add_window(move |_, _| CachedReplayStage {
         middle,
         outer_priority: 1,
         armed: false,
     });
     cx.run_until_parked();
+    assert_eq!(middle_renders.get(), 1);
+    assert_eq!(grandchild_renders.get(), 1);
     let mut visual = VisualTestContext::from_window(window.into(), cx);
+    let initial_quads = window
+        .update(&mut visual, |_, window, _| {
+            quads_sized(window, DEFERRED_QUAD)
+        })
+        .unwrap();
+    assert_eq!(initial_quads, 1);
     window
         .update(&mut visual, |stage, _, cx| {
             stage.outer_priority = 5;
@@ -894,6 +1020,16 @@ fn cached_guarded_deferred_replay_propagates_raised_priority_and_guard_to_grandc
         })
         .unwrap();
     cx.run_until_parked();
+    assert_eq!(
+        middle_renders.get(),
+        1,
+        "middle view must hit prepaint cache on the priority-raising frame"
+    );
+    assert_eq!(
+        grandchild_renders.get(),
+        1,
+        "grandchild view must hit prepaint cache on the priority-raising frame"
+    );
     let grandchild_quads = window
         .update(&mut visual, |_, window, _| {
             quads_sized(window, DEFERRED_QUAD)

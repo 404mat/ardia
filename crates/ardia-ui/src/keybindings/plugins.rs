@@ -593,15 +593,15 @@ impl PluginKeymapRegistry {
 
     pub fn conflicts(&self) -> Vec<KeyConflict> {
         let mut by_keys: HashMap<&[Stroke], Vec<(u64, &PluginBinding)>> = HashMap::new();
-        let mut by_first: HashMap<Stroke, Vec<(u64, &PluginBinding)>> = HashMap::new();
+        let mut by_prefix: HashMap<&[Stroke], Vec<(u64, &PluginBinding)>> = HashMap::new();
         for (id, binding) in &self.bindings {
             by_keys
                 .entry(binding.keys.as_slice())
                 .or_default()
                 .push((*id, binding));
-            if let Some(first) = binding.keys.first() {
-                by_first
-                    .entry(first.clone())
+            for prefix_len in 1..binding.keys.len() {
+                by_prefix
+                    .entry(&binding.keys[..prefix_len])
                     .or_default()
                     .push((*id, binding));
             }
@@ -648,16 +648,10 @@ impl PluginKeymapRegistry {
                     }
                 }
             }
-            if let Some(first) = binding.keys.first()
-                && let Some(candidates) = by_first.get(first)
+            if let Some(candidates) = by_prefix.get(binding.keys.as_slice())
                 && let Some(same_key) = by_keys.get(binding.keys.as_slice())
             {
                 for &(longer_id, longer) in candidates {
-                    if longer.keys.len() <= binding.keys.len()
-                        || !longer.keys.starts_with(&binding.keys)
-                    {
-                        continue;
-                    }
                     let Some(overlap) = intersect_when(binding.when.as_ref(), longer.when.as_ref())
                     else {
                         continue;
