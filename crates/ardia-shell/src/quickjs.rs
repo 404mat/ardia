@@ -184,6 +184,29 @@ unsafe impl Allocator for BudgetedAllocator {
 struct ShellResolver {
     host: Arc<HostRegistry>,
     sources: Arc<dyn ModuleSource>,
+    root: Arc<Mutex<Option<String>>>,
+}
+
+fn resolve_module(
+    sources: &dyn ModuleSource,
+    root: Option<&str>,
+    base: &str,
+    name: &str,
+) -> Result<String, &'static str> {
+    const UNSAFE: &str = "the specifier is not a safe module path";
+    const MISSING: &str = "no such module";
+    if root == Some(name) {
+        let (path, revision) = split_revision(name);
+        let normalized = normalize("", path).ok_or(UNSAFE)?;
+        return probe(sources, &normalized)
+            .map(|path| format!("{path}{revision}"))
+            .ok_or(MISSING);
+    }
+    let normalized = normalize(split_revision(base).0, name).ok_or(UNSAFE)?;
+    let (_, revision) = split_revision(base);
+    probe(sources, &normalized)
+        .map(|path| format!("{path}{revision}"))
+        .ok_or(MISSING)
 }
 
 impl Resolver for ShellResolver {
@@ -197,23 +220,9 @@ impl Resolver for ShellResolver {
         if BUILTIN_MODULES.contains(&name) || self.host.get(name).is_some() {
             return Ok(name.to_owned());
         }
-        let (base_path, base_revision) = split_revision(base);
-        let (name_path, name_revision) = split_revision(name);
-        let revision = if name_revision.is_empty() {
-            base_revision
-        } else {
-            name_revision
-        };
-        let normalized = normalize(base_path, name_path).ok_or_else(|| {
-            rquickjs::Error::new_resolving_message(
-                base,
-                name,
-                "the specifier is not a safe module path",
-            )
-        })?;
-        probe(self.sources.as_ref(), &normalized)
-            .map(|path| format!("{path}{revision}"))
-            .ok_or_else(|| rquickjs::Error::new_resolving_message(base, name, "no such module"))
+        let root = self.root.lock().clone();
+        resolve_module(self.sources.as_ref(), root.as_deref(), base, name)
+            .map_err(|message| rquickjs::Error::new_resolving_message(base, name, message))
     }
 }
 
@@ -269,6 +278,7 @@ pub struct QuickJsEngine {
     render_calls: u64,
     poisoned: bool,
     last_transpile_error: Arc<Mutex<Option<TranspileError>>>,
+    load_root: Arc<Mutex<Option<String>>>,
 }
 
 struct Thrown {
@@ -351,10 +361,12 @@ impl QuickJsEngine {
         let interrupt = watchdog.clone();
         runtime.set_interrupt_handler(Some(Box::new(move || interrupt.should_interrupt())));
         let last_transpile_error = Arc::new(Mutex::new(None));
+        let load_root = Arc::new(Mutex::new(None));
         runtime.set_loader(
             ShellResolver {
                 host: env.host.clone(),
                 sources: env.sources.clone(),
+                root: load_root.clone(),
             },
             ShellLoader {
                 host: env.host.clone(),
@@ -374,6 +386,7 @@ impl QuickJsEngine {
             render_calls: 0,
             poisoned: false,
             last_transpile_error,
+            load_root,
         };
         let source = runtime_source(env.limits.max_nodes);
         let host_registry = env.host.clone();
@@ -514,10 +527,13 @@ impl ScriptEngine for QuickJsEngine {
     fn load(&mut self, specifier: &str) -> Result<(), ScriptError> {
         self.last_transpile_error.lock().take();
         let start = specifier.to_owned();
-        self.turn(move |ctx| {
+        *self.load_root.lock() = Some(specifier.to_owned());
+        let started = self.turn(move |ctx| {
             let load: Function = ui(ctx)?.get("load")?;
             load.call::<_, ()>((start,))
-        })?;
+        });
+        self.load_root.lock().take();
+        started?;
         let query = specifier.to_owned();
         let status = self.turn(move |ctx| {
             let status: Function = ui(ctx)?.get("loadStatus")?;
@@ -687,6 +703,50 @@ mod tests {
         assert!(budget.take_exhausted());
         unsafe { allocator.dealloc(grown) };
         assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn only_the_worker_root_may_carry_a_revision_and_imports_inherit_it() {
+        let sources = crate::loader::MemorySource::new()
+            .with("main.tsx", "")
+            .with("part.js", "")
+            .with("lib/index.ts", "");
+        let root = "main.tsx?ardia-reload=3";
+        assert_eq!(
+            resolve_module(&sources, Some(root), "<ardia>", root).as_deref(),
+            Ok(root)
+        );
+        assert_eq!(
+            resolve_module(&sources, Some("main"), "<ardia>", "main").as_deref(),
+            Ok("main.tsx")
+        );
+        assert_eq!(
+            resolve_module(&sources, None, root, "./part").as_deref(),
+            Ok("part.js?ardia-reload=3")
+        );
+        assert_eq!(
+            resolve_module(&sources, None, root, "./lib").as_deref(),
+            Ok("lib/index.ts?ardia-reload=3")
+        );
+        assert_eq!(
+            resolve_module(&sources, None, "main.tsx", "./part").as_deref(),
+            Ok("part.js")
+        );
+        for forged in [
+            "./part.js?ardia-reload=9",
+            "./part.js?ardia-reload=3",
+            "part.js?x",
+            "./pa\u{1}rt.js",
+            "./part.js\u{0}",
+            "..\\part.js",
+        ] {
+            assert!(
+                resolve_module(&sources, Some(root), root, forged).is_err(),
+                "{forged:?} must be refused"
+            );
+        }
+        assert!(resolve_module(&sources, None, "<ardia>", root).is_err());
+        assert!(resolve_module(&sources, Some(root), "<ardia>", "./missing").is_err());
     }
 
     #[test]

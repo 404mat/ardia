@@ -14,7 +14,11 @@ pub const MAX_STYLE_CACHE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_CLASS_BYTES: usize = 4096;
 pub const MAX_UNKNOWN_TOKENS: usize = 16;
 pub const MAX_UNKNOWN_TOKEN_BYTES: usize = 64;
-const CACHE_ENTRY_OVERHEAD_BYTES: usize = std::mem::size_of::<CompiledStyle>() + 64;
+const CACHE_ENTRY_OVERHEAD_BYTES: usize = std::mem::size_of::<CompiledStyle>()
+    + 2 * std::mem::size_of::<usize>()
+    + std::mem::size_of::<(Arc<str>, Arc<CompiledStyle>)>()
+    + 2 * std::mem::size_of::<usize>()
+    + 16;
 pub const MAX_LINE_CLAMP: usize = 1000;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -130,12 +134,17 @@ impl CompiledStyle {
     }
 
     pub fn retained_bytes(&self) -> usize {
-        CACHE_ENTRY_OVERHEAD_BYTES
+        let refinements = std::iter::once(&self.base)
+            .chain(self.hover.as_ref())
+            .chain(self.active.as_ref());
+        let shadows = refinements.map(refinement_heap_bytes).sum::<usize>();
+        let unknown = self.unknown.capacity() * std::mem::size_of::<SharedString>()
             + self
                 .unknown
                 .iter()
-                .map(|token| token.len() + std::mem::size_of::<SharedString>())
-                .sum::<usize>()
+                .map(shared_string_heap_bytes)
+                .sum::<usize>();
+        CACHE_ENTRY_OVERHEAD_BYTES + shadows + unknown
     }
 
     fn note_unknown(&mut self, token: &str) {
@@ -145,6 +154,30 @@ impl CompiledStyle {
             ));
         }
     }
+}
+
+fn refinement_heap_bytes(refinement: &StyleRefinement) -> usize {
+    let shadows = refinement.box_shadow.as_ref().map_or(0, |layers| {
+        layers.capacity() * std::mem::size_of::<BoxShadow>()
+    });
+    let overflow = match &refinement.text.text_overflow {
+        Some(
+            TextOverflow::Truncate(marker)
+            | TextOverflow::TruncateStart(marker)
+            | TextOverflow::TruncateMiddle(marker),
+        ) => shared_string_heap_bytes(marker),
+        None => 0,
+    };
+    let family = refinement
+        .text
+        .font_family
+        .as_ref()
+        .map_or(0, shared_string_heap_bytes);
+    shadows + overflow + family
+}
+
+fn shared_string_heap_bytes(text: &SharedString) -> usize {
+    text.len() + 2 * std::mem::size_of::<usize>()
 }
 
 fn clip_to(text: &str, limit: usize) -> &str {
@@ -216,7 +249,7 @@ impl StyleCache {
             compiled.note_unknown("<class string over 4096 bytes was clipped>");
         }
         let compiled = Arc::new(compiled);
-        let cost = clipped.len() + compiled.retained_bytes();
+        let cost = entry_cost(clipped, &compiled);
         if self.entries.len() >= MAX_STYLE_CACHE_ENTRIES
             || self.retained_bytes + cost > MAX_STYLE_CACHE_BYTES
         {
@@ -246,6 +279,10 @@ impl StyleCache {
     pub fn misses(&self) -> u64 {
         self.misses
     }
+}
+
+fn entry_cost(key: &str, compiled: &CompiledStyle) -> usize {
+    key.len() + compiled.retained_bytes()
 }
 
 pub fn compile(classes: &str, palette: &ThemePalette) -> CompiledStyle {
@@ -1418,6 +1455,60 @@ mod tests {
         assert!(clip_classes(&single).is_empty());
         let wide = "é".repeat(MAX_CLASS_BYTES);
         assert!(clip_classes(&format!("{wide} {wide}")).len() <= MAX_CLASS_BYTES);
+    }
+
+    #[test]
+    fn cache_accounting_covers_the_compiled_style_and_its_heap() {
+        let palette = ThemePalette::dark();
+        let plain = compile("flex", &palette);
+        assert!(plain.retained_bytes() >= std::mem::size_of::<CompiledStyle>());
+        let shadowed = compile("shadow-2xl hover:shadow-xl active:shadow-lg", &palette);
+        let shadow_bytes = std::iter::once(&shadowed.base)
+            .chain(shadowed.hover.as_ref())
+            .chain(shadowed.active.as_ref())
+            .filter_map(|refinement| refinement.box_shadow.as_ref())
+            .map(|layers| layers.capacity() * std::mem::size_of::<BoxShadow>())
+            .sum::<usize>();
+        assert!(shadow_bytes > 0);
+        assert!(shadowed.retained_bytes() >= plain.retained_bytes() + shadow_bytes);
+        let noisy = compile("frob-a frob-b frob-c", &palette);
+        let unknown_bytes = noisy.unknown.capacity() * std::mem::size_of::<SharedString>()
+            + noisy.unknown.iter().map(|token| token.len()).sum::<usize>();
+        assert!(noisy.retained_bytes() >= plain.retained_bytes() + unknown_bytes);
+        let mut cache = StyleCache::new(Arc::new(palette));
+        for round in 0..6_000 {
+            let classes = format!(
+                "shadow-2xl hover:shadow-xl active:shadow-lg p-[{round}] frob-{round}-{}",
+                "q".repeat(48)
+            );
+            cache.get(&classes);
+            let real = cache
+                .entries
+                .iter()
+                .map(|(key, compiled)| {
+                    key.len()
+                        + std::mem::size_of::<CompiledStyle>()
+                        + std::iter::once(&compiled.base)
+                            .chain(compiled.hover.as_ref())
+                            .chain(compiled.active.as_ref())
+                            .filter_map(|refinement| refinement.box_shadow.as_ref())
+                            .map(|layers| layers.capacity() * std::mem::size_of::<BoxShadow>())
+                            .sum::<usize>()
+                        + compiled.unknown.capacity() * std::mem::size_of::<SharedString>()
+                        + compiled
+                            .unknown
+                            .iter()
+                            .map(|token| token.len())
+                            .sum::<usize>()
+                })
+                .sum::<usize>();
+            assert!(real <= cache.retained_bytes(), "round {round}: {real}");
+            assert!(
+                cache.retained_bytes() <= MAX_STYLE_CACHE_BYTES,
+                "round {round}: {}",
+                cache.retained_bytes()
+            );
+        }
     }
 
     #[test]

@@ -72,52 +72,121 @@ impl DirectorySource {
         Self { root: root.into() }
     }
 
-    fn locate(&self, path: &str) -> Option<PathBuf> {
-        let mut located = self.root.clone();
-        for part in path.split('/') {
-            if !is_safe_component(part) {
-                return None;
-            }
-            located.push(part);
-        }
-        Some(located)
-    }
-
-    fn contained(&self, path: &str) -> Option<PathBuf> {
-        let located = self.locate(path)?;
-        let root = std::fs::canonicalize(&self.root).ok()?;
-        let resolved = std::fs::canonicalize(located).ok()?;
-        (resolved != root && resolved.starts_with(&root)).then_some(resolved)
+    fn components(path: &str) -> Option<Vec<&str>> {
+        let parts: Vec<&str> = path.split('/').collect();
+        parts
+            .iter()
+            .all(|part| is_safe_component(part))
+            .then_some(parts)
     }
 
     fn open_contained(&self, path: &str) -> Option<File> {
-        let resolved = self.contained(path)?;
-        let file = File::open(&resolved).ok()?;
-        let opened = file.metadata().ok()?;
-        if !opened.is_file() || !still_names(&resolved, &opened) {
-            return None;
-        }
-        let again = self.contained(path)?;
-        (again == resolved).then_some(file)
+        let parts = Self::components(path)?;
+        let root = std::fs::canonicalize(&self.root).ok()?;
+        open_beneath(&root, &parts)
     }
 }
 
 #[cfg(unix)]
-fn still_names(path: &Path, opened: &std::fs::Metadata) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(path).is_ok_and(|current| {
-        current.is_file() && current.dev() == opened.dev() && current.ino() == opened.ino()
-    })
+fn open_beneath(root: &Path, parts: &[&str]) -> Option<File> {
+    use std::ffi::{CStr, CString};
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
+    use std::os::unix::ffi::OsStrExt;
+
+    fn open_at(directory: RawFd, name: &CStr, flags: libc::c_int) -> Option<OwnedFd> {
+        let descriptor = unsafe { libc::openat(directory, name.as_ptr(), flags) };
+        (descriptor >= 0).then(|| unsafe { OwnedFd::from_raw_fd(descriptor) })
+    }
+
+    let (last, walk) = parts.split_last()?;
+    let root_name = CString::new(root.as_os_str().as_bytes()).ok()?;
+    let mut directory = open_at(
+        libc::AT_FDCWD,
+        &root_name,
+        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+    )?;
+    for part in walk {
+        let name = CString::new(*part).ok()?;
+        directory = open_at(
+            directory.as_raw_fd(),
+            &name,
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )?;
+    }
+    let name = CString::new(*last).ok()?;
+    let file = File::from(open_at(
+        directory.as_raw_fd(),
+        &name,
+        libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC,
+    )?);
+    file.metadata().ok()?.is_file().then_some(file)
 }
 
-#[cfg(not(unix))]
-fn still_names(path: &Path, opened: &std::fs::Metadata) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|current| {
-        current.is_file()
-            && !current.file_type().is_symlink()
-            && current.len() == opened.len()
-            && current.modified().ok() == opened.modified().ok()
-    })
+#[cfg(windows)]
+fn open_beneath(root: &Path, parts: &[&str]) -> Option<File> {
+    use std::os::windows::ffi::OsStringExt;
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_BACKUP_SEMANTICS, FILE_FLAG_OPEN_REPARSE_POINT,
+        FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW, VOLUME_NAME_DOS,
+    };
+
+    fn final_path(file: &File) -> Option<PathBuf> {
+        let mut buffer = vec![0u16; 512];
+        loop {
+            let capacity = u32::try_from(buffer.len()).ok()?;
+            let written = unsafe {
+                GetFinalPathNameByHandleW(
+                    file.as_raw_handle(),
+                    buffer.as_mut_ptr(),
+                    capacity,
+                    FILE_NAME_NORMALIZED | VOLUME_NAME_DOS,
+                )
+            } as usize;
+            if written == 0 {
+                return None;
+            }
+            if written < buffer.len() {
+                buffer.truncate(written);
+                return Some(PathBuf::from(std::ffi::OsString::from_wide(&buffer)));
+            }
+            buffer.resize(written + 1, 0);
+        }
+    }
+
+    let opens_cleanly = |path: &Path, directory: bool| -> Option<File> {
+        let flags = FILE_FLAG_OPEN_REPARSE_POINT
+            | if directory {
+                FILE_FLAG_BACKUP_SEMANTICS
+            } else {
+                0
+            };
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(flags)
+            .open(path)
+            .ok()?;
+        let metadata = file.metadata().ok()?;
+        let kind_matches = if directory {
+            metadata.is_dir()
+        } else {
+            metadata.is_file()
+        };
+        (kind_matches && metadata.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT == 0)
+            .then_some(file)
+    };
+
+    let (last, walk) = parts.split_last()?;
+    let mut located = root.to_path_buf();
+    for part in walk {
+        located.push(part);
+        opens_cleanly(&located, true)?;
+    }
+    located.push(last);
+    let file = opens_cleanly(&located, false)?;
+    let resolved = final_path(&file)?;
+    (resolved != root && resolved.starts_with(root)).then_some(file)
 }
 
 impl ModuleSource for DirectorySource {
@@ -131,8 +200,7 @@ impl ModuleSource for DirectorySource {
     }
 
     fn exists(&self, path: &str) -> bool {
-        self.contained(path)
-            .is_some_and(|resolved| resolved.is_file())
+        self.open_contained(path).is_some()
     }
 }
 
@@ -141,11 +209,16 @@ fn is_safe_component(part: &str) -> bool {
         && part != "."
         && part != ".."
         && !part.contains(['\\', ':', '\0', '?'])
+        && !part.chars().any(char::is_control)
         && !part.starts_with('~')
 }
 
 pub fn normalize(base: &str, name: &str) -> Option<String> {
-    if name.is_empty() || name.contains(['\\', '\0', '?']) || name.len() > 1024 {
+    if name.is_empty()
+        || name.contains(['\\', '\0', '?'])
+        || name.chars().any(char::is_control)
+        || name.len() > 1024
+    {
         return None;
     }
     let mut parts: Vec<&str> = Vec::new();
@@ -222,11 +295,15 @@ mod tests {
 
     #[test]
     fn directory_source_refuses_escapes() {
-        let source = DirectorySource::new(std::env::temp_dir());
-        assert!(source.locate("../etc/passwd").is_none());
-        assert!(source.locate("a/./b").is_none());
-        assert!(source.locate("ok/file.ts").is_some());
-        assert!(source.locate("ok/file.ts?ardia-reload=1").is_none());
+        assert!(DirectorySource::components("../etc/passwd").is_none());
+        assert!(DirectorySource::components("a/./b").is_none());
+        assert!(DirectorySource::components("a//b").is_none());
+        assert!(DirectorySource::components("a/\u{7}b").is_none());
+        assert_eq!(
+            DirectorySource::components("ok/file.ts"),
+            Some(vec!["ok", "file.ts"])
+        );
+        assert!(DirectorySource::components("ok/file.ts?ardia-reload=1").is_none());
     }
 
     fn scratch(label: &str) -> PathBuf {
@@ -258,6 +335,8 @@ mod tests {
         assert!(source.exists("ui/main.tsx"));
         assert!(!source.exists("ui"));
         assert!(source.read("ui").is_none());
+        assert!(source.read("ui/main.tsx/x").is_none());
+        assert!(!source.exists("ui/main.tsx/x"));
         assert!(source.read("../secret.ts").is_none());
         assert!(source.read("missing.ts").is_none());
         std::fs::write(
@@ -271,7 +350,7 @@ mod tests {
 
     #[cfg(unix)]
     #[test]
-    fn directory_source_refuses_symlinks_that_resolve_outside_the_root() {
+    fn directory_source_refuses_every_symlink_and_special_file_under_the_root() {
         let base = scratch("symlink");
         let root = base.join("plugin");
         std::fs::create_dir_all(root.join("lib")).unwrap();
@@ -288,10 +367,18 @@ mod tests {
         assert!(source.read("outdir/secret.ts").is_none());
         assert!(!source.exists("outdir/secret.ts"));
         assert_eq!(probe(&source, "escape"), None);
-        assert_eq!(
-            source.read("alias.ts").as_deref(),
-            Some("export const inside = 1;")
-        );
+        assert!(source.read("alias.ts").is_none());
+        assert!(!source.exists("alias.ts"));
+        std::os::unix::fs::symlink(root.join("lib"), root.join("libalias")).unwrap();
+        assert!(source.read("libalias/inside.ts").is_none());
+        assert!(source.read("lib/inside.ts").is_some());
+        let fifo = std::ffi::CString::new(std::os::unix::ffi::OsStrExt::as_bytes(
+            root.join("pipe.ts").as_os_str(),
+        ))
+        .unwrap();
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        assert!(source.read("pipe.ts").is_none());
+        assert!(!source.exists("pipe.ts"));
         let linked_root = base.join("linked-plugin");
         std::os::unix::fs::symlink(&root, &linked_root).unwrap();
         let through_link = DirectorySource::new(&linked_root);

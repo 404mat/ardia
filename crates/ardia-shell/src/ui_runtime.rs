@@ -278,6 +278,8 @@ const RUNTIME: &str = r#"(() => {
 "use strict";
 const G = globalThis;
 const N = G.__ardiaNative;
+const jsonStringify = JSON.stringify;
+const jsonParse = JSON.parse;
 const MAX_NODES = __MAX_NODES__;
 const FLUENT = __FLUENT__;
 const KIND = { div: 0, text: 1, svg: 2, img: 3, widget: 4, slot: 5 };
@@ -349,18 +351,32 @@ const applyProps = (node, props, widgetProps) => {
 };
 const widget = (name, props) => { const node = new El("widget"); node.$x = String(name ?? ""); applyProps(node, props ?? {}, true); return node; };
 function Fragment(props) { const out = []; pushChild(out, props == null ? null : props.children); return out; }
+const keyedText = (value, key) => { const node = new El("text"); node.$x = String(value); return node.key(key); };
+const keyed = (out, key) => {
+  if (key == null) return out;
+  if (out instanceof El) return out.key(key);
+  if (Array.isArray(out)) {
+    const items = [];
+    pushChild(items, out);
+    const prefix = String(key);
+    return items.map((item, index) => {
+      if (item instanceof El) return item.key(prefix + ":" + (item.$kv ?? index));
+      return keyedText(item, prefix + ":" + index);
+    });
+  }
+  if (out == null || out === false || out === true) return out;
+  return keyedText(out, key);
+};
 class View {
   constructor(props) { this.props = props ?? {}; }
   render() { return div(); }
 }
 const jsx = (type, props, key) => {
   props = props ?? {};
-  if (type === Fragment) return Fragment(props);
+  if (type === Fragment) return keyed(Fragment(props), key);
   if (typeof type === "function") {
     if (type.prototype instanceof View) throw new TypeError("ardia/ui: class views are mounted by the host; use function components inside JSX");
-    const out = type(props, current ? current.cx : undefined);
-    if (key != null && out instanceof El) out.key(key);
-    return out;
+    return keyed(type(props, current ? current.cx : undefined), key);
   }
   let node;
   let widgetProps = false;
@@ -414,7 +430,7 @@ const flatten = (root, view) => {
     out.push([KIND[node.$k] ?? 0, node.$s || null, node.$x, handlers, children.length, node.$p, node.$kv]);
     for (let index = children.length - 1; index >= 0; index--) stack.push(children[index]);
   }
-  return JSON.stringify({ g: view.gen, n: out });
+  return jsonStringify({ g: view.gen, n: out });
 };
 const releaseView = (view) => {
   for (const off of [...view.subs]) off();
@@ -442,7 +458,7 @@ const ui = Object.freeze({
     if (!namespace) throw new Error("ardia/ui: module " + spec + " is not loaded");
     const target = namespace[exportName];
     if (typeof target !== "function") throw new TypeError("ardia/ui: " + spec + " has no view export named " + exportName);
-    const props = JSON.parse(propsJson);
+    const props = jsonParse(propsJson);
     const gen = Number.isFinite(generationBase) && generationBase > 0 ? generationBase : 0;
     const view = { id, hooks: [], hook: 0, handlers: [], gen, props, cx: null, render: null, asyncError: null, subs: new Set() };
     view.cx = makeCx(view);
@@ -490,7 +506,7 @@ const ui = Object.freeze({
     const previous = current;
     current = view;
     try {
-      const result = fn(JSON.parse(payloadJson), view.cx);
+      const result = fn(jsonParse(payloadJson), view.cx);
       if (result && typeof result.then === "function") {
         result.then(undefined, (error) => { view.asyncError = error ?? new Error("async handler rejected"); dirty.add(view.id); });
       }
@@ -499,14 +515,14 @@ const ui = Object.freeze({
     }
     return true;
   },
-  takeDirty() { const out = [...dirty]; dirty.clear(); return JSON.stringify(out); },
+  takeDirty() { const out = [...dirty]; dirty.clear(); return jsonStringify(out); },
 });
 const pending = new Map();
 let nextCall = 1;
 const listeners = new Map();
 const host = Object.freeze({
   callSync(module, name, args) {
-    const outcome = JSON.parse(N.callSync(module, name, JSON.stringify(args)));
+    const outcome = jsonParse(N.callSync(module, name, jsonStringify(args)));
     if (Object.prototype.hasOwnProperty.call(outcome, "e")) throw new Error(outcome.e);
     return outcome.v;
   },
@@ -514,46 +530,62 @@ const host = Object.freeze({
     const id = nextCall++;
     return new Promise((resolve, reject) => {
       pending.set(id, [resolve, reject]);
-      N.callAsync(id, module, name, JSON.stringify(args));
+      N.callAsync(id, module, name, jsonStringify(args));
     });
   },
   settle(id, ok, payload) {
     const entry = pending.get(id);
     if (!entry) return;
     pending.delete(id);
-    if (ok) entry[0](JSON.parse(payload)); else entry[1](new Error(payload));
+    if (ok) entry[0](jsonParse(payload)); else entry[1](new Error(payload));
   },
   event(module, name) {
     const key = module + "\u0000" + name;
     return Object.freeze({
       on(callback) {
         if (typeof callback !== "function") throw new TypeError("ardia: event listeners must be functions");
-        let set = listeners.get(key);
-        if (!set) { set = new Set(); listeners.set(key, set); }
-        const entry = (value) => callback(value);
-        set.add(entry);
         const owner = current;
-        let active = true;
-        const off = () => {
-          if (!active) return;
-          active = false;
-          set.delete(entry);
-          if (set.size === 0 && listeners.get(key) === set) listeners.delete(key);
-          if (owner) owner.subs.delete(off);
+        let byCallback = listeners.get(key);
+        if (!byCallback) { byCallback = new Map(); listeners.set(key, byCallback); }
+        let byOwner = byCallback.get(callback);
+        if (!byOwner) { byOwner = new Map(); byCallback.set(callback, byOwner); }
+        const existing = byOwner.get(owner);
+        if (existing) return existing.off;
+        const record = { callback, owner, active: true, off: null };
+        record.off = () => {
+          if (!record.active) return;
+          record.active = false;
+          if (byOwner.get(owner) === record) byOwner.delete(owner);
+          if (byOwner.size === 0 && byCallback.get(callback) === byOwner) byCallback.delete(callback);
+          if (byCallback.size === 0 && listeners.get(key) === byCallback) listeners.delete(key);
+          if (owner) owner.subs.delete(record.off);
         };
-        if (owner) owner.subs.add(off);
-        return off;
+        byOwner.set(owner, record);
+        if (owner) owner.subs.add(record.off);
+        return record.off;
       },
     });
   },
   emit(module, name, payload) {
-    const set = listeners.get(module + "\u0000" + name);
-    if (!set) return;
-    const value = JSON.parse(payload);
-    for (const callback of [...set]) callback(value);
+    const byCallback = listeners.get(module + "\u0000" + name);
+    if (!byCallback) return;
+    const records = [];
+    for (const byOwner of byCallback.values()) for (const record of byOwner.values()) records.push(record);
+    const value = jsonParse(payload);
+    for (const record of records) {
+      if (!record.active) continue;
+      const callback = record.callback;
+      const previous = current;
+      current = record.owner;
+      try {
+        callback(value);
+      } finally {
+        current = previous;
+      }
+    }
   },
 });
-const show = (args) => args.map((value) => typeof value === "string" ? value : (() => { try { return JSON.stringify(value); } catch { return String(value); } })()).join(" ");
+const show = (args) => args.map((value) => typeof value === "string" ? value : (() => { try { return jsonStringify(value); } catch { return String(value); } })()).join(" ");
 const console = Object.freeze({
   log: (...args) => N.log("info", show(args)),
   info: (...args) => N.log("info", show(args)),

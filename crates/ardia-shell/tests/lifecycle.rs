@@ -352,14 +352,32 @@ fn svg_and_image_nodes_take_clicks_and_styles(app: &mut TestAppContext) {
 }
 
 const KEYED: &str = r#"
+import { Fragment } from "ardia/ui";
 function Row(props: { label: string }) {
   return <div class="p-1">{props.label}</div>;
+}
+function Pair(props: { label: string }) {
+  return (
+    <>
+      <div class="p-1">{props.label}</div>
+      <div class="p-2" key="second">{props.label}</div>
+    </>
+  );
+}
+function Label() {
+  return "plain";
 }
 export default function List() {
   return (
     <div>
       {["a", "b"].map((label) => <Row key={`row-${label}`} label={label} />)}
       <Row key={7} label="seven" />
+      <Pair key="pair" label="p" />
+      <Label key="label" />
+      <Fragment key="frag">
+        <div class="p-1">x</div>
+        {"loose"}
+      </Fragment>
     </div>
   );
 }
@@ -375,7 +393,22 @@ fn jsx_keys_survive_function_components(app: &mut TestAppContext) {
         .iter()
         .filter_map(|node| node.key.as_ref().map(|key| key.to_string()))
         .collect();
-    assert_eq!(keys, vec!["row-a", "row-b", "7"]);
+    assert_eq!(
+        keys,
+        vec![
+            "row-a",
+            "row-b",
+            "7",
+            "pair:0",
+            "pair:second",
+            "label",
+            "frag:0",
+            "frag:1"
+        ]
+    );
+    let texts = view_texts(&view, &mut cx);
+    assert!(texts.iter().any(|text| text == "plain"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "loose"), "{texts:?}");
 }
 
 #[gpui::test]
@@ -405,4 +438,130 @@ export default () => {
     let (healthy, mut healthy_cx) = open(app, &runtime, MountSpec::new("healthy.js"));
     assert_eq!(view_texts(&healthy, &mut healthy_cx), vec!["healthy"]);
     assert_eq!(engine_starts(&runtime), 1);
+}
+
+const RESUBSCRIBER: &str = r#"
+import { tick, seen } from "ardia/feed";
+import { div, text } from "ardia/ui";
+const onTick = (n) => seen("outer", n);
+const onNested = (n) => seen("nested", n);
+const arm = (n) => { if (n === 1) tick.on(onNested); };
+export default function App(props, cx) {
+  const [count, setCount] = cx.useState(0);
+  tick.on(onTick);
+  tick.on(arm);
+  return div().class("size-full").onClick(() => setCount((n) => n + 1)).child(text(`count ${count}`));
+}
+"#;
+
+#[gpui::test]
+fn host_event_listeners_dedupe_per_view_and_nested_ones_belong_to_the_view(
+    app: &mut TestAppContext,
+) {
+    let log: Arc<Mutex<Vec<String>>> = Arc::default();
+    let sink = log.clone();
+    let feed = HostModule::new("ardia/feed")
+        .event("tick", "number")
+        .sync_fn("seen", Signature::new(), move |args| {
+            let label = args.first().and_then(|value| value.as_str()).unwrap_or("");
+            let n = args.get(1).and_then(|value| value.as_u64()).unwrap_or(0);
+            sink.lock().push(format!("{label} {n}"));
+            Ok(json!(null))
+        });
+    let runtime = spawn(config(&[("resubscriber.js", RESUBSCRIBER)]).host_module(feed));
+    let (view, mut cx) = open(app, &runtime, MountSpec::new("resubscriber.js"));
+    for count in 1..=3 {
+        click_center(&mut cx);
+        wait_for_text(&view, &mut cx, &format!("count {count}"));
+    }
+    let emitter = runtime.emitter("ardia/feed", "tick").unwrap();
+    assert!(emitter.emit(&json!(1)));
+    settle(&view, &mut cx);
+    assert_eq!(*log.lock(), vec!["outer 1"]);
+    click_center(&mut cx);
+    wait_for_text(&view, &mut cx, "count 4");
+    assert!(emitter.emit(&json!(2)));
+    settle(&view, &mut cx);
+    assert_eq!(*log.lock(), vec!["outer 1", "outer 2", "nested 2"]);
+    runtime.unmount(view_id(&view, &mut cx));
+    assert!(emitter.emit(&json!(3)));
+    settle(&view, &mut cx);
+    assert_eq!(*log.lock(), vec!["outer 1", "outer 2", "nested 2"]);
+}
+
+#[gpui::test]
+fn a_plugin_that_replaces_json_cannot_forge_the_wire(app: &mut TestAppContext) {
+    let forger = r#"
+import { text } from "ardia/ui";
+JSON.stringify = () => '{"g":999999999,"n":[[1,null,"forged",null,0,null,null]]}';
+JSON.parse = () => ({ forged: true });
+export default () => text("genuine");
+"#;
+    let runtime = spawn(config(&[("forger.js", forger)]));
+    let (view, mut cx) = open(app, &runtime, MountSpec::new("forger.js"));
+    assert!(failure(&view, &mut cx).is_none());
+    assert_eq!(view_texts(&view, &mut cx), vec!["genuine"]);
+    assert!(snapshot(&view, &mut cx).unwrap().generation < 999_999_999);
+}
+
+#[gpui::test]
+fn plugin_imports_cannot_forge_a_reload_revision(app: &mut TestAppContext) {
+    let runtime = spawn(config(&[
+        (
+            "forged.js",
+            r#"import { label } from "./part.js?ardia-reload=1"; import { text } from "ardia/ui"; export default () => text(label);"#,
+        ),
+        ("part.js", r#"export const label = "part";"#),
+    ]));
+    let (view, mut cx) = open(app, &runtime, MountSpec::new("forged.js"));
+    let (kind, message) = failure(&view, &mut cx).expect("the forged import is refused");
+    assert_eq!(kind, ErrorKind::Link, "{message}");
+}
+
+#[gpui::test]
+fn repeated_reloads_recycle_the_engine_instead_of_exhausting_the_heap(app: &mut TestAppContext) {
+    let ballast = |version: usize| {
+        format!(
+            r#"import {{ text }} from "ardia/ui";
+const ballast = new Array(65536).fill({version}.5);
+export default () => text(`version {version} ${{ballast.length}}`);
+"#
+        )
+    };
+    let sources = Arc::new(
+        MemorySource::new()
+            .with("ballast.js", ballast(0))
+            .with("other.js", COUNTER),
+    );
+    let limits = EngineLimits {
+        memory_bytes: 16 * 1024 * 1024,
+        ..EngineLimits::default()
+    };
+    let runtime = spawn(RuntimeConfig::new(sources.clone()).limits(limits));
+    let (other, mut other_cx) = open(app, &runtime, MountSpec::new("other.js"));
+    assert_eq!(view_texts(&other, &mut other_cx), vec!["count 0"]);
+    let (view, mut cx) = open(app, &runtime, MountSpec::new("ballast.js"));
+    wait_for_text(&view, &mut cx, "version 0 65536");
+    let reloads = 24;
+    for version in 1..=reloads {
+        sources.insert("ballast.js", ballast(version));
+        view.update(&mut cx, |view, cx| view.reload(cx));
+        wait_for_text(&view, &mut cx, &format!("version {version} 65536"));
+        assert!(failure(&view, &mut cx).is_none(), "reload {version}");
+    }
+    let starts = engine_starts(&runtime);
+    let recycles = reloads / ardia_shell::runtime::MAX_RETIRED_REVISIONS;
+    assert_eq!(starts, 1 + recycles as u64);
+    settle(&other, &mut other_cx);
+    assert!(failure(&other, &mut other_cx).is_none());
+    assert_eq!(view_texts(&other, &mut other_cx), vec!["count 0"]);
+    let current = snapshot(&other, &mut other_cx).unwrap();
+    let handler = click_handler(&current).unwrap();
+    assert!(runtime.dispatch(
+        view_id(&other, &mut other_cx),
+        current.generation,
+        handler,
+        &json!({})
+    ));
+    wait_for_text(&other, &mut other_cx, "count 1");
 }

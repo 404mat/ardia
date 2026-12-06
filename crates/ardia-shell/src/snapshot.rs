@@ -12,6 +12,7 @@ use crate::style::{CompiledStyle, StyleCache};
 pub const MAX_DEPTH: usize = 96;
 pub const MAX_NODES: usize = 50_000;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
+pub const MAX_WIRE_BYTES: usize = 8 * 1024 * 1024;
 const WIDGET_KIND: u8 = 4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -154,6 +155,12 @@ impl Snapshot {
     }
 
     pub fn from_wire(json: &str, cache: &mut StyleCache, max_nodes: usize) -> Result<Self, String> {
+        if json.len() > MAX_WIRE_BYTES {
+            return Err(format!(
+                "the view produced a {} byte tree, over the {MAX_WIRE_BYTES} byte limit",
+                json.len()
+            ));
+        }
         let wire: Wire = serde_json::from_str(json)
             .map_err(|error| format!("the view produced an unreadable tree: {error}"))?;
         Ok(Self::build(wire, cache, max_nodes.min(MAX_NODES)))
@@ -404,6 +411,26 @@ mod tests {
         assert!(Snapshot::from_wire("not json", &mut cache(), MAX_NODES).is_err());
         let empty = Snapshot::from_wire(r#"{"g":0,"n":[]}"#, &mut cache(), MAX_NODES).unwrap();
         assert_eq!(empty.nodes.len(), 1);
+    }
+
+    #[test]
+    fn wires_over_the_byte_budget_are_refused_before_parsing() {
+        let text = "x".repeat(MAX_WIRE_BYTES);
+        let json = format!(r#"{{"g":1,"n":[[1,null,"{text}",null,0,null,null]]}}"#);
+        assert!(json.len() > MAX_WIRE_BYTES);
+        let error = Snapshot::from_wire(&json, &mut cache(), MAX_NODES).unwrap_err();
+        assert!(error.contains("byte limit"), "{error}");
+        let garbage = "[".repeat(MAX_WIRE_BYTES + 1);
+        let error = Snapshot::from_wire(&garbage, &mut cache(), MAX_NODES).unwrap_err();
+        assert!(error.contains("byte limit"), "{error}");
+        let room = MAX_WIRE_BYTES - 64;
+        let fits = format!(
+            r#"{{"g":1,"n":[[1,null,"{}",null,0,null,null]]}}"#,
+            "y".repeat(room)
+        );
+        assert!(fits.len() <= MAX_WIRE_BYTES);
+        let snapshot = Snapshot::from_wire(&fits, &mut cache(), MAX_NODES).unwrap();
+        assert_eq!(snapshot.nodes.len(), 1);
     }
 
     #[test]

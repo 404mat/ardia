@@ -22,8 +22,9 @@ use crate::widgets::NativeWidgetRegistry;
 pub const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_BATCH: usize = 64;
 pub const MAX_CASCADE_RENDERS: usize = 8;
+pub const MAX_RETIRED_REVISIONS: usize = 8;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Coalesce {
     Never,
     Latest,
@@ -346,6 +347,7 @@ impl ShellRuntime {
                     epoch: 0,
                     generation_floor: 0,
                     next_revision: 0,
+                    retired_revisions: 0,
                 }
                 .run(rx)
             })
@@ -502,67 +504,86 @@ struct Worker {
     epoch: Epoch,
     generation_floor: u64,
     next_revision: u64,
+    retired_revisions: usize,
 }
 
 fn coalesce(batch: Vec<WorkerMsg>) -> Vec<WorkerMsg> {
-    let mut latest: HashMap<(ViewId, HandlerId), usize> = HashMap::new();
+    let mut latest: HashMap<(ViewId, u64, HandlerId, Coalesce), usize> = HashMap::new();
     let mut kept: Vec<Option<WorkerMsg>> = Vec::with_capacity(batch.len());
     for mut message in batch {
-        if let WorkerMsg::Event {
+        let WorkerMsg::Event {
             view,
             generation,
             handler,
             payload,
             coalesce,
         } = &mut message
-            && *coalesce != Coalesce::Never
-        {
-            let key = (*view, *handler);
-            if let Some(slot) = latest.get(&key).and_then(|at| kept.get_mut(*at))
-                && let Some(WorkerMsg::Event {
-                    generation: earlier_generation,
-                    payload: earlier,
-                    coalesce: earlier_mode,
-                    ..
-                }) = slot.take()
-                && *coalesce == Coalesce::SumScroll
-                && earlier_mode == Coalesce::SumScroll
-                && earlier_generation == *generation
-            {
-                *payload = sum_scroll(&earlier, payload);
-            }
-            latest.insert(key, kept.len());
+        else {
+            latest.clear();
+            kept.push(Some(message));
+            continue;
+        };
+        if *coalesce == Coalesce::Never {
+            latest.clear();
+            kept.push(Some(message));
+            continue;
         }
+        let key = (*view, *generation, *handler, *coalesce);
+        if let Some(&at) = latest.get(&key) {
+            let merged = match (*coalesce, kept.get(at)) {
+                (Coalesce::Latest, Some(Some(_))) => true,
+                (
+                    Coalesce::SumScroll,
+                    Some(Some(WorkerMsg::Event {
+                        payload: earlier, ..
+                    })),
+                ) => match sum_scroll(earlier, payload) {
+                    Some(total) => {
+                        *payload = total;
+                        true
+                    }
+                    None => false,
+                },
+                _ => false,
+            };
+            if merged && let Some(slot) = kept.get_mut(at) {
+                *slot = None;
+            }
+        }
+        latest.insert(key, kept.len());
         kept.push(Some(message));
     }
     kept.into_iter().flatten().collect()
 }
 
-fn sum_scroll(earlier: &str, later: &str) -> String {
-    let parse = |text: &str| serde_json::from_str::<JsonValue>(text).ok();
-    let (Some(earlier_value), Some(mut later_value)) = (parse(earlier), parse(later)) else {
-        return later.to_owned();
+fn scroll_delta(text: &str) -> Option<(f64, f64, serde_json::Map<String, JsonValue>)> {
+    let JsonValue::Object(fields) = serde_json::from_str::<JsonValue>(text).ok()? else {
+        return None;
     };
-    if earlier_value.get("unit") != later_value.get("unit") {
-        return later.to_owned();
+    let dx = fields.get("dx")?.as_f64()?;
+    let dy = fields.get("dy")?.as_f64()?;
+    Some((dx, dy, fields))
+}
+
+fn sum_scroll(earlier: &str, later: &str) -> Option<String> {
+    let (earlier_dx, earlier_dy, earlier_fields) = scroll_delta(earlier)?;
+    let (later_dx, later_dy, mut later_fields) = scroll_delta(later)?;
+    if earlier_fields.get("unit") != later_fields.get("unit") {
+        return None;
     }
-    for axis in ["dx", "dy"] {
-        let total = earlier_value
-            .get(axis)
-            .and_then(JsonValue::as_f64)
-            .unwrap_or(0.0)
-            + later_value
-                .get(axis)
-                .and_then(JsonValue::as_f64)
-                .unwrap_or(0.0);
-        let total = if total.is_finite() {
-            total.clamp(-1.0e6, 1.0e6)
-        } else {
-            0.0
-        };
-        later_value[axis] = serde_json::json!(total);
-    }
-    serde_json::to_string(&later_value).unwrap_or_else(|_| later.to_owned())
+    let total = |left: f64, right: f64| {
+        let sum = left + right;
+        sum.is_finite().then(|| sum.clamp(-1.0e6, 1.0e6))
+    };
+    later_fields.insert(
+        "dx".to_owned(),
+        serde_json::json!(total(earlier_dx, later_dx)?),
+    );
+    later_fields.insert(
+        "dy".to_owned(),
+        serde_json::json!(total(earlier_dy, later_dy)?),
+    );
+    serde_json::to_string(&JsonValue::Object(later_fields)).ok()
 }
 
 impl Worker {
@@ -600,6 +621,7 @@ impl Worker {
             let engine = self.factory.create(env)?;
             self.stats.engine_starts.fetch_add(1, Ordering::Relaxed);
             self.loaded.clear();
+            self.retired_revisions = 0;
             for record in self.views.values_mut() {
                 record.mounted = false;
             }
@@ -663,9 +685,13 @@ impl Worker {
                     self.engine = None;
                 }
                 self.next_revision += 1;
+                self.retired_revisions += 1;
                 if let Some(record) = self.views.get_mut(&view) {
                     record.failed = false;
                     record.revision = self.next_revision;
+                }
+                if self.retired_revisions >= MAX_RETIRED_REVISIONS {
+                    self.recycle_engine(view);
                 }
                 self.mount_view(view);
             }
@@ -755,6 +781,25 @@ impl Worker {
                 self.pending_render.insert(view);
             }
             Err(error) => self.fail_view(view, error),
+        }
+    }
+
+    fn recycle_engine(&mut self, reloading: ViewId) {
+        let live: Vec<ViewId> = self
+            .views
+            .iter()
+            .filter(|(view, record)| **view != reloading && record.mounted && !record.failed)
+            .map(|(view, _)| *view)
+            .collect();
+        self.engine = None;
+        self.loaded.clear();
+        self.retired_revisions = 0;
+        self.pending_render.clear();
+        for record in self.views.values_mut() {
+            record.mounted = false;
+        }
+        for view in live {
+            self.mount_view(view);
         }
     }
 
@@ -927,87 +972,149 @@ mod tests {
     }
 
     fn event(view: ViewId, handler: HandlerId, payload: &str, coalesce: Coalesce) -> WorkerMsg {
+        event_at(view, 1, handler, payload, coalesce)
+    }
+
+    fn event_at(
+        view: ViewId,
+        generation: u64,
+        handler: HandlerId,
+        payload: &str,
+        coalesce: Coalesce,
+    ) -> WorkerMsg {
         WorkerMsg::Event {
             view,
-            generation: 1,
+            generation,
             handler,
             payload: payload.to_owned(),
             coalesce,
         }
     }
 
-    fn summary(messages: &[WorkerMsg]) -> Vec<(ViewId, HandlerId, String)> {
+    fn summary(messages: &[WorkerMsg]) -> Vec<(ViewId, u64, HandlerId, String)> {
         messages
             .iter()
             .filter_map(|message| match message {
                 WorkerMsg::Event {
                     view,
+                    generation,
                     handler,
                     payload,
                     ..
-                } => Some((*view, *handler, payload.clone())),
+                } => Some((*view, *generation, *handler, payload.clone())),
                 _ => None,
             })
             .collect()
     }
 
+    fn scroll(dx: f64, dy: f64, unit: &str) -> String {
+        serde_json::json!({ "dx": dx, "dy": dy, "unit": unit }).to_string()
+    }
+
+    fn delta(payload: &str) -> (f64, f64) {
+        let value: JsonValue = serde_json::from_str(payload).unwrap();
+        (value["dx"].as_f64().unwrap(), value["dy"].as_f64().unwrap())
+    }
+
     #[test]
-    fn coalescing_keeps_the_latest_move_sums_scrolls_and_never_drops_clicks() {
-        let batch = vec![
+    fn coalescing_keeps_the_latest_move_and_sums_scrolls_between_discrete_events() {
+        let kept = summary(&coalesce(vec![
+            event(1, 0, r#"{"x":1}"#, Coalesce::Latest),
+            event(1, 0, r#"{"x":2}"#, Coalesce::Latest),
+            event(2, 0, r#"{"x":7}"#, Coalesce::Latest),
+            event(1, 3, &scroll(1.0, 2.0, "pixels"), Coalesce::SumScroll),
+            event(1, 3, &scroll(4.0, -1.0, "pixels"), Coalesce::SumScroll),
+        ]));
+        assert_eq!(kept.len(), 3, "{kept:?}");
+        assert_eq!(kept[0], (1, 1, 0, r#"{"x":2}"#.to_owned()));
+        assert_eq!(kept[1], (2, 1, 0, r#"{"x":7}"#.to_owned()));
+        assert_eq!(delta(&kept[2].3), (5.0, 1.0));
+    }
+
+    #[test]
+    fn discrete_events_and_other_messages_are_coalescing_boundaries() {
+        let kept = summary(&coalesce(vec![
             event(1, 0, r#"{"x":1}"#, Coalesce::Latest),
             event(1, 9, "{}", Coalesce::Never),
             event(1, 0, r#"{"x":2}"#, Coalesce::Latest),
-            event(2, 0, r#"{"x":7}"#, Coalesce::Latest),
-            event(
-                1,
-                3,
-                r#"{"dx":1,"dy":2,"unit":"pixels"}"#,
-                Coalesce::SumScroll,
-            ),
-            event(1, 9, "{}", Coalesce::Never),
-            event(
-                1,
-                3,
-                r#"{"dx":4,"dy":-1,"unit":"pixels"}"#,
-                Coalesce::SumScroll,
-            ),
-            event(
-                1,
-                3,
-                r#"{"dx":1,"dy":1,"unit":"lines"}"#,
-                Coalesce::SumScroll,
-            ),
-        ];
-        let kept = summary(&coalesce(batch));
-        assert_eq!(
-            kept,
-            vec![
-                (1, 9, "{}".to_owned()),
-                (1, 0, r#"{"x":2}"#.to_owned()),
-                (2, 0, r#"{"x":7}"#.to_owned()),
-                (1, 9, "{}".to_owned()),
-                (1, 3, r#"{"dx":1,"dy":1,"unit":"lines"}"#.to_owned()),
-            ]
-        );
-        let summed = summary(&coalesce(vec![
-            event(
-                1,
-                3,
-                r#"{"dx":1,"dy":2,"unit":"pixels"}"#,
-                Coalesce::SumScroll,
-            ),
-            event(
-                1,
-                3,
-                r#"{"dx":4,"dy":-1,"unit":"pixels"}"#,
-                Coalesce::SumScroll,
-            ),
+            event(1, 3, &scroll(1.0, 1.0, "pixels"), Coalesce::SumScroll),
+            WorkerMsg::Emit {
+                module: Arc::from("ardia/feed"),
+                event: Arc::from("tick"),
+                payload: "1".to_owned(),
+            },
+            event(1, 3, &scroll(2.0, 2.0, "pixels"), Coalesce::SumScroll),
+            event(2, 5, "{}", Coalesce::Never),
+            event(1, 3, &scroll(4.0, 4.0, "pixels"), Coalesce::SumScroll),
         ]));
-        let value: JsonValue = serde_json::from_str(&summed[0].2).unwrap();
+        let order: Vec<(ViewId, HandlerId)> = kept
+            .iter()
+            .map(|(view, _, handler, _)| (*view, *handler))
+            .collect();
         assert_eq!(
-            (value["dx"].as_f64(), value["dy"].as_f64()),
-            (Some(5.0), Some(1.0))
+            order,
+            vec![(1, 0), (1, 9), (1, 0), (1, 3), (1, 3), (2, 5), (1, 3)]
         );
+        assert_eq!(kept[0].3, r#"{"x":1}"#);
+        assert_eq!(kept[2].3, r#"{"x":2}"#);
+        assert_eq!(delta(&kept[3].3), (1.0, 1.0));
+        assert_eq!(delta(&kept[4].3), (2.0, 2.0));
+        assert_eq!(delta(&kept[6].3), (4.0, 4.0));
+    }
+
+    #[test]
+    fn coalescing_never_merges_across_generations_modes_or_scroll_units() {
+        let kept = summary(&coalesce(vec![
+            event_at(1, 1, 3, &scroll(1.0, 0.0, "pixels"), Coalesce::SumScroll),
+            event_at(1, 2, 3, &scroll(2.0, 0.0, "pixels"), Coalesce::SumScroll),
+            event_at(1, 2, 3, &scroll(3.0, 0.0, "lines"), Coalesce::SumScroll),
+            event_at(1, 2, 3, r#"{"x":1}"#, Coalesce::Latest),
+            event_at(1, 1, 0, r#"{"x":1}"#, Coalesce::Latest),
+            event_at(1, 2, 0, r#"{"x":2}"#, Coalesce::Latest),
+        ]));
+        assert_eq!(kept.len(), 6, "{kept:?}");
+        assert_eq!((kept[0].1, delta(&kept[0].3)), (1, (1.0, 0.0)));
+        assert_eq!((kept[1].1, delta(&kept[1].3)), (2, (2.0, 0.0)));
+        assert_eq!((kept[2].1, delta(&kept[2].3)), (2, (3.0, 0.0)));
+        assert_eq!(kept[3].3, r#"{"x":1}"#);
+        assert_eq!((kept[4].1, kept[5].1), (1, 2));
+    }
+
+    #[test]
+    fn hostile_scroll_payloads_are_kept_apart_and_never_panic() {
+        let hostile = [
+            "[1,2]",
+            "5",
+            "null",
+            "\"text\"",
+            "not json",
+            r#"{"dx":"1","dy":2}"#,
+            r#"{"dy":2}"#,
+            r#"{"dx":1e308,"dy":0}"#,
+        ];
+        for payload in hostile {
+            let batch = vec![
+                event(1, 3, payload, Coalesce::SumScroll),
+                event(1, 3, &scroll(1.0, 1.0, "pixels"), Coalesce::SumScroll),
+                event(1, 3, payload, Coalesce::SumScroll),
+            ];
+            let kept = summary(&coalesce(batch));
+            assert_eq!(kept.len(), 3, "{payload}: {kept:?}");
+            assert_eq!(kept[0].3, payload);
+            assert_eq!(kept[2].3, payload);
+        }
+        assert_eq!(
+            sum_scroll(r#"{"dx":1e308,"dy":0}"#, r#"{"dx":1e308,"dy":0}"#),
+            None
+        );
+        let clamped = sum_scroll(
+            r#"{"dx":9e5,"dy":0,"unit":"pixels","x":4}"#,
+            r#"{"dx":9e5,"dy":0,"unit":"pixels","x":5}"#,
+        )
+        .unwrap();
+        let value: JsonValue = serde_json::from_str(&clamped).unwrap();
+        assert_eq!(value["dx"].as_f64(), Some(1.0e6));
+        assert_eq!(value["x"].as_u64(), Some(5));
     }
 
     #[test]
