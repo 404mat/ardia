@@ -4359,7 +4359,14 @@ extern "C" ArdiaBridgeStatus ardia_bridge_workspace(const char *json, char **out
       if (Background()) {
         SetOut(out_json, @NO);
       } else {
-        [workspace activateFileViewerSelectingURLs:urls];
+        NSArray<NSURL *> *selected = [urls copy];
+        dispatch_async(dispatch_get_main_queue(), ^{
+          @try {
+            [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:selected];
+          } @catch (NSException *exception) {
+            NSLog(@"[ardia-engine] reveal failed: %@", exception);
+          }
+        });
         SetOut(out_json, @YES);
       }
     } else {

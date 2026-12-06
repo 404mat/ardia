@@ -13,7 +13,6 @@ use std::{
 };
 
 use anyhow::{Context as _, Result, anyhow};
-use derive_more::{Deref, DerefMut};
 use futures::{Future, FutureExt, channel::oneshot, future::LocalBoxFuture};
 use itertools::Itertools;
 use parking_lot::RwLock;
@@ -85,6 +84,7 @@ pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(200);
 pub struct AppCell {
     app: RefCell<App>,
     borrow_origin: Cell<Option<(&'static std::panic::Location<'static>, &'static str)>>,
+    work_after_borrow: RefCell<VecDeque<Box<dyn FnOnce(&mut App)>>>,
 }
 
 struct AppBorrowError {
@@ -147,7 +147,37 @@ impl AppCell {
             self.borrow_origin
                 .set(Some((std::panic::Location::caller(), "shared")));
         }
-        AppRef(borrow)
+        AppRef {
+            borrow: Some(borrow),
+            cell: self,
+        }
+    }
+
+    pub(crate) fn update_when_unborrowed(&self, work: impl FnOnce(&mut App) + 'static) {
+        self.work_after_borrow
+            .borrow_mut()
+            .push_back(Box::new(work));
+        self.run_work_after_borrow();
+    }
+
+    fn run_work_after_borrow(&self) {
+        if std::thread::panicking() {
+            return;
+        }
+        loop {
+            if self.work_after_borrow.borrow().is_empty() {
+                return;
+            }
+            let Ok(mut app) = self.app.try_borrow_mut() else {
+                return;
+            };
+            let Some(work) = self.work_after_borrow.borrow_mut().pop_front() else {
+                return;
+            };
+            self.borrow_origin
+                .set(Some((std::panic::Location::caller(), "mutable")));
+            app.update(work);
+        }
     }
 
     pub(crate) fn is_borrowed(&self) -> bool {
@@ -180,13 +210,26 @@ impl AppCell {
         };
         self.borrow_origin
             .set(Some((std::panic::Location::caller(), "mutable")));
-        Ok(AppRefMut(borrow))
+        Ok(AppRefMut {
+            borrow: Some(borrow),
+            cell: self,
+        })
     }
 }
 
 #[doc(hidden)]
-#[derive(Deref, DerefMut)]
-pub struct AppRef<'a>(Ref<'a, App>);
+pub struct AppRef<'a> {
+    borrow: Option<Ref<'a, App>>,
+    cell: &'a AppCell,
+}
+
+impl std::ops::Deref for AppRef<'_> {
+    type Target = App;
+
+    fn deref(&self) -> &App {
+        self.borrow.as_deref().expect("App borrow released")
+    }
+}
 
 impl Drop for AppRef<'_> {
     fn drop(&mut self) {
@@ -194,12 +237,30 @@ impl Drop for AppRef<'_> {
             let thread_id = std::thread::current().id();
             eprintln!("dropped borrow from {thread_id:?}");
         }
+        drop(self.borrow.take());
+        self.cell.run_work_after_borrow();
     }
 }
 
 #[doc(hidden)]
-#[derive(Deref, DerefMut)]
-pub struct AppRefMut<'a>(RefMut<'a, App>);
+pub struct AppRefMut<'a> {
+    borrow: Option<RefMut<'a, App>>,
+    cell: &'a AppCell,
+}
+
+impl std::ops::Deref for AppRefMut<'_> {
+    type Target = App;
+
+    fn deref(&self) -> &App {
+        self.borrow.as_deref().expect("App borrow released")
+    }
+}
+
+impl std::ops::DerefMut for AppRefMut<'_> {
+    fn deref_mut(&mut self) -> &mut App {
+        self.borrow.as_deref_mut().expect("App borrow released")
+    }
+}
 
 impl Drop for AppRefMut<'_> {
     fn drop(&mut self) {
@@ -207,6 +268,17 @@ impl Drop for AppRefMut<'_> {
             let thread_id = std::thread::current().id();
             eprintln!("dropped {thread_id:?}");
         }
+        drop(self.borrow.take());
+        self.cell.run_work_after_borrow();
+    }
+}
+
+pub(crate) fn update_app_when_unborrowed(
+    app: &Weak<AppCell>,
+    work: impl FnOnce(&mut App) + 'static,
+) {
+    if let Some(app) = app.upgrade() {
+        app.update_when_unborrowed(work);
     }
 }
 
@@ -395,15 +467,15 @@ impl Application {
 
     /// Invokes a handler when an already-running application is launched.
     /// On macOS, this can occur when the application icon is double-clicked or the app is launched via the dock.
-    pub fn on_reopen<F>(&self, mut callback: F) -> &Self
+    pub fn on_reopen<F>(&self, callback: F) -> &Self
     where
         F: 'static + FnMut(&mut App),
     {
         let this = Rc::downgrade(&self.0);
+        let callback = Rc::new(RefCell::new(callback));
         self.0.borrow_mut().platform.on_reopen(Box::new(move || {
-            if let Some(app) = this.upgrade() {
-                callback(&mut app.borrow_mut());
-            }
+            let callback = callback.clone();
+            update_app_when_unborrowed(&this, move |cx| (callback.borrow_mut())(cx));
         }));
         self
     }
@@ -1059,6 +1131,7 @@ impl App {
 
         let app = Rc::new_cyclic(|this| AppCell {
             borrow_origin: Cell::new(None),
+            work_after_borrow: RefCell::new(VecDeque::new()),
             app: RefCell::new(App {
                 this: this.clone(),
                 platform: platform.clone(),
@@ -1151,107 +1224,99 @@ impl App {
         platform.on_keyboard_layout_change(Box::new({
             let app = Rc::downgrade(&app);
             move || {
-                if let Some(app) = app.upgrade() {
-                    let cx = &mut app.borrow_mut();
+                update_app_when_unborrowed(&app, |cx| {
                     cx.keyboard_layout = cx.platform.keyboard_layout();
                     cx.keyboard_mapper = cx.platform.keyboard_mapper();
                     cx.keyboard_layout_observers
                         .clone()
                         .retain(move |callback| (callback)(cx));
-                }
+                });
             }
         }));
 
         platform.on_text_scale_factor_change(Box::new({
             let app = Rc::downgrade(&app);
             move || {
-                if let Some(app) = app.upgrade() {
-                    let cx = &mut app.borrow_mut();
+                update_app_when_unborrowed(&app, |cx| {
                     cx.text_scale_factor_observers
                         .clone()
                         .retain(move |callback| (callback)(cx));
-                }
+                });
             }
         }));
 
         platform.on_thermal_state_change(Box::new({
             let app = Rc::downgrade(&app);
             move || {
-                if let Some(app) = app.upgrade() {
-                    let cx = &mut app.borrow_mut();
+                update_app_when_unborrowed(&app, |cx| {
                     cx.thermal_state_observers
                         .clone()
                         .retain(move |callback| (callback)(cx));
-                }
+                });
             }
         }));
 
         platform.on_displays_changed(Box::new({
             let app = Rc::downgrade(&app);
             move || {
-                if let Some(app) = app.upgrade() {
-                    app.borrow_mut().displays_changed();
-                }
+                update_app_when_unborrowed(&app, |cx| cx.displays_changed());
             }
         }));
 
         platform.on_system_sleep(Box::new({
             let app = Rc::downgrade(&app);
             move || {
-                if let Some(app) = app.upgrade() {
-                    let cx = &mut app.borrow_mut();
+                update_app_when_unborrowed(&app, |cx| {
                     cx.system_sleep_observers
                         .clone()
                         .retain(move |callback| (callback)(cx));
-                }
+                });
             }
         }));
 
         platform.on_system_wake(Box::new({
             let app = Rc::downgrade(&app);
             move || {
-                if let Some(app) = app.upgrade() {
-                    let cx = &mut app.borrow_mut();
+                update_app_when_unborrowed(&app, |cx| {
                     cx.system_wake_observers
                         .clone()
                         .retain(move |callback| (callback)(cx));
-                }
+                });
             }
         }));
 
         platform.on_app_lifecycle(Box::new({
             let app = Rc::downgrade(&app);
             move |phase| {
-                if let Some(app) = app.upgrade() {
-                    app.borrow_mut().update(|cx| {
+                update_app_when_unborrowed(&app, move |cx| {
+                    cx.update(|cx| {
                         cx.app_lifecycle_observers
                             .clone()
                             .retain(|callback| callback(phase, cx));
                     });
-                }
+                });
             }
         }));
 
         platform.on_memory_warning(Box::new({
             let app = Rc::downgrade(&app);
             move || {
-                if let Some(app) = app.upgrade() {
-                    app.borrow_mut().update(|cx| {
+                update_app_when_unborrowed(&app, |cx| {
+                    cx.update(|cx| {
                         cx.memory_warning_observers
                             .clone()
                             .retain(|callback| callback(cx));
                     });
-                }
+                });
             }
         }));
 
         platform.on_power_mode_change(Box::new({
             let app = Rc::downgrade(&app);
             move || {
-                if let Some(app) = app.upgrade() {
-                    let power_mode = app.borrow().platform.power_mode();
-                    app.borrow_mut().power_mode = power_mode;
-                }
+                update_app_when_unborrowed(&app, |cx| {
+                    cx.power_mode = cx.platform.power_mode();
+                });
             }
         }));
 
@@ -2183,16 +2248,16 @@ impl App {
     /// Registers the handler invoked when the user activates a system
     /// notification, either by clicking its body or one of its action
     /// buttons. Subsequent registrations replace the handler.
-    pub fn on_system_notification_response<F>(&self, mut callback: F)
+    pub fn on_system_notification_response<F>(&self, callback: F)
     where
         F: 'static + FnMut(SystemNotificationResponse, &mut App),
     {
         let this = self.this.clone();
+        let callback = Rc::new(RefCell::new(callback));
         self.platform
             .on_system_notification_response(Box::new(move |response| {
-                if let Some(app) = this.upgrade() {
-                    callback(response, &mut app.borrow_mut());
-                }
+                let callback = callback.clone();
+                update_app_when_unborrowed(&this, move |cx| (callback.borrow_mut())(response, cx));
             }));
     }
 
@@ -3908,6 +3973,74 @@ mod test {
         AppContext, Context, Empty, FallbackFontClass, IntoElement, MissingGlyph, Render,
         TestAppContext, Window,
     };
+
+    #[gpui::test]
+    fn platform_callbacks_wait_for_a_nested_run_loop_to_release_the_app(cx: &mut TestAppContext) {
+        let delivered = Rc::new(RefCell::new(Vec::new()));
+        let _displays = cx.update(|cx| {
+            cx.on_system_notification_response({
+                let delivered = delivered.clone();
+                move |response, cx| {
+                    delivered
+                        .borrow_mut()
+                        .push(format!("response {}", response.tag));
+                    let delivered = delivered.clone();
+                    cx.defer(move |_| {
+                        delivered
+                            .borrow_mut()
+                            .push("deferred by the response".into())
+                    });
+                }
+            });
+            cx.observe_displays({
+                let delivered = delivered.clone();
+                move |event, _| delivered.borrow_mut().push(format!("display {event:?}"))
+            })
+        });
+
+        let app = cx.app.clone();
+        let held_by_update = app.borrow_mut();
+        cx.simulate_display_added(crate::DisplayId::new(7), None);
+        cx.simulate_system_notification_response(crate::SystemNotificationResponse {
+            tag: "download".into(),
+            action_id: None,
+        });
+        assert!(delivered.borrow().is_empty());
+        drop(held_by_update);
+
+        assert_eq!(
+            delivered.borrow().as_slice(),
+            [
+                format!(
+                    "display {:?}",
+                    crate::DisplayEvent::Added(crate::DisplayId::new(7))
+                ),
+                "response download".to_string(),
+                "deferred by the response".to_string(),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn work_queued_under_a_shared_borrow_runs_when_the_last_borrow_ends(cx: &mut TestAppContext) {
+        let app = cx.app.clone();
+        let ran = Rc::new(Cell::new(0));
+        let outer = app.borrow();
+        let inner = app.borrow();
+        app.update_when_unborrowed({
+            let ran = ran.clone();
+            move |_| ran.set(ran.get() + 1)
+        });
+        drop(inner);
+        assert_eq!(ran.get(), 0);
+        drop(outer);
+        assert_eq!(ran.get(), 1);
+        app.update_when_unborrowed({
+            let ran = ran.clone();
+            move |_| ran.set(ran.get() + 1)
+        });
+        assert_eq!(ran.get(), 2);
+    }
 
     #[gpui::test]
     fn app_borrow_diagnostics(cx: &mut TestAppContext) {
