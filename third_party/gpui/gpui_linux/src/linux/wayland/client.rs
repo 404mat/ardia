@@ -1435,6 +1435,7 @@ impl Drop for WaylandConnection {
 
         let mut state = self.0.borrow_mut();
         state.windows.clear();
+        let gpu_context = state.gpu_context.clone();
 
         if let Some(wl_pointer) = &state.wl_pointer {
             wl_pointer.release();
@@ -1447,6 +1448,18 @@ impl Drop for WaylandConnection {
         }
         if let Some(text_input) = &state.text_input {
             text_input.destroy();
+        }
+        drop(state);
+        if let Ok(mut slot) = gpu_context.try_borrow_mut() {
+            *slot = None;
+        }
+    }
+}
+
+impl Drop for WaylandClientState {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.gpu_context.try_borrow_mut() {
+            *slot = None;
         }
     }
 }

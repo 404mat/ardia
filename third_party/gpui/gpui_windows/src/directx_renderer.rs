@@ -470,11 +470,16 @@ impl DirectXRenderer {
             // and so likely do not have the textures anymore that are required for drawing
             return Ok(None);
         }
-        let erases_native_views =
-            self.upload_native_view_erases(scene, background_appearance, Some(shows_native_view))?;
-        self.fast_frame.erases_native_views = erases_native_views;
+        let erases = self.upload_native_view_erases(
+            scene,
+            background_appearance,
+            Some(shows_native_view),
+        )?;
+        self.fast_frame.erases_native_views = !erases.is_empty();
+        self.fast_frame.native_view_erases = erases;
         let rendered = self.render_whole_or_partial(scene, background_appearance);
         self.fast_frame.erases_native_views = false;
+        self.fast_frame.native_view_erases.clear();
         rendered?;
         Ok(Some(RenderedFrame {
             generation: self.target_generation,
@@ -894,12 +899,12 @@ impl DirectXRenderer {
         scene: &Scene,
         background_appearance: WindowBackgroundAppearance,
         shows_native_view: Option<&dyn Fn(NativeViewId) -> bool>,
-    ) -> Result<bool> {
+    ) -> Result<Vec<(NativeViewId, gpui::HitboxId, NativeViewErase)>> {
         let Some(shows_native_view) = shows_native_view else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
         let Some(direct_composition) = self.direct_composition.as_mut() else {
-            return Ok(false);
+            return Ok(Vec::new());
         };
         let devices = self.devices.as_ref().context("devices missing")?;
         let erases = native_view_erases(&scene.native_views, shows_native_view);
@@ -909,14 +914,19 @@ impl DirectXRenderer {
             .context("showing the backdrop behind pages")?;
         self.pending_backdrop = Some(regions);
         if erases.iter().all(|erase| erase.opacity == 0.) {
-            return Ok(false);
+            return Ok(Vec::new());
         }
         self.pipelines.native_view_erases.update_buffer(
             &devices.device,
             &devices.device_context,
             &erases,
         )?;
-        Ok(true)
+        Ok(scene
+            .native_views
+            .iter()
+            .zip(erases)
+            .map(|(view, erase)| (view.id, view.hitbox_id, erase))
+            .collect())
     }
 
     fn draw_native_view_erases(&mut self, start: usize, len: usize) -> Result<()> {

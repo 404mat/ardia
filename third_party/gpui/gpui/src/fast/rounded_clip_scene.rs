@@ -31,6 +31,24 @@ pub(crate) fn compile(scene: &mut Scene) {
     {
         return;
     }
+    if !scene.animations.is_empty() {
+        let mut depth = 0usize;
+        for operation in &scene.paint_operations {
+            match operation {
+                PaintOperation::FastRoundedClip(ClipOperation::Begin(_)) => depth += 1,
+                PaintOperation::FastRoundedClip(ClipOperation::End) => {
+                    depth = depth.saturating_sub(1);
+                }
+                PaintOperation::Primitive(crate::Primitive::MonochromeSprite(sprite))
+                    if depth > 0
+                        && scene.animations.get(sprite.animation.0 as usize).is_some() =>
+                {
+                    return;
+                }
+                _ => {}
+            }
+        }
+    }
     // The platform reads the original placements for layout, stacking, and
     // input. Only the renderer traverses holes inside clip groups.
     scene.native_views.sort_by_key(|view| view.order);
@@ -129,6 +147,15 @@ pub(crate) fn compile(scene: &mut Scene) {
                 {
                     stack.last_mut().unwrap().insert_primitive(*view);
                 }
+            }
+            PaintOperation::Primitive(crate::Primitive::MonochromeSprite(sprite))
+                if scene.animations.get(sprite.animation.0 as usize).is_some() =>
+            {
+                let animation = scene.animations[sprite.animation.0 as usize];
+                stack
+                    .last_mut()
+                    .unwrap()
+                    .insert_animated_sprite_unaffected(*sprite, animation);
             }
             PaintOperation::Primitive(primitive) => stack
                 .last_mut()

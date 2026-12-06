@@ -243,14 +243,28 @@ fn moved_copy(
                 rounded_clip::ClipOperation::Begin(*shape).translated(delta),
             );
         }
-        for operation in &source.paint_operations[range.clone()] {
+        for (offset, operation) in source.paint_operations[range.clone()].iter().enumerate() {
+            let index = range.start + offset;
             match operation {
                 PaintOperation::Primitive(crate::Primitive::Group(_)) => {}
                 PaintOperation::LiquidGlass(_)
                 | PaintOperation::VisualEffect(_)
                 | PaintOperation::StartGroup(_)
-                | PaintOperation::EndGroup => {
-                    crate::fast::layers::scene::insert_effect(target, operation, delta)
+                | PaintOperation::EndGroup => crate::fast::layers::scene::replay_effect(
+                    target, source, index, operation, delta,
+                ),
+                PaintOperation::Primitive(crate::Primitive::MonochromeSprite(sprite))
+                    if source.animations.get(sprite.animation.0 as usize).is_some() =>
+                {
+                    let animation = source.animations[sprite.animation.0 as usize];
+                    if let crate::Primitive::MonochromeSprite(translated) =
+                        crate::fast::layers::scene::translate_primitive(
+                            &crate::Primitive::MonochromeSprite(*sprite),
+                            delta,
+                        )
+                    {
+                        target.insert_animated_sprite_unaffected(translated, animation);
+                    }
                 }
                 PaintOperation::Primitive(primitive) => target.insert_primitive(
                     crate::fast::layers::scene::translate_primitive(primitive, delta),

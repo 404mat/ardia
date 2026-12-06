@@ -47,6 +47,8 @@ pub(crate) struct FrameState {
     /// Set where overdraw culling is not wanted (`fast::occlusion::wanted`).
     pub(crate) skip_occlusion: bool,
     pub(crate) erases_native_views: bool,
+    pub(crate) native_view_erases:
+        Vec<(gpui::NativeViewId, gpui::HitboxId, crate::directx_renderer::NativeViewErase)>,
 }
 
 impl FrameState {
@@ -190,6 +192,32 @@ pub(crate) fn upload_paths(
     Ok(())
 }
 
+pub(crate) fn upload_native_views(
+    target: &Target<'_>,
+    pipelines: &mut DirectXRenderPipelines,
+    frame: &FrameState,
+    scene: &Scene,
+) -> Result<()> {
+    if !frame.erases_native_views || scene.native_views.is_empty() {
+        return Ok(());
+    }
+    let erases: Vec<crate::directx_renderer::NativeViewErase> = scene
+        .native_views
+        .iter()
+        .map(|view| {
+            frame
+                .native_view_erases
+                .iter()
+                .find(|(id, hitbox, _)| *id == view.id && *hitbox == view.hitbox_id)
+                .map_or_else(Default::default, |(_, _, erase)| *erase)
+        })
+        .collect();
+    pipelines
+        .native_view_erases
+        .update_buffer(target.device, target.device_context, &erases)?;
+    Ok(())
+}
+
 /// Draws `scene`'s batches, whose instances are uploaded, into the render
 /// target bound on the device context.
 pub(crate) fn draw_scene(
@@ -217,7 +245,7 @@ pub(crate) fn draw_scene_masked(
         .context("batch params buffer missing")?;
     let device_context = target.device_context;
     let erases_native_views =
-        frame.erases_native_views && mask.is_none() && target.depth_scale.is_some();
+        frame.erases_native_views && (target.depth_scale.is_some() || mask.is_some());
     frame.state.forget();
     let mut restore_upload = false;
     // Primitives a later opaque rectangle hides are not drawn (none under
@@ -292,6 +320,7 @@ pub(crate) fn draw_scene_masked(
             // rounded clip group uploaded its child scene.
             upload(target, pipelines, scene)?;
             upload_paths(target, pipelines, frame, scene)?;
+            upload_native_views(target, pipelines, frame, scene)?;
             restore_upload = false;
         }
         crate::fast::rounded_clip::bind(target, &mut frame.rounded_masks, mask)?;

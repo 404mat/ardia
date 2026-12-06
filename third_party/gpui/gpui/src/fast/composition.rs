@@ -530,6 +530,7 @@ impl Scene {
             }
         }
 
+        let range_start = range.start;
         crate::fast::layers::paint::replay_layers(self, range, previous_scene);
         for bounds in &active_layers {
             self.push_layer(*bounds);
@@ -540,17 +541,29 @@ impl Scene {
                 crate::fast::rounded_clip::ClipOperation::Begin(*shape),
             );
         }
-        for operation in operations {
+        for (offset, operation) in operations.iter().enumerate() {
+            let index = range_start + offset;
             match operation {
                 PaintOperation::Primitive(crate::Primitive::Group(_)) => {}
                 PaintOperation::LiquidGlass(_)
                 | PaintOperation::VisualEffect(_)
                 | PaintOperation::StartGroup(_)
-                | PaintOperation::EndGroup => crate::fast::layers::scene::insert_effect(
+                | PaintOperation::EndGroup => crate::fast::layers::scene::replay_effect(
                     self,
+                    previous_scene,
+                    index,
                     operation,
                     crate::Point::default(),
                 ),
+                PaintOperation::Primitive(crate::Primitive::MonochromeSprite(sprite))
+                    if previous_scene
+                        .animations
+                        .get(sprite.animation.0 as usize)
+                        .is_some() =>
+                {
+                    let animation = previous_scene.animations[sprite.animation.0 as usize];
+                    self.insert_animated_sprite_unaffected(*sprite, animation);
+                }
                 PaintOperation::Primitive(primitive) => self.insert_primitive(primitive.clone()),
                 PaintOperation::StartLayer(bounds) => {
                     active_layers.push(*bounds);

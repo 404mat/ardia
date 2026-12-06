@@ -435,6 +435,41 @@ pub(crate) fn insert_effect(
     }
 }
 
+pub(crate) fn replay_effect(
+    target: &mut Scene,
+    source: &Scene,
+    index: usize,
+    operation: &PaintOperation,
+    delta: Point<ScaledPixels>,
+) {
+    let translate_list = |list: Option<Vec<Primitive>>| -> Option<Vec<Primitive>> {
+        list.map(|items| {
+            if delta == Point::default() {
+                items
+            } else {
+                items
+                    .iter()
+                    .map(|primitive| translate_primitive(primitive, delta))
+                    .collect()
+            }
+        })
+    };
+    match translate_operation(operation, delta) {
+        PaintOperation::LiquidGlass(region) => {
+            let fallback = translate_list(source.fallback_at(index));
+            let frost = translate_list(source.group_frost_at(index));
+            target.insert_liquid_glass_or(region, fallback, frost);
+        }
+        PaintOperation::VisualEffect(region) => {
+            let fallback = translate_list(source.fallback_at(index));
+            target.insert_visual_effect_or(region, fallback);
+        }
+        PaintOperation::StartGroup(alpha) => target.push_group(alpha),
+        PaintOperation::EndGroup => target.pop_group(),
+        _ => {}
+    }
+}
+
 /// A sprite's transformation applies to window positions (`R·p + t`, see
 /// `to_device_position_transformed` in the shaders), so for the sprite to
 /// move by `delta` with it, `t` becomes `t + (I − R)·delta`. The unit

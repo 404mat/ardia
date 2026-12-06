@@ -929,10 +929,14 @@ fn repaint(
     mem::swap(&mut window.next_frame.scene, &mut painting.scene);
     window.content_mask_stack.pop();
     if crate::fast::layers::scene::holds_effects(&painting.scene.paint_operations) {
-        if let Some(layer) = window.fast_layers.layers.get_mut(&painting.id) {
-            layer.policy.holds_effects = true;
-        }
-        window.request_animation_frame();
+        let layer = layer_mut(window, &painting.id);
+        layer.policy.holds_effects = true;
+        layer.record = None;
+        window
+            .next_frame
+            .scene
+            .replay(0..painting.scene.paint_operations.len(), &painting.scene);
+        return;
     }
 
     let scale_factor = window.scale_factor();

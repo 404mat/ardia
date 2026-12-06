@@ -484,7 +484,20 @@ impl Scene {
             }
         }
         const ROUNDED_CLIP_TEXTURE_BASE: u32 = 0xF100_0000;
+        const ROUNDED_CLIP_KEY_BASE: u32 = 0x0100_0000;
         const ROUNDED_CLIP_GEOMETRY_KEY: crate::LayerKey = crate::LayerKey(u32::MAX);
+        let clip_orders: Vec<(u32, DrawOrder)> = flat
+            .polychrome_sprites
+            .iter()
+            .filter(|sprite| sprite.tile.texture_id.index >= ROUNDED_CLIP_TEXTURE_BASE)
+            .map(|sprite| {
+                (
+                    ROUNDED_CLIP_KEY_BASE
+                        + (sprite.tile.texture_id.index - ROUNDED_CLIP_TEXTURE_BASE),
+                    sprite.order,
+                )
+            })
+            .collect();
         flat.polychrome_sprites
             .retain(|sprite| sprite.tile.texture_id.index < ROUNDED_CLIP_TEXTURE_BASE);
         for frame in self
@@ -496,15 +509,44 @@ impl Scene {
             let Some(scene) = frame.content.scene() else {
                 continue;
             };
+            let order = clip_orders
+                .iter()
+                .find(|(key, _)| *key == frame.key.0)
+                .map_or(0, |(_, order)| *order);
             let content = scene.flatten_groups();
-            flat.shadows.extend(content.shadows);
-            flat.quads.extend(content.quads);
-            flat.paths.extend(content.paths);
-            flat.underlines.extend(content.underlines);
-            flat.monochrome_sprites.extend(content.monochrome_sprites);
-            flat.subpixel_sprites.extend(content.subpixel_sprites);
-            flat.polychrome_sprites.extend(content.polychrome_sprites);
-            flat.surfaces.extend(content.surfaces);
+            let primitives = content
+                .shadows
+                .iter()
+                .copied()
+                .map(Primitive::from)
+                .chain(content.quads.iter().copied().map(Primitive::from))
+                .chain(content.paths.iter().cloned().map(Primitive::from))
+                .chain(content.underlines.iter().copied().map(Primitive::from))
+                .chain(
+                    content
+                        .monochrome_sprites
+                        .iter()
+                        .copied()
+                        .map(Primitive::from),
+                )
+                .chain(
+                    content
+                        .subpixel_sprites
+                        .iter()
+                        .copied()
+                        .map(Primitive::from),
+                )
+                .chain(
+                    content
+                        .polychrome_sprites
+                        .iter()
+                        .copied()
+                        .map(Primitive::from),
+                )
+                .chain(content.surfaces.iter().cloned().map(Primitive::from));
+            for primitive in primitives {
+                flat.push_primitive(primitive, order);
+            }
         }
         flat.finish();
         flat

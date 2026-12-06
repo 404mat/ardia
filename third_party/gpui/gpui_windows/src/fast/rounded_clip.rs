@@ -192,6 +192,7 @@ pub(crate) fn draw_group(
         let depth = frame.group_depth;
         let viewport = group_globals(target, depth, true)?;
         upload(&content_target, pipelines, child)?;
+        crate::fast::frame::upload_native_views(&content_target, pipelines, frame, child)?;
         let drawn = draw_scene_masked(&content_target, pipelines, frame, child, view.as_ref());
         if let Some(viewport) = viewport {
             restore_globals(target, &viewport)?;

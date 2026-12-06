@@ -355,8 +355,20 @@ impl Drop for X11Connection {
             state.loop_handle.remove(token);
         }
         let windows = std::mem::take(&mut state.windows);
+        let gpu_context = state.gpu_context.clone();
         drop(state);
         drop(windows);
+        if let Ok(mut slot) = gpu_context.try_borrow_mut() {
+            *slot = None;
+        }
+    }
+}
+
+impl Drop for X11ClientState {
+    fn drop(&mut self) {
+        if let Ok(mut slot) = self.gpu_context.try_borrow_mut() {
+            *slot = None;
+        }
     }
 }
 

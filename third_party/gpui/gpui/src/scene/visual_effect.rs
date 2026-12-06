@@ -190,7 +190,7 @@ impl Scene {
         self.insert_visual_effect_or(region, Some(fallback));
     }
 
-    pub(super) fn insert_visual_effect_or(
+    pub(crate) fn insert_visual_effect_or(
         &mut self,
         region: VisualEffectRegion,
         fallback: Option<Vec<Primitive>>,

@@ -62,7 +62,7 @@ struct Layer {
 #[allow(missing_docs)]
 pub struct SceneSnapshot {
     paint_operations: Vec<PaintOperation>,
-    animations: Vec<SpriteAnimation>,
+    pub(crate) animations: Vec<SpriteAnimation>,
     fallbacks: Vec<(usize, Vec<Primitive>)>,
     group_frosts: Vec<(usize, Vec<Primitive>)>,
 }
@@ -75,11 +75,11 @@ fn recorded_at(recorded: &[(usize, Vec<Primitive>)], index: usize) -> Option<Vec
 }
 
 impl SceneSnapshot {
-    fn fallback_at(&self, index: usize) -> Option<Vec<Primitive>> {
+    pub(crate) fn fallback_at(&self, index: usize) -> Option<Vec<Primitive>> {
         recorded_at(&self.fallbacks, index)
     }
 
-    fn group_frost_at(&self, index: usize) -> Option<Vec<Primitive>> {
+    pub(crate) fn group_frost_at(&self, index: usize) -> Option<Vec<Primitive>> {
         recorded_at(&self.group_frosts, index)
     }
 }
@@ -109,7 +109,7 @@ pub struct Scene {
     pub lifted_glass_backings: Vec<LiftedGlassBacking>,
     lifted_glass: Vec<u64>,
     attached_in_order: Vec<PaintNativeView>,
-    animations: Vec<SpriteAnimation>,
+    pub(crate) animations: Vec<SpriteAnimation>,
     paint_transform: Option<PaintTransform>,
     fade_ramps: SmallVec<[FadeRamp; 2]>,
     fallbacks: Vec<(usize, Vec<Primitive>)>,
@@ -237,7 +237,7 @@ impl Scene {
         }
     }
 
-    fn insert_animated_sprite_unaffected(
+    pub(crate) fn insert_animated_sprite_unaffected(
         &mut self,
         mut sprite: MonochromeSprite,
         mut animation: SpriteAnimation,
@@ -486,7 +486,7 @@ impl Scene {
         self.insert_liquid_glass_or(region, None, Some(frost));
     }
 
-    fn insert_liquid_glass_or(
+    pub(crate) fn insert_liquid_glass_or(
         &mut self,
         region: LiquidGlassRegion,
         fallback: Option<Vec<Primitive>>,
@@ -550,11 +550,11 @@ impl Scene {
         self.capture.take().unwrap_or_default()
     }
 
-    fn fallback_at(&self, index: usize) -> Option<Vec<Primitive>> {
+    pub(crate) fn fallback_at(&self, index: usize) -> Option<Vec<Primitive>> {
         recorded_at(&self.fallbacks, index)
     }
 
-    fn group_frost_at(&self, index: usize) -> Option<Vec<Primitive>> {
+    pub(crate) fn group_frost_at(&self, index: usize) -> Option<Vec<Primitive>> {
         recorded_at(&self.group_frosts, index)
     }
 
@@ -1787,7 +1787,7 @@ pub struct MonochromeSprite {
 /// instance layout unchanged on every backend; renderers ignore it.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 #[repr(transparent)]
-pub struct SpriteAnimationId(u32);
+pub struct SpriteAnimationId(pub(crate) u32);
 
 impl SpriteAnimationId {
     /// No animation.
