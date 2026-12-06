@@ -157,6 +157,7 @@ chromium chromium-linux-ime-password-copies.patch linux
 chromium chromium-linux-floating-windows.patch linux
 chromium chromium-linux-hosted-browser-windows.patch linux
 chromium chromium-linux-wayland-hosted-pages.patch linux
+chromium chromium-linux-x11-opaque-menus.patch linux
 
 chromium chromium-page-window-drag-listeners.patch mac
 
