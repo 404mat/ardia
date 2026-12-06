@@ -1078,19 +1078,15 @@ pub mod native {
             .iter()
             .filter_map(|id| tree.get(id.as_str()))
             .map(|node| match node {
-                BookmarkNode::Url { id, title, url, .. } => MenuBookmark {
+                BookmarkNode::Url { id, url, .. } => MenuBookmark {
                     id: id.to_string(),
-                    title: if title.is_empty() {
-                        url.clone()
-                    } else {
-                        title.clone()
-                    },
+                    title: node.label().to_owned(),
                     url: Some(url.clone()),
                     children: None,
                 },
-                BookmarkNode::Folder { id, title, .. } => MenuBookmark {
+                BookmarkNode::Folder { id, .. } => MenuBookmark {
                     id: id.to_string(),
-                    title: title.clone(),
+                    title: node.label().to_owned(),
                     url: None,
                     children: Some(if depth < ardia_state::bookmarks::MAX_BOOKMARK_DEPTH {
                         menu_bookmark_rows(tree, id.as_str(), depth + 1)
