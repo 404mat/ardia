@@ -43,11 +43,20 @@ export function scrollDrawFailure(rows, expected, floor) {
 
 const SCROLL_UPDATES = new Set(["GESTURE_SCROLL_UPDATE", "FIRST_GESTURE_SCROLL_UPDATE", "INERTIAL_GESTURE_SCROLL_UPDATE"]);
 const TO_COMPOSITOR = "GenerationToRendererCompositor";
-const percentile = (values, p) => {
+const tenths = (value) => +value.toFixed(1);
+
+export function midpoint(values) {
   if (!values.length) return null;
   const sorted = [...values].sort((a, b) => a - b);
-  return +sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))].toFixed(1);
-};
+  const half = sorted.length >> 1;
+  return tenths(sorted.length % 2 ? sorted[half] : (sorted[half - 1] + sorted[half]) / 2);
+}
+
+export function percentile(values, p) {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return tenths(sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))]);
+}
 
 export function scrollLatency(events, t0, t1) {
   const open = new Map();
@@ -74,9 +83,9 @@ export function scrollLatency(events, t0, t1) {
   }
   return {
     latencyN: total.length,
-    latencyMs: percentile(total, 50),
+    latencyMs: midpoint(total),
     latencyP95Ms: percentile(total, 95),
-    toCompositorMs: percentile(toCompositor, 50),
+    toCompositorMs: midpoint(toCompositor),
     toCompositorP95Ms: percentile(toCompositor, 95),
   };
 }

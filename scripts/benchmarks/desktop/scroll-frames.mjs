@@ -105,7 +105,7 @@ const CASES = [
   { id: "pdf/trackpad", page: "pdf", src: "trackpad", pdf: true },
 ];
 try {
-  CASES.push(...liveCases(opt.url));
+  CASES.push(...liveCases(opt.url, CASES.map((c) => c.id)));
 } catch (error) {
   console.error(error.message);
   process.exit(64);

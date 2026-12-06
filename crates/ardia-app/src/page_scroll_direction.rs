@@ -114,6 +114,7 @@ mod tests {
 
     #[test]
     fn pages_track_scroll_direction_only_while_the_toolbar_hides_on_scroll() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let world = World::new(2);
         let front = world.engine_tab(&world.front);
         let hidden = world.engine_tab(&world.hidden[0]);
@@ -139,6 +140,7 @@ mod tests {
 
     #[test]
     fn a_page_back_from_the_cache_or_a_prerender_gets_the_setting_as_it_is_now() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let world = World::new(1);
         let front = world.engine_tab(&world.front);
         page_says(&world, front, ASK, "{}", true);
@@ -155,6 +157,7 @@ mod tests {
 
     #[test]
     fn turning_the_setting_back_on_at_the_top_of_a_page_keeps_the_toolbar() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let world = World::new(1);
         let front = world.engine_tab(&world.front);
         let tab = world.front.clone();
@@ -174,6 +177,7 @@ mod tests {
 
     #[test]
     fn turning_the_setting_off_after_a_launch_with_it_on_reaches_every_page() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let world = World::new(1);
         let front = world.engine_tab(&world.front);
         let hidden = world.engine_tab(&world.hidden[0]);
@@ -193,6 +197,7 @@ mod tests {
 
     #[test]
     fn turning_the_setting_off_and_on_before_the_pump_still_shows_the_toolbar() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let world = World::new(1);
         let front = world.engine_tab(&world.front);
         let tab = world.front.clone();
