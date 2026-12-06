@@ -423,9 +423,8 @@ pub const WINDOWS_AND_TABS: Options =
 pub const SIDEBAR_SIDES: Options = &[("left", "Left"), ("right", "Right")];
 pub const SLEEPING_LOOKS: Options = &[
     ("normal", "Look normal"),
-    ("fade", "Fade icon"),
     ("strike", "Dim title"),
-    ("both", "Both"),
+    ("fade", "Fade icon and title"),
 ];
 pub const NEW_TAB_OPENS: Options = &[("page", "New Tab page"), ("commandBar", "Command bar")];
 pub const NEW_TABS_DOWN: Options = &[
@@ -798,7 +797,7 @@ pub const ROWS: &[Row] = &[
         .keys("unread badge badges bubble count notification notifications dot red gmail inbox messages arc show unread counts on tabs pinned tiles favorites indicators speaker audio muted playing tab status"),
     row("tabs.sleepingTabs", Tabs, "Tabs and Top Apps", "Sleeping and unloaded tabs", Control::Custom(C::SleepingTabs))
         .says("How tabs whose page isn't loaded look.")
-        .keys("unloaded asleep sleeping discarded dim grey gray inactive fade icons of unloaded tabs strikethrough strike line through crossed out memory saver strike through sleeping tabs fade"),
+        .keys("unloaded asleep sleeping discarded dim grey gray inactive fade icons of unloaded tabs strikethrough strike line through crossed out memory saver strike through sleeping tabs fade faded title fade titles"),
     row("tabs.pinnedTabsReopenAtPinnedUrl", Tabs, "Tabs and Top Apps", "Reopen closed pinned tabs at their pinned URL", Toggle("pinnedTabsReopenAtPinnedUrl"))
         .explains("Off, a pinned tab you close comes back on the last page it showed. A pinned tab's Customize menu changes it for that tab.")
         .keys("pinned pinned url home reset reopen closed close cmd w last page last visited remember restore original url top apps arc dia"),

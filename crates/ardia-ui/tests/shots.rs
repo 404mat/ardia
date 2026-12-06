@@ -767,12 +767,77 @@ mod mac {
         }
     }
 
+    fn shoot_sleeping_and_live_tabs_side_by_side() {
+        let titles = [
+            "Inbox (live)",
+            "Quarterly plan (sleeping)",
+            "Design review (live)",
+            "Release notes (sleeping)",
+            "Team calendar (sleeping)",
+            "Docs home (live)",
+        ];
+        for appearance in ["light", "dark"] {
+            for (layout, name, width, height) in [
+                (TabLayout::Sidebar, "sidebar", 260, 330),
+                (TabLayout::Top, "top", 1100, 48),
+            ] {
+                let mut tabs: Vec<TabId> = Vec::new();
+                let mut shot = Shot::open(|host, window| {
+                    host.dispatch(Action::SetTabLayout {
+                        window: Some(window.clone()),
+                        layout,
+                    });
+                    host.dispatch(Action::UpdateSettings {
+                        patch: SettingsPatch::new()
+                            .set("appearance", appearance)
+                            .set("fadeUnloadedTabs", true)
+                            .set("strikeSleepingTabs", false),
+                        from_sync: false,
+                    });
+                    for (n, title) in titles.iter().enumerate() {
+                        let tab = host
+                            .store()
+                            .dispatch(Action::NewTab {
+                                window: window.clone(),
+                                tab: NewTab {
+                                    url: Some(format!("https://sleeping{n}.example/")),
+                                    ..NewTab::default()
+                                },
+                            })
+                            .expect("a new tab")
+                            .tab;
+                        if let Some(tab) = tab {
+                            host.dispatch(Action::UpdatePage {
+                                tab: tab.clone(),
+                                update: ardia_state::actions::PageUpdate {
+                                    title: Some((*title).into()),
+                                    ..Default::default()
+                                },
+                            });
+                            tabs.push(tab);
+                        }
+                    }
+                });
+                shot.act(Action::SleepTabs {
+                    tabs: vec![tabs[1].clone(), tabs[3].clone(), tabs[4].clone()],
+                });
+                shot.film_frame(
+                    &format!("sleeping-tabs-{name}-{appearance}"),
+                    0,
+                    width,
+                    height,
+                );
+            }
+        }
+    }
+
     pub fn main() {
         if std::env::var_os("ARDIA_SHOTS").is_none() {
             eprintln!("shots: set ARDIA_SHOTS=<dir> and ARDIA_SHOT_LABEL=<label> to render them");
             return;
         }
-        let films: [(&str, fn()); 14] = [
+        let films: [(&str, fn()); 15] = [
+            ("sleeping-tabs", shoot_sleeping_and_live_tabs_side_by_side),
             (
                 "settings-auto-hide",
                 shoot_the_auto_hide_tabs_row_in_settings,

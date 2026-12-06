@@ -29,7 +29,6 @@ use crate::sidebar::row_look::{self, RowFill};
 use crate::window::chrome::{Chrome, TabDrag, tab_title};
 
 pub const ROW_GROUP: &str = "tab-row";
-pub const SLEEPING_TITLE_OPACITY: f32 = row_look::SLEEPING_TITLE_OPACITY;
 pub const TITLE_GAP: f32 = 7.0;
 pub const STATUS_GAP: f32 = 6.0;
 pub const STATUS_GLYPH_FRAME: (f32, f32) = (18.0, 16.0);
@@ -300,7 +299,12 @@ fn title_element_with(c: &Chrome, tab: &Tab, active: bool, title: SharedString) 
             .into_any_element();
     }
     let color = row_look::title_color(c, active);
-    let marks = row_look::row_marks(c.state, tab);
+    let marks = row_look::shown_marks(
+        c.state,
+        tab,
+        active,
+        row_look::is_hovered(c.window.id.as_str(), tab.id.as_str()),
+    );
     let size = row_look::title_size(c);
     let height = c.points(if row_look::quiet(c) { 17. } else { 18. });
     let resettable = !matches!(&tab.pin, Some(pin) if pin.is_tile());
@@ -326,12 +330,7 @@ fn title_element_with(c: &Chrome, tab: &Tab, active: bool, title: SharedString) 
             },
         );
     }
-    let color = if marks.dim_title {
-        color.opacity(SLEEPING_TITLE_OPACITY)
-    } else {
-        color
-    };
-    fade_label(title, color, size)
+    fade_label(title, marks.title_ink(color), size)
         .weight(FontWeight::NORMAL)
         .line_height(height)
         .into_any_element()
@@ -356,13 +355,18 @@ fn icon_slot(c: &Chrome, tab: &Tab, active: bool, favicon: &Favicon) -> AnyEleme
 }
 
 fn icon_face(c: &Chrome, tab: &Tab, active: bool, favicon: &Favicon) -> AnyElement {
-    let marks = row_look::row_marks(c.state, tab);
+    let marks = row_look::shown_marks(
+        c.state,
+        tab,
+        active,
+        row_look::is_hovered(c.window.id.as_str(), tab.id.as_str()),
+    );
     let size = row_look::icon_size(c);
     let favicon = div()
         .flex_none()
         .relative()
         .when(marks.icon_dimmed(), |this| {
-            this.opacity(row_look::SLEEPING_ICON_OPACITY)
+            this.opacity(marks.icon_opacity())
         })
         .child(crate::media::tab_badges::with_badges(
             c,
@@ -1338,12 +1342,8 @@ fn split_pane(
     } else {
         c.p.text_tab
     };
-    let dim_title = row_look::row_marks(c.state, tab).dim_title;
-    let ink = if dim_title {
-        ink.opacity(SLEEPING_TITLE_OPACITY)
-    } else {
-        ink
-    };
+    let marks = row_look::shown_marks(c.state, tab, current, hovered);
+    let ink = marks.title_ink(ink);
     let title = if c.renaming_tab(&tab.id) {
         div()
             .flex_1()
@@ -1407,6 +1407,9 @@ fn split_pane(
                 div()
                     .flex_none()
                     .mr(px(PANE_LABEL_GAP))
+                    .when(marks.icon_dimmed(), |this| {
+                        this.opacity(marks.icon_opacity())
+                    })
                     .child(render_favicon(&c.favicon(tab), icon_size, c.p)),
             )
         })

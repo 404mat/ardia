@@ -226,8 +226,7 @@ fn top_tabs(state: &ardia_state::BrowserState) -> bool {
 
 pub fn sleeping_look(settings: &Settings) -> &'static str {
     match (settings.fade_unloaded_tabs, settings.strike_sleeping_tabs) {
-        (true, true) => "both",
-        (true, false) => "fade",
+        (true, _) => "fade",
         (false, true) => "strike",
         (false, false) => "normal",
     }
@@ -2869,8 +2868,8 @@ fn custom_control(view: &SettingsWindowView, row: &'static Row, which: Custom) -
             150.,
             false,
             |value| {
-                let fade = value == "fade" || value == "both";
-                let strike = value == "strike" || value == "both";
+                let fade = value == "fade";
+                let strike = value == "strike";
                 vec![patch(
                     SettingsPatch::new()
                         .set("fadeUnloadedTabs", fade)
