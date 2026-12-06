@@ -313,6 +313,12 @@ const withOrigin = (captured, run) => {
   origin = captured;
   try { return run(); } finally { origin = previous; }
 };
+const wrappedThen = function then(onFulfilled, onRejected) {
+  const captured = origin;
+  if (captured === NO_ORIGIN) return nativeThen.call(this, onFulfilled, onRejected);
+  const bind = (callback) => typeof callback === "function" ? (value) => withOrigin(captured, () => callback(value)) : callback;
+  return nativeThen.call(this, bind(onFulfilled), bind(onRejected));
+};
 const resolveBoxed = (value, captured) => new NativePromise((resolve, reject) => {
   const step = (val) => {
     if (!isObjectLike(val)) { resolve([val]); return; }
@@ -334,7 +340,7 @@ const resolveBoxed = (value, captured) => new NativePromise((resolve, reject) =>
       const onResolve = (next) => {
         if (settled) return;
         settled = true;
-        if (native && then === NativePromise.prototype.then) resolve([next]);
+        if (native && (then === wrappedThen || then === nativeThen)) resolve([next]);
         else step(next);
       };
       try { withOrigin(captured, () => Reflect.apply(then, val, [onResolve, onReject])); } catch (error) { onReject(error); }
@@ -361,12 +367,7 @@ const thenAssimilate = (value, captured, onFulfilled, onRejected) => {
     onRejected,
   );
 };
-NativePromise.prototype.then = function then(onFulfilled, onRejected) {
-  const captured = origin;
-  if (captured === NO_ORIGIN) return nativeThen.call(this, onFulfilled, onRejected);
-  const bind = (callback) => typeof callback === "function" ? (value) => withOrigin(captured, () => callback(value)) : callback;
-  return nativeThen.call(this, bind(onFulfilled), bind(onRejected));
-};
+NativePromise.prototype.then = wrappedThen;
 const asyncToGenerator = (body) => function (...args) {
   const captured = origin;
   return new NativePromise((resolve, reject) => {
