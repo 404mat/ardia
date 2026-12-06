@@ -1406,7 +1406,9 @@ pub fn prepare_list_input(
     let input: Entity<TextInput> = view
         .sub
         .list_input
-        .get_or_insert_with(|| cx.new(|cx| TextInput::new("https://example.com/filters.txt", cx)))
+        .get_or_insert_with(|| {
+            cx.new(|cx| TextInput::new("https://example.com/filters.txt", cx).tab_to_next())
+        })
         .clone();
     input.update(cx, |input, cx| {
         input.set_style(style, cx);

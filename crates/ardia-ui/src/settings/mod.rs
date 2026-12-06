@@ -275,13 +275,17 @@ impl SettingsWindowView {
         crate::scale::sync(&state, cx);
         crate::look::note_window_glass(window);
         let look = Look::new(&state, "", window.appearance());
-        let search = cx.new(|cx| TextInput::new("Search", cx));
-        let shortcut_search = cx.new(|cx| TextInput::new("Search menu commands", cx));
-        let profile_name = cx.new(|cx| TextInput::new("", cx).labelled("Name"));
-        let sheet_amount = cx.new(|cx| TextInput::new("", cx).labelled("Close unused tabs after"));
-        let new_tab_url = cx.new(|cx| TextInput::new("New Tab page", cx));
-        let rename_input = cx.new(|cx| TextInput::new("Profile name", cx));
-        let site_input = cx.new(|cx| TextInput::new("youtube.com", cx));
+        let search = cx.new(|cx| TextInput::new("Search", cx).tab_to_next());
+        let shortcut_search = cx.new(|cx| TextInput::new("Search menu commands", cx).tab_to_next());
+        let profile_name = cx.new(|cx| TextInput::new("", cx).tab_to_next().labelled("Name"));
+        let sheet_amount = cx.new(|cx| {
+            TextInput::new("", cx)
+                .tab_to_next()
+                .labelled("Close unused tabs after")
+        });
+        let new_tab_url = cx.new(|cx| TextInput::new("New Tab page", cx).tab_to_next());
+        let rename_input = cx.new(|cx| TextInput::new("Profile name", cx).tab_to_next());
+        let site_input = cx.new(|cx| TextInput::new("youtube.com", cx).tab_to_next());
         let style = Self::input_style(&look);
         search.update(cx, |input, cx| input.set_style(style, cx));
         shortcut_search.update(cx, |input, cx| input.set_style(style, cx));
@@ -2131,6 +2135,33 @@ impl SettingsWindowView {
         self.run_command(&action.id, window, cx);
     }
 
+    fn tab_through(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(back) = crate::primitives::sheets::sheet_tab_back(&event.keystroke) else {
+            return;
+        };
+        if self.recording.is_some() {
+            return;
+        }
+        let on_a_stop = window
+            .focused(cx)
+            .is_none_or(|focused| focused == self.focus || focused.tab_stop);
+        if !on_a_stop {
+            return;
+        }
+        cx.stop_propagation();
+        ardia_telemetry::counts::count("settings_tab_moves");
+        if back {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
+    }
+
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         self.dismiss_top(window, cx);
     }
@@ -2609,6 +2640,7 @@ impl SettingsWindowView {
             .flex()
             .font_family(ui_font())
             .text_color(p.text)
+            .on_key_down(cx.listener(Self::tab_through))
             .on_action(cx.listener(Self::on_run_command))
             .on_action(cx.listener(Self::on_reserved_command))
             .on_action(cx.listener(Self::on_dismiss))

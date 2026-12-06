@@ -242,7 +242,7 @@ pub fn prepare_detail(
         let search = view
             .sub
             .search
-            .get_or_insert_with(|| cx.new(|cx| TextInput::new("Search", cx)));
+            .get_or_insert_with(|| cx.new(|cx| TextInput::new("Search", cx).tab_to_next()));
         let search = search.clone();
         let style = text_field_style(&view.look);
         search.update(cx, |input, cx| {
@@ -1785,7 +1785,7 @@ fn new_field(
 ) -> Entity<TextInput> {
     let style = text_field_style(&view.look);
     let placeholder = placeholder.to_owned();
-    let input = cx.new(|cx| TextInput::new(placeholder, cx));
+    let input = cx.new(|cx| TextInput::new(placeholder, cx).tab_to_next());
     let text = text.to_owned();
     input.update(cx, |input, cx| {
         input.set_style(style, cx);
