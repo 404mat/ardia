@@ -684,7 +684,7 @@ void Switches(const std::string& directory) {
          Strings({"https://a/"}));
   assert(hand_off::LaunchArgs({"--data-dir", "/x", "https://a/"}, {"ardia", " -- ", "--data-dir", "/x", "https://a/"}) ==
          Strings({"--data-dir", "/x", "https://a/"}));
-  assert(hand_off::LaunchArgs({"https://a/"}, {"ardia", "--data-dir", "/x", " -- ", "https://a/"}) ==
+  assert(hand_off::LaunchArgs({"/x", "https://a/"}, {"ardia", "--data-dir", "/x", " -- ", "https://a/"}) ==
          Strings({"https://a/"}));
   assert(hand_off::SwitchNeedingOwnLaunch({"--incognito"}) == std::nullopt);
   assert(hand_off::SwitchNeedingOwnLaunch({}) == std::nullopt);
