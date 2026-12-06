@@ -19,6 +19,13 @@ use std::{
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash)]
 pub struct NativeViewId(u64);
 
+#[allow(missing_docs)]
+#[derive(Copy, Clone, Debug, PartialEq)]
+pub enum NativeViewInputStep {
+    ToView(Bounds<Pixels>),
+    ToWindow(Bounds<Pixels>),
+}
+
 impl NativeViewId {
     pub(crate) const LIQUID_GLASS: Self = Self(u64::MAX);
 }
@@ -476,6 +483,35 @@ impl Window {
         None
     }
 
+    pub(super) fn native_view_input_steps(&self) -> Vec<NativeViewInputStep> {
+        let scale_factor = self.scale_factor();
+        let views: Vec<(HitboxId, Bounds<Pixels>)> = self
+            .rendered_frame
+            .scene
+            .attached_native_views()
+            .map(|native_view| {
+                (
+                    native_view.hitbox_id,
+                    to_logical(
+                        native_view
+                            .bounds
+                            .intersect(&native_view.content_mask.bounds),
+                        scale_factor,
+                    ),
+                )
+            })
+            .collect();
+        native_view_input_steps(
+            views,
+            self.rendered_frame.hitboxes.iter().map(|hitbox| {
+                (
+                    hitbox.id,
+                    hitbox.bounds.intersect(&hitbox.content_mask.bounds),
+                )
+            }),
+        )
+    }
+
     /// Dispatches a key press that the focused native view has not seen yet, if
     /// it continues a pending binding or is bound to an action the view reserved.
     pub(super) fn dispatch_key_down_before_native_view(
@@ -601,6 +637,34 @@ fn upright_bounds(
     }
 }
 
+fn native_view_input_steps(
+    views: Vec<(HitboxId, Bounds<Pixels>)>,
+    hitboxes: impl Iterator<Item = (HitboxId, Bounds<Pixels>)>,
+) -> Vec<NativeViewInputStep> {
+    let mut steps = Vec::new();
+    if views.is_empty() {
+        return steps;
+    }
+    let mut shown: Vec<Bounds<Pixels>> = Vec::new();
+    for (id, bounds) in hitboxes {
+        if let Some((_, view)) = views.iter().find(|(hitbox, _)| *hitbox == id) {
+            if !view.is_empty() {
+                steps.push(NativeViewInputStep::ToView(*view));
+                shown.push(*view);
+            }
+            continue;
+        }
+        for view in &shown {
+            let covered = bounds.intersect(view);
+            let step = NativeViewInputStep::ToWindow(covered);
+            if !covered.is_empty() && steps.last() != Some(&step) {
+                steps.push(step);
+            }
+        }
+    }
+    steps
+}
+
 fn to_logical(bounds: Bounds<ScaledPixels>, scale_factor: f32) -> Bounds<Pixels> {
     Bounds {
         origin: crate::point(
@@ -680,7 +744,68 @@ mod tests {
         Radians, Render, TestAppContext, UTF16Selection, VisualTestContext, WindowHandle, canvas,
         point, prelude::*, px, rgb,
     };
+    use crate::window::HitboxId;
     use std::ops::Range;
+
+    fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
+        Bounds {
+            origin: point(px(x), px(y)),
+            size: crate::size(px(width), px(height)),
+        }
+    }
+
+    #[test]
+    fn input_reaches_a_page_except_where_a_hitbox_above_it_takes_it() {
+        let page = HitboxId(2);
+        let window = rect(0., 0., 800., 600.);
+        let page_bounds = rect(100., 50., 600., 500.);
+        let sidebar = rect(0., 0., 300., 600.);
+        let toolbar = rect(0., 0., 800., 40.);
+        let steps = native_view_input_steps(
+            vec![(page, page_bounds)],
+            [
+                (HitboxId(1), window),
+                (HitboxId(5), toolbar),
+                (page, page_bounds),
+                (HitboxId(3), sidebar),
+                (HitboxId(4), rect(750., 0., 50., 40.)),
+                (HitboxId(6), sidebar),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(
+            steps,
+            [
+                NativeViewInputStep::ToView(page_bounds),
+                NativeViewInputStep::ToWindow(rect(100., 50., 200., 500.)),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_page_above_another_takes_input_back_from_hitboxes_beneath_it() {
+        let main = rect(0., 0., 800., 600.);
+        let peek = rect(100., 100., 400., 300.);
+        let menu = rect(400., 200., 200., 300.);
+        let steps = native_view_input_steps(
+            vec![(HitboxId(1), main), (HitboxId(3), peek)],
+            [
+                (HitboxId(1), main),
+                (HitboxId(2), menu),
+                (HitboxId(3), peek),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(
+            steps,
+            [
+                NativeViewInputStep::ToView(main),
+                NativeViewInputStep::ToWindow(menu),
+                NativeViewInputStep::ToView(peek),
+            ]
+        );
+        assert!(native_view_input_steps(Vec::new(), [(HitboxId(1), main)].into_iter()).is_empty());
+    }
 
     #[gpui::test]
     fn focusing_a_native_view_gives_it_keyboard_input(cx: &mut TestAppContext) {

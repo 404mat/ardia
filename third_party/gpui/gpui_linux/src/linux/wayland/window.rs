@@ -37,11 +37,11 @@ use crate::linux::wayland::{display::WaylandDisplay, serial::SerialKind};
 use crate::linux::{Globals, Output, PendingActivation, WaylandClientStatePtr, get_window};
 use gpui::{
     AnyWindowHandle, Bounds, Capslock, Corners, Decorations, DevicePixels, ExternalDragPayload,
-    FrameRequestSource, GpuSpecs, Modifiers, Pixels, PlatformAtlas, PlatformDisplay,
-    PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PromptButton,
-    PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls, WindowDecorations,
-    WindowKind, WindowParams, WindowVisibility,
+    FrameRequestSource, GpuSpecs, Modifiers, NativeViewInputStep, Pixels, PlatformAtlas,
+    PlatformDisplay, PlatformFrameSignal, PlatformInput, PlatformInputHandler, PlatformWindow,
+    Point, PromptButton, PromptLevel, RequestFrameOptions, ResizeEdge, Scene, Size, Tiling,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowControls,
+    WindowDecorations, WindowKind, WindowParams, WindowVisibility,
     layer_shell::{Anchor, LayerShellNotSupportedError},
     popup::PopupOptions,
     px, size,
@@ -145,6 +145,8 @@ pub struct WaylandWindowState {
     window_controls: WindowControls,
     client_inset: Option<Pixels>,
     client_corner_radii: Corners<Pixels>,
+    hosts_native_views: bool,
+    native_view_input: Option<Vec<NativeViewInputStep>>,
     accesskit_adapter: Option<accesskit_unix::Adapter>,
 }
 
@@ -648,6 +650,8 @@ impl WaylandWindowState {
             window_controls: WindowControls::default(),
             client_inset: None,
             client_corner_radii: Corners::default(),
+            hosts_native_views: false,
+            native_view_input: None,
             accesskit_adapter: None,
         })
     }
@@ -655,6 +659,7 @@ impl WaylandWindowState {
     pub fn is_transparent(&self) -> bool {
         self.decorations == WindowDecorations::Client
             || self.background_appearance != WindowBackgroundAppearance::Opaque
+            || self.hosts_native_views
     }
 
     fn update_subpixel_layout(&mut self) {
@@ -2188,11 +2193,18 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn draw(&self, scene: &Scene) -> bool {
+        let hosts_native_views = self.0.native_views.has_views();
+        if self.borrow().hosts_native_views != hosts_native_views {
+            let mut state = self.borrow_mut();
+            state.hosts_native_views = hosts_native_views;
+            update_window(state);
+        }
         let mut state = self.borrow_mut();
         let state = &mut *state;
         let Some(renderer) = &mut state.renderer else {
             return false;
         };
+        renderer.set_erases_native_views(hosts_native_views);
 
         if renderer.device_lost() {
             let raw_window = RawWindow {
@@ -2354,6 +2366,43 @@ impl PlatformWindow for WaylandWindow {
         // waits for the next frame, which could be the very click we want to
         // allow passing through.
         state.surface.commit();
+    }
+
+    fn routes_native_view_input(&self) -> bool {
+        self.0.native_views.has_views() || self.borrow().native_view_input.is_some()
+    }
+
+    fn set_native_view_input(&self, steps: &[NativeViewInputStep]) {
+        let mut state = self.borrow_mut();
+        let steps = (!steps.is_empty()).then(|| steps.to_vec());
+        if state.native_view_input == steps {
+            return;
+        }
+        match &steps {
+            None => state.surface.set_input_region(None),
+            Some(steps) => {
+                let region = state
+                    .globals
+                    .compositor
+                    .create_region(&state.globals.qh, ());
+                region.add(0, 0, WHOLE_SURFACE, WHOLE_SURFACE);
+                for step in steps {
+                    match *step {
+                        NativeViewInputStep::ToView(bounds) => {
+                            let [x, y, width, height] = rounded_rect(bounds);
+                            region.subtract(x, y, width, height);
+                        }
+                        NativeViewInputStep::ToWindow(bounds) => {
+                            let [x, y, width, height] = covering_rect(bounds);
+                            region.add(x, y, width, height);
+                        }
+                    }
+                }
+                state.surface.set_input_region(Some(&region));
+                region.destroy();
+            }
+        }
+        state.native_view_input = steps;
     }
 
     fn window_decorations(&self) -> Decorations {
@@ -2556,6 +2605,22 @@ fn double_click_zooms(is_resizable: bool, is_fullscreen: bool) -> bool {
 }
 
 #[cfg(test)]
+mod input_region_tests {
+    use super::{covering_rect, rounded_rect};
+    use gpui::{Bounds, point, px, size};
+
+    #[test]
+    fn a_page_gives_up_only_whole_pixels_and_an_overlay_takes_every_pixel_it_touches() {
+        let bounds = Bounds {
+            origin: point(px(10.4), px(20.6)),
+            size: size(px(99.8), px(59.5)),
+        };
+        assert_eq!(rounded_rect(bounds), [10, 21, 100, 59]);
+        assert_eq!(covering_rect(bounds), [10, 20, 101, 61]);
+    }
+}
+
+#[cfg(test)]
 mod double_click_tests {
     use super::double_click_zooms;
 
@@ -2632,6 +2697,31 @@ mod rounded_rect_tests {
     }
 }
 
+const WHOLE_SURFACE: i32 = 1 << 24;
+
+fn rounded_rect(bounds: Bounds<Pixels>) -> [i32; 4] {
+    let edge = |value: Pixels| f32::from(value).round() as i32;
+    let left = edge(bounds.left());
+    let top = edge(bounds.top());
+    [
+        left,
+        top,
+        edge(bounds.right()).saturating_sub(left),
+        edge(bounds.bottom()).saturating_sub(top),
+    ]
+}
+
+fn covering_rect(bounds: Bounds<Pixels>) -> [i32; 4] {
+    let left = f32::from(bounds.left()).floor() as i32;
+    let top = f32::from(bounds.top()).floor() as i32;
+    [
+        left,
+        top,
+        (f32::from(bounds.right()).ceil() as i32).saturating_sub(left),
+        (f32::from(bounds.bottom()).ceil() as i32).saturating_sub(top),
+    ]
+}
+
 fn update_window(mut state: RefMut<WaylandWindowState>) {
     let opaque = !state.is_transparent();
 
@@ -2656,6 +2746,7 @@ fn update_window(mut state: RefMut<WaylandWindowState>) {
     // so don't promise the compositor an opaque region.
     if state.background_appearance == WindowBackgroundAppearance::Opaque
         && state.decorations == WindowDecorations::Server
+        && !state.hosts_native_views
     {
         region.add(
             area.origin.x,

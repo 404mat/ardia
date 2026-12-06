@@ -3,8 +3,9 @@ use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use collections::FxHashMap;
 use gpui::{
-    AtlasTextureId, Bounds, DevicePixels, GpuSpecs, PaintedPath, PrimitiveBatch, ScaledPixels,
-    Scene, Size, get_gamma_correction_ratios, quad_depth, quad_depth_scale,
+    AtlasTextureId, BorderStyle, Bounds, DevicePixels, Edges, GpuSpecs, Hsla, PaintedPath,
+    PrimitiveBatch, Quad, ScaledPixels, Scene, Size, get_gamma_correction_ratios, quad_depth,
+    quad_depth_scale,
 };
 use log::warn;
 #[cfg(not(target_family = "wasm"))]
@@ -133,6 +134,7 @@ struct WgpuPipelines {
     poly_sprites: wgpu::RenderPipeline,
     #[allow(dead_code)]
     surfaces: wgpu::RenderPipeline,
+    native_views: wgpu::RenderPipeline,
     premultiplied_alpha: bool,
 }
 
@@ -168,6 +170,7 @@ struct InstanceBindings {
     monochrome_sprites: InstanceBinding,
     subpixel_sprites: InstanceBinding,
     polychrome_sprites: InstanceBinding,
+    native_views: InstanceBinding,
 }
 
 struct WgpuBindGroupLayouts {
@@ -225,6 +228,7 @@ struct WgpuRendererCore {
     transient_attachments: bool,
     adapter_info: wgpu::AdapterInfo,
     depth_texture: Option<DepthTexture>,
+    erases_native_views: bool,
     /// Read by the headless renderer to create its render target.
     #[cfg(all(
         not(target_family = "wasm"),
@@ -969,6 +973,23 @@ impl WgpuRendererCore {
             &shader_module,
         );
 
+        let native_views = create_pipeline(
+            "native_views",
+            "vs_native_view",
+            "fs_native_view",
+            &layouts.globals,
+            &layouts.instances,
+            None,
+            wgpu::PrimitiveTopology::TriangleStrip,
+            &[Some(wgpu::ColorTargetState {
+                format: surface_format,
+                blend: Some(NATIVE_VIEW_ERASE),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+            false,
+            &shader_module,
+        );
+
         let surfaces = create_pipeline(
             "surfaces",
             "vs_surface",
@@ -992,6 +1013,7 @@ impl WgpuRendererCore {
             subpixel_sprites,
             poly_sprites,
             surfaces,
+            native_views,
             premultiplied_alpha,
         }
     }
@@ -1029,6 +1051,12 @@ impl WgpuRenderer {
         self.is_bgr = is_bgr;
         if let Some(core) = self.core_mut() {
             core.is_bgr = is_bgr;
+        }
+    }
+
+    pub fn set_erases_native_views(&mut self, erases: bool) {
+        if let Some(core) = self.core_mut() {
+            core.erases_native_views = erases;
         }
     }
 
@@ -1294,6 +1322,7 @@ impl WgpuRendererCore {
             transient_attachments: context.supports_transient_attachments(),
             adapter_info: context.adapter.get_info(),
             depth_texture: None,
+            erases_native_views: false,
             #[cfg(all(
                 not(target_family = "wasm"),
                 any(test, feature = "bench-support", feature = "test-support")
@@ -1545,8 +1574,16 @@ impl WgpuRendererCore {
                     // Surfaces are macOS-only for video playback and are not
                     // implemented by the WGPU renderer.
                     PrimitiveBatch::Surfaces(_surfaces) => {}
-                    // Native views are only composited by the Metal renderer.
-                    PrimitiveBatch::NativeViews(_) => {}
+                    PrimitiveBatch::NativeViews(range) => {
+                        if self.erases_native_views {
+                            self.draw_instances(
+                                &instance_bindings.native_views,
+                                &self.resources().pipelines.native_views,
+                                instance_range(range),
+                                &mut pass,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1629,6 +1666,11 @@ impl WgpuRendererCore {
                 "polychrome_sprites_bind_group",
                 instance_offset,
                 &scene.polychrome_sprites,
+            )?,
+            native_views: self.write_instance_binding(
+                "native_views_bind_group",
+                instance_offset,
+                &native_view_erases(scene, self.erases_native_views),
             )?,
         })
     }
@@ -2365,6 +2407,10 @@ impl WgpuHeadlessRenderer {
         Ok(())
     }
 
+    pub fn set_erases_native_views(&mut self, erases: bool) {
+        self.core.erases_native_views = erases;
+    }
+
     fn render(&mut self, scene: &Scene, size: Size<DevicePixels>) -> anyhow::Result<()> {
         self.check_gpu_errors()?;
         self.ensure_render_target(size)?;
@@ -2514,6 +2560,59 @@ impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
     }
 }
 
+const NATIVE_VIEW_ERASE: wgpu::BlendState = wgpu::BlendState {
+    color: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+    alpha: wgpu::BlendComponent {
+        src_factor: wgpu::BlendFactor::Zero,
+        dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
+        operation: wgpu::BlendOperation::Add,
+    },
+};
+
+fn native_view_erases(scene: &Scene, erases: bool) -> Vec<Quad> {
+    if !erases {
+        return Vec::new();
+    }
+    scene
+        .native_views
+        .iter()
+        .map(|native_view| Quad {
+            order: native_view.order,
+            border_style: BorderStyle::Solid,
+            bounds: if native_view.round_visible_clip {
+                native_view
+                    .bounds
+                    .intersect(&native_view.content_mask.bounds)
+            } else {
+                native_view.bounds
+            },
+            content_mask: native_view.content_mask,
+            background: Hsla {
+                h: 0.,
+                s: 0.,
+                l: 0.,
+                a: erased_opacity(native_view.opacity),
+            }
+            .into(),
+            border_color: Hsla::transparent_black(),
+            corner_radii: native_view.hole_corner_radii,
+            border_widths: Edges::default(),
+        })
+        .collect()
+}
+
+fn erased_opacity(opacity: f32) -> f32 {
+    if opacity.is_nan() {
+        1.
+    } else {
+        opacity.clamp(0., 1.)
+    }
+}
+
 fn instance_range(range: Range<usize>) -> Range<u32> {
     range.start as u32..range.end as u32
 }
@@ -2650,6 +2749,76 @@ mod tests {
         assert_pixel(&image, 24, 16, RED);
         assert_pixel(&image, 40, 16, BLUE);
         assert_pixel(&image, 56, 16, BLUE);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    fn page_under_menu(radius: f32) -> Scene {
+        let page = Bounds {
+            origin: Point {
+                x: 16.0.into(),
+                y: 0.0.into(),
+            },
+            size: Size {
+                width: 32.0.into(),
+                height: 32.0.into(),
+            },
+        };
+        let mut native_view = gpui::PaintNativeView::new(
+            gpui::NativeViewId::for_test(1),
+            gpui::HitboxId::placeholder(),
+            page,
+            ContentMask { bounds: page },
+            gpui::transparent_black(),
+        );
+        native_view.hole_corner_radii = Corners::all(radius.into());
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(0.0, 0.0, 64.0, 32.0, gpui::blue()));
+        scene.insert_primitive(native_view);
+        scene.insert_primitive(solid_quad(24.0, 8.0, 8.0, 8.0, gpui::red()));
+        scene.finish();
+        scene
+    }
+
+    #[cfg(target_os = "linux")]
+    const ERASED: [u8; 4] = [0, 0, 0, 0];
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn an_erasing_renderer_shows_the_page_through_and_draws_later_content_over_it()
+    -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        renderer.set_erases_native_views(true);
+        let image = renderer.render_scene_to_image(&page_under_menu(0.0), device_size(64, 32))?;
+        assert_pixel(&image, 8, 16, BLUE);
+        assert_pixel(&image, 20, 24, ERASED);
+        assert_pixel(&image, 16, 0, ERASED);
+        assert_pixel(&image, 44, 4, ERASED);
+        assert_pixel(&image, 28, 12, RED);
+        assert_pixel(&image, 56, 16, BLUE);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_rounded_page_keeps_what_is_drawn_beneath_its_corners() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        renderer.set_erases_native_views(true);
+        let image = renderer.render_scene_to_image(&page_under_menu(8.0), device_size(64, 32))?;
+        assert_pixel(&image, 16, 0, BLUE);
+        assert_pixel(&image, 47, 31, BLUE);
+        assert_pixel(&image, 20, 16, ERASED);
+        assert_pixel(&image, 28, 12, RED);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_renderer_that_does_not_erase_draws_nothing_for_a_page() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let image = renderer.render_scene_to_image(&page_under_menu(0.0), device_size(64, 32))?;
+        assert_pixel(&image, 20, 24, BLUE);
+        assert_pixel(&image, 28, 12, RED);
         Ok(())
     }
 

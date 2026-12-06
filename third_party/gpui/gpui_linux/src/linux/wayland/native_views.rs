@@ -430,7 +430,7 @@ impl WaylandNativeViews {
             }
         }
         if *self.stacked.borrow() != shown_order {
-            for id in shown_order.iter().rev() {
+            for id in shown_order.iter() {
                 if let Some(subsurface) = self
                     .views
                     .borrow()
@@ -438,7 +438,7 @@ impl WaylandNativeViews {
                     .find(|attached| attached.id == *id)
                     .and_then(|attached| attached.subsurface.clone())
                 {
-                    subsurface.place_above(&self.parent);
+                    subsurface.place_below(&self.parent);
                 }
             }
             *self.stacked.borrow_mut() = shown_order;
