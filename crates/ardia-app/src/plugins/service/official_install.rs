@@ -20,12 +20,9 @@ pub const NOT_OFFICIAL: &str = "Not an official plugin.";
 pub type InstallReply = oneshot::Receiver<Result<(), String>>;
 
 pub struct OfficialInstall {
-    attempt: u64,
     cancel: Arc<AtomicBool>,
     waiters: Vec<oneshot::Sender<Result<(), String>>>,
     asking: bool,
-    consent_id: Option<u64>,
-    candidate_hash: Option<String>,
     phase: OfficialInstallPhase,
 }
 
@@ -52,10 +49,8 @@ impl PluginService {
         self.state.lock().installs.get(name).map(|run| run.phase)
     }
 
-    pub(super) fn mark_installing(&self, name: &str, consent_id: Option<u64>) {
-        if let Some(run) = self.state.lock().installs.get_mut(name)
-            && consent_id.is_none_or(|want| run.consent_id == Some(want))
-        {
+    pub(super) fn mark_installing(&self, name: &str) {
+        if let Some(run) = self.state.lock().installs.get_mut(name) {
             run.phase = OfficialInstallPhase::Installing;
         }
         self.env.notify();
@@ -169,34 +164,29 @@ impl PluginService {
             _ => return answered(Err(NOT_OFFICIAL.to_owned())),
         }
         let (answer, reply) = oneshot::channel();
-        let (attempt, cancel) = {
+        let cancel = {
             let mut state = self.state.lock();
             if let Some(run) = state.installs.get_mut(name) {
                 run.waiters.push(answer);
                 return reply;
             }
-            if state.consent.is_some() || state.consent_answering.is_some() {
+            if state.consent.is_some() {
                 return answered(Err(ALREADY_ASKING.to_owned()));
             }
-            state.next_install_attempt += 1;
-            let attempt = state.next_install_attempt;
             let cancel = Arc::new(AtomicBool::new(false));
             state.installs.insert(
                 name.to_owned(),
                 OfficialInstall {
-                    attempt,
                     cancel: cancel.clone(),
                     waiters: vec![answer],
                     asking: false,
-                    consent_id: None,
-                    candidate_hash: None,
                     phase: OfficialInstallPhase::Downloading {
                         received: 0,
                         total: 0,
                     },
                 },
             );
-            (attempt, cancel)
+            cancel
         };
         self.env.notify();
         let me = self.me.clone();
@@ -205,15 +195,15 @@ impl PluginService {
         std::thread::spawn(move || {
             let _counting = carried.enter();
             if let Some(service) = me.upgrade() {
-                service.run_official_install(&name, attempt, &cancel);
+                service.run_official_install(&name, &cancel);
             }
         });
         reply
     }
 
-    fn run_official_install(&self, name: &str, attempt: u64, cancel: &Arc<AtomicBool>) {
+    fn run_official_install(&self, name: &str, cancel: &Arc<AtomicBool>) {
         let Some(entry) = self.folders.pin.iter().find(|e| e.name == name).cloned() else {
-            return self.settle_install_attempt(name, attempt, Err(NOT_OFFICIAL.to_owned()));
+            return self.settle_install(name, Err(NOT_OFFICIAL.to_owned()));
         };
         let (source, download) = {
             let state = self.state.lock();
@@ -228,13 +218,7 @@ impl PluginService {
         let watched = name.to_owned();
         let mut progress = move |received: u64, total: u64| {
             if let Some(service) = me.upgrade() {
-                if let Some(run) = service
-                    .state
-                    .lock()
-                    .installs
-                    .get_mut(&watched)
-                    .filter(|run| run.attempt == attempt)
-                {
+                if let Some(run) = service.state.lock().installs.get_mut(&watched) {
                     run.phase = OfficialInstallPhase::Downloading { received, total };
                 }
                 service.env.notify();
@@ -271,19 +255,11 @@ impl PluginService {
                     failure.code,
                     failure.detail
                 );
-                return self.settle_install_attempt(
-                    name,
-                    attempt,
-                    Err(failure.code.reason().to_owned()),
-                );
+                return self.settle_install(name, Err(failure.code.reason().to_owned()));
             }
         };
         if cancel.load(Ordering::SeqCst) {
-            return self.settle_install_attempt(
-                name,
-                attempt,
-                Err(FetchCode::Cancelled.reason().to_owned()),
-            );
+            return self.settle_install(name, Err(FetchCode::Cancelled.reason().to_owned()));
         }
         let Some(sha) = fetched
             .copy
@@ -292,11 +268,7 @@ impl PluginService {
             .filter(|s| official::is_sha(s))
             .map(str::to_owned)
         else {
-            return self.settle_install_attempt(
-                name,
-                attempt,
-                Err(FetchCode::Failed.reason().to_owned()),
-            );
+            return self.settle_install(name, Err(FetchCode::Failed.reason().to_owned()));
         };
         let candidate = self.folders.candidate_listing(&entry, &sha);
         if candidate.read.manifest.is_none() || candidate.hash.is_none() {
@@ -306,96 +278,49 @@ impl PluginService {
                 .first()
                 .cloned()
                 .unwrap_or_else(|| "It can't load.".to_owned());
-            return self.settle_install_attempt(name, attempt, Err(reason));
+            return self.settle_install(name, Err(reason));
         }
-        let moves_profiles = self.never_chosen_profiles();
-        let control_off = !self.env.control_on();
-        let ask_error = {
+        {
             let mut state = self.state.lock();
-            if !state
-                .installs
-                .get(name)
-                .is_some_and(|run| run.attempt == attempt)
-            {
-                return;
+            if state.consent.is_some() {
+                drop(state);
+                return self.settle_install(name, Err(ALREADY_ASKING.to_owned()));
             }
-            if cancel.load(Ordering::SeqCst) {
-                Some(FetchCode::Cancelled.reason())
-            } else if state.consent.is_some() || state.consent_answering.is_some() {
-                Some(ALREADY_ASKING)
+            state.candidates.insert(name.to_owned(), candidate);
+            if let Some(run) = state.installs.get_mut(name) {
+                run.asking = true;
+                run.phase = OfficialInstallPhase::Asking;
+            }
+        }
+        if !self.request_consent(name, ConsentOwner::Settings) {
+            let reason = if self.state.lock().consent.is_some() {
+                ALREADY_ASKING
             } else {
-                state.candidates.insert(name.to_owned(), candidate);
-                if let Some((consent_id, hash)) = Self::build_consent_locked(
-                    &mut state,
-                    name,
-                    ConsentOwner::Settings,
-                    control_off,
-                    moves_profiles,
-                ) {
-                    if let Some(run) = state.installs.get_mut(name) {
-                        run.asking = true;
-                        run.consent_id = Some(consent_id);
-                        run.candidate_hash = Some(hash);
-                        run.phase = OfficialInstallPhase::Asking;
-                    }
-                    None
-                } else {
-                    state.candidates.remove(name);
-                    Some(CONFIRM_REFUSED)
-                }
-            }
-        };
-        if let Some(reason) = ask_error {
-            self.settle_install_attempt(name, attempt, Err(reason.to_owned()));
-        } else {
-            self.env.notify();
+                CONFIRM_REFUSED
+            };
+            self.state.lock().candidates.remove(name);
+            self.settle_install(name, Err(reason.to_owned()));
         }
     }
 
     pub fn cancel_official_install(&self, name: &str) {
-        let (cleared_consent, settled_run) = {
-            let mut state = self.state.lock();
+        let asking = {
+            let state = self.state.lock();
             let Some(run) = state.installs.get(name) else {
                 return;
             };
-            if run.asking && run.consent_id.is_some() && state.consent_answering == run.consent_id {
-                return;
-            }
             run.cancel.store(true, Ordering::SeqCst);
-            if !run.asking {
-                return;
-            }
-            let consent_id = run.consent_id;
-            let candidate_hash = run.candidate_hash.clone();
-            let ours = consent_id.is_some()
-                && state.consent.as_ref().is_some_and(|request| {
-                    request.name == name
-                        && request.owner == ConsentOwner::Settings
-                        && Some(request.id) == consent_id
-                });
-            if !ours {
-                return;
-            }
-            state.consent = None;
-            if let Some(hash) = candidate_hash.as_deref()
-                && state
-                    .candidates
-                    .get(name)
-                    .is_some_and(|c| c.hash.as_deref() == Some(hash))
-            {
-                state.candidates.remove(name);
-            }
-            (true, state.installs.remove(name))
+            run.asking
         };
-        if cleared_consent {
-            self.retry_later(std::time::Duration::ZERO);
+        if !asking {
+            return;
         }
-        if let Some(run) = settled_run {
-            let err = Err(FetchCode::Cancelled.reason().to_owned());
-            for waiter in run.waiters {
-                let _ = waiter.send(err.clone());
-            }
-            self.env.notify();
+        let ours =
+            self.state.lock().consent.as_ref().is_some_and(|request| {
+                request.name == name && request.owner == ConsentOwner::Settings
+            });
+        if ours {
+            self.close_install_consent(name, Err(FetchCode::Cancelled.reason().to_owned()));
         }
     }
 
@@ -450,98 +375,31 @@ impl PluginService {
         state.update_retries.promote.remove(name);
     }
 
-    pub(super) fn close_install_consent_for(
-        &self,
-        name: &str,
-        id: Option<u64>,
-        hash: Option<&str>,
-        result: Result<(), String>,
-    ) {
-        let (cleared_consent, settled_run) = {
+    pub(super) fn close_install_consent(&self, name: &str, result: Result<(), String>) {
+        {
             let mut state = self.state.lock();
-            let consent_matches = state
-                .consent
-                .as_ref()
-                .is_some_and(|c| c.name == name && id.is_none_or(|want| c.id == want));
-            let install_matches = state.installs.get(name).is_some_and(|run| {
-                run.asking && id.is_none_or(|want| run.consent_id == Some(want))
-            });
-            if id.is_some() && !consent_matches && !install_matches {
+            if state.consent.as_ref().is_some_and(|c| c.name == name) {
+                state.consent = None;
+                drop(state);
+                self.retry_later(std::time::Duration::ZERO);
+                state = self.state.lock();
+            }
+            state.candidates.remove(name);
+            if !state.installs.get(name).is_some_and(|run| run.asking) {
                 return;
             }
-            if consent_matches {
-                state.consent = None;
-            }
-            let remove_candidate = match hash {
-                Some(want) => state
-                    .candidates
-                    .get(name)
-                    .is_some_and(|c| c.hash.as_deref() == Some(want)),
-                None => true,
-            };
-            if remove_candidate {
-                state.candidates.remove(name);
-            }
-            let settled_run = if install_matches {
-                state.installs.remove(name)
-            } else {
-                None
-            };
-            (consent_matches, settled_run)
-        };
-        if cleared_consent {
-            self.retry_later(std::time::Duration::ZERO);
         }
-        if let Some(run) = settled_run {
-            for waiter in run.waiters {
-                let _ = waiter.send(result.clone());
-            }
-            self.env.notify();
-        }
+        self.settle_install(name, result);
     }
 
-    fn settle_install_attempt(&self, name: &str, attempt: u64, result: Result<(), String>) {
-        let run = {
-            let mut state = self.state.lock();
-            if state
-                .installs
-                .get(name)
-                .is_some_and(|run| run.attempt == attempt)
-            {
-                state.installs.remove(name)
-            } else {
-                None
-            }
-        };
+    fn settle_install(&self, name: &str, result: Result<(), String>) {
+        let run = self.state.lock().installs.remove(name);
         if let Some(run) = run {
             for waiter in run.waiters {
                 let _ = waiter.send(result.clone());
             }
-            self.env.notify();
         }
-    }
-    #[cfg(test)]
-    pub(super) fn seed_asking_install_for_test(
-        &self,
-        name: &str,
-        attempt: u64,
-        consent_id: u64,
-        candidate_hash: String,
-    ) -> InstallReply {
-        let (answer, reply) = oneshot::channel();
-        self.state.lock().installs.insert(
-            name.to_owned(),
-            OfficialInstall {
-                attempt,
-                cancel: Arc::new(AtomicBool::new(false)),
-                waiters: vec![answer],
-                asking: true,
-                consent_id: Some(consent_id),
-                candidate_hash: Some(candidate_hash),
-                phase: OfficialInstallPhase::Asking,
-            },
-        );
-        reply
+        self.env.notify();
     }
 }
 

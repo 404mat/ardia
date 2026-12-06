@@ -726,10 +726,42 @@ impl SessionFiles {
         }
     }
 
+    fn write_recovery_backup(&self, at: Millis, session: &str) -> Result<String, PersistError> {
+        let body = format!("{{\"backupAt\":{at},\"session\":{session}}}");
+        let seq = self.next_seq(DAILY_BACKUP, &HashSet::new());
+        let name = format!("{DAILY_BACKUP}{seq}.json");
+        self.dir.write_atomic(&name, body.as_bytes())?;
+        Ok(name)
+    }
+
     pub fn write_session(&mut self, json: &str, now: Millis) -> Result<(), PersistError> {
+        self.write_session_with(json, now, |dir, target, at| dir.keep_aside(target, at))
+    }
+
+    fn write_session_with<F>(
+        &mut self,
+        json: &str,
+        now: Millis,
+        keep_aside: F,
+    ) -> Result<(), PersistError>
+    where
+        F: FnOnce(&DataDir, &str, Millis) -> Result<Option<String>, PersistError>,
+    {
         if self.keep_aside {
-            self.dir.keep_aside(&self.target, now)?;
-            self.keep_aside = false;
+            match keep_aside(&self.dir, &self.target, now) {
+                Ok(_) => self.keep_aside = false,
+                Err(PersistError::Io(ref e))
+                    if matches!(
+                        e.kind(),
+                        std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
+                    ) =>
+                {
+                    let backup = self.write_recovery_backup(now, json)?;
+                    self.prune(DAILY_BACKUP, DAILY_BACKUPS_KEPT, &backup, now);
+                    return Ok(());
+                }
+                Err(e) => return Err(e),
+            }
         }
         if let Some(original) = &self.premigration {
             let name = self.create_backup(MIGRATION_BACKUP, now, original)?;
@@ -1492,6 +1524,44 @@ mod tests {
             data_dir.list(DAILY_BACKUP).len(),
             DAILY_BACKUPS_KEPT,
             "subsequent day resumes normal pruning"
+        );
+    }
+
+    #[test]
+    fn recovery_saves_to_backup_without_clobbering_unreadable_session_when_keep_aside_unsupported()
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = DataDir::new(dir.path());
+        data_dir
+            .write_atomic(SESSION, b"{corrupt original payload")
+            .unwrap();
+        let (_, _, mut files) = load_plain(&data_dir);
+        assert!(files.keep_aside);
+
+        let updated = whole(&["https://recovered.test"]).to_string();
+        files
+            .write_session_with(&updated, NOW, |_, _, _| {
+                Err(PersistError::Io(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "atomic publish unsupported",
+                )))
+            })
+            .unwrap();
+        assert_eq!(
+            data_dir.read(SESSION, 64).unwrap().unwrap(),
+            b"{corrupt original payload",
+            "original unreadable session stays intact on disk"
+        );
+        assert!(files.keep_aside);
+
+        let (reloaded, report, _) = load_plain(&data_dir);
+        assert!(
+            matches!(report.source, SessionSource::Backup { .. }),
+            "unexpected report: {report:?}"
+        );
+        assert!(
+            format!("{reloaded:?}").contains("https://recovered.test"),
+            "next launch recovers the saved session from backup: {reloaded:?}"
         );
     }
 }

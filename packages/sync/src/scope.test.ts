@@ -1074,7 +1074,7 @@ test("compact preserves a record updated concurrently while snapshot write is in
     ...base,
     write: async (scope: string, payload: string) => {
       assert.equal(a.state.records["x:1"]?.v, null);
-      a.state.records["x:1"] = { h: `${folder.now + 5}:0:a`, v: "recreated" };
+      a.state.records["x:1"] = { h: `${folder.now + 5}:0:a`, v: "recreated", o: ["a", 3] };
       return base.write(scope, payload);
     },
   };

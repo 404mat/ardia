@@ -480,6 +480,7 @@ dependencies = [
  "parking_lot",
  "percent-encoding",
  "proptest",
+ "rustix",
  "serde",
  "serde_json",
  "sha2",

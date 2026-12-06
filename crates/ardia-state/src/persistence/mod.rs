@@ -221,6 +221,26 @@ fn keep_aside_link(from: &Path, to: &Path) -> io::Result<()> {
     fs::hard_link(from, to)
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn rename_no_replace(from: &Path, to: &Path) -> io::Result<()> {
+    rustix::fs::renameat_with(
+        rustix::fs::CWD,
+        from,
+        rustix::fs::CWD,
+        to,
+        rustix::fs::RenameFlags::NOREPLACE,
+    )
+    .map_err(io::Error::from)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "linux")))]
+fn rename_no_replace(_from: &Path, _to: &Path) -> io::Result<()> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "atomic no-replace rename unsupported on this platform",
+    ))
+}
+
 impl DataDir {
     pub fn new(root: impl Into<PathBuf>) -> Self {
         DataDir {
@@ -312,43 +332,82 @@ impl DataDir {
         written
     }
 
-    #[cfg_attr(debug_assertions, track_caller)]
-    pub fn create_new(&self, name: &str, bytes: &[u8]) -> Result<bool, PersistError> {
-        ardia_profile::strict::blocking(ardia_profile::strict::Blocking::File);
-        let target = self.path(name)?;
-        create_private_root(&self.root)?;
-        self.fence
-            .commit(|| match private_new_file().open(&target) {
-                Ok(mut file) => {
-                    let result = file
-                        .write_all(bytes)
-                        .and_then(|()| file.sync_all())
-                        .and_then(|()| sync_dir(&self.root));
-                    if let Err(e) = result {
-                        let _ = fs::remove_file(&target);
+    fn publish_staged_new_with<L, R>(
+        &self,
+        temp: &Path,
+        target: &Path,
+        link: &L,
+        rename_excl: &R,
+    ) -> Result<bool, PersistError>
+    where
+        L: Fn(&Path, &Path) -> io::Result<()>,
+        R: Fn(&Path, &Path) -> io::Result<()>,
+    {
+        self.fence.commit(|| match link(temp, target) {
+            Ok(()) => {
+                if let Err(e) = sync_dir(&self.root) {
+                    let _ = fs::remove_file(target);
+                    return Err(e);
+                }
+                Ok(true)
+            }
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            Err(_) => match rename_excl(temp, target) {
+                Ok(()) => {
+                    if let Err(e) = sync_dir(&self.root) {
+                        let _ = fs::remove_file(target);
                         return Err(e);
                     }
                     Ok(true)
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
                 Err(e) => Err(e),
-            })
+            },
+        })
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    pub fn create_new(&self, name: &str, bytes: &[u8]) -> Result<bool, PersistError> {
+        ardia_profile::strict::blocking(ardia_profile::strict::Blocking::File);
+        let target = self.path(name)?;
+        create_private_root(&self.root)?;
+        let temp = self.root.join(format!(
+            ".{name}.new.{}.{}.tmp",
+            std::process::id(),
+            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        let staged = (|| {
+            let mut file = private_new_file().open(&temp)?;
+            file.write_all(bytes)?;
+            file.sync_all()
+        })()
+        .map_err(PersistError::from);
+        if let Err(e) = staged {
+            let _ = fs::remove_file(&temp);
+            return Err(e);
+        }
+        let created =
+            self.publish_staged_new_with(&temp, &target, &keep_aside_link, &rename_no_replace);
+        let _ = fs::remove_file(&temp);
+        created
     }
 
     #[cfg_attr(debug_assertions, track_caller)]
     pub fn keep_aside(&self, name: &str, now: i64) -> Result<Option<String>, PersistError> {
-        self.keep_aside_with(name, now, keep_aside_link)
+        self.keep_aside_with(name, now, keep_aside_link, rename_no_replace)
     }
 
     #[cfg_attr(debug_assertions, track_caller)]
-    fn keep_aside_with<L>(
+    fn keep_aside_with<L, R>(
         &self,
         name: &str,
         now: i64,
         link: L,
+        rename_excl: R,
     ) -> Result<Option<String>, PersistError>
     where
         L: Fn(&Path, &Path) -> io::Result<()>,
+        R: Fn(&Path, &Path) -> io::Result<()>,
     {
         ardia_profile::strict::blocking(ardia_profile::strict::Blocking::File);
         let Some(mut source) = open_regular(&self.path(name)?)? else {
@@ -374,18 +433,7 @@ impl DataDir {
                 let aside =
                     aside_name(name, now, ASIDE_COUNTER.fetch_add(1, Ordering::Relaxed) + 1);
                 let target = self.path(&aside)?;
-                let created = self.fence.commit(|| match link(&temp, &target) {
-                    Ok(()) => {
-                        if let Err(e) = sync_dir(&self.root) {
-                            let _ = fs::remove_file(&target);
-                            return Err(e);
-                        }
-                        Ok(true)
-                    }
-                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-                    Err(e) => Err(e),
-                })?;
-                if created {
+                if self.publish_staged_new_with(&temp, &target, &link, &rename_excl)? {
                     return Ok(Some(aside));
                 }
             }
@@ -604,8 +652,21 @@ mod tests {
         let data = DataDir::new(dir.path());
         data.write_atomic("session.json", b"original-payload")
             .unwrap();
+        assert!(data.create_new("backup.json", b"first-backup").unwrap());
+        assert!(!data.create_new("backup.json", b"second-backup").unwrap());
+        assert_eq!(
+            data.read("backup.json", 64).unwrap().unwrap(),
+            b"first-backup"
+        );
+
+        let unsupported = |_: &Path, _: &Path| {
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "hard links unsupported",
+            ))
+        };
         let aside = data
-            .keep_aside_with("session.json", 42, keep_aside_link)
+            .keep_aside_with("session.json", 42, unsupported, rename_no_replace)
             .unwrap()
             .unwrap();
         assert_eq!(data.read(&aside, 64).unwrap().unwrap(), b"original-payload");
@@ -623,10 +684,10 @@ mod tests {
                 fs::write(dst, b"other-writer-copy")?;
                 *collided.lock().unwrap() = Some(dst.to_path_buf());
             }
-            keep_aside_link(src, dst)
+            rename_no_replace(src, dst)
         };
         let second_aside = data
-            .keep_aside_with("session.json", 42, collide_first)
+            .keep_aside_with("session.json", 42, unsupported, collide_first)
             .unwrap()
             .unwrap();
         assert_eq!(
@@ -637,16 +698,10 @@ mod tests {
         assert_eq!(
             fs::read(&collided_path).unwrap(),
             b"other-writer-copy",
-            "atomic link publication must never overwrite an existing destination"
+            "atomic no-replace rename must never overwrite an existing destination"
         );
 
-        let unsupported = |_: &Path, _: &Path| {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "hard links unsupported",
-            ))
-        };
-        let err = data.keep_aside_with("session.json", 42, unsupported);
+        let err = data.keep_aside_with("session.json", 42, unsupported, unsupported);
         assert!(err.is_err());
         let entries: Vec<String> = fs::read_dir(dir.path())
             .unwrap()
@@ -655,8 +710,8 @@ mod tests {
             .collect();
         assert_eq!(
             entries.len(),
-            4,
-            "failed link leaves no partial aside or temp files: {entries:?}"
+            5,
+            "failed publication leaves no partial aside or temp files: {entries:?}"
         );
     }
 

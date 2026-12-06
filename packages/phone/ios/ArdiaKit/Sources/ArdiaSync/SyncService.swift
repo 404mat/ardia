@@ -692,9 +692,10 @@ public final class SyncService {
   }
 
   public func appBecameActive() {
-    guard !isDemo, !stopping else { return }
+    guard !isDemo else { return }
     foreground = true
     backgrounded = false
+    guard !stopping else { return }
     if meta.retiringDeviceId != nil, retiring == nil { queueRetirement() }
     if phase == .locked || (meta.enabled && !meta.outOfSync && engine == nil && phase != .needsFolderAccess) { start() }
     guard isEnabled, engine != nil else { return }
