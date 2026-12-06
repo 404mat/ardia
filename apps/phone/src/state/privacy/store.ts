@@ -1,4 +1,5 @@
 import { Platform } from "react-native";
+import { labTrace } from "../../platform/lab";
 import { pages } from "../../platform/pages";
 import { showStartAfterClearing } from "../browse/store";
 import { history } from "../history/store";
@@ -35,6 +36,7 @@ const clearer = exitClear({
   enabled: () => currentPreferences().clearsDataOnExit,
   sessionMarked,
   markSession,
+  markFailed: (error) => labTrace(`PAGELAB clear data on exit mark not saved: ${error instanceof Error ? error.message : String(error)}`),
   mustWait: () => awayForPage() || pictureInPictureOpen(),
   clearTabsAndHistory: () => {
     const tabsForgotten = forgetEveryTab();
@@ -43,8 +45,9 @@ const clearer = exitClear({
     showStartAfterClearing();
     return tabsForgotten;
   },
-  clearWebsiteData: async () => {
+  clearWebsiteData: async (stillCurrent) => {
     await pages.forgetNightShadeVerdicts(null);
+    if (!stillCurrent()) return false;
     await pages.clearWebsiteData(["cache", "cookiesAndSiteData"], null);
     return pages.confirmsWebsiteDataDeletion();
   },

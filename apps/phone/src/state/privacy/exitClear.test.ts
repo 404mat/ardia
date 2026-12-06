@@ -532,3 +532,67 @@ test("a paused Picture in Picture video beside a playing frame of the same page 
   assert.equal(await pictureInPictureHoldsClear(shelfShowsThePlayingFrame, false, nativeSays(false), neverEnds), false);
   assert.equal(await pictureInPictureHoldsClear(shelfShowsThePlayingFrame, false, reportsAreNative, neverEnds), false);
 });
+
+test("a marker write that throws never stops startup, leaves the marker unset and is reported", () => {
+  const failures: unknown[] = [];
+  const state = { marked: false };
+  const failing = exitClear({
+    enabled: () => true,
+    sessionMarked: () => state.marked,
+    markSession: () => {
+      throw new Error("database is locked");
+    },
+    markFailed: (error) => void failures.push(error),
+    mustWait: () => false,
+    clearTabsAndHistory: () => true,
+    clearWebsiteData: async () => true,
+    cleared: () => undefined,
+  });
+  assert.doesNotThrow(() => failing.launched());
+  assert.equal(failing.launched(), null);
+  assert.doesNotThrow(() => failing.becameActive());
+  assert.doesNotThrow(() => failing.turnedOn());
+  assert.equal(state.marked, false);
+  assert.equal(failures.length, 4);
+  assert.ok(failures.every((error) => error instanceof Error && error.message === "database is locked"));
+});
+
+test("a launch clear that timed out before website data deletion starts never deletes it", async () => {
+  let verdictsForgotten: () => void = () => undefined;
+  const deleted: string[] = [];
+  const state = { marked: true };
+  const slow = exitClear({
+    enabled: () => true,
+    sessionMarked: () => state.marked,
+    markSession: (marked) => void (state.marked = marked),
+    mustWait: () => false,
+    clearTabsAndHistory: () => true,
+    clearWebsiteData: async (stillCurrent) => {
+      await new Promise<void>((resolve) => (verdictsForgotten = resolve));
+      if (!stillCurrent()) return false;
+      deleted.push("website data");
+      return true;
+    },
+    cleared: () => undefined,
+  });
+  const hung = slow.launched()!;
+  slow.launchTimedOut();
+  verdictsForgotten();
+  await hung;
+  assert.equal(deleted.length, 0);
+  assert.equal(state.marked, true);
+  const current = exitClear({
+    enabled: () => true,
+    sessionMarked: () => true,
+    markSession: () => undefined,
+    mustWait: () => false,
+    clearTabsAndHistory: () => true,
+    clearWebsiteData: async (stillCurrent) => {
+      if (stillCurrent()) deleted.push("website data");
+      return true;
+    },
+    cleared: () => undefined,
+  });
+  assert.equal(await current.launched(), "cleared");
+  assert.deepEqual(deleted, ["website data"]);
+});

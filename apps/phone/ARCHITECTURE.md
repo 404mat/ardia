@@ -75,9 +75,10 @@ See [the first two designs](https://github.com/ardia-browser/ardia/issues/5711#i
 
 **Clear Browsing Data.** History follows the chosen time range on both phones. Android clears cookies and cache
 for all time. `DevelopmentWebViewEngine.clearWebsiteData` uses `CookieManager.removeAllCookies`,
-`SiteStorage.deleteAll` and `WebView.clearCache(true)`. `SiteStorage.deleteAll` waits for
-`WebStorageCompat.deleteBrowsingData` where WebView offers `DELETE_BROWSING_DATA`, which also removes service workers and
-Cache Storage and says when it is done; older WebViews fall back to `WebStorage.deleteAllData`, which has no completion. `CookieManager` can clear all cookies or session cookies,
+`SiteStorage.delete` and `WebView.clearCache(true)`. When Cache is chosen too, `SiteStorage.delete` waits for
+`WebStorageCompat.deleteBrowsingData` where WebView offers `DELETE_BROWSING_DATA`, which also removes service workers,
+Cache Storage and the network cache and says when it is done. Cookies and site data without Cache, and older WebViews,
+use `WebStorage.deleteAllData`, which has no completion. `CookieManager` can clear all cookies or session cookies,
 and `WebStorage` clears all storage or one origin. `clearCache` takes only a flag to include files on disk.
 AndroidX WebKit's `Profile` gives each profile its own `CookieManager` and `WebStorage`. `WebStorageCompat` can
 clear browsing data for a profile or a site. None of these APIs accepts a time range.
@@ -115,13 +116,16 @@ The code is shared in `src/state/privacy`.
   that never answers can't keep Ardia from opening. A launch clear that didn't finish keeps the mark and says what
   is left: "Website Data Not Cleared" when site data failed or the 15 s ran out, "Tabs Not Cleared" when only the tab
   write failed. Leaving while the launch clear runs starts no second clear; once the 15 s run out, leaving clears
-  again, and the hung clear, if it ever ends, neither counts nor touches the mark.
+  again, and the hung clear, if it ever ends, neither counts nor touches the mark, and if it times out before website
+  data deletion starts it never starts it (`clearWebsiteData` checks `stillCurrent` after forgetting Night Shade
+  verdicts). A mark that can't be saved (`markFailed`, logged in lab builds) never stops startup; it stays unset and
+  is tried again on the next return or launch.
 - **What holds it off.** Leaving does not clear while a page's picker, camera, recorder or permission request is out
   (from the answer until the native call settles), or while Picture in Picture is on screen: a window already open,
   playing or paused, or, with automatic Picture in Picture on, a playing video in the page's native full screen that
   will float. Android's `inPictureInPicture` is native (`PictureInPicture.marked`). iPhone's comes from the page script,
   so a page could claim it: leaving with any page media asks `WebMedia.pictureInPictureShown`, which checks every frame
-  that claims it, not only the frame the page's media shelf shows, in WebKit's `defaultClient` content world. There it
+  that reports page media, not only the frame the page's media shelf shows or the element a frame reports, in WebKit's `defaultClient` content world. There it
   calls the `Document.prototype` `pictureInPictureElement` and `HTMLVideoElement.prototype` `webkitPresentationMode`
   getters and `Document.prototype.querySelectorAll` directly, so neither a page's scripts nor a named element such as
   `<img name="pictureInPictureElement">` can answer for them. No answer within 1 s

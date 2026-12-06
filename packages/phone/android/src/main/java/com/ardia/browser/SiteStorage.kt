@@ -12,9 +12,9 @@ internal object SiteStorage {
         get() = WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)
 
     @SuppressLint("RequiresFeature")
-    suspend fun deleteAll() {
+    suspend fun delete(withCache: Boolean) {
         val storage = WebStorage.getInstance()
-        if (!confirmsDeletion) {
+        if (!withCache || !confirmsDeletion) {
             storage.deleteAllData()
             return
         }

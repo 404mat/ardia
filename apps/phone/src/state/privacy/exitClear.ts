@@ -11,9 +11,10 @@ export type ExitClearSteps = {
   enabled: () => boolean;
   sessionMarked: () => boolean;
   markSession: (marked: boolean) => void;
+  markFailed?: (error: unknown) => void;
   mustWait: () => boolean | Promise<boolean>;
   clearTabsAndHistory: () => boolean;
-  clearWebsiteData: () => Promise<boolean>;
+  clearWebsiteData: (stillCurrent: () => boolean) => Promise<boolean>;
   cleared: (moment: ExitClearMoment) => void;
 };
 
@@ -48,7 +49,7 @@ export function exitClear(steps: ExitClearSteps): ExitClear {
     const tabsGone = forgetTabsAndHistory();
     let confirmed: boolean;
     try {
-      confirmed = await steps.clearWebsiteData();
+      confirmed = await steps.clearWebsiteData(() => attempt === attempts);
     } catch {
       return "websiteDataKept";
     }
@@ -56,7 +57,7 @@ export function exitClear(steps: ExitClearSteps): ExitClear {
     if (attempt !== attempts) return confirmed ? "cleared" : "unconfirmed";
     steps.cleared(moment);
     if (!confirmed) return "unconfirmed";
-    if (moment === "leaving" && session === sessions) steps.markSession(false);
+    if (moment === "leaving" && session === sessions) mark(false);
     return "cleared";
   }
 
@@ -67,15 +68,23 @@ export function exitClear(steps: ExitClearSteps): ExitClear {
     return (await clear("leaving")) === "cleared";
   }
 
+  function mark(marked: boolean) {
+    try {
+      steps.markSession(marked);
+    } catch (error) {
+      steps.markFailed?.(error);
+    }
+  }
+
   const markIfUnmarked = () => {
-    if (!steps.sessionMarked()) steps.markSession(true);
+    if (!steps.sessionMarked()) mark(true);
   };
 
   return {
     launched() {
       if (!steps.enabled()) return null;
       if (!steps.sessionMarked()) {
-        steps.markSession(true);
+        mark(true);
         return null;
       }
       const clearing = clear("launch").finally(() => {
@@ -105,7 +114,7 @@ export function exitClear(steps: ExitClearSteps): ExitClear {
     turnedOn: markIfUnmarked,
     turnedOff() {
       sessions += 1;
-      if (steps.sessionMarked()) steps.markSession(false);
+      if (steps.sessionMarked()) mark(false);
     },
   };
 }

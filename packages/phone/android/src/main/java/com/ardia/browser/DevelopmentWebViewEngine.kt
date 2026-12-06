@@ -415,7 +415,7 @@ class DevelopmentWebViewEngine(
                 CookieManager.getInstance().removeAllCookies { continuation.resume(Unit) }
             }
             CookieManager.getInstance().flush()
-            SiteStorage.deleteAll()
+            SiteStorage.delete(withCache = WebsiteDataKind.Cache in kinds)
             GeolocationPermissions.getInstance().clearAll()
             @Suppress("DEPRECATION")
             WebViewDatabase.getInstance(appContext).clearHttpAuthUsernamePassword()

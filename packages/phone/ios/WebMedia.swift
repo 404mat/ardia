@@ -314,8 +314,8 @@ final class WebMedia {
     """
 
   func pictureInPictureShown() async -> Bool {
-    let claimed = frames.flatMap { pageID, pageFrames in pageFrames.values.filter(\.report.inPictureInPicture).map { (pageID, $0.frame) } }
-    for (pageID, frame) in claimed {
+    let reporting = frames.flatMap { pageID, pageFrames in pageFrames.values.map { (pageID, $0.frame) } }
+    for (pageID, frame) in reporting {
       guard let webView = host.webView(pageID) else { continue }
       if (try? await webView.evaluateJavaScript(Self.pictureInPictureQuery, in: frame, contentWorld: .defaultClient)) as? Bool == true { return true }
     }
