@@ -158,6 +158,7 @@ pub enum ShellEffect {
     InstallMenu,
     Copy(String),
     Quit,
+    WindowsRanOut,
     SyntheticInput {
         window: WindowId,
         steps: Vec<crate::synthetic_input::Step>,
@@ -183,6 +184,8 @@ pub enum ShellEffect {
     Confirm(crate::webkit::tabs::ConfirmRequest),
     SystemContrast(bool),
     SystemReduceMotion(bool),
+    #[cfg(not(target_os = "macos"))]
+    ApplyAppIcon,
     ScreenLocked,
     ToggleKeepOnTop {
         window: WindowId,
@@ -263,6 +266,7 @@ pub struct Bridge {
     pub(crate) app_link_tabs: crate::app_link_tabs::AppLinkTabs,
     pub(crate) link_clicks: HashMap<EngineTabId, bool>,
     pub(crate) link_waits: HashSet<EngineTabId>,
+    pub(crate) adopting_offers: HashSet<EngineTabId>,
     pub(crate) link_peeks: HashMap<TabId, std::time::Instant>,
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) page_notes: crate::page_notifications::Book,
@@ -350,6 +354,7 @@ pub struct Bridge {
     pub share: crate::screen_share::ShareState,
     pub unlocked: crate::import_run::UnlockedKeys,
     pub scrolled_down: HashSet<TabId>,
+    pub page_scroll_direction: Option<bool>,
     pub back_to_new_tab: HashSet<TabId>,
     pub new_tab_shown: HashMap<TabId, (String, String, Option<String>)>,
     pub engine_new_tabs: HashSet<TabId>,
@@ -1301,6 +1306,8 @@ impl AppCoordinator {
         if update.changes.topics.intersects(Topics::SETTINGS) {
             self.post(|coordinator| coordinator.sync_control_server());
             self.post(|coordinator| coordinator.note_lifecycle_settings());
+            let hides = update.state.settings.hide_toolbar_while_scrolling;
+            self.post(move |coordinator| coordinator.sync_page_scroll_direction(hides));
         }
         if update
             .changes
@@ -1363,6 +1370,18 @@ impl AppCoordinator {
         self.recover_download_moves_at_launch();
         self.reclaim_dropped_crx_at_launch();
         crate::app_icon_choice::note_instance(self.config.scratch);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let me = self.weak();
+            crate::app_icon_choice::load(self.config.data_dir.clone(), move || {
+                if let Some(coordinator) = me.upgrade() {
+                    coordinator.effect(ShellEffect::ApplyAppIcon);
+                    coordinator
+                        .signal
+                        .emit(ardia_ui::host_data::HostTopics::SYNC);
+                }
+            });
+        }
         self.after_first_windows(|_| crate::app_icon_choice::restore());
         crate::system_probe::prewarm_login_item();
         let launch_consent = crate::counted::token();
@@ -1560,6 +1579,7 @@ impl AppCoordinator {
         {
             return Ok(Outcome::default());
         }
+        let navigated_directly = matches!(action, Action::Navigate { .. });
         let action = match action {
             Action::ReturnToPinnedUrl { tab } => self.return_to_pinned(tab)?,
             other => other,
@@ -1575,8 +1595,11 @@ impl AppCoordinator {
         if self.side.is_owner() && self.warn_before(&action) {
             return Ok(Outcome::default());
         }
-        if let Action::Navigate { tab, .. } = &action {
+        if let Action::Navigate { tab, input } = &action {
             self.note_leaving_new_tab(tab);
+            if navigated_directly {
+                self.note_typed_new_tab_page(tab, input);
+            }
         }
         match &action {
             Action::RemoveHistory { profile, url } => {
@@ -4978,7 +5001,13 @@ impl UiHost for AppCoordinator {
 
     fn set_app_icon(&self, id: String) {
         crate::app_icon_choice::set(&id, true);
+        #[cfg(not(target_os = "macos"))]
+        self.effect(ShellEffect::ApplyAppIcon);
         self.signal.emit(ardia_ui::host_data::HostTopics::SYNC);
+    }
+
+    fn app_icon_note(&self) -> Option<&'static str> {
+        crate::app_icon_choice::note()
     }
 
     fn about(&self) -> Option<ardia_ui::AboutInfo> {
@@ -5177,7 +5206,7 @@ impl UiHost for AppCoordinator {
 
     fn arc_themes(&self) -> futures::channel::oneshot::Receiver<Vec<ardia_ui::ArcThemeChoice>> {
         let (answer, reply) = futures::channel::oneshot::channel();
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let home = crate::import::user_home();
         let spawned = std::thread::Builder::new()
             .name("arc-themes".into())
             .spawn(move || {
@@ -5900,6 +5929,18 @@ impl UiHost for AppCoordinator {
 
     fn new_tab_home(&self, window_id: &WindowId) -> ardia_state::new_tab_extensions::NewTabChoice {
         self.new_tab_page_choice(window_id)
+    }
+
+    fn extension_new_tab_page(&self, window_id: &WindowId, tab_id: &TabId) -> Option<String> {
+        self.extension_new_tab_page_in(window_id, tab_id)
+    }
+
+    fn opened_new_tab_home(
+        &self,
+        tab_id: &TabId,
+        home: &ardia_state::new_tab_extensions::NewTabChoice,
+    ) {
+        self.note_new_tab_page_opened(tab_id, home);
     }
 
     fn settle_new_tab_home(&self, window_id: &WindowId, tab_id: &TabId) {

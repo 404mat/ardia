@@ -41,7 +41,7 @@ anyhow = "1.0.86"
 gpui = { path = "../gpui", default-features = false }
 
 [dev-dependencies]
-bench_metrics = { git = "https://github.com/zed-industries/zed", rev = "a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281" }
+bench_metrics = { git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba" }
 criterion = { version = "0.8.2", features = ["html_reports"] }
 gpui = { path = "../gpui", default-features = false, features = ["test-support"] }
 
@@ -68,7 +68,7 @@ x11rb = { version = "0.13.1", features = ["allow-unsafe-code", "xtest", "shape"]
 gpui_macos = { path = "../gpui_macos", default-features = false }
 
 [target.'cfg(target_os = "ios")'.dependencies]
-gpui_ios = { git = "https://github.com/zed-industries/zed", rev = "a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281" }
+gpui_ios = { git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba" }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 gpui_windows = { path = "../gpui_windows", default-features = false }
@@ -78,10 +78,10 @@ gpui = { path = "../gpui", default-features = false, features = ["windows-manife
 gpui_linux = { path = "../gpui_linux", default-features = false }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281", optional = true }
+gpui_wgpu = { git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba", optional = true }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
-gpui_web = { git = "https://github.com/zed-industries/zed", rev = "a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281", default-features = false }
+gpui_web = { git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba", default-features = false }
 console_error_panic_hook = "0.1.7"
 
 [lints.cargo]

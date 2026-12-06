@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
+import contextlib
 import datetime
 import importlib.util
+import io
 import json
+import os
 import pathlib
 import re
 import shutil
@@ -9,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ElementTree
 
 REPO = pathlib.Path(__file__).resolve().parents[4]
@@ -179,6 +183,9 @@ class RpmTests(unittest.TestCase):
                       '/usr/share/applications/ardia-settings.desktop\n', '/usr/share/applications/ardia-import.desktop\n'):
             self.assertIn(owned, files)
         self.assertIn('%defattr(-,root,root,-)', files)
+        for owned in ('%config(noreplace) /etc/yum.repos.d/ardia.repo\n', '%config(noreplace) /etc/zypp/repos.d/ardia.repo\n',
+                      '%dir /etc/yum.repos.d\n', '%dir /etc/zypp\n', '%dir /etc/zypp/repos.d\n'):
+            self.assertIn(owned, files)
         self.assertIn('* Mon Nov 23 2026 Ardia <hello@ardia.dev> - 0.2.47~nightly.3-1', spec)
 
     def test_the_scriptlets_set_up_apparmor_and_take_it_away_only_on_removal(self):
@@ -222,6 +229,7 @@ class RpmTests(unittest.TestCase):
             built = formats.build_rpm(root, pathlib.Path(scratch) / 'ardia.rpm', '0.2.48-nightly.1', 'w1.gzdio')
             requires = run('rpm', '-qpR', built).stdout
             listing = run('rpm', '-qplv', built).stdout
+            configs = run('rpm', '-qpc', built).stdout
             version = run('rpm', '-qp', '--qf', '%{VERSION}', built).stdout
         self.assertEqual(version, '0.2.48~nightly.1')
         self.assertIn('libsecret-1.so.0()(64bit)', requires)
@@ -230,6 +238,148 @@ class RpmTests(unittest.TestCase):
         self.assertNotRegex(listing, r'(?m)^\S+\s+\d+ (?!root\s+root)')
         for name in formats.desktop_entries():
             self.assertRegex(listing, rf'-rw-r--r--\s+1 root\s+root .* /usr/share/applications/{re.escape(name)}\n')
+        for path in formats.RPM_REPO_FILES:
+            self.assertRegex(listing, rf'-rw-r--r--\s+1 root\s+root .* {re.escape(path)}\n')
+        self.assertEqual(sorted(configs.split()), sorted(formats.RPM_REPO_FILES))
+
+
+def packaging_version_pattern():
+    match = re.search(r"^VERSION_PATTERN = re\.compile\(r'(.+)'\)$", (LINUX / 'package.py').read_text(), re.M)
+    return re.compile(match[1])
+
+
+class RpmRepositoryTests(unittest.TestCase):
+    SITE = REPO / 'apps/site/public/rpm'
+    NGINX = (REPO / 'infra/site/nginx.conf').read_text()
+    RELEASES = 'https://github.com/ardia-browser/ardia/releases'
+
+    def repository(self, name):
+        lines = (LINUX / 'rpm' / name).read_text().splitlines()
+        self.assertEqual(lines[0], '[ardia]')
+        return dict(line.split('=', 1) for line in lines[1:])
+
+    def test_the_repository_files_check_every_signature(self):
+        self.assertEqual(sorted(formats.RPM_REPO_FILES.values()), ['ardia-zypper.repo', 'ardia.repo'])
+        for name in formats.RPM_REPO_FILES.values():
+            repository = self.repository(name)
+            self.assertEqual(repository['baseurl'], 'https://ardia.dev/rpm/stable/', name)
+            self.assertEqual(repository['gpgkey'], 'https://ardia.dev/rpm/ardia.asc', name)
+            for option in ('enabled', 'gpgcheck', 'repo_gpgcheck'):
+                self.assertEqual(repository[option], '1', f'{name} {option}')
+
+    def test_dnf_never_fails_a_system_update_over_ardia_and_dnf5_knows_every_option(self):
+        repository = self.repository('ardia.repo')
+        self.assertEqual(repository['skip_if_unavailable'], '1')
+        self.assertEqual(sorted(repository), ['baseurl', 'enabled', 'gpgcheck', 'gpgkey', 'name', 'repo_gpgcheck', 'skip_if_unavailable'])
+
+    def test_zypper_refreshes_ardia_on_its_own_and_checks_packages(self):
+        repository = self.repository('ardia-zypper.repo')
+        self.assertEqual((repository['autorefresh'], repository['pkg_gpgcheck'], repository['type']), ('1', '1', 'rpm-md'))
+
+    def test_the_site_serves_the_packaged_repository_files_and_the_committed_key(self):
+        for name in ('ardia.repo', 'ardia-zypper.repo', 'ardia.asc'):
+            self.assertEqual((self.SITE / name).read_bytes(), (LINUX / 'rpm' / name).read_bytes(), name)
+
+    @unittest.skipUnless(shutil.which('gpg'), 'gpg')
+    def test_every_committed_key_is_an_rsa_4096_signing_key_that_never_expires(self):
+        with tempfile.TemporaryDirectory() as home:
+            listing = run('gpg', '--homedir', home, '--batch', '--with-colons', '--show-keys', LINUX / 'rpm/ardia.asc').stdout
+        keys = [line.split(':') for line in listing.splitlines() if line.startswith('pub:')]
+        self.assertGreaterEqual(len(keys), 1)
+        for key in keys:
+            self.assertEqual((key[2], key[3]), ('4096', '1'))
+            self.assertIn('s', key[11])
+            self.assertEqual(key[6], '')
+
+    def location(self, pattern):
+        match = re.search(r'location ~ "\^' + re.escape(pattern) + r'(.+?)\$" \{(.*?)\n  \}', self.NGINX, re.S)
+        self.assertIsNotNone(match, pattern)
+        return match[1], match[2]
+
+    def test_nginx_redirects_the_repository_to_the_latest_stable_release(self):
+        names, body = self.location('/rpm/stable/repodata/')
+        names = re.compile(re.fullmatch(r'\(\?<rpm_repodata>(.+)\)', names)[1])
+        for name in ('repomd.xml', 'repomd.xml.asc', f'{DIGEST}-primary.xml.gz', f'{DIGEST}-filelists.xml.gz', f'{DIGEST}-other.xml.gz'):
+            self.assertTrue(names.fullmatch(name), name)
+        for name in ('', '../x', '.hidden', 'a/b', 'a\r\nSet-Cookie: x', 'a' * 129, 'a%2Fb'):
+            self.assertFalse(names.fullmatch(name), name)
+        self.assertIn(f'return 302 {self.RELEASES}/latest/download/ardia-rpm-repodata-$rpm_repodata;', body)
+        self.assertIn('add_header Cache-Control "no-store" always;', body)
+        exact = re.search(r'location = /rpm/stable/repodata/repomd\.xml \{(.*?)\n  \}', self.NGINX, re.S)
+        self.assertIsNotNone(exact)
+        self.assertIn(f'error_page 404 =302 {self.RELEASES}/latest/download/ardia-rpm-repodata-repomd.xml;', exact[1])
+        self.assertIn('mirror /_rpm_repo_check;', exact[1])
+        server = (LINUX / 'rpm/test-repo-server.py').read_text()
+        self.assertIn(f"NAME = re.compile(r'{names.pattern}')", server)
+
+    def test_nginx_sends_zypper_which_ignores_xml_base_to_the_release_of_the_package(self):
+        versions, body = self.location('/rpm/stable/Ardia-')
+        grammar = re.fullmatch(r'\(\?<rpm_version>(.+)\)-linux-x64\\\.rpm', versions)[1]
+        packaged = packaging_version_pattern()
+        self.assertEqual(f'^{grammar}$', packaged.pattern, 'nginx takes the versions package.py builds')
+        versions = re.compile(grammar)
+        for version in ('0.2.50', '0.2.50-nightly.3', '10.20.300-beta.12', '0.2.12345'):
+            self.assertTrue(versions.fullmatch(version), version)
+        for version in ('0.2', '0.2.50-Beta.1', '0.2.50-nightly', '../0.2.50', '0.2.50/x', '0.2.50\r\n'):
+            self.assertFalse(versions.fullmatch(version), version)
+        self.assertIn(f'return 302 {self.RELEASES}/download/v$rpm_version/Ardia-$rpm_version-linux-x64.rpm;', body)
+
+    def test_every_rpm_repository_tool_takes_the_version_grammar_package_py_builds(self):
+        grammar = packaging_version_pattern().pattern.removeprefix('^').removesuffix('$')
+        for script in ('rpm/test-repo-server.py', 'rpm/repodata.py'):
+            self.assertIn(f"VERSION = re.compile(r'{grammar}')", (LINUX / script).read_text(), script)
+        self.assertIn(f'[[ "$version" =~ ^{grammar}$ ]]', (LINUX / 'rpm/sign-release.sh').read_text())
+
+    def test_the_repository_check_counts_only_the_client_kind(self):
+        check = re.search(r'location = /_rpm_repo_check \{(.*?)\n  \}', self.NGINX, re.S)[1]
+        self.assertIn('internal;', check)
+        self.assertIn('proxy_pass_request_headers off;', check)
+        body = json.loads(re.search(r"proxy_set_body '(.*)';", check)[1].replace('${dollar}', '$'))
+        attributes = {item['key']: item['value'] for item in body['resourceLogs'][0]['scopeLogs'][0]['logRecords'][0]['attributes']}
+        self.assertEqual(sorted(attributes), ['$lib', 'client', 'distinct_id', 'event', 'timestamp', 'uuid'])
+        self.assertEqual(attributes['client'], {'stringValue': '$rpm_repo_client'})
+        clients = re.search(r'map \$http_user_agent \$rpm_repo_client \{(.*?)\n\}', self.NGINX, re.S)[1]
+        self.assertEqual(sorted(line.split()[-1].rstrip(';') for line in clients.strip().splitlines()), ['dnf', 'other', 'packagekit', 'zypper'])
+
+    @unittest.skipUnless(shutil.which('gpg'), 'gpg')
+    def test_a_new_key_is_rsa_4096_and_its_private_half_is_private(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = pathlib.Path(scratch)
+            result = run(LINUX / 'rpm/new-signing-key.sh', '--public', folder / 'a.asc', '--public', folder / 'b.asc', '--private', folder / 'key.asc')
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual((folder / 'key.asc').stat().st_mode & 0o777, 0o600)
+            self.assertIn('BEGIN PGP PRIVATE KEY BLOCK', (folder / 'key.asc').read_text())
+            self.assertEqual((folder / 'a.asc').read_bytes(), (folder / 'b.asc').read_bytes())
+            self.assertRegex(result.stdout, r'(?m)^fingerprint [0-9A-F]{40}$')
+            again = run(LINUX / 'rpm/new-signing-key.sh', '--public', folder / 'c.asc', '--private', folder / 'key.asc')
+            self.assertNotEqual(again.returncode, 0)
+            self.assertIn('already exists', again.stderr)
+            self.assertFalse((folder / 'c.asc').exists())
+            same = run(LINUX / 'rpm/new-signing-key.sh', '--public', folder / 'same.asc', '--private', f'{folder}/./same.asc')
+            self.assertNotEqual(same.returncode, 0)
+            self.assertIn('is both the public and the private', same.stderr)
+            self.assertEqual(sorted(path.name for path in folder.iterdir()), ['a.asc', 'b.asc', 'key.asc'])
+
+    @unittest.skipUnless(shutil.which('gpg') and shutil.which('mv'), 'gpg')
+    def test_a_failed_public_key_write_puts_every_public_key_back_and_writes_no_private_key(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            folder = pathlib.Path(scratch)
+            shims = folder / 'shims'
+            shims.mkdir()
+            (shims / 'mv').write_text(f'#!/bin/sh\nn=$(cat "{folder}/count" 2>/dev/null || echo 0)\nn=$((n + 1))\necho "$n" > "{folder}/count"\n'
+                                      f'[ "$n" = 2 ] && exit 1\nexec {shutil.which("mv")} "$@"\n')
+            (shims / 'mv').chmod(0o755)
+            keys = folder / 'keys'
+            keys.mkdir()
+            (keys / 'first.asc').write_text('the committed key\n')
+            result = subprocess.run([str(LINUX / 'rpm/new-signing-key.sh'), '--public', str(keys / 'first.asc'), '--public', str(keys / 'second.asc'),
+                                     '--private', str(keys / 'private.asc')], capture_output=True, text=True, timeout=120,
+                                    env={**os.environ, 'PATH': f'{shims}:{os.environ["PATH"]}'})
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn('every public key file is as it was and no private key was written', result.stderr)
+            self.assertEqual((folder / 'count').read_text().strip(), '3')
+            self.assertEqual((keys / 'first.asc').read_text(), 'the committed key\n')
+            self.assertEqual(sorted(path.name for path in keys.iterdir()), ['first.asc'])
 
 
 class FlatpakTests(unittest.TestCase):
@@ -244,7 +394,8 @@ class FlatpakTests(unittest.TestCase):
         zypak, ardia = manifest['modules']
         self.assertEqual(zypak['name'], 'zypak')
         self.assertRegex(zypak['sources'][0]['commit'], r'^[0-9a-f]{40}$')
-        self.assertEqual(ardia['sources'][0], {'type': 'archive', **self.SOURCE})
+        self.assertEqual(ardia['sources'][0], {'type': 'archive', **self.SOURCE, 'x-checker-data': formats.RELEASE_CHECKER})
+        self.assertEqual(formats.flatpak_manifest({'path': '/x.tar.xz', 'sha256': DIGEST})['modules'][1]['sources'][0], {'type': 'archive', 'path': '/x.tar.xz', 'sha256': DIGEST})
         commands = '\n'.join(ardia['build-commands'])
         self.assertIn('ln -s ../lib/ardia/ardia-launch /app/bin/ardia', commands)
         self.assertIn('install -Dm644 cobalt.ini /app/etc/cobalt.ini', commands)
@@ -305,11 +456,137 @@ class FlatpakTests(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             folder = pathlib.Path(scratch)
             manifest = json.loads((folder / 'dev.ardia.Ardia.json').read_text())
-            self.assertEqual(sorted(path.name for path in folder.iterdir()), ['cobalt.ini', 'dev.ardia.Ardia.json', 'dev.ardia.Ardia.metainfo.xml'])
+            self.assertEqual(sorted(path.name for path in folder.iterdir()), ['cobalt.ini', 'dev.ardia.Ardia.json', 'dev.ardia.Ardia.metainfo.xml', 'flathub.json'])
+            self.assertEqual(json.loads((folder / 'flathub.json').read_text()), {'only-arches': ['x86_64']})
+            images = [image.text for image in ElementTree.parse(folder / 'dev.ardia.Ardia.metainfo.xml').getroot().iter('image')]
         self.assertEqual(manifest['modules'][1]['sources'][0], {
             'type': 'archive', 'sha256': DIGEST,
-            'url': 'https://github.com/ardia-browser/ardia/releases/download/v0.2.48-nightly.1/Ardia-0.2.48-nightly.1-linux-x64.tar.xz'})
+            'url': 'https://github.com/ardia-browser/ardia/releases/download/v0.2.48-nightly.1/Ardia-0.2.48-nightly.1-linux-x64.tar.xz',
+            'x-checker-data': formats.RELEASE_CHECKER})
+        self.assertTrue(images and all(image.startswith('https://raw.githubusercontent.com/ardia-browser/ardia/v0.2.48-nightly.1/') for image in images), images)
         self.assertNotEqual(run(sys.executable, LINUX / 'linux_formats.py', 'flathub', '--version', '0.2', '--sha256', DIGEST, '--out', '/tmp/x').returncode, 0)
+        with tempfile.TemporaryDirectory() as scratch:
+            commit = 'c' * 40
+            result = run(sys.executable, LINUX / 'linux_formats.py', 'flathub', '--version', '0.2.49', '--sha256', DIGEST, '--out', scratch, '--screenshots-ref', commit)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertIn(f'/ardia/{commit}/scripts/linux/flathub/screenshots/', (pathlib.Path(scratch) / 'dev.ardia.Ardia.metainfo.xml').read_text())
+            for branch in ('main', 'c' * 12, 'v0.2'):
+                result = run(sys.executable, LINUX / 'linux_formats.py', 'flathub', '--version', '0.2.49', '--sha256', DIGEST, '--out', scratch, '--screenshots-ref', branch)
+                self.assertNotEqual(result.returncode, 0, branch)
+                self.assertIn('never a branch', result.stderr)
+
+    def test_the_release_checker_finds_the_stable_tarball_in_the_latest_release(self):
+        checker = formats.RELEASE_CHECKER
+        self.assertEqual((checker['type'], checker['url'], checker['is-main-source']), ('json', 'https://api.github.com/repos/ardia-browser/ardia/releases/latest', True))
+        jq = shutil.which('jq')
+        if jq is None:
+            self.skipTest('jq')
+        release = {'tag_name': 'v0.2.50', 'published_at': '2026-12-03T10:00:00Z', 'assets': [
+            {'name': 'Ardia-0.2.50-linux-x64.tar.xz.sha256', 'browser_download_url': 'https://example.invalid/sha'},
+            {'name': 'Ardia-0.2.50-linux-x64.tar.xz', 'browser_download_url': 'https://example.invalid/tarball'},
+            {'name': 'Ardia-0.2.50-linux-x64.flatpak', 'browser_download_url': 'https://example.invalid/flatpak'}]}
+        def query(expression, *extra):
+            result = subprocess.run([jq, '-r', *extra, expression], input=json.dumps(release), capture_output=True, text=True, check=True)
+            return result.stdout.strip()
+        version = query(checker['version-query'])
+        self.assertEqual(version, '0.2.50')
+        self.assertEqual(query(checker['url-query'], '--arg', 'version', version), 'https://example.invalid/tarball')
+        self.assertEqual(query(checker['timestamp-query']), '2026-12-03T10:00:00Z')
+        self.assertEqual(formats.ZYPAK['x-checker-data']['type'], 'git')
+        self.assertRegex(formats.ZYPAK['tag'], formats.ZYPAK['x-checker-data']['tag-pattern'])
+
+    def test_the_metainfo_meets_flathubs_quality_guidelines(self):
+        component = ElementTree.fromstring(formats.flatpak_metainfo('0.2.49', datetime.datetime(2026, 11, 26, tzinfo=datetime.timezone.utc), 'd' * 40))
+        summary = component.findtext('summary')
+        self.assertLessEqual(len(summary), 35)
+        self.assertFalse(summary.endswith('.') or 'Ardia' in summary)
+        self.assertEqual({color.get('scheme_preference'): color.text for color in component.iter('color')}, formats.FLATPAK_BRANDING)
+        self.assertNotEqual(*formats.FLATPAK_BRANDING.values())
+        screenshots = component.findall('screenshots/screenshot')
+        self.assertEqual(screenshots[0].get('type'), 'default')
+        for screenshot in screenshots:
+            caption = screenshot.findtext('caption')
+            self.assertTrue(caption and not caption.endswith('.') and not caption[0].isdigit(), caption)
+            path = REPO / screenshot.findtext('image').split(f'/ardia/{"d" * 40}/', 1)[1]
+            self.assertTrue(path.is_file(), path)
+            with path.open('rb') as handle:
+                header = handle.read(24)
+            self.assertEqual(header[:8], b'\x89PNG\r\n\x1a\n')
+            width, height = int.from_bytes(header[16:20], 'big'), int.from_bytes(header[20:24], 'big')
+            self.assertTrue(width <= 2000 and height <= 1400, (path, width, height))
+        urls = {url.get('type'): url.text for url in component.findall('url')}
+        self.assertTrue({'homepage', 'bugtracker', 'vcs-browser', 'donation'} <= set(urls), urls)
+        self.assertIsNotNone(component.find("content_rating[@type='oars-1.1']"))
+        self.assertEqual(component.find('developer').get('id'), 'dev.ardia')
+        self.assertTrue(component.findall('keywords/keyword'))
+        self.assertEqual(component.find('recommends/display_length').get('compare'), 'ge')
+
+    def test_release_entries_take_their_linux_lines_from_the_release_notes(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            notes = pathlib.Path(scratch)
+            (notes / '0.3.0.md').write_text('---\ndate: 2026-12-02\nheadline: A Mac joke.\n---\n\n## New\n\n- **Split panes.** Two pages. Thanks, [@a](https://x.invalid).\n'
+                                            '- **On Linux, the Flatpak updates**\n  with `flatpak update`. Thanks, [@narasaka](https://x.invalid/1).\n\n## Smaller\n\n'
+                                            '- On Linux, Ctrl+Shift+C copies the [address](https://x.invalid). More words here.\n')
+            (notes / '0.2.9.md').write_text('---\ndate: 2026-11-30\nheadline: Nothing for Linux.\n---\n\n## Fixed\n\n- **Mac only.** Words.\n')
+            (notes / '0.2.10-nightly.1.md').write_text('---\ndate: 2026-12-01\nheadline: A nightly.\n---\n\n- On Linux, a nightly line.\n')
+            (notes / '0.3.1.md').write_text('---\ndate: 2026-12-09\nheadline: Later.\n---\n\n- On Linux, from the future.\n')
+            (notes / '0.1.0.md').write_text('no front matter\n')
+            component = ElementTree.fromstring(formats.flatpak_metainfo('0.3.0', datetime.datetime(2026, 12, 2, tzinfo=datetime.timezone.utc), 'e' * 40, notes))
+        releases = component.findall('releases/release')
+        self.assertEqual([(release.get('version'), release.get('date'), release.get('type')) for release in releases],
+                         [('0.3.0', '2026-12-02', 'stable'), ('0.2.9', '2026-11-30', 'stable')])
+        self.assertEqual([item.text for item in releases[0].findall('description/ul/li')],
+                         ['On Linux, the Flatpak updates with flatpak update.', 'On Linux, Ctrl+Shift+C copies the address.'])
+        self.assertIsNone(releases[1].find('description'))
+        self.assertEqual([release.find("url[@type='details']").text for release in releases],
+                         ['https://ardia.dev/release-notes#0.3.0', 'https://ardia.dev/release-notes#0.2.9'])
+
+    def test_from_tarball_forwards_screenshots_ref_to_flatpak_metainfo(self):
+        commit = 'a' * 40
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            tarball = root / 'Ardia-0.2.49-linux-x64.tar.xz'
+            tarball.write_bytes(b'tarball')
+
+            def run_case(output, extra_args):
+                captured = []
+
+                def fake_run(command, **_kwargs):
+                    if 'flatpak-builder' in command:
+                        manifest = pathlib.Path(command[-1])
+                        captured.append((manifest.parent / f'{formats.FLATPAK_ID}.metainfo.xml').read_text())
+                    return subprocess.CompletedProcess(command, 0)
+
+                argv = ['linux_formats.py', 'from-tarball', '--tarball', str(tarball), '--version', '0.2.49', '--flatpak', str(output), *extra_args]
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                     mock.patch.object(sys, 'argv', argv), \
+                     mock.patch.object(formats.shutil, 'which', side_effect=lambda tool: f'/usr/bin/{tool}'), \
+                     mock.patch.object(formats.subprocess, 'run', side_effect=fake_run):
+                    formats.main()
+                self.assertEqual(len(captured), 1)
+                return [image.text for image in ElementTree.fromstring(captured[0]).iter('image')]
+
+            pinned = run_case(root / 'pinned.flatpak', ['--screenshots-ref', commit])
+            self.assertTrue(pinned and all(url.startswith(f'https://raw.githubusercontent.com/ardia-browser/ardia/{commit}/') for url in pinned), pinned)
+            default = run_case(root / 'default.flatpak', [])
+            self.assertTrue(default and all(url.startswith('https://raw.githubusercontent.com/ardia-browser/ardia/v0.2.49/') for url in default), default)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as exited:
+                with mock.patch.object(sys, 'argv', ['linux_formats.py', 'from-tarball', '--tarball', str(tarball), '--version', '0.2.49', '--flatpak', str(root / 'bad.flatpak'), '--screenshots-ref', 'main']), \
+                     mock.patch.object(formats.shutil, 'which', side_effect=lambda tool: f'/usr/bin/{tool}'), \
+                     mock.patch.object(formats.subprocess, 'run') as fake_run:
+                    formats.main()
+            self.assertNotEqual(exited.exception.code, 0)
+            self.assertIn('never a branch', stderr.getvalue())
+            fake_run.assert_not_called()
+
+    @unittest.skipUnless(shutil.which('appstreamcli'), 'appstreamcli')
+    def test_appstreamcli_accepts_the_metainfo(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            path = pathlib.Path(scratch) / 'dev.ardia.Ardia.metainfo.xml'
+            path.write_text(formats.flatpak_metainfo('0.2.49', datetime.datetime(2026, 11, 26, tzinfo=datetime.timezone.utc), 'f' * 40))
+            result = run('appstreamcli', 'validate', '--no-net', '--pedantic', path)
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
 if __name__ == '__main__':

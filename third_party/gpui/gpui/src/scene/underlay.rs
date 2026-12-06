@@ -344,7 +344,7 @@ impl Scene {
         let mut steps = Vec::new();
         let beneath_open = self.layer_stack.last().map_or(0, |open| open + 1);
         let ranges = self
-            .layers
+            .pending_layers
             .iter()
             .take(beneath_open)
             .flat_map(|layer| layer.primitives.iter().cloned().flatten());
@@ -399,10 +399,11 @@ impl Scene {
                         });
                     }
                 }
-                PaintOperation::StartLayer
+                PaintOperation::StartLayer(_)
                 | PaintOperation::EndLayer
                 | PaintOperation::StartGroup(_)
-                | PaintOperation::EndGroup => {}
+                | PaintOperation::EndGroup
+                | PaintOperation::FastRoundedClip(_) => {}
             }
         }
         steps
@@ -1611,7 +1612,7 @@ mod tests {
         scene.insert_liquid_glass(first);
         scene.insert_primitive(quad(target, hsla(0., 0., 0., 1.)));
         let begin = scene.len();
-        scene.push_layer();
+        scene.push_layer(Bounds::default());
         scene.insert_liquid_glass_with_fallback(
             glass(2, target, 0.5),
             vec![quad(target, hsla(0., 0., 1., 0.5)).into()],
@@ -1636,7 +1637,7 @@ mod tests {
         let first = glass(1, bounds(0., 80.), 1.);
         scene.insert_liquid_glass(first);
         let begin = scene.len();
-        scene.push_layer();
+        scene.push_layer(Bounds::default());
         scene.insert_liquid_glass_with_fallback(
             glass(2, target, 0.5),
             vec![quad(target, hsla(0., 0., 1., 0.5)).into()],

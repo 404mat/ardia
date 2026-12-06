@@ -1036,7 +1036,9 @@ mod tests {
                         .scene
                         .liquid_glass_regions
                         .iter()
-                        .map(|region| region.id)
+                        .map(|region| (region.bounds.origin.x.0.to_bits(), region.id))
+                        .collect::<std::collections::BTreeMap<_, _>>()
+                        .into_values()
                         .collect::<Vec<_>>()
                 })
                 .unwrap()

@@ -806,8 +806,14 @@ impl AppCoordinator {
                 tab,
                 opener,
                 disposition,
-            } => self.on_tab_inserted(window, tab, opener, &disposition),
-            EngineEvent::TabRemoved { window, tab } => self.hidden_tab_removed(window, tab),
+            } => {
+                self.finish_adopting_offer(tab, true);
+                self.on_tab_inserted(window, tab, opener, &disposition)
+            }
+            EngineEvent::TabRemoved { window, tab } => {
+                self.finish_adopting_offer(tab, false);
+                self.hidden_tab_removed(window, tab)
+            }
             EngineEvent::RendererGone { .. } => {}
             EngineEvent::TabActivated { window, tab } => self.on_tab_activated(window, tab),
             EngineEvent::ActivationRequested { tab, .. } => {
@@ -822,6 +828,7 @@ impl AppCoordinator {
                 }
             }
             EngineEvent::TabWillClose { tab } => {
+                self.finish_adopting_offer(tab, false);
                 self.hidden_tab_will_close(tab);
                 self.on_tab_will_close(tab);
             }
@@ -1173,6 +1180,7 @@ impl AppCoordinator {
                     self.open_last_window_or_new(crate::last_window::LastWindowSource::Dock);
                 }
             }
+            EngineEvent::WindowRequested => self.open_relaunch_window(),
             EngineEvent::MenuCommand { command, arg } if command == "terminateRequested" => {
                 self.terminate_requested(arg.as_deref());
             }
@@ -1192,12 +1200,7 @@ impl AppCoordinator {
             EngineEvent::Unresponsive { tab } => {
                 log::info!("{tab} stopped responding");
             }
-            EngineEvent::TabOffered { offer } => {
-                log::info!(
-                    "the engine offered a tab for {} that this host doesn't adopt",
-                    offer.url
-                );
-            }
+            EngineEvent::TabOffered { offer } => self.take_tab_offer(offer),
             EngineEvent::PageMessage { tab, message } => {
                 if self.peek_page_message(tab, &message) {
                 } else if message.kind == "newTabLink" {
@@ -1206,6 +1209,10 @@ impl AppCoordinator {
                     self.note_app_link_message(tab, &message);
                 } else if matches!(message.kind.as_str(), "notification" | "notificationClose") {
                     self.chromium_page_notification(tab, &message);
+                } else if message.kind == "hello" && message.main_frame {
+                    self.tell_page_scroll_direction(tab);
+                } else if message.kind == crate::page_scroll_direction::ASK && message.main_frame {
+                    self.answer_page_scroll_direction(tab);
                 } else if message.kind == "scroll" && message.main_frame {
                     self.note_page_scroll(tab, &message.json);
                 } else if message.kind == "theme" && message.main_frame {

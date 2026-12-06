@@ -153,6 +153,7 @@ impl AppCoordinator {
             self.store().snapshot().downloads.get(&item.id),
         );
         self.note_download_for_hooks(&download);
+        self.note_downloads_without_windows();
     }
 
     pub(crate) fn open_downloads_panel_for(&self, before: Option<&Download>, incoming: &Download) {

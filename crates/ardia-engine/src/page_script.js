@@ -1903,6 +1903,7 @@
       let drmSent = false;
       let refused = "";
       let refusedStage = "";
+      let refusedAddress = "";
       const attempted = new Set();
       const grantedOnActivation = new WeakSet();
       const protectedKeys = new WeakMap();
@@ -1913,8 +1914,66 @@
         send("drm", { keySystem, stage });
       };
       const progressed = (m) => m.readyState >= 2 && m.currentTime > 0;
-      const anyProgressed = () => [...attempted, ...document.querySelectorAll("video, audio")].some(progressed);
+      const SHADOW_DEPTH = 8;
+      const shadowMediaIn = (root, depth, found) => {
+        if (depth > SHADOW_DEPTH) return found;
+        for (const el of root.querySelectorAll("*")) {
+          const inner = el.shadowRoot;
+          if (!inner) continue;
+          for (const m of inner.querySelectorAll("video, audio")) found.push(m);
+          shadowMediaIn(inner, depth + 1, found);
+        }
+        return found;
+      };
+      const shadowMedia = () => shadowMediaIn(document, 0, []);
+      const anyProgressed = () => [...attempted, ...document.querySelectorAll("video, audio"), ...shadowMedia()].some(progressed);
       const after = (ms, fn) => setTimeout(guard(fn), ms);
+      let pendingOffer = 0;
+      let pendingOfferAddress = "";
+      const cancelOffer = () => {
+        if (pendingOffer) clearTimeout(pendingOffer);
+        pendingOffer = 0;
+      };
+      const forgetRefusalElsewhere = () => {
+        if (refused && refusedAddress !== location.href) {
+          refused = "";
+          refusedStage = "";
+        }
+      };
+      const onAddressChange = () => {
+        forgetRefusalElsewhere();
+        if (pendingOffer && location.href !== pendingOfferAddress) cancelOffer();
+      };
+      const armOffer = (keySystem, stage) => {
+        onAddressChange();
+        if (pendingOffer) return;
+        watchShadowMediaPlaying();
+        pendingOfferAddress = location.href;
+        pendingOffer = after(GRACE_MS, () => {
+          pendingOffer = 0;
+          if (location.href === pendingOfferAddress && !anyProgressed()) needsProtectedPlayback(refused || keySystem, refusedStage || stage);
+        });
+      };
+      const watchedShadowMedia = new WeakSet();
+      const watchShadowPlaying = (m) => {
+        if (watchedShadowMedia.has(m)) return;
+        watchedShadowMedia.add(m);
+        m.addEventListener("playing", guard(cancelOffer));
+      };
+      const watchShadowMediaPlaying = guard(() => {
+        for (const m of shadowMedia()) watchShadowPlaying(m);
+      });
+      const shownVideo = (el) => {
+        const r = el.getBoundingClientRect();
+        if (!(r.width > 1 && r.height > 1)) return false;
+        const style = getComputedStyle(el);
+        return style.display !== "none" && style.visibility !== "hidden" && style.visibility !== "collapse" && !(parseFloat(style.opacity) <= 0);
+      };
+      const isVideo = (m) => m.localName === "video";
+      const showsPlayer = guard(() => {
+        if (!(innerWidth > 1 && innerHeight > 1)) return false;
+        return [...document.querySelectorAll("video"), ...shadowMedia().filter(isVideo)].some(shownVideo);
+      });
       const stalled = (m) => !m.paused && !m.ended && !progressed(m);
       const judgeAttempt = (m) =>
         after(GRACE_MS, () => {
@@ -1942,25 +2001,29 @@
         const m = e.target;
         if (drmSent || !(m instanceof HTMLMediaElement)) return;
         if (e.type === "play") onAttempt(m);
+        else if (e.type === "playing") cancelOffer();
         else if (e.type === "encrypted" || e.type === "waitingforkey") onNeedsKey(m);
         else if (e.type === "error") onMediaError(m);
       };
-      const drmMediaEvents = ["play", "encrypted", "waitingforkey", "error"];
+      const drmMediaEvents = ["play", "playing", "encrypted", "waitingforkey", "error"];
       for (const type of drmMediaEvents) document.addEventListener(type, guard(onDrmMediaEvent), true);
       detachedMediaWatchers.push((m) => {
         for (const type of drmMediaEvents) m.addEventListener(type, guard(onDrmMediaEvent));
       });
+      addEventListener("pagehide", guard(cancelOffer));
+      addEventListener("popstate", guard(onAddressChange));
+      addEventListener("hashchange", guard(onAddressChange));
+      if (window.navigation && typeof window.navigation.addEventListener === "function") window.navigation.addEventListener("currententrychange", guard(onAddressChange));
       const onRefused = (keySystem, activated, stage) => {
         if (drmSent) return;
+        forgetRefusalElsewhere();
         if (!refused || (refusedStage === "access" && stage !== "access")) {
           refused = keySystem;
           refusedStage = stage;
+          refusedAddress = location.href;
         }
         for (const m of attempted) if (stalled(m)) judgeAttempt(m);
-        if (activated)
-          after(GRACE_MS, () => {
-            if (!anyProgressed()) needsProtectedPlayback(refused || keySystem, refusedStage || stage);
-          });
+        if (activated || (stage === "createMediaKeys" && isTop && showsPlayer())) armOffer(keySystem, stage);
       };
       const wrapped = asNative(requestAccess, (target, self, args) => {
         const result = apply(target, self, args);
@@ -2366,17 +2429,14 @@
   document.addEventListener("prerenderingchange", resendTheme);
   addEventListener("load", scheduleTheme);
   let scrollSampleQueued = false;
-  let scrollSampledAt = -Infinity;
   let scrolledPastTop = false;
   let scrollSettle = 0;
   let scrollSettled = false;
   const sampleScroll = guard((settled) => {
     if (!document.documentElement || (cachedMetaColor() && !lightMetaOnDarkPage)) return;
     const past = window.scrollY > 4;
-    const now = performance.now();
-    if (!settled && past === scrolledPastTop && now - scrollSampledAt < 150) return;
+    if (!settled && past === scrolledPastTop) return;
     scrolledPastTop = past;
-    scrollSampledAt = now;
     reportTheme();
   });
   const queueScrollSample = () => {
@@ -2391,14 +2451,16 @@
       }, 0),
     );
   };
-  const scrollTheme = () => {
+  const scrollTheme = (e) => {
     if (metaCache && !lightMetaOnDarkPage) return;
     apply(clearTimer, window, [scrollSettle]);
     scrollSettle = after(() => {
       scrollSettled = true;
       queueScrollSample();
     }, 150);
-    queueScrollSample();
+    const target = e && e.target;
+    const pageScrolled = target === document || target === document.documentElement || target === document.scrollingElement;
+    if (pageScrolled && window.scrollY > 4 !== scrolledPastTop) queueScrollSample();
   };
   addEventListener("scroll", scrollTheme, { passive: true, capture: true });
   addEventListener("resize", scheduleTheme);
@@ -2584,7 +2646,7 @@
       },
     };
   };
-  const direction = scrollDirection();
+  let direction = scrollDirection();
   let scroller = null;
   let scrollTarget = null;
   let inputAt = -1e9;
@@ -2596,16 +2658,6 @@
     direction.undirected();
     noteInput();
   };
-  addEventListener(
-    "wheel",
-    (e) => {
-      direction.wheeled(e.deltaX, e.deltaY, e.ctrlKey);
-      noteInput();
-    },
-    { passive: true, capture: true },
-  );
-  for (const type of ["keydown", "mousedown", "touchstart"]) addEventListener(type, noteUndirectedInput, { passive: true, capture: true });
-  addEventListener("mousemove", (e) => e.buttons && noteUndirectedInput(), { passive: true, capture: true });
   const measureScroll = guard(() => {
     const target = scrollTarget;
     scrollTarget = null;
@@ -2618,15 +2670,36 @@
     const state = direction.scrolled(el.scrollTop, el.scrollHeight - el.clientHeight, innerHeight, now, now - inputAt < 1000, style.scrollSnapType, /^(vertical|sideways)/.test(style.writingMode));
     if (state) send("scroll", { state });
   });
-  addEventListener(
-    "scroll",
-    (e) => {
-      if (!scrollTarget) requestAnimationFrame(measureScroll);
-      scrollTarget = e.target;
-    },
-    { passive: true, capture: true },
-  );
-  addEventListener("resize", () => direction.resized(innerHeight, performance.now()));
+  const quiet = { passive: true, capture: true };
+  const directionListeners = [
+    ["wheel", (e) => (direction.wheeled(e.deltaX, e.deltaY, e.ctrlKey), noteInput()), quiet],
+    ["keydown", noteUndirectedInput, quiet],
+    ["mousedown", noteUndirectedInput, quiet],
+    ["touchstart", noteUndirectedInput, quiet],
+    ["mousemove", (e) => e.buttons && noteUndirectedInput(), quiet],
+    [
+      "scroll",
+      (e) => {
+        if (!scrollTarget) requestAnimationFrame(measureScroll);
+        scrollTarget = e.target;
+      },
+      quiet,
+    ],
+    ["resize", () => direction.resized(innerHeight, performance.now()), false],
+  ];
+  let directionListening = false;
+  handlers.scrollDirection = (on) => {
+    if (!on === !directionListening) return;
+    directionListening = !!on;
+    direction = scrollDirection();
+    scroller = null;
+    scrollTarget = null;
+    for (const [type, listener, options] of directionListeners)
+      on ? addEventListener(type, listener, options) : removeEventListener(type, listener, options);
+  };
+  const askScrollDirection = () => send("scrollDirectionAsk", {});
+  addEventListener("pageshow", (e) => e.isTrusted && e.persisted && askScrollDirection());
+  document.addEventListener("prerenderingchange", (e) => e.isTrusted && askScrollDirection());
 
   return receive;
 })

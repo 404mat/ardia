@@ -837,7 +837,7 @@ impl OnboardingWindowView {
                     .flex()
                     .flex_col()
                     .gap(px(space::M))
-                    .child(parts::section_label("Found on this Mac", &ink))
+                    .child(parts::section_label(super::source::found_label(), &ink))
                     .child(self.source_grid(&found, selected, false, cx))
                     .into_any_element(),
             );

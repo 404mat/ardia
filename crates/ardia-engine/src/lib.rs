@@ -209,6 +209,14 @@ pub trait BrowserEngine {
     fn autofill_prompt(&self, tab: EngineTabId) -> EngineResult<Option<AutofillPrompt>>;
     fn tab_command(&self, tab: EngineTabId, command: TabCommand) -> EngineResult<()>;
     fn tab_action(&self, tab: EngineTabId, action: TabAction) -> EngineResult<bool>;
+    fn adopt_offer(&self, window: EngineWindowId, offer: &str) -> EngineResult<EngineTabId> {
+        let _ = (window, offer);
+        Err(EngineError::Unsupported("adopt engine tabs"))
+    }
+    fn refuse_offer(&self, offer: &str) -> EngineResult<()> {
+        let _ = offer;
+        Err(EngineError::Unsupported("refuse engine tabs"))
+    }
     fn sleep_if_hidden(&self, tab: EngineTabId, seconds: f64) -> EngineResult<Vec<i32>>;
     fn sleep_if_unused(&self, tab: EngineTabId, seconds: f64) -> EngineResult<Vec<i32>> {
         self.sleep_if_hidden(tab, seconds)

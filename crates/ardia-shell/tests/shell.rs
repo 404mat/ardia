@@ -957,11 +957,13 @@ export default function App(_props: {}, cx: any) {
   const [objDraft, setObjDraft] = cx.useState({ items: [{ v: "" }] });
   const [objStatus, setObjStatus] = cx.useState("");
   const shared = cx.useRef(null);
+  const statusGate = cx.useRef(null);
   const objGate = cx.useRef(null);
   const bound = cx.useRef(false);
   if (!bound.current) {
     bound.current = true;
     shared.current = gate();
+    statusGate.current = gate();
     objGate.current = gate();
     reset.on((next: string) => setDraft(next));
   }
@@ -977,11 +979,13 @@ export default function App(_props: {}, cx: any) {
             return;
           }
           if (next === "old-status") {
+            await statusGate.current;
             await Promise.resolve();
             setStatusNote("checked-old");
             return;
           }
           if (next === "fresh-draft") {
+            await statusGate.current;
             setDraft("fresh-draft");
             return;
           }
@@ -1059,11 +1063,12 @@ export default function App(_props: {}, cx: any) {
     cx.run_until_parked();
 
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while pending_gate.lock().len() < 2 {
+    while pending_gate.lock().len() < 3 {
         assert!(std::time::Instant::now() < deadline, "gate calls started");
         std::thread::sleep(Duration::from_millis(5));
     }
     let respond_gate = pending_gate.lock().remove(0);
+    let respond_status_gate = pending_gate.lock().remove(0);
     let respond_obj_gate = pending_gate.lock().remove(0);
 
     let origin_named = |snap: &ardia_shell::Snapshot, name: &str| {
@@ -1138,6 +1143,8 @@ export default function App(_props: {}, cx: any) {
     let seq_old_status = primary.emit_seq("change", &json!("old-status")).unwrap();
     let seq_fresh_draft = primary.emit_seq("change", &json!("fresh-draft")).unwrap();
     assert!(seq_fresh_draft > seq_old_status);
+    let _ = runtime.barrier(Duration::from_secs(5));
+    respond_status_gate.resolve(json!("go"));
     wait_for(
         &view,
         &mut cx,

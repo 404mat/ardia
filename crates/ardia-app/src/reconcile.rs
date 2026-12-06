@@ -3031,6 +3031,7 @@ impl crate::coordinator::Bridge {
         self.site.keep_tabs(&open);
         self.typed_redirects.keep_tabs(&open);
         self.tab_pictures.retain_open(&open);
+        self.new_tab_pages.keep_tabs(&open);
     }
 }
 
@@ -3845,6 +3846,7 @@ mod tests {
         hold_creates: bool,
         held_creates: Mutex<Vec<Done>>,
         next_tab: AtomicUsize,
+        sink: Mutex<Option<Sink>>,
     }
 
     struct SharedTransport(Arc<SlotTransport>);
@@ -3885,7 +3887,8 @@ mod tests {
         ) -> Reply<SecretValue> {
             Reply::ready(Ok(SecretValue::new(json!({}))))
         }
-        fn install_sink(&self, _: Sink) -> ardia_engine::EngineResult<()> {
+        fn install_sink(&self, sink: Sink) -> ardia_engine::EngineResult<()> {
+            *self.0.sink.lock() = Some(sink);
             Ok(())
         }
         fn abandon_host_calls(&self) {}
@@ -3909,6 +3912,7 @@ mod tests {
                 hold_creates,
                 held_creates: Mutex::new(Vec::new()),
                 next_tab: AtomicUsize::new(0),
+                sink: Mutex::new(None),
             });
             #[allow(clippy::arc_with_non_send_sync)]
             let engine: Arc<dyn BrowserEngine> =
@@ -3964,6 +3968,30 @@ mod tests {
                     break;
                 }
             }
+        }
+
+        fn engine_sends(&self, topic: &str, payload: Value) {
+            let sink = self
+                .transport
+                .sink
+                .lock()
+                .clone()
+                .expect("the engine took a sink");
+            sink(
+                topic,
+                ardia_engine::desktop::HostPayload::Json(&payload.to_string()),
+            );
+            self.pump_all();
+        }
+
+        fn calls_of(&self, wanted: &str) -> Vec<Value> {
+            self.transport
+                .calls
+                .lock()
+                .iter()
+                .filter(|(verb, _)| verb == wanted)
+                .map(|(_, args)| args.clone())
+                .collect()
         }
 
         fn show_calls(&self) -> Vec<Value> {
@@ -4236,6 +4264,440 @@ mod tests {
                 .take_linux_page_shortcut(engine_window, &press(0x54, "t", ctrl)),
             "only the Linux engine asks before a page sees its keys"
         );
+    }
+
+    #[test]
+    fn a_shortcut_a_linux_page_leaves_alone_runs_ardias_command_not_chromiums() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+        let press = |key_code: u16, characters: &str, modifiers: Modifiers| KeyEvent {
+            kind: KeyEventKind::Down,
+            key_code,
+            characters: String::new(),
+            characters_ignoring_modifiers: characters.to_owned(),
+            modifiers,
+            is_repeat: false,
+        };
+        let ctrl = Modifiers::CONTROL;
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        let engine_window = h.app.engine_window(&h.window).expect("attached");
+        let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
+        h.app.take_effects();
+        for (event, id) in [
+            (press(0x4A, "j", ctrl), "downloads"),
+            (press(0x75, "", Modifiers::NONE), "focusCommandBar"),
+            (press(0x53, "s", ctrl), "toggleSidebar"),
+            (press(0x54, "t", ctrl), "newTab"),
+        ] {
+            assert!(
+                ardia_engine::HostPolicy::handle_key(&policy, engine_window, &event),
+                "{id} never reaches Chromium's own accelerators"
+            );
+            let effects = h.app.take_effects();
+            let [
+                ShellEffect::RunPageShortcut {
+                    window, command, ..
+                },
+            ] = effects.as_slice()
+            else {
+                panic!("{id} runs as a page shortcut: {effects:?}");
+            };
+            assert_eq!((window, command.as_str()), (&h.window, id));
+        }
+        assert!(
+            !h.app
+                .take_linux_page_shortcut(engine_window, &press(0x4A, "j", ctrl)),
+            "the page sees an unreserved shortcut first"
+        );
+        let mut released = press(0x4A, "j", ctrl);
+        released.kind = KeyEventKind::Up;
+        for event in [
+            press(0x43, "c", ctrl),
+            press(0x41, "a", ctrl),
+            press(0x46, "f", ctrl),
+            press(0x50, "p", ctrl),
+            press(0x4A, "j", Modifiers::NONE),
+            released,
+        ] {
+            assert!(
+                !ardia_engine::HostPolicy::handle_key(&policy, engine_window, &event),
+                "{event:?} stays with Chromium"
+            );
+        }
+        assert!(h.app.take_effects().is_empty());
+
+        let windows = SlotApp::build(EngineBackend::Windows, false);
+        let engine_window = windows
+            .app
+            .engine_window(&windows.window)
+            .expect("attached");
+        assert!(
+            !windows
+                .app
+                .take_linux_unhandled_page_key(engine_window, &press(0x4A, "j", ctrl)),
+            "only the Linux engine hands Ardia the keys a page left alone"
+        );
+    }
+
+    #[test]
+    fn a_tab_chromium_opens_on_its_own_joins_ardias_tabs_on_linux() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        h.slots(Vec::new());
+        let opener = h.calls_of("tab.create")[0]["key"]
+            .as_str()
+            .expect("the first tab has a key")
+            .to_owned();
+        let tabs_in_window = |h: &SlotApp| {
+            h.app
+                .store()
+                .snapshot()
+                .window(h.window.as_str())
+                .map_or(0, |w| w.tab_ids.len())
+        };
+        let before = tabs_in_window(&h);
+        let listed_before = h
+            .app
+            .store()
+            .snapshot()
+            .window(h.window.as_str())
+            .map(|w| w.tab_ids.clone())
+            .unwrap_or_default();
+        h.app.take_effects();
+        h.engine_sends(
+            "tab.opened",
+            json!({
+                "adopt": "ardiacore:41", "url": "https://extension.test/welcome", "foreground": true,
+                "window": false, "profile": "", "opener": opener, "parent": "0", "fromClick": false
+            }),
+        );
+        h.wait_until(|h| tabs_in_window(h) == before + 1);
+        assert_eq!(
+            tabs_in_window(&h),
+            before + 1,
+            "the offered tab is listed in the window"
+        );
+        assert!(
+            h.calls_of("tab.create")
+                .iter()
+                .any(|args| args["adopt"] == "ardiacore:41"),
+            "the engine moves Chromium's tab into Ardia's tab"
+        );
+        let state = h.app.store().snapshot();
+        let shown = state.window(h.window.as_str()).expect("window");
+        let adopted = shown.active_tab().expect("an active tab").clone();
+        assert!(
+            !listed_before.contains(&adopted),
+            "the adopted tab comes to the front"
+        );
+        assert!(h.calls_of("tab.discard").is_empty());
+
+        let parent = (std::ptr::dangling_mut::<std::ffi::c_void>() as usize).to_string();
+        h.engine_sends(
+            "tab.opened",
+            json!({
+                "adopt": "ardiacore:40", "url": "chrome-extension://welcome/index.html", "foreground": true,
+                "window": false, "profile": "", "opener": "", "parent": parent, "fromClick": false
+            }),
+        );
+        h.wait_until(|h| tabs_in_window(h) == before + 2);
+        assert_eq!(
+            tabs_in_window(&h),
+            before + 2,
+            "an extension's tab with no opener joins the window whose page it landed in"
+        );
+        assert!(
+            h.calls_of("tab.create")
+                .iter()
+                .any(|args| args["adopt"] == "ardiacore:40")
+        );
+        let before = tabs_in_window(&h);
+        h.engine_sends(
+            "tab.opened",
+            json!({
+                "adopt": "ardiacore:42", "url": "chrome://newtab/", "foreground": true,
+                "window": false, "profile": "", "opener": opener, "parent": "0", "fromClick": false
+            }),
+        );
+        assert_eq!(
+            h.calls_of("tab.discard"),
+            vec![json!({ "adopt": "ardiacore:42" })],
+            "Chromium's own New Tab page never becomes a tab"
+        );
+        let effects = h.app.take_effects();
+        assert!(
+            effects.iter().any(|effect| matches!(
+                effect,
+                ShellEffect::RunCommand { window, command, .. }
+                    if window == &h.window && command == "newTab"
+            )),
+            "Ardia's New Tab runs in its place: {effects:?}"
+        );
+        assert_eq!(tabs_in_window(&h), before);
+        assert!(
+            !h.calls_of("tab.create")
+                .iter()
+                .any(|args| args["adopt"] == "ardiacore:42")
+        );
+
+        h.engine_sends(
+            "tab.opened",
+            json!({
+                "adopt": "ardiacore:43", "url": "chrome://new-tab-page/", "foreground": true,
+                "window": false, "profile": "", "opener": opener, "parent": "0", "fromClick": false
+            }),
+        );
+        assert!(
+            h.calls_of("tab.discard")
+                .contains(&json!({ "adopt": "ardiacore:43" }))
+        );
+        assert!(
+            h.app.take_effects().iter().any(|effect| matches!(
+                effect,
+                ShellEffect::RunCommand { command, .. } if command == "newTab"
+            )),
+            "chrome://new-tab-page is Chromium's New Tab page too"
+        );
+
+        h.engine_sends(
+            "tab.opened",
+            json!({
+                "adopt": "ardiacore:44", "url": "chrome://newtab/", "foreground": false,
+                "window": false, "profile": "", "opener": opener, "parent": "0", "fromClick": false
+            }),
+        );
+        assert!(
+            h.calls_of("tab.discard")
+                .contains(&json!({ "adopt": "ardiacore:44" }))
+        );
+        let effects = h.app.take_effects();
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, ShellEffect::RunCommand { .. })),
+            "a New Tab page Chromium opened behind never takes the window: {effects:?}"
+        );
+        assert_eq!(tabs_in_window(&h), before);
+    }
+
+    #[test]
+    fn an_adopted_tab_counts_only_once_chromium_has_moved_it() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let _telemetry = crate::telemetry::test_client::start_isolated(true);
+        let h = SlotApp::build(EngineBackend::Linux, true);
+        let parent = (std::ptr::dangling_mut::<std::ffi::c_void>() as usize).to_string();
+        let adopted = || {
+            ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref())
+                .get("linux_engine_tabs_adopted")
+                .and_then(Value::as_u64)
+                .unwrap_or(0)
+        };
+        let offer = |id: &str| {
+            json!({
+                "adopt": id, "url": "https://adopted.test/", "foreground": true,
+                "window": false, "profile": "", "opener": "", "parent": parent, "fromClick": false
+            })
+        };
+        let _ = adopted();
+        h.engine_sends("tab.opened", offer("ardiacore:60"));
+        let held = h
+            .transport
+            .held_creates
+            .lock()
+            .pop()
+            .expect("the adoption waits on Chromium");
+        held(Ok(json!({ "error": "no such offered tab" })));
+        h.pump_all();
+        assert_eq!(adopted(), 0, "a tab Chromium couldn't move isn't counted");
+        assert!(h.app.bridge.lock().adopting_offers.is_empty());
+
+        h.engine_sends("tab.opened", offer("ardiacore:61"));
+        let held = h
+            .transport
+            .held_creates
+            .lock()
+            .pop()
+            .expect("the adoption waits on Chromium");
+        held(Ok(json!({ "tab": 77 })));
+        h.pump_all();
+        assert_eq!(adopted(), 1);
+        assert!(h.app.bridge.lock().adopting_offers.is_empty());
+    }
+
+    #[test]
+    fn an_offer_from_an_unusable_window_goes_to_a_window_of_its_own_profile() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        let state = h.app.store().snapshot();
+        let main_profile = state
+            .window(h.window.as_str())
+            .expect("main window")
+            .profile_id
+            .clone();
+        let main_engine = h.app.engine_window(&h.window).expect("attached");
+        let private = h
+            .app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::Incognito,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .expect("incognito window");
+        h.app.attach_app_window(
+            &private,
+            NativeWindowHandle(0x40 as *mut std::ffi::c_void),
+            h.frame,
+        );
+        let private_engine = h.app.engine_window(&private).expect("attached");
+        let private_profile = h
+            .app
+            .store()
+            .snapshot()
+            .window(private.as_str())
+            .expect("incognito window")
+            .profile_id
+            .clone();
+        let private_engine_profile = EngineProfileId::from_raw(900).unwrap();
+        h.app
+            .bridge
+            .lock()
+            .profiles
+            .insert(private_profile.clone(), private_engine_profile);
+        let gone = EngineWindowId::from_raw(9_999).unwrap();
+        let private_offer = ardia_engine::TabOffer {
+            id: "ardiacore:50".into(),
+            url: "https://private.test/".into(),
+            foreground: true,
+            profile_id: Some(private_engine_profile),
+            window: Some(gone),
+            ..Default::default()
+        };
+        assert_eq!(
+            h.app.window_for_offer(&private_offer),
+            Some((private_engine, private.clone())),
+            "a private page's tab never lands in a regular window"
+        );
+        assert_eq!(
+            h.app.window_for_new_tab_offer(&private_offer),
+            Some(private.clone())
+        );
+        let private_from_main = ardia_engine::TabOffer {
+            window: Some(main_engine),
+            ..private_offer.clone()
+        };
+        assert_eq!(
+            h.app.window_for_offer(&private_from_main),
+            Some((private_engine, private.clone())),
+            "a private page's tab goes to its Incognito window even when Chromium offered it from a regular one"
+        );
+        let regular_offer = ardia_engine::TabOffer {
+            profile_id: h.app.bridge.lock().profiles.engine_of(&main_profile),
+            window: None,
+            ..private_offer.clone()
+        };
+        assert_eq!(
+            h.app.window_for_offer(&regular_offer),
+            Some((main_engine, h.window.clone()))
+        );
+
+        let little = h
+            .app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::LittleArdia,
+                profile: None,
+                url: Some("https://little.test/".into()),
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .expect("Little Ardia");
+        h.app.attach_app_window(
+            &little,
+            NativeWindowHandle(0x80 as *mut std::ffi::c_void),
+            h.frame,
+        );
+        let little_engine = h.app.engine_window(&little).expect("attached");
+        let from_little = ardia_engine::TabOffer {
+            window: Some(little_engine),
+            ..regular_offer.clone()
+        };
+        assert_eq!(
+            h.app.window_for_offer(&from_little),
+            Some((little_engine, little.clone())),
+            "a link a Little Ardia page opens stays with Little Ardia's own routing"
+        );
+        assert_eq!(
+            h.app.window_for_new_tab_offer(&from_little),
+            Some(h.window.clone()),
+            "Chromium's New Tab page from Little Ardia opens Ardia's New Tab in a browser window"
+        );
+        h.app
+            .dispatch_action(Action::CloseWindow { window: private })
+            .unwrap();
+        h.pump_all();
+        let private_gone = ardia_engine::TabOffer {
+            window: None,
+            ..private_offer
+        };
+        assert_eq!(
+            h.app.window_for_new_tab_offer(&private_gone),
+            None,
+            "a private New Tab page never becomes a regular window's New Tab"
+        );
+        h.app
+            .bridge
+            .lock()
+            .profiles
+            .insert(private_profile, private_engine_profile);
+        let private_in_main = ardia_engine::TabOffer {
+            window: Some(main_engine),
+            ..private_gone
+        };
+        assert_eq!(
+            h.app.window_for_new_tab_offer(&private_in_main),
+            None,
+            "a private page sheltered in a regular window still never opens a regular New Tab"
+        );
+        assert_eq!(
+            h.app.window_for_offer(&private_in_main),
+            None,
+            "with no Incognito window attached, a private page's tab is refused, never parked in a regular window"
+        );
+        h.app
+            .dispatch_action(Action::CloseWindow {
+                window: h.window.clone(),
+            })
+            .unwrap();
+        let other_private = h
+            .app
+            .dispatch_action(Action::OpenWindow {
+                kind: WindowKind::Incognito,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .expect("incognito window");
+        h.app.attach_app_window(
+            &other_private,
+            NativeWindowHandle(0x100 as *mut std::ffi::c_void),
+            h.frame,
+        );
+        h.pump_all();
+        let only_little = ardia_engine::TabOffer {
+            window: None,
+            ..regular_offer
+        };
+        assert_eq!(
+            h.app.window_for_offer(&only_little),
+            Some((little_engine, little)),
+            "a regular page's tab joins Little Ardia, never an Incognito window"
+        );
+        assert_eq!(h.app.window_for_new_tab_offer(&only_little), None);
     }
 
     #[test]

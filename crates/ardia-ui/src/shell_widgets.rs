@@ -353,7 +353,8 @@ impl EchoGuard {
             self.submit = None;
             self.latest_edit = self.latest_edit.max(submit);
         }
-        if accepted_submit.is_some() || !focused {
+        let confirmed_edit = self.latest_edit > 0 && origin >= self.latest_edit;
+        if accepted_submit.is_some() || confirmed_edit || !focused {
             return (value != text).then(|| value.to_owned());
         }
         if value == text {
@@ -987,6 +988,34 @@ mod tests {
             guard.resolve(Some(""), 7, 7, "y", true),
             Some(String::new()),
             "an async reset that settles after the submit's own render still clears"
+        );
+    }
+
+    #[test]
+    fn a_confirmed_edit_answer_applies_even_when_the_prop_text_did_not_change() {
+        let mut guard = EchoGuard::default();
+        assert_eq!(guard.resolve(Some("A"), 0, 0, "A", true), None);
+        guard.edited(1);
+        assert_eq!(
+            guard.resolve(Some("A"), 1, 1, "a", true),
+            Some("A".to_owned()),
+            "a confirmed answer for the latest edit applies even when normalized back to the previous prop"
+        );
+        guard.edited(2);
+        assert_eq!(
+            guard.resolve(Some("A"), 2, 0, "ab", true),
+            None,
+            "an unrelated redraw with unchanged prop text does not overwrite in-flight typing"
+        );
+        assert_eq!(
+            guard.resolve(Some("A"), 2, 1, "ab", true),
+            None,
+            "an older edit answer is still rejected"
+        );
+        assert_eq!(
+            guard.resolve(Some("A"), 2, 2, "ab", true),
+            Some("A".to_owned()),
+            "the confirmed answer for the newer edit applies when it rejects the typed text"
         );
     }
 

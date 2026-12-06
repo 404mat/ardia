@@ -271,7 +271,8 @@ pub struct X11WindowState {
     scale_factor: f32,
     /// Taken when the window is dropped. Its GPU objects use the X connection, so they mustn't
     /// outlive the window, which a display mode switch relies on.
-    renderer: Option<WgpuRenderer>,
+    pub(crate) renderer: Option<WgpuRenderer>,
+    pub(crate) fast_composition: crate::fast::composition::x11::Composition,
     display: Rc<dyn PlatformDisplay>,
     input_handler: Option<PlatformInputHandler>,
     appearance: WindowAppearance,
@@ -316,7 +317,7 @@ impl X11WindowState {
 pub(crate) struct X11WindowStatePtr {
     pub state: Rc<RefCell<X11WindowState>>,
     pub(crate) callbacks: Rc<RefCell<Callbacks>>,
-    xcb: Rc<XCBConnection>,
+    pub(crate) xcb: Rc<XCBConnection>,
     pub(crate) x_window: xproto::Window,
     pub(crate) native_views: Rc<super::X11NativeViews>,
 }
@@ -375,6 +376,17 @@ pub(crate) fn xcb_flush(xcb: &XCBConnection) {
         .map_err(handle_connection_error)
         .context("X11 flush failed")
         .log_err();
+}
+
+fn net_wm_icon(image: &image::RgbaImage) -> Vec<u32> {
+    let mut data = Vec::with_capacity(2 + (image.width() * image.height()) as usize);
+    data.push(image.width());
+    data.push(image.height());
+    data.extend(image.pixels().map(|pixel| {
+        let [r, g, b, a] = pixel.0;
+        u32::from_le_bytes([b, g, r, a])
+    }));
+    data
 }
 
 pub(crate) fn check_reply<E, F, C>(
@@ -807,16 +819,6 @@ impl X11WindowState {
             )?;
 
             if let Some(image) = params.icon {
-                // https://specifications.freedesktop.org/wm-spec/1.4/ar01s05.html#id-1.6.13
-                let property_size = 2 + (image.width() * image.height()) as usize;
-                let mut property_data: Vec<u32> = Vec::with_capacity(property_size);
-                property_data.push(image.width());
-                property_data.push(image.height());
-                property_data.extend(image.pixels().map(|px| {
-                    let [r, g, b, a]: [u8; 4] = px.0;
-                    u32::from_le_bytes([b, g, r, a])
-                }));
-
                 check_reply(
                     || "X11 ChangeProperty32 for _NET_ICON_NAME failed.",
                     xcb.change_property32(
@@ -824,7 +826,7 @@ impl X11WindowState {
                         x_window,
                         atoms._NET_WM_ICON,
                         xproto::AtomEnum::CARDINAL,
-                        &property_data,
+                        &net_wm_icon(&image),
                     ),
                 )?;
             }
@@ -843,6 +845,12 @@ impl X11WindowState {
                 bounds: bounds.to_pixels(scale_factor),
                 scale_factor,
                 renderer: Some(renderer),
+                fast_composition: crate::fast::composition::x11::Composition::new(
+                    xcb,
+                    x_window,
+                    visual.depth,
+                    visual.id,
+                ),
                 atoms: *atoms,
                 input_handler: None,
                 active: false,
@@ -894,6 +902,7 @@ impl Drop for X11Window {
             parent.state.borrow_mut().children.remove(&self.0.x_window);
         }
 
+        crate::fast::composition::x11::Composition::destroy(&state.fast_composition);
         // The renderer's GPU objects use the X connection, and a display mode switch closes the
         // connection once no window is left in the client's window map, so both go now.
         state.renderer.take();
@@ -1398,6 +1407,7 @@ impl X11WindowStatePtr {
         if !is_resize && let Some(ref mut fun) = callbacks.moved {
             fun();
         }
+        crate::fast::popup_host::x11::moved(self);
 
         Ok(())
     }
@@ -1415,6 +1425,7 @@ impl X11WindowStatePtr {
     }
 
     pub fn set_active(&self, focus: bool) {
+        crate::fast::popup_host::x11::activated(self, focus);
         let callback = self.callbacks.borrow_mut().active_status_change.take();
         if let Some(mut fun) = callback {
             fun(focus);
@@ -1467,7 +1478,7 @@ impl X11WindowStatePtr {
 }
 
 impl X11Window {
-    fn draw_scene(&self, scene: &Scene) -> bool {
+    pub(crate) fn draw_scene(&self, scene: &Scene) -> bool {
         let mut inner = self.0.state.borrow_mut();
         let inner = &mut *inner;
         let Some(renderer) = &mut inner.renderer else {
@@ -1710,6 +1721,28 @@ impl PlatformWindow for X11Window {
         xcb_flush(&self.0.xcb);
     }
 
+    fn set_icon(&mut self, icon: Option<Arc<image::RgbaImage>>) -> bool {
+        let atom = self.0.state.borrow().atoms._NET_WM_ICON;
+        let sent = match icon {
+            Some(image) => check_reply(
+                || "X11 ChangeProperty32 for _NET_WM_ICON failed.",
+                self.0.xcb.change_property32(
+                    xproto::PropMode::REPLACE,
+                    self.0.x_window,
+                    atom,
+                    xproto::AtomEnum::CARDINAL,
+                    &net_wm_icon(&image),
+                ),
+            ),
+            None => check_reply(
+                || "X11 DeleteProperty for _NET_WM_ICON failed.",
+                self.0.xcb.delete_property(self.0.x_window, atom),
+            ),
+        };
+        xcb_flush(&self.0.xcb);
+        sent.log_err().is_some()
+    }
+
     fn set_app_id(&mut self, app_id: &str) {
         let mut data = Vec::with_capacity(app_id.len() * 2 + 2);
         data.extend(app_id.bytes()); // instance https://unix.stackexchange.com/a/494170
@@ -1897,6 +1930,31 @@ impl PlatformWindow for X11Window {
 
     fn on_native_view_focused(&self, callback: Box<dyn FnMut(gpui::NativeViewId)>) {
         self.0.native_views.set_focused_callback(callback);
+    }
+
+    fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {
+        let full_scene = scene.scene();
+        crate::fast::composition::x11::draw_composed(self, scene);
+        self.0.native_views.scene_drawn(full_scene);
+    }
+
+    fn enable_window_composition(&self) -> anyhow::Result<()> {
+        crate::fast::composition::x11::enable_window_composition(self)
+    }
+
+    fn create_native_surface(&self) -> anyhow::Result<Rc<dyn gpui::PlatformSurfaceAttachment>> {
+        crate::fast::composition::x11::create_native_surface(self)
+    }
+
+    fn set_composition_order(
+        &self,
+        fast_surfaces: &[gpui::PlatformCompositionSurface],
+    ) -> anyhow::Result<()> {
+        crate::fast::composition::x11::set_composition_order(self, fast_surfaces)
+    }
+
+    fn popup_host(&self) -> Option<&dyn gpui::PlatformPopupHost> {
+        Some(self)
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {

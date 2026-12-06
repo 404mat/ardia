@@ -108,7 +108,7 @@ Pages, links and patterns: Ardia opens these only as pages you navigate to, or m
   `tv.apple.com`, `music.apple.com`, `peacocktv.com`, `paramountplus.com`, `crunchyroll.com`, `hotstar.com`,
   `jiohotstar.com`, `v.qq.com`, `audible.com`, `audible.co.uk`, `audible.ca`, `audible.com.au`, `audible.de`,
   `audible.fr`, `audible.it`, `audible.es`, `audible.co.jp`, `audible.in`, `audible.com.br`, `canalplus.com`,
-  `mycanal.fr`, `tv.youtube.com`, `osnplus.com`, `anghami.com`.
+  `mycanal.fr`, `tv.youtube.com`, `osnplus.com`, `anghami.com`, `unext.jp`.
 - Hosts a check refuses: `metadata.goog` (plugins' `net.fetch` never reaches cloud metadata), `google.com` (matched in
   the Web Store patch's checks).
 - XML and schema namespaces, never fetched: `www.w3.org`, `www.apple.com`, `schemas.microsoft.com`, `json-schema.org`.

@@ -541,6 +541,158 @@ fn incognito_popup_reorder_and_side_panel_extensions() {
 }
 
 #[test]
+fn a_toolbar_click_toggles_the_side_panel_of_an_extension_that_opens_it_on_action_click() {
+    let h = Harness::new(CoordinatorConfig::default(), |engine| {
+        extensions_engine(engine);
+        engine.set_side_panel_on_action_click("alpha", true);
+    });
+    let window = h.window();
+    let tab = h.active();
+    h.loaded_extensions(&window);
+
+    h.app.execute_extension_action(tab.clone(), "alpha".into());
+    h.app.pump();
+    let panel = h
+        .app
+        .side_panel(&window)
+        .expect("the click opens the extension's side panel");
+    assert_eq!(
+        (panel.extension_id.as_str(), panel.title.as_str()),
+        ("alpha", "Alpha")
+    );
+    assert!(h.app.extension_popup(&window).is_none());
+
+    h.app.execute_extension_action(tab.clone(), "alpha".into());
+    h.app.pump();
+    assert!(
+        h.app.side_panel(&window).is_none(),
+        "a second click closes it"
+    );
+
+    h.engine.emit(EngineEvent::ExtensionActionShortcut {
+        tab: h.app.engine_tab(&tab),
+        shortcut: json!({ "extensionId": "alpha" }),
+    });
+    h.app.pump();
+    assert_eq!(
+        h.app.side_panel(&window).map(|panel| panel.extension_id),
+        Some("alpha".to_owned()),
+        "the extension's _execute_action key opens it like a click"
+    );
+}
+
+#[test]
+fn the_side_panel_shortcut_reopens_a_panel_closed_on_this_tab_before_the_panel_resyncs() {
+    let h = Harness::new(CoordinatorConfig::default(), |engine| {
+        extensions_engine(engine);
+        engine.set_side_panel_on_action_click("alpha", true);
+    });
+    let window = h.window();
+    let first = h.active();
+    h.loaded_extensions(&window);
+    h.app
+        .execute_extension_action(first.clone(), "alpha".into());
+    h.app.pump();
+    let second = h.new_tab(NewTab {
+        url: Some("https://second.example/".into()),
+        ..NewTab::default()
+    });
+    let _ = h.app.side_panel(&window);
+    h.app.pump();
+    h.app
+        .execute_extension_action(second.clone(), "alpha".into());
+    h.app.pump();
+    assert!(
+        h.app.side_panel(&window).is_none(),
+        "closed on the second tab"
+    );
+    h.app.dispatch(Action::ActivateTab { tab: first });
+    let _ = h.app.side_panel(&window);
+    h.app.pump();
+    assert!(
+        h.app.side_panel(&window).is_some(),
+        "still open on the first tab"
+    );
+
+    h.app.dispatch(Action::ActivateTab {
+        tab: second.clone(),
+    });
+    h.engine.emit(EngineEvent::ExtensionActionShortcut {
+        tab: h.app.engine_tab(&second),
+        shortcut: json!({ "extensionId": "alpha" }),
+    });
+    h.app.pump();
+    assert_eq!(
+        h.app.side_panel(&window).map(|panel| panel.extension_id),
+        Some("alpha".to_owned()),
+        "the shortcut reopens the panel the second tab had closed"
+    );
+}
+
+#[test]
+fn two_toolbar_clicks_under_a_peek_with_its_own_side_panel_open_it_then_keep_it_closed() {
+    let h = Harness::new(CoordinatorConfig::default(), |engine| {
+        extensions_engine(engine);
+        engine.set_side_panel_on_action_click("alpha", true);
+    });
+    let window = h.window();
+    let tab = h.active();
+    h.loaded_extensions(&window);
+    h.open_peek("https://peek-panel.example/");
+    let render = || {
+        let _ = h.app.side_panel(&window);
+        h.app.pump();
+        h.app.side_panel(&window).map(|panel| panel.extension_id)
+    };
+
+    h.app.execute_extension_action(tab.clone(), "alpha".into());
+    h.app.pump();
+    assert_eq!(
+        render(),
+        Some("alpha".to_owned()),
+        "the first click opens it"
+    );
+
+    h.app.execute_extension_action(tab, "alpha".into());
+    h.app.pump();
+    assert_eq!(render(), None, "the second click closes it");
+    assert_eq!(render(), None, "and it stays closed");
+}
+
+#[test]
+fn a_toolbar_click_under_a_peek_opens_the_side_panel_of_the_tab_it_ran_on() {
+    let h = Harness::new(CoordinatorConfig::default(), |engine| {
+        extensions_engine(engine);
+        engine.set_side_panel_on_action_click("alpha", true);
+    });
+    let window = h.window();
+    let tab = h.active();
+    h.loaded_extensions(&window);
+    let peek = h.open_peek("https://peek-panel.example/");
+    h.engine
+        .set_tab_has_side_panels(h.app.engine_tab(&peek).expect("live peek"), false);
+
+    h.app.execute_extension_action(tab, "alpha".into());
+    h.app.pump();
+    assert!(
+        h.app.side_panel_wanted(&window),
+        "the click opens the panel of the tab the action ran on"
+    );
+    h.app
+        .dispatch_action(Action::ClosePeek {
+            window: window.clone(),
+        })
+        .unwrap();
+    let _ = h.app.side_panel(&window);
+    h.app.pump();
+    assert_eq!(
+        h.app.side_panel(&window).map(|panel| panel.extension_id),
+        Some("alpha".to_owned()),
+        "the panel shows once the peek closes"
+    );
+}
+
+#[test]
 fn extension_registry_events_settings_pinning_and_inflight_refetch() {
     let pinned = Arc::new(Mutex::new(false));
     let p = Arc::clone(&pinned);
@@ -975,7 +1127,11 @@ fn imports_stream_dedup_cancel_and_detect_browsers() {
         .to_string(),
     )
     .unwrap();
-    let found = ardia_app::import::detect_browsers(home.path(), local.as_deref());
+    let places = ardia_app::import::Places {
+        local,
+        ..ardia_app::import::Places::on(ardia_app::import::Platform::current(), home.path())
+    };
+    let found = ardia_app::import::detect_browsers(&places);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].name, "Google Chrome");
     let names: Vec<&str> = found[0].profiles.iter().map(|p| p.name.as_str()).collect();

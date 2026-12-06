@@ -246,11 +246,12 @@ pub fn drain_profile_writers_by(
     let (done, finished) = std::sync::mpsc::sync_channel(1);
     let writer = coordinator.clone();
     let carried = crate::counted::carried();
+    let scope = crate::control_scope::ControlScope::current();
     let spawned = std::thread::Builder::new()
         .name("ardia-drain".into())
         .spawn(move || {
             let _counting = carried.enter();
-            persist_and_stop_by(&writer, budget, deadline, &done);
+            scope.run(|| persist_and_stop_by(&writer, budget, deadline, &done));
         });
     let drained = spawned.is_ok()
         && finished
@@ -335,6 +336,7 @@ fn persist_and_stop_by(
     use ardia_state::settled::Settled;
     let services = coordinator.stop_sync_by(deadline);
     let history = crate::webkit::page::history_saved_by(deadline);
+    let app_icon = crate::app_icon_choice::saved_by(deadline);
     let stored = if store_saving {
         stored_rx.recv_timeout(left()).unwrap_or(Settled::RUNNING)
     } else {
@@ -343,15 +345,16 @@ fn persist_and_stop_by(
     let fenced = coordinator.store().close_files_by(deadline);
     let required = services
         .and(history)
+        .and(app_icon)
         .and(stored)
         .and(Settled::of(fenced, true));
     if !required.finished {
         log::warn!(
-            "a profile write was still running at the deadline (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?}, folder closed {fenced})"
+            "a profile write was still running at the deadline (sync and shared folders {services:?}, WebKit history {history:?}, app icon {app_icon:?}, session {stored:?}, folder closed {fenced})"
         );
     } else if !required.succeeded {
         log::warn!(
-            "a profile write finished but failed (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?})"
+            "a profile write finished but failed (sync and shared folders {services:?}, WebKit history {history:?}, app icon {app_icon:?}, session {stored:?})"
         );
         ardia_telemetry::counts::add(budget.failed_counter, 1);
     }

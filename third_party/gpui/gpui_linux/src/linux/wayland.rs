@@ -5,7 +5,7 @@ mod display;
 mod native_views;
 mod popup;
 mod serial;
-mod window;
+pub(crate) mod window;
 
 /// Contains Types for configuring layer_shell surfaces.
 pub mod layer_shell;

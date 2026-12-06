@@ -25,6 +25,7 @@ pub(crate) struct TestWindowState {
     pub(crate) handle: AnyWindowHandle,
     display: Rc<dyn PlatformDisplay>,
     pub(crate) title: Option<String>,
+    icon: Option<Arc<RgbaImage>>,
     pub(crate) edited: bool,
     pub(crate) document_path: Option<std::path::PathBuf>,
     platform: Weak<TestPlatform>,
@@ -86,6 +87,7 @@ pub(crate) struct TestWindowState {
     composites_visual_effects: bool,
     composites_opacity_groups: bool,
     visual_effects: Vec<VisualEffectRegion>,
+    pub(crate) fast_popup_host: crate::fast::beyond_window::test_host::TestPopupHost,
 }
 
 #[derive(Clone)]
@@ -134,6 +136,7 @@ impl TestWindow {
             sprite_atlas,
             renderer,
             title: Default::default(),
+            icon: params.icon.clone(),
             edited: false,
             document_path: None,
             should_close_handler: None,
@@ -192,6 +195,7 @@ impl TestWindow {
             composites_visual_effects: false,
             composites_opacity_groups: true,
             visual_effects: Vec::new(),
+            fast_popup_host: Default::default(),
         })))
     }
     pub fn simulate_close(&self) {
@@ -218,6 +222,11 @@ impl TestWindow {
         callback(RequestFrameOptions::default());
         self.0.lock().request_frame_callback = Some(callback);
         true
+    }
+
+    #[allow(missing_docs)]
+    pub fn icon(&self) -> Option<Arc<RgbaImage>> {
+        self.0.lock().icon.clone()
     }
 
     pub fn take_commit_draw_requests(&self) -> usize {
@@ -664,6 +673,11 @@ impl PlatformWindow for TestWindow {
 
     fn set_app_id(&mut self, _app_id: &str) {}
 
+    fn set_icon(&mut self, icon: Option<Arc<RgbaImage>>) -> bool {
+        self.0.lock().icon = icon;
+        true
+    }
+
     fn set_background_appearance(&self, background: WindowBackgroundAppearance) {
         self.0.lock().background_appearance = background;
     }
@@ -962,6 +976,10 @@ impl PlatformWindow for TestWindow {
 
     fn as_test(&mut self) -> Option<&mut TestWindow> {
         Some(self)
+    }
+
+    fn popup_host(&self) -> Option<&dyn crate::fast::beyond_window::PlatformPopupHost> {
+        crate::fast::beyond_window::test_host::host(self)
     }
 
     #[cfg(target_os = "windows")]

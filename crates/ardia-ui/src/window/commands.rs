@@ -130,18 +130,17 @@ impl BrowserWindowView {
             return;
         }
         let home = self.host.new_tab_home(&self.window_id);
-        if let Some(url) = home.url {
-            self.dispatch(
-                Action::NewTab {
-                    window: self.window_id.clone(),
-                    tab: NewTab {
-                        url: Some(url),
-                        ..NewTab::default()
-                    },
+        if let Some(url) = home.url.clone() {
+            let before = self.active_tab().map(|t| t.id.clone());
+            self.host.dispatch(Action::NewTab {
+                window: self.window_id.clone(),
+                tab: NewTab {
+                    url: Some(url),
+                    ..NewTab::default()
                 },
-                window,
-                cx,
-            );
+            });
+            self.note_opened_new_tab_home(before.as_ref(), &home);
+            self.on_store(ardia_state::Topics::ALL, window, cx);
             return;
         }
         let before = self.active_tab().map(|t| t.id.clone());
@@ -1672,10 +1671,7 @@ impl BrowserWindowView {
 
 impl BrowserWindowView {
     fn close_switcher_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = crate::sidebar::tab_switcher::row_to_close(
-            self.window_id.as_str(),
-            std::time::Instant::now(),
-        ) else {
+        let Some(tab) = crate::sidebar::tab_switcher::row_to_close(self.window_id.as_str()) else {
             return;
         };
         if self.state.split_of(tab.as_str()).is_some() {

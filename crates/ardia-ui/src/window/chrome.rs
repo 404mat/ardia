@@ -75,6 +75,17 @@ impl<'a> Chrome<'a> {
         self.active.is_some_and(|active| &active.id == tab)
     }
 
+    pub fn shows_extension_new_tab_page(&self, tab: Option<&Tab>) -> bool {
+        tab.is_some_and(|tab| {
+            crate::content::toolbar::shows_extension_new_tab_page(
+                Some(tab),
+                self.host
+                    .extension_new_tab_page(&self.window.id, &tab.id)
+                    .as_deref(),
+            )
+        })
+    }
+
     pub fn is_selected(&self, tab: &TabId) -> bool {
         self.window.chrome.selection.contains(tab)
     }
