@@ -1903,6 +1903,7 @@
       let drmSent = false;
       let refused = "";
       let refusedStage = "";
+      let refusedAddress = "";
       const attempted = new Set();
       const grantedOnActivation = new WeakSet();
       const protectedKeys = new WeakMap();
@@ -1913,8 +1914,66 @@
         send("drm", { keySystem, stage });
       };
       const progressed = (m) => m.readyState >= 2 && m.currentTime > 0;
-      const anyProgressed = () => [...attempted, ...document.querySelectorAll("video, audio")].some(progressed);
+      const SHADOW_DEPTH = 8;
+      const shadowMediaIn = (root, depth, found) => {
+        if (depth > SHADOW_DEPTH) return found;
+        for (const el of root.querySelectorAll("*")) {
+          const inner = el.shadowRoot;
+          if (!inner) continue;
+          for (const m of inner.querySelectorAll("video, audio")) found.push(m);
+          shadowMediaIn(inner, depth + 1, found);
+        }
+        return found;
+      };
+      const shadowMedia = () => shadowMediaIn(document, 0, []);
+      const anyProgressed = () => [...attempted, ...document.querySelectorAll("video, audio"), ...shadowMedia()].some(progressed);
       const after = (ms, fn) => setTimeout(guard(fn), ms);
+      let pendingOffer = 0;
+      let pendingOfferAddress = "";
+      const cancelOffer = () => {
+        if (pendingOffer) clearTimeout(pendingOffer);
+        pendingOffer = 0;
+      };
+      const forgetRefusalElsewhere = () => {
+        if (refused && refusedAddress !== location.href) {
+          refused = "";
+          refusedStage = "";
+        }
+      };
+      const onAddressChange = () => {
+        forgetRefusalElsewhere();
+        if (pendingOffer && location.href !== pendingOfferAddress) cancelOffer();
+      };
+      const armOffer = (keySystem, stage) => {
+        onAddressChange();
+        if (pendingOffer) return;
+        watchShadowMediaPlaying();
+        pendingOfferAddress = location.href;
+        pendingOffer = after(GRACE_MS, () => {
+          pendingOffer = 0;
+          if (location.href === pendingOfferAddress && !anyProgressed()) needsProtectedPlayback(refused || keySystem, refusedStage || stage);
+        });
+      };
+      const watchedShadowMedia = new WeakSet();
+      const watchShadowPlaying = (m) => {
+        if (watchedShadowMedia.has(m)) return;
+        watchedShadowMedia.add(m);
+        m.addEventListener("playing", guard(cancelOffer));
+      };
+      const watchShadowMediaPlaying = guard(() => {
+        for (const m of shadowMedia()) watchShadowPlaying(m);
+      });
+      const shownVideo = (el) => {
+        const r = el.getBoundingClientRect();
+        if (!(r.width > 1 && r.height > 1)) return false;
+        const style = getComputedStyle(el);
+        return style.display !== "none" && style.visibility !== "hidden" && style.visibility !== "collapse" && !(parseFloat(style.opacity) <= 0);
+      };
+      const isVideo = (m) => m.localName === "video";
+      const showsPlayer = guard(() => {
+        if (!(innerWidth > 1 && innerHeight > 1)) return false;
+        return [...document.querySelectorAll("video"), ...shadowMedia().filter(isVideo)].some(shownVideo);
+      });
       const stalled = (m) => !m.paused && !m.ended && !progressed(m);
       const judgeAttempt = (m) =>
         after(GRACE_MS, () => {
@@ -1942,25 +2001,29 @@
         const m = e.target;
         if (drmSent || !(m instanceof HTMLMediaElement)) return;
         if (e.type === "play") onAttempt(m);
+        else if (e.type === "playing") cancelOffer();
         else if (e.type === "encrypted" || e.type === "waitingforkey") onNeedsKey(m);
         else if (e.type === "error") onMediaError(m);
       };
-      const drmMediaEvents = ["play", "encrypted", "waitingforkey", "error"];
+      const drmMediaEvents = ["play", "playing", "encrypted", "waitingforkey", "error"];
       for (const type of drmMediaEvents) document.addEventListener(type, guard(onDrmMediaEvent), true);
       detachedMediaWatchers.push((m) => {
         for (const type of drmMediaEvents) m.addEventListener(type, guard(onDrmMediaEvent));
       });
+      addEventListener("pagehide", guard(cancelOffer));
+      addEventListener("popstate", guard(onAddressChange));
+      addEventListener("hashchange", guard(onAddressChange));
+      if (window.navigation && typeof window.navigation.addEventListener === "function") window.navigation.addEventListener("currententrychange", guard(onAddressChange));
       const onRefused = (keySystem, activated, stage) => {
         if (drmSent) return;
+        forgetRefusalElsewhere();
         if (!refused || (refusedStage === "access" && stage !== "access")) {
           refused = keySystem;
           refusedStage = stage;
+          refusedAddress = location.href;
         }
         for (const m of attempted) if (stalled(m)) judgeAttempt(m);
-        if (activated)
-          after(GRACE_MS, () => {
-            if (!anyProgressed()) needsProtectedPlayback(refused || keySystem, refusedStage || stage);
-          });
+        if (activated || (stage === "createMediaKeys" && isTop && showsPlayer())) armOffer(keySystem, stage);
       };
       const wrapped = asNative(requestAccess, (target, self, args) => {
         const result = apply(target, self, args);
