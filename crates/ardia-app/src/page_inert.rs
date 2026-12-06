@@ -213,7 +213,7 @@ fn fully_hooked() -> bool {
     })
 }
 
-pub(crate) fn page_owner(target: HWND) -> Option<isize> {
+fn page_owner(target: HWND) -> Option<isize> {
     if target.is_null() {
         return None;
     }

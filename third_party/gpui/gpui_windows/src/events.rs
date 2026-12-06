@@ -1697,7 +1697,9 @@ pub fn key_down_keystroke(message: u32, wparam: usize, lparam: isize) -> Option<
     ) {
         return None;
     }
-    parse_normal_key(vkey, LPARAM(lparam), current_modifiers()).map(|(keystroke, _)| keystroke)
+    parse_normal_key(vkey, LPARAM(lparam), current_modifiers())
+        .filter(|(_, prefer_character_input)| !prefer_character_input)
+        .map(|(keystroke, _)| keystroke)
 }
 
 fn parse_normal_key(
@@ -1931,9 +1933,14 @@ mod tests {
     use super::{key_down_keystroke, message_time_since_boot};
     use std::time::Duration;
     use windows::Win32::UI::{
-        Input::KeyboardAndMouse::{VK_CONTROL, VK_PROCESSKEY, VK_SHIFT},
+        Input::KeyboardAndMouse::{
+            ACTIVATE_KEYBOARD_LAYOUT_FLAGS, ActivateKeyboardLayout, GetKeyboardState, HKL,
+            KLF_NOTELLSHELL, LoadKeyboardLayoutW, SetKeyboardState, VIRTUAL_KEY, VK_CONTROL,
+            VK_LCONTROL, VK_MENU, VK_PROCESSKEY, VK_RMENU, VK_SHIFT,
+        },
         WindowsAndMessaging::{WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN},
     };
+    use windows::core::PCWSTR;
 
     #[test]
     fn only_a_press_of_a_key_that_types_or_names_something_reads_as_a_keystroke() {
@@ -1947,6 +1954,61 @@ mod tests {
                 key_down_keystroke(WM_KEYDOWN, usize::from(held.0), 0x001D_0001).is_none(),
                 "{held:?} alone is no keystroke"
             );
+        }
+    }
+
+    struct Keyboard {
+        state: [u8; 256],
+        layout: HKL,
+    }
+
+    impl Keyboard {
+        fn hold(layout: &str, keys: &[VIRTUAL_KEY]) -> Self {
+            let mut state = [0u8; 256];
+            unsafe { GetKeyboardState(&mut state).unwrap() };
+            let name: Vec<u16> = layout.encode_utf16().chain(std::iter::once(0)).collect();
+            let loaded =
+                unsafe { LoadKeyboardLayoutW(PCWSTR(name.as_ptr()), KLF_NOTELLSHELL) }.unwrap();
+            let previous =
+                unsafe { ActivateKeyboardLayout(loaded, ACTIVATE_KEYBOARD_LAYOUT_FLAGS(0)) }
+                    .unwrap();
+            let mut held = state;
+            for key in keys {
+                held[key.0 as usize] = 0x80;
+            }
+            unsafe { SetKeyboardState(&held).unwrap() };
+            Self {
+                state,
+                layout: previous,
+            }
+        }
+    }
+
+    impl Drop for Keyboard {
+        fn drop(&mut self) {
+            unsafe {
+                let _ = SetKeyboardState(&self.state);
+                let _ = ActivateKeyboardLayout(self.layout, ACTIVATE_KEYBOARD_LAYOUT_FLAGS(0));
+            }
+        }
+    }
+
+    #[test]
+    fn a_character_the_modifiers_type_is_text_and_never_a_shortcut() {
+        let q = usize::from(b'Q');
+        let alt_gr = [VK_CONTROL, VK_LCONTROL, VK_MENU, VK_RMENU];
+        {
+            let _german = Keyboard::hold("00000407", &alt_gr);
+            assert!(
+                key_down_keystroke(WM_KEYDOWN, q, 0x0010_0001).is_none(),
+                "Ctrl+Alt+Q types @ on a German layout"
+            );
+        }
+        {
+            let _us = Keyboard::hold("00000409", &[VK_CONTROL, VK_LCONTROL]);
+            let t = key_down_keystroke(WM_KEYDOWN, usize::from(b'T'), 0x0014_0001)
+                .expect("Ctrl+T on a US layout is a shortcut");
+            assert!(t.modifiers.control && t.key == "t");
         }
     }
 

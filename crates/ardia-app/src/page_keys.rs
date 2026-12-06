@@ -1,13 +1,22 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 use gpui::{AnyWindowHandle, AppContext as _, AsyncApp};
 use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, SetFocus, VK_RMENU};
-use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, HC_ACTION, HHOOK, IsWindow, MSG, PM_REMOVE, SetWindowsHookExW,
-    UnhookWindowsHookEx, WH_GETMESSAGE, WM_KEYDOWN, WM_SYSKEYDOWN,
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, HKL, IsWindowEnabled, SetFocus,
+    ToUnicodeEx, VK_CONTROL, VK_LCONTROL, VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT,
 };
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetClassNameW, GetWindow, HC_ACTION, HHOOK,
+    IsWindow, MSG, PM_REMOVE, PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE,
+    WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
+    WM_SYSKEYUP,
+};
+
+const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
+const PAGE_WINDOW_CLASS_PREFIX: &str = "Chrome_WidgetWin_";
+const MODIFIERS: [u16; 5] = [VK_CONTROL, VK_SHIFT, VK_MENU, VK_LWIN, VK_RWIN];
 
 struct Watched {
     owner: isize,
@@ -15,8 +24,30 @@ struct Watched {
     cx: AsyncApp,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Claim {
+    owner: isize,
+    page: isize,
+    key: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HeldModifier {
+    owner: isize,
+    key: usize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Route {
+    Leave,
+    Redirect(isize),
+    CopyTo(isize),
+}
+
 struct PageKeys {
     watched: Vec<Watched>,
+    claims: Vec<Claim>,
+    modifiers: Vec<HeldModifier>,
     hook: HHOOK,
 }
 
@@ -24,6 +55,9 @@ impl PageKeys {
     fn drop_closed(&mut self) {
         self.watched
             .retain(|watched| unsafe { IsWindow(watched.owner as HWND) } != 0);
+        let owners: Vec<isize> = self.watched.iter().map(|watched| watched.owner).collect();
+        self.claims.retain(|claim| owners.contains(&claim.owner));
+        self.modifiers.retain(|held| owners.contains(&held.owner));
     }
 
     fn sync_hook(&mut self) {
@@ -50,15 +84,66 @@ impl PageKeys {
             }
         }
     }
+
+    fn claim(&mut self, owner: isize, page: isize, key: usize, held: impl Fn(u16) -> bool) {
+        self.claims.retain(|claim| claim.key != key);
+        self.claims.push(Claim { owner, page, key });
+        for modifier in MODIFIERS.into_iter().filter(|modifier| held(*modifier)) {
+            let held = HeldModifier {
+                owner,
+                key: usize::from(modifier),
+            };
+            if !self.modifiers.contains(&held) {
+                self.modifiers.push(held);
+            }
+        }
+    }
+
+    fn release(&mut self, target: isize, key: usize) -> Route {
+        if let Some(at) = self.claims.iter().position(|claim| claim.key == key) {
+            let claim = self.claims.remove(at);
+            return if target == claim.owner {
+                Route::Leave
+            } else {
+                Route::Redirect(claim.owner)
+            };
+        }
+        if let Some(at) = self.modifiers.iter().position(|held| held.key == key) {
+            let held = self.modifiers.remove(at);
+            return if target == held.owner {
+                Route::Leave
+            } else {
+                Route::CopyTo(held.owner)
+            };
+        }
+        Route::Leave
+    }
+
+    fn typed_during_claim(&self, target: isize) -> Route {
+        self.claims
+            .iter()
+            .find(|claim| claim.page == target)
+            .map_or(Route::Leave, |claim| Route::Redirect(claim.owner))
+    }
 }
 
 thread_local! {
     static PAGE_KEYS: RefCell<PageKeys> = const {
         RefCell::new(PageKeys {
             watched: Vec::new(),
+            claims: Vec::new(),
+            modifiers: Vec::new(),
             hook: std::ptr::null_mut(),
         })
     };
+    static GIVE_KEYBOARD: Cell<fn(HWND) -> bool> = const { Cell::new(give_keyboard) };
+}
+
+fn give_keyboard(owner: HWND) -> bool {
+    unsafe {
+        SetFocus(owner);
+        GetFocus() == owner
+    }
 }
 
 pub fn watch(owner: isize, window: AnyWindowHandle, cx: AsyncApp) {
@@ -82,22 +167,79 @@ pub fn forget(window: AnyWindowHandle) {
     });
 }
 
-fn alt_gr_held() -> bool {
-    unsafe { GetKeyState(i32::from(VK_RMENU)) < 0 }
+pub fn watches(window: AnyWindowHandle) -> bool {
+    PAGE_KEYS.with_borrow(|keys| keys.watched.iter().any(|watched| watched.window == window))
+}
+
+fn class_of(window: HWND) -> String {
+    let mut name = [0u16; 64];
+    let length = unsafe { GetClassNameW(window, name.as_mut_ptr(), name.len() as i32) };
+    String::from_utf16_lossy(&name[..usize::try_from(length).unwrap_or(0)])
+}
+
+fn hosted_page_owner(target: HWND) -> Option<isize> {
+    if target.is_null() || class_of(target) != PAGE_CLASS {
+        return None;
+    }
+    let root = unsafe { GetAncestor(target, GA_ROOT) };
+    if root.is_null() || !class_of(root).starts_with(PAGE_WINDOW_CLASS_PREFIX) {
+        return None;
+    }
+    let owner = unsafe { GetWindow(root, GW_OWNER) };
+    if owner.is_null() || unsafe { IsWindowEnabled(owner) } == 0 {
+        return None;
+    }
+    Some(owner as isize)
+}
+
+fn alt_gr_types_text_on(layout: HKL, state: &[u8; 256], key: u32, scan: u32) -> bool {
+    let down = |key: u16| state[usize::from(key)] & 0x80 != 0;
+    if !down(VK_RMENU) || !down(VK_LCONTROL) {
+        return false;
+    }
+    let mut typed = [0u16; 8];
+    let count = unsafe {
+        ToUnicodeEx(
+            key,
+            scan,
+            state.as_ptr(),
+            typed.as_mut_ptr(),
+            typed.len() as i32,
+            0x4,
+            layout,
+        )
+    };
+    let Ok(count) = usize::try_from(count) else {
+        return true;
+    };
+    String::from_utf16_lossy(&typed[..count.min(typed.len())])
+        .chars()
+        .next()
+        .is_some_and(|first| !first.is_control())
+}
+
+fn alt_gr_types_text(wparam: WPARAM, lparam: LPARAM) -> bool {
+    let mut state = [0u8; 256];
+    if unsafe { GetKeyboardState(state.as_mut_ptr()) } == 0 {
+        return false;
+    }
+    let scan = ((lparam >> 16) & 0xFF) as u32;
+    let layout = unsafe { GetKeyboardLayout(0) };
+    alt_gr_types_text_on(layout, &state, (wparam & 0xFFFF) as u32, scan)
 }
 
 pub fn taken_for(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
     if message != WM_KEYDOWN && message != WM_SYSKEYDOWN {
         return None;
     }
-    let owner = crate::page_inert::page_owner(target)?;
+    let owner = hosted_page_owner(target)?;
     let (window, mut cx) = PAGE_KEYS.with_borrow(|keys| {
         keys.watched
             .iter()
             .find(|watched| watched.owner == owner)
             .map(|watched| (watched.window, watched.cx.clone()))
     })?;
-    if alt_gr_held() {
+    if alt_gr_types_text(wparam, lparam) {
         return None;
     }
     let keystroke = gpui_platform::windows_key_down_keystroke(message, wparam, lparam)?;
@@ -114,16 +256,45 @@ pub fn taken_for(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> 
     }
 }
 
+fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
+    match message {
+        WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let Some(owner) = taken_for(message, target, wparam, lparam) else {
+                return Route::Leave;
+            };
+            if !GIVE_KEYBOARD.get()(owner as HWND) {
+                return Route::Leave;
+            }
+            PAGE_KEYS.with_borrow_mut(|keys| {
+                keys.claim(owner, target as isize, wparam & 0xFFFF, |key| unsafe {
+                    GetKeyState(i32::from(key)) < 0
+                })
+            });
+            ardia_telemetry::counts::count("windows_page_shortcuts_taken");
+            Route::Redirect(owner)
+        }
+        WM_KEYUP | WM_SYSKEYUP => {
+            PAGE_KEYS.with_borrow_mut(|keys| keys.release(target as isize, wparam & 0xFFFF))
+        }
+        WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR => {
+            PAGE_KEYS.with_borrow(|keys| keys.typed_during_claim(target as isize))
+        }
+        _ => Route::Leave,
+    }
+}
+
 unsafe extern "system" fn message_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
     if code == HC_ACTION as i32 && wparam == PM_REMOVE as WPARAM && lparam != 0 {
         let queued = lparam as *mut MSG;
         let seen = unsafe { std::ptr::read_unaligned(queued) };
-        if let Some(owner) = taken_for(seen.message, seen.hwnd, seen.wParam, seen.lParam) {
-            ardia_telemetry::counts::count("windows_page_shortcuts_taken");
-            unsafe {
-                SetFocus(owner as HWND);
+        match route(seen.message, seen.hwnd, seen.wParam, seen.lParam) {
+            Route::Leave => {}
+            Route::Redirect(owner) => unsafe {
                 std::ptr::write_unaligned(&raw mut (*queued).hwnd, owner as HWND);
-            }
+            },
+            Route::CopyTo(owner) => unsafe {
+                PostMessageW(owner as HWND, seen.message, seen.wParam, seen.lParam);
+            },
         }
     }
     unsafe { CallNextHookEx(std::ptr::null_mut(), code, wparam, lparam) }
@@ -136,11 +307,12 @@ mod tests {
     use windows_sys::Win32::Foundation::POINT;
     use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
     use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-        GetKeyboardState, SetKeyboardState, VK_CONTROL, VK_LCONTROL,
+        EnableWindow, GetKeyboardLayoutList, KLF_NOTELLSHELL, LoadKeyboardLayoutW, MAPVK_VK_TO_VSC,
+        MapVirtualKeyExW, SetKeyboardState, UnloadKeyboardLayout, VK_TAB,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        CreateWindowExW, DestroyWindow, GWLP_HWNDPARENT, SetWindowLongPtrW, WM_KEYUP,
-        WS_OVERLAPPEDWINDOW, WS_POPUP,
+        CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_HWNDPARENT, PeekMessageW,
+        RegisterClassW, SetWindowLongPtrW, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_POPUP,
     };
 
     struct Browser {
@@ -159,7 +331,19 @@ mod tests {
         text.encode_utf16().chain(std::iter::once(0)).collect()
     }
 
-    fn window(class: &[u16], style: u32) -> HWND {
+    fn class(name: &str) -> Vec<u16> {
+        let name = wide(name);
+        let class = WNDCLASSW {
+            lpfnWndProc: Some(DefWindowProcW),
+            hInstance: unsafe { GetModuleHandleW(std::ptr::null()) },
+            lpszClassName: name.as_ptr(),
+            ..unsafe { std::mem::zeroed() }
+        };
+        unsafe { RegisterClassW(&class) };
+        name
+    }
+
+    fn window(class: &[u16], style: u32, parent: HWND) -> HWND {
         unsafe {
             CreateWindowExW(
                 0,
@@ -170,7 +354,7 @@ mod tests {
                 0,
                 200,
                 200,
-                std::ptr::null_mut(),
+                parent,
                 std::ptr::null_mut(),
                 GetModuleHandleW(std::ptr::null()),
                 std::ptr::null(),
@@ -178,30 +362,59 @@ mod tests {
         }
     }
 
-    struct ControlHeld([u8; 256]);
+    struct Hosted {
+        owner: HWND,
+        page_window: HWND,
+        page: HWND,
+    }
 
-    impl ControlHeld {
-        fn press() -> Self {
+    fn hosted() -> Hosted {
+        let owner = window(&wide("STATIC"), WS_OVERLAPPEDWINDOW, std::ptr::null_mut());
+        let page_window = window(&class("Chrome_WidgetWin_1"), WS_POPUP, std::ptr::null_mut());
+        unsafe { SetWindowLongPtrW(page_window, GWLP_HWNDPARENT, owner as isize) };
+        let page = window(&class(PAGE_CLASS), WS_CHILD, page_window);
+        Hosted {
+            owner,
+            page_window,
+            page,
+        }
+    }
+
+    impl Drop for Hosted {
+        fn drop(&mut self) {
+            for window in [self.page, self.page_window, self.owner] {
+                unsafe { DestroyWindow(window) };
+            }
+        }
+    }
+
+    struct Held([u8; 256]);
+
+    impl Held {
+        fn keys(keys: &[u16]) -> Self {
             let mut before = [0u8; 256];
             unsafe { GetKeyboardState(before.as_mut_ptr()) };
             let mut held = before;
-            held[usize::from(VK_CONTROL)] = 0x80;
-            held[usize::from(VK_LCONTROL)] = 0x80;
+            for key in keys {
+                held[usize::from(*key)] = 0x80;
+            }
             unsafe { SetKeyboardState(held.as_ptr()) };
             Self(before)
         }
     }
 
-    impl Drop for ControlHeld {
+    impl Drop for Held {
         fn drop(&mut self) {
             unsafe { SetKeyboardState(self.0.as_ptr()) };
         }
     }
 
-    fn pressed(target: HWND, message: u32, key: u8, removed: bool) -> HWND {
-        let scan = match key {
-            b'T' => 0x14,
-            b'C' => 0x2E,
+    fn sent(target: HWND, message: u32, key: u16, removed: bool) -> HWND {
+        let scan: isize = match key {
+            0x54 => 0x14,
+            0x43 => 0x2E,
+            0x09 => 0x0F,
+            0x11 => 0x1D,
             _ => 0,
         };
         let mut queued = MSG {
@@ -222,10 +435,16 @@ mod tests {
         queued.hwnd
     }
 
-    #[gpui::test]
-    fn a_reserved_shortcut_pressed_in_an_owned_page_goes_to_its_ardia_window(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn copies_queued_for(owner: HWND, message: u32) -> usize {
+        let mut count = 0;
+        let mut queued: MSG = unsafe { std::mem::zeroed() };
+        while unsafe { PeekMessageW(&mut queued, owner, message, message, PM_REMOVE) } != 0 {
+            count += 1;
+        }
+        count
+    }
+
+    fn browser(cx: &mut gpui::TestAppContext) -> AnyWindowHandle {
         cx.update(ardia_ui::keybindings::bind_defaults);
         let handle: AnyWindowHandle = cx
             .add_window(|window, cx| {
@@ -235,64 +454,223 @@ mod tests {
             })
             .into();
         cx.run_until_parked();
+        handle
+    }
 
-        let static_class = wide("STATIC");
-        let owner = window(&static_class, WS_OVERLAPPEDWINDOW);
-        let page = window(&static_class, WS_POPUP);
-        let stranger = window(&static_class, WS_POPUP);
-        let other_owner = window(&static_class, WS_OVERLAPPEDWINDOW);
-        unsafe { SetWindowLongPtrW(page, GWLP_HWNDPARENT, owner as isize) };
-        unsafe { SetWindowLongPtrW(stranger, GWLP_HWNDPARENT, other_owner as isize) };
-        watch(owner as isize, handle, cx.to_async());
+    fn keyboard_moves(moves: bool) {
+        fn moves_it(_: HWND) -> bool {
+            true
+        }
+        fn refuses(_: HWND) -> bool {
+            false
+        }
+        GIVE_KEYBOARD.set(if moves { moves_it } else { refuses });
+    }
 
-        let held = ControlHeld::press();
+    const T: u16 = 0x54;
+    const C: u16 = 0x43;
+
+    #[gpui::test]
+    fn a_reserved_shortcut_pressed_in_a_hosted_page_goes_to_its_ardia_window(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let handle = browser(cx);
+        let ardia = hosted();
+        let stranger = hosted();
+        let dialog = window(&wide("STATIC"), WS_POPUP, std::ptr::null_mut());
+        unsafe { SetWindowLongPtrW(dialog, GWLP_HWNDPARENT, ardia.owner as isize) };
+        watch(ardia.owner as isize, handle, cx.to_async());
+        keyboard_moves(true);
+
+        let held = Held::keys(&[VK_CONTROL, VK_LCONTROL]);
+        assert_eq!(sent(ardia.page, WM_KEYDOWN, T, true), ardia.owner);
+        assert_eq!(sent(ardia.page, WM_KEYDOWN, C, true), ardia.page);
+        assert_eq!(sent(ardia.page, WM_KEYDOWN, T, false), ardia.page);
         assert_eq!(
-            pressed(page, WM_KEYDOWN, b'T', true),
-            owner,
-            "Ctrl+T in the page goes to Ardia's window"
-        );
-        assert_eq!(
-            pressed(page, WM_KEYDOWN, b'C', true),
-            page,
-            "Ctrl+C stays with the page"
-        );
-        assert_eq!(
-            pressed(page, WM_KEYUP, b'T', true),
-            page,
-            "a release is never taken"
-        );
-        assert_eq!(
-            pressed(page, WM_KEYDOWN, b'T', false),
-            page,
-            "a peek that leaves the key queued changes nothing"
-        );
-        assert_eq!(
-            pressed(stranger, WM_KEYDOWN, b'T', true),
-            stranger,
+            sent(stranger.page, WM_KEYDOWN, T, true),
+            stranger.page,
             "a page owned by a window Ardia doesn't watch keeps its keys"
         );
         assert_eq!(
-            pressed(owner, WM_KEYDOWN, b'T', true),
-            owner,
-            "keys for Ardia's own window reach it as before"
+            sent(dialog, WM_KEYDOWN, T, true),
+            dialog,
+            "a dialog Ardia's window owns isn't a page"
         );
+        assert_eq!(
+            sent(ardia.page_window, WM_KEYDOWN, T, true),
+            ardia.page_window,
+            "only the page's own view hands keys over"
+        );
+        unsafe { EnableWindow(ardia.owner, 0) };
+        assert_eq!(
+            sent(ardia.page, WM_KEYDOWN, T, true),
+            ardia.page,
+            "a window a modal dialog disabled takes nothing"
+        );
+        unsafe { EnableWindow(ardia.owner, 1) };
         drop(held);
         assert_eq!(
-            pressed(page, WM_KEYDOWN, b'T', true),
-            page,
+            sent(ardia.page, WM_KEYDOWN, T, true),
+            ardia.page,
             "a plain T is typing"
         );
 
-        forget(handle);
-        let _held = ControlHeld::press();
+        let _held = Held::keys(&[VK_CONTROL, VK_LCONTROL]);
+        keyboard_moves(false);
         assert_eq!(
-            pressed(page, WM_KEYDOWN, b'T', true),
-            page,
-            "a forgotten window takes nothing"
+            sent(ardia.page, WM_KEYDOWN, T, true),
+            ardia.page,
+            "a key Ardia's window couldn't take the keyboard for stays with the page"
         );
+        keyboard_moves(true);
+
+        forget(handle);
+        assert_eq!(sent(ardia.page, WM_KEYDOWN, T, true), ardia.page);
         PAGE_KEYS.with_borrow(|keys| assert!(keys.hook.is_null()));
-        for window in [page, stranger, owner, other_owner] {
-            unsafe { DestroyWindow(window) };
+        unsafe { DestroyWindow(dialog) };
+    }
+
+    #[gpui::test]
+    fn a_claimed_key_is_released_where_it_went_and_its_modifiers_reach_ardia(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let handle = browser(cx);
+        let ardia = hosted();
+        watch(ardia.owner as isize, handle, cx.to_async());
+        keyboard_moves(true);
+
+        let held = Held::keys(&[VK_CONTROL, VK_LCONTROL]);
+        assert_eq!(sent(ardia.page, WM_KEYDOWN, VK_TAB, true), ardia.owner);
+        drop(held);
+        assert_eq!(
+            sent(ardia.page, WM_CHAR, u16::from(b'\t'), true),
+            ardia.owner,
+            "a character the claimed key types never reaches the page"
+        );
+        assert_eq!(
+            sent(ardia.page, WM_KEYUP, VK_TAB, true),
+            ardia.owner,
+            "the page never saw Tab go down, so it doesn't see it come up"
+        );
+        assert_eq!(
+            sent(ardia.page, WM_KEYUP, VK_TAB, true),
+            ardia.page,
+            "a second release has no claim left"
+        );
+        assert_eq!(
+            sent(ardia.page, WM_KEYUP, VK_CONTROL, true),
+            ardia.page,
+            "the page saw Control go down, so it sees it come up"
+        );
+        assert_eq!(
+            copies_queued_for(ardia.owner, WM_KEYUP),
+            1,
+            "and Ardia's window hears it too, so the tab switcher can commit"
+        );
+        assert_eq!(sent(ardia.page, WM_CHAR, u16::from(b'a'), true), ardia.page);
+
+        let held = Held::keys(&[VK_CONTROL, VK_LCONTROL]);
+        assert_eq!(sent(ardia.page, WM_KEYDOWN, T, true), ardia.owner);
+        drop(held);
+        assert_eq!(
+            sent(ardia.owner, WM_KEYUP, VK_CONTROL, true),
+            ardia.owner,
+            "a release that reaches Ardia's window itself needs no copy"
+        );
+        assert_eq!(copies_queued_for(ardia.owner, WM_KEYUP), 0);
+        assert_eq!(sent(ardia.owner, WM_KEYUP, T, true), ardia.owner);
+        forget(handle);
+    }
+
+    #[gpui::test]
+    fn closing_the_last_browser_window_takes_the_key_hook_out(cx: &mut gpui::TestAppContext) {
+        use ardia_ui::UiHost;
+        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("page-keys-close"),
+        ));
+        let window_id = store
+            .dispatch(ardia_state::Action::OpenWindow {
+                kind: ardia_state::windows::WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .expect("the store opens a window")
+            .window
+            .expect("the open names its window");
+        let coordinator = crate::coordinator::AppCoordinator::new(
+            store,
+            std::sync::Arc::new(ardia_engine::MockBrowserEngine::started()),
+            crate::coordinator::CoordinatorConfig {
+                scratch: true,
+                ..Default::default()
+            },
+        );
+        let handle = browser(cx);
+        let ardia = hosted();
+        coordinator.register_gpui_window(window_id.clone(), handle);
+        watch(ardia.owner as isize, handle, cx.to_async());
+        PAGE_KEYS.with_borrow(|keys| assert!(!keys.hook.is_null()));
+
+        coordinator.unregister_gpui_window(window_id);
+        assert!(!watches(handle), "the closed window is no longer watched");
+        PAGE_KEYS.with_borrow(|keys| {
+            assert!(keys.hook.is_null(), "with no window left the hook is out")
+        });
+    }
+
+    struct Layout(HKL, bool);
+
+    impl Layout {
+        fn load(id: &str) -> Self {
+            let mut before = [std::ptr::null_mut(); 64];
+            let count = unsafe { GetKeyboardLayoutList(before.len() as i32, before.as_mut_ptr()) };
+            let layout = unsafe { LoadKeyboardLayoutW(wide(id).as_ptr(), KLF_NOTELLSHELL) };
+            assert!(!layout.is_null(), "layout {id} loads");
+            let was_loaded = before[..usize::try_from(count).unwrap_or(0)].contains(&layout);
+            Self(layout, was_loaded)
         }
+    }
+
+    impl Drop for Layout {
+        fn drop(&mut self) {
+            if !self.1 {
+                unsafe { UnloadKeyboardLayout(self.0) };
+            }
+        }
+    }
+
+    fn with_alt_gr(layout: &Layout, key: u16, keys: &[u16]) -> bool {
+        let mut state = [0u8; 256];
+        for held in keys {
+            state[usize::from(*held)] = 0x80;
+        }
+        let scan = unsafe { MapVirtualKeyExW(u32::from(key), MAPVK_VK_TO_VSC, layout.0) };
+        alt_gr_types_text_on(layout.0, &state, u32::from(key), scan)
+    }
+
+    #[test]
+    fn right_alt_is_alt_gr_only_where_the_layout_types_with_it() {
+        let alt_gr = [VK_CONTROL, VK_LCONTROL, VK_MENU, VK_RMENU];
+        let german = Layout::load("00000407");
+        let q = 0x51;
+        assert!(
+            with_alt_gr(&german, q, &alt_gr),
+            "AltGr+Q types @ on a German layout, so it stays with the page"
+        );
+        assert!(
+            !with_alt_gr(&german, q, &[VK_MENU, VK_RMENU]),
+            "right Alt without the Control Windows adds for AltGr is plain Alt"
+        );
+        let us = Layout::load("00000409");
+        assert!(
+            !with_alt_gr(&us, q, &alt_gr),
+            "on a US layout right Alt types nothing, so Ctrl+Alt+Q can be a shortcut"
+        );
+        assert!(!with_alt_gr(&us, T, &alt_gr));
     }
 }
