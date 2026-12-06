@@ -18,7 +18,6 @@ pub const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(10);
 pub const PLUGIN_CONNECTIONS: u64 = 1 << 62;
 pub const MAX_CALLS_PER_PLUGIN: usize = 16;
 pub const MAX_TOOL_JSON: usize = 1 << 20;
-const READY_POLL: Duration = Duration::from_millis(10);
 
 pub type Verdict = Option<(String, Value)>;
 pub type VerdictDone = Box<dyn FnOnce(Verdict) + Send>;
@@ -170,16 +169,66 @@ struct Gathered {
 fn settle(gathered: &Mutex<Gathered>, index: usize, verdict: Verdict) {
     let finished = {
         let mut held = gathered.lock();
+        if held.done.is_none() {
+            return;
+        }
         held.answers[index] = Some(verdict);
-        if held.answers.iter().all(Option::is_some) {
-            let first = held.answers.iter_mut().find_map(|a| a.take().flatten());
-            held.done.take().map(|done| (done, first))
+        let mut decided = None;
+        let mut all_settled = true;
+        for slot in &mut held.answers {
+            match slot {
+                Some(Some(_)) => {
+                    decided = slot.take().flatten();
+                    break;
+                }
+                Some(None) => {}
+                None => {
+                    all_settled = false;
+                    break;
+                }
+            }
+        }
+        if decided.is_some() || all_settled {
+            held.done.take().map(|done| (done, decided))
         } else {
             None
         }
     };
     if let Some((done, first)) = finished {
         done(first);
+    }
+}
+
+#[cfg(test)]
+mod decide_tests {
+    use super::*;
+
+    #[test]
+    fn settle_short_circuits_once_highest_priority_prefix_decides() {
+        let result = Arc::new(Mutex::new(None));
+        let capture = Arc::clone(&result);
+        let gathered = Mutex::new(Gathered {
+            answers: vec![None, None, None],
+            done: Some(Box::new(move |verdict| {
+                *capture.lock() = Some(verdict);
+            })),
+        });
+        settle(&gathered, 0, None);
+        assert!(result.lock().is_none());
+        settle(
+            &gathered,
+            1,
+            Some(("mid".to_owned(), serde_json::json!({ "action": "block" }))),
+        );
+        assert_eq!(
+            result
+                .lock()
+                .as_ref()
+                .and_then(|v| v.as_ref())
+                .map(|(name, _)| name.as_str()),
+            Some("mid")
+        );
+        assert!(gathered.lock().answers[2].is_none());
     }
 }
 
@@ -255,6 +304,7 @@ type SettledWaiter = (ReadyWaiter, Result<u64, String>);
 
 pub(super) struct ReadyWaiter {
     hash: String,
+    token: u64,
     asking: Option<(String, u64)>,
     deadline: Instant,
     consent: Option<ardia_telemetry::Consent>,
@@ -293,6 +343,9 @@ impl PluginService {
             }
             dropped
         };
+        if !dropped.is_empty() {
+            self.notify_ready();
+        }
         for waiter in dropped {
             let ReadyWaiter { consent, done, .. } = waiter;
             ardia_telemetry::counts::counting_under(consent, || {
@@ -507,21 +560,31 @@ impl PluginService {
         state: &super::State,
         name: &str,
         hash: &str,
+        token: u64,
     ) -> Option<Result<u64, String>> {
+        if state.stopped {
+            return Some(Err(format!("{name} stopped before it was ready.")));
+        }
         if state.active(name).is_none() {
             return Some(Err(format!("{name} was turned off.")));
         }
         if state.listings.get(name).and_then(|l| l.hash.as_deref()) != Some(hash) {
             return Some(Err(format!("{name} changed while it was starting.")));
         }
+        let Some(entry) = state.supervised.get(name) else {
+            return Some(Err(format!("{name} stopped before it was ready.")));
+        };
+        if entry.token != token {
+            return Some(Err(format!("{name} restarted while it was starting.")));
+        }
         if let Some(run) = state.ready_run(name) {
             return Some(Ok(run));
         }
-        match state.supervised.get(name).map(|s| &s.state) {
-            Some(ProcessState::Crashed(reason) | ProcessState::Failed(reason)) => {
+        match &entry.state {
+            ProcessState::Crashed(reason) | ProcessState::Failed(reason) => {
                 Some(Err(format!("{name} couldn't start: {reason}.")))
             }
-            Some(ProcessState::Exited) => Some(Err(format!("{name} exited before it was ready."))),
+            ProcessState::Exited => Some(Err(format!("{name} exited before it was ready."))),
             _ => None,
         }
     }
@@ -580,6 +643,14 @@ impl PluginService {
                 drop(state);
                 return done(Err(problem));
             }
+            if state.stopped {
+                drop(state);
+                return done(Err(format!("{name} stopped before it was ready.")));
+            }
+            let Some(token) = state.supervised.get(name).map(|entry| entry.token) else {
+                drop(state);
+                return done(Err(format!("{name} stopped before it was ready.")));
+            };
             if state.activations.get(name) != Some(&hash) {
                 state.activations.insert(name.to_owned(), hash.clone());
                 ardia_telemetry::counts::add_for(consent.as_ref(), "plugin_activations", 1);
@@ -587,6 +658,7 @@ impl PluginService {
             let waiters = state.ready_waiters.entry(name.to_owned()).or_default();
             waiters.push(ReadyWaiter {
                 hash,
+                token,
                 asking,
                 deadline: Instant::now() + ACTIVATION_TIMEOUT,
                 consent,
@@ -601,29 +673,34 @@ impl PluginService {
 
     fn poll_ready(&self, name: &str) {
         let me = self.me.clone();
+        let signal = self.ready_signal.clone();
         let name = name.to_owned();
         let carried = crate::counted::carried();
         std::thread::spawn(move || {
             let _counting = carried.enter();
             loop {
+                let observed = *signal.0.lock();
                 let Some(service) = me.upgrade() else {
                     return;
                 };
-                let (settled, left) = service.settle_waiters(&name);
-                drop(service);
+                let (settled, next_deadline) = service.settle_waiters(&name);
                 for (waiter, outcome) in settled {
                     let ReadyWaiter { consent, done, .. } = waiter;
                     ardia_telemetry::counts::counting_under(consent, || done(outcome));
                 }
-                if !left {
+                let Some(deadline) = next_deadline else {
                     return;
+                };
+                drop(service);
+                let mut generation = signal.0.lock();
+                if *generation == observed {
+                    let _ = signal.1.wait_until(&mut generation, deadline);
                 }
-                std::thread::sleep(READY_POLL);
             }
         });
     }
 
-    fn settle_waiters(&self, name: &str) -> (Vec<SettledWaiter>, bool) {
+    fn settle_waiters(&self, name: &str) -> (Vec<SettledWaiter>, Option<Instant>) {
         let mut state = self.state.lock();
         let waiters = state.ready_waiters.remove(name).unwrap_or_default();
         let now = Instant::now();
@@ -631,7 +708,7 @@ impl PluginService {
         let mut kept = Vec::new();
         let mut startup_failed = false;
         for waiter in waiters {
-            match Self::activation_problem(&state, name, &waiter.hash) {
+            match Self::activation_problem(&state, name, &waiter.hash, waiter.token) {
                 Some(Ok(run)) => settled.push((waiter, Ok(run))),
                 Some(Err(reason)) => {
                     if !startup_failed {
@@ -659,13 +736,13 @@ impl PluginService {
                 None => kept.push(waiter),
             }
         }
-        let left = !kept.is_empty();
-        if left {
+        let next_deadline = kept.iter().map(|waiter| waiter.deadline).min();
+        if next_deadline.is_some() {
             state.ready_waiters.insert(name.to_owned(), kept);
         } else {
             state.ready_pollers.remove(name);
         }
-        (settled, left)
+        (settled, next_deadline)
     }
 
     pub(super) fn call_when_ready(

@@ -81,8 +81,8 @@ class SyncController(
     @Volatile
     private var closed = false
 
-    @Volatile
-    private var inForeground = false
+    @Volatile private var inForeground = false
+    @Volatile private var backgrounded = false
 
     @Volatile
     var isCycleRunning: Boolean = false
@@ -145,6 +145,7 @@ class SyncController(
 
     fun appForegrounded() {
         inForeground = true
+        backgrounded = false
         submit(::resumeInForeground)
     }
 
@@ -161,6 +162,7 @@ class SyncController(
 
     fun appBackgrounded() {
         inForeground = false
+        backgrounded = true
         stopLoop()
         val editWaiting = cancelDebounce()
         submit {
@@ -168,10 +170,7 @@ class SyncController(
             current.resignedActive()
             publish()
             updateBackground()
-            if (current.isDemo || !current.isEnabled || !current.isRunning || !(editWaiting || current.hasUnsentChanges)) return@submit
-            runCatching { background.flushSoon() }
-            cycle()
-            if (current.phase == SyncPhase.Updated && !current.hasUnsentChanges) runCatching { background.flushDone() }
+            if (editWaiting || current.hasUnsentChanges) flushInBackground(current)
         }
     }
 
@@ -179,7 +178,16 @@ class SyncController(
         val current = ready ?: return
         if (current.isDemo || !current.isEnabled) return
         current.localDidChange()
-        scheduleDebounce()
+        if (!backgrounded) return scheduleDebounce()
+        cancelDebounce()
+        submit { if (backgrounded) flushInBackground(device) }
+    }
+
+    private fun flushInBackground(current: SyncDevice) {
+        if (current.isDemo || !current.isEnabled || !current.isRunning) return
+        runCatching { background.flushSoon() }
+        cycle()
+        if (current.phase == SyncPhase.Updated && !current.hasUnsentChanges) runCatching { background.flushDone() }
     }
 
     suspend fun syncNow() = onSyncThread { cycle() }

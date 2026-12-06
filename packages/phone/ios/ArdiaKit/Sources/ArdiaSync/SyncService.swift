@@ -268,6 +268,7 @@ public final class SyncService {
   @ObservationIgnored public var labFolderCheckDelay: Duration = .zero
   @ObservationIgnored private var localDirty = false
   @ObservationIgnored private var foreground = false
+  @ObservationIgnored private var backgrounded = false
   @ObservationIgnored private var missingSince: Date?
   @ObservationIgnored private var foregroundLoop: Task<Void, Never>?
   @ObservationIgnored private var debounce: Task<Void, Never>?
@@ -664,6 +665,23 @@ public final class SyncService {
     visitsDue = true
     visitGeneration += 1
     debounce?.cancel()
+    debounce = nil
+    if backgrounded {
+      guard let engine else { return }
+      #if canImport(UIKit)
+      let assertion = BackgroundAssertion()
+      assertion.begin {
+        engine.cancelCoordination()
+      }
+      Task {
+        await syncNow()
+        assertion.end()
+      }
+      #else
+      Task { await syncNow() }
+      #endif
+      return
+    }
     debounce = Task { [weak self] in
       await SyncLease.$current.withValue(nil) {
         try? await Task.sleep(for: Self.afterEdit)
@@ -676,6 +694,7 @@ public final class SyncService {
   public func appBecameActive() {
     guard !isDemo, !stopping else { return }
     foreground = true
+    backgrounded = false
     if meta.retiringDeviceId != nil, retiring == nil { queueRetirement() }
     if phase == .locked || (meta.enabled && !meta.outOfSync && engine == nil && phase != .needsFolderAccess) { start() }
     guard isEnabled, engine != nil else { return }
@@ -686,6 +705,7 @@ public final class SyncService {
   public func appWillResignActive() {
     guard !isDemo else { return }
     foreground = false
+    backgrounded = true
     missingSince = nil
     foregroundLoop?.cancel()
     foregroundLoop = nil

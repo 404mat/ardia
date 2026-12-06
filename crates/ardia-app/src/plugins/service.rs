@@ -15,7 +15,7 @@ use ardia_ui::plugins::nodes::{
     check_plugin_node, input_box_options_of, plugin_web_url, quick_pick_items_of,
     quick_pick_options_of, toolbar_update_of,
 };
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde_json::{Map, Value, json};
 
 use super::consent::{ConsentContext, consent_lines};
@@ -233,6 +233,28 @@ fn host_arguments(entry: &str, memory_mb: u32, digest: Option<String>) -> Vec<St
     arguments
 }
 
+fn clear_prompts_for(state: &mut State, name: &str, run: Option<u64>) -> bool {
+    let matches = |prompt: &Prompt| prompt.plugin == name && run.is_none_or(|r| prompt.run == r);
+    let mut cleared = false;
+    if state
+        .quick_pick
+        .as_ref()
+        .is_some_and(|(_, prompt)| matches(prompt))
+    {
+        state.quick_pick = None;
+        cleared = true;
+    }
+    if state
+        .input_box
+        .as_ref()
+        .is_some_and(|(_, prompt)| matches(prompt))
+    {
+        state.input_box = None;
+        cleared = true;
+    }
+    cleared
+}
+
 fn take_run(state: &mut State, name: &str, run: u64) -> Vec<(String, Call)> {
     let (gone, kept): (HashMap<String, Call>, HashMap<String, Call>) =
         std::mem::take(&mut state.calls)
@@ -252,6 +274,7 @@ fn take_run(state: &mut State, name: &str, run: u64) -> Vec<(String, Call)> {
     state
         .subscriptions
         .retain(|(plugin, of), _| !(plugin == name && *of == run));
+    clear_prompts_for(state, name, Some(run));
     calls
 }
 
@@ -299,6 +322,7 @@ struct State {
     quick_pick: Option<(QuickPickRequest, Prompt)>,
     input_box: Option<(InputBoxRequest, Prompt)>,
     consent: Option<ConsentRequest>,
+    consent_answering: Option<u64>,
     calls: HashMap<String, Call>,
     last_toast: HashMap<String, Instant>,
     storage: HashMap<String, Map<String, Value>>,
@@ -321,6 +345,7 @@ struct State {
     next_call: u64,
     next_generation: u64,
     next_consent: u64,
+    next_install_attempt: u64,
     stopped: bool,
     discovery_waiters: Vec<futures::channel::oneshot::Sender<()>>,
     isolated: bool,
@@ -358,9 +383,44 @@ pub struct PluginService {
     secrets: PluginSecrets,
     discovering: AtomicBool,
     state: Mutex<State>,
+    ready_signal: Arc<(Mutex<u64>, Condvar)>,
     popovers: Mutex<Popovers>,
     storage_ops: Mutex<()>,
     scanning: Mutex<()>,
+}
+
+impl Drop for PluginService {
+    fn drop(&mut self) {
+        self.notify_ready();
+    }
+}
+
+type ScheduledJob = Box<dyn FnOnce() + Send>;
+
+fn run_after(name: &'static str, delay: Duration, work: impl FnOnce() + Send + 'static) {
+    let carried = crate::counted::carried();
+    let job: Arc<Mutex<Option<ScheduledJob>>> = Arc::new(Mutex::new(Some(Box::new(work))));
+    let scheduled = {
+        let carried = carried.clone();
+        let job = job.clone();
+        crate::counted::schedule_under(name, delay, move || {
+            std::thread::spawn(move || {
+                let _counting = carried.enter();
+                if let Some(run) = job.lock().take() {
+                    run();
+                }
+            });
+        })
+    };
+    if !scheduled {
+        std::thread::spawn(move || {
+            let _counting = carried.enter();
+            std::thread::sleep(delay);
+            if let Some(run) = job.lock().take() {
+                run();
+            }
+        });
+    }
 }
 
 pub const FAILURE_ICON: &str = "exclamationmark.triangle";
@@ -431,6 +491,9 @@ impl State {
     }
 
     fn ready_run(&self, name: &str) -> Option<u64> {
+        if self.stopped {
+            return None;
+        }
         let manifest = self.active(name)?;
         let entry = self.supervised.get(name)?;
         let ProcessState::Running { run } = entry.state else {
@@ -519,6 +582,7 @@ impl PluginService {
             secrets,
             discovering: AtomicBool::new(false),
             state: Mutex::new(State::default()),
+            ready_signal: Arc::new((Mutex::new(0), Condvar::new())),
             popovers: Mutex::new(Popovers::default()),
             storage_ops: Mutex::new(()),
             scanning: Mutex::new(()),
@@ -530,6 +594,12 @@ impl PluginService {
             }
         }));
         service
+    }
+
+    pub(super) fn notify_ready(&self) {
+        let mut generation = self.ready_signal.0.lock();
+        *generation = generation.wrapping_add(1);
+        self.ready_signal.1.notify_all();
     }
 
     pub fn folders(&self) -> &PluginFolders {
@@ -682,6 +752,7 @@ impl PluginService {
                 .collect()
         };
         drop(scan);
+        self.notify_ready();
         for (name, token) in gone {
             self.stop_process_if(&name, Some(token));
         }
@@ -716,6 +787,7 @@ impl PluginService {
                 std::mem::take(&mut state.discovery_waiters),
             )
         };
+        self.notify_ready();
         if let Some(watcher) = watcher {
             watcher.stop();
         }
@@ -938,6 +1010,9 @@ impl PluginService {
         });
         match started {
             Ok(_) if published => {
+                if sidecar_ready {
+                    self.notify_ready();
+                }
                 ardia_telemetry::counts::count("plugin_process_starts");
             }
             Ok(_) => return,
@@ -955,9 +1030,13 @@ impl PluginService {
                     entry.ready = false;
                     let calls = take_run(&mut state, name, run);
                     drop(state);
+                    self.notify_ready();
                     self.finish_dropped(name, calls);
                     self.drop_waiters_asked_by(name, Some(run));
                     self.close_hook_connections(name, Some(run));
+                } else {
+                    drop(state);
+                    self.notify_ready();
                 }
             }
         }
@@ -1008,6 +1087,7 @@ impl PluginService {
             }
             let calls = take_run(&mut state, name, run);
             drop(state);
+            self.notify_ready();
             self.finish_dropped(name, calls);
             self.drop_waiters_asked_by(name, Some(run));
             restart
@@ -1016,10 +1096,7 @@ impl PluginService {
         if let Some((token, delay)) = restart {
             let me = self.me.clone();
             let name = name.to_owned();
-            let carried = crate::counted::carried();
-            std::thread::spawn(move || {
-                let _counting = carried.enter();
-                std::thread::sleep(delay);
+            run_after("plugin-restart", delay, move || {
                 if let Some(service) = me.upgrade() {
                     service.launch(&name, token);
                 }
@@ -1033,7 +1110,7 @@ impl PluginService {
     }
 
     fn stop_process_if(&self, name: &str, stale_token: Option<u64>) {
-        let (running, main, calls, stopped_run) = {
+        let (running, main, calls, stopped_run, cleared_prompt) = {
             let mut state = self.state.lock();
             let main = state
                 .listings
@@ -1053,6 +1130,7 @@ impl PluginService {
             };
             state.trees.retain(|(plugin, _), _| plugin != name);
             state.subscriptions.retain(|(plugin, _), _| plugin != name);
+            let cleared_prompt = clear_prompts_for(&mut state, name, None);
             let (gone, kept): (HashMap<String, Call>, HashMap<String, Call>) =
                 std::mem::take(&mut state.calls)
                     .into_iter()
@@ -1062,8 +1140,12 @@ impl PluginService {
             state.calls = kept;
             let calls: Vec<(String, Call)> = gone.into_iter().collect();
             hooks::note_unsent(&mut state, &calls);
-            (entry.running, main, calls, entry.run)
+            (entry.running, main, calls, entry.run, cleared_prompt)
         };
+        self.notify_ready();
+        if cleared_prompt {
+            self.env.notify();
+        }
         self.finish_dropped(name, calls);
         if let Some(run) = stopped_run {
             self.drop_waiters_asked_by(name, Some(run));
@@ -1364,6 +1446,7 @@ impl PluginService {
                 if !marked {
                     return Some(failure("refused", "This run of the plugin has ended."));
                 }
+                self.notify_ready();
                 self.reply(name, run, id, ok(json!({ "ok": true })));
                 self.flush_mounts(name);
                 self.env.notify();
@@ -1427,6 +1510,11 @@ impl PluginService {
         let options = quick_pick_options_of(params.get("options").unwrap_or(&Value::Null));
         {
             let mut state = self.state.lock();
+            if !hooks::live_run(&state, name, run)
+                || hooks::active_for_run(&state, name, run).is_none()
+            {
+                return Some(failure("refused", "This run of the plugin has ended."));
+            }
             if state.quick_pick.is_some() || state.input_box.is_some() {
                 return Some(failure("failed", PROMPT_BUSY));
             }
@@ -1473,6 +1561,11 @@ impl PluginService {
         ardia_telemetry::counts::count("plugin_ui_prompts");
         {
             let mut state = self.state.lock();
+            if !hooks::live_run(&state, name, run)
+                || hooks::active_for_run(&state, name, run).is_none()
+            {
+                return Some(failure("refused", "This run of the plugin has ended."));
+            }
             if state.quick_pick.is_some() || state.input_box.is_some() {
                 return Some(failure("failed", PROMPT_BUSY));
             }
@@ -3246,10 +3339,7 @@ impl PluginService {
         let me = self.me.clone();
         let plugin = name.to_owned();
         let watched = id.clone();
-        let carried = crate::counted::carried();
-        std::thread::spawn(move || {
-            let _counting = carried.enter();
-            std::thread::sleep(timeout);
+        run_after("plugin-call-timeout", timeout, move || {
             let Some(service) = me.upgrade() else {
                 return;
             };
@@ -3287,19 +3377,40 @@ impl PluginService {
 
     fn wait_ready(&self, name: &str, deadline: Instant) -> bool {
         self.ensure_activated(name);
-        while Instant::now() < deadline {
-            if self.state.lock().ready_run(name).is_some() {
-                return true;
+        let mut observed = *self.ready_signal.0.lock();
+        loop {
+            {
+                let state = self.state.lock();
+                if state.stopped {
+                    return false;
+                }
+                if state.ready_run(name).is_some() {
+                    return true;
+                }
+                if matches!(
+                    state.supervised.get(name).map(|entry| &entry.state),
+                    None | Some(
+                        ProcessState::Crashed(_) | ProcessState::Failed(_) | ProcessState::Exited
+                    )
+                ) {
+                    return false;
+                }
             }
-            if matches!(
-                self.process_state(name),
-                Some(ProcessState::Crashed(_) | ProcessState::Failed(_))
-            ) {
-                return false;
+            let mut generation = self.ready_signal.0.lock();
+            if *generation != observed {
+                observed = *generation;
+                continue;
             }
-            std::thread::sleep(Duration::from_millis(10));
+            let timed_out = self
+                .ready_signal
+                .1
+                .wait_until(&mut generation, deadline)
+                .timed_out();
+            observed = *generation;
+            if timed_out {
+                return self.state.lock().ready_run(name).is_some();
+            }
         }
-        false
     }
 
     pub fn run_plugin_command(&self, name: &str, command: &str, window: &WindowId) -> bool {
@@ -3416,61 +3527,68 @@ impl PluginService {
         true
     }
 
+    fn build_consent_locked(
+        state: &mut State,
+        name: &str,
+        owner: ConsentOwner,
+        control_off: bool,
+        moves_profiles: usize,
+    ) -> Option<(u64, String)> {
+        if state.consent.is_some() || state.consent_answering.is_some() {
+            return None;
+        }
+        let listing = state
+            .candidates
+            .get(name)
+            .or_else(|| state.listings.get(name))?;
+        let (Some(m), Some(hash)) = (listing.read.manifest.as_ref(), listing.hash.clone()) else {
+            return None;
+        };
+        let record = state.records.get(name);
+        let verb = if !m.official {
+            ConsentVerb::TurnOn
+        } else if record
+            .and_then(|r| r.approved.as_ref())
+            .is_some_and(|a| *a != hash)
+        {
+            ConsentVerb::Update
+        } else {
+            ConsentVerb::Install
+        };
+        let context = ConsentContext {
+            control_off,
+            official: listing.official,
+            moves_profiles,
+            installed: record.is_some_and(|r| r.installed),
+        };
+        let id = state.next_consent + 1;
+        let request = ConsentRequest {
+            id,
+            name: name.to_owned(),
+            hash: hash.clone(),
+            owner,
+            title: Some(m.title.clone()),
+            icon: m.icon.clone(),
+            description: Some(m.description.clone()).filter(|d| !d.is_empty()),
+            verb,
+            changed: false,
+            lines: program_place_lines(consent_lines(m, context), state.program_places.as_ref()),
+        };
+        state.next_consent = id;
+        state.consent = Some(request);
+        Some((id, hash))
+    }
+
     pub fn request_consent(&self, name: &str, owner: ConsentOwner) -> bool {
         let moves_profiles = self.never_chosen_profiles();
-        let request = {
-            let state = self.state.lock();
-            if state.consent.is_some() {
-                return false;
-            }
-            let Some(listing) = state
-                .candidates
-                .get(name)
-                .or_else(|| state.listings.get(name))
-            else {
-                return false;
-            };
-            let (Some(m), Some(hash)) = (listing.read.manifest.as_ref(), listing.hash.clone())
-            else {
-                return false;
-            };
-            let record = state.records.get(name);
-            let verb = if !m.official {
-                ConsentVerb::TurnOn
-            } else if record
-                .and_then(|r| r.approved.as_ref())
-                .is_some_and(|a| *a != hash)
-            {
-                ConsentVerb::Update
-            } else {
-                ConsentVerb::Install
-            };
-            let context = ConsentContext {
-                control_off: !self.env.control_on(),
-                official: listing.official,
-                moves_profiles,
-                installed: record.is_some_and(|r| r.installed),
-            };
-            ConsentRequest {
-                id: state.next_consent + 1,
-                name: name.to_owned(),
-                hash,
-                owner,
-                title: Some(m.title.clone()),
-                icon: m.icon.clone(),
-                description: Some(m.description.clone()).filter(|d| !d.is_empty()),
-                verb,
-                changed: false,
-                lines: program_place_lines(
-                    consent_lines(m, context),
-                    state.program_places.as_ref(),
-                ),
-            }
-        };
-        {
+        let control_off = !self.env.control_on();
+        let created = {
             let mut state = self.state.lock();
-            state.next_consent = request.id;
-            state.consent = Some(request);
+            Self::build_consent_locked(&mut state, name, owner, control_off, moves_profiles)
+                .is_some()
+        };
+        if !created {
+            return false;
         }
         self.env.notify();
         true
@@ -3555,6 +3673,7 @@ impl PluginService {
             patch.push(("cliControl".to_owned(), Value::Bool(true)));
         }
         self.apply_settings_patch(patch);
+        self.notify_ready();
         ardia_telemetry::counts::count("plugin_enables");
         true
     }
@@ -3616,9 +3735,11 @@ impl PluginService {
                 .by_window
                 .retain(|_, (_, p)| p.plugin != name);
             state.command_views.retain(|_, v| v.plugin != name);
+            clear_prompts_for(&mut state, name, None);
             patch
         };
         self.apply_settings_patch(patch);
+        self.notify_ready();
         self.drop_stale_page_contexts();
         let plugin = name.to_owned();
         self.env
@@ -4160,8 +4281,11 @@ impl PluginHost for PluginService {
     }
 
     fn consent(&self) -> Option<ConsentRequest> {
-        let mut request = self.state.lock().consent.clone()?;
         let state = self.state.lock();
+        if state.consent_answering.is_some() {
+            return None;
+        }
+        let mut request = state.consent.clone()?;
         request.changed = state
             .candidates
             .get(&request.name)
@@ -4172,32 +4296,61 @@ impl PluginHost for PluginService {
     }
 
     fn answer_consent(&self, owner: ConsentOwner, id: u64, confirm: bool) -> bool {
+        struct AnswerGuard<'a> {
+            service: &'a PluginService,
+            id: u64,
+        }
+        impl Drop for AnswerGuard<'_> {
+            fn drop(&mut self) {
+                let mut state = self.service.state.lock();
+                if state.consent_answering == Some(self.id) {
+                    state.consent_answering = None;
+                }
+            }
+        }
         let asked = {
-            let state = self.state.lock();
+            let mut state = self.state.lock();
+            if state.consent_answering.is_some() {
+                return false;
+            }
             match &state.consent {
-                Some(request) if request.id == id && request.owner == owner => request.clone(),
+                Some(request) if request.id == id && request.owner == owner => {
+                    let request = request.clone();
+                    state.consent_answering = Some(id);
+                    request
+                }
                 _ => return false,
             }
         };
+        let guard = AnswerGuard { service: self, id };
         let candidate = self.install_candidate(&asked.name, &asked.hash);
         if confirm {
             if candidate.is_some() {
-                self.mark_installing(&asked.name);
+                self.mark_installing(&asked.name, Some(id));
             }
             if !self.save_approval(&asked.name, &asked.hash, candidate.as_ref()) {
                 if candidate.is_some() {
-                    self.close_install_consent(
+                    self.close_install_consent_for(
                         &asked.name,
+                        Some(id),
+                        Some(&asked.hash),
                         Err(official_install::UNSAVED.to_owned()),
                     );
                 }
+                drop(guard);
+                self.env.notify();
                 return false;
             }
             if let Some(candidate) = &candidate
                 && let Err(failure) = self.promote_candidate(candidate, &asked.hash)
             {
                 self.start_enabled(&asked.name);
-                self.close_install_consent(&asked.name, Err(failure.reason().to_owned()));
+                self.close_install_consent_for(
+                    &asked.name,
+                    Some(id),
+                    Some(&asked.hash),
+                    Err(failure.reason().to_owned()),
+                );
                 match failure {
                     official_install::Unpromoted::Failed(reason) => {
                         self.retry_promotion(candidate, &reason)
@@ -4206,21 +4359,24 @@ impl PluginHost for PluginService {
                         self.drop_stale_candidate(&asked.name, &reason)
                     }
                 }
+                drop(guard);
+                self.env.notify();
                 return false;
             }
             self.start_enabled(&asked.name);
         }
-        self.state.lock().consent = None;
-        self.env.notify();
-        self.retry_later(std::time::Duration::ZERO);
-        self.close_install_consent(
+        self.close_install_consent_for(
             &asked.name,
+            Some(id),
+            Some(&asked.hash),
             if confirm {
                 Ok(())
             } else {
                 Err(super::official::FetchCode::Cancelled.reason().to_owned())
             },
         );
+        drop(guard);
+        self.env.notify();
         true
     }
 

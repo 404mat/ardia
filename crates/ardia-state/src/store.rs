@@ -115,6 +115,7 @@ struct SaveQueue {
     due: Option<Instant>,
     flush_requested: u64,
     flush_done: u64,
+    flush_succeeded: u64,
     shutdown: bool,
     abandoned: bool,
     closed: bool,
@@ -755,7 +756,7 @@ impl BrowserStore {
             }
         }
         let finished = queue.stopped && !queue.saving;
-        let saved = !queue.dirty.any();
+        let saved = !queue.abandoned && !queue.dirty.any();
         drop(queue);
         crate::settled::Settled::of(finished, saved && self.shared.last_error.lock().is_none())
     }
@@ -809,7 +810,7 @@ impl BrowserStore {
         }
         let deadline = Instant::now() + timeout;
         let mut queue = self.shared.queue.lock();
-        if queue.held {
+        if queue.held || queue.abandoned {
             return false;
         }
         if queue.stopped {
@@ -821,17 +822,17 @@ impl BrowserStore {
         queue.flush_requested += 1;
         let ticket = queue.flush_requested;
         self.shared.wake.notify_one();
-        while queue.flush_done < ticket {
+        while queue.flush_done < ticket && !queue.abandoned && !queue.stopped {
             if self
                 .shared
                 .saved
                 .wait_until(&mut queue, deadline)
                 .timed_out()
             {
-                return queue.flush_done >= ticket;
+                return !queue.abandoned && queue.flush_succeeded >= ticket;
             }
         }
-        !queue.dirty.any()
+        !queue.abandoned && queue.flush_succeeded >= ticket
     }
 }
 
@@ -863,14 +864,14 @@ fn save_dirty(
     now: Millis,
 ) -> SaveOutcome {
     let mut failed = Dirty::default();
-    let mut error = None;
+    let mut errors = Vec::new();
     let mut downloads_written = None;
     let mut pin_backup = PinBackupOutcome::None;
     let mut pin_backup_failed = false;
     let mut note = |ok: Result<(), String>, flag: &mut bool| {
         if let Err(e) = ok {
             *flag = true;
-            error = Some(e);
+            errors.push(e);
         }
     };
     if dirty.session {
@@ -937,6 +938,7 @@ fn save_dirty(
             &mut failed.typed_redirects,
         );
     }
+    let error = (!errors.is_empty()).then(|| errors.join("; "));
     SaveOutcome {
         failed,
         error,
@@ -1042,10 +1044,14 @@ fn save_until_shutdown(shared: &Shared, mut files: SessionFiles, mut pin_guard: 
             queue.saves += 1;
         }
         queue.flush_done = queue.flush_done.max(ticket);
-        if outcome.failed.any() && !stopping {
+        if outcome.failed.any() {
             queue.dirty = queue.dirty.union(outcome.failed);
-            let retry = Instant::now() + RETRY_DELAY;
-            queue.due = Some(queue.due.map_or(retry, |d| d.min(retry)));
+            if !stopping {
+                let retry = Instant::now() + RETRY_DELAY;
+                queue.due = Some(queue.due.map_or(retry, |d| d.min(retry)));
+            }
+        } else {
+            queue.flush_succeeded = queue.flush_succeeded.max(ticket);
         }
         let finished = stopping && (!queue.dirty.any() || outcome.failed.any());
         drop(queue);
@@ -1427,5 +1433,99 @@ mod fence_tests {
         assert_eq!(*loaded.bookmarks, seq_bookmarks);
         assert!(seq_refused);
         assert_eq!(loaded_files.downloads_aside, seq_refused);
+    }
+
+    #[test]
+    fn flush_returns_false_after_abandon_and_closed_fence_blocks_aside_and_remove() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        data.write_atomic(SESSION, b"{\"version\":11}").unwrap();
+        let (store, _) =
+            BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+        let window = store
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        store
+            .dispatch(Action::NewTab {
+                window,
+                tab: NewTab {
+                    url: Some("https://example.com".into()),
+                    ..NewTab::default()
+                },
+            })
+            .unwrap();
+        assert!(store.abandon_unsaved(Duration::from_secs(2)));
+        assert!(!store.flush(Duration::from_secs(1)));
+        let settled = store.save_and_close_by(Instant::now() + Duration::from_secs(1));
+        assert!(settled.finished);
+        assert!(!settled.succeeded);
+
+        let fenced = DataDir::new(dir.path());
+        assert!(fenced.fence().close(Duration::from_secs(1)));
+        assert!(fenced.keep_aside(SESSION, 1_795_656_501_578).is_err());
+        assert!(fenced.remove(SESSION).is_err());
+    }
+
+    #[test]
+    fn failed_save_leaves_flush_false_and_joins_multiple_errors() {
+        let dir = tempfile::tempdir().unwrap();
+        let data = DataDir::new(dir.path());
+        data.write_atomic(SESSION, b"{\"version\":11}").unwrap();
+        let (store, _) =
+            BrowserStore::open(DataDir::new(dir.path()), LoadOptions::default()).unwrap();
+        let window = store
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: None,
+                frame: None,
+            })
+            .unwrap()
+            .window
+            .unwrap();
+        store
+            .dispatch(Action::NewTab {
+                window,
+                tab: NewTab {
+                    url: Some("https://example.com".into()),
+                    ..NewTab::default()
+                },
+            })
+            .unwrap();
+        assert!(store.close_files_by(Instant::now() + Duration::from_secs(1)));
+        assert!(!store.flush(Duration::from_secs(1)));
+        let settled = store.save_and_close_by(Instant::now() + Duration::from_secs(1));
+        assert!(settled.finished);
+        assert!(!settled.succeeded);
+
+        let state = store.snapshot();
+        let mut files = SessionFiles::new(data.clone(), SESSION.to_owned());
+        let mut pin_guard = PinGuard::new(Arc::clone(&state));
+        assert!(data.fence().close(Duration::from_secs(1)));
+        let outcome = save_dirty(
+            &data,
+            &mut files,
+            &mut pin_guard,
+            &state,
+            Dirty {
+                session: true,
+                downloads: true,
+                bookmarks: false,
+                air_traffic: false,
+                typed_redirects: false,
+            },
+            1_795_656_501_578,
+        );
+        let message = outcome.error.expect("joined error");
+        assert!(message.contains("session:"), "{message}");
+        assert!(message.contains("downloads:"), "{message}");
+        assert!(message.contains("; "), "{message}");
     }
 }

@@ -139,6 +139,29 @@ class SyncControllerTest {
     }
 
     @Test
+    fun aLocalChangeAfterGoingToTheBackgroundFlushesImmediatelyWithoutWaitingForDebounce() {
+        val h = launched()
+        h.controller.appBackgrounded()
+        val before = h.device.syncs
+        h.controller.localDidChange()
+        assertEquals(before + 1, h.device.syncs)
+        assertEquals(1, h.background.flushes)
+        assertEquals(1, h.background.flushesDone)
+        assertEquals(0, h.timers.waiting)
+    }
+
+    @Test
+    fun aFailedLocalChangeAfterGoingToTheBackgroundKeepsTheBackupWorkQueued() {
+        val h = launched()
+        h.controller.appBackgrounded()
+        h.device.nextPhase = SyncPhase.Offline
+        h.controller.localDidChange()
+        assertEquals(1, h.background.flushes)
+        assertEquals(0, h.background.flushesDone)
+        assertEquals(0, h.timers.waiting)
+    }
+
+    @Test
     fun aSlowCycleShowsUpdatingAfterOneSecondAndAFastOneNever() {
         val h = launched()
         val seen = ArrayList<SyncState>()

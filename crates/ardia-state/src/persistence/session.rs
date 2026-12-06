@@ -743,10 +743,12 @@ impl SessionFiles {
         if self.target == SESSION && now >= self.next_daily_check {
             if let Some(age) = recent_backup_age(&self.dir, DAILY_BACKUP, now) {
                 self.next_daily_check = now + BACKUP_EVERY_MS - age;
+                self.recovering = false;
                 return Ok(());
             }
             let name = self.create_backup(DAILY_BACKUP, now, json)?;
             self.prune(DAILY_BACKUP, DAILY_BACKUPS_KEPT, &name, now);
+            self.recovering = false;
             self.next_daily_check = now + BACKUP_EVERY_MS;
         }
         Ok(())
@@ -937,6 +939,7 @@ mod tests {
         files.save("{\"version\":11}", NOW).unwrap();
         assert_eq!(data_dir.list("session-unreadable-").len(), 1);
         assert_eq!(data_dir.list(DAILY_BACKUP).len(), 2);
+        assert!(!files.recovering);
     }
 
     #[test]
@@ -1445,5 +1448,50 @@ mod tests {
             );
             assert_eq!(files.next_daily_check, NOW + BACKUP_EVERY_MS - hour);
         }
+    }
+
+    #[test]
+    fn recovery_save_keeps_existing_backups_then_resumes_pruning_next_day() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = DataDir::new(dir.path());
+        data_dir
+            .write_atomic(SESSION, b"{\"version\": 11, \"tabs\": ")
+            .unwrap();
+        for day in 1..=DAILY_BACKUPS_KEPT {
+            put_backup(
+                &data_dir,
+                &format!("session-backup-{day}.json"),
+                NOW - (day as i64 + 1) * BACKUP_EVERY_MS,
+                &sample(),
+            );
+        }
+        let (_, report, mut files) = load_plain(&data_dir);
+        assert!(
+            matches!(report.source, SessionSource::Backup { .. }),
+            "unexpected report: {report:?}"
+        );
+        assert!(files.recovering);
+
+        files
+            .save(&whole(&["https://after.test"]).to_string(), NOW)
+            .unwrap();
+        assert!(!files.recovering);
+        assert_eq!(
+            data_dir.list(DAILY_BACKUP).len(),
+            DAILY_BACKUPS_KEPT + 1,
+            "first recovery save preserves all pre-recovery daily backups"
+        );
+
+        files
+            .save(
+                &whole(&["https://next-day.test"]).to_string(),
+                NOW + BACKUP_EVERY_MS,
+            )
+            .unwrap();
+        assert_eq!(
+            data_dir.list(DAILY_BACKUP).len(),
+            DAILY_BACKUPS_KEPT,
+            "subsequent day resumes normal pruning"
+        );
     }
 }
