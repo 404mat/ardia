@@ -173,7 +173,7 @@ fn header(plan: &RailPlan, host: &Arc<dyn UiHost>, window: &WindowId, p: &Palett
             let selector = format!("dock-tab-{}-{}", edge.as_str(), panel.id);
             div()
                 .id(SharedString::from(selector.clone()))
-                .debug_selector(move || selector.clone())
+                .debug_selector(move || selector)
                 .px(px(8.0))
                 .py(px(3.0))
                 .rounded(px(6.0))

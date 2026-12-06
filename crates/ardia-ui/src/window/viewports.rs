@@ -180,7 +180,7 @@ impl TabViewport {
         let selector = format!("{kind}:{}", self.tab);
         let shell = div()
             .id(SharedString::from(selector.clone()))
-            .debug_selector(move || selector.clone())
+            .debug_selector(move || selector)
             .size_full()
             .relative()
             .overflow_hidden()

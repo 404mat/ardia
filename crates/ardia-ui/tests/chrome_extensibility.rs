@@ -510,12 +510,7 @@ fn four_edge_docks_reserve_room_switch_panels_persist_and_retain_context(cx: &mu
     assert!(opened.bounds(cx, "panel:notes").is_some());
     assert!(opened.bounds(cx, "panel:chat").is_none());
 
-    opened.act(
-        cx,
-        Action::ActivateTab {
-            tab: second.clone(),
-        },
-    );
+    opened.act(cx, Action::ActivateTab { tab: second });
     opened.settle(cx);
     assert!(
         opened.bounds(cx, "panel:notes").is_some(),
@@ -529,7 +524,7 @@ fn four_edge_docks_reserve_room_switch_panels_persist_and_retain_context(cx: &mu
         "a hidden panel keeps its state"
     );
     assert!(opened.bounds(cx, "panel:chat").is_some());
-    opened.act(cx, Action::ActivateTab { tab: first.clone() });
+    opened.act(cx, Action::ActivateTab { tab: first });
 
     let rail = opened.bounds(cx, "dock-rail-left").expect("left rail");
     let splitter = opened
@@ -701,11 +696,7 @@ fn ardia_widgets_render_inside_a_shell_view_that_replaces_window_root(cx: &mut T
     }
     assert!(opened.bounds(cx, &format!("tab-icon:{first}")).is_some());
     let report = opened.report(cx);
-    assert_eq!(
-        report.live,
-        vec![first.clone(), second.clone()],
-        "{report:?}"
-    );
+    assert_eq!(report.live, vec![first, second], "{report:?}");
     let me = opened.gpui_window();
     assert_eq!(owner_of(cx, PAGE_B), Some(me));
     cx.update(|cx| {
