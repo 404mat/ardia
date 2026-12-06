@@ -515,59 +515,108 @@ impl Scene {
             })
             .collect();
         if !flattened_clips.is_empty() {
-            let max_child_order = flattened_clips
-                .iter()
-                .flat_map(|(_, content)| {
+            let mut keys: Vec<(DrawOrder, u32)> = Vec::new();
+            keys.extend(flat.shadows.iter().map(|p| (p.order, 0)));
+            keys.extend(flat.quads.iter().map(|p| (p.order, 0)));
+            keys.extend(flat.paths.iter().map(|p| (p.order, 0)));
+            keys.extend(flat.underlines.iter().map(|p| (p.order, 0)));
+            keys.extend(flat.monochrome_sprites.iter().map(|p| (p.order, 0)));
+            keys.extend(flat.subpixel_sprites.iter().map(|p| (p.order, 0)));
+            keys.extend(flat.polychrome_sprites.iter().map(|p| (p.order, 0)));
+            keys.extend(flat.surfaces.iter().map(|p| (p.order, 0)));
+            keys.extend(flat.native_views.iter().map(|p| (p.order, 0)));
+            keys.extend(flat.liquid_glass_regions.iter().map(|p| (p.order, 0)));
+            keys.extend(flat.visual_effect_regions.iter().map(|p| (p.order, 0)));
+            for (carrier_order, content) in &flattened_clips {
+                keys.extend(
                     content
                         .shadows
                         .iter()
-                        .map(|p| p.order)
-                        .chain(content.quads.iter().map(|p| p.order))
-                        .chain(content.paths.iter().map(|p| p.order))
-                        .chain(content.underlines.iter().map(|p| p.order))
-                        .chain(content.monochrome_sprites.iter().map(|p| p.order))
-                        .chain(content.subpixel_sprites.iter().map(|p| p.order))
-                        .chain(content.polychrome_sprites.iter().map(|p| p.order))
-                        .chain(content.surfaces.iter().map(|p| p.order))
-                })
-                .max()
-                .unwrap_or(0);
-            let stride = max_child_order.saturating_add(1);
+                        .map(|p| (*carrier_order, p.order.saturating_add(1)))
+                        .chain(
+                            content
+                                .quads
+                                .iter()
+                                .map(|p| (*carrier_order, p.order.saturating_add(1))),
+                        )
+                        .chain(
+                            content
+                                .paths
+                                .iter()
+                                .map(|p| (*carrier_order, p.order.saturating_add(1))),
+                        )
+                        .chain(
+                            content
+                                .underlines
+                                .iter()
+                                .map(|p| (*carrier_order, p.order.saturating_add(1))),
+                        )
+                        .chain(
+                            content
+                                .monochrome_sprites
+                                .iter()
+                                .map(|p| (*carrier_order, p.order.saturating_add(1))),
+                        )
+                        .chain(
+                            content
+                                .subpixel_sprites
+                                .iter()
+                                .map(|p| (*carrier_order, p.order.saturating_add(1))),
+                        )
+                        .chain(
+                            content
+                                .polychrome_sprites
+                                .iter()
+                                .map(|p| (*carrier_order, p.order.saturating_add(1))),
+                        )
+                        .chain(
+                            content
+                                .surfaces
+                                .iter()
+                                .map(|p| (*carrier_order, p.order.saturating_add(1))),
+                        ),
+                );
+            }
+            keys.sort_unstable();
+            keys.dedup();
+            let rank = |primary: DrawOrder, secondary: u32| -> DrawOrder {
+                keys.binary_search(&(primary, secondary))
+                    .expect("registered order key") as DrawOrder
+            };
             for p in &mut flat.shadows {
-                p.order = p.order.saturating_mul(stride);
+                p.order = rank(p.order, 0);
             }
             for p in &mut flat.quads {
-                p.order = p.order.saturating_mul(stride);
+                p.order = rank(p.order, 0);
             }
             for p in &mut flat.paths {
-                p.order = p.order.saturating_mul(stride);
+                p.order = rank(p.order, 0);
             }
             for p in &mut flat.underlines {
-                p.order = p.order.saturating_mul(stride);
+                p.order = rank(p.order, 0);
             }
             for p in &mut flat.monochrome_sprites {
-                p.order = p.order.saturating_mul(stride);
+                p.order = rank(p.order, 0);
             }
             for p in &mut flat.subpixel_sprites {
-                p.order = p.order.saturating_mul(stride);
+                p.order = rank(p.order, 0);
             }
             for p in &mut flat.polychrome_sprites {
-                p.order = p.order.saturating_mul(stride);
+                p.order = rank(p.order, 0);
             }
             for p in &mut flat.surfaces {
-                p.order = p.order.saturating_mul(stride);
+                p.order = rank(p.order, 0);
             }
             for p in &mut flat.native_views {
-                p.order = p.order.saturating_mul(stride);
+                p.order = rank(p.order, 0);
             }
             for p in &mut flat.liquid_glass_regions {
-                p.order = p.order.saturating_mul(stride);
+                p.order = rank(p.order, 0);
             }
             for p in &mut flat.visual_effect_regions {
-                p.order = p.order.saturating_mul(stride);
+                p.order = rank(p.order, 0);
             }
             for (carrier_order, content) in flattened_clips {
-                let base = carrier_order.saturating_mul(stride);
                 let primitives = content
                     .shadows
                     .iter()
@@ -599,7 +648,10 @@ impl Scene {
                     )
                     .chain(content.surfaces.iter().cloned().map(|p| (p.order, Primitive::from(p))));
                 for (child_order, primitive) in primitives {
-                    flat.push_primitive(primitive, base.saturating_add(child_order));
+                    flat.push_primitive(
+                        primitive,
+                        rank(carrier_order, child_order.saturating_add(1)),
+                    );
                 }
             }
         }

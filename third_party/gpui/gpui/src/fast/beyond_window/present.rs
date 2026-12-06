@@ -107,7 +107,7 @@ pub(crate) fn present_popups(window: &mut Window) -> Option<Vec<Range<usize>>> {
         // from that frame: left as it is.
         if let Some(shown) = popups.shown.0.get_mut(&band)
             && shown.scale == scale
-            && scene.animation_frame_interval().is_none()
+            && !ranges_have_animation(scene, ranges)
             && (shown.drawn_in == popups.frames
                 || shown.drawn_in + 1 == popups.frames
                     && shown.operations == operations
@@ -255,9 +255,12 @@ fn moved_copy(
                     target, source, index, operation, delta,
                 ),
                 PaintOperation::Primitive(crate::Primitive::MonochromeSprite(sprite))
-                    if source.animations.get(sprite.animation.0 as usize).is_some() =>
+                    if source.animation_for(sprite.animation).is_some() =>
                 {
-                    let animation = source.animations[sprite.animation.0 as usize];
+                    let animation = crate::fast::layers::scene::translate_animation(
+                        source.animation_for(sprite.animation).unwrap(),
+                        delta,
+                    );
                     if let crate::Primitive::MonochromeSprite(translated) =
                         crate::fast::layers::scene::translate_primitive(
                             &crate::Primitive::MonochromeSprite(*sprite),
@@ -300,6 +303,20 @@ fn moved_copy(
         target.advance_animations(elapsed);
     }
     Ok(())
+}
+
+fn ranges_have_animation(scene: &Scene, ranges: &[Range<usize>]) -> bool {
+    ranges.iter().any(|range| {
+        scene.paint_operations[range.clone()]
+            .iter()
+            .any(|operation| {
+                matches!(
+                    operation,
+                    crate::scene::PaintOperation::Primitive(crate::Primitive::MonochromeSprite(sprite))
+                        if scene.animation_for(sprite.animation).is_some()
+                )
+            })
+    })
 }
 
 /// Leaves the operations `popups` (sorted) out of `layers`, a split of the

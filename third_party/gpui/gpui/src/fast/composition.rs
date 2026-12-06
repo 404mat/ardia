@@ -559,12 +559,9 @@ impl Scene {
                     crate::Point::default(),
                 ),
                 PaintOperation::Primitive(crate::Primitive::MonochromeSprite(sprite))
-                    if previous_scene
-                        .animations
-                        .get(sprite.animation.0 as usize)
-                        .is_some() =>
+                    if previous_scene.animation_for(sprite.animation).is_some() =>
                 {
-                    let animation = previous_scene.animations[sprite.animation.0 as usize];
+                    let animation = previous_scene.animation_for(sprite.animation).unwrap();
                     self.insert_animated_sprite_unaffected(*sprite, animation);
                 }
                 PaintOperation::Primitive(primitive) => self.insert_primitive(primitive.clone()),

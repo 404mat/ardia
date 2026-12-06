@@ -488,5 +488,21 @@ fn translate_transformation(matrix: &mut TransformationMatrix, delta: Point<Scal
     matrix.translation[1] += dy - (r[1][0] * dx + r[1][1] * dy);
 }
 
+pub(crate) fn translate_animation(
+    mut animation: crate::scene::SpriteAnimation,
+    delta: Point<ScaledPixels>,
+) -> crate::scene::SpriteAnimation {
+    if animation.scale_factor > 0.0 {
+        animation.center += point(
+            crate::px(delta.x.0 / animation.scale_factor),
+            crate::px(delta.y.0 / animation.scale_factor),
+        );
+    }
+    if let Some(paint_matrix) = &mut animation.paint_matrix {
+        translate_transformation(paint_matrix, delta);
+    }
+    animation
+}
+
 /// Exported with the layer types (`gpui::painted_path_key`).
 pub use crate::fast::scene::painted_path_key;

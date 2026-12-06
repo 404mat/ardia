@@ -131,9 +131,9 @@ pub(crate) fn compile(scene: &mut Scene) {
                 }
             }
             PaintOperation::Primitive(crate::Primitive::MonochromeSprite(sprite))
-                if scene.animations.get(sprite.animation.0 as usize).is_some() =>
+                if scene.animation_for(sprite.animation).is_some() =>
             {
-                let animation = scene.animations[sprite.animation.0 as usize];
+                let animation = scene.animation_for(sprite.animation).unwrap();
                 stack
                     .last_mut()
                     .unwrap()
@@ -161,6 +161,13 @@ pub(crate) fn compile(scene: &mut Scene) {
     );
     let mut compiled = stack.pop().unwrap();
     compiled.paint_operations = operations;
+    let source_animations = scene
+        .source_animations
+        .take()
+        .unwrap_or_else(|| mem::take(&mut scene.animations));
+    if !source_animations.is_empty() {
+        compiled.source_animations = Some(source_animations);
+    }
     compiled.fast_popups = popups;
     compiled.fast_rounded_clip = mem::take(&mut scene.fast_rounded_clip);
     // The scene keeps the tree it was painted with, for the next paint.

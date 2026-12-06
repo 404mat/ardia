@@ -110,6 +110,7 @@ pub struct Scene {
     lifted_glass: Vec<u64>,
     attached_in_order: Vec<PaintNativeView>,
     pub(crate) animations: Vec<SpriteAnimation>,
+    pub(crate) source_animations: Option<Vec<SpriteAnimation>>,
     pub(crate) last_animation_elapsed: Option<Duration>,
     paint_transform: Option<PaintTransform>,
     fade_ramps: SmallVec<[FadeRamp; 2]>,
@@ -153,6 +154,7 @@ impl Scene {
         self.lifted_glass.clear();
         self.attached_in_order.clear();
         self.animations.clear();
+        self.source_animations = None;
         self.last_animation_elapsed = None;
         self.paint_transform = None;
         self.fade_ramps.clear();
@@ -271,6 +273,14 @@ impl Scene {
     /// How long the window may wait between presents of this scene while only
     /// its animations need a frame: `None` when nothing in it animates, and
     /// zero when an animation wants every frame.
+    pub(crate) fn animation_for(&self, id: SpriteAnimationId) -> Option<SpriteAnimation> {
+        self.source_animations
+            .as_deref()
+            .unwrap_or(&self.animations)
+            .get(id.0 as usize)
+            .copied()
+    }
+
     pub(crate) fn animation_frame_interval(&self) -> Option<Duration> {
         const GEOMETRY_KEY: crate::LayerKey = crate::LayerKey(u32::MAX);
         self.animations
@@ -831,10 +841,9 @@ impl Scene {
                 PaintOperation::Primitive(primitive) => {
                     // Animation ids index the scene they were inserted into.
                     if let Primitive::MonochromeSprite(sprite) = primitive
-                        && let Some(animation) =
-                            prev_scene.animations.get(sprite.animation.0 as usize)
+                        && let Some(animation) = prev_scene.animation_for(sprite.animation)
                     {
-                        self.insert_animated_sprite_unaffected(*sprite, *animation);
+                        self.insert_animated_sprite_unaffected(*sprite, animation);
                     } else {
                         self.try_insert_primitive(primitive.clone());
                     }
@@ -861,7 +870,7 @@ impl Scene {
     pub(crate) fn into_snapshot(self) -> SceneSnapshot {
         SceneSnapshot {
             paint_operations: self.paint_operations,
-            animations: self.animations,
+            animations: self.source_animations.unwrap_or(self.animations),
             fallbacks: self.fallbacks,
             group_frosts: self.group_frosts,
         }
@@ -1830,9 +1839,9 @@ impl Default for SpriteAnimationId {
 #[derive(Copy, Clone, Debug)]
 pub(crate) struct SpriteAnimation {
     transformation: TimedTransformation,
-    center: Point<Pixels>,
-    scale_factor: f32,
-    paint_matrix: Option<TransformationMatrix>,
+    pub(crate) center: Point<Pixels>,
+    pub(crate) scale_factor: f32,
+    pub(crate) paint_matrix: Option<TransformationMatrix>,
     base_color: Hsla,
     sprite_index: usize,
 }
