@@ -1555,6 +1555,7 @@ impl AppCoordinator {
         {
             return Ok(Outcome::default());
         }
+        let navigated_directly = matches!(action, Action::Navigate { .. });
         let action = match action {
             Action::ReturnToPinnedUrl { tab } => self.return_to_pinned(tab)?,
             other => other,
@@ -1570,8 +1571,11 @@ impl AppCoordinator {
         if self.side.is_owner() && self.warn_before(&action) {
             return Ok(Outcome::default());
         }
-        if let Action::Navigate { tab, .. } = &action {
+        if let Action::Navigate { tab, input } = &action {
             self.note_leaving_new_tab(tab);
+            if navigated_directly {
+                self.note_typed_new_tab_page(tab, input);
+            }
         }
         match &action {
             Action::RemoveHistory { profile, url } => {
@@ -5881,6 +5885,18 @@ impl UiHost for AppCoordinator {
 
     fn new_tab_home(&self, window_id: &WindowId) -> ardia_state::new_tab_extensions::NewTabChoice {
         self.new_tab_page_choice(window_id)
+    }
+
+    fn extension_new_tab_page(&self, window_id: &WindowId, tab_id: &TabId) -> Option<String> {
+        self.extension_new_tab_page_in(window_id, tab_id)
+    }
+
+    fn opened_new_tab_home(
+        &self,
+        tab_id: &TabId,
+        home: &ardia_state::new_tab_extensions::NewTabChoice,
+    ) {
+        self.note_new_tab_page_opened(tab_id, home);
     }
 
     fn settle_new_tab_home(&self, window_id: &WindowId, tab_id: &TabId) {

@@ -23,7 +23,7 @@ use crate::chrome_slots::{Portal, SlotId};
 use crate::content::find_bar::find_bar;
 use crate::content::peek_overlay::peek_overlay;
 use crate::content::split_view::{pane_rects, resized, split_view};
-use crate::content::toolbar::is_new_tab_page;
+use crate::content::toolbar::{is_new_tab_page, shows_extension_new_tab_page};
 use crate::content::web_slot::{PageSlots, SlotCorners, docked_corners, placeholder, web_slot};
 use crate::host::UiHost;
 use crate::host_data::{HostLink, HostTopics};
@@ -130,6 +130,8 @@ pub struct BrowserWindowView {
     new_tab_linger_task: Option<Task<()>>,
     glow_end_task: Option<(Instant, Task<()>)>,
     pending_page_focus: Option<(TabId, Instant)>,
+    extension_home_shown: Option<TabId>,
+    clicked_page: Option<(TabId, String)>,
     rename_opened_by_press: bool,
     page_focus_wait: Option<Task<()>>,
     page_focus_consent: Option<Option<ardia_telemetry::consent::Consent>>,
@@ -254,6 +256,30 @@ fn pointer_tracker(cx: &Context<BrowserWindowView>) -> AnyElement {
     .absolute()
     .size_full()
     .into_any_element()
+}
+
+fn function_key_name(key: &str) -> bool {
+    key.strip_prefix('f')
+        .filter(|number| !number.is_empty() && !number.starts_with('0'))
+        .and_then(|number| number.parse::<u8>().ok())
+        .is_some_and(|n| (1..=24).contains(&n))
+}
+
+fn typeable_extension_key(key: &gpui::Keystroke) -> Option<&str> {
+    if key.modifiers.control
+        || key.modifiers.platform
+        || key.modifiers.function
+        || function_key_name(&key.key)
+    {
+        return None;
+    }
+    key.key_char.as_deref().filter(|text| {
+        let mut chars = text.chars();
+        matches!(
+            chars.next(),
+            Some(ch) if !ch.is_whitespace() && !ch.is_control() && chars.next().is_none()
+        )
+    })
 }
 
 fn backdrop_frame(window: &Window, layout: Option<&ChromeLayout>) -> [f32; 4] {
@@ -461,6 +487,8 @@ impl BrowserWindowView {
             new_tab_linger_task: None,
             glow_end_task: None,
             pending_page_focus: None,
+            extension_home_shown: None,
+            clicked_page: None,
             rename_opened_by_press: false,
             page_focus_wait: None,
             page_focus_consent: None,
@@ -874,6 +902,10 @@ impl BrowserWindowView {
         if self.removed {
             return;
         }
+        let previous_page = self
+            .state
+            .active_tab(self.window_id.as_str())
+            .map(|tab| (tab.id.clone(), tab.url.clone()));
         let changed = !Arc::ptr_eq(&next, &self.state);
         let library_only = changed && self.state.same_apart_from_library(&next);
         let tab_details_only =
@@ -918,6 +950,7 @@ impl BrowserWindowView {
         if !changed && !topics.contains(Topics::ALL) {
             return;
         }
+        self.note_extension_page_focus(previous_page, window, cx);
         if let Some(Popover::Custom(name)) = &browser.chrome.popover
             && let Some(command) = name.strip_prefix("command:").map(str::to_owned)
         {
@@ -1234,6 +1267,45 @@ impl BrowserWindowView {
                 held: focused,
             },
             window,
+            cx,
+        );
+    }
+
+    fn type_opens_extension_bar(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.panel.is_open()
+            || !self.focus.is_focused(window)
+            || self.state.shown_peek(self.window_id.as_str()).is_some()
+            || crate::sidebar::tab_switcher::is_open(self.window_id.as_str())
+        {
+            return;
+        }
+        let Some(text) = typeable_extension_key(&event.keystroke) else {
+            return;
+        };
+        let Some(tab) = self.state.active_tab(self.window_id.as_str()) else {
+            return;
+        };
+        let home = self.host.extension_new_tab_page(&self.window_id, &tab.id);
+        if !shows_extension_new_tab_page(Some(tab.as_ref()), home.as_deref()) {
+            return;
+        }
+        cx.stop_propagation();
+        let typed = text.to_owned();
+        let placement = self.key_placement();
+        self.open_panel_placed(false, Some(typed.clone()), Some(placement), window, cx);
+        self.panel
+            .input
+            .update(cx, |input, cx| input.set_text(typed, false, cx));
+        self.panel.refresh(
+            &self.state,
+            &self.window_id,
+            false,
+            ardia_state::store::now_ms(),
             cx,
         );
     }
@@ -2098,8 +2170,16 @@ impl BrowserWindowView {
             return;
         }
         let active = self.active_tab();
+        let extension_home = active
+            .as_ref()
+            .and_then(|tab| self.host.extension_new_tab_page(&self.window_id, &tab.id));
         let initial = text.unwrap_or_else(|| match (&active, new_tab) {
-            (Some(tab), false) if !is_new_tab_page(Some(tab)) => tab.url.clone(),
+            (Some(tab), false)
+                if !is_new_tab_page(Some(tab))
+                    && !shows_extension_new_tab_page(Some(tab), extension_home.as_deref()) =>
+            {
+                tab.url.clone()
+            }
             _ => String::new(),
         });
         let placement = if new_tab {
@@ -3027,9 +3107,12 @@ impl BrowserWindowView {
         self.on_store(Topics::ALL, window, cx);
     }
 
-    fn pane_focused(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        let shown_by_stock = self.stock_attached.contains(&tab)
-            && self.visible_tabs().iter().any(|shown| shown.id == tab);
+    pub(crate) fn pane_focused(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self
+            .visible_tabs()
+            .into_iter()
+            .find(|shown| shown.id == tab);
+        let shown_by_stock = self.stock_attached.contains(&tab) && shown.is_some();
         if self.mounted_viewports.contains(&tab) && !shown_by_stock {
             let active = self.active_tab().map(|active| active.id.clone());
             self.focused_viewport = Some((tab, active));
@@ -3040,7 +3123,8 @@ impl BrowserWindowView {
         if self.active_tab().is_some_and(|active| active.id == tab) {
             return;
         }
-        if shown_by_stock {
+        if let Some(shown) = shown.filter(|_| shown_by_stock) {
+            self.clicked_page = Some((tab.clone(), shown.url.clone()));
             self.dispatch(Action::ActivateTab { tab }, window, cx);
         }
     }
@@ -3105,13 +3189,30 @@ impl BrowserWindowView {
         self.focused_viewport_tab().map(|tab| tab.id.clone())
     }
 
+    pub(crate) fn note_opened_new_tab_home(
+        &self,
+        before: Option<&TabId>,
+        home: &ardia_state::new_tab_extensions::NewTabChoice,
+    ) {
+        let opened = self
+            .host
+            .store()
+            .snapshot()
+            .active_tab(self.window_id.as_str())
+            .map(|t| t.id.clone())
+            .filter(|id| Some(id) != before);
+        if let Some(tab) = opened {
+            self.host.opened_new_tab_home(&tab, home);
+        }
+    }
+
     fn new_tab_in_group(&mut self, group: GroupId, window: &mut Window, cx: &mut Context<Self>) {
         let before = self.active_tab().map(|t| t.id.clone());
         let home = self.host.new_tab_home(&self.window_id);
         self.host.dispatch(Action::NewTab {
             window: self.window_id.clone(),
             tab: NewTab {
-                url: home.url,
+                url: home.url.clone(),
                 ..NewTab::default()
             },
         });
@@ -3123,6 +3224,7 @@ impl BrowserWindowView {
             .map(|t| t.id.clone())
             .filter(|id| Some(id) != before.as_ref());
         if let Some(tab) = newest {
+            self.host.opened_new_tab_home(&tab, &home);
             self.host.dispatch(Action::AddToGroup {
                 group,
                 tabs: vec![tab.clone()],
@@ -3132,6 +3234,73 @@ impl BrowserWindowView {
             }
         }
         self.on_store(Topics::ALL, window, cx);
+    }
+
+    fn note_extension_page_focus(
+        &mut self,
+        previous: Option<(TabId, String)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.forget_clicked_page_once_left();
+        let Some(tab) = self.state.active_tab(self.window_id.as_str()).cloned() else {
+            self.extension_home_shown = None;
+            return;
+        };
+        let home = self.host.extension_new_tab_page(&self.window_id, &tab.id);
+        let now = shows_extension_new_tab_page(Some(tab.as_ref()), home.as_deref());
+        let shown_before =
+            std::mem::replace(&mut self.extension_home_shown, now.then(|| tab.id.clone()));
+        let Some((previous_id, previous_url)) = previous else {
+            return;
+        };
+        let was = shown_before.as_ref() == Some(&previous_id);
+        if (tab.id == previous_id && tab.url == previous_url && was == now) || self.panel.is_open()
+        {
+            return;
+        }
+        if self.state.shown_peek(self.window_id.as_str()).is_some() {
+            return;
+        }
+        let switched = tab.id != previous_id;
+        if now && (switched || !was) && !self.field_holds_focus(window, cx) {
+            let reclaim = self.natives.holds_focus(window, cx)
+                || self.pending_page_focus.is_some()
+                || (switched && self.focus.is_focused(window));
+            if reclaim {
+                self.park_extension_focus(window, cx);
+            }
+        } else if was && !now && !switched && self.focus.is_focused(window) {
+            self.refocus_page(window, cx);
+        }
+    }
+
+    fn forget_clicked_page_once_left(&mut self) {
+        let active = self
+            .active_tab()
+            .map(|tab| (tab.id.clone(), tab.url.clone()));
+        if self.clicked_page.is_some() && self.clicked_page != active {
+            self.clicked_page = None;
+        }
+    }
+
+    fn clicked_page_holds_focus(&mut self, window: &Window, cx: &mut Context<Self>) -> bool {
+        self.forget_clicked_page_once_left();
+        self.clicked_page.clone().is_some_and(|(tab, _)| {
+            self.natives
+                .focus_handle(&tab, cx)
+                .is_some_and(|handle| handle.is_focused(window))
+        })
+    }
+
+    fn park_extension_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.clicked_page_holds_focus(window, cx) {
+            self.pending_page_focus = None;
+            return;
+        }
+        self.pending_page_focus = None;
+        self.webkit_focus_restore = None;
+        window.focus(&self.focus, cx);
     }
 
     pub(crate) fn refocus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -3162,6 +3331,15 @@ impl BrowserWindowView {
         let tab = target.id.clone();
         if self.focus_split_empty(&tab, window, cx) {
             return;
+        }
+        if self.state.shown_peek(self.window_id.as_str()).is_none() {
+            let home = self
+                .host
+                .extension_new_tab_page(&self.window_id, &target.id);
+            if shows_extension_new_tab_page(Some(target.as_ref()), home.as_deref()) {
+                self.park_extension_focus(window, cx);
+                return;
+            }
         }
         let current = self.shows_current_page(&tab);
         if !current && self.natives.focus_handle(&tab, cx).is_some() {
@@ -3287,6 +3465,15 @@ impl BrowserWindowView {
                 };
                 ardia_telemetry::counts::add_for(consent.as_ref(), outcome, 1);
             }
+            return;
+        }
+        if self.state.shown_peek(self.window_id.as_str()).is_none()
+            && self.state.tab(tab.as_str()).is_some_and(|shown| {
+                let home = self.host.extension_new_tab_page(&self.window_id, &shown.id);
+                shows_extension_new_tab_page(Some(shown.as_ref()), home.as_deref())
+            })
+        {
+            self.park_extension_focus(window, cx);
             return;
         }
         if self.shows_current_page(&tab) && self.natives.focus(&tab, window, cx) {
@@ -5708,6 +5895,7 @@ impl BrowserWindowView {
                 }
             }))
             .on_key_down(cx.listener(Self::tab_into_toast))
+            .on_key_down(cx.listener(Self::type_opens_extension_bar))
             .on_key_up(cx.listener(|view, event: &gpui::KeyUpEvent, _, _| {
                 let key = event.keystroke.key.as_str();
                 crate::content::split_empty::note_key_up(key);
