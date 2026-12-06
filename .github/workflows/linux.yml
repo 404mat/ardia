@@ -274,7 +274,7 @@ jobs:
           ) >"$work/verify.log" 2>&1 &
           verify_pid=$!
           (
-            node --test scripts/linux/ardia-launch.test.mjs scripts/linux/ardia-update.test.mjs scripts/linux/sign-update.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/smoke.test.mjs scripts/linux/drm-check.test.mjs
+            node --test scripts/linux/ardia-launch.test.mjs scripts/linux/ardia-update.test.mjs scripts/linux/sign-update.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/smoke.test.mjs scripts/linux/drm-check.test.mjs scripts/linux/release-assets.test.mjs
             ARDIA_REQUIRE_HOST_TOOLS=1 python3 -m unittest discover -s scripts/linux -p 'test_*.py' -v
             python3 -m unittest discover -s engine/patches/build/tests -p 'test_linux_distro_packages.py' -v
           ) >"$work/tests.log" 2>&1 &
@@ -486,7 +486,7 @@ jobs:
           timeout -k 1m 15m scripts/linux/deb-install-test.sh "$out/Ardia-$VERSION-linux-x64.deb" >"$logs/deb.log" 2>&1 &
           deb_pid=$!
           if [ -f "$out/Ardia-$VERSION-linux-x64.rpm" ]; then
-            timeout -k 1m 15m scripts/linux/rpm-install-test.sh "$out/Ardia-$VERSION-linux-x64.rpm" >"$logs/rpm.log" 2>&1 &
+            timeout -k 1m 25m scripts/linux/rpm-install-test.sh "$out/Ardia-$VERSION-linux-x64.rpm" >"$logs/rpm.log" 2>&1 &
             rpm_pid=$!
           fi
           if [ -f "$out/Ardia-$VERSION-linux-x64.flatpak" ]; then

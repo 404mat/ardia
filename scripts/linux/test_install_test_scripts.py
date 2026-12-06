@@ -6,14 +6,16 @@ import tempfile
 import unittest
 
 HERE = pathlib.Path(__file__).resolve().parent
-HOST_TOOLS = ('bash', 'cat', 'chmod', 'dirname', 'mktemp', 'realpath', 'rm', 'sleep')
+HOST_TOOLS = ('awk', 'bash', 'cat', 'chmod', 'dirname', 'find', 'mkdir', 'mktemp', 'openssl', 'realpath', 'rm', 'sleep')
 CONTAINER_ENGINE = '''#!{bash}
 set -u
 case "$1" in
-  pull) exit 0 ;;
+  pull|network|rm|logs) exit 0 ;;
   run) shift ;;
   *) exit 64 ;;
 esac
+declare -A mounts=()
+work_dir=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -e)
@@ -22,11 +24,41 @@ while [ $# -gt 0 ]; do
         echo CHECK >> "$SCRIPTS_SEEN"
       fi
       shift 2 ;;
-    -v) shift 2 ;;
+    -v)
+      spec=$2
+      host=${{spec%%:*}}
+      rest=${{spec#*:}}
+      guest=${{rest%%:*}}
+      mounts[$guest]=$host
+      if [ "$guest" = /work ]; then work_dir=$host; fi
+      shift 2 ;;
+    --name|--network|--network-alias) shift 2 ;;
+    -d|--rm) shift ;;
     bash)
-      [ "$2" = -c ] || exit 64
-      bash -n -c "$3" || exit 2
-      echo bash -c >> "$SCRIPTS_SEEN"
+      if [ "$2" = -c ]; then
+        bash -n -c "$3" || exit 2
+        echo bash -c >> "$SCRIPTS_SEEN"
+        if [ -n "$work_dir" ] && [[ "$3" == *test-repo-build.sh* ]]; then
+          mkdir -p "$work_dir/served/good/v1.0.0" "$work_dir/served/older" "$work_dir/served/keys"
+          printf '1.0.0\n' > "$work_dir/served/good/latest"
+          : > "$work_dir/served/good/v1.0.0/Ardia-1.0.0-linux-x64.rpm"
+          : > "$work_dir/served/older/Ardia-0.9.9-linux-x64.rpm"
+          : > "$work_dir/served/ardia.asc"
+          : > "$work_dir/served/keys/foreign.asc"
+          if [ -n "${{mounts[/scripts]:-}}" ]; then
+            bash -n "${{mounts[/scripts]}}/rpm/test-repo-build.sh" || exit 2
+            echo test-repo-build.sh >> "$SCRIPTS_SEEN"
+          fi
+        fi
+        exit 0
+      fi
+      host_script=${{mounts[$2]:-}}
+      [ -n "$host_script" ] || exit 64
+      bash -n "$host_script" || exit 2
+      echo "bash $2" >> "$SCRIPTS_SEEN"
+      exit 0 ;;
+    python3)
+      echo python3 >> "$SCRIPTS_SEEN"
       exit 0 ;;
     *) shift ;;
   esac
@@ -35,7 +67,7 @@ exit 64
 '''
 SCRIPTS = {
     'deb-install-test.sh': ('ardia.deb', ['bash -c'] * 2),
-    'rpm-install-test.sh': ('ardia.rpm', ['bash -c'] * 4),
+    'rpm-install-test.sh': ('ardia.rpm', ['bash -c'] * 2 + ['test-repo-build.sh'] + ['python3', 'bash /install-check.sh'] * 3),
     'flatpak-install-test.sh': ('ardia.flatpak', ['CHECK', 'bash -c'] * 2),
 }
 
@@ -85,8 +117,13 @@ class InstallTestScriptTests(unittest.TestCase):
                 broken = root / name
                 shutil.copy2(HERE / 'widevine-check.html', root / 'widevine-check.html')
                 text = (HERE / name).read_text()
-                self.assertIn("\ncheck='\n", text)
-                broken.write_text(text.replace("\ncheck='\n", "\ncheck='\n}\n", 1))
+                if "\ncheck='\n" in text:
+                    broken.write_text(text.replace("\ncheck='\n", "\ncheck='\n}\n", 1))
+                else:
+                    shutil.copytree(HERE / 'rpm', root / 'rpm')
+                    broken.write_text(text)
+                    check_file = root / 'rpm/install-check.sh'
+                    check_file.write_text(check_file.read_text().replace('set -euo pipefail\n', 'set -euo pipefail\n}\n', 1))
                 result, _ = run_with_stub_engine(broken, package, root)
                 self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertIn("syntax error near unexpected token `}'", result.stdout + result.stderr)
