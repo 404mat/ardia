@@ -302,6 +302,7 @@ pub struct Staged {
 #[derive(Default)]
 struct Recorded {
     tracks_page_slots: bool,
+    window_corner: Option<crate::host::WindowCorner>,
     editing_pages: HashMap<TabId, Option<bool>>,
     page_slots: Vec<(TabId, ardia_engine::Rect)>,
     page_holes: Vec<(TabId, ardia_engine::PageHole)>,
@@ -787,6 +788,10 @@ impl MockUiHost {
             .lock()
             .editing_pages
             .insert(tab.clone(), editing);
+    }
+
+    pub fn set_window_corner(&self, corner: Option<crate::host::WindowCorner>) {
+        self.recorded.lock().window_corner = corner;
     }
 
     pub fn set_native_views(
@@ -1417,6 +1422,10 @@ impl UiHost for MockUiHost {
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {
         let state = self.store.snapshot();
         self.media.lock().shows_mini_player(&state, tab_id)
+    }
+
+    fn window_corner(&self, _window: &gpui::Window) -> Option<crate::host::WindowCorner> {
+        self.recorded.lock().window_corner
     }
 
     fn page_editing_text(&self, tab_id: &TabId) -> Option<bool> {

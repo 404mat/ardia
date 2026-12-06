@@ -240,6 +240,7 @@ pub fn prepare_detail(
         view.sub.search_watch =
             Some(
                 cx.subscribe_in(&search, window, |view, input, event: &InputEvent, _, cx| {
+                    view.away = false;
                     if matches!(event, InputEvent::Changed { .. }) {
                         view.sub.query = input.read(cx).text().to_owned();
                         cx.notify();
@@ -255,6 +256,16 @@ pub fn prepare_detail(
     if detail == Some(&Detail::CrashDetails) {
         view.sub.data_status = None;
     }
+}
+
+pub(crate) fn drop_search(
+    view: &mut SettingsWindowView,
+    cx: &mut Context<SettingsWindowView>,
+) -> bool {
+    if let Some(search) = &view.sub.search {
+        search.update(cx, |input, cx| input.clear(cx));
+    }
+    !std::mem::take(&mut view.sub.query).is_empty()
 }
 
 pub fn open_detail(

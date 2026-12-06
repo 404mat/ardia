@@ -1021,13 +1021,6 @@ mod mac {
         }
     }
 
-    fn bounds_of(shot: &mut Shot, selector: String) -> gpui::Bounds<Pixels> {
-        shot.cx
-            .update_window(shot.handle, |_, window, _| window.debug_bounds(&selector))
-            .expect("the window is open")
-            .unwrap_or_else(|| panic!("{selector} is drawn"))
-    }
-
     fn press(shot: &mut Shot, at: Point<Pixels>) {
         for input in [
             PlatformInput::MouseDown(MouseDownEvent {
@@ -1098,7 +1091,7 @@ mod mac {
             };
             let name = format!("speaker-{surface}-{look}");
             let target = tabs[0].clone();
-            let speaker = bounds_of(&mut shot, format!("{surface}-mute:{target}"));
+            let speaker = bounds_of(&mut shot, &format!("{surface}-mute:{target}"));
             shot.pointer(speaker.center());
             shot.film_frame(&name, 0, width, height);
             press(&mut shot, speaker.center());
