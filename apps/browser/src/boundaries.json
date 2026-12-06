@@ -2761,6 +2761,30 @@
         "scripts/windows/engine/tests/profile_op_policy_test.cc#TestManifestPlacement"
       ],
       "detected": false
+    },
+    {
+      "id": "chrome-docks:session-state",
+      "source": "plugin",
+      "guard": "Persisted dock rails and removed-panel lists deserialize through streaming serde Visitors (BoundedPanelId, active_panel, rail_panels, removed_panels) that reject non-string values, control/whitespace characters and panel ids over MAX_PANEL_ID_LEN (128 bytes) without materializing Value trees, deduplicate entries, cap rail panels at MAX_DOCK_PANELS (64) and removed history at MAX_REMOVED_PANELS (256), drain excess elements with IgnoredAny, and clamp dock sizes to MIN_DOCK_SIZE..=MAX_DOCK_SIZE (120..=1600 px)",
+      "checks": [
+        "crates/ardia-state/src/docks.rs#pub fn valid_panel_id",
+        "crates/ardia-state/src/docks.rs#fn active_panel",
+        "crates/ardia-state/src/docks.rs#fn rail_panels",
+        "crates/ardia-state/src/docks.rs#fn removed_panels",
+        "crates/ardia-state/src/docks.rs#saved_dock_rails_validate_and_cap_panels_and_active_ids"
+      ],
+      "detected": false
+    },
+    {
+      "id": "plugin-keybindings:binding",
+      "source": "plugin",
+      "guard": "Plugin keybinding registrations bound every untrusted string before storage or per-keystroke evaluation: PluginBinding::new rejects owner or command ids over MAX_BINDING_ID_LEN (256 bytes), parse_sequence rejects key strings over MAX_KEYS_LEN (256 bytes) or chords over MAX_CHORD_LEN (4 strokes), When::parse rejects expressions over MAX_WHEN_LEN (1024 bytes) or MAX_WHEN_TERMS (32 terms) and non-identifier names over 64 bytes, invalid inputs in error payloads are clipped to 128 bytes, and PluginKeymapRegistry caps total bindings at MAX_BINDINGS (4096) while reserving safe-mode and Escape recovery strokes",
+      "checks": [
+        "crates/ardia-ui/src/keybindings/plugins.rs#pub fn parse_sequence",
+        "crates/ardia-ui/src/keybindings/plugins.rs#pub fn parse",
+        "crates/ardia-ui/src/keybindings/plugins.rs#oversized_when_and_binding_strings_are_rejected"
+      ],
+      "detected": false
     }
   ]
 }

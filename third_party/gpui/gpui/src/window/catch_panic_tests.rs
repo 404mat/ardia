@@ -10,6 +10,7 @@ use crate::{
 
 const BOMB_QUAD: f32 = 37.;
 const DEFERRED_QUAD: f32 = 41.;
+const SIBLING_QUAD: f32 = 29.;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Fuse {
@@ -576,6 +577,18 @@ fn outer_deferred_paint_panic_discards_nested_guarded_deferred_and_recomputes_hi
                     },
                 ))
                 .child(
+                    deferred(
+                        div()
+                            .absolute()
+                            .left(px(70.0))
+                            .top(px(70.0))
+                            .w(px(SIBLING_QUAD))
+                            .h(px(SIBLING_QUAD))
+                            .bg(red()),
+                    )
+                    .with_priority(0),
+                )
+                .child(
                     div().absolute().size_full().child(Guarded::new(
                         deferred(NestedDeferredBomb {
                             child: nested,
@@ -612,7 +625,7 @@ fn outer_deferred_paint_panic_discards_nested_guarded_deferred_and_recomputes_hi
             })
             .unwrap();
         cx.run_until_parked();
-        let (nested_quads, live_draws, hit_ids, expected_ids) = window
+        let (nested_quads, sibling_quads, live_draws, hit_ids, expected_ids) = window
             .update(&mut visual, |_, window, _| {
                 let live_draws = window
                     .rendered_frame
@@ -623,6 +636,7 @@ fn outer_deferred_paint_panic_discards_nested_guarded_deferred_and_recomputes_hi
                 let expected = window.rendered_frame.hit_test(point(px(10.0), px(10.0)));
                 (
                     quads_sized(window, DEFERRED_QUAD),
+                    quads_sized(window, SIBLING_QUAD),
                     live_draws,
                     window.mouse_hit_test.ids.clone(),
                     expected.ids,
@@ -634,8 +648,12 @@ fn outer_deferred_paint_panic_discards_nested_guarded_deferred_and_recomputes_hi
             "({outer_priority}, {nested_priority}): nested deferred draw under its own guard must not paint after outer deferred paint panics"
         );
         assert_eq!(
-            live_draws, 0,
-            "({outer_priority}, {nested_priority}): no deferred draws remain active after panic"
+            sibling_quads, 1,
+            "({outer_priority}, {nested_priority}): healthy unguarded deferred sibling painted before the panic must survive without repainting"
+        );
+        assert_eq!(
+            live_draws, 1,
+            "({outer_priority}, {nested_priority}): only the healthy sibling deferred draw remains active after panic"
         );
         assert_ne!(
             hit_ids, healthy_hit_ids,

@@ -898,6 +898,193 @@ export default function App(_props: {}, cx: any) {
 }
 
 #[gpui::test]
+fn cross_field_writes_external_same_value_resets_and_thenables_preserve_origin(
+    app: &mut TestAppContext,
+) {
+    let pending_gate: Arc<Mutex<Vec<ardia_shell::Responder>>> = Arc::new(Mutex::new(Vec::new()));
+    let module_gate = pending_gate.clone();
+    let host_module = HostModule::new("ardia/origin_probe")
+        .async_fn(
+            "gate",
+            Signature::new().returns("string"),
+            move |_args, responder| {
+                module_gate.lock().push(responder);
+            },
+        )
+        .event("reset", "string");
+
+    struct ProbeWidget {
+        emitters: Arc<Mutex<std::collections::HashMap<String, WidgetEmitter>>>,
+    }
+    impl NativeWidget for ProbeWidget {
+        fn props_type(&self) -> &str {
+            "{ name?: string; value?: string }"
+        }
+        fn events(&self) -> &[(&'static str, &'static str)] {
+            &[("change", "string")]
+        }
+        fn render(
+            &self,
+            cx: WidgetContext<'_>,
+            _: &mut gpui::Window,
+            _: &mut gpui::App,
+        ) -> gpui::AnyElement {
+            let name = cx.prop_str("name").unwrap_or("default").to_owned();
+            self.emitters.lock().insert(name, cx.emitter);
+            div().into_any_element()
+        }
+    }
+
+    let emitters: Arc<Mutex<std::collections::HashMap<String, WidgetEmitter>>> =
+        Arc::new(Mutex::new(std::collections::HashMap::new()));
+    let mut widgets = NativeWidgetRegistry::new();
+    widgets
+        .register(
+            "ProbeInput",
+            Arc::new(ProbeWidget {
+                emitters: emitters.clone(),
+            }),
+        )
+        .unwrap();
+
+    let source = r#"
+import { ProbeInput } from "ardia/widgets";
+import { gate, reset } from "ardia/origin_probe";
+export default function App(_props: {}, cx: any) {
+  const [draft, setDraft] = cx.useState("");
+  const [thenDraft, setThenDraft] = cx.useState("");
+  const shared = cx.useRef(null);
+  const bound = cx.useRef(false);
+  if (!bound.current) {
+    bound.current = true;
+    shared.current = gate();
+    reset.on((next: string) => setDraft(next));
+  }
+  return (
+    <div class="flex flex-col size-full">
+      <ProbeInput
+        name="primary"
+        value={draft}
+        onChange={async (next: string) => {
+          if (next === "prime") {
+            setDraft("seed");
+            return;
+          }
+          await shared.current;
+          setDraft(next);
+        }}
+      />
+      <ProbeInput
+        name="secondary"
+        value={draft}
+        onChange={async (next: string) => {
+          await shared.current;
+          await Promise.resolve();
+          setDraft(next);
+        }}
+      />
+      <ProbeInput
+        name="thenable"
+        value={thenDraft}
+        onChange={(next: string) => ({
+          then(resolve: any) {
+            setThenDraft(next);
+            resolve();
+          },
+        })}
+      />
+    </div>
+  );
+}
+"#;
+    let runtime = spawn(
+        config(&[("origin_probe.tsx", source)])
+            .host_module(host_module)
+            .widgets(Arc::new(widgets)),
+    );
+    let reset_emitter = runtime
+        .emitter("ardia/origin_probe", "reset")
+        .expect("reset event registered");
+    let (view, mut cx) = open(app, &runtime, MountSpec::new("origin_probe.tsx"));
+    cx.run_until_parked();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while pending_gate.lock().is_empty() {
+        assert!(std::time::Instant::now() < deadline, "gate call started");
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let respond_gate = pending_gate.lock().remove(0);
+
+    let origin_named = |snap: &ardia_shell::Snapshot, name: &str| {
+        snap.nodes
+            .iter()
+            .find_map(|node| match &node.kind {
+                NodeKind::Widget(w) if w.props.get("name") == Some(&json!(name)) => {
+                    Some((w.props.get("value").cloned(), w.value_origin))
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+
+    let primary = emitters.lock().get("primary").cloned().unwrap();
+    let _ = primary.emit_seq("change", &json!("prime")).unwrap();
+    wait_for(&view, &mut cx, "primary primed", |view| {
+        view.snapshot()
+            .is_some_and(|snap| origin_named(snap, "primary").0 == Some(json!("seed")))
+    });
+
+    let secondary = emitters.lock().get("secondary").cloned().unwrap();
+    let seq_older = secondary.emit_seq("change", &json!("stale")).unwrap();
+    let primary = emitters.lock().get("primary").cloned().unwrap();
+    let seq_newer = primary.emit_seq("change", &json!("fresh")).unwrap();
+    assert!(seq_newer > seq_older);
+    let _ = runtime.barrier(Duration::from_secs(5));
+
+    respond_gate.resolve(json!("go"));
+    wait_for(
+        &view,
+        &mut cx,
+        "gate resolves newer primary write then older secondary overwrite in one turn",
+        |view| {
+            view.snapshot()
+                .is_some_and(|snap| origin_named(snap, "primary").0 == Some(json!("stale")))
+        },
+    );
+    let snap = snapshot(&view, &mut cx).unwrap();
+    let (val, orig) = origin_named(&snap, "primary");
+    assert_eq!(val, Some(json!("stale")));
+    assert_eq!(
+        orig, seq_older,
+        "cross-field stale overwrite keeps older seq"
+    );
+
+    let current_val = val.unwrap().as_str().unwrap().to_owned();
+    assert!(reset_emitter.emit(&json!(current_val)));
+    wait_for(
+        &view,
+        &mut cx,
+        "external reset to same value clears origin to 0",
+        |view| {
+            view.snapshot()
+                .is_some_and(|snap| origin_named(snap, "primary").1 == 0)
+        },
+    );
+
+    let thenable = emitters.lock().get("thenable").cloned().unwrap();
+    let seq_then = thenable.emit_seq("change", &json!("t1")).unwrap();
+    wait_for(
+        &view,
+        &mut cx,
+        "plain thenable handler preserves event seq",
+        |view| {
+            view.snapshot()
+                .is_some_and(|snap| origin_named(snap, "thenable") == (Some(json!("t1")), seq_then))
+        },
+    );
+}
+
+#[gpui::test]
 fn async_generator_unwraps_yielded_promises_and_routes_rejections_into_catch(
     app: &mut TestAppContext,
 ) {
@@ -919,6 +1106,10 @@ export default function App(_props: {}, cx: any) {
       }
       return Promise.resolve("done");
     }
+    async function* stoppable() {
+      yield* [1, 2];
+      yield 3;
+    }
     (async () => {
       const seen: string[] = [];
       const iter = rows();
@@ -933,6 +1124,39 @@ export default function App(_props: {}, cx: any) {
       for await (const item of [Promise.resolve("p1"), Promise.resolve("p2")]) {
         seen.push(String(item));
       }
+      const s = stoppable();
+      const first = await s.next();
+      const stopped = await s.return("stop");
+      seen.push(`ret:${first.value}:${stopped.value}:${stopped.done}`);
+      let primErr = "none";
+      try {
+        const badIterable = { [Symbol.iterator]() { return { next() { return 42 as any; } }; } };
+        for await (const _x of badIterable as any) {}
+      } catch (err: any) {
+        primErr = err.name;
+      }
+      seen.push(`prim:${primErr}`);
+      let returnCalls = 0;
+      const badReturnIterable = {
+        [Symbol.iterator]() {
+          return {
+            next() { return { value: 1, done: false }; },
+            return() {
+              returnCalls += 1;
+              return { value: Promise.reject(new Error("ret-fail")), done: true };
+            },
+          };
+        },
+      };
+      let retRejected = false;
+      try {
+        for await (const _x of badReturnIterable as any) {
+          break;
+        }
+      } catch {
+        retRejected = true;
+      }
+      seen.push(`clean:${returnCalls}:${retRejected}`);
       setOut(seen.join("|"));
     })();
   }
@@ -954,7 +1178,11 @@ export default function App(_props: {}, cx: any) {
 "#;
     let runtime = spawn(config(&[("async_gen.tsx", source)]));
     let (view, mut cx) = open(app, &runtime, MountSpec::new("async_gen.tsx"));
-    wait_for_text(&view, &mut cx, "row|1|2|3|caught:boom|done|p1|p2");
+    wait_for_text(
+        &view,
+        &mut cx,
+        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true",
+    );
     click_center(&mut cx);
     wait_for_text(&view, &mut cx, "thenable-ok");
 }
