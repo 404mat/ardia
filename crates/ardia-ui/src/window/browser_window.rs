@@ -2829,15 +2829,20 @@ impl BrowserWindowView {
         let Some(fresh) = self.fresh_tab.take() else {
             return false;
         };
-        ardia_telemetry::counts::count("fresh_new_tab_escape_cancels");
-        self.dispatch(Action::ActivateTab { tab: previous }, window, cx);
         self.dispatch(
-            Action::ForgetTabs {
-                tabs: vec![fresh.tab],
+            Action::CancelFreshTab {
+                tab: fresh.tab.clone(),
+                previous,
             },
             window,
             cx,
         );
+        let cancelled = self.state.tab(fresh.tab.as_str()).is_none();
+        if !cancelled {
+            ardia_telemetry::counts::count("fresh_new_tab_escape_cancels_refused");
+            return false;
+        }
+        ardia_telemetry::counts::count("fresh_new_tab_escape_cancels");
         self.refocus_page(window, cx);
         true
     }

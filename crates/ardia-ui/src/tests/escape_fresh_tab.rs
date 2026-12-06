@@ -4,6 +4,7 @@ use ardia_state::{Action, TabId};
 use gpui::TestAppContext;
 
 use super::support::Browser;
+use crate::host::UiHost;
 
 #[derive(Clone, Copy, Debug)]
 enum Layout {
@@ -212,6 +213,61 @@ fn escape_on_a_pinned_blank_tab_keeps_it(cx: &mut TestAppContext) {
         assert!(
             exists(&browser, &opened),
             "{layout:?}: Esc never closes a pinned tab"
+        );
+    }
+}
+
+#[gpui::test]
+fn escape_keeps_a_new_tab_whose_navigation_reached_the_store_first(cx: &mut TestAppContext) {
+    for layout in LAYOUTS {
+        let browser = open_in(cx, layout);
+        let opened = press_new_tab(&browser, cx);
+        browser
+            .host
+            .store()
+            .dispatch(Action::Navigate {
+                tab: opened.clone(),
+                input: "https://raced.example/".into(),
+            })
+            .expect("the navigation lands");
+        browser.keys(cx, "escape");
+        assert!(
+            exists(&browser, &opened),
+            "{layout:?}: a tab that started loading a page before Esc was handled stays"
+        );
+        assert_eq!(browser.active(), opened, "{layout:?}");
+    }
+}
+
+#[gpui::test]
+fn escape_back_to_a_kept_running_top_app_opens_no_replacement_tab(cx: &mut TestAppContext) {
+    for layout in LAYOUTS {
+        let browser = open_in(cx, layout);
+        browser.act(
+            cx,
+            Action::UpdateSettings {
+                patch: SettingsPatch::new().set("keepTopAppsRunning", true),
+                from_sync: false,
+            },
+        );
+        let top_app = browser.active();
+        browser.act(
+            cx,
+            Action::SetPin {
+                tab: top_app.clone(),
+                pin: Some(ardia_state::model::TabPin::TILE),
+            },
+        );
+        browser.redraw(cx);
+        let tabs_before = browser.state().tabs.len();
+        let opened = press_new_tab(&browser, cx);
+        browser.keys(cx, "escape");
+        assert!(!exists(&browser, &opened), "{layout:?}");
+        assert_eq!(browser.active(), top_app, "{layout:?}: back on the Top App");
+        assert_eq!(
+            browser.state().tabs.len(),
+            tabs_before,
+            "{layout:?}: no blank tab replaces the cancelled one"
         );
     }
 }

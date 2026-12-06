@@ -149,6 +149,18 @@ impl BrowserWindowView {
         {
             self.host.cancel_late_new_tab_home(&tab);
         }
+        if matches!(event, InputEvent::Cancel)
+            && self.panel.is_hero()
+            && self.panel.is_clean(cx)
+            && self
+                .host
+                .plugins()
+                .is_none_or(|p| p.popover(&self.window_id).is_none())
+            && self.cancel_fresh_tab(window, cx)
+        {
+            cx.notify();
+            return;
+        }
         let outcome = match event {
             InputEvent::Changed { deleting } => {
                 self.panel.extensions =
@@ -198,14 +210,6 @@ impl BrowserWindowView {
                 ardia_telemetry::counts::count("plugin_popover_escape_closes");
                 self.dismiss(window, cx);
                 Outcome::Stay
-            }
-            InputEvent::Cancel
-                if self.panel.is_hero()
-                    && self.panel.is_clean(cx)
-                    && self.fresh_tab_returns_to().is_some() =>
-            {
-                self.cancel_fresh_tab(window, cx);
-                return;
             }
             InputEvent::Cancel => self.panel.escape(&state, &self.window_id, Self::now(), cx),
             InputEvent::Up => {

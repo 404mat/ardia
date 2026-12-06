@@ -18,28 +18,16 @@ impl FreshTab {
     }
 
     pub fn untouched(&self, state: &BrowserState, window: &WindowId) -> bool {
-        let Some(tab) = state.tab(self.tab.as_str()) else {
-            return false;
-        };
         state
-            .active_tab(window.as_str())
-            .is_some_and(|active| active.id == self.tab)
-            && tab.window_id == *window
-            && tab.url.is_empty()
-            && tab.pin.is_none()
-            && !tab.live.can_go_back
-            && !tab.live.can_go_forward
-            && state.split_of(self.tab.as_str()).is_none()
+            .tab(self.tab.as_str())
+            .is_some_and(|tab| tab.window_id == *window)
+            && state.fresh_tab_untouched(self.tab.as_str())
     }
 
     pub fn returns_to(&self, state: &BrowserState, window: &WindowId) -> Option<TabId> {
-        if !self.untouched(state, window) {
-            return None;
-        }
-        state
-            .tab(self.previous.as_str())
-            .filter(|previous| previous.window_id == *window)
-            .map(|previous| previous.id.clone())
+        (self.untouched(state, window)
+            && state.fresh_tab_returns_to(self.tab.as_str(), self.previous.as_str()))
+        .then(|| self.previous.clone())
     }
 }
 
