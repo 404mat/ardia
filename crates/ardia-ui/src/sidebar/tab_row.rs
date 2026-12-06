@@ -225,7 +225,10 @@ fn pick(
             emit.send(Msg::Rename(Some(RenameTarget::Tab(id.clone()))), window, cx);
             return;
         }
-        if event.modifiers.alt && event.modifiers.shift && !event.modifiers.platform {
+        if event.modifiers.alt
+            && event.modifiers.shift
+            && !crate::keybindings::primary_held(&event.modifiers)
+        {
             emit.send(Msg::PickTabIntoGroup(id.clone()), window, cx);
             return;
         }

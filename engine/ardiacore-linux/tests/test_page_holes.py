@@ -73,9 +73,18 @@ class PageHolesTests(unittest.TestCase):
         self.assertIn('DeviceScaleForBrowser(browser)', apply)
         self.assertIn('views::Widget::GetWidgetForNativeWindow(window->GetNativeWindow())', apply)
         self.assertIn('widget->SetShape(std::move(rects));\n    hosted.shaped = true;', apply)
-        self.assertIn('widget->SetShape(nullptr);\n      hosted.shaped = false;', apply)
+        self.assertIn('widget->SetShape(nullptr);\n      ClearX11WindowShape(X11WindowOf(browser));\n'
+                      '      hosted.shaped = false;', apply)
         self.assertIn('if (!shape && !hosted.shaped) {\n      return;', apply)
         self.assertNotIn('shape().Rectangles', host)
+
+    def test_closing_the_last_hole_resets_the_frameless_page_window_shape(self):
+        x11_host = (LINUX / 'ac_linux_x11_host.cc').read_text()
+        clear = x11_host[x11_host.index('void ClearX11WindowShape('):x11_host.index('void ReparentX11WindowToRoot(')]
+        self.assertIn('.operation = x11::Shape::So::Set', clear)
+        self.assertIn('.destination_kind = x11::Shape::Sk::Bounding', clear)
+        self.assertIn('.source_bitmap = x11::Pixmap::None', clear)
+        self.assertIn('connection->Flush();', clear)
 
     def test_the_header_is_built(self):
         build = (LINUX / 'BUILD.gn').read_text()

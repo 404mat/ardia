@@ -20,6 +20,7 @@
 
 #if BUILDFLAG(SUPPORTS_OZONE_X11)
 #include "ui/gfx/x/connection.h"
+#include "ui/gfx/x/shape.h"
 #include "ui/gfx/x/xproto.h"
 #endif
 
@@ -266,6 +267,25 @@ void HideX11PageWindow(uint32_t page_xid, bool reparent_to_root) {
     connection->Sync();
     return;
   }
+  connection->Flush();
+#endif
+}
+
+void ClearX11WindowShape(uint32_t window_xid) {
+  if (window_xid == 0) {
+    return;
+  }
+#if BUILDFLAG(SUPPORTS_OZONE_X11)
+  x11::Connection* connection = ActiveX11Connection();
+  if (!connection) {
+    return;
+  }
+  connection->shape().Mask(x11::Shape::MaskRequest{
+      .operation = x11::Shape::So::Set,
+      .destination_kind = x11::Shape::Sk::Bounding,
+      .destination_window = static_cast<x11::Window>(window_xid),
+      .source_bitmap = x11::Pixmap::None,
+  });
   connection->Flush();
 #endif
 }

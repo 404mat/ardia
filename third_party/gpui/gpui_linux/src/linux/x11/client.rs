@@ -31,7 +31,7 @@ use x11rb::{
         AtomEnum, ChangeWindowAttributesAux, ClientMessageData, ClientMessageEvent,
         ConnectionExt as _, EventMask, Visibility,
     },
-    protocol::{Event, dri3, randr, render, xinput, xkb, xproto},
+    protocol::{Event, dri3, randr, render, shape, xinput, xkb, xproto},
     resource_manager::Database,
     wrapper::ConnectionExt as _,
     xcb_ffi::XCBConnection,
@@ -385,6 +385,7 @@ impl X11Connection {
         xcb_connection.prefetch_extension_information(randr::X11_EXTENSION_NAME)?;
         xcb_connection.prefetch_extension_information(render::X11_EXTENSION_NAME)?;
         xcb_connection.prefetch_extension_information(xinput::X11_EXTENSION_NAME)?;
+        xcb_connection.prefetch_extension_information(shape::X11_EXTENSION_NAME)?;
 
         // Announce to X server that XInput up to 2.4 is supported.
         // Version 2.4 is needed for gesture events (GesturePinchBegin/Update/End).
@@ -902,6 +903,13 @@ impl X11Client {
             Event::DestroyNotify(event) => {
                 if let Some((window, _)) = self.native_view_owner(event.window) {
                     window.native_views.view_destroyed(event.window);
+                }
+            }
+            Event::ShapeNotify(event) if event.shape_kind == shape::SK::BOUNDING => {
+                if let Some((window, _)) = self.native_view_owner(event.affected_window) {
+                    window
+                        .native_views
+                        .view_reshaped(event.affected_window, event.shaped);
                 }
             }
             Event::UnmapNotify(event) => {

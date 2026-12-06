@@ -33,6 +33,7 @@ mod linux_host {
         connection::Connection,
         protocol::{
             Event,
+            shape::{self, ConnectionExt as _},
             xproto::{self, ConnectionExt as _},
             xtest::ConnectionExt as _,
         },
@@ -574,13 +575,17 @@ mod linux_host {
     }
 
     fn scene_with_page(id: NativeViewId, scale: f32) -> Scene {
+        scene_with_clipped_page(id, scale, [0., 0., 800., 600.])
+    }
+
+    fn scene_with_clipped_page(id: NativeViewId, scale: f32, mask: [f32; 4]) -> Scene {
         let mut scene = Scene::default();
         scene.insert_primitive(PaintNativeView::new(
             id,
             HitboxId::placeholder(),
             scaled(PAGE, scale),
             ContentMask {
-                bounds: scaled([0., 0., 800., 600.], scale),
+                bounds: scaled(mask, scale),
             },
             Hsla::default(),
         ));
@@ -766,6 +771,14 @@ mod linux_host {
             page,
             "and the host routes it to the page"
         );
+        page_holes_show_what_gpui_draws_under_them(
+            host,
+            engine,
+            window.as_ref(),
+            (xid, container, page),
+            page_id,
+            scale,
+        );
 
         engine_events(engine);
         inputs.borrow_mut().clear();
@@ -849,6 +862,121 @@ mod linux_host {
         );
         drop(window);
         host.pump_for(Duration::from_millis(50));
+    }
+
+    fn shape_page(engine: &RustConnection, page: xproto::Window, kept: &[[i32; 4]]) {
+        let rectangles: Vec<xproto::Rectangle> = kept
+            .iter()
+            .map(|[x, y, width, height]| xproto::Rectangle {
+                x: *x as i16,
+                y: *y as i16,
+                width: *width as u16,
+                height: *height as u16,
+            })
+            .collect();
+        engine
+            .shape_rectangles(
+                shape::SO::SET,
+                shape::SK::BOUNDING,
+                xproto::ClipOrdering::UNSORTED,
+                page,
+                0,
+                0,
+                &rectangles,
+            )
+            .unwrap();
+        engine.sync().unwrap();
+    }
+
+    fn unshape_page(engine: &RustConnection, page: xproto::Window) {
+        engine
+            .shape_mask(shape::SO::SET, shape::SK::BOUNDING, page, 0, 0, x11rb::NONE)
+            .unwrap();
+        engine.sync().unwrap();
+    }
+
+    fn page_holes_show_what_gpui_draws_under_them(
+        host: &PollLoop,
+        engine: &RustConnection,
+        window: &dyn PlatformWindow,
+        (xid, container, page): (xproto::Window, xproto::Window, xproto::Window),
+        page_id: NativeViewId,
+        scale: f32,
+    ) {
+        let [left, top, width, height] = device(PAGE, scale);
+        let hole_width = width / 4;
+        let in_hole = ((left + hole_width / 2) as i16, (top + height / 2) as i16);
+        let beside_hole = ((left + hole_width * 2) as i16, (top + height / 2) as i16);
+        shape_page(engine, page, &[[hole_width, 0, width - hole_width, height]]);
+        host.pump_until(
+            || child_at(engine, xid, in_hole.0, in_hole.1) == x11rb::NONE,
+            "a hole the engine cuts in its page to reach the GPUI window",
+        );
+        assert_eq!(
+            child_at(engine, xid, beside_hole.0, beside_hole.1),
+            container,
+            "the rest of the page stays over the GPUI window"
+        );
+
+        unshape_page(engine, page);
+        host.pump_until(
+            || child_at(engine, xid, in_hole.0, in_hole.1) == container,
+            "the page to cover its whole slot again once its hole closes",
+        );
+
+        let clip = 60.;
+        window.draw(&scene_with_clipped_page(
+            page_id,
+            scale,
+            [PAGE[0] + clip, 0., 800., 600.],
+        ));
+        let clip_left = device([PAGE[0] + clip, 0., 0., 0.], scale)[0];
+        let clipped = clip_left - left;
+        host.pump_until(
+            || rect_in(engine, container, xid)[0] == clip_left,
+            "the page's host to start where the mask clips the page",
+        );
+        shape_page(
+            engine,
+            page,
+            &[
+                [0, 0, clipped, height],
+                [
+                    clipped + hole_width,
+                    0,
+                    width - clipped - hole_width,
+                    height,
+                ],
+            ],
+        );
+        let in_clipped_hole = (
+            (left + clipped + hole_width / 2) as i16,
+            (top + height / 2) as i16,
+        );
+        host.pump_until(
+            || child_at(engine, xid, in_clipped_hole.0, in_clipped_hole.1) == x11rb::NONE,
+            "a hole in a clipped page to open where the page shows it",
+        );
+        assert_eq!(
+            child_at(
+                engine,
+                xid,
+                (left + clipped + hole_width * 2) as i16,
+                (top + height / 2) as i16
+            ),
+            container,
+            "the clipped page stays over the GPUI window beside its hole"
+        );
+
+        unshape_page(engine, page);
+        window.draw(&scene_with_page(page_id, scale));
+        host.pump_until(
+            || {
+                rect_in(engine, page, xid) == device(PAGE, scale)
+                    && child_at(engine, xid, in_hole.0, in_hole.1) == container
+            },
+            "the whole page to show again",
+        );
     }
 
     fn page_survives_its_window(
