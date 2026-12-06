@@ -1112,11 +1112,7 @@ pub mod native {
             .nodes()
             .filter_map(|node| match node {
                 BookmarkNode::Url {
-                    id,
-                    title,
-                    url,
-                    added_at,
-                    ..
+                    id, url, added_at, ..
                 } if tree
                     .ancestors(id.as_str())
                     .iter()
@@ -1126,11 +1122,7 @@ pub mod native {
                         *added_at,
                         MenuBookmark {
                             id: id.to_string(),
-                            title: if title.is_empty() {
-                                url.clone()
-                            } else {
-                                title.clone()
-                            },
+                            title: node.label().to_owned(),
                             url: Some(url.clone()),
                             children: None,
                         },
@@ -1768,6 +1760,46 @@ pub mod native {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn untitled_bookmarks_and_folders_keep_a_name_in_the_bookmarks_menu() {
+        let store = ardia_state::BrowserStore::in_memory(
+            BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(Default::default()),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("menu-untitled"),
+        );
+        let profile = ardia_state::ProfileId::new(&store.snapshot().settings.default_profile_id);
+        store
+            .dispatch(ardia_state::Action::AddBookmarkAt {
+                profile: profile.clone(),
+                parent: None,
+                index: None,
+                title: "  ".to_owned(),
+                url: "https://solo.example/".to_owned(),
+            })
+            .unwrap();
+        store
+            .dispatch(ardia_state::Action::AddBookmarkFolder {
+                profile,
+                parent: None,
+                title: String::new(),
+                index: None,
+            })
+            .unwrap();
+        let menu = native::menu_bookmarks(&store.snapshot());
+        assert_eq!(menu.recent[0].title, "https://solo.example/");
+        let titles: Vec<&str> = menu.bar.iter().map(|row| row.title.as_str()).collect();
+        assert_eq!(
+            titles,
+            [
+                "https://solo.example/",
+                ardia_state::bookmarks::UNTITLED_FOLDER
+            ]
+        );
+    }
 
     #[test]
     fn check_for_updates_from_the_menu_reaches_the_updater() {

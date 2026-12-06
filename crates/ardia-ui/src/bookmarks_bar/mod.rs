@@ -766,6 +766,7 @@ impl Render for BarDrag {
         let to_sidebar = self.ui.read(cx).folder_over_sidebar(self.folder);
         let titled = !self.title.is_empty();
         div()
+            .debug_selector(|| "bookmarks-bar-ghost".into())
             .w(px(self.width.max(fit::ITEM)))
             .h(px(fit::ITEM))
             .when(titled, |this| this.px(px(fit::PADDING)))
@@ -786,17 +787,22 @@ impl Render for BarDrag {
             .items_center()
             .when(!titled, |this| this.justify_center())
             .gap(px(fit::TITLE_GAP))
-            .child(match self.favicon.as_ref() {
-                Some(shown) => render_favicon(shown, fit::FAVICON, &p),
-                None if self.folder => sf(
-                    self.host.as_ref(),
-                    "folder",
-                    fit::ICON,
-                    fit::ICON_BOX,
-                    p.icon,
-                ),
-                None => div().into_any_element(),
-            })
+            .child(
+                div()
+                    .debug_selector(|| "bookmarks-bar-ghost-icon".into())
+                    .flex_none()
+                    .child(match self.favicon.as_ref() {
+                        Some(shown) => render_favicon(shown, fit::FAVICON, &p),
+                        None if self.folder => sf(
+                            self.host.as_ref(),
+                            "folder",
+                            fit::ICON,
+                            fit::ICON_BOX,
+                            p.icon,
+                        ),
+                        None => div().into_any_element(),
+                    }),
+            )
             .when(titled, |this| {
                 this.child(
                     div()

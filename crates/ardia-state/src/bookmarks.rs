@@ -592,7 +592,7 @@ impl BookmarkTree {
                 ..
             } => Some(PageRow {
                 url,
-                title,
+                title: title.trim(),
                 favicon: favicon.as_deref(),
                 visits: 0,
                 last_visit: 0,
@@ -1015,6 +1015,11 @@ mod tests {
         );
         assert_eq!(t.get(folder.as_str()).unwrap().label(), UNTITLED_FOLDER);
         assert_eq!(t.get(named.as_str()).unwrap().label(), "Named");
+        let row = t
+            .rows()
+            .find(|row| row.url == "https://solo.example/")
+            .unwrap();
+        assert_eq!(row.title, "");
         t.rename(named.as_str(), "").unwrap();
         assert_eq!(t.get(named.as_str()).unwrap().title(), "");
     }

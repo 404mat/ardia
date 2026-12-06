@@ -1017,3 +1017,61 @@ fn editing_a_bookmark_to_clear_its_name_persists_and_compacts(cx: &mut TestAppCo
         .expect("the saved bookmarks come back");
     assert_eq!(node.title(), "");
 }
+
+#[gpui::test]
+fn dragging_an_untitled_bookmark_shows_a_square_ghost_with_a_centred_favicon(
+    cx: &mut TestAppContext,
+) {
+    use crate::bookmarks_bar::fit;
+    let browser = Browser::open(cx);
+    let profile = profile(&browser);
+    edits::add_url_to_bar(browser.host.store(), &profile, "", SOLO).unwrap();
+    edits::add_url_to_bar(
+        browser.host.store(),
+        &profile,
+        "Alpha",
+        "https://alpha.example/",
+    )
+    .unwrap();
+    show_bar(&browser, cx);
+    let chip = browser
+        .bounds(cx, "bookmarks-bar-item:https://solo.example/")
+        .unwrap();
+    let from = chip.center();
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    for step in 1..=6 {
+        let at = gpui::point(from.x + gpui::px(6. * step as f32), from.y + gpui::px(20.));
+        visual.simulate_mouse_move(at, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+    }
+    visual.run_until_parked();
+    browser.redraw(cx);
+    let ghost = browser
+        .bounds(cx, "bookmarks-bar-ghost")
+        .expect("the drag shows a ghost");
+    let icon = browser
+        .bounds(cx, "bookmarks-bar-ghost-icon")
+        .expect("the ghost shows the favicon");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_up(
+        gpui::point(from.x + gpui::px(36.), from.y + gpui::px(20.)),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
+    let near = |a: gpui::Pixels, b: gpui::Pixels| (a - b).abs() <= gpui::px(0.5);
+    assert!(
+        near(ghost.size.width, gpui::px(fit::ITEM)) && near(ghost.size.height, gpui::px(fit::ITEM)),
+        "the ghost {ghost:?} is not a {} pt square",
+        fit::ITEM
+    );
+    assert!(
+        near(icon.size.width, gpui::px(fit::FAVICON))
+            && near(icon.size.height, gpui::px(fit::FAVICON)),
+        "the favicon {icon:?} is not full size"
+    );
+    assert!(
+        near(icon.center().x, ghost.center().x) && near(icon.center().y, ghost.center().y),
+        "the favicon {icon:?} is not centred in the ghost {ghost:?}"
+    );
+}

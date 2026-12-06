@@ -125,6 +125,33 @@ impl Profile {
 }
 
 #[test]
+fn untitled_links_keep_an_empty_title_and_untitled_folders_still_come_over() {
+    let mut p = Profile::start(&[]);
+    let bar = vec![
+        link("", "https://solo.example/"),
+        link("   ", "https://blank.example/"),
+        folder("", vec![link("Inside", "https://inside.example/")]),
+    ];
+    assert_eq!(p.import(dia(bar, vec![]), "Chrome"), 3);
+    let title = |url: &str| p.tree.find_url(url).unwrap().title().to_owned();
+    assert_eq!(title("https://solo.example/"), "");
+    assert_eq!(title("https://blank.example/"), "   ");
+    assert_eq!(
+        p.bar(),
+        vec![
+            u("https://solo.example/"),
+            u("https://blank.example/"),
+            f("", vec![u("https://inside.example/")]),
+        ]
+    );
+    let untitled = p.child_named(&p.tree.bar(), "");
+    assert_eq!(
+        p.tree.get(untitled.as_str()).unwrap().label(),
+        ardia_state::bookmarks::UNTITLED_FOLDER
+    );
+}
+
+#[test]
 fn importing_the_same_bookmarks_again_adds_no_second_imported_from_folder() {
     let mut p = Profile::start(&[("Mine", "https://mine.example/")]);
     let later = || vec![link("Later", "https://later.example/")];
