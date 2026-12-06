@@ -377,6 +377,10 @@ pub(crate) fn holds_effects(operations: &[PaintOperation]) -> bool {
         matches!(
             operation,
             PaintOperation::Primitive(Primitive::NativeView(_))
+        ) || matches!(
+            operation,
+            PaintOperation::Primitive(Primitive::MonochromeSprite(sprite))
+                if sprite.animation != crate::SpriteAnimationId::NONE
         ) || is_effect(operation)
     })
 }
@@ -506,3 +510,42 @@ pub(crate) fn translate_animation(
 
 /// Exported with the layer types (`gpui::painted_path_key`).
 pub use crate::fast::scene::painted_path_key;
+
+#[cfg(test)]
+mod tests {
+    use super::holds_effects;
+    use crate::{
+        AtlasTextureId, AtlasTextureKind, AtlasTile, Bounds, ContentMask, Hsla, MonochromeSprite,
+        PaintOperation, Primitive, SpriteAnimationId, TileId, TransformationMatrix,
+    };
+
+    fn sprite(animation: SpriteAnimationId) -> MonochromeSprite {
+        MonochromeSprite {
+            order: 0,
+            animation,
+            tile: AtlasTile {
+                texture_id: AtlasTextureId {
+                    index: 0,
+                    kind: AtlasTextureKind::Monochrome,
+                },
+                tile_id: TileId(0),
+                padding: 0,
+                bounds: Bounds::default(),
+            },
+            bounds: Bounds::default(),
+            content_mask: ContentMask::default(),
+            color: Hsla::default(),
+            transformation: TransformationMatrix::unit(),
+        }
+    }
+
+    #[test]
+    fn animated_sprites_keep_scrollers_off_cached_layers() {
+        assert!(!holds_effects(&[PaintOperation::Primitive(
+            Primitive::MonochromeSprite(sprite(SpriteAnimationId::NONE)),
+        )]));
+        assert!(holds_effects(&[PaintOperation::Primitive(
+            Primitive::MonochromeSprite(sprite(SpriteAnimationId(0))),
+        )]));
+    }
+}
