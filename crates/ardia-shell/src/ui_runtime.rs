@@ -310,19 +310,10 @@ const withOrigin = (captured, run) => {
   origin = captured;
   try { return run(); } finally { origin = previous; }
 };
-const hasAccessorThen = (value) => {
-  let cur = value;
-  while (cur != null) {
-    const desc = Object.getOwnPropertyDescriptor(cur, "then");
-    if (desc) return !("value" in desc);
-    cur = Object.getPrototypeOf(cur);
-  }
-  return false;
-};
 const resolveBoxed = (value, captured) => new NativePromise((resolve, reject) => {
   const step = (val) => {
     if (val instanceof NativePromise) {
-      nativeThen.call(val, (resolved) => resolve([resolved]), reject);
+      try { nativeThen.call(val, (resolved) => resolve([resolved]), reject); } catch (error) { reject(error); }
       return;
     }
     if (!isObjectLike(val)) { resolve([val]); return; }
@@ -338,36 +329,8 @@ const resolveBoxed = (value, captured) => new NativePromise((resolve, reject) =>
   };
   step(value);
 });
-const resolveReturn = (value, captured, resolve, reject) => {
-  if (captured === NO_ORIGIN || value instanceof NativePromise || !isObjectLike(value)) {
-    withOrigin(captured, () => resolve(value));
-    return;
-  }
-  let accessor = false;
-  try { accessor = hasAccessorThen(value); } catch {}
-  if (accessor) {
-    withOrigin(captured, () => resolve(value));
-    return;
-  }
-  let then;
-  try { then = withOrigin(captured, () => value.then); } catch (error) { reject(error); return; }
-  if (typeof then !== "function") {
-    withOrigin(captured, () => resolve(value));
-    return;
-  }
-  nativeThen.call(nativeResolve(), () => {
-    let settled = false;
-    const onReject = (error) => { if (!settled) { settled = true; reject(error); } };
-    const onResolve = (next) => {
-      if (settled) return;
-      settled = true;
-      resolveReturn(next, captured, resolve, reject);
-    };
-    try { withOrigin(captured, () => Reflect.apply(then, value, [onResolve, onReject])); } catch (error) { onReject(error); }
-  });
-};
 const thenAssimilate = (value, captured, onFulfilled, onRejected) => {
-  if (value instanceof NativePromise || !isObjectLike(value)) {
+  if (!isObjectLike(value)) {
     return nativeThen.call(nativeResolve(value), onFulfilled, onRejected);
   }
   return nativeThen.call(
@@ -389,7 +352,7 @@ const asyncToGenerator = (body) => function (...args) {
     const step = (key, arg) => {
       let result;
       try { result = withOrigin(captured, () => gen[key](arg)); } catch (error) { reject(error); return; }
-      if (result.done) resolveReturn(result.value, captured, resolve, reject);
+      if (result.done) withOrigin(captured, () => resolve(result.value));
       else thenAssimilate(result.value, captured, (value) => step("next", value), (error) => step("throw", error));
     };
     step("next", undefined);

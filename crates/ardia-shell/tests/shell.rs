@@ -1001,12 +1001,14 @@ export default function App(_props: {}, cx: any) {
       <ProbeInput
         name="thenable"
         value={thenDraft}
-        onChange={async (next: string) => ({
+        onChange={(next: string) => ({
           then(resolve: any) {
             resolve({
-              then(resolveInner: any) {
-                setThenDraft(next);
-                resolveInner();
+              get then() {
+                return (resolveInner: any) => {
+                  setThenDraft(next);
+                  resolveInner();
+                };
               },
             });
           },
@@ -1325,7 +1327,17 @@ export default function App(_props: {}, cx: any) {
       } catch (err: any) {
         fake = err.name;
       }
-      seen.push(`fake:${fake}`);
+      let nestedFake = "none";
+      try {
+        await {
+          then(resolve: any) {
+            resolve(Object.create(Promise.prototype));
+          },
+        };
+      } catch (err: any) {
+        nestedFake = err.name;
+      }
+      seen.push(`fake:${fake}:${nestedFake}`);
       let rejNext = "none";
       async function* delegateRejNext() {
         yield* ({
@@ -1411,6 +1423,22 @@ export default function App(_props: {}, cx: any) {
         }
       } catch {}
       seen.push(`order:${closeOrder.join(">")}`);
+      let proxyReads = 0;
+      const flippingProxy = new Proxy(
+        {},
+        {
+          get(target: any, prop: PropertyKey, receiver: any) {
+            if (prop === "then") {
+              proxyReads += 1;
+              if (proxyReads === 1) return 123;
+              return (resolve: any) => resolve("flipped");
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        },
+      );
+      const returnedProxy = await (async () => flippingProxy)();
+      seen.push(`proxy:${proxyReads}:${returnedProxy === flippingProxy}`);
       setOut(seen.join("|"));
     })();
   }
@@ -1435,7 +1463,7 @@ export default function App(_props: {}, cx: any) {
     wait_for_text(
         &view,
         &mut cx,
-        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom|deleg:promise|fake:TypeError|rejnext:orig-next-err|dnt:true:TypeError|thenreads:1:true|order:before>after>return",
+        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom|deleg:promise|fake:TypeError:TypeError|rejnext:orig-next-err|dnt:true:TypeError|thenreads:1:true|order:before>after>return|proxy:1:true",
     );
     click_center(&mut cx);
     wait_for_text(&view, &mut cx, "thenable-ok");
