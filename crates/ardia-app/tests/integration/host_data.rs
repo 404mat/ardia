@@ -1127,7 +1127,11 @@ fn imports_stream_dedup_cancel_and_detect_browsers() {
         .to_string(),
     )
     .unwrap();
-    let found = ardia_app::import::detect_browsers(home.path(), local.as_deref());
+    let places = ardia_app::import::Places {
+        local,
+        ..ardia_app::import::Places::on(ardia_app::import::Platform::current(), home.path())
+    };
+    let found = ardia_app::import::detect_browsers(&places);
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].name, "Google Chrome");
     let names: Vec<&str> = found[0].profiles.iter().map(|p| p.name.as_str()).collect();

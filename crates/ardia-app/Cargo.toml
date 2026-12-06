@@ -37,8 +37,8 @@ url.workspace = true
 base64 = { workspace = true, features = ["std"] }
 env_logger = { version = "0.11", default-features = false, features = ["auto-color", "humantime"] }
 image = { version = "0.25", default-features = false, features = ["png", "ico", "bmp", "jpeg", "gif", "webp"] }
-http_client = { git = "https://github.com/zed-industries/zed", rev = "a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281" }
-reqwest_client = { git = "https://github.com/zed-industries/zed", rev = "a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281" }
+http_client = { git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba" }
+reqwest_client = { git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba" }
 reqwest = { git = "https://github.com/zed-industries/reqwest.git", rev = "33bc764aa15ff7b200bf7c93bd96e24878d53e14", package = "zed-reqwest", version = "0.12.15-zed", default-features = false, features = ["rustls-tls-native-roots"] }
 tokio = { version = "1", features = ["rt", "net", "time"] }
 sha2.workspace = true
@@ -48,6 +48,7 @@ pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
 sha1 = "0.10"
 aes.workspace = true
 cbc = "0.1"
+des = "0.8"
 aes-gcm.workspace = true
 hmac = "0.12"
 hkdf = "0.12"

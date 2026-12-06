@@ -354,6 +354,7 @@ pub struct Bridge {
     pub share: crate::screen_share::ShareState,
     pub unlocked: crate::import_run::UnlockedKeys,
     pub scrolled_down: HashSet<TabId>,
+    pub page_scroll_direction: Option<bool>,
     pub back_to_new_tab: HashSet<TabId>,
     pub new_tab_shown: HashMap<TabId, (String, String, Option<String>)>,
     pub engine_new_tabs: HashSet<TabId>,
@@ -1281,6 +1282,8 @@ impl AppCoordinator {
         if update.changes.topics.intersects(Topics::SETTINGS) {
             self.post(|coordinator| coordinator.sync_control_server());
             self.post(|coordinator| coordinator.note_lifecycle_settings());
+            let hides = update.state.settings.hide_toolbar_while_scrolling;
+            self.post(move |coordinator| coordinator.sync_page_scroll_direction(hides));
         }
         if update
             .changes
@@ -5155,7 +5158,7 @@ impl UiHost for AppCoordinator {
 
     fn arc_themes(&self) -> futures::channel::oneshot::Receiver<Vec<ardia_ui::ArcThemeChoice>> {
         let (answer, reply) = futures::channel::oneshot::channel();
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let home = crate::import::user_home();
         let spawned = std::thread::Builder::new()
             .name("arc-themes".into())
             .spawn(move || {

@@ -296,6 +296,7 @@ dependencies = [
  "base64 0.22.1",
  "block2 0.6.2",
  "cbc",
+ "des",
  "env_logger",
  "flate2",
  "futures",
@@ -957,7 +958,7 @@ dependencies = [
 [[package]]
 name = "bench_metrics"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "anyhow",
  "criterion",
@@ -1248,10 +1249,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1aa79e62e7697b8e29b513a68abacf485adcd1fe8284a4316c5ae868e6633327"
 dependencies = [
  "iana-time-zone",
- "js-sys",
  "num-traits",
- "serde",
- "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -1350,7 +1348,7 @@ dependencies = [
 [[package]]
 name = "collections"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "gpui_util",
  "indexmap",
@@ -1766,11 +1764,20 @@ dependencies = [
 [[package]]
 name = "derive_refineable"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "des"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ffdd80ce8ce993de27e9f063a444a4d53ce8e8db4c1f00cc03af5ad5a9867a1e"
+dependencies = [
+ "cipher",
 ]
 
 [[package]]
@@ -2617,7 +2624,6 @@ dependencies = [
  "backtrace",
  "bench_metrics",
  "bitflags",
- "chrono",
  "collections",
  "criterion",
  "derive_more",
@@ -2641,6 +2647,7 @@ dependencies = [
  "image",
  "inventory",
  "itertools 0.14.0",
+ "jiff",
  "libc",
  "log",
  "lyon_extra",
@@ -2734,7 +2741,7 @@ dependencies = [
 [[package]]
 name = "gpui_ios"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
@@ -2843,7 +2850,7 @@ dependencies = [
 [[package]]
 name = "gpui_macros"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "heck 0.5.0",
  "proc-macro2",
@@ -2881,7 +2888,7 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "schemars",
  "serde",
@@ -2891,7 +2898,7 @@ dependencies = [
 [[package]]
 name = "gpui_util"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "anyhow",
  "log",
@@ -2901,7 +2908,7 @@ dependencies = [
 [[package]]
 name = "gpui_web"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "anyhow",
  "async-channel",
@@ -2930,7 +2937,7 @@ dependencies = [
 [[package]]
 name = "gpui_wgpu"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -2946,8 +2953,10 @@ dependencies = [
  "parking_lot",
  "profiling",
  "raw-window-handle",
+ "skrifa 0.40.0",
  "smallvec",
  "swash",
+ "tiny-skia",
  "unicode-bidi",
  "unicode-segmentation",
  "web-sys",
@@ -2975,6 +2984,7 @@ dependencies = [
  "rand 0.9.5",
  "raw-window-handle",
  "scheduler",
+ "serde_json",
  "smallvec",
  "uuid",
  "windows 0.62.2",
@@ -3181,7 +3191,7 @@ dependencies = [
 [[package]]
 name = "http_client"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3199,7 +3209,7 @@ dependencies = [
 [[package]]
 name = "http_client_tls"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "log",
  "rustls",
@@ -3624,10 +3634,14 @@ checksum = "107f2e89536b6818514025f6787b0d94d819e54fe3b40365275fc753de485b3f"
 dependencies = [
  "jiff-core",
  "jiff-static",
+ "jiff-tzdb-platform",
+ "js-sys",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "wasm-bindgen",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -3649,6 +3663,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "jiff-tzdb"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
+
+[[package]]
+name = "jiff-tzdb-platform"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
+dependencies = [
+ "jiff-tzdb",
 ]
 
 [[package]]
@@ -5346,7 +5375,7 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 [[package]]
 name = "perf"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "collections",
  "serde",
@@ -6135,7 +6164,7 @@ dependencies = [
 [[package]]
 name = "refineable"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "derive_refineable",
 ]
@@ -6187,7 +6216,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 [[package]]
 name = "reqwest_client"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "anyhow",
  "bytes",
@@ -6467,11 +6496,10 @@ dependencies = [
 [[package]]
 name = "scheduler"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "async-task",
  "backtrace",
- "chrono",
  "flume",
  "futures",
  "parking_lot",
@@ -7002,7 +7030,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "sum_tree"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "heapless",
  "rayon",
@@ -7731,7 +7759,7 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 [[package]]
 name = "util_macros"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "perf",
  "quote",
@@ -9338,7 +9366,7 @@ dependencies = [
 [[package]]
 name = "ztracing"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 dependencies = [
  "tracing",
  "ztracing_macro",
@@ -9347,7 +9375,7 @@ dependencies = [
 [[package]]
 name = "ztracing_macro"
 version = "0.1.0"
-source = "git+https://github.com/zed-industries/zed?rev=a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281#a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281"
+source = "git+https://github.com/longbridge/gpui-fast?rev=5ac1f03aa1d9a570159c06db4996f35de1e1a1ba#5ac1f03aa1d9a570159c06db4996f35de1e1a1ba"
 
 [[package]]
 name = "zune-core"

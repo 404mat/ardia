@@ -1506,6 +1506,26 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn draw_first_frame(&self, _scene: &Scene) -> bool {
         false
     }
+    fn draw_composed(&self, scene: crate::fast::composition::ComposedScene<'_>) {
+        crate::fast::composition::draw_uncomposed(self, scene)
+    }
+    fn enable_window_composition(&self) -> Result<()> {
+        crate::fast::composition::unsupported("window composition")
+    }
+    fn create_native_surface(
+        &self,
+    ) -> Result<Rc<dyn crate::fast::composition::PlatformSurfaceAttachment>> {
+        crate::fast::composition::unsupported("native surface portals")
+    }
+    fn set_composition_order(
+        &self,
+        _fast_surfaces: &[crate::fast::composition::PlatformCompositionSurface],
+    ) -> Result<()> {
+        crate::fast::composition::unsupported("surface ordering")
+    }
+    fn popup_host(&self) -> Option<&dyn crate::fast::beyond_window::PlatformPopupHost> {
+        None
+    }
     fn schedule_frame(&self) {}
     #[allow(missing_docs)]
     fn draw_with_next_commit(&self) {

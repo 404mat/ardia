@@ -9,7 +9,7 @@ const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
 const defaultScriptPath = new NativeURL("../src/page_script.js", import.meta.url);
 
-function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultScriptPath, top = true, idle = false, viewport = { width: 1280, height: 800 } } = {}) {
+function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultScriptPath, top = true, idle = false, viewport = { width: 1280, height: 800 }, overrides = {} } = {}) {
   const source = readFileSync(scriptPath, "utf8");
   const messages = [];
   const frames = [];
@@ -486,7 +486,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   });
 
   if (idle) sandbox.requestIdleCallback = (fn, options) => idles.push({ fn, options });
-
+  Object.assign(sandbox, overrides);
   sandbox.window = sandbox;
   sandbox.navigation = new EventTarget();
   sandbox.top = top ? sandbox : { document: {} };
@@ -1054,4 +1054,159 @@ test("a page whose background changes after load gets its new tint from the idle
       `timedOut: ${timedOut}`,
     );
   }
+});
+
+function scrollingPage() {
+  let now = 1000;
+  let y = 0;
+  let nextTimer = 0;
+  const timers = new Map();
+  const frames = [];
+  const reads = { style: 0, hits: 0 };
+  const env = loadPageScript({ overrides: {
+    performance: { now: () => now, timeOrigin: 0 },
+    setTimeout: (fn, ms = 0) => {
+      timers.set(++nextTimer, { fn, due: now + ms });
+      return nextTimer;
+    },
+    clearTimeout: (id) => timers.delete(id),
+    requestAnimationFrame: (fn) => frames.push(fn),
+    getComputedStyle: () => {
+      reads.style++;
+      return { backgroundColor: "rgb(255, 255, 255)", position: "static", colorScheme: "normal", scrollSnapType: "none", writingMode: "horizontal-tb" };
+    },
+  } });
+  const scroller = { scrollHeight: 20000, clientHeight: 800, clientWidth: 1280 };
+  Object.defineProperty(scroller, "scrollTop", { get: () => y });
+  env.document.scrollingElement = scroller;
+  env.document.elementFromPoint = () => {
+    reads.hits++;
+    return null;
+  };
+  Object.defineProperty(env.sandbox, "scrollY", { get: () => y, configurable: true });
+  const settle = (ms) => {
+    const end = now + ms;
+    for (;;) {
+      for (const fn of frames.splice(0)) fn(now);
+      const due = [...timers.entries()].filter(([, t]) => t.due <= now);
+      if (!due.length && !frames.length) {
+        if (now >= end) break;
+        now = Math.min(end, now + 8);
+        continue;
+      }
+      for (const [id, t] of due) {
+        timers.delete(id);
+        t.fn();
+      }
+    }
+  };
+  const gesture = (frameCount, step, target = env.document) => {
+    for (let i = 0; i < frameCount; i++) {
+      env.sandbox.dispatchEvent(new env.sandbox.WheelEvent("wheel", { deltaY: step }));
+      if (target === env.document) y += step;
+      now += 8;
+      env.sandbox.dispatchEvent(new env.sandbox.Event("scroll", { target }));
+      page.framesAsked += frames.length;
+      for (const fn of frames.splice(0)) fn(now);
+      for (const [id, t] of [...timers.entries()].filter(([, t]) => t.due <= now)) {
+        timers.delete(id);
+        t.fn();
+      }
+    }
+  };
+  settle(4000);
+  reads.style = 0;
+  reads.hits = 0;
+  const scrollStates = () => env.messages.filter((m) => m.kind === "scroll").map((m) => m.data.state);
+  const page = { env, reads, gesture, settle, scrollStates, framesAsked: 0 };
+  return page;
+}
+
+test("a scroll gesture costs one theme sample when it leaves the top and one when it settles, and no direction work by default", () => {
+  const page = scrollingPage();
+  page.gesture(60, 40);
+  assert.equal(page.reads.hits, 3, "elementFromPoint calls during the gesture");
+  assert.ok(page.reads.style <= 2, `${page.reads.style} computed-style reads during the gesture`);
+  assert.deepEqual(page.scrollStates(), []);
+  page.settle(400);
+  assert.equal(page.reads.hits, 6, "one more sample once the gesture settles");
+  assert.deepEqual(page.scrollStates(), []);
+});
+
+test("scroll direction is measured only while the host asks for it", () => {
+  const page = scrollingPage();
+  page.env.receive("scrollDirection", "true");
+  page.gesture(10, 40);
+  page.settle(400);
+  assert.deepEqual(page.scrollStates(), ["down"]);
+  page.gesture(5, -40);
+  page.settle(400);
+  assert.deepEqual(page.scrollStates(), ["down", "up"]);
+  page.env.receive("scrollDirection", "false");
+  const style = page.reads.style;
+  page.gesture(20, 40);
+  assert.deepEqual(page.scrollStates(), ["down", "up"]);
+  assert.ok(page.reads.style - style <= 2, `${page.reads.style - style} computed-style reads once switched off`);
+});
+
+test("scrolling an inner scroller asks for no frame per scroll and samples the theme once it settles", () => {
+  const page = scrollingPage();
+  const inner = new page.env.sandbox.HTMLElement({ localName: "div" });
+  page.gesture(60, 40, inner);
+  assert.equal(page.framesAsked, 0);
+  assert.equal(page.reads.hits, 0);
+  page.settle(400);
+  assert.equal(page.reads.hits, 3);
+});
+
+test("a page back from the cache or out of a prerender asks for the scroll direction setting and follows the answer", () => {
+  const page = scrollingPage();
+  const asks = () => page.env.messages.filter((m) => m.kind === "scrollDirectionAsk").length;
+  assert.equal(asks(), 0);
+  page.env.sandbox.dispatchEvent(new page.env.sandbox.PageTransitionEvent("pageshow", { persisted: false }));
+  assert.equal(asks(), 0);
+  page.env.sandbox.dispatchEvent(new page.env.sandbox.PageTransitionEvent("pageshow", { persisted: true }));
+  assert.equal(asks(), 1);
+  page.env.document.dispatchEvent(new page.env.sandbox.Event("prerenderingchange"));
+  assert.equal(asks(), 2);
+  for (let i = 0; i < 50; i++) {
+    page.env.sandbox.dispatchEvent(new page.env.sandbox.PageTransitionEvent("pageshow", { persisted: true, isTrusted: false }));
+    page.env.document.dispatchEvent(new page.env.sandbox.Event("prerenderingchange", { isTrusted: false }));
+  }
+  assert.equal(asks(), 2, "a page's own synthetic events never reach the host");
+  page.env.receive("scrollDirection", "true");
+  page.gesture(10, 40);
+  page.settle(400);
+  assert.deepEqual(page.scrollStates(), ["down"]);
+});
+
+test("the toolbar tint is sampled at once when the page returns to the top and never mid-page", () => {
+  const page = scrollingPage();
+  page.gesture(60, 40);
+  page.settle(400);
+  page.reads.hits = 0;
+  page.framesAsked = 0;
+  page.gesture(30, -20);
+  assert.equal(page.reads.hits, 0, "mid-page scrolling samples nothing");
+  assert.equal(page.framesAsked, 0, "mid-page scrolling asks for no frame");
+  page.gesture(90, -20);
+  assert.equal(page.reads.hits, 3, "returning to the top samples before the gesture settles");
+  page.settle(400);
+  assert.equal(page.reads.hits, 6);
+});
+
+test("switching scroll direction off and on starts from where the page is", () => {
+  const page = scrollingPage();
+  page.env.receive("scrollDirection", "true");
+  page.gesture(10, 40);
+  page.settle(400);
+  page.env.receive("scrollDirection", "false");
+  page.gesture(10, -40);
+  page.settle(400);
+  page.env.receive("scrollDirection", "true");
+  page.settle(400);
+  assert.deepEqual(page.scrollStates(), ["down"]);
+  page.gesture(10, 40);
+  page.settle(400);
+  assert.deepEqual(page.scrollStates(), ["down", "down"]);
 });
