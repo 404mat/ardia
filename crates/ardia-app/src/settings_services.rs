@@ -404,6 +404,51 @@ impl AppCoordinator {
         reply
     }
 
+    fn read_user_filters_for_settings(&self, profile: &ProfileId) -> CallReply {
+        let Some(read) = self.profile_user_filters(profile) else {
+            return refused("the profile isn't open");
+        };
+        let (answer, reply) = oneshot::channel();
+        self.spawn(async move {
+            let result = read.await.and_then(|value| match value {
+                Value::String(_) => Ok(value),
+                _ => Err("uBlock Origin gave no filters".to_owned()),
+            });
+            let _ = answer.send(result);
+        });
+        reply
+    }
+
+    fn save_user_filters_for_settings(
+        &self,
+        profile: &ProfileId,
+        expected: &str,
+        text: &str,
+    ) -> CallReply {
+        let Some(save) = self.save_profile_user_filters(profile, expected, text) else {
+            return refused("the profile isn't open");
+        };
+        let (answer, reply) = oneshot::channel();
+        let me = self.weak();
+        self.spawn(async move {
+            let result = save.await;
+            match &result {
+                Ok(_) => {
+                    ardia_telemetry::counts::count("content_blocker_user_filters_saved");
+                    if let Some(me) = me.upgrade() {
+                        me.hidden_elements_changed_for_settings();
+                        me.refresh_content_blocker();
+                    }
+                }
+                Err(_) => {
+                    ardia_telemetry::counts::count("content_blocker_user_filters_save_failures");
+                }
+            }
+            let _ = answer.send(result.map(|_| json!({})));
+        });
+        reply
+    }
+
     fn add_extension_from_link(&self, profile: &ProfileId) -> CallReply {
         #[cfg(target_os = "macos")]
         {
@@ -586,6 +631,16 @@ impl AppCoordinator {
             }
             SettingsCall::RestoreHiddenElements { profile, filters } => {
                 return self.restore_hidden_for_settings(profile, filters.clone());
+            }
+            SettingsCall::ReadUserFilters(profile) => {
+                return self.read_user_filters_for_settings(profile);
+            }
+            SettingsCall::SaveUserFilters {
+                profile,
+                expected,
+                text,
+            } => {
+                return self.save_user_filters_for_settings(profile, expected, text);
             }
             SettingsCall::AddExtensionFromLink(profile) => {
                 return self.add_extension_from_link(profile);
@@ -789,6 +844,8 @@ impl AppCoordinator {
                 | SettingsCall::ViewMyData
                 | SettingsCall::RevokeApproval(_)
                 | SettingsCall::RestoreHiddenElements { .. }
+                | SettingsCall::ReadUserFilters(_)
+                | SettingsCall::SaveUserFilters { .. }
                 | SettingsCall::AddExtensionFromLink(_)
                 | SettingsCall::ChooseUnpackedExtension(_) => Err("unreachable".to_owned()),
             };
