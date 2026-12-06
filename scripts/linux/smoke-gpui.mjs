@@ -947,7 +947,7 @@ async function waitUntil(test, timeoutMs, what, exited) {
   }
 }
 
-export const NEW_TAB_KEYS = ["-M", "ctrl", "-k", "t", "-m", "ctrl"];
+export const NEW_TAB_KEYS = ["-s", "1000", "-M", "ctrl", "-k", "t", "-m", "ctrl"];
 
 export async function verifyWaylandChromeInput({ sway, listTabs, exited, results, allowGap = false, tools = {} }) {
   const env = clientEnv(sway);
