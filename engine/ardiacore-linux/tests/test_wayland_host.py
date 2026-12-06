@@ -68,6 +68,23 @@ class WaylandHostTests(unittest.TestCase):
         self.assertEqual(registered, 'shares_display ? connection_.get() : nullptr')
         self.assertRegex(platform, r'if \(shares_display\) \{\s*use_threaded_polling = true;')
 
+    def test_the_polling_thread_never_waits_on_a_ui_thread_that_is_stopping_it(self):
+        watcher = added_lines(PATCH.read_text(), 'ui/events/platform/wayland/wayland_event_watcher.cc')
+        self.assertIn('base::WaitableEvent& ui_thread_stopping() { return ui_thread_stopping_; }', watcher)
+        wait = watcher[watcher.index('base::MakeRefCounted<base::RefCountedData<base::WaitableEvent>>()'):]
+        wait = wait[:wait.index('base::WaitableEvent::WaitMany(waits);')]
+        self.assertIn('&UiThreadStopping(thread_.get())', wait)
+        self.assertIn('weak_this_, dispatched));', wait)
+        self.assertNotIn('event.Wait();', watcher)
+        stop = watcher[watcher.index('base::WaitableEvent& ui_thread_stopping = UiThreadStopping(thread_.get());'):]
+        signal = stop.index('ui_thread_stopping.Signal();')
+        posted = stop.index('watcher->StopProcessingEventsInternal();')
+        waited = stop.index('stopped.Wait();')
+        reset = stop.index('ui_thread_stopping.Reset();')
+        self.assertLess(signal, posted)
+        self.assertLess(posted, waited)
+        self.assertLess(waited, reset)
+
     def test_a_popup_with_no_hosted_parent_fails_instead_of_crashing(self):
         popup = added_lines(PATCH.read_text(), 'ui/ozone/platform/wayland/host/xdg_popup.cc')
         self.assertIn('return false;', popup)
