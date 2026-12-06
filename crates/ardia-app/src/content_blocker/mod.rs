@@ -9,8 +9,8 @@ use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
 
 use ardia_engine::{
-    EngineEvent, EngineProfileId, EngineTabId, EngineWindowId, OpenTab, ProfileCommand, Rect,
-    TabCommand, WindowCommand,
+    EngineEvent, EngineProfileId, EngineResult, EngineTabId, EngineWindowId, OpenTab,
+    ProfileCommand, Rect, Reply, TabCommand, WindowCommand,
 };
 use ardia_state::windows::{Toast, ToastKind};
 use ardia_state::{Action, ProfileId, TabId};
@@ -372,6 +372,25 @@ pub fn delay(duration: Duration) -> oneshot::Receiver<()> {
     crate::counted::sleep_under("ardia-blocker-timer", duration)
 }
 
+enum BlockerLoad {
+    Done(Result<String, String>),
+    Asked(Reply<Option<String>>),
+}
+
+async fn finish_blocker_load(
+    me: &Weak<AppCoordinator>,
+    profile: EngineProfileId,
+    load: BlockerLoad,
+) -> Result<String, String> {
+    match load {
+        BlockerLoad::Done(loaded) => loaded,
+        BlockerLoad::Asked(reply) => {
+            let answer = reply.await;
+            upgrade(me)?.blocker_loaded(profile, answer)
+        }
+    }
+}
+
 fn upgrade(me: &Weak<AppCoordinator>) -> Result<Arc<AppCoordinator>, String> {
     me.upgrade().ok_or_else(|| "unavailable".to_owned())
 }
@@ -426,13 +445,29 @@ impl AppCoordinator {
         Some(id)
     }
 
-    fn blocker_load(&self, profile: EngineProfileId) -> Result<String, String> {
+    fn blocker_load(&self, profile: EngineProfileId) -> BlockerLoad {
         if let Some(id) = self.bridge.lock().blocker.loaded.get(&profile) {
-            return Ok(id.clone());
+            return BlockerLoad::Done(Ok(id.clone()));
         }
-        let path = self.blocker_extension().ok_or("not loaded")?;
-        let engine = self.engine().ok_or("unavailable")?;
-        match engine.load_component_extension(profile, &path.to_string_lossy()) {
+        let Some(path) = self.blocker_extension() else {
+            return BlockerLoad::Done(Err("not loaded".into()));
+        };
+        let Some(engine) = self.engine() else {
+            return BlockerLoad::Done(Err("unavailable".into()));
+        };
+        let mut reply = engine.load_component_extension(profile, &path.to_string_lossy());
+        match reply.try_take() {
+            Some(answer) => BlockerLoad::Done(self.blocker_loaded(profile, answer)),
+            None => BlockerLoad::Asked(reply),
+        }
+    }
+
+    fn blocker_loaded(
+        &self,
+        profile: EngineProfileId,
+        answer: EngineResult<Option<String>>,
+    ) -> Result<String, String> {
+        match answer {
             Ok(Some(id)) if !id.is_empty() => {
                 if id != scripts::EXTENSION_ID {
                     log::debug!("the content blocker loaded as {id}");
@@ -648,10 +683,13 @@ impl AppCoordinator {
                 {
                     break Err("profile gone".to_owned());
                 }
-                let extension = match coordinator.blocker_load(profile) {
+                let load = coordinator.blocker_load(profile);
+                drop(coordinator);
+                let extension = match finish_blocker_load(&me, profile, load).await {
                     Ok(id) => id,
                     Err(error) => break Err(error),
                 };
+                let coordinator = upgrade(&me)?;
                 let origin = scripts::origin_of(&extension);
                 if held
                     .as_ref()
@@ -764,9 +802,40 @@ impl AppCoordinator {
         }
         let is_default = self.blocker_default_profile() == Some(id);
         let launching = !self.bridge.lock().blocker.default_settled;
-        let engine = self.engine();
         let hold = !is_default && !launching;
-        let extension = match self.blocker_load(id) {
+        match self.blocker_load(id) {
+            BlockerLoad::Done(loaded) => {
+                self.content_blocker_extension_loaded(
+                    profile, id, is_default, launching, hold, loaded,
+                );
+            }
+            BlockerLoad::Asked(reply) => {
+                let me = self.weak();
+                let profile = profile.clone();
+                self.spawn(async move {
+                    let answer = reply.await;
+                    if let Some(me) = me.upgrade() {
+                        let loaded = me.blocker_loaded(id, answer);
+                        me.content_blocker_extension_loaded(
+                            &profile, id, is_default, launching, hold, loaded,
+                        );
+                    }
+                });
+            }
+        }
+    }
+
+    fn content_blocker_extension_loaded(
+        &self,
+        profile: &ProfileId,
+        id: EngineProfileId,
+        is_default: bool,
+        launching: bool,
+        hold: bool,
+        loaded: Result<String, String>,
+    ) {
+        let engine = self.engine();
+        let extension = match loaded {
             Ok(extension) => extension,
             Err(error) => {
                 if is_default {
@@ -1590,6 +1659,56 @@ mod tests {
             assert!(
                 std::time::Instant::now() < deadline,
                 "no blocker navigation hold was released"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    #[test]
+    fn a_profile_still_loading_gets_the_blocker_once_the_engine_answers() {
+        use ardia_engine::mock::MockCall;
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::{BrowserState, BrowserStore, ids::IdGen};
+
+        let engine = Arc::new(MockBrowserEngine::started());
+        let store = Arc::new(BrowserStore::in_memory(
+            BrowserState::default(),
+            IdGen::new(1),
+        ));
+        let app = AppCoordinator::new(store, engine.clone(), crate::CoordinatorConfig::default());
+        app.set_content_blocker_extension(Some("blocker-fixture".into()));
+        app.start();
+        app.pump();
+        let profile = futures::executor::block_on(engine.load_profile("Profile 1")).unwrap();
+        app.bridge.lock().blocker.default_settled = true;
+        app.bridge.lock().blocker.default_profile = EngineProfileId::from_raw(999_999);
+        engine.defer_component_loads(true);
+        app.content_blocker_profile_loaded(&ProfileId::from("work"), profile);
+        app.pump();
+        app.poll_parked();
+        assert!(
+            !app.bridge.lock().blocker.loaded.contains_key(&profile),
+            "nothing is loaded before the engine answers"
+        );
+
+        engine.finish_component_loads();
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            app.pump();
+            app.poll_parked();
+            let held = engine.calls().iter().any(|call| {
+                matches!(
+                    call,
+                    MockCall::Profile(id, ProfileCommand::HoldNavigationsUntilRulesetsOf { .. })
+                        if *id == profile
+                )
+            });
+            if held && app.bridge.lock().blocker.loaded.contains_key(&profile) {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the late answer never loaded the blocker into the profile"
             );
             std::thread::sleep(Duration::from_millis(2));
         }

@@ -1,17 +1,24 @@
 #include "ardia/win/profile_ops.h"
 
+#include <windows.h>
+
+#include <optional>
 #include <string>
 #include <utility>
 
+#include "ardia/win/profile_op_policy.h"
 #include "ardia/win/profiles.h"
 #include "base/base_paths.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
 #include "base/functional/bind.h"
+#include "base/json/json_reader.h"
 #include "base/path_service.h"
 #include "base/strings/utf_string_conversions.h"
+#include "base/win/scoped_handle.h"
 #include "chrome/browser/extensions/component_loader.h"
 #include "chrome/browser/profiles/profile.h"
+#include "components/crx_file/id_util.h"
 #include "extensions/browser/extension_registry.h"
 #include "extensions/common/extension.h"
 #include "extensions/common/mojom/manifest.mojom-shared.h"
@@ -25,27 +32,81 @@ std::string Text(const base::DictValue& args, std::string_view key) {
   return value ? *value : std::string();
 }
 
-base::FilePath BundledExtensionsFolder() {
+std::optional<std::wstring> FinalPath(const base::FilePath& path) {
+  base::win::ScopedHandle handle(::CreateFileW(
+      path.value().c_str(), FILE_READ_ATTRIBUTES,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr));
+  if (!handle.is_valid()) {
+    return std::nullopt;
+  }
+  std::wstring buffer(MAX_PATH, L'\0');
+  for (int attempt = 0; attempt < 2; ++attempt) {
+    const DWORD length = ::GetFinalPathNameByHandleW(
+        handle.get(), buffer.data(), static_cast<DWORD>(buffer.size()),
+        FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    if (length == 0) {
+      return std::nullopt;
+    }
+    if (length < buffer.size()) {
+      buffer.resize(length);
+      return profile_op::WithoutLongPrefix(buffer);
+    }
+    buffer.assign(length + 1, L'\0');
+  }
+  return std::nullopt;
+}
+
+std::optional<std::wstring> BundledExtensionsFolder() {
   base::FilePath launcher;
   if (!base::PathService::Get(base::FILE_EXE, &launcher)) {
-    return base::FilePath();
+    return std::nullopt;
   }
-  return base::MakeAbsoluteFilePath(
+  return FinalPath(
       launcher.DirName().Append(L"Resources").Append(L"Extensions"));
 }
 
-base::FilePath BundledExtension(const std::string& requested) {
+bool HasUsableKey(const base::FilePath& manifest) {
+  std::string text;
+  if (!base::ReadFileToStringWithMaxSize(manifest, &text,
+                                         profile_op::kManifestLimit)) {
+    return false;
+  }
+  std::optional<base::DictValue> parsed = base::JSONReader::ReadDict(
+      text, base::JSON_PARSE_CHROMIUM_EXTENSIONS);
+  if (!parsed) {
+    return false;
+  }
+  const std::string* key = parsed->FindString("key");
+  std::string raw_key;
+  if (!key || key->empty() ||
+      !extensions::Extension::ParsePEMKeyBytes(*key, &raw_key) ||
+      raw_key.empty()) {
+    return false;
+  }
+  return crx_file::id_util::IdIsValid(
+      crx_file::id_util::GenerateId(raw_key));
+}
+
+std::optional<base::FilePath> BundledExtension(const std::string& requested) {
   const base::FilePath path(base::UTF8ToWide(requested));
   if (!path.IsAbsolute() || path.ReferencesParent()) {
-    return base::FilePath();
+    return std::nullopt;
   }
-  const base::FilePath folder = BundledExtensionsFolder();
-  const base::FilePath root = base::MakeAbsoluteFilePath(path);
-  if (folder.empty() || root.empty() || !folder.IsParent(root) ||
-      !base::PathExists(root.Append(L"manifest.json"))) {
-    return base::FilePath();
+  const std::optional<std::wstring> folder = BundledExtensionsFolder();
+  const std::optional<std::wstring> root = FinalPath(path);
+  if (!folder || !root || !profile_op::InsideFolder(*folder, *root) ||
+      !base::DirectoryExists(base::FilePath(*root))) {
+    return std::nullopt;
   }
-  return root;
+  const base::FilePath manifest =
+      base::FilePath(*root).Append(profile_op::kManifestName);
+  const std::optional<std::wstring> final_manifest = FinalPath(manifest);
+  if (!final_manifest || !profile_op::IsManifestOf(*root, *final_manifest) ||
+      !HasUsableKey(base::FilePath(*final_manifest))) {
+    return std::nullopt;
+  }
+  return base::FilePath(*root);
 }
 
 void LoadComponentExtension(base::FilePath root,
@@ -59,7 +120,8 @@ void LoadComponentExtension(base::FilePath root,
        extensions::ExtensionRegistry::Get(profile)->enabled_extensions()) {
     if (extension->location() ==
             extensions::mojom::ManifestLocation::kComponent &&
-        extension->path() == root) {
+        base::FilePath::CompareEqualIgnoreCase(extension->path().value(),
+                                               root.value())) {
       std::move(reply).Run(base::DictValue().Set("id", extension->id()));
       return;
     }
@@ -82,13 +144,13 @@ void RunProfileOp(base::DictValue args, Reply reply) {
     std::move(reply).Run(Error("unsupported"));
     return;
   }
-  base::FilePath root = BundledExtension(Text(args, "path"));
-  if (root.empty()) {
+  std::optional<base::FilePath> root = BundledExtension(Text(args, "path"));
+  if (!root) {
     std::move(reply).Run(Error("not a bundled extension"));
     return;
   }
   WithProfile(Text(args, "profile"),
-              base::BindOnce(&LoadComponentExtension, std::move(root),
+              base::BindOnce(&LoadComponentExtension, std::move(*root),
                              std::move(reply)));
 }
 

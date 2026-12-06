@@ -2667,6 +2667,21 @@
         "crates/ardia-app/src/live/oauth.rs#pub fn is_google_callback_address"
       ],
       "detected": false
+    },
+    {
+      "id": "extension:windows-bundled-component",
+      "source": "extension",
+      "guard": "Windows GPUI host: profile.op loadComponentExtension (profile_ops.cc) loads a component extension only from a folder whose final path, after junctions and symlinks are resolved with GetFinalPathNameByHandleW, sits inside the final path of the launcher's Resources\\Extensions folder, compared case-insensitively with \\\\?\\ prefixes removed (InsideFolder); its manifest.json must resolve to a file directly in that folder (IsManifestOf), be at most 1 MiB, parse, and carry a \"key\" that ParsePEMKeyBytes reads and GenerateId turns into a valid extension id (HasUsableKey), so ComponentLoader::AddOrReplace never reaches its CHECK on a missing or broken key. It never loads into a private profile, and any other op answers unsupported. profile_op_policy_test.cc unit-tests the containment and manifest rules",
+      "checks": [
+        "scripts/windows/engine/src/ardia/win/profile_ops.cc#BundledExtension",
+        "scripts/windows/engine/src/ardia/win/profile_ops.cc#FinalPath",
+        "scripts/windows/engine/src/ardia/win/profile_ops.cc#HasUsableKey",
+        "scripts/windows/engine/src/ardia/win/profile_op_policy.h#InsideFolder",
+        "scripts/windows/engine/src/ardia/win/profile_op_policy.h#IsManifestOf",
+        "scripts/windows/engine/tests/profile_op_policy_test.cc#TestContainment",
+        "scripts/windows/engine/tests/profile_op_policy_test.cc#TestManifestPlacement"
+      ],
+      "detected": false
     }
   ]
 }

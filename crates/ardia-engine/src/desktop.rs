@@ -2435,7 +2435,7 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         &self,
         profile: EngineProfileId,
         path: &str,
-    ) -> EngineResult<Option<String>> {
+    ) -> Reply<Option<String>> {
         self.load_component_extension_op(profile, path)
     }
 
