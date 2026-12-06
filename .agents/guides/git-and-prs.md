@@ -8,6 +8,7 @@
 - **Turn off**: `scripts/agent/guard-launch --disable` (unsets this clone's `ardia.agentGuards` and removes the pre-push hook only if the guard wrote it).
 - **Agent hooks**: the repo registers no Claude Code hooks. To run the guards before an agent's shell commands, add a `PreToolUse` `Bash` hook running `"$CLAUDE_PROJECT_DIR"/scripts/agent/guard-launch guard-git` (and `guard-kill`) to `.claude/settings.local.json` or `~/.claude/settings.json`, or the equivalent in your harness. The guards still do nothing until the clone opts in.
 - `guard-git --change-base` (used by `scripts/gpui-checks.sh` to measure a stacked branch) answers whether or not the guards are on.
+- An older worktree whose checkout predates the opt-in may still run its own `guard-launch --install` (from `scripts/agent/worktree-setup`) and write the pre-push hook again. That hook runs `origin/main`'s `guard-git`, which does nothing while the guards are off, so pushes through it pass once `origin/main` is fetched.
 
 ## Worktrees and Dependencies
 

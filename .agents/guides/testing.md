@@ -349,8 +349,9 @@ prints each row with its tests.
 
 ## GPUI CI
 
-Before pushing Rust changes, run `scripts/gpui-checks.sh --touched fmt lint clippy test`. The guard
-records the Rust inputs and directly changed crates that Clippy and tests checked. Pass
+CI runs these checks on every PR, so running them locally before pushing is optional. When you have the
+toolchain, `scripts/gpui-checks.sh --touched fmt lint clippy test` runs them for your Rust changes, and the
+opt-in push guard records the Rust inputs and directly changed crates that Clippy and tests checked. Pass
 `--crates all` for the complete local suite.
 
 GPUI PR tests include changed crates and their workspace reverse dependents. Shared inputs such as

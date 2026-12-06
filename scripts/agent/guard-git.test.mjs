@@ -262,6 +262,7 @@ function rustFixture() {
   copyFileSync(source, join(tree, "scripts", "agent", "guard-git"));
   copyFileSync(launcherSource, join(tree, "scripts", "agent", "guard-launch"));
   copyFileSync(join(dirname(source), "deadline"), join(tree, "scripts", "agent", "deadline"));
+  copyFileSync(join(dirname(source), "guard-kill"), join(tree, "scripts", "agent", "guard-kill"));
   chmodSync(join(tree, "scripts", "agent", "guard-launch"), 0o755);
   write(tree, "Cargo.toml", "[workspace]\n");
   for (const crate of ["ardia-ui", "ardia-state"]) {
@@ -2526,6 +2527,14 @@ test("--disable opts a clone out and removes only a pre-push hook it wrote", () 
 
   assert.equal(launch(tree, ["--disable"], { extra: guardsOff }).status, 0);
 
+  assert.equal(launch(tree, ["--enable"], { extra: guardsOff }).status, 0);
+  const chained = `${readFileSync(hook, "utf8")}/usr/local/bin/team-hook "$@"\n`;
+  writeFileSync(hook, chained);
+  assert.match(chained, /ardia-guard\/guard-launch/);
+  assert.equal(launch(tree, ["--disable"], { extra: guardsOff }).status, 0);
+  assert.equal(readFileSync(hook, "utf8"), chained);
+  rmSync(hook);
+
   const foreign = rustFixture();
   const foreignHook = join(commonOf(foreign.tree), "hooks", "pre-push");
   mkdirSync(dirname(foreignHook), { recursive: true });
@@ -2559,9 +2568,83 @@ test("a global ardia.agentGuards turns the guards on in every clone, and ARDIA_A
   rustGit(tree, "config", "--bool", "ardia.agentGuards", "true");
   assert.equal(guardVerdictIn(side, "git push", { ...guardsOff, ARDIA_AGENT_GUARDS: "0" }), "blocked");
 
+  const hook = join(commonOf(tree), "hooks", "pre-push");
+  assert.ok(existsSync(hook));
   const disabled = launch(tree, ["--disable"], { extra: globalEnv });
   assert.equal(disabled.status, 0);
-  assert.match(disabled.stderr, /global ardia\.agentGuards still turns the guards on/);
+  assert.match(disabled.stderr, /global ardia\.agentGuards still turns the guards on, so the pre-push hook stays/);
+  assert.ok(existsSync(hook));
+  assert.equal(gitResult(tree, ["config", "--local", "--get", "ardia.agentGuards"]).status, 1);
+});
+
+test("--disable that cannot write the config fails and keeps the guards and the hook", () => {
+  const { tree } = rustFixture();
+  const common = commonOf(tree);
+  const hook = join(common, "hooks", "pre-push");
+  assert.equal(launch(tree, ["--enable"], { extra: guardsOff }).status, 0);
+  writeFileSync(join(common, "config.lock"), "");
+  try {
+    const refused = launch(tree, ["--disable"], { extra: guardsOff });
+    assert.notEqual(refused.status, 0);
+    assert.match(refused.stderr, /could not clear ardia\.agentGuards/);
+    assert.ok(existsSync(hook));
+  } finally {
+    rmSync(join(common, "config.lock"), { force: true });
+  }
+  assert.equal(rustGit(tree, "config", "--bool", "--get", "ardia.agentGuards"), "true");
+});
+
+test("control options take no extra arguments", () => {
+  const { tree } = rustFixture();
+  for (const args of [["--install", "--bogus"], ["--disable", "--help"], ["--enable", "now"]]) {
+    const refused = launch(tree, args, { extra: guardsOff });
+    assert.equal(refused.status, 64, args.join(" "));
+    assert.match(refused.stderr, /takes no arguments/);
+  }
+  assert.equal(gitResult(tree, ["config", "--get", "ardia.agentGuards"]).status, 1);
+  assert.equal(existsSync(join(commonOf(tree), "hooks", "pre-push")), false);
+});
+
+test("a worktree-scoped ardia.agentGuards is honored by the launcher and by both guards", () => {
+  const { base, tree } = rustFixture();
+  const side = join(base, "side");
+  rustGit(tree, "worktree", "add", "-q", "-b", "side", side, "origin/main");
+  rustGit(tree, "config", "extensions.worktreeConfig", "true");
+  rustGit(side, "config", "--worktree", "--bool", "ardia.agentGuards", "true");
+
+  assert.equal(launch(side, ["guard-git"], { command: `cd ${tree} && git stash`, extra: guardsOff }).status, 2);
+  assert.equal(launch(side, ["guard-kill"], { command: "pkill -f cargo", extra: guardsOff }).status, 2);
+  const directKill = spawnSync("python3", [join(side, "scripts", "agent", "guard-kill")], {
+    cwd: side,
+    input: JSON.stringify({ tool_input: { command: "pkill -f cargo" }, cwd: side }),
+    encoding: "utf8",
+    env: quietEnv(guardsOff),
+  });
+  assert.equal(directKill.status, 2);
+
+  assert.equal(launch(tree, ["guard-git"], { command: "git stash", extra: guardsOff }).status, 0);
+  assert.equal(launch(tree, ["guard-kill"], { command: "pkill -f cargo", extra: guardsOff }).status, 0);
+});
+
+test("a hook command aimed at an opted-in checkout from outside it is still guarded", () => {
+  const optedIn = rustFixture();
+  const plain = rustFixture();
+  rustGit(optedIn.tree, "config", "--bool", "ardia.agentGuards", "true");
+  const parent = dirname(optedIn.base);
+  const direct = (fixture, command) => {
+    const result = spawnSync("python3", [guardOf(fixture.tree)], {
+      cwd: parent,
+      input: JSON.stringify({ tool_input: { command }, cwd: parent }),
+      encoding: "utf8",
+      env: quietEnv(guardsOff),
+    });
+    return result.status === 2 ? "blocked" : result.status === 0 ? "allowed" : `status ${result.status}: ${result.stderr}`;
+  };
+  assert.equal(direct(optedIn, `git -C ${optedIn.tree} stash`), "blocked");
+  assert.equal(direct(optedIn, `cd ${optedIn.tree} && git stash`), "blocked");
+  assert.equal(direct(plain, `git -C ${plain.tree} stash`), "allowed");
+  assert.equal(direct(plain, `cd ${plain.tree} && git stash`), "allowed");
+  assert.equal(direct(optedIn, "git status"), "allowed");
 });
 
 test("--change-base still answers when the guards are off", () => {

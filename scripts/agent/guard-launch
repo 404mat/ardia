@@ -29,6 +29,9 @@ self="$0"
 case "$self" in */*) here="${self%/*}" ;; *) here=. ;; esac
 name="$1"
 shift
+case "$name" in
+  --*) [ "$#" -eq 0 ] || { echo "guard-launch: $name takes no arguments" >&2; exit 64; } ;;
+esac
 lookup="refs/remotes/origin/main:scripts/agent/$name"
 case "$name" in --*) lookup="" ;; esac
 found="$(git -C "$here" rev-parse --path-format=absolute --git-common-dir $lookup 2>/dev/null)" ||
@@ -80,16 +83,13 @@ install_hooks() {
 
 guards_enabled() {
   [ "${ARDIA_AGENT_GUARDS:-}" = 1 ] && return 0
-  if [ -n "$common" ]; then
-    setting="$(git --git-dir="$common" config --bool --get ardia.agentGuards 2>/dev/null)"
-  else
-    setting="$(git config --bool --get ardia.agentGuards 2>/dev/null)"
-  fi
-  [ "$setting" = true ]
+  [ "$(git config --bool --get ardia.agentGuards 2>/dev/null)" = true ] && return 0
+  [ "$(git -C "$here" config --bool --get ardia.agentGuards 2>/dev/null)" = true ] && return 0
+  [ -n "$common" ] && [ "$(git --git-dir="$common" config --bool --get ardia.agentGuards 2>/dev/null)" = true ]
 }
 
 remove_our_hook() {
-  [ -f "$hook" ] && grep 'ardia-guard/guard-launch' "$hook" >/dev/null 2>&1 && rm -f "$hook"
+  [ -f "$hook" ] && pre_push_hook | cmp -s - "$hook" && rm -f "$hook"
   return 0
 }
 
@@ -103,13 +103,18 @@ case "$name" in
     ;;
   --disable)
     [ -n "$common" ] || { echo "guard-launch: not inside a git repository" >&2; exit 1; }
-    git --git-dir="$common" config --unset-all ardia.agentGuards 2>/dev/null
-    remove_our_hook
-    if guards_enabled; then
-      echo "guard-launch: this clone's setting is cleared, but ARDIA_AGENT_GUARDS=1 or a global ardia.agentGuards still turns the guards on" >&2
-    else
-      echo "guard-launch: agent guards off for this clone"
+    git --git-dir="$common" config --unset-all ardia.agentGuards
+    unset_status=$?
+    if [ "$unset_status" -ne 0 ] && [ "$unset_status" -ne 5 ]; then
+      echo "guard-launch: could not clear ardia.agentGuards in $common/config; the guards and the pre-push hook stay" >&2
+      exit 1
     fi
+    if guards_enabled; then
+      echo "guard-launch: this clone's setting is cleared, but ARDIA_AGENT_GUARDS=1, a worktree or a global ardia.agentGuards still turns the guards on, so the pre-push hook stays" >&2
+      exit 0
+    fi
+    remove_our_hook
+    echo "guard-launch: agent guards off for this clone"
     exit 0
     ;;
 esac
