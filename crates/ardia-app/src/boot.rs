@@ -210,6 +210,7 @@ pub fn drain_profile_writers_within(
 }
 
 pub fn shut_down_or_exit(coordinator: &Arc<AppCoordinator>, budget: DrainBudget) {
+    crate::gpu_access::relaunch_if_chosen(coordinator);
     let deadline = arm_shutdown_watchdog(budget);
     crate::webkit::page::close_main_pump();
     let _ = drain_profile_writers_by(coordinator, budget, deadline);
@@ -676,6 +677,8 @@ pub fn hosted_coordinator(
             ];
             note_session_counts(&store);
             crate::telemetry::started(&coordinator);
+            #[cfg(target_os = "macos")]
+            crate::gpu_access::start(&coordinator, &config);
             kept.push(Box::new(crate::auto_clean_up::start(&store)));
             owner_writes.run(&coordinator);
             coordinator.start_plugins_async(&config.data_dir, config.scratch);
