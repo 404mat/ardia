@@ -1571,7 +1571,12 @@ fn control_pill(
 
 fn history_open_mode(event: &ClickEvent) -> OpenMode {
     let modifiers = event.modifiers();
-    open_mode_for(modifiers.platform, modifiers.shift, modifiers.alt, false)
+    open_mode_for(
+        crate::keybindings::primary_held(&modifiers),
+        modifiers.shift,
+        modifiers.alt,
+        false,
+    )
 }
 
 fn history_popover(c: &Chrome, menu: &HistoryMenu, fits: usize, left: f32, top: f32) -> AnyElement {
@@ -1646,7 +1651,7 @@ fn history_popover(c: &Chrome, menu: &HistoryMenu, fits: usize, left: f32, top: 
                             Msg::PaneOverlay(PaneOverlayMsg::PickHistory {
                                 index,
                                 mode: open_mode_for(
-                                    modifiers.platform,
+                                    crate::keybindings::primary_held(&modifiers),
                                     modifiers.shift,
                                     modifiers.alt,
                                     true,

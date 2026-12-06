@@ -37,6 +37,11 @@ export function glassClarityOffer(design: Design, choice: InterfaceStyleChoice, 
 
 export const appliedDark = (preferred: PreferredScheme, systemDark: boolean) => (preferred === null ? systemDark : preferred === "dark");
 
+export const materialDarkScheme = (choice: SchemeChoice, mac: MacLook | null, systemDark: boolean, reportedPageDark: boolean | null = null) =>
+  appliedDark(preferredScheme("material", choice, mac), reportedPageDark ?? systemDark);
+
+export const androidInterfaceStylesStack = (fontScale: number, accessibilityThreshold: number) => fontScale >= accessibilityThreshold;
+
 export const offeredScheme = (choice: SchemeChoice, offersSync: boolean): SchemeChoice => (offersSync || choice !== "matchMac" ? choice : "system");
 
 export function appearanceSummary(colorName: string | null, shownStyle: InterfaceStyleChoice, shownScheme: SchemeChoice, offersSync = true): string {

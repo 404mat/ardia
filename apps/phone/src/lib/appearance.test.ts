@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { appearanceSummary, appearanceTelemetry, appliedDark, barMatchOffered, chromeStyle, glassClarityOffer, glassRenderTelemetry, macInterfaceStyleTelemetry, macLookOf, preferredScheme, type MacLook } from "./appearance.ts";
+import { androidInterfaceStylesStack, appearanceSummary, appearanceTelemetry, appliedDark, barMatchOffered, chromeStyle, glassClarityOffer, glassRenderTelemetry, macInterfaceStyleTelemetry, macLookOf, materialDarkScheme, preferredScheme, type MacLook } from "./appearance.ts";
 
 const classicDarkMac: MacLook = { interfaceStyle: "classic", appearance: "dark" };
 const glassLightMac: MacLook = { interfaceStyle: "glass", appearance: "light" };
@@ -86,4 +86,24 @@ test("Match Bar to Page is offered across the redesign, under Glass and Classic 
   assert.equal(barMatchOffered("redesigned"), true);
   assert.equal(barMatchOffered("original"), false);
   assert.equal(barMatchOffered("material"), false);
+});
+
+test("Material 3 preview resolves Light or Dark from Material's own scheme choice instead of any Classic or Glass custom-theme override", () => {
+  assert.equal(materialDarkScheme("light", classicDarkMac, true, true), false);
+  assert.equal(materialDarkScheme("dark", glassLightMac, false, false), true);
+  assert.equal(materialDarkScheme("system", classicDarkMac, true, false), false);
+  assert.equal(materialDarkScheme("system", glassLightMac, false, true), true);
+  assert.equal(materialDarkScheme("system", classicDarkMac, false, null), false);
+  assert.equal(materialDarkScheme("system", glassLightMac, true, null), true);
+  assert.equal(materialDarkScheme("matchMac", classicDarkMac, false, false), true);
+  assert.equal(materialDarkScheme("matchMac", glassLightMac, true, true), false);
+  assert.equal(materialDarkScheme("matchMac", autoMac, true, false), false);
+  assert.equal(materialDarkScheme("matchMac", autoMac, true, null), true);
+});
+
+test("Android interface style cards stack vertically once fontScale reaches the accessibility threshold", () => {
+  assert.equal(androidInterfaceStylesStack(1.0, 1.35), false);
+  assert.equal(androidInterfaceStylesStack(1.34, 1.35), false);
+  assert.equal(androidInterfaceStylesStack(1.35, 1.35), true);
+  assert.equal(androidInterfaceStylesStack(2.0, 1.35), true);
 });

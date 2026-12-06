@@ -36,6 +36,14 @@ def added_lines(patch_text, path):
     return '\n'.join(line[1:] for line in sections[path] if line.startswith('+'))
 
 
+def patched_function(patch_text, path, signature):
+    sections = file_sections(patch_text)
+    assert path in sections, f'{path} is not in the patch'
+    patched = '\n'.join(line[1:] for line in sections[path] if line[:1] in (' ', '+'))
+    body = patched[patched.index(signature):]
+    return body[:body.index('\n}\n') + 2]
+
+
 class WaylandHostTests(unittest.TestCase):
     def test_claimed_keys_page_notices_and_placements(self):
         output = compile_and_run(self, 'wayland-keys', [ROOT / 'tests/wayland_keys_test.cc'])
@@ -67,6 +75,36 @@ class WaylandHostTests(unittest.TestCase):
         registered = ' '.join(calls[0].split())
         self.assertEqual(registered, 'shares_display ? connection_.get() : nullptr')
         self.assertRegex(platform, r'if \(shares_display\) \{\s*use_threaded_polling = true;')
+
+    def test_the_polling_thread_never_waits_on_a_ui_thread_that_is_stopping_it(self):
+        watcher = added_lines(PATCH.read_text(), 'ui/events/platform/wayland/wayland_event_watcher.cc')
+        self.assertIn('base::WaitableEvent& ui_thread_stopping() { return ui_thread_stopping_; }', watcher)
+        wait = watcher[watcher.index('base::MakeRefCounted<base::RefCountedData<base::WaitableEvent>>()'):]
+        wait = wait[:wait.index('base::WaitableEvent::WaitMany(waits);')]
+        self.assertIn('&UiThreadStopping(thread_.get())', wait)
+        self.assertIn('weak_this_, dispatched));', wait)
+        self.assertNotIn('event.Wait();', watcher)
+        stop = watcher[watcher.index('base::WaitableEvent& ui_thread_stopping = UiThreadStopping(thread_.get());'):]
+        signal = stop.index('ui_thread_stopping.Signal();')
+        posted = stop.index('watcher->StopProcessingEventsInternal();')
+        waited = stop.index('stopped.Wait();')
+        reset = stop.index('ui_thread_stopping.Reset();')
+        self.assertLess(signal, posted)
+        self.assertLess(posted, waited)
+        self.assertLess(waited, reset)
+
+    def test_the_ui_thread_stops_a_running_polling_thread_without_reading_its_watching_flag(self):
+        stop = patched_function(PATCH.read_text(), 'ui/events/platform/wayland/wayland_event_watcher.cc',
+                                'void WaylandEventWatcher::StopProcessingEvents() {')
+        threaded = stop[stop.index('  if (!thread_) {'):]
+        before_polling_check = threaded[:threaded.index('if (polling_task_runner->BelongsToCurrentThread()) {')]
+        self.assertNotIn('watching_', before_polling_check)
+        ui_side = threaded[threaded.index('if (!thread_->IsRunning()) {'):threaded.index('[](WaylandEventWatcher* watcher,')]
+        self.assertNotIn('watching_', ui_side)
+        self.assertIn('ui_thread_stopping.Signal();', ui_side)
+        polling_side = threaded[threaded.index('[](WaylandEventWatcher* watcher,'):]
+        self.assertLess(polling_side.index('if (watcher->watching_) {'), polling_side.index('stopped->Signal();'))
+        self.assertLess(polling_side.index('stopped->Signal();'), polling_side.index('stopped.Wait();'))
 
     def test_a_popup_with_no_hosted_parent_fails_instead_of_crashing(self):
         popup = added_lines(PATCH.read_text(), 'ui/ozone/platform/wayland/host/xdg_popup.cc')

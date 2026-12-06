@@ -705,6 +705,42 @@ fn drop_once(scene: usize, source: &str, spot: &str) -> Value {
     replay.project()
 }
 
+#[test]
+fn a_group_dragged_out_of_its_only_child_parent_is_promoted_to_root() {
+    let ops = r#"[
+        {"op":"newTab","w":"w0","bg":true,"opener":null,"url":"https://nested.test/"},
+        {"op":"group","ts":["t0"],"pinned":false},
+        {"op":"groupInside","g":"g0","ts":["t0"]}
+    ]"#;
+    let mut replay = scene_replay(ops);
+    let window = window_of(&replay);
+    let state = replay.store().snapshot();
+    let inner = state
+        .groups
+        .values()
+        .find(|group| group.parent_id.is_some())
+        .expect("the nested group")
+        .id
+        .clone();
+    let target = Target {
+        abstract_: Value::Null,
+        spot: Some(DropSpot::RowsEnd),
+        hold: TabHold::Split,
+    };
+    let ctx = context(&state, &window, target.hold);
+    let source = Source::Group(inner);
+    let (tab, drag) = drag_state(&ctx, &state, &source, &target);
+    let refused = apply(&mut replay, &window, ctx.messages(&tab, &drag));
+    assert!(
+        refused.is_empty(),
+        "the group drop was refused: {refused:?}"
+    );
+    let projection = replay.project();
+    assert!(projection["groups"].get("g0").is_none());
+    assert_eq!(projection["groups"]["g1"]["parent"], Value::Null);
+    assert_eq!(projection["groups"]["g1"]["tabs"], json!(["t0"]));
+}
+
 fn order_of(proj: &Value) -> String {
     proj["windows"][0]["order"]["p0"]
         .as_array()
