@@ -681,6 +681,12 @@ mod platform {
                 if probe(&self.path) != *expected {
                     return false;
                 }
+                if id.is_none()
+                    && *expected == IconProbe::Damaged
+                    && !crate::bundle_icon::has_custom_icon(&self.path)
+                {
+                    return crate::bundle_icon::clear_bare_custom_icon_flag(&self.path);
+                }
                 let image = match id {
                     Some(id) => match image_of(id) {
                         Some(image) => Some(image),
@@ -1216,14 +1222,6 @@ mod tests {
     }
 
     #[cfg(target_os = "macos")]
-    fn settle(done: impl Fn() -> bool) {
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        while !done() && std::time::Instant::now() < deadline {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-        }
-    }
-
-    #[cfg(target_os = "macos")]
     fn forget_defaults(keys: &[String]) {
         use objc2::rc::Retained;
         use objc2::runtime::AnyObject;
@@ -1253,14 +1251,17 @@ mod tests {
         forget_defaults(&keys);
 
         let users = platform::test_writer(bundle.clone(), users_key);
-        users.sync("noir", Some("noir"));
-        settle(|| users.state_now("noir") == "picked");
+        users
+            .sync("noir", Some("noir"))
+            .expect("sync starts")
+            .join()
+            .unwrap();
         let IconProbe::Valid(users_icon) = platform::probe(&bundle) else {
             panic!("the stand-in for the user's Finder icon was written");
         };
 
         let picked = platform::test_writer(bundle.clone(), ours_key.clone());
-        picked.sync("default", Some("plum"));
+        let worker = picked.sync("default", Some("plum")).expect("sync starts");
         assert_eq!(
             platform::test_writer(bundle.clone(), ours_key.clone())
                 .waiting_pick()
@@ -1268,7 +1269,11 @@ mod tests {
             Some("plum".into()),
             "the pick is stored before its sync runs, so a quit right after keeps it"
         );
-        settle(|| picked.waiting_pick().is_some_and(|pick| pick.id == "plum"));
+        worker.join().unwrap();
+        assert_eq!(
+            picked.waiting_pick().map(|pick| pick.id),
+            Some("plum".into())
+        );
         assert_eq!(picked.state_now("default"), "other");
         assert_eq!(
             platform::probe(&bundle),
@@ -1281,8 +1286,11 @@ mod tests {
             relaunched.waiting_pick().map(|pick| pick.id),
             Some("plum".into())
         );
-        relaunched.sync("plum", None);
-        settle(|| relaunched.state_now("plum") == "picked");
+        relaunched
+            .sync("plum", None)
+            .expect("sync starts")
+            .join()
+            .unwrap();
         let state = relaunched.state_now("plum");
         let left = platform::test_writer(bundle.clone(), ours_key).waiting_pick();
         forget_defaults(&keys);
@@ -1305,8 +1313,11 @@ mod tests {
         let users_key = format!("ACAppIconWritten.TestRacedUsers.{pid}");
         let ours_key = format!("ACAppIconWritten.TestRacedOurs.{pid}");
         let users = platform::test_writer(bundle.clone(), users_key.clone());
-        users.sync("noir", Some("noir"));
-        settle(|| users.state_now("noir") == "picked");
+        users
+            .sync("noir", Some("noir"))
+            .expect("sync starts")
+            .join()
+            .unwrap();
         let users_icon = platform::probe(&bundle);
         let refused = platform::test_disk(bundle.clone(), ours_key.clone()).set_icon(None, &probed);
         forget_defaults(&[users_key, ours_key, crate::bundle_icon::pick_key(&bundle)]);
@@ -1326,8 +1337,11 @@ mod tests {
         assert_eq!(platform::probe(&bundle), IconProbe::Damaged);
         let key = format!("ACAppIconWritten.TestFlagOnly.{}", std::process::id());
         let writer = platform::test_writer(bundle.clone(), key.clone());
-        writer.sync("default", None);
-        settle(|| writer.state_now("default") == "default");
+        writer
+            .sync("default", None)
+            .expect("sync starts")
+            .join()
+            .unwrap();
         forget_defaults(&[key]);
         assert_eq!(writer.state_now("default"), "default");
         assert!(!has_custom_icon_flag(&bundle));
