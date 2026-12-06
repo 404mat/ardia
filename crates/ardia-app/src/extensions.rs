@@ -1657,10 +1657,21 @@ impl AppCoordinator {
             .side_panels
             .get(window)
             .is_some_and(|panel| panel.extension_id == extension_id && !panel.hidden);
+        let shown_page = self
+            .panel_page(window)
+            .filter(|shown| page.as_ref() != Some(shown));
         if showing {
             self.close_side_panel_on(window, page);
+            if shown_page.is_some() {
+                self.close_side_panel_on(window, shown_page);
+            }
         } else {
             self.open_side_panel(window, page, extension_id);
+            if let Some(shown) = shown_page
+                && let Some(entry) = self.bridge.lock().side_panels.get_mut(window)
+            {
+                entry.closed_tabs.remove(&shown);
+            }
         }
     }
 

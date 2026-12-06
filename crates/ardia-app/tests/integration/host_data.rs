@@ -630,6 +630,36 @@ fn the_side_panel_shortcut_reopens_a_panel_closed_on_this_tab_before_the_panel_r
 }
 
 #[test]
+fn two_toolbar_clicks_under_a_peek_with_its_own_side_panel_open_it_then_keep_it_closed() {
+    let h = Harness::new(CoordinatorConfig::default(), |engine| {
+        extensions_engine(engine);
+        engine.set_side_panel_on_action_click("alpha", true);
+    });
+    let window = h.window();
+    let tab = h.active();
+    h.loaded_extensions(&window);
+    h.open_peek("https://peek-panel.example/");
+    let render = || {
+        let _ = h.app.side_panel(&window);
+        h.app.pump();
+        h.app.side_panel(&window).map(|panel| panel.extension_id)
+    };
+
+    h.app.execute_extension_action(tab.clone(), "alpha".into());
+    h.app.pump();
+    assert_eq!(
+        render(),
+        Some("alpha".to_owned()),
+        "the first click opens it"
+    );
+
+    h.app.execute_extension_action(tab, "alpha".into());
+    h.app.pump();
+    assert_eq!(render(), None, "the second click closes it");
+    assert_eq!(render(), None, "and it stays closed");
+}
+
+#[test]
 fn a_toolbar_click_under_a_peek_opens_the_side_panel_of_the_tab_it_ran_on() {
     let h = Harness::new(CoordinatorConfig::default(), |engine| {
         extensions_engine(engine);
