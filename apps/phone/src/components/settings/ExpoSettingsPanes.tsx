@@ -7,7 +7,7 @@ import { offersDefaultBrowser } from "../../state/settings/settingsRules";
 import { useSyncEnabled, useSyncView } from "../../state/sync/hooks";
 import { syncedEngineName } from "../../state/sync/syncRules";
 import { showOnboarding } from "../../state/onboarding/store";
-import { exportOpenTabs, setAppLinks, setArchiveInterval, setAutoOpenKeyboard, setKeepsPlaying, setMediaSkipSeconds, setMiniPlayer, setMiniPlayerEverySpace, setSearchSuggestions, useEngines } from "../../state/settings/actions";
+import { exportOpenTabs, setAppLinks, setArchiveInterval, setKeepsPlaying, setMediaSkipSeconds, setMiniPlayer, setMiniPlayerEverySpace, setSearchSuggestions, useEngines } from "../../state/settings/actions";
 import { MEDIA_SKIP_CHOICES, type MediaSkipSeconds } from "../../state/settings/preferences";
 import { PICTURE_IN_PICTURE_COPY } from "../../state/media/copy";
 import { isSplit } from "../../state/tabs/spaces";
@@ -135,7 +135,6 @@ export function ExpoTabsPane() {
 export function ExpoSearchPane() {
   const engineId = usePreferences((p) => p.searchEngineId);
   const suggestions = usePreferences((p) => p.searchSuggestions);
-  const keyboard = usePreferences((p) => p.autoOpensKeyboard);
   const engines = useEngines((s) => s.engines);
   const syncEnabled = useSyncEnabled();
   const synced = useSyncView().search;
@@ -150,11 +149,6 @@ export function ExpoSearchPane() {
         </NavigationLink>
         <Toggle isOn={suggestions} onIsOnChange={setSearchSuggestions} modifiers={modifierList(settingsSwitchStyle())}>
           <ExpoRowText title="Search suggestions" description="Suggestions from your search engine as you type." />
-        </Toggle>
-      </Section>
-      <Section title="New tabs">
-        <Toggle isOn={keyboard} onIsOnChange={setAutoOpenKeyboard} modifiers={modifierList(settingsSwitchStyle())}>
-          <ExpoRowText title="Auto-open keyboard" description="Start typing as soon as Ardia opens." />
         </Toggle>
       </Section>
     </PaneForm>

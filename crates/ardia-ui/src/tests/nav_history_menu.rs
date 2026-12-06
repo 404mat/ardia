@@ -748,3 +748,46 @@ fn a_history_menu_closes_when_the_window_resizes_before_it_draws(cx: &mut TestAp
         "the window changed under the menu before it drew, so it closes"
     );
 }
+
+fn click_with(browser: &Browser, cx: &mut TestAppContext, selector: &'static str, mods: Modifiers) {
+    let at = browser
+        .bounds(cx, selector)
+        .unwrap_or_else(|| panic!("{selector} is on screen"))
+        .center();
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_click(at, mods);
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn the_primary_modifier_click_on_back_opens_the_page_in_a_new_tab(cx: &mut TestAppContext) {
+    for (name, layout, back) in LAYOUTS {
+        let browser = with_history(cx, layout);
+        let before = browser.state().tabs.len();
+        browser.host.take_calls();
+        click_with(&browser, cx, back, crate::keybindings::primary_modifiers());
+        let backs = browser
+            .host
+            .take_calls()
+            .iter()
+            .filter(|call| matches!(call, crate::mock::HostCall::Back(_)))
+            .count();
+        assert_eq!(backs, 0, "{name}: the current tab stays put");
+        assert_eq!(
+            browser.state().tabs.len(),
+            before + 1,
+            "{name}: a new tab opens"
+        );
+        if !ardia_state::shortcuts::Platform::current().is_mac() {
+            click_with(&browser, cx, back, Modifiers::command());
+            let backs = browser
+                .host
+                .take_calls()
+                .iter()
+                .filter(|call| matches!(call, crate::mock::HostCall::Back(_)))
+                .count();
+            assert_eq!(backs, 1, "{name}: Super+click is a plain click off the Mac");
+            assert_eq!(browser.state().tabs.len(), before + 1, "{name}");
+        }
+    }
+}

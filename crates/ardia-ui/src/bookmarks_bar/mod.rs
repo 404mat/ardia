@@ -350,7 +350,7 @@ pub fn bar_height(state: &BrowserState, window: &BrowserWindow, page_full_screen
 }
 
 pub fn open_mode_for(modifiers: Modifiers, middle: bool) -> OpenMode {
-    if modifiers.platform || middle {
+    if crate::keybindings::primary_held(&modifiers) || middle {
         return if modifiers.shift {
             OpenMode::Foreground
         } else {
@@ -2190,10 +2190,16 @@ mod tests {
         assert!(ui.panels.is_empty());
         assert_eq!(panel_key(&BookmarkId::new("f"), 3), "f+3");
         assert_eq!(
-            open_mode_for(Modifiers::command(), false),
+            open_mode_for(crate::keybindings::primary_modifiers(), false),
             OpenMode::Background
         );
         assert_eq!(open_mode_for(Modifiers::none(), true), OpenMode::Background);
+        if !ardia_state::shortcuts::Platform::current().is_mac() {
+            assert_eq!(
+                open_mode_for(Modifiers::command(), false),
+                OpenMode::Current
+            );
+        }
         assert_eq!(open_mode_for(Modifiers::shift(), false), OpenMode::Window);
         assert_eq!(open_mode_for(Modifiers::alt(), false), OpenMode::Split);
         assert_eq!(open_mode_for(Modifiers::none(), false), OpenMode::Current);

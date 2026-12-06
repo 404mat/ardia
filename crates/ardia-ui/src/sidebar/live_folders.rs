@@ -522,7 +522,7 @@ fn live_item_row(x: &Ctx, item: &Item, in_stack: bool) -> AnyElement {
                 LiveCommand::OpenItem {
                     folder: folder.clone(),
                     item: id.clone(),
-                    background: event.modifiers().platform,
+                    background: crate::keybindings::primary_held(&event.modifiers()),
                 },
                 window,
                 cx,
