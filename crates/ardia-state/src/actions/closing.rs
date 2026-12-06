@@ -301,7 +301,11 @@ impl Tx<'_> {
         }
     }
 
-    pub(super) fn unload_pinned(&mut self, id: &TabId) -> Option<ClosedTab> {
+    pub(super) fn unload_pinned(
+        &mut self,
+        id: &TabId,
+        mut history_lookup: Option<&mut window_ops::HistoryPageLookup<'_>>,
+    ) -> Option<ClosedTab> {
         let tab = self.s.tabs.get(id).cloned()?;
         self.settle_peeks(&HashSet::from([id.clone()]));
         let entry = (tab.page.has_page() && !tab.url.is_empty()).then(|| ClosedTab {
@@ -321,10 +325,14 @@ impl Tx<'_> {
         }
         let home = tab.pinned_url.clone().filter(|_| reset && away);
         let seen = home.as_deref().and_then(|home| {
-            self.s.history_of(&tab.profile_id).and_then(|h| {
-                window_ops::history_entry_for_home(h, home)
-                    .map(|e| (e.title.clone(), e.favicon.clone()))
-            })
+            match history_lookup.as_mut() {
+                Some(lookup) => lookup.find(home),
+                None => self
+                    .s
+                    .history_of(&tab.profile_id)
+                    .and_then(|h| window_ops::find_history_page(h, home)),
+            }
+            .map(|e| (e.title.clone(), e.favicon.clone()))
         });
         if let Some(t) = self.tab_mut(id) {
             let wake = if home.is_none() {
@@ -1105,9 +1113,34 @@ impl Tx<'_> {
             .collect();
         let windows: Vec<Arc<BrowserWindow>> = self.s.windows.values().cloned().collect();
         let mut unloaded = Vec::new();
-        for id in &unloading {
-            if let Some(entry) = self.unload_pinned(id) {
-                unloaded.push(entry);
+        if unloading.len() > 1 {
+            let mut histories: HashMap<ProfileId, Arc<History>> = HashMap::new();
+            for id in &unloading {
+                if let Some(tab) = self.s.tabs.get(id)
+                    && !histories.contains_key(&tab.profile_id)
+                    && let Some(history) = self.s.history_of(&tab.profile_id)
+                {
+                    histories.insert(tab.profile_id.clone(), Arc::clone(history));
+                }
+            }
+            let mut lookups: HashMap<ProfileId, window_ops::HistoryPageLookup<'_>> = histories
+                .iter()
+                .map(|(profile, history)| {
+                    (profile.clone(), window_ops::HistoryPageLookup::new(history))
+                })
+                .collect();
+            for id in &unloading {
+                let profile = self.s.tabs.get(id).map(|t| t.profile_id.clone());
+                let lookup = profile.as_ref().and_then(|p| lookups.get_mut(p));
+                if let Some(entry) = self.unload_pinned(id, lookup) {
+                    unloaded.push(entry);
+                }
+            }
+        } else {
+            for id in &unloading {
+                if let Some(entry) = self.unload_pinned(id, None) {
+                    unloaded.push(entry);
+                }
             }
         }
         let batch: HashSet<TabId> = unloading.iter().cloned().collect();

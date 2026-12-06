@@ -55,7 +55,7 @@ pub(crate) use changes::settle_cast_popovers;
 pub use changes::{ChangeSet, Topics};
 pub use group_moves::can_move_group;
 pub use pin_homes::{away_from_home, keeps_last_page, reopens_at_pinned_url, same_address};
-pub(crate) use window_ops::parked_tab_snapshot;
+pub(crate) use window_ops::{HistoryPageLookup, parked_tab_snapshot_with};
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ActionError {
@@ -98,6 +98,8 @@ pub struct Tx<'a> {
     sidebar_moves: HashSet<TabId>,
     noted_tabs: HashSet<TabId>,
     noted_tabs_len: usize,
+    noted_groups: HashSet<GroupId>,
+    noted_groups_len: usize,
 }
 
 impl<'a> Tx<'a> {
@@ -129,6 +131,8 @@ impl<'a> Tx<'a> {
             sidebar_moves: HashSet::new(),
             noted_tabs: HashSet::new(),
             noted_tabs_len: 0,
+            noted_groups: HashSet::new(),
+            noted_groups_len: 0,
         }
     }
 
@@ -139,24 +143,12 @@ impl<'a> Tx<'a> {
 
     fn note_tab(&mut self, id: &TabId, topics: Topics, cosmetic: bool) {
         self.out.changes.note(topics, cosmetic);
-        let list = &mut self.out.changes.tabs;
-        if list.len() < 16 && self.noted_tabs.is_empty() {
-            push_unique(list, id);
-            return;
-        }
-        if self.noted_tabs_len != list.len() {
-            if self.noted_tabs_len < list.len() && !self.noted_tabs.is_empty() {
-                self.noted_tabs
-                    .extend(list[self.noted_tabs_len..].iter().cloned());
-            } else {
-                self.noted_tabs = list.iter().cloned().collect();
-            }
-            self.noted_tabs_len = list.len();
-        }
-        if self.noted_tabs.insert(id.clone()) {
-            list.push(id.clone());
-            self.noted_tabs_len = list.len();
-        }
+        push_unique_tracked(
+            &mut self.out.changes.tabs,
+            &mut self.noted_tabs,
+            &mut self.noted_tabs_len,
+            id,
+        );
     }
 
     fn note_window(&mut self, id: &WindowId, topics: Topics) {
@@ -245,7 +237,12 @@ impl<'a> Tx<'a> {
             return None;
         }
         self.out.changes.note(Topics::GROUPS, false);
-        push_unique(&mut self.out.changes.groups, id);
+        push_unique_tracked(
+            &mut self.out.changes.groups,
+            &mut self.noted_groups,
+            &mut self.noted_groups_len,
+            id,
+        );
         Arc::make_mut(&mut self.s.groups)
             .get_mut(id)
             .map(Arc::make_mut)
@@ -1057,4 +1054,28 @@ fn shown_change_counts(next: &BrowserState, prev: &BrowserState) -> Vec<(&'stati
     .into_iter()
     .filter(|(_, by)| *by > 0)
     .collect()
+}
+
+fn push_unique_tracked<T: Eq + std::hash::Hash + Clone>(
+    list: &mut Vec<T>,
+    seen: &mut HashSet<T>,
+    seen_len: &mut usize,
+    id: &T,
+) {
+    if list.len() < 16 && seen.is_empty() {
+        push_unique(list, id);
+        return;
+    }
+    if *seen_len != list.len() {
+        if *seen_len < list.len() && !seen.is_empty() {
+            seen.extend(list[*seen_len..].iter().cloned());
+        } else {
+            *seen = list.iter().cloned().collect();
+        }
+        *seen_len = list.len();
+    }
+    if seen.insert(id.clone()) {
+        list.push(id.clone());
+        *seen_len = list.len();
+    }
 }
