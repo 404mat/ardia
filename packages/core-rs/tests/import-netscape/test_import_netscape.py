@@ -211,7 +211,7 @@ def hostile_tree(value):
 
     text = trimmed(received(value))
     added = seconds(escaped(value))
-    children = [link(text or 'https://kept.example/', 'https://kept.example/', added)]
+    children = [link(text, 'https://kept.example/', added)]
     if text and not text.lower().startswith('place:'):
         children.append(link('url', text))
     children.append(link('after', 'https://after.example/'))
