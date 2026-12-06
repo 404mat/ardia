@@ -1672,10 +1672,10 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
   `permissions.externalAppAllowances` and `permissions.removeExternalAppAllowance`.
 - **Autofill suggestions** are Chromium's own dropdown, as on the Mac. The Autofill menu command asks
   `autofill.showSuggestions` to open it on the field autofill last saw focused.
-- **Page menus.** A page's right-click menu is Chromium's own views menu, as the Mac's is its native one. On X11
-  (`ardia-launch`'s default, XWayland on a Wayland desktop) a menu is an override-redirect toplevel, not a popup, so
-  a compositor treats any translucent pixel around it as part of a window: Hyprland blurred and dimmed the bubble
-  border's transparent shadow margin into a gray box around every menu (#7142).
+- **Page menus.** A page's right-click menu is Chromium's own views menu, as the Mac's is its native one. On X11 (an
+  X11 session, `ARDIA_OZONE_PLATFORM=x11`, or the XWayland fallback) a menu is an override-redirect toplevel, not a
+  popup, so a compositor treats any translucent pixel around it as part of a window: under XWayland, Hyprland blurred
+  and dimmed the bubble border's transparent shadow margin into a gray box around every menu (#7142).
   `chromium-linux-x11-opaque-menus.patch` gives X11 menus the shape Chromium uses without a compositor: no bubble
   border and square corners, so the menu window is opaque and the menu fills it. With `--ozone-platform=wayland` a
   menu is an `xdg_popup` and keeps its rounded bubble border and shadow.

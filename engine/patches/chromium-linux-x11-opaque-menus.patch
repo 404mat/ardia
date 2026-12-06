@@ -1,11 +1,12 @@
-The Ardia Linux host runs Chromium on X11 (ardia-launch passes --ozone-platform=x11, XWayland on a Wayland desktop),
-where a views menu (the page's right-click menu, a combobox's list) is an override-redirect toplevel rather than a
-popup. With a compositing manager present Chromium gives that window a bubble border: a translucent window whose
-rounded menu sits inside a transparent shadow margin about 24 dip wide. X11 has no popup role, so the compositor
-treats the margin like any translucent window's pixels; Hyprland blurs and dims what is behind it, which drew the
-margin as a gray box around every menu. On X11 the menu config now takes the shape Chromium already uses when no
-compositor is present: no bubble border and square corners, so MenuHost makes an opaque window the menu fills edge
-to edge and no compositor has anything to draw around it. Wayland keeps the bubble border.
+When the Ardia Linux host runs Chromium on X11 (an X11 session, ARDIA_OZONE_PLATFORM=x11, or the XWayland fallback
+when the app can't start on Wayland; before Wayland pages, every launch), a views menu (the page's right-click menu,
+a combobox's list) is an override-redirect toplevel rather than a popup. With a compositing manager present Chromium
+gives that window a bubble border: a translucent window whose rounded menu sits inside a transparent shadow margin
+about 24 dip wide. X11 has no popup role, so the compositor treats the margin like any translucent window's pixels;
+Hyprland blurs and dims what is behind it, which drew the margin as a gray box around every menu. On X11 the menu
+config now takes the shape Chromium already uses when no compositor is present: no bubble border and square corners,
+so MenuHost makes an opaque window the menu fills edge to edge and no compositor has anything to draw around it.
+Wayland, where a menu is an xdg_popup, keeps the bubble border.
 --- a/ui/views/controls/menu/menu_config_linux.cc
 +++ b/ui/views/controls/menu/menu_config_linux.cc
 @@ -9,7 +9,11 @@
