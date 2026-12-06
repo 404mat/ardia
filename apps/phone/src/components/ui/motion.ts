@@ -53,6 +53,7 @@ const trayRise: Motion = { timing: { duration: 360, easing: rise } };
 export const tabsMotion = {
   openScale: cardOpening,
   openPosition: cardOpening,
+  deckEnter: spring(0.32, 0.88),
   expand: cardMove,
   release: settleSpring,
   settle: settleSpring,

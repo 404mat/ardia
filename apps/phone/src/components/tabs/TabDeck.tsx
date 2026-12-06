@@ -130,6 +130,9 @@ type DeckPrivateBackdrop = "instant" | "fade" | null;
 
 export const deckGlassPrivately = (incognito: boolean, side: boolean, privateBackdrop: DeckPrivateBackdrop) => incognito || side || privateBackdrop !== null;
 
+const DECK_ENTER_SCALE = 0.92;
+const DECK_ENTER_SHIFT = 28;
+
 const SETTLED: Phase = { kind: "settled", id: null };
 
 type LeavingCard = { id: string; tab: BrowserTab; at: number };
@@ -333,6 +336,7 @@ export const TabDeck = memo(function TabDeck() {
   const waking = pulled.waking;
   const pulledSlide = pulled.revealProgress;
   const cardsOpacity = useSharedValue(first.cardsOpacity);
+  const deckReveal = useSharedValue(shown && !first.phase.id ? 0 : 1);
   const backdropStyle = useAnimatedStyle(
     () => ({ opacity: pulls || deckPhase.value === DECK_PHASE.closing ? 1 : material ? cardsOpacity.value : Math.min(1, positionProgress.value * BACKDROP_LEAD) }),
     [pulls, material],
@@ -346,8 +350,10 @@ export const TabDeck = memo(function TabDeck() {
     if (!shown) handedOverAway.value = 0;
   }, [shown]);
   const cardsStyle = useAnimatedStyle(() => {
-    if (!redesigned) return { opacity: cardsOpacity.value };
-    return { opacity: waking.value ? 1 : cardsOpacity.value * sideFade.value };
+    const reveal = waking.value ? 1 : deckReveal.value;
+    const transform = reveal < 1 ? [{ translateY: (1 - reveal) * DECK_ENTER_SHIFT }, { scale: DECK_ENTER_SCALE + (1 - DECK_ENTER_SCALE) * reveal }] : [];
+    if (!redesigned) return { opacity: cardsOpacity.value, transform };
+    return { opacity: waking.value ? 1 : cardsOpacity.value * sideFade.value, transform };
   }, [redesigned]);
   const chromeProgress = pulled.revealProgress;
   const chromeOpacity = useDerivedValue(() => deckChromeOpacity(chromeProgress.value));
@@ -460,6 +466,7 @@ export const TabDeck = memo(function TabDeck() {
     scaleProgress.value = restsPosed ? 1 : 0;
     positionProgress.value = restsPosed ? 1 : 0;
     cardsOpacity.value = 0;
+    deckReveal.value = 1;
     touching.value = false;
     runOnUI(releaseDeckOnHideOnUI)();
     dropDeckHits();
@@ -518,6 +525,7 @@ export const TabDeck = memo(function TabDeck() {
         positionProgress.value = 1;
       }
       cardsOpacity.value = 1;
+      deckReveal.value = 1;
       const queued = deckPull.openAfter.value;
       endDeckPull();
       if (ANDROID) markDeckEntranceCommitted(pulledEntrance.turn, true);
@@ -531,6 +539,12 @@ export const TabDeck = memo(function TabDeck() {
       expandedIndex.value = -1;
       scaleProgress.value = 1;
       positionProgress.value = 1;
+      if (!cuts && !reduceMotion) {
+        deckReveal.value = 0;
+        deckReveal.value = withSpring(1, tabsMotion.deckEnter);
+      } else {
+        deckReveal.value = 1;
+      }
       cardsOpacity.value = cuts ? 1 : withTiming(1, { duration: tabsMotion.fade });
       if (entrance && (grid || cuts)) deckMotionDone(entrance);
       markTiming("deck motion");
@@ -545,6 +559,7 @@ export const TabDeck = memo(function TabDeck() {
     markTiming("deck motion");
     if (pulls) deckEntered(entrance);
     cardsOpacity.value = 1;
+    deckReveal.value = 1;
     scaleProgress.value = moveTo(1, tabsMotion.openScale);
     positionProgress.value = moveTo(1, tabsMotion.openPosition, (finished) => {
       "worklet";
