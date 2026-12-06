@@ -1076,7 +1076,7 @@ function StagedTray() {
   const listNative = useMemo(() => Gesture.Native(), []);
   const dismissActive = useSharedValue(false);
   const listActive = useSharedValue(false);
-  const trayDrag = (testId: string, list: boolean, active: { value: boolean }) =>
+  const trayDrag = (testId: string, list: boolean, active: SharedValue<boolean>) =>
     Gesture.Pan()
       .withTestId(testId)
       .enabled(!closing)
