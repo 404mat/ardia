@@ -12,13 +12,14 @@ const ALREADY_CLAIMED = "already-claimed";
 const NEEDS_REBASE = "needs-rebase";
 const READY = "ready";
 const INCOMPLETE = "incomplete";
-const RULE_LABELS = [NOT_A_BUG_FIX, OVER_LIMIT, ALREADY_CLAIMED, NEEDS_REBASE, READY, INCOMPLETE];
+const RULE_LABELS = [OVER_LIMIT, ALREADY_CLAIMED, NEEDS_REBASE, READY, INCOMPLETE];
+const RETIRED_RULE_LABELS = [NOT_A_BUG_FIX];
+const MANAGED_RULE_LABELS = [...RETIRED_RULE_LABELS, ...RULE_LABELS];
 const LABEL_SPECS = [
   { name: TRUSTED, color: "1f883d", description: "The author is a collaborator, a bot or vouched for" },
   { name: UNVOUCHED, color: "fbca04", description: "The author is not vouched for yet" },
   { name: DENOUNCED, color: "d1242f", description: "The author is denounced" },
   { name: RUN_CI, color: "0969da", description: "A maintainer started CI for this pull request" },
-  { name: NOT_A_BUG_FIX, color: "e99695", description: "From outside the team we take bug fixes only, and no linked issue is labelled bug" },
   { name: OVER_LIMIT, color: "c5def5", description: "The author has more pull requests open than the limit, so this one waits" },
   { name: ALREADY_CLAIMED, color: "d4c5f9", description: "Someone else holds an issue this pull request closes, so it waits" },
   { name: NEEDS_REBASE, color: "b60205", description: "This pull request conflicts with its base branch" },
@@ -36,11 +37,7 @@ const OPEN_PR_LIMIT = 3;
 const RULED_TIERS = ["outsider", "trusted"];
 const BUG_LABEL = "bug";
 const BUG_FIX_STATUS_CONTEXT = "bug-fix-only";
-const BUG_FIX_DESCRIPTIONS = {
-  failure: "From outside the team we take bug fixes only: no linked issue is labelled bug",
-  outsider: "A linked issue is labelled bug",
-  trusted: "Vouched contributors may send features as well as bug fixes",
-};
+const BUG_FIX_DESCRIPTION = "Bug fixes and features are both welcome from anyone";
 const FAILED_CHECK_CONCLUSIONS = ["failure", "timed_out", "cancelled", "action_required", "error", "startup_failure"];
 const KNOWN_MERGEABLE = ["MERGEABLE", "CONFLICTING"];
 const MERGEABLE_SETTLE_ATTEMPTS = 3;
@@ -83,7 +80,6 @@ function loadRepoFiles(root = REPO_ROOT) {
     overLimitNote: read(".github/vouch/pr-over-limit.md"),
     takenNote: read(".github/vouch/issue-taken.md"),
     takenPullNote: read(".github/vouch/issue-taken-pull.md"),
-    takeNotABugNote: read(".github/vouch/issue-take-not-a-bug.md"),
     takeOverLimitNote: read(".github/vouch/issue-take-over-limit.md"),
   };
 }
@@ -199,12 +195,6 @@ function hasFailedCheck(checks) {
   return (checks || []).some((check) => FAILED_CHECK_CONCLUSIONS.includes(String(check.conclusion || "").toLowerCase()));
 }
 
-function closesABug(linkedIssues) {
-  return (linkedIssues || []).some((issue) =>
-    (issue.labels || []).some((name) => String(name).toLowerCase() === BUG_LABEL),
-  );
-}
-
 function createdSinceClaims(createdAt) {
   const time = Date.parse(createdAt || "");
   return Number.isFinite(time) && time >= Date.parse(CLAIMS_START);
@@ -253,7 +243,6 @@ function takeDecision({ login, tier, issue, held = 0 }) {
   const holder = issueHolder(issue);
   if (holder && !holdsIssue(holder, login)) return { outcome: "taken", holder };
   if ((issue.assignees || []).some((assignee) => sameLogin(assignee, login))) return { outcome: "kept" };
-  if (tier === "outsider" && !closesABug([issue])) return { outcome: "not-a-bug" };
   if (tier === "outsider" && held >= OPEN_PR_LIMIT) return { outcome: "at-limit" };
   return { outcome: "assign" };
 }
@@ -297,7 +286,6 @@ function ruleLabels(pull) {
   if (String(pull.state || "").toLowerCase() !== "open" || !createdSinceRules(pull.createdAt)) return null;
   const outsider = pull.tier === "outsider";
   const wanted = new Set();
-  if (outsider && !closesABug(pull.linkedIssues)) wanted.add(NOT_A_BUG_FIX);
   if (outsider && (pull.position || 1) > OPEN_PR_LIMIT) wanted.add(OVER_LIMIT);
   if (createdSinceClaims(pull.createdAt) && claimedByOthers(pull.linkedIssues, pull.login)) wanted.add(ALREADY_CLAIMED);
   const conflicting = isConflicting(pull);
@@ -307,7 +295,6 @@ function ruleLabels(pull) {
     hasMedia(pull.body) &&
     !(pull.reviewThreads || []).some((thread) => !thread.resolved && thread.startedByBot) &&
     !conflicting &&
-    !wanted.has(NOT_A_BUG_FIX) &&
     !wanted.has(OVER_LIMIT) &&
     !wanted.has(ALREADY_CLAIMED) &&
     !hasFailedCheck(pull.checks);
@@ -317,12 +304,8 @@ function ruleLabels(pull) {
 
 function bugFixStatus(tier, rules) {
   if (!rules) return null;
-  if (tier === "outsider" && rules.includes(NOT_A_BUG_FIX)) {
-    return { state: "failure", description: BUG_FIX_DESCRIPTIONS.failure };
-  }
-  if (tier === "outsider") return { state: "success", description: BUG_FIX_DESCRIPTIONS.outsider };
-  if (tier === "trusted") return { state: "success", description: BUG_FIX_DESCRIPTIONS.trusted };
-  return null;
+  if (!RULED_TIERS.includes(tier)) return null;
+  return { state: "success", description: BUG_FIX_DESCRIPTION };
 }
 
 function labelNames(item) {
@@ -952,7 +935,7 @@ async function planRules(session, facts, around) {
   const position = tier === "outsider" ? await positionOf(session, facts, around) : 1;
   const linkedIssues = await linkedIssuesOf(session, facts);
   const wanted = ruleLabels({ ...facts, tier, position, linkedIssues });
-  const present = RULE_LABELS.filter((name) => facts.labels.includes(name));
+  const present = MANAGED_RULE_LABELS.filter((name) => facts.labels.includes(name));
   const add = wanted.filter((name) => !present.includes(name));
   const remove = present.filter((name) => !wanted.includes(name));
   const status = bugFixStatus(tier, wanted);
@@ -1106,7 +1089,6 @@ function refusalNote(session, decision, login) {
     const holder = { holder: decision.holder.logins[0], pull: decision.holder.pull };
     return fillTemplate(decision.holder.pull ? files.takenPullNote : files.takenNote, { ...values, ...holder });
   }
-  if (decision.outcome === "not-a-bug") return fillTemplate(files.takeNotABugNote, values);
   if (decision.outcome === "at-limit") return fillTemplate(files.takeOverLimitNote, values);
   return null;
 }
@@ -1450,6 +1432,7 @@ module.exports = {
   READY,
   INCOMPLETE,
   RULE_LABELS,
+  RETIRED_RULE_LABELS,
   RULES_START,
   CLAIMS_START,
   CLAIM_QUIET_DAYS,
