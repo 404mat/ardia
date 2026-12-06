@@ -435,7 +435,7 @@ pub fn menu_entries(c: &Chrome, target: &MenuTarget) -> Option<Vec<MenuEntry>> {
         }
         MenuTarget::Profile => menu_items::profile_menu(state, window),
         MenuTarget::LittleProfile => menu_items::profile_switch_items(state, window, false),
-        MenuTarget::App => crate::sidebar::app_menu::app_menu(state),
+        MenuTarget::App => crate::sidebar::app_menu::app_menu(state, window),
         MenuTarget::TileFolder(folder) => tile_folder_menu(c, folder),
         MenuTarget::StripFolder(group) => strip_folder_menu(state, window.id.as_str(), group),
         MenuTarget::TileFolderActions(folder) => tile_folder_actions(c, folder),
@@ -2771,7 +2771,7 @@ mod menu_window_tests {
     fn back_keeps_the_keyboard_on_the_parent_row_until_the_pointer_moves(cx: &mut TestAppContext) {
         let browser = Browser::open(cx);
         let visual = VisualTestContext::from_window(browser.handle.into(), cx);
-        visual.simulate_resize(gpui::size(gpui::px(300.0), gpui::px(480.0)));
+        visual.simulate_resize(gpui::size(gpui::px(300.0), gpui::px(536.0)));
         browser.redraw(cx);
 
         open_help_over_the_app_menu(&browser, cx);
