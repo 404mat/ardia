@@ -5,6 +5,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import com.ardia.browser.ReadableContent
 import com.ardia.research.PageSummaryDigest
+import com.ardia.research.ResearchAnswer
 import java.util.UUID
 import kotlin.coroutines.cancellation.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -73,12 +74,12 @@ internal class PageSummarySession(
         get() = isPrivate && cloudConnected && content != null && writer !is PageSummaryWriting.Writer.ChatGPT
 
     fun shareText(): String {
-        val cleaned = com.ardia.research.ResearchAnswer.blocks(text)
+        val cleaned = ResearchAnswer.blocks(text)
             .mapNotNull { block ->
                 val line = when (block) {
-                    is com.ardia.research.ResearchAnswer.Block.Heading -> com.ardia.research.ResearchAnswer.withoutCitations(block.text)
-                    is com.ardia.research.ResearchAnswer.Block.Bullet -> "• ${com.ardia.research.ResearchAnswer.withoutCitations(block.text)}"
-                    is com.ardia.research.ResearchAnswer.Block.Paragraph -> com.ardia.research.ResearchAnswer.withoutCitations(block.text)
+                    is ResearchAnswer.Block.Heading -> ResearchAnswer.withoutCitations(block.text)
+                    is ResearchAnswer.Block.Bullet -> "• ${ResearchAnswer.withoutCitations(block.text)}"
+                    is ResearchAnswer.Block.Paragraph -> ResearchAnswer.withoutCitations(block.text)
                 }.trim()
                 line.takeIf { it.isNotEmpty() }
             }

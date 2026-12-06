@@ -232,16 +232,16 @@ export async function sendTab(tab: BrowserTab, device: SyncedDevice) {
     const afterEnqueue = (await settled(() => sync.status(), null)) ?? syncData().status;
     if (sent) {
       if (!tab.isPrivate) countUsage("tabs_sent");
-      const toastKey = `send-tab:${device.id}:${tab.url}`;
+      const toastKey = `send-tab:${sendKey}`;
       const detail = sentDetail(webHost(tab.url), tab.isPrivate);
       const alreadyPublished = afterEnqueue.isDemo ? true : await settled(() => sync.isSendPublished(sendKey), null);
       const initial = sendDisposition(afterEnqueue.phase, afterEnqueue.isSyncing, alreadyPublished, afterEnqueue.isDemo);
       if (initial === "sent") {
-        showToast({ key: toastKey, title: sentToast(device.name), detail, icon: "sent" });
+        showToast({ key: toastKey, stage: "sent", title: sentToast(device.name), detail, icon: "sent" });
       } else if (afterEnqueue.phase === "offline" || afterEnqueue.phase === "stalled" || afterEnqueue.phase === "needsFolderAccess") {
-        showToast({ key: toastKey, title: queuedSendToast(device.name), detail: queuedSendDetail(afterEnqueue.phase), icon: "sent" });
+        showToast({ key: toastKey, stage: "queued", title: queuedSendToast(device.name), detail: queuedSendDetail(afterEnqueue.phase), icon: "sent" });
       } else {
-        const toastId = showToast({ key: toastKey, title: sendingToast(device.name), detail, icon: "sent" });
+        const toastId = showToast({ key: toastKey, stage: "sending", title: sendingToast(device.name), detail, icon: "sent" });
         void settled(() => sync.syncNow(), undefined).then(async () => {
           const [published, confirmed] = await Promise.all([
             settled(() => sync.isSendPublished(sendKey), null),
@@ -250,9 +250,9 @@ export async function sendTab(tab: BrowserTab, device: SyncedDevice) {
           const status = confirmed ?? syncData().status;
           const disposition = sendDisposition(status.phase, false, published, status.isDemo);
           if (disposition === "sent") {
-            updateToast(toastId, { key: toastKey, title: sentToast(device.name), detail, icon: "sent" });
+            updateToast(toastId, { key: toastKey, stage: "sent", title: sentToast(device.name), detail, icon: "sent" });
           } else {
-            updateToast(toastId, { key: toastKey, title: queuedSendToast(device.name), detail: queuedSendDetail(status.phase), icon: "sent" });
+            updateToast(toastId, { key: toastKey, stage: "queued", title: queuedSendToast(device.name), detail: queuedSendDetail(status.phase), icon: "sent" });
           }
         });
       }
