@@ -4359,7 +4359,10 @@ extern "C" ArdiaBridgeStatus ardia_bridge_workspace(const char *json, char **out
       if (Background()) {
         SetOut(out_json, @NO);
       } else {
-        [workspace activateFileViewerSelectingURLs:urls];
+        NSArray<NSURL *> *selected = [urls copy];
+        dispatch_async(dispatch_get_main_queue(), ^{
+          [NSWorkspace.sharedWorkspace activateFileViewerSelectingURLs:selected];
+        });
         SetOut(out_json, @YES);
       }
     } else {
