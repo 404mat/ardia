@@ -329,6 +329,10 @@ impl CalendarHub {
             let mut view = self.view.lock();
             change(Arc::make_mut(&mut view));
         }
+        self.announce();
+    }
+
+    fn announce(&self) {
         self.wake_loop();
         for listener in self.notify.lock().clone() {
             listener();
@@ -495,7 +499,7 @@ impl CalendarHub {
     }
 
     fn check_alerts_at(&self, now: i64) {
-        let (live, event) = {
+        let (live, event, published) = {
             let _delivery = self.alert_delivery.lock();
             let live = self.live.snapshot();
             let view = self.view();
@@ -520,11 +524,19 @@ impl CalendarHub {
                     .find(|e| !joined.contains(&e.occurrence))
                     .cloned()
             });
-            (live, event)
+            let published = {
+                let mut shown = self.view.lock();
+                let current = shown.alert.as_ref().map(|e| &e.occurrence);
+                let changed = event.as_ref().map(|e| &e.occurrence) != current;
+                if changed {
+                    Arc::make_mut(&mut shown).alert = event.clone();
+                }
+                changed
+            };
+            (live, event, published)
         };
-        let current = self.view().alert.as_ref().map(|e| e.occurrence.clone());
-        if event.as_ref().map(|e| &e.occurrence) != current.as_ref() {
-            self.set(|v| v.alert = event.clone());
+        if published {
+            self.announce();
         }
         let Some(event) = event else {
             return;
@@ -944,12 +956,9 @@ impl CalendarHub {
         }));
         if let Some(store) = &self.store {
             let wake = Arc::clone(&self.wake);
-            let watch = store.subscribe(
-                Interest::Topics(Topics::TABS | Topics::GROUPS | Topics::SETTINGS),
-                move |_| {
-                    wake.notify();
-                },
-            );
+            let watch = store.subscribe(Interest::Topics(watched_topics()), move |_| {
+                wake.notify();
+            });
             *self.store_watch.lock() = Some(watch);
         }
         let weak = Arc::downgrade(self);
@@ -992,6 +1001,10 @@ impl CalendarHub {
             self.refresh();
         }
     }
+}
+
+fn watched_topics() -> Topics {
+    Topics::TABS | Topics::GROUPS | Topics::SETTINGS
 }
 
 fn in_call(tab: &ardia_state::tabs::Tab) -> bool {
@@ -2057,6 +2070,74 @@ mod tests {
                 .dismissed_alerts
                 .contains(&design.occurrence)
         );
+        assert_eq!(
+            notifier.removed.lock().clone(),
+            vec![format!("meeting:{}", design.occurrence)]
+        );
+    }
+
+    #[test]
+    fn waking_a_sleeping_call_tab_at_its_url_reaches_the_watcher_and_dismisses_the_alert() {
+        let dir = tempfile::tempdir().expect("dir");
+        let notifier = Arc::new(crate::notifications::mock::MockNotifier::default());
+        let (hub, store, window) = setup_meeting_tabs_with(dir.path(), notifier.clone());
+        hub.live
+            .update(false, |s| s.calendar.alert_lead = "5".into());
+        let asleep = store
+            .dispatch(Action::NewTab {
+                window,
+                tab: NewTab {
+                    url: Some("https://meet.google.com/abc-defg-hij".into()),
+                    background: true,
+                    ..NewTab::default()
+                },
+            })
+            .expect("open tab")
+            .tab
+            .expect("tab id");
+        store
+            .dispatch(Action::SleepTabs {
+                tabs: vec![asleep.clone()],
+            })
+            .expect("sleep the call tab");
+        hub.note_app_active(false);
+        hub.refresh();
+        let design = design_review(&hub);
+        store
+            .dispatch(Action::ActivateTab {
+                tab: asleep.clone(),
+            })
+            .expect("switch to the sleeping call tab");
+        hub.check_alerts();
+        assert_eq!(
+            hub.view().alert.as_ref().map(|a| a.occurrence.clone()),
+            Some(design.occurrence.clone())
+        );
+        let url = store
+            .snapshot()
+            .tab(asleep.as_str())
+            .expect("the call tab")
+            .url
+            .clone();
+        let (seen, sightings) = std::sync::mpsc::channel();
+        let _watch = store.subscribe(Interest::Topics(watched_topics()), move |_| {
+            let _ = seen.send(());
+        });
+        store
+            .dispatch(Action::UpdatePage {
+                tab: asleep,
+                update: ardia_state::actions::PageUpdate {
+                    url: Some(url),
+                    ..Default::default()
+                },
+            })
+            .expect("the engine loads the call at its url");
+        assert!(
+            sightings.try_recv().is_ok(),
+            "the calendar watcher hears the call tab wake"
+        );
+        hub.check_alerts();
+        assert!(hub.view().alert.is_none());
         assert_eq!(
             notifier.removed.lock().clone(),
             vec![format!("meeting:{}", design.occurrence)]

@@ -286,11 +286,18 @@ pub fn meeting_of(url: &str) -> Option<(MeetingProvider, String)> {
     }
     if is_teams(&h) {
         let path = call_path(&percent_decoded(&p));
+        let v2 = path == "/v2" || path.starts_with("/v2/");
+        let decoded_url = percent_decoded(url).to_lowercase();
         let joins = path.starts_with("/l/meetup-join/")
             || path.starts_with("/meet/")
-            || (path.starts_with("/v2/") && url.to_ascii_lowercase().contains("meetup-join"));
+            || (v2 && decoded_url.contains("meetup-join"));
         if joins {
-            let key: String = path.chars().take(160).collect();
+            let key_path = if v2 {
+                teams_join_path(&decoded_url).unwrap_or(path)
+            } else {
+                path
+            };
+            let key: String = key_path.chars().take(160).collect();
             return Some((MeetingProvider::Teams, format!("teams:{key}")));
         }
         return None;
@@ -325,13 +332,29 @@ fn call_path(path: &str) -> String {
 fn query_value(url: &str, name: &str) -> Option<String> {
     let query = url.split('#').next()?.split_once('?')?.1;
     query.split('&').find_map(|pair| {
-        let (key, value) = pair.split_once('=')?;
-        if !key.eq_ignore_ascii_case(name) {
+        let (key, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if !form_decoded(key).eq_ignore_ascii_case(name) {
             return None;
         }
-        let value = percent_decoded(value).trim().to_lowercase();
+        let value = form_decoded(value).trim().to_lowercase();
         (!value.is_empty()).then_some(value)
     })
+}
+
+fn teams_join_path(decoded_url: &str) -> Option<String> {
+    let at = decoded_url.find("/l/meetup-join/")?;
+    let rest = &decoded_url[at..];
+    let end = rest.find(['?', '&']).unwrap_or(rest.len());
+    Some(call_path(&rest[..end]))
+}
+
+fn hex_value(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
 }
 
 fn percent_decoded(text: &str) -> String {
@@ -340,10 +363,12 @@ fn percent_decoded(text: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(byte) = u8::from_str_radix(&text[i + 1..i + 3], 16)
+            && let (Some(high), Some(low)) = (
+                bytes.get(i + 1).copied().and_then(hex_value),
+                bytes.get(i + 2).copied().and_then(hex_value),
+            )
         {
-            out.push(byte);
+            out.push(high * 16 + low);
             i += 3;
             continue;
         }
@@ -351,6 +376,10 @@ fn percent_decoded(text: &str) -> String {
         i += 1;
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+fn form_decoded(text: &str) -> String {
+    percent_decoded(&text.replace('+', " "))
 }
 
 fn links(text: &str) -> Vec<String> {
@@ -748,59 +777,40 @@ mod tests {
 
     #[test]
     fn one_call_has_one_key_whatever_its_link_carries() {
-        let key = |url: &str| meeting_of(url).map(|(_, key)| key);
-        for url in [
-            "https://meet.google.com/abc-defg-hij",
-            "https://meet.google.com/ABC-DEFG-HIJ/",
-            "https://meet.google.com/abc-defg-hij?authuser=1&hs=179&ijlm=1700000000",
-            "https://meet.google.com/abc-defg-hij/?pli=1#tab",
-        ] {
-            assert_eq!(key(url).as_deref(), Some("meet:abc-defg-hij"), "{url}");
+        #[derive(serde::Deserialize)]
+        struct Case {
+            url: String,
+            key: Option<String>,
         }
-        assert_ne!(
-            key("https://meet.google.com/abc-defg-hij"),
-            key("https://meet.google.com/abc-defg-hik")
-        );
-        for url in [
-            "https://us02web.zoom.us/j/8123",
-            "https://us02web.zoom.us/j/8123/?pwd=x",
-            "https://zoom.us/J/8123?uname=y",
-            "https://app.zoom.us/wc/8123/join?fromPWA=1",
-        ] {
-            assert_eq!(key(url).as_deref(), Some("zoom:8123"), "{url}");
+        let cases: Vec<Case> = serde_json::from_str(include_str!(
+            "../../../../apps/browser/src/state/live/fixtures/meeting-keys.json"
+        ))
+        .expect("the shared meeting key cases parse");
+        assert!(cases.len() > 20);
+        for case in &cases {
+            assert_eq!(
+                meeting_of(&case.url).map(|(_, key)| key),
+                case.key,
+                "{}",
+                case.url
+            );
         }
-        let teams = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_AbC%40thread.v2/0";
+    }
+
+    #[test]
+    fn malformed_escapes_beside_multibyte_text_decode_without_panicking() {
+        assert_eq!(percent_decoded("m1%é"), "m1%é");
+        assert_eq!(percent_decoded("%é%"), "%é%");
+        assert_eq!(percent_decoded("é%4"), "é%4");
+        assert_eq!(percent_decoded("%C3%A9%2"), "é%2");
         for url in [
-            teams.to_owned(),
-            format!("{teams}/"),
-            format!("{teams}?context=%7b%22Tid%22%7d&anon=true"),
-            teams.replace("meeting_AbC", "MEETING_abc"),
+            "https://acme.webex.com/acme/j.php?MTID=m1%é",
+            "https://acme.webex.com/acme/j.php?%é=1&MTID=%",
+            "https://teams.microsoft.com/l/meetup-join/19%é%3",
+            "https://teams.microsoft.com/v2/?x=%é#/l/meetup-join/%",
         ] {
-            assert_eq!(key(&url), key(teams), "{url}");
+            let _ = meeting_of(url);
         }
-        assert_ne!(
-            key(teams),
-            key(&teams.replace("meeting_AbC", "meeting_XyZ"))
-        );
-        assert_eq!(
-            key("https://teams.microsoft.com/meet/123456?p=abc"),
-            key("https://teams.microsoft.com/MEET/123456/?p=def")
-        );
-        let webex = |mtid: &str| format!("https://acme.webex.com/acme/j.php?MTID={mtid}");
-        assert_ne!(key(&webex("m1a2b3")), key(&webex("m9z8y7")));
-        assert_eq!(key(&webex("m1a2b3")), key(&webex("M1A2B3 ")));
-        assert_eq!(
-            key(&webex("m1a2b3")),
-            key("https://acme.webex.com/ACME/j.php/?from=mail&mtid=M1A2B3")
-        );
-        assert_ne!(
-            key("https://acme.webex.com/acme/j.php"),
-            key(&webex("m1a2b3"))
-        );
-        assert_eq!(
-            key("https://acme.webex.com/meet/Pat/"),
-            key("https://acme.webex.com/meet/pat")
-        );
     }
 
     #[test]

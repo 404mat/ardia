@@ -1,5 +1,5 @@
 import type { CalendarParticipant, SystemCalendarEvent } from "../../platform/calendar";
-import { UI_LOCALE } from "../../lib/uiLocale";
+import { UI_LOCALE } from "../../lib/uiLocale.ts";
 
 export type CalendarEvent = SystemCalendarEvent;
 type MeetingProvider = "meet" | "zoom" | "teams" | "webex" | "other";
@@ -42,8 +42,11 @@ export function meetingOf(url: string): { provider: MeetingProvider; key: string
   }
   if (h === "teams.microsoft.com" || h === "teams.cloud.microsoft" || h === "teams.live.com") {
     const teamsPath = callPath(safeDecode(p));
-    if (teamsPath.startsWith("/l/meetup-join/") || teamsPath.startsWith("/meet/") || (teamsPath.startsWith("/v2/") && url.toLowerCase().includes("meetup-join"))) {
-      return { provider: "teams", key: `teams:${teamsPath.slice(0, 160)}` };
+    const v2 = teamsPath === "/v2" || teamsPath.startsWith("/v2/");
+    const decodedUrl = safeDecode(url).toLowerCase();
+    if (teamsPath.startsWith("/l/meetup-join/") || teamsPath.startsWith("/meet/") || (v2 && decodedUrl.includes("meetup-join"))) {
+      const keyPath = (v2 && teamsJoinPath(decodedUrl)) || teamsPath;
+      return { provider: "teams", key: `teams:${keyPath.slice(0, 160)}` };
     }
     return null;
   }
@@ -58,6 +61,11 @@ export function meetingOf(url: string): { provider: MeetingProvider; key: string
 function callPath(p: string): string {
   const trimmed = p.replace(/\/+$/, "");
   return trimmed ? trimmed.toLowerCase() : "/";
+}
+
+function teamsJoinPath(decodedUrl: string): string | null {
+  const at = decodedUrl.indexOf("/l/meetup-join/");
+  return at < 0 ? null : callPath(decodedUrl.slice(at).split(/[?&]/)[0]!);
 }
 
 function safeDecode(text: string): string {
