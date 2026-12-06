@@ -16,8 +16,8 @@ use gpui::{
 
 use super::history_model::{
     DAY_HEADER, HistoryIndex, HistoryItem, HistoryLayout, ROW_HEIGHT, RowMenuItem, RowSelection,
-    all_rows, history_row_menu, host_label, moved_cursor, shown_rows, time_label, toggled_cursor,
-    toggled_row, without_rows,
+    all_rows, cleared, history_row_menu, host_label, moved_cursor, searched_rows, shown_rows,
+    time_label, toggled_cursor, toggled_row, without_rows,
 };
 use super::links::{OpenAllMode, OpenMode, open_links, open_mode_for, open_url};
 use super::shell::{PAGE_WIDTH, empty_state, page_frame_with, page_header};
@@ -96,6 +96,16 @@ pub(crate) fn kept_for(window: &WindowId) -> Vec<(&'static str, usize)> {
         "pages::history::CLEAR_REQUESTS",
         CLEAR_REQUESTS.with(|requests| requests.borrow().iter().filter(|w| *w == window).count()),
     )]
+}
+
+#[cfg(test)]
+thread_local! {
+    static LIST_FOCUS: RefCell<Option<FocusHandle>> = const { RefCell::new(None) };
+}
+
+#[cfg(test)]
+pub(crate) fn last_list_focus() -> Option<FocusHandle> {
+    LIST_FOCUS.with(|focus| focus.borrow().clone())
 }
 
 fn take_clear_request(window: &WindowId) -> bool {
@@ -231,18 +241,25 @@ impl HistoryUi {
             input.set_style(style, cx);
             input
         });
-        cx.subscribe(&search, |_, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Changed { .. }) {
+        cx.subscribe(&search, |ui, _, event: &InputEvent, cx| match event {
+            InputEvent::Changed { .. } => cx.notify(),
+            InputEvent::Cancel if !ui.selection.selected.is_empty() => {
+                let next = cleared(&ui.selection);
+                ui.set_selection(next);
                 cx.notify();
             }
+            _ => {}
         })
         .detach();
         let list_key = SharedString::from(format!("history-page:{tab}"));
         virtual_list::forget(&list_key);
         let scroll = virtual_list::owned_scroll_handle(list_key.clone(), window.as_str());
+        let list_focus = cx.focus_handle();
+        #[cfg(test)]
+        LIST_FOCUS.with(|focus| *focus.borrow_mut() = Some(list_focus.clone()));
         HistoryUi {
             search,
-            list_focus: cx.focus_handle(),
+            list_focus,
             dialog_focus: cx.focus_handle(),
             list_key,
             scroll,
@@ -418,7 +435,8 @@ impl Ctx {
                         urls: selected,
                     });
                     me.ui.update(cx, |ui, cx| {
-                        Rc::make_mut(&mut ui.selection).selected.clear();
+                        let next = cleared(&ui.selection);
+                        ui.set_selection(next);
                         cx.notify();
                     });
                 });
@@ -427,12 +445,18 @@ impl Ctx {
         .detach();
     }
 
-    fn toggle(&self, url: &str, shift: bool, cx: &mut App) {
-        self.ui.update(cx, |ui, cx| {
+    fn toggle(&self, url: &str, shift: bool, window: &mut Window, cx: &mut App) {
+        let focus = self.ui.read(cx).list_focus.clone();
+        let emptied = self.ui.update(cx, |ui, cx| {
             let next = toggled_row(&ui.layout.rows, &ui.selection, url, shift);
+            let emptied = next.selected.is_empty();
             ui.set_selection(next);
             cx.notify();
+            emptied
         });
+        if emptied || !focus.contains_focused(window, cx) {
+            window.focus(&focus, cx);
+        }
     }
 
     fn open(&self, url: &str, mode: OpenMode) {
@@ -513,7 +537,11 @@ impl RenderOnce for HistoryPage {
                 if requeried {
                     ui.scroll.set_offset(gpui::point(px(0.), px(0.)));
                 }
-                let next_selection = shown_rows(&layout.rows, &ui.selection);
+                let next_selection = if requeried {
+                    searched_rows(&layout.rows, &ui.selection)
+                } else {
+                    shown_rows(&layout.rows, &ui.selection)
+                };
                 ui.layout = layout;
                 ui.set_selection(next_selection);
                 ui.items_revision = ui.items_revision.wrapping_add(1);
@@ -569,14 +597,19 @@ impl RenderOnce for HistoryPage {
                         .child(format!("{selected} selected")),
                 )
                 .child(
-                    PushButton::new("history-cancel-selection", "Cancel", &p).on_click(
-                        move |_, _, cx| {
-                            clear.ui.update(cx, |ui, cx| {
-                                Rc::make_mut(&mut ui.selection).selected.clear();
-                                cx.notify();
-                            })
-                        },
-                    ),
+                    div()
+                        .debug_selector(|| "history-cancel-selection".into())
+                        .child(
+                            PushButton::new("history-cancel-selection", "Cancel", &p).on_click(
+                                move |_, _, cx| {
+                                    clear.ui.update(cx, |ui, cx| {
+                                        let next = cleared(&ui.selection);
+                                        ui.set_selection(next);
+                                        cx.notify();
+                                    })
+                                },
+                            ),
+                        ),
                 )
                 .child(
                     div()
@@ -699,6 +732,7 @@ fn history_list(ctx: &Ctx, state: &HistoryUi) -> AnyElement {
         resting: state.resting.clone(),
     };
     let keys = ctx.clone();
+    let dismiss = ctx.clone();
     let scrolled = ctx.ui.clone();
     let rows = virtual_list(state.list_key.clone(), &state.scroll)
         .items_with(state.items_revision, layout.items.len(), move |index| {
@@ -723,6 +757,7 @@ fn history_list(ctx: &Ctx, state: &HistoryUi) -> AnyElement {
             scrolled.update(cx, |ui, _| ui.last_scroll = Some(Instant::now()));
         })
         .on_key_down(move |event: &KeyDownEvent, window, cx| list_key(&keys, event, window, cx))
+        .on_action(move |_: &Dismiss, _, cx| dismiss_selection(&dismiss, cx))
         .child(div().w_full().pb(px(LIST_END_PAD)).child(rows))
         .into_any_element()
 }
@@ -757,18 +792,21 @@ fn list_key(ctx: &Ctx, event: &KeyDownEvent, _: &mut Window, cx: &mut App) {
             })
         }
         "backspace" | "delete" => ctx.delete_selected(true, cx),
-        "escape" => {
-            if ctx.ui.read(cx).selection.selected.is_empty() {
-                return;
-            }
-            ctx.ui.update(cx, |ui, cx| {
-                Rc::make_mut(&mut ui.selection).selected.clear();
-                cx.notify();
-            });
-        }
         _ => return,
     }
     cx.stop_propagation();
+}
+
+fn dismiss_selection(ctx: &Ctx, cx: &mut App) {
+    if ctx.ui.read(cx).selection.selected.is_empty() {
+        cx.propagate();
+        return;
+    }
+    ctx.ui.update(cx, |ui, cx| {
+        let next = cleared(&ui.selection);
+        ui.set_selection(next);
+        cx.notify();
+    });
 }
 
 fn day_header(label: &str, p: &Palette) -> AnyElement {
@@ -907,7 +945,7 @@ fn history_row(ctx: &Ctx, layout: &HistoryLayout, at: usize, view: &RowView) -> 
                                         Checkbox::new(("history-check", at), selected, "", &p)
                                             .on_toggle(move |_, window, cx| {
                                                 let shift = window.modifiers().shift;
-                                                toggle.toggle(&toggle_url, shift, cx)
+                                                toggle.toggle(&toggle_url, shift, window, cx)
                                             }),
                                     )
                                 }),
@@ -930,10 +968,10 @@ fn history_row(ctx: &Ctx, layout: &HistoryLayout, at: usize, view: &RowView) -> 
                                 .items_center()
                                 .gap(px(10.))
                                 .cursor_pointer()
-                                .on_click(move |event: &ClickEvent, _, cx| {
+                                .on_click(move |event: &ClickEvent, window, cx| {
                                     let modifiers = event.modifiers();
                                     if !open.ui.read(cx).selection.selected.is_empty() {
-                                        open.toggle(&open_url_of, modifiers.shift, cx);
+                                        open.toggle(&open_url_of, modifiers.shift, window, cx);
                                         return;
                                     }
                                     let mode = open_mode_for(
