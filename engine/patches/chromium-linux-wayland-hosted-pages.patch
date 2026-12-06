@@ -267,12 +267,12 @@ g_ardia_wayland_hosted_page_focused and g_ardia_wayland_hosted_page_gone.
 +  return static_cast<WaylandEventWatcherThread*>(thread)->ui_thread_stopping();
 +}
 +
-+}  // namespace
++}
 +
  WaylandEventWatcher::WaylandEventWatcher(wl_display* display,
                                           wl_event_queue* event_queue,
                                           bool use_threaded_polling)
-@@ -197,6 +224,11 @@
+@@ -197,21 +224,54 @@
      WlDisplayCancelRead();
    }
    wl_display_roundtrip_queue(display_, event_queue_);
@@ -284,7 +284,11 @@ g_ardia_wayland_hosted_page_focused and g_ardia_wayland_hosted_page_gone.
  }
  
  void WaylandEventWatcher::StopProcessingEvents() {
-@@ -204,14 +236,25 @@
+-  if (!watching_) {
++  if (!use_threaded_polling_) {
++    if (watching_) {
++      StopProcessingEventsInternal();
++    }
      return;
    }
  
@@ -294,20 +298,35 @@ g_ardia_wayland_hosted_page_focused and g_ardia_wayland_hosted_page_gone.
 -        base::BindOnce(&WaylandEventWatcher::StopProcessingEventsInternal,
 -                       base::Unretained(this)));
 -  } else {
-+  if (!use_threaded_polling_ ||
-+      watching_thread_task_runner_->BelongsToCurrentThread()) {
-     StopProcessingEventsInternal();
+-    StopProcessingEventsInternal();
++  if (!thread_) {
 +    return;
    }
++  scoped_refptr<base::SingleThreadTaskRunner> polling_task_runner =
++      thread_->task_runner();
++  if (!polling_task_runner) {
++    return;
++  }
++  if (polling_task_runner->BelongsToCurrentThread()) {
++    if (watching_) {
++      StopProcessingEventsInternal();
++    }
++    return;
++  }
++  if (!thread_->IsRunning()) {
++    return;
++  }
 +
 +  base::WaitableEvent& ui_thread_stopping = UiThreadStopping(thread_.get());
 +  ui_thread_stopping.Signal();
 +  base::WaitableEvent stopped;
-+  watching_thread_task_runner_->PostTask(
++  polling_task_runner->PostTask(
 +      FROM_HERE, base::BindOnce(
 +                     [](WaylandEventWatcher* watcher,
 +                        base::WaitableEvent* stopped) {
-+                       watcher->StopProcessingEventsInternal();
++                       if (watcher->watching_) {
++                         watcher->StopProcessingEventsInternal();
++                       }
 +                       stopped->Signal();
 +                     },
 +                     base::Unretained(this), base::Unretained(&stopped)));
@@ -316,7 +335,7 @@ g_ardia_wayland_hosted_page_focused and g_ardia_wayland_hosted_page_gone.
  }
  
  void WaylandEventWatcher::StopProcessingEventsInternal() {
-@@ -276,12 +319,23 @@
+@@ -276,12 +336,23 @@
  void WaylandEventWatcher::WlDisplayDispatchPendingQueue() {
    if (use_threaded_polling_ &&
        watching_thread_task_runner_->BelongsToCurrentThread()) {
@@ -346,7 +365,7 @@ g_ardia_wayland_hosted_page_focused and g_ardia_wayland_hosted_page_gone.
    } else {
      WlDisplayDispatchPendingQueueInternal(nullptr);
    }
-@@ -299,7 +353,9 @@
+@@ -299,7 +370,9 @@
    // browser as this is an unrecoverable error.
    if (wl_display_dispatch_queue_pending(display_, event_queue_) < 0) {
      WlDisplayCheckForErrors();
