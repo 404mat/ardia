@@ -83,6 +83,7 @@ class InstallTestScriptTests(unittest.TestCase):
             with self.subTest(name), tempfile.TemporaryDirectory() as scratch:
                 root = pathlib.Path(scratch)
                 broken = root / name
+                shutil.copy2(HERE / 'widevine-check.html', root / 'widevine-check.html')
                 text = (HERE / name).read_text()
                 self.assertIn("\ncheck='\n", text)
                 broken.write_text(text.replace("\ncheck='\n", "\ncheck='\n}\n", 1))
