@@ -1902,6 +1902,8 @@ pub const PHRASES: &[(&str, &[&str])] = &[
             "osn+",
             "osnplus",
             "anghami",
+            "u-next",
+            "unext",
             "open streaming sites in webkit",
         ],
     ),

@@ -24,6 +24,8 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   let userActive = true;
   const openCalls = [];
   let drmReject = null;
+  let keysReject = null;
+  let pageMedia = [];
 
   const targetOf = (receiver) => (receiver && typeof receiver === "object" ? receiver : sandbox);
   const bucketFor = (receiver) => {
@@ -316,8 +318,8 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     querySelector() {
       return null;
     }
-    querySelectorAll() {
-      return [];
+    querySelectorAll(selector) {
+      return selector === "video, audio" ? pageMedia : [];
     }
     getSelection() {
       return new Selection();
@@ -367,6 +369,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       return this._keySystem;
     }
     createMediaKeys() {
+      if (keysReject) return Promise.reject(keysReject);
       return Promise.resolve(new MediaKeys());
     }
   }
@@ -542,6 +545,12 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     },
     setDrmReject: (error) => {
       drmReject = error;
+    },
+    setKeysReject: (error) => {
+      keysReject = error;
+    },
+    setPageMedia: (media) => {
+      pageMedia = media;
     },
     createSvgLink: ({ href, xlinkHref, baseURI = "https://site.example/dir/page" } = {}) => {
       const attrs = href !== undefined ? { href } : {};
@@ -741,6 +750,44 @@ test("DRM key system check resists RegExp.prototype.exec overrides", async () =>
       [{ keySystem: "com.widevine.alpha", stage: "access" }],
     );
   }
+});
+
+const createWidevineKeysOnLoad = async (env) => {
+  env.setUserActive(false);
+  env.setKeysReject(new Error("CDM Factory creation failed."));
+  const access = await env.navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{}]);
+  await assert.rejects(() => access.createMediaKeys(), /CDM Factory creation failed/);
+  await Promise.resolve();
+};
+
+test("Widevine keys refused for a player set up without a click offer WebKit once nothing plays", async () => {
+  const env = loadPageScript();
+  await createWidevineKeysOnLoad(env);
+  assert.ok(env.pendingDelays().includes(5000));
+  assert.deepEqual(env.messages.filter((m) => m.kind === "drm"), []);
+  env.flushTimers();
+  assert.deepEqual(
+    env.messages.filter((m) => m.kind === "drm").map((m) => m.data),
+    [{ keySystem: "com.widevine.alpha", stage: "createMediaKeys" }],
+  );
+});
+
+test("Widevine keys refused without a click stay quiet when the page's video plays anyway", async () => {
+  const env = loadPageScript();
+  await createWidevineKeysOnLoad(env);
+  env.setPageMedia([{ readyState: 4, currentTime: 3 }]);
+  env.flushTimers();
+  assert.deepEqual(env.messages.filter((m) => m.kind === "drm"), []);
+});
+
+test("a Widevine probe refused without a click stays quiet", async () => {
+  const env = loadPageScript();
+  env.setUserActive(false);
+  env.setDrmReject(new Error("not supported"));
+  await assert.rejects(() => env.navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{}]), /not supported/);
+  await Promise.resolve();
+  env.flushTimers();
+  assert.deepEqual(env.messages.filter((m) => m.kind === "drm"), []);
 });
 
 const TOP_FRAME_ONLY_MESSAGES = ["theme", "scroll", "selection", "pinch"];

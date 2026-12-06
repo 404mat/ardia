@@ -1957,7 +1957,7 @@
           refusedStage = stage;
         }
         for (const m of attempted) if (stalled(m)) judgeAttempt(m);
-        if (activated)
+        if (activated || stage === "createMediaKeys")
           after(GRACE_MS, () => {
             if (!anyProgressed()) needsProtectedPlayback(refused || keySystem, refusedStage || stage);
           });
