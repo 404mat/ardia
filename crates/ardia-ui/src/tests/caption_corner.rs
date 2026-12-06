@@ -5,7 +5,7 @@ use ardia_state::shortcuts::Platform;
 use ardia_state::{Action, TabId, WindowId};
 use gpui::{TestAppContext, px};
 
-use super::support::Browser;
+use super::support::{Browser, chord};
 use crate::msg::Msg;
 use crate::plugins::model::{
     HostAction, PageBarButton, PageBarMatch, PluginHost, PluginNode, SurfaceMount,
@@ -142,5 +142,27 @@ fn the_corner_caption_buttons_stay_until_the_strip_peek_brings_its_own(cx: &mut 
     assert!(
         browser.bounds(cx, "caption-corner").is_none(),
         "the fully shown peek draws the only set"
+    );
+}
+
+#[gpui::test]
+fn the_address_panel_opened_from_the_toolbar_stops_short_of_the_corner_caption_buttons(
+    cx: &mut TestAppContext,
+) {
+    let _windows = DrawnAsWindows::on();
+    let browser = Browser::open(cx);
+    browser.new_tab(cx, "https://example.com/docs");
+    hide_tabs(&browser, cx);
+    let corner = browser
+        .bounds(cx, "caption-corner")
+        .expect("a hidden sidebar puts the caption buttons in the corner");
+    browser.keys(cx, &chord("cmd-l"));
+    browser.redraw(cx);
+    let panel = browser
+        .bounds(cx, "command-panel")
+        .expect("the address panel opens over the toolbar field");
+    assert!(
+        panel.right() <= corner.left(),
+        "the address panel {panel:?} ends left of the caption buttons {corner:?}"
     );
 }
