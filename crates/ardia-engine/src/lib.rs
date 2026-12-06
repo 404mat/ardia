@@ -103,7 +103,7 @@ pub trait BrowserEngine {
         &self,
         profile: EngineProfileId,
         path: &str,
-    ) -> EngineResult<Option<String>>;
+    ) -> Reply<Option<String>>;
     fn sleep_idle_profile(
         &self,
         profile: EngineProfileId,
