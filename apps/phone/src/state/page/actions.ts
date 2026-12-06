@@ -303,6 +303,7 @@ async function shareFrom(tab: BrowserTab) {
   }
   const activity = await sharePageWithPrint(tab.id, cleanUrl(tab.url), cleanLinkTitle(tab.title, tab.url));
   if (activity === PRINT_ACTIVITY && !tab.isPrivate) countUsage("pages_printed");
+  if (activity === HOME_SCREEN_ACTIVITY && !tab.isPrivate) countUsage("pages_added_to_home_screen");
 }
 
 export function canPrintPages(): boolean {
@@ -495,6 +496,7 @@ export function showTitleFeedback(text: string) {
 }
 
 const PRINT_ACTIVITY = "com.apple.UIKit.activity.Print";
+const HOME_SCREEN_ACTIVITY = "com.apple.UIKit.activity.AddToHomeScreen";
 
 export function shareOffersPrint(): boolean {
   try {
