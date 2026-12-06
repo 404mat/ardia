@@ -635,12 +635,40 @@ impl ScriptEngine for QuickJsEngine {
         })
     }
 
-    fn emit(&mut self, module: &str, event: &str, payload_json: &str) -> Result<(), ScriptError> {
+    fn emit(
+        &mut self,
+        module: &str,
+        event: &str,
+        payload_json: &str,
+    ) -> Result<Vec<(Option<ViewId>, ScriptError)>, ScriptError> {
+        #[derive(serde::Deserialize)]
+        struct EmitFailure {
+            view: Option<f64>,
+            message: String,
+            stack: Option<String>,
+        }
         let arguments = (module.to_owned(), event.to_owned(), payload_json.to_owned());
-        self.turn(move |ctx| {
+        let encoded = self.turn(move |ctx| {
             let emit: Function = host(ctx)?.get("emit")?;
-            emit.call::<_, ()>(arguments)
-        })
+            emit.call::<_, String>(arguments)
+        })?;
+        let raw: Vec<EmitFailure> = serde_json::from_str(&encoded)
+            .map_err(|error| ScriptError::internal(error.to_string()))?;
+        Ok(raw
+            .into_iter()
+            .map(|entry| {
+                let owner = entry
+                    .view
+                    .filter(|id| id.is_finite() && *id >= 0.0)
+                    .map(|id| id as ViewId);
+                let error = ScriptError {
+                    kind: ErrorKind::Exception,
+                    message: entry.message,
+                    stack: entry.stack,
+                };
+                (owner, error)
+            })
+            .collect())
     }
 
     fn take_dirty(&mut self) -> Result<Vec<ViewId>, ScriptError> {

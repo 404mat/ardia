@@ -116,7 +116,12 @@ pub trait ScriptEngine {
         payload_json: &str,
     ) -> Result<bool, ScriptError>;
     fn settle(&mut self, call: CallId, outcome: Result<String, String>) -> Result<(), ScriptError>;
-    fn emit(&mut self, module: &str, event: &str, payload_json: &str) -> Result<(), ScriptError>;
+    fn emit(
+        &mut self,
+        module: &str,
+        event: &str,
+        payload_json: &str,
+    ) -> Result<Vec<(Option<ViewId>, ScriptError)>, ScriptError>;
     fn take_dirty(&mut self) -> Result<Vec<ViewId>, ScriptError>;
     fn render_calls(&self) -> u64;
     fn is_poisoned(&self) -> bool;

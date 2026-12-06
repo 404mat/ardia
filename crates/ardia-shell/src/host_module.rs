@@ -158,22 +158,22 @@ impl HostModule {
 
     pub fn js_source(&self) -> String {
         let module = json_string(&self.name);
-        let mut source = String::from("const __host = globalThis.__ardiaHost;\n");
+        let mut source = String::new();
         for export in &self.exports {
             let name = &export.name;
             let call = json_string(name);
             let _ = match export.kind {
                 HostExportKind::Sync(_) => writeln!(
                     source,
-                    "export function {name}(...args) {{ return __host.callSync({module}, {call}, args); }}"
+                    "export function {name}(...args) {{ return globalThis.__ardiaHost.callSync({module}, {call}, args); }}"
                 ),
                 HostExportKind::Async(_) => writeln!(
                     source,
-                    "export function {name}(...args) {{ return __host.callAsync({module}, {call}, args); }}"
+                    "export function {name}(...args) {{ return globalThis.__ardiaHost.callAsync({module}, {call}, args); }}"
                 ),
                 HostExportKind::Event => writeln!(
                     source,
-                    "export const {name} = __host.event({module}, {call});"
+                    "export const {name} = globalThis.__ardiaHost.event({module}, {call});"
                 ),
             };
         }

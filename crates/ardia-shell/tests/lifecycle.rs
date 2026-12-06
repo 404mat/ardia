@@ -565,3 +565,76 @@ export default () => text(`version {version} ${{ballast.length}}`);
     ));
     wait_for_text(&other, &mut other_cx, "count 1");
 }
+
+#[gpui::test]
+fn throwing_host_event_subscriber_fails_only_its_own_view(app: &mut TestAppContext) {
+    let module = HostModule::new("ardia/bus").event("ping", "number");
+    let runtime = spawn(
+        config(&[
+            (
+                "bad.js",
+                r#"import { ping } from "ardia/bus";
+import { text } from "ardia/ui";
+export default function Bad(_props, cx) {
+  const [n, setN] = cx.useState(0);
+  const sub = cx.useRef(false);
+  if (!sub.current) {
+    sub.current = true;
+    ping.on((v) => {
+      if (v === 1) throw new Error("boom in bad");
+      setN(v);
+    });
+  }
+  return text(`bad ${n}`);
+}"#,
+            ),
+            (
+                "good.js",
+                r#"import { ping } from "ardia/bus";
+import { text } from "ardia/ui";
+export default function Good(_props, cx) {
+  const [n, setN] = cx.useState(0);
+  const sub = cx.useRef(false);
+  if (!sub.current) {
+    sub.current = true;
+    ping.on((v) => setN(v));
+  }
+  return text(`good ${n}`);
+}"#,
+            ),
+        ])
+        .host_module(module),
+    );
+    let emitter = runtime.emitter("ardia/bus", "ping").unwrap();
+    let (bad, mut bad_cx) = open(app, &runtime, MountSpec::new("bad.js"));
+    let (good, mut good_cx) = open(app, &runtime, MountSpec::new("good.js"));
+    wait_for_text(&bad, &mut bad_cx, "bad 0");
+    wait_for_text(&good, &mut good_cx, "good 0");
+    assert!(emitter.emit(&json!(1)));
+    settle(&bad, &mut bad_cx);
+    wait_for_text(&good, &mut good_cx, "good 1");
+    let (kind, message) = failure(&bad, &mut bad_cx).expect("bad view failed");
+    assert_eq!(kind, ErrorKind::Exception);
+    assert!(message.contains("boom in bad"), "{message}");
+    assert!(failure(&good, &mut good_cx).is_none());
+}
+
+#[gpui::test]
+fn host_module_export_named_dunder_host_imports_and_runs(app: &mut TestAppContext) {
+    let module = HostModule::new("ardia/reserved").sync_fn(
+        "__host",
+        Signature::new().returns("string"),
+        |_| Ok(json!("ok")),
+    );
+    let runtime = spawn(
+        config(&[(
+            "app.js",
+            r#"import { __host } from "ardia/reserved";
+import { text } from "ardia/ui";
+export default () => text(`got ${__host()}`);"#,
+        )])
+        .host_module(module),
+    );
+    let (view, mut cx) = open(app, &runtime, MountSpec::new("app.js"));
+    wait_for_text(&view, &mut cx, "got ok");
+}

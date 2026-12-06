@@ -731,10 +731,18 @@ impl Worker {
                 event,
                 payload,
             } => {
-                if let Some(engine) = self.engine.as_mut()
-                    && let Err(error) = engine.emit(&module, &event, &payload)
-                {
-                    self.fail_all(error);
+                if let Some(engine) = self.engine.as_mut() {
+                    match engine.emit(&module, &event, &payload) {
+                        Ok(failures) => {
+                            for (owner, error) in failures {
+                                match owner {
+                                    Some(view) => self.fail_view(view, error),
+                                    None => self.fail_all(error),
+                                }
+                            }
+                        }
+                        Err(error) => self.fail_all(error),
+                    }
                 }
             }
             WorkerMsg::SetPalette(palette) => {

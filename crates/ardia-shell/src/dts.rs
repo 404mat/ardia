@@ -191,13 +191,17 @@ pub fn generate_dts(
     out.push_str("  import type { Element, EventProps, Handler } from \"ardia/ui\";\n");
     for (name, widget) in widgets.iter() {
         doc(&mut out, "  ", widget.doc());
+        let mut omitted = vec![json_string("children")];
         let mut events = String::new();
         for (event, payload) in widget.events() {
-            let _ = write!(events, " on{}?: Handler<{payload}>;", capitalised(event));
+            let prop = format!("on{}", capitalised(event));
+            omitted.push(json_string(&prop));
+            let _ = write!(events, " {prop}?: Handler<{payload}>;");
         }
+        let omitted = omitted.join(" | ");
         let _ = writeln!(
             out,
-            "  export function {name}(props: Omit<EventProps, \"children\"> & ({}) & {{{events} }}): Element;",
+            "  export function {name}(props: Omit<EventProps, {omitted}> & ({}) & {{{events} }}): Element;",
             widget.props_type()
         );
     }
@@ -247,4 +251,44 @@ pub fn generate_dts(
         out.push_str("}\n");
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::widgets::{NativeWidget, WidgetContext};
+    use gpui::{AnyElement, IntoElement, div};
+
+    struct NumericClickWidget;
+
+    impl NativeWidget for NumericClickWidget {
+        fn events(&self) -> &'static [(&'static str, &'static str)] {
+            &[("click", "number"), ("change", "string")]
+        }
+
+        fn render(
+            &self,
+            _cx: WidgetContext<'_>,
+            _window: &mut gpui::Window,
+            _app: &mut gpui::App,
+        ) -> AnyElement {
+            div().into_any_element()
+        }
+    }
+
+    #[test]
+    fn widget_declared_events_omit_conflicting_builtin_event_props() {
+        let mut widgets = NativeWidgetRegistry::new();
+        widgets
+            .register("CounterWidget", Arc::new(NumericClickWidget))
+            .unwrap();
+        let dts = generate_dts(&[], &widgets, &ThemePalette::default());
+        assert!(
+            dts.contains(r#"Omit<EventProps, "children" | "onClick" | "onChange">"#),
+            "{dts}"
+        );
+        assert!(dts.contains("onClick?: Handler<number>;"), "{dts}");
+    }
 }

@@ -568,10 +568,11 @@ const host = Object.freeze({
   },
   emit(module, name, payload) {
     const byCallback = listeners.get(module + "\u0000" + name);
-    if (!byCallback) return;
+    if (!byCallback) return "[]";
     const records = [];
     for (const byOwner of byCallback.values()) for (const record of byOwner.values()) records.push(record);
     const value = jsonParse(payload);
+    const failures = [];
     for (const record of records) {
       if (!record.active) continue;
       const callback = record.callback;
@@ -579,10 +580,15 @@ const host = Object.freeze({
       current = record.owner;
       try {
         callback(value);
+      } catch (error) {
+        const message = error && typeof error.message === "string" ? error.message : String(error);
+        const stack = error && typeof error.stack === "string" ? error.stack : null;
+        failures.push({ view: record.owner ? record.owner.id : null, message, stack });
       } finally {
         current = previous;
       }
     }
+    return jsonStringify(failures);
   },
 });
 const show = (args) => args.map((value) => typeof value === "string" ? value : (() => { try { return jsonStringify(value); } catch { return String(value); } })()).join(" ");

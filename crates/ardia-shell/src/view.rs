@@ -4,8 +4,7 @@ use std::time::{Duration, Instant};
 use futures::StreamExt;
 use gpui::{
     AnyElement, Context, FocusHandle, Hsla, InteractiveElement, IntoElement, KeyDownEvent,
-    MouseButton, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task,
-    Window, div, px,
+    ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Task, Window, div, px,
 };
 use serde_json::json;
 
@@ -184,10 +183,6 @@ impl ShellView {
         div()
             .size_full()
             .track_focus(&self.focus)
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| this.focus.focus(window, cx)),
-            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, _| this.dispatch_key(event)))
             .child(element)
             .into_any_element()
