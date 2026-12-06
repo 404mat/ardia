@@ -9,9 +9,9 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetClassNameW, GetWindow, HC_ACTION, HHOOK,
-    IsWindow, MSG, PM_REMOVE, PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_GETMESSAGE,
-    WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_SYSCHAR, WM_SYSDEADCHAR, WM_SYSKEYDOWN,
-    WM_SYSKEYUP,
+    IsWindow, IsWindowVisible, MSG, PM_REMOVE, PostMessageW, SetWindowsHookExW,
+    UnhookWindowsHookEx, WH_GETMESSAGE, WM_CHAR, WM_DEADCHAR, WM_KEYDOWN, WM_KEYUP, WM_SYSCHAR,
+    WM_SYSDEADCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 const PAGE_CLASS: &str = "Chrome_RenderWidgetHostHWND";
@@ -136,14 +136,55 @@ thread_local! {
             hook: std::ptr::null_mut(),
         })
     };
-    static GIVE_KEYBOARD: Cell<fn(HWND) -> bool> = const { Cell::new(give_keyboard) };
+    static KEYBOARD: Cell<Keyboard> = const { Cell::new(Keyboard::SYSTEM) };
 }
 
-fn give_keyboard(owner: HWND) -> bool {
-    unsafe {
-        SetFocus(owner);
-        GetFocus() == owner
+#[derive(Clone, Copy)]
+struct Keyboard {
+    give: fn(HWND),
+    holder: fn() -> HWND,
+}
+
+impl Keyboard {
+    const SYSTEM: Self = Self {
+        give: |window| unsafe {
+            SetFocus(window);
+        },
+        holder: || unsafe { GetFocus() },
+    };
+
+    fn moves_to(self, window: HWND) -> bool {
+        (self.give)(window);
+        (self.holder)() == window
     }
+}
+
+struct Taken {
+    owner: isize,
+    window: AnyWindowHandle,
+    cx: AsyncApp,
+    focused: Option<gpui::FocusHandle>,
+}
+
+fn give_back_if_untouched(taken: Taken, page: isize) {
+    let Taken {
+        owner,
+        window,
+        cx,
+        focused,
+    } = taken;
+    cx.spawn(async move |cx| {
+        let keyboard = KEYBOARD.get();
+        let unchanged = cx
+            .update_window(window, |_, window, cx| window.focused(cx) == focused)
+            .unwrap_or(false);
+        let page_shown =
+            unsafe { IsWindow(page as HWND) != 0 && IsWindowVisible(page as HWND) != 0 };
+        if unchanged && page_shown && (keyboard.holder)() == owner as HWND {
+            (keyboard.give)(page as HWND);
+        }
+    })
+    .detach();
 }
 
 pub fn watch(owner: isize, window: AnyWindowHandle, cx: AsyncApp) {
@@ -228,7 +269,7 @@ fn alt_gr_types_text(wparam: WPARAM, lparam: LPARAM) -> bool {
     alt_gr_types_text_on(layout, &state, (wparam & 0xFFFF) as u32, scan)
 }
 
-pub fn taken_for(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
+fn taken_for(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Option<Taken> {
     if message != WM_KEYDOWN && message != WM_SYSKEYDOWN {
         return None;
     }
@@ -245,8 +286,14 @@ pub fn taken_for(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> 
     let keystroke = gpui_platform::windows_key_down_keystroke(message, wparam, lparam)?;
     match cx.update_window(window, |_, window, cx| {
         ardia_ui::keybindings::reserved_command_for(&keystroke, &window.context_stack(), cx)
+            .map(|_| window.focused(cx))
     }) {
-        Ok(command) => command.map(|_| owner),
+        Ok(focused) => focused.map(|focused| Taken {
+            owner,
+            window,
+            cx,
+            focused,
+        }),
         Err(_) => {
             if unsafe { IsWindow(owner as HWND) } == 0 {
                 forget(window);
@@ -259,12 +306,14 @@ pub fn taken_for(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> 
 fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
     match message {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
-            let Some(owner) = taken_for(message, target, wparam, lparam) else {
+            let Some(taken) = taken_for(message, target, wparam, lparam) else {
                 return Route::Leave;
             };
-            if !GIVE_KEYBOARD.get()(owner as HWND) {
+            let owner = taken.owner;
+            if !KEYBOARD.get().moves_to(owner as HWND) {
                 return Route::Leave;
             }
+            give_back_if_untouched(taken, target as isize);
             PAGE_KEYS.with_borrow_mut(|keys| {
                 keys.claim(owner, target as isize, wparam & 0xFFFF, |key| unsafe {
                     GetKeyState(i32::from(key)) < 0
@@ -312,7 +361,8 @@ mod tests {
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         CreateWindowExW, DefWindowProcW, DestroyWindow, GWLP_HWNDPARENT, PeekMessageW,
-        RegisterClassW, SetWindowLongPtrW, WNDCLASSW, WS_CHILD, WS_OVERLAPPEDWINDOW, WS_POPUP,
+        RegisterClassW, SW_HIDE, SW_SHOWNOACTIVATE, SetWindowLongPtrW, ShowWindow, WNDCLASSW,
+        WS_CHILD, WS_OVERLAPPEDWINDOW, WS_POPUP,
     };
 
     struct Browser {
@@ -350,8 +400,8 @@ mod tests {
                 class.as_ptr(),
                 class.as_ptr(),
                 style,
-                0,
-                0,
+                -32000,
+                -32000,
                 200,
                 200,
                 parent,
@@ -457,14 +507,21 @@ mod tests {
         handle
     }
 
+    thread_local! {
+        static FAKE_FOCUS: Cell<isize> = const { Cell::new(0) };
+        static FOCUS_STICKS: Cell<bool> = const { Cell::new(true) };
+    }
+
     fn keyboard_moves(moves: bool) {
-        fn moves_it(_: HWND) -> bool {
-            true
-        }
-        fn refuses(_: HWND) -> bool {
-            false
-        }
-        GIVE_KEYBOARD.set(if moves { moves_it } else { refuses });
+        FOCUS_STICKS.set(moves);
+        KEYBOARD.set(Keyboard {
+            give: |window| {
+                if FOCUS_STICKS.get() {
+                    FAKE_FOCUS.set(window as isize);
+                }
+            },
+            holder: || FAKE_FOCUS.get() as HWND,
+        });
     }
 
     const T: u16 = 0x54;
@@ -579,6 +636,50 @@ mod tests {
         );
         assert_eq!(copies_queued_for(ardia.owner, WM_KEYUP), 0);
         assert_eq!(sent(ardia.owner, WM_KEYUP, T, true), ardia.owner);
+        forget(handle);
+    }
+
+    #[gpui::test]
+    fn the_page_gets_the_keyboard_back_unless_the_command_took_it(cx: &mut gpui::TestAppContext) {
+        let handle = browser(cx);
+        let ardia = hosted();
+        unsafe { ShowWindow(ardia.page_window, SW_SHOWNOACTIVATE) };
+        unsafe { ShowWindow(ardia.page, SW_SHOWNOACTIVATE) };
+        watch(ardia.owner as isize, handle, cx.to_async());
+        keyboard_moves(true);
+
+        let held = Held::keys(&[VK_CONTROL, VK_LCONTROL]);
+        assert_eq!(sent(ardia.page, WM_KEYDOWN, T, true), ardia.owner);
+        assert_eq!(FAKE_FOCUS.get(), ardia.owner as isize);
+        cx.run_until_parked();
+        assert_eq!(
+            FAKE_FOCUS.get(),
+            ardia.page as isize,
+            "a command that took nothing for itself (Copy URL) leaves the page typing"
+        );
+
+        assert_eq!(sent(ardia.page, WM_KEYDOWN, T, true), ardia.owner);
+        cx.update_window(handle, |_, window, cx| {
+            let field = cx.focus_handle();
+            window.focus(&field, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            FAKE_FOCUS.get(),
+            ardia.owner as isize,
+            "a command that focused a field (the command bar) keeps the keyboard"
+        );
+
+        unsafe { ShowWindow(ardia.page_window, SW_HIDE) };
+        assert_eq!(sent(ardia.page, WM_KEYDOWN, T, true), ardia.owner);
+        cx.run_until_parked();
+        assert_eq!(
+            FAKE_FOCUS.get(),
+            ardia.owner as isize,
+            "a page hidden meanwhile (Close Tab) doesn't take the keyboard back"
+        );
+        drop(held);
         forget(handle);
     }
 
