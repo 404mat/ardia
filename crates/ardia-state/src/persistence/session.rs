@@ -629,6 +629,8 @@ pub fn load<T>(
             }
         }
         if let Some((value, source, lost, realigned)) = partial {
+            files.keep_recovery_aside = lost > 0
+                && matches!(&source, SessionSource::Backup { name, .. } if name == RECOVERY_SESSION);
             report.source = source;
             report.from_version = Some(SESSION_VERSION);
             report.dropped_rows = lost;
@@ -657,6 +659,7 @@ pub struct SessionFiles {
     keep_aside: bool,
     target_unusable: bool,
     recovery_present: bool,
+    keep_recovery_aside: bool,
     recovering: bool,
     premigration: Option<String>,
     next_daily_check: Millis,
@@ -671,6 +674,7 @@ impl SessionFiles {
             keep_aside: false,
             target_unusable: false,
             recovery_present: false,
+            keep_recovery_aside: false,
             recovering: false,
             premigration: None,
             next_daily_check: 0,
@@ -774,7 +778,7 @@ impl SessionFiles {
         write_primary: W,
     ) -> Result<(), PersistError>
     where
-        F: FnOnce(&DataDir, &str, Millis) -> Result<Option<String>, PersistError>,
+        F: Fn(&DataDir, &str, Millis) -> Result<Option<String>, PersistError>,
         W: FnOnce(&DataDir, &str, &[u8]) -> Result<(), PersistError>,
     {
         if self.keep_aside {
@@ -804,11 +808,13 @@ impl SessionFiles {
             self.prune(MIGRATION_BACKUP, MIGRATION_BACKUPS_KEPT, &name, now);
         }
         write_primary(&self.dir, &self.target, json.as_bytes())?;
-        if self.target == SESSION
-            && self.recovery_present
-            && self.dir.remove(RECOVERY_SESSION).is_ok()
-        {
-            self.recovery_present = false;
+        if self.target == SESSION && self.recovery_present {
+            if self.keep_recovery_aside && keep_aside(&self.dir, RECOVERY_SESSION, now).is_ok() {
+                self.keep_recovery_aside = false;
+            }
+            if !self.keep_recovery_aside && self.dir.remove(RECOVERY_SESSION).is_ok() {
+                self.recovery_present = false;
+            }
         }
         Ok(())
     }
@@ -1775,5 +1781,26 @@ mod tests {
             "older-build sidecar must not write into or prune newer build daily backups"
         );
         assert!(newer_data.list(DAILY_BACKUP).is_empty());
+
+        let partial_dir = tempfile::tempdir().unwrap();
+        let partial_data = DataDir::new(partial_dir.path());
+        let original_recovery = whole(&["https://partial-recovery.test"]).to_string();
+        partial_data
+            .write_atomic(RECOVERY_SESSION, original_recovery.as_bytes())
+            .unwrap();
+        let partial_loaded = load(&partial_data, LoadOptions::default(), NOW, |d| (d, 1));
+        assert!(partial_loaded.files.keep_recovery_aside);
+        let mut partial_files = partial_loaded.files;
+        partial_files.save(&third_update, NOW).unwrap();
+        assert!(!partial_data.exists(RECOVERY_SESSION));
+        let aside_recovery: Vec<String> = partial_data
+            .list("session-recovery-unreadable-")
+            .into_iter()
+            .collect();
+        assert_eq!(aside_recovery.len(), 1);
+        assert_eq!(
+            partial_data.read(&aside_recovery[0], 4096).unwrap(),
+            Some(original_recovery.into_bytes())
+        );
     }
 }

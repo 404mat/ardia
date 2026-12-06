@@ -1,6 +1,8 @@
+import type { BrowserTab } from "../tabs/tabModels";
+
 export const RESIGN_SAVE_DEADLINE_MS = 1500;
 
-export type ResignTab = { id: string };
+export type ResignTab = Pick<BrowserTab, "id">;
 
 export type ResignSaveDeps = {
   immediate: boolean;
