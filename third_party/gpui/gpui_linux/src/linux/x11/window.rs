@@ -897,7 +897,6 @@ pub(crate) struct X11Window(pub X11WindowStatePtr);
 
 impl Drop for X11Window {
     fn drop(&mut self) {
-        crate::fast::x11_window_move::ended(&self.0);
         self.0.native_views.detach_all();
         let mut state = self.0.state.borrow_mut();
 
@@ -2008,10 +2007,11 @@ impl PlatformWindow for X11Window {
     }
 
     fn start_window_move(&self) {
-        const MOVERESIZE_MOVE: u32 = 8;
-        if self.send_moveresize(MOVERESIZE_MOVE).log_err().is_some() {
-            crate::fast::x11_window_move::asked(&self.0);
+        if crate::fast::x11_window_move::started(&self.0) {
+            return;
         }
+        const MOVERESIZE_MOVE: u32 = 8;
+        self.send_moveresize(MOVERESIZE_MOVE).log_err();
     }
 
     fn start_window_resize(&self, edge: ResizeEdge) {

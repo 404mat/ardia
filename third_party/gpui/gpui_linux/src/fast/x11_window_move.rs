@@ -1,201 +1,247 @@
 use x11rb::{
     connection::Connection as _,
     protocol::{
-        xinput::{self, ConnectionExt as _},
+        xinput,
         xproto::{self, ConnectionExt as _},
     },
 };
 
 use crate::linux::X11WindowStatePtr;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(crate) enum WindowMove {
-    #[default]
-    Idle,
-    Asked(Anchor),
-    Following(Anchor, xinput::DeviceId),
+pub(crate) const HYPRLAND_XWM_NAME: &[u8] = b"Hyprland :D";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Press {
+    device: xinput::DeviceId,
+    button: u32,
+    pointer: (i32, i32),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Anchor {
-    pointer: (i32, i32),
+pub(crate) struct Follow {
+    press: Press,
     origin: (i32, i32),
+    placed: (i32, i32),
 }
 
-impl Anchor {
-    fn origin_for(self, pointer: (i32, i32)) -> (i32, i32) {
-        (
-            self.origin.0 + pointer.0 - self.pointer.0,
-            self.origin.1 + pointer.1 - self.pointer.1,
-        )
-    }
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WindowMove {
+    last_press: Option<Press>,
+    following: Option<Follow>,
 }
-
-const PRIMARY_BUTTON_MASK: u32 = 1 << 1;
 
 #[derive(Debug, PartialEq, Eq)]
 enum Step {
     Pass,
-    Probe(Anchor),
+    Hold,
     Place((i32, i32)),
+    End,
 }
 
-fn step(window_move: WindowMove, primary_held: bool, pointer: (i32, i32)) -> Step {
-    match window_move {
-        WindowMove::Idle => Step::Pass,
-        WindowMove::Asked(_) if !primary_held => Step::Pass,
-        WindowMove::Asked(anchor) => Step::Probe(anchor),
-        WindowMove::Following(anchor, _) => Step::Place(anchor.origin_for(pointer)),
+fn step(follow: Follow, device: xinput::DeviceId, button_mask: u32, pointer: (i32, i32)) -> Step {
+    if device != follow.press.device {
+        return Step::Pass;
+    }
+    if button_mask & (1 << follow.press.button) == 0 {
+        return Step::End;
+    }
+    let origin = (
+        follow.origin.0 + pointer.0 - follow.press.pointer.0,
+        follow.origin.1 + pointer.1 - follow.press.pointer.1,
+    );
+    if origin == follow.placed {
+        Step::Hold
+    } else {
+        Step::Place(origin)
     }
 }
 
-pub(crate) fn asked(window: &X11WindowStatePtr) {
-    let xcb = &window.xcb;
-    let pointer = xcb
-        .query_pointer(window.x_window)
-        .ok()
-        .and_then(|cookie| cookie.reply().ok());
-    let origin = pointer.as_ref().and_then(|pointer| {
-        xcb.translate_coordinates(window.x_window, pointer.root, 0, 0)
-            .ok()
-            .and_then(|cookie| cookie.reply().ok())
-    });
-    let window_move = match (pointer, origin) {
-        (Some(pointer), Some(origin)) if pointer.same_screen => WindowMove::Asked(Anchor {
-            pointer: (pointer.root_x.into(), pointer.root_y.into()),
-            origin: (origin.dst_x.into(), origin.dst_y.into()),
-        }),
-        _ => WindowMove::Idle,
-    };
-    window.state.borrow_mut().fast_window_move = window_move;
+fn root_point(x: xinput::Fp1616, y: xinput::Fp1616) -> (i32, i32) {
+    (x >> 16, y >> 16)
 }
 
-pub(crate) fn pressed(window: &X11WindowStatePtr) {
-    window.state.borrow_mut().fast_window_move = WindowMove::Idle;
+pub(crate) fn pressed(window: &X11WindowStatePtr, event: &xinput::ButtonPressEvent) {
+    let mut state = window.state.borrow_mut();
+    if state.fast_window_move.following.is_some() {
+        return;
+    }
+    state.fast_window_move.last_press = Some(Press {
+        device: event.deviceid,
+        button: event.detail,
+        pointer: root_point(event.root_x, event.root_y),
+    });
+}
+
+pub(crate) fn started(window: &X11WindowStatePtr) -> bool {
+    let window_move = window.state.borrow().fast_window_move;
+    if window_move.following.is_some() {
+        return true;
+    }
+    let Some(press) = window_move.last_press else {
+        return false;
+    };
+    if !window_manager_ignores_moves(window) {
+        return false;
+    }
+    let root = window.xcb.setup().roots.iter().find_map(|screen| {
+        let reply = window
+            .xcb
+            .translate_coordinates(window.x_window, screen.root, 0, 0)
+            .ok()?
+            .reply()
+            .ok()?;
+        reply.same_screen.then_some(reply)
+    });
+    let Some(origin) = root else {
+        return false;
+    };
+    let origin = (i32::from(origin.dst_x), i32::from(origin.dst_y));
+    window.state.borrow_mut().fast_window_move.following = Some(Follow {
+        press,
+        origin,
+        placed: origin,
+    });
+    true
 }
 
 pub(crate) fn moved(window: &X11WindowStatePtr, event: &xinput::MotionEvent) -> bool {
-    let window_move = window.state.borrow().fast_window_move;
-    let primary_held = event
-        .button_mask
-        .first()
-        .is_some_and(|mask| mask & PRIMARY_BUTTON_MASK != 0);
-    let pointer = (event.root_x >> 16, event.root_y >> 16);
-    match step(window_move, primary_held, pointer) {
-        Step::Pass => {
-            if window_move != WindowMove::Idle {
-                window.state.borrow_mut().fast_window_move = WindowMove::Idle;
-            }
+    let Some(follow) = window.state.borrow().fast_window_move.following else {
+        return false;
+    };
+    let mask = event.button_mask.first().copied().unwrap_or(0);
+    match step(
+        follow,
+        event.deviceid,
+        mask,
+        root_point(event.root_x, event.root_y),
+    ) {
+        Step::Pass => false,
+        Step::Hold => true,
+        Step::End => {
+            ended(window);
             false
         }
-        Step::Probe(anchor) => {
-            if take_pointer(window, event.deviceid) {
-                window.state.borrow_mut().fast_window_move =
-                    WindowMove::Following(anchor, event.deviceid);
-                place(window, anchor.origin_for(pointer));
-                true
-            } else {
-                window.state.borrow_mut().fast_window_move = WindowMove::Idle;
-                false
-            }
-        }
         Step::Place(origin) => {
-            place(window, origin);
+            if let Some(follow) = window
+                .state
+                .borrow_mut()
+                .fast_window_move
+                .following
+                .as_mut()
+            {
+                follow.placed = origin;
+            }
+            window
+                .xcb
+                .configure_window(
+                    window.x_window,
+                    &xproto::ConfigureWindowAux::new().x(origin.0).y(origin.1),
+                )
+                .ok();
+            window.xcb.flush().ok();
             true
         }
     }
 }
 
-pub(crate) fn ended(window: &X11WindowStatePtr) {
-    let window_move = std::mem::take(&mut window.state.borrow_mut().fast_window_move);
-    if let WindowMove::Following(_, device) = window_move {
-        release_pointer(window, device);
+pub(crate) fn released(window: &X11WindowStatePtr, event: &xinput::ButtonReleaseEvent) {
+    let window_move = window.state.borrow().fast_window_move;
+    let initiating = |press: Press| press.device == event.deviceid && press.button == event.detail;
+    match window_move.following {
+        Some(follow) if initiating(follow.press) => ended(window),
+        Some(_) => {}
+        None => {
+            if window_move.last_press.is_some_and(initiating) {
+                ended(window);
+            }
+        }
     }
 }
 
-pub(crate) fn cancelled(window: &X11WindowStatePtr) -> bool {
-    let window_move = std::mem::take(&mut window.state.borrow_mut().fast_window_move);
-    let WindowMove::Following(anchor, device) = window_move else {
+fn ended(window: &X11WindowStatePtr) {
+    window.state.borrow_mut().fast_window_move = WindowMove::default();
+}
+
+fn window_manager_ignores_moves(window: &X11WindowStatePtr) -> bool {
+    let xcb = &window.xcb;
+    let atom = |name: &[u8]| {
+        xcb.intern_atom(false, name)
+            .ok()?
+            .reply()
+            .ok()
+            .map(|reply| reply.atom)
+    };
+    let (Some(check), Some(name), Some(utf8)) = (
+        atom(b"_NET_SUPPORTING_WM_CHECK"),
+        atom(b"_NET_WM_NAME"),
+        atom(b"UTF8_STRING"),
+    ) else {
         return false;
     };
-    place(window, anchor.origin);
-    release_pointer(window, device);
-    true
-}
-
-fn release_pointer(window: &X11WindowStatePtr, device: xinput::DeviceId) {
-    window
-        .xcb
-        .xinput_xi_ungrab_device(x11rb::CURRENT_TIME, device)
-        .ok();
-    window.xcb.flush().ok();
-}
-
-fn take_pointer(window: &X11WindowStatePtr, device: xinput::DeviceId) -> bool {
-    let mask = u32::from(xinput::XIEventMask::MOTION | xinput::XIEventMask::BUTTON_RELEASE);
-    window
-        .xcb
-        .xinput_xi_grab_device(
-            window.x_window,
-            x11rb::CURRENT_TIME,
-            x11rb::NONE,
-            device,
-            xproto::GrabMode::ASYNC,
-            xproto::GrabMode::ASYNC,
-            xinput::GrabOwner::NO_OWNER,
-            &[mask],
-        )
+    let supporting = |of: xproto::Window| -> Option<xproto::Window> {
+        xcb.get_property(false, of, check, xproto::AtomEnum::WINDOW, 0, 1)
+            .ok()?
+            .reply()
+            .ok()?
+            .value32()?
+            .next()
+    };
+    let Some(root) = xcb.setup().roots.first().map(|screen| screen.root) else {
+        return false;
+    };
+    let manager = supporting(root).filter(|&manager| supporting(manager) == Some(manager));
+    let Some(manager) = manager else {
+        return true;
+    };
+    xcb.get_property(false, manager, name, utf8, 0, 64)
         .ok()
         .and_then(|cookie| cookie.reply().ok())
-        .is_some_and(|reply| reply.status == xproto::GrabStatus::SUCCESS)
-}
-
-fn place(window: &X11WindowStatePtr, (x, y): (i32, i32)) {
-    window
-        .xcb
-        .configure_window(
-            window.x_window,
-            &xproto::ConfigureWindowAux::new().x(x).y(y),
-        )
-        .ok();
-    window.xcb.flush().ok();
+        .is_some_and(|reply| reply.value == HYPRLAND_XWM_NAME)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    const ANCHOR: Anchor = Anchor {
+    const PRESS: Press = Press {
+        device: 2,
+        button: 1,
         pointer: (150, 120),
-        origin: (100, 100),
     };
+    const FOLLOW: Follow = Follow {
+        press: PRESS,
+        origin: (100, 100),
+        placed: (100, 100),
+    };
+    const HELD: u32 = 1 << 1;
 
     #[test]
-    fn nothing_moves_until_a_move_is_asked() {
-        assert_eq!(step(WindowMove::Idle, true, (400, 400)), Step::Pass);
+    fn the_grabbed_point_stays_under_the_pointer() {
+        assert_eq!(step(FOLLOW, 2, HELD, (250, 200)), Step::Place((200, 180)));
+        assert_eq!(step(FOLLOW, 2, HELD, (90, 20)), Step::Place((40, 0)));
     }
 
     #[test]
-    fn an_asked_move_probes_only_while_the_primary_button_is_held() {
-        assert_eq!(
-            step(WindowMove::Asked(ANCHOR), true, (151, 120)),
-            Step::Probe(ANCHOR)
-        );
-        assert_eq!(
-            step(WindowMove::Asked(ANCHOR), false, (151, 120)),
-            Step::Pass
-        );
+    fn a_motion_that_leaves_the_window_where_it_is_places_nothing() {
+        assert_eq!(step(FOLLOW, 2, HELD, (150, 120)), Step::Hold);
     }
 
     #[test]
-    fn a_followed_move_keeps_the_grab_point_under_the_pointer() {
+    fn another_pointer_never_moves_the_window() {
+        assert_eq!(step(FOLLOW, 9, HELD, (400, 400)), Step::Pass);
+    }
+
+    #[test]
+    fn the_move_ends_once_the_pressed_button_is_up() {
+        assert_eq!(step(FOLLOW, 2, 1 << 3, (400, 400)), Step::End);
+        assert_eq!(step(FOLLOW, 2, 0, (400, 400)), Step::End);
+    }
+
+    #[test]
+    fn another_button_held_with_it_keeps_the_move() {
         assert_eq!(
-            step(WindowMove::Following(ANCHOR, 2), true, (250, 200)),
+            step(FOLLOW, 2, HELD | 1 << 3, (250, 200)),
             Step::Place((200, 180))
-        );
-        assert_eq!(
-            step(WindowMove::Following(ANCHOR, 2), true, (90, 20)),
-            Step::Place((40, 0))
         );
     }
 }
