@@ -1116,6 +1116,7 @@ fn submenu_aim_holds(
 struct PendingHover {
     depth: usize,
     parents: Vec<usize>,
+    index: usize,
     row: Option<usize>,
     submenu_key: Option<SharedString>,
 }
@@ -1964,6 +1965,7 @@ fn schedule_pending_hover(
 fn hover_closes(
     ctx: &MenuCtx,
     depth: usize,
+    index: usize,
     row: Option<usize>,
 ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
     let open = ctx.open.clone();
@@ -1987,6 +1989,7 @@ fn hover_closes(
                     PendingHover {
                         depth,
                         parents: parents.clone(),
+                        index,
                         row,
                         submenu_key: None,
                     },
@@ -2000,11 +2003,9 @@ fn hover_closes(
             reopen_at(&open, &keys, depth, None, window, cx);
         } else {
             keys.update(cx, |keys, _| {
-                if keys
-                    .pending_hover
-                    .as_ref()
-                    .is_some_and(|p| p.depth == depth && p.row == row && p.submenu_key.is_none())
-                {
+                if keys.pending_hover.as_ref().is_some_and(|p| {
+                    p.depth == depth && p.index == index && p.submenu_key.is_none()
+                }) {
                     keys.pending_hover = None;
                     keys.aim_generation = keys.aim_generation.wrapping_add(1);
                 }
@@ -2061,7 +2062,7 @@ fn item_row(
             seeded,
         ),
         ctx.keys.clone(),
-        hover_closes(ctx, depth, pickable.then_some(index)),
+        hover_closes(ctx, depth, index, pickable.then_some(index)),
     )
     .child(row)
     .when_some(
@@ -2110,11 +2111,12 @@ fn submenu_row(
     let open_on_click = ctx.open.clone();
     let key_on_click = sub.key.clone();
     let keys_on_click = ctx.keys.clone();
-    let row = row.on_click(move |_, window, cx| {
+    let row = row.on_click(move |event, window, cx| {
         open_on_click.update(cx, |open, cx| {
             open.1 = None;
             cx.notify();
         });
+        let pos = event.position();
         reopen_at(
             &open_on_click,
             &keys_on_click,
@@ -2123,6 +2125,9 @@ fn submenu_row(
             window,
             cx,
         );
+        keys_on_click.update(cx, |keys, _| {
+            keys.submenu_pointer = Some((depth, key_on_click.clone(), pos));
+        });
     });
     let watched = keys.clone();
     let seeded = enabled.then(|| [ctx.parents_at(depth), vec![index]].concat());
@@ -2207,6 +2212,7 @@ fn submenu_row(
                         PendingHover {
                             depth,
                             parents: parents.clone(),
+                            index,
                             row: enabled.then_some(index),
                             submenu_key: Some(key.clone()),
                         },
@@ -2929,6 +2935,28 @@ mod menu_window_tests {
                 browser.bounds(cx, "context-submenu").is_none(),
                 "resting on the sibling row past the aim hold closes the submenu"
             );
+
+            let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+            visual.simulate_mouse_move(help.center(), None, gpui::Modifiers::none());
+            visual.simulate_mouse_down(
+                help.center(),
+                gpui::MouseButton::Left,
+                gpui::Modifiers::none(),
+            );
+            visual.simulate_mouse_up(
+                help.center(),
+                gpui::MouseButton::Left,
+                gpui::Modifiers::none(),
+            );
+            visual.run_until_parked();
+            browser.redraw(cx);
+            assert!(browser.bounds(cx, "context-submenu").is_some());
+            move_mouse(&browser, cx, crossing);
+            assert!(
+                browser.bounds(cx, "context-submenu").is_some(),
+                "clicking an open submenu row must preserve its diagonal corridor"
+            );
+
             send(&browser, cx, Msg::Menu(None));
             browser.redraw(cx);
         }

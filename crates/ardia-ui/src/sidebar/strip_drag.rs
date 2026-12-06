@@ -938,6 +938,11 @@ pub enum Release {
     Outside { tab: TabId, at: (f32, f32) },
 }
 
+#[cfg(test)]
+pub fn has_cross_for(window: &WindowId) -> bool {
+    with(|c| c.from.as_ref() == Some(window) && c.tab.is_some())
+}
+
 pub fn cancel_cross(window: &WindowId) -> bool {
     with(|c| {
         if c.from.as_ref() != Some(window) {

@@ -30,7 +30,9 @@ import {
   deckLeading,
   deckIsTap,
   deckDragKind,
+  DECK_LIFT_RESISTANCE,
   deckLift,
+  deckUnlift,
   deckScrollDuringDrag,
   deckScrollAfterChange,
   deckFlyAway,
@@ -132,7 +134,6 @@ const SETTLED: Phase = { kind: "settled", id: null };
 
 type LeavingCard = { id: string; tab: BrowserTab; at: number };
 const ANDROID = Platform.OS === "android";
-const LIFT_VELOCITY_SCALE = 0.12;
 
 type CardGrowth = { token: number; card: string; phone: number; destinationTurn: number; previewTurn: number };
 
@@ -1167,6 +1168,7 @@ export const TabDeck = memo(function TabDeck() {
   );
   const startScroll = useSharedValue(0);
   const startLift = useSharedValue(0);
+  const liftAnchorY = useSharedValue(0);
   const vertical = useSharedValue(false);
   const touchDown = useSharedValue({ x: 0, y: 0, absoluteX: 0, absoluteY: 0 });
   const scrollFrom = useSharedValue(0);
@@ -1272,7 +1274,12 @@ export const TabDeck = memo(function TabDeck() {
         panActive.value = true;
         releaseLiveDeckPreview(deckTurn.live.value);
         const down = touchDown.value;
-        const card = deckCardAt(g, count, scroll.value, down.x, down.y, anchor, DECK_MOUNT_REACH);
+        const rawCard = deckCardAt(g, count, scroll.value, down.x, down.y, anchor, DECK_MOUNT_REACH);
+        const liftedCard =
+          dragIndex.value >= 0 && dragLift.value !== 0
+            ? deckCardAt(g, count, scroll.value, down.x, down.y - dragLift.value, anchor, DECK_MOUNT_REACH)
+            : -1;
+        const card = rawCard >= 0 ? rawCard : liftedCard === dragIndex.value ? liftedCard : -1;
         if (measuresInteractions) runOnJS(beginInteraction)("deck scroll", INTERACTION_WINDOW_MS.deckScroll);
         startScroll.value = scroll.value;
         scrollFrom.value = e.absoluteX;
@@ -1281,19 +1288,20 @@ export const TabDeck = memo(function TabDeck() {
         runOnJS(hideArchiveCard)();
         if (deckDragKind(card, e.absoluteX - down.absoluteX, e.absoluteY - down.absoluteY) === "lift") {
           cancelAnimation(dragLift);
-          startLift.value = dragIndex.value === card ? (dragLift.value < 0 ? dragLift.value : dragLift.value / LIFT_VELOCITY_SCALE) : 0;
+          const catching = dragIndex.value === card && dragLift.value !== 0;
+          startLift.value = catching ? deckUnlift(dragLift.value) : 0;
+          liftAnchorY.value = catching ? e.absoluteY : down.absoluteY;
           vertical.value = true;
           dragIndex.value = card;
-          dragLift.value = deckLift(startLift.value + (e.absoluteY - down.absoluteY));
+          dragLift.value = deckLift(startLift.value + (e.absoluteY - liftAnchorY.value));
           return;
         }
         cancelAnimation(scroll);
         vertical.value = false;
       })
       .onUpdate((e) => {
-        const down = touchDown.value;
         if (vertical.value) {
-          dragLift.value = deckLift(startLift.value + (e.absoluteY - down.absoluteY));
+          dragLift.value = deckLift(startLift.value + (e.absoluteY - liftAnchorY.value));
           return;
         }
         scroll.value = deckScrollDuringDrag(g, startScroll.value, e.absoluteX - scrollFrom.value, count);
@@ -1304,7 +1312,7 @@ export const TabDeck = memo(function TabDeck() {
         if (vertical.value) {
           touching.value = false;
           const card = dragIndex.value;
-          const totalLift = startLift.value + (e.absoluteY - touchDown.value.absoluteY);
+          const totalLift = startLift.value + (e.absoluteY - liftAnchorY.value);
           startLift.value = 0;
           if (deckShouldClose(totalLift, e.velocityY, g.cardHeight)) {
             runOnJS(flickTick)();
@@ -1320,7 +1328,7 @@ export const TabDeck = memo(function TabDeck() {
             }
             runOnJS(touchChanged)(false);
           } else {
-            const releaseVelocity = dragLift.value > 0 ? e.velocityY * LIFT_VELOCITY_SCALE : e.velocityY;
+            const releaseVelocity = dragLift.value > 0 ? e.velocityY * DECK_LIFT_RESISTANCE : e.velocityY;
             dragLift.value = withSpring(0, { ...tabsMotion.release, velocity: releaseVelocity }, (finished) => {
               if (finished) dragIndex.value = -1;
               if (!panActive.value) runOnJS(touchChanged)(false);

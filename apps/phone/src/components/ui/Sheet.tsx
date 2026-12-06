@@ -16,6 +16,7 @@ import {
   clampedProgress,
   trayDragDismisses,
   trayDragOffset,
+  trayDragTranslation,
   trayVelocity,
 } from "../../lib/trayMotion";
 import { floatingSheetHalfRest, floatingSheetScale, halfSheetPosition, sheetDetentAfterDrag, sheetHalfRest } from "../../lib/sheetDetent";
@@ -165,7 +166,6 @@ function ClassicSheet({ open, onDismiss, onHidden, fill, onTapAway, halfOpen: wa
   const [full, setFull] = useState(halfRestNow === 0);
   const scroll = useMemo<SheetScroll>(() => ({ native, atTop, scrolls, locked: !full }), [native, full]);
   const reached = (nowFull: boolean) => {
-    committedFull.value = nowFull;
     setFull(nowFull);
     if (nowFull) onExpand?.();
   };
@@ -217,6 +217,7 @@ function ClassicSheet({ open, onDismiss, onHidden, fill, onTapAway, halfOpen: wa
     return () => clearTimeout(fallback);
   }, [open]);
   const panActive = useSharedValue(false);
+  const grabbed = useSharedValue(0);
   const pull = Gesture.Pan()
     .withTestId("sheetDrag")
     .enabled(open)
@@ -226,11 +227,14 @@ function ClassicSheet({ open, onDismiss, onHidden, fill, onTapAway, halfOpen: wa
     .onStart(() => {
       panActive.value = true;
       cancelAnimation(rest);
+      cancelAnimation(drag);
       startedFull.value = rest.value <= AT_TOP_SLOP;
+      grabbed.value = halfRest.value === 0 || startedFull.value ? trayDragTranslation(drag.value) : 0;
     })
     .onUpdate((event) => {
       if (halfRest.value === 0 || startedFull.value) {
-        drag.value = sheetPullOffset(event.translationY, scrolls.value, atTop.value);
+        const pulled = sheetPullTranslation(event.translationY, scrolls.value, atTop.value);
+        drag.value = trayDragOffset(grabbed.value + pulled);
         return;
       }
       drag.value = halfSheetPosition(rest.value, event.translationY) - rest.value;
@@ -238,6 +242,8 @@ function ClassicSheet({ open, onDismiss, onHidden, fill, onTapAway, halfOpen: wa
     .onEnd((event, success) => {
       if (!success) return;
       panActive.value = false;
+      const base = grabbed.value;
+      grabbed.value = 0;
       if (halfRest.value > 0) {
         if (startedFull.value && scrolls.value && drag.value <= 0) {
           const to = committedFull.value ? 0 : halfRest.value;
@@ -265,19 +271,14 @@ function ClassicSheet({ open, onDismiss, onHidden, fill, onTapAway, halfOpen: wa
         }
         return;
       }
-      if (
-        (!scrolls.value || drag.value > 0) &&
-        trayDragDismisses(
-          event.translationY,
-          event.velocityY,
-          sheetHeight.value,
-        )
-      ) {
+      const pulled = sheetPullTranslation(event.translationY, scrolls.value, atTop.value);
+      const translation = base + pulled;
+      const speed = pulled === 0 ? 0 : event.velocityY;
+      if ((!scrolls.value || drag.value > 0) && trayDragDismisses(translation, speed, sheetHeight.value)) {
         runOnJS(onDismiss)();
         return;
       }
-      const pulled = sheetPullTranslation(event.translationY, scrolls.value, atTop.value);
-      const velocity = trayVelocity(pulled, pulled === 0 ? 0 : event.velocityY);
+      const velocity = trayVelocity(translation, speed);
       if (drag.value === 0 && velocity === 0) return;
       drag.value = reduceMotion
         ? withTiming(0, {
@@ -289,6 +290,7 @@ function ClassicSheet({ open, onDismiss, onHidden, fill, onTapAway, halfOpen: wa
     .onFinalize((_event, success) => {
       if (success || !panActive.value) return;
       panActive.value = false;
+      grabbed.value = 0;
       if (halfRest.value > 0) {
         const position = rest.value + drag.value;
         const to = committedFull.value ? 0 : halfRest.value;

@@ -449,9 +449,16 @@ export function deckDragKind(card: number, dx: number, dy: number): DeckDrag {
   return card >= 0 && Math.abs(dy) > Math.abs(dx) && dy < 0 ? "lift" : "scroll";
 }
 
+export const DECK_LIFT_RESISTANCE = 0.12;
+
 export function deckLift(dy: number): number {
   "worklet";
-  return dy < 0 ? dy : dy * 0.12;
+  return dy < 0 ? dy : dy * DECK_LIFT_RESISTANCE;
+}
+
+export function deckUnlift(lift: number): number {
+  "worklet";
+  return lift < 0 ? lift : lift / DECK_LIFT_RESISTANCE;
 }
 
 export function deckScrollDuringDrag(g: DeckGeometry, start: number, dx: number, count: number): number {

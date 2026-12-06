@@ -491,12 +491,19 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     return () => clearTimeout(land);
   }, [session, closing, standby]);
 
+  const cancelSettleAfterDrag = () => {
+    if (settleTimer.current) {
+      clearTimeout(settleTimer.current);
+      settleTimer.current = null;
+    }
+  };
   const settleAfterDrag = () => {
     if (heldLift.value < 0 || isClosing.value) return;
     if (mayFocusTray()) focusTray();
-    if (settleTimer.current) clearTimeout(settleTimer.current);
+    cancelSettleAfterDrag();
     settleTimer.current = setTimeout(() => {
-      if (heldLift.value < 0 || isClosing.value) return;
+      settleTimer.current = null;
+      if (heldLift.value < 0 || isClosing.value || dragging.value) return;
       const to = liveLift(keyboard.height.value, safeBottom, hasLanded.value, false);
       heldLift.value = reduceMotion
         ? withTiming(to, { duration: trayMotion.reduced, easing: tabsCurve.easeOut }, (finished) => {
@@ -507,12 +514,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
           });
     }, TRAY_LIFT.settleHoldMs);
   };
-  useEffect(
-    () => () => {
-      if (settleTimer.current) clearTimeout(settleTimer.current);
-    },
-    [],
-  );
+  useEffect(() => cancelSettleAfterDrag, []);
 
   const voice = useVoice((state) => state.presented);
   const voiceWasUp = useRef(voice);
@@ -532,9 +534,10 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     bottomNow.value = safeBottom;
     reducedNow.value = reduceMotion;
   }, [trayHeight, safeBottom, reduceMotion]);
-  const settleRef = useRef(settleAfterDrag);
-  settleRef.current = settleAfterDrag;
-  const settleLatest = useCallback(() => settleRef.current(), []);
+  const settleRef = useRef({ settleAfterDrag, cancelSettleAfterDrag });
+  settleRef.current = { settleAfterDrag, cancelSettleAfterDrag };
+  const settleLatest = useCallback(() => settleRef.current.settleAfterDrag(), []);
+  const cancelSettleLatest = useCallback(() => settleRef.current.cancelSettleAfterDrag(), []);
 
   const dismissDrag = useMemo(
     () =>
@@ -545,9 +548,11 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
         .failOffsetX([-24, 24])
         .onStart(() => {
           cancelAnimation(drag);
+          cancelAnimation(heldLift);
           grabbed.value = trayDragTranslation(drag.value);
           dragging.value = true;
           released.value = false;
+          runOnJS(cancelSettleLatest)();
         })
         .onUpdate((event) => {
           const translation = grabbed.value + event.translationY;
@@ -913,6 +918,7 @@ function StagedTray() {
       now.closing = false;
       now.revealed = false;
       now.velocity = 0;
+      liftHeld.current = false;
       if (searchPanelShown(phoneLayout, command !== null)) clearPagePrefill();
       setMounted(session);
       setClosing(false);
@@ -927,6 +933,7 @@ function StagedTray() {
     if (now.mounted === null || now.closing) return;
     now.closing = true;
     markSearchClosePhase("closing");
+    liftHeld.current = false;
     clearHeldRelease();
     setClosing(true);
     setHoldsScroll(true);
@@ -957,6 +964,7 @@ function StagedTray() {
     now.mounted = null;
     markSearchClosePhase(`${landed ? "landed" : "settled"} ${path ?? "unknown"}`);
     endSearchTiming();
+    liftHeld.current = false;
     clearHeldRelease();
     stageSettled(landed);
     setHoldsScroll(false);

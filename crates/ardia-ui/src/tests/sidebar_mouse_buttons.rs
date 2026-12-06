@@ -500,13 +500,15 @@ fn escape_cancels_sidebar_resize_and_cross_window_strip_drag(cx: &mut TestAppCon
         .clone();
     let windows_before = browser.state().windows.len();
     let tab_selector: &'static str = Box::leak(format!("strip-tab:{tab}").into_boxed_str());
+    let second_selector: &'static str =
+        Box::leak(format!("strip-tab:{}", order_before[1]).into_boxed_str());
     let chip = browser.bounds(cx, tab_selector).expect("strip tab chip");
+    let other_chip = browser
+        .bounds(cx, second_selector)
+        .expect("other strip chip");
     let chip_start = chip.center();
-    let chip_drag_1 = gpui::point(chip_start.x + gpui::px(24.0), chip_start.y + gpui::px(12.0));
-    let chip_drag_2 = gpui::point(
-        chip_start.x + gpui::px(120.0),
-        chip_start.y + gpui::px(80.0),
-    );
+    let chip_drag_1 = gpui::point(chip_start.x + gpui::px(24.0), chip_start.y);
+    let chip_drag_2 = gpui::point(other_chip.right() + gpui::px(24.0), other_chip.center().y);
     visual.simulate_mouse_move(chip_start, None, Modifiers::none());
     visual.simulate_mouse_down(chip_start, MouseButton::Left, Modifiers::none());
     visual.simulate_mouse_move(chip_drag_1, Some(MouseButton::Left), Modifiers::none());
@@ -515,7 +517,7 @@ fn escape_cancels_sidebar_resize_and_cross_window_strip_drag(cx: &mut TestAppCon
     browser.redraw(cx);
     assert!(
         cx.update(|cx| cx.has_active_drag()),
-        "dragging a tab from the top strip must start an active GPUI drag"
+        "dragging a tab across the top strip must start an active GPUI drag"
     );
     browser.keys(cx, "escape");
     assert!(
@@ -523,9 +525,8 @@ fn escape_cancels_sidebar_resize_and_cross_window_strip_drag(cx: &mut TestAppCon
         "Escape must stop the active strip tab drag"
     );
     assert!(
-        crate::sidebar::strip_drag::release(&browser.window, std::slice::from_ref(&browser.window))
-            .is_none(),
-        "Escape must clear cross-window drag state"
+        !crate::sidebar::strip_drag::has_cross_for(&browser.window),
+        "Escape must clear cross-window drag state without consuming it in the test"
     );
     visual.simulate_mouse_up(chip_drag_2, MouseButton::Left, Modifiers::none());
     visual.run_until_parked();

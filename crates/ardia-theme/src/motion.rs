@@ -197,47 +197,60 @@ impl Spring {
     }
 
     pub fn settling_time(&self, epsilon: f64) -> f64 {
-        let step = 1.0 / 240.0;
-        let max_steps: i32 = 2401;
+        const STEP: f64 = 1.0 / 240.0;
+        const MAX_STEPS: usize = 2401;
+        static SAMPLE_TIMES: [f64; MAX_STEPS] = {
+            let mut times = [0.0; MAX_STEPS];
+            let mut t = 0.0;
+            let mut i = 0;
+            while i < MAX_STEPS {
+                times[i] = t;
+                t += STEP;
+                i += 1;
+            }
+            times
+        };
         if epsilon.is_nan() || (epsilon.is_infinite() && epsilon.is_sign_positive()) {
-            return step;
+            return STEP;
         }
         if !epsilon.is_finite() || epsilon < 0.0 {
-            return max_steps as f64 * step;
+            return SAMPLE_TIMES[MAX_STEPS - 1] + STEP;
         }
         let z = self.damping_ratio.max(0.0);
         let w = self.angular_frequency();
         let upper_step = if epsilon > 0.0 && z > 0.0 && z < 1.0 {
             let amp = 1.0 / (1.0 - z * z).sqrt();
             let bound = (amp / epsilon).ln().max(0.0) / (z * w);
-            ((bound / step).ceil() as i32).clamp(0, max_steps - 1)
+            (((bound / STEP).ceil() as usize) + 1).min(MAX_STEPS - 1)
         } else if epsilon > 0.0 && z >= 1.0 {
-            let mut lo = 0;
-            let mut hi = max_steps - 1;
-            if (self.value(hi as f64 * step, 0.0) - 1.0).abs() > epsilon {
-                return (hi + 1) as f64 * step;
+            let mut lo = 0usize;
+            let mut hi = MAX_STEPS - 1;
+            if (self.value(SAMPLE_TIMES[hi], 0.0) - 1.0).abs() > epsilon {
+                return SAMPLE_TIMES[hi] + STEP;
             }
             while lo < hi {
                 let mid = lo + (hi - lo) / 2;
-                if (self.value(mid as f64 * step, 0.0) - 1.0).abs() > epsilon {
+                if (self.value(SAMPLE_TIMES[mid], 0.0) - 1.0).abs() > epsilon {
                     lo = mid + 1;
                 } else {
                     hi = mid;
                 }
             }
-            return lo.max(1) as f64 * step;
+            return if lo == 0 {
+                STEP
+            } else {
+                SAMPLE_TIMES[lo - 1] + STEP
+            };
         } else {
-            max_steps - 1
+            MAX_STEPS - 1
         };
-        let mut idx = upper_step;
-        while idx >= 0 {
-            let t = idx as f64 * step;
+        for idx in (0..=upper_step).rev() {
+            let t = SAMPLE_TIMES[idx];
             if (self.value(t, 0.0) - 1.0).abs() > epsilon {
-                return (idx + 1) as f64 * step;
+                return t + STEP;
             }
-            idx -= 1;
         }
-        step
+        STEP
     }
 }
 
@@ -361,6 +374,20 @@ mod tests {
                 );
             }
         }
+        let slow_critical = Spring::new(20.0, 1.0);
+        let exact_10s_eps = (slow_critical.value(10.0, 0.0) - 1.0).abs();
+        let mut t = 0.0;
+        let mut last_outside = 0.0;
+        while t < 10.0 {
+            if (slow_critical.value(t, 0.0) - 1.0).abs() > exact_10s_eps {
+                last_outside = t;
+            }
+            t += step;
+        }
+        assert_eq!(
+            slow_critical.settling_time(exact_10s_eps),
+            last_outside + step
+        );
         let max_boundary = 2401.0 * step;
         assert!((Spring::SNAPPY.settling_time(-0.1) - max_boundary).abs() <= 1e-9);
         assert!((Spring::SNAPPY.settling_time(f64::NEG_INFINITY) - max_boundary).abs() <= 1e-9);
