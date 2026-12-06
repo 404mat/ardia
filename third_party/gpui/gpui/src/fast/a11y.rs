@@ -295,6 +295,12 @@ pub(crate) fn actions_index(window: &Window) -> usize {
     window.a11y.nodes.fast.actions.len()
 }
 
+pub(crate) fn truncate_logs(window: &mut Window, ops_index: usize, actions_index: usize) {
+    let fast = &mut window.a11y.nodes.fast;
+    fast.ops.truncate(ops_index);
+    fast.actions.truncate(actions_index);
+}
+
 /// Whether this frame's accessibility state disagrees with what the last frame
 /// logged: either accessibility is active and the last frame did not leave a
 /// reusable log, or accessibility turned off after a frame that logged nodes

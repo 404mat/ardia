@@ -39,7 +39,27 @@ impl Default for WindowLayout {
     }
 }
 
+pub(crate) struct LayoutKeyCheckpoint {
+    key_stack: SmallVec<[LayoutKeyFrame; 32]>,
+    root_index: u32,
+    prepaint_scope: u64,
+}
+
 impl WindowLayout {
+    pub(crate) fn checkpoint(&self) -> LayoutKeyCheckpoint {
+        LayoutKeyCheckpoint {
+            key_stack: self.key_stack.clone(),
+            root_index: self.root_index,
+            prepaint_scope: self.prepaint_scope,
+        }
+    }
+
+    pub(crate) fn restore(&mut self, checkpoint: LayoutKeyCheckpoint) {
+        self.key_stack = checkpoint.key_stack;
+        self.root_index = checkpoint.root_index;
+        self.prepaint_scope = checkpoint.prepaint_scope;
+    }
+
     /// Starts the key paths of the next frame from the root again.
     pub(crate) fn end_frame(&mut self) {
         debug_assert!(self.key_stack.is_empty());
@@ -49,6 +69,7 @@ impl WindowLayout {
 }
 
 /// One level of [`push_layout_key`]'s path stack.
+#[derive(Clone, Copy)]
 struct LayoutKeyFrame {
     /// Hash of the path from the root of the element tree to this element.
     key: u64,

@@ -1261,6 +1261,10 @@ struct DrawCheckpoint {
     a11y: a11y::A11yMark,
     a11y_finished: usize,
     retained: usize,
+    retained_subtrees: usize,
+    retained_open_paints: usize,
+    fast_layout: crate::fast::layout_key::LayoutKeyCheckpoint,
+    hitbox_owners: SmallVec<[Option<HitboxId>; 32]>,
     caught_prepaints: usize,
     guards: usize,
     active_deferred_priority: Option<usize>,
@@ -5675,6 +5679,10 @@ impl Window {
             a11y: self.a11y.mark(),
             a11y_finished: self.a11y.finished_node_count(),
             retained: crate::fast::retained::checkpoint(self),
+            retained_subtrees: self.retained_state.subtree_stack.len(),
+            retained_open_paints: self.retained_state.open_paints.len(),
+            fast_layout: self.fast_layout.checkpoint(),
+            hitbox_owners: self.hitbox_owners.snapshot(),
             caught_prepaints: self.next_frame.caught_prepaints.len(),
             guards: self.guard_stack.len(),
             active_deferred_priority: self.active_deferred_priority,
@@ -5738,6 +5746,10 @@ impl Window {
             dispatch,
             a11y,
             retained,
+            retained_subtrees,
+            retained_open_paints,
+            fast_layout,
+            hitbox_owners,
             caught_prepaints,
             guards,
             active_deferred_priority,
@@ -5797,7 +5809,16 @@ impl Window {
             frame.caught_prepaints.truncate(caught_prepaints);
         }
         crate::fast::retained::rollback(self, retained);
+        self.retained_state
+            .subtree_stack
+            .truncate(retained_subtrees);
+        self.retained_state
+            .open_paints
+            .truncate(retained_open_paints);
+        self.fast_layout.restore(fast_layout);
+        self.hitbox_owners.restore(hitbox_owners);
         self.a11y.rollback(&a11y);
+        crate::fast::a11y::truncate_logs(self, prepaint.fast_a11y_index, paint.fast.a11y_actions);
         self.text_system.truncate_layouts(paint.line_layout_index);
 
         if self.invalidator.is_painting()
