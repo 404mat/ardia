@@ -82,7 +82,6 @@ import { useScreenLayout } from "../app/screenLayout";
 import { dropEarlyStandby } from "../search/standbyReveal";
 import { beginInteraction, cutInteraction, INTERACTION_WINDOW_MS, markNextUiFrame, markTiming } from "../app/interactionPerf";
 import { refreshHiddenDeck, wantDeckStandby } from "./deckStandby";
-import { launchOpensPage } from "../app/launchFlags";
 import { sendDeckCommand } from "./deckCommands";
 import { countUsage, reportLaunchPage } from "../telemetry/telemetry";
 import { startBrowseForMe } from "../browseForMe/store";
@@ -123,7 +122,6 @@ export function startBrowser(beforeOpening: () => void = () => undefined) {
   onTabWritesStalled(() => showToast(tabWords.notSaved, "warning"));
   if (!SCROLL_REST_IS_REPORTED) watchFrontScroll(frontPageId, pictureScrolledOrQuietPage);
   if (!currentPreferences().hasFinishedOnboarding) showOnboarding();
-  else if (currentPreferences().autoOpensKeyboard && !launchOpensPage()) presentSearch("home", "", useTabs.getState().incognito, null, "atRest");
 }
 
 let appActive = true;

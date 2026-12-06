@@ -68,7 +68,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   searchSuggestions: true,
   searchEngineId: "google",
   collapsesBottomBar: null,
-  autoOpensKeyboard: true,
+  autoOpensKeyboard: false,
   hasFinishedOnboarding: false,
   archiveCardShown: false,
   tabSwipeHintShown: false,
