@@ -48,10 +48,7 @@ fn peek_cue_visible(c: &Chrome) -> bool {
     let Some(rect) = c.layout.peek else {
         return false;
     };
-    let visible_left = rect.x.max(0.0);
-    let visible_right = rect.right().min(c.layout.width);
-    let visible_width = (visible_right - visible_left).max(0.0);
-    visible_width >= c.layout.sidebar_width * 0.75
+    rect.x >= 0.0 && rect.right() <= c.layout.width
 }
 
 pub fn incognito_cue_placement(c: &Chrome) -> IncognitoCuePlacement {

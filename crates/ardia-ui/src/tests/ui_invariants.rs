@@ -1131,6 +1131,46 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
         "floating incognito overlay must cut a page hole for native webviews"
     );
 
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(crate::msg::Msg::EdgeHover(true), window, cx);
+            view.peek.snap(0.75);
+        })
+        .expect("open");
+    let (selectors, ax_count) = cues(cx);
+    assert_eq!(
+        selectors,
+        vec!["arc-hidden-incognito"],
+        "intermediate left Arc peek must keep floating incognito cue on screen while sidebar edge is offscreen"
+    );
+    assert_eq!(ax_count, 1, "intermediate left Arc peek AX count");
+    browser
+        .handle
+        .update(cx, |view, _, _| view.peek.snap(1.0))
+        .expect("open");
+    let (selectors, ax_count) = cues(cx);
+    assert_eq!(
+        selectors,
+        vec!["arc-address-incognito"],
+        "fully open left Arc peek hands incognito cue to sidebar address field"
+    );
+    assert_eq!(ax_count, 1, "full left Arc peek AX count");
+    let peek_badge = browser
+        .bounds(cx, "arc-address-incognito")
+        .expect("arc-address-incognito bounds");
+    assert!(
+        f32::from(peek_badge.left()) >= 0.0,
+        "handed-off arc-address-incognito {peek_badge:?} must be fully on screen"
+    );
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(crate::msg::Msg::EdgeHover(false), window, cx);
+            view.peek.snap(0.0);
+        })
+        .expect("open");
+
     browser.act(
         cx,
         Action::UpdateSettings {
