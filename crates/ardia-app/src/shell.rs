@@ -1215,11 +1215,9 @@ pub fn install(
                 crate::updater::stop_retries();
                 coordinator.begin_shutdown();
                 crate::webkit::page::close_main_pump();
-                let rollback = crate::boot::start_standalone_release_notes_rollback(&coordinator);
                 if !coordinator.flush() {
                     log::warn!("the session didn't finish saving before quitting");
                 }
-                crate::boot::finish_standalone_release_notes_rollback(rollback);
                 crate::telemetry::quit();
             }
         })

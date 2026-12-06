@@ -19,6 +19,7 @@ pub fn run(args: impl IntoIterator<Item = OsString>) -> i32 {
     crate::telemetry_events::mark_main();
     crate::launch_journey::watch_appkit();
     crate::logging::init();
+    #[cfg(target_os = "macos")]
     crate::update_prewarm::configure(cli::prewarm_env_at_launch());
     let config = match cli::parse(args, &|name| std::env::var(name).ok()) {
         CliOutcome::Run(config) => *config,
@@ -90,18 +91,14 @@ impl OwnerWrites {
             .clone()
             .unwrap_or_else(crate::cli::current_app_version);
         let carried = crate::counted::carried();
-        coordinator.begin_release_notes_io();
-        if std::thread::Builder::new()
+        if let Err(problem) = std::thread::Builder::new()
             .name("ardia-ntp-extras".into())
             .spawn(move || {
                 let _counting = carried.enter();
                 let inspected = self.launch_documents(&version);
                 let doc = inspected.doc.clone();
                 if let Some(coordinator) = weak.upgrade() {
-                    coordinator.post(move |me| {
-                        me.receive_release_notes_launch(inspected);
-                        me.end_release_notes_io();
-                    });
+                    coordinator.post(move |me| me.receive_release_notes_launch(inspected));
                 }
                 crate::ntp_extras::preload_from_release_notes(
                     &self.identity_dir,
@@ -109,9 +106,8 @@ impl OwnerWrites {
                     &doc,
                 );
             })
-            .is_err()
         {
-            coordinator.end_release_notes_io();
+            log::warn!("couldn't read the launch documents: {problem}");
         }
     }
 }
@@ -324,84 +320,6 @@ fn start_telemetry_end(
         .map(|_| ended)
 }
 
-pub(crate) fn start_release_notes_rollback(
-    coordinator: &Arc<AppCoordinator>,
-) -> Option<std::sync::mpsc::Receiver<bool>> {
-    let (done_tx, done_rx) = std::sync::mpsc::sync_channel(1);
-    let writer = Arc::clone(coordinator);
-    let carried = crate::counted::carried();
-    std::thread::Builder::new()
-        .name("ardia-drain-release-notes".into())
-        .spawn(move || {
-            let _counting = carried.enter();
-            let _ = done_tx.send(writer.rollback_pending_release_notes());
-        })
-        .ok()
-        .map(|_| done_rx)
-}
-
-const STANDALONE_RELEASE_NOTES_DRAIN: std::time::Duration = std::time::Duration::from_secs(2);
-
-pub(crate) enum StandaloneReleaseNotesRollback {
-    Skipped,
-    Running {
-        coordinator: Arc<AppCoordinator>,
-        receiver: Option<std::sync::mpsc::Receiver<bool>>,
-    },
-}
-
-pub(crate) fn start_standalone_release_notes_rollback(
-    coordinator: &Arc<AppCoordinator>,
-) -> StandaloneReleaseNotesRollback {
-    if !coordinator.claim_standalone_release_notes_rollback() {
-        return StandaloneReleaseNotesRollback::Skipped;
-    }
-    let receiver = start_release_notes_rollback(coordinator);
-    if receiver.is_none() {
-        coordinator.release_standalone_release_notes_rollback();
-    }
-    StandaloneReleaseNotesRollback::Running {
-        coordinator: Arc::clone(coordinator),
-        receiver,
-    }
-}
-
-pub(crate) fn settle_release_notes_rollback(
-    rollback: Option<&std::sync::mpsc::Receiver<bool>>,
-    deadline: std::time::Instant,
-) -> ardia_state::settled::Settled {
-    use ardia_state::settled::Settled;
-    match rollback {
-        Some(rx) => {
-            match rx.recv_timeout(deadline.saturating_duration_since(std::time::Instant::now())) {
-                Ok(succeeded) => Settled::of(true, succeeded),
-                Err(_) => Settled::RUNNING,
-            }
-        }
-        None => Settled::RUNNING,
-    }
-}
-
-pub(crate) fn finish_standalone_release_notes_rollback(rollback: StandaloneReleaseNotesRollback) {
-    let StandaloneReleaseNotesRollback::Running {
-        coordinator,
-        receiver,
-    } = rollback
-    else {
-        return;
-    };
-    let settled = settle_release_notes_rollback(
-        receiver.as_ref(),
-        std::time::Instant::now() + STANDALONE_RELEASE_NOTES_DRAIN,
-    );
-    if !settled.finished {
-        log::warn!("release-notes rollback was still running at the shutdown deadline");
-    } else if !settled.succeeded {
-        coordinator.release_standalone_release_notes_rollback();
-        log::warn!("release-notes rollback failed before quitting");
-    }
-}
-
 fn persist_and_stop_by(
     coordinator: &Arc<AppCoordinator>,
     budget: DrainBudget,
@@ -419,7 +337,6 @@ fn persist_and_stop_by(
             let _ = stored_tx.send(store.save_and_close_by(deadline));
         })
         .is_ok();
-    let release_notes = start_release_notes_rollback(coordinator);
     crate::sync_engine::ui_bridge::note_cold_start_at_quit(coordinator);
     let telemetry = start_telemetry_end(budget, deadline);
     use ardia_state::settled::Settled;
@@ -430,20 +347,18 @@ fn persist_and_stop_by(
     } else {
         Settled::RUNNING
     };
-    let release_notes = settle_release_notes_rollback(release_notes.as_ref(), deadline);
     let fenced = coordinator.store().close_files_by(deadline);
     let required = services
         .and(history)
         .and(stored)
-        .and(Settled::of(fenced, true))
-        .and(release_notes);
+        .and(Settled::of(fenced, true));
     if !required.finished {
         log::warn!(
-            "a profile write was still running at the deadline (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?}, folder closed {fenced}, release notes {release_notes:?})"
+            "a profile write was still running at the deadline (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?}, folder closed {fenced})"
         );
     } else if !required.succeeded {
         log::warn!(
-            "a profile write finished but failed (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?}, release notes {release_notes:?})"
+            "a profile write finished but failed (sync and shared folders {services:?}, WebKit history {history:?}, session {stored:?})"
         );
         ardia_telemetry::counts::add(budget.failed_counter, 1);
     }
@@ -836,11 +751,9 @@ fn run_standalone(
     let shell_coordinator = coordinator.clone();
     app.run(move |cx| shell::install(cx, shell_coordinator, wakes, ShellMode::Standalone));
     coordinator.begin_shutdown();
-    let rollback = start_standalone_release_notes_rollback(&coordinator);
     crate::telemetry::quit();
     crate::profiling::stop();
     coordinator.flush();
-    finish_standalone_release_notes_rollback(rollback);
     coordinator.stop_control_socket();
     Ok(0)
 }

@@ -420,54 +420,6 @@ fn manifest_in(opened: Option<&Folder>) -> (String, Option<String>) {
 pub const APP_VERSION: &str = crate::cli::APP_VERSION;
 const APPROVED_SETTINGS: [&str; 2] = ["omniboxProviders", "launchActions"];
 
-pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
-    use std::cmp::Ordering;
-    let parse = |v: &str| -> (Vec<u64>, String) {
-        let (core, pre) = v.split_once('-').unwrap_or((v, ""));
-        (
-            core.split('.').map(|p| p.parse().unwrap_or(0)).collect(),
-            pre.to_owned(),
-        )
-    };
-    let ((x, xp), (y, yp)) = (parse(a), parse(b));
-    for i in 0..3 {
-        let order = x
-            .get(i)
-            .copied()
-            .unwrap_or(0)
-            .cmp(&y.get(i).copied().unwrap_or(0));
-        if order != Ordering::Equal {
-            return order;
-        }
-    }
-    if xp == yp {
-        return Ordering::Equal;
-    }
-    if xp.is_empty() {
-        return Ordering::Greater;
-    }
-    if yp.is_empty() {
-        return Ordering::Less;
-    }
-    let (p, q): (Vec<&str>, Vec<&str>) = (xp.split('.').collect(), yp.split('.').collect());
-    for (m, n) in p.iter().zip(&q) {
-        if m == n {
-            continue;
-        }
-        let digits = |t: &str| !t.is_empty() && t.bytes().all(|b| b.is_ascii_digit());
-        return match (digits(m), digits(n)) {
-            (true, true) => m
-                .parse::<u64>()
-                .unwrap_or(0)
-                .cmp(&n.parse::<u64>().unwrap_or(0)),
-            (true, false) => Ordering::Less,
-            (false, true) => Ordering::Greater,
-            (false, false) => m.cmp(n),
-        };
-    }
-    p.len().cmp(&q.len())
-}
-
 const UNHEARD_EVENTS: &[&str] = &[
     "notification.shown",
     "permission.prompted",
@@ -520,7 +472,8 @@ pub fn app_problems(manifest: &super::manifest::PluginManifest, app_version: &st
     }
     if let Some(requires) = &manifest.requires
         && !app_version.is_empty()
-        && compare_versions(app_version, requires).is_lt()
+        && ardia_state::ntp_extras::compare_release_versions(app_version, requires)
+            .is_some_and(std::cmp::Ordering::is_lt)
     {
         problems.push(format!(
             "{MANIFEST_FILE}: needs Ardia {requires} or later (this is {app_version})"
@@ -933,9 +886,16 @@ mod tests {
             (false, vec!["plugin.json: contributes.settings.defaults: launchActions needs its own approval in Settings, so a plugin can't set it".to_owned()])
         );
         assert!(!problems("finder").0);
-        assert!(compare_versions("1.2.0-beta.2", "1.2.0-beta.10").is_lt());
-        assert!(compare_versions("1.2.0", "1.2.0-rc.1").is_gt());
-        assert!(compare_versions("0.10.0", "0.9.9").is_gt());
+        for (a, b, order) in [
+            ("1.2.0-beta.2", "1.2.0-beta.10", std::cmp::Ordering::Less),
+            ("1.2.0", "1.2.0-rc.1", std::cmp::Ordering::Greater),
+            ("0.10.0", "0.9.9", std::cmp::Ordering::Greater),
+        ] {
+            assert_eq!(
+                ardia_state::ntp_extras::compare_release_versions(a, b),
+                Some(order)
+            );
+        }
     }
 
     #[test]

@@ -204,6 +204,7 @@ pub use coordinator::{
 };
 pub mod synthetic_input;
 pub mod update_cadence;
+#[cfg(target_os = "macos")]
 pub mod update_prewarm;
 pub mod updater;
 pub mod user_scripts;
