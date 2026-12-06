@@ -370,6 +370,23 @@ impl ThemeLook {
         look
     }
 
+    pub fn with_stop_color(&self, index: usize, color: ThemeColor) -> Self {
+        let mut look = self.clone();
+        if let Some(stop) = look.stops.get_mut(index) {
+            let opaque = ThemeColor {
+                r: clamp01(color.r),
+                g: clamp01(color.g),
+                b: clamp01(color.b),
+                a: stop.color.a,
+            };
+            let (x, y) = pad_position(opaque);
+            stop.x = x;
+            stop.y = y;
+            stop.color = opaque;
+        }
+        look
+    }
+
     pub fn with_angle(&self, degrees: f64) -> Self {
         Self {
             angle: Some(normalized_angle(js_round(degrees))),
@@ -1534,6 +1551,23 @@ mod tests {
                 {"color": {"a": 1, "b": 0.8458532186887178, "g": 0.6102686258229979, "r": 0.3541467813112822}, "x": 0.23055959302325582, "y": 0.3521984011627907}
             ]
         })
+    }
+
+    #[test]
+    fn with_stop_color_keeps_the_exact_colour_and_moves_the_knob_onto_it() {
+        let look = ProfileTheme::starting(RgbaColor::hex(0x3B82F6))
+            .look
+            .with_added_stop();
+        let picked = ThemeColor::from_rgba(RgbaColor::hex(0x1A2B3C));
+        let next = look.with_stop_color(1, picked);
+        assert_eq!(next.stops[0], look.stops[0]);
+        assert_eq!(next.stops[1].color.to_rgba().to_hex_rgb(), "#1A2B3C");
+        let (x, y) = pad_position(picked);
+        assert_eq!((next.stops[1].x, next.stops[1].y), (x, y));
+        let lightness = stop_lightness(&next.stops[1]);
+        let round_trip = pad_color(x, y, lightness).to_rgba().to_hex_rgb();
+        assert_eq!(round_trip, "#1A2B3C");
+        assert_eq!(look.with_stop_color(9, picked), look);
     }
 
     #[test]

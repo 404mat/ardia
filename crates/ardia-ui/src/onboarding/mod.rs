@@ -555,6 +555,7 @@ impl OnboardingWindowView {
         let ink = self.ink();
         let editor = crate::theme_editor::ThemeEditor {
             id: "onboarding-theme".into(),
+            subject: SharedString::from(self.profile().as_str().to_owned()),
             theme: editing,
             start: Some(original),
             selected: self.theme_stop,

@@ -867,6 +867,91 @@ mod mac {
         }
     }
 
+    fn shoot_the_theme_editor_hex_field_in_settings() {
+        for dark in [false, true] {
+            let platform = gpui_platform::current_platform(true);
+            let mut cx = HeadlessAppContext::with_platform(
+                platform.text_system(),
+                Arc::new(()),
+                gpui_platform::current_headless_renderer,
+            );
+            cx.update(bind_global_keybindings);
+            let host = MockUiHost::fresh();
+            host.open_window(WindowKind::Main, Some("https://example.com/docs/start"))
+                .expect("a window");
+            host.dispatch(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("appearance", if dark { "dark" } else { "light" }),
+                from_sync: false,
+            });
+            let profile = host.store().snapshot().profile_order[0].clone();
+            let mut theme =
+                ardia_theme::ProfileTheme::starting(ardia_theme::RgbaColor::hex(0x3B82F6));
+            theme.look = theme.look.with_stop_color(
+                0,
+                ardia_theme::ThemeColor::from_rgba(ardia_theme::RgbaColor::hex(0xE0457B)),
+            );
+            host.dispatch(Action::UpdateProfile {
+                profile,
+                patch: ardia_state::actions::ProfilePatch {
+                    theme: Some(Some(Arc::new(theme))),
+                    ..ardia_state::actions::ProfilePatch::default()
+                },
+            });
+            let shared: Arc<dyn UiHost> = host.clone();
+            let handle = cx
+                .update(|cx| {
+                    ardia_ui::settings::request_pane(ardia_ui::settings::rows::Pane::Profiles, cx);
+                    ardia_ui::open_settings_window(shared, cx)
+                })
+                .expect("settings open");
+            let mut shot = Shot {
+                cx,
+                host,
+                window: WindowId::new("settings"),
+                handle,
+            };
+            shot.settle();
+            let centre = shot
+                .cx
+                .update_window(handle, |_, window, _| {
+                    let size = window.viewport_size();
+                    Point::new(size.width * 0.6, size.height * 0.5)
+                })
+                .expect("the window is open");
+            shot.cx
+                .update_window(handle, |_, window, cx| {
+                    window.dispatch_event(
+                        PlatformInput::Scroll(gpui::ScrollEvent {
+                            position: centre,
+                            delta: gpui::ScrollDelta::Pixels(Point::new(
+                                gpui::px(0.),
+                                gpui::px(-450.),
+                            )),
+                            ..gpui::ScrollEvent::default()
+                        }),
+                        cx,
+                    );
+                })
+                .expect("the window is open");
+            shot.settle();
+            let height = shot
+                .cx
+                .update_window(handle, |_, window, _| {
+                    f32::from(window.viewport_size().height) as u32
+                })
+                .expect("the window is open");
+            shot.save(
+                if dark {
+                    "settings-theme-hex-dark"
+                } else {
+                    "settings-theme-hex-light"
+                },
+                0,
+                height,
+            );
+        }
+    }
+
     pub fn main() {
         if std::env::var_os("ARDIA_SHOTS").is_none() {
             eprintln!("shots: set ARDIA_SHOTS=<dir> and ARDIA_SHOT_LABEL=<label> to render them");
@@ -877,6 +962,10 @@ mod mac {
             (
                 "settings-auto-hide",
                 shoot_the_auto_hide_tabs_row_in_settings,
+            ),
+            (
+                "settings-theme-hex",
+                shoot_the_theme_editor_hex_field_in_settings,
             ),
             (
                 "new-tab-insert",
