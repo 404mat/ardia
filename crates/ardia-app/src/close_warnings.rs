@@ -690,10 +690,22 @@ impl AppCoordinator {
         self.ask_before_quitting(false);
     }
 
+    pub fn request_quit_to_relaunch(&self) {
+        let claimed = self.claim_quit_attempt(false);
+        self.mark_quit_relaunches();
+        if let Some(attempt) = claimed {
+            self.ask_before_quitting_in(attempt);
+        }
+    }
+
     pub(crate) fn ask_before_quitting(&self, from_system: bool) {
         let Some(attempt) = self.claim_quit_attempt(from_system) else {
             return;
         };
+        self.ask_before_quitting_in(attempt);
+    }
+
+    fn ask_before_quitting_in(&self, attempt: u64) {
         let state = self.store().snapshot();
         let Some(warning) = quit_warning(&state)
             .filter(|_| !self.is_shutting_down() && self.downloads_in_progress() == 0)

@@ -55,12 +55,20 @@ pub const BUSY_TAB_KEEP: &str = "busyTabKeep:";
 pub const QUOTE_LINK_ACTION: &str = "copyQuoteLink:";
 pub const PASSWORD_APP_OPEN: &str = "openPasswordApp:";
 pub const PASSWORD_APP_DISMISS: &str = "passwordAppPairing.dismiss";
+pub const GPU_RELAUNCH_ACTION: &str = "gpuAccess.relaunch";
+pub const GPU_LATER_ACTION: &str = "gpuAccess.later";
 
 pub fn toast_buttons(action: &str) -> Vec<(&'static str, String)> {
     if action.starts_with(PASSWORD_APP_OPEN) {
         return vec![
             ("Open 1Password", action.to_owned()),
             ("Dismiss", PASSWORD_APP_DISMISS.to_owned()),
+        ];
+    }
+    if action == GPU_RELAUNCH_ACTION {
+        return vec![
+            ("Relaunch", GPU_RELAUNCH_ACTION.to_owned()),
+            ("Not Now", GPU_LATER_ACTION.to_owned()),
         ];
     }
     match action.strip_prefix(BUSY_TAB_ACTION) {
@@ -575,7 +583,7 @@ pub fn title_lines(toast: &Toast) -> Option<usize> {
     let action = toast.action.as_deref()?;
     if action.starts_with(BUSY_TAB_ACTION) {
         Some(BUSY_TAB_TITLE_LINES)
-    } else if action.starts_with(PASSWORD_APP_OPEN) {
+    } else if action.starts_with(PASSWORD_APP_OPEN) || action == GPU_RELAUNCH_ACTION {
         Some(1)
     } else {
         None
