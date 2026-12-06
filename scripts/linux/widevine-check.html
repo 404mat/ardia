@@ -17,14 +17,14 @@ const DEADLINE_MS = 90000;
 let settled = false;
 
 function report(text) {
+  if (settled) return;
   document.title = `drm: ${text}`;
   document.getElementById("status").textContent = text;
 }
 
 function finish(text) {
-  if (settled) return;
-  settled = true;
   report(text);
+  settled = true;
 }
 
 function describe(error) {
