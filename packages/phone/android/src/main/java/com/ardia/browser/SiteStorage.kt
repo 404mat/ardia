@@ -8,10 +8,13 @@ import kotlin.coroutines.resume
 import kotlinx.coroutines.suspendCancellableCoroutine
 
 internal object SiteStorage {
+    val confirmsDeletion: Boolean
+        get() = WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)
+
     @SuppressLint("RequiresFeature")
     suspend fun deleteAll() {
         val storage = WebStorage.getInstance()
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DELETE_BROWSING_DATA)) {
+        if (!confirmsDeletion) {
             storage.deleteAllData()
             return
         }

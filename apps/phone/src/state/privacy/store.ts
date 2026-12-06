@@ -46,6 +46,7 @@ const clearer = exitClear({
   clearWebsiteData: async () => {
     await pages.forgetNightShadeVerdicts(null);
     await pages.clearWebsiteData(["cache", "cookiesAndSiteData"], null);
+    return pages.confirmsWebsiteDataDeletion();
   },
   cleared: (moment) => countUsage(moment === "launch" ? "data_cleared_at_launch" : "data_cleared_on_leaving"),
 });

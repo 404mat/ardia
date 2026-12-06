@@ -15,4 +15,4 @@ export const LAUNCH_TABS_KEPT = {
   detail: "Website data was cleared, but some tabs or history from the last session may remain. Ardia will try again when you leave.",
 } as const;
 
-export const launchClearWarning = (outcome: LaunchClearOutcome) => (outcome === "cleared" ? null : outcome === "tabsKept" ? LAUNCH_TABS_KEPT : LAUNCH_CLEAR_UNFINISHED);
+export const launchClearWarning = (outcome: LaunchClearOutcome) => (outcome === "cleared" || outcome === "unconfirmed" ? null : outcome === "tabsKept" ? LAUNCH_TABS_KEPT : LAUNCH_CLEAR_UNFINISHED);

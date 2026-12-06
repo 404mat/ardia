@@ -80,12 +80,12 @@ class BrowserActivity : ReactActivity() {
 
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun startActivityForResult(intent: Intent, requestCode: Int, options: Bundle?) {
-        HostTrips.forResult { super.startActivityForResult(intent, requestCode, options) }
+        HostTrips.forRequest(requestCode) { super.startActivityForResult(intent, requestCode, options) }
     }
 
     @Suppress("OVERRIDE_DEPRECATION", "DEPRECATION")
     override fun startIntentSenderForResult(intent: IntentSender, requestCode: Int, fillInIntent: Intent?, flagsMask: Int, flagsValues: Int, extraFlags: Int, options: Bundle?) {
-        HostTrips.forResult { super.startIntentSenderForResult(intent, requestCode, fillInIntent, flagsMask, flagsValues, extraFlags, options) }
+        HostTrips.forRequest(requestCode) { super.startIntentSenderForResult(intent, requestCode, fillInIntent, flagsMask, flagsValues, extraFlags, options) }
     }
 
     override fun onUserLeaveHint() {

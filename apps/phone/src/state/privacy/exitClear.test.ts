@@ -16,10 +16,11 @@ type Phone = {
   finishWebsite: (() => void) | null;
   holdsWebsite: boolean;
   tabWritesFail: boolean;
+  unconfirmed: boolean;
 };
 
 function phone(start: Partial<Phone> = {}) {
-  const state: Phone = { enabled: true, marked: false, waits: false, tabsAndHistory: true, websiteData: true, websiteFails: false, cleared: [], calls: [], finishWebsite: null, holdsWebsite: false, tabWritesFail: false, ...start };
+  const state: Phone = { enabled: true, marked: false, waits: false, tabsAndHistory: true, websiteData: true, websiteFails: false, cleared: [], calls: [], finishWebsite: null, holdsWebsite: false, tabWritesFail: false, unconfirmed: false, ...start };
   const clear = exitClear({
     enabled: () => state.enabled,
     sessionMarked: () => state.marked,
@@ -37,16 +38,16 @@ function phone(start: Partial<Phone> = {}) {
       state.calls.push("websiteData");
       if (state.websiteFails) return Promise.reject(new Error("store unavailable"));
       if (state.holdsWebsite)
-        return new Promise<void>((resolve) => {
+        return new Promise<boolean>((resolve) => {
           const before = state.finishWebsite;
           state.finishWebsite = () => {
             before?.();
             state.websiteData = false;
-            resolve();
+            resolve(!state.unconfirmed);
           };
         });
       state.websiteData = false;
-      return Promise.resolve();
+      return Promise.resolve(!state.unconfirmed);
     },
     cleared: (moment) => void state.cleared.push(moment),
   });
@@ -192,7 +193,10 @@ test("a tab clear that throws still clears website data and keeps the session ma
     clearTabsAndHistory: () => {
       throw new Error("database locked");
     },
-    clearWebsiteData: async () => void (state.websiteData = false),
+    clearWebsiteData: async () => {
+      state.websiteData = false;
+      return true;
+    },
     cleared: (moment) => void state.cleared.push(moment),
   });
   assert.equal(await throwing.left(), false);
@@ -371,21 +375,21 @@ const neverAnswers = () => new Promise<never>(() => undefined);
 const neverEnds = () => new Promise<void>(() => undefined);
 
 test("only Picture in Picture holds off the clear: a window already open, or a full-screen video that will float", async () => {
-  assert.equal(pictureInPictureHoldsClear([], true, reportsAreNative, neverEnds), false);
+  assert.equal(await pictureInPictureHoldsClear([], true, reportsAreNative, neverEnds), false);
   assert.equal(await pictureInPictureHoldsClear([playing({ inPictureInPicture: true })], false, reportsAreNative, neverEnds), true);
   assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true })], true, neverAnswers, neverEnds), true);
-  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true })], false, reportsAreNative, neverEnds), false);
-  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true, canPictureInPicture: false })], true, reportsAreNative, neverEnds), false);
-  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true, hasVideo: false })], true, reportsAreNative, neverEnds), false);
-  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true, state: "paused" })], true, reportsAreNative, neverEnds), false);
+  assert.equal(await pictureInPictureHoldsClear([playing({ fullscreen: true })], false, reportsAreNative, neverEnds), false);
+  assert.equal(await pictureInPictureHoldsClear([playing({ fullscreen: true, canPictureInPicture: false })], true, reportsAreNative, neverEnds), false);
+  assert.equal(await pictureInPictureHoldsClear([playing({ fullscreen: true, hasVideo: false })], true, reportsAreNative, neverEnds), false);
+  assert.equal(await pictureInPictureHoldsClear([playing({ fullscreen: true, state: "paused" })], true, reportsAreNative, neverEnds), false);
 });
 
-test("a page playing audio or inline video never holds off the clear, so a silent looping track can't keep a session", () => {
+test("a page playing audio or inline video never holds off the clear, so a silent looping track can't keep a session", async () => {
   const silentLoop = playing({ hasVideo: false, canPictureInPicture: false });
   for (const autoPictureInPicture of [false, true]) {
-    assert.equal(pictureInPictureHoldsClear([silentLoop], autoPictureInPicture, reportsAreNative, neverEnds), false);
-    assert.equal(pictureInPictureHoldsClear([playing()], autoPictureInPicture, reportsAreNative, neverEnds), false);
-    assert.equal(pictureInPictureHoldsClear([silentLoop, playing()], autoPictureInPicture, reportsAreNative, neverEnds), false);
+    assert.equal(await pictureInPictureHoldsClear([silentLoop], autoPictureInPicture, reportsAreNative, neverEnds), false);
+    assert.equal(await pictureInPictureHoldsClear([playing()], autoPictureInPicture, reportsAreNative, neverEnds), false);
+    assert.equal(await pictureInPictureHoldsClear([silentLoop, playing()], autoPictureInPicture, reportsAreNative, neverEnds), false);
   }
 });
 
@@ -419,7 +423,10 @@ test("leaving waits for the native Picture in Picture answer, and clears only wh
       state.tabsAndHistory = false;
       return true;
     },
-    clearWebsiteData: async () => void (state.websiteData = false),
+    clearWebsiteData: async () => {
+      state.websiteData = false;
+      return true;
+    },
     cleared: (moment) => void state.cleared.push(moment),
   });
   const leaving = held.left();
@@ -442,7 +449,7 @@ test("a return while leaving waits for the native answer clears nothing and keep
       state.tabsAndHistory = false;
       return true;
     },
-    clearWebsiteData: async () => undefined,
+    clearWebsiteData: async () => true,
     cleared: () => undefined,
   });
   const leaving = held.left();
@@ -451,4 +458,77 @@ test("a return while leaving waits for the native answer clears nothing and keep
   assert.equal(await leaving, false);
   assert.equal(state.tabsAndHistory, true);
   assert.equal(state.marked, true);
+});
+
+test("two overlapping departures from the same session clear once", async () => {
+  const waiting: ((holds: boolean) => void)[] = [];
+  const answer = (holds: boolean) => waiting.splice(0).forEach((resolve) => resolve(holds));
+  const state = { marked: true, clears: 0 };
+  const held = exitClear({
+    enabled: () => true,
+    sessionMarked: () => state.marked,
+    markSession: (marked) => void (state.marked = marked),
+    mustWait: () => new Promise<boolean>((resolve) => void waiting.push(resolve)),
+    clearTabsAndHistory: () => {
+      state.clears += 1;
+      return true;
+    },
+    clearWebsiteData: async () => true,
+    cleared: () => undefined,
+  });
+  const first = held.left();
+  const second = held.left();
+  answer(false);
+  assert.equal(await first, true);
+  assert.equal(await second, false);
+  assert.equal(state.clears, 1);
+  held.becameActive();
+  const after = held.left();
+  answer(false);
+  assert.equal(await after, true);
+  assert.equal(state.clears, 2);
+});
+
+test("turning the setting off while leaving waits for the native answer clears nothing", async () => {
+  let answer: (holds: boolean) => void = () => undefined;
+  const state = { enabled: true, marked: true, clears: 0 };
+  const held = exitClear({
+    enabled: () => state.enabled,
+    sessionMarked: () => state.marked,
+    markSession: (marked) => void (state.marked = marked),
+    mustWait: () => new Promise<boolean>((resolve) => (answer = resolve)),
+    clearTabsAndHistory: () => {
+      state.clears += 1;
+      return true;
+    },
+    clearWebsiteData: async () => true,
+    cleared: () => undefined,
+  });
+  const leaving = held.left();
+  state.enabled = false;
+  held.turnedOff();
+  answer(false);
+  assert.equal(await leaving, false);
+  assert.equal(state.clears, 0);
+  assert.equal(state.marked, false);
+});
+
+test("website storage deleted without a completion signal keeps the mark, so the next launch clears again", async () => {
+  const { state, clear } = phone({ marked: true, unconfirmed: true });
+  assert.equal(await clear.left(), false);
+  assert.equal(state.websiteData, false);
+  assert.equal(state.tabsAndHistory, false);
+  assert.equal(state.marked, true);
+  assert.deepEqual(state.cleared, ["leaving"]);
+  const relaunched = phone({ marked: state.marked, unconfirmed: true });
+  assert.equal(await relaunched.clear.launched(), "unconfirmed");
+  assert.equal(relaunched.state.marked, true);
+  assert.equal(launchClearWarning("unconfirmed"), null);
+});
+
+test("a paused Picture in Picture video beside a playing frame of the same page is still found natively", async () => {
+  const shelfShowsThePlayingFrame = [playing({ inPictureInPicture: false })];
+  assert.equal(await pictureInPictureHoldsClear(shelfShowsThePlayingFrame, false, nativeSays(true), neverEnds), true);
+  assert.equal(await pictureInPictureHoldsClear(shelfShowsThePlayingFrame, false, nativeSays(false), neverEnds), false);
+  assert.equal(await pictureInPictureHoldsClear(shelfShowsThePlayingFrame, false, reportsAreNative, neverEnds), false);
 });

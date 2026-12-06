@@ -97,14 +97,18 @@ The code is shared in `src/state/privacy`.
   `pages.hostHidden`, sent from `HostVisibility` when the activity stops, since `AppState` reports `background` on
   every pause, a permission dialog or the passkey sheet included. A stop is not leaving while the activity is
   recreated (rotation, a theme or font change) or while Ardia waits for a result from an activity it opened itself:
-  `BrowserActivity` routes `startActivityForResult` and `startIntentSenderForResult` through `HostTrips`, so a page's
+  `BrowserActivity` routes `startActivityForResult` and `startIntentSenderForResult` with a request code of 0 or more
+  through `HostTrips` (`startActivity` passes -1 and is not waiting for anything), so a page's
   file picker or camera, the sync folder picker and Drive sign-in, and the default browser request hold it off until
   Ardia resumes. An accepted Open in app prompt (`intent://`, `mailto:`, a store link) hands the person to another app,
   as Home does, and clears, the same as on iPhone, where opening another app sends Ardia to the background.
 - **The mark.** The session is marked uncleared (`privacy.clearDataOnExitPending`) when the switch turns on, at launch
   and each time Ardia comes back, including a return before startup finishes. It is removed only after a clear on
-  leaving has committed the tab removal to the database and the website data is gone, with no return in between. A
-  failed tab write still clears the website data but keeps the mark.
+  leaving has committed the tab removal to the database and the website data is confirmed gone, with no return in
+  between. A failed tab write still clears the website data but keeps the mark, and so does an Android WebView without
+  `DELETE_BROWSING_DATA`, whose `WebStorage.deleteAllData` has no completion (`confirmsWebsiteDataDeletion`), so the
+  next launch clears again. Leaving twice in one session runs one clear, and turning the switch off cancels a
+  departure still waiting.
 - **The launch fallback.** A launch that finds the mark (killed while leaving, a crash in front, a failed clear)
   clears everything right after the tabs load and holds the app's start until the website data is gone: no interface,
   incoming link, launch scenario or page until then, or until 15 s pass (`LAUNCH_CLEAR_LONGEST_MS`), so a native clear
@@ -116,9 +120,11 @@ The code is shared in `src/state/privacy`.
   (from the answer until the native call settles), or while Picture in Picture is on screen: a window already open,
   playing or paused, or, with automatic Picture in Picture on, a playing video in the page's native full screen that
   will float. Android's `inPictureInPicture` is native (`PictureInPicture.marked`). iPhone's comes from the page script,
-  so a page could claim it: leaving asks `WebMedia.pictureInPictureShown`, which reads `document.pictureInPictureElement`
-  and each video's `webkitPresentationMode` in the frames that claim it, in WebKit's `defaultClient` content world,
-  where page scripts can't replace those getters. No answer within 1 s
+  so a page could claim it: leaving with any page media asks `WebMedia.pictureInPictureShown`, which checks every frame
+  that claims it, not only the frame the page's media shelf shows, in WebKit's `defaultClient` content world. There it
+  calls the `Document.prototype` `pictureInPictureElement` and `HTMLVideoElement.prototype` `webkitPresentationMode`
+  getters and `Document.prototype.querySelectorAll` directly, so neither a page's scripts nor a named element such as
+  `<img name="pictureInPictureElement">` can answer for them. No answer within 1 s
   (`PICTURE_IN_PICTURE_ASK_LONGEST_MS`), an error or a no clears. The person
   can see and close that window. Background audio and inline video never hold it off, even with Keep playing in the
   background on: a page could loop a silent track to keep its session, so the clear runs and the playing page ends with

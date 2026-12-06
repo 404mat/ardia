@@ -13,11 +13,11 @@ export type ExitClearSteps = {
   markSession: (marked: boolean) => void;
   mustWait: () => boolean | Promise<boolean>;
   clearTabsAndHistory: () => boolean;
-  clearWebsiteData: () => Promise<void>;
+  clearWebsiteData: () => Promise<boolean>;
   cleared: (moment: ExitClearMoment) => void;
 };
 
-export type ClearResult = "cleared" | "tabsKept" | "websiteDataKept";
+export type ClearResult = "cleared" | "unconfirmed" | "tabsKept" | "websiteDataKept";
 
 export type ExitClear = {
   launched: () => Promise<ClearResult> | null;
@@ -32,6 +32,7 @@ export function exitClear(steps: ExitClearSteps): ExitClear {
   let sessions = 0;
   let launching: Promise<ClearResult> | null = null;
   let attempts = 0;
+  let departing: { session: number; run: Promise<boolean> } | null = null;
 
   function forgetTabsAndHistory() {
     try {
@@ -45,16 +46,25 @@ export function exitClear(steps: ExitClearSteps): ExitClear {
     const session = sessions;
     const attempt = (attempts += 1);
     const tabsGone = forgetTabsAndHistory();
+    let confirmed: boolean;
     try {
-      await steps.clearWebsiteData();
+      confirmed = await steps.clearWebsiteData();
     } catch {
       return "websiteDataKept";
     }
     if (!tabsGone) return "tabsKept";
-    if (attempt !== attempts) return "cleared";
+    if (attempt !== attempts) return confirmed ? "cleared" : "unconfirmed";
     steps.cleared(moment);
+    if (!confirmed) return "unconfirmed";
     if (moment === "leaving" && session === sessions) steps.markSession(false);
     return "cleared";
+  }
+
+  async function depart(session: number): Promise<boolean> {
+    const waiting = steps.mustWait();
+    if (typeof waiting === "boolean" ? waiting : await waiting.catch(() => false)) return false;
+    if (session !== sessions || launching || !steps.enabled()) return false;
+    return (await clear("leaving")) === "cleared";
   }
 
   const markIfUnmarked = () => {
@@ -82,16 +92,19 @@ export function exitClear(steps: ExitClearSteps): ExitClear {
       sessions += 1;
       if (steps.enabled()) markIfUnmarked();
     },
-    async left() {
-      if (!steps.enabled() || launching) return false;
+    left() {
+      if (!steps.enabled() || launching) return Promise.resolve(false);
+      if (departing && departing.session === sessions) return departing.run.then(() => false);
       const session = sessions;
-      const waiting = steps.mustWait();
-      if (typeof waiting === "boolean" ? waiting : await waiting.catch(() => false)) return false;
-      if (session !== sessions || launching) return false;
-      return (await clear("leaving")) === "cleared";
+      const run = depart(session).finally(() => {
+        if (departing?.run === run) departing = null;
+      });
+      departing = { session, run };
+      return run;
     },
     turnedOn: markIfUnmarked,
     turnedOff() {
+      sessions += 1;
       if (steps.sessionMarked()) steps.markSession(false);
     },
   };
@@ -132,10 +145,10 @@ export function pictureInPictureHoldsClear(
   wait: (ms: number) => Promise<void>,
 ): boolean | Promise<boolean> {
   if (media.some((item) => floatsOnLeaving(item, autoPictureInPicture))) return true;
-  if (!media.some((item) => item.inPictureInPicture)) return false;
+  if (!media.length) return false;
   return Promise.race([
     askNative().then(
-      (shown) => shown ?? true,
+      (shown) => shown ?? media.some((item) => item.inPictureInPicture),
       () => false,
     ),
     wait(PICTURE_IN_PICTURE_ASK_LONGEST_MS).then(() => false),

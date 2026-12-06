@@ -302,7 +302,16 @@ final class WebMedia {
     return true
   }
 
-  static let pictureInPictureQuery = "!!document.pictureInPictureElement || Array.from(document.querySelectorAll('video')).some((video) => video.webkitPresentationMode === 'picture-in-picture')"
+  static let pictureInPictureQuery = """
+    (() => {
+      const getter = (prototype, name) => Object.getOwnPropertyDescriptor(prototype, name)?.get;
+      const floating = getter(Document.prototype, "pictureInPictureElement");
+      if (floating && floating.call(document) instanceof HTMLVideoElement) return true;
+      const mode = getter(HTMLVideoElement.prototype, "webkitPresentationMode");
+      if (!mode) return false;
+      return Array.prototype.some.call(Document.prototype.querySelectorAll.call(document, "video"), (video) => mode.call(video) === "picture-in-picture");
+    })()
+    """
 
   func pictureInPictureShown() async -> Bool {
     let claimed = frames.flatMap { pageID, pageFrames in pageFrames.values.filter(\.report.inPictureInPicture).map { (pageID, $0.frame) } }

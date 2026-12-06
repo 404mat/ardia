@@ -15,6 +15,8 @@ object HostTrips {
         }
     }
 
+    fun <T> forRequest(requestCode: Int, start: () -> T): T = if (requestCode < 0) start() else forResult(start)
+
     fun returned() {
         awaitingResult = false
     }
