@@ -1082,6 +1082,7 @@ pub struct App {
     pub(crate) cursor_hide_mode: CursorHideMode,
     pub(crate) reduce_motion: bool,
     pub(crate) window_icon: Option<Arc<image::RgbaImage>>,
+    pub(crate) window_icon_generation: u64,
     /// Origin of the shared clock that phase-locks synced repeating animations.
     pub(crate) synced_animation_epoch: Instant,
     power_mode: PowerMode,
@@ -1203,6 +1204,7 @@ impl App {
                 cursor_hide_mode: CursorHideMode::default(),
                 reduce_motion: false,
                 window_icon: None,
+                window_icon_generation: 0,
                 synced_animation_epoch,
                 power_mode,
                 accessibility_force_disabled: false,
@@ -1550,8 +1552,10 @@ impl App {
     #[allow(missing_docs)]
     pub fn set_window_icon(&mut self, icon: Option<Arc<image::RgbaImage>>) -> bool {
         self.window_icon = icon;
+        self.window_icon_generation += 1;
         let mut applied = false;
         for window in self.windows.values_mut().flatten() {
+            window.icon_generation = self.window_icon_generation;
             applied |= window.set_icon(self.window_icon.clone());
         }
         applied
@@ -3597,6 +3601,11 @@ impl App {
                         cx.quit();
                     }
                 } else {
+                    let mut window = window;
+                    if window.icon_generation != cx.window_icon_generation {
+                        window.icon_generation = cx.window_icon_generation;
+                        window.set_icon(cx.window_icon.clone());
+                    }
                     cx.windows.get_mut(window_id)?.replace(window);
                 }
                 Some(())
@@ -4003,6 +4012,28 @@ mod test {
                 .update(cx, |_, window, _| window.set_icon(None))
                 .unwrap()
         );
+    }
+
+    #[gpui::test]
+    fn a_window_icon_set_while_that_window_updates_reaches_it_when_the_update_ends(
+        cx: &mut TestAppContext,
+    ) {
+        let updating = cx.add_window(|_, _| crate::EmptyView);
+        let other = cx.add_window(|_, _| crate::EmptyView);
+        let icon = std::sync::Arc::new(image::RgbaImage::new(4, 4));
+        updating
+            .update(cx, |_, _, cx| {
+                assert!(cx.set_window_icon(Some(icon.clone())));
+            })
+            .unwrap();
+        for window in [updating, other] {
+            let shown = cx.test_window(window.into()).icon();
+            assert!(shown.is_some_and(|shown| std::sync::Arc::ptr_eq(&shown, &icon)));
+        }
+        updating
+            .update(cx, |_, _, cx| cx.set_window_icon(None))
+            .unwrap();
+        assert!(cx.test_window(updating.into()).icon().is_none());
     }
 
     #[gpui::test]

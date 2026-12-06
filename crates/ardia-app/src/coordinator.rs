@@ -1345,6 +1345,9 @@ impl AppCoordinator {
             crate::app_icon_choice::load(self.config.data_dir.clone(), move || {
                 if let Some(coordinator) = me.upgrade() {
                     coordinator.effect(ShellEffect::ApplyAppIcon);
+                    coordinator
+                        .signal
+                        .emit(ardia_ui::host_data::HostTopics::SYNC);
                 }
             });
         }

@@ -1178,16 +1178,25 @@ fn the_app_icon_picker_says_so_when_the_desktop_keeps_its_own_window_icon(cx: &m
         cx.run_until_parked();
         let _ = draw_and_measure_primitives(cx, handle.into());
         let mut visual = VisualTestContext::from_window(handle.into(), cx);
-        (
+        let drawn = (
             visual.debug_bounds("app-icon:icon-0").is_some(),
             visual.debug_bounds("app-icon-note").is_some(),
-        )
+        );
+        let tree = handle
+            .update(cx, |_, window, _| window.a11y_tree_for_tests())
+            .expect("open")
+            .expect("a11y tree");
+        let read_out = tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::Label
+                && node.label() == Some("Ardia can't change its window icon on this desktop yet.")
+        });
+        (drawn.0, drawn.1, read_out)
     };
-    assert_eq!(note_shown(cx), (true, false));
+    assert_eq!(note_shown(cx), (true, false, false));
     host.stage(|staged| {
         staged.app_icon_note = Some("Ardia can't change its window icon on this desktop yet.");
     });
-    assert_eq!(note_shown(cx), (true, true));
+    assert_eq!(note_shown(cx), (true, true, true));
 }
 
 #[gpui::test]

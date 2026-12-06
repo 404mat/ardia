@@ -2671,6 +2671,8 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
         .child(grid)
         .children(view.host.app_icon_note().map(|note| {
             div()
+                .id("app-icon-note")
+                .a11y(crate::primitives::a11y::Role::Label, note)
                 .debug_selector(|| "app-icon-note".to_owned())
                 .text_size(px(crate::primitives::tokens::type_size::small()))
                 .text_color(p.text_secondary)
