@@ -34,6 +34,7 @@ pub struct ChromeUi {
     pub scale_bits: u32,
     pub snapshot_epoch: (u64, u64),
     pub a11y_active: bool,
+    pub middle_tab: Option<TabId>,
 }
 
 pub struct Chrome<'a> {

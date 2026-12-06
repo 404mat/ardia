@@ -132,6 +132,7 @@ const SETTLED: Phase = { kind: "settled", id: null };
 
 type LeavingCard = { id: string; tab: BrowserTab; at: number };
 const ANDROID = Platform.OS === "android";
+const LIFT_VELOCITY_SCALE = 0.12;
 
 type CardGrowth = { token: number; card: string; phone: number; destinationTurn: number; previewTurn: number };
 
@@ -420,6 +421,7 @@ export const TabDeck = memo(function TabDeck() {
   const landingCap = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const landing = useSharedValue(false);
   const touching = useSharedValue(false);
+  const panActive = useSharedValue(false);
 
   const placeCards = (ids: readonly string[], at: number) =>
     runOnUI((next: readonly string[], to: number) => {
@@ -1164,6 +1166,7 @@ export const TabDeck = memo(function TabDeck() {
     [count],
   );
   const startScroll = useSharedValue(0);
+  const startLift = useSharedValue(0);
   const vertical = useSharedValue(false);
   const touchDown = useSharedValue({ x: 0, y: 0, absoluteX: 0, absoluteY: 0 });
   const scrollFrom = useSharedValue(0);
@@ -1266,6 +1269,7 @@ export const TabDeck = memo(function TabDeck() {
         touchDown.value = { x: e.x, y: e.y, absoluteX: e.absoluteX, absoluteY: e.absoluteY };
       })
       .onStart((e) => {
+        panActive.value = true;
         releaseLiveDeckPreview(deckTurn.live.value);
         const down = touchDown.value;
         const card = deckCardAt(g, count, scroll.value, down.x, down.y, anchor, DECK_MOUNT_REACH);
@@ -1276,26 +1280,33 @@ export const TabDeck = memo(function TabDeck() {
         runOnJS(touchChanged)(true);
         runOnJS(hideArchiveCard)();
         if (deckDragKind(card, e.absoluteX - down.absoluteX, e.absoluteY - down.absoluteY) === "lift") {
+          cancelAnimation(dragLift);
+          startLift.value = dragIndex.value === card ? (dragLift.value < 0 ? dragLift.value : dragLift.value / LIFT_VELOCITY_SCALE) : 0;
           vertical.value = true;
           dragIndex.value = card;
-          dragLift.value = deckLift(e.absoluteY - down.absoluteY);
+          dragLift.value = deckLift(startLift.value + (e.absoluteY - down.absoluteY));
           return;
         }
+        cancelAnimation(scroll);
         vertical.value = false;
       })
       .onUpdate((e) => {
         const down = touchDown.value;
         if (vertical.value) {
-          dragLift.value = deckLift(e.absoluteY - down.absoluteY);
+          dragLift.value = deckLift(startLift.value + (e.absoluteY - down.absoluteY));
           return;
         }
         scroll.value = deckScrollDuringDrag(g, startScroll.value, e.absoluteX - scrollFrom.value, count);
       })
-      .onEnd((e) => {
+      .onEnd((e, success) => {
+        if (!success) return;
+        panActive.value = false;
         if (vertical.value) {
           touching.value = false;
           const card = dragIndex.value;
-          if (deckShouldClose(e.absoluteY - touchDown.value.absoluteY, e.velocityY, g.cardHeight)) {
+          const totalLift = startLift.value + (e.absoluteY - touchDown.value.absoluteY);
+          startLift.value = 0;
+          if (deckShouldClose(totalLift, e.velocityY, g.cardHeight)) {
             runOnJS(flickTick)();
             const ids = orderIds.value;
             const id = ids[card];
@@ -1309,23 +1320,56 @@ export const TabDeck = memo(function TabDeck() {
             }
             runOnJS(touchChanged)(false);
           } else {
-            dragLift.value = withSpring(0, tabsMotion.release, (finished) => {
+            const releaseVelocity = dragLift.value > 0 ? e.velocityY * LIFT_VELOCITY_SCALE : e.velocityY;
+            dragLift.value = withSpring(0, { ...tabsMotion.release, velocity: releaseVelocity }, (finished) => {
               if (finished) dragIndex.value = -1;
-              runOnJS(touchChanged)(false);
+              if (!panActive.value) runOnJS(touchChanged)(false);
             });
           }
           return;
         }
         const target = deckSettleTarget(g, scroll.value, e.velocityX, count);
-        const settled = () => {
+        const settled = (finished?: boolean) => {
           "worklet";
-          touching.value = false;
-          runOnJS(anchorAt)(target);
-          runOnJS(touchChanged)(false);
+          if (finished) runOnJS(anchorAt)(target);
+          if (!panActive.value) {
+            touching.value = false;
+            runOnJS(touchChanged)(false);
+          }
         };
         scroll.value = reduceMotion
           ? withTiming(target, { duration: tabsMotion.fade, easing: tabsCurve.easeOut }, settled)
           : withSpring(target, { ...tabsMotion.settle, velocity: deckSettleVelocity(g, scroll.value, target, e.velocityX) }, settled);
+      })
+      .onFinalize((_e, success) => {
+        if (success || !panActive.value) return;
+        panActive.value = false;
+        if (vertical.value) {
+          touching.value = false;
+          startLift.value = 0;
+          if (dragLift.value !== 0) {
+            dragLift.value = withSpring(0, tabsMotion.release, (finished) => {
+              if (finished) dragIndex.value = -1;
+              if (!panActive.value) runOnJS(touchChanged)(false);
+            });
+          } else {
+            dragIndex.value = -1;
+            runOnJS(touchChanged)(false);
+          }
+          return;
+        }
+        const rest = deckSettleTarget(g, scroll.value, 0, count);
+        const settled = (finished?: boolean) => {
+          "worklet";
+          if (finished) runOnJS(anchorAt)(rest);
+          if (!panActive.value) {
+            touching.value = false;
+            runOnJS(touchChanged)(false);
+          }
+        };
+        scroll.value = reduceMotion
+          ? withTiming(rest, { duration: tabsMotion.fade, easing: tabsCurve.easeOut }, settled)
+          : withSpring(rest, tabsMotion.settle, settled);
       });
     const longPress = Gesture.LongPress()
       .withTestId("deckLongPress")

@@ -938,6 +938,19 @@ pub enum Release {
     Outside { tab: TabId, at: (f32, f32) },
 }
 
+pub fn cancel_cross(window: &WindowId) -> bool {
+    with(|c| {
+        if c.from.as_ref() != Some(window) {
+            return false;
+        }
+        c.tab = None;
+        c.from = None;
+        c.point = None;
+        c.inserts.clear();
+        true
+    })
+}
+
 pub fn release(window: &WindowId, focus_order: &[WindowId]) -> Option<Release> {
     with(|c| {
         if c.from.as_ref() != Some(window) {

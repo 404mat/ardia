@@ -187,6 +187,12 @@ pub enum Msg {
     ReturnHoverFieldFocus(gpui::FocusHandle),
     CloseTab(TabId),
     PressTabClose(TabId),
+    MiddlePressTab(TabId),
+    MiddleReleaseTab {
+        tab: TabId,
+        direct_close: bool,
+    },
+    MiddleCancelTab(TabId),
     ClearUnpinned,
     UndoClear,
     DismissToast(u64),
