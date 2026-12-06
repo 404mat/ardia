@@ -1657,9 +1657,17 @@ impl Shared {
             }
         };
         self.seed_if_needed(&scripts, targets);
-        let Ok(Some(held)) = scripts.lock_shared(LOCK_FILE) else {
-            self.arm_retry();
-            return None;
+        let held = match scripts.lock_shared(LOCK_FILE) {
+            Ok(Some(held)) => held,
+            Ok(None) => {
+                self.arm_retry();
+                return None;
+            }
+            Err(problem) => {
+                log::warn!("[scripts] couldn't open Scripts/.lock: {problem}");
+                self.arm_retry();
+                return None;
+            }
         };
         let folder = read_snapshot(&scripts, path.to_owned());
         drop(held);
