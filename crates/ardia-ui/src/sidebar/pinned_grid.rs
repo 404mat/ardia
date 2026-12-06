@@ -689,8 +689,27 @@ fn tile(
                 cx,
             );
         })
-        .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
-            close_emit.send(Msg::CloseTab(close_id.clone()), window, cx)
+        .on_mouse_down(MouseButton::Middle, {
+            let emit = close_emit.clone();
+            let id = close_id.clone();
+            move |_, window, cx| emit.send(Msg::MiddlePressTab(id.clone()), window, cx)
+        })
+        .on_mouse_up(MouseButton::Middle, {
+            let emit = close_emit.clone();
+            let id = close_id.clone();
+            move |_, window, cx| {
+                emit.send(
+                    Msg::MiddleReleaseTab {
+                        tab: id.clone(),
+                        direct_close: true,
+                    },
+                    window,
+                    cx,
+                )
+            }
+        })
+        .on_mouse_up_out(MouseButton::Middle, move |_, window, cx| {
+            close_emit.send(Msg::MiddleCancelTab(close_id.clone()), window, cx)
         })
         .on_mouse_up(MouseButton::Left, |_, _, _| {
             crate::press_telemetry::note_press_released()

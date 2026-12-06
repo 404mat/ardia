@@ -1,12 +1,13 @@
 use crate::scale::px;
 use ardia_theme::layout::panel;
 use gpui::{
-    AnyElement, App, ElementId, Hsla, IntoElement, ParentElement, Pixels, Point, RenderOnce,
-    SharedString, Styled, Window, anchored, deferred, div, prelude::*,
+    AnyElement, App, Bounds, ElementId, Hsla, IntoElement, ParentElement, Pixels, Point,
+    RenderOnce, SharedString, Styled, Window, anchored, deferred, div, prelude::*,
 };
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use crate::host::{NativeMenuItem, UiHost};
 use crate::look::Palette;
@@ -1082,6 +1083,44 @@ fn open_keys(entries: &[MenuEntry], path: &[usize]) -> Vec<SharedString> {
     keys
 }
 
+const SUBMENU_AIM_HOLD: Duration = Duration::from_millis(250);
+
+#[derive(Clone, Copy, Debug)]
+struct AimHold {
+    depth: usize,
+    exit: Point<Pixels>,
+    target: Bounds<Pixels>,
+    at: Instant,
+}
+
+fn submenu_aim_holds(
+    aim: Option<AimHold>,
+    depth: usize,
+    pointer: Point<Pixels>,
+    now: Instant,
+) -> bool {
+    let Some(hold) = aim else {
+        return false;
+    };
+    if hold.depth != depth || now.saturating_duration_since(hold.at) >= SUBMENU_AIM_HOLD {
+        return false;
+    }
+    matches!(
+        crate::sidebar::hover_card::card_reach(hold.target, hold.exit, pointer),
+        crate::sidebar::hover_card::CardReach::Aiming
+            | crate::sidebar::hover_card::CardReach::Covered
+    )
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct PendingHover {
+    depth: usize,
+    parents: Vec<usize>,
+    index: usize,
+    row: Option<usize>,
+    submenu_key: Option<SharedString>,
+}
+
 struct MenuKeys {
     focus: gpui::FocusHandle,
     path: Vec<usize>,
@@ -1089,6 +1128,18 @@ struct MenuKeys {
     blur: Option<gpui::Subscription>,
     scrolls: Vec<(Option<SharedString>, gpui::ScrollHandle)>,
     still: Option<Point<Pixels>>,
+    aim: Option<AimHold>,
+    aim_generation: u64,
+    submenu_pointer: Option<(usize, SharedString, Point<Pixels>)>,
+    pending_hover: Option<PendingHover>,
+    sub_bounds: Vec<Bounds<Pixels>>,
+}
+
+fn clear_aim(keys: &mut MenuKeys) {
+    keys.aim = None;
+    keys.pending_hover = None;
+    keys.submenu_pointer = None;
+    keys.aim_generation = keys.aim_generation.wrapping_add(1);
 }
 
 fn reopened(
@@ -1136,6 +1187,7 @@ fn reopen_at(
 ) {
     let mut path = open.read(cx).0.clone();
     if keys.update(cx, |keys, _| {
+        clear_aim(keys);
         reopened(&mut path, &mut keys.scrolls, depth, key)
     }) {
         keep_menu_focus(keys, window, cx);
@@ -1181,6 +1233,7 @@ fn move_keyboard(
     }
     let still = window.mouse_position();
     let focus = keys.update(cx, |keys, _| {
+        clear_aim(keys);
         keys.path = next;
         keys.still = Some(still);
         keys.focus.clone()
@@ -1221,7 +1274,7 @@ fn hovers_and_moves(
     let moved = std::rc::Rc::clone(&hover);
     row.on_hover(move |hovered, window, cx| hover(hovered, window, cx))
         .on_mouse_move(move |_, window, cx| {
-            if resumes_hover(&keys, window, cx) {
+            if resumes_hover(&keys, window, cx) || keys.read(cx).pending_hover.is_some() {
                 moved(&true, window, cx);
             }
         })
@@ -1483,6 +1536,11 @@ impl RenderOnce for MenuList {
                 blur: None,
                 scrolls: Vec::new(),
                 still: None,
+                aim: None,
+                aim_generation: 0,
+                submenu_pointer: None,
+                pending_hover: None,
+                sub_bounds: Vec::new(),
             },
         );
         if !scrolls_match(&keys.read(cx).scrolls, &path) {
@@ -1630,6 +1688,14 @@ impl RenderOnce for MenuList {
         };
         let mut root = div()
             .relative()
+            .on_children_prepainted({
+                let keys = keys.clone();
+                move |children, _, cx| {
+                    keys.update(cx, |keys, _| {
+                        keys.sub_bounds = children.into_iter().skip(1).collect();
+                    });
+                }
+            })
             .track_focus(&focus)
             .on_key_down(on_key)
             .on_action({
@@ -1816,9 +1882,90 @@ fn level_rows<'a>(
     })
 }
 
+fn ensure_aim_hold(
+    open: &gpui::Entity<OpenPath>,
+    keys: &gpui::Entity<MenuKeys>,
+    depth: usize,
+    now: Instant,
+    cx: &mut App,
+) -> Option<AimHold> {
+    if let Some(hold) = keys.read(cx).aim
+        && hold.depth == depth
+    {
+        return Some(hold);
+    }
+    let open_key = open.read(cx).0.get(depth)?.clone();
+    let (target, exit) = {
+        let state = keys.read(cx);
+        let target = state.sub_bounds.get(depth).copied()?;
+        let exit = state
+            .submenu_pointer
+            .as_ref()
+            .filter(|(d, k, _)| *d == depth && k == &open_key)
+            .map(|(_, _, pos)| *pos)?;
+        (target, exit)
+    };
+    let hold = AimHold {
+        depth,
+        exit,
+        target,
+        at: now,
+    };
+    keys.update(cx, |keys, _| keys.aim = Some(hold));
+    Some(hold)
+}
+
+fn schedule_pending_hover(
+    open: &gpui::Entity<OpenPath>,
+    keys: &gpui::Entity<MenuKeys>,
+    pending: PendingHover,
+    remaining: Duration,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    if keys.read(cx).pending_hover.as_ref() == Some(&pending) {
+        return;
+    }
+    let generation = keys.update(cx, |keys, _| {
+        keys.pending_hover = Some(pending);
+        keys.aim_generation = keys.aim_generation.wrapping_add(1);
+        keys.aim_generation
+    });
+    let open = open.clone();
+    let keys = keys.clone();
+    window
+        .spawn(cx, async move |cx| {
+            cx.background_executor().timer(remaining).await;
+            let _ = cx.update(|window, cx| {
+                if keys.read(cx).aim_generation != generation {
+                    return;
+                }
+                let target = keys.read(cx).aim.map(|hold| hold.target);
+                if target.is_some_and(|bounds| bounds.contains(&window.mouse_position())) {
+                    keys.update(cx, |keys, _| keys.pending_hover = None);
+                    return;
+                }
+                let Some(pending) = keys.update(cx, |keys, _| keys.pending_hover.take()) else {
+                    return;
+                };
+                let next_key = pending.submenu_key.clone();
+                reopen_at(&open, &keys, pending.depth, pending.submenu_key, window, cx);
+                if let Some(key) = next_key {
+                    let pos = window.mouse_position();
+                    keys.update(cx, |keys, _| {
+                        keys.submenu_pointer = Some((pending.depth, key, pos));
+                    });
+                }
+                note_hover(&keys, &pending.parents, pending.row, true, window, cx);
+            });
+        })
+        .detach();
+}
+
 fn hover_closes(
     ctx: &MenuCtx,
     depth: usize,
+    index: usize,
     row: Option<usize>,
 ) -> impl Fn(&bool, &mut Window, &mut App) + 'static {
     let open = ctx.open.clone();
@@ -1829,7 +1976,40 @@ fn hover_closes(
             return;
         }
         if *hovered {
+            let now = crate::sidebar::motion_clock::now();
+            let aim = ensure_aim_hold(&open, &keys, depth, now, cx);
+            if let Some(hold) = aim
+                && submenu_aim_holds(aim, depth, window.mouse_position(), now)
+            {
+                let remaining =
+                    SUBMENU_AIM_HOLD.saturating_sub(now.saturating_duration_since(hold.at));
+                schedule_pending_hover(
+                    &open,
+                    &keys,
+                    PendingHover {
+                        depth,
+                        parents: parents.clone(),
+                        index,
+                        row,
+                        submenu_key: None,
+                    },
+                    remaining,
+                    window,
+                    cx,
+                );
+                return;
+            }
+            keys.update(cx, |keys, _| clear_aim(keys));
             reopen_at(&open, &keys, depth, None, window, cx);
+        } else {
+            keys.update(cx, |keys, _| {
+                if keys.pending_hover.as_ref().is_some_and(|p| {
+                    p.depth == depth && p.index == index && p.submenu_key.is_none()
+                }) {
+                    keys.pending_hover = None;
+                    keys.aim_generation = keys.aim_generation.wrapping_add(1);
+                }
+            });
         }
         note_hover(&keys, &parents, row, *hovered, window, cx);
     }
@@ -1882,7 +2062,7 @@ fn item_row(
             seeded,
         ),
         ctx.keys.clone(),
-        hover_closes(ctx, depth, pickable.then_some(index)),
+        hover_closes(ctx, depth, index, pickable.then_some(index)),
     )
     .child(row)
     .when_some(
@@ -1931,11 +2111,12 @@ fn submenu_row(
     let open_on_click = ctx.open.clone();
     let key_on_click = sub.key.clone();
     let keys_on_click = ctx.keys.clone();
-    let row = row.on_click(move |_, window, cx| {
+    let row = row.on_click(move |event, window, cx| {
         open_on_click.update(cx, |open, cx| {
             open.1 = None;
             cx.notify();
         });
+        let pos = event.position();
         reopen_at(
             &open_on_click,
             &keys_on_click,
@@ -1944,14 +2125,28 @@ fn submenu_row(
             window,
             cx,
         );
+        keys_on_click.update(cx, |keys, _| {
+            keys.submenu_pointer = Some((depth, key_on_click.clone(), pos));
+        });
     });
     let watched = keys.clone();
     let seeded = enabled.then(|| [ctx.parents_at(depth), vec![index]].concat());
+    let track_open = open.clone();
+    let track_keys = keys.clone();
+    let track_key = key.clone();
     hovers_and_moves(
         seeds_keyboard(
             div()
                 .id(SharedString::from(format!("menu-sub-wrap:{}", sub.key)))
-                .relative(),
+                .relative()
+                .on_mouse_move(move |event: &gpui::MouseMoveEvent, _, cx| {
+                    if track_open.read(cx).0.get(depth) == Some(&track_key) {
+                        let pos = event.position;
+                        track_keys.update(cx, |keys, _| {
+                            keys.submenu_pointer = Some((depth, track_key.clone(), pos));
+                        });
+                    }
+                }),
             &ctx.keys,
             seeded,
         ),
@@ -1961,6 +2156,36 @@ fn submenu_row(
                 return;
             }
             if !*hovered {
+                if open.read(cx).0.get(depth) == Some(&key)
+                    && let Some(target) = keys.read(cx).sub_bounds.get(depth).copied()
+                    && keys.read(cx).aim.is_none_or(|hold| hold.depth != depth)
+                {
+                    let exit = keys
+                        .read(cx)
+                        .submenu_pointer
+                        .as_ref()
+                        .filter(|(d, k, _)| *d == depth && k == &key)
+                        .map(|(_, _, pos)| *pos)
+                        .unwrap_or_else(|| window.mouse_position());
+                    keys.update(cx, |keys, _| {
+                        keys.aim = Some(AimHold {
+                            depth,
+                            exit,
+                            target,
+                            at: crate::sidebar::motion_clock::now(),
+                        });
+                    });
+                }
+                keys.update(cx, |keys, _| {
+                    if keys
+                        .pending_hover
+                        .as_ref()
+                        .is_some_and(|p| p.depth == depth && p.submenu_key.as_ref() == Some(&key))
+                    {
+                        keys.pending_hover = None;
+                        keys.aim_generation = keys.aim_generation.wrapping_add(1);
+                    }
+                });
                 open.update(cx, |open, _| {
                     if open.1.as_ref() == Some(&key) {
                         open.1 = None;
@@ -1968,7 +2193,40 @@ fn submenu_row(
                 });
             }
             if *hovered && enabled && open.read(cx).1.as_ref() != Some(&key) {
+                let now = crate::sidebar::motion_clock::now();
+                let opening_other = open.read(cx).0.get(depth) != Some(&key);
+                let aim = if opening_other {
+                    ensure_aim_hold(&open, &keys, depth, now, cx)
+                } else {
+                    keys.read(cx).aim
+                };
+                if opening_other
+                    && let Some(hold) = aim
+                    && submenu_aim_holds(aim, depth, window.mouse_position(), now)
+                {
+                    let remaining =
+                        SUBMENU_AIM_HOLD.saturating_sub(now.saturating_duration_since(hold.at));
+                    schedule_pending_hover(
+                        &open,
+                        &keys,
+                        PendingHover {
+                            depth,
+                            parents: parents.clone(),
+                            index,
+                            row: enabled.then_some(index),
+                            submenu_key: Some(key.clone()),
+                        },
+                        remaining,
+                        window,
+                        cx,
+                    );
+                    return;
+                }
+                let pos = window.mouse_position();
                 reopen_at(&open, &keys, depth, Some(key.clone()), window, cx);
+                keys.update(cx, |keys, _| {
+                    keys.submenu_pointer = Some((depth, key.clone(), pos));
+                });
             }
             note_hover(
                 &keys,
@@ -2601,5 +2859,106 @@ mod menu_window_tests {
         cx.run_until_parked();
         send(&browser, cx, Msg::CloseOverlays);
         assert!(root_focused(&browser, cx));
+    }
+
+    #[test]
+    fn submenu_aim_corridor_holds_for_diagonal_transit_and_releases_when_moving_away() {
+        let now = Instant::now();
+        let right_sub = Bounds {
+            origin: Point::new(gpui::px(250.0), gpui::px(40.0)),
+            size: gpui::Size::new(gpui::px(240.0), gpui::px(180.0)),
+        };
+        let hold = AimHold {
+            depth: 0,
+            exit: Point::new(gpui::px(200.0), gpui::px(60.0)),
+            target: right_sub,
+            at: now,
+        };
+        assert!(submenu_aim_holds(
+            Some(hold),
+            0,
+            Point::new(gpui::px(230.0), gpui::px(110.0)),
+            now + Duration::from_millis(60)
+        ));
+        assert!(!submenu_aim_holds(
+            Some(hold),
+            0,
+            Point::new(gpui::px(160.0), gpui::px(110.0)),
+            now + Duration::from_millis(60)
+        ));
+        assert!(!submenu_aim_holds(
+            Some(hold),
+            0,
+            Point::new(gpui::px(230.0), gpui::px(110.0)),
+            now + Duration::from_millis(260)
+        ));
+    }
+
+    #[gpui::test]
+    fn diagonal_downward_move_across_later_sibling_holds_submenu_then_expires(
+        cx: &mut TestAppContext,
+    ) {
+        let browser = Browser::open(cx);
+        for anchor in [None, Some(Point::new(gpui::px(4.0), gpui::px(4.0)))] {
+            match anchor {
+                None => open_app_menu(&browser, cx),
+                Some(at) => {
+                    send(&browser, cx, Msg::Menu(Some((MenuTarget::App, at))));
+                    browser.redraw(cx);
+                }
+            }
+            let help = browser.bounds(cx, "menu-help").expect("Help");
+            let quit = browser.bounds(cx, "menu-std:quit:").expect("Quit");
+            assert!(quit.top() > help.top());
+
+            move_mouse(&browser, cx, help.center());
+            let sub = browser.bounds(cx, "context-submenu").expect("Help submenu");
+            let toward_x = if sub.left() > help.left() {
+                help.right() - gpui::px(4.0)
+            } else {
+                help.left() + gpui::px(4.0)
+            };
+            let crossing = Point::new(toward_x, quit.center().y);
+            assert!(quit.contains(&crossing));
+
+            move_mouse(&browser, cx, crossing);
+            assert!(
+                browser.bounds(cx, "context-submenu").is_some(),
+                "diagonal move across a later sibling row must keep the submenu open"
+            );
+
+            cx.background_executor
+                .advance_clock(SUBMENU_AIM_HOLD + Duration::from_millis(40));
+            cx.run_until_parked();
+            browser.redraw(cx);
+            assert!(
+                browser.bounds(cx, "context-submenu").is_none(),
+                "resting on the sibling row past the aim hold closes the submenu"
+            );
+
+            let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+            visual.simulate_mouse_move(help.center(), None, gpui::Modifiers::none());
+            visual.simulate_mouse_down(
+                help.center(),
+                gpui::MouseButton::Left,
+                gpui::Modifiers::none(),
+            );
+            visual.simulate_mouse_up(
+                help.center(),
+                gpui::MouseButton::Left,
+                gpui::Modifiers::none(),
+            );
+            visual.run_until_parked();
+            browser.redraw(cx);
+            assert!(browser.bounds(cx, "context-submenu").is_some());
+            move_mouse(&browser, cx, crossing);
+            assert!(
+                browser.bounds(cx, "context-submenu").is_some(),
+                "clicking an open submenu row must preserve its diagonal corridor"
+            );
+
+            send(&browser, cx, Msg::Menu(None));
+            browser.redraw(cx);
+        }
     }
 }

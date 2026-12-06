@@ -1445,6 +1445,23 @@ impl BrowserWindowView {
                     self.handle(Msg::CloseTab(tab), window, cx);
                 }
             }
+            Msg::MiddlePressTab(tab) => {
+                self.ui.middle_tab = Some(tab);
+            }
+            Msg::MiddleReleaseTab { tab, direct_close } => {
+                if self.ui.middle_tab.take().as_ref() == Some(&tab) {
+                    if direct_close {
+                        self.handle(Msg::CloseTab(tab), window, cx);
+                    } else {
+                        self.handle(Msg::PressTabClose(tab), window, cx);
+                    }
+                }
+            }
+            Msg::MiddleCancelTab(tab) => {
+                if self.ui.middle_tab.as_ref() == Some(&tab) {
+                    self.ui.middle_tab = None;
+                }
+            }
             Msg::ClearUnpinned => self.clear_unpinned(window, cx),
             Msg::UndoClear => self.dispatch(
                 Action::UndoClear {
@@ -2690,6 +2707,37 @@ impl BrowserWindowView {
             return;
         }
         if crate::sidebar::drag::cancel(self.window_id.as_str(), window, cx) {
+            crate::sidebar::strip_drag::cancel_cross(&self.window_id);
+            cx.refresh_windows();
+            cx.notify();
+            return;
+        }
+        if crate::sidebar::dock_drag::active(self.window_id.as_str()) {
+            crate::sidebar::dock_drag::cancel(self.window_id.as_str());
+            crate::sidebar::strip_drag::cancel_cross(&self.window_id);
+            cx.stop_active_drag(window);
+            cx.refresh_windows();
+            cx.notify();
+            return;
+        }
+        let had_strip_local = crate::sidebar::strip_drag::local_dragged(&self.window_id).is_some();
+        let had_strip_cross = crate::sidebar::strip_drag::cancel_cross(&self.window_id);
+        if had_strip_local || had_strip_cross {
+            crate::sidebar::strip_drag::cancel_local(&self.window_id);
+            cx.stop_active_drag(window);
+            cx.refresh_windows();
+            cx.notify();
+            return;
+        }
+        if crate::sidebar::resize::cancel(self.window_id.as_str(), window, cx) {
+            self.ui.sidebar_drag = None;
+            cx.notify();
+            return;
+        }
+        if let Some(restore) = crate::content::split_view::cancel_divider_drag(window, cx) {
+            if let Some(action) = restore {
+                self.dispatch(action, window, cx);
+            }
             cx.notify();
             return;
         }

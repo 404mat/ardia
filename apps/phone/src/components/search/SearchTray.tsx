@@ -491,12 +491,19 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     return () => clearTimeout(land);
   }, [session, closing, standby]);
 
+  const cancelSettleAfterDrag = () => {
+    if (settleTimer.current) {
+      clearTimeout(settleTimer.current);
+      settleTimer.current = null;
+    }
+  };
   const settleAfterDrag = () => {
     if (heldLift.value < 0 || isClosing.value) return;
     if (mayFocusTray()) focusTray();
-    if (settleTimer.current) clearTimeout(settleTimer.current);
+    cancelSettleAfterDrag();
     settleTimer.current = setTimeout(() => {
-      if (heldLift.value < 0 || isClosing.value) return;
+      settleTimer.current = null;
+      if (heldLift.value < 0 || isClosing.value || dragging.value) return;
       const to = liveLift(keyboard.height.value, safeBottom, hasLanded.value, false);
       heldLift.value = reduceMotion
         ? withTiming(to, { duration: trayMotion.reduced, easing: tabsCurve.easeOut }, (finished) => {
@@ -507,12 +514,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
           });
     }, TRAY_LIFT.settleHoldMs);
   };
-  useEffect(
-    () => () => {
-      if (settleTimer.current) clearTimeout(settleTimer.current);
-    },
-    [],
-  );
+  useEffect(() => cancelSettleAfterDrag, []);
 
   const voice = useVoice((state) => state.presented);
   const voiceWasUp = useRef(voice);
@@ -526,14 +528,16 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
   const heightNow = useSharedValue(trayHeight);
   const bottomNow = useSharedValue(safeBottom);
   const reducedNow = useSharedValue(reduceMotion);
+  const grabbed = useSharedValue(0);
   useEffect(() => {
     heightNow.value = trayHeight;
     bottomNow.value = safeBottom;
     reducedNow.value = reduceMotion;
   }, [trayHeight, safeBottom, reduceMotion]);
-  const settleRef = useRef(settleAfterDrag);
-  settleRef.current = settleAfterDrag;
-  const settleLatest = useCallback(() => settleRef.current(), []);
+  const settleRef = useRef({ settleAfterDrag, cancelSettleAfterDrag });
+  settleRef.current = { settleAfterDrag, cancelSettleAfterDrag };
+  const settleLatest = useCallback(() => settleRef.current.settleAfterDrag(), []);
+  const cancelSettleLatest = useCallback(() => settleRef.current.cancelSettleAfterDrag(), []);
 
   const dismissDrag = useMemo(
     () =>
@@ -544,24 +548,46 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
         .failOffsetX([-24, 24])
         .onStart(() => {
           cancelAnimation(drag);
+          cancelAnimation(heldLift);
+          grabbed.value = trayDragTranslation(drag.value);
           dragging.value = true;
           released.value = false;
+          runOnJS(cancelSettleLatest)();
         })
         .onUpdate((event) => {
-          if (!released.value && trayDragReleasesKeyboard(event.translationY)) {
+          const translation = grabbed.value + event.translationY;
+          if (!released.value && trayDragReleasesKeyboard(translation)) {
             released.value = true;
             if (heldLift.value < 0) heldLift.value = liveLift(keyboard.height.value, bottomNow.value, hasLanded.value, isClosing.value);
             runOnJS(letKeyboardGo)();
           }
-          drag.value = trayDragOffset(event.translationY);
+          drag.value = trayDragOffset(translation);
         })
-        .onEnd((event) => {
+        .onEnd((event, success) => {
+          if (!success) return;
           dragging.value = false;
-          if (trayDragDismisses(event.translationY, event.velocityY, heightNow.value)) {
+          released.value = false;
+          const translation = grabbed.value + event.translationY;
+          grabbed.value = 0;
+          if (trayDragDismisses(translation, event.velocityY, heightNow.value)) {
             runOnJS(cancelSearch)();
             return;
           }
-          drag.value = reducedNow.value ? withTiming(0, { duration: trayMotion.reduced, easing: tabsCurve.easeOut }) : withSpring(0, trayMotion.settle);
+          const rawVelocity = trayVelocity(translation, event.velocityY);
+          const velocity = drag.value <= 0 && rawVelocity < 0 ? 0 : rawVelocity;
+          drag.value = reducedNow.value
+            ? withTiming(0, { duration: trayMotion.reduced, easing: tabsCurve.easeOut })
+            : withSpring(0, { ...trayMotion.settle, velocity, overshootClamping: true });
+          runOnJS(settleLatest)();
+        })
+        .onFinalize((_event, success) => {
+          if (success || !dragging.value) return;
+          dragging.value = false;
+          released.value = false;
+          grabbed.value = 0;
+          if (drag.value !== 0) {
+            drag.value = reducedNow.value ? withTiming(0, { duration: trayMotion.reduced, easing: tabsCurve.easeOut }) : withSpring(0, trayMotion.settle);
+          }
           runOnJS(settleLatest)();
         }),
     [closing],
@@ -895,6 +921,7 @@ function StagedTray() {
       now.closing = false;
       now.revealed = false;
       now.velocity = 0;
+      liftHeld.current = false;
       if (searchPanelShown(phoneLayout, command !== null)) clearPagePrefill();
       setMounted(session);
       setClosing(false);
@@ -909,6 +936,7 @@ function StagedTray() {
     if (now.mounted === null || now.closing) return;
     now.closing = true;
     markSearchClosePhase("closing");
+    liftHeld.current = false;
     clearHeldRelease();
     setClosing(true);
     setHoldsScroll(true);
@@ -939,6 +967,7 @@ function StagedTray() {
     now.mounted = null;
     markSearchClosePhase(`${landed ? "landed" : "settled"} ${path ?? "unknown"}`);
     endSearchTiming();
+    liftHeld.current = false;
     clearHeldRelease();
     stageSettled(landed);
     setHoldsScroll(false);
@@ -1008,22 +1037,30 @@ function StagedTray() {
     closeFromTouch();
   };
 
+  const liftHeld = useRef(false);
   const letKeyboardGoHeld = () => {
     clearHeldRelease();
     if (!Keyboard.isVisible()) return;
+    liftHeld.current = true;
     stage.current?.holdLift();
     putKeyboardAway();
   };
-  const settleHeld = () => {
-    if (live.current.closing) return;
+  const settleHeld = (wasReleased: boolean) => {
+    if (!wasReleased && !liftHeld.current) return;
+    if (live.current.closing) {
+      liftHeld.current = false;
+      return;
+    }
     if (mayFocusTray()) focusTray();
     clearHeldRelease();
     heldRelease.current = setTimeout(() => {
       heldRelease.current = null;
+      liftHeld.current = false;
       if (!live.current.closing) stage.current?.releaseLift();
     }, stageMotion.heldLiftGraceMs);
   };
   const dismissByDrag = (velocity: number) => {
+    liftHeld.current = false;
     live.current.velocity = velocity;
     closeFromTouch();
   };
@@ -1031,13 +1068,15 @@ function StagedTray() {
   handlers.current = { letKeyboardGoHeld, settleHeld, dismissByDrag, clearHeldRelease };
   const onGrab = useCallback(() => handlers.current.clearHeldRelease(), []);
   const onRelease = useCallback(() => handlers.current.letKeyboardGoHeld(), []);
-  const onSettle = useCallback(() => handlers.current.settleHeld(), []);
+  const onSettle = useCallback((wasReleased: boolean) => handlers.current.settleHeld(wasReleased), []);
   const onDismiss = useCallback((velocity: number) => handlers.current.dismissByDrag(velocity), []);
 
   const listAtTop = useSharedValue(true);
   const listScrolls = useSharedValue(false);
   const listNative = useMemo(() => Gesture.Native(), []);
-  const trayDrag = (testId: string, list: boolean) =>
+  const dismissActive = useSharedValue(false);
+  const listActive = useSharedValue(false);
+  const trayDrag = (testId: string, list: boolean, active: SharedValue<boolean>) =>
     Gesture.Pan()
       .withTestId(testId)
       .enabled(!closing)
@@ -1045,13 +1084,18 @@ function StagedTray() {
       .failOffsetX([-24, 24])
       .simultaneousWithExternalGesture(list ? listNative : Gesture.Manual().enabled(false))
       .onStart(() => {
+        active.value = true;
         cancelAnimation(drag);
         grabbed.value = trayDragTranslation(drag.value);
         released.value = false;
         runOnJS(onGrab)();
       })
       .onUpdate((event) => {
-        const pulled = list ? sheetPullTranslation(event.translationY, listScrolls.value, listAtTop.value) : event.translationY;
+        const pulled = list
+          ? listScrolls.value && grabbed.value > 0 && event.translationY < 0
+            ? Math.max(grabbed.value + event.translationY, 0) - grabbed.value
+            : sheetPullTranslation(event.translationY, listScrolls.value, listAtTop.value)
+          : event.translationY;
         const translation = grabbed.value + pulled;
         if (!released.value && trayDragReleasesKeyboard(translation)) {
           released.value = true;
@@ -1059,21 +1103,44 @@ function StagedTray() {
         }
         drag.value = trayDragOffset(translation);
       })
-      .onEnd((event) => {
-        const pulled = list ? sheetPullTranslation(event.translationY, listScrolls.value, listAtTop.value) : event.translationY;
+      .onEnd((event, success) => {
+        if (!success) return;
+        active.value = false;
+        const wasReleased = released.value;
+        released.value = false;
+        const base = grabbed.value;
+        const pulled = list
+          ? listScrolls.value && base > 0 && event.translationY < 0
+            ? Math.max(base + event.translationY, 0) - base
+            : sheetPullTranslation(event.translationY, listScrolls.value, listAtTop.value)
+          : event.translationY;
         const speed = pulled === 0 ? 0 : event.velocityY;
-        const translation = grabbed.value + pulled;
+        const translation = base + pulled;
         grabbed.value = 0;
-        const velocity = trayVelocity(translation, speed);
+        const rawVelocity = trayVelocity(translation, speed);
         if (trayDragDismisses(translation, speed, heightNow.value)) {
-          runOnJS(onDismiss)(velocity);
+          runOnJS(onDismiss)(rawVelocity);
           return;
         }
-        drag.value = reducedNow.value ? withTiming(0, { duration: trayMotion.reduced, easing: tabsCurve.easeOut }) : withSpring(0, { ...stageMotion.settle, velocity });
-        if (released.value) runOnJS(onSettle)();
+        const velocity = drag.value <= 0 && rawVelocity < 0 ? 0 : rawVelocity;
+        drag.value = reducedNow.value
+          ? withTiming(0, { duration: trayMotion.reduced, easing: tabsCurve.easeOut })
+          : withSpring(0, { ...stageMotion.settle, velocity, overshootClamping: true });
+        runOnJS(onSettle)(wasReleased);
+      })
+      .onFinalize((_event, success) => {
+        if (success || !active.value) return;
+        active.value = false;
+        const wasReleased = released.value;
+        released.value = false;
+        grabbed.value = 0;
+        if (drag.value !== 0) {
+          drag.value = reducedNow.value ? withTiming(0, { duration: trayMotion.reduced, easing: tabsCurve.easeOut }) : withSpring(0, stageMotion.settle);
+        }
+        runOnJS(onSettle)(wasReleased);
       });
-  const dismissDrag = useMemo(() => trayDrag("trayDismissDrag", false), [closing]);
-  const listDrag = useMemo(() => trayDrag("trayListDrag", true), [closing]);
+  const dismissDrag = useMemo(() => trayDrag("trayDismissDrag", false, dismissActive), [closing]);
+  const listDrag = useMemo(() => trayDrag("trayListDrag", true, listActive), [closing]);
   const trayList = useMemo<TrayList>(() => ({ drag: listDrag, scroll: { native: listNative, atTop: listAtTop, scrolls: listScrolls } }), [listDrag, listNative]);
 
   const dimStyle = useAnimatedStyle(() => ({ opacity: dim.value * (1 - clampedProgress(drag.value, travel.value)) }));
@@ -1711,8 +1778,8 @@ function ScrubbedRows({ rows, typed, lastRowRadius, budget, guard, onRefine, onM
           scrub.value = moved.state;
           if (moved.ticks) runOnJS(tick)();
         })
-        .onEnd((event) => {
-          if (menuTaken.value) return;
+        .onEnd((event, success) => {
+          if (!success || menuTaken.value) return;
           const ended = scrubEnd({ ...scrub.value, scrubbing: true }, frames.value, event.x, event.y);
           if (ended.kind === "activate") runOnJS(release)(ended.index);
         })

@@ -1255,6 +1255,28 @@ fn handle_drag_grab(split: &SplitId, divider: DividerKind) -> Option<(Vec<f64>, 
     })
 }
 
+pub fn cancel_divider_drag(
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) -> Option<Option<Action>> {
+    cx.active_drag_value::<SplitHandleDrag>()?;
+    cx.stop_active_drag(window);
+    let restore = HANDLE_GRAB
+        .with(|grab| grab.borrow_mut().take())
+        .and_then(|grab| match grab.divider {
+            DividerKind::Root(_) => Some(Action::ResizeSplit {
+                split: grab.split,
+                sizes: grab.sizes,
+            }),
+            DividerKind::Stack if grab.sizes.len() == 2 => Some(Action::RestackSplit {
+                split: grab.split,
+                stack_sizes: [grab.sizes[0], grab.sizes[1]],
+            }),
+            DividerKind::Stack => None,
+        });
+    Some(restore)
+}
+
 fn divider_handle(
     c: &Chrome,
     split: &SplitView,
