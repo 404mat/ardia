@@ -202,6 +202,7 @@ pub struct SettingsWindowView {
     pub(crate) sync_status: SyncStatus,
     pub(crate) sync: sync_sheets::SyncUi,
     pub(crate) scale_menu: bool,
+    pub(crate) menu_room: f32,
     pub(crate) system: rows::System,
     app_icons: std::cell::OnceCell<Vec<crate::host::AppIconChoice>>,
     pub(crate) login: Option<crate::host::LoginItemState>,
@@ -380,6 +381,7 @@ impl SettingsWindowView {
             sync_status,
             sync: sync_sheets::SyncUi::default(),
             scale_menu: false,
+            menu_room: SETTINGS_SIZE[1],
             system: rows::System::default(),
             app_icons: std::cell::OnceCell::new(),
             login: None,
@@ -2533,6 +2535,7 @@ impl SettingsWindowView {
         plugin_values::sync(self, window, cx);
         self.sub.memo.frame = Default::default();
         self.note_blocker_outage();
+        self.menu_room = crate::scale::points(window.viewport_size().height);
         let blocks = panes::content(self);
         div()
             .id("settings-window")

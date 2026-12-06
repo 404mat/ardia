@@ -542,6 +542,82 @@ fn interface_size_is_a_pop_up_of_steps_that_resizes_the_chrome_live(cx: &mut Tes
 }
 
 #[gpui::test]
+fn every_interface_size_is_in_reach_in_a_short_settings_window_without_native_menus(
+    cx: &mut TestAppContext,
+) {
+    let browser = Browser::open(cx);
+    let shared: Arc<dyn UiHost> = browser.host.clone();
+    let settings = cx
+        .update(|cx| open_settings_window(shared, cx))
+        .expect("settings open")
+        .downcast::<SettingsWindowView>()
+        .expect("a settings window");
+    VisualTestContext::from_window(settings.into(), cx)
+        .simulate_resize(gpui::size(gpui::px(720.0), gpui::px(480.0)));
+    settings
+        .update(cx, |view, _, cx| {
+            view.select(Pane::Appearance, cx);
+            view.query = "interface size".into();
+            cx.notify();
+        })
+        .expect("open");
+    let mut visual = VisualTestContext::from_window(settings.into(), cx);
+    visual.run_until_parked();
+    let pop_up = visual
+        .debug_bounds("interface-size")
+        .expect("the pop-up shows");
+    visual.simulate_click(pop_up.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert!(
+        settings
+            .read_with(cx, |view, _| view.scale_menu)
+            .expect("open"),
+        "with no native menu the click opens Ardia's own"
+    );
+    let viewport = settings
+        .update(cx, |_, window, _| window.viewport_size())
+        .expect("open");
+    let menu = visual
+        .debug_bounds("interface-size-menu")
+        .expect("the menu shows");
+    assert!(
+        menu.origin.y >= gpui::px(0.) && menu.origin.y + menu.size.height <= viewport.height,
+        "the menu {menu:?} stays inside the {viewport:?} window"
+    );
+    visual.simulate_event(gpui::ScrollEvent {
+        position: menu.center(),
+        delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(-2000.))),
+        modifiers: gpui::Modifiers::none(),
+        touch_phase: gpui::TouchPhase::Moved,
+        ..gpui::ScrollEvent::default()
+    });
+    visual.run_until_parked();
+    let largest = visual
+        .debug_bounds("interface-size:150")
+        .expect("150% is offered");
+    assert!(
+        menu.contains(&largest.center()),
+        "150% {largest:?} scrolls into the menu {menu:?}"
+    );
+    visual.simulate_click(largest.center(), gpui::Modifiers::none());
+    visual.run_until_parked();
+    assert_eq!(browser.state().settings.interface_scale, 1.5);
+    assert!(
+        !settings
+            .read_with(cx, |view, _| view.scale_menu)
+            .expect("open"),
+        "picking a size closes the menu"
+    );
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set("interfaceScale", serde_json::json!(1.0)),
+            from_sync: false,
+        },
+    );
+}
+
+#[gpui::test]
 fn little_ardia_fits_its_window_when_scaled(cx: &mut TestAppContext) {
     cx.update(bind_global_keybindings);
     let host = MockUiHost::fresh();

@@ -867,39 +867,72 @@ pub fn popup(
             ),
         )
         .when(open, |this| {
-            let width = min_width.max(160.);
-            this.child(
-                gpui::deferred(
-                    popover(
-                        SharedString::from(format!("popup-menu:{id}")),
-                        false,
-                        width,
+            let rows = items
+                .into_iter()
+                .enumerate()
+                .map(|(index, item)| {
+                    let emit = view.emit.clone();
+                    let msgs = item.msgs;
+                    MenuRow::new(
+                        SharedString::from(format!("popup-item:{id}:{index}")),
+                        item.label,
                         &p,
                     )
-                    .debug_selector(move || format!("popup-menu:{id}"))
-                    .absolute()
-                    .top(px(POPUP_HEIGHT + 2.))
-                    .right_0()
-                    .children(items.into_iter().enumerate().map(|(index, item)| {
-                        let emit = view.emit.clone();
-                        let msgs = item.msgs;
-                        MenuRow::new(
-                            SharedString::from(format!("popup-item:{id}:{index}")),
-                            item.label,
-                            &p,
-                        )
-                        .checked(item.checked)
-                        .on_click(move |_, window, cx| {
-                            emit.send(Msg::CloseOverlays, window, cx);
-                            for msg in &msgs {
-                                emit.send(msg.clone(), window, cx);
-                            }
-                        })
-                    })),
-                )
-                .with_priority(2),
-            )
+                    .checked(item.checked)
+                    .on_click(move |_, window, cx| {
+                        emit.send(Msg::CloseOverlays, window, cx);
+                        for msg in &msgs {
+                            emit.send(msg.clone(), window, cx);
+                        }
+                    })
+                    .into_any_element()
+                })
+                .collect();
+            this.child(fitted_menu(
+                view,
+                SharedString::from(format!("popup-menu:{id}")),
+                min_width.max(160.),
+                POPUP_HEIGHT + 2.,
+                rows,
+            ))
         })
+        .into_any_element()
+}
+
+pub const MENU_MARGIN: f32 = 8.0;
+
+pub fn menu_max_height(room: f32) -> f32 {
+    (room - 2.0 * MENU_MARGIN).max(ardia_theme::layout::panel::ROW_HEIGHT)
+}
+
+fn fitted_menu(
+    view: &SettingsWindowView,
+    id: SharedString,
+    width: f32,
+    top: f32,
+    rows: Vec<AnyElement>,
+) -> AnyElement {
+    let selector = id.clone();
+    div()
+        .absolute()
+        .top(px(top))
+        .right_0()
+        .child(
+            gpui::deferred(
+                gpui::anchored()
+                    .anchor(gpui::Anchor::TopRight)
+                    .snap_to_window_with_margin(px(MENU_MARGIN))
+                    .child(
+                        popover(id, false, width, &view.look.p)
+                            .debug_selector(move || selector.to_string())
+                            .occlude()
+                            .max_h(px(menu_max_height(view.menu_room)))
+                            .overflow_y_scroll()
+                            .children(rows),
+                    ),
+            )
+            .with_priority(2),
+        )
         .into_any_element()
 }
 
@@ -4051,42 +4084,39 @@ fn interface_size(view: &SettingsWindowView) -> AnyElement {
             ),
         )
         .when(open, |this| {
-            this.child(
-                gpui::deferred(
-                    crate::primitives::controls::popover("interface-size-menu", false, 110., &p)
-                        .debug_selector(|| "interface-size-menu".into())
-                        .absolute()
-                        .top(px(24.))
-                        .right_0()
-                        .children(INTERFACE_STEPS.iter().map(|step| {
-                            crate::primitives::controls::MenuRow::new(
-                                SharedString::from(format!("interface-size:{step}")),
-                                format!("{step}%"),
-                                &p,
-                            )
-                            .checked(*step == percent)
-                            .on_click({
-                                let emit = view.emit.clone();
-                                let step = *step;
-                                move |_, window, cx| {
-                                    emit.send(
-                                        Msg::Command(SharedString::new_static(
-                                            "settings:interfaceSizeMenu",
-                                        )),
-                                        window,
-                                        cx,
-                                    );
-                                    emit.send(
-                                        set("interfaceScale", f64::from(step) / 100.0),
-                                        window,
-                                        cx,
-                                    );
-                                }
-                            })
-                        })),
-                )
-                .with_priority(2),
-            )
+            let rows = INTERFACE_STEPS
+                .iter()
+                .map(|step| {
+                    MenuRow::new(
+                        SharedString::from(format!("interface-size:{step}")),
+                        format!("{step}%"),
+                        &p,
+                    )
+                    .checked(*step == percent)
+                    .on_click({
+                        let emit = view.emit.clone();
+                        let step = *step;
+                        move |_, window, cx| {
+                            emit.send(
+                                Msg::Command(SharedString::new_static(
+                                    "settings:interfaceSizeMenu",
+                                )),
+                                window,
+                                cx,
+                            );
+                            emit.send(set("interfaceScale", f64::from(step) / 100.0), window, cx);
+                        }
+                    })
+                    .into_any_element()
+                })
+                .collect();
+            this.child(fitted_menu(
+                view,
+                SharedString::new_static("interface-size-menu"),
+                110.,
+                24.,
+                rows,
+            ))
         })
         .into_any_element()
 }
