@@ -5,7 +5,7 @@ import { offersDefaultBrowser } from "../../state/settings/settingsRules";
 import { useSyncEnabled, useSyncView } from "../../state/sync/hooks";
 import { syncedEngineName } from "../../state/sync/syncRules";
 import { showOnboardingFromSettings } from "../../state/onboarding/store";
-import { exportOpenTabs, setAppLinks, setArchiveInterval, setAutoOpenKeyboard, setAutoPictureInPicture, setKeepsPlaying, setMediaSkipSeconds, setMiniPlayer, setMiniPlayerEverySpace, setSearchSuggestions, useEngines } from "../../state/settings/actions";
+import { exportOpenTabs, setAppLinks, setArchiveInterval, setAutoPictureInPicture, setKeepsPlaying, setMediaSkipSeconds, setMiniPlayer, setMiniPlayerEverySpace, setSearchSuggestions, useEngines } from "../../state/settings/actions";
 import { MEDIA_SKIP_CHOICES, type MediaSkipSeconds } from "../../state/settings/preferences";
 import { PICTURE_IN_PICTURE_COPY } from "../../state/media/copy";
 import { isSplit } from "../../state/tabs/spaces";
@@ -173,7 +173,6 @@ export function PictureInPicturePane() {
 export function SearchPane() {
   const engineId = usePreferences((p) => p.searchEngineId);
   const suggestions = usePreferences((p) => p.searchSuggestions);
-  const keyboard = usePreferences((p) => p.autoOpensKeyboard);
   const engines = useEngines((s) => s.engines);
   const syncEnabled = useSyncEnabled();
   const synced = useSyncView().search;
@@ -183,9 +182,6 @@ export function SearchPane() {
       <Group header="Search engine">
         <NavRow title="Search engine" value={engineName} divider onPress={() => pushSettings({ page: "searchEngine" })} />
         <ToggleRow title="Search suggestions" detail="Suggestions from your search engine as you type." value={suggestions} onChange={setSearchSuggestions} />
-      </Group>
-      <Group header="New tabs">
-        <ToggleRow title="Auto-open keyboard" detail="Start typing as soon as Ardia opens." value={keyboard} onChange={setAutoOpenKeyboard} />
       </Group>
     </Pane>
   );
