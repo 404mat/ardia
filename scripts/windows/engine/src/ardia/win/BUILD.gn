@@ -74,6 +74,8 @@ source_set("win") {
     "page_links_script.h",
     "private_sessions.cc",
     "private_sessions.h",
+    "profile_ops.cc",
+    "profile_ops.h",
     "profiles.cc",
     "profiles.h",
     "public/EngineApi.h",

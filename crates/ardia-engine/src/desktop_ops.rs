@@ -134,6 +134,12 @@ impl<T: DesktopTransport> DesktopEngine<T> {
         self.sync(verb, payload, window)
     }
 
+    fn now_on_any_engine(&self, verb: &str, target: Target) -> EngineResult<Value> {
+        self.require_host("run that engine operation")?;
+        let (payload, window) = target?;
+        self.sync(verb, payload, window)
+    }
+
     fn later<R: Send + 'static>(
         &self,
         verb: &str,
@@ -321,7 +327,7 @@ impl<T: DesktopTransport> DesktopEngine<T> {
     ) -> EngineResult<Option<String>> {
         let mut payload = op("loadComponentExtension");
         payload["path"] = json!(path);
-        let answer = self.now("profile.op", self.profile_target(profile, payload))?;
+        let answer = self.now_on_any_engine("profile.op", self.profile_target(profile, payload))?;
         if answer.is_null() {
             return Ok(None);
         }
@@ -1033,6 +1039,41 @@ mod tests {
         assert!(s.engine.ask_before_leaving(s.tab).block().unwrap());
         assert_eq!(s.engine.profile_info(s.profile).unwrap().name, "Work");
         assert!(s.host.calls.lock().is_empty(), "nothing went to the host");
+    }
+
+    #[test]
+    fn a_v1_engine_is_asked_to_load_the_bundled_content_blocker() {
+        let s = setup(false);
+        answer(
+            &s.host,
+            "profile.op loadComponentExtension",
+            json!({ "id": "fajbdaomknpkicfjcpipdmcpoamdmilh" }),
+        );
+        let path = r"C:\Program Files\Ardia\Resources\Extensions\ublock";
+        assert_eq!(
+            s.engine
+                .load_component_extension(s.profile, path)
+                .unwrap()
+                .as_deref(),
+            Some("fajbdaomknpkicfjcpipdmcpoamdmilh")
+        );
+        assert_eq!(
+            last(&s.host),
+            (
+                "profile.op".into(),
+                json!({ "op": "loadComponentExtension", "path": path, "profile": "Work" }),
+                0
+            )
+        );
+        answer(
+            &s.host,
+            "profile.op loadComponentExtension",
+            json!({ "error": "unknown verb" }),
+        );
+        assert!(
+            s.engine.load_component_extension(s.profile, path).is_err(),
+            "an engine that predates the op says so instead of loading nothing quietly"
+        );
     }
 
     #[test]
