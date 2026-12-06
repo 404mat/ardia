@@ -144,13 +144,13 @@ export type CliConsoleDelta = { entries: CliConsoleEntry[]; generation: number; 
 
 export type CliEngineTotals = Record<
   | "sessionsOpened" | "sessionsRefused" | "sessionCommands" | "sessionEvents" | "sessionEventsCut" | "snapshots" | "snapshotsFailed" | "snapshotRefs" | "snapshotsModal" | "occludedRefs"
-  | "settles" | "settlesTimedOut" | "settleMs" | "hitTests" | "clicks" | "clicksBlocked" | "dismissFound" | "refsRebound" | "refsStale" | "screenshots" | "screenshotsHidden" | "screenshotsFailed" | "cancelled" | "clicksUnverified" | "refused" | "probesReused" | "probesMissed" | "quickRechecks" | "quickRecheckFallbacks" | "liveSessions",
+  | "settles" | "settlesTimedOut" | "settleMs" | "hitTests" | "clicks" | "clicksBlocked" | "dismissFound" | "refsRebound" | "refsStale" | "screenshots" | "screenshotsHidden" | "screenshotsFailed" | "screenshotsDownscaled" | "screenshotsInstant" | "screenshotsInstantFallbacks" | "cancelled" | "clicksUnverified" | "refused" | "probesReused" | "probesMissed" | "quickRechecks" | "quickRecheckFallbacks" | "liveSessions",
   number
 >;
 
 export type CliDevToolsOpened = { session: number; targetId: string; scope: "full" | "inspect" };
 
-export type CliDevToolsReply = { result: Record<string, unknown>; offscreen?: boolean };
+export type CliDevToolsReply = { result: Record<string, unknown>; offscreen?: boolean } | { refused: "reply_too_large"; message: string };
 
 export type CliDevToolsEvent = { session: number; method?: string; params?: Record<string, unknown>; sessionId?: string; cut?: boolean; bytes?: number; dropped?: number; droppedByHost?: number; closed?: string };
 
@@ -202,7 +202,7 @@ export type CliHitTest = {
 
 export type CliClick = CliHitTest & { clicked: boolean };
 
-export type CliScreenshot = { data: string; format: "png" | "jpeg"; width: number; height: number; hidden: boolean; freshFrame: boolean };
+export type CliScreenshot = { data: string; format: "png" | "jpeg" | "webp"; width: number; height: number; hidden: boolean; freshFrame: boolean };
 
 export type CliControlStatus = { dragsEnded?: CliDragsEnded; windowlessPages?: CliWindowlessPages; tokenCommands?: CliTokenCommands; pageSignals?: CliPageSignals; consoleRing?: CliConsoleRing; engineCli?: CliEngineTotals } & (
   | { state: "external" }

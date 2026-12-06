@@ -20,6 +20,7 @@ ardia_sources = [
   "ac_cli_console_ring.h",
   "ac_cli_owned_tabs.cc",
   "ac_cli_owned_tabs.h",
+  "ac_cli_page_script_id.h",
   "ac_cli_page_signals.cc",
   "ac_cli_page_signals.h",
   "ac_cli_token_command.cc",
@@ -85,6 +86,8 @@ ardia_sources = [
 
 if (is_mac) {
   ardia_sources += [
+    "ac_cli_lean_mode.cc",
+    "ac_cli_lean_mode.h",
     "ac_external_apps.h",
     "ac_external_apps.mm",
     "ac_reauth.cc",
@@ -109,6 +112,12 @@ if (!is_win) {
     "ac_cli_ref_store.cc",
     "ac_cli_screenshot.cc",
     "ac_cli_screenshot.h",
+    "ac_cli_screenshot_args.cc",
+    "ac_cli_screenshot_budget.cc",
+    "ac_cli_screenshot_budget.h",
+    "ac_cli_screenshot_encode.cc",
+    "ac_cli_screenshot_frames.cc",
+    "ac_cli_screenshot_frames.h",
     "ac_cli_settle.cc",
     "ac_cli_settle_calls.cc",
     "ac_cli_settle_internal.h",

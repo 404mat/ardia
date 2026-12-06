@@ -1,13 +1,13 @@
 import type { JsonSchema } from "../../lib/jsonSchema";
 import { PLATFORM_FEATURES } from "../../lib/platformFeatures";
 import { controlClick, controlHitTest, controlScreenshot, controlSnapshot, controlWaitSettled } from "../../platform/control";
+import { MAX_BATCH, MAX_PARALLEL_BATCH, runBatch, TOO_LARGE_IN_BATCH, type BatchEntry } from "./devToolsBatch";
 import { attachSession, detachSession, engineFailure, ownerOf, sendOn, sessionsOf } from "./engineCli";
 import type { MethodSpec, SocketCall } from "./socketCatalog";
 import { bool, int, obj, oneOf, TAB, text } from "./socketSchema";
 import { tabOf } from "./socketTargets";
 import { OpError } from "./workspaceTargets";
 
-export const MAX_BATCH = 64;
 const METHOD_NAME = /^[A-Za-z][A-Za-z0-9]{0,63}\.[A-Za-z][A-Za-z0-9_]{0,63}$/;
 const CHILD_SESSION = /^[A-Za-z0-9]{1,128}$/;
 const REF = { type: "string", pattern: "^e[0-9]{1,9}$", description: "A ref from tabs.snapshot (e12)" } as const satisfies JsonSchema;
@@ -63,7 +63,9 @@ async function send(params: Record<string, unknown>, call: SocketCall) {
 
 async function batch(params: Record<string, unknown>, call: SocketCall) {
   const commands = params.commands as unknown[];
-  const stopOnError = params.stopOnError !== false;
+  const parallel = params.parallel === true;
+  if (parallel && params.stopOnError === true) throw new OpError("bad_request", "parallel and stopOnError cannot both be true.");
+  const session = params.session as number;
   const checked = commands.map((command, index) => {
     if (typeof command !== "object" || command === null || Array.isArray(command)) throw new OpError("bad_request", `commands[${index}] must be {method, params?, sessionId?}.`);
     const fields = command as Record<string, unknown>;
@@ -71,18 +73,21 @@ async function batch(params: Record<string, unknown>, call: SocketCall) {
     if (unknown) throw new OpError("bad_request", `commands[${index}] has ${unknown}, which a command doesn't take.`);
     return { method: checkedMethod(fields.method), params: checkedParams(fields.params), sessionId: checkedChild(fields.sessionId) };
   });
-  const results: ({ result: Record<string, unknown>; offscreen?: boolean } | { error: { message: string } })[] = [];
-  for (const command of checked) {
-    call.stillServing();
-    try {
-      results.push(await sendOn(call.connection, { session: params.session as number, ...command }));
-    } catch (error) {
-      results.push({ error: { message: engineFailure(error).message } });
-      if (stopOnError) break;
-    }
-  }
-  call.stillServing();
-  return { results, completed: results.filter((result) => "result" in result).length, stopped: results.length < checked.length };
+  const reply = await runBatch(checked, {
+    parallel,
+    stopOnError: !parallel && params.stopOnError !== false,
+    stillServing: () => call.stillServing(),
+    runOne: async (command): Promise<BatchEntry> => {
+      try {
+        return await sendOn(call.connection, { session, ...command });
+      } catch (error) {
+        const failure = engineFailure(error);
+        if (failure.code === "reply_too_large") return { error: { code: "over_budget", message: TOO_LARGE_IN_BATCH } };
+        return { error: { message: failure.message } };
+      }
+    },
+  });
+  return reply;
 }
 
 async function detach(params: Record<string, unknown>, call: SocketCall) {
@@ -159,10 +164,12 @@ async function screenshot(params: Record<string, unknown>, call: SocketCall) {
   const shot = await engine(
     controlScreenshot(tab, {
       owner: ownerOf(call.connection),
-      format: params.format as "png" | "jpeg" | undefined,
+      format: params.format as "png" | "jpeg" | "webp" | undefined,
       quality: params.quality as number | undefined,
       clip: clip ? { x: clip.x, y: clip.y, width: clip.width, height: clip.height } : undefined,
       scale: params.scale as number | undefined,
+      maxEdge: params.maxEdge as number | undefined,
+      freshFrame: params.freshFrame as boolean | undefined,
     }),
     call,
   );
@@ -206,16 +213,17 @@ const DEVTOOLS_SESSION_METHODS: MethodSpec[] = [
   {
     name: "devtools.batch",
     mutates: true,
-    description: `Send up to ${MAX_BATCH} DevTools commands on one session, one after another, and answer every result in order; by default it stops at the first error`,
+    description: `Send up to ${MAX_BATCH} DevTools commands on one session and answer every result in order; runs one after another and stops at the first error by default, or up to ${MAX_PARALLEL_BATCH} in parallel when parallel is true (which implies stopOnError false); results share one 1 MiB reply, and a result that doesn't fit (or that the engine refuses as too large) comes back as an over_budget error and stops the batch from sending more, though commands already running in parallel still finish`,
     params: obj(
       {
         session: SESSION,
         commands: { type: "array", minItems: 1, maxItems: MAX_BATCH, items: { type: "object" }, description: "[{method, params?, sessionId?}]" },
         stopOnError: bool("Stop at the first command that fails (default true)"),
+        parallel: bool(`Run up to ${MAX_PARALLEL_BATCH} commands in parallel on this session and answer in order; implies stopOnError false (default false)`),
       },
       ["session", "commands"],
     ),
-    result: "{results: [{result} | {error}], completed, stopped}",
+    result: "{results: [{result} | {error}], completed, stopped, overBudget}",
     run: batch,
   },
   { name: "devtools.detach", mutates: false, description: "End a DevTools session from devtools.attach", params: obj({ session: SESSION }, ["session"]), result: "{closed}", run: detach },
@@ -294,14 +302,16 @@ const TAB_ENGINE_METHODS: MethodSpec[] = [
     name: "tabs.screenshot",
     mutates: false,
     description:
-      "A screenshot of the tab's page copied from its compositor surface, which works when the tab isn't on screen, its window is minimized or covered or on another Space, or the screen is locked; the page is asked for a fresh frame first. JPEG (quality 80) unless format is png",
+      "A screenshot of the tab's page copied from its compositor surface, which works when the tab isn't on screen, its window is minimized or covered or on another Space, or the screen is locked. By default it asks the page for a fresh frame first; pass freshFrame false to reuse the active surface on a visible tab whose frame tree has already committed, and maxEdge to downscale on the GPU. JPEG (quality 80) unless format is png or webp",
     params: obj(
       {
         tab: TAB,
-        format: oneOf(["jpeg", "png"], "Image format (default jpeg)"),
-        quality: int("JPEG quality (default 80)", 1, 100),
+        format: oneOf(["jpeg", "png", "webp"], "Image format (default jpeg)"),
+        quality: int("JPEG or WebP quality (default 80)", 1, 100),
         clip: obj({ x: COORD, y: COORD, width: { type: "number", minimum: 1, maximum: 100000 }, height: { type: "number", minimum: 1, maximum: 100000 } }, ["x", "y", "width", "height"]),
         scale: { type: "number", minimum: 0.1, maximum: 4, description: "Scale the image (default 1, the screen's pixels)" },
+        maxEdge: int("Shrink on the GPU so the longest edge is at most this many pixels (64 to 8192)", 64, 8192),
+        freshFrame: bool("Ask the page for a fresh compositor frame before copying a visible tab; false reuses the active surface only when a frame has already committed for the current frame tree (default true)"),
       },
       ["tab"],
     ),

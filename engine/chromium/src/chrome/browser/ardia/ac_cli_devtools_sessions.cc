@@ -34,7 +34,8 @@ constexpr size_t kMaxSessionsPerOwner = 8;
 constexpr size_t kMaxSocketEventBytes = 900 * 1024;
 constexpr size_t kMaxInspectEventBytes = 16 * 1024 * 1024;
 constexpr int kMaxTimeoutMs = 120000;
-constexpr size_t kMaxSocketScreenshotBytes = 960 * 1024;
+constexpr size_t kMaxSocketScreenshotBytes = kMaxSocketEventBytes - 1024;
+constexpr char kReplyTooLarge[] = "reply_too_large";
 
 constexpr std::array<std::string_view, 18> kInspectionMethods = {
     "Tracing.start",
@@ -199,11 +200,20 @@ class CliSession : public content::WebContentsObserver {
                child, timeout);
   }
 
+  static void RefuseTooLarge(Reply out, const std::string& message) {
+    out.Send(base::DictValue()
+                 .Set("refused", kReplyTooLarge)
+                 .Set("message", message));
+  }
+
   static void Replied(base::WeakPtr<CliSession> self,
                       bool screenshot,
                       Reply out,
                       CdpResult result) {
     if (!result.has_value()) {
+      if (CdpReplyOverCap(result.error())) {
+        return RefuseTooLarge(std::move(out), result.error());
+      }
       return out.Error(result.error());
     }
     if (screenshot) {
@@ -229,6 +239,9 @@ class CliSession : public content::WebContentsObserver {
                 Reply out,
                 base::expected<base::DictValue, std::string> shot) {
     if (!shot.has_value() && shot.error() == kScreenshotTooBig) {
+      return RefuseTooLarge(std::move(out), shot.error());
+    }
+    if (!shot.has_value() && ScreenshotFailureIsFinal(shot.error())) {
       return out.Error(shot.error());
     }
     if (shot.has_value()) {

@@ -15,6 +15,7 @@ ac_cli_hit_probe_helpers.cc
 ac_cli_hit_probe_internal.h
 ac_cli_owned_tabs.cc
 ac_cli_owned_tabs.h
+ac_cli_page_script_id.h
 ac_cli_page_signals.cc
 ac_cli_page_signals.h
 ac_cli_token_command.cc
