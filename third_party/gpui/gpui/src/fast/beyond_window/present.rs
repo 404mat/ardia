@@ -107,11 +107,11 @@ pub(crate) fn present_popups(window: &mut Window) -> Option<Vec<Range<usize>>> {
         // from that frame: left as it is.
         if let Some(shown) = popups.shown.0.get_mut(&band)
             && shown.scale == scale
-            && !ranges_have_animation(scene, ranges)
             && (shown.drawn_in == popups.frames
                 || shown.drawn_in + 1 == popups.frames
                     && shown.operations == operations
                     && scene.fast_popups.all_reused(ranges))
+            && !ranges_have_animation(scene, ranges)
         {
             shown.drawn_in = popups.frames;
             continue;
@@ -306,6 +306,9 @@ fn moved_copy(
 }
 
 fn ranges_have_animation(scene: &Scene, ranges: &[Range<usize>]) -> bool {
+    if scene.animation_frame_interval().is_none() {
+        return false;
+    }
     ranges.iter().any(|range| {
         scene.paint_operations[range.clone()]
             .iter()
