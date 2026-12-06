@@ -795,7 +795,12 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   even on X11 without it, so `runtime_files.py` (and through it `package.py`, `publish-engine.sh` before and after
   stripping, `fetch-engine.sh` and `release.sh`) requires the file, its SONAME, `$ORIGIN` as the first entry of `chrome`'s
   RUNPATH (or RPATH when there is no RUNPATH), the client ABI the GPUI app calls exported as defined dynamic symbols, and glibc needs no newer
-  than 2.28. A file `chrome` doesn't link is refused too; an engine with neither stays valid.
+  than 2.28. A file `chrome` doesn't link is refused too; an engine with neither stays valid. On a build host of the
+  library's CPU it also loads the library in a child process (`wayland_dispatch_probe.py`), gives a `wl_registry` a
+  `wl_proxy` dispatcher, as GPUI's `wayland-backend` does for every proxy, and requires one event to reach it. Official
+  builds turn on CFI, and a libwayland built with `cfi-icall` traps (SIGILL) on every call into a dispatcher or log
+  handler from another library, so `wayland_client_shared` is built with `//build/config/sanitizers:cfi_icall_disable`
+  (#7153).
   Test with a throwaway `--user-data-dir` and keep the sandbox on. The tarball has no setuid sandbox helper and the
   installed AppArmor profile does not cover a temporary extraction path, so the smoke run needs a host that lets the
   extracted `ardia` create unprivileged user namespaces. On Ubuntu 23.10 and later that means

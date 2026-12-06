@@ -59,7 +59,7 @@ g_ardia_wayland_hosted_page_focused and g_ardia_wayland_hosted_page_gone.
    source_set("wayland_private") {
      sources = [
        "src/src/connection.c",
-@@ -196,27 +213,115 @@
+@@ -196,27 +213,116 @@
      public_configs = [ ":wayland_config" ]
    }
  
@@ -152,6 +152,7 @@ g_ardia_wayland_hosted_page_focused and g_ardia_wayland_hosted_page_gone.
 +        ":wayland_build_workaround_export_symbols",
 +        ":wayland_build_workaround_private_config",
 +        "//build/config/compiler:no_chromium_code",
++        "//build/config/sanitizers:cfi_icall_disable",
 +        "//build/config/linux/libffi",
 +      ]
 +
@@ -192,7 +193,7 @@ g_ardia_wayland_hosted_page_focused and g_ardia_wayland_hosted_page_gone.
    }
  
    # TODO(crbug.com/362674381) Convert to testonly.
-@@ -349,10 +454,12 @@
+@@ -349,10 +455,12 @@
  executable("wayland_scanner") {
    sources = [ "src/src/scanner.c" ]
  
