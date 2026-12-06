@@ -82,6 +82,8 @@ struct MockTab {
     target: u64,
 }
 
+type HeldComponentLoad = (Responder<Option<String>>, EngineResult<Option<String>>);
+
 #[derive(Default)]
 struct MockState {
     started: bool,
@@ -122,7 +124,7 @@ struct MockState {
     defer_tab_opens: bool,
     opening_tabs: HashMap<EngineTabId, (i32, Vec<EngineEvent>)>,
     defer_component_loads: bool,
-    component_loads: Vec<(Responder<Option<String>>, EngineResult<Option<String>>)>,
+    component_loads: Vec<HeldComponentLoad>,
 }
 
 impl MockState {
