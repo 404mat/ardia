@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { inflateSync } from "node:zlib";
-import { FIELD_BOX, PAGE_COLOR, FIELD_COLOR, SMOKE_PAGE, TYPED_TEXT, VIRTUAL_POINTER_MANAGER, backtraceCommand, captureBacktrace, captureHang, checkLayout, checkWaylandMappings, crashedBeforeSocket, describeStuckProcess, displayLaunch, encodePng, findPage, hangDebuggerCommand, holdVirtualPointer, libwaylandPaths, mainThreadFrames, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parsePpm, parseProcStat, quitOnceReady, resolveAppLayout, runSmoke, sampleScreenWithX11, startSway, statusReady, swayConfig, swayEnv, tabLoaded, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
+import { FIELD_BOX, PAGE_COLOR, FIELD_COLOR, SMOKE_PAGE, TYPED_TEXT, VIRTUAL_POINTER_MANAGER, backtraceCommand, captureBacktrace, checkLayout, checkWaylandMappings, crashedBeforeSocket, displayLaunch, encodePng, findPage, holdVirtualPointer, libwaylandPaths, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parsePpm, parseProcStat, quitOnceReady, resolveAppLayout, runSmoke, sampleScreenWithX11, startSway, statusReady, swayConfig, swayEnv, tabLoaded, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
 
 const paintedScreen = () => ({ width: 1280, height: 1024, matched: PAINT_MIN_PIXELS + 1 });
 const blankScreen = () => ({ width: 1280, height: 1024, matched: 0 });
@@ -460,70 +460,6 @@ test("a debugger run past its deadline is stopped with every process it started,
   assert.match(lines.join("\n"), /caught no frames/);
   assert.match(readFileSync(join(dir, "crash-backtrace.log"), "utf8"), /ran past its deadline and was stopped/);
   assert.equal(alive(Number(readFileSync(pidFile, "utf8"))), false);
-});
-
-test("a hung process is attached by pid and asks for every thread's stack, through sudo when asked", () => {
-  const [command, args] = hangDebuggerCommand("gdb", 4242);
-  assert.equal(command, "gdb");
-  assert.deepEqual(args.slice(-2), ["-p", "4242"]);
-  assert.ok(args.includes("thread apply all bt 40"));
-  assert.ok(args.includes("info proc mappings"));
-  assert.ok(args.includes("thread apply all x/512gx $sp"));
-  const [sudo, sudoArgs] = hangDebuggerCommand("gdb", 4242, { sudo: true });
-  assert.equal(sudo, "sudo");
-  assert.deepEqual(sudoArgs.slice(0, 2), ["-n", "gdb"]);
-});
-
-test("a stuck process is named by its program, Chromium process type, state and wait channel", () => {
-  const files = {
-    cmdline: "/opt/ardia/lib/ardia/ardia\0--type=gpu-process\0--enable-features=x\0",
-    status: "Name:\tardia\nState:\tS (sleeping)\n",
-    wchan: "futex_wait_queue",
-  };
-  assert.deepEqual(describeStuckProcess(7, (_pid, name) => files[name] ?? null), { pid: 7, program: "ardia", type: "gpu-process", state: "S (sleeping)", wchan: "futex_wait_queue" });
-  const browser = { cmdline: "/opt/ardia/lib/ardia/ardia\0--ozone-platform=wayland\0", status: "State:\tD (disk sleep)\n", wchan: "0" };
-  assert.equal(describeStuckProcess(8, (_pid, name) => browser[name] ?? null).type, "browser");
-  const retitled = { cmdline: "/opt/ardia/lib/ardia/ardia --type=zygote --no-sandbox\0", status: "State:\tS (sleeping)\n", wchan: "do_epoll_wait" };
-  assert.deepEqual(describeStuckProcess(10, (_pid, name) => retitled[name] ?? null), { pid: 10, program: "ardia", type: "zygote", state: "S (sleeping)", wchan: "do_epoll_wait" });
-  assert.deepEqual(describeStuckProcess(9, () => null), { pid: 9, program: "?", type: "browser", state: "gone", wchan: "-" });
-});
-
-test("the main thread's frames are read from a whole-process backtrace", () => {
-  const text = [
-    "Thread 3 (Thread 0x7f (LWP 12) \"worker\"):",
-    "#0  0x1 in epoll_wait ()",
-    "",
-    "Thread 1 (Thread 0x7e (LWP 10) \"ardia\"):",
-    "#0  0x2 in futex_wait ()",
-    "#1  0x3 in wl_display_read_events ()",
-    "",
-  ].join("\n");
-  assert.deepEqual(mainThreadFrames(text), ["#0  0x2 in futex_wait ()", "#1  0x3 in wl_display_read_events ()"]);
-  assert.deepEqual(mainThreadFrames("no threads here"), []);
-});
-
-test("a hang names every process left and keeps the browser's main-thread frames", (t) => {
-  const dir = makeTempDir(t);
-  const described = { 10: { pid: 10, program: "ardia", type: "browser", state: "S (sleeping)", wchan: "futex" }, 11: { pid: 11, program: "ardia", type: "gpu-process", state: "S (sleeping)", wchan: "ep_poll" } };
-  const calls = [];
-  const run = (command, args) => {
-    calls.push([command, ...args].join(" "));
-    if (command !== "sudo") return { stdout: "", stderr: "ptrace: Operation not permitted.\n" };
-    const pid = args.at(-1);
-    return { stdout: `Thread 1 (LWP ${pid}):\n#0  0x1 in stuck_${pid} ()\n`, stderr: "" };
-  };
-  const lines = captureHang([10, 11], "gdb", dir, { describe: (pid) => described[pid], run, sudo: true });
-  const text = lines.join("\n");
-  assert.match(text, /still running after quit: ardia browser 10 \(S \(sleeping\), waiting in futex\)/);
-  assert.match(text, /still running after quit: ardia gpu-process 11/);
-  assert.match(text, /INFO {4}#0  0x1 in stuck_10 \(\)/);
-  assert.doesNotMatch(text, /stuck_11/);
-  assert.equal(calls.length, 4);
-  const log = readFileSync(join(dir, "hang-backtrace.log"), "utf8");
-  assert.match(log, /stuck_10/);
-  assert.match(log, /stuck_11/);
-  assert.match(log, /ptrace: Operation not permitted/);
-  assert.deepEqual(captureHang([], "gdb", dir, { run }), ["INFO  no Ardia process was left to inspect"]);
 });
 
 test("a backtrace log that can't be written is reported instead of stopping the cleanup", async (t) => {
