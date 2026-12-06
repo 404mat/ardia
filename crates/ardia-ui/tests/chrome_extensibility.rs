@@ -2636,7 +2636,6 @@ fn find_bar_stays_visible_when_window_root_embeds_stock_chrome_or_tab_viewport(
     );
     cx.update(|cx| assert!(embedded.dispose(cx)));
 
-    let target = active.clone();
     let custom = cx.update(|cx| {
         chrome_slots::register(
             Contribution::new(
@@ -2652,7 +2651,7 @@ fn find_bar_stays_visible_when_window_root_embeds_stock_chrome_or_tab_viewport(
                             div()
                                 .w(px(640.0))
                                 .h(px(480.0))
-                                .child(tab_viewport(target.clone())),
+                                .child(tab_viewport(active.clone())),
                         )
                         .into_any_element()
                 },
