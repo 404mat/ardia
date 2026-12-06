@@ -150,14 +150,13 @@ export const PICTURE_IN_PICTURE_ASK_LONGEST_MS = 1_000;
 export function pictureInPictureHoldsClear(
   media: readonly MediaOnLeaving[],
   autoPictureInPicture: boolean,
-  askNative: () => Promise<boolean | null>,
+  askNative: (autoPictureInPicture: boolean) => Promise<boolean | null>,
   wait: (ms: number) => Promise<void>,
 ): boolean | Promise<boolean> {
-  if (media.some((item) => floatsOnLeaving(item, autoPictureInPicture))) return true;
   if (!media.length) return false;
   return Promise.race([
-    askNative().then(
-      (shown) => shown ?? media.some((item) => item.inPictureInPicture),
+    askNative(autoPictureInPicture).then(
+      (shown) => shown ?? media.some((item) => item.inPictureInPicture || floatsOnLeaving(item, autoPictureInPicture)),
       () => false,
     ),
     wait(PICTURE_IN_PICTURE_ASK_LONGEST_MS).then(() => false),

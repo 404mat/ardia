@@ -377,7 +377,7 @@ const neverEnds = () => new Promise<void>(() => undefined);
 test("only Picture in Picture holds off the clear: a window already open, or a full-screen video that will float", async () => {
   assert.equal(await pictureInPictureHoldsClear([], true, reportsAreNative, neverEnds), false);
   assert.equal(await pictureInPictureHoldsClear([playing({ inPictureInPicture: true })], false, reportsAreNative, neverEnds), true);
-  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true })], true, neverAnswers, neverEnds), true);
+  assert.equal(await pictureInPictureHoldsClear([playing({ fullscreen: true })], true, reportsAreNative, neverEnds), true);
   assert.equal(await pictureInPictureHoldsClear([playing({ fullscreen: true })], false, reportsAreNative, neverEnds), false);
   assert.equal(await pictureInPictureHoldsClear([playing({ fullscreen: true, canPictureInPicture: false })], true, reportsAreNative, neverEnds), false);
   assert.equal(await pictureInPictureHoldsClear([playing({ fullscreen: true, hasVideo: false })], true, reportsAreNative, neverEnds), false);
@@ -595,4 +595,19 @@ test("a launch clear that timed out before website data deletion starts never de
   });
   assert.equal(await current.launched(), "cleared");
   assert.deepEqual(deleted, ["website data"]);
+});
+
+test("on iPhone a page that fakes full-screen playback can't hold off the clear; only a native yes or Android's native report can", async () => {
+  const faked = playing({ fullscreen: true });
+  assert.equal(await pictureInPictureHoldsClear([faked], true, nativeSays(false), neverEnds), false);
+  assert.equal(await pictureInPictureHoldsClear([faked], true, nativeSays(true), neverEnds), true);
+  assert.equal(await pictureInPictureHoldsClear([faked], true, reportsAreNative, neverEnds), true);
+  const asked: boolean[] = [];
+  for (const autoPictureInPicture of [true, false]) {
+    await pictureInPictureHoldsClear([faked], autoPictureInPicture, async (automatic) => {
+      asked.push(automatic);
+      return false;
+    }, neverEnds);
+  }
+  assert.deepEqual(asked, [true, false]);
 });

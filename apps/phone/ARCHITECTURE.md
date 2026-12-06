@@ -123,12 +123,15 @@ The code is shared in `src/state/privacy`.
 - **What holds it off.** Leaving does not clear while a page's picker, camera, recorder or permission request is out
   (from the answer until the native call settles), or while Picture in Picture is on screen: a window already open,
   playing or paused, or, with automatic Picture in Picture on, a playing video in the page's native full screen that
-  will float. Android's `inPictureInPicture` is native (`PictureInPicture.marked`). iPhone's comes from the page script,
-  so a page could claim it: leaving with any page media asks `WebMedia.pictureInPictureShown`, which checks every frame
-  that reports page media, not only the frame the page's media shelf shows or the element a frame reports, in WebKit's `defaultClient` content world. There it
-  calls the `Document.prototype` `pictureInPictureElement` and `HTMLVideoElement.prototype` `webkitPresentationMode`
-  getters and `Document.prototype.querySelectorAll` directly, so neither a page's scripts nor a named element such as
-  `<img name="pictureInPictureElement">` can answer for them. No answer within 1 s
+  will float. Android's reports are native (`PictureInPicture.marked` and its media rule), so its answer is null and
+  the reports decide. iPhone's come from the page script, so a page could claim a window, or post full-screen
+  playback after a tap: leaving with any page media asks `WebMedia.pictureInPictureShown(automatic:)`. It answers yes
+  when, with automatic Picture in Picture on, WebKit's own video presentation window is up
+  (`WebVideoFloat.isPresentingWebVideo`), or when any frame that reports page media has a video in Picture in Picture
+  or, with automatic Picture in Picture on, a playing one in full screen. It checks those frames in WebKit's
+  `defaultClient` content world, calling the `Document.prototype`, `HTMLVideoElement.prototype` and
+  `HTMLMediaElement.prototype` getters and `Document.prototype.querySelectorAll` directly, so neither a page's scripts
+  nor a named element such as `<img name="pictureInPictureElement">` can answer for them. No answer within 1 s
   (`PICTURE_IN_PICTURE_ASK_LONGEST_MS`), an error or a no clears. The person
   can see and close that window. Background audio and inline video never hold it off, even with Keep playing in the
   background on: a page could loop a silent track to keep its session, so the clear runs and the playing page ends with
