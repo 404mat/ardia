@@ -259,7 +259,7 @@ pub(crate) fn visible_bounds(primitive: &Primitive) -> Bounds<ScaledPixels> {
 /// content mask aside. See [`visible_bounds`].
 pub(crate) fn drawn_bounds(primitive: &Primitive) -> Bounds<ScaledPixels> {
     match primitive {
-        Primitive::Shadow(shadow) if shadow.inset.as_bool() => shadow.shape_bounds,
+        Primitive::Shadow(shadow) if shadow.inset.as_bool() => shadow.bounds,
         Primitive::Shadow(shadow) => {
             let margin = ScaledPixels(3. * shadow.blur_radius.0.max(0.));
             Bounds {

@@ -683,7 +683,11 @@ pub(crate) fn finish_input(window: &mut Window) {
         });
         input.order.push((surface, native));
     }
-    for hitbox in &window.next_frame.hitboxes {
+    let preview_hitboxes = window.next_frame.drag_preview_hitboxes.clone();
+    for (index, hitbox) in window.next_frame.hitboxes.iter().enumerate() {
+        if preview_hitboxes.contains(&index) {
+            continue;
+        }
         let surface = input
             .owners
             .get(&hitbox.id)

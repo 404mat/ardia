@@ -173,11 +173,13 @@ impl WaylandClientStatePtr {
     }
 
     fn unregister_composition_input_surface(&self, surface_id: &ObjectId) {
-        self.get_client()
-            .borrow_mut()
-            .fast_composition_input_surfaces
-            .surfaces
-            .remove(surface_id);
+        if let Some(client) = self.try_get_client() {
+            client
+                .borrow_mut()
+                .fast_composition_input_surfaces
+                .surfaces
+                .remove(surface_id);
+        }
     }
 }
 
