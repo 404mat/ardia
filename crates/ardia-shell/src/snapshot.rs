@@ -12,6 +12,7 @@ use crate::style::{CompiledStyle, StyleCache};
 pub const MAX_DEPTH: usize = 96;
 pub const MAX_NODES: usize = 50_000;
 pub const MAX_TEXT_BYTES: usize = 64 * 1024;
+const WIDGET_KIND: u8 = 4;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Handlers {
@@ -202,7 +203,12 @@ impl Snapshot {
             let text = text.map(clamp_text);
             let mut node_handlers = Handlers::default();
             let mut events = Vec::new();
+            let is_widget = kind == WIDGET_KIND;
             for (name, id) in handlers.into_iter().flatten() {
+                if is_widget {
+                    events.push((SharedString::from(name), id));
+                    continue;
+                }
                 match name.as_str() {
                     "click" => node_handlers.click = Some(id),
                     "mouseDown" => node_handlers.mouse_down = Some(id),
@@ -222,7 +228,7 @@ impl Snapshot {
                 1 => NodeKind::Text(text.unwrap_or_default()),
                 2 => NodeKind::Svg(text.unwrap_or_default()),
                 3 => NodeKind::Image(text.unwrap_or_default()),
-                4 => NodeKind::Widget(Arc::new(WidgetNode {
+                WIDGET_KIND => NodeKind::Widget(Arc::new(WidgetNode {
                     name: text.unwrap_or_default(),
                     props: props.unwrap_or(JsonValue::Null),
                     events,
@@ -340,6 +346,36 @@ mod tests {
             panic!("widget node expected");
         };
         assert_eq!(widget.events[0].0.as_ref(), "change");
+    }
+
+    #[test]
+    fn widget_nodes_keep_every_handler_as_a_widget_event() {
+        let json = r#"{"g":1,"n":[
+            [0,null,null,{"keyDown":0},1,null,null],
+            [4,null,"TextInput",{"click":1,"hover":2,"scroll":3,"keyDown":4,"change":5},0,null,null]
+        ]}"#;
+        let snapshot = Snapshot::from_wire(json, &mut cache(), MAX_NODES).unwrap();
+        assert_eq!(snapshot.key_handlers, vec![0]);
+        let widget = &snapshot.nodes[1];
+        assert_eq!(widget.handlers, Handlers::default());
+        let NodeKind::Widget(widget) = &widget.kind else {
+            panic!("widget node expected");
+        };
+        let events: Vec<(&str, HandlerId)> = widget
+            .events
+            .iter()
+            .map(|(name, id)| (name.as_ref(), *id))
+            .collect();
+        assert_eq!(
+            events,
+            vec![
+                ("change", 5),
+                ("click", 1),
+                ("hover", 2),
+                ("keyDown", 4),
+                ("scroll", 3)
+            ]
+        );
     }
 
     #[test]

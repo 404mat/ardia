@@ -15,7 +15,7 @@ futures.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 smallvec.workspace = true
-rquickjs = { version = "0.15", default-features = false, features = ["std", "loader"] }
+rquickjs = { version = "0.15", default-features = false, features = ["std", "loader", "allocator"] }
 oxc = { version = "0.161", default-features = false, features = ["transformer", "codegen", "semantic"] }
 
 [dev-dependencies]

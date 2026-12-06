@@ -17,10 +17,10 @@ use smallvec::smallvec;
 
 const LOOP_ONCE: &str = r#"
 import { View, text } from "ardia/ui";
-let first = true;
+import { firstRun } from "ardia/once";
 export default class Loop extends View {
   render() {
-    if (first) { first = false; while (true) {} }
+    if (firstRun()) { while (true) {} }
     return text("recovered");
   }
 }
@@ -30,7 +30,9 @@ const HEALTHY: &str = r#"import { text } from "ardia/ui"; export default () => t
 
 #[gpui::test]
 fn an_infinite_render_loop_is_interrupted_and_the_runtime_recovers(app: &mut TestAppContext) {
-    let runtime = spawn(config(&[("loop.js", LOOP_ONCE), ("healthy.js", HEALTHY)]));
+    let runtime = spawn(
+        config(&[("loop.js", LOOP_ONCE), ("healthy.js", HEALTHY)]).host_module(once_module()),
+    );
     let started = Instant::now();
     let (view, mut cx) = open(app, &runtime, MountSpec::new("loop.js"));
     let elapsed = started.elapsed();
@@ -110,12 +112,7 @@ export default function Hog() {
   return text("fresh");
 }
 "#;
-    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let once = HostModule::new("ardia/once").sync_fn(
-        "firstRun",
-        Signature::new().returns("boolean"),
-        move |_| Ok(json!(!ran.swap(true, std::sync::atomic::Ordering::SeqCst))),
-    );
+    let once = once_module();
     let limits = EngineLimits {
         memory_bytes: 16 * 1024 * 1024,
         turn_budget: Duration::from_secs(5),

@@ -83,6 +83,7 @@ const PAYLOADS: &str = r#"  export interface Modifiers { shift: boolean; control
   export namespace JSX {
     type Element = Child;
     interface ElementChildrenAttribute { children: {} }
+    interface IntrinsicAttributes { key?: string | number }
     interface IntrinsicElements {
       div: EventProps;
       text: EventProps;

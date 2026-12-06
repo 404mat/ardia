@@ -9,17 +9,26 @@ use parking_lot::{Mutex, RwLock};
 use serde_json::Value as JsonValue;
 
 use crate::engine::{
-    CallId, EngineEnv, EngineFactory, EngineLimits, ErrorKind, HandlerId, ScriptEngine,
+    CallId, EngineEnv, EngineFactory, EngineLimits, Epoch, ErrorKind, HandlerId, ScriptEngine,
     ScriptError, ViewId,
 };
 use crate::host_module::{HostEmitter, HostExportKind, HostModule, HostRegistry};
-use crate::loader::{MemorySource, ModuleSource};
+use crate::loader::{MemorySource, ModuleSource, with_revision};
 use crate::quickjs::QuickJsFactory;
 use crate::snapshot::Snapshot;
 use crate::style::{StyleCache, ThemePalette};
 use crate::widgets::NativeWidgetRegistry;
 
 pub const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_BATCH: usize = 64;
+pub const MAX_CASCADE_RENDERS: usize = 8;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Coalesce {
+    Never,
+    Latest,
+    SumScroll,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct MountSpec {
@@ -147,8 +156,10 @@ pub(crate) enum WorkerMsg {
         generation: u64,
         handler: HandlerId,
         payload: String,
+        coalesce: Coalesce,
     },
     Settle {
+        epoch: Epoch,
         call: CallId,
         outcome: Result<String, String>,
     },
@@ -168,8 +179,14 @@ pub struct HostLink {
 }
 
 impl HostLink {
-    pub fn settle(&self, call: CallId, outcome: Result<String, String>) -> bool {
-        self.tx.send(WorkerMsg::Settle { call, outcome }).is_ok()
+    pub fn settle(&self, epoch: Epoch, call: CallId, outcome: Result<String, String>) -> bool {
+        self.tx
+            .send(WorkerMsg::Settle {
+                epoch,
+                call,
+                outcome,
+            })
+            .is_ok()
     }
 
     pub fn emit(&self, module: &Arc<str>, event: &Arc<str>, payload: String) -> bool {
@@ -195,6 +212,16 @@ impl EventSink {
     }
 
     pub fn send(&self, generation: u64, handler: HandlerId, payload: &JsonValue) -> bool {
+        self.send_coalesced(generation, handler, payload, Coalesce::Never)
+    }
+
+    pub fn send_coalesced(
+        &self,
+        generation: u64,
+        handler: HandlerId,
+        payload: &JsonValue,
+        coalesce: Coalesce,
+    ) -> bool {
         let payload = serde_json::to_string(payload).unwrap_or_else(|_| "null".to_owned());
         self.tx
             .send(WorkerMsg::Event {
@@ -202,6 +229,7 @@ impl EventSink {
                 generation,
                 handler,
                 payload,
+                coalesce,
             })
             .is_ok()
     }
@@ -296,6 +324,7 @@ impl ShellRuntime {
                 .collect::<Vec<_>>()
                 .into(),
             link: HostLink { tx: tx.clone() },
+            epoch: 0,
         };
         let stats = Arc::new(RuntimeStats::default());
         let palette = config.palette.clone();
@@ -314,6 +343,9 @@ impl ShellRuntime {
                     stats: worker_stats,
                     pending_render: BTreeSet::new(),
                     barriers: Vec::new(),
+                    epoch: 0,
+                    generation_floor: 0,
+                    next_revision: 0,
                 }
                 .run(rx)
             })
@@ -454,6 +486,7 @@ struct ViewRecord {
     mailbox: Arc<Mailbox>,
     mounted: bool,
     failed: bool,
+    revision: u64,
 }
 
 struct Worker {
@@ -466,14 +499,88 @@ struct Worker {
     stats: Arc<RuntimeStats>,
     pending_render: BTreeSet<ViewId>,
     barriers: Vec<SyncSender<()>>,
+    epoch: Epoch,
+    generation_floor: u64,
+    next_revision: u64,
+}
+
+fn coalesce(batch: Vec<WorkerMsg>) -> Vec<WorkerMsg> {
+    let mut latest: HashMap<(ViewId, HandlerId), usize> = HashMap::new();
+    let mut kept: Vec<Option<WorkerMsg>> = Vec::with_capacity(batch.len());
+    for mut message in batch {
+        if let WorkerMsg::Event {
+            view,
+            generation,
+            handler,
+            payload,
+            coalesce,
+        } = &mut message
+            && *coalesce != Coalesce::Never
+        {
+            let key = (*view, *handler);
+            if let Some(slot) = latest.get(&key).and_then(|at| kept.get_mut(*at))
+                && let Some(WorkerMsg::Event {
+                    generation: earlier_generation,
+                    payload: earlier,
+                    coalesce: earlier_mode,
+                    ..
+                }) = slot.take()
+                && *coalesce == Coalesce::SumScroll
+                && earlier_mode == Coalesce::SumScroll
+                && earlier_generation == *generation
+            {
+                *payload = sum_scroll(&earlier, payload);
+            }
+            latest.insert(key, kept.len());
+        }
+        kept.push(Some(message));
+    }
+    kept.into_iter().flatten().collect()
+}
+
+fn sum_scroll(earlier: &str, later: &str) -> String {
+    let parse = |text: &str| serde_json::from_str::<JsonValue>(text).ok();
+    let (Some(earlier_value), Some(mut later_value)) = (parse(earlier), parse(later)) else {
+        return later.to_owned();
+    };
+    if earlier_value.get("unit") != later_value.get("unit") {
+        return later.to_owned();
+    }
+    for axis in ["dx", "dy"] {
+        let total = earlier_value
+            .get(axis)
+            .and_then(JsonValue::as_f64)
+            .unwrap_or(0.0)
+            + later_value
+                .get(axis)
+                .and_then(JsonValue::as_f64)
+                .unwrap_or(0.0);
+        let total = if total.is_finite() {
+            total.clamp(-1.0e6, 1.0e6)
+        } else {
+            0.0
+        };
+        later_value[axis] = serde_json::json!(total);
+    }
+    serde_json::to_string(&later_value).unwrap_or_else(|_| later.to_owned())
 }
 
 impl Worker {
     fn run(mut self, rx: Receiver<WorkerMsg>) {
+        let mut batch = Vec::with_capacity(MAX_BATCH);
         while let Ok(first) = rx.recv() {
-            let mut running = self.handle(first);
-            while running && let Ok(next) = rx.try_recv() {
-                running = self.handle(next);
+            batch.push(first);
+            while batch.len() < MAX_BATCH
+                && let Ok(next) = rx.try_recv()
+            {
+                batch.push(next);
+            }
+            let mut running = true;
+            for message in coalesce(std::mem::take(&mut batch)) {
+                running = self.handle(message);
+                if !running {
+                    break;
+                }
             }
             self.after_turn();
             for barrier in self.barriers.drain(..) {
@@ -487,7 +594,10 @@ impl Worker {
 
     fn engine(&mut self) -> Result<&mut Box<dyn ScriptEngine>, ScriptError> {
         if self.engine.is_none() {
-            let engine = self.factory.create(self.env.clone())?;
+            self.epoch += 1;
+            let mut env = self.env.clone();
+            env.epoch = self.epoch;
+            let engine = self.factory.create(env)?;
             self.stats.engine_starts.fetch_add(1, Ordering::Relaxed);
             self.loaded.clear();
             for record in self.views.values_mut() {
@@ -528,6 +638,7 @@ impl Worker {
                         mailbox,
                         mounted: false,
                         failed: false,
+                        revision: 0,
                     },
                 );
                 self.mount_view(view);
@@ -551,8 +662,10 @@ impl Worker {
                 {
                     self.engine = None;
                 }
+                self.next_revision += 1;
                 if let Some(record) = self.views.get_mut(&view) {
                     record.failed = false;
+                    record.revision = self.next_revision;
                 }
                 self.mount_view(view);
             }
@@ -561,6 +674,7 @@ impl Worker {
                 generation,
                 handler,
                 payload,
+                ..
             } => {
                 self.stats.events.fetch_add(1, Ordering::Relaxed);
                 let live = self
@@ -574,8 +688,13 @@ impl Worker {
                     }
                 }
             }
-            WorkerMsg::Settle { call, outcome } => {
-                if let Some(engine) = self.engine.as_mut()
+            WorkerMsg::Settle {
+                epoch,
+                call,
+                outcome,
+            } => {
+                if epoch == self.epoch
+                    && let Some(engine) = self.engine.as_mut()
                     && let Err(error) = engine.settle(call, outcome)
                 {
                     self.fail_all(error);
@@ -609,19 +728,23 @@ impl Worker {
     }
 
     fn mount_view(&mut self, view: ViewId) {
-        let Some(record) = self.views.get(&view) else {
+        let Some(record) = self.views.get_mut(&view) else {
             return;
         };
         let spec = record.spec.clone();
-        let was_mounted = record.mounted;
+        let specifier = with_revision(&spec.specifier, record.revision);
+        if std::mem::take(&mut record.mounted)
+            && let Some(engine) = self.engine.as_mut()
+        {
+            engine.unmount(view);
+        }
+        self.pending_render.remove(&view);
+        let generation_base = self.generation_floor;
         let outcome = (|| {
-            self.ensure_loaded(&spec.specifier)?;
+            self.ensure_loaded(&specifier)?;
             let engine = self.engine()?;
-            if was_mounted {
-                engine.unmount(view);
-            }
             let props = serde_json::to_string(&spec.props).unwrap_or_else(|_| "{}".to_owned());
-            engine.mount(view, &spec.specifier, &spec.export, &props)
+            engine.mount(view, &specifier, &spec.export, &props, generation_base)
         })();
         match outcome {
             Ok(()) => {
@@ -636,18 +759,37 @@ impl Worker {
     }
 
     fn after_turn(&mut self) {
-        if let Some(engine) = self.engine.as_mut() {
-            match engine.take_dirty() {
-                Ok(dirty) => self.pending_render.extend(dirty),
-                Err(error) => self.fail_all(error),
+        for _ in 0..MAX_CASCADE_RENDERS {
+            self.collect_dirty();
+            if self.pending_render.is_empty() {
+                return;
+            }
+            let pending = std::mem::take(&mut self.pending_render);
+            for view in pending {
+                self.render_commit(view);
             }
         }
-        let pending = std::mem::take(&mut self.pending_render);
-        for view in pending {
-            self.render_commit(view);
+        self.collect_dirty();
+        if !self.pending_render.is_empty() {
+            log::warn!(
+                target: "ardia_shell",
+                "{} view(s) kept invalidating themselves for {MAX_CASCADE_RENDERS} renders; the rest waits for the next turn",
+                self.pending_render.len()
+            );
         }
-        if let Some(engine) = self.engine.as_mut() {
-            let _ = engine.take_dirty();
+    }
+
+    fn collect_dirty(&mut self) {
+        let Some(engine) = self.engine.as_mut() else {
+            return;
+        };
+        match engine.take_dirty() {
+            Ok(dirty) => self.pending_render.extend(
+                dirty
+                    .into_iter()
+                    .filter(|view| self.views.contains_key(view)),
+            ),
+            Err(error) => self.fail_all(error),
         }
     }
 
@@ -683,6 +825,7 @@ impl Worker {
             }
         };
         let total = started.elapsed();
+        self.generation_floor = self.generation_floor.max(snapshot.generation);
         store_duration(&self.stats.last_js_render_ns, js_done);
         store_duration(&self.stats.last_snapshot_ns, total.saturating_sub(js_done));
         store_duration(&self.stats.last_invalidation_ns, total);
@@ -781,6 +924,90 @@ mod tests {
             _ => panic!("the latest snapshot is kept"),
         }
         assert!(mailbox.take().is_none());
+    }
+
+    fn event(view: ViewId, handler: HandlerId, payload: &str, coalesce: Coalesce) -> WorkerMsg {
+        WorkerMsg::Event {
+            view,
+            generation: 1,
+            handler,
+            payload: payload.to_owned(),
+            coalesce,
+        }
+    }
+
+    fn summary(messages: &[WorkerMsg]) -> Vec<(ViewId, HandlerId, String)> {
+        messages
+            .iter()
+            .filter_map(|message| match message {
+                WorkerMsg::Event {
+                    view,
+                    handler,
+                    payload,
+                    ..
+                } => Some((*view, *handler, payload.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn coalescing_keeps_the_latest_move_sums_scrolls_and_never_drops_clicks() {
+        let batch = vec![
+            event(1, 0, r#"{"x":1}"#, Coalesce::Latest),
+            event(1, 9, "{}", Coalesce::Never),
+            event(1, 0, r#"{"x":2}"#, Coalesce::Latest),
+            event(2, 0, r#"{"x":7}"#, Coalesce::Latest),
+            event(
+                1,
+                3,
+                r#"{"dx":1,"dy":2,"unit":"pixels"}"#,
+                Coalesce::SumScroll,
+            ),
+            event(1, 9, "{}", Coalesce::Never),
+            event(
+                1,
+                3,
+                r#"{"dx":4,"dy":-1,"unit":"pixels"}"#,
+                Coalesce::SumScroll,
+            ),
+            event(
+                1,
+                3,
+                r#"{"dx":1,"dy":1,"unit":"lines"}"#,
+                Coalesce::SumScroll,
+            ),
+        ];
+        let kept = summary(&coalesce(batch));
+        assert_eq!(
+            kept,
+            vec![
+                (1, 9, "{}".to_owned()),
+                (1, 0, r#"{"x":2}"#.to_owned()),
+                (2, 0, r#"{"x":7}"#.to_owned()),
+                (1, 9, "{}".to_owned()),
+                (1, 3, r#"{"dx":1,"dy":1,"unit":"lines"}"#.to_owned()),
+            ]
+        );
+        let summed = summary(&coalesce(vec![
+            event(
+                1,
+                3,
+                r#"{"dx":1,"dy":2,"unit":"pixels"}"#,
+                Coalesce::SumScroll,
+            ),
+            event(
+                1,
+                3,
+                r#"{"dx":4,"dy":-1,"unit":"pixels"}"#,
+                Coalesce::SumScroll,
+            ),
+        ]));
+        let value: JsonValue = serde_json::from_str(&summed[0].2).unwrap();
+        assert_eq!(
+            (value["dx"].as_f64(), value["dy"].as_f64()),
+            (Some(5.0), Some(1.0))
+        );
     }
 
     #[test]

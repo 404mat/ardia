@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use serde_json::Value as JsonValue;
 
-use crate::engine::{CallId, ErrorKind, ScriptError};
+use crate::engine::{CallId, Epoch, ErrorKind, ScriptError};
 use crate::runtime::HostLink;
 
 pub const BUILTIN_MODULES: &[&str] = &["ardia/ui", "ardia/ui/jsx-runtime", "ardia/widgets"];
@@ -305,13 +305,14 @@ impl HostRegistry {
 
     pub fn call_async(
         &self,
+        epoch: Epoch,
         call: CallId,
         module: &str,
         name: &str,
         args_json: &str,
         link: &HostLink,
     ) {
-        let responder = Responder::new(call, link.clone());
+        let responder = Responder::new(epoch, call, link.clone());
         match self.export(module, name).map(|export| &export.kind) {
             Some(HostExportKind::Async(function)) => match parse_args(args_json) {
                 Ok(args) => {
@@ -319,7 +320,7 @@ impl HostRegistry {
                     let label = format!("{module}.{name}");
                     let guard = link.clone();
                     if catch_unwind(AssertUnwindSafe(move || function(args, responder))).is_err() {
-                        guard.settle(call, Err(format!("{label} panicked in the host")));
+                        guard.settle(epoch, call, Err(format!("{label} panicked in the host")));
                     }
                 }
                 Err(error) => responder.reject(error),
@@ -345,14 +346,16 @@ fn encode_outcome(outcome: Result<JsonValue, String>) -> String {
 }
 
 pub struct Responder {
+    epoch: Epoch,
     call: CallId,
     link: HostLink,
     settled: bool,
 }
 
 impl Responder {
-    fn new(call: CallId, link: HostLink) -> Self {
+    fn new(epoch: Epoch, call: CallId, link: HostLink) -> Self {
         Self {
+            epoch,
             call,
             link,
             settled: false,
@@ -362,12 +365,12 @@ impl Responder {
     pub fn resolve(mut self, value: JsonValue) {
         self.settled = true;
         let encoded = serde_json::to_string(&value).unwrap_or_else(|_| "null".to_owned());
-        self.link.settle(self.call, Ok(encoded));
+        self.link.settle(self.epoch, self.call, Ok(encoded));
     }
 
     pub fn reject(mut self, message: impl Into<String>) {
         self.settled = true;
-        self.link.settle(self.call, Err(message.into()));
+        self.link.settle(self.epoch, self.call, Err(message.into()));
     }
 }
 
@@ -375,6 +378,7 @@ impl Drop for Responder {
     fn drop(&mut self) {
         if !self.settled {
             self.link.settle(
+                self.epoch,
                 self.call,
                 Err("the host dropped this call without answering".to_owned()),
             );

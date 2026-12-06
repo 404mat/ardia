@@ -1,8 +1,9 @@
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
+use rquickjs::allocator::{Allocator, RustAllocator};
 use rquickjs::loader::{Loader, Resolver};
 use rquickjs::module::Declared;
 use rquickjs::{Context, Ctx, Function, Module, Object, Runtime, Value};
@@ -12,7 +13,7 @@ use crate::engine::{
     ScriptEngine, ScriptError, ViewId,
 };
 use crate::host_module::{BUILTIN_MODULES, HostRegistry};
-use crate::loader::{ModuleSource, normalize, probe};
+use crate::loader::{ModuleSource, normalize, probe, split_revision};
 use crate::transpile::{TranspileError, transpile};
 use crate::ui_runtime::{
     jsx_runtime_source, runtime_source, ui_module_source, widgets_module_source,
@@ -73,6 +74,113 @@ impl Default for Watchdog {
     }
 }
 
+pub struct HeapBudget {
+    limit: usize,
+    used: AtomicUsize,
+    exhausted: AtomicBool,
+}
+
+impl HeapBudget {
+    pub fn new(limit: usize) -> Self {
+        Self {
+            limit,
+            used: AtomicUsize::new(0),
+            exhausted: AtomicBool::new(false),
+        }
+    }
+
+    pub fn used(&self) -> usize {
+        self.used.load(Ordering::Relaxed)
+    }
+
+    pub fn take_exhausted(&self) -> bool {
+        self.exhausted.swap(false, Ordering::Relaxed)
+    }
+
+    fn admits(&self, releasing: usize, requested: usize) -> bool {
+        let after = self
+            .used()
+            .saturating_sub(releasing)
+            .saturating_add(requested);
+        if self.limit != 0 && after > self.limit {
+            self.exhausted.store(true, Ordering::Relaxed);
+            return false;
+        }
+        true
+    }
+
+    fn account(&self, released: usize, acquired: usize) {
+        let current = self.used();
+        self.used.store(
+            current.saturating_sub(released).saturating_add(acquired),
+            Ordering::Relaxed,
+        );
+    }
+}
+
+struct BudgetedAllocator {
+    budget: Arc<HeapBudget>,
+}
+
+unsafe impl Allocator for BudgetedAllocator {
+    fn alloc(&mut self, size: usize) -> *mut u8 {
+        if !self.budget.admits(0, size) {
+            return std::ptr::null_mut();
+        }
+        let pointer = RustAllocator.alloc(size);
+        if pointer.is_null() {
+            self.budget.exhausted.store(true, Ordering::Relaxed);
+        } else {
+            self.budget
+                .account(0, unsafe { RustAllocator::usable_size(pointer) });
+        }
+        pointer
+    }
+
+    fn calloc(&mut self, count: usize, size: usize) -> *mut u8 {
+        let Some(total) = count.checked_mul(size) else {
+            self.budget.exhausted.store(true, Ordering::Relaxed);
+            return std::ptr::null_mut();
+        };
+        if !self.budget.admits(0, total) {
+            return std::ptr::null_mut();
+        }
+        let pointer = RustAllocator.calloc(count, size);
+        if pointer.is_null() {
+            self.budget.exhausted.store(true, Ordering::Relaxed);
+        } else {
+            self.budget
+                .account(0, unsafe { RustAllocator::usable_size(pointer) });
+        }
+        pointer
+    }
+
+    unsafe fn dealloc(&mut self, pointer: *mut u8) {
+        let released = unsafe { RustAllocator::usable_size(pointer) };
+        unsafe { RustAllocator.dealloc(pointer) };
+        self.budget.account(released, 0);
+    }
+
+    unsafe fn realloc(&mut self, pointer: *mut u8, new_size: usize) -> *mut u8 {
+        let previous = unsafe { RustAllocator::usable_size(pointer) };
+        if !self.budget.admits(previous, new_size) {
+            return std::ptr::null_mut();
+        }
+        let moved = unsafe { RustAllocator.realloc(pointer, new_size) };
+        if moved.is_null() {
+            self.budget.exhausted.store(true, Ordering::Relaxed);
+        } else {
+            self.budget
+                .account(previous, unsafe { RustAllocator::usable_size(moved) });
+        }
+        moved
+    }
+
+    unsafe fn usable_size(pointer: *mut u8) -> usize {
+        unsafe { RustAllocator::usable_size(pointer) }
+    }
+}
+
 struct ShellResolver {
     host: Arc<HostRegistry>,
     sources: Arc<dyn ModuleSource>,
@@ -89,7 +197,14 @@ impl Resolver for ShellResolver {
         if BUILTIN_MODULES.contains(&name) || self.host.get(name).is_some() {
             return Ok(name.to_owned());
         }
-        let normalized = normalize(base, name).ok_or_else(|| {
+        let (base_path, base_revision) = split_revision(base);
+        let (name_path, name_revision) = split_revision(name);
+        let revision = if name_revision.is_empty() {
+            base_revision
+        } else {
+            name_revision
+        };
+        let normalized = normalize(base_path, name_path).ok_or_else(|| {
             rquickjs::Error::new_resolving_message(
                 base,
                 name,
@@ -97,6 +212,7 @@ impl Resolver for ShellResolver {
             )
         })?;
         probe(self.sources.as_ref(), &normalized)
+            .map(|path| format!("{path}{revision}"))
             .ok_or_else(|| rquickjs::Error::new_resolving_message(base, name, "no such module"))
     }
 }
@@ -122,13 +238,14 @@ impl Loader for ShellLoader {
             _ => match self.host.get(name) {
                 Some(module) => module.js_source(),
                 None => {
-                    let raw = self.sources.read(name).ok_or_else(|| {
+                    let (path, _) = split_revision(name);
+                    let raw = self.sources.read(path).ok_or_else(|| {
                         rquickjs::Error::new_loading_message(
                             name,
                             "the module source is unreadable",
                         )
                     })?;
-                    match transpile(name, &raw) {
+                    match transpile(path, &raw) {
                         Ok(code) => code,
                         Err(error) => {
                             let message = error.to_string();
@@ -147,6 +264,7 @@ pub struct QuickJsEngine {
     runtime: Runtime,
     context: Context,
     watchdog: Arc<Watchdog>,
+    heap: Arc<HeapBudget>,
     limits: EngineLimits,
     render_calls: u64,
     poisoned: bool,
@@ -222,8 +340,11 @@ fn host<'js>(ctx: &Ctx<'js>) -> rquickjs::Result<Object<'js>> {
 
 impl QuickJsEngine {
     pub fn new(env: EngineEnv) -> Result<Self, ScriptError> {
-        let runtime = Runtime::new().map_err(|error| ScriptError::internal(error.to_string()))?;
-        runtime.set_memory_limit(env.limits.memory_bytes);
+        let heap = Arc::new(HeapBudget::new(env.limits.memory_bytes));
+        let runtime = Runtime::new_with_alloc(BudgetedAllocator {
+            budget: heap.clone(),
+        })
+        .map_err(|error| ScriptError::internal(error.to_string()))?;
         runtime.set_gc_threshold((env.limits.memory_bytes / 4).max(1024 * 1024));
         runtime.set_max_stack_size(env.limits.max_stack_bytes);
         let watchdog = Arc::new(Watchdog::new());
@@ -248,6 +369,7 @@ impl QuickJsEngine {
             runtime,
             context,
             watchdog,
+            heap,
             limits: env.limits,
             render_calls: 0,
             poisoned: false,
@@ -256,6 +378,7 @@ impl QuickJsEngine {
         let source = runtime_source(env.limits.max_nodes);
         let host_registry = env.host.clone();
         let link = env.link;
+        let epoch = env.epoch;
         engine.turn(move |ctx| {
             let native = Object::new(ctx.clone())?;
             let sync_host = host_registry.clone();
@@ -279,7 +402,7 @@ impl QuickJsEngine {
                         } else {
                             0
                         };
-                        async_host.call_async(call, &module, &name, &args, &link);
+                        async_host.call_async(epoch, call, &module, &name, &args, &link);
                     },
                 )?,
             )?;
@@ -306,6 +429,10 @@ impl QuickJsEngine {
         usize::try_from(self.runtime.memory_usage().memory_used_size).unwrap_or(usize::MAX)
     }
 
+    pub fn heap_bytes(&self) -> usize {
+        self.heap.used()
+    }
+
     fn turn<R>(
         &mut self,
         body: impl for<'js> FnOnce(&Ctx<'js>) -> rquickjs::Result<R>,
@@ -323,6 +450,19 @@ impl QuickJsEngine {
             }
         });
         let tripped = self.watchdog.disarm();
+        let exhausted = self.heap.take_exhausted();
+        if exhausted {
+            self.poisoned = true;
+            let stack = outcome.err().and_then(|thrown| thrown.stack);
+            return Err(ScriptError {
+                kind: ErrorKind::OutOfMemory,
+                message: format!(
+                    "the script exceeded its {} MB heap limit",
+                    self.limits.memory_bytes / (1024 * 1024)
+                ),
+                stack,
+            });
+        }
         outcome.map_err(|thrown| self.classify(thrown, tripped))
     }
 
@@ -333,18 +473,6 @@ impl QuickJsEngine {
                 kind: ErrorKind::Timeout,
                 message: format!(
                     "the script ran past its {budget} ms turn budget and was interrupted"
-                ),
-                stack: thrown.stack,
-            };
-        }
-        let lowered = thrown.message.to_ascii_lowercase();
-        if lowered.contains("out of memory") {
-            self.poisoned = true;
-            return ScriptError {
-                kind: ErrorKind::OutOfMemory,
-                message: format!(
-                    "the script exceeded its {} MB heap limit",
-                    self.limits.memory_bytes / (1024 * 1024)
                 ),
                 stack: thrown.stack,
             };
@@ -430,12 +558,14 @@ impl ScriptEngine for QuickJsEngine {
         specifier: &str,
         export: &str,
         props_json: &str,
+        generation_base: u64,
     ) -> Result<(), ScriptError> {
         let arguments = (
             view as f64,
             specifier.to_owned(),
             export.to_owned(),
             props_json.to_owned(),
+            generation_base as f64,
         );
         self.turn(move |ctx| {
             let mount: Function = ui(ctx)?.get("mount")?;
@@ -535,6 +665,28 @@ mod tests {
         assert!(watchdog.disarm());
         assert!(!watchdog.should_interrupt());
         assert!(!watchdog.disarm());
+    }
+
+    #[test]
+    fn the_heap_budget_refuses_and_flags_only_past_its_limit() {
+        let budget = Arc::new(HeapBudget::new(1024));
+        let mut allocator = BudgetedAllocator {
+            budget: budget.clone(),
+        };
+        let small = allocator.alloc(256);
+        assert!(!small.is_null());
+        assert!(!budget.take_exhausted());
+        assert!(allocator.alloc(4096).is_null());
+        assert!(budget.take_exhausted());
+        assert!(!budget.take_exhausted());
+        let grown = unsafe { allocator.realloc(small, 512) };
+        assert!(!grown.is_null());
+        assert!(unsafe { allocator.realloc(grown, 8192) }.is_null());
+        assert!(budget.take_exhausted());
+        assert!(allocator.calloc(usize::MAX, 2).is_null());
+        assert!(budget.take_exhausted());
+        unsafe { allocator.dealloc(grown) };
+        assert_eq!(budget.used(), 0);
     }
 
     #[test]

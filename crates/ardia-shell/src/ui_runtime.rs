@@ -358,7 +358,9 @@ const jsx = (type, props, key) => {
   if (type === Fragment) return Fragment(props);
   if (typeof type === "function") {
     if (type.prototype instanceof View) throw new TypeError("ardia/ui: class views are mounted by the host; use function components inside JSX");
-    return type(props, current ? current.cx : undefined);
+    const out = type(props, current ? current.cx : undefined);
+    if (key != null && out instanceof El) out.key(key);
+    return out;
   }
   let node;
   let widgetProps = false;
@@ -414,6 +416,12 @@ const flatten = (root, view) => {
   }
   return JSON.stringify({ g: view.gen, n: out });
 };
+const releaseView = (view) => {
+  for (const off of [...view.subs]) off();
+  view.subs.clear();
+  if (views.get(view.id) === view) views.delete(view.id);
+  dirty.delete(view.id);
+};
 const ui = Object.freeze({
   View, div, v_flex, h_flex, text, svg, img, widget, slot, Fragment, jsx, jsxs: jsx, isElement,
   load(spec) {
@@ -429,23 +437,34 @@ const ui = Object.freeze({
     if (status.state === "error") { loads.delete(spec); throw status.error; }
     return status.state;
   },
-  mount(id, spec, exportName, propsJson) {
+  mount(id, spec, exportName, propsJson, generationBase) {
     const namespace = modules.get(spec);
     if (!namespace) throw new Error("ardia/ui: module " + spec + " is not loaded");
     const target = namespace[exportName];
     if (typeof target !== "function") throw new TypeError("ardia/ui: " + spec + " has no view export named " + exportName);
     const props = JSON.parse(propsJson);
-    const view = { id, hooks: [], hook: 0, handlers: [], gen: 0, props, cx: null, render: null, asyncError: null };
+    const gen = Number.isFinite(generationBase) && generationBase > 0 ? generationBase : 0;
+    const view = { id, hooks: [], hook: 0, handlers: [], gen, props, cx: null, render: null, asyncError: null, subs: new Set() };
     view.cx = makeCx(view);
+    views.set(id, view);
     if (target.prototype && typeof target.prototype.render === "function") {
-      const instance = new target(props, view.cx);
+      const previous = current;
+      current = view;
+      let instance;
+      try {
+        instance = new target(props, view.cx);
+      } catch (error) {
+        releaseView(view);
+        throw error;
+      } finally {
+        current = previous;
+      }
       view.render = () => instance.render(view.cx);
     } else {
       view.render = () => target(props, view.cx);
     }
-    views.set(id, view);
   },
-  unmount(id) { views.delete(id); dirty.delete(id); },
+  unmount(id) { const view = views.get(id); if (view) releaseView(view); },
   render(id) {
     const view = views.get(id);
     if (!view) throw new Error("ardia/ui: view " + id + " is not mounted");
@@ -508,10 +527,22 @@ const host = Object.freeze({
     const key = module + "\u0000" + name;
     return Object.freeze({
       on(callback) {
+        if (typeof callback !== "function") throw new TypeError("ardia: event listeners must be functions");
         let set = listeners.get(key);
         if (!set) { set = new Set(); listeners.set(key, set); }
-        set.add(callback);
-        return () => set.delete(callback);
+        const entry = (value) => callback(value);
+        set.add(entry);
+        const owner = current;
+        let active = true;
+        const off = () => {
+          if (!active) return;
+          active = false;
+          set.delete(entry);
+          if (set.size === 0 && listeners.get(key) === set) listeners.delete(key);
+          if (owner) owner.subs.delete(off);
+        };
+        if (owner) owner.subs.add(off);
+        return off;
       },
     });
   },

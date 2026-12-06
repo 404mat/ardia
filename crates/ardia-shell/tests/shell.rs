@@ -431,6 +431,7 @@ fn generated_dts_covers_ui_jsx_widgets_and_host_modules() {
         "size_full(): this;",
         "onClick(handler: Handler<ClickPayload>): this;",
         "interface IntrinsicElements",
+        "interface IntrinsicAttributes { key?: string | number }",
         "export function Badge(props: Omit<EventProps, \"children\"> & ({ label: string }) & { onPress?: Handler<{ times: number }>; }): Element;",
         "export function add(a: number, b: number): number;",
         "export function later(value: string): Promise<string>;",

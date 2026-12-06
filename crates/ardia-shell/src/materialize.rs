@@ -2,14 +2,14 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
 use gpui::{
-    AnyElement, App, ClickEvent, ElementId, InteractiveElement, IntoElement, Modifiers,
+    AnyElement, App, ClickEvent, Element, ElementId, InteractiveElement, IntoElement, Modifiers,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point,
     Refineable, ScrollDelta, ScrollEvent, SharedString, StatefulInteractiveElement,
     StyleRefinement, Styled, Window, div, px,
 };
 use serde_json::{Value as JsonValue, json};
 
-use crate::runtime::EventSink;
+use crate::runtime::{Coalesce, EventSink};
 use crate::snapshot::{MAX_DEPTH, Node, NodeKind, Snapshot};
 use crate::style::{CompiledStyle, ThemePalette, sanitize_px};
 use crate::widgets::{NativeWidgetRegistry, WidgetContext, WidgetEmitter};
@@ -60,18 +60,21 @@ impl Materializer<'_> {
             NodeKind::Div => self.div(index, node, style, depth, stats, window, cx),
             NodeKind::Text(text) => text.clone().into_any_element(),
             NodeKind::Svg(path) => {
-                let mut element = gpui::svg().path(path.clone()).size(px(16.0));
-                if let Some(style) = style {
-                    element.style().refine(&style.base);
+                let mut element = gpui::svg().size(px(16.0));
+                if is_asset_path(path) {
+                    element = element.path(path.clone());
                 }
-                element.into_any_element()
+                if let Some(color) = self.palette.get("foreground") {
+                    element = element.text_color(color);
+                }
+                self.finish(element, index, node, style)
             }
             NodeKind::Image(source) => {
-                let mut element = gpui::img(source.clone());
-                if let Some(style) = style {
-                    element.style().refine(&style.base);
+                if is_asset_path(source) {
+                    self.finish(gpui::img(source.clone()), index, node, style)
+                } else {
+                    self.finish(div(), index, node, style)
                 }
-                element.into_any_element()
             }
             NodeKind::Widget(widget) => {
                 let id = self.element_id(index, node);
@@ -159,19 +162,32 @@ impl Materializer<'_> {
         cx: &mut App,
     ) -> AnyElement {
         let mut element = div();
-        if let Some(style) = style {
-            element.style().refine(&style.base);
-            if let Some(hover) = &style.hover {
-                let hover = hover.clone();
-                element = element.hover(move |base| refined(base, &hover));
-            }
-        }
         for child in &node.children {
             if *child <= index {
                 stats.skipped += 1;
                 continue;
             }
             element = element.child(self.node(*child, depth + 1, stats, window, cx));
+        }
+        self.finish(element, index, node, style)
+    }
+
+    fn finish<E>(
+        &self,
+        mut element: E,
+        index: u32,
+        node: &Node,
+        style: Option<&CompiledStyle>,
+    ) -> AnyElement
+    where
+        E: Element + InteractiveElement + Styled + 'static,
+    {
+        if let Some(style) = style {
+            element.style().refine(&style.base);
+            if let Some(hover) = &style.hover {
+                let hover = hover.clone();
+                element = element.hover(move |base| refined(base, &hover));
+            }
         }
         let handlers = node.handlers;
         let generation = self.snapshot.generation;
@@ -199,10 +215,11 @@ impl Materializer<'_> {
         if let Some(handler) = handlers.mouse_move {
             let sink = self.sink.clone();
             element = element.on_mouse_move(move |event: &MouseMoveEvent, _, _| {
-                sink.send(
+                sink.send_coalesced(
                     generation,
                     handler,
                     &mouse_payload(event.position, event.modifiers, None),
+                    Coalesce::Latest,
                 );
             });
         }
@@ -215,10 +232,11 @@ impl Materializer<'_> {
                     }
                     ScrollDelta::Lines(delta) => (delta.x, delta.y, "lines"),
                 };
-                sink.send(
+                sink.send_coalesced(
                     generation,
                     handler,
                     &json!({ "dx": finite(dx), "dy": finite(dy), "unit": unit }),
+                    Coalesce::SumScroll,
                 );
             });
         }
@@ -247,11 +265,28 @@ impl Materializer<'_> {
         if let Some(handler) = handlers.hover {
             let sink = self.sink.clone();
             element = element.on_hover(move |hovered: &bool, _, _| {
-                sink.send(generation, handler, &json!({ "hovered": *hovered }));
+                sink.send_coalesced(
+                    generation,
+                    handler,
+                    &json!({ "hovered": *hovered }),
+                    Coalesce::Latest,
+                );
             });
         }
         element.into_any_element()
     }
+}
+
+pub const MAX_ASSET_PATH_BYTES: usize = 1024;
+
+pub fn is_asset_path(path: &str) -> bool {
+    !path.is_empty()
+        && path.len() <= MAX_ASSET_PATH_BYTES
+        && !path.starts_with(['/', '~'])
+        && !path.contains([':', '\\', '\0', '?', '#', '%'])
+        && path
+            .split('/')
+            .all(|part| !part.is_empty() && part != "." && part != "..")
 }
 
 fn refined(mut base: StyleRefinement, extra: &StyleRefinement) -> StyleRefinement {
@@ -283,4 +318,37 @@ fn mouse_payload(
         "clickCount": clicks.unwrap_or(0),
         "modifiers": modifiers_payload(modifiers),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_plain_relative_asset_paths_reach_gpui() {
+        for accepted in ["icons/close.svg", "brand/logo.png", "a.png"] {
+            assert!(is_asset_path(accepted), "{accepted}");
+        }
+        for refused in [
+            "",
+            "https://tracker.example/pixel.png",
+            "http://127.0.0.1:8080/a.png",
+            "data:image/png;base64,AAAA",
+            "file:///etc/passwd",
+            "/etc/passwd",
+            "~/Documents/a.png",
+            "../outside.png",
+            "icons/../../outside.png",
+            "icons//a.png",
+            "C:\\Windows\\a.png",
+            "c:a.png",
+            "a.png?x=1",
+            "a.png#frag",
+            "%2e%2e/a.png",
+            "a\0.png",
+        ] {
+            assert!(!is_asset_path(refused), "{refused:?}");
+        }
+        assert!(!is_asset_path(&"a".repeat(MAX_ASSET_PATH_BYTES + 1)));
+    }
 }

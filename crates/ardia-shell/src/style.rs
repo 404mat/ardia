@@ -10,6 +10,11 @@ use gpui::{
 
 pub const MAX_LENGTH_PX: f32 = 100_000.0;
 pub const MAX_STYLE_CACHE_ENTRIES: usize = 8192;
+pub const MAX_STYLE_CACHE_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_CLASS_BYTES: usize = 4096;
+pub const MAX_UNKNOWN_TOKENS: usize = 16;
+pub const MAX_UNKNOWN_TOKEN_BYTES: usize = 64;
+const CACHE_ENTRY_OVERHEAD_BYTES: usize = std::mem::size_of::<CompiledStyle>() + 64;
 pub const MAX_LINE_CLAMP: usize = 1000;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -123,11 +128,51 @@ impl CompiledStyle {
     pub fn is_empty(&self) -> bool {
         self.base == StyleRefinement::default() && self.hover.is_none() && self.active.is_none()
     }
+
+    pub fn retained_bytes(&self) -> usize {
+        CACHE_ENTRY_OVERHEAD_BYTES
+            + self
+                .unknown
+                .iter()
+                .map(|token| token.len() + std::mem::size_of::<SharedString>())
+                .sum::<usize>()
+    }
+
+    fn note_unknown(&mut self, token: &str) {
+        if self.unknown.len() < MAX_UNKNOWN_TOKENS {
+            self.unknown.push(SharedString::from(
+                clip_to(token, MAX_UNKNOWN_TOKEN_BYTES).to_owned(),
+            ));
+        }
+    }
+}
+
+fn clip_to(text: &str, limit: usize) -> &str {
+    if text.len() <= limit {
+        return text;
+    }
+    let mut cut = limit;
+    while !text.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    &text[..cut]
+}
+
+pub fn clip_classes(classes: &str) -> &str {
+    if classes.len() <= MAX_CLASS_BYTES {
+        return classes;
+    }
+    let clipped = clip_to(classes, MAX_CLASS_BYTES);
+    match clipped.rfind(char::is_whitespace) {
+        Some(end) => &clipped[..end],
+        None => "",
+    }
 }
 
 pub struct StyleCache {
     palette: Arc<ThemePalette>,
     entries: HashMap<Arc<str>, Arc<CompiledStyle>>,
+    retained_bytes: usize,
     hits: u64,
     misses: u64,
 }
@@ -137,6 +182,7 @@ impl StyleCache {
         Self {
             palette,
             entries: HashMap::new(),
+            retained_bytes: 0,
             hits: 0,
             misses: 0,
         }
@@ -148,27 +194,45 @@ impl StyleCache {
 
     pub fn set_palette(&mut self, palette: Arc<ThemePalette>) {
         if *palette != *self.palette {
-            self.entries.clear();
+            self.evict_all();
         }
         self.palette = palette;
     }
 
+    fn evict_all(&mut self) {
+        self.entries.clear();
+        self.retained_bytes = 0;
+    }
+
     pub fn get(&mut self, classes: &str) -> Arc<CompiledStyle> {
-        if let Some(found) = self.entries.get(classes) {
+        let clipped = clip_classes(classes);
+        if let Some(found) = self.entries.get(clipped) {
             self.hits += 1;
             return found.clone();
         }
         self.misses += 1;
-        if self.entries.len() >= MAX_STYLE_CACHE_ENTRIES {
-            self.entries.clear();
+        let mut compiled = compile(clipped, &self.palette);
+        if clipped.len() < classes.len() {
+            compiled.note_unknown("<class string over 4096 bytes was clipped>");
         }
-        let compiled = Arc::new(compile(classes, &self.palette));
-        self.entries.insert(Arc::from(classes), compiled.clone());
+        let compiled = Arc::new(compiled);
+        let cost = clipped.len() + compiled.retained_bytes();
+        if self.entries.len() >= MAX_STYLE_CACHE_ENTRIES
+            || self.retained_bytes + cost > MAX_STYLE_CACHE_BYTES
+        {
+            self.evict_all();
+        }
+        self.retained_bytes += cost;
+        self.entries.insert(Arc::from(clipped), compiled.clone());
         compiled
     }
 
     pub fn len(&self) -> usize {
         self.entries.len()
+    }
+
+    pub fn retained_bytes(&self) -> usize {
+        self.retained_bytes
     }
 
     pub fn is_empty(&self) -> bool {
@@ -186,21 +250,21 @@ impl StyleCache {
 
 pub fn compile(classes: &str, palette: &ThemePalette) -> CompiledStyle {
     let mut compiled = CompiledStyle::default();
-    for token in classes.split_whitespace() {
+    for token in clip_classes(classes).split_whitespace() {
         let (variant, body) = split_variant(token);
         let target = match variant {
             Variant::Base => &mut compiled.base,
             Variant::Hover => compiled.hover.get_or_insert_with(StyleRefinement::default),
             Variant::Active => compiled.active.get_or_insert_with(StyleRefinement::default),
             Variant::Unknown => {
-                compiled.unknown.push(SharedString::from(token.to_owned()));
+                compiled.note_unknown(token);
                 continue;
             }
         };
         if apply_token(body, palette, target) {
             compiled.applied += 1;
         } else {
-            compiled.unknown.push(SharedString::from(token.to_owned()));
+            compiled.note_unknown(token);
         }
     }
     let scrolls = matches!(compiled.base.overflow.x, Some(Overflow::Scroll))
@@ -380,6 +444,20 @@ pub fn parse_color(value: &str, palette: &ThemePalette) -> Option<Hsla> {
     })
 }
 
+#[derive(Clone, Copy)]
+enum CssNumber {
+    Plain(f32),
+    Percent(f32),
+}
+
+impl CssNumber {
+    fn value(self) -> f32 {
+        match self {
+            CssNumber::Plain(value) | CssNumber::Percent(value) => value,
+        }
+    }
+}
+
 pub fn parse_css_color(text: &str) -> Option<Hsla> {
     let text = text.trim();
     if let Some(hex) = text.strip_prefix('#') {
@@ -387,18 +465,26 @@ pub fn parse_css_color(text: &str) -> Option<Hsla> {
     }
     let (name, args) = text.split_once('(')?;
     let args = args.strip_suffix(')')?;
-    let parts: Vec<f32> = args
+    let parts: Vec<CssNumber> = args
         .split(|c: char| c == ',' || c == '/' || c.is_whitespace())
         .filter(|part| !part.is_empty())
         .map(|part| match part.strip_suffix('%') {
-            Some(number) => parse_number(number).map(|value| value / 100.0),
-            None => parse_number(part),
+            Some(number) => parse_number(number).map(|value| CssNumber::Percent(value / 100.0)),
+            None => parse_number(part).map(CssNumber::Plain),
         })
-        .collect::<Option<Vec<f32>>>()?;
-    let alpha = |index: usize| parts.get(index).copied().unwrap_or(1.0).clamp(0.0, 1.0);
+        .collect::<Option<Vec<CssNumber>>>()?;
+    let alpha = |index: usize| {
+        parts
+            .get(index)
+            .map_or(1.0, |part| part.value())
+            .clamp(0.0, 1.0)
+    };
     match name.trim() {
         "rgb" | "rgba" if parts.len() >= 3 => {
-            let channel = |value: f32| (value / 255.0).clamp(0.0, 1.0);
+            let channel = |part: CssNumber| match part {
+                CssNumber::Percent(fraction) => fraction.clamp(0.0, 1.0),
+                CssNumber::Plain(value) => (value / 255.0).clamp(0.0, 1.0),
+            };
             Some(sanitize_color(Hsla::from(Rgba {
                 r: channel(parts[0]),
                 g: channel(parts[1]),
@@ -407,8 +493,12 @@ pub fn parse_css_color(text: &str) -> Option<Hsla> {
             })))
         }
         "hsl" | "hsla" if parts.len() >= 3 => {
-            let hue = (parts[0].rem_euclid(360.0)) / 360.0;
-            let unit = |value: f32| if value > 1.0 { value / 100.0 } else { value };
+            let hue = (parts[0].value().rem_euclid(360.0)) / 360.0;
+            let unit = |part: CssNumber| match part {
+                CssNumber::Percent(fraction) => fraction,
+                CssNumber::Plain(value) if value > 1.0 => value / 100.0,
+                CssNumber::Plain(value) => value,
+            };
             Some(sanitize_color(hsla(
                 hue,
                 unit(parts[1]).clamp(0.0, 1.0),
@@ -1290,6 +1380,67 @@ mod tests {
         assert_eq!((cache.hits(), cache.misses()), (1, 1));
         cache.set_palette(Arc::new(ThemePalette::light()));
         assert!(cache.is_empty());
+        assert_eq!(cache.retained_bytes(), 0);
+    }
+
+    #[test]
+    fn unique_huge_class_strings_never_grow_the_cache_past_its_byte_budget() {
+        let mut cache = StyleCache::new(Arc::new(ThemePalette::dark()));
+        let unknown_tail = (0..400)
+            .map(|index| format!("frobnicate-{index}-{}", "x".repeat(200)))
+            .collect::<Vec<_>>()
+            .join(" ");
+        for round in 0..2000 {
+            let classes = format!("p-[{round}] {unknown_tail}");
+            let compiled = cache.get(&classes);
+            assert!(compiled.unknown.len() <= MAX_UNKNOWN_TOKENS);
+            assert!(
+                compiled
+                    .unknown
+                    .iter()
+                    .all(|token| token.len() <= MAX_UNKNOWN_TOKEN_BYTES)
+            );
+            assert!(
+                cache.retained_bytes() <= MAX_STYLE_CACHE_BYTES,
+                "round {round}: {} bytes",
+                cache.retained_bytes()
+            );
+        }
+        let clipped = cache.get(&format!("flex {}", "y".repeat(MAX_CLASS_BYTES * 4)));
+        assert_eq!(clipped.base.display, Some(Display::Flex));
+        assert!(
+            clipped
+                .unknown
+                .iter()
+                .any(|token| token.contains("clipped"))
+        );
+        let single = "z".repeat(MAX_CLASS_BYTES * 2);
+        assert!(clip_classes(&single).is_empty());
+        let wide = "é".repeat(MAX_CLASS_BYTES);
+        assert!(clip_classes(&format!("{wide} {wide}")).len() <= MAX_CLASS_BYTES);
+    }
+
+    #[test]
+    fn percentage_rgb_channels_are_fractions_of_full_intensity() {
+        let expect = |text: &str, r: f32, g: f32, b: f32, a: f32| {
+            let color = gpui::Rgba::from(parse_css_color(text).expect(text));
+            for (channel, got, want) in [
+                ("r", color.r, r),
+                ("g", color.g, g),
+                ("b", color.b, b),
+                ("a", color.a, a),
+            ] {
+                assert!(
+                    (got - want).abs() < 0.01,
+                    "{text} {channel}: {got} != {want}"
+                );
+            }
+        };
+        expect("rgb(100%, 0%, 50%)", 1.0, 0.0, 0.5, 1.0);
+        expect("rgba(100% 0% 50% / 25%)", 1.0, 0.0, 0.5, 0.25);
+        expect("rgb(255, 0, 128)", 1.0, 0.0, 128.0 / 255.0, 1.0);
+        expect("rgba(0%, 100%, 0%, 0.5)", 0.0, 1.0, 0.0, 0.5);
+        expect("rgb(400%, -20%, 50%)", 1.0, 0.0, 0.5, 1.0);
     }
 
     #[test]

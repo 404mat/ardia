@@ -4,8 +4,8 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ardia_shell::{
-    ErrorKind, HandlerId, MemorySource, MountSpec, NodeKind, RuntimeConfig, ShellRuntime,
-    ShellView, Snapshot,
+    ErrorKind, HandlerId, HostModule, MemorySource, MountSpec, NodeKind, RuntimeConfig,
+    ShellRuntime, ShellView, Signature, Snapshot,
 };
 use gpui::{Entity, Modifiers, TestAppContext, VisualTestContext, point};
 
@@ -114,4 +114,17 @@ pub fn click_center(cx: &mut VisualTestContext) {
         point(size.width / 2.0, size.height / 2.0),
         Modifiers::none(),
     );
+}
+
+pub fn once_module() -> HostModule {
+    let ran = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    HostModule::new("ardia/once").sync_fn(
+        "firstRun",
+        Signature::new().returns("boolean"),
+        move |_| {
+            Ok(serde_json::json!(
+                !ran.swap(true, std::sync::atomic::Ordering::SeqCst)
+            ))
+        },
+    )
 }

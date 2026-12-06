@@ -21,7 +21,8 @@ pub use loader::{DirectorySource, MemorySource, ModuleSource};
 pub use materialize::Materializer;
 pub use quickjs::QuickJsFactory;
 pub use runtime::{
-    Mailbox, MountSpec, RuntimeConfig, RuntimeStats, ShellRuntime, ViewFailure, ViewUpdate,
+    Coalesce, Mailbox, MountSpec, RuntimeConfig, RuntimeStats, ShellRuntime, ViewFailure,
+    ViewUpdate,
 };
 pub use snapshot::{Node, NodeKind, Snapshot};
 pub use style::{CompiledStyle, StyleCache, ThemePalette};

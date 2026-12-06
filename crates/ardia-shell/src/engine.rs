@@ -9,6 +9,7 @@ use crate::runtime::HostLink;
 pub type ViewId = u64;
 pub type HandlerId = u32;
 pub type CallId = u64;
+pub type Epoch = u64;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ErrorKind {
@@ -92,6 +93,7 @@ pub struct EngineEnv {
     pub sources: Arc<dyn ModuleSource>,
     pub widget_names: Arc<[String]>,
     pub link: HostLink,
+    pub epoch: Epoch,
 }
 
 pub trait ScriptEngine {
@@ -102,6 +104,7 @@ pub trait ScriptEngine {
         specifier: &str,
         export: &str,
         props_json: &str,
+        generation_base: u64,
     ) -> Result<(), ScriptError>;
     fn unmount(&mut self, view: ViewId);
     fn render(&mut self, view: ViewId) -> Result<RenderOutput, ScriptError>;
