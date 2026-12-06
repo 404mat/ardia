@@ -95,12 +95,11 @@ impl HostPolicy for AppPolicy {
     }
 
     fn handle_key(&self, window: EngineWindowId, event: &ardia_engine::KeyEvent) -> bool {
-        if !is_unmodified_escape(event) {
+        let Some(coordinator) = self.coordinator.upgrade() else {
             return false;
-        }
-        self.coordinator
-            .upgrade()
-            .is_some_and(|coordinator| coordinator.handle_unclaimed_escape(window))
+        };
+        is_unmodified_escape(coordinator.backend(), event)
+            && coordinator.handle_unclaimed_escape(window)
     }
 
     fn window_should_close(&self, window: EngineWindowId) -> bool {
@@ -192,7 +191,29 @@ impl HostPolicy for AppPolicy {
     }
 }
 
-fn is_unmodified_escape(event: &ardia_engine::KeyEvent) -> bool {
+const MAC_ESCAPE_KEY_CODE: u16 = 53;
+const VIRTUAL_ESCAPE_KEY_CODE: u16 = 0x1b;
+
+fn escape_key_code(backend: ardia_engine::EngineBackend) -> u16 {
+    match backend {
+        ardia_engine::EngineBackend::Mac => MAC_ESCAPE_KEY_CODE,
+        ardia_engine::EngineBackend::Mock if cfg!(target_os = "macos") => MAC_ESCAPE_KEY_CODE,
+        _ => VIRTUAL_ESCAPE_KEY_CODE,
+    }
+}
+
+fn page_escape_feeds_recovery(
+    backend: ardia_engine::EngineBackend,
+    has_gpui: bool,
+    chrome_recoverable: bool,
+) -> bool {
+    has_gpui && chrome_recoverable && backend != ardia_engine::EngineBackend::Windows
+}
+
+fn is_unmodified_escape(
+    backend: ardia_engine::EngineBackend,
+    event: &ardia_engine::KeyEvent,
+) -> bool {
     if event.kind != ardia_engine::KeyEventKind::Down || event.is_repeat {
         return false;
     }
@@ -203,7 +224,7 @@ fn is_unmodified_escape(event: &ardia_engine::KeyEvent) -> bool {
     if (event.modifiers.0 & blocked.0) != 0 {
         return false;
     }
-    event.key_code == 53 || event.characters_ignoring_modifiers == "\u{1b}"
+    event.key_code == escape_key_code(backend) || event.characters_ignoring_modifiers == "\u{1b}"
 }
 
 pub fn popups_open_as_tabs_in(enabled: bool, front: Option<WindowKind>) -> bool {
@@ -309,7 +330,7 @@ impl AppCoordinator {
         let Some(browser) = state.window(state_window.as_str()) else {
             return false;
         };
-        if has_gpui && chrome_recoverable {
+        if page_escape_feeds_recovery(self.backend(), has_gpui, chrome_recoverable) {
             self.effect(crate::coordinator::ShellEffect::RunCommand {
                 window: state_window.clone(),
                 window_number: None,
@@ -706,6 +727,60 @@ mod popup_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn key_down(key_code: u16, characters: &str) -> ardia_engine::KeyEvent {
+        ardia_engine::KeyEvent {
+            kind: ardia_engine::KeyEventKind::Down,
+            key_code,
+            modifiers: ardia_engine::Modifiers::NONE,
+            characters: characters.into(),
+            characters_ignoring_modifiers: characters.into(),
+            is_repeat: false,
+        }
+    }
+
+    #[test]
+    fn a_linux_five_key_never_counts_as_escape_but_its_virtual_escape_does() {
+        use ardia_engine::EngineBackend;
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            assert!(
+                !is_unmodified_escape(backend, &key_down(53, "5")),
+                "{backend:?}: virtual key 53 is the 5 key"
+            );
+            assert!(is_unmodified_escape(backend, &key_down(0x1b, "")));
+            assert!(is_unmodified_escape(backend, &key_down(0, "\u{1b}")));
+        }
+        assert!(is_unmodified_escape(EngineBackend::Mac, &key_down(53, "")));
+        assert!(!is_unmodified_escape(
+            EngineBackend::Mac,
+            &key_down(0x1b, "5")
+        ));
+        let mut shifted = key_down(0x1b, "\u{1b}");
+        shifted.modifiers = ardia_engine::Modifiers::SHIFT;
+        assert!(!is_unmodified_escape(EngineBackend::Linux, &shifted));
+    }
+
+    #[test]
+    fn a_windows_page_escape_is_counted_once_by_the_key_hook_not_again_here() {
+        use ardia_engine::EngineBackend;
+        assert!(page_escape_feeds_recovery(EngineBackend::Mac, true, true));
+        assert!(page_escape_feeds_recovery(EngineBackend::Linux, true, true));
+        assert!(!page_escape_feeds_recovery(
+            EngineBackend::Windows,
+            true,
+            true
+        ));
+        assert!(!page_escape_feeds_recovery(
+            EngineBackend::Linux,
+            true,
+            false
+        ));
+        assert!(!page_escape_feeds_recovery(
+            EngineBackend::Linux,
+            false,
+            true
+        ));
+    }
 
     fn started_app(launch: &str) -> (std::sync::Arc<AppCoordinator>, WindowId) {
         let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(

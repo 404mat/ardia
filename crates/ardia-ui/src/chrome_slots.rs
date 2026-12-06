@@ -1,4 +1,4 @@
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
@@ -238,20 +238,16 @@ fn ranks_before(a: &Entry, b: &Entry) -> std::cmp::Ordering {
 impl SlotTable {
     fn active(&self, slot: SlotId) -> bool {
         !self.muted[slot.index()]
-            && (!self.entries[slot.index()].is_empty() || !self.docked(slot).is_empty())
+            && (!self.entries[slot.index()].is_empty()
+                || (slot.dock_edge().is_some() && self.any_panel()))
     }
 
-    fn docked(&self, slot: SlotId) -> &[PanelEntry] {
-        slot.dock_edge()
-            .map_or(&[], |edge| self.panels[edge_index(edge)].as_slice())
+    fn any_panel(&self) -> bool {
+        self.panels.iter().any(|panels| !panels.is_empty())
     }
 
-    fn shown_panels(&self, edge: DockEdge) -> &[PanelEntry] {
-        if self.muted[SlotId::dock(edge).index()] {
-            &[]
-        } else {
-            &self.panels[edge_index(edge)]
-        }
+    fn contributed(&self, slot: SlotId) -> bool {
+        !self.muted[slot.index()] && !self.entries[slot.index()].is_empty()
     }
 
     fn replacer(&self, slot: SlotId) -> Option<&Entry> {
@@ -305,6 +301,24 @@ pub fn recoverable() -> bool {
 thread_local! {
     static THREAD_TABLE: RefCell<Option<Rc<SlotTable>>> = const { RefCell::new(None) };
     static PORTALS: RefCell<Vec<PortalFrame>> = const { RefCell::new(Vec::new()) };
+    static PRIVATE_WINDOWS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn note_private_window(window: &str, private: bool) {
+    PRIVATE_WINDOWS.with_borrow_mut(|windows| {
+        let known = windows.iter().position(|known| known == window);
+        match (private, known) {
+            (true, None) => windows.push(window.to_owned()),
+            (false, Some(at)) => {
+                windows.swap_remove(at);
+            }
+            _ => {}
+        }
+    });
+}
+
+pub fn private_window(window: &str) -> bool {
+    PRIVATE_WINDOWS.with_borrow(|windows| windows.iter().any(|known| known == window))
 }
 
 #[must_use = "a slot handle removes its contribution only when disposed"]
@@ -378,9 +392,15 @@ pub fn register(contribution: Contribution, cx: &mut App) -> SlotHandle {
 pub fn register_dock_panel(edge: DockEdge, panel: DockPanel, cx: &mut App) -> SlotHandle {
     let id = next_id(cx);
     edit(cx, |table| {
-        let panels = &mut table.panels[edge_index(edge)];
-        panels.retain(|entry| entry.panel.id != panel.id);
-        panels.push(PanelEntry { id, panel });
+        for known in DockEdge::ALL {
+            let panels = &mut table.panels[edge_index(known)];
+            let before = panels.len();
+            panels.retain(|entry| entry.panel.id != panel.id);
+            if panels.len() != before {
+                table.revisions[SlotId::dock(known).index()] += 1;
+            }
+        }
+        table.panels[edge_index(edge)].push(PanelEntry { id, panel });
         table.revisions[SlotId::dock(edge).index()] += 1;
     });
     SlotHandle { id }
@@ -507,6 +527,10 @@ pub fn active(slot: SlotId) -> bool {
     with_table(|table| table.active(slot)).unwrap_or(false)
 }
 
+pub fn contributed(slot: SlotId) -> bool {
+    with_table(|table| table.contributed(slot)).unwrap_or(false)
+}
+
 pub fn replaced(slot: SlotId) -> bool {
     with_table(|table| table.replacer(slot).is_some()).unwrap_or(false)
 }
@@ -519,39 +543,26 @@ pub fn revision(slot: SlotId) -> u64 {
     with_table(|table| table.revisions[slot.index()]).unwrap_or(0)
 }
 
-pub fn dock_panels(edge: DockEdge) -> Vec<DockPanel> {
-    with_table(|table| {
-        table
-            .shown_panels(edge)
-            .iter()
-            .map(|entry| entry.panel.clone())
-            .collect()
-    })
-    .unwrap_or_default()
-}
-
-pub fn all_dock_panels() -> Vec<(DockEdge, DockPanel)> {
-    with_table(|table| {
-        DockEdge::ALL
-            .into_iter()
-            .flat_map(|edge| {
-                table
-                    .shown_panels(edge)
-                    .iter()
-                    .map(move |entry| (edge, entry.panel.clone()))
-            })
-            .collect()
-    })
-    .unwrap_or_default()
-}
-
 pub fn has_dock_panels() -> bool {
+    with_table(SlotTable::any_panel).unwrap_or(false)
+}
+
+pub fn shown_dock_panels(docks: &ardia_state::docks::Docks) -> Vec<(DockEdge, DockPanel)> {
     with_table(|table| {
         DockEdge::ALL
             .into_iter()
-            .any(|edge| !table.shown_panels(edge).is_empty())
+            .flat_map(|home| {
+                table.panels[edge_index(home)]
+                    .iter()
+                    .map(move |entry| (home, entry))
+            })
+            .filter(|(_, entry)| !docks.is_removed(&entry.panel.id))
+            .map(|(home, entry)| (docks.edge_of(&entry.panel.id).unwrap_or(home), entry))
+            .filter(|(edge, _)| !table.muted[SlotId::dock(*edge).index()])
+            .map(|(edge, entry)| (edge, entry.panel.clone()))
+            .collect()
     })
-    .unwrap_or(false)
+    .unwrap_or_default()
 }
 
 fn guarded(owner: &SharedString, render: impl FnOnce() -> AnyElement) -> AnyElement {
@@ -592,6 +603,9 @@ pub fn compose_covered(
     let Some(table) = table else {
         return default();
     };
+    if private_window(window) {
+        return default();
+    }
     let context = SlotContext { slot, window, key };
     let entries = &table.entries[slot.index()];
     let covered = |element: AnyElement| match cover {
@@ -673,6 +687,49 @@ struct PortalFrame {
 pub struct Portal {
     frame: Option<PortalFrame>,
     child: AnyElement,
+    failed: Option<Rc<Cell<bool>>>,
+    broken: bool,
+}
+
+struct PortalScope {
+    depth: usize,
+    open: bool,
+}
+
+impl PortalScope {
+    fn open(frame: PortalFrame) -> PortalScope {
+        let depth = PORTALS.with_borrow_mut(|portals| {
+            let depth = portals.len();
+            portals.push(frame);
+            depth
+        });
+        PortalScope { depth, open: true }
+    }
+
+    fn close(mut self) -> Option<PortalFrame> {
+        self.open = false;
+        let mut left = PORTALS.with_borrow_mut(|portals| {
+            let depth = self.depth.min(portals.len());
+            portals.split_off(depth)
+        });
+        (!left.is_empty()).then(|| left.swap_remove(0))
+    }
+}
+
+impl Drop for PortalScope {
+    fn drop(&mut self) {
+        if self.open {
+            let left = PORTALS.with_borrow_mut(|portals| {
+                let depth = self.depth.min(portals.len());
+                portals.split_off(depth)
+            });
+            drop(left);
+        }
+    }
+}
+
+pub fn portal_depth() -> usize {
+    PORTALS.with_borrow(Vec::len)
 }
 
 impl Portal {
@@ -680,6 +737,8 @@ impl Portal {
         Portal {
             frame: Some(PortalFrame::default()),
             child: child.into_any_element(),
+            failed: None,
+            broken: false,
         }
     }
 
@@ -695,6 +754,19 @@ impl Portal {
             frame.named.push((name.into(), element.into_any_element()));
         }
         self
+    }
+
+    fn failing(mut self, failed: Rc<Cell<bool>>) -> Self {
+        self.failed = Some(failed);
+        self
+    }
+
+    fn note_panic(&self, phase: &str) {
+        log::error!(target: "ardia_ui::chrome_slots", "a slot view panicked during {phase}");
+        ardia_telemetry::counts::count("chrome_slot_panics");
+        if let Some(failed) = self.failed.as_ref() {
+            failed.set(true);
+        }
     }
 }
 
@@ -717,12 +789,18 @@ impl Element for Portal {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let frame = self.frame.take().unwrap_or_default();
-        PORTALS.with_borrow_mut(|portals| portals.push(frame));
-        let layout = self.child.request_layout(window, cx);
-        let left = PORTALS.with_borrow_mut(|portals| portals.pop());
-        drop(left);
-        (layout, ())
+        let scope = PortalScope::open(self.frame.take().unwrap_or_default());
+        let child = &mut self.child;
+        let laid = window.catch_panic(cx, |window, cx| child.request_layout(window, cx));
+        let left = scope.close();
+        if let Some(layout) = laid {
+            return (layout, ());
+        }
+        self.note_panic("layout");
+        self.child = left
+            .and_then(|frame| frame.inner)
+            .unwrap_or_else(|| div().into_any_element());
+        (self.child.request_layout(window, cx), ())
     }
 
     fn prepaint(
@@ -734,7 +812,14 @@ impl Element for Portal {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        self.child.prepaint(window, cx);
+        let child = &mut self.child;
+        if window
+            .catch_panic(cx, |window, cx| child.prepaint(window, cx))
+            .is_none()
+        {
+            self.broken = true;
+            self.note_panic("prepaint");
+        }
     }
 
     fn paint(
@@ -747,7 +832,17 @@ impl Element for Portal {
         window: &mut Window,
         cx: &mut App,
     ) {
-        self.child.paint(window, cx);
+        if self.broken {
+            return;
+        }
+        let child = &mut self.child;
+        if window
+            .catch_panic(cx, |window, cx| child.paint(window, cx))
+            .is_none()
+        {
+            self.broken = true;
+            self.note_panic("paint");
+        }
     }
 }
 
@@ -850,14 +945,79 @@ impl Element for NativeSlot {
     }
 }
 
+struct Tracked {
+    child: AnyElement,
+    mounted: Rc<Cell<bool>>,
+}
+
+pub fn tracked(child: AnyElement, mounted: Rc<Cell<bool>>) -> AnyElement {
+    Tracked { child, mounted }.into_any_element()
+}
+
+impl Element for Tracked {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        self.mounted.set(true);
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
 pub fn view_contribution(
     owner: impl Into<SharedString>,
     slot: SlotId,
     mode: Composition,
     view: AnyView,
 ) -> Contribution {
+    let failed = Rc::new(Cell::new(false));
     Contribution::new(owner, slot, mode, move |_, inner| {
-        Portal::new(view.clone()).inner(inner).into_any_element()
+        if failed.get() {
+            return inner.unwrap_or_else(|| div().into_any_element());
+        }
+        Portal::new(view.clone())
+            .inner(inner)
+            .failing(Rc::clone(&failed))
+            .into_any_element()
     })
 }
 
@@ -960,18 +1120,81 @@ mod tests {
                     .iter()
                     .all(|slot| contributions(*slot, cx).is_empty())
             );
+            let docks = ardia_state::docks::Docks::default();
             assert!(has_dock_panels() && active(SlotId::DockLeft) && recoverable());
             assert!(recover(cx));
             assert!(is_muted(SlotId::DockLeft, cx));
-            assert!(!has_dock_panels());
-            assert!(dock_panels(DockEdge::Left).is_empty());
-            assert!(all_dock_panels().is_empty());
+            assert!(shown_dock_panels(&docks).is_empty());
             assert!(!recoverable());
             assert!(set_muted(SlotId::DockLeft, false, cx));
-            assert_eq!(dock_panels(DockEdge::Left).len(), 1);
-            assert!(has_dock_panels() && recoverable());
+            assert_eq!(shown_dock_panels(&docks).len(), 1);
+            assert!(recoverable());
             assert!(handle.dispose(cx));
             assert!(!active(SlotId::DockLeft));
+        });
+    }
+
+    fn panel(id: &'static str, cx: &mut App) -> DockPanel {
+        DockPanel {
+            id: id.into(),
+            title: id.into(),
+            owner: "p".into(),
+            view: cx.new(|_| Blank).into(),
+        }
+    }
+
+    #[gpui::test]
+    fn a_panel_id_is_registered_on_one_edge_only(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let first = register_dock_panel(DockEdge::Left, panel("files", cx), cx);
+            let second = register_dock_panel(DockEdge::Bottom, panel("files", cx), cx);
+            let docks = ardia_state::docks::Docks::default();
+            let shown = shown_dock_panels(&docks);
+            assert_eq!(shown.len(), 1, "one saved placement resolves to one panel");
+            assert_eq!(shown[0].0, DockEdge::Bottom);
+            assert!(!first.dispose(cx), "the newer registration replaced it");
+            assert!(second.dispose(cx));
+            assert!(!has_dock_panels());
+        });
+    }
+
+    #[gpui::test]
+    fn dock_mutes_follow_where_a_panel_was_moved_not_where_it_registered(cx: &mut TestAppContext) {
+        use ardia_state::docks::{DockOp, Docks};
+        cx.update(|cx| {
+            let handle = register_dock_panel(DockEdge::Right, panel("chat", cx), cx);
+            let mut docks = Docks::default();
+            docks.apply(DockOp::MovePanel {
+                panel: "chat".into(),
+                edge: DockEdge::Bottom,
+                index: 0,
+            });
+            assert!(set_muted(SlotId::DockRight, true, cx));
+            assert_eq!(
+                shown_dock_panels(&docks)
+                    .iter()
+                    .map(|(edge, panel)| (*edge, panel.id.to_string()))
+                    .collect::<Vec<_>>(),
+                vec![(DockEdge::Bottom, "chat".to_owned())],
+                "muting the home edge leaves a panel moved elsewhere alone"
+            );
+            assert!(set_muted(SlotId::DockRight, false, cx));
+            assert!(recover(cx));
+            for edge in DockEdge::ALL {
+                assert!(is_muted(SlotId::dock(edge), cx), "{edge:?} is muted");
+            }
+            assert!(shown_dock_panels(&docks).is_empty());
+            assert!(set_muted(SlotId::DockBottom, false, cx));
+            assert_eq!(
+                shown_dock_panels(&docks).len(),
+                1,
+                "unmuting the edge it moved to brings it back"
+            );
+            assert!(shown_dock_panels(&Docks::default()).is_empty());
+            for edge in DockEdge::ALL {
+                set_muted(SlotId::dock(edge), false, cx);
+            }
+            assert!(handle.dispose(cx));
         });
     }
 

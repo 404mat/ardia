@@ -5410,6 +5410,70 @@ impl Window {
         );
     }
 
+    #[allow(missing_docs)]
+    pub fn catch_panic<R>(
+        &mut self,
+        cx: &mut App,
+        f: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> Option<R> {
+        let rem_sizes = self.rem_size_override_stack.len();
+        let element_ids = self.element_id_stack.ids.len();
+        let text_styles = self.text_style_stack.len();
+        let rendered = self.rendered_entity_stack.len();
+        let offsets = self.element_offset_stack.len();
+        let opacity = self.element_opacity;
+        let masks = self.content_mask_stack.len();
+        let image_caches = self.image_cache_stack.len();
+        let cached_views = self.cached_view_stack.len();
+        let scene = self.next_frame.scene.unwind_marks();
+        let access = cx.entities.access_depth();
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self, cx))) {
+            Ok(value) => Some(value),
+            Err(_) => {
+                self.rem_size_override_stack.truncate(rem_sizes);
+                self.element_id_stack.ids.truncate(element_ids);
+                self.element_id_stack.hashes.truncate(element_ids);
+                self.text_style_stack.truncate(text_styles);
+                self.rendered_entity_stack.truncate(rendered);
+                self.element_offset_stack.truncate(offsets);
+                self.element_opacity = opacity;
+                self.content_mask_stack.truncate(masks);
+                self.image_cache_stack.truncate(image_caches);
+                self.cached_view_stack.truncate(cached_views);
+                self.next_frame.scene.unwind_to(scene);
+                cx.entities.close_access_scopes_to(access);
+                None
+            }
+        }
+    }
+
+    #[allow(missing_docs)]
+    pub fn painted_count(&self) -> usize {
+        self.next_frame.scene.len()
+    }
+
+    #[allow(missing_docs)]
+    pub fn painted_surfaces_since(&self, start: usize) -> Vec<(Bounds<Pixels>, Pixels)> {
+        let scale = self.scale_factor();
+        self.next_frame
+            .scene
+            .painted_surfaces_since(start)
+            .into_iter()
+            .map(|(bounds, radius)| {
+                (
+                    Bounds {
+                        origin: point(px(bounds.origin.x.0 / scale), px(bounds.origin.y.0 / scale)),
+                        size: size(
+                            px(bounds.size.width.0 / scale),
+                            px(bounds.size.height.0 / scale),
+                        ),
+                    },
+                    px(radius.0 / scale),
+                )
+            })
+            .collect()
+    }
+
     pub(crate) fn paint_index(&self) -> PaintIndex {
         PaintIndex {
             scene_index: self.next_frame.scene.len(),

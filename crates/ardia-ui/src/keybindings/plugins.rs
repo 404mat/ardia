@@ -253,6 +253,23 @@ impl When {
         self.terms.len()
     }
 
+    pub fn canonical(&self) -> String {
+        let mut terms: Vec<String> = self
+            .terms
+            .iter()
+            .map(|(positive, name)| {
+                if *positive {
+                    name.clone()
+                } else {
+                    format!("!{name}")
+                }
+            })
+            .collect();
+        terms.sort_unstable();
+        terms.dedup();
+        terms.join(" && ")
+    }
+
     fn can_overlap(&self, other: &When) -> bool {
         !self.terms.iter().any(|(positive, name)| {
             other.terms.iter().any(|(other_positive, other_name)| {
@@ -350,6 +367,7 @@ pub enum KeyOutcome {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct KeyConflict {
     pub keys: String,
+    pub context: Option<String>,
     pub winner: (String, String),
     pub shadowed: Vec<(String, String)>,
     pub prefix: bool,
@@ -544,12 +562,13 @@ impl PluginKeymapRegistry {
                 exact.push(&self.bindings[index]);
                 exact.sort_by(|(a_id, a), (b_id, b)| b.rank().cmp(&a.rank()).then(a_id.cmp(b_id)));
                 let (_, winner) = exact[0];
-                if !out
-                    .iter()
-                    .any(|conflict| !conflict.prefix && conflict.keys == keys)
-                {
+                let context = winner.when.as_ref().map(When::canonical);
+                if !out.iter().any(|conflict| {
+                    !conflict.prefix && conflict.keys == keys && conflict.context == context
+                }) {
                     out.push(KeyConflict {
                         keys: keys.clone(),
+                        context,
                         winner: (winner.owner.clone(), winner.command.clone()),
                         shadowed: exact[1..]
                             .iter()
@@ -560,10 +579,10 @@ impl PluginKeymapRegistry {
                 }
                 winner
             };
-            if out
-                .iter()
-                .any(|conflict| conflict.prefix && conflict.keys == keys)
-            {
+            let context = winner.when.as_ref().map(When::canonical);
+            if out.iter().any(|conflict| {
+                conflict.prefix && conflict.keys == keys && conflict.context == context
+            }) {
                 continue;
             }
             let longer: Vec<(String, String)> = self
@@ -582,6 +601,7 @@ impl PluginKeymapRegistry {
             if !longer.is_empty() {
                 out.push(KeyConflict {
                     keys,
+                    context,
                     winner: (winner.owner.clone(), winner.command.clone()),
                     shadowed: longer,
                     prefix: true,
@@ -729,5 +749,53 @@ mod tests {
         let stroke = Stroke::parse("fn+k").unwrap();
         assert!(stroke.mods.function);
         assert_eq!(stroke.to_string(), "fn+k");
+    }
+
+    #[test]
+    fn prefix_conflicts_in_disjoint_contexts_are_each_reported() {
+        let scoped = |owner: &str, command: &str, keys: &str, when: &str| {
+            PluginBinding::new(owner, command, keys)
+                .unwrap()
+                .when(when)
+                .unwrap()
+        };
+        let mut registry = PluginKeymapRegistry::new();
+        for binding in [
+            scoped("a", "editor-g", "g", "Editor"),
+            scoped("b", "editor-gt", "g t", "Editor"),
+            scoped("c", "page-g", "g", "!Editor"),
+            scoped("d", "page-gu", "g u", "!Editor"),
+            scoped("e", "editor-g-too", "g", "Editor"),
+        ] {
+            let _ = registry.register(binding).unwrap();
+        }
+        let conflicts = registry.conflicts();
+        type Prefix<'a> = (Option<&'a str>, &'a [(String, String)]);
+        let mut prefixes: Vec<Prefix<'_>> = conflicts
+            .iter()
+            .filter(|conflict| conflict.prefix && conflict.keys == "g")
+            .map(|conflict| (conflict.context.as_deref(), conflict.shadowed.as_slice()))
+            .collect();
+        prefixes.sort_by_key(|(context, _)| *context);
+        assert_eq!(
+            prefixes,
+            vec![
+                (
+                    Some("!Editor"),
+                    &[("d".to_owned(), "page-gu".to_owned())][..]
+                ),
+                (
+                    Some("Editor"),
+                    &[("b".to_owned(), "editor-gt".to_owned())][..]
+                ),
+            ]
+        );
+        let exact: Vec<&KeyConflict> = conflicts
+            .iter()
+            .filter(|conflict| !conflict.prefix)
+            .collect();
+        assert_eq!(exact.len(), 1, "{conflicts:?}");
+        assert_eq!(exact[0].context.as_deref(), Some("Editor"));
+        assert_eq!(When::parse("b && !a && b").unwrap().canonical(), "!a && b");
     }
 }

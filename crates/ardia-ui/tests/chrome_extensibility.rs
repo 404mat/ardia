@@ -38,10 +38,18 @@ struct Opened {
 
 impl Opened {
     fn open(cx: &mut TestAppContext, prepare: impl FnOnce(&MockUiHost)) -> Opened {
+        Opened::open_kind(cx, WindowKind::Main, prepare)
+    }
+
+    fn open_kind(
+        cx: &mut TestAppContext,
+        kind: WindowKind,
+        prepare: impl FnOnce(&MockUiHost),
+    ) -> Opened {
         cx.update(bind_global_keybindings);
         let host = MockUiHost::fresh();
         let window = host
-            .open_window(WindowKind::Main, Some("https://example.com/docs/start"))
+            .open_window(kind, Some("https://example.com/docs/start"))
             .expect("a window");
         prepare(&host);
         let shared: Arc<dyn UiHost> = host.clone();
@@ -439,6 +447,71 @@ impl Render for Panel {
     }
 }
 
+struct Panicky;
+
+fn plugin_bug() -> gpui::Div {
+    panic!("a plugin view bug")
+}
+
+impl Render for Panicky {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        plugin_bug()
+    }
+}
+
+#[gpui::test]
+fn a_slot_view_that_panics_while_rendering_falls_back_without_breaking_the_window(
+    cx: &mut TestAppContext,
+) {
+    let opened = Opened::open(cx, |_| {});
+    let first = opened.active();
+    opened.settle(cx);
+    let stock = opened.card(cx);
+    let tab_icon = format!("tab-icon:{first}");
+    assert!(opened.bounds(cx, &tab_icon).is_some());
+    let (footer, root) = cx.update(|cx| {
+        let footer = chrome_slots::register(
+            view_contribution(
+                "panicky-row",
+                SlotId::SidebarTabRow,
+                Composition::Append,
+                cx.new(|_| Panicky).into(),
+            ),
+            cx,
+        );
+        let root = chrome_slots::register(
+            view_contribution(
+                "panicky-root",
+                SlotId::WindowRoot,
+                Composition::Replace,
+                cx.new(|_| Panicky).into(),
+            ),
+            cx,
+        );
+        (footer, root)
+    });
+    opened.settle(cx);
+    assert_eq!(
+        chrome_slots::portal_depth(),
+        0,
+        "an unwinding view leaves no portal frame behind"
+    );
+    assert!(
+        opened.bounds(cx, &tab_icon).is_some(),
+        "the replaced root falls back to stock chrome"
+    );
+    assert_eq!(opened.card(cx), stock);
+    opened.settle(cx);
+    assert_eq!(chrome_slots::portal_depth(), 0);
+    assert!(opened.bounds(cx, &tab_icon).is_some());
+    cx.update(|cx| {
+        assert!(footer.dispose(cx));
+        assert!(root.dispose(cx));
+    });
+    opened.settle(cx);
+    assert!(opened.bounds(cx, &tab_icon).is_some());
+}
+
 fn panel(
     cx: &mut TestAppContext,
     edge: DockEdge,
@@ -706,6 +779,73 @@ fn ardia_widgets_render_inside_a_shell_view_that_replaces_window_root(cx: &mut T
     opened.settle(cx);
     assert_eq!(owner_of(cx, PAGE_B), None);
     assert!(runtime.shutdown(SHELL_TIMEOUT));
+}
+
+const LIST_SHELL: &str = r##"
+import { VirtualList } from "ardia/widgets";
+export default function Lists(_props: any, _cx: any) {
+  return (
+    <div class="h-24 w-48"><VirtualList items={["one", "two", "three"]} /></div>
+  );
+}
+"##;
+
+#[gpui::test]
+fn two_shell_runtimes_keep_separate_list_memory_and_closing_a_shell_forgets_its_own(
+    cx: &mut TestAppContext,
+) {
+    let opened = Opened::open(cx, |_| {});
+    let mount = |cx: &mut TestAppContext, slot: SlotId, owner: &'static str| {
+        let source = MemorySource::new();
+        source.insert("lists.tsx", LIST_SHELL);
+        let runtime =
+            ShellRuntime::spawn(RuntimeConfig::memory(source).widgets(Arc::new(ardia_widgets())))
+                .expect("the shell runtime starts");
+        let shell = cx.update(|cx| {
+            cx.new(|cx| ShellView::manual(runtime.clone(), MountSpec::new("lists.tsx"), cx))
+        });
+        let handle = cx.update(|cx| {
+            chrome_slots::register(
+                view_contribution(owner, slot, Composition::Append, shell.clone().into()),
+                cx,
+            )
+        });
+        let deadline = Instant::now() + SHELL_TIMEOUT;
+        loop {
+            let live = cx.update(|cx| {
+                shell.update(cx, |view, cx| {
+                    view.flush(SHELL_TIMEOUT, cx);
+                    view.snapshot().is_some() || view.failure().is_some()
+                })
+            });
+            opened.settle(cx);
+            if live {
+                break;
+            }
+            assert!(Instant::now() < deadline, "the shell view never rendered");
+        }
+        (runtime, handle)
+    };
+    let remembered = || ardia_ui::primitives::virtual_list::remembered_with_prefix("shell-list:");
+    assert!(remembered().is_empty());
+    let (first_runtime, first) = mount(cx, SlotId::WindowRoot, "lists-a");
+    let (second_runtime, second) = mount(cx, SlotId::WindowRoot, "lists-b");
+    let both = remembered();
+    assert_eq!(
+        both.len(),
+        2,
+        "views numbered alike in two runtimes never share a list: {both:?}"
+    );
+    cx.update(|cx| assert!(first.dispose(cx)));
+    opened.settle(cx);
+    let left = remembered();
+    assert_eq!(left.len(), 1, "{left:?}");
+    assert!(both.contains(&left[0]));
+    cx.update(|cx| assert!(second.dispose(cx)));
+    opened.settle(cx);
+    assert!(remembered().is_empty(), "a closed shell forgets its list");
+    assert!(first_runtime.shutdown(SHELL_TIMEOUT));
+    assert!(second_runtime.shutdown(SHELL_TIMEOUT));
 }
 
 #[test]
@@ -1234,6 +1374,7 @@ fn content_overlay_surfaces_cut_page_holes_on_their_own(cx: &mut TestAppContext)
                         .left(px(30.0))
                         .w(px(120.0))
                         .h(px(60.0))
+                        .bg(gpui::red())
                         .into_any_element()
                 },
             ),
@@ -1266,6 +1407,91 @@ fn content_overlay_surfaces_cut_page_holes_on_their_own(cx: &mut TestAppContext)
             .iter()
             .all(|hole| hole.frame.width < f64::from(page.w) * scale),
         "the hole never covers the whole page: {holes:?}"
+    );
+    cx.update(|cx| assert!(handle.dispose(cx)));
+    opened.settle(cx);
+    assert!(opened.host.measured_page_holes_for(&first).is_empty());
+}
+
+#[gpui::test]
+fn a_full_size_overlay_wrapper_cuts_holes_only_under_its_badges(cx: &mut TestAppContext) {
+    let opened = Opened::open(cx, |host| host.enable_page_slots());
+    let first = opened.active();
+    opened
+        .host
+        .set_native_views(first.clone(), Some(handle_of(PAGE_A)), None);
+    opened.settle(cx);
+    let badge = |selector: &'static str| {
+        div()
+            .debug_selector(move || selector.to_owned())
+            .absolute()
+            .w(px(40.0))
+            .h(px(24.0))
+            .rounded(px(6.0))
+            .bg(gpui::red())
+    };
+    let handle = cx.update(|cx| {
+        chrome_slots::register(
+            Contribution::new(
+                "badges",
+                SlotId::ContentOverlay,
+                Composition::Append,
+                move |_, _| {
+                    div()
+                        .size_full()
+                        .relative()
+                        .child(badge("badge-one").top(px(10.0)).left(px(10.0)))
+                        .child(badge("badge-two").bottom(px(10.0)).right(px(10.0)))
+                        .into_any_element()
+                },
+            ),
+            cx,
+        )
+    });
+    opened.settle(cx);
+    let one = opened.bounds(cx, "badge-one").expect("the first badge");
+    let two = opened.bounds(cx, "badge-two").expect("the second badge");
+    let scale = opened
+        .handle
+        .update(cx, |_, window, _| window.scale_factor())
+        .expect("the window is open") as f64;
+    let holes = opened.host.measured_page_holes_for(&first);
+    let covers = |hole: &ardia_engine::PageHole, at: Bounds<Pixels>| {
+        (hole.frame.x - f64::from(f32::from(at.left())) * scale).abs() <= 1.0
+            && (hole.frame.y - f64::from(f32::from(at.top())) * scale).abs() <= 1.0
+            && (hole.frame.width - 40.0 * scale).abs() <= 2.0
+            && (hole.frame.height - 24.0 * scale).abs() <= 2.0
+    };
+    assert_eq!(holes.len(), 2, "one hole per badge: {holes:?}");
+    assert!(
+        holes.iter().any(|hole| covers(hole, one)),
+        "{holes:?} {one:?}"
+    );
+    assert!(
+        holes.iter().any(|hole| covers(hole, two)),
+        "{holes:?} {two:?}"
+    );
+    let between = point(
+        (one.right() + two.left()) / 2.0,
+        (one.bottom() + two.top()) / 2.0,
+    );
+    let (x, y) = (
+        f64::from(f32::from(between.x)) * scale,
+        f64::from(f32::from(between.y)) * scale,
+    );
+    assert!(
+        holes.iter().all(|hole| {
+            x < hole.frame.x
+                || x > hole.frame.x + hole.frame.width
+                || y < hole.frame.y
+                || y > hole.frame.y + hole.frame.height
+        }),
+        "the page between the badges stays uncovered: {holes:?}"
+    );
+    let window: gpui::AnyWindowHandle = opened.handle.into();
+    assert!(
+        cx.hit_test_native_view(window, between).is_some(),
+        "a click between the badges reaches the page"
     );
     cx.update(|cx| assert!(handle.dispose(cx)));
     opened.settle(cx);
@@ -1309,6 +1535,87 @@ fn a_dock_panel_moved_from_right_to_bottom_renders_in_the_bottom_rail(cx: &mut T
         assert!(chat.dispose(cx));
         assert!(notes.dispose(cx));
     });
+}
+
+#[gpui::test]
+fn moving_the_last_panel_off_an_edge_leaves_no_blank_rail_and_a_removed_panel_stays_gone(
+    cx: &mut TestAppContext,
+) {
+    let opened = Opened::open(cx, |_| {});
+    opened.settle(cx);
+    let stock = opened.card(cx);
+    let (_, chat) = panel(cx, DockEdge::Right, "chat");
+    opened.settle(cx);
+    assert!(opened.bounds(cx, "dock-rail-right").is_some());
+    opened.act(
+        cx,
+        Action::Dock {
+            window: opened.window.clone(),
+            op: DockOp::MovePanel {
+                panel: "chat".into(),
+                edge: DockEdge::Bottom,
+                index: 0,
+            },
+        },
+    );
+    opened.settle(cx);
+    assert!(
+        opened.bounds(cx, "dock-rail-right").is_none(),
+        "the right edge has nothing left to show"
+    );
+    assert!(opened.bounds(cx, "dock-rail-bottom").is_some());
+    let moved = opened.card(cx);
+    assert_eq!(
+        (moved.x, moved.w),
+        (stock.x, stock.w),
+        "no blank right rail keeps its room"
+    );
+    assert!(moved.h < stock.h, "the bottom rail takes the room");
+
+    opened.act(
+        cx,
+        Action::Dock {
+            window: opened.window.clone(),
+            op: DockOp::RemovePanel {
+                edge: DockEdge::Bottom,
+                panel: "chat".into(),
+            },
+        },
+    );
+    opened.settle(cx);
+    for edge in DockEdge::ALL {
+        assert!(
+            opened
+                .bounds(cx, &format!("dock-rail-{}", edge.as_str()))
+                .is_none(),
+            "a removed panel shows on no edge, {edge:?} included"
+        );
+    }
+    assert!(opened.bounds(cx, "panel:chat").is_none());
+    assert_eq!(
+        opened.card(cx),
+        stock,
+        "a removed panel gives its room back"
+    );
+    opened.redraw(cx);
+    assert!(
+        opened.bounds(cx, "dock-rail-right").is_none(),
+        "a removed panel never falls back to its home edge"
+    );
+
+    opened.act(
+        cx,
+        Action::Dock {
+            window: opened.window.clone(),
+            op: DockOp::Activate {
+                edge: DockEdge::Left,
+                panel: "chat".into(),
+            },
+        },
+    );
+    opened.settle(cx);
+    assert!(opened.bounds(cx, "dock-tab-left-chat").is_some());
+    cx.update(|cx| assert!(chat.dispose(cx)));
 }
 
 #[gpui::test]
@@ -1497,4 +1804,504 @@ fn text_input_widget_clears_when_submit_resets_controlled_value_while_focused(
     );
     cx.update(|cx| assert!(root.dispose(cx)));
     assert!(runtime.shutdown(SHELL_TIMEOUT));
+}
+
+fn replace_root(
+    cx: &mut TestAppContext,
+    owner: &'static str,
+    render: impl Fn(Option<AnyElement>) -> AnyElement + 'static,
+) -> chrome_slots::SlotHandle {
+    cx.update(|cx| {
+        chrome_slots::register(
+            Contribution::new(
+                owner,
+                SlotId::WindowRoot,
+                Composition::Replace,
+                move |_, inner| render(inner),
+            ),
+            cx,
+        )
+    })
+}
+
+#[gpui::test]
+fn a_replaced_root_that_embeds_its_default_keeps_the_stock_chrome_and_page(
+    cx: &mut TestAppContext,
+) {
+    let opened = Opened::open(cx, |_| {});
+    let first = opened.active();
+    opened
+        .host
+        .set_native_views(first.clone(), Some(handle_of(PAGE_A)), None);
+    opened.settle(cx);
+    let me = opened.gpui_window();
+    let icon = format!("tab-icon:{first}");
+    assert!(opened.bounds(cx, &icon).is_some());
+    let viewed = first.clone();
+    let embedding = replace_root(cx, "embedding", move |inner| {
+        div()
+            .debug_selector(|| "embedding-root".to_owned())
+            .relative()
+            .size_full()
+            .children(inner)
+            .child(
+                div()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size(px(80.0))
+                    .child(tab_viewport(viewed.clone())),
+            )
+            .into_any_element()
+    });
+    opened.settle(cx);
+    assert!(opened.bounds(cx, "embedding-root").is_some());
+    assert!(
+        opened.bounds(cx, &icon).is_some(),
+        "the embedded default is the real stock chrome, sidebar included"
+    );
+    assert_eq!(
+        owner_of(cx, PAGE_A),
+        Some(me),
+        "the embedded stock chrome keeps its page"
+    );
+    let report = opened.report(cx);
+    assert!(
+        report.mounted.is_empty() && report.duplicates > 0,
+        "the stock chrome holds its tab, so the viewport defers: {report:?}"
+    );
+    cx.update(|cx| assert!(embedding.dispose(cx)));
+    opened.settle(cx);
+
+    let viewed = first.clone();
+    let discarding = replace_root(cx, "discarding", move |_| {
+        div()
+            .debug_selector(|| "discarding-root".to_owned())
+            .size_full()
+            .child(tab_viewport(viewed.clone()))
+            .into_any_element()
+    });
+    opened.settle(cx);
+    assert!(
+        opened.bounds(cx, &icon).is_none(),
+        "a discarded default draws nothing"
+    );
+    let report = opened.report(cx);
+    assert_eq!(
+        report.mounted,
+        vec![first.clone()],
+        "a discarded stock chrome reserves no tab against a viewport: {report:?}"
+    );
+    assert_eq!(report.live, vec![first]);
+    assert_eq!(
+        owner_of(cx, PAGE_A),
+        Some(me),
+        "the page moves to the viewport"
+    );
+    cx.update(|cx| assert!(discarding.dispose(cx)));
+    opened.settle(cx);
+    assert!(opened.bounds(cx, &icon).is_some());
+}
+
+#[gpui::test]
+fn a_viewport_in_a_cached_sidebar_row_stays_mounted_across_unrelated_redraws(
+    cx: &mut TestAppContext,
+) {
+    let opened = Opened::open(cx, |_| {});
+    let first = opened.active();
+    let second = opened.new_tab(cx, "https://example.com/second");
+    opened
+        .host
+        .set_native_views(second.clone(), Some(handle_of(PAGE_B)), None);
+    opened.settle(cx);
+    let me = opened.gpui_window();
+    let register = |cx: &mut TestAppContext| {
+        let row = first.clone();
+        let shown = second.clone();
+        cx.update(|cx| {
+            chrome_slots::register(
+                Contribution::new(
+                    "row-viewport",
+                    SlotId::SidebarTabRow,
+                    Composition::Append,
+                    move |context, _| {
+                        if context.key == Some(row.as_str()) {
+                            div()
+                                .h(px(48.0))
+                                .w(px(120.0))
+                                .child(tab_viewport(shown.clone()))
+                                .into_any_element()
+                        } else {
+                            div().into_any_element()
+                        }
+                    },
+                ),
+                cx,
+            )
+        })
+    };
+    let handle = register(cx);
+    opened.settle(cx);
+    assert_eq!(opened.report(cx).mounted, vec![second.clone()]);
+    assert_eq!(owner_of(cx, PAGE_B), Some(me));
+    for _ in 0..3 {
+        opened.redraw(cx);
+    }
+    let _third = opened.new_tab(cx, "https://example.com/third");
+    opened.settle(cx);
+    assert_eq!(
+        opened.report(cx).mounted,
+        vec![second.clone()],
+        "an unrelated redraw that reuses the cached row keeps its viewport"
+    );
+    assert_eq!(owner_of(cx, PAGE_B), Some(me));
+    assert_eq!(
+        opened.host.mounted_viewports(&opened.window),
+        vec![second.clone()]
+    );
+
+    cx.update(|cx| assert!(handle.dispose(cx)));
+    opened.settle(cx);
+    assert!(opened.report(cx).mounted.is_empty());
+    assert_eq!(owner_of(cx, PAGE_B), None);
+
+    let again = register(cx);
+    opened.settle(cx);
+    assert_eq!(opened.report(cx).mounted, vec![second]);
+    assert_eq!(owner_of(cx, PAGE_B), Some(me));
+    cx.update(|cx| assert!(again.dispose(cx)));
+}
+
+#[gpui::test]
+fn a_new_tab_page_in_a_narrow_viewport_keeps_its_field_inside(cx: &mut TestAppContext) {
+    let opened = Opened::open(cx, |_| {});
+    let ntp = opened.new_tab(cx, "ardia://newtab");
+    opened.settle(cx);
+    let shown = ntp.clone();
+    let root = replace_root(cx, "narrow", move |_| {
+        div()
+            .flex()
+            .flex_row()
+            .size_full()
+            .child(
+                div()
+                    .w(px(320.0))
+                    .h_full()
+                    .child(tab_viewport(shown.clone())),
+            )
+            .into_any_element()
+    });
+    opened.settle(cx);
+    let viewport = opened
+        .bounds(cx, &format!("tab-viewport:{ntp}"))
+        .expect("the viewport renders");
+    assert!((f32::from(viewport.size.width) - 320.0).abs() < 1.0);
+    let page = opened
+        .bounds(cx, "new-tab-page")
+        .expect("the new tab page renders in the viewport");
+    assert!(
+        page.size.width <= viewport.size.width + px(1.0),
+        "the page is sized to its viewport: {page:?} {viewport:?}"
+    );
+    let field = opened.bounds(cx, "ntp-bar").expect("the search field");
+    assert!(
+        field.left() >= viewport.left() - px(1.0) && field.right() <= viewport.right() + px(1.0),
+        "the search field stays inside a 320px viewport: {field:?} {viewport:?}"
+    );
+    cx.update(|cx| assert!(root.dispose(cx)));
+}
+
+fn picture(seed: u8) -> Arc<gpui::Image> {
+    Arc::new(gpui::Image::from_bytes(
+        gpui::ImageFormat::Png,
+        vec![0x89, b'P', b'N', b'G', seed],
+    ))
+}
+
+fn freeze(opened: &Opened, tab: &TabId, holder: &TabId) {
+    let mut state = (*opened.state()).clone();
+    let listed = state.tabs.get(tab).cloned().expect("the tab");
+    let mut frozen = (*listed).clone();
+    frozen.page = ardia_state::pin_share::frozen_on(&listed, holder);
+    std::sync::Arc::make_mut(&mut state.tabs).insert(tab.clone(), Arc::new(frozen));
+    opened.host.store().replace(state);
+}
+
+#[gpui::test]
+fn two_frozen_tabs_in_two_viewports_show_their_own_pictures(cx: &mut TestAppContext) {
+    let opened = Opened::open(cx, |_| {});
+    let first = opened.active();
+    let left = opened.new_tab(cx, "https://example.com/left");
+    let right = opened.new_tab(cx, "https://example.com/right");
+    freeze(&opened, &left, &first);
+    freeze(&opened, &right, &first);
+    let (left_picture, right_picture, window_picture) = (picture(1), picture(2), picture(3));
+    opened.host.stage(|staged| {
+        staged.frozen_picture = Some(Arc::clone(&window_picture));
+        staged
+            .frozen_tab_pictures
+            .insert(left.clone(), Arc::clone(&left_picture));
+        staged
+            .frozen_tab_pictures
+            .insert(right.clone(), Arc::clone(&right_picture));
+    });
+    opened.settle(cx);
+    let (a, b) = (left.clone(), right.clone());
+    let root = replace_root(cx, "frozen-pair", move |_| {
+        div()
+            .flex()
+            .flex_row()
+            .size_full()
+            .child(div().flex_1().h_full().child(tab_viewport(a.clone())))
+            .child(div().flex_1().h_full().child(tab_viewport(b.clone())))
+            .into_any_element()
+    });
+    opened.settle(cx);
+    for (tab, shown, other) in [
+        (&left, &left_picture, &right_picture),
+        (&right, &right_picture, &left_picture),
+    ] {
+        let viewport = opened
+            .bounds(cx, &format!("tab-viewport:{tab}"))
+            .expect("the viewport renders");
+        let still = opened
+            .bounds(cx, &format!("ardia.pagePicture:{}", shown.id))
+            .expect("each frozen tab shows its own picture");
+        assert!(
+            viewport.contains(&still.center()),
+            "{tab}'s picture sits in its own viewport"
+        );
+        let elsewhere = opened.bounds(cx, &format!("ardia.pagePicture:{}", other.id));
+        assert!(elsewhere.is_none_or(|elsewhere| !viewport.contains(&elsewhere.center())));
+    }
+    assert!(
+        opened
+            .bounds(cx, &format!("ardia.pagePicture:{}", window_picture.id))
+            .is_none(),
+        "the window handoff picture never stands in for a viewport's tab"
+    );
+    cx.update(|cx| assert!(root.dispose(cx)));
+}
+
+#[gpui::test]
+fn a_site_prompt_in_a_replaced_root_anchors_to_its_tabs_viewport(cx: &mut TestAppContext) {
+    let opened = Opened::open(cx, |_| {});
+    let first = opened.active();
+    let second = opened.new_tab(cx, "https://example.com/second");
+    opened.settle(cx);
+    let shown = second.clone();
+    let root = replace_root(cx, "prompted", move |_| {
+        div()
+            .relative()
+            .size_full()
+            .child(
+                div()
+                    .absolute()
+                    .left(px(400.0))
+                    .top(px(120.0))
+                    .w(px(500.0))
+                    .h(px(400.0))
+                    .child(tab_viewport(shown.clone())),
+            )
+            .into_any_element()
+    });
+    let ask = |id: &str| ardia_ui::site::SitePage {
+        permission: Some(ardia_ui::site::model::PermissionAsk {
+            id: id.to_owned(),
+            origin: "https://meet.example".into(),
+            permissions: vec!["camera".into()],
+        }),
+        ..ardia_ui::site::SitePage::default()
+    };
+    opened
+        .host
+        .set_site_page(second.clone(), Some(ask("in-viewport")));
+    opened.settle(cx);
+    let viewport = opened
+        .bounds(cx, &format!("tab-viewport:{second}"))
+        .expect("the viewport renders");
+    let prompt = opened
+        .bounds(cx, "site-permission-prompt")
+        .expect("a replaced root still shows the browser's permission prompt");
+    assert!(
+        viewport.contains(&prompt.origin),
+        "the prompt anchors to the requesting tab's viewport: {prompt:?} {viewport:?}"
+    );
+
+    opened.host.set_site_page(second, None);
+    opened.host.set_site_page(first, Some(ask("unmeasured")));
+    opened.settle(cx);
+    let prompt = opened
+        .bounds(cx, "site-permission-prompt")
+        .expect("an unmounted active tab's prompt still shows");
+    let width = opened
+        .handle
+        .update(cx, |_, window, _| window.viewport_size().width)
+        .expect("the window is open");
+    assert!(
+        prompt.top() < px(80.0) && (prompt.center().x - width / 2.0).abs() < px(260.0),
+        "an unmeasured prompt sits at the window's top center: {prompt:?}"
+    );
+    cx.update(|cx| assert!(root.dispose(cx)));
+}
+
+#[gpui::test]
+fn page_commands_follow_a_focused_background_viewport_without_activating_it(
+    cx: &mut TestAppContext,
+) {
+    let opened = Opened::open(cx, |_| {});
+    let first = opened.active();
+    let second = opened.new_tab(cx, "https://example.com/second");
+    opened
+        .host
+        .set_native_views(first.clone(), Some(handle_of(PAGE_A)), None);
+    opened
+        .host
+        .set_native_views(second.clone(), Some(handle_of(PAGE_B)), None);
+    opened.settle(cx);
+    let toggle = cx.update(|cx| {
+        cx.new(|_| Toggle {
+            tab: second.clone(),
+            show: true,
+        })
+    });
+    let handle = cx.update(|cx| {
+        chrome_slots::register(
+            view_contribution(
+                "side",
+                SlotId::WindowRoot,
+                Composition::Append,
+                toggle.clone().into(),
+            ),
+            cx,
+        )
+    });
+    opened.settle(cx);
+    let window: gpui::AnyWindowHandle = opened.handle.into();
+    let viewport = opened
+        .bounds(cx, &format!("tab-viewport:{second}"))
+        .expect("the viewport renders");
+    let page = cx
+        .hit_test_native_view(window, viewport.center())
+        .expect("the viewport's page is under it");
+    cx.simulate_native_view_focused(window, page);
+    cx.run_until_parked();
+    let focused = |cx: &mut TestAppContext| {
+        opened
+            .handle
+            .read_with(cx, |view, _| view.focused_viewport())
+            .expect("the window is open")
+    };
+    assert_eq!(focused(cx), Some(second.clone()));
+    let copy_url = |cx: &mut TestAppContext| {
+        opened
+            .handle
+            .update(cx, |_, window, cx| {
+                window.dispatch_action(
+                    Box::new(ardia_ui::keybindings::RunCommand {
+                        id: "copyUrl".into(),
+                        shortcut_modifiers: None,
+                    }),
+                    cx,
+                )
+            })
+            .expect("the window is open");
+        cx.run_until_parked();
+        cx.read_from_clipboard()
+            .and_then(|item| item.text())
+            .unwrap_or_default()
+    };
+    assert_eq!(
+        copy_url(cx),
+        "https://example.com/second",
+        "Copy URL targets the clicked viewport's tab"
+    );
+    assert_eq!(
+        opened.active(),
+        first,
+        "focusing a viewport never activates its tab"
+    );
+    assert_eq!(opened.report(cx).mounted, vec![second]);
+
+    cx.update(|cx| {
+        toggle.update(cx, |toggle, cx| {
+            toggle.show = false;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    opened.settle(cx);
+    assert_eq!(focused(cx), None, "unmounting clears the focused viewport");
+    opened
+        .handle
+        .update(cx, |view, window, cx| {
+            let focus = gpui::Focusable::focus_handle(view, cx);
+            window.focus(&focus, cx);
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    assert_eq!(copy_url(cx), "https://example.com/docs/start");
+    cx.update(|cx| assert!(handle.dispose(cx)));
+}
+
+#[gpui::test]
+fn no_contribution_or_dock_ever_runs_in_an_incognito_window(cx: &mut TestAppContext) {
+    let opened = Opened::open_kind(cx, WindowKind::Incognito, |_| {});
+    let first = opened.active();
+    opened.settle(cx);
+    let stock = opened.card(cx);
+    let calls = std::rc::Rc::new(std::cell::Cell::new(0usize));
+    let counted = |slot: SlotId, mode: Composition| {
+        let calls = std::rc::Rc::clone(&calls);
+        let tab = first.clone();
+        Contribution::new("private-probe", slot, mode, move |_, inner| {
+            calls.set(calls.get() + 1);
+            div()
+                .debug_selector(|| "private-probe".to_owned())
+                .size_full()
+                .children(inner)
+                .child(tab_viewport(tab.clone()))
+                .into_any_element()
+        })
+    };
+    let (_, chat) = panel(cx, DockEdge::Right, "chat");
+    let handles = cx.update(|cx| {
+        [
+            (SlotId::WindowRoot, Composition::Replace),
+            (SlotId::SidebarTabRow, Composition::Wrap),
+            (SlotId::SidebarFooter, Composition::Append),
+            (SlotId::ContentOverlay, Composition::Append),
+            (SlotId::DockLeft, Composition::Replace),
+        ]
+        .into_iter()
+        .map(|(slot, mode)| chrome_slots::register(counted(slot, mode), cx))
+        .collect::<Vec<_>>()
+    });
+    opened.settle(cx);
+    assert_eq!(
+        calls.get(),
+        0,
+        "no contribution callback runs for a private window"
+    );
+    for selector in [
+        "private-probe",
+        "window-root-layer",
+        "dock-rail-left",
+        "dock-rail-right",
+        "panel:chat",
+    ] {
+        assert!(
+            opened.bounds(cx, selector).is_none(),
+            "{selector} stays out"
+        );
+    }
+    assert_eq!(opened.card(cx), stock, "no dock reserves room");
+    assert!(opened.report(cx).mounted.is_empty());
+    assert!(opened.host.mounted_viewports(&opened.window).is_empty());
+    cx.update(|cx| {
+        for handle in handles {
+            assert!(handle.dispose(cx));
+        }
+        assert!(chat.dispose(cx));
+    });
 }

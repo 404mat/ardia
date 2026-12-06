@@ -1268,12 +1268,9 @@ impl AppCoordinator {
             .get(&window.id)
             .cloned()
             .unwrap_or_default();
-        for tab in mounted {
-            let here = state
-                .tab(tab.as_str())
-                .is_some_and(|listed| listed.window_id == window.id);
-            if here && !wanted.contains(&tab) {
-                wanted.push(tab);
+        for tab in crate::tab_lifecycle::mounted_in(state, &window.id, &mounted) {
+            if !wanted.contains(tab) {
+                wanted.push(tab.clone());
             }
         }
         let mut live: Vec<(TabId, EngineTabId)> = Vec::new();

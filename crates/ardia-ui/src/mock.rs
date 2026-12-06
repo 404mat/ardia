@@ -296,6 +296,7 @@ pub struct Staged {
     pub file_icons: HashMap<String, Arc<gpui::Image>>,
     pub calendar: Option<Arc<crate::live::CalendarView>>,
     pub frozen_picture: Option<Arc<gpui::Image>>,
+    pub frozen_tab_pictures: HashMap<TabId, Arc<gpui::Image>>,
     pub live: Option<Arc<ardia_state::live::LiveState>>,
 }
 
@@ -1115,6 +1116,19 @@ impl UiHost for MockUiHost {
 
     fn frozen_picture(&self, _window_id: &WindowId) -> Option<Arc<gpui::Image>> {
         self.staged().frozen_picture
+    }
+
+    fn frozen_picture_for_tab(
+        &self,
+        _window_id: &WindowId,
+        tab_id: &TabId,
+    ) -> Option<Arc<gpui::Image>> {
+        self.recorded
+            .lock()
+            .staged
+            .frozen_tab_pictures
+            .get(tab_id)
+            .cloned()
     }
 
     fn tab_picture(&self, tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {

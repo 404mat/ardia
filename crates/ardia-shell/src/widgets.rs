@@ -40,6 +40,10 @@ impl WidgetEmitter {
         }
     }
 
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     pub fn listens(&self, event: &str) -> bool {
         self.events.iter().any(|(name, _)| name.as_ref() == event)
     }

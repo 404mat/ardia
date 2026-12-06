@@ -459,7 +459,7 @@ impl AppCoordinator {
                 return UnloadOutcome::Busy("blocker".into());
             }
         }
-        let shown: HashSet<TabId> = crate::tab_lifecycle::shown_everywhere(&state);
+        let shown: HashSet<TabId> = self.shown_or_mounted_everywhere(&state);
         let hosted: Vec<(TabId, EngineTabId)> = self
             .bridge
             .lock()

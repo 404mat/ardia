@@ -208,6 +208,12 @@ impl BrowserWindowView {
             ardia_telemetry::counts::count("peek_page_commands");
             return Some(page.clone());
         }
+        if command.acts_on_peek()
+            && let Some(page) = self.focused_viewport_tab()
+        {
+            ardia_telemetry::counts::count("tab_viewport_page_commands");
+            return Some(page);
+        }
         self.active_tab()
     }
 

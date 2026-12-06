@@ -1,4 +1,5 @@
 use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::Arc;
 
@@ -171,10 +172,73 @@ impl NativeWidget for LiquidGlassWidget {
     }
 }
 
+const MAX_PENDING_EDITS: usize = 64;
+
+#[derive(Default)]
+struct EchoGuard {
+    last_value: Option<String>,
+    generation: Option<u64>,
+    edits: VecDeque<String>,
+    submitted: bool,
+}
+
+impl EchoGuard {
+    fn edited(&mut self, text: &str) {
+        if self.edits.len() >= MAX_PENDING_EDITS {
+            self.edits.pop_front();
+        }
+        self.edits.push_back(text.to_owned());
+    }
+
+    fn submitted(&mut self) {
+        self.edits.clear();
+        self.submitted = true;
+    }
+
+    fn resolve(
+        &mut self,
+        value: Option<&str>,
+        generation: u64,
+        text: &str,
+        focused: bool,
+    ) -> Option<String> {
+        let fresh = self.generation != Some(generation);
+        self.generation = Some(generation);
+        let changed = self.last_value.as_deref() != value;
+        self.last_value = value.map(str::to_owned);
+        let value = value?;
+        if value == text {
+            self.edits.clear();
+            if fresh {
+                self.submitted = false;
+            }
+            return None;
+        }
+        let take = if !focused || (self.submitted && fresh) {
+            true
+        } else if changed {
+            match self.edits.iter().position(|edit| edit == value) {
+                Some(at) => {
+                    self.edits.drain(..=at);
+                    false
+                }
+                None => true,
+            }
+        } else {
+            false
+        };
+        if take {
+            self.edits.clear();
+            self.submitted = false;
+        }
+        take.then(|| value.to_owned())
+    }
+}
+
 struct ShellInput {
     input: Entity<TextInput>,
     placeholder: SharedString,
-    last_value: Option<String>,
+    echoes: EchoGuard,
     emitter: Option<WidgetEmitter>,
     _events: Subscription,
 }
@@ -191,6 +255,11 @@ impl ShellInput {
                     _ => return,
                 };
                 let text = input.read(cx).text();
+                if name == "change" {
+                    shell.echoes.edited(clip(text, MAX_INPUT_BYTES));
+                } else {
+                    shell.echoes.submitted();
+                }
                 if let Some(emitter) = shell.emitter.as_ref() {
                     emitter.emit(name, &json!(clip(text, MAX_INPUT_BYTES)));
                 }
@@ -199,7 +268,7 @@ impl ShellInput {
         ShellInput {
             input,
             placeholder,
-            last_value: None,
+            echoes: EchoGuard::default(),
             emitter: None,
             _events: events,
         }
@@ -249,15 +318,19 @@ impl NativeWidget for TextInputWidget {
             })
         };
         let emitter = cx.emitter.clone();
-        let (input, stale, value_changed) = state.update(app, |shell, _| {
+        let generation = emitter.generation();
+        let input = state.read(app).input.clone();
+        let focused = input.read(app).is_focused(window);
+        let current = input.read(app).text().to_owned();
+        let (stale, apply) = state.update(app, |shell, _| {
             shell.emitter = Some(emitter);
             let stale = shell.placeholder != placeholder;
             shell.placeholder = placeholder.clone();
-            let value_changed = shell.last_value != value;
-            shell.last_value = value.clone();
-            (shell.input.clone(), stale, value_changed)
+            let apply = shell
+                .echoes
+                .resolve(value.as_deref(), generation, &current, focused);
+            (stale, apply)
         });
-        let focused = input.read(app).is_focused(window);
         input.update(app, |input, icx| {
             if stale {
                 input.set_placeholder(placeholder.clone(), icx);
@@ -272,11 +345,8 @@ impl NativeWidget for TextInputWidget {
                 },
                 icx,
             );
-            if let Some(value) = value.as_deref()
-                && (value_changed || !focused)
-                && input.text() != value
-            {
-                input.set_text(value.to_owned(), false, icx);
+            if let Some(value) = apply {
+                input.set_text(value, false, icx);
             }
         });
         styled(
@@ -298,6 +368,16 @@ impl NativeWidget for TextInputWidget {
 
 pub struct VirtualListWidget;
 
+struct ListMemory {
+    key: SharedString,
+}
+
+impl Drop for ListMemory {
+    fn drop(&mut self) {
+        virtual_list::forget(&self.key);
+    }
+}
+
 impl NativeWidget for VirtualListWidget {
     fn props_type(&self) -> &str {
         "{ items: string[]; rowHeight?: number; selected?: number }"
@@ -311,7 +391,7 @@ impl NativeWidget for VirtualListWidget {
         Some("A virtualised list that only lays out the rows in view, for up to 100,000 items.")
     }
 
-    fn render(&self, cx: WidgetContext<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+    fn render(&self, cx: WidgetContext<'_>, window: &mut Window, app: &mut App) -> AnyElement {
         let items: Arc<Vec<SharedString>> = Arc::new(
             cx.props
                 .get("items")
@@ -346,7 +426,13 @@ impl NativeWidget for VirtualListWidget {
             row.to_bits().hash(&mut hasher);
             hasher.finish()
         };
-        let key = SharedString::from(format!("shell-list:{}:{:?}", cx.view, cx.id));
+        let key = window
+            .use_keyed_state(cx.id.clone(), app, |_, cx| ListMemory {
+                key: SharedString::from(format!("shell-list:{}", cx.entity_id())),
+            })
+            .read(app)
+            .key
+            .clone();
         let handle = virtual_list::scroll_handle(key.clone());
         let list = virtual_list::virtual_list(key.clone(), &handle)
             .items_with(revision, items.len(), |index| {
@@ -555,6 +641,64 @@ mod tests {
         assert_eq!(registry.slot_names().count(), SlotId::ALL.len());
         let mut again = registry.clone();
         assert!(register_ardia_widgets(&mut again).is_err());
+    }
+
+    #[test]
+    fn a_late_echo_of_an_earlier_keystroke_never_overwrites_newer_typing() {
+        let mut guard = EchoGuard::default();
+        assert_eq!(guard.resolve(Some(""), 1, "", true), None);
+        guard.edited("a");
+        guard.edited("ab");
+        assert_eq!(
+            guard.resolve(Some("a"), 2, "ab", true),
+            None,
+            "the worker's echo of a is older than ab"
+        );
+        assert_eq!(guard.resolve(Some("ab"), 3, "ab", true), None);
+        assert_eq!(
+            guard.resolve(Some("AB"), 4, "ab", true),
+            Some("AB".to_owned()),
+            "a value the user never typed is an external update and applies while focused"
+        );
+        guard.edited("ABc");
+        assert_eq!(
+            guard.resolve(Some("AB"), 5, "ABc", true),
+            None,
+            "a redraw with the same value keeps the newer typing"
+        );
+        assert_eq!(
+            guard.resolve(Some("AB"), 5, "ABc", false),
+            Some("AB".to_owned()),
+            "an unfocused field follows its value"
+        );
+    }
+
+    #[test]
+    fn a_submit_reset_applies_even_when_the_value_never_visibly_changed() {
+        let mut guard = EchoGuard::default();
+        assert_eq!(guard.resolve(Some(""), 1, "", true), None);
+        guard.edited("h");
+        guard.edited("hi");
+        guard.submitted();
+        assert_eq!(
+            guard.resolve(Some(""), 1, "hi", true),
+            None,
+            "nothing is reset until the worker answers"
+        );
+        assert_eq!(
+            guard.resolve(Some(""), 2, "hi", true),
+            Some(String::new()),
+            "the change and submit coalesced into one snapshot whose value is still empty"
+        );
+        guard.edited("x");
+        assert_eq!(guard.resolve(Some(""), 2, "x", true), None);
+        assert_eq!(guard.resolve(Some("x"), 3, "x", true), None);
+        guard.submitted();
+        assert_eq!(
+            guard.resolve(Some(""), 4, "x", true),
+            Some(String::new()),
+            "a reset that changes the value applies too"
+        );
     }
 
     #[test]

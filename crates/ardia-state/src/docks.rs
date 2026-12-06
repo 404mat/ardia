@@ -6,6 +6,7 @@ pub const MIN_DOCK_SIZE: u32 = 120;
 pub const MAX_DOCK_SIZE: u32 = 1600;
 pub const MAX_DOCK_PANELS: usize = 64;
 pub const MAX_PANEL_ID_LEN: usize = 128;
+pub const MAX_REMOVED_PANELS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -187,13 +188,38 @@ pub struct Docks {
         deserialize_with = "json::lenient"
     )]
     pub bottom: DockRail,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "json::lenient"
+    )]
+    pub removed: Vec<String>,
 }
 
 impl Docks {
     pub fn is_empty(&self) -> bool {
-        DockEdge::ALL
-            .iter()
-            .all(|edge| self.rail(*edge).is_default())
+        self.removed.is_empty()
+            && DockEdge::ALL
+                .iter()
+                .all(|edge| self.rail(*edge).is_default())
+    }
+
+    pub fn is_removed(&self, panel: &str) -> bool {
+        self.removed.iter().any(|known| known == panel)
+    }
+
+    fn restore(&mut self, panel: &str) {
+        self.removed.retain(|known| known != panel);
+    }
+
+    fn mark_removed(&mut self, panel: &str) {
+        if !valid_panel_id(panel) || self.is_removed(panel) {
+            return;
+        }
+        if self.removed.len() >= MAX_REMOVED_PANELS {
+            self.removed.remove(0);
+        }
+        self.removed.push(panel.to_owned());
     }
 
     pub fn rail(&self, edge: DockEdge) -> &DockRail {
@@ -236,6 +262,7 @@ impl Docks {
             }
             DockOp::Activate { edge, panel } => {
                 if valid_panel_id(&panel) && self.has_room(edge, &panel) {
+                    self.restore(&panel);
                     self.take_from_other_edges(edge, &panel);
                     let rail = self.rail_mut(edge);
                     if rail.list(&panel) {
@@ -245,13 +272,22 @@ impl Docks {
                 }
             }
             DockOp::AddPanel { edge, panel } => {
-                if valid_panel_id(&panel) && self.edge_of(&panel).is_none() {
-                    self.rail_mut(edge).list(&panel);
+                if valid_panel_id(&panel) {
+                    self.restore(&panel);
+                    if self.edge_of(&panel).is_none() {
+                        self.rail_mut(edge).list(&panel);
+                    }
                 }
             }
-            DockOp::RemovePanel { edge, panel } => self.rail_mut(edge).unlist(&panel),
+            DockOp::RemovePanel { panel, .. } => {
+                for edge in DockEdge::ALL {
+                    self.rail_mut(edge).unlist(&panel);
+                }
+                self.mark_removed(&panel);
+            }
             DockOp::MovePanel { panel, edge, index } => {
                 if valid_panel_id(&panel) && self.has_room(edge, &panel) {
+                    self.restore(&panel);
                     let was_active = self
                         .edge_of(&panel)
                         .is_some_and(|from| self.rail(from).active.as_deref() == Some(&panel));
@@ -381,6 +417,58 @@ mod tests {
         assert!(parsed.left.is_default());
         assert!(parsed.right.collapsed);
         assert_eq!(parsed.right.size_or(DockEdge::Right), 400);
+    }
+
+    #[test]
+    fn a_removed_panel_stays_removed_until_added_moved_or_activated_again() {
+        let mut docks = Docks::default();
+        assert!(docks.apply(DockOp::RemovePanel {
+            edge: DockEdge::Right,
+            panel: "chat".into(),
+        }));
+        assert!(docks.is_removed("chat"));
+        assert!(!docks.is_empty());
+        let saved = serde_json::to_value(&docks).unwrap();
+        assert_eq!(saved, serde_json::json!({"removed": ["chat"]}));
+        let parsed: Docks = serde_json::from_value(saved).unwrap();
+        assert!(parsed.is_removed("chat"));
+        assert!(!docks.apply(DockOp::RemovePanel {
+            edge: DockEdge::Right,
+            panel: "a b".into(),
+        }));
+        for op in [
+            DockOp::AddPanel {
+                edge: DockEdge::Left,
+                panel: "chat".into(),
+            },
+            DockOp::MovePanel {
+                panel: "chat".into(),
+                edge: DockEdge::Bottom,
+                index: 0,
+            },
+            DockOp::Activate {
+                edge: DockEdge::Top,
+                panel: "chat".into(),
+            },
+        ] {
+            docks.apply(DockOp::RemovePanel {
+                edge: DockEdge::Right,
+                panel: "chat".into(),
+            });
+            assert!(docks.is_removed("chat"));
+            assert!(docks.apply(op.clone()));
+            assert!(!docks.is_removed("chat"), "{op:?} brings it back");
+        }
+        for index in 0..MAX_REMOVED_PANELS + 3 {
+            docks.apply(DockOp::RemovePanel {
+                edge: DockEdge::Left,
+                panel: format!("p{index}"),
+            });
+        }
+        assert_eq!(docks.removed.len(), MAX_REMOVED_PANELS);
+        assert!(!docks.is_removed("p0"));
+        let lenient: Docks = serde_json::from_value(serde_json::json!({"removed": 4})).unwrap();
+        assert!(lenient.removed.is_empty());
     }
 
     #[test]

@@ -225,6 +225,16 @@ impl EntityMap {
         accessed_entities.frame.clear();
     }
 
+    pub(crate) fn access_depth(&mut self) -> usize {
+        self.accessed_entities.get_mut().scopes.len()
+    }
+
+    pub(crate) fn close_access_scopes_to(&mut self, depth: usize) {
+        while self.access_depth() > depth {
+            self.pop_access_scope();
+        }
+    }
+
     pub fn push_access_scope(&mut self) {
         self.accessed_entities
             .get_mut()

@@ -33,15 +33,19 @@ impl Materializer<'_> {
         let element = if self.snapshot.nodes.is_empty() {
             div().into_any_element()
         } else {
-            self.node(0, 0, &mut stats, window, cx)
+            let mut path = String::new();
+            push_segment(&mut path, self.snapshot.nodes[0].key.as_deref(), 0);
+            self.node(0, 0, &mut path, &mut stats, window, cx)
         };
         (element, stats)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn node(
         &self,
         index: u32,
         depth: usize,
+        path: &mut String,
         stats: &mut MaterializeStats,
         window: &mut Window,
         cx: &mut App,
@@ -57,7 +61,7 @@ impl Materializer<'_> {
         stats.elements += 1;
         let style = self.snapshot.style(node).map(Arc::as_ref);
         match &node.kind {
-            NodeKind::Div => self.div(index, node, style, depth, stats, window, cx),
+            NodeKind::Div => self.div(index, node, style, depth, path, stats, window, cx),
             NodeKind::Text(text) => text.clone().into_any_element(),
             NodeKind::Svg(path) => {
                 let mut element = gpui::svg().size(px(16.0));
@@ -77,7 +81,7 @@ impl Materializer<'_> {
                 }
             }
             NodeKind::Widget(widget) => {
-                let id = self.element_id(index, node);
+                let id = path_id(path);
                 let emitter =
                     WidgetEmitter::new(self.sink.clone(), self.snapshot.generation, &widget.events);
                 match self.widgets.get(&widget.name) {
@@ -100,7 +104,7 @@ impl Materializer<'_> {
             }
             NodeKind::Slot(name) => match self.widgets.slot(name) {
                 Some(content) => {
-                    let id = self.element_id(index, node);
+                    let id = path_id(path);
                     let emitter =
                         WidgetEmitter::new(self.sink.clone(), self.snapshot.generation, &[]);
                     self.guarded(name, || {
@@ -157,17 +161,26 @@ impl Materializer<'_> {
         node: &Node,
         style: Option<&CompiledStyle>,
         depth: usize,
+        path: &mut String,
         stats: &mut MaterializeStats,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
         let mut element = div();
-        for child in &node.children {
+        for (position, child) in node.children.iter().enumerate() {
             if *child <= index {
                 stats.skipped += 1;
                 continue;
             }
-            element = element.child(self.node(*child, depth + 1, stats, window, cx));
+            let parent = path.len();
+            let key = self
+                .snapshot
+                .nodes
+                .get(*child as usize)
+                .and_then(|child| child.key.as_deref());
+            push_segment(path, key, position);
+            element = element.child(self.node(*child, depth + 1, path, stats, window, cx));
+            path.truncate(parent);
         }
         self.finish(element, index, node, style)
     }
@@ -279,6 +292,18 @@ impl Materializer<'_> {
     }
 }
 
+fn push_segment(path: &mut String, key: Option<&str>, position: usize) {
+    use std::fmt::Write;
+    let _ = match key {
+        Some(key) => write!(path, "/k{}:{key}", key.len()),
+        None => write!(path, "/p{position}"),
+    };
+}
+
+fn path_id(path: &str) -> ElementId {
+    ElementId::Name(SharedString::from(format!("shell-node{path}")))
+}
+
 pub const MAX_ASSET_PATH_BYTES: usize = 1024;
 
 pub fn is_asset_path(path: &str) -> bool {
@@ -325,6 +350,33 @@ fn mouse_payload(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn widget_path(keys: &[(Option<&str>, usize)]) -> String {
+        let mut path = String::new();
+        for (key, position) in keys {
+            push_segment(&mut path, *key, *position);
+        }
+        path
+    }
+
+    #[test]
+    fn widget_paths_follow_keyed_ancestors_and_cannot_collide() {
+        let row_a = widget_path(&[(None, 0), (Some("a"), 0), (None, 1)]);
+        let moved_a = widget_path(&[(None, 0), (Some("a"), 1), (None, 1)]);
+        assert_eq!(
+            row_a, moved_a,
+            "a keyed row keeps its path wherever it sits"
+        );
+        assert_ne!(
+            widget_path(&[(None, 0), (Some("a/k1:b"), 0)]),
+            widget_path(&[(None, 0), (Some("a"), 0), (Some("b"), 0)]),
+            "length prefixes keep keys that look like paths apart"
+        );
+        assert_ne!(
+            widget_path(&[(None, 0), (None, 0), (None, 1)]),
+            widget_path(&[(None, 0), (None, 1), (None, 0)])
+        );
+    }
 
     #[test]
     fn only_plain_relative_asset_paths_reach_gpui() {

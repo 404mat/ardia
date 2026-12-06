@@ -103,26 +103,27 @@ pub fn page_cover() -> impl IntoElement {
     page_hole(0.0)
 }
 
-fn push_hole(measured: &Shared, hole: PageHole) {
+fn push_hole(measured: &Shared, below: Option<usize>, hole: PageHole) {
     let mut measured = measured.borrow_mut();
-    let below = measured.frames.len();
+    let below = below.unwrap_or(measured.frames.len());
     measured.holes.push((below, hole));
 }
 
 fn record_hole(
     window_id: gpui::WindowId,
     measured: &Shared,
+    below: Option<usize>,
     hole: PageHole,
     pane: Option<gpui::EntityId>,
     parts: &[gpui::EntityId],
 ) {
-    push_hole(measured, hole);
+    push_hole(measured, below, hole);
     crate::window::panes::note_hole_in(pane);
     crate::window::parts::note_hole_in(parts);
     crate::window::parts::on_reuse(|| {
         Rc::new(move |_: &mut gpui::Window, _: &mut gpui::App| {
             if let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned()) {
-                push_hole(&measured, hole);
+                push_hole(&measured, None, hole);
             }
         })
     });
@@ -149,7 +150,7 @@ pub fn page_hole(radius: f32) -> impl IntoElement {
                     frame,
                     hole_radius(radius, crate::scale::current(), window.paint_scale(), scale),
                 );
-                record_hole(window_id, &measured, hole, pane, &parts);
+                record_hole(window_id, &measured, None, hole, pane, &parts);
             }
         },
         |_, (), _, _| {},
@@ -161,16 +162,49 @@ pub fn page_hole(radius: f32) -> impl IntoElement {
 pub fn page_hole_cover(child: AnyElement) -> AnyElement {
     PageHoleCover {
         child,
-        hole: Some(page_hole(0.0).into_any_element()),
-        cut: None,
+        pane: crate::window::panes::drawing_pane(),
+        parts: crate::window::parts::enclosing_parts(),
+        below: None,
     }
     .into_any_element()
 }
 
+const MAX_SURFACE_HOLES: usize = 32;
+
+fn merged_surfaces(surfaces: Vec<(Bounds<Pixels>, Pixels)>) -> Vec<(Bounds<Pixels>, Pixels)> {
+    let mut merged: Vec<(Bounds<Pixels>, Pixels)> = Vec::new();
+    for (mut bounds, mut radius) in surfaces {
+        while let Some(at) = merged
+            .iter()
+            .position(|(known, _)| known.dilate(px(0.5)).intersects(&bounds))
+        {
+            let (known, known_radius) = merged.swap_remove(at);
+            radius = if bounds.is_contained_within(&known) {
+                known_radius
+            } else if known.is_contained_within(&bounds) {
+                radius
+            } else {
+                radius.max(known_radius)
+            };
+            bounds = known.union(&bounds);
+        }
+        merged.push((bounds, radius));
+    }
+    if merged.len() > MAX_SURFACE_HOLES {
+        let mut all = merged.iter().map(|(bounds, _)| *bounds);
+        let first = all.next();
+        return first
+            .map(|first| vec![(all.fold(first, |total, next| total.union(&next)), px(0.0))])
+            .unwrap_or_default();
+    }
+    merged
+}
+
 struct PageHoleCover {
     child: AnyElement,
-    hole: Option<AnyElement>,
-    cut: Option<AnyElement>,
+    pane: Option<gpui::EntityId>,
+    parts: Vec<gpui::EntityId>,
+    below: Option<usize>,
 }
 
 impl gpui::Element for PageHoleCover {
@@ -199,27 +233,16 @@ impl gpui::Element for PageHoleCover {
         &mut self,
         _id: Option<&gpui::GlobalElementId>,
         _inspector_id: Option<&gpui::InspectorElementId>,
-        bounds: Bounds<Pixels>,
+        _bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        if has_area(bounds)
-            && let Some(hole) = self.hole.take()
-        {
-            let mut cut = div()
-                .w(bounds.size.width)
-                .h(bounds.size.height)
-                .child(hole)
-                .into_any_element();
-            cut.prepaint_as_root(
-                bounds.origin,
-                bounds.size.map(gpui::AvailableSpace::Definite),
-                window,
-                cx,
-            );
-            self.cut = Some(cut);
-        }
+        let window_id = window.window_handle().window_id();
+        self.below = OPEN_SLOTS.with_borrow(|open| {
+            open.get(&window_id)
+                .map(|measured| measured.borrow().frames.len())
+        });
         self.child.prepaint(window, cx);
     }
 
@@ -233,10 +256,29 @@ impl gpui::Element for PageHoleCover {
         window: &mut Window,
         cx: &mut App,
     ) {
-        if let Some(cut) = self.cut.as_mut() {
-            cut.paint(window, cx);
-        }
+        let start = window.painted_count();
         self.child.paint(window, cx);
+        let Some(below) = self.below else {
+            return;
+        };
+        let window_id = window.window_handle().window_id();
+        let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned()) else {
+            return;
+        };
+        let scale = window.scale_factor();
+        for (bounds, radius) in merged_surfaces(window.painted_surfaces_since(start)) {
+            if let Some(frame) = covering_frame(bounds, scale) {
+                let hole = PageHole::new(frame, hole_radius(f32::from(radius), 1.0, 1.0, scale));
+                record_hole(
+                    window_id,
+                    &measured,
+                    Some(below),
+                    hole,
+                    self.pane,
+                    &self.parts,
+                );
+            }
+        }
     }
 }
 
@@ -956,6 +998,42 @@ mod tests {
         );
     }
 
+    #[test]
+    fn overlay_surfaces_merge_what_overlaps_and_keep_separate_badges_apart() {
+        let rect = |x: f32, y: f32, w: f32, h: f32| {
+            Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h)))
+        };
+        let merged = merged_surfaces(vec![
+            (rect(10.0, 10.0, 40.0, 20.0), px(6.0)),
+            (rect(14.0, 14.0, 8.0, 10.0), px(0.0)),
+            (rect(200.0, 300.0, 40.0, 20.0), px(4.0)),
+        ]);
+        assert_eq!(
+            merged,
+            vec![
+                (rect(10.0, 10.0, 40.0, 20.0), px(6.0)),
+                (rect(200.0, 300.0, 40.0, 20.0), px(4.0)),
+            ],
+            "a label inside its badge adds nothing, and two badges stay two holes"
+        );
+        let pieces = merged_surfaces(vec![
+            (rect(3.0, 1.0, 34.0, 22.0), px(0.0)),
+            (rect(0.0, 0.0, 40.0, 1.0), px(6.0)),
+            (rect(0.0, 23.0, 40.0, 1.0), px(6.0)),
+            (rect(0.0, 1.0, 3.0, 22.0), px(6.0)),
+            (rect(37.0, 1.0, 3.0, 22.0), px(6.0)),
+        ]);
+        assert_eq!(
+            pieces,
+            vec![(rect(0.0, 0.0, 40.0, 24.0), px(6.0))],
+            "a rounded badge painted as touching pieces is one hole"
+        );
+        let many: Vec<(Bounds<Pixels>, Pixels)> = (0..MAX_SURFACE_HOLES + 1)
+            .map(|index| (rect(index as f32 * 10.0, 0.0, 4.0, 4.0), px(0.0)))
+            .collect();
+        assert_eq!(merged_surfaces(many).len(), 1);
+    }
+
     #[gpui::test]
     fn a_hole_drawn_in_a_cached_part_is_measured_again_when_the_part_is_reused(
         cx: &mut gpui::TestAppContext,
@@ -967,7 +1045,7 @@ mod tests {
             OPEN_SLOTS.with_borrow_mut(|open| open.insert(window_id, Rc::clone(&measured)));
             let hole = PageHole::new(Rect::new(10.0, 20.0, 30.0, 40.0), 4.0);
             let hooks = crate::window::parts::collecting_reuse_hooks(|| {
-                record_hole(window_id, &measured, hole, None, &[])
+                record_hole(window_id, &measured, None, hole, None, &[])
             });
             assert_eq!(measured.borrow().holes, vec![(0, hole)]);
             assert_eq!(

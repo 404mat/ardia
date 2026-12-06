@@ -1,5 +1,6 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use ardia_state::TabId;
 use gpui::{
@@ -20,6 +21,9 @@ struct Mounts {
     allowed: HashSet<TabId>,
     taken: Vec<TabId>,
     background: Option<Hsla>,
+    private: bool,
+    bounds: HashMap<TabId, Bounds<Pixels>>,
+    measured: HashMap<TabId, Bounds<Pixels>>,
     duplicates: u64,
     foreign: u64,
 }
@@ -46,6 +50,7 @@ pub(crate) fn begin_frame(
     allowed: impl IntoIterator<Item = TabId>,
     taken: Vec<TabId>,
     background: Hsla,
+    private: bool,
 ) -> Frame {
     MOUNTS.with_borrow_mut(|all| {
         let Some(mounts) = all.get_mut(&window) else {
@@ -55,6 +60,12 @@ pub(crate) fn begin_frame(
             };
         };
         let declared = std::mem::take(&mut mounts.declared);
+        if !mounts.bounds.is_empty() {
+            mounts.measured = std::mem::take(&mut mounts.bounds);
+        }
+        mounts
+            .measured
+            .retain(|tab, _| declared.iter().any(|(kept, _)| kept == tab));
         let unmounted = mounts
             .previous
             .iter()
@@ -65,6 +76,7 @@ pub(crate) fn begin_frame(
         mounts.allowed = allowed.into_iter().collect();
         mounts.taken = taken;
         mounts.background = Some(background);
+        mounts.private = private;
         mounts.drawn.clear();
         mounts.drawn_ids.clear();
         Frame {
@@ -100,6 +112,42 @@ pub(crate) fn publish_drawn(window: gpui::WindowId, drawn: HashMap<TabId, AnyEle
         if let Some(mounts) = all.get_mut(&window) {
             mounts.drawn_ids = drawn.keys().cloned().collect();
             mounts.drawn = drawn;
+        }
+    });
+}
+
+pub(crate) fn measured(window: gpui::WindowId, tab: &TabId) -> Option<Bounds<Pixels>> {
+    MOUNTS.with_borrow(|all| {
+        let mounts = all.get(&window)?;
+        mounts
+            .measured
+            .get(tab)
+            .or_else(|| mounts.bounds.get(tab))
+            .copied()
+    })
+}
+
+fn record_bounds(window: gpui::WindowId, tab: &TabId, bounds: Bounds<Pixels>) -> bool {
+    MOUNTS.with_borrow_mut(|all| {
+        let Some(mounts) = all.get_mut(&window) else {
+            return false;
+        };
+        let resized = mounts
+            .measured
+            .get(tab)
+            .is_none_or(|known| known.size != bounds.size);
+        mounts.bounds.insert(tab.clone(), bounds);
+        resized
+    })
+}
+
+fn redeclare(window: gpui::WindowId, tab: &TabId, radius: f32) {
+    MOUNTS.with_borrow_mut(|all| {
+        if let Some(mounts) = all.get_mut(&window)
+            && mounts.allowed.contains(tab)
+            && !mounts.declared.iter().any(|(kept, _)| kept == tab)
+        {
+            mounts.declared.push((tab.clone(), radius));
         }
     });
 }
@@ -170,7 +218,7 @@ fn place(window: gpui::WindowId, tab: &TabId, radius: f32) -> Placement {
         let Some(mounts) = all.get_mut(&window) else {
             return Placement::Foreign;
         };
-        if !mounts.allowed.contains(tab) {
+        if mounts.private || !mounts.allowed.contains(tab) {
             mounts.foreign += 1;
             return Placement::Foreign;
         }
@@ -192,6 +240,9 @@ pub struct TabViewport {
     tab: TabId,
     radius: f32,
     child: Option<AnyElement>,
+    live: bool,
+    pane: Option<gpui::EntityId>,
+    parts: Vec<gpui::EntityId>,
 }
 
 pub fn tab_viewport(tab: TabId) -> TabViewport {
@@ -199,6 +250,9 @@ pub fn tab_viewport(tab: TabId) -> TabViewport {
         tab,
         radius: 0.0,
         child: None,
+        live: false,
+        pane: crate::window::panes::drawing_pane(),
+        parts: crate::window::parts::enclosing_parts(),
     }
 }
 
@@ -212,9 +266,23 @@ impl TabViewport {
         self
     }
 
-    fn build(&self, window: &mut Window) -> AnyElement {
+    fn keep_across_reuse(&self, window: gpui::WindowId) {
+        crate::window::panes::note_hole_in(self.pane);
+        crate::window::parts::note_hole_in(&self.parts);
+        let tab = self.tab.clone();
+        let radius = self.radius;
+        crate::window::parts::on_reuse(|| {
+            Rc::new(move |_: &mut Window, _: &mut App| redeclare(window, &tab, radius))
+        });
+    }
+
+    fn build(&mut self, window: &mut Window) -> AnyElement {
         let id = window.window_handle().window_id();
         let placement = place(id, &self.tab, self.radius);
+        self.live = matches!(placement, Placement::Live { .. });
+        if self.live {
+            self.keep_across_reuse(id);
+        }
         let kind = match placement {
             Placement::Live { .. } => "tab-viewport",
             Placement::Duplicate => "tab-viewport-duplicate",
@@ -287,11 +355,14 @@ impl Element for TabViewport {
         &mut self,
         _id: Option<&GlobalElementId>,
         _inspector_id: Option<&InspectorElementId>,
-        _bounds: Bounds<Pixels>,
+        bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
+        if self.live && record_bounds(window.window_handle().window_id(), &self.tab, bounds) {
+            window.defer(cx, |window, _| window.refresh());
+        }
         if let Some(child) = self.child.as_mut() {
             child.prepaint(window, cx);
         }

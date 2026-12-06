@@ -25,13 +25,13 @@ pub struct RailPlan {
 }
 
 pub fn plan(docks: &Docks) -> Vec<RailPlan> {
-    let any_slot = DockEdge::ALL
+    let any_entries = DockEdge::ALL
         .into_iter()
-        .any(|edge| chrome_slots::active(SlotId::dock(edge)));
-    if !chrome_slots::has_dock_panels() && !any_slot {
+        .any(|edge| chrome_slots::contributed(SlotId::dock(edge)));
+    if !chrome_slots::has_dock_panels() && !any_entries {
         return Vec::new();
     }
-    let registered = chrome_slots::all_dock_panels();
+    let shown = chrome_slots::shown_dock_panels(docks);
     DockEdge::ALL
         .into_iter()
         .filter_map(|edge| {
@@ -40,12 +40,12 @@ pub fn plan(docks: &Docks) -> Vec<RailPlan> {
             if rail.collapsed || chrome_slots::muted(slot) {
                 return None;
             }
-            let here: Vec<&DockPanel> = registered
+            let here: Vec<&DockPanel> = shown
                 .iter()
-                .filter(|(home, panel)| docks.edge_of(&panel.id).unwrap_or(*home) == edge)
+                .filter(|(at, _)| *at == edge)
                 .map(|(_, panel)| panel)
                 .collect();
-            if here.is_empty() && !chrome_slots::active(slot) {
+            if here.is_empty() && !chrome_slots::contributed(slot) {
                 return None;
             }
             let ids: Vec<&str> = here.iter().map(|panel| panel.id.as_ref()).collect();

@@ -152,6 +152,23 @@ impl Scene {
         self.capture = None;
     }
 
+    pub(crate) fn unwind_marks(&self) -> (usize, Option<PaintTransform>, usize) {
+        (
+            self.layer_stack.len(),
+            self.paint_transform,
+            self.fade_ramps.len(),
+        )
+    }
+
+    pub(crate) fn unwind_to(&mut self, marks: (usize, Option<PaintTransform>, usize)) {
+        let (layers, transform, fades) = marks;
+        while self.open_groups.is_empty() && self.layer_stack.len() > layers {
+            self.pop_layer();
+        }
+        self.paint_transform = transform;
+        self.fade_ramps.truncate(fades);
+    }
+
     /// The scale applied to what is inserted now.
     pub(crate) fn paint_transform(&self) -> Option<PaintTransform> {
         self.paint_transform
@@ -516,6 +533,46 @@ impl Scene {
         self.paint_operations
             .push(PaintOperation::LiquidGlass(region));
         self.liquid_glass_paints += 1;
+    }
+
+    #[allow(missing_docs)]
+    pub fn painted_surfaces_since(
+        &self,
+        start: usize,
+    ) -> Vec<(Bounds<ScaledPixels>, ScaledPixels)> {
+        self.paint_operations
+            .get(start..)
+            .unwrap_or_default()
+            .iter()
+            .filter_map(|operation| match operation {
+                PaintOperation::Primitive(Primitive::Shadow(_) | Primitive::NativeView(_)) => None,
+                PaintOperation::Primitive(primitive) => {
+                    let radius = match primitive {
+                        Primitive::Quad(quad) => {
+                            let corners = quad.corner_radii;
+                            [
+                                corners.top_left,
+                                corners.top_right,
+                                corners.bottom_right,
+                                corners.bottom_left,
+                            ]
+                            .into_iter()
+                            .fold(ScaledPixels(0.0), |most, corner| {
+                                if corner.0 > most.0 { corner } else { most }
+                            })
+                        }
+                        _ => ScaledPixels(0.0),
+                    };
+                    Some((primitive.clipped_bounds(), radius))
+                }
+                PaintOperation::LiquidGlass(region) => Some((
+                    region.bounds.intersect(&region.content_mask),
+                    region.corner_radius,
+                )),
+                _ => None,
+            })
+            .filter(|(bounds, _)| bounds.size.width.0 > 0.0 && bounds.size.height.0 > 0.0)
+            .collect()
     }
 
     pub(crate) fn liquid_glass_paints(&self) -> usize {
