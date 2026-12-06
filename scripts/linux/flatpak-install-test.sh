@@ -202,6 +202,8 @@ renderers=$(grep -c "^/app/lib/ardia/ardia --type=renderer" <<<"$processes" || t
 grep -q "/app/bin/zypak-helper child .*/app/lib/ardia/ardia --type=zygote" <<<"$processes" || { grep -E "zypak|ardia/ardia" <<<"$processes" | cut -c1-200; fail "Chromium'"'"'s zygote does not run in zypak'"'"'s sandbox"; }
 echo "ok   $loaded on Xvfb over its control socket, with the zygote in zypak'"'"'s sandbox, $renderers renderers, none with --no-sandbox"
 echo "<title>second</title>" >"$box/second.html"
+[ -L "$data/Chromium/SingletonSocket" ] || fail "the running Ardia has no SingletonSocket at $data/Chromium"
+rm -f "$data/Chromium/SingletonSocket"
 flatpak run --env=ARDIA_BACKGROUND=1 --env=ARDIA_DATA_DIR="$data" --command=ardia "$app" --ozone-platform=x11 --use-angle=swiftshader "file://$box/second.html" >"$box/second.log" 2>&1 &
 second=$!
 for _ in $(seq 1 60); do kill -0 "$second" 2>/dev/null || break; sleep 0.5; done

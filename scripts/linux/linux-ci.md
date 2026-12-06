@@ -148,8 +148,10 @@ package job red after almost every merge.
   `libardia_app.so`, the Flatpak from the tarball, and runs `scripts/linux/rpm-install-test.sh` and
   `scripts/linux/flatpak-install-test.sh` on them. The Flatpak test launches Ardia on Xvfb with a scratch data folder
   and drives it over its control socket, as `smoke-gpui.mjs` does, since the GPUI app needs X11 and has no DevTools
-  tabs, then starts a second `flatpak run` with a link, in a sandbox and pid namespace of its own, which must exit 0
-  within 30 seconds and leave its link open in the running Ardia. Each install test gates the workflow, so a change that breaks a package fails CI before a release: its PR
+  tabs, then removes the running Ardia's `SingletonSocket` and starts a second `flatpak run` with a link, in a sandbox
+  and pid namespace of its own, which must hand that link over `ArdiaControl.sock`, exit 0 within 30 seconds and leave
+  it open in the running Ardia (with the socket in place, Chromium's singleton would take the link, and a background
+  instance leaves such links to Chromium). Each install test gates the workflow, so a change that breaks a package fails CI before a release: its PR
   when it touches `scripts/linux` or `linux.yml` (or has the `full-ci` label), otherwise its push to main.
 
   Its apt list covers the libraries `chrome` links (`readelf -d`) plus GTK and libsecret, which it loads at runtime.
