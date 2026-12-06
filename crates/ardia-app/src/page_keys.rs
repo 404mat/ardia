@@ -29,6 +29,7 @@ struct Claim {
     owner: isize,
     page: isize,
     key: usize,
+    scan: isize,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -85,9 +86,21 @@ impl PageKeys {
         }
     }
 
-    fn claim(&mut self, owner: isize, page: isize, key: usize, held: impl Fn(u16) -> bool) {
+    fn claim(
+        &mut self,
+        owner: isize,
+        page: isize,
+        key: usize,
+        scan: isize,
+        held: impl Fn(u16) -> bool,
+    ) {
         self.claims.retain(|claim| claim.key != key);
-        self.claims.push(Claim { owner, page, key });
+        self.claims.push(Claim {
+            owner,
+            page,
+            key,
+            scan,
+        });
         for modifier in MODIFIERS.into_iter().filter(|modifier| held(*modifier)) {
             let held = HeldModifier {
                 owner,
@@ -119,10 +132,10 @@ impl PageKeys {
         Route::Leave
     }
 
-    fn typed_during_claim(&self, target: isize) -> Route {
+    fn typed_by_claimed_key(&self, target: isize, scan: isize) -> Route {
         self.claims
             .iter()
-            .find(|claim| claim.page == target)
+            .find(|claim| claim.page == target && claim.scan == scan)
             .map_or(Route::Leave, |claim| Route::Redirect(claim.owner))
     }
 }
@@ -218,11 +231,21 @@ fn class_of(window: HWND) -> String {
     String::from_utf16_lossy(&name[..usize::try_from(length).unwrap_or(0)])
 }
 
+fn scan_of(lparam: LPARAM) -> isize {
+    (lparam >> 16) & 0x1FF
+}
+
 fn hosted_page_owner(target: HWND) -> Option<isize> {
-    if target.is_null() || class_of(target) != PAGE_CLASS {
+    if target.is_null() {
         return None;
     }
     let root = unsafe { GetAncestor(target, GA_ROOT) };
+    let class = class_of(target);
+    let page_view = class == PAGE_CLASS;
+    let page_window = root == target && class.starts_with(PAGE_WINDOW_CLASS_PREFIX);
+    if !page_view && !page_window {
+        return None;
+    }
     if root.is_null() || !class_of(root).starts_with(PAGE_WINDOW_CLASS_PREFIX) {
         return None;
     }
@@ -315,9 +338,13 @@ fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
             }
             give_back_if_untouched(taken, target as isize);
             PAGE_KEYS.with_borrow_mut(|keys| {
-                keys.claim(owner, target as isize, wparam & 0xFFFF, |key| unsafe {
-                    GetKeyState(i32::from(key)) < 0
-                })
+                keys.claim(
+                    owner,
+                    target as isize,
+                    wparam & 0xFFFF,
+                    scan_of(lparam),
+                    |key| unsafe { GetKeyState(i32::from(key)) < 0 },
+                )
             });
             ardia_telemetry::counts::count("windows_page_shortcuts_taken");
             Route::Redirect(owner)
@@ -325,9 +352,8 @@ fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
         WM_KEYUP | WM_SYSKEYUP => {
             PAGE_KEYS.with_borrow_mut(|keys| keys.release(target as isize, wparam & 0xFFFF))
         }
-        WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR => {
-            PAGE_KEYS.with_borrow(|keys| keys.typed_during_claim(target as isize))
-        }
+        WM_CHAR | WM_SYSCHAR | WM_DEADCHAR | WM_SYSDEADCHAR => PAGE_KEYS
+            .with_borrow(|keys| keys.typed_by_claimed_key(target as isize, scan_of(lparam))),
         _ => Route::Leave,
     }
 }
@@ -459,18 +485,30 @@ mod tests {
         }
     }
 
-    fn sent(target: HWND, message: u32, key: u16, removed: bool) -> HWND {
-        let scan: isize = match key {
+    fn scan_for(key: u16) -> isize {
+        match key {
             0x54 => 0x14,
             0x43 => 0x2E,
+            0x58 => 0x2D,
             0x09 => 0x0F,
             0x11 => 0x1D,
             _ => 0,
-        };
+        }
+    }
+
+    fn sent(target: HWND, message: u32, key: u16, removed: bool) -> HWND {
+        sent_from(target, message, usize::from(key), scan_for(key), removed)
+    }
+
+    fn typed(target: HWND, character: char, key: u16) -> HWND {
+        sent_from(target, WM_CHAR, character as usize, scan_for(key), true)
+    }
+
+    fn sent_from(target: HWND, message: u32, wparam: usize, scan: isize, removed: bool) -> HWND {
         let mut queued = MSG {
             hwnd: target,
             message,
-            wParam: usize::from(key),
+            wParam: wparam,
             lParam: (scan << 16) | 1,
             time: 0,
             pt: POINT { x: 0, y: 0 },
@@ -534,7 +572,7 @@ mod tests {
         let handle = browser(cx);
         let ardia = hosted();
         let stranger = hosted();
-        let dialog = window(&wide("STATIC"), WS_POPUP, std::ptr::null_mut());
+        let dialog = window(&wide("#32770"), WS_POPUP, std::ptr::null_mut());
         unsafe { SetWindowLongPtrW(dialog, GWLP_HWNDPARENT, ardia.owner as isize) };
         watch(ardia.owner as isize, handle, cx.to_async());
         keyboard_moves(true);
@@ -555,9 +593,21 @@ mod tests {
         );
         assert_eq!(
             sent(ardia.page_window, WM_KEYDOWN, T, true),
-            ardia.page_window,
-            "only the page's own view hands keys over"
+            ardia.owner,
+            "the hosted page window the engine gives the keyboard to hands shortcuts over"
         );
+        assert_eq!(
+            sent(stranger.page_window, WM_KEYDOWN, T, true),
+            stranger.page_window
+        );
+        let chrome_popup = window(&class("Chrome_WidgetWin_1"), WS_POPUP, std::ptr::null_mut());
+        unsafe { SetWindowLongPtrW(chrome_popup, GWLP_HWNDPARENT, ardia.page_window as isize) };
+        assert_eq!(
+            sent(chrome_popup, WM_KEYDOWN, T, true),
+            chrome_popup,
+            "a Chrome popup the page window owns isn't one of Ardia's page windows"
+        );
+        unsafe { DestroyWindow(chrome_popup) };
         unsafe { EnableWindow(ardia.owner, 0) };
         assert_eq!(
             sent(ardia.page, WM_KEYDOWN, T, true),
@@ -600,7 +650,7 @@ mod tests {
         assert_eq!(sent(ardia.page, WM_KEYDOWN, VK_TAB, true), ardia.owner);
         drop(held);
         assert_eq!(
-            sent(ardia.page, WM_CHAR, u16::from(b'\t'), true),
+            typed(ardia.page, '\t', VK_TAB),
             ardia.owner,
             "a character the claimed key types never reaches the page"
         );
@@ -624,7 +674,7 @@ mod tests {
             1,
             "and Ardia's window hears it too, so the tab switcher can commit"
         );
-        assert_eq!(sent(ardia.page, WM_CHAR, u16::from(b'a'), true), ardia.page);
+        assert_eq!(typed(ardia.page, 'a', 0x41), ardia.page);
 
         let held = Held::keys(&[VK_CONTROL, VK_LCONTROL]);
         assert_eq!(sent(ardia.page, WM_KEYDOWN, T, true), ardia.owner);
@@ -636,6 +686,37 @@ mod tests {
         );
         assert_eq!(copies_queued_for(ardia.owner, WM_KEYUP), 0);
         assert_eq!(sent(ardia.owner, WM_KEYUP, T, true), ardia.owner);
+        forget(handle);
+    }
+
+    #[gpui::test]
+    fn typing_another_key_while_a_claimed_key_is_held_still_reaches_the_page(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let handle = browser(cx);
+        let ardia = hosted();
+        watch(ardia.owner as isize, handle, cx.to_async());
+        keyboard_moves(true);
+
+        let held = Held::keys(&[VK_CONTROL, VK_LCONTROL]);
+        assert_eq!(sent(ardia.page, WM_KEYDOWN, T, true), ardia.owner);
+        drop(held);
+        assert_eq!(
+            typed(ardia.page, 'x', 0x58),
+            ardia.page,
+            "Control let go and X pressed while T is still down: the x is the page's"
+        );
+        assert_eq!(
+            typed(ardia.page, 't', T),
+            ardia.owner,
+            "a t the held, claimed key repeats never reaches the page"
+        );
+        assert_eq!(sent(ardia.page, WM_KEYUP, T, true), ardia.owner);
+        assert_eq!(
+            typed(ardia.page, 't', T),
+            ardia.page,
+            "once T is up, a new t is typing again"
+        );
         forget(handle);
     }
 
