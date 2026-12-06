@@ -1,7 +1,7 @@
+use ardia_state::BrowserState;
 use ardia_state::actions::{Action, Reopened};
 use ardia_state::tabs::is_new_tab_url;
 use ardia_state::windows::WindowKind;
-use ardia_state::{BrowserState, EntryId, WindowId};
 use ardia_ui::primitives::text_editing::{FieldEditState, focused_field};
 
 use crate::coordinator::AppCoordinator;
@@ -39,21 +39,14 @@ pub fn history_key_acts_on_tabs(
         && crate::menu_bridge::focused_window(state).is_some()
 }
 
-pub struct UndoneClose {
-    reopened: Reopened,
-    window: Option<WindowId>,
-    newest_closed: Option<EntryId>,
-    closing: bool,
-}
-
-fn newest_closed_id(state: &BrowserState, window: Option<&WindowId>) -> Option<EntryId> {
-    state.newest_closed(window).map(|entry| entry.id().clone())
-}
-
 fn close_again(state: &BrowserState, reopened: &Reopened) -> Option<Action> {
     match reopened {
         Reopened::Tab(tab) => {
-            let window = &state.tabs.get(tab)?.window_id;
+            let open = state.tabs.get(tab)?;
+            if open.page.is_asleep() && state.in_pinned_container(tab.as_str()) {
+                return None;
+            }
+            let window = &open.window_id;
             if state.window(window.as_str())?.kind == WindowKind::LittleArdia {
                 return Some(Action::CloseWindow {
                     window: window.clone(),
@@ -79,25 +72,33 @@ fn close_again(state: &BrowserState, reopened: &Reopened) -> Option<Action> {
     }
 }
 
-fn next_redo(state: &BrowserState, undone: &[UndoneClose]) -> Option<Action> {
-    let last = undone.last()?;
-    if newest_closed_id(state, last.window.as_ref()) != last.newest_closed {
-        return None;
+fn next_redo(state: &BrowserState, undone: &mut Vec<Reopened>) -> Option<Action> {
+    while let Some(last) = undone.last() {
+        if let Some(close) = close_again(state, last) {
+            return Some(close);
+        }
+        undone.pop();
     }
-    close_again(state, &last.reopened)
+    None
 }
 
-fn settle_closed(state: &BrowserState, undone: &mut Vec<UndoneClose>) -> bool {
-    let landed = undone
-        .last()
-        .is_some_and(|last| last.closing && close_again(state, &last.reopened).is_none());
-    if landed {
-        undone.pop();
-        if let Some(next) = undone.last_mut() {
-            next.newest_closed = newest_closed_id(state, next.window.as_ref());
-        }
+fn asks_to_close(action: &Action) -> bool {
+    matches!(
+        action,
+        Action::CloseTabs { .. }
+            | Action::CloseWindow { .. }
+            | Action::CloseGroup { .. }
+            | Action::DeleteGroup { .. }
+            | Action::ClearUnpinned { .. }
+            | Action::CloseDuplicateTabs { .. }
+            | Action::RemoveClosedPin { .. }
+    )
+}
+
+fn forget_redo_after(state: &BrowserState, undone: &mut Vec<Reopened>, action: &Action) {
+    if asks_to_close(action) && next_redo(state, undone).as_ref() != Some(action) {
+        undone.clear();
     }
-    landed
 }
 
 #[cfg(target_os = "macos")]
@@ -169,12 +170,10 @@ pub fn forward_undo() {}
 pub fn forward_redo() {}
 
 impl AppCoordinator {
-    pub(crate) fn settle_undone_closes(&self) {
+    pub(crate) fn note_close_request(&self, action: &Action) {
         let mut undone = self.undone_closes.lock();
-        if undone.last().is_some_and(|last| last.closing)
-            && settle_closed(&self.store().snapshot(), &mut undone)
-        {
-            ardia_telemetry::counts::count("redo_key_recloses");
+        if !undone.is_empty() {
+            forget_redo_after(&self.store().snapshot(), &mut undone, action);
         }
     }
 
@@ -187,26 +186,12 @@ impl AppCoordinator {
             return;
         }
         let window = crate::menu_bridge::focused_window(&state);
-        let redo_still_valid = next_redo(&state, &self.undone_closes.lock()).is_some();
-        match self.dispatch_action(Action::ReopenClosed {
-            window: window.clone(),
-        }) {
+        match self.dispatch_action(Action::ReopenClosed { window }) {
             Ok(outcome) => {
-                let Some(reopened) = outcome.reopened else {
-                    return;
-                };
-                let newest_closed = newest_closed_id(&self.store().snapshot(), window.as_ref());
-                let mut undone = self.undone_closes.lock();
-                if !redo_still_valid {
-                    undone.clear();
+                if let Some(reopened) = outcome.reopened {
+                    self.undone_closes.lock().push(reopened);
+                    ardia_telemetry::counts::count("undo_key_reopens");
                 }
-                undone.push(UndoneClose {
-                    reopened,
-                    window,
-                    newest_closed,
-                    closing: false,
-                });
-                ardia_telemetry::counts::count("undo_key_reopens");
             }
             Err(problem) => log::debug!("undo found no closed tab to reopen: {problem}"),
         }
@@ -214,7 +199,7 @@ impl AppCoordinator {
 
     pub fn redo_or_close_reopened_tab(&self) {
         let state = self.store().snapshot();
-        let redo = next_redo(&state, &self.undone_closes.lock());
+        let redo = next_redo(&state, &mut self.undone_closes.lock());
         let idle = focused_field_is_idle(|field| field.can_redo);
         let acts =
             history_key_acts_on_tabs(&state, key_responder_edits_text(), idle, redo.is_some());
@@ -222,19 +207,9 @@ impl AppCoordinator {
             forward_redo();
             return;
         };
-        self.mark_redo_closing(true);
         match self.dispatch_action(redo) {
-            Ok(_) => self.settle_undone_closes(),
-            Err(problem) => {
-                self.mark_redo_closing(false);
-                log::debug!("redo couldn't close the reopened tab: {problem}");
-            }
-        }
-    }
-
-    fn mark_redo_closing(&self, closing: bool) {
-        if let Some(last) = self.undone_closes.lock().last_mut() {
-            last.closing = closing;
+            Ok(_) => ardia_telemetry::counts::count("redo_key_recloses"),
+            Err(problem) => log::debug!("redo couldn't close the reopened tab: {problem}"),
         }
     }
 }
@@ -320,125 +295,84 @@ mod tests {
         assert!(!history_key_acts_on_tabs(&state, false, false, true));
     }
 
-    #[test]
-    fn redo_closes_what_undo_reopened_until_something_else_is_closed() {
-        let (mut state, ids) = browser();
+    fn open(state: &mut BrowserState, ids: &IdGen, url: &str) -> ardia_state::TabId {
         let window = state.window_order[0].clone();
-        let open = |state: &mut BrowserState, url: &str| {
-            state
-                .apply(
-                    Action::NewTab {
-                        window: window.clone(),
-                        tab: NewTab {
-                            url: Some(url.into()),
-                            ..NewTab::default()
-                        },
-                    },
-                    2,
-                    &ids,
-                )
-                .expect("tab")
-                .tab
-                .expect("id")
+        let tab = NewTab {
+            url: Some(url.into()),
+            ..NewTab::default()
         };
-        let close = |state: &mut BrowserState, tab| {
-            act(
-                state,
-                &ids,
-                Action::CloseTabs {
-                    tabs: vec![tab],
-                    last_closes_window: false,
-                },
-            );
-        };
-        let first = open(&mut state, "https://b.example");
-        let second = open(&mut state, "https://c.example");
-        close(&mut state, first);
-        let reopened = state
-            .apply(
-                Action::ReopenClosed {
-                    window: Some(window.clone()),
-                },
-                2,
-                &ids,
-            )
+        state
+            .apply(Action::NewTab { window, tab }, 2, ids)
+            .expect("tab")
+            .tab
+            .expect("id")
+    }
+
+    fn close(tab: &ardia_state::TabId) -> Action {
+        Action::CloseTabs {
+            tabs: vec![tab.clone()],
+            last_closes_window: true,
+        }
+    }
+
+    fn reopen(state: &mut BrowserState, ids: &IdGen) -> Reopened {
+        let window = Some(state.window_order[0].clone());
+        state
+            .apply(Action::ReopenClosed { window }, 2, ids)
             .expect("reopen")
             .reopened
-            .expect("what came back");
-        let Reopened::Tab(back) = reopened.clone() else {
-            panic!("reopened {reopened:?}");
-        };
-        let undone = [UndoneClose {
-            reopened,
-            window: Some(window.clone()),
-            newest_closed: newest_closed_id(&state, Some(&window)),
-            closing: false,
-        }];
-        assert!(matches!(
-            next_redo(&state, &undone),
-            Some(Action::CloseTabs { tabs, .. }) if tabs == [back]
-        ));
-        close(&mut state, second);
-        assert!(next_redo(&state, &undone).is_none());
+            .expect("what came back")
+    }
+
+    fn two_reopened() -> (BrowserState, IdGen, Vec<Reopened>) {
+        let (mut state, ids) = browser();
+        for url in ["https://b.example", "https://c.example"] {
+            let tab = open(&mut state, &ids, url);
+            act(&mut state, &ids, close(&tab));
+        }
+        let undone = vec![reopen(&mut state, &ids), reopen(&mut state, &ids)];
+        (state, ids, undone)
     }
 
     #[test]
-    fn a_redo_is_spent_only_once_its_close_lands() {
-        let (mut state, ids) = browser();
-        let window = state.window_order[0].clone();
-        for url in ["https://b.example", "https://c.example"] {
-            let tab = state
-                .apply(
-                    Action::NewTab {
-                        window: window.clone(),
-                        tab: NewTab {
-                            url: Some(url.into()),
-                            ..NewTab::default()
-                        },
-                    },
-                    2,
-                    &ids,
-                )
-                .expect("tab")
-                .tab
-                .expect("id");
-            act(
-                &mut state,
-                &ids,
-                Action::CloseTabs {
-                    tabs: vec![tab],
-                    last_closes_window: false,
-                },
-            );
+    fn redo_closes_what_undo_reopened_newest_first() {
+        let (mut state, ids, mut undone) = two_reopened();
+        for left in [2, 1] {
+            let redo = next_redo(&state, &mut undone).expect("redo");
+            assert_eq!(undone.len(), left);
+            forget_redo_after(&state, &mut undone, &redo);
+            assert_eq!(undone.len(), left, "its own close keeps the history");
+            assert_eq!(next_redo(&state, &mut undone), Some(redo.clone()));
+            act(&mut state, &ids, redo);
         }
-        let mut undone = Vec::new();
-        for _ in 0..2 {
-            let reopened = state
-                .apply(
-                    Action::ReopenClosed {
-                        window: Some(window.clone()),
-                    },
-                    2,
-                    &ids,
-                )
-                .expect("reopen")
-                .reopened
-                .expect("what came back");
-            undone.push(UndoneClose {
-                reopened,
-                window: Some(window.clone()),
-                newest_closed: newest_closed_id(&state, Some(&window)),
-                closing: false,
-            });
-        }
-        let close = next_redo(&state, &undone).expect("redo");
-        undone[1].closing = true;
-        assert!(!settle_closed(&state, &mut undone));
-        assert!(next_redo(&state, &undone).is_some());
-        act(&mut state, &ids, close);
-        assert!(settle_closed(&state, &mut undone));
+        assert!(next_redo(&state, &mut undone).is_none());
+    }
+
+    #[test]
+    fn another_close_ends_the_redo_history() {
+        let (mut state, ids, mut undone) = two_reopened();
+        let other = open(&mut state, &ids, "https://d.example");
+        forget_redo_after(&state, &mut undone, &close(&other));
+        assert!(undone.is_empty());
+    }
+
+    #[test]
+    fn what_is_already_closed_does_not_hide_older_redos() {
+        let (mut state, ids, mut undone) = two_reopened();
+        let Some(Reopened::Tab(newest)) = undone.last().cloned() else {
+            panic!("reopened {undone:?}");
+        };
+        act(
+            &mut state,
+            &ids,
+            Action::SetPin {
+                tab: newest.clone(),
+                pin: Some(ardia_state::model::TabPin::Row),
+            },
+        );
+        act(&mut state, &ids, close(&newest));
+        assert!(next_redo(&state, &mut undone).is_some());
         assert_eq!(undone.len(), 1);
-        assert!(next_redo(&state, &undone).is_some());
     }
 
     #[cfg(target_os = "macos")]

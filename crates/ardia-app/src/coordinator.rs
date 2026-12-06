@@ -439,7 +439,7 @@ pub struct AppCoordinator {
     #[cfg(not(target_os = "macos"))]
     sync_pickers: Mutex<HashMap<uuid::Uuid, SyncFolderReply>>,
     effects: Mutex<Vec<ShellEffect>>,
-    pub(crate) undone_closes: Mutex<Vec<crate::undo_reopen::UndoneClose>>,
+    pub(crate) undone_closes: Mutex<Vec<ardia_state::actions::Reopened>>,
     jobs: Mutex<VecDeque<Job>>,
     pub(crate) feed: Arc<EngineFeed>,
     waker: Mutex<Option<Waker>>,
@@ -1560,7 +1560,6 @@ impl AppCoordinator {
         };
         match self.store.dispatch(action) {
             Ok(outcome) => {
-                self.settle_undone_closes();
                 self.prune_hard_reloads();
                 self.cancel_ended_downloads(&outcome);
                 self.retire_unloaded(&closing.unloaded);
@@ -1603,6 +1602,7 @@ impl AppCoordinator {
     }
 
     pub fn dispatch_action(&self, action: Action) -> Result<Outcome, ActionError> {
+        self.note_close_request(&action);
         if let Action::ActivateTab { tab } = &action
             && self.hands_off_pin(tab)
         {
@@ -1676,7 +1676,6 @@ impl AppCoordinator {
             _ => None,
         };
         let outcome = self.store.dispatch(action)?;
-        self.settle_undone_closes();
         if let Some(window) = promoting.as_ref() {
             crate::little_handoff::promoted(window);
         }
