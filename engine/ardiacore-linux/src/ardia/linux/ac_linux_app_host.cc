@@ -20,6 +20,7 @@
 
 #include "ardia/core/ac_hooks.h"
 #include "ardia/core/ac_host_visibility.h"
+#include "chrome/browser/ardia/ac_load_signals.h"
 #include "ardia/core/ac_launch_switches.h"
 #include "ardia/linux/ac_linux_app_core.h"
 #include "ardia/linux/ac_linux_app_call.h"
@@ -674,6 +675,8 @@ class AppTabObserver
   void WatchOpeningBlank(int64_t navigation_id);
   bool OnlyShowedOpeningBlank() const;
   void NoteNavigation();
+  void NoteLoadingChange();
+  void NoteHistoryChange();
   void NotifyDiscardedIfNeeded();
   void Send(std::string_view name, base::DictValue data);
   void SendZoom(bool user);
@@ -684,6 +687,8 @@ class AppTabObserver
   void ObserveHelpers();
   blocked_content::PopupBlockerTabHelper* LivePopups();
   void SendNavigation();
+  void SendPendingNavigation();
+  void SendProgress(double progress);
   void CheckSecurity();
   void OnRecentlyAudibleChanged(bool was_recently_audible);
   void SendBlockedPopup(int32_t popup_id, base::DictValue popup);
@@ -725,6 +730,7 @@ class AppTabObserver
   bool discarded_ = false;
   bool fullscreen_ = false;
   int http_status_ = 0;
+  ardia::LoadSignals load_signals_;
   int64_t opening_navigation_id_ = 0;
   int opening_entry_id_ = 0;
   double pinch_scale_ = 1.0;
@@ -2900,8 +2906,23 @@ void AppTabObserver::NoteNavigation() {
   }
   navigation_pending_ = true;
   base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
-      FROM_HERE, base::BindOnce(&AppTabObserver::SendNavigation,
+      FROM_HERE, base::BindOnce(&AppTabObserver::SendPendingNavigation,
                                 weak_factory_.GetWeakPtr()));
+}
+
+void AppTabObserver::SendPendingNavigation() {
+  if (navigation_pending_) {
+    SendNavigation();
+  }
+}
+
+void AppTabObserver::NoteLoadingChange() {
+  if (load_signals_.shows_loading_ui() !=
+      web_contents()->ShouldShowLoadingUI()) {
+    SendNavigation();
+  } else {
+    NoteNavigation();
+  }
 }
 
 void AppTabObserver::NotifyDiscardedIfNeeded() {
@@ -2926,9 +2947,12 @@ void AppTabObserver::SendNavigation() {
   data.Set("url", no_page ? std::string() : contents->GetVisibleURL().spec());
   data.Set("title",
            no_page ? std::string() : base::UTF16ToUTF8(contents->GetTitle()));
+  const bool shows_loading_ui = contents->ShouldShowLoadingUI();
+  load_signals_.NoteLoadingUi(shows_loading_ui);
+  load_signals_.NoteHistory(controller.CanGoBack(), controller.CanGoForward());
   data.Set("canGoBack", controller.CanGoBack());
   data.Set("canGoForward", controller.CanGoForward());
-  data.Set("isLoading", contents->ShouldShowLoadingUI());
+  data.Set("isLoading", shows_loading_ui);
   data.Set("committedUrl", contents->GetLastCommittedURL().spec());
   if (http_status_) {
     data.Set("httpStatus", http_status_);
@@ -3042,12 +3066,15 @@ void AppTabObserver::DidStartNavigation(content::NavigationHandle* handle) {
     Send("ready", base::DictValue());
   }
   left_by_download_ = false;
-  NoteNavigation();
+  NoteLoadingChange();
 }
 
 void AppTabObserver::DidFinishNavigation(content::NavigationHandle* handle) {
   ObserveHelpers();
   if (!handle->IsInPrimaryMainFrame()) {
+    if (handle->HasCommitted()) {
+      NoteHistoryChange();
+    }
     return;
   }
   if (handle->IsDownload()) {
@@ -3086,18 +3113,40 @@ void AppTabObserver::DidFinishNavigation(content::NavigationHandle* handle) {
 
 void AppTabObserver::DidStartLoading() {
   ObserveHelpers();
-  NoteNavigation();
+  NoteLoadingChange();
 }
 
 void AppTabObserver::DidStopLoading() {
   CheckSecurity();
-  NoteNavigation();
+  NoteLoadingChange();
 }
 
 void AppTabObserver::LoadProgressChanged(double progress) {
+  const ardia::LoadSignals::ProgressStep step = load_signals_.NoteProgressTick(
+      progress, web_contents()->ShouldShowLoadingUI());
+  if (step.progress && step.progress_before_loading) {
+    SendProgress(*step.progress);
+  }
+  if (step.loading_changed) {
+    SendNavigation();
+  }
+  if (step.progress && !step.progress_before_loading) {
+    SendProgress(*step.progress);
+  }
+}
+
+void AppTabObserver::SendProgress(double progress) {
   base::DictValue data;
   data.Set("progress", progress);
   Send("progress", std::move(data));
+}
+
+void AppTabObserver::NoteHistoryChange() {
+  content::NavigationController& controller = web_contents()->GetController();
+  if (load_signals_.NoteHistory(controller.CanGoBack(),
+                                controller.CanGoForward())) {
+    NoteNavigation();
+  }
 }
 
 void AppTabObserver::TitleWasSet(content::NavigationEntry*) {
