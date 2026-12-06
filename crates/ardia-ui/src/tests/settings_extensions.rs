@@ -522,6 +522,29 @@ fn my_filters_changed_elsewhere_are_not_saved_over(cx: &mut TestAppContext) {
             ))
         )
     );
+    assert!(
+        handle
+            .read_with(cx, |view, _| view.sub.filters_conflict)
+            .expect("open")
+    );
+    type_my_filters(cx, handle, "news.com##div.ad");
+    assert!(crate::settings::general_subpages::filters_revertable(
+        Some("news.com##div.ad"),
+        "news.com##div.ad",
+        false,
+        true
+    ));
+    host.reply_to_settings("ReadUserFilters", json!("news.com##div.ad\nother.com##.x"));
+    send(cx, handle, "settings:sub:blocker:revertFilters");
+    assert!(
+        !handle
+            .read_with(cx, |view, _| view.sub.filters_conflict)
+            .expect("open")
+    );
+    assert_eq!(
+        my_filters(cx, handle).0.as_deref(),
+        Some("news.com##div.ad\nother.com##.x")
+    );
 }
 
 #[test]
@@ -626,4 +649,34 @@ fn my_filters_size_notes_name_the_limit() {
         my_filters_oversized(300 * 1024)
             .starts_with("Your filters are 300 KB, more than the 256 KB")
     );
+}
+
+#[test]
+fn revert_stays_available_after_a_conflict_even_when_the_draft_matches() {
+    use crate::settings::general_subpages::filters_revertable;
+    assert!(!filters_revertable(
+        Some("a.com##.x"),
+        "a.com##.x",
+        false,
+        false
+    ));
+    assert!(filters_revertable(
+        Some("a.com##.x"),
+        "a.com##.x",
+        false,
+        true
+    ));
+    assert!(filters_revertable(
+        Some("a.com##.x"),
+        "a.com##.y",
+        false,
+        false
+    ));
+    assert!(filters_revertable(None, "", false, false));
+    assert!(!filters_revertable(
+        Some("a.com##.x"),
+        "a.com##.y",
+        true,
+        true
+    ));
 }

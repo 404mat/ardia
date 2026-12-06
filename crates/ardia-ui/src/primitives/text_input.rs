@@ -1007,7 +1007,9 @@ impl TextInput {
             return;
         }
         let start = range.start;
-        self.edit_as(Some(EditKind::Discrete), range, &changed, false, cx);
+        if !self.edit_as(Some(EditKind::Discrete), range, &changed, false, cx) {
+            return;
+        }
         self.selection = start..start + changed.len();
         cx.notify();
     }
@@ -1535,15 +1537,15 @@ impl TextInput {
         insert: &str,
         deleting: bool,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let start = clamp_to_boundary(&self.text, range.start);
         let end = clamp_to_boundary(&self.text, range.end.max(start));
         let insert = self.normalized(insert);
         if start == end && insert.is_empty() {
-            return;
+            return false;
         }
         if self.over_max_len(end - start, insert.len(), deleting, cx) {
-            return;
+            return false;
         }
         if let Some(kind) = kind {
             let mut before = self.snapshot();
@@ -1570,6 +1572,7 @@ impl TextInput {
         self.reveal_caret = true;
         cx.emit(InputEvent::Changed { deleting });
         cx.notify();
+        true
     }
 
     fn delete_with(&mut self, by: DeleteBy, forward: bool, cx: &mut Context<Self>) {
@@ -1645,7 +1648,7 @@ impl TextInput {
         match decomposed_without_last_scalar(&self.text[start..cursor]) {
             Some(kept) => self.edit_as(Some(EditKind::Discrete), start..cursor, &kept, true, cx),
             None => self.edit_as(Some(EditKind::Deleting), start..cursor, "", true, cx),
-        }
+        };
     }
 
     fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
@@ -1811,7 +1814,9 @@ impl TextInput {
             return;
         }
         let start = range.start;
-        self.edit_as(Some(EditKind::Discrete), range, &changed, false, cx);
+        if !self.edit_as(Some(EditKind::Discrete), range, &changed, false, cx) {
+            return;
+        }
         self.selection = start..start + changed.len();
         cx.notify();
     }
@@ -2325,13 +2330,15 @@ impl TextInput {
     ) {
         let start = self.selection.start;
         let text = self.normalized(&action.text);
-        self.edit_as(
+        if !self.edit_as(
             Some(EditKind::Discrete),
             self.selection.clone(),
             &text,
             false,
             cx,
-        );
+        ) {
+            return;
+        }
         self.selection = start..start + text.len();
         cx.notify();
     }
@@ -2605,6 +2612,9 @@ impl TextInput {
             cx.notify();
             return;
         }
+        if copy && self.over_max_len(0, piece.len(), false, cx) {
+            return;
+        }
         self.history.record(self.snapshot(), EditKind::Discrete);
         let insert_at = if copy {
             target
@@ -2758,14 +2768,15 @@ impl TextInput {
         if let Some(index) = id.strip_prefix(menu_ids::GUESS_PREFIX) {
             if let Some(guess) = index.parse::<usize>().ok().and_then(|i| guesses.get(i)) {
                 let start = self.selection.start;
-                self.edit_as(
+                if self.edit_as(
                     Some(EditKind::Discrete),
                     self.selection.clone(),
                     guess,
                     false,
                     cx,
-                );
-                self.selection = start..start + guess.len();
+                ) {
+                    self.selection = start..start + guess.len();
+                }
                 self.spelled_text = None;
                 self.refresh_spelling(cx);
                 cx.notify();
@@ -4135,6 +4146,36 @@ mod tests {
 
     fn text_of(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> String {
         input.read_with(cx, |i, _| i.text().to_owned())
+    }
+
+    #[gpui::test]
+    fn a_capped_field_refuses_a_drag_copy_past_it_but_still_moves_text(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, true);
+        input.update(cx, |i, cx| {
+            i.set_max_len(Some(5));
+            i.set_text("abcd", false, cx);
+            i.finish_text_drag(0..2, 4, true, cx);
+        });
+        assert_eq!(text_of(&input, cx), "abcd");
+        assert!(input.read_with(cx, |i, _| i.refused_long()));
+        input.update(cx, |i, cx| i.finish_text_drag(0..2, 4, false, cx));
+        assert_eq!(text_of(&input, cx), "cdab");
+    }
+
+    #[gpui::test]
+    fn a_refused_case_change_keeps_a_selection_inside_the_text(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, true);
+        input.update(cx, |i, cx| {
+            i.set_max_len(Some(3));
+            i.set_text("a\u{130}", false, cx);
+            i.selection = 1..3;
+            i.change_case(CaseChange::Lower, cx);
+        });
+        assert_eq!(text_of(&input, cx), "a\u{130}");
+        assert!(input.read_with(cx, |i, _| i.refused_long()));
+        assert_eq!(input.read_with(cx, |i, _| i.selection.clone()), 1..3);
+        input.update(cx, |i, cx| i.kill_paragraph_end(cx));
+        assert_eq!(text_of(&input, cx), "a");
     }
 
     #[gpui::test]

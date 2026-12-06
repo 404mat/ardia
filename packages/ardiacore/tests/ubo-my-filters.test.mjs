@@ -27,7 +27,7 @@ function preludeHelpers(reloadMs) {
     .replace("%RELOAD%", String(reloadMs));
 }
 
-function extension({ content = "", selected = true, failReads = false, failWrites = false, failMarker = false, reloads = "quick" } = {}) {
+function extension({ content = "", selected = true, failReads = false, failWrites = false, failMarker = false, hangMarker = false, selection = "works", reloads = "quick" } = {}) {
   const storage = new Map(content === undefined ? [] : [[PATH, content]]);
   const calls = [];
   const runtime = { lastError: undefined };
@@ -39,6 +39,7 @@ function extension({ content = "", selected = true, failReads = false, failWrite
   const local = {
     get: (key, callback) => answer(callback, storage.has(key) ? { [key]: storage.get(key) } : {}, failReads),
     set: (values, callback) => {
+      if (hangMarker && "ardiaReloadPending" in values) return;
       const failed = (failWrites && PATH in values) || (failMarker && "ardiaReloadPending" in values);
       if (!failed) for (const [key, value] of Object.entries(values)) storage.set(key, value);
       answer(callback, undefined, failed);
@@ -59,7 +60,11 @@ function extension({ content = "", selected = true, failReads = false, failWrite
       const bin = await swallowing.get(PATH);
       return { assetKey: PATH, content: bin instanceof Object && typeof bin[PATH] === "string" ? bin[PATH] : "" };
     },
-    applyFilterListSelection: (details) => calls.push(["select", JSON.stringify(details)]),
+    applyFilterListSelection: (details) => {
+      calls.push(["select", JSON.stringify(details)]);
+      if (selection === "throws") throw new Error("applyFilterListSelection: failed");
+      if (selection === "works") µBlock.selectedFilterLists = [...µBlock.selectedFilterLists, ...details.toSelect];
+    },
     saveUserFilters: async (text) => {
       calls.push(["save", text]);
       await swallowing.set({ [PATH]: text.trim() });
@@ -148,6 +153,23 @@ test("once the filters are stored and read back, a reload that can't be asked fo
     assert.equal(blocker.storage.get(PATH), "news.com##div.ad\nexample.com##.banner");
     assert.ok(blocker.calls.some(([kind]) => kind === "reloadAllFilters"), `${JSON.stringify(options)}: a reload is still asked for`);
   }
+});
+
+test("a reload marker that never gets written can't hold a verified save past the bounded wait", async () => {
+  const blocker = extension({ content: "news.com##div.ad", hangMarker: true });
+  const started = Date.now();
+  const result = await save(blocker, "news.com##div.ad", "news.com##div.ad\nexample.com##.banner", 50);
+  assert.deepEqual(result, { value: null });
+  assert.ok(Date.now() - started < 2000, "answered after the bounded wait");
+  assert.equal(blocker.storage.get(PATH), "news.com##div.ad\nexample.com##.banner");
+});
+
+test("a save never reports success while My filters stay off", async () => {
+  const thrown = extension({ selected: false, selection: "throws" });
+  assert.deepEqual(await save(thrown, "", "example.com##.banner"), { error: "applyFilterListSelection: failed" });
+  assert.ok(!thrown.calls.some(([kind]) => kind === "save"), "nothing is saved when the list can't be turned on");
+  const ignored = extension({ selected: false, selection: "ignored" });
+  assert.deepEqual(await save(ignored, "", "example.com##.banner"), { error: "user filters: still off" });
 });
 
 test("the size limit counts UTF-8 bytes, so accented rules can't double it", async () => {

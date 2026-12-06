@@ -798,6 +798,10 @@ pub fn my_filters_oversized(len: usize) -> String {
     )
 }
 
+pub fn filters_revertable(loaded: Option<&str>, typed: &str, busy: bool, conflict: bool) -> bool {
+    !busy && (loaded.is_none() || conflict || filters_edited(loaded, typed))
+}
+
 pub fn filters_save_problem(problem: &str) -> String {
     if problem.contains(data::USER_FILTERS_CHANGED) {
         MY_FILTERS_CHANGED.to_owned()
@@ -863,6 +867,7 @@ pub fn load_user_filters(view: &mut SettingsWindowView, cx: &mut Context<Setting
     let ticket = view.sub.filters_ticket;
     view.sub.filters_profile = Some(profile.clone());
     view.sub.filters_loaded = None;
+    view.sub.filters_conflict = false;
     view.sub.filters_busy = true;
     view.sub.filters_note = None;
     let reply = view
@@ -929,10 +934,14 @@ fn save_user_filters(view: &mut SettingsWindowView, cx: &mut Context<SettingsWin
             view.sub.filters_busy = false;
             view.sub.filters_note = Some(match result {
                 Ok(_) => {
+                    view.sub.filters_conflict = false;
                     view.sub.filters_loaded = Some((profile, text));
                     (MY_FILTERS_SAVED.to_owned(), false)
                 }
-                Err(problem) => (filters_save_problem(&problem), true),
+                Err(problem) => {
+                    view.sub.filters_conflict = problem.contains(data::USER_FILTERS_CHANGED);
+                    (filters_save_problem(&problem), true)
+                }
             });
             cx.notify();
         });
@@ -977,7 +986,7 @@ fn my_filters_section(view: &SettingsWindowView) -> Vec<AnyElement> {
     } else {
         SharedString::new_static(MY_FILTERS_NOTE)
     };
-    let can_revert = !busy && (loaded.is_none() || filters_edited(loaded, typed));
+    let can_revert = filters_revertable(loaded, typed, busy, view.sub.filters_conflict);
     let mut out = vec![header(&p, "My filters", Some(detail), None)];
     if loaded.is_some() {
         out.push(

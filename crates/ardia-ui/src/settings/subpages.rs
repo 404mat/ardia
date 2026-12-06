@@ -171,6 +171,7 @@ pub struct SubState {
     pub filters_profile: Option<ProfileId>,
     pub filters_typed: String,
     pub filters_busy: bool,
+    pub filters_conflict: bool,
     pub filters_note: Option<(String, bool)>,
     pub data_status: Option<String>,
     pub data_busy: bool,

@@ -247,14 +247,14 @@ pub const SAVE_USER_FILTERS: &str = r#"Promise.resolve([%@, %@, %@, %@]).then(([
   const ublock = chrome.extension.getBackgroundPage().µBlock;
   return storedUserFilters().then((current) => {
     if (current.trim() !== expected.trim()) throw new Error(changed);
-    if (!ublock.selectedFilterLists.includes(ublock.userFiltersPath))
-      ublock.applyFilterListSelection({toSelect: [ublock.userFiltersPath], merge: true});
-    return ublock.saveUserFilters(text);
+    const selecting = ublock.selectedFilterLists.includes(ublock.userFiltersPath) ? null
+      : ublock.applyFilterListSelection({toSelect: [ublock.userFiltersPath], merge: true});
+    return Promise.resolve(selecting).then(() => ublock.saveUserFilters(text));
   }).then(storedUserFilters).then((stored) => {
     if (stored !== text.trim()) throw new Error('user filters: not saved');
-    return askReload().then(() => Promise.race([reloadLists(), reloadWait()])).catch(() => {
-      send({what: 'reloadAllFilters'}).catch(() => {});
-    });
+    if (!ublock.selectedFilterLists.includes(ublock.userFiltersPath)) throw new Error('user filters: still off');
+    const reload = askReload().then(reloadLists).catch(() => send({what: 'reloadAllFilters'}).catch(() => null));
+    return Promise.race([reload, reloadWait()]).catch(() => null);
   });
 }).then(() => null)"#;
 
