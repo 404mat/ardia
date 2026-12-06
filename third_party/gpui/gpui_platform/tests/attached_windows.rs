@@ -798,6 +798,7 @@ mod windows_host {
             )
         };
         pump_for(Duration::from_millis(50));
+        unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
         let order = inputs
             .borrow()
             .iter()
@@ -826,6 +827,7 @@ mod windows_host {
         assert_eq!(exits(inputs), 0, "still captured, so no exit yet");
         unsafe { ReleaseCapture() }.expect("losing capture another way");
         pump_for(Duration::from_millis(50));
+        unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
         assert_eq!(
             exits(inputs),
             1,

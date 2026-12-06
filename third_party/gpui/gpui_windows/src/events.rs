@@ -414,7 +414,12 @@ impl WindowsWindowInner {
     fn handle_mouse_leave_msg(&self, handle: HWND) -> Option<isize> {
         self.state.hovered.set(false);
         let (cursor, under_cursor) = cursor_and_window_under();
-        match leave_outcome(captured_by(handle), under_cursor, handle) {
+        match leave_outcome(
+            self.state.exited.get(),
+            captured_by(handle),
+            under_cursor,
+            handle,
+        ) {
             Leave::Exit => self.send_mouse_exit(handle, cursor),
             Leave::AfterCapture => self.state.exit_after_capture.set(true),
             Leave::Stay => {}
@@ -441,7 +446,7 @@ impl WindowsWindowInner {
     }
 
     fn send_exit_held_by_capture(&self, handle: HWND) {
-        if self.state.exit_after_capture.take() {
+        if self.state.exit_after_capture.take() && !self.state.exited.get() {
             let (cursor, under_cursor) = cursor_and_window_under();
             if leave_exits_window(under_cursor, handle) {
                 self.send_mouse_exit(handle, cursor);
@@ -1139,6 +1144,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_nc_mouse_move_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+        self.state.exited.set(false);
         self.start_tracking_mouse(handle, TME_LEAVE | TME_NONCLIENT);
         self.restore_cursor_after_hide();
 
@@ -1915,8 +1921,13 @@ enum Leave {
     Stay,
 }
 
-fn leave_outcome(captured: bool, under_cursor: Option<HWND>, window: HWND) -> Leave {
-    if !leave_exits_window(under_cursor, window) {
+fn leave_outcome(
+    already_exited: bool,
+    captured: bool,
+    under_cursor: Option<HWND>,
+    window: HWND,
+) -> Leave {
+    if already_exited || !leave_exits_window(under_cursor, window) {
         Leave::Stay
     } else if captured {
         Leave::AfterCapture
@@ -2048,11 +2059,31 @@ mod tests {
     fn a_leave_while_holding_capture_waits_for_the_capture_to_end() {
         let window = HWND(0x10 as *mut _);
         let page = HWND(0x20 as *mut _);
-        assert_eq!(leave_outcome(false, Some(page), window), Leave::Exit);
-        assert_eq!(leave_outcome(true, Some(page), window), Leave::AfterCapture);
-        assert_eq!(leave_outcome(true, None, window), Leave::AfterCapture);
-        assert_eq!(leave_outcome(false, Some(window), window), Leave::Stay);
-        assert_eq!(leave_outcome(true, Some(window), window), Leave::Stay);
+        assert_eq!(leave_outcome(false, false, Some(page), window), Leave::Exit);
+        assert_eq!(
+            leave_outcome(false, true, Some(page), window),
+            Leave::AfterCapture
+        );
+        assert_eq!(
+            leave_outcome(false, true, None, window),
+            Leave::AfterCapture
+        );
+        assert_eq!(
+            leave_outcome(false, false, Some(window), window),
+            Leave::Stay
+        );
+        assert_eq!(
+            leave_outcome(false, true, Some(window), window),
+            Leave::Stay
+        );
+    }
+
+    #[test]
+    fn a_leave_after_the_exit_was_already_sent_is_not_a_second_exit() {
+        let window = HWND(0x10 as *mut _);
+        let page = HWND(0x20 as *mut _);
+        assert_eq!(leave_outcome(true, false, Some(page), window), Leave::Stay);
+        assert_eq!(leave_outcome(true, true, Some(page), window), Leave::Stay);
     }
 
     #[test]
