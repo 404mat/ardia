@@ -541,9 +541,31 @@ fn press_handlers_in(
             cx,
         );
     })
-    .on_mouse_down(MouseButton::Middle, move |_, window, cx| {
-        cx.stop_propagation();
-        close.send(Msg::PressTabClose(middle.clone()), window, cx);
+    .on_mouse_down(MouseButton::Middle, {
+        let close = close.clone();
+        let middle = middle.clone();
+        move |_, window, cx| {
+            cx.stop_propagation();
+            close.send(Msg::MiddlePressTab(middle.clone()), window, cx);
+        }
+    })
+    .on_mouse_up(MouseButton::Middle, {
+        let close = close.clone();
+        let middle = middle.clone();
+        move |_, window, cx| {
+            cx.stop_propagation();
+            close.send(
+                Msg::MiddleReleaseTab {
+                    tab: middle.clone(),
+                    direct_close: false,
+                },
+                window,
+                cx,
+            );
+        }
+    })
+    .on_mouse_up_out(MouseButton::Middle, move |_, window, cx| {
+        close.send(Msg::MiddleCancelTab(middle.clone()), window, cx);
     })
     .when(defer_pick, |this| this.on_click(deferred_pick))
     .on_mouse_down(MouseButton::Right, move |event, window, cx| {

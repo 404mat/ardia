@@ -267,7 +267,10 @@ fn updates_rows_follow_the_old_unconfigured_build(cx: &mut TestAppContext) {
         HostCall::AutomaticUpdates(_) | HostCall::UpdateChannel(_)
     )));
     send(cx, handle, "settings:updates:check");
-    assert!(host.calls().contains(&HostCall::CheckForUpdates));
+    assert_eq!(
+        host.calls().contains(&HostCall::CheckForUpdates),
+        crate::settings::updates::EXPLAINS_NOT_SET_UP
+    );
 }
 
 #[gpui::test]
@@ -287,6 +290,111 @@ fn configured_updates_write_through_the_host(cx: &mut TestAppContext) {
     let calls = host.calls();
     assert!(calls.contains(&HostCall::AutomaticUpdates(false)));
     assert!(calls.contains(&HostCall::UpdateChannel(UpdateChannel::Stable)));
+}
+
+fn click_segment(
+    cx: &mut TestAppContext,
+    window: gpui::AnyWindowHandle,
+    selector: &'static str,
+    index: usize,
+    count: usize,
+) {
+    let mut visual = VisualTestContext::from_window(window, cx);
+    visual.run_until_parked();
+    let bounds = visual
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("{selector} is on screen"));
+    let viewport = visual.update(|window, _| window.viewport_size());
+    assert!(
+        bounds.bottom() <= viewport.height,
+        "{selector} is scrolled into view"
+    );
+    let width = f32::from(bounds.size.width) / count as f32;
+    let at = gpui::point(
+        bounds.left() + gpui::px(width * (index as f32 + 0.5)),
+        bounds.center().y,
+    );
+    visual.simulate_click(at, Modifiers::none());
+    visual.run_until_parked();
+}
+
+fn reveal_channel(cx: &mut TestAppContext, handle: WindowHandle<SettingsWindowView>) {
+    handle
+        .update(cx, |view, _, cx| view.reveal("general.updateChannel", cx))
+        .expect("open");
+    cx.run_until_parked();
+}
+
+fn rendered_segments(
+    cx: &mut TestAppContext,
+    window: gpui::AnyWindowHandle,
+) -> Vec<(String, Option<bool>, bool)> {
+    window
+        .update(cx, |_, window, _| window.activate_a11y_for_tests())
+        .expect("open");
+    cx.run_until_parked();
+    window
+        .update(cx, |_, window, cx| {
+            window.refresh();
+            cx.refresh_windows();
+        })
+        .expect("open");
+    cx.run_until_parked();
+    let tree = window
+        .update(cx, |_, window, _| window.a11y_tree_for_tests())
+        .expect("open")
+        .expect("an accessibility tree");
+    ["Stable", "Nightly"]
+        .into_iter()
+        .map(|label| {
+            let node = tree
+                .nodes
+                .iter()
+                .map(|(_, data)| data)
+                .find(|data| data.label() == Some(label))
+                .unwrap_or_else(|| panic!("the {label} segment is rendered"));
+            (label.to_owned(), node.is_selected(), node.is_disabled())
+        })
+        .collect()
+}
+
+#[gpui::test]
+fn an_unconfigured_nightly_draws_nightly_in_a_disabled_picker(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    host.set_updater(Some(updater(false)));
+    let handle = settings(cx, host);
+    reveal_channel(cx, handle);
+    assert_eq!(
+        rendered_segments(cx, handle.into()),
+        vec![
+            ("Stable".to_owned(), Some(false), true),
+            ("Nightly".to_owned(), Some(true), true),
+        ]
+    );
+}
+
+#[gpui::test]
+fn a_configured_channel_click_switches_in_an_enabled_picker(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    host.set_updater(Some(UpdaterState {
+        channel: UpdateChannel::Stable,
+        ..updater(true)
+    }));
+    let handle = settings(cx, host.clone());
+    reveal_channel(cx, handle);
+    assert_eq!(
+        rendered_segments(cx, handle.into()),
+        vec![
+            ("Stable".to_owned(), Some(true), false),
+            ("Nightly".to_owned(), Some(false), false),
+        ]
+    );
+    host.take_calls();
+    click_segment(cx, handle.into(), "choice:updateChannel", 1, 2);
+    assert!(
+        host.calls()
+            .contains(&HostCall::UpdateChannel(UpdateChannel::Nightly))
+    );
 }
 
 #[gpui::test]

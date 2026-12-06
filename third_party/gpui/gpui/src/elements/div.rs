@@ -3435,6 +3435,7 @@ impl Interactivity {
                     let source_bounds = hitbox.bounds;
                     move |window: &Window| {
                         !window.last_input_was_keyboard()
+                            && !window.pointer_exited()
                             && pending_mouse_down.borrow().is_none()
                             && source_bounds.contains(&window.mouse_position())
                     }
@@ -3929,7 +3930,7 @@ pub struct ElementHoverState {
 
 pub(crate) enum ActiveTooltip {
     /// Currently delaying before showing the tooltip.
-    WaitingForShow { _task: Task<()> },
+    WaitingForShow { _task: Task<()>, exits: u64 },
     /// Tooltip is visible, element was hovered or for hoverable tooltips, the tooltip was hovered.
     Visible {
         tooltip: AnyTooltip,
@@ -4116,12 +4117,14 @@ fn handle_tooltip_mouse_move(
                 Action::None
             }
         }
-        Some(ActiveTooltip::WaitingForShow { .. }) => {
+        Some(ActiveTooltip::WaitingForShow { exits, .. }) => {
             let is_hovered = check_is_hovered(window);
-            if is_hovered {
-                Action::None
-            } else {
+            if !is_hovered {
                 Action::CancelShow
+            } else if *exits != window.pointer_exits() && phase.bubble() {
+                Action::ScheduleShow
+            } else {
+                Action::None
             }
         }
         Some(ActiveTooltip::Visible { is_hoverable, .. }) => {
@@ -4154,6 +4157,7 @@ fn handle_tooltip_mouse_move(
             active_tooltip.borrow_mut().take();
         }
         Action::ScheduleShow => {
+            let exits = window.pointer_exits();
             let delayed_show_task = window.spawn(cx, {
                 let weak_active_tooltip = Rc::downgrade(active_tooltip);
                 let build_tooltip = build_tooltip.clone();
@@ -4164,6 +4168,10 @@ fn handle_tooltip_mouse_move(
                         return;
                     };
                     cx.update(|window, cx| {
+                        if window.pointer_exits() != exits {
+                            active_tooltip.borrow_mut().take();
+                            return;
+                        }
                         show_tooltip(
                             &active_tooltip,
                             &build_tooltip,
@@ -4180,6 +4188,7 @@ fn handle_tooltip_mouse_move(
                 .borrow_mut()
                 .replace(ActiveTooltip::WaitingForShow {
                     _task: delayed_show_task,
+                    exits,
                 });
         }
         Action::CheckVisible => cx.notify(current_view),
@@ -4251,7 +4260,9 @@ fn handle_tooltip_check_visible_and_update(
     }
 
     let is_hovered = check_is_hovered(window)
-        || (tooltip_is_hoverable && tooltip_bounds.contains(&window.mouse_position()));
+        || (tooltip_is_hoverable
+            && !window.pointer_exited()
+            && tooltip_bounds.contains(&window.mouse_position()));
     let action = match active_tooltip.borrow().as_ref() {
         Some(ActiveTooltip::Visible { tooltip, .. }) => {
             if is_hovered {
@@ -5216,10 +5227,13 @@ mod tests {
     struct TooltipOwner {
         captured_active_tooltip: CapturedActiveTooltip,
         show_delay_override: Option<Duration>,
+        swallows_exits: bool,
+        tooltips_built: Rc<Cell<usize>>,
     }
 
     impl Render for TooltipOwner {
         fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let tooltips_built = self.tooltips_built.clone();
             TooltipCaptureElement {
                 child: div()
                     .size_full()
@@ -5228,11 +5242,26 @@ mod tests {
                             .id("target")
                             .w(px(50.))
                             .h(px(50.))
-                            .tooltip(|_, cx| cx.new(|_| TestTooltipView).into())
+                            .tooltip(move |_, cx| {
+                                tooltips_built.set(tooltips_built.get() + 1);
+                                cx.new(|_| TestTooltipView).into()
+                            })
                             .when_some(self.show_delay_override, |this, delay| {
                                 this.tooltip_show_delay(delay)
                             }),
                     )
+                    .when(self.swallows_exits, |this| {
+                        this.child(canvas(
+                            |_, _, _| {},
+                            |_, _, window, _| {
+                                window.on_mouse_event(|_: &MouseExitEvent, phase, _, cx| {
+                                    if phase.capture() {
+                                        cx.stop_propagation();
+                                    }
+                                })
+                            },
+                        ))
+                    })
                     .into_any_element(),
                 captured_active_tooltip: self.captured_active_tooltip.clone(),
             }
@@ -5395,6 +5424,18 @@ mod tests {
         crate::AnyWindowHandle,
         CapturedActiveTooltip,
     ) {
+        create_tooltip_owner(show_delay_override, false, Rc::default())
+    }
+
+    fn create_tooltip_owner(
+        show_delay_override: Option<Duration>,
+        swallows_exits: bool,
+        tooltips_built: Rc<Cell<usize>>,
+    ) -> (
+        TestAppContext,
+        crate::AnyWindowHandle,
+        CapturedActiveTooltip,
+    ) {
         let mut test_app = TestAppContext::single();
         let captured_active_tooltip: CapturedActiveTooltip = Rc::new(RefCell::new(None));
         let window = test_app.add_window({
@@ -5402,6 +5443,8 @@ mod tests {
             move |_, _| TooltipOwner {
                 captured_active_tooltip,
                 show_delay_override,
+                swallows_exits,
+                tooltips_built,
             }
         });
         let any_window = window.into();
@@ -5435,6 +5478,171 @@ mod tests {
         drop(active_tooltip);
 
         assert!(weak_active_tooltip.upgrade().is_none());
+    }
+
+    fn leave_tooltip_owner(test_app: &mut TestAppContext, any_window: crate::AnyWindowHandle) {
+        test_app
+            .update_window(any_window, |_, window, cx| {
+                window.dispatch_event(
+                    MouseExitEvent {
+                        position: point(px(10.), px(10.)),
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        test_app.run_until_parked();
+    }
+
+    #[test]
+    fn a_pending_tooltip_never_shows_after_the_pointer_leaves_the_window() {
+        let (mut test_app, any_window, captured_active_tooltip) = setup_tooltip_owner_test(None);
+        let active_tooltip = captured_active_tooltip
+            .borrow()
+            .clone()
+            .unwrap()
+            .upgrade()
+            .unwrap();
+
+        leave_tooltip_owner(&mut test_app, any_window);
+        test_app
+            .dispatcher
+            .advance_clock(DEFAULT_TOOLTIP_SHOW_DELAY * 2);
+        test_app.run_until_parked();
+        test_app
+            .update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        assert!(
+            active_tooltip.borrow().is_none(),
+            "the tooltip showed for a pointer that left the window"
+        );
+    }
+
+    struct SwallowedExitOwner {
+        test_app: TestAppContext,
+        any_window: crate::AnyWindowHandle,
+        tooltips_built: Rc<Cell<usize>>,
+    }
+
+    impl SwallowedExitOwner {
+        fn new() -> Self {
+            let tooltips_built = Rc::<Cell<usize>>::default();
+            let (test_app, any_window, _) =
+                create_tooltip_owner(None, true, tooltips_built.clone());
+            Self {
+                test_app,
+                any_window,
+                tooltips_built,
+            }
+        }
+
+        fn dispatch(&mut self, event: crate::PlatformInput) {
+            self.test_app
+                .update_window(self.any_window, |_, window, cx| {
+                    window.dispatch_event(event, cx);
+                })
+                .unwrap();
+        }
+
+        fn move_in(&mut self) {
+            self.dispatch(
+                MouseMoveEvent {
+                    position: point(px(10.), px(10.)),
+                    pressed_button: None,
+                    modifiers: Default::default(),
+                }
+                .to_platform_input(),
+            );
+        }
+
+        fn leave(&mut self) {
+            self.dispatch(
+                MouseExitEvent {
+                    position: point(px(10.), px(10.)),
+                    ..Default::default()
+                }
+                .to_platform_input(),
+            );
+        }
+
+        fn wait(&mut self, by: Duration) -> usize {
+            self.test_app.dispatcher.advance_clock(by);
+            self.test_app.run_until_parked();
+            self.tooltips_built.get()
+        }
+    }
+
+    #[test]
+    fn a_pending_tooltip_never_builds_after_an_exit_another_listener_swallows() {
+        let mut owner = SwallowedExitOwner::new();
+        let dwell = DEFAULT_TOOLTIP_SHOW_DELAY / 2;
+        owner.move_in();
+        owner.wait(dwell);
+        owner.leave();
+        assert_eq!(
+            owner.wait(dwell + Duration::from_millis(1)),
+            0,
+            "the dwell before a swallowed exit built the tooltip"
+        );
+    }
+
+    #[test]
+    fn a_pending_tooltip_waits_a_fresh_delay_when_the_pointer_comes_back_early() {
+        let mut owner = SwallowedExitOwner::new();
+        let dwell = DEFAULT_TOOLTIP_SHOW_DELAY / 2;
+        owner.move_in();
+        owner.wait(dwell);
+        owner.leave();
+        owner.wait(Duration::from_millis(50));
+        owner.move_in();
+        assert_eq!(
+            owner.wait(dwell),
+            0,
+            "coming back kept the dwell from before the exit"
+        );
+        assert_eq!(
+            owner.wait(dwell - Duration::from_millis(1)),
+            0,
+            "coming back waits the full delay again"
+        );
+        assert_eq!(
+            owner.wait(Duration::from_millis(2)),
+            1,
+            "the tooltip shows after a fresh full delay"
+        );
+    }
+
+    #[test]
+    fn a_shown_tooltip_hides_on_the_next_paint_after_the_pointer_leaves_the_window() {
+        let (mut test_app, any_window, captured_active_tooltip) = setup_tooltip_owner_test(None);
+        let active_tooltip = captured_active_tooltip
+            .borrow()
+            .clone()
+            .unwrap()
+            .upgrade()
+            .unwrap();
+        test_app
+            .dispatcher
+            .advance_clock(DEFAULT_TOOLTIP_SHOW_DELAY);
+        test_app.run_until_parked();
+        assert!(matches!(
+            active_tooltip.borrow().as_ref(),
+            Some(ActiveTooltip::Visible { .. })
+        ));
+
+        leave_tooltip_owner(&mut test_app, any_window);
+        test_app
+            .update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        assert!(
+            active_tooltip.borrow().is_none(),
+            "the tooltip stayed up for a pointer that left the window"
+        );
     }
 
     #[test]

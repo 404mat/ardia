@@ -259,13 +259,40 @@ fn menu(
     }
 }
 
-fn middle_close(
+fn middle_press(
     c: &Chrome,
     tab: &Tab,
 ) -> impl Fn(&MouseDownEvent, &mut gpui::Window, &mut gpui::App) + 'static {
     let emit = c.emit.clone();
     let id = tab.id.clone();
-    move |_, window, cx| emit.send(Msg::PressTabClose(id.clone()), window, cx)
+    move |_, window, cx| emit.send(Msg::MiddlePressTab(id.clone()), window, cx)
+}
+
+fn middle_release(
+    c: &Chrome,
+    tab: &Tab,
+) -> impl Fn(&gpui::MouseUpEvent, &mut gpui::Window, &mut gpui::App) + 'static {
+    let emit = c.emit.clone();
+    let id = tab.id.clone();
+    move |_, window, cx| {
+        emit.send(
+            Msg::MiddleReleaseTab {
+                tab: id.clone(),
+                direct_close: false,
+            },
+            window,
+            cx,
+        )
+    }
+}
+
+fn middle_cancel(
+    c: &Chrome,
+    tab: &Tab,
+) -> impl Fn(&gpui::MouseUpEvent, &mut gpui::Window, &mut gpui::App) + 'static {
+    let emit = c.emit.clone();
+    let id = tab.id.clone();
+    move |_, window, cx| emit.send(Msg::MiddleCancelTab(id.clone()), window, cx)
 }
 
 pub fn drag_payload(c: &Chrome, tab: &Tab) -> TabDrag {
@@ -987,7 +1014,9 @@ pub fn tab_row(c: &Chrome, tab: &Arc<Tab>, depth: usize) -> AnyElement {
     })
     .when(defer_pick, |row| row.on_click(pick_on_click(c, tab)))
     .on_mouse_down(MouseButton::Right, menu(c, tab))
-    .on_mouse_down(MouseButton::Middle, middle_close(c, tab));
+    .on_mouse_down(MouseButton::Middle, middle_press(c, tab))
+    .on_mouse_up(MouseButton::Middle, middle_release(c, tab))
+    .on_mouse_up_out(MouseButton::Middle, middle_cancel(c, tab));
     let payload = drag_payload_with(c, tab, favicon.clone());
     let row = attach_row_drag_with(row, c, tab, &drops, payload);
     let hold = drag::group_hold(c, &tab.id);
@@ -1530,7 +1559,9 @@ fn split_pane(
             crate::press_telemetry::note_press_released()
         })
         .on_mouse_down(MouseButton::Right, menu(c, tab))
-        .on_mouse_down(MouseButton::Middle, middle_close(c, tab))
+        .on_mouse_down(MouseButton::Middle, middle_press(c, tab))
+        .on_mouse_up(MouseButton::Middle, middle_release(c, tab))
+        .on_mouse_up_out(MouseButton::Middle, middle_cancel(c, tab))
         .when(leads.favicon, |this| {
             this.child(
                 div()

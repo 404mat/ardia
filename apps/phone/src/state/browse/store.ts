@@ -32,7 +32,8 @@ import { pageUi } from "../page/store";
 import { settingsNav } from "../settings/nav";
 import { refreshDefaultBrowser } from "../settings/defaultBrowser";
 import { forgetPosition, frontScrollCameToRest, saveTabPosition, watchFrontScroll } from "./positions";
-import { noteLocalChange, pickSpace, syncData } from "../sync/store";
+import { runPageStateSaves } from "./resignSave";
+import { flushLocalChange, noteLocalChange, pickSpace, syncData } from "../sync/store";
 import { isSplit, spaceToPick, tabsInSpace } from "../tabs/spaces";
 import { currentPreferences, loadPreferences, setPreference } from "../settings/store";
 import type { VisitTransition, Visit } from "../store/browserDatabase";
@@ -189,7 +190,8 @@ export function appWillResignActive() {
   const selected = currentTabs().selectedId;
   if (selected) selectTabById(selected);
   flushTabWrites();
-  void savePageStates();
+  flushLocalChange();
+  void savePageStates(true);
 }
 
 const show = (surface: Surface) => {
@@ -1497,13 +1499,14 @@ export function pageToneChanged(id: string, tone: PageTone) {
   if (!pageNavigation(id)?.failure) storeTone(id, tone);
 }
 
-export async function savePageStates() {
-  const live = new Set(await livePageIds());
-  const data = currentTabs();
-  for (const tab of [...data.open, ...data.privates]) {
-    if (!live.has(tab.id)) continue;
-    await saveTabPosition(tab.id);
-  }
+export async function savePageStates(immediate = false) {
+  await runPageStateSaves({
+    immediate,
+    livePageIds,
+    tabs: currentTabs,
+    saveTab: saveTabPosition,
+    flushWrites: flushTabWrites,
+  });
 }
 
 let hidesFromRecents = false;

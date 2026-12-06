@@ -454,15 +454,46 @@ fn address_field(c: &Chrome) -> AnyElement {
             text: None,
         }))
         .map(|this| {
+            let show_incognito = crate::content::toolbar::incognito_cue_placement(c)
+                == crate::content::toolbar::IncognitoCuePlacement::SidebarAddressField;
+            let this = this.when(show_incognito, |this| {
+                use crate::primitives::a11y::Accessible;
+                this.child(
+                    div()
+                        .id("arc-address-incognito")
+                        .a11y(crate::primitives::a11y::Role::Group, "Incognito")
+                        .debug_selector(|| "arc-address-incognito".into())
+                        .flex_none()
+                        .ml(px(FIELD_CONTROL_INSET + 2.0))
+                        .w(px(16.0))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .tooltip(crate::primitives::controls::tooltip(
+                            "Incognito".into(),
+                            c.p,
+                        ))
+                        .child(crate::primitives::icons::icon(
+                            Icon::Incognito,
+                            12.,
+                            p.text_secondary,
+                        )),
+                )
+            });
             if empty {
-                this.pl(px(FIELD_EMPTY_LEFT))
+                this.when(!show_incognito, |this| this.pl(px(FIELD_EMPTY_LEFT)))
                     .on_hover({
                         let emit = c.emit.clone();
                         move |hovered, window, cx| emit.send(Msg::UrlHover(*hovered), window, cx)
                     })
                     .child(
                         div()
-                            .ml(px(-2.0))
+                            .when_else(
+                                show_incognito,
+                                |this| this.pl(px(FIELD_TEXT_GAP)),
+                                |this| this.ml(px(-2.0)),
+                            )
                             .flex_1()
                             .min_w_0()
                             .truncate()
@@ -507,7 +538,7 @@ fn address_field(c: &Chrome) -> AnyElement {
                             }
                         }
                     })
-                    .children(field_page(c))
+                    .children(field_page(c, show_incognito))
             }
         })
         .children(drag::pin_field_zone(c))
@@ -619,7 +650,7 @@ fn field_control(
         .into_any_element()
 }
 
-fn field_page(c: &Chrome) -> Vec<AnyElement> {
+fn field_page(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
     let Some(tab) = c.active else {
         return Vec::new();
     };
@@ -672,7 +703,7 @@ fn field_page(c: &Chrome) -> Vec<AnyElement> {
         div()
             .flex_1()
             .min_w_0()
-            .pl(px(if shown.leading {
+            .pl(px(if shown.leading || show_incognito {
                 FIELD_TEXT_GAP
             } else {
                 FIELD_TEXT_ALONE

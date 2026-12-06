@@ -1,6 +1,19 @@
 # Verification, Hidden Instances, and Visual Proof
 
-Every fix starts from a failing test or real reproduction on the real code path (never a direct handler call or mock), and you verify it fails again with the fix reverted before pushing. Every user-visible fix ends with before/after visual proof (video or lossless pixels) across every layout and mode it touches.
+This guide is an optional local verification reference, not a prerequisite for pushing or opening a PR. CI builds and tests every PR; when the toolchain and compute are available and the person driving the session wants local verification, use it to start a fix from a failing test or real reproduction on the real code path (never a direct handler call or mock), confirm it fails again with the fix reverted, and finish a user-visible fix with before/after visual proof (video or lossless pixels) across every layout and mode it touches.
+
+## Picking a Proof Method
+
+| What changed | Proof |
+| --- | --- |
+| Click, drag, focus, shortcut, menu, gesture | Real input: `cua-driver` on an unlocked Mac under `scripts/agent/locked pointer --wait 300 -- <script>`, or socket `input` on a hidden instance with `ARDIA_TEST_INPUT=1`. |
+| Layout, hover, popover, sidebar, visual polish | Before/after captures across layouts (`scripts/agent/config-matrix`). |
+| Animation, flicker, swipe, transition | Max-FPS recording analyzed with `scripts/agent/scan-recording.sh` plus zoomed crops of the spike frames ([Frame Analysis](#frame-analysis)). |
+| Liquid Glass | WindowServer / ScreenCaptureKit capture of key windows over an identical backdrop ([Filming](#filming-liquid-glass-and-locked-screen-captures)). |
+| Soft glow, shadow, dark gradient | Lossless float readback (Metal texture / `CARenderer` into `rgba16Float`, or `cargo test -p ardia-app --lib power_up::glow_pixels`); never judge banding from 8-bit `screencapture` or compressed video. |
+| Locked screen | `ARDIA_SHOTS=<dir> cargo test -p ardia-ui --test shots` + control socket state, listing what still needs a visual check. |
+
+Record the old build failing and the new build passing in the same state and crop, inspect the decoded frames yourself for clipped text, overlap, flicker, or staging bugs, and stitch them into one MP4 (Homebrew `ffmpeg` lacks `drawtext`, so render labels as PNGs and `overlay` them). Seed `session.json` before launch rather than sending shortcuts to change modes.
 
 ## Never Steal Focus: Hidden Instances
 
@@ -73,8 +86,23 @@ Monitor application activation throughout. If Settings unexpectedly becomes fron
 - **Scroll no-op checks**: distinguish a settled fitting or pinned list from one with a queued notification or next-frame callback. Grow the content, queue each kind of layout work, deliver exactly one wheel event before presentation, and check its final position without another input. Repeat without growth to verify clamping, and preserve offsets restored beyond the previous layout's range.
   The settled-input optimization falls back to ordinary wheel handling while a draw or callback is queued so the first wheel can use the new scroll range. In the GPUI pinned-list fixture, an outward wheel alongside a no-op callback adds one draw and a 250 ms interactive hold. With an already dirty refresh it adds the hold while the frame count stays at one. Record these cases separately from settled wheels.
 - **Motion totals**: report moving intervals separately from input that reaches a boundary. Trace cadence between active draws is not whole-scenario FPS. Keep startup outliers with their tab count and cache state, and distinguish fresh profiles from cold app or OS caches.
-- **Frame analysis**: use `.agents/skills/screen-recording-analysis/` (`scan.sh` at max native FPS + zoomed crops) whenever inspecting screen recordings or verifying animations/flickers. Homebrew `ffmpeg` lacks `drawtext`; render captions as PNGs and overlay them.
+- **Frame analysis**: use `scripts/agent/scan-recording.sh` at max native FPS plus zoomed crops ([Frame Analysis](#frame-analysis)) whenever inspecting screen recordings or verifying animations/flickers. Homebrew `ffmpeg` lacks `drawtext`; render captions as PNGs and overlay them.
 - **Before/after proof**: record old-failing and new-passing in identical state, stitch side-by-side or sequentially with `ffmpeg`, and watch your own frames for clipped/overlapping UI or staging bugs.
+
+## Frame Analysis
+
+Never judge motion from a low-FPS or downscaled full-screen recording.
+
+1. **Scan**: `scripts/agent/scan-recording.sh <recording.mov> <out dir>` writes `probe.txt` (native size, `r_frame_rate`, `avg_frame_rate`, duration), `d.txt` (per-frame `lavfi.signalstats.YAVG` difference at native FPS, every frame kept with `-fps_mode passthrough`), `spikes.txt` (the most-changed frames: frame number, `pts_time`, score), and `sheet.png` (a contact sheet for finding the crop box of the UI under test).
+2. **Crop the hot window at native resolution and FPS** around the spikes:
+   ```sh
+   ffmpeg -v error -i rec.mov -fps_mode passthrough \
+     -vf "select='between(n,START,END)',crop=iw*0.50:ih*0.35:iw*0.02:ih*0.05" h/%04d.png
+   ```
+3. **Montage** 6–9 frames (before, the transition frames, after) with `xstack`, e.g. `-filter_complex "xstack=inputs=6:layout=0_0|w0_0|w0+w1_0|0_h0|w0_h0|w0+w1_h0,scale=1800:-1"`.
+4. **Pixel-level bugs** (corner radii, 1 px seams, glass lag): zoom 2–4× with `scale=iw*2:-1:flags=neighbor` and measure positions across consecutive frames, so the after capture shows 0 px lag.
+
+Run the same pass on the before and the after capture, read both the sheet and the montage before calling a visual bug fixed, and delete large frame folders when done.
 
 ## Scale, Configuration Matrix, and Design Variants
 

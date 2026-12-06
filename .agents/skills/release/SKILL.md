@@ -635,7 +635,7 @@ The SEO data follows `release.json` and the notes by itself, with no extra step;
 - If `og.png` changes, its URL's `?v=` hash changes with it, so X and others fetch the new card.
 
 Deploying makes things public. Never cut or publish a nightly or stable release unless the owner explicitly asks for
-a release in that request; scheduled and background jobs open a PR with the `full-stop` skill and stop for the owner.
+a release in that request; scheduled and background jobs open a PR and stop there for the owner.
 Once the owner has asked for the release, deploy the site as part of it; for site changes outside a release, ask
 first.
 

@@ -70,6 +70,8 @@ pub struct BarUi {
     pub last_closed: Option<(String, Instant)>,
     pub hover_generation: u64,
     pub hovered_row: Option<String>,
+    pub aim_from: Option<(usize, gpui::Point<gpui::Pixels>)>,
+    pub aim_hold: Option<(usize, gpui::Point<gpui::Pixels>, Instant)>,
     pub spot: Option<Spot>,
     pub tab_spot_drag: Option<u64>,
     pub dragging: Option<BookmarkId>,
@@ -135,6 +137,8 @@ impl BarUi {
             last_closed: None,
             hover_generation: 0,
             hovered_row: None,
+            aim_from: None,
+            aim_hold: None,
             spot: None,
             tab_spot_drag: None,
             dragging: None,
@@ -158,6 +162,8 @@ impl BarUi {
     fn retire(&mut self, keep: impl Fn(&Panel) -> bool) {
         let now = Instant::now();
         self.hover_generation += 1;
+        self.aim_from = None;
+        self.aim_hold = None;
         let (kept, gone): (Vec<Panel>, Vec<Panel>) = std::mem::take(&mut self.panels)
             .into_iter()
             .partition(|p| keep(p));
