@@ -1,9 +1,11 @@
+import { Platform } from "react-native";
 import { trayMaxHeight } from "../../lib/trayMotion";
+import { materialSize } from "../ui/materialTokens";
 import { browseLayout, capsule, controlSize, floatingBarLayout, floatingPanelLayout, font, glyphSlot, space, stroke } from "../ui/tokens";
 
 export const searchPanel = {
   fieldHeight: browseLayout.searchFieldHeight,
-  accessorySlot: controlSize.hitTarget,
+  accessorySlot: Platform.OS === "android" ? materialSize.touchTarget : controlSize.hitTarget,
   fieldInset: space.l,
   fieldLeading: space.xl,
   fieldTrailing: space.s,

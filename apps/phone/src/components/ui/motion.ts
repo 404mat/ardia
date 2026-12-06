@@ -99,7 +99,6 @@ export const trayMotion = {
   dimEasing: WorkletEasing.bezier(0, 0, 0.58, 1),
   reduced: 200,
   resultsIn: 100,
-  modeToggle: spring(0.2, 1),
   rise: trayRise,
   arrive: { ms: 160, rise: 24 },
 } as const;
@@ -123,6 +122,15 @@ export const toastMotion = { snappy: spring(0.3, 1) } as const;
 export const snapSpring = { stiffness: 1500, damping: 2 * Math.sqrt(1500), mass: 1 } as const;
 
 export const settingsMotion = { swatchPick: { duration: 150, easing: WorkletEasing.out(WorkletEasing.cubic) }, titleFade: snapSpring } as const;
+
+export const incognitoEyeMotion = {
+  closeMs: 260,
+  openMs: 280,
+  dropMs: 75,
+  dropped: 0.62,
+  lidDropBezier: [0.24, 0.15, 0.35, 1] as const,
+  lidSettleBezier: [0.25, 0, 0.32, 1] as const,
+} as const;
 
 export const departBezier = [0.2, 0, 0, 1] as const;
 
