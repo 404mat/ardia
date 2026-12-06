@@ -442,6 +442,10 @@ pub enum Action {
         pane: TabId,
         tab: TabId,
     },
+    PutTabInPane {
+        pane: TabId,
+        tab: TabId,
+    },
     RemoveEmptySplitPane {
         tab: TabId,
     },
