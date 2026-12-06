@@ -292,7 +292,7 @@ pub fn set(id: &str, apply: bool) {
     invalidate_current_cache();
     let _ = load_current_index();
     if apply {
-        platform::apply(shown(), true);
+        platform::apply(shown(), Some(canonical));
     }
     platform::announce(canonical);
 }
@@ -317,13 +317,17 @@ pub fn restore() {
     platform::watch_icon_style();
     invalidate_current_cache();
     let _ = load_current_index();
-    platform::apply(shown(), false);
+    platform::apply(shown(), None);
     warm_previews();
 }
 
 pub fn restyle() {
     ardia_telemetry::counts::count("app_icon_restyles");
-    platform::apply(shown(), false);
+    platform::apply(shown(), None);
+}
+
+pub fn reappear() {
+    platform::show(shown());
 }
 
 pub fn on_bundle() -> Option<&'static str> {
@@ -353,7 +357,8 @@ mod platform {
 
     use super::{DEFAULTS_KEY, PREVIEW_PIXELS, VARIANTS};
     use crate::bundle_icon::{
-        BundleIconWriter, BundleIdentity, IconDisk, IconProbe, Registration, WRITTEN_KEY,
+        BundleIconWriter, BundleIdentity, IconDisk, IconIdentity, IconProbe, Pick, Registration,
+        WRITTEN_KEY,
     };
 
     fn defaults() -> Option<Retained<AnyObject>> {
@@ -563,62 +568,90 @@ mod platform {
         })
     }
 
+    fn stored_pairs(key: &str) -> Vec<(String, String)> {
+        autoreleasepool(|_| {
+            let Some(defaults) = defaults() else {
+                return Vec::new();
+            };
+            let key = NSString::from_str(key);
+            let list: Option<Retained<NSArray<AnyObject>>> =
+                unsafe { msg_send![&*defaults, arrayForKey: &*key] };
+            let Some(list) = list else {
+                return Vec::new();
+            };
+            list.iter()
+                .filter_map(|pair| {
+                    let is_array: Bool =
+                        unsafe { msg_send![&*pair, isKindOfClass: class!(NSArray)] };
+                    if !is_array.as_bool() {
+                        return None;
+                    }
+                    let pair = unsafe { &*(Retained::as_ptr(&pair) as *const NSArray<AnyObject>) };
+                    let text = |at: usize| {
+                        let item = pair.iter().nth(at)?;
+                        let is_string: Bool =
+                            unsafe { msg_send![&*item, isKindOfClass: class!(NSString)] };
+                        is_string.as_bool().then(|| {
+                            unsafe { &*(Retained::as_ptr(&item) as *const NSString) }.to_string()
+                        })
+                    };
+                    (pair.len() == 2)
+                        .then(|| Some((text(0)?, text(1)?)))
+                        .flatten()
+                })
+                .collect()
+        })
+    }
+
+    fn store_pairs(key: &str, pairs: &[(String, String)]) {
+        autoreleasepool(|_| {
+            let Some(defaults) = defaults() else {
+                return;
+            };
+            let key = NSString::from_str(key);
+            if pairs.is_empty() {
+                let _: () = unsafe { msg_send![&*defaults, removeObjectForKey: &*key] };
+                return;
+            }
+            let pairs: Vec<Retained<NSArray<NSString>>> = pairs
+                .iter()
+                .map(|(first, second)| {
+                    NSArray::from_retained_slice(&[
+                        NSString::from_str(first),
+                        NSString::from_str(second),
+                    ])
+                })
+                .collect();
+            let list = NSArray::from_retained_slice(&pairs);
+            let _: () = unsafe { msg_send![&*defaults, setObject: &*list, forKey: &*key] };
+        });
+    }
+
     impl IconDisk for BundleDisk {
         fn written(&self) -> Vec<(String, String)> {
-            autoreleasepool(|_| {
-                let Some(defaults) = defaults() else {
-                    return Vec::new();
-                };
-                let key = NSString::from_str(&self.written_key);
-                let list: Option<Retained<NSArray<AnyObject>>> =
-                    unsafe { msg_send![&*defaults, arrayForKey: &*key] };
-                let Some(list) = list else {
-                    return Vec::new();
-                };
-                list.iter()
-                    .filter_map(|pair| {
-                        let is_array: Bool =
-                            unsafe { msg_send![&*pair, isKindOfClass: class!(NSArray)] };
-                        if !is_array.as_bool() {
-                            return None;
-                        }
-                        let pair =
-                            unsafe { &*(Retained::as_ptr(&pair) as *const NSArray<AnyObject>) };
-                        let text = |at: usize| {
-                            let item = pair.iter().nth(at)?;
-                            let is_string: Bool =
-                                unsafe { msg_send![&*item, isKindOfClass: class!(NSString)] };
-                            is_string.as_bool().then(|| {
-                                unsafe { &*(Retained::as_ptr(&item) as *const NSString) }
-                                    .to_string()
-                            })
-                        };
-                        (pair.len() == 2)
-                            .then(|| Some((text(0)?, text(1)?)))
-                            .flatten()
-                    })
-                    .collect()
-            })
+            stored_pairs(&self.written_key)
         }
 
         fn remember(&self, written: Vec<(String, String)>) {
-            autoreleasepool(|_| {
-                let Some(defaults) = defaults() else {
-                    return;
-                };
-                let pairs: Vec<Retained<NSArray<NSString>>> = written
-                    .iter()
-                    .map(|(fp, id)| {
-                        NSArray::from_retained_slice(&[
-                            NSString::from_str(fp),
-                            NSString::from_str(id),
-                        ])
-                    })
-                    .collect();
-                let list = NSArray::from_retained_slice(&pairs);
-                let key = NSString::from_str(&self.written_key);
-                let _: () = unsafe { msg_send![&*defaults, setObject: &*list, forKey: &*key] };
-            });
+            store_pairs(&self.written_key, &written);
+        }
+
+        fn pick(&self) -> Option<Pick> {
+            let (id, replaces) = stored_pairs(&crate::bundle_icon::pick_key(&self.path))
+                .into_iter()
+                .next()?;
+            Some(Pick {
+                id,
+                replaces: (!replaces.is_empty()).then_some(replaces),
+            })
+        }
+
+        fn set_pick(&self, pick: Option<&Pick>) {
+            let stored: Vec<(String, String)> = pick
+                .map(|pick| (pick.id.clone(), pick.replaces.clone().unwrap_or_default()))
+                .into_iter()
+                .collect();
+            store_pairs(&crate::bundle_icon::pick_key(&self.path), &stored);
         }
 
         fn probe(&self) -> IconProbe {
@@ -631,7 +664,11 @@ mod platform {
                 .is_ok_and(|path| unsafe { libc::access(path.as_ptr(), libc::W_OK) } == 0)
         }
 
-        fn set_icon(&self, id: Option<&str>) -> bool {
+        fn identity(&self) -> IconIdentity {
+            crate::bundle_icon::icon_identity(&self.path)
+        }
+
+        fn set_icon(&self, id: Option<&str>, expected: &IconProbe) -> bool {
             let _serial = WORKSPACE_ICON_LOCK
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -639,6 +676,9 @@ mod platform {
                 if crate::bundle_icon::has_custom_icon(&self.path)
                     && !crate::bundle_icon::has_regular_custom_icon(&self.path)
                 {
+                    return false;
+                }
+                if probe(&self.path) != *expected {
                     return false;
                 }
                 let image = match id {
@@ -755,6 +795,8 @@ mod platform {
     pub const ICON_THEME_KEY: &str = "AppleIconAppearanceTheme";
 
     pub static ICON_STYLE_CHANGES: AtomicU64 = AtomicU64::new(0);
+    pub static APPEARANCE_CHANGES: AtomicU64 = AtomicU64::new(0);
+    pub const INTERFACE_THEME_CHANGED: &str = "AppleInterfaceThemeChangedNotification";
 
     define_class!(
         #[unsafe(super(NSObject))]
@@ -794,6 +836,28 @@ mod platform {
             fn defaults_changed(&self, _note: Option<&AnyObject>) {
                 super::invalidate_current_cache();
             }
+
+            #[unsafe(method(ardiaAppearanceChanged:))]
+            fn appearance_changed(&self, _note: Option<&AnyObject>) {
+                APPEARANCE_CHANGES.fetch_add(1, Ordering::Relaxed);
+                if objc2::MainThreadMarker::new().is_some() {
+                    super::reappear();
+                    return;
+                }
+                unsafe {
+                    let _: () = msg_send![
+                        self,
+                        performSelectorOnMainThread: sel!(ardiaReappear),
+                        withObject: None::<&AnyObject>,
+                        waitUntilDone: false
+                    ];
+                }
+            }
+
+            #[unsafe(method(ardiaReappear))]
+            fn reappear(&self) {
+                super::reappear();
+            }
         }
     );
 
@@ -806,6 +870,19 @@ mod platform {
             msg_send![defaults, addObserver: &*watcher, forKeyPath: &*key, options: 0usize, context: std::ptr::null_mut::<c_void>()]
         };
         Some(watcher)
+    }
+
+    pub fn observe_appearance(center: &AnyObject, watcher: &IconStyleWatcher) {
+        let name = NSString::from_str(INTERFACE_THEME_CHANGED);
+        let _: () = unsafe {
+            msg_send![
+                center,
+                addObserver: watcher,
+                selector: sel!(ardiaAppearanceChanged:),
+                name: &*name,
+                object: std::ptr::null::<AnyObject>()
+            ]
+        };
     }
 
     pub fn watch_icon_style() {
@@ -835,6 +912,11 @@ mod platform {
                     ]
                 };
             }
+            let distributed: Option<Retained<AnyObject>> =
+                unsafe { msg_send![class!(NSDistributedNotificationCenter), defaultCenter] };
+            if let Some(distributed) = distributed {
+                observe_appearance(&distributed, &watcher);
+            }
             std::mem::forget(watcher);
         }
     }
@@ -842,7 +924,7 @@ mod platform {
     pub fn note_launch() {
         if let Some(path) = bundle_path() {
             LAUNCHED_WITH_CUSTOM_ICON.store(
-                crate::bundle_icon::has_custom_icon(&path),
+                crate::bundle_icon::launched_with_custom_icon(&path),
                 Ordering::Relaxed,
             );
         }
@@ -860,16 +942,16 @@ mod platform {
         }
     }
 
-    pub fn apply(id: &str, chosen: bool) {
+    pub fn apply(id: &str, picked: Option<&str>) {
         show(id);
         if !super::changes_the_bundle() {
             return;
         }
         if let Some(writer) = writer() {
-            writer.sync(id, chosen);
+            writer.sync(id, picked);
         }
         for helper in helper_writers() {
-            helper.sync(id, chosen);
+            helper.sync(id, picked);
         }
     }
 
@@ -902,6 +984,11 @@ mod platform {
             let icon = resource_icon()?;
             rasterize(&icon, PREVIEW_PIXELS)
         })
+    }
+
+    #[cfg(test)]
+    pub fn test_disk(path: PathBuf, written_key: String) -> Arc<dyn IconDisk> {
+        Arc::new(BundleDisk::new(path, written_key, BundleKind::Unregistered))
     }
 
     #[cfg(test)]
@@ -962,7 +1049,7 @@ mod platform {
         false
     }
 
-    pub fn apply(_id: &str, _chosen: bool) {}
+    pub fn apply(_id: &str, _picked: Option<&str>) {}
 
     pub fn note_launch() {}
 
@@ -1105,6 +1192,150 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn a_light_or_dark_switch_reaches_the_watcher() {
+        use objc2::rc::Retained;
+        use objc2::runtime::AnyObject;
+        use objc2::{AnyThread, class, msg_send};
+        use objc2_foundation::NSString;
+        use std::sync::atomic::Ordering;
+        let center: Retained<AnyObject> = unsafe { msg_send![class!(NSNotificationCenter), new] };
+        let watcher: Retained<platform::IconStyleWatcher> =
+            unsafe { msg_send![platform::IconStyleWatcher::alloc(), init] };
+        platform::observe_appearance(&center, &watcher);
+        let before = platform::APPEARANCE_CHANGES.load(Ordering::Relaxed);
+        let name = NSString::from_str(platform::INTERFACE_THEME_CHANGED);
+        let _: () = unsafe {
+            msg_send![&*center, postNotificationName: &*name, object: std::ptr::null::<AnyObject>()]
+        };
+        let after = platform::APPEARANCE_CHANGES.load(Ordering::Relaxed);
+        let _: () = unsafe { msg_send![&*center, removeObserver: &*watcher] };
+        assert!(
+            after > before,
+            "a light or dark switch redraws the Dock icon"
+        );
+    }
+
+    #[cfg(target_os = "macos")]
+    fn settle(done: impl Fn() -> bool) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while !done() && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    fn forget_defaults(keys: &[String]) {
+        use objc2::rc::Retained;
+        use objc2::runtime::AnyObject;
+        use objc2::{class, msg_send};
+        use objc2_foundation::NSString;
+        let defaults: Option<Retained<AnyObject>> =
+            unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] };
+        if let Some(defaults) = defaults {
+            for key in keys {
+                let key = NSString::from_str(key);
+                let _: () = unsafe { msg_send![&*defaults, removeObjectForKey: &*key] };
+            }
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_pick_made_under_tinted_replaces_a_finder_icon_after_a_relaunch() {
+        use crate::bundle_icon::{IconProbe, pick_key};
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Picked.app");
+        std::fs::create_dir_all(&bundle).unwrap();
+        let pid = std::process::id();
+        let users_key = format!("ACAppIconWritten.TestUsersIcon.{pid}");
+        let ours_key = format!("ACAppIconWritten.TestPickedUnderTinted.{pid}");
+        let keys = [users_key.clone(), ours_key.clone(), pick_key(&bundle)];
+        forget_defaults(&keys);
+
+        let users = platform::test_writer(bundle.clone(), users_key);
+        users.sync("noir", Some("noir"));
+        settle(|| users.state_now("noir") == "picked");
+        let IconProbe::Valid(users_icon) = platform::probe(&bundle) else {
+            panic!("the stand-in for the user's Finder icon was written");
+        };
+
+        let picked = platform::test_writer(bundle.clone(), ours_key.clone());
+        picked.sync("default", Some("plum"));
+        assert_eq!(
+            platform::test_writer(bundle.clone(), ours_key.clone())
+                .waiting_pick()
+                .map(|pick| pick.id),
+            Some("plum".into()),
+            "the pick is stored before its sync runs, so a quit right after keeps it"
+        );
+        settle(|| picked.waiting_pick().is_some_and(|pick| pick.id == "plum"));
+        assert_eq!(picked.state_now("default"), "other");
+        assert_eq!(
+            platform::probe(&bundle),
+            IconProbe::Valid(users_icon.clone())
+        );
+        drop(picked);
+
+        let relaunched = platform::test_writer(bundle.clone(), ours_key.clone());
+        assert_eq!(
+            relaunched.waiting_pick().map(|pick| pick.id),
+            Some("plum".into())
+        );
+        relaunched.sync("plum", None);
+        settle(|| relaunched.state_now("plum") == "picked");
+        let state = relaunched.state_now("plum");
+        let left = platform::test_writer(bundle.clone(), ours_key).waiting_pick();
+        forget_defaults(&keys);
+        assert_eq!(state, "picked");
+        assert_ne!(platform::probe(&bundle), IconProbe::Valid(users_icon));
+        assert_eq!(left, None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_repair_never_clears_a_finder_icon_set_after_the_probe() {
+        use crate::bundle_icon::{IconProbe, set_custom_icon_flag};
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Raced.app");
+        std::fs::create_dir_all(&bundle).unwrap();
+        set_custom_icon_flag(&bundle);
+        let probed = platform::probe(&bundle);
+        assert_eq!(probed, IconProbe::Damaged);
+        let pid = std::process::id();
+        let users_key = format!("ACAppIconWritten.TestRacedUsers.{pid}");
+        let ours_key = format!("ACAppIconWritten.TestRacedOurs.{pid}");
+        let users = platform::test_writer(bundle.clone(), users_key.clone());
+        users.sync("noir", Some("noir"));
+        settle(|| users.state_now("noir") == "picked");
+        let users_icon = platform::probe(&bundle);
+        let refused = platform::test_disk(bundle.clone(), ours_key.clone()).set_icon(None, &probed);
+        forget_defaults(&[users_key, ours_key, crate::bundle_icon::pick_key(&bundle)]);
+        assert!(matches!(users_icon, IconProbe::Valid(_)));
+        assert!(!refused);
+        assert_eq!(platform::probe(&bundle), users_icon);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_custom_icon_flag_left_without_its_icon_is_cleared_at_launch() {
+        use crate::bundle_icon::{IconProbe, has_custom_icon_flag, set_custom_icon_flag};
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Flagged.app");
+        std::fs::create_dir_all(&bundle).unwrap();
+        set_custom_icon_flag(&bundle);
+        assert_eq!(platform::probe(&bundle), IconProbe::Damaged);
+        let key = format!("ACAppIconWritten.TestFlagOnly.{}", std::process::id());
+        let writer = platform::test_writer(bundle.clone(), key.clone());
+        writer.sync("default", None);
+        settle(|| writer.state_now("default") == "default");
+        forget_defaults(&[key]);
+        assert_eq!(writer.state_now("default"), "default");
+        assert!(!has_custom_icon_flag(&bundle));
+        assert_eq!(platform::probe(&bundle), IconProbe::None);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn concurrent_macos_bundle_icon_writes_serialize_without_crashing() {
         use objc2::rc::Retained;
         use objc2::runtime::AnyObject;
@@ -1137,7 +1368,7 @@ mod tests {
                     scope.spawn(move || {
                         sequence
                             .iter()
-                            .map(|id| Arc::clone(writer).sync(id, true).expect("sync starts"))
+                            .map(|id| Arc::clone(writer).sync(id, Some(id)).expect("sync starts"))
                             .collect::<Vec<_>>()
                     })
                 })
@@ -1185,7 +1416,7 @@ mod tests {
             let damaged_writer = platform::test_writer(damaged.clone(), damaged_key.clone());
             damaged_keys.push(damaged_key);
             damaged_writer
-                .sync(shown, chosen)
+                .sync(shown, chosen.then_some(shown))
                 .expect("sync starts")
                 .join()
                 .unwrap();
