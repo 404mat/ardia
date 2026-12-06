@@ -428,3 +428,75 @@ fn the_revealed_sidebar_sits_above_an_open_peek(cx: &mut TestAppContext) {
         "a click on the revealed sidebar's row reaches the row, not the Peek under it"
     );
 }
+
+fn peek_hovered(browser: &Browser, cx: &mut TestAppContext) -> bool {
+    browser
+        .handle
+        .update(cx, |view, _, _| view.ui.peek_hover)
+        .expect("open")
+}
+
+fn move_to(browser: &Browser, cx: &mut TestAppContext, at: gpui::Point<gpui::Pixels>) {
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_move(at, None, Modifiers::none());
+    visual.run_until_parked();
+}
+
+#[gpui::test]
+fn leaving_the_window_from_the_floating_sidebar_lets_it_close(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let page = browser.bounds(cx, "page").expect("the page").center();
+    hide_sidebar(&browser, cx);
+    assert!(browser.bounds(cx, "sidebar").is_none());
+    move_to(&browser, cx, page);
+    move_to(&browser, cx, point(px(1.), page.y));
+    assert!(
+        peeking(&browser),
+        "moving to the edge floats the sidebar out"
+    );
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.peek.snap(1.0);
+            window.refresh();
+            cx.notify();
+        })
+        .expect("open");
+    browser.redraw(cx);
+    let inside = browser
+        .bounds(cx, "peek-sidebar")
+        .expect("the floating sidebar")
+        .center();
+    move_to(&browser, cx, inside);
+    browser.redraw(cx);
+    assert!(
+        peek_hovered(&browser, cx),
+        "the pointer rests on the sidebar"
+    );
+
+    crate::sidebar::motion_clock::step_by_hand();
+    VisualTestContext::from_window(browser.handle.into(), cx).simulate_event(
+        gpui::MouseExitEvent {
+            position: inside,
+            ..Default::default()
+        },
+    );
+    let mut rehovered = false;
+    let step = Duration::from_millis(20);
+    for _ in 0..60 {
+        crate::sidebar::motion_clock::advance(step);
+        cx.executor().advance_clock(step);
+        browser.redraw(cx);
+        rehovered |= peek_hovered(&browser, cx);
+    }
+    let closed = !peeking(&browser) && browser.bounds(cx, "peek-sidebar").is_none();
+    crate::sidebar::motion_clock::run_freely();
+    assert!(
+        !rehovered,
+        "a repaint after the pointer left the window hovered the floating sidebar again"
+    );
+    assert!(
+        closed,
+        "the floating sidebar closes once the pointer leaves the window"
+    );
+}
