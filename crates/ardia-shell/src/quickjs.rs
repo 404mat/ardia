@@ -6,6 +6,7 @@ use parking_lot::Mutex;
 use rquickjs::allocator::{Allocator, RustAllocator};
 use rquickjs::loader::{Loader, Resolver};
 use rquickjs::module::Declared;
+use rquickjs::promise::PromiseHookType;
 use rquickjs::{Context, Ctx, Function, Module, Object, Runtime, Value};
 
 use crate::engine::{
@@ -438,10 +439,39 @@ impl QuickJsEngine {
                     }
                 })?,
             )?;
+            native.set(
+                "isPromise",
+                Function::new(ctx.clone(), |value: Value<'_>| value.is_promise())?,
+            )?;
             ctx.globals().set("__ardiaNative", native)?;
             ctx.eval::<(), _>(source)?;
             Ok(())
         })?;
+        engine
+            .runtime
+            .set_promise_hook(Some(Box::new(|ctx, kind, promise, _parent| {
+                let method = match kind {
+                    PromiseHookType::Init => "promiseInit",
+                    PromiseHookType::Before => "promiseBefore",
+                    PromiseHookType::After => "promiseAfter",
+                    PromiseHookType::Resolve => return,
+                };
+                let saved = ctx.has_exception().then(|| ctx.catch());
+                if let Ok(h) = host(&ctx)
+                    && let Ok(callback) = h.get::<_, Function>(method)
+                {
+                    let _ = match kind {
+                        PromiseHookType::After => callback.call::<_, ()>(()),
+                        _ => callback.call::<_, ()>((promise,)),
+                    };
+                }
+                if ctx.has_exception() {
+                    let _ = ctx.catch();
+                }
+                if let Some(exc) = saved {
+                    let _ = ctx.throw(exc);
+                }
+            })));
         Ok(engine)
     }
 

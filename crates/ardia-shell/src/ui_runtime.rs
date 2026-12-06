@@ -300,11 +300,14 @@ const dirty = new Set();
 let current = null;
 const NO_ORIGIN = Object.freeze({ seq: 0, path: null });
 let origin = NO_ORIGIN;
+const promiseOrigins = new WeakMap();
+const promiseStack = [];
 const NativePromise = Promise;
 const nativeThen = NativePromise.prototype.then;
 const nativeResolve = NativePromise.resolve.bind(NativePromise);
 const nativeReject = NativePromise.reject.bind(NativePromise);
 const isObjectLike = (value) => value !== null && (typeof value === "object" || typeof value === "function");
+const isNativePromise = (value) => (N && typeof N.isPromise === "function" ? N.isPromise(value) : value instanceof NativePromise);
 const withOrigin = (captured, run) => {
   const previous = origin;
   origin = captured;
@@ -312,7 +315,9 @@ const withOrigin = (captured, run) => {
 };
 const resolveBoxed = (value, captured) => new NativePromise((resolve, reject) => {
   const step = (val) => {
-    if (val instanceof NativePromise) {
+    let native = false;
+    try { native = isNativePromise(val); } catch (error) { reject(error); return; }
+    if (native) {
       try { nativeThen.call(val, (resolved) => resolve([resolved]), reject); } catch (error) { reject(error); }
       return;
     }
@@ -330,7 +335,11 @@ const resolveBoxed = (value, captured) => new NativePromise((resolve, reject) =>
   step(value);
 });
 const thenAssimilate = (value, captured, onFulfilled, onRejected) => {
-  if (!isObjectLike(value)) {
+  let native = false;
+  try { native = isNativePromise(value); } catch (error) {
+    return nativeThen.call(nativeReject(error), onFulfilled, onRejected);
+  }
+  if (native || !isObjectLike(value)) {
     return nativeThen.call(nativeResolve(value), onFulfilled, onRejected);
   }
   return nativeThen.call(
@@ -913,7 +922,18 @@ const host = Object.freeze({
     pending.delete(id);
     if (ok) entry[0](jsonParse(payload)); else entry[1](new Error(payload));
   },
+  promiseInit(promise) {
+    if (origin !== NO_ORIGIN && isObjectLike(promise)) promiseOrigins.set(promise, origin);
+  },
+  promiseBefore(promise) {
+    promiseStack.push(origin);
+    origin = (isObjectLike(promise) && promiseOrigins.get(promise)) || NO_ORIGIN;
+  },
+  promiseAfter() {
+    origin = promiseStack.pop() ?? NO_ORIGIN;
+  },
   endTurn() {
+    promiseStack.length = 0;
     origin = NO_ORIGIN;
   },
   event(module, name) {

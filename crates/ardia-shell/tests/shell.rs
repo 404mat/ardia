@@ -1001,7 +1001,7 @@ export default function App(_props: {}, cx: any) {
       <ProbeInput
         name="thenable"
         value={thenDraft}
-        onChange={(next: string) => ({
+        onChange={async (next: string) => ({
           then(resolve: any) {
             resolve({
               get then() {
@@ -1439,6 +1439,33 @@ export default function App(_props: {}, cx: any) {
       );
       const returnedProxy = await (async () => flippingProxy)();
       seen.push(`proxy:${proxyReads}:${returnedProxy === flippingProxy}`);
+      const customProto = Object.create(Promise.prototype);
+      customProto.then = (resolve: any) => resolve("custom-proto");
+      const protoVal = await customProto;
+      const rev = Proxy.revocable({}, {});
+      rev.revoke();
+      let revErr = "none";
+      try {
+        await {
+          then(resolve: any) {
+            resolve(rev.proxy);
+          },
+        };
+      } catch (err: any) {
+        revErr = err.name;
+      }
+      const tickOrder: string[] = [];
+      const pTick = Promise.resolve();
+      const afterAwait = (async () => {
+        await pTick;
+        tickOrder.push("await");
+      })();
+      pTick.then(() => {
+        tickOrder.push("then");
+      });
+      await afterAwait;
+      await Promise.resolve();
+      seen.push(`brand:${protoVal}:${revErr}:${tickOrder.join(">")}`);
       setOut(seen.join("|"));
     })();
   }
@@ -1463,7 +1490,7 @@ export default function App(_props: {}, cx: any) {
     wait_for_text(
         &view,
         &mut cx,
-        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom|deleg:promise|fake:TypeError:TypeError|rejnext:orig-next-err|dnt:true:TypeError|thenreads:1:true|order:before>after>return|proxy:1:true",
+        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom|deleg:promise|fake:TypeError:TypeError|rejnext:orig-next-err|dnt:true:TypeError|thenreads:1:true|order:before>after>return|proxy:1:true|brand:custom-proto:TypeError:await>then",
     );
     click_center(&mut cx);
     wait_for_text(&view, &mut cx, "thenable-ok");
