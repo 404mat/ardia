@@ -49,6 +49,54 @@ impl Tx<'_> {
             .is_some_and(|t| matches!(t.page.kind, PageKind::Asleep | PageKind::Frozen { .. }))
     }
 
+    fn nearest_in_own_group(
+        &self,
+        closed: &TabId,
+        above: &[&TabId],
+        below: &[&TabId],
+    ) -> Option<TabId> {
+        let (first, second) = match self.s.settings.after_closing_tab {
+            AfterClosingTab::TabAbove => (above, below),
+            AfterClosingTab::TabBelow => (below, above),
+            AfterClosingTab::PreviouslyActive => return None,
+        };
+        let groups = &self.s.groups;
+        let index = crate::groups::group_index(groups);
+        let parent_of = |id: &crate::GroupId| groups.get(id).and_then(|g| g.parent_id.clone());
+        let mut group = index.innermost.get(closed).cloned();
+        let mut hops = 0;
+        while let Some(current) = group {
+            let inside = |tab: &&&TabId| {
+                let mut at = index.innermost.get(**tab).cloned();
+                let mut steps = 0;
+                while let Some(id) = at {
+                    if id == current {
+                        return !self.hidden_in_collapsed_group(tab);
+                    }
+                    steps += 1;
+                    if steps > groups.len() {
+                        return false;
+                    }
+                    at = parent_of(&id);
+                }
+                false
+            };
+            if let Some(tab) = first
+                .iter()
+                .find(inside)
+                .or_else(|| second.iter().find(inside))
+            {
+                return Some((**tab).clone());
+            }
+            hops += 1;
+            if hops > groups.len() {
+                return None;
+            }
+            group = parent_of(&current);
+        }
+        None
+    }
+
     pub(super) fn successor(
         &self,
         w: &BrowserWindow,
@@ -130,9 +178,20 @@ impl Tx<'_> {
             .filter(|t| place(t) < at)
             .rev()
             .collect();
+        if let Some(inside) = self.nearest_in_own_group(closed, &above, &below) {
+            return Some(inside);
+        }
+        let directional = |first: &[&TabId], second: &[&TabId]| {
+            first
+                .iter()
+                .chain(second.iter())
+                .find(|t| !self.hidden_in_collapsed_group(t))
+                .or_else(|| first.first().or(second.first()))
+                .map(|t| (*t).clone())
+        };
         match self.s.settings.after_closing_tab {
-            AfterClosingTab::TabAbove => above.first().or(below.first()).map(|t| (*t).clone()),
-            AfterClosingTab::TabBelow => below.first().or(above.first()).map(|t| (*t).clone()),
+            AfterClosingTab::TabAbove => directional(&above, &below),
+            AfterClosingTab::TabBelow => directional(&below, &above),
             AfterClosingTab::PreviouslyActive => {
                 let nearest: Vec<&TabId> = below.iter().chain(above.iter()).copied().collect();
                 let awake: Vec<&TabId> = nearest
