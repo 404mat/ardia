@@ -1490,6 +1490,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn set_traffic_light_origin(&self, _origin: Point<Pixels>) {}
     fn set_native_view_corner_radius(&self, _id: crate::NativeViewId, _radii: Corners<Pixels>) {}
     #[allow(missing_docs)]
+    fn native_view_placements_shown(&self) -> bool {
+        true
+    }
+    #[allow(missing_docs)]
     fn wake_native_view_behind(
         &self,
         _id: crate::NativeViewId,

@@ -434,7 +434,7 @@ diff --git a/ui/ozone/platform/wayland/host/wayland_hosted_window.cc b/ui/ozone/
 new file mode 100644
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
-@@ -0,0 +1,510 @@
+@@ -0,0 +1,529 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -788,6 +788,25 @@ new file mode 100644
 +  return WaylandWindow::DispatchEvent(native_event);
 +}
 +
++void WaylandHostedWindow::OnDragEnter(const gfx::PointF& point,
++                                      int operations) {
++  WaylandWindow::OnDragEnter(PointInPage(point), operations);
++}
++
++int WaylandHostedWindow::OnDragMotion(const gfx::PointF& point,
++                                      int operations) {
++  return WaylandWindow::OnDragMotion(PointInPage(point), operations);
++}
++
++gfx::PointF WaylandHostedWindow::PointInPage(const gfx::PointF& point) const {
++  if (clip_dip_.IsEmpty()) {
++    return point;
++  }
++  return point + gfx::ScaleVector2d(
++                     gfx::Vector2dF(clip_dip_.x(), clip_dip_.y()),
++                     applied_state().ui_scale);
++}
++
 +void WaylandHostedWindow::OnSequencePoint(int64_t seq) {
 +  if (!visible_) {
 +    return;
@@ -949,7 +968,7 @@ diff --git a/ui/ozone/platform/wayland/host/wayland_hosted_window.h b/ui/ozone/p
 new file mode 100644
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.h
-@@ -0,0 +1,128 @@
+@@ -0,0 +1,132 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -961,6 +980,7 @@ new file mode 100644
 +
 +#include "base/memory/raw_ptr.h"
 +#include "base/memory/weak_ptr.h"
++#include "ui/gfx/geometry/point_f.h"
 +#include "ui/gfx/geometry/rect.h"
 +#include "ui/gfx/geometry/rect_f.h"
 +#include "ui/gfx/geometry/size.h"
@@ -1020,6 +1040,8 @@ new file mode 100644
 +  void Activate() override;
 +  void Deactivate() override;
 +  uint32_t DispatchEvent(const PlatformEvent& event) override;
++  void OnDragEnter(const gfx::PointF& point, int operations) override;
++  int OnDragMotion(const gfx::PointF& point, int operations) override;
 +
 +  void OnSequencePoint(int64_t seq) override;
 +  void AckConfigure(uint32_t serial) override {}
@@ -1033,6 +1055,7 @@ new file mode 100644
 +  bool OnInitialize(PlatformWindowInitProperties properties,
 +                    PlatformWindowDelegate::State* state) override;
 +  void CompleteActivation();
++  gfx::PointF PointInPage(const gfx::PointF& point) const;
 +  bool IsSurfaceConfigured() override;
 +  void UpdateWindowMask() override;
 +

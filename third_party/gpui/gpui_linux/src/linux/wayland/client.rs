@@ -2353,6 +2353,21 @@ impl Dispatch<WlCallback, ObjectId> for WaylandClientStatePtr {
     }
 }
 
+impl Dispatch<WlCallback, super::PlacementShown> for WaylandClientStatePtr {
+    fn event(
+        _: &mut WaylandClientStatePtr,
+        _: &wl_callback::WlCallback,
+        event: wl_callback::Event,
+        shown: &super::PlacementShown,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        if let wl_callback::Event::Done { .. } = event {
+            super::placement_shown(*shown);
+        }
+    }
+}
+
 pub(crate) fn get_window(
     state: &mut RefMut<WaylandClientState>,
     surface_id: &ObjectId,
