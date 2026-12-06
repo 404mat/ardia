@@ -196,6 +196,13 @@ impl LayerContent {
         }
     }
 
+    pub(crate) fn scene_mut(&mut self) -> Option<&mut Scene> {
+        let [part] = Rc::get_mut(&mut self.parts)? else {
+            return None;
+        };
+        Rc::get_mut(&mut part.scene)
+    }
+
     /// The scenes of the content's parts, in order.
     #[cfg(test)]
     pub(crate) fn part_scenes(&self) -> impl Iterator<Item = &Rc<Scene>> {

@@ -107,6 +107,7 @@ pub(crate) fn present_popups(window: &mut Window) -> Option<Vec<Range<usize>>> {
         // from that frame: left as it is.
         if let Some(shown) = popups.shown.0.get_mut(&band)
             && shown.scale == scale
+            && scene.animation_frame_interval().is_none()
             && (shown.drawn_in == popups.frames
                 || shown.drawn_in + 1 == popups.frames
                     && shown.operations == operations
@@ -295,6 +296,9 @@ fn moved_copy(
         }
     }
     target.finish();
+    if let Some(elapsed) = source.last_animation_elapsed {
+        target.advance_animations(elapsed);
+    }
     Ok(())
 }
 

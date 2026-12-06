@@ -500,52 +500,107 @@ impl Scene {
             .collect();
         flat.polychrome_sprites
             .retain(|sprite| sprite.tile.texture_id.index < ROUNDED_CLIP_TEXTURE_BASE);
-        for frame in self
+        let flattened_clips: Vec<(DrawOrder, Scene)> = self
             .layers
             .frames
             .iter()
             .filter(|frame| frame.tile_size == 0 && frame.key != ROUNDED_CLIP_GEOMETRY_KEY)
-        {
-            let Some(scene) = frame.content.scene() else {
-                continue;
-            };
-            let order = clip_orders
+            .filter_map(|frame| {
+                let scene = frame.content.scene()?;
+                let order = clip_orders
+                    .iter()
+                    .find(|(key, _)| *key == frame.key.0)
+                    .map_or(0, |(_, order)| *order);
+                Some((order, scene.flatten_groups()))
+            })
+            .collect();
+        if !flattened_clips.is_empty() {
+            let max_child_order = flattened_clips
                 .iter()
-                .find(|(key, _)| *key == frame.key.0)
-                .map_or(0, |(_, order)| *order);
-            let content = scene.flatten_groups();
-            let primitives = content
-                .shadows
-                .iter()
-                .copied()
-                .map(Primitive::from)
-                .chain(content.quads.iter().copied().map(Primitive::from))
-                .chain(content.paths.iter().cloned().map(Primitive::from))
-                .chain(content.underlines.iter().copied().map(Primitive::from))
-                .chain(
+                .flat_map(|(_, content)| {
                     content
-                        .monochrome_sprites
+                        .shadows
                         .iter()
-                        .copied()
-                        .map(Primitive::from),
-                )
-                .chain(
-                    content
-                        .subpixel_sprites
-                        .iter()
-                        .copied()
-                        .map(Primitive::from),
-                )
-                .chain(
-                    content
-                        .polychrome_sprites
-                        .iter()
-                        .copied()
-                        .map(Primitive::from),
-                )
-                .chain(content.surfaces.iter().cloned().map(Primitive::from));
-            for primitive in primitives {
-                flat.push_primitive(primitive, order);
+                        .map(|p| p.order)
+                        .chain(content.quads.iter().map(|p| p.order))
+                        .chain(content.paths.iter().map(|p| p.order))
+                        .chain(content.underlines.iter().map(|p| p.order))
+                        .chain(content.monochrome_sprites.iter().map(|p| p.order))
+                        .chain(content.subpixel_sprites.iter().map(|p| p.order))
+                        .chain(content.polychrome_sprites.iter().map(|p| p.order))
+                        .chain(content.surfaces.iter().map(|p| p.order))
+                })
+                .max()
+                .unwrap_or(0);
+            let stride = max_child_order.saturating_add(1);
+            for p in &mut flat.shadows {
+                p.order = p.order.saturating_mul(stride);
+            }
+            for p in &mut flat.quads {
+                p.order = p.order.saturating_mul(stride);
+            }
+            for p in &mut flat.paths {
+                p.order = p.order.saturating_mul(stride);
+            }
+            for p in &mut flat.underlines {
+                p.order = p.order.saturating_mul(stride);
+            }
+            for p in &mut flat.monochrome_sprites {
+                p.order = p.order.saturating_mul(stride);
+            }
+            for p in &mut flat.subpixel_sprites {
+                p.order = p.order.saturating_mul(stride);
+            }
+            for p in &mut flat.polychrome_sprites {
+                p.order = p.order.saturating_mul(stride);
+            }
+            for p in &mut flat.surfaces {
+                p.order = p.order.saturating_mul(stride);
+            }
+            for p in &mut flat.native_views {
+                p.order = p.order.saturating_mul(stride);
+            }
+            for p in &mut flat.liquid_glass_regions {
+                p.order = p.order.saturating_mul(stride);
+            }
+            for p in &mut flat.visual_effect_regions {
+                p.order = p.order.saturating_mul(stride);
+            }
+            for (carrier_order, content) in flattened_clips {
+                let base = carrier_order.saturating_mul(stride);
+                let primitives = content
+                    .shadows
+                    .iter()
+                    .copied()
+                    .map(|p| (p.order, Primitive::from(p)))
+                    .chain(content.quads.iter().copied().map(|p| (p.order, Primitive::from(p))))
+                    .chain(content.paths.iter().cloned().map(|p| (p.order, Primitive::from(p))))
+                    .chain(content.underlines.iter().copied().map(|p| (p.order, Primitive::from(p))))
+                    .chain(
+                        content
+                            .monochrome_sprites
+                            .iter()
+                            .copied()
+                            .map(|p| (p.order, Primitive::from(p))),
+                    )
+                    .chain(
+                        content
+                            .subpixel_sprites
+                            .iter()
+                            .copied()
+                            .map(|p| (p.order, Primitive::from(p))),
+                    )
+                    .chain(
+                        content
+                            .polychrome_sprites
+                            .iter()
+                            .copied()
+                            .map(|p| (p.order, Primitive::from(p))),
+                    )
+                    .chain(content.surfaces.iter().cloned().map(|p| (p.order, Primitive::from(p))));
+                for (child_order, primitive) in primitives {
+                    flat.push_primitive(primitive, base.saturating_add(child_order));
+                }
             }
         }
         flat.finish();

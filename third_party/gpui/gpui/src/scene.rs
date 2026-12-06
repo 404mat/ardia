@@ -110,6 +110,7 @@ pub struct Scene {
     lifted_glass: Vec<u64>,
     attached_in_order: Vec<PaintNativeView>,
     pub(crate) animations: Vec<SpriteAnimation>,
+    pub(crate) last_animation_elapsed: Option<Duration>,
     paint_transform: Option<PaintTransform>,
     fade_ramps: SmallVec<[FadeRamp; 2]>,
     fallbacks: Vec<(usize, Vec<Primitive>)>,
@@ -152,6 +153,7 @@ impl Scene {
         self.lifted_glass.clear();
         self.attached_in_order.clear();
         self.animations.clear();
+        self.last_animation_elapsed = None;
         self.paint_transform = None;
         self.fade_ramps.clear();
         self.fallbacks.clear();
@@ -270,6 +272,7 @@ impl Scene {
     /// its animations need a frame: `None` when nothing in it animates, and
     /// zero when an animation wants every frame.
     pub(crate) fn animation_frame_interval(&self) -> Option<Duration> {
+        const GEOMETRY_KEY: crate::LayerKey = crate::LayerKey(u32::MAX);
         self.animations
             .iter()
             .map(|animation| {
@@ -278,12 +281,26 @@ impl Scene {
                     .min_frame_interval()
                     .unwrap_or_default()
             })
+            .chain(
+                self.groups
+                    .iter()
+                    .filter_map(|group| group.content.borrow().animation_frame_interval()),
+            )
+            .chain(
+                self.layers
+                    .frames
+                    .iter()
+                    .filter(|frame| frame.tile_size == 0 && frame.key != GEOMETRY_KEY)
+                    .filter_map(|frame| frame.content.scene()?.animation_frame_interval()),
+            )
             .min()
     }
 
     /// Moves every animated sprite to its pose at `elapsed` time on the app's
     /// synced animation clock, without the scene being rebuilt.
     pub(crate) fn advance_animations(&mut self, elapsed: Duration) {
+        const GEOMETRY_KEY: crate::LayerKey = crate::LayerKey(u32::MAX);
+        self.last_animation_elapsed = Some(elapsed);
         for animation in &self.animations {
             let Some(sprite) = self.monochrome_sprites.get_mut(animation.sprite_index) else {
                 continue;
@@ -298,6 +315,14 @@ impl Scene {
         }
         for group in &self.groups {
             group.content.borrow_mut().advance_animations(elapsed);
+        }
+        for frame in &mut self.layers.frames {
+            if frame.tile_size == 0
+                && frame.key != GEOMETRY_KEY
+                && let Some(child) = frame.content.scene_mut()
+            {
+                child.advance_animations(elapsed);
+            }
         }
     }
 

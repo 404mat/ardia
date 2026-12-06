@@ -932,10 +932,12 @@ fn repaint(
         let layer = layer_mut(window, &painting.id);
         layer.policy.holds_effects = true;
         layer.record = None;
+        let clip = painting.viewport.scale(window.scale_factor());
+        let snapshot = painting.scene.into_snapshot();
         window
             .next_frame
             .scene
-            .replay(0..painting.scene.paint_operations.len(), &painting.scene);
+            .replay_snapshot_translated(&snapshot, Point::default(), clip);
         return;
     }
 

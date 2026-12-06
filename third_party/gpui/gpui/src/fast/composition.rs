@@ -412,6 +412,9 @@ impl<'a> ComposedScene<'a> {
             scene.replay_balanced(range.clone(), self.scene)?;
         }
         scene.finish();
+        if let Some(elapsed) = self.scene.last_animation_elapsed {
+            scene.advance_animations(elapsed);
+        }
         Ok(scene)
     }
 }
@@ -1524,6 +1527,9 @@ fn ordered_plain_scene(
         }
     }
     ordered.finish();
+    if let Some(elapsed) = scene.last_animation_elapsed {
+        ordered.advance_animations(elapsed);
+    }
     Ok(Some(ordered))
 }
 
