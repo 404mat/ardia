@@ -142,11 +142,12 @@ maintainer there so either can merge. Flathub's own CI builds every pull request
 3. Flathub builds the pull request. A maintainer merges it once the test build passes; the build is published a few
    hours later and `flatpak update` and software centres offer it.
 
-The bot's `<release>` entries carry no description. To give one its Linux lines, push the output of
-`linux_formats.py flathub` for that version onto the bot's branch before merging. Anything else in the manifest
+The bot's `<release>` entries carry no description. To give one its Linux lines, push only the generated
+`dev.ardia.Ardia.metainfo.xml` from `linux_formats.py flathub` onto the bot's branch before merging (or update
+`ZYPAK` in `linux_formats.py` first so regenerating the manifest doesn't revert a zypak bot bump). Anything else in the manifest
 (finish-args, build commands, the runtime branch) is changed in `linux_formats.py` first, then regenerated and pushed
 to `flathub/dev.ardia.Ardia` by hand; a release where the tarball is missing (a Linux build left out) gets no bot pull
-request until the next one that has it.
+request until the tarball is uploaded to that release or the next stable ships with it.
 
 ### What changes in Ardia
 

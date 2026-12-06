@@ -684,7 +684,17 @@ def release_note(version, notes=RELEASE_NOTES):
     date = front.get('date', '').strip()
     if not re.fullmatch(r'\d{4}-\d{2}-\d{2}', date):
         return None
-    bullets = [markdown_text(line[2:]) for line in match.group(2).splitlines() if line.startswith('- ')]
+    raw_bullets = []
+    collecting = False
+    for line in match.group(2).splitlines():
+        if line.startswith('- '):
+            raw_bullets.append(line[2:])
+            collecting = True
+        elif collecting and line.startswith((' ', '\t')) and line.strip():
+            raw_bullets[-1] += ' ' + line.strip()
+        else:
+            collecting = False
+    bullets = [markdown_text(bullet) for bullet in raw_bullets]
     linux = [first_sentence(re.sub(r'\s*Thanks, .*$', '', bullet)).rstrip('.,') + '.' for bullet in bullets if bullet.startswith('On Linux')]
     return {'date': date, 'linux': linux[:FLATPAK_RELEASE_ITEMS]}
 

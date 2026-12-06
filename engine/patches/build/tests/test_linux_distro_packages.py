@@ -525,7 +525,7 @@ class FlatpakTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as scratch:
             notes = pathlib.Path(scratch)
             (notes / '0.3.0.md').write_text('---\ndate: 2026-12-02\nheadline: A Mac joke.\n---\n\n## New\n\n- **Split panes.** Two pages. Thanks, [@a](https://x.invalid).\n'
-                                            '- **On Linux, the Flatpak updates** with `flatpak update`. Thanks, [@narasaka](https://x.invalid/1).\n\n## Smaller\n\n'
+                                            '- **On Linux, the Flatpak updates**\n  with `flatpak update`. Thanks, [@narasaka](https://x.invalid/1).\n\n## Smaller\n\n'
                                             '- On Linux, Ctrl+Shift+C copies the [address](https://x.invalid). More words here.\n')
             (notes / '0.2.9.md').write_text('---\ndate: 2026-11-30\nheadline: Nothing for Linux.\n---\n\n## Fixed\n\n- **Mac only.** Words.\n')
             (notes / '0.2.10-nightly.1.md').write_text('---\ndate: 2026-12-01\nheadline: A nightly.\n---\n\n- On Linux, a nightly line.\n')

@@ -995,8 +995,8 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
     summary, a three-paragraph description, the screenshots in `scripts/linux/flathub/screenshots` (real captures of
     the Flatpak, pinned to a tag or commit on `raw.githubusercontent.com`, `v<version>` by default), light and dark
     brand colours from the site's `--golden` and `--forest`, homepage, bug tracker, source, contribute and donation
-    URLs, keywords, keyboard, pointer and touch support, a 768 px display, an OARS rating (anonymous usage data,
-    opt-in) and the last five stable releases, each with its `On Linux` lines from `apps/site/src/content/release-notes/<version>.md`
+    URLs, keywords, keyboard, pointer and touch support, a 768 px display, an OARS rating (a daily anonymous
+    opened-today count is sent with sharing off; other usage data is opt-in) and the last five stable releases, each with its `On Linux` lines from `apps/site/src/content/release-notes/<version>.md`
     and a link to its notes.
   - **Sandbox.** In a Flatpak (`/.flatpak-info` and `FLATPAK_ID`), `ardia-launch` execs `cobalt`, the BaseApp's
     launcher, which starts `/app/lib/ardia/ardia` through `zypak-wrapper.sh`: zypak stands in for the setuid
@@ -1017,7 +1017,9 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   - **Known limits.** Native messaging hosts (password managers' browser bridges) run outside the sandbox, so
     Flatpak Ardia can't start them (#3642). Setting Ardia as the default browser from Settings needs `xdg-settings`,
     which the runtime lacks: set it in the desktop's settings (#3643). The bundle has no remote, so `flatpak update`
-    doesn't see new releases until Ardia is on Flathub (#3645, the submission kit is [flathub.md](flathub.md)). The polkit reauthentication action can't be installed
+    doesn't see new releases until Ardia is on Flathub (#3645, the submission kit is [flathub.md](flathub.md));
+    existing bundle installs keep their disabled origin after publication and need to migrate to Flathub
+    ([flathub.md](flathub.md) › What changes in Ardia) before `flatpak update` updates them. The polkit reauthentication action can't be installed
     from a Flatpak, so revealing saved passwords falls back to the login password.
 
   `scripts/linux/flatpak-install-test.sh <bundle>` installs the bundle as an ordinary user in privileged

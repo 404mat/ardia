@@ -467,7 +467,7 @@ jobs:
           sha=$(sha256sum "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-x64.tar.xz" | cut -d' ' -f1)
           python3 -I scripts/linux/linux_formats.py flathub --version "$VERSION" --sha256 "$sha" --out "$RUNNER_TEMP/flathub" --screenshots-ref "$GITHUB_SHA"
           for attempt in 1 2 3; do
-            timeout 600 docker pull -q "$FLATHUB_LINT" >/dev/null && break
+            timeout 240 docker pull -q "$FLATHUB_LINT" >/dev/null && break
             [ "$attempt" = 3 ] && { echo "::error::could not pull $FLATHUB_LINT"; exit 1; }
             sleep $((attempt * 10))
           done
