@@ -775,10 +775,12 @@ impl Render for BarDrag {
             window.request_animation_frame();
         }
         let to_sidebar = self.ui.read(cx).folder_over_sidebar(self.folder);
+        let titled = !self.title.is_empty();
         div()
+            .debug_selector(|| "bookmarks-bar-ghost".into())
             .w(px(self.width.max(fit::ITEM)))
             .h(px(fit::ITEM))
-            .px(px(fit::PADDING))
+            .when(titled, |this| this.px(px(fit::PADDING)))
             .rounded(px(fit::RADIUS))
             .bg(p.panel)
             .border(px(if to_sidebar { fit::DROP_RING } else { 0.5 }))
@@ -794,26 +796,34 @@ impl Render for BarDrag {
             .opacity(fit::GHOST_OPACITY * shown)
             .flex()
             .items_center()
+            .when(!titled, |this| this.justify_center())
             .gap(px(fit::TITLE_GAP))
-            .child(match self.favicon.as_ref() {
-                Some(shown) => render_favicon(shown, fit::FAVICON, &p),
-                None if self.folder => sf(
-                    self.host.as_ref(),
-                    "folder",
-                    fit::ICON,
-                    fit::ICON_BOX,
-                    p.icon,
-                ),
-                None => div().into_any_element(),
-            })
             .child(
                 div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(fit::text()))
-                    .text_color(p.text)
-                    .child(self.title.clone()),
+                    .debug_selector(|| "bookmarks-bar-ghost-icon".into())
+                    .flex_none()
+                    .child(match self.favicon.as_ref() {
+                        Some(shown) => render_favicon(shown, fit::FAVICON, &p),
+                        None if self.folder => sf(
+                            self.host.as_ref(),
+                            "folder",
+                            fit::ICON,
+                            fit::ICON_BOX,
+                            p.icon,
+                        ),
+                        None => div().into_any_element(),
+                    }),
             )
+            .when(titled, |this| {
+                this.child(
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_size(px(fit::text()))
+                        .text_color(p.text)
+                        .child(self.title.clone()),
+                )
+            })
     }
 }
 
@@ -918,6 +928,7 @@ pub fn measure(ui: &Entity<BarUi>, key: String) -> impl IntoElement {
 struct Item {
     id: BookmarkId,
     title: String,
+    label: String,
     url: Option<String>,
     favicon: Option<Favicon>,
     folder: bool,
@@ -1009,7 +1020,7 @@ impl RenderOnce for BarView {
             let Some(node) = tree.get(id.as_str()) else {
                 continue;
             };
-            let title = node.title().trim().to_owned();
+            let label = node.label().trim().to_owned();
             let (url, favicon, folder) = match node {
                 BookmarkNode::Url { url, favicon, .. } => (
                     Some(url.clone()),
@@ -1018,11 +1029,16 @@ impl RenderOnce for BarView {
                         &ctx.profile,
                         url,
                         favicon.as_deref(),
-                        &title,
+                        &label,
                     )),
                     false,
                 ),
                 BookmarkNode::Folder { .. } => (None, None, true),
+            };
+            let title = if folder {
+                label.clone()
+            } else {
+                node.title().trim().to_owned()
             };
             let icon_width = if folder { fit::ICON_BOX } else { fit::FAVICON };
             let width = fit::chip_width(
@@ -1033,6 +1049,7 @@ impl RenderOnce for BarView {
             items.push(Item {
                 id: id.clone(),
                 title,
+                label,
                 url,
                 favicon,
                 folder,
@@ -1412,11 +1429,7 @@ fn bar_item(
 ) -> AnyElement {
     let p = ctx.p;
     let key = format!("bar:{}", item.id);
-    let tip: SharedString = match &item.url {
-        Some(url) if !item.title.is_empty() => format!("{}\n{url}", item.title).into(),
-        Some(url) => url.clone().into(),
-        None => item.title.clone().into(),
-    };
+    let tip: SharedString = fit::chip_tip(&item.title, item.url.as_deref()).into();
     let clicker = ctx.clone();
     let hover = ctx.clone();
     let middle = ctx.clone();
@@ -1436,7 +1449,7 @@ fn bar_item(
     };
     let title = (!item.title.is_empty()).then(|| SharedString::from(item.title.clone()));
     let glyph = folder.then_some("folder");
-    let selector = format!("bookmarks-bar-item:{}", item.title);
+    let selector = format!("bookmarks-bar-item:{}", item.label);
     div()
         .id(gpui::ElementId::Name(
             format!("bookmarks-bar-item:{}", item.id).into(),

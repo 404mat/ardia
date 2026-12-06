@@ -830,3 +830,248 @@ fn bar_favicons_on_a_light_site_take_the_sites_ink_in_a_dark_window(cx: &mut Tes
     );
     assert!(!scoped.dark);
 }
+
+const SOLO: &str = "https://solo.example/";
+
+fn spoken_buttons(browser: &Browser, cx: &mut TestAppContext) -> Vec<String> {
+    let window: gpui::AnyWindowHandle = browser.handle.into();
+    window
+        .update(cx, |_, window, _| window.activate_a11y_for_tests())
+        .expect("the window is open");
+    browser.redraw(cx);
+    let tree = window
+        .update(cx, |_, window, _| window.a11y_tree_for_tests())
+        .expect("the window is open")
+        .expect("an accessibility tree once assistive technology is active");
+    tree.nodes
+        .iter()
+        .filter(|(_, node)| node.role() == gpui::accesskit::Role::Button)
+        .map(|(_, node)| node.label().unwrap_or_default().to_owned())
+        .collect()
+}
+
+fn bar_node(browser: &Browser, url: &str) -> ardia_state::bookmarks::BookmarkNode {
+    let state = browser.state();
+    let tree = state.bookmarks_of(&profile(browser)).unwrap();
+    tree.children(tree.bar().as_str())
+        .iter()
+        .filter_map(|id| tree.get(id.as_str()))
+        .find(|node| {
+            matches!(node, ardia_state::bookmarks::BookmarkNode::Url { url: at, .. } if at == url)
+        })
+        .cloned()
+        .unwrap_or_else(|| panic!("{url} is on the bar"))
+}
+
+fn assert_favicon_only(browser: &Browser, cx: &mut TestAppContext, url: &'static str) {
+    browser.redraw(cx);
+    let selector: &'static str = format!("bookmarks-bar-item:{url}").leak();
+    let chip = browser
+        .bounds(cx, selector)
+        .unwrap_or_else(|| panic!("the untitled {url} chip is on the bar"));
+    let side = gpui::px(crate::bookmarks_bar::fit::ITEM);
+    assert!(
+        (chip.size.width - side).abs() <= gpui::px(0.5),
+        "the untitled chip is {:?} wide, not a {side:?} square",
+        chip.size.width
+    );
+    assert!(
+        spoken_buttons(browser, cx).iter().any(|label| label == url),
+        "the untitled chip still tells assistive technology its address"
+    );
+}
+
+#[gpui::test]
+fn an_untitled_bar_bookmark_shows_only_its_favicon(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let profile = profile(&browser);
+    edits::add_url_to_bar(
+        browser.host.store(),
+        &profile,
+        "Alpha",
+        "https://alpha.example/",
+    )
+    .unwrap();
+    edits::add_url_to_bar(browser.host.store(), &profile, "  ", SOLO).unwrap();
+    show_bar(&browser, cx);
+    assert_favicon_only(&browser, cx, SOLO);
+    let titled = browser.bounds(cx, "bookmarks-bar-item:Alpha").unwrap();
+    assert!(titled.size.width > gpui::px(crate::bookmarks_bar::fit::ITEM));
+}
+
+#[gpui::test]
+fn an_untitled_bar_folder_keeps_a_readable_name(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let profile = profile(&browser);
+    edits::add_folder_to_bar(browser.host.store(), &profile, "").unwrap();
+    show_bar(&browser, cx);
+    let folder = browser
+        .bounds(cx, "bookmarks-bar-item:Untitled Folder")
+        .expect("the untitled folder is named on the bar");
+    assert!(folder.size.width > gpui::px(crate::bookmarks_bar::fit::ITEM));
+    assert!(
+        spoken_buttons(&browser, cx)
+            .iter()
+            .any(|label| label == ardia_state::bookmarks::UNTITLED_FOLDER)
+    );
+}
+
+#[gpui::test]
+fn clearing_the_name_when_bookmarking_a_page_leaves_a_favicon_only_chip(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    show_bar(&browser, cx);
+    browser.new_tab(cx, SOLO);
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.run_command("bookmarkPage", window, cx)
+        })
+        .unwrap();
+    cx.run_until_parked();
+    assert!(browser.bounds(cx, "bookmark-dialog").is_some());
+    assert!(!bar_node(&browser, SOLO).title().is_empty());
+    browser.keys(cx, "cmd-a backspace enter");
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "bookmark-dialog").is_none());
+    assert_eq!(bar_node(&browser, SOLO).title(), "");
+    assert_favicon_only(&browser, cx, SOLO);
+}
+
+#[gpui::test]
+fn adding_a_bookmark_without_a_name_keeps_it_untitled(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let profile = profile(&browser);
+    edits::add_url_to_bar(
+        browser.host.store(),
+        &profile,
+        "Alpha",
+        "https://alpha.example/",
+    )
+    .unwrap();
+    show_bar(&browser, cx);
+    browser.new_tab(cx, "ardia://bookmarks");
+    browser.click(cx, "bookmarks-organize");
+    browser.click(cx, "bookmark-menu:Add Page…");
+    assert!(browser.bounds(cx, "bookmark-dialog").is_some());
+    browser.click(cx, "bookmark-dialog-field:URL");
+    browser.typed(cx, SOLO);
+    browser.keys(cx, "enter");
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "bookmark-dialog").is_none());
+    assert_eq!(bar_node(&browser, SOLO).title(), "");
+    assert_favicon_only(&browser, cx, SOLO);
+}
+
+#[gpui::test]
+fn editing_a_bookmark_to_clear_its_name_persists_and_compacts(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let profile = profile(&browser);
+    edits::add_url_to_bar(browser.host.store(), &profile, "Solo", SOLO).unwrap();
+    show_bar(&browser, cx);
+    browser.new_tab(cx, "ardia://bookmarks");
+    assert!(browser.bounds(cx, "bookmarks-bar-item:Solo").is_some());
+    let row = browser.bounds(cx, "bookmark-row:Solo").unwrap();
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_event(gpui::MouseDownEvent {
+        button: gpui::MouseButton::Right,
+        position: row.center(),
+        modifiers: gpui::Modifiers::none(),
+        click_count: 1,
+        first_mouse: false,
+    });
+    visual.run_until_parked();
+    browser.click(cx, "bookmark-menu:Edit…");
+    assert!(browser.bounds(cx, "bookmark-dialog").is_some());
+    browser.keys(cx, "cmd-a backspace enter");
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "bookmark-dialog").is_none());
+    assert_eq!(bar_node(&browser, SOLO).title(), "");
+    assert!(browser.bounds(cx, "bookmarks-bar-item:Solo").is_none());
+    assert_favicon_only(&browser, cx, SOLO);
+    assert!(
+        browser
+            .bounds(cx, "bookmark-row:https://solo.example/")
+            .is_some(),
+        "the manager still lists the untitled bookmark by its address"
+    );
+    let root = std::env::temp_dir().join(format!(
+        "ardia-untitled-bookmark-{}-{}",
+        std::process::id(),
+        ardia_state::store::now_ms()
+    ));
+    let data = ardia_state::persistence::DataDir::new(&root);
+    let state = browser.state();
+    ardia_state::persistence::documents::save_bookmarks(
+        &data,
+        state
+            .bookmarks
+            .iter()
+            .map(|(key, tree)| (key, tree.as_ref())),
+    )
+    .unwrap();
+    let loaded = ardia_state::persistence::documents::load_bookmarks(&data, 0);
+    let _ = std::fs::remove_dir_all(&root);
+    let node = loaded
+        .values()
+        .find_map(|tree| tree.find_url(SOLO))
+        .expect("the saved bookmarks come back");
+    assert_eq!(node.title(), "");
+}
+
+#[gpui::test]
+fn dragging_an_untitled_bookmark_shows_a_square_ghost_with_a_centred_favicon(
+    cx: &mut TestAppContext,
+) {
+    use crate::bookmarks_bar::fit;
+    let browser = Browser::open(cx);
+    let profile = profile(&browser);
+    edits::add_url_to_bar(browser.host.store(), &profile, "", SOLO).unwrap();
+    edits::add_url_to_bar(
+        browser.host.store(),
+        &profile,
+        "Alpha",
+        "https://alpha.example/",
+    )
+    .unwrap();
+    show_bar(&browser, cx);
+    let chip = browser
+        .bounds(cx, "bookmarks-bar-item:https://solo.example/")
+        .unwrap();
+    let from = chip.center();
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_down(from, gpui::MouseButton::Left, gpui::Modifiers::none());
+    for step in 1..=6 {
+        let at = gpui::point(from.x + gpui::px(6. * step as f32), from.y + gpui::px(20.));
+        visual.simulate_mouse_move(at, Some(gpui::MouseButton::Left), gpui::Modifiers::none());
+    }
+    visual.run_until_parked();
+    browser.redraw(cx);
+    let ghost = browser
+        .bounds(cx, "bookmarks-bar-ghost")
+        .expect("the drag shows a ghost");
+    let icon = browser
+        .bounds(cx, "bookmarks-bar-ghost-icon")
+        .expect("the ghost shows the favicon");
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    visual.simulate_mouse_up(
+        gpui::point(from.x + gpui::px(36.), from.y + gpui::px(20.)),
+        gpui::MouseButton::Left,
+        gpui::Modifiers::none(),
+    );
+    visual.run_until_parked();
+    let near = |a: gpui::Pixels, b: gpui::Pixels| (a - b).abs() <= gpui::px(0.5);
+    assert!(
+        near(ghost.size.width, gpui::px(fit::ITEM)) && near(ghost.size.height, gpui::px(fit::ITEM)),
+        "the ghost {ghost:?} is not a {} pt square",
+        fit::ITEM
+    );
+    assert!(
+        near(icon.size.width, gpui::px(fit::FAVICON))
+            && near(icon.size.height, gpui::px(fit::FAVICON)),
+        "the favicon {icon:?} is not full size"
+    );
+    assert!(
+        near(icon.center().x, ghost.center().x) && near(icon.center().y, ghost.center().y),
+        "the favicon {icon:?} is not centred in the ghost {ghost:?}"
+    );
+}

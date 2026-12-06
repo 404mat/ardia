@@ -680,7 +680,7 @@ fn bookmark_folder_items(
                 folders.push(file_into(
                     node.id(),
                     format!("folder:{}", node.id()),
-                    node.title().to_owned(),
+                    node.label().to_owned(),
                 ));
             }
         }

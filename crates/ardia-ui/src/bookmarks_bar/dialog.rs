@@ -336,29 +336,26 @@ pub fn save(ctx: &BarCtx, cx: &mut App) {
                 }
             }
         }
-        None => {
-            let shown = if title.is_empty() {
-                url.clone()
-            } else {
-                title.clone()
-            };
-            match (parent.as_ref(), folder) {
-                (Some(into), true) => {
-                    edits::add_folder(store, profile, into, index, &title);
-                }
-                (None, true) => {
-                    edits::add_folder_to_bar(store, profile, &title);
-                }
-                (Some(into), false) => {
-                    edits::add_url(store, profile, into, index, &shown, &url);
-                }
-                (None, false) => {
-                    edits::add_url_to_bar(store, profile, &shown, &url);
-                }
+        None => match (parent.as_ref(), folder) {
+            (Some(into), true) => {
+                edits::add_folder(store, profile, into, index, &title);
             }
-        }
+            (None, true) => {
+                edits::add_folder_to_bar(store, profile, &title);
+            }
+            (Some(into), false) => {
+                edits::add_url(store, profile, into, index, &title, &url);
+            }
+            (None, false) => {
+                edits::add_url_to_bar(store, profile, &title, &url);
+            }
+        },
     }
     close(ctx, cx);
+}
+
+pub fn renames(node: &BookmarkNode, name: &str) -> bool {
+    name != node.title() && !(name.is_empty() && matches!(node, BookmarkNode::Folder { .. }))
 }
 
 pub fn done(ctx: &BarCtx, cx: &mut App) {
@@ -374,7 +371,7 @@ pub fn done(ctx: &BarCtx, cx: &mut App) {
                 .tree()
                 .and_then(|tree| tree.get(bookmark.as_str()).cloned());
             if let Some(node) = node {
-                if !name.is_empty() && name != node.title() {
+                if renames(&node, &name) {
                     edits::rename(ctx.host.store(), &ctx.profile, &bookmark, &name);
                 }
                 if let Some(folder) = folder.filter(|f| Some(f) != node.parent()) {
@@ -716,8 +713,9 @@ fn label(text: &'static str, ctx: &BarCtx) -> AnyElement {
         .into_any_element()
 }
 
-fn field_box(field: &Entity<TextInput>, ctx: &BarCtx) -> AnyElement {
+fn field_box(field: &Entity<TextInput>, name: &'static str, ctx: &BarCtx) -> AnyElement {
     crate::primitives::controls::text_field_box(&ctx.p, false)
+        .debug_selector(move || format!("bookmark-dialog-field:{name}"))
         .child(div().flex_1().min_w_0().child(field.clone()))
         .into_any_element()
 }
@@ -852,7 +850,7 @@ pub fn render(
         div()
             .mt(px(space::L))
             .child(label(name_label, ctx))
-            .child(field_box(&fields.name, ctx))
+            .child(field_box(&fields.name, "Name", ctx))
             .into_any_element(),
     );
     let show_url = matches!(
@@ -867,7 +865,7 @@ pub fn render(
             div()
                 .mt(px(space::L))
                 .child(label("URL", ctx))
-                .child(field_box(&fields.url, ctx))
+                .child(field_box(&fields.url, "URL", ctx))
                 .into_any_element(),
         );
     }

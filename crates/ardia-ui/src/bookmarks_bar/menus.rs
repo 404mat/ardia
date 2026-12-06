@@ -192,11 +192,7 @@ fn menu_row(
         BookmarkNode::Url { url, .. } => Some(url.clone()),
         _ => None,
     };
-    let title = if node.title().is_empty() {
-        url.clone().unwrap_or_default()
-    } else {
-        node.title().to_owned()
-    };
+    let title = node.label().to_owned();
     let favicon = match node {
         BookmarkNode::Url { url, favicon, .. } => Some(super::bookmark_favicon(
             ctx.host.as_ref(),
