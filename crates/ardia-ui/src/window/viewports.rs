@@ -59,7 +59,9 @@ pub(crate) fn begin_frame(
                 unmounted: Vec::new(),
             };
         };
-        let declared = std::mem::take(&mut mounts.declared);
+        let next_allowed: HashSet<TabId> = allowed.into_iter().collect();
+        let mut declared = std::mem::take(&mut mounts.declared);
+        declared.retain(|(tab, _)| next_allowed.contains(tab));
         if !mounts.bounds.is_empty() {
             mounts.measured = std::mem::take(&mut mounts.bounds);
         }
@@ -73,7 +75,7 @@ pub(crate) fn begin_frame(
             .map(|(tab, _)| tab.clone())
             .collect();
         mounts.previous = declared;
-        mounts.allowed = allowed.into_iter().collect();
+        mounts.allowed = next_allowed;
         mounts.taken = taken;
         mounts.background = Some(background);
         mounts.private = private;

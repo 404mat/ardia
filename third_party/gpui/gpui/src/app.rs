@@ -3965,6 +3965,9 @@ pub struct KeystrokeEvent {
 
     /// The context stack at the time
     pub context_stack: Vec<KeyContext>,
+
+    #[allow(missing_docs)]
+    pub is_held: bool,
 }
 
 struct NullHttpClient;

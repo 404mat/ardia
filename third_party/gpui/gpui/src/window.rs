@@ -3692,6 +3692,7 @@ impl Window {
                     input_preference,
                     action: action.map(|action| action.boxed_clone()),
                     context_stack: context_stack.clone(),
+                    is_held: false,
                 },
                 self,
                 cx,
@@ -3704,6 +3705,7 @@ impl Window {
         keystroke: &Keystroke,
         input_preference: InputPreference,
         context_stack: Vec<KeyContext>,
+        is_held: bool,
         cx: &mut App,
     ) {
         cx.keystroke_interceptors.clone().retain(move |callback| {
@@ -3713,6 +3715,7 @@ impl Window {
                     input_preference,
                     action: None,
                     context_stack: context_stack.clone(),
+                    is_held,
                 },
                 self,
                 cx,
@@ -5685,7 +5688,11 @@ impl Window {
                     text_style_stack: deferred_draw.text_style_stack.clone(),
                     content_mask: deferred_draw.content_mask,
                     rem_size: deferred_draw.rem_size,
-                    priority: deferred_draw.priority,
+                    priority: self
+                        .active_deferred_priority
+                        .map_or(deferred_draw.priority, |min| {
+                            deferred_draw.priority.max(min)
+                        }),
                     element: None,
                     absolute_offset: deferred_draw.absolute_offset,
                     paint_transform: deferred_draw.paint_transform,
@@ -5696,7 +5703,10 @@ impl Window {
                     cached_views: deferred_draw.cached_views.clone(),
                     rem_dependent: deferred_draw.rem_dependent,
                     a11y_ids: Vec::new(),
-                    guard: deferred_draw.guard.clone(),
+                    guard: deferred_draw
+                        .guard
+                        .clone()
+                        .or_else(|| self.guard_stack.last().cloned()),
                     caught_token: None,
                 }),
         );
@@ -9040,11 +9050,15 @@ impl Window {
 
         let input_preference = self.input_preference(event, cx);
 
+        let is_held = event
+            .downcast_ref::<KeyDownEvent>()
+            .is_some_and(|key_down| key_down.is_held);
         cx.propagate_event = true;
         self.dispatch_keystroke_interceptors(
             &keystroke,
             input_preference,
             self.context_stack(),
+            is_held,
             cx,
         );
         if !cx.propagate_event {

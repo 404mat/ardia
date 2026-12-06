@@ -192,7 +192,8 @@ impl Focusable for BrowserWindowView {
 fn recovery_interceptor(window: &Window, cx: &mut Context<BrowserWindowView>) -> Subscription {
     let me = window.window_handle().window_id();
     cx.intercept_keystrokes(move |event, window, cx| {
-        if window.window_handle().window_id() != me || !crate::chrome_slots::any() {
+        if event.is_held || window.window_handle().window_id() != me || !crate::chrome_slots::any()
+        {
             return;
         }
         let stroke = crate::keybindings::plugins::Stroke::from_keystroke(&event.keystroke);

@@ -432,13 +432,24 @@ pub fn register(contribution: Contribution, cx: &mut App) -> SlotHandle {
 }
 
 pub fn register_dock_panel(edge: DockEdge, panel: DockPanel, cx: &mut App) -> SlotHandle {
+    let foreign = cx.try_global::<Registry>().is_some_and(|registry| {
+        registry
+            .table
+            .panels
+            .iter()
+            .flatten()
+            .any(|entry| entry.panel.id == panel.id && entry.panel.owner != panel.owner)
+    });
+    if foreign {
+        return capped();
+    }
     let replaces = cx.try_global::<Registry>().is_some_and(|registry| {
         registry
             .table
             .panels
             .iter()
             .flatten()
-            .any(|entry| entry.panel.id == panel.id)
+            .any(|entry| entry.panel.id == panel.id && entry.panel.owner == panel.owner)
     });
     if !replaces && dock_panel_count(cx) >= MAX_DOCK_PANEL_REGISTRATIONS {
         return capped();
@@ -448,7 +459,8 @@ pub fn register_dock_panel(edge: DockEdge, panel: DockPanel, cx: &mut App) -> Sl
         for known in DockEdge::ALL {
             let panels = &mut table.panels[edge_index(known)];
             let before = panels.len();
-            panels.retain(|entry| entry.panel.id != panel.id);
+            panels
+                .retain(|entry| !(entry.panel.id == panel.id && entry.panel.owner == panel.owner));
             if panels.len() != before {
                 table.revisions[SlotId::dock(known).index()] += 1;
             }
@@ -1333,6 +1345,14 @@ mod tests {
                 replaced.id(),
                 0,
                 "re-registering a known id is not a new panel"
+            );
+            let mut foreign = panel("other-owner", cx);
+            foreign.id = "panel-0".into();
+            let refused = register_dock_panel(DockEdge::Left, foreign, cx);
+            assert_eq!(
+                refused.id(),
+                0,
+                "another owner must not replace an existing dock panel by reusing its id"
             );
             assert_eq!(dock_panel_count(cx), MAX_DOCK_PANEL_REGISTRATIONS);
 

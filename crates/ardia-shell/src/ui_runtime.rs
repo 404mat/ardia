@@ -306,23 +306,46 @@ const origPromiseReject = origPromise.reject.bind(origPromise);
 const origPromiseThen = origPromise.prototype.then;
 const assimilate = (value, capturedSeq, capturedPath) => {
   if (value instanceof origPromise) return value;
-  if (value && (typeof value === "object" || typeof value === "function") && typeof value.then === "function") {
-    return new origPromise((resolve, reject) => {
-      origPromiseThen.call(origPromiseResolve(undefined), () => {
-        const prevSeq = activeEventSeq;
-        const prevPath = activeEventPath;
-        activeEventSeq = capturedSeq;
-        activeEventPath = capturedPath;
-        try {
-          value.then(resolve, reject);
-        } catch (error) {
-          reject(error);
-        } finally {
-          activeEventSeq = prevSeq;
-          activeEventPath = prevPath;
-        }
+  if (value !== null && (typeof value === "object" || typeof value === "function")) {
+    let thenFn;
+    try {
+      thenFn = value.then;
+    } catch (error) {
+      return origPromiseReject(error);
+    }
+    if (typeof thenFn === "function") {
+      return new origPromise((resolve, reject) => {
+        origPromiseThen.call(origPromiseResolve(undefined), () => {
+          let settled = false;
+          const onResolve = (next) => {
+            if (settled) return;
+            settled = true;
+            origPromiseThen.call(
+              assimilate(next, capturedSeq, capturedPath),
+              resolve,
+              reject,
+            );
+          };
+          const onReject = (err) => {
+            if (settled) return;
+            settled = true;
+            reject(err);
+          };
+          const prevSeq = activeEventSeq;
+          const prevPath = activeEventPath;
+          activeEventSeq = capturedSeq;
+          activeEventPath = capturedPath;
+          try {
+            thenFn.call(value, onResolve, onReject);
+          } catch (error) {
+            onReject(error);
+          } finally {
+            activeEventSeq = prevSeq;
+            activeEventPath = prevPath;
+          }
+        });
       });
-    });
+    }
   }
   return origPromiseResolve(value);
 };
@@ -363,7 +386,11 @@ const asyncToGenerator = (fn) => function(...args) {
       activeEventSeq = prevSeq;
       activeEventPath = prevPath;
       if (info.done) {
-        resolve(value);
+        origPromiseThen.call(
+          assimilate(value, capturedSeq, capturedPath),
+          resolve,
+          reject,
+        );
       } else {
         origPromiseThen.call(
           assimilate(value, capturedSeq, capturedPath),
@@ -378,12 +405,23 @@ const asyncToGenerator = (fn) => function(...args) {
 function AsyncGenerator(gen, capturedSeq, capturedPath) {
   let front = null;
   let back = null;
+  const start = (req) => {
+    if (req.key === "return") {
+      origPromiseThen.call(
+        assimilate(req.arg, capturedSeq, capturedPath),
+        (v) => resume("return", v),
+        (e) => resume("throw", e),
+      );
+    } else {
+      resume(req.key, req.arg);
+    }
+  };
   const settle = (type, value) => {
     const req = front;
     front = front.next;
     if (!front) back = null;
     if (type === "throw") req.reject(value); else req.resolve(value);
-    if (front) resume(front.key, front.arg);
+    if (front) start(front);
   };
   const resume = (key, arg) => {
     const prevSeq = activeEventSeq;
@@ -426,7 +464,7 @@ function AsyncGenerator(gen, capturedSeq, capturedPath) {
   this._invoke = (key, arg) => new origPromise((resolve, reject) => {
     const req = { key, arg, resolve, reject, next: null };
     if (back) back = back.next = req;
-    else { front = back = req; resume(key, arg); }
+    else { front = back = req; start(req); }
   });
   if (typeof gen.return !== "function") this.return = undefined;
 }
@@ -440,11 +478,12 @@ const wrapAsyncGenerator = (fn) => function(...args) {
   return new AsyncGenerator(fn.apply(this, args), activeEventSeq, activeEventPath);
 };
 const awaitAsyncGenerator = (value) => new OverloadYield(value, 0);
+const isObjectLike = (v) => v !== null && (typeof v === "object" || typeof v === "function");
 const asyncFromSyncIterator = (syncIter) => {
   const step = (method, arg, closeOnReject) => {
     try {
       const res = method.call(syncIter, arg);
-      if (!res || typeof res !== "object") {
+      if (!isObjectLike(res)) {
         return origPromiseReject(new TypeError("Iterator result is not an object"));
       }
       const done = Boolean(res.done);
@@ -452,7 +491,7 @@ const asyncFromSyncIterator = (syncIter) => {
         origPromiseResolve(res.value),
         (v) => ({ value: v, done }),
         (e) => {
-          if (closeOnReject && !done && typeof syncIter.return === "function") {
+          if (closeOnReject && !done && syncIter.return != null) {
             try { syncIter.return(); } catch {}
           }
           throw e;
@@ -465,13 +504,25 @@ const asyncFromSyncIterator = (syncIter) => {
   const wrapper = {
     next(arg) { return step(syncIter.next, arg, true); },
     return(arg) {
-      if (typeof syncIter.return !== "function") {
+      if (syncIter.return == null) {
         return origPromiseThen.call(origPromiseResolve(arg), (v) => ({ value: v, done: true }));
       }
       return step(syncIter.return, arg, false);
     },
     throw(arg) {
-      if (typeof syncIter.throw !== "function") return origPromiseReject(arg);
+      if (syncIter.throw == null) {
+        try {
+          if (syncIter.return != null) {
+            const closed = syncIter.return();
+            if (!isObjectLike(closed)) {
+              return origPromiseReject(new TypeError("Iterator result is not an object"));
+            }
+          }
+        } catch (closeErr) {
+          return origPromiseReject(closeErr);
+        }
+        return origPromiseReject(new TypeError("The iterator does not provide a 'throw' method"));
+      }
       return step(syncIter.throw, arg, true);
     },
   };
@@ -715,15 +766,51 @@ const makeCx = (view) => ({
     return view.hooks[index];
   },
 });
+const containsValue = (root, target) => {
+  if (Object.is(root, target)) return true;
+  if (!root || typeof root !== "object") return false;
+  const seen = new Set();
+  const stack = [[root, 0]];
+  let visits = 0;
+  while (stack.length && visits < 64) {
+    const [item, depth] = stack.pop();
+    if (!item || typeof item !== "object" || seen.has(item)) continue;
+    seen.add(item);
+    visits++;
+    if (Array.isArray(item)) {
+      for (let i = 0; i < item.length; i++) {
+        const v = item[i];
+        if (Object.is(v, target)) return true;
+        if (depth < 6 && v && typeof v === "object") stack.push([v, depth + 1]);
+      }
+    } else {
+      for (const key of Object.keys(item)) {
+        const v = item[key];
+        if (Object.is(v, target)) return true;
+        if (depth < 6 && v && typeof v === "object") stack.push([v, depth + 1]);
+      }
+    }
+  }
+  return false;
+};
 const resolveValueOrigin = (view, path, value) => {
   const bound = view.pathHooks.get(path);
   if (bound) {
     const changed = [];
     for (const index of bound) {
-      if (view.changedHooks.has(index)) changed.push(view.hookOrigins[index]);
+      if (view.changedHooks.has(index)) changed.push(index);
     }
-    const picked = pickConservativeOrigin(changed);
-    if (picked !== null) return picked;
+    if (changed.length > 0) {
+      const exact = changed.filter((index) => Object.is(view.hooks[index], value));
+      const pool = exact.length > 0
+        ? exact
+        : (() => {
+            const nested = changed.filter((index) => containsValue(view.hooks[index], value));
+            return nested.length > 0 ? nested : changed;
+          })();
+      const picked = pickConservativeOrigin(pool.map((index) => view.hookOrigins[index]));
+      if (picked !== null) return picked;
+    }
   }
   const ownNotify = view.notifiedByPath.get(path);
   if (ownNotify !== undefined) return ownNotify;
@@ -852,8 +939,24 @@ const ui = Object.freeze({
     activeEventPath = activeEventSeq > 0 ? entry[1] : null;
     try {
       const result = fn(jsonParse(payloadJson), view.cx);
-      if (result && typeof result.then === "function") {
-        origPromiseThen.call(assimilate(result, activeEventSeq, activeEventPath), undefined, (error) => { view.hasAsyncError = true; view.asyncError = error === undefined ? new Error("async handler rejected") : error; dirty.add(view.id); });
+      if (isObjectLike(result)) {
+        let promise = null;
+        if (result instanceof origPromise) {
+          promise = result;
+        } else {
+          let thenFn;
+          try {
+            thenFn = result.then;
+          } catch (error) {
+            promise = origPromiseReject(error);
+          }
+          if (!promise && typeof thenFn === "function") {
+            promise = assimilate({ then: (res, rej) => thenFn.call(result, res, rej) }, activeEventSeq, activeEventPath);
+          }
+        }
+        if (promise) {
+          origPromiseThen.call(promise, undefined, (error) => { view.hasAsyncError = true; view.asyncError = error === undefined ? new Error("async handler rejected") : error; dirty.add(view.id); });
+        }
       }
     } finally {
       activeEventSeq = prevSeq;

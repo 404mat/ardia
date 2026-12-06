@@ -952,6 +952,7 @@ import { ProbeInput } from "ardia/widgets";
 import { gate, reset } from "ardia/origin_probe";
 export default function App(_props: {}, cx: any) {
   const [draft, setDraft] = cx.useState("");
+  const [statusNote, setStatusNote] = cx.useState("");
   const [thenDraft, setThenDraft] = cx.useState("");
   const shared = cx.useRef(null);
   const bound = cx.useRef(false);
@@ -968,6 +969,16 @@ export default function App(_props: {}, cx: any) {
         onChange={async (next: string) => {
           if (next === "prime") {
             setDraft("seed");
+            setStatusNote("seeded");
+            return;
+          }
+          if (next === "old-status") {
+            await Promise.resolve();
+            setStatusNote("checked-old");
+            return;
+          }
+          if (next === "fresh-draft") {
+            setDraft("fresh-draft");
             return;
           }
           await shared.current;
@@ -986,13 +997,18 @@ export default function App(_props: {}, cx: any) {
       <ProbeInput
         name="thenable"
         value={thenDraft}
-        onChange={(next: string) => ({
+        onChange={async (next: string) => ({
           then(resolve: any) {
-            setThenDraft(next);
-            resolve();
+            resolve({
+              then(resolveInner: any) {
+                setThenDraft(next);
+                resolveInner();
+              },
+            });
           },
         })}
       />
+      <div>{statusNote}</div>
     </div>
   );
 }
@@ -1076,10 +1092,26 @@ export default function App(_props: {}, cx: any) {
     wait_for(
         &view,
         &mut cx,
-        "plain thenable handler preserves event seq",
+        "async handler returning nested thenables preserves event seq",
         |view| {
             view.snapshot()
                 .is_some_and(|snap| origin_named(snap, "thenable") == (Some(json!("t1")), seq_then))
+        },
+    );
+
+    let primary = emitters.lock().get("primary").cloned().unwrap();
+    let seq_old_status = primary.emit_seq("change", &json!("old-status")).unwrap();
+    let seq_fresh_draft = primary.emit_seq("change", &json!("fresh-draft")).unwrap();
+    assert!(seq_fresh_draft > seq_old_status);
+    wait_for(
+        &view,
+        &mut cx,
+        "older status hook on same input does not downgrade newer draft seq",
+        |view| {
+            view.snapshot().is_some_and(|snap| {
+                origin_named(snap, "primary") == (Some(json!("fresh-draft")), seq_fresh_draft)
+                    && texts(snap).iter().any(|t| t == "checked-old")
+            })
         },
     );
 }
@@ -1157,6 +1189,57 @@ export default function App(_props: {}, cx: any) {
         retRejected = true;
       }
       seen.push(`clean:${returnCalls}:${retRejected}`);
+      async function* recoverableReturn() {
+        try {
+          yield "start";
+        } catch (err: any) {
+          yield "recovered:" + err.message;
+        }
+      }
+      const rr = recoverableReturn();
+      await rr.next();
+      const recStep = await rr.return(Promise.reject(new Error("ret-err")));
+      seen.push(`recret:${recStep.value}:${recStep.done}`);
+      let closeOnThrow = 0;
+      async function* delegateSync() {
+        yield* ({
+          [Symbol.iterator]() {
+            return {
+              next() {
+                const fnRes: any = () => {};
+                fnRes.value = "fn-ok";
+                fnRes.done = false;
+                return fnRes;
+              },
+              return() {
+                closeOnThrow += 1;
+                return { value: undefined, done: true };
+              },
+            };
+          },
+        } as any);
+      }
+      const ds = delegateSync();
+      const fnItem = await ds.next();
+      let throwErr = "none";
+      try {
+        await ds.throw(new Error("boom"));
+      } catch (err: any) {
+        throwErr = err.name;
+      }
+      seen.push(`fn:${fnItem.value}:throw:${throwErr}:${closeOnThrow}`);
+      let getterCaught = "none";
+      try {
+        await Promise.resolve();
+        await {
+          get then() {
+            throw new Error("getter-boom");
+          },
+        };
+      } catch (err: any) {
+        getterCaught = err.message;
+      }
+      seen.push(`getter:${getterCaught}`);
       setOut(seen.join("|"));
     })();
   }
@@ -1181,7 +1264,7 @@ export default function App(_props: {}, cx: any) {
     wait_for_text(
         &view,
         &mut cx,
-        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true",
+        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom",
     );
     click_center(&mut cx);
     wait_for_text(&view, &mut cx, "thenable-ok");

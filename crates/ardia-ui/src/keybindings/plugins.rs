@@ -8,6 +8,7 @@ use gpui::Global;
 pub const CHORD_TIMEOUT: Duration = Duration::from_millis(1200);
 pub const MAX_CHORD_LEN: usize = 4;
 pub const MAX_BINDINGS: usize = 4096;
+pub const MAX_BINDINGS_PER_KEY: usize = 64;
 pub const MAX_WHEN_TERMS: usize = 32;
 pub const MAX_WHEN_LEN: usize = 1024;
 pub const MAX_BINDING_ID_LEN: usize = 256;
@@ -43,7 +44,7 @@ impl Stroke {
     pub fn parse(text: &str) -> Result<Stroke, KeymapError> {
         let text = text.trim();
         if text.is_empty() {
-            return Err(KeymapError::Invalid(text.to_owned()));
+            return Err(KeymapError::Invalid(clip_invalid(text)));
         }
         let parts: Vec<&str> = if text.len() > 1 && (text.ends_with("++") || text.ends_with("+-")) {
             let (head, tail) = text.split_at(text.len() - 1);
@@ -60,7 +61,7 @@ impl Stroke {
         };
         let (key, modifiers) = parts
             .split_last()
-            .ok_or_else(|| KeymapError::Invalid(text.to_owned()))?;
+            .ok_or_else(|| KeymapError::Invalid(clip_invalid(text)))?;
         let mut mods = Modifiers::NONE;
         for modifier in modifiers {
             match modifier.to_ascii_lowercase().as_str() {
@@ -76,10 +77,10 @@ impl Stroke {
                         mods.control = true
                     }
                 }
-                _ => return Err(KeymapError::Invalid(text.to_owned())),
+                _ => return Err(KeymapError::Invalid(clip_invalid(text))),
             }
         }
-        let key = normalize_key(key).ok_or_else(|| KeymapError::Invalid(text.to_owned()))?;
+        let key = normalize_key(key).ok_or_else(|| KeymapError::Invalid(clip_invalid(text)))?;
         Ok(Stroke { mods, key })
     }
 
@@ -451,6 +452,14 @@ impl PluginKeymapRegistry {
         if self.bindings.len() >= MAX_BINDINGS {
             return Err(KeymapError::Full);
         }
+        let same_key = self
+            .bindings
+            .iter()
+            .filter(|(_, existing)| existing.keys == binding.keys)
+            .count();
+        if same_key >= MAX_BINDINGS_PER_KEY {
+            return Err(KeymapError::Full);
+        }
         self.next += 1;
         self.bindings.push((self.next, binding));
         self.cancel();
@@ -550,13 +559,18 @@ impl PluginKeymapRegistry {
             out.push(KeyOutcome::Pending);
             return out;
         }
+        let prior_contexts = std::mem::take(&mut self.pending_contexts);
         self.pending_since = None;
-        self.pending_contexts.clear();
         if let Some(binding) = self.best(contexts, &keys, true) {
             out.push(Self::run(binding));
             return out;
         }
         if keys.len() > 1 {
+            let prefix = &keys[..keys.len() - 1];
+            let prior_refs: Vec<&str> = prior_contexts.iter().map(String::as_str).collect();
+            if let Some(binding) = self.best(&prior_refs, prefix, true) {
+                out.push(Self::run(binding));
+            }
             let lone = [stroke];
             if self.waits_for_chord(contexts, &lone) {
                 self.pending = lone.to_vec();
@@ -698,116 +712,156 @@ fn uncovered_in(region: &When, higher: &[Option<&When>]) -> bool {
 }
 
 fn dpll_satisfiable(clauses: &[Vec<(usize, bool)>], assignment: &mut [Option<bool>]) -> bool {
-    let mut trail: Vec<usize> = Vec::new();
-    let result = loop {
-        let mut propagated = false;
-        let mut conflict = false;
-        for clause in clauses {
-            let mut satisfied = false;
-            let mut unassigned = 0usize;
-            let mut unit = None;
-            for &(var, positive) in clause {
-                match assignment[var] {
-                    Some(value) if value == positive => {
-                        satisfied = true;
-                        break;
-                    }
-                    Some(_) => {}
-                    None => {
-                        unassigned += 1;
-                        unit = Some((var, positive));
-                    }
-                }
+    const MAX_DPLL_STEPS: usize = 4096;
+    struct Frame {
+        trail: Vec<usize>,
+        branch: Option<(usize, bool, bool)>,
+    }
+    let mut stack: Vec<Frame> = vec![Frame {
+        trail: Vec::new(),
+        branch: None,
+    }];
+    let mut steps = 0usize;
+    let mut backtrack = false;
+    while let Some(frame) = stack.last_mut() {
+        if backtrack {
+            for var in frame.trail.drain(..) {
+                assignment[var] = None;
             }
-            if satisfied {
+            if let Some((var, pol, tried_alt)) = frame.branch {
+                if !tried_alt {
+                    frame.branch = Some((var, pol, true));
+                    assignment[var] = Some(!pol);
+                    frame.trail.push(var);
+                    backtrack = false;
+                } else {
+                    stack.pop();
+                    continue;
+                }
+            } else {
+                stack.pop();
                 continue;
             }
-            if unassigned == 0 {
-                conflict = true;
-                break;
-            }
-            if unassigned == 1
-                && let Some((var, positive)) = unit
-            {
-                assignment[var] = Some(positive);
-                trail.push(var);
-                propagated = true;
-            }
         }
-        if conflict {
-            break false;
-        }
-        if propagated {
-            continue;
-        }
-        let mut seen_pos = vec![false; assignment.len()];
-        let mut seen_neg = vec![false; assignment.len()];
+        let mut conflict = false;
         let mut best: Option<(usize, (usize, bool))> = None;
-        for clause in clauses {
-            let mut satisfied = false;
-            let mut unassigned = 0usize;
-            let mut first_open = None;
-            for &(var, positive) in clause {
-                match assignment[var] {
-                    Some(value) if value == positive => {
-                        satisfied = true;
-                        break;
-                    }
-                    Some(_) => {}
-                    None => {
-                        unassigned += 1;
-                        if first_open.is_none() {
-                            first_open = Some((var, positive));
+        loop {
+            steps += 1;
+            if steps > MAX_DPLL_STEPS {
+                return true;
+            }
+            let mut propagated = false;
+            for clause in clauses {
+                let mut satisfied = false;
+                let mut unassigned = 0usize;
+                let mut unit = None;
+                for &(var, positive) in clause {
+                    match assignment[var] {
+                        Some(value) if value == positive => {
+                            satisfied = true;
+                            break;
+                        }
+                        Some(_) => {}
+                        None => {
+                            unassigned += 1;
+                            unit = Some((var, positive));
                         }
                     }
                 }
-            }
-            if satisfied {
-                continue;
-            }
-            for &(var, positive) in clause {
-                if assignment[var].is_none() {
-                    if positive {
-                        seen_pos[var] = true;
-                    } else {
-                        seen_neg[var] = true;
-                    }
+                if satisfied {
+                    continue;
+                }
+                if unassigned == 0 {
+                    conflict = true;
+                    break;
+                }
+                if unassigned == 1
+                    && let Some((var, positive)) = unit
+                {
+                    assignment[var] = Some(positive);
+                    frame.trail.push(var);
+                    propagated = true;
                 }
             }
-            if let Some(pick) = first_open
-                && best.is_none_or(|(len, _)| unassigned < len)
-            {
-                best = Some((unassigned, pick));
+            if conflict {
+                break;
             }
-        }
-        let Some((_, (branch_var, branch_pol))) = best else {
-            break true;
-        };
-        let mut pure_assigned = false;
-        for var in 0..assignment.len() {
-            if assignment[var].is_none() && seen_pos[var] != seen_neg[var] {
-                assignment[var] = Some(seen_pos[var]);
-                trail.push(var);
-                pure_assigned = true;
+            if propagated {
+                continue;
             }
+            let mut seen_pos = vec![false; assignment.len()];
+            let mut seen_neg = vec![false; assignment.len()];
+            best = None;
+            for clause in clauses {
+                let mut satisfied = false;
+                let mut unassigned = 0usize;
+                let mut first_open = None;
+                for &(var, positive) in clause {
+                    match assignment[var] {
+                        Some(value) if value == positive => {
+                            satisfied = true;
+                            break;
+                        }
+                        Some(_) => {}
+                        None => {
+                            unassigned += 1;
+                            if first_open.is_none() {
+                                first_open = Some((var, positive));
+                            }
+                        }
+                    }
+                }
+                if satisfied {
+                    continue;
+                }
+                for &(var, positive) in clause {
+                    if assignment[var].is_none() {
+                        if positive {
+                            seen_pos[var] = true;
+                        } else {
+                            seen_neg[var] = true;
+                        }
+                    }
+                }
+                if let Some(pick) = first_open
+                    && best.is_none_or(|(len, _)| unassigned < len)
+                {
+                    best = Some((unassigned, pick));
+                }
+            }
+            if best.is_none() {
+                return true;
+            }
+            let mut pure_assigned = false;
+            for var in 0..assignment.len() {
+                if assignment[var].is_none() && seen_pos[var] != seen_neg[var] {
+                    assignment[var] = Some(seen_pos[var]);
+                    frame.trail.push(var);
+                    pure_assigned = true;
+                }
+            }
+            if pure_assigned {
+                continue;
+            }
+            break;
         }
-        if pure_assigned {
+        if conflict {
+            backtrack = true;
             continue;
         }
-        assignment[branch_var] = Some(branch_pol);
-        if dpll_satisfiable(clauses, assignment) {
-            assignment[branch_var] = None;
-            break true;
+        if let Some((_, (branch_var, branch_pol))) = best {
+            let mut next_trail = Vec::new();
+            assignment[branch_var] = Some(branch_pol);
+            next_trail.push(branch_var);
+            stack.push(Frame {
+                trail: next_trail,
+                branch: Some((branch_var, branch_pol, false)),
+            });
+        } else {
+            return true;
         }
-        assignment[branch_var] = Some(!branch_pol);
-        let sat = dpll_satisfiable(clauses, assignment);
-        assignment[branch_var] = None;
-        break sat;
-    };
-    for var in trail {
-        assignment[var] = None;
     }
-    result
+    false
 }
 
 struct FoundConflict {
@@ -1307,5 +1361,61 @@ mod tests {
             PluginBinding::new("owner", "cmd", &too_long_keys),
             Err(KeymapError::Invalid(_))
         ));
+        let malformed_stroke = "badmod+".repeat(30);
+        let Err(KeymapError::Invalid(clipped)) = parse_sequence(&malformed_stroke) else {
+            panic!("expected invalid stroke error");
+        };
+        assert!(
+            clipped.len() <= 128,
+            "invalid stroke error payload must be clipped to 128 bytes, got {}",
+            clipped.len()
+        );
+        let mut registry = PluginKeymapRegistry::new();
+        for index in 0..MAX_BINDINGS_PER_KEY {
+            let _ = registry
+                .register(
+                    PluginBinding::new("p", format!("c{index}"), "k")
+                        .unwrap()
+                        .when(&format!("F{index}"))
+                        .unwrap(),
+                )
+                .unwrap();
+        }
+        assert_eq!(
+            registry.register(PluginBinding::new("p", "overflow", "k").unwrap()),
+            Err(KeymapError::Full)
+        );
+    }
+
+    #[test]
+    fn aborted_chord_runs_pending_exact_prefix_before_new_key() {
+        let mut registry = PluginKeymapRegistry::new();
+        let _ = registry
+            .register(PluginBinding::new("p", "go", "g").unwrap())
+            .unwrap();
+        let _ = registry
+            .register(PluginBinding::new("p", "goto-tab", "g t").unwrap())
+            .unwrap();
+        let _ = registry
+            .register(PluginBinding::new("p", "extra", "x").unwrap())
+            .unwrap();
+        let now = Instant::now();
+        assert_eq!(
+            press(&mut registry, "g", &[], now),
+            vec![KeyOutcome::Pending]
+        );
+        assert_eq!(
+            press(&mut registry, "x", &[], now + Duration::from_millis(10)),
+            vec![
+                KeyOutcome::Run {
+                    owner: "p".into(),
+                    command: "go".into(),
+                },
+                KeyOutcome::Run {
+                    owner: "p".into(),
+                    command: "extra".into(),
+                },
+            ]
+        );
     }
 }
