@@ -2663,9 +2663,21 @@ fn app_icon_picker(view: &SettingsWindowView, row: &'static Row) -> AnyElement {
                                 .child(choice.name.clone()),
                         ),
                 )
+        }));
+    let picker = div()
+        .flex()
+        .flex_col()
+        .gap(px(10.))
+        .child(grid)
+        .children(view.host.app_icon_note().map(|note| {
+            div()
+                .debug_selector(|| "app-icon-note".to_owned())
+                .text_size(px(crate::primitives::tokens::type_size::small()))
+                .text_color(p.text_secondary)
+                .child(note)
         }))
         .into_any_element();
-    form_field(view, row, grid)
+    form_field(view, row, picker)
 }
 
 fn open_page(view: &SettingsWindowView, url: &'static str) -> Msg {

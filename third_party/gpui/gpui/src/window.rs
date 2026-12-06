@@ -2130,10 +2130,6 @@ impl Window {
             app_id,
             window_min_size,
             window_decorations,
-            #[cfg_attr(
-                not(any(target_os = "linux", target_os = "freebsd")),
-                allow(unused_variables)
-            )]
             icon,
             #[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
             tabbing_identifier,
@@ -2183,7 +2179,7 @@ impl Window {
                 display_id,
                 window_min_size,
                 app_id: app_id.clone(),
-                icon,
+                icon: icon.or_else(|| cx.window_icon.clone()),
                 #[cfg(target_os = "macos")]
                 tabbing_identifier,
                 #[cfg(target_os = "macos")]
@@ -4240,6 +4236,11 @@ impl Window {
     /// Sets the application identifier.
     pub fn set_app_id(&mut self, app_id: &str) {
         self.platform_window.set_app_id(app_id);
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_icon(&mut self, icon: Option<Arc<image::RgbaImage>>) -> bool {
+        self.platform_window.set_icon(icon)
     }
 
     /// Sets the window background appearance.

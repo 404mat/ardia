@@ -377,6 +377,17 @@ pub(crate) fn xcb_flush(xcb: &XCBConnection) {
         .log_err();
 }
 
+fn net_wm_icon(image: &image::RgbaImage) -> Vec<u32> {
+    let mut data = Vec::with_capacity(2 + (image.width() * image.height()) as usize);
+    data.push(image.width());
+    data.push(image.height());
+    data.extend(image.pixels().map(|pixel| {
+        let [r, g, b, a] = pixel.0;
+        u32::from_le_bytes([b, g, r, a])
+    }));
+    data
+}
+
 pub(crate) fn check_reply<E, F, C>(
     failure_context: F,
     result: Result<VoidCookie<'_, C>, ConnectionError>,
@@ -807,16 +818,6 @@ impl X11WindowState {
             )?;
 
             if let Some(image) = params.icon {
-                // https://specifications.freedesktop.org/wm-spec/1.4/ar01s05.html#id-1.6.13
-                let property_size = 2 + (image.width() * image.height()) as usize;
-                let mut property_data: Vec<u32> = Vec::with_capacity(property_size);
-                property_data.push(image.width());
-                property_data.push(image.height());
-                property_data.extend(image.pixels().map(|px| {
-                    let [r, g, b, a]: [u8; 4] = px.0;
-                    u32::from_le_bytes([b, g, r, a])
-                }));
-
                 check_reply(
                     || "X11 ChangeProperty32 for _NET_ICON_NAME failed.",
                     xcb.change_property32(
@@ -824,7 +825,7 @@ impl X11WindowState {
                         x_window,
                         atoms._NET_WM_ICON,
                         xproto::AtomEnum::CARDINAL,
-                        &property_data,
+                        &net_wm_icon(&image),
                     ),
                 )?;
             }
@@ -1708,6 +1709,28 @@ impl PlatformWindow for X11Window {
         )
         .log_err();
         xcb_flush(&self.0.xcb);
+    }
+
+    fn set_icon(&mut self, icon: Option<Arc<image::RgbaImage>>) -> bool {
+        let atom = self.0.state.borrow().atoms._NET_WM_ICON;
+        let sent = match icon {
+            Some(image) => check_reply(
+                || "X11 ChangeProperty32 for _NET_WM_ICON failed.",
+                self.0.xcb.change_property32(
+                    xproto::PropMode::REPLACE,
+                    self.0.x_window,
+                    atom,
+                    xproto::AtomEnum::CARDINAL,
+                    &net_wm_icon(&image),
+                ),
+            ),
+            None => check_reply(
+                || "X11 DeleteProperty for _NET_WM_ICON failed.",
+                self.0.xcb.delete_property(self.0.x_window, atom),
+            ),
+        };
+        xcb_flush(&self.0.xcb);
+        sent.log_err().is_some()
     }
 
     fn set_app_id(&mut self, app_id: &str) {

@@ -334,6 +334,20 @@ pub fn on_bundle() -> Option<&'static str> {
     platform::on_bundle(shown())
 }
 
+#[cfg(not(target_os = "macos"))]
+pub fn load(data_dir: Option<std::path::PathBuf>, loaded: impl FnOnce() + Send + 'static) {
+    platform::load(data_dir, loaded);
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn apply_to_windows(cx: &mut gpui::App) {
+    platform::apply_to_windows(cx);
+}
+
+pub fn note() -> Option<&'static str> {
+    platform::note()
+}
+
 pub fn reclaim_dock_tile() {
     if platform::clear_engine_dock_tile_view() {
         ardia_telemetry::counts::count("dock_tile_reclaims");
@@ -984,6 +998,10 @@ mod platform {
         writer().map(|writer| writer.state_now(shown))
     }
 
+    pub fn note() -> Option<&'static str> {
+        None
+    }
+
     pub fn bundle_icon_png() -> Option<Vec<u8>> {
         autoreleasepool(|_| {
             let icon = resource_icon()?;
@@ -1046,12 +1064,160 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    pub fn saved() -> Option<String> {
-        None
+    use std::path::PathBuf;
+    use std::sync::atomic::{AtomicU8, Ordering};
+    use std::sync::{Arc, Mutex, MutexGuard};
+    use std::thread::JoinHandle;
+
+    use ardia_state::persistence::DataDir;
+
+    use super::VARIANTS;
+
+    pub const CHOICE_FILE: &str = "app-icon.json";
+    const MAX_CHOICE_BYTES: usize = 1024;
+    const WINDOW_ICON_PIXELS: u32 = 128;
+    const REFUSED_NOTE: &str = "Saved. This desktop doesn't let Ardia change its window icon.";
+
+    struct Choice {
+        dir: Option<DataDir>,
+        loaded: bool,
+        id: Option<String>,
     }
 
-    pub fn save(_id: &str) -> bool {
-        false
+    static CHOICE: Mutex<Choice> = Mutex::new(Choice {
+        dir: None,
+        loaded: false,
+        id: None,
+    });
+    static WRITER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
+
+    const UNTRIED: u8 = 0;
+    const TAKEN: u8 = 1;
+    const REFUSED: u8 = 2;
+    static WINDOW_ICON: AtomicU8 = AtomicU8::new(UNTRIED);
+
+    fn held<T>(lock: &'static Mutex<T>) -> MutexGuard<'static, T> {
+        lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn read(dir: &DataDir) -> Option<String> {
+        let bytes = dir.read(CHOICE_FILE, MAX_CHOICE_BYTES).ok()??;
+        let saved: serde_json::Value = serde_json::from_slice(&bytes).ok()?;
+        saved.get("icon")?.as_str().map(str::to_owned)
+    }
+
+    pub fn load(dir: Option<PathBuf>, loaded: impl FnOnce() + Send + 'static) {
+        let dir = dir.map(DataDir::new);
+        held(&CHOICE).dir.clone_from(&dir);
+        let started = crate::counted::thread_under(
+            "ardia-app-icon-load",
+            crate::counted::token(),
+            move || {
+                let id = dir.as_ref().and_then(read);
+                {
+                    let mut choice = held(&CHOICE);
+                    if !choice.loaded {
+                        choice.loaded = true;
+                        choice.id = id;
+                    }
+                }
+                super::invalidate_current_cache();
+                loaded();
+            },
+        );
+        if let Err(problem) = started {
+            log::warn!("[app-icon] couldn't read the saved app icon: {problem}");
+        }
+    }
+
+    pub fn saved() -> Option<String> {
+        held(&CHOICE).id.clone()
+    }
+
+    pub fn save(id: &str) -> bool {
+        let dir = {
+            let mut choice = held(&CHOICE);
+            choice.loaded = true;
+            choice.id = Some(id.to_owned());
+            choice.dir.clone()
+        };
+        if let Some(dir) = dir {
+            persist(dir);
+        }
+        true
+    }
+
+    fn persist(dir: DataDir) {
+        let mut writer = held(&WRITER);
+        let before = writer.take();
+        let carried = crate::counted::carried();
+        *writer = std::thread::Builder::new()
+            .name("ardia-app-icon-save".into())
+            .spawn(move || {
+                let _counting = carried.enter();
+                if let Some(before) = before {
+                    let _ = before.join();
+                }
+                let Some(id) = saved() else {
+                    return;
+                };
+                let bytes = serde_json::json!({ "icon": id }).to_string();
+                if let Err(problem) = dir.write_atomic(CHOICE_FILE, bytes.as_bytes()) {
+                    log::warn!("[app-icon] couldn't save the app icon: {problem}");
+                    ardia_telemetry::counts::count("app_icon_save_failures");
+                }
+            })
+            .inspect_err(|problem| log::warn!("[app-icon] couldn't save the app icon: {problem}"))
+            .ok();
+    }
+
+    #[cfg(test)]
+    pub fn finish_writes() {
+        let writer = held(&WRITER).take();
+        if let Some(writer) = writer {
+            let _ = writer.join();
+        }
+    }
+
+    #[cfg(test)]
+    pub fn forget() {
+        let mut choice = held(&CHOICE);
+        choice.loaded = false;
+        choice.id = None;
+        drop(choice);
+        super::invalidate_current_cache();
+    }
+
+    pub fn window_icon(id: &str) -> Option<Arc<image::RgbaImage>> {
+        let artwork = VARIANTS.iter().find(|variant| variant.id == id)?.artwork?;
+        let decoded = image::load_from_memory_with_format(artwork, image::ImageFormat::Png).ok()?;
+        Some(Arc::new(
+            decoded
+                .resize_exact(
+                    WINDOW_ICON_PIXELS,
+                    WINDOW_ICON_PIXELS,
+                    image::imageops::FilterType::Triangle,
+                )
+                .to_rgba8(),
+        ))
+    }
+
+    pub fn apply_to_windows(cx: &mut gpui::App) {
+        let taken = cx.set_window_icon(window_icon(super::shown()));
+        if cx.windows().is_empty() {
+            return;
+        }
+        let now = if taken { TAKEN } else { REFUSED };
+        if WINDOW_ICON.swap(now, Ordering::Relaxed) != now {
+            if !taken {
+                ardia_telemetry::counts::count("app_icon_window_icon_refusals");
+            }
+            cx.refresh_windows();
+        }
+    }
+
+    pub fn note() -> Option<&'static str> {
+        (WINDOW_ICON.load(Ordering::Relaxed) == REFUSED).then_some(REFUSED_NOTE)
     }
 
     pub fn apply(_id: &str, _picked: Option<&str>) {}
@@ -1155,6 +1321,40 @@ mod tests {
         assert_eq!(shown_for("plum", Some("ClearLight"), None), "default");
         assert_eq!(shown_for("plum", Some("RegularDark"), None), "plum");
         assert_eq!(shown_for("plum", None, Some(DEV_BUNDLE_ICON)), "default");
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_pick_is_checked_at_once_saved_and_read_back_on_the_next_launch() {
+        let data = tempfile::tempdir().unwrap();
+        let launch = |dir: &std::path::Path| {
+            let (loaded, wait) = std::sync::mpsc::channel();
+            load(Some(dir.to_owned()), move || loaded.send(()).unwrap());
+            wait.recv_timeout(std::time::Duration::from_secs(10))
+                .unwrap();
+        };
+        launch(data.path());
+        assert_eq!(current(), "default");
+
+        set("midnight", true);
+        set("plum-flat", true);
+        assert_eq!(current(), "plum-flat");
+        platform::finish_writes();
+        let saved: serde_json::Value = serde_json::from_slice(
+            &std::fs::read(data.path().join(platform::CHOICE_FILE)).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(saved, serde_json::json!({ "icon": "plum-flat" }));
+
+        platform::forget();
+        launch(data.path());
+        assert_eq!(current(), "plum-flat");
+
+        set("not-an-icon", true);
+        assert_eq!(current(), "plum-flat");
+        assert!(platform::window_icon("default").is_none());
+        let icon = platform::window_icon("plum-flat").unwrap();
+        assert_eq!((icon.width(), icon.height()), (128, 128));
     }
 
     #[test]

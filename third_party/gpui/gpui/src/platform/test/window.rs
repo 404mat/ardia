@@ -25,6 +25,7 @@ pub(crate) struct TestWindowState {
     pub(crate) handle: AnyWindowHandle,
     display: Rc<dyn PlatformDisplay>,
     pub(crate) title: Option<String>,
+    icon: Option<Arc<RgbaImage>>,
     pub(crate) edited: bool,
     pub(crate) document_path: Option<std::path::PathBuf>,
     platform: Weak<TestPlatform>,
@@ -134,6 +135,7 @@ impl TestWindow {
             sprite_atlas,
             renderer,
             title: Default::default(),
+            icon: params.icon.clone(),
             edited: false,
             document_path: None,
             should_close_handler: None,
@@ -218,6 +220,11 @@ impl TestWindow {
         callback(RequestFrameOptions::default());
         self.0.lock().request_frame_callback = Some(callback);
         true
+    }
+
+    #[allow(missing_docs)]
+    pub fn icon(&self) -> Option<Arc<RgbaImage>> {
+        self.0.lock().icon.clone()
     }
 
     pub fn take_commit_draw_requests(&self) -> usize {
@@ -663,6 +670,11 @@ impl PlatformWindow for TestWindow {
     }
 
     fn set_app_id(&mut self, _app_id: &str) {}
+
+    fn set_icon(&mut self, icon: Option<Arc<RgbaImage>>) -> bool {
+        self.0.lock().icon = icon;
+        true
+    }
 
     fn set_background_appearance(&self, background: WindowBackgroundAppearance) {
         self.0.lock().background_appearance = background;

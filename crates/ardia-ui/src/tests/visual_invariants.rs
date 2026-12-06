@@ -1165,6 +1165,33 @@ fn wcag_contrast_holds_across_light_dark_and_saturated_themes(cx: &mut TestAppCo
 }
 
 #[gpui::test]
+fn the_app_icon_picker_says_so_when_the_desktop_keeps_its_own_window_icon(cx: &mut TestAppContext) {
+    let (host, handle) = open_settings_at(cx, 820.0, 640.0, "light", None);
+    let note_shown = |cx: &mut TestAppContext| {
+        handle
+            .update(cx, |view, window, cx| {
+                view.select(Pane::Appearance, cx);
+                window.refresh();
+                cx.notify();
+            })
+            .expect("open");
+        cx.run_until_parked();
+        let _ = draw_and_measure_primitives(cx, handle.into());
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        (
+            visual.debug_bounds("app-icon:icon-0").is_some(),
+            visual.debug_bounds("app-icon-note").is_some(),
+        )
+    };
+    assert_eq!(note_shown(cx), (true, false));
+    host.stage(|staged| {
+        staged.app_icon_note =
+            Some("Saved. This desktop doesn't let Ardia change its window icon.");
+    });
+    assert_eq!(note_shown(cx), (true, true));
+}
+
+#[gpui::test]
 fn hover_sweeps_trigger_zero_repeated_image_decodes_and_bounded_primitives(
     cx: &mut TestAppContext,
 ) {

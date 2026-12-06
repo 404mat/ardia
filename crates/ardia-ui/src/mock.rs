@@ -293,6 +293,7 @@ pub struct Staged {
     pub program_control: Option<crate::window::page_overlays::ProgramControl>,
     pub open_at_login: Option<crate::host::LoginItemState>,
     pub app_icons: Vec<crate::host::AppIconChoice>,
+    pub app_icon_note: Option<&'static str>,
     pub file_icons: HashMap<String, Arc<gpui::Image>>,
     pub calendar: Option<Arc<crate::live::CalendarView>>,
     pub frozen_picture: Option<Arc<gpui::Image>>,
@@ -1100,6 +1101,10 @@ impl UiHost for MockUiHost {
 
     fn app_icons(&self) -> Vec<crate::host::AppIconChoice> {
         self.staged().app_icons
+    }
+
+    fn app_icon_note(&self) -> Option<&'static str> {
+        self.staged().app_icon_note
     }
 
     fn calendar(&self) -> Option<Arc<crate::live::CalendarView>> {
