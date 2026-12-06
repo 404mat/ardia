@@ -1169,6 +1169,11 @@ test("a page back from the cache or out of a prerender asks for the scroll direc
   assert.equal(asks(), 1);
   page.env.document.dispatchEvent(new page.env.sandbox.Event("prerenderingchange"));
   assert.equal(asks(), 2);
+  for (let i = 0; i < 50; i++) {
+    page.env.sandbox.dispatchEvent(new page.env.sandbox.PageTransitionEvent("pageshow", { persisted: true, isTrusted: false }));
+    page.env.document.dispatchEvent(new page.env.sandbox.Event("prerenderingchange", { isTrusted: false }));
+  }
+  assert.equal(asks(), 2, "a page's own synthetic events never reach the host");
   page.env.receive("scrollDirection", "true");
   page.gesture(10, 40);
   page.settle(400);

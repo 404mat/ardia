@@ -2698,8 +2698,8 @@
       on ? addEventListener(type, listener, options) : removeEventListener(type, listener, options);
   };
   const askScrollDirection = () => send("scrollDirectionAsk", {});
-  addEventListener("pageshow", (e) => e.persisted && askScrollDirection());
-  document.addEventListener("prerenderingchange", askScrollDirection);
+  addEventListener("pageshow", (e) => e.isTrusted && e.persisted && askScrollDirection());
+  document.addEventListener("prerenderingchange", (e) => e.isTrusted && askScrollDirection());
 
   return receive;
 })
