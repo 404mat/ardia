@@ -62,7 +62,7 @@ class PageHolesTests(unittest.TestCase):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         show = host[host.index('base::DictValue ShowTab('):host.index('base::DictValue CloseTab(')]
         applied = show.index('ApplyPageHoles(browser, hosted, args);')
-        self.assertLess(show.index('if (has_frame && !hosted.app_owned_placement) {'), applied)
+        self.assertLess(show.index('if (has_frame && (!hosted.app_owned_placement || IsRunningOnWayland())) {'), applied)
         self.assertLess(applied, show.index('NoteTabShownByHost(contents, true);'))
 
     def test_holes_go_through_the_widget_shape_chromium_keeps_across_resizes(self):
