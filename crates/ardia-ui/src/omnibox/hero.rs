@@ -199,6 +199,14 @@ impl BrowserWindowView {
                 self.dismiss(window, cx);
                 Outcome::Stay
             }
+            InputEvent::Cancel
+                if self.panel.is_hero()
+                    && self.panel.is_clean(cx)
+                    && self.fresh_tab_returns_to().is_some() =>
+            {
+                self.cancel_fresh_tab(window, cx);
+                return;
+            }
             InputEvent::Cancel => self.panel.escape(&state, &self.window_id, Self::now(), cx),
             InputEvent::Up => {
                 self.panel.move_by(-1, cx);
