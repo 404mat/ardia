@@ -6094,6 +6094,10 @@ impl UiHost for AppCoordinator {
         {
             self.bridge.lock().page_inert_wanted.remove(&window_id);
             crate::page_inert::forget(&window_id);
+            let handle = self.bridge.lock().gpui.get(&window_id).copied();
+            if let Some(handle) = handle {
+                crate::page_keys::forget(handle);
+            }
         }
         self.end_capture_in(&window_id);
         let removed = self.bridge.lock().gpui.remove(&window_id).is_some();

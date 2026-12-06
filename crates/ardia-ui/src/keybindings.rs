@@ -732,6 +732,23 @@ pub fn sync(state: &BrowserState, cx: &mut App) -> bool {
     true
 }
 
+pub fn reserved_command_for(
+    keystroke: &gpui::Keystroke,
+    contexts: &[gpui::KeyContext],
+    cx: &App,
+) -> Option<SharedString> {
+    let (bindings, _) = cx
+        .key_bindings()
+        .borrow()
+        .bindings_for_input(std::slice::from_ref(keystroke), contexts);
+    bindings
+        .first()?
+        .action()
+        .as_any()
+        .downcast_ref::<RunReservedCommand>()
+        .map(|run| run.id.clone())
+}
+
 pub fn reserved_command_for_keys_on(
     platform: Platform,
     state: &BrowserState,
@@ -1352,6 +1369,61 @@ mod tests {
                 assert!(binding.predicate().unwrap().eval(&[full_page]));
             }
         }
+    }
+
+    #[gpui::test]
+    fn a_focused_windows_page_hands_ardia_its_reserved_shortcuts_only(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let sources = default_sources(Platform::Windows, &[]);
+        let map = resolve_bindings(&sources, std::iter::empty());
+        cx.update(|cx| {
+            let bindings = command_bindings_on(Platform::Windows, &sources, &map, cx);
+            cx.bind_keys(bindings);
+        });
+        let browser =
+            [gpui::KeyContext::parse(&format!("{APP_CONTEXT} {BROWSER_CONTEXT}")).unwrap()];
+        let command = |keys: &'static str, contexts: &[gpui::KeyContext]| {
+            let keystroke = gpui::Keystroke::parse(keys).unwrap();
+            let contexts = contexts.to_vec();
+            cx.read(move |cx| reserved_command_for(&keystroke, &contexts, cx))
+                .map(|id| id.to_string())
+        };
+        for (keys, id) in [
+            ("ctrl-t", "newTab"),
+            ("ctrl-w", "closeTab"),
+            ("ctrl-shift-t", "reopenClosedTab"),
+            ("ctrl-l", "focusCommandBar"),
+            ("ctrl-n", "newWindow"),
+            ("ctrl-tab", "tabSwitcher:forward"),
+            ("ctrl-1", "selectTab:1"),
+        ] {
+            assert_eq!(command(keys, &browser).as_deref(), Some(id), "{keys}");
+        }
+        for keys in [
+            "ctrl-c", "ctrl-v", "ctrl-a", "ctrl-f", "ctrl-z", "t", "escape",
+        ] {
+            assert_eq!(command(keys, &browser), None, "{keys} stays with the page");
+        }
+        let full_screen_page = [gpui::KeyContext::parse(&format!(
+            "{APP_CONTEXT} {BROWSER_CONTEXT} {PAGE_FULL_SCREEN_CONTEXT}"
+        ))
+        .unwrap()];
+        assert_eq!(
+            command("ctrl-l", &full_screen_page),
+            None,
+            "a page in full screen keeps the window shortcuts it may take"
+        );
+        assert_eq!(
+            command("ctrl-t", &full_screen_page).as_deref(),
+            Some("newTab"),
+            "app-wide shortcuts stay Ardia's over a full-screen page"
+        );
+        assert_eq!(
+            command("ctrl-t", &[]),
+            None,
+            "a window with no browser context takes nothing from a page"
+        );
     }
 
     #[gpui::test]
