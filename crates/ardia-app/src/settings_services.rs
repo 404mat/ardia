@@ -903,12 +903,9 @@ pub fn export_local_copy(
     let path = local_copy_path(folder, &crate::report_local::utc_day(now));
     std::fs::write(&path, &data).map_err(|e| e.to_string())?;
     let bytes = data.len();
-    #[cfg(target_os = "macos")]
     if reveal {
-        let _ = ardia_engine::macos::platform::reveal_in_finder(std::slice::from_ref(&path));
+        crate::native_ui::reveal_path(&path.to_string_lossy());
     }
-    #[cfg(not(target_os = "macos"))]
-    let _ = reveal;
     Ok(json!({ "lines": lines, "bytes": bytes, "path": path.to_string_lossy() }))
 }
 

@@ -400,7 +400,13 @@ jobs:
   plugin-broker:
     needs: changes
     if: ${{ !cancelled() && needs.changes.result == 'success' && needs.changes.outputs.plugin_broker == 'true' }}
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: blacksmith-4vcpu-ubuntu-2404
+          - runner: blacksmith-4vcpu-ubuntu-2404-arm
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 30
     defaults:
       run:
@@ -416,8 +422,8 @@ jobs:
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
             packages/plugin-broker/target
-          key: plugin-broker-${{ runner.os }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/plugin-broker/Cargo.lock') }}
-          restore-keys: plugin-broker-${{ runner.os }}-
+          key: plugin-broker-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('packages/core-rs/rust-toolchain.toml', 'packages/plugin-broker/Cargo.lock') }}
+          restore-keys: plugin-broker-${{ runner.os }}-${{ runner.arch }}-
       - name: Toolchain
         run: rustup toolchain install 1.100.0 --profile minimal && rustup override set 1.100.0
       - name: Build

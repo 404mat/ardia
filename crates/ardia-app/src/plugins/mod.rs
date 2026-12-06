@@ -1,7 +1,3 @@
-#[cfg(unix)]
-pub mod after_update;
-#[cfg(not(unix))]
-#[path = "after_update_unsupported.rs"]
 pub mod after_update;
 #[cfg(unix)]
 pub mod beneath;
@@ -19,6 +15,7 @@ pub mod legacy_install;
 pub mod manifest;
 pub mod official;
 pub mod official_update;
+pub mod os_fs;
 pub mod page_view;
 pub mod process;
 pub mod programs;

@@ -3,6 +3,7 @@ param(
   [Parameter(Mandatory = $true)][string]$AppDll,
   [Parameter(Mandatory = $true)][string]$Out,
   [string]$UpdateVerify = "",
+  [string]$PluginHost = "",
   [string]$UboDir = "",
   [switch]$TestBuild,
   [switch]$Shippable,
@@ -21,6 +22,7 @@ $engineNotes = "RUN.txt"
 $appLibrary = $GpuiLayout.AppLibrary
 $verifierName = $GpuiLayout.UpdateVerifier
 $keyName = $GpuiLayout.UpdateKey
+$pluginHostName = $GpuiLayout.PluginHost
 $pinnedKey = Join-Path $PSScriptRoot $keyName
 $testMarker = $GpuiLayout.TestMarker
 $repository = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
@@ -70,6 +72,7 @@ if ($Shippable -and $TestBuild) { throw "a shippable GPUI build never carries ${
 if ($Shippable -and $Build -le 0) { throw "a shippable GPUI build needs -Build above 0" }
 if ($Shippable -and (Find-TestMarkers $engineRoot).Count) { throw "the engine '$Engine' carries $testMarker" }
 if ($Shippable -and -not $UpdateVerify) { throw "a shippable GPUI build needs -UpdateVerify" }
+if ($Shippable -and -not $PluginHost) { throw "a shippable GPUI build needs -PluginHost" }
 if ($branded -and -not (Test-Path -LiteralPath $AppIcon -PathType Leaf)) { throw "the app icon '$AppIcon' is not a file" }
 
 $verifierSource = $null
@@ -79,6 +82,14 @@ if ($PSBoundParameters.ContainsKey('UpdateVerify') -or $UpdateVerify) {
   }
   if (-not (Test-Path -LiteralPath $pinnedKey -PathType Leaf)) { throw "the pinned update key $pinnedKey is missing" }
   $verifierSource = (Resolve-Path -LiteralPath $UpdateVerify).Path
+}
+
+$pluginHostSource = $null
+if ($PSBoundParameters.ContainsKey('PluginHost') -or $PluginHost) {
+  if ([string]::IsNullOrWhiteSpace($PluginHost) -or -not (Test-Path -LiteralPath $PluginHost -PathType Leaf)) {
+    throw "The plugin host '$PluginHost' was not found"
+  }
+  $pluginHostSource = (Resolve-Path -LiteralPath $PluginHost).Path
 }
 
 $uboSource = $null
@@ -104,6 +115,9 @@ Copy-Item -LiteralPath $appDllSource -Destination (Join-Path $outRoot $appLibrar
 if ($verifierSource) {
   Copy-Item -LiteralPath $verifierSource -Destination (Join-Path $outRoot $verifierName) -Force
   Copy-Item -LiteralPath $pinnedKey -Destination (Join-Path $outRoot $keyName) -Force
+}
+if ($pluginHostSource) {
+  Copy-Item -LiteralPath $pluginHostSource -Destination (Join-Path $outRoot $pluginHostName) -Force
 }
 
 if ($uboSource) {
@@ -137,6 +151,10 @@ if ($verifierSource) {
   $verifierImage = Read-PeImage ([System.IO.File]::ReadAllBytes((Join-Path $outRoot $verifierName)))
   if (-not $verifierImage -or $verifierImage.Cpu -ne $launcherImage.Cpu) { throw "$verifierName is not a $($launcherImage.Cpu) program like $LauncherName" }
 }
+if ($pluginHostSource) {
+  $pluginHostImage = Read-PeImage ([System.IO.File]::ReadAllBytes((Join-Path $outRoot $pluginHostName)))
+  if (-not $pluginHostImage -or $pluginHostImage.Cpu -ne $launcherImage.Cpu) { throw "$pluginHostName is not a $($launcherImage.Cpu) program like $LauncherName" }
+}
 if ($Shippable -or $VcRedist) {
   Add-VcRuntime $outRoot $launcherImage.Cpu $VcRedist
 }
@@ -158,6 +176,7 @@ if ($Shippable) {
 
 $notes = @("bundled $appLibrary ($($launcherImage.Cpu))")
 if ($verifierSource) { $notes += "bundled $verifierName and $keyName" }
+if ($pluginHostSource) { $notes += "bundled $pluginHostName" }
 if ($uboSource) { $notes += "bundled uBlock Origin" }
 $kind = if ($Shippable) { "shippable " } else { "" }
 Write-Output "GPUI app assembled ${kind}in $outRoot ($($notes -join ', '))"
