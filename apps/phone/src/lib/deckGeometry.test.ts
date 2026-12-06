@@ -552,3 +552,10 @@ test("close button hit test stays active throughout its fade and follows animate
   const shiftedCenter = deckCloseCenter(g, 1.5 - 1, true, 8, 20);
   assert.equal(deckCloseAt(g, 2, ids, from, 0, 0.5, 1, 8, 20, shiftedCenter.x, shiftedCenter.y), 1);
 });
+
+test("deckCardAt hit-tests animated lifted card bounds in paint order so an exposed rear card wins", () => {
+  const g = deckGeometry(393, 852, 59, 34, 0, "ios");
+  assert.equal(deckCardAt(g, 2, 0, 310, 650, 0, Infinity, -1, 0), 1);
+  assert.equal(deckCardAt(g, 2, 0, 310, 650, 0, Infinity, 1, -130), 0);
+  assert.equal(deckCardAt(g, 2, 0, 310, g.cardCenterY - 130, 0, Infinity, 1, -130), 1);
+});

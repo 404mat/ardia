@@ -15,6 +15,7 @@ export function SwipeToDelete({ onDelete, revealsOnly = false, children }: { onD
   const reduceMotion = useReduceMotion();
   const x = useSharedValue(0);
   const startX = useSharedValue(0);
+  const committedX = useSharedValue(0);
   const width = useSharedValue(0);
   const active = useSharedValue(false);
   const flying = useSharedValue(false);
@@ -39,6 +40,7 @@ export function SwipeToDelete({ onDelete, revealsOnly = false, children }: { onD
           const offset = startX.value + event.translationX;
           if (revealsOnly) {
             const target = offset < -swipeDeleteLayout.revealWidth / 2 ? -swipeDeleteLayout.revealWidth : 0;
+            committedX.value = target;
             const velocity = x.value === target ? 0 : event.velocityX;
             x.value = reduceMotion ? target : withSpring(target, { ...tabsMotion.settle, velocity });
             return;
@@ -63,7 +65,7 @@ export function SwipeToDelete({ onDelete, revealsOnly = false, children }: { onD
         .onFinalize((_event, success) => {
           if (success || !active.value || flying.value) return;
           active.value = false;
-          const rest = revealsOnly && startX.value < -swipeDeleteLayout.revealWidth / 2 ? -swipeDeleteLayout.revealWidth : 0;
+          const rest = revealsOnly ? committedX.value : 0;
           if (x.value === rest) return;
           x.value = reduceMotion ? rest : withSpring(rest, tabsMotion.settle);
         }),

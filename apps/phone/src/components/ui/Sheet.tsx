@@ -233,7 +233,10 @@ function ClassicSheet({ open, onDismiss, onHidden, fill, onTapAway, halfOpen: wa
     })
     .onUpdate((event) => {
       if (halfRest.value === 0 || startedFull.value) {
-        const pulled = sheetPullTranslation(event.translationY, scrolls.value, atTop.value);
+        const pulled =
+          scrolls.value && grabbed.value > 0 && event.translationY < 0
+            ? Math.max(grabbed.value + event.translationY, 0) - grabbed.value
+            : sheetPullTranslation(event.translationY, scrolls.value, atTop.value);
         drag.value = trayDragOffset(grabbed.value + pulled);
         return;
       }
@@ -261,9 +264,13 @@ function ClassicSheet({ open, onDismiss, onHidden, fill, onTapAway, halfOpen: wa
           return;
         }
         const to = target === "full" ? 0 : halfRest.value;
+        const rawVelocity = position < 0 ? trayVelocity(trayDragTranslation(position), event.velocityY) : event.velocityY;
+        const velocity = (position <= to && rawVelocity < 0) || (position >= to && rawVelocity > 0) ? 0 : rawVelocity;
         rest.value = position;
         drag.value = 0;
-        rest.value = reduceMotion ? withTiming(to, { duration: SHEET_REDUCED_MS, easing: tabsCurve.easeOut }) : withSpring(to, { ...trayMotion.settle, velocity: event.velocityY });
+        rest.value = reduceMotion
+          ? withTiming(to, { duration: SHEET_REDUCED_MS, easing: tabsCurve.easeOut })
+          : withSpring(to, { ...trayMotion.settle, velocity, overshootClamping: true });
         const nextFull = to === 0;
         if (nextFull !== committedFull.value) {
           committedFull.value = nextFull;
@@ -271,21 +278,25 @@ function ClassicSheet({ open, onDismiss, onHidden, fill, onTapAway, halfOpen: wa
         }
         return;
       }
-      const pulled = sheetPullTranslation(event.translationY, scrolls.value, atTop.value);
+      const pulled =
+        scrolls.value && base > 0 && event.translationY < 0
+          ? Math.max(base + event.translationY, 0) - base
+          : sheetPullTranslation(event.translationY, scrolls.value, atTop.value);
       const translation = base + pulled;
       const speed = pulled === 0 ? 0 : event.velocityY;
       if ((!scrolls.value || drag.value > 0) && trayDragDismisses(translation, speed, sheetHeight.value)) {
         runOnJS(onDismiss)();
         return;
       }
-      const velocity = trayVelocity(translation, speed);
+      const rawVelocity = trayVelocity(translation, speed);
+      const velocity = drag.value <= 0 && rawVelocity < 0 ? 0 : rawVelocity;
       if (drag.value === 0 && velocity === 0) return;
       drag.value = reduceMotion
         ? withTiming(0, {
             duration: SHEET_REDUCED_MS,
             easing: tabsCurve.easeOut,
           })
-        : withSpring(0, { ...trayMotion.settle, velocity });
+        : withSpring(0, { ...trayMotion.settle, velocity, overshootClamping: true });
     })
     .onFinalize((_event, success) => {
       if (success || !panActive.value) return;

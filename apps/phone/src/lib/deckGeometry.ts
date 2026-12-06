@@ -205,19 +205,32 @@ export function deckShouldClose(translation: number, velocity: number, cardHeigh
   return -translation > cardHeight / 3 && velocity < 250;
 }
 
-export function deckCardAt(g: DeckGeometry, count: number, scroll: number, x: number, y: number, mountedAround: number = scroll, mountedReach: number = Infinity): number {
+export function deckCardAt(
+  g: DeckGeometry,
+  count: number,
+  scroll: number,
+  x: number,
+  y: number,
+  mountedAround: number = scroll,
+  mountedReach: number = Infinity,
+  liftedIndex: number = -1,
+  liftedOffset: number = 0,
+): number {
   "worklet";
   if (count <= 0 || ((g.cardsLeft > 0 || g.cardsRight < g.width) && (x < g.cardsLeft || x > g.cardsRight))) return -1;
   const half = g.cardHeight / 2;
-  if (y < g.cardCenterY - half || y > g.cardCenterY + half) return -1;
+  const minY = g.cardCenterY - half + (liftedIndex >= 0 ? Math.min(0, liftedOffset) : 0);
+  const maxY = g.cardCenterY + half + (liftedIndex >= 0 ? Math.max(0, liftedOffset) : 0);
+  if (y < minY || y > maxY) return -1;
   for (let index = count - 1; index >= 0; index--) {
     if (Math.abs(index - mountedAround) > mountedReach) continue;
     const relative = index - scroll;
     const scale = deckPileScale(g, relative);
     const centerX = deckLeading(g, relative) + g.cardWidth / 2;
+    const centerY = g.cardCenterY + (index === liftedIndex ? liftedOffset : 0);
     const halfWidth = (g.cardWidth * scale) / 2;
     const halfHeight = (g.cardHeight * scale) / 2;
-    if (x >= centerX - halfWidth && x <= centerX + halfWidth && y >= g.cardCenterY - halfHeight && y <= g.cardCenterY + halfHeight) return index;
+    if (x >= centerX - halfWidth && x <= centerX + halfWidth && y >= centerY - halfHeight && y <= centerY + halfHeight) return index;
   }
   return -1;
 }

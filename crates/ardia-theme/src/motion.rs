@@ -221,7 +221,9 @@ impl Spring {
         let upper_step = if epsilon > 0.0 && z > 0.0 && z < 1.0 {
             let amp = 1.0 / (1.0 - z * z).sqrt();
             let bound = (amp / epsilon).ln().max(0.0) / (z * w);
-            (((bound / STEP).ceil() as usize) + 1).min(MAX_STEPS - 1)
+            ((bound / STEP).ceil() as usize)
+                .saturating_add(1)
+                .min(MAX_STEPS - 1)
         } else if epsilon > 0.0 && z >= 1.0 {
             let mut lo = 0usize;
             let mut hi = MAX_STEPS - 1;
@@ -393,5 +395,23 @@ mod tests {
         assert!((Spring::SNAPPY.settling_time(f64::NEG_INFINITY) - max_boundary).abs() <= 1e-9);
         assert_eq!(Spring::SNAPPY.settling_time(f64::NAN), step);
         assert_eq!(Spring::SNAPPY.settling_time(f64::INFINITY), step);
+        for (spring, eps) in [
+            (Spring::SIDEBAR_SHOW, 1e-320),
+            (Spring::new(0.3, 1e-20), 0.01),
+            (Spring::new(0.3, 0.97), f64::MIN_POSITIVE),
+        ] {
+            let mut t = 0.0;
+            let mut last_outside = 0.0;
+            while t < 10.0 {
+                if (spring.value(t, 0.0) - 1.0).abs() > eps {
+                    last_outside = t;
+                }
+                t += step;
+            }
+            assert!(
+                (spring.settling_time(eps) - (last_outside + step)).abs() <= 1e-9,
+                "{spring:?} eps={eps}"
+            );
+        }
     }
 }

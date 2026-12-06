@@ -519,6 +519,10 @@ fn escape_cancels_sidebar_resize_and_cross_window_strip_drag(cx: &mut TestAppCon
         cx.update(|cx| cx.has_active_drag()),
         "dragging a tab across the top strip must start an active GPUI drag"
     );
+    assert!(
+        crate::sidebar::strip_drag::has_cross_for(&browser.window),
+        "dragging across the top strip must arm cross-window drag state before Escape"
+    );
     browser.keys(cx, "escape");
     assert!(
         !cx.update(|cx| cx.has_active_drag()),

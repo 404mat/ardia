@@ -1274,12 +1274,7 @@ export const TabDeck = memo(function TabDeck() {
         panActive.value = true;
         releaseLiveDeckPreview(deckTurn.live.value);
         const down = touchDown.value;
-        const rawCard = deckCardAt(g, count, scroll.value, down.x, down.y, anchor, DECK_MOUNT_REACH);
-        const liftedCard =
-          dragIndex.value >= 0 && dragLift.value !== 0
-            ? deckCardAt(g, count, scroll.value, down.x, down.y - dragLift.value, anchor, DECK_MOUNT_REACH)
-            : -1;
-        const card = rawCard >= 0 ? rawCard : liftedCard === dragIndex.value ? liftedCard : -1;
+        const card = deckCardAt(g, count, scroll.value, down.x, down.y, anchor, DECK_MOUNT_REACH, dragIndex.value, dragLift.value);
         if (measuresInteractions) runOnJS(beginInteraction)("deck scroll", INTERACTION_WINDOW_MS.deckScroll);
         startScroll.value = scroll.value;
         scrollFrom.value = e.absoluteX;
@@ -1287,6 +1282,7 @@ export const TabDeck = memo(function TabDeck() {
         runOnJS(touchChanged)(true);
         runOnJS(hideArchiveCard)();
         if (deckDragKind(card, e.absoluteX - down.absoluteX, e.absoluteY - down.absoluteY) === "lift") {
+          cancelAnimation(scroll);
           cancelAnimation(dragLift);
           const catching = dragIndex.value === card && dragLift.value !== 0;
           startLift.value = catching ? deckUnlift(dragLift.value) : 0;
@@ -1329,7 +1325,7 @@ export const TabDeck = memo(function TabDeck() {
             runOnJS(touchChanged)(false);
           } else {
             const releaseVelocity = dragLift.value > 0 ? e.velocityY * DECK_LIFT_RESISTANCE : e.velocityY;
-            dragLift.value = withSpring(0, { ...tabsMotion.release, velocity: releaseVelocity }, (finished) => {
+            dragLift.value = withSpring(0, { ...tabsMotion.release, velocity: releaseVelocity, overshootClamping: true }, (finished) => {
               if (finished) dragIndex.value = -1;
               if (!panActive.value) runOnJS(touchChanged)(false);
             });

@@ -61,11 +61,63 @@ fn inside_any_panel(ctx: &BarCtx, cx: &App, at: gpui::Point<gpui::Pixels>) -> bo
     })
 }
 
-fn hover_row(ctx: &BarCtx, level: usize, id: &BookmarkId, folder: bool, cx: &mut App) {
-    let generation = ctx.ui.update(cx, |ui, _| {
+const SUBMENU_AIM_HOLD: Duration = Duration::from_millis(300);
+
+fn submenu_aim_holds(
+    aim_hold: Option<(usize, gpui::Point<gpui::Pixels>, std::time::Instant)>,
+    level: usize,
+    child_bounds: Option<gpui::Bounds<gpui::Pixels>>,
+    pointer: gpui::Point<gpui::Pixels>,
+    now: std::time::Instant,
+) -> bool {
+    let (Some((held_level, exit, at)), Some(target)) = (aim_hold, child_bounds) else {
+        return false;
+    };
+    if held_level != level || now.saturating_duration_since(at) >= SUBMENU_AIM_HOLD {
+        return false;
+    }
+    matches!(
+        crate::sidebar::hover_card::card_reach(target, exit, pointer),
+        crate::sidebar::hover_card::CardReach::Aiming
+            | crate::sidebar::hover_card::CardReach::Covered
+    )
+}
+
+fn hover_row(
+    ctx: &BarCtx,
+    level: usize,
+    id: &BookmarkId,
+    folder: bool,
+    pointer: gpui::Point<gpui::Pixels>,
+    cx: &mut App,
+) {
+    let now = std::time::Instant::now();
+    let (generation, delay) = ctx.ui.update(cx, |ui, _| {
         ui.hover_generation += 1;
         ui.hovered_row = Some(row_key(level, id));
-        ui.hover_generation
+        let same_open_child = ui
+            .panels
+            .iter()
+            .any(|panel| panel.level == level + 1 && panel.parent == *id);
+        let child_bounds = (!same_open_child)
+            .then(|| ui.bounds.get(&format!("menu:{}", level + 1)).copied())
+            .flatten();
+        if same_open_child {
+            ui.aim_from = Some((level, pointer));
+            ui.aim_hold = None;
+        } else if child_bounds.is_some() && ui.aim_hold.is_none_or(|(l, _, _)| l != level) {
+            ui.aim_hold = ui
+                .aim_from
+                .filter(|(l, _)| *l == level)
+                .map(|(_, exit)| (level, exit, now));
+        }
+        let delay = if submenu_aim_holds(ui.aim_hold, level, child_bounds, pointer, now) {
+            SUBMENU_AIM_HOLD
+        } else {
+            ui.aim_hold = None;
+            Duration::from_millis(fit::HOVER_OPEN_MS)
+        };
+        (ui.hover_generation, delay)
     });
     if ctx.ui.read(cx).dragging.is_some() {
         return;
@@ -73,15 +125,14 @@ fn hover_row(ctx: &BarCtx, level: usize, id: &BookmarkId, folder: bool, cx: &mut
     let ui = ctx.ui.clone();
     let id = id.clone();
     cx.spawn(async move |cx: &mut AsyncApp| {
-        cx.background_executor()
-            .timer(Duration::from_millis(fit::HOVER_OPEN_MS))
-            .await;
+        cx.background_executor().timer(delay).await;
         ui.update(cx, |ui, cx| {
             if ui.hover_generation != generation
                 || !ui.panels.iter().any(|panel| panel.level == level)
             {
                 return;
             }
+            ui.aim_hold = None;
             if folder {
                 if let Some(anchor) = ui.rect(&row_key(level, &id)) {
                     ui.open_panel(
@@ -94,6 +145,7 @@ fn hover_row(ctx: &BarCtx, level: usize, id: &BookmarkId, folder: bool, cx: &mut
                         },
                         false,
                     );
+                    ui.aim_from = Some((level, pointer));
                 }
             } else {
                 ui.close_above(level);
@@ -104,7 +156,13 @@ fn hover_row(ctx: &BarCtx, level: usize, id: &BookmarkId, folder: bool, cx: &mut
     .detach();
 }
 
-fn open_child(ctx: &BarCtx, level: usize, id: &BookmarkId, cx: &mut App) {
+fn open_child(
+    ctx: &BarCtx,
+    level: usize,
+    id: &BookmarkId,
+    pointer: gpui::Point<gpui::Pixels>,
+    cx: &mut App,
+) {
     ctx.ui.update(cx, |ui, cx| {
         if let Some(anchor) = ui.rect(&row_key(level, id)) {
             ui.open_panel(
@@ -117,6 +175,7 @@ fn open_child(ctx: &BarCtx, level: usize, id: &BookmarkId, cx: &mut App) {
                 },
                 false,
             );
+            ui.aim_from = Some((level, pointer));
             cx.notify();
         }
     });
@@ -246,22 +305,59 @@ fn menu_row(
         .when(ring, |this| {
             this.border(px(fit::DROP_RING)).border_color(p.accent)
         })
-        .on_hover(move |hovered, _, cx| {
-            if *hovered {
-                hover_row(&hover, level, &hover_id, folder, cx);
-            } else {
-                let left = row_key(level, &hover_id);
-                hover.ui.update(cx, |ui, _| {
-                    if ui.hovered_row.as_deref() == Some(left.as_str()) {
-                        ui.hovered_row = None;
-                        ui.hover_generation += 1;
-                    }
-                });
+        .on_hover({
+            let hover = hover.clone();
+            let hover_id = hover_id.clone();
+            move |hovered, window, cx| {
+                if *hovered {
+                    hover_row(
+                        &hover,
+                        level,
+                        &hover_id,
+                        folder,
+                        window.mouse_position(),
+                        cx,
+                    );
+                } else {
+                    let left = row_key(level, &hover_id);
+                    hover.ui.update(cx, |ui, _| {
+                        if ui.hovered_row.as_deref() == Some(left.as_str()) {
+                            ui.hovered_row = None;
+                            ui.hover_generation += 1;
+                        }
+                    });
+                }
             }
         })
-        .on_click(move |event, _, cx| {
+        .on_mouse_move(move |event, _, cx| {
+            let row_k = row_key(level, &hover_id);
+            let now = std::time::Instant::now();
+            let reschedule = hover.ui.update(cx, |ui, _| {
+                if open {
+                    ui.aim_from = Some((level, event.position));
+                    ui.aim_hold = None;
+                    return false;
+                }
+                if ui.hovered_row.as_deref() != Some(row_k.as_str()) {
+                    return false;
+                }
+                let child_bounds = ui.bounds.get(&format!("menu:{}", level + 1)).copied();
+                if submenu_aim_holds(ui.aim_hold, level, child_bounds, event.position, now) {
+                    if let Some((_, exit, _)) = ui.aim_hold {
+                        ui.aim_hold = Some((level, exit, now));
+                    }
+                    true
+                } else {
+                    false
+                }
+            });
+            if reschedule {
+                hover_row(&hover, level, &hover_id, folder, event.position, cx);
+            }
+        })
+        .on_click(move |event, window, cx| {
             if folder {
-                open_child(&click, level, &click_id, cx);
+                open_child(&click, level, &click_id, window.mouse_position(), cx);
                 return;
             }
             let Some(url) = click_url.as_deref() else {
@@ -776,7 +872,20 @@ pub fn render_panels(
                         .opacity(progress)
                         .scale(menu_scale(progress))
                         .children(menu_material(&p))
-                        .when(!*fading, |this| this.child(measure(&ctx.ui, menu_key)))
+                        .when(!*fading, |this| {
+                            let panel_hover = ctx.clone();
+                            let panel_level = panel.level;
+                            this.child(measure(&ctx.ui, menu_key)).on_hover(
+                                move |hovered, _, cx| {
+                                    if *hovered && panel_level > 0 {
+                                        panel_hover.ui.update(cx, |ui, _| {
+                                            ui.hover_generation += 1;
+                                            ui.aim_hold = None;
+                                        });
+                                    }
+                                },
+                            )
+                        })
                         .on_mouse_down_out(move |event, _, cx| {
                             if inside_any_panel(&closer, cx, event.position) {
                                 return;
@@ -869,4 +978,41 @@ pub fn render_panels(
         window.request_animation_frame();
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bookmark_folder_submenu_aim_corridor_holds_for_diagonal_transit_and_releases() {
+        let now = std::time::Instant::now();
+        let child = gpui::Bounds {
+            origin: point(px(220.0), px(40.0)),
+            size: gpui::size(px(220.0), px(180.0)),
+        };
+        let exit = point(px(160.0), px(64.0));
+        let hold = Some((0, exit, now));
+        assert!(submenu_aim_holds(
+            hold,
+            0,
+            Some(child),
+            point(px(185.0), px(92.0)),
+            now + Duration::from_millis(160),
+        ));
+        assert!(!submenu_aim_holds(
+            hold,
+            0,
+            Some(child),
+            point(px(160.0), px(120.0)),
+            now + Duration::from_millis(160),
+        ));
+        assert!(!submenu_aim_holds(
+            hold,
+            0,
+            Some(child),
+            point(px(185.0), px(92.0)),
+            now + SUBMENU_AIM_HOLD,
+        ));
+    }
 }
