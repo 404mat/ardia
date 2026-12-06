@@ -218,13 +218,13 @@ impl Spring {
         }
         let z = self.damping_ratio.max(0.0);
         let w = self.angular_frequency();
-        let upper_step = if epsilon > 0.0 && z > 0.0 && z < 1.0 {
+        let upper_step = if epsilon >= f64::EPSILON && z > 0.0 && z < 1.0 {
             let amp = 1.0 / (1.0 - z * z).sqrt();
             let bound = (amp / epsilon).ln().max(0.0) / (z * w);
             ((bound / STEP).ceil() as usize)
                 .saturating_add(1)
                 .min(MAX_STEPS - 1)
-        } else if epsilon > 0.0 && z >= 1.0 {
+        } else if epsilon >= f64::EPSILON && z >= 1.0 {
             let mut lo = 0usize;
             let mut hi = MAX_STEPS - 1;
             if (self.value(SAMPLE_TIMES[hi], 0.0) - 1.0).abs() > epsilon {
@@ -397,6 +397,9 @@ mod tests {
         assert_eq!(Spring::SNAPPY.settling_time(f64::INFINITY), step);
         for (spring, eps) in [
             (Spring::SIDEBAR_SHOW, 1e-320),
+            (Spring::SIDEBAR_SHOW, f64::EPSILON),
+            (Spring::SIDEBAR_SHOW, 2.2e-16),
+            (Spring::new(0.18, 1.000000001), 1e-16),
             (Spring::new(0.3, 1e-20), 0.01),
             (Spring::new(0.3, 0.97), f64::MIN_POSITIVE),
         ] {

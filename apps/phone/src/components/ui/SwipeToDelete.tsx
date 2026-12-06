@@ -42,7 +42,7 @@ export function SwipeToDelete({ onDelete, revealsOnly = false, children }: { onD
             const target = offset < -swipeDeleteLayout.revealWidth / 2 ? -swipeDeleteLayout.revealWidth : 0;
             committedX.value = target;
             const velocity = x.value === target ? 0 : event.velocityX;
-            x.value = reduceMotion ? target : withSpring(target, { ...tabsMotion.settle, velocity });
+            x.value = reduceMotion ? target : withSpring(target, { ...tabsMotion.settle, velocity, overshootClamping: true });
             return;
           }
           if (rowDeletes(offset, event.velocityX)) {
@@ -59,7 +59,7 @@ export function SwipeToDelete({ onDelete, revealsOnly = false, children }: { onD
             }
           } else {
             const velocity = x.value === 0 && event.velocityX > 0 ? 0 : event.velocityX;
-            x.value = reduceMotion ? 0 : withSpring(0, { ...tabsMotion.settle, velocity });
+            x.value = reduceMotion ? 0 : withSpring(0, { ...tabsMotion.settle, velocity, overshootClamping: true });
           }
         })
         .onFinalize((_event, success) => {

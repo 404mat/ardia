@@ -1329,6 +1329,16 @@ export const TabDeck = memo(function TabDeck() {
               if (finished) dragIndex.value = -1;
               if (!panActive.value) runOnJS(touchChanged)(false);
             });
+            const rest = deckSettleTarget(g, scroll.value, 0, count);
+            if (Math.abs(scroll.value - rest) > 1e-4) {
+              const settledScroll = (finished?: boolean) => {
+                "worklet";
+                if (finished) runOnJS(anchorAt)(rest);
+              };
+              scroll.value = reduceMotion
+                ? withTiming(rest, { duration: tabsMotion.fade, easing: tabsCurve.easeOut }, settledScroll)
+                : withSpring(rest, tabsMotion.settle, settledScroll);
+            }
           }
           return;
         }
@@ -1352,13 +1362,23 @@ export const TabDeck = memo(function TabDeck() {
           touching.value = false;
           startLift.value = 0;
           if (dragLift.value !== 0) {
-            dragLift.value = withSpring(0, tabsMotion.release, (finished) => {
+            dragLift.value = withSpring(0, { ...tabsMotion.release, overshootClamping: true }, (finished) => {
               if (finished) dragIndex.value = -1;
               if (!panActive.value) runOnJS(touchChanged)(false);
             });
           } else {
             dragIndex.value = -1;
             runOnJS(touchChanged)(false);
+          }
+          const rest = deckSettleTarget(g, scroll.value, 0, count);
+          if (Math.abs(scroll.value - rest) > 1e-4) {
+            const settledScroll = (finished?: boolean) => {
+              "worklet";
+              if (finished) runOnJS(anchorAt)(rest);
+            };
+            scroll.value = reduceMotion
+              ? withTiming(rest, { duration: tabsMotion.fade, easing: tabsCurve.easeOut }, settledScroll)
+              : withSpring(rest, tabsMotion.settle, settledScroll);
           }
           return;
         }
@@ -1384,7 +1404,7 @@ export const TabDeck = memo(function TabDeck() {
         if (!deckOwnsInput() || deckPhase.value === DECK_PHASE.closing) manager.fail();
       })
       .onStart((e) => {
-        const card = deckCardAt(g, count, scroll.value, e.x, e.y, anchor, DECK_MOUNT_REACH);
+        const card = deckCardAt(g, count, scroll.value, e.x, e.y, anchor, DECK_MOUNT_REACH, dragIndex.value, dragLift.value);
         const id = card >= 0 ? orderIds.value[card] : undefined;
         if (id !== undefined) {
           releaseLiveDeckPreview(deckTurn.live.value);
@@ -1399,7 +1419,7 @@ export const TabDeck = memo(function TabDeck() {
         if (!touch) return;
         tapFrom.value = { x: touch.x, y: touch.y };
         if (!handsPageBar || grid || deckCommandPending() || deckPhase.value === DECK_PHASE.closing) return;
-        const pressed = deckCardAt(g, count, scroll.value, touch.x, touch.y, anchor, DECK_MOUNT_REACH);
+        const pressed = deckCardAt(g, count, scroll.value, touch.x, touch.y, anchor, DECK_MOUNT_REACH, dragIndex.value, dragLift.value);
         const pressedId = pressed >= 0 ? orderIds.value[pressed] : undefined;
         if (pressedId !== undefined) runOnJS(pressDestination)(pressedId);
       })
@@ -1409,7 +1429,7 @@ export const TabDeck = memo(function TabDeck() {
           const closing = material
             ? materialCloseAt(g, count, scroll.value, touch.x, touch.y)
             : deckCloseAt(g, count, orderIds.value, fromSlots.value, shiftBy.value, gap.value, scroll.value, tabsLayout.headerGap, tabsLayout.headerHeight, touch.x, touch.y);
-          const card = deckCardAt(g, count, scroll.value, touch.x, touch.y, anchor, DECK_MOUNT_REACH);
+          const card = deckCardAt(g, count, scroll.value, touch.x, touch.y, anchor, DECK_MOUNT_REACH, dragIndex.value, dragLift.value);
           const closingId = closing >= 0 ? orderIds.value[closing] : undefined;
           const cardId = card >= 0 ? orderIds.value[card] : undefined;
           if (closing >= 0) {

@@ -573,8 +573,11 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
             runOnJS(cancelSearch)();
             return;
           }
-          const velocity = trayVelocity(translation, event.velocityY);
-          drag.value = reducedNow.value ? withTiming(0, { duration: trayMotion.reduced, easing: tabsCurve.easeOut }) : withSpring(0, { ...trayMotion.settle, velocity });
+          const rawVelocity = trayVelocity(translation, event.velocityY);
+          const velocity = drag.value <= 0 && rawVelocity < 0 ? 0 : rawVelocity;
+          drag.value = reducedNow.value
+            ? withTiming(0, { duration: trayMotion.reduced, easing: tabsCurve.easeOut })
+            : withSpring(0, { ...trayMotion.settle, velocity, overshootClamping: true });
           runOnJS(settleLatest)();
         })
         .onFinalize((_event, success) => {
@@ -1088,7 +1091,11 @@ function StagedTray() {
         runOnJS(onGrab)();
       })
       .onUpdate((event) => {
-        const pulled = list ? sheetPullTranslation(event.translationY, listScrolls.value, listAtTop.value) : event.translationY;
+        const pulled = list
+          ? listScrolls.value && grabbed.value > 0 && event.translationY < 0
+            ? Math.max(grabbed.value + event.translationY, 0) - grabbed.value
+            : sheetPullTranslation(event.translationY, listScrolls.value, listAtTop.value)
+          : event.translationY;
         const translation = grabbed.value + pulled;
         if (!released.value && trayDragReleasesKeyboard(translation)) {
           released.value = true;
@@ -1101,16 +1108,24 @@ function StagedTray() {
         active.value = false;
         const wasReleased = released.value;
         released.value = false;
-        const pulled = list ? sheetPullTranslation(event.translationY, listScrolls.value, listAtTop.value) : event.translationY;
+        const base = grabbed.value;
+        const pulled = list
+          ? listScrolls.value && base > 0 && event.translationY < 0
+            ? Math.max(base + event.translationY, 0) - base
+            : sheetPullTranslation(event.translationY, listScrolls.value, listAtTop.value)
+          : event.translationY;
         const speed = pulled === 0 ? 0 : event.velocityY;
-        const translation = grabbed.value + pulled;
+        const translation = base + pulled;
         grabbed.value = 0;
-        const velocity = trayVelocity(translation, speed);
+        const rawVelocity = trayVelocity(translation, speed);
         if (trayDragDismisses(translation, speed, heightNow.value)) {
-          runOnJS(onDismiss)(velocity);
+          runOnJS(onDismiss)(rawVelocity);
           return;
         }
-        drag.value = reducedNow.value ? withTiming(0, { duration: trayMotion.reduced, easing: tabsCurve.easeOut }) : withSpring(0, { ...stageMotion.settle, velocity });
+        const velocity = drag.value <= 0 && rawVelocity < 0 ? 0 : rawVelocity;
+        drag.value = reducedNow.value
+          ? withTiming(0, { duration: trayMotion.reduced, easing: tabsCurve.easeOut })
+          : withSpring(0, { ...stageMotion.settle, velocity, overshootClamping: true });
         runOnJS(onSettle)(wasReleased);
       })
       .onFinalize((_event, success) => {
