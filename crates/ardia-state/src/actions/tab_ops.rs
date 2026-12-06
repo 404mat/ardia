@@ -538,7 +538,6 @@ impl Tx<'_> {
             .filter(|t| !wanted.contains(*t))
             .cloned()
             .collect();
-        let pinned_members = groups::pinned_group_members(&self.s.groups);
         let at = if pin.is_some() {
             let to_row = self
                 .s
@@ -554,11 +553,12 @@ impl Tx<'_> {
                 })
                 .map_or(0, |i| i + 1)
         } else {
+            let group_index = groups::group_index_arc(&self.s.groups);
             let before = rest.iter().find(|t| {
                 self.s
                     .tabs
                     .get(*t)
-                    .is_some_and(|t| t.pin.is_none() && !pinned_members.contains(&t.id))
+                    .is_some_and(|t| t.pin.is_none() && !group_index.pinned.contains(&t.id))
             });
             match before {
                 Some(before) => {
@@ -682,7 +682,7 @@ impl Tx<'_> {
             .cloned()
             .collect();
         for id in ids {
-            if let Some(t) = self.tab_mut(&id) {
+            if let Some(t) = self.tab_mut_as(&id, Topics::TABS, true) {
                 t.opener_id = None;
             }
         }
@@ -1014,9 +1014,12 @@ impl Tx<'_> {
     }
 
     fn row_entry_with(&self, id: &TabId, split_of_tab: &HashMap<TabId, SplitId>) -> NumberedEntry {
-        match split_of_tab.get(id) {
-            Some(split) if crate::tidy::split_row_panes(self.s, id).contains(id) => {
-                NumberedEntry::Split(split.clone(), id.clone())
+        match split_of_tab
+            .get(id)
+            .and_then(|split| self.s.splits.get(split))
+        {
+            Some(split) if crate::tidy::split_row_panes_of(self.s, split).contains(id) => {
+                NumberedEntry::Split(split.id.clone())
             }
             _ => NumberedEntry::Tab(id.clone()),
         }
@@ -1040,13 +1043,13 @@ impl Tx<'_> {
             }
         }
         let mut out: Vec<NumberedEntry> = Vec::new();
-        let mut seen: HashSet<NumberedEntryKey> = HashSet::new();
+        let mut seen: HashSet<NumberedEntry> = HashSet::with_capacity(g.tab_ids.len());
         for id in &g.tab_ids {
             let entry = match child_of.get(id) {
                 Some(child) => NumberedEntry::Group((*child).clone()),
                 None => self.row_entry_with(id, split_of_tab),
             };
-            if seen.insert(entry.key()) {
+            if seen.insert(entry.clone()) {
                 out.push(entry);
             }
         }
@@ -1065,7 +1068,7 @@ impl Tx<'_> {
                 .get(g)
                 .map(|g| g.tab_ids.clone())
                 .unwrap_or_default(),
-            NumberedEntry::Split(split, _) => self
+            NumberedEntry::Split(split) => self
                 .s
                 .splits
                 .get(split)
@@ -1085,7 +1088,7 @@ impl Tx<'_> {
         for split in self.s.splits.values() {
             if &split.window_id == window {
                 for pane in split.tab_ids() {
-                    split_of_tab.insert(pane, split.id.clone());
+                    split_of_tab.entry(pane).or_insert_with(|| split.id.clone());
                 }
             }
         }
@@ -1098,7 +1101,7 @@ impl Tx<'_> {
         let mut tiles: Vec<TabId> = Vec::new();
         let mut pinned: Vec<NumberedEntry> = Vec::new();
         let mut list: Vec<NumberedEntry> = Vec::new();
-        let mut seen: HashSet<NumberedEntryKey> = HashSet::new();
+        let mut seen: HashSet<NumberedEntry> = HashSet::with_capacity(w.tab_ids.len());
         for tab in self.s.view_tabs(window.as_str(), None) {
             if (tab.live_item.is_some() && tab.pin.is_none()) || self.s.hidden_empty_card(tab) {
                 continue;
@@ -1108,7 +1111,7 @@ impl Tx<'_> {
                     tiles.push(tab.id.clone());
                 } else {
                     let entry = self.row_entry_with(&tab.id, &split_of_tab);
-                    if seen.insert(entry.key()) {
+                    if seen.insert(entry.clone()) {
                         pinned.push(entry);
                     }
                 }
@@ -1125,7 +1128,7 @@ impl Tx<'_> {
                 Some(g) => NumberedEntry::Group(g.clone()),
                 None => self.row_entry_with(&tab.id, &split_of_tab),
             };
-            if !seen.insert(entry.key()) {
+            if !seen.insert(entry.clone()) {
                 continue;
             }
             if root
@@ -1174,8 +1177,13 @@ impl Tx<'_> {
     ) {
         match entry {
             NumberedEntry::Tab(id) => out.push(id.clone()),
-            NumberedEntry::Split(_, pane) => {
-                let panes = crate::tidy::split_row_panes(self.s, pane);
+            NumberedEntry::Split(split) => {
+                let panes = self
+                    .s
+                    .splits
+                    .get(split)
+                    .map(|split| crate::tidy::split_row_panes_of(self.s, split))
+                    .unwrap_or_default();
                 if let Some(active) = active.filter(|a| panes.contains(a)) {
                     out.push(active.clone());
                 } else if let Some(last) = self.latest_of(&panes, eligible) {
@@ -1317,28 +1325,11 @@ impl Tx<'_> {
     }
 }
 
-#[derive(Clone)]
-enum NumberedEntry {
-    Tab(TabId),
-    Split(SplitId, TabId),
-    Group(GroupId),
-}
-
 #[derive(Clone, PartialEq, Eq, Hash)]
-enum NumberedEntryKey {
+enum NumberedEntry {
     Tab(TabId),
     Split(SplitId),
     Group(GroupId),
-}
-
-impl NumberedEntry {
-    fn key(&self) -> NumberedEntryKey {
-        match self {
-            NumberedEntry::Tab(id) => NumberedEntryKey::Tab(id.clone()),
-            NumberedEntry::Split(id, _) => NumberedEntryKey::Split(id.clone()),
-            NumberedEntry::Group(id) => NumberedEntryKey::Group(id.clone()),
-        }
-    }
 }
 
 fn only_page_details_changed(before: &Tab, after: &Tab) -> bool {
