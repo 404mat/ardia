@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { answerLeavesForPage, exitClear, leavingSignal, mediaKeepsPageAlive, type ExitClearMoment } from "./exitClear.ts";
+import type { Request, RequestAnswer } from "../page/pagePrompts.ts";
+import { answerLeavesForPage, exitClear, LAUNCH_CLEAR_LONGEST_MS, leavingSignal, mediaKeepsPageAlive, pageTrips, settledOrLongest, type ExitClearMoment, type MediaOnLeaving } from "./exitClear.ts";
 
 type Phone = {
   enabled: boolean;
@@ -13,10 +14,11 @@ type Phone = {
   calls: string[];
   finishWebsite: (() => void) | null;
   holdsWebsite: boolean;
+  tabWritesFail: boolean;
 };
 
 function phone(start: Partial<Phone> = {}) {
-  const state: Phone = { enabled: true, marked: false, waits: false, tabsAndHistory: true, websiteData: true, websiteFails: false, cleared: [], calls: [], finishWebsite: null, holdsWebsite: false, ...start };
+  const state: Phone = { enabled: true, marked: false, waits: false, tabsAndHistory: true, websiteData: true, websiteFails: false, cleared: [], calls: [], finishWebsite: null, holdsWebsite: false, tabWritesFail: false, ...start };
   const clear = exitClear({
     enabled: () => state.enabled,
     sessionMarked: () => state.marked,
@@ -28,6 +30,7 @@ function phone(start: Partial<Phone> = {}) {
     clearTabsAndHistory: () => {
       state.calls.push("tabsAndHistory");
       state.tabsAndHistory = false;
+      return !state.tabWritesFail;
     },
     clearWebsiteData: () => {
       state.calls.push("websiteData");
@@ -49,7 +52,7 @@ function phone(start: Partial<Phone> = {}) {
 
 test("with the setting off nothing is cleared or marked on launch, return or leaving", async () => {
   const { state, clear } = phone({ enabled: false, marked: true });
-  assert.equal(await clear.launched(), false);
+  assert.equal(clear.launched(), null);
   clear.becameActive();
   assert.equal(await clear.left(), false);
   assert.deepEqual(state.calls, []);
@@ -78,7 +81,7 @@ test("a launch after a session that never cleared clears everything and keeps th
 
 test("a launch after a session that cleared on leaving clears nothing and marks the new session", async () => {
   const { state, clear } = phone({ marked: false });
-  assert.equal(await clear.launched(), false);
+  assert.equal(clear.launched(), null);
   assert.deepEqual(state.calls, ["mark true"]);
   assert.equal(state.tabsAndHistory, true);
   assert.equal(state.marked, true);
@@ -86,7 +89,7 @@ test("a launch after a session that cleared on leaving clears nothing and marks 
 
 test("the app killed in the background after leaving without finishing is cleared on the next launch", async () => {
   const first = phone({ marked: false });
-  await first.clear.launched();
+  first.clear.launched();
   first.state.websiteFails = true;
   assert.equal(await first.clear.left(), false);
   assert.equal(first.state.marked, true);
@@ -133,27 +136,130 @@ test("turning the setting on marks the session and turning it off unmarks it", (
   assert.equal(state.marked, false);
 });
 
+const playing = (extra: Partial<MediaOnLeaving> = {}): MediaOnLeaving => ({ state: "playing", hasVideo: true, canPictureInPicture: true, inPictureInPicture: false, fullscreen: false, ...extra });
+
 test("media keeps its page only while it plays and would keep playing once Ardia leaves", () => {
-  const video = { state: "playing" as const, hasVideo: true };
-  const music = { state: "playing" as const, hasVideo: false };
-  assert.equal(mediaKeepsPageAlive([], true, true), false);
-  assert.equal(mediaKeepsPageAlive([{ ...video, state: "paused" }], true, true), false);
-  assert.equal(mediaKeepsPageAlive([music], true, false), true);
-  assert.equal(mediaKeepsPageAlive([music], false, true), false);
-  assert.equal(mediaKeepsPageAlive([video], false, true), true);
-  assert.equal(mediaKeepsPageAlive([video], false, false), false);
+  const music = playing({ hasVideo: false, canPictureInPicture: false });
+  assert.equal(mediaKeepsPageAlive([], { keepsPlaying: true, autoPictureInPicture: true }), false);
+  assert.equal(mediaKeepsPageAlive([playing({ state: "paused" })], { keepsPlaying: true, autoPictureInPicture: true }), false);
+  assert.equal(mediaKeepsPageAlive([music], { keepsPlaying: true, autoPictureInPicture: false }), true);
+  assert.equal(mediaKeepsPageAlive([music], { keepsPlaying: false, autoPictureInPicture: true }), false);
+  assert.equal(mediaKeepsPageAlive([playing({ inPictureInPicture: true })], { keepsPlaying: false, autoPictureInPicture: false }), true);
+  assert.equal(mediaKeepsPageAlive([playing({ fullscreen: true })], { keepsPlaying: false, autoPictureInPicture: true }), true);
+});
+
+test("an inline video with background playback off never holds off the clear, even with automatic Picture in Picture on", () => {
+  const settings = { keepsPlaying: false, autoPictureInPicture: true };
+  assert.equal(mediaKeepsPageAlive([playing()], settings), false);
+  assert.equal(mediaKeepsPageAlive([playing({ fullscreen: true, canPictureInPicture: false })], settings), false);
+  assert.equal(mediaKeepsPageAlive([playing({ fullscreen: true, hasVideo: false })], settings), false);
+  assert.equal(mediaKeepsPageAlive([playing({ fullscreen: true })], { keepsPlaying: false, autoPictureInPicture: false }), false);
 });
 
 test("only a picker, photo, video or an allowed site permission sends Ardia away for the page", () => {
-  const chooser = { kind: "fileChooser" };
-  for (const type of ["pickFiles", "takePhoto", "recordVideo"]) assert.equal(answerLeavesForPage(chooser, { type }), true);
-  for (const type of ["dismiss", "files"]) assert.equal(answerLeavesForPage(chooser, { type }), false);
+  const chooser: Pick<Request, "kind"> = { kind: "fileChooser" };
+  for (const type of ["pickFiles", "takePhoto", "recordVideo"] as const satisfies readonly RequestAnswer["type"][]) assert.equal(answerLeavesForPage(chooser, { type }), true);
+  for (const type of ["dismiss", "files"] as const satisfies readonly RequestAnswer["type"][]) assert.equal(answerLeavesForPage(chooser, { type }), false);
   assert.equal(answerLeavesForPage({ kind: "permission" }, { type: "accept" }), true);
   assert.equal(answerLeavesForPage({ kind: "permission" }, { type: "dismiss" }), false);
-  for (const kind of ["alert", "confirm", "prompt", "openExternal", "httpAuthentication"]) assert.equal(answerLeavesForPage({ kind }, { type: "accept" }), false);
+  for (const kind of ["alert", "confirm", "prompt", "openExternal", "httpAuthentication"] as const satisfies readonly Request["kind"][]) assert.equal(answerLeavesForPage({ kind }, { type: "accept" }), false);
 });
 
 test("iPhone clears when the app goes to the background, Android only once its activity stops, not on a pause for a system sheet", () => {
   assert.equal(leavingSignal("ios"), "appState");
   assert.equal(leavingSignal("android"), "hostHidden");
+});
+
+test("a failed tab write keeps the session marked, so the next launch clears the tabs that survived", async () => {
+  const { state, clear } = phone({ marked: true, tabWritesFail: true });
+  assert.equal(await clear.left(), false);
+  assert.equal(state.marked, true);
+  assert.deepEqual(state.cleared, []);
+  assert.equal(state.websiteData, true);
+  const relaunched = phone({ marked: state.marked });
+  assert.equal(await relaunched.clear.launched(), true);
+});
+
+test("a failed tab write at launch reports the launch clear as not done", async () => {
+  const { state, clear } = phone({ marked: true, tabWritesFail: true });
+  assert.equal(await clear.launched(), false);
+  assert.equal(state.marked, true);
+});
+
+test("the launch clear is handed back as a promise only when there is something to clear", () => {
+  assert.equal(phone({ marked: false }).clear.launched(), null);
+  assert.equal(phone({ enabled: false, marked: true }).clear.launched(), null);
+  assert.ok(phone({ marked: true }).clear.launched() instanceof Promise);
+});
+
+test("startup waits for website data to finish clearing before going on", async () => {
+  const { state, clear } = phone({ marked: true, holdsWebsite: true });
+  const clearing = clear.launched()!;
+  let longest: (() => void) | null = null;
+  const waited: number[] = [];
+  let went = false;
+  const going = settledOrLongest(clearing, (ms) => {
+    waited.push(ms);
+    return new Promise<void>((resolve) => (longest = resolve));
+  }).then(() => (went = true));
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(went, false);
+  state.finishWebsite?.();
+  await going;
+  assert.equal(went, true);
+  assert.equal(state.websiteData, false);
+  assert.deepEqual(waited, [LAUNCH_CLEAR_LONGEST_MS]);
+  assert.ok(longest);
+});
+
+test("startup goes on after a failed launch clear, and after the longest wait when the clear never answers", async () => {
+  await settledOrLongest(Promise.reject(new Error("store unavailable")), () => new Promise<void>(() => undefined));
+  let went = false;
+  let longest: () => void = () => undefined;
+  const going = settledOrLongest(new Promise<boolean>(() => undefined), () => new Promise<void>((resolve) => (longest = resolve))).then(() => (went = true));
+  await Promise.resolve();
+  assert.equal(went, false);
+  longest();
+  await going;
+  assert.equal(went, true);
+});
+
+test("a page trip holds off the clear only while the native request is out", async () => {
+  const trips = pageTrips();
+  let finish: (picked: boolean) => void = () => undefined;
+  const picking = trips.during({ kind: "fileChooser" }, { type: "pickFiles" }, () => new Promise<boolean>((resolve) => (finish = resolve)));
+  assert.equal(trips.away(), true);
+  finish(true);
+  assert.equal(await picking, true);
+  assert.equal(trips.away(), false);
+});
+
+test("a permission already granted or a picker that never opened leaves nothing holding off the next real exit", async () => {
+  const trips = pageTrips();
+  assert.equal(await trips.during({ kind: "permission" }, { type: "accept" }, async () => true), true);
+  assert.equal(trips.away(), false);
+  await assert.rejects(trips.during({ kind: "fileChooser" }, { type: "takePhoto" }, async () => {
+    throw new Error("no camera app");
+  }));
+  assert.equal(trips.away(), false);
+});
+
+test("answers that never leave Ardia are sent without marking a trip, and overlapping trips all count", async () => {
+  const trips = pageTrips();
+  const sent = await trips.during({ kind: "alert" }, { type: "accept" }, async () => {
+    assert.equal(trips.away(), false);
+    return "sent";
+  });
+  assert.equal(sent, "sent");
+  let first: () => void = () => undefined;
+  let second: () => void = () => undefined;
+  const a = trips.during({ kind: "fileChooser" }, { type: "pickFiles" }, () => new Promise<void>((resolve) => (first = resolve)));
+  const b = trips.during({ kind: "permission" }, { type: "accept" }, () => new Promise<void>((resolve) => (second = resolve)));
+  first();
+  await a;
+  assert.equal(trips.away(), true);
+  second();
+  await b;
+  assert.equal(trips.away(), false);
 });

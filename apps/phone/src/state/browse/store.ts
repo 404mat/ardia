@@ -29,7 +29,7 @@ import { drawnPages } from "./drawnPages";
 import { pageReportsHosted, type VisitKind } from "../../platform/pages";
 import { showOnboarding, useOnboarding } from "../onboarding/store";
 import { pageUi } from "../page/store";
-import { settingsNav } from "../settings/nav";
+import { closeSettings, settingsNav } from "../settings/nav";
 import { refreshDefaultBrowser } from "../settings/defaultBrowser";
 import { forgetPosition, frontScrollCameToRest, saveTabPosition, watchFrontScroll } from "./positions";
 import { runPageStateSaves } from "./resignSave";
@@ -1535,6 +1535,7 @@ useTabs.subscribe((tabs) => {
 });
 
 export function showStartAfterClearing() {
+  if (settingsNav().open) closeSettings();
   if (searchState().open) dismissSearch();
   if (useLibrary.getState().open) useLibrary.setState({ open: false });
   show("start");

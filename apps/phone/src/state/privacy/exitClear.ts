@@ -1,3 +1,6 @@
+import type { PlayingMedia } from "../media/nowPlaying.ts";
+import type { Request, RequestAnswer } from "../page/pagePrompts.ts";
+
 export type ExitClearMoment = "leaving" | "launch";
 
 export type LeavingSignal = "appState" | "hostHidden";
@@ -9,13 +12,13 @@ export type ExitClearSteps = {
   sessionMarked: () => boolean;
   markSession: (marked: boolean) => void;
   mustWait: () => boolean;
-  clearTabsAndHistory: () => void;
+  clearTabsAndHistory: () => boolean;
   clearWebsiteData: () => Promise<void>;
   cleared: (moment: ExitClearMoment) => void;
 };
 
 export type ExitClear = {
-  launched: () => Promise<boolean>;
+  launched: () => Promise<boolean> | null;
   becameActive: () => void;
   left: () => Promise<boolean>;
   turnedOn: () => void;
@@ -28,7 +31,7 @@ export function exitClear(steps: ExitClearSteps): ExitClear {
   async function clear(moment: ExitClearMoment): Promise<boolean> {
     const session = sessions;
     try {
-      steps.clearTabsAndHistory();
+      if (!steps.clearTabsAndHistory()) return false;
       await steps.clearWebsiteData();
     } catch {
       return false;
@@ -43,11 +46,11 @@ export function exitClear(steps: ExitClearSteps): ExitClear {
   };
 
   return {
-    async launched() {
-      if (!steps.enabled()) return false;
+    launched() {
+      if (!steps.enabled()) return null;
       if (!steps.sessionMarked()) {
         steps.markSession(true);
-        return false;
+        return null;
       }
       return clear("launch");
     },
@@ -66,13 +69,48 @@ export function exitClear(steps: ExitClearSteps): ExitClear {
   };
 }
 
-export type MediaOnLeaving = { state: "playing" | "paused"; hasVideo: boolean };
+export const LAUNCH_CLEAR_LONGEST_MS = 15_000;
 
-export function mediaKeepsPageAlive(media: readonly MediaOnLeaving[], keepsPlaying: boolean, autoPictureInPicture: boolean): boolean {
-  return media.some((item) => item.state === "playing" && (keepsPlaying || (autoPictureInPicture && item.hasVideo)));
+export function settledOrLongest(clearing: Promise<unknown>, wait: (ms: number) => Promise<void>): Promise<void> {
+  return Promise.race([clearing.then(
+    () => undefined,
+    () => undefined,
+  ), wait(LAUNCH_CLEAR_LONGEST_MS)]);
 }
 
-const PICKER_ANSWERS: ReadonlySet<string> = new Set(["pickFiles", "takePhoto", "recordVideo"]);
+export type MediaOnLeaving = Pick<PlayingMedia, "state" | "hasVideo" | "canPictureInPicture" | "inPictureInPicture"> & { fullscreen: boolean };
 
-export const answerLeavesForPage = (request: { kind: string }, answer: { type: string }) =>
+export type MediaSettingsOnLeaving = { keepsPlaying: boolean; autoPictureInPicture: boolean };
+
+const floatsOnLeaving = (media: MediaOnLeaving, settings: MediaSettingsOnLeaving) =>
+  media.inPictureInPicture || (settings.autoPictureInPicture && media.hasVideo && media.fullscreen && media.canPictureInPicture);
+
+export function mediaKeepsPageAlive(media: readonly MediaOnLeaving[], settings: MediaSettingsOnLeaving): boolean {
+  return media.some((item) => item.state === "playing" && (settings.keepsPlaying || floatsOnLeaving(item, settings)));
+}
+
+const PICKER_ANSWERS: ReadonlySet<RequestAnswer["type"]> = new Set(["pickFiles", "takePhoto", "recordVideo"]);
+
+export const answerLeavesForPage = (request: Pick<Request, "kind">, answer: Pick<RequestAnswer, "type">) =>
   PICKER_ANSWERS.has(answer.type) || (request.kind === "permission" && answer.type === "accept");
+
+export type PageTrips = {
+  during: <T>(request: Pick<Request, "kind">, answer: Pick<RequestAnswer, "type">, send: () => Promise<T>) => Promise<T>;
+  away: () => boolean;
+};
+
+export function pageTrips(): PageTrips {
+  let out = 0;
+  return {
+    async during(request, answer, send) {
+      if (!answerLeavesForPage(request, answer)) return send();
+      out += 1;
+      try {
+        return await send();
+      } finally {
+        out -= 1;
+      }
+    },
+    away: () => out > 0,
+  };
+}

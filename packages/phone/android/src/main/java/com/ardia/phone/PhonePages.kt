@@ -145,9 +145,9 @@ object PhonePages {
 
     private val hostVisibility = HostVisibility(
         shown = { shared?.hostStarted() },
-        hidden = {
+        hidden = { leaving ->
             shared?.hostStopped()
-            pageSink?.invoke(mapOf("name" to "pages.hostHidden"))
+            if (leaving) pageSink?.invoke(mapOf("name" to "pages.hostHidden"))
         },
     )
 

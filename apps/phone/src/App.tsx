@@ -81,7 +81,7 @@ import type { Design } from "./lib/design";
 import { onMaterialBackSwiped } from "./components/ui/MaterialSurfaces";
 import { useTabs } from "./state/tabs/store";
 import { startUpdateChecks } from "./state/appUpdate/store";
-import { clearDataLeftFromLastSession, clearDataOnLeaving, exitClearBecameActive, listenForLeaving } from "./state/privacy/store";
+import { afterLaunchClear, clearDataLeftFromLastSession, clearDataOnLeaving, exitClearBecameActive, listenForLeaving } from "./state/privacy/store";
 
 export default function App() {
   useState(() =>
@@ -103,9 +103,11 @@ export default function App() {
         startSync();
         watchPasswords();
       }
-      startLinks();
-      listenForBrowseForMe();
-      runLaunchScenario();
+      return afterLaunchClear(() => {
+        startLinks();
+        listenForBrowseForMe();
+        runLaunchScenario();
+      });
     }),
   );
   const ready = useBoot((s) => s.ready);

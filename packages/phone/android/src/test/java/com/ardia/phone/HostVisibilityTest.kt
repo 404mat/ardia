@@ -42,6 +42,37 @@ class HostVisibilityTest {
     }
 
     @Test
+    fun aStopForRecreationHidesTheHostWithoutLeaving() {
+        var recreatingNow = false
+        val reports = mutableListOf<String>()
+        val watching = HostVisibility(
+            shown = { reports += "shown" },
+            hidden = { leaving -> reports += if (leaving) "left" else "recreating" },
+            recreating = { recreatingNow },
+        )
+        val host = onScreen()
+        watching.watch(host)
+
+        recreatingNow = true
+        host.reach(Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP)
+        assertEquals("a rotation or theme change stops the activity but is not the person leaving Ardia", listOf("shown", "recreating"), reports)
+
+        recreatingNow = false
+        host.reach(Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME, Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP)
+        assertEquals(listOf("shown", "recreating", "shown", "left"), reports)
+    }
+
+    @Test
+    fun aHostThatIsNotAnActivityIsNeverRecreating() {
+        val reports = mutableListOf<Boolean>()
+        val watching = HostVisibility(shown = {}, hidden = { leaving -> reports += leaving })
+        val host = onScreen()
+        watching.watch(host)
+        host.reach(Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP)
+        assertEquals(listOf(true), reports)
+    }
+
+    @Test
     fun watchingTheSameHostAgainReportsNothingNew() {
         val host = onScreen()
         visibility.watch(host)

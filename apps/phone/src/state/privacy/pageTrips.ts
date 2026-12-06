@@ -1,14 +1,7 @@
-import { Platform } from "react-native";
-import { answerLeavesForPage } from "./exitClear";
+import { pageTrips } from "./exitClear";
 
-let awayForPage = false;
+const trips = pageTrips();
 
-export function noteAnswerForPage(request: { kind: string }, answer: { type: string }) {
-  if (Platform.OS === "android" && answerLeavesForPage(request, answer)) awayForPage = true;
-}
+export const whileAwayForPage = trips.during;
 
-export const leftForPage = () => awayForPage;
-
-export function backFromPage() {
-  awayForPage = false;
-}
+export const awayForPage = trips.away;

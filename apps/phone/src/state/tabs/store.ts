@@ -428,10 +428,11 @@ export const closeEveryTab = () => {
   useTabs.setState({ incognito: false });
 };
 
-export const forgetEveryTab = () => {
+export function forgetEveryTab(): boolean {
   apply(forgetAllTabs(data()));
   useTabs.setState({ incognito: false });
-};
+  return flushTabWrites();
+}
 
 export const closePrivateTabs = () => {
   apply(closeAllPrivateTabs(data()));

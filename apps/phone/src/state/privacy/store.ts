@@ -7,11 +7,11 @@ import { useMedia } from "../media/store";
 import { currentPreferences, setPreference } from "../settings/store";
 import { readPreferences, writePreference } from "../store/browserDatabase";
 import { browserDatabase } from "../store/database";
-import { listenToPages } from "../pages/store";
+import { listenToPages, pageIsFullscreen } from "../pages/store";
 import { forgetEveryTab } from "../tabs/store";
 import { countUsage } from "../telemetry/telemetry";
-import { exitClear, leavingSignal, mediaKeepsPageAlive } from "./exitClear";
-import { backFromPage, leftForPage } from "./pageTrips";
+import { exitClear, leavingSignal, mediaKeepsPageAlive, settledOrLongest } from "./exitClear";
+import { awayForPage } from "./pageTrips";
 
 export const EXIT_CLEAR_SESSION_KEY = "privacy.clearDataOnExitPending";
 
@@ -26,19 +26,21 @@ function markSession(next: boolean) {
 
 function mediaStaysOn() {
   const { keepsPlaying, autoPictureInPicture } = currentPreferences();
-  return mediaKeepsPageAlive(Object.values(useMedia.getState().shelf), keepsPlaying, autoPictureInPicture);
+  const media = Object.values(useMedia.getState().shelf).map((item) => ({ ...item, fullscreen: pageIsFullscreen(item.pageId) }));
+  return mediaKeepsPageAlive(media, { keepsPlaying, autoPictureInPicture });
 }
 
 const clearer = exitClear({
   enabled: () => currentPreferences().clearsDataOnExit,
   sessionMarked,
   markSession,
-  mustWait: () => leftForPage() || mediaStaysOn(),
+  mustWait: () => awayForPage() || mediaStaysOn(),
   clearTabsAndHistory: () => {
-    forgetEveryTab();
+    const tabsForgotten = forgetEveryTab();
     history().clear(null);
     forgetHiddenHistory(null);
     showStartAfterClearing();
+    return tabsForgotten;
   },
   clearWebsiteData: async () => {
     await pages.forgetNightShadeVerdicts(null);
@@ -47,12 +49,25 @@ const clearer = exitClear({
   cleared: (moment) => countUsage(moment === "launch" ? "data_cleared_at_launch" : "data_cleared_on_leaving"),
 });
 
-export const clearDataLeftFromLastSession = () => void clearer.launched();
+let launchClearing: Promise<boolean> | null = null;
 
-export function exitClearBecameActive() {
-  backFromPage();
-  clearer.becameActive();
+export function clearDataLeftFromLastSession() {
+  launchClearing = clearer.launched();
 }
+
+const waitFor = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+export function afterLaunchClear(run: () => void): Promise<void> | null {
+  const clearing = launchClearing;
+  launchClearing = null;
+  if (!clearing) {
+    run();
+    return null;
+  }
+  return settledOrLongest(clearing, waitFor).then(run);
+}
+
+export const exitClearBecameActive = () => clearer.becameActive();
 
 const SIGNAL = leavingSignal(Platform.OS);
 

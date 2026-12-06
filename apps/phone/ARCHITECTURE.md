@@ -75,7 +75,9 @@ See [the first two designs](https://github.com/ardia-browser/ardia/issues/5711#i
 
 **Clear Browsing Data.** History follows the chosen time range on both phones. Android clears cookies and cache
 for all time. `DevelopmentWebViewEngine.clearWebsiteData` uses `CookieManager.removeAllCookies`,
-`WebStorage.deleteAllData` and `WebView.clearCache(true)`. `CookieManager` can clear all cookies or session cookies,
+`SiteStorage.deleteAll` and `WebView.clearCache(true)`. `SiteStorage.deleteAll` waits for
+`WebStorageCompat.deleteBrowsingData` where WebView offers `DELETE_BROWSING_DATA`, which also removes service workers and
+Cache Storage and says when it is done; older WebViews fall back to `WebStorage.deleteAllData`, which has no completion. `CookieManager` can clear all cookies or session cookies,
 and `WebStorage` clears all storage or one origin. `clearCache` takes only a flag to include files on disk.
 AndroidX WebKit's `Profile` gives each profile its own `CookieManager` and `WebStorage`. `WebStorageCompat` can
 clear browsing data for a profile or a site. None of these APIs accepts a time range.
@@ -86,21 +88,30 @@ clear browsing data for a profile or a site. None of these APIs accepts a time r
 [WebStorageCompat](https://developer.android.com/reference/androidx/webkit/WebStorageCompat)
 
 **Clear data on exit** (#7229). Settings › General › Privacy has a switch, off by default and saved as
-`privacy.clearDataOnExit`. With it on, leaving Ardia (on iPhone `AppState` `background`, not `inactive` for
-Control Center or the app switcher; on Android `pages.hostHidden`, sent from `HostVisibility` when the activity
-stops, since `AppState` reports `background` on every pause, including a permission dialog or the passkey sheet) closes every tab in every space and every private tab without archiving them,
-empties the Archive and Reopen Closed Tab, clears all history (and with it past searches), forgets Night Shade
-verdicts and clears cache, cookies and site data for all time through the same `clearWebsiteData` both phones use for
-Clear Browsing Data. Ardia then shows the start page. The code is shared in `src/state/privacy`; the only native
-part is Android's stop signal.
-
-The session is marked unsaved (`privacy.clearDataOnExitPending`) when the switch turns on, at launch and each time
-Ardia comes back, and unmarked only after a clear on leaving finishes with no return in between. A launch that finds
-the mark (the app was killed while leaving, crashed in front, or a clear failed) clears everything right after the
-tabs load and before any page opens or the search panel shows. Leaving does not clear while Android is away in a
-file picker, the camera or a video recorder a page asked for, or while media keeps playing (Keep playing in the
-background, or a video in automatic Picture in Picture); the mark stays, so the next leaving or launch clears.
-Tests: `exitClear.test.ts`, `appStateChange.test.ts`, `tabsState.test.ts` and `preferences.test.ts`.
+`privacy.clearDataOnExit`. With it on, leaving Ardia closes every tab in every space and every private tab without
+archiving them, empties the Archive and Reopen Closed Tab, clears all history (and with it past searches), forgets
+Night Shade verdicts and clears cache, cookies and site data for all time through the same `clearWebsiteData` both
+phones use for Clear Browsing Data. Ardia then shows the start page, closing Settings, search, the library and sheets.
+The code is shared in `src/state/privacy`.
+- **Leaving.** On iPhone, `AppState` `background`, not `inactive` (Control Center, the app switcher). On Android,
+  `pages.hostHidden`, sent from `HostVisibility` when the activity stops and not while it is recreated for a rotation
+  or a theme or font change, since `AppState` reports `background` on every pause, a permission dialog or the passkey
+  sheet included.
+- **The mark.** The session is marked uncleared (`privacy.clearDataOnExitPending`) when the switch turns on, at launch
+  and each time Ardia comes back. It is removed only after a clear on leaving has committed the tab removal to the
+  database (a failed tab write keeps it) and the website data is gone, with no return in between.
+- **The launch fallback.** A launch that finds the mark (killed while leaving, a crash in front, a failed clear)
+  clears everything right after the tabs load and holds the app's start until the website data is gone: no interface,
+  incoming link, launch scenario or page until then, or until 15 s pass (`LAUNCH_CLEAR_LONGEST_MS`), so a native clear
+  that never answers can't keep Ardia from opening.
+- **What holds it off.** Leaving does not clear while a page's picker, camera, recorder or permission request is out
+  (from the answer until the native call settles), or while media will keep playing: Keep playing in the background, a
+  video already in Picture in Picture, or, with automatic Picture in Picture on, a full-screen video that can float.
+  An inline video with background playback off is paused on leaving and doesn't hold it off. The mark stays, so the
+  next leaving or launch clears.
+- **Tests.** `exitClear.test.ts`, `launchRules.test.ts`, `appStateChange.test.ts`, `tabsState.test.ts`,
+  `preferences.test.ts`, the JVM `HostVisibilityTest` and the device test
+  `PrivatePagesTest.clearingSiteDataEmptiesCacheStorageBeforeItReturns`.
 
 **Incognito on Android.** `DevelopmentWebViewEngine` checks AndroidX WebKit's `MULTI_PROFILE` feature before
 opening a private page and gives it a separate WebView profile. System WebView added profiles in version 119.
