@@ -152,6 +152,12 @@ pub trait UiHost: Send + Sync + 'static {
         NewTabChoice::without_extensions(&self.store().snapshot().settings)
     }
 
+    fn extension_new_tab_page(&self, _window_id: &WindowId, _tab_id: &TabId) -> Option<String> {
+        None
+    }
+
+    fn opened_new_tab_home(&self, _tab_id: &TabId, _home: &NewTabChoice) {}
+
     fn settle_new_tab_home(&self, _window_id: &WindowId, _tab_id: &TabId) {}
 
     fn cancel_late_new_tab_home(&self, _tab_id: &TabId) {}

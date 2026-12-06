@@ -397,7 +397,8 @@ pub fn sidebar_address_field(c: &Chrome) -> AnyElement {
 
 fn address_field(c: &Chrome) -> AnyElement {
     let p = *c.p;
-    let empty = c.active.is_none_or(|tab| tab.url.is_empty());
+    let extension_new_tab = c.shows_extension_new_tab_page(c.active.map(|tab| tab.as_ref()));
+    let empty = c.active.is_none_or(|tab| tab.url.is_empty()) || extension_new_tab;
     let field_hovered = crate::window::hover_hold::address_field_hovered(c);
     div()
         .id("arc-address")
@@ -506,7 +507,7 @@ fn address_field(c: &Chrome) -> AnyElement {
                             c,
                             field_hovered,
                             None,
-                            Some("empty_tab_sidebar_extension_presses"),
+                            (!extension_new_tab).then_some("empty_tab_sidebar_extension_presses"),
                         )
                         .map(|row| {
                             div()

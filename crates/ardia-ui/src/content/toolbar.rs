@@ -291,6 +291,12 @@ pub fn is_new_tab_page(tab: Option<&Tab>) -> bool {
     tab.is_none_or(|tab| ardia_state::tabs::is_new_tab_url(&tab.url))
 }
 
+pub fn shows_extension_new_tab_page(tab: Option<&Tab>, home: Option<&str>) -> bool {
+    tab.is_some_and(|tab| {
+        home.is_some_and(|home| ardia_state::new_tab_extensions::same_page_address(&tab.url, home))
+    })
+}
+
 pub fn split_url(url: &str) -> (String, String) {
     let shown = display_url(url);
     let host = breadcrumb_host(url);
@@ -775,6 +781,28 @@ pub fn capture_symbol(camera: bool, screen: bool) -> &'static str {
     }
 }
 
+fn empty_field_text(c: &Chrome) -> AnyElement {
+    let placeholder = crate::omnibox::placeholder(
+        None,
+        c.window.kind == ardia_state::windows::WindowKind::Incognito,
+    );
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.0))
+        .min_w_0()
+        .child(icon(Icon::Search, 13.0, c.p.placeholder))
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .text_size(px(crate::primitives::tokens::type_size::body()))
+                .text_color(c.p.placeholder)
+                .child(SharedString::from(placeholder)),
+        )
+        .into_any_element()
+}
+
 #[allow(clippy::too_many_arguments)]
 fn address(
     bar: &Bar,
@@ -785,6 +813,7 @@ fn address(
     in_split: bool,
     leading: bool,
     focus: Option<Msg>,
+    blank: bool,
 ) -> AnyElement {
     let c = bar.c;
     let ink = &bar.ink;
@@ -824,7 +853,9 @@ fn address(
     let focus_first = |msg: Msg| -> Vec<Msg> { focus.clone().into_iter().chain([msg]).collect() };
     let menu_emit = c.emit.clone();
     let menu_tab = tab.id.clone();
-    let text = if developer {
+    let text = if blank {
+        empty_field_text(c)
+    } else if developer {
         div()
             .flex_1()
             .min_w_0()
@@ -843,7 +874,11 @@ fn address(
     div()
         .id("url-field")
         .a11y_button("Edit Address")
-        .aria_value(tab.url.clone())
+        .aria_value(if blank {
+            String::new()
+        } else {
+            tab.url.clone()
+        })
         .debug_selector(|| "url-field".into())
         .child(crate::window::hover_hold::toolbar_field_probe(
             c.window.id.as_str().to_owned(),
@@ -1695,7 +1730,7 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
     if let Some((_, width)) = &plugin_items {
         plan.field_width = (plan.field_width - width).max(0.0);
     }
-    let new_tab = is_new_tab_page(tab);
+    let extension_new_tab = c.shows_extension_new_tab_page(tab);
     let tabs_shown = c.layout.sidebar.is_some() || c.layout.strip.is_some();
     let update_fit = toolbar_update_fit(
         plan.field_width,
@@ -1793,7 +1828,7 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
         window: c.window.id.clone(),
         focus: focus.clone(),
     });
-    if let Some(shown) = tab.filter(|_| !new_tab) {
+    if let Some(shown) = tab.filter(|_| !is_new_tab_page(tab)) {
         controls = controls.child(address(
             &bar,
             shown,
@@ -1803,6 +1838,7 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
             pane.in_split,
             pane.owns_incognito,
             focus,
+            extension_new_tab,
         ));
     } else if shows_incognito_badge(c, pane.owns_incognito) {
         controls = controls.child(
@@ -2255,6 +2291,18 @@ mod tests {
         ] {
             assert!(!is_new_tab_page(Some(&at(url))), "{url}");
         }
+        let home = "chrome-extension://abcdefghijklmnopabcdefghijklmnop/newtab.html";
+        assert!(shows_extension_new_tab_page(Some(&at(home)), Some(home)));
+        assert!(!shows_extension_new_tab_page(
+            Some(&at(home)),
+            Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop/other.html")
+        ));
+        assert!(!shows_extension_new_tab_page(Some(&at(home)), None));
+        assert!(!shows_extension_new_tab_page(None, Some(home)));
+        assert!(!shows_extension_new_tab_page(
+            Some(&at("https://a.example/")),
+            Some("")
+        ));
     }
 
     #[test]
