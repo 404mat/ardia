@@ -3,8 +3,7 @@ use std::{cell::RefCell, mem, rc::Rc};
 use super::underlay::{GlassShape, fold_underlay};
 use super::{
     Bounds, ContentMask, DrawOrder, HitboxId, LiquidGlassRegion, NativeViewId, PaintNativeView,
-    PaintOperation, Primitive, PrimitiveBatch, PrimitiveKind, ScaledPixels, Scene,
-    VisualEffectRegion,
+    PaintOperation, Primitive, PrimitiveBatch, ScaledPixels, Scene, VisualEffectRegion,
 };
 use crate::Rgba;
 
@@ -524,10 +523,10 @@ impl Scene {
     pub(super) fn place_group_natives(&mut self, (natives, holes, backings): &LiftedNatives) {
         self.lifted_glass_backings.extend(backings.iter().copied());
         for (index, native) in natives.iter().enumerate() {
-            let order = self.primitive_bounds.insert(
+            let order = crate::fast::beyond_window::bands::order(
+                self,
                 native.visible_bounds(),
-                PrimitiveKind::NativeView,
-                PrimitiveKind::Surface,
+                self.paint_operations.len(),
             );
             self.native_holes.extend(
                 holes
@@ -687,7 +686,9 @@ impl Scene {
                 PaintOperation::Primitive(primitive) => Some(primitive.clipped_bounds()),
                 PaintOperation::LiquidGlass(region) => Some(region.visible_bounds()),
                 PaintOperation::VisualEffect(region) => Some(region.visible_bounds()),
-                PaintOperation::StartLayer | PaintOperation::EndLayer => None,
+                PaintOperation::StartLayer(_)
+                | PaintOperation::EndLayer
+                | PaintOperation::FastRoundedClip(_) => None,
             };
             if visible.is_some_and(|visible| visible.intersects(&bounds)) {
                 return true;
@@ -918,7 +919,7 @@ mod tests {
         assert!(scene.visual_effect_regions[0].order < scene.liquid_glass_regions[0].order);
 
         let mut layered = Scene::default();
-        layered.push_layer();
+        layered.push_layer(Bounds::default());
         layered.insert_primitive(opaque(0., 40.));
         layered.push_group(0.5);
         layered.insert_liquid_glass(glass(10.));
@@ -1026,7 +1027,7 @@ mod tests {
     #[test]
     fn a_partial_material_queued_in_the_same_layer_keeps_the_glass_frosted_while_fading() {
         let frosted = frost_or_glass(|scene, fading| {
-            scene.push_layer();
+            scene.push_layer(Bounds::default());
             scene.insert_visual_effect(effect(0.));
             if fading {
                 scene.push_group(0.75);
@@ -1064,7 +1065,7 @@ mod tests {
     #[test]
     fn a_partial_material_lifted_from_a_queued_group_keeps_the_glass_frosted_while_fading() {
         let frosted = frost_or_glass(|scene, fading| {
-            scene.push_layer();
+            scene.push_layer(Bounds::default());
             scene.push_group(0.5);
             scene.insert_visual_effect(effect(0.));
             scene.pop_group();
@@ -2033,7 +2034,7 @@ mod tests {
         let lifted = |paint: crate::Quad| {
             let mut scene = Scene::default();
             scene.push_group(0.5);
-            scene.push_layer();
+            scene.push_layer(Bounds::default());
             scene.insert_primitive(paint);
             scene.insert_liquid_glass_with_fallback(
                 rounded_glass(),
@@ -2060,7 +2061,7 @@ mod tests {
         assert!(lifted_after(|scene| scene.insert_primitive(beside())));
         assert!(lifted_after(|scene| scene.insert_primitive(clear())));
         assert!(lifted_after(|scene| {
-            scene.push_layer();
+            scene.push_layer(Bounds::default());
             scene.insert_primitive(corner());
             scene.insert_primitive(clear());
             scene.pop_layer();
@@ -2078,7 +2079,7 @@ mod tests {
         let center = || quad_at(14., 4., 2., 2., crate::red());
         assert!(!lifted_after(|scene| scene.insert_primitive(center())));
         assert!(!lifted_after(|scene| {
-            scene.push_layer();
+            scene.push_layer(Bounds::default());
             scene.insert_primitive(center());
             scene.pop_layer();
         }));
@@ -2135,8 +2136,8 @@ mod tests {
     #[test]
     fn a_popped_inner_layer_paints_above_a_group_in_its_outer_layer() {
         let frosted = frost_or_glass(|scene, fading| {
-            scene.push_layer();
-            scene.push_layer();
+            scene.push_layer(Bounds::default());
+            scene.push_layer(Bounds::default());
             scene.insert_visual_effect(effect(0.));
             scene.pop_layer();
             if fading {

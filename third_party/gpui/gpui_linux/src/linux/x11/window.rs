@@ -271,7 +271,8 @@ pub struct X11WindowState {
     scale_factor: f32,
     /// Taken when the window is dropped. Its GPU objects use the X connection, so they mustn't
     /// outlive the window, which a display mode switch relies on.
-    renderer: Option<WgpuRenderer>,
+    pub(crate) renderer: Option<WgpuRenderer>,
+    pub(crate) fast_composition: crate::fast::composition::x11::Composition,
     display: Rc<dyn PlatformDisplay>,
     input_handler: Option<PlatformInputHandler>,
     appearance: WindowAppearance,
@@ -316,7 +317,7 @@ impl X11WindowState {
 pub(crate) struct X11WindowStatePtr {
     pub state: Rc<RefCell<X11WindowState>>,
     pub(crate) callbacks: Rc<RefCell<Callbacks>>,
-    xcb: Rc<XCBConnection>,
+    pub(crate) xcb: Rc<XCBConnection>,
     pub(crate) x_window: xproto::Window,
     pub(crate) native_views: Rc<super::X11NativeViews>,
 }
@@ -844,6 +845,12 @@ impl X11WindowState {
                 bounds: bounds.to_pixels(scale_factor),
                 scale_factor,
                 renderer: Some(renderer),
+                fast_composition: crate::fast::composition::x11::Composition::new(
+                    xcb,
+                    x_window,
+                    visual.depth,
+                    visual.id,
+                ),
                 atoms: *atoms,
                 input_handler: None,
                 active: false,
@@ -895,6 +902,7 @@ impl Drop for X11Window {
             parent.state.borrow_mut().children.remove(&self.0.x_window);
         }
 
+        crate::fast::composition::x11::Composition::destroy(&state.fast_composition);
         // The renderer's GPU objects use the X connection, and a display mode switch closes the
         // connection once no window is left in the client's window map, so both go now.
         state.renderer.take();
@@ -1399,6 +1407,7 @@ impl X11WindowStatePtr {
         if !is_resize && let Some(ref mut fun) = callbacks.moved {
             fun();
         }
+        crate::fast::popup_host::x11::moved(self);
 
         Ok(())
     }
@@ -1416,6 +1425,7 @@ impl X11WindowStatePtr {
     }
 
     pub fn set_active(&self, focus: bool) {
+        crate::fast::popup_host::x11::activated(self, focus);
         let callback = self.callbacks.borrow_mut().active_status_change.take();
         if let Some(mut fun) = callback {
             fun(focus);
@@ -1468,7 +1478,7 @@ impl X11WindowStatePtr {
 }
 
 impl X11Window {
-    fn draw_scene(&self, scene: &Scene) -> bool {
+    pub(crate) fn draw_scene(&self, scene: &Scene) -> bool {
         let mut inner = self.0.state.borrow_mut();
         let inner = &mut *inner;
         let Some(renderer) = &mut inner.renderer else {
@@ -1920,6 +1930,31 @@ impl PlatformWindow for X11Window {
 
     fn on_native_view_focused(&self, callback: Box<dyn FnMut(gpui::NativeViewId)>) {
         self.0.native_views.set_focused_callback(callback);
+    }
+
+    fn draw_composed(&self, scene: gpui::ComposedScene<'_>) {
+        let full_scene = scene.scene();
+        crate::fast::composition::x11::draw_composed(self, scene);
+        self.0.native_views.scene_drawn(full_scene);
+    }
+
+    fn enable_window_composition(&self) -> anyhow::Result<()> {
+        crate::fast::composition::x11::enable_window_composition(self)
+    }
+
+    fn create_native_surface(&self) -> anyhow::Result<Rc<dyn gpui::PlatformSurfaceAttachment>> {
+        crate::fast::composition::x11::create_native_surface(self)
+    }
+
+    fn set_composition_order(
+        &self,
+        fast_surfaces: &[gpui::PlatformCompositionSurface],
+    ) -> anyhow::Result<()> {
+        crate::fast::composition::x11::set_composition_order(self, fast_surfaces)
+    }
+
+    fn popup_host(&self) -> Option<&dyn gpui::PlatformPopupHost> {
+        Some(self)
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {

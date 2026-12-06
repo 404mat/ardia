@@ -85,7 +85,8 @@ vertex QuadFragmentInput quad_vertex(
     [[buffer(GlobalInputIndex_ViewportSize)]],
     constant float *depth_scale [[buffer(GlobalInputIndex_DepthScale)]]) {
   Quad quad = quads[quad_id];
-  if (is_opaque_rectangle(quad)) {
+  // A fast rounded-clip child draws opaque quads in its masked color pass.
+  if (*depth_scale != 0.0 && is_opaque_rectangle(quad)) {
     QuadFragmentInput culled = {};
     culled.position = CULLED_POSITION;
     return culled;

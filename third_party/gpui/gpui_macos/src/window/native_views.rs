@@ -1519,6 +1519,12 @@ fn fit_render_widget_layers(root: &NSView) {
     }
 }
 
+impl MacWindowState {
+    pub(crate) fn native_view_tracks_button(&self, button: isize) -> bool {
+        self.native_views.buttons_pressed_in_view.contains(&button)
+    }
+}
+
 /// Takes `container` out of the window, with `view` if it is still inside.
 ///
 /// A view another window has taken, such as for HTML full screen, is left
@@ -2439,6 +2445,21 @@ pub(super) unsafe fn route_send_event(
                     .and_then(|_| native_view_under_press(&window_state, this, position))
             };
             note_native_view_input(&window_state, target, event);
+        }
+        let mut call_super = Some(call_super);
+        let mut call_super = move || {
+            if let Some(call_super) = call_super.take() {
+                call_super();
+            }
+        };
+        if crate::fast::composition::send_event(
+            this,
+            event,
+            &mut call_super,
+            &window_state,
+            clicked,
+        ) {
+            return;
         }
         if clicked.is_none() {
             let is_release = matches!(
