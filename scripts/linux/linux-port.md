@@ -901,6 +901,7 @@ command ([linux-ci.md](linux-ci.md) › Linux releases).
   icon, `cobalt.ini` and zypak are there, the permissions hold the grants above and nothing more of the home folder,
   `ardia-update kind` is `managed`, Ardia starts on Xvfb with a scratch data folder, loads a page and quits over
   its control socket with renderers and no `--no-sandbox` through zypak, and `flatpak uninstall --delete-data` leaves no app, export or data folder.
+  With `--drm` it also plays Widevine video in the first container ([linux-ci.md](linux-ci.md#widevine-check)).
 - **Arch.** `scripts/linux/arch/PKGBUILD` is the package `ardia-bin`: it downloads
   `Ardia-<version>-linux-x64.tar.xz` from the `v<version>` release, checks its pinned sha256 and installs it with the
   tarball's `install.sh`, then makes `chrome-sandbox` setuid root, as Arch's own `chromium` does, for kernels without
