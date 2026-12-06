@@ -108,6 +108,8 @@ struct MockState {
     pages_pick_display_media: bool,
     tracing: bool,
     extension_popups: BTreeMap<String, String>,
+    side_panels_on_action_click: HashSet<String>,
+    tabs_without_side_panels: HashSet<EngineTabId>,
     leave_prompts: BTreeMap<EngineTabId, LeaveAsker>,
     chosen_files: Vec<PathBuf>,
     refuses_popup_windows: bool,
@@ -591,6 +593,26 @@ impl MockBrowserEngine {
                 .insert(extension_id.to_owned(), url.to_owned()),
             None => state.extension_popups.remove(extension_id),
         };
+    }
+
+    pub fn set_side_panel_on_action_click(&self, extension_id: &str, opens: bool) {
+        let mut state = self.state.lock();
+        if opens {
+            state
+                .side_panels_on_action_click
+                .insert(extension_id.to_owned());
+        } else {
+            state.side_panels_on_action_click.remove(extension_id);
+        }
+    }
+
+    pub fn set_tab_has_side_panels(&self, tab: EngineTabId, has: bool) {
+        let mut state = self.state.lock();
+        if has {
+            state.tabs_without_side_panels.remove(&tab);
+        } else {
+            state.tabs_without_side_panels.insert(tab);
+        }
     }
 
     pub fn set_asks_before_leaving(&self, tab: EngineTabId, asks: bool) -> EngineResult<()> {
@@ -2190,9 +2212,12 @@ impl BrowserEngine for MockBrowserEngine {
         tab: EngineTabId,
         extension_id: &str,
     ) -> EngineResult<String> {
-        self.state.lock().tab(tab)?;
+        let mut state = self.state.lock();
+        state.tab(tab)?;
         Ok(if extension_id.is_empty() {
             "none".into()
+        } else if state.side_panels_on_action_click.contains(extension_id) {
+            "sidePanel".into()
         } else {
             "popup".into()
         })
@@ -2223,9 +2248,12 @@ impl BrowserEngine for MockBrowserEngine {
     }
 
     fn side_panel_url(&self, tab: EngineTabId, extension_id: &str) -> EngineResult<Option<String>> {
-        self.state.lock().tab(tab)?;
-        Ok((!extension_id.is_empty())
-            .then(|| format!("chrome-extension://{extension_id}/panel.html")))
+        let mut state = self.state.lock();
+        state.tab(tab)?;
+        Ok(
+            (!extension_id.is_empty() && !state.tabs_without_side_panels.contains(&tab))
+                .then(|| format!("chrome-extension://{extension_id}/panel.html")),
+        )
     }
 
     fn evaluate_js(&self, tab: EngineTabId, code: &str) -> Reply<Option<Value>> {
