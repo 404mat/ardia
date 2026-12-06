@@ -82,8 +82,12 @@ impl Materializer<'_> {
             }
             NodeKind::Widget(widget) => {
                 let id = path_id(path);
-                let emitter =
-                    WidgetEmitter::new(self.sink.clone(), self.snapshot.generation, &widget.events);
+                let emitter = WidgetEmitter::new(
+                    self.sink.clone(),
+                    self.snapshot.generation,
+                    self.snapshot.event_seq,
+                    &widget.events,
+                );
                 match self.widgets.get(&widget.name) {
                     Some(native) => self.guarded(&widget.name, || {
                         native.render(
@@ -105,8 +109,12 @@ impl Materializer<'_> {
             NodeKind::Slot(name) => match self.widgets.slot(name) {
                 Some(content) => {
                     let id = path_id(path);
-                    let emitter =
-                        WidgetEmitter::new(self.sink.clone(), self.snapshot.generation, &[]);
+                    let emitter = WidgetEmitter::new(
+                        self.sink.clone(),
+                        self.snapshot.generation,
+                        self.snapshot.event_seq,
+                        &[],
+                    );
                     self.guarded(name, || {
                         content.render(
                             WidgetContext {

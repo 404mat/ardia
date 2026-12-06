@@ -72,6 +72,8 @@ use uuid::Uuid;
 
 pub(crate) mod a11y;
 #[cfg(test)]
+mod catch_panic_tests;
+#[cfg(test)]
 mod input_frame_tests;
 mod liquid_glass;
 mod native_view;
@@ -293,6 +295,10 @@ impl WindowInvalidator {
 
     pub fn not_drawing(&self) -> bool {
         self.inner.borrow().draw_phase == DrawPhase::None
+    }
+
+    pub(crate) fn is_painting(&self) -> bool {
+        self.inner.borrow().draw_phase == DrawPhase::Paint
     }
 
     #[track_caller]
@@ -1218,6 +1224,36 @@ pub(crate) struct Frame {
     pub(crate) tab_stops: TabStopMap,
     pub(crate) viewport_size: Size<Pixels>,
     pub(crate) generation: u64,
+    caught_prepaints: Vec<CaughtPrepaint>,
+}
+
+struct CaughtPrepaint {
+    node: DispatchNodeId,
+    range: Range<PrepaintStateIndex>,
+    a11y: Range<usize>,
+}
+
+struct DrawCheckpoint {
+    prepaint: PrepaintStateIndex,
+    paint: PaintIndex,
+    scene: crate::scene::SceneMark,
+    dispatch: crate::key_dispatch::DispatchMark,
+    a11y: a11y::A11yMark,
+    a11y_finished: usize,
+    node: Option<DispatchNodeId>,
+    focus: Option<FocusId>,
+    rem_sizes: usize,
+    element_ids: usize,
+    text_styles: usize,
+    rendered: usize,
+    offsets: usize,
+    opacity: f32,
+    masks: usize,
+    image_caches: usize,
+    cached_views: usize,
+    refreshing: bool,
+    view_cache_disabled: usize,
+    access: usize,
 }
 
 /// For each element being prepainted, from the outermost, the first hitbox
@@ -1425,6 +1461,34 @@ impl Frame {
         self.debug_bounds_records.push((selector, bounds));
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    fn truncate_debug_bounds(&mut self, index: usize) {
+        if self.debug_bounds_records.len() <= index {
+            return;
+        }
+        let dropped = self
+            .debug_bounds_records
+            .drain(index..)
+            .map(|(selector, _)| selector)
+            .collect::<FxHashSet<_>>();
+        for selector in dropped {
+            let earlier = self
+                .debug_bounds_records
+                .iter()
+                .rev()
+                .find(|(recorded, _)| *recorded == selector)
+                .map(|(_, bounds)| *bounds);
+            match earlier {
+                Some(bounds) => {
+                    self.debug_bounds.insert(selector, bounds);
+                }
+                None => {
+                    self.debug_bounds.remove(&selector);
+                }
+            }
+        }
+    }
+
     pub(crate) fn new(dispatch_tree: DispatchTree) -> Self {
         Frame {
             focus: None,
@@ -1455,6 +1519,7 @@ impl Frame {
             tab_stops: TabStopMap::default(),
             viewport_size: Size::default(),
             generation: 0,
+            caught_prepaints: Vec::new(),
         }
     }
 
@@ -1472,6 +1537,7 @@ impl Frame {
         self.window_control_hitboxes.clear();
         self.deferred_draws.clear();
         self.tab_stops.clear();
+        self.caught_prepaints.clear();
         self.focus = None;
 
         #[cfg(any(test, feature = "test-support"))]
@@ -5416,33 +5482,176 @@ impl Window {
         cx: &mut App,
         f: impl FnOnce(&mut Window, &mut App) -> R,
     ) -> Option<R> {
-        let rem_sizes = self.rem_size_override_stack.len();
-        let element_ids = self.element_id_stack.ids.len();
-        let text_styles = self.text_style_stack.len();
-        let rendered = self.rendered_entity_stack.len();
-        let offsets = self.element_offset_stack.len();
-        let opacity = self.element_opacity;
-        let masks = self.content_mask_stack.len();
-        let image_caches = self.image_cache_stack.len();
-        let cached_views = self.cached_view_stack.len();
-        let scene = self.next_frame.scene.unwind_marks();
-        let access = cx.entities.access_depth();
+        let checkpoint = self.draw_checkpoint(cx);
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self, cx))) {
-            Ok(value) => Some(value),
+            Ok(value) => {
+                self.note_caught_prepaint(&checkpoint);
+                Some(value)
+            }
             Err(_) => {
-                self.rem_size_override_stack.truncate(rem_sizes);
-                self.element_id_stack.ids.truncate(element_ids);
-                self.element_id_stack.hashes.truncate(element_ids);
-                self.text_style_stack.truncate(text_styles);
-                self.rendered_entity_stack.truncate(rendered);
-                self.element_offset_stack.truncate(offsets);
-                self.element_opacity = opacity;
-                self.content_mask_stack.truncate(masks);
-                self.image_cache_stack.truncate(image_caches);
-                self.cached_view_stack.truncate(cached_views);
-                self.next_frame.scene.unwind_to(scene);
-                cx.entities.close_access_scopes_to(access);
+                self.roll_back_to(checkpoint, cx);
                 None
+            }
+        }
+    }
+
+    fn draw_checkpoint(&self, cx: &mut App) -> DrawCheckpoint {
+        DrawCheckpoint {
+            prepaint: self.prepaint_index(),
+            paint: self.paint_index(),
+            scene: self.next_frame.scene.mark(),
+            dispatch: self.next_frame.dispatch_tree.mark(),
+            a11y: self.a11y.mark(),
+            a11y_finished: self.a11y.finished_node_count(),
+            node: self.next_frame.dispatch_tree.active_node_id(),
+            focus: self.next_frame.focus,
+            rem_sizes: self.rem_size_override_stack.len(),
+            element_ids: self.element_id_stack.ids.len(),
+            text_styles: self.text_style_stack.len(),
+            rendered: self.rendered_entity_stack.len(),
+            offsets: self.element_offset_stack.len(),
+            opacity: self.element_opacity,
+            masks: self.content_mask_stack.len(),
+            image_caches: self.image_cache_stack.len(),
+            cached_views: self.cached_view_stack.len(),
+            refreshing: self.refreshing,
+            view_cache_disabled: self.view_cache_disabled,
+            access: cx.entities.access_depth(),
+        }
+    }
+
+    fn note_caught_prepaint(&mut self, checkpoint: &DrawCheckpoint) {
+        let Some(node) = checkpoint.node else {
+            return;
+        };
+        let end = self.prepaint_index();
+        let start = &checkpoint.prepaint;
+        let a11y = checkpoint.a11y_finished..self.a11y.finished_node_count();
+        let prepainted = end.hitboxes_index > start.hitboxes_index
+            || end.tooltips_index > start.tooltips_index
+            || end.deferred_draws_index > start.deferred_draws_index
+            || end.dispatch_tree_index > start.dispatch_tree_index
+            || !a11y.is_empty();
+        if !prepainted || self.invalidator.is_painting() {
+            return;
+        }
+        self.next_frame.caught_prepaints.push(CaughtPrepaint {
+            node,
+            range: start.clone()..end,
+            a11y,
+        });
+    }
+
+    fn roll_back_to(&mut self, checkpoint: DrawCheckpoint, cx: &mut App) {
+        let DrawCheckpoint {
+            prepaint,
+            paint,
+            scene,
+            dispatch,
+            a11y,
+            node,
+            focus,
+            rem_sizes,
+            element_ids,
+            text_styles,
+            rendered,
+            offsets,
+            opacity,
+            masks,
+            image_caches,
+            cached_views,
+            refreshing,
+            view_cache_disabled,
+            access,
+            ..
+        } = checkpoint;
+        self.rem_size_override_stack.truncate(rem_sizes);
+        self.element_id_stack.ids.truncate(element_ids);
+        self.element_id_stack.hashes.truncate(element_ids);
+        self.text_style_stack.truncate(text_styles);
+        self.rendered_entity_stack.truncate(rendered);
+        self.element_offset_stack.truncate(offsets);
+        self.element_opacity = opacity;
+        self.content_mask_stack.truncate(masks);
+        self.image_cache_stack.truncate(image_caches);
+        self.cached_view_stack.truncate(cached_views);
+        self.refreshing = refreshing;
+        self.view_cache_disabled = view_cache_disabled;
+        cx.entities.close_access_scopes_to(access);
+
+        let frame = &mut self.next_frame;
+        frame.hitboxes.truncate(prepaint.hitboxes_index);
+        frame.tooltip_requests.truncate(prepaint.tooltips_index);
+        frame.deferred_draws.truncate(prepaint.deferred_draws_index);
+        frame.accessed_element_states.truncate(
+            prepaint
+                .accessed_element_states_index
+                .min(paint.accessed_element_states_index),
+        );
+        frame.mouse_listeners.truncate(paint.mouse_listeners_index);
+        frame.input_handlers.truncate(paint.input_handlers_index);
+        frame.cursor_styles.truncate(paint.cursor_styles_index);
+        frame
+            .window_control_hitboxes
+            .truncate(paint.window_controls_index);
+        frame.tab_stops.truncate(paint.tab_handle_index);
+        #[cfg(any(test, feature = "test-support"))]
+        frame.truncate_debug_bounds(paint.debug_bounds_index);
+        frame.dispatch_tree.rollback(&dispatch);
+        frame.scene.rollback(&scene);
+        frame.focus = focus;
+        self.a11y.rollback(&a11y);
+        self.text_system.truncate_layouts(paint.line_layout_index);
+
+        if self.invalidator.is_painting()
+            && let Some(node) = node
+            && let Some(at) = self
+                .next_frame
+                .caught_prepaints
+                .iter()
+                .rposition(|caught| caught.node == node)
+        {
+            let caught = self.next_frame.caught_prepaints.remove(at);
+            self.discard_prepainted(caught);
+        }
+    }
+
+    fn discard_prepainted(&mut self, caught: CaughtPrepaint) {
+        self.a11y.discard_finished(caught.a11y);
+        let frame = &mut self.next_frame;
+        let mut pending = vec![caught.range];
+        let mut discarded_draws = FxHashSet::default();
+        while let Some(range) = pending.pop() {
+            let hitboxes =
+                range.start.hitboxes_index..range.end.hitboxes_index.min(frame.hitboxes.len());
+            if let Some(hitboxes) = frame.hitboxes.get_mut(hitboxes) {
+                for hitbox in hitboxes {
+                    hitbox.bounds = Bounds::default();
+                    hitbox.content_mask = ContentMask::default();
+                }
+            }
+            let tooltips = range.start.tooltips_index
+                ..range.end.tooltips_index.min(frame.tooltip_requests.len());
+            if let Some(requests) = frame.tooltip_requests.get_mut(tooltips) {
+                requests.fill_with(|| None);
+            }
+            frame
+                .dispatch_tree
+                .discard_listeners(range.start.dispatch_tree_index..range.end.dispatch_tree_index);
+            let draws = range.start.deferred_draws_index
+                ..range
+                    .end
+                    .deferred_draws_index
+                    .min(frame.deferred_draws.len());
+            for index in draws {
+                if !discarded_draws.insert(index) {
+                    continue;
+                }
+                let draw = &mut frame.deferred_draws[index];
+                draw.element = None;
+                draw.paint_range = PaintIndex::default()..PaintIndex::default();
+                draw.cached_views = Rc::from(Vec::new());
+                pending.push(draw.prepaint_range.clone());
             }
         }
     }

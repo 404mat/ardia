@@ -1097,6 +1097,50 @@ pub struct App {
     _ref_counts: Arc<RwLock<EntityRefCounts>>,
 }
 
+struct PendingUpdate<'a> {
+    app: &'a mut App,
+    finished: bool,
+}
+
+impl Drop for PendingUpdate<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            self.app.abandon_update();
+        }
+    }
+}
+
+struct ReturningWindow<'a> {
+    app: &'a mut App,
+    window_id: WindowId,
+    window: Option<Box<Window>>,
+}
+
+impl Drop for ReturningWindow<'_> {
+    fn drop(&mut self) {
+        if let Some(window) = self.window.take() {
+            self.app.window_update_stack.pop();
+            if let Some(slot) = self.app.windows.get_mut(self.window_id) {
+                slot.replace(window);
+            }
+        }
+    }
+}
+
+struct ReturningLease<'a> {
+    app: &'a mut App,
+    entity_id: EntityId,
+    lease: Option<entity_map::LeaseInner>,
+}
+
+impl Drop for ReturningLease<'_> {
+    fn drop(&mut self) {
+        if let Some(lease) = self.lease.take() {
+            self.app.entities.end_lease_erased(self.entity_id, lease);
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct WindowUpdateEntry {
     window_id: WindowId,
@@ -1573,8 +1617,13 @@ impl App {
     #[inline(always)]
     pub(crate) fn update<R>(&mut self, update: impl FnOnce(&mut Self) -> R) -> R {
         self.start_update();
-        let result = update(self);
-        self.finish_update();
+        let mut pending = PendingUpdate {
+            app: self,
+            finished: false,
+        };
+        let result = update(&mut *pending.app);
+        pending.app.finish_update();
+        pending.finished = true;
         result
     }
 
@@ -1588,6 +1637,16 @@ impl App {
             self.flush_effects();
         }
         self.pending_updates -= 1;
+    }
+
+    fn abandon_update(&mut self) {
+        self.pending_updates = self.pending_updates.saturating_sub(1);
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn pending_update_depth(&self) -> usize {
+        self.pending_updates
     }
 
     /// Arrange a callback to be invoked when the given entity calls `notify` on its respective context.
@@ -3537,7 +3596,7 @@ impl App {
         update: &mut dyn FnMut(Option<(AnyView, &mut Window, &mut App)>),
     ) {
         self.update(|cx| {
-            let Some(mut window) = cx.windows.get_mut(window_id).and_then(Option::take) else {
+            let Some(window) = cx.windows.get_mut(window_id).and_then(Option::take) else {
                 update(None);
                 return;
             };
@@ -3549,7 +3608,19 @@ impl App {
                 bounds: window.last_window_bounds(),
                 display_id: window.display_id(),
             });
-            update(Some((root_view, &mut window, cx)));
+            let mut leased = ReturningWindow {
+                app: cx,
+                window_id,
+                window: Some(window),
+            };
+            let ReturningWindow { app, window, .. } = &mut leased;
+            if let Some(window) = window.as_mut() {
+                update(Some((root_view, &mut **window, &mut **app)));
+            }
+            let Some(window) = leased.window.take() else {
+                return;
+            };
+            let cx = &mut *leased.app;
             fn trail(window_id: WindowId, window: Box<Window>, cx: &mut App) -> Option<()> {
                 cx.window_update_stack.pop();
 
@@ -3603,9 +3674,18 @@ impl App {
         update: &mut dyn FnMut(&mut dyn Any, &mut App),
     ) {
         self.update(|cx| {
-            let mut lease = cx.entities.lease_erased(handle, entity_type);
-            update(lease.entity.as_deref_mut().unwrap(), cx);
-            cx.entities.end_lease_erased(handle.entity_id, lease);
+            let lease = cx.entities.lease_erased(handle, entity_type);
+            let mut leased = ReturningLease {
+                app: cx,
+                entity_id: handle.entity_id,
+                lease: Some(lease),
+            };
+            let ReturningLease { app, lease, .. } = &mut leased;
+            let entity = lease
+                .as_mut()
+                .and_then(|lease| lease.entity.as_deref_mut())
+                .unwrap();
+            update(entity, &mut **app);
         });
     }
 
@@ -3925,7 +4005,11 @@ impl<'a, T: 'static> GpuiBorrow<'a, T> {
             guard: DropGuard::new((lease, app), |(lease, app)| {
                 app.notify(lease.id);
                 app.entities.end_lease(lease);
-                app.finish_update();
+                if std::thread::panicking() {
+                    app.abandon_update();
+                } else {
+                    app.finish_update();
+                }
             }),
         }
     }

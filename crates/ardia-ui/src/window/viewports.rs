@@ -132,12 +132,12 @@ fn record_bounds(window: gpui::WindowId, tab: &TabId, bounds: Bounds<Pixels>) ->
         let Some(mounts) = all.get_mut(&window) else {
             return false;
         };
-        let resized = mounts
+        let moved = mounts
             .measured
             .get(tab)
-            .is_none_or(|known| known.size != bounds.size);
+            .is_none_or(|known| *known != bounds);
         mounts.bounds.insert(tab.clone(), bounds);
-        resized
+        moved
     })
 }
 

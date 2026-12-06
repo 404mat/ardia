@@ -191,9 +191,30 @@ pub struct Docks {
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",
-        deserialize_with = "json::lenient"
+        deserialize_with = "removed_panels"
     )]
     pub removed: Vec<String>,
+}
+
+fn removed_panels<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let saved: Vec<serde_json::Value> = json::lenient(deserializer)?;
+    let mut newest_first: Vec<String> = Vec::new();
+    for panel in saved.into_iter().rev() {
+        if newest_first.len() >= MAX_REMOVED_PANELS {
+            break;
+        }
+        let Some(panel) = panel.as_str() else {
+            continue;
+        };
+        if valid_panel_id(panel) && !newest_first.iter().any(|known| known == panel) {
+            newest_first.push(panel.to_owned());
+        }
+    }
+    newest_first.reverse();
+    Ok(newest_first)
 }
 
 impl Docks {
@@ -469,6 +490,37 @@ mod tests {
         assert!(!docks.is_removed("p0"));
         let lenient: Docks = serde_json::from_value(serde_json::json!({"removed": 4})).unwrap();
         assert!(lenient.removed.is_empty());
+    }
+
+    #[test]
+    fn a_saved_removed_list_loads_valid_unique_and_capped_to_the_newest() {
+        let mut saved: Vec<serde_json::Value> = (0..300)
+            .map(|index| serde_json::json!(format!("p{index}")))
+            .collect();
+        saved.push(serde_json::json!("p299"));
+        saved.push(serde_json::json!("a b"));
+        saved.push(serde_json::json!(""));
+        saved.push(serde_json::json!(7));
+        saved.push(serde_json::json!("x".repeat(MAX_PANEL_ID_LEN + 1)));
+        saved.push(serde_json::json!("p10"));
+        let parsed: Docks =
+            serde_json::from_value(serde_json::json!({ "removed": saved })).unwrap();
+        let mut expected: Vec<String> = (0..300)
+            .filter(|index| *index != 10 && *index != 299)
+            .map(|index| format!("p{index}"))
+            .collect();
+        expected.push("p299".into());
+        expected.push("p10".into());
+        let expected = expected.split_off(expected.len() - MAX_REMOVED_PANELS);
+        assert_eq!(parsed.removed, expected);
+        assert_eq!(parsed.removed.len(), MAX_REMOVED_PANELS);
+        let mut docks = parsed;
+        docks.apply(DockOp::RemovePanel {
+            edge: DockEdge::Left,
+            panel: "fresh".into(),
+        });
+        assert_eq!(docks.removed.len(), MAX_REMOVED_PANELS);
+        assert_eq!(docks.removed.last().map(String::as_str), Some("fresh"));
     }
 
     #[test]

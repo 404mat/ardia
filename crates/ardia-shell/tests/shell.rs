@@ -299,13 +299,37 @@ fn native_widgets_render_and_emit_events(app: &mut TestAppContext) {
         renders.load(Ordering::SeqCst) > 0,
         "the native widget rendered"
     );
-    let emitter = emitter
+    let emitter_slot = emitter;
+    let emitter = emitter_slot
         .lock()
         .clone()
         .expect("the widget captured its emitter");
     assert!(emitter.listens("press"));
-    assert!(emitter.emit("press", &json!({ "times": 3 })));
+    assert_eq!(emitter.emit_seq("missing", &json!(null)), None);
+    let seq = emitter
+        .emit_seq("press", &json!({ "times": 3 }))
+        .expect("the press was queued");
+    assert!(
+        emitter.event_seq() < seq,
+        "the snapshot the widget rendered from predates its own event"
+    );
     wait_for_text(&view, &mut cx, "times 3");
+    let after = common::snapshot(&view, &mut cx).unwrap();
+    assert!(
+        after.event_seq >= seq,
+        "the snapshot committed after the press records that the worker handled it"
+    );
+    let rendered = emitter_slot
+        .lock()
+        .clone()
+        .expect("the widget captured its latest emitter");
+    assert!(rendered.event_seq() >= seq);
+    let next = rendered
+        .emit_seq("press", &json!({ "times": 4 }))
+        .expect("the second press was queued");
+    assert!(next > seq, "event sequence numbers only grow");
+    wait_for_text(&view, &mut cx, "times 4");
+    assert!(common::snapshot(&view, &mut cx).unwrap().event_seq >= next);
 }
 
 #[gpui::test]

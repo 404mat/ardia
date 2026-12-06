@@ -1,0 +1,368 @@
+use std::{cell::Cell, rc::Rc};
+
+use crate::{
+    AnyElement, AnyView, App, AppContext as _, Bounds, Context, Element, ElementId, Entity,
+    GlobalElementId, HitboxBehavior, InspectorElementId, InteractiveElement as _, IntoElement,
+    LayoutId, Modifiers, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, Style,
+    Styled as _, TestAppContext, VisualTestContext, Window, deferred, div, fill, green, point, px,
+    red, relative, size,
+};
+
+const BOMB_QUAD: f32 = 37.;
+const DEFERRED_QUAD: f32 = 41.;
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Fuse {
+    Prepaint,
+    Paint,
+}
+
+struct Bomb {
+    fuse: Fuse,
+    child: AnyElement,
+}
+
+impl Bomb {
+    fn new(fuse: Fuse) -> Self {
+        Bomb {
+            fuse,
+            child: deferred(div().w(px(DEFERRED_QUAD)).h(px(DEFERRED_QUAD)).bg(green()))
+                .into_any_element(),
+        }
+    }
+}
+
+impl Element for Bomb {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let child = self.child.request_layout(window, cx);
+        let mut style = Style::default();
+        style.size.width = relative(1.).into();
+        style.size.height = relative(1.).into();
+        (window.request_layout(style, [child], cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.insert_hitbox(bounds, HitboxBehavior::BlockMouse);
+        self.child.prepaint(window, cx);
+        if self.fuse == Fuse::Prepaint {
+            panic!("the bomb went off in prepaint");
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+        window.paint_quad(fill(
+            Bounds::new(bounds.origin, size(px(BOMB_QUAD), px(BOMB_QUAD))),
+            red(),
+        ));
+        window.on_mouse_event(|_: &MouseDownEvent, _, _, _| {});
+        panic!("the bomb went off in paint");
+    }
+}
+
+struct Guarded {
+    child: AnyElement,
+    broken: bool,
+}
+
+impl Guarded {
+    fn new(child: AnyElement) -> Self {
+        Guarded {
+            child,
+            broken: false,
+        }
+    }
+}
+
+impl Element for Guarded {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let child = &mut self.child;
+        if let Some(layout) = window.catch_panic(cx, |window, cx| child.request_layout(window, cx))
+        {
+            return (layout, ());
+        }
+        self.child = div().into_any_element();
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        let child = &mut self.child;
+        if window
+            .catch_panic(cx, |window, cx| child.prepaint(window, cx))
+            .is_none()
+        {
+            self.broken = true;
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if self.broken {
+            return;
+        }
+        let child = &mut self.child;
+        if window
+            .catch_panic(cx, |window, cx| child.paint(window, cx))
+            .is_none()
+        {
+            self.broken = true;
+        }
+    }
+}
+
+struct Stage {
+    fuse: Option<Fuse>,
+    view: Option<AnyView>,
+    clicks: Rc<Cell<usize>>,
+}
+
+impl Render for Stage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let clicks = self.clicks.clone();
+        let guarded = match (&self.view, self.fuse) {
+            (Some(view), _) => view.clone().into_any_element(),
+            (None, Some(fuse)) => Bomb::new(fuse).into_any_element(),
+            (None, None) => div().into_any_element(),
+        };
+        div()
+            .size_full()
+            .relative()
+            .child(
+                div()
+                    .id("underneath")
+                    .absolute()
+                    .size_full()
+                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                        clicks.set(clicks.get() + 1)
+                    }),
+            )
+            .child(div().absolute().size_full().child(Guarded::new(guarded)))
+    }
+}
+
+fn quads_sized(window: &Window, edge: f32) -> usize {
+    let scaled = edge * window.scale_factor();
+    window
+        .painted_quads()
+        .iter()
+        .filter(|quad| (quad.bounds.size.width.0 - scaled).abs() < 0.01)
+        .count()
+}
+
+#[crate::test]
+fn a_caught_panic_leaves_no_hitbox_deferred_draw_quad_or_listener_in_the_frame(
+    cx: &mut TestAppContext,
+) {
+    for fuse in [Fuse::Prepaint, Fuse::Paint] {
+        let clicks = Rc::new(Cell::new(0));
+        let window = cx.add_window({
+            let clicks = clicks.clone();
+            move |_, _| Stage {
+                fuse: Some(fuse),
+                view: None,
+                clicks,
+            }
+        });
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        let (bomb_quads, deferred_quads, live_draws, listeners) = window
+            .update(&mut visual, |_, window, _| {
+                (
+                    quads_sized(window, BOMB_QUAD),
+                    quads_sized(window, DEFERRED_QUAD),
+                    window
+                        .rendered_frame
+                        .deferred_draws
+                        .iter()
+                        .filter(|draw| draw.element.is_some())
+                        .count(),
+                    window.rendered_frame.mouse_listeners.len(),
+                )
+            })
+            .unwrap();
+        assert_eq!(bomb_quads, 0, "{fuse:?}: the quad painted before the panic");
+        assert_eq!(
+            deferred_quads, 0,
+            "{fuse:?}: the deferred draw inserted before the panic"
+        );
+        assert_eq!(live_draws, 0, "{fuse:?}: deferred draws left to paint");
+        let control_listeners = {
+            let window = cx.add_window(|_, _| Stage {
+                fuse: None,
+                view: None,
+                clicks: Rc::new(Cell::new(0)),
+            });
+            cx.run_until_parked();
+            let mut visual = VisualTestContext::from_window(window.into(), cx);
+            window
+                .update(&mut visual, |_, window, _| {
+                    window.rendered_frame.mouse_listeners.len()
+                })
+                .unwrap()
+        };
+        assert_eq!(
+            listeners, control_listeners,
+            "{fuse:?}: mouse listeners registered before the panic"
+        );
+        visual.simulate_click(point(px(5.), px(5.)), Modifiers::default());
+        assert_eq!(
+            clicks.get(),
+            1,
+            "{fuse:?}: the occluding hitbox inserted before the panic blocked the click"
+        );
+    }
+}
+
+struct Grenade {
+    armed: bool,
+    renders: usize,
+}
+
+impl Render for Grenade {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        if self.armed {
+            panic!("the view failed to render");
+        }
+        div().size_full()
+    }
+}
+
+struct Quiet;
+
+#[crate::test]
+fn a_view_that_panics_in_render_is_returned_and_later_updates_still_flush(cx: &mut TestAppContext) {
+    let baseline = cx.read(|cx| cx.pending_update_depth());
+    let grenade = cx.new(|_| Grenade {
+        armed: true,
+        renders: 0,
+    });
+    let window = cx.add_window({
+        let grenade = grenade.clone();
+        move |_, _| Stage {
+            fuse: None,
+            view: Some(grenade.into()),
+            clicks: Rc::new(Cell::new(0)),
+        }
+    });
+    cx.run_until_parked();
+    let renders = cx.read(|cx| grenade.read(cx).renders);
+    assert!(renders >= 1, "the view rendered and panicked");
+    assert_eq!(
+        cx.read(|cx| cx.pending_update_depth()),
+        baseline,
+        "the panicking render left an update open"
+    );
+
+    let caught = cx
+        .update_window(window.into(), |_, window, cx| {
+            window.catch_panic(cx, |_, cx| {
+                grenade.update(cx, |grenade, _| {
+                    if grenade.armed {
+                        panic!("the update failed");
+                    }
+                })
+            })
+        })
+        .unwrap();
+    assert!(caught.is_none(), "the update panicked");
+    assert_eq!(cx.read(|cx| cx.pending_update_depth()), baseline);
+
+    let quiet: Entity<Quiet> = cx.new(|_| Quiet);
+    let observed = Rc::new(Cell::new(0));
+    let deferred_ran = Rc::new(Cell::new(false));
+    let _observation = cx.update({
+        let observed = observed.clone();
+        let quiet = quiet.clone();
+        move |cx| cx.observe(&quiet, move |_, _| observed.set(observed.get() + 1))
+    });
+    cx.update({
+        let deferred_ran = deferred_ran.clone();
+        let quiet = quiet.clone();
+        move |cx| {
+            quiet.update(cx, |_, cx| cx.notify());
+            cx.defer(move |_| deferred_ran.set(true));
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(observed.get(), 1, "an unrelated notification was observed");
+    assert!(deferred_ran.get(), "deferred work ran");
+
+    grenade.update(cx, |grenade, cx| {
+        grenade.armed = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let rendered_again = cx.read(|cx| grenade.read(cx).renders);
+    assert!(
+        rendered_again > renders,
+        "the view that panicked renders again once it is fixed"
+    );
+}

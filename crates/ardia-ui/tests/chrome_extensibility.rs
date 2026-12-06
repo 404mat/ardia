@@ -1870,7 +1870,50 @@ fn a_replaced_root_that_embeds_its_default_keeps_the_stock_chrome_and_page(
         report.mounted.is_empty() && report.duplicates > 0,
         "the stock chrome holds its tab, so the viewport defers: {report:?}"
     );
-    cx.update(|cx| assert!(embedding.dispose(cx)));
+    let undocked = opened.card(cx);
+    let (_, chat) = panel(cx, DockEdge::Right, "chat");
+    let overlay = cx.update(|cx| {
+        chrome_slots::register(
+            Contribution::new(
+                "overlay",
+                SlotId::ContentOverlay,
+                Composition::Append,
+                |_, _| {
+                    div()
+                        .debug_selector(|| "embedded-overlay-card".to_owned())
+                        .absolute()
+                        .top(px(10.0))
+                        .left(px(10.0))
+                        .w(px(40.0))
+                        .h(px(20.0))
+                        .into_any_element()
+                },
+            ),
+            cx,
+        )
+    });
+    opened.settle(cx);
+    let rail = opened
+        .bounds(cx, "dock-rail-right")
+        .expect("an embedded default keeps its dock rail");
+    assert!(
+        opened.bounds(cx, "panel:chat").is_some(),
+        "the active dock panel renders inside the embedded default"
+    );
+    let docked = opened.card(cx);
+    assert!(
+        docked.right() < undocked.right() && f32::from(rail.left()) >= docked.right() - 1.0,
+        "the embedded default reserves room for its dock: {undocked:?} {docked:?} {rail:?}"
+    );
+    assert!(
+        opened.bounds(cx, "embedded-overlay-card").is_some(),
+        "content.overlay renders inside the embedded default"
+    );
+    cx.update(|cx| {
+        assert!(overlay.dispose(cx));
+        assert!(chat.dispose(cx));
+        assert!(embedding.dispose(cx));
+    });
     opened.settle(cx);
 
     let viewed = first.clone();
@@ -2145,6 +2188,148 @@ fn a_site_prompt_in_a_replaced_root_anchors_to_its_tabs_viewport(cx: &mut TestAp
     cx.update(|cx| assert!(root.dispose(cx)));
 }
 
+fn camera_ask(id: &str) -> ardia_ui::site::SitePage {
+    ardia_ui::site::SitePage {
+        permission: Some(ardia_ui::site::model::PermissionAsk {
+            id: id.to_owned(),
+            origin: "https://meet.example".into(),
+            permissions: vec!["camera".into()],
+        }),
+        ..ardia_ui::site::SitePage::default()
+    }
+}
+
+struct DockViewport {
+    tab: TabId,
+}
+
+impl Render for DockViewport {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(tab_viewport(self.tab.clone()))
+    }
+}
+
+#[gpui::test]
+fn a_background_tab_in_a_dock_viewport_shows_its_site_prompt_under_stock_chrome(
+    cx: &mut TestAppContext,
+) {
+    let opened = Opened::open(cx, |_| {});
+    let first = opened.active();
+    let second = opened.new_tab(cx, "https://example.com/second");
+    opened.settle(cx);
+    let shown = second.clone();
+    let dock = cx.update(|cx| {
+        let view = cx.new(|_| DockViewport { tab: shown });
+        chrome_slots::register_dock_panel(
+            DockEdge::Right,
+            DockPanel {
+                id: "viewer".into(),
+                title: "Viewer".into(),
+                owner: "dock-test".into(),
+                view: view.into(),
+            },
+            cx,
+        )
+    });
+    opened.settle(cx);
+    assert_eq!(opened.report(cx).mounted, vec![second.clone()]);
+    assert_eq!(opened.active(), first, "the dock never activates its tab");
+    opened
+        .host
+        .set_site_page(second.clone(), Some(camera_ask("in-dock")));
+    opened.settle(cx);
+    let viewport = opened
+        .bounds(cx, &format!("tab-viewport:{second}"))
+        .expect("the dock viewport renders");
+    let rail = opened
+        .bounds(cx, "dock-rail-right")
+        .expect("the right rail");
+    let prompt = opened
+        .bounds(cx, "site-permission-prompt")
+        .expect("a background tab's prompt shows while stock chrome is up");
+    assert!(
+        viewport.contains(&prompt.origin) && rail.contains(&prompt.origin),
+        "the prompt anchors to the dock viewport: {prompt:?} {viewport:?} {rail:?}"
+    );
+    opened.host.set_site_page(second, None);
+    cx.update(|cx| assert!(dock.dispose(cx)));
+}
+
+struct Movable {
+    tab: TabId,
+    left: f32,
+}
+
+impl Render for Movable {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .absolute()
+            .top(px(100.0))
+            .left(px(self.left))
+            .w(px(420.0))
+            .h(px(320.0))
+            .child(tab_viewport(self.tab.clone()))
+    }
+}
+
+#[gpui::test]
+fn moving_an_equal_sized_viewport_moves_its_site_prompt(cx: &mut TestAppContext) {
+    let opened = Opened::open(cx, |_| {});
+    let second = opened.new_tab(cx, "https://example.com/second");
+    opened.settle(cx);
+    let movable = cx.update(|cx| {
+        cx.new(|_| Movable {
+            tab: second.clone(),
+            left: 40.0,
+        })
+    });
+    let handle = cx.update(|cx| {
+        chrome_slots::register(
+            view_contribution(
+                "mover",
+                SlotId::WindowRoot,
+                Composition::Append,
+                movable.clone().into(),
+            ),
+            cx,
+        )
+    });
+    opened
+        .host
+        .set_site_page(second.clone(), Some(camera_ask("moving")));
+    opened.settle(cx);
+    let before = opened
+        .bounds(cx, "site-permission-prompt")
+        .expect("the prompt shows");
+    let viewport = opened
+        .bounds(cx, &format!("tab-viewport:{second}"))
+        .expect("the viewport renders");
+    assert!(viewport.contains(&before.origin), "{before:?} {viewport:?}");
+
+    cx.update(|cx| {
+        movable.update(cx, |movable, cx| {
+            movable.left = 240.0;
+            cx.notify();
+        })
+    });
+    cx.run_until_parked();
+    opened.settle(cx);
+    let moved = opened
+        .bounds(cx, &format!("tab-viewport:{second}"))
+        .expect("the viewport renders");
+    assert_eq!(moved.size, viewport.size, "the viewport keeps its size");
+    let after = opened
+        .bounds(cx, "site-permission-prompt")
+        .expect("the prompt shows");
+    assert!(
+        (after.origin.x - before.origin.x - px(200.0)).abs() < px(1.0)
+            && moved.contains(&after.origin),
+        "the prompt follows its moved viewport: {before:?} {after:?} {moved:?}"
+    );
+    opened.host.set_site_page(second, None);
+    cx.update(|cx| assert!(handle.dispose(cx)));
+}
+
 #[gpui::test]
 fn page_commands_follow_a_focused_background_viewport_without_activating_it(
     cx: &mut TestAppContext,
@@ -2242,6 +2427,109 @@ fn page_commands_follow_a_focused_background_viewport_without_activating_it(
     cx.run_until_parked();
     assert_eq!(copy_url(cx), "https://example.com/docs/start");
     cx.update(|cx| assert!(handle.dispose(cx)));
+}
+
+#[gpui::test]
+fn an_inactive_split_tab_in_a_replaced_root_viewport_takes_focus_without_activating(
+    cx: &mut TestAppContext,
+) {
+    let opened = Opened::open(cx, |_| {});
+    let first = opened.active();
+    let second = opened.new_tab(cx, "https://example.com/second");
+    opened
+        .host
+        .set_native_views(first.clone(), Some(handle_of(PAGE_A)), None);
+    opened
+        .host
+        .set_native_views(second.clone(), Some(handle_of(PAGE_B)), None);
+    opened.act(
+        cx,
+        Action::SplitTabs {
+            tabs: vec![first.clone(), second.clone()],
+            orientation: ardia_state::model::Orientation::Horizontal,
+        },
+    );
+    opened.settle(cx);
+    let active = opened.active();
+    let (other, other_page) = if active == first {
+        (second, PAGE_B)
+    } else {
+        (first, PAGE_A)
+    };
+    let me = opened.gpui_window();
+    assert_eq!(
+        owner_of(cx, other_page),
+        Some(me),
+        "stock chrome shows both split panes first"
+    );
+    let shown = other.clone();
+    let root = replace_root(cx, "split-viewer", move |_| {
+        div()
+            .size_full()
+            .child(tab_viewport(shown.clone()))
+            .into_any_element()
+    });
+    opened.settle(cx);
+    assert_eq!(opened.report(cx).mounted, vec![other.clone()]);
+    let window: gpui::AnyWindowHandle = opened.handle.into();
+    let viewport = opened
+        .bounds(cx, &format!("tab-viewport:{other}"))
+        .expect("the viewport renders");
+    let page = cx
+        .hit_test_native_view(window, viewport.center())
+        .expect("the viewport's page is under it");
+    let focused = |cx: &mut TestAppContext| {
+        opened
+            .handle
+            .read_with(cx, |view, _| view.focused_viewport())
+            .expect("the window is open")
+    };
+    cx.simulate_native_view_focused(window, page);
+    cx.run_until_parked();
+    assert_eq!(
+        focused(cx),
+        Some(other.clone()),
+        "a split tab the replaced root shows only in a viewport is a viewport focus"
+    );
+    assert_eq!(
+        opened.active(),
+        active,
+        "focusing it never dispatches ActivateTab"
+    );
+
+    opened
+        .handle
+        .update(cx, |view, window, cx| {
+            let focus = gpui::Focusable::focus_handle(view, cx);
+            window.focus(&focus, cx);
+        })
+        .expect("the window is open");
+    cx.run_until_parked();
+    assert_eq!(
+        focused(cx),
+        None,
+        "blurring a native view stock chrome attached first still clears viewport focus"
+    );
+
+    cx.simulate_native_view_focused(window, page);
+    cx.run_until_parked();
+    assert_eq!(focused(cx), Some(other));
+    let third = opened.new_tab(cx, "https://example.com/third");
+    opened.act(cx, Action::ActivateTab { tab: third });
+    opened.act(
+        cx,
+        Action::ActivateTab {
+            tab: active.clone(),
+        },
+    );
+    opened.settle(cx);
+    assert_eq!(opened.active(), active);
+    assert_eq!(
+        focused(cx),
+        None,
+        "changing the active tab clears viewport focus even after switching back"
+    );
+    cx.update(|cx| assert!(root.dispose(cx)));
 }
 
 #[gpui::test]

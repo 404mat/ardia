@@ -358,7 +358,7 @@ fn forward_page_escape(target: HWND) -> bool {
     };
     let forwarded = cx
         .update_window(window, |_, window, cx| {
-            if !ardia_ui::chrome_slots::recoverable() {
+            if !ardia_ui::chrome_slots::window_recoverable(window.window_handle().window_id()) {
                 return false;
             }
             window.dispatch_action(
@@ -768,6 +768,14 @@ mod tests {
                 cx,
             )
         });
+        assert_eq!(sent(ardia.page, WM_KEYDOWN, VK_ESCAPE, true), ardia.page);
+        cx.run_until_parked();
+        assert_eq!(
+            PAGE_ESCAPES.get(),
+            0,
+            "an incognito window has no plugin chrome of its own to recover, whatever other windows show"
+        );
+        ardia_ui::chrome_slots::note_recoverable_window(handle.window_id(), true);
         for _ in 0..3 {
             assert_eq!(
                 sent(ardia.page, WM_KEYDOWN, VK_ESCAPE, true),
@@ -793,6 +801,7 @@ mod tests {
             "a held or modified Escape never counts"
         );
         assert!(cx.update(|cx| slot.dispose(cx)));
+        ardia_ui::chrome_slots::note_recoverable_window(handle.window_id(), false);
         forget(handle);
     }
 

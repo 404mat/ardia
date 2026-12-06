@@ -150,6 +150,7 @@ pub struct BrowserWindowView {
     gpui_window: gpui::WindowId,
     focus_watch: HashMap<usize, Subscription>,
     mounted_viewports: Vec<TabId>,
+    stock_attached: Vec<TabId>,
     focused_viewport: Option<(TabId, Option<TabId>)>,
     stock_mounted: Rc<std::cell::Cell<bool>>,
     chrome_recoverable: bool,
@@ -479,6 +480,7 @@ impl BrowserWindowView {
             gpui_window: window.window_handle().window_id(),
             focus_watch: HashMap::new(),
             mounted_viewports: Vec::new(),
+            stock_attached: Vec::new(),
             focused_viewport: None,
             stock_mounted: Rc::new(std::cell::Cell::new(false)),
             chrome_recoverable: false,
@@ -878,6 +880,7 @@ impl BrowserWindowView {
         let shown_before = changed.then(|| self.shown_page_ids());
         self.state = next;
         self.applied_revision = self.applied_revision.max(revision);
+        self.forget_viewport_focus_if_active_changed();
         if changed {
             self.fresh_tab = self
                 .fresh_tab
@@ -1100,6 +1103,7 @@ impl BrowserWindowView {
         crate::window::forget::forget_window(&self.window_id, cx);
         crate::window::viewports::forget(self.gpui_window);
         crate::chrome_slots::note_private_window(self.window_id.as_str(), false);
+        crate::chrome_slots::note_recoverable_window(self.gpui_window, false);
         crate::keybindings::plugins::forget_recovery_watch(self.gpui_window);
         self.focus_watch.clear();
         self.natives.release_all(self.gpui_window, cx);
@@ -2975,7 +2979,8 @@ impl BrowserWindowView {
     }
 
     fn pane_focused(&mut self, tab: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        let shown_by_stock = self.visible_tabs().iter().any(|shown| shown.id == tab);
+        let shown_by_stock = self.stock_attached.contains(&tab)
+            && self.visible_tabs().iter().any(|shown| shown.id == tab);
         if self.mounted_viewports.contains(&tab) && !shown_by_stock {
             let active = self.active_tab().map(|active| active.id.clone());
             self.focused_viewport = Some((tab, active));
@@ -2986,9 +2991,46 @@ impl BrowserWindowView {
         if self.active_tab().is_some_and(|active| active.id == tab) {
             return;
         }
-        if self.visible_tabs().iter().any(|shown| shown.id == tab) {
+        if shown_by_stock {
             self.dispatch(Action::ActivateTab { tab }, window, cx);
         }
+    }
+
+    fn forget_viewport_focus_if_active_changed(&mut self) {
+        let active_now = self.active_tab().map(|active| active.id.clone());
+        if self
+            .focused_viewport
+            .as_ref()
+            .is_some_and(|(_, active_then)| *active_then != active_now)
+        {
+            self.focused_viewport = None;
+        }
+    }
+
+    fn watch_page_focus(
+        &mut self,
+        tab: &TabId,
+        handle: ardia_engine::NativeViewHandle,
+        view: &NativeView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let std::collections::hash_map::Entry::Vacant(slot) =
+            self.focus_watch.entry(handle.as_ptr() as usize)
+        else {
+            return;
+        };
+        let focus = view.focus_handle(cx);
+        let focused = tab.clone();
+        let blurred = tab.clone();
+        slot.insert(gpui::Subscription::join(
+            cx.on_focus(&focus, window, move |view, window, cx| {
+                view.pane_focused(focused.clone(), window, cx)
+            }),
+            cx.on_blur(&focus, window, move |view, _, _| {
+                view.viewport_blurred(&blurred)
+            }),
+        ));
     }
 
     fn viewport_blurred(&mut self, tab: &TabId) {
@@ -3426,7 +3468,10 @@ impl BrowserWindowView {
     ) {
         let stroke = match action.id.as_ref() {
             keybindings::SAFE_MODE_COMMAND => crate::keybindings::plugins::safe_mode_stroke(),
-            keybindings::PAGE_ESCAPE_COMMAND => crate::keybindings::plugins::Stroke::new("escape"),
+            keybindings::PAGE_ESCAPE_COMMAND if self.chrome_recoverable => {
+                crate::keybindings::plugins::Stroke::new("escape")
+            }
+            keybindings::PAGE_ESCAPE_COMMAND => return,
             _ => return self.run_command(&action.id, window, cx),
         };
         let now = crate::sidebar::motion_clock::now();
@@ -4104,6 +4149,7 @@ impl BrowserWindowView {
         {
             self.focused_viewport = None;
         }
+        self.forget_viewport_focus_if_active_changed();
         if mounted != self.mounted_viewports {
             self.host
                 .set_mounted_viewports(self.window_id.clone(), mounted.clone());
@@ -4139,21 +4185,8 @@ impl BrowserWindowView {
                 window,
                 cx,
             );
-            if let Some(handle) = handle
-                && let std::collections::hash_map::Entry::Vacant(slot) =
-                    self.focus_watch.entry(handle.as_ptr() as usize)
-            {
-                let focus = view.focus_handle(cx);
-                let focused = tab.clone();
-                let blurred = tab.clone();
-                slot.insert(gpui::Subscription::join(
-                    cx.on_focus(&focus, window, move |view, window, cx| {
-                        view.pane_focused(focused.clone(), window, cx)
-                    }),
-                    cx.on_blur(&focus, window, move |view, _, _| {
-                        view.viewport_blurred(&blurred)
-                    }),
-                ));
+            if let Some(handle) = handle {
+                self.watch_page_focus(&tab, handle, &view, window, cx);
             }
             views.insert(tab, view);
         }
@@ -4218,15 +4251,8 @@ impl BrowserWindowView {
             if let Some(view) = &page {
                 view.set_scales_by_layer(tab.live.peek);
             }
-            if let (Some(view), Some(handle)) = (&page, handle)
-                && let std::collections::hash_map::Entry::Vacant(slot) =
-                    self.focus_watch.entry(handle.as_ptr() as usize)
-            {
-                let focus = view.focus_handle(cx);
-                let focused = tab.id.clone();
-                slot.insert(cx.on_focus(&focus, window, move |view, window, cx| {
-                    view.pane_focused(focused.clone(), window, cx)
-                }));
+            if let (Some(view), Some(handle)) = (&page, handle) {
+                self.watch_page_focus(&tab.id, handle, view, window, cx);
             }
             let is_peek = tab.live.peek && !tab.live.fullscreen;
             let is_split = self.state.split_of(tab.id.as_str()).is_some();
@@ -4419,13 +4445,16 @@ impl BrowserWindowView {
         chrome: &Chrome,
         active: Option<&Arc<Tab>>,
         layout: &ChromeLayout,
+        shown_by_stock: impl Fn(&TabId) -> bool,
     ) -> Vec<AnyElement> {
         let mut tabs: Vec<Arc<Tab>> = self
             .mounted_viewports
             .iter()
+            .filter(|tab| !shown_by_stock(tab))
             .filter_map(|tab| self.state.tab(tab.as_str()).cloned())
             .collect();
         if let Some(active) = active
+            && !shown_by_stock(&active.id)
             && !tabs.iter().any(|tab| tab.id == active.id)
         {
             tabs.push(Arc::clone(active));
@@ -4923,7 +4952,7 @@ impl BrowserWindowView {
         } else {
             crate::window::dock_rails::plan(&browser.docks)
         };
-        if !root_replaced && !dock_plans.is_empty() {
+        if stock_shown && !dock_plans.is_empty() {
             crate::window::dock_rails::reserve(
                 &mut dock_plans,
                 &browser.docks,
@@ -5052,11 +5081,13 @@ impl BrowserWindowView {
             window,
             cx,
         );
+        self.stock_attached = natives.keys().cloned().collect();
         self.attach_viewports(&browser, &natives, root_replaced, private, window, cx);
         let recoverable = !private && crate::chrome_slots::recoverable();
         if recoverable != self.chrome_recoverable {
             self.host
                 .set_chrome_recoverable(self.window_id.clone(), recoverable);
+            crate::chrome_slots::note_recoverable_window(self.gpui_window, recoverable);
             self.chrome_recoverable = recoverable;
         }
         self.sync_window_title(window);
@@ -5390,14 +5421,18 @@ impl BrowserWindowView {
                 );
                 if root_replaced {
                     root_portal.push((slot.as_str().into(), element));
-                    None
+                    crate::window::dock_rails::placed(
+                        plan,
+                        crate::chrome_slots::native_slot(Some(slot.as_str().into()))
+                            .into_any_element(),
+                    )
                 } else {
                     crate::window::dock_rails::placed(plan, element)
                 }
             })
             .collect();
         let content_overlay = (!private
-            && !root_replaced
+            && stock_shown
             && !page_full
             && crate::chrome_slots::active(SlotId::ContentOverlay))
         .then(|| {
@@ -5685,9 +5720,11 @@ impl BrowserWindowView {
                     .filter(|_| !root_replaced)
                     .map(|(tab, rect, live)| self.find_bar_on(&chrome, tab, *rect, *live)),
             )
-            .when(root_replaced, |this| {
-                this.children(self.viewport_prompts(&chrome, active.as_ref(), &layout))
-            })
+            .children(
+                self.viewport_prompts(&chrome, active.as_ref(), &layout, |tab| {
+                    !root_replaced && (natives.contains_key(tab) || active_id.as_ref() == Some(tab))
+                }),
+            )
             .when_some(
                 active.as_ref().filter(|_| !root_replaced).and_then(|tab| {
                     crate::site::render::page_layer(

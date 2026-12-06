@@ -59,6 +59,48 @@ struct Layer {
     has_native_view: bool,
 }
 
+struct LayerMark {
+    primitives: usize,
+    last_end: Option<usize>,
+    bounds: Bounds<ScaledPixels>,
+    max_kind: PrimitiveKind,
+    max_shared_kind: PrimitiveKind,
+    has_native_view: bool,
+}
+
+pub(crate) struct SceneMark {
+    operations: usize,
+    shadows: usize,
+    quads: usize,
+    paths: usize,
+    underlines: usize,
+    monochrome_sprites: usize,
+    subpixel_sprites: usize,
+    polychrome_sprites: usize,
+    surfaces: usize,
+    native_views: usize,
+    liquid_glass_regions: usize,
+    visual_effect_regions: usize,
+    groups: usize,
+    adopted_native_views: usize,
+    native_holes: usize,
+    lifted_glass_backings: usize,
+    lifted_glass: usize,
+    attached_in_order: usize,
+    animations: usize,
+    fallbacks: usize,
+    group_frosts: usize,
+    liquid_glass_paints: usize,
+    capture: Option<usize>,
+    paint_transform: Option<PaintTransform>,
+    fade_ramps: usize,
+    layers: usize,
+    layer_stack: usize,
+    open_layer: Option<LayerMark>,
+    open_groups: usize,
+    group: Option<Box<SceneMark>>,
+}
+
 #[allow(missing_docs)]
 pub struct SceneSnapshot {
     paint_operations: Vec<PaintOperation>,
@@ -152,21 +194,115 @@ impl Scene {
         self.capture = None;
     }
 
-    pub(crate) fn unwind_marks(&self) -> (usize, Option<PaintTransform>, usize) {
-        (
-            self.layer_stack.len(),
-            self.paint_transform,
-            self.fade_ramps.len(),
-        )
+    pub(crate) fn mark(&self) -> SceneMark {
+        SceneMark {
+            operations: self.paint_operations.len(),
+            shadows: self.shadows.len(),
+            quads: self.quads.len(),
+            paths: self.paths.len(),
+            underlines: self.underlines.len(),
+            monochrome_sprites: self.monochrome_sprites.len(),
+            subpixel_sprites: self.subpixel_sprites.len(),
+            polychrome_sprites: self.polychrome_sprites.len(),
+            surfaces: self.surfaces.len(),
+            native_views: self.native_views.len(),
+            liquid_glass_regions: self.liquid_glass_regions.len(),
+            visual_effect_regions: self.visual_effect_regions.len(),
+            groups: self.groups.len(),
+            adopted_native_views: self.adopted_native_views.len(),
+            native_holes: self.native_holes.len(),
+            lifted_glass_backings: self.lifted_glass_backings.len(),
+            lifted_glass: self.lifted_glass.len(),
+            attached_in_order: self.attached_in_order.len(),
+            animations: self.animations.len(),
+            fallbacks: self.fallbacks.len(),
+            group_frosts: self.group_frosts.len(),
+            liquid_glass_paints: self.liquid_glass_paints,
+            capture: self.capture.as_ref().map(Vec::len),
+            paint_transform: self.paint_transform,
+            fade_ramps: self.fade_ramps.len(),
+            layers: self.layers.len(),
+            layer_stack: self.layer_stack.len(),
+            open_layer: self
+                .layer_stack
+                .last()
+                .and_then(|index| self.layers.get(*index))
+                .map(|layer| LayerMark {
+                    primitives: layer.primitives.len(),
+                    last_end: layer.primitives.last().map(|range| range.end),
+                    bounds: layer.bounds,
+                    max_kind: layer.max_kind,
+                    max_shared_kind: layer.max_shared_kind,
+                    has_native_view: layer.has_native_view,
+                }),
+            open_groups: self.open_groups.len(),
+            group: self
+                .open_groups
+                .last()
+                .map(|open| Box::new(open.scene.mark())),
+        }
     }
 
-    pub(crate) fn unwind_to(&mut self, marks: (usize, Option<PaintTransform>, usize)) {
-        let (layers, transform, fades) = marks;
-        while self.open_groups.is_empty() && self.layer_stack.len() > layers {
-            self.pop_layer();
+    pub(crate) fn rollback(&mut self, mark: &SceneMark) {
+        self.open_groups.truncate(mark.open_groups);
+        if let Some(group) = mark.group.as_deref()
+            && let Some(open) = self.open_groups.last_mut()
+        {
+            open.scene.rollback(group);
         }
-        self.paint_transform = transform;
-        self.fade_ramps.truncate(fades);
+        self.paint_operations.truncate(mark.operations);
+        self.shadows.truncate(mark.shadows);
+        self.quads.truncate(mark.quads);
+        self.paths.truncate(mark.paths);
+        self.underlines.truncate(mark.underlines);
+        self.monochrome_sprites.truncate(mark.monochrome_sprites);
+        self.subpixel_sprites.truncate(mark.subpixel_sprites);
+        self.polychrome_sprites.truncate(mark.polychrome_sprites);
+        self.surfaces.truncate(mark.surfaces);
+        self.native_views.truncate(mark.native_views);
+        self.liquid_glass_regions
+            .truncate(mark.liquid_glass_regions);
+        self.visual_effect_regions
+            .truncate(mark.visual_effect_regions);
+        self.groups.truncate(mark.groups);
+        self.adopted_native_views
+            .truncate(mark.adopted_native_views);
+        self.native_holes.truncate(mark.native_holes);
+        self.lifted_glass_backings
+            .truncate(mark.lifted_glass_backings);
+        self.lifted_glass.truncate(mark.lifted_glass);
+        self.attached_in_order.truncate(mark.attached_in_order);
+        self.animations.truncate(mark.animations);
+        self.fallbacks.truncate(mark.fallbacks);
+        self.group_frosts.truncate(mark.group_frosts);
+        self.liquid_glass_paints = mark.liquid_glass_paints;
+        match mark.capture {
+            Some(captured) => {
+                if let Some(capture) = self.capture.as_mut() {
+                    capture.truncate(captured);
+                }
+            }
+            None => self.capture = None,
+        }
+        self.paint_transform = mark.paint_transform;
+        self.fade_ramps.truncate(mark.fade_ramps);
+        self.layers.truncate(mark.layers);
+        self.layer_stack.truncate(mark.layer_stack);
+        if let Some(open_layer) = mark.open_layer.as_ref()
+            && let Some(index) = self.layer_stack.last().copied()
+            && let Some(layer) = self.layers.get_mut(index)
+        {
+            layer.primitives.truncate(open_layer.primitives);
+            if let Some(end) = open_layer.last_end
+                && let Some(range) = layer.primitives.last_mut()
+            {
+                range.end = end;
+            }
+            layer.bounds = open_layer.bounds;
+            layer.max_kind = open_layer.max_kind;
+            layer.max_shared_kind = open_layer.max_shared_kind;
+            layer.has_native_view = open_layer.has_native_view;
+        }
     }
 
     /// The scale applied to what is inserted now.

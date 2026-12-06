@@ -302,6 +302,24 @@ thread_local! {
     static THREAD_TABLE: RefCell<Option<Rc<SlotTable>>> = const { RefCell::new(None) };
     static PORTALS: RefCell<Vec<PortalFrame>> = const { RefCell::new(Vec::new()) };
     static PRIVATE_WINDOWS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+    static RECOVERABLE_WINDOWS: RefCell<Vec<gpui::WindowId>> = const { RefCell::new(Vec::new()) };
+}
+
+pub fn note_recoverable_window(window: gpui::WindowId, recoverable: bool) {
+    RECOVERABLE_WINDOWS.with_borrow_mut(|windows| {
+        let known = windows.iter().position(|known| *known == window);
+        match (recoverable, known) {
+            (true, None) => windows.push(window),
+            (false, Some(at)) => {
+                windows.swap_remove(at);
+            }
+            _ => {}
+        }
+    });
+}
+
+pub fn window_recoverable(window: gpui::WindowId) -> bool {
+    RECOVERABLE_WINDOWS.with_borrow(|windows| windows.contains(&window))
 }
 
 pub fn note_private_window(window: &str, private: bool) {
@@ -377,7 +395,31 @@ fn next_id(cx: &mut App) -> u64 {
     registry.next_id
 }
 
+pub const MAX_SLOT_CONTRIBUTIONS: usize = 1024;
+pub const MAX_DOCK_PANEL_REGISTRATIONS: usize = 256;
+
+fn contribution_count(cx: &App) -> usize {
+    cx.try_global::<Registry>().map_or(0, |registry| {
+        registry.table.entries.iter().map(Vec::len).sum()
+    })
+}
+
+fn dock_panel_count(cx: &App) -> usize {
+    cx.try_global::<Registry>().map_or(0, |registry| {
+        registry.table.panels.iter().map(Vec::len).sum()
+    })
+}
+
+fn capped() -> SlotHandle {
+    log::warn!(target: "ardia_ui::chrome_slots", "chrome slot registrations are full; ignoring a registration");
+    ardia_telemetry::counts::count("chrome_slots_capped");
+    SlotHandle { id: 0 }
+}
+
 pub fn register(contribution: Contribution, cx: &mut App) -> SlotHandle {
+    if contribution_count(cx) >= MAX_SLOT_CONTRIBUTIONS {
+        return capped();
+    }
     let id = next_id(cx);
     edit(cx, |table| {
         let index = contribution.slot.index();
@@ -390,6 +432,17 @@ pub fn register(contribution: Contribution, cx: &mut App) -> SlotHandle {
 }
 
 pub fn register_dock_panel(edge: DockEdge, panel: DockPanel, cx: &mut App) -> SlotHandle {
+    let replaces = cx.try_global::<Registry>().is_some_and(|registry| {
+        registry
+            .table
+            .panels
+            .iter()
+            .flatten()
+            .any(|entry| entry.panel.id == panel.id)
+    });
+    if !replaces && dock_panel_count(cx) >= MAX_DOCK_PANEL_REGISTRATIONS {
+        return capped();
+    }
     let id = next_id(cx);
     edit(cx, |table| {
         for known in DockEdge::ALL {
@@ -419,7 +472,7 @@ pub fn set_muted(slot: SlotId, muted: bool, cx: &mut App) -> bool {
 }
 
 pub fn recover(cx: &mut App) -> bool {
-    let busy: Vec<SlotId> = match cx.try_global::<Registry>() {
+    let mut busy: Vec<SlotId> = match cx.try_global::<Registry>() {
         Some(registry) => SlotId::ALL
             .iter()
             .copied()
@@ -429,6 +482,12 @@ pub fn recover(cx: &mut App) -> bool {
     };
     if busy.is_empty() {
         return false;
+    }
+    for edge in DockEdge::ALL {
+        let dock = SlotId::dock(edge);
+        if !busy.contains(&dock) {
+            busy.push(dock);
+        }
     }
     edit(cx, |table| {
         for slot in &busy {
@@ -1195,6 +1254,87 @@ mod tests {
                 set_muted(SlotId::dock(edge), false, cx);
             }
             assert!(handle.dispose(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn safe_mode_mutes_every_dock_edge_when_only_one_dock_slot_has_a_contribution(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let handle = register(
+                Contribution::new("p", SlotId::DockLeft, Composition::Append, label("left")),
+                cx,
+            );
+            assert!(recover(cx));
+            for edge in DockEdge::ALL {
+                assert!(is_muted(SlotId::dock(edge), cx), "{edge:?} is muted");
+            }
+            let late = register_dock_panel(DockEdge::Right, panel("late", cx), cx);
+            assert!(!active(SlotId::DockRight));
+            assert!(shown_dock_panels(&ardia_state::docks::Docks::default()).is_empty());
+            assert!(late.dispose(cx));
+            assert!(handle.dispose(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn registrations_stop_at_the_cap_and_return_an_inert_handle(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let mut handles: Vec<SlotHandle> = (0..MAX_SLOT_CONTRIBUTIONS)
+                .map(|_| {
+                    register(
+                        Contribution::new(
+                            "loop",
+                            SlotId::SidebarFooter,
+                            Composition::Append,
+                            label("x"),
+                        ),
+                        cx,
+                    )
+                })
+                .collect();
+            assert!(handles.iter().all(|handle| handle.id() != 0));
+            let over = register(
+                Contribution::new(
+                    "loop",
+                    SlotId::SidebarHeader,
+                    Composition::Append,
+                    label("x"),
+                ),
+                cx,
+            );
+            assert_eq!(over.id(), 0);
+            assert!(!active(SlotId::SidebarHeader));
+            assert!(!over.dispose(cx));
+            assert_eq!(contribution_count(cx), MAX_SLOT_CONTRIBUTIONS);
+
+            let mut panels: Vec<SlotHandle> = (0..MAX_DOCK_PANEL_REGISTRATIONS)
+                .map(|index| {
+                    let mut entry = panel("p", cx);
+                    entry.id = format!("panel-{index}").into();
+                    register_dock_panel(DockEdge::Left, entry, cx)
+                })
+                .collect();
+            assert!(panels.iter().all(|handle| handle.id() != 0));
+            let extra = register_dock_panel(DockEdge::Left, panel("extra", cx), cx);
+            assert_eq!(extra.id(), 0);
+            let mut again = panel("p", cx);
+            again.id = "panel-0".into();
+            let replaced = register_dock_panel(DockEdge::Right, again, cx);
+            assert_ne!(
+                replaced.id(),
+                0,
+                "re-registering a known id is not a new panel"
+            );
+            assert_eq!(dock_panel_count(cx), MAX_DOCK_PANEL_REGISTRATIONS);
+
+            panels.push(replaced);
+            for handle in panels.drain(..).chain(handles.drain(..)) {
+                handle.dispose(cx);
+            }
+            assert_eq!(contribution_count(cx), 0);
+            assert_eq!(dock_panel_count(cx), 0);
         });
     }
 

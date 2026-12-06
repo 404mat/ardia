@@ -170,34 +170,177 @@ pub fn page_hole_cover(child: AnyElement) -> AnyElement {
 }
 
 const MAX_SURFACE_HOLES: usize = 32;
+const MAX_MERGE_CANDIDATES: usize = 128;
+const MAX_EXACT_COVER_PIECES: usize = 24;
 
-fn merged_surfaces(surfaces: Vec<(Bounds<Pixels>, Pixels)>) -> Vec<(Bounds<Pixels>, Pixels)> {
-    let mut merged: Vec<(Bounds<Pixels>, Pixels)> = Vec::new();
-    for (mut bounds, mut radius) in surfaces {
-        while let Some(at) = merged
-            .iter()
-            .position(|(known, _)| known.dilate(px(0.5)).intersects(&bounds))
-        {
-            let (known, known_radius) = merged.swap_remove(at);
-            radius = if bounds.is_contained_within(&known) {
-                known_radius
-            } else if known.is_contained_within(&bounds) {
-                radius
-            } else {
-                radius.max(known_radius)
-            };
-            bounds = known.union(&bounds);
+type Surface = (Bounds<Pixels>, Pixels);
+
+fn merged_surfaces(surfaces: Vec<Surface>) -> Vec<Surface> {
+    let mut kept = without_contained(surfaces);
+    if kept.len() <= MAX_MERGE_CANDIDATES {
+        while let Some(fewer) = join_gapless(&kept) {
+            kept = without_contained(fewer);
         }
-        merged.push((bounds, radius));
     }
-    if merged.len() > MAX_SURFACE_HOLES {
-        let mut all = merged.iter().map(|(bounds, _)| *bounds);
-        let first = all.next();
-        return first
-            .map(|first| vec![(all.fold(first, |total, next| total.union(&next)), px(0.0))])
-            .unwrap_or_default();
+    within_budget(kept)
+}
+
+fn without_contained(surfaces: Vec<Surface>) -> Vec<Surface> {
+    let mut kept: Vec<Surface> = Vec::with_capacity(surfaces.len());
+    for (bounds, radius) in surfaces {
+        if !has_area(bounds) {
+            continue;
+        }
+        if kept
+            .iter()
+            .any(|(known, _)| bounds.is_contained_within(known))
+        {
+            continue;
+        }
+        kept.retain(|(known, _)| !known.is_contained_within(&bounds));
+        kept.push((bounds, radius));
     }
-    merged
+    kept
+}
+
+fn touching(a: &Bounds<Pixels>, b: &Bounds<Pixels>) -> bool {
+    a.dilate(px(0.5)).intersects(b)
+}
+
+fn touching_groups(surfaces: &[Surface]) -> Vec<Vec<usize>> {
+    fn root(parent: &mut [usize], mut at: usize) -> usize {
+        while parent[at] != at {
+            parent[at] = parent[parent[at]];
+            at = parent[at];
+        }
+        at
+    }
+    let mut parent: Vec<usize> = (0..surfaces.len()).collect();
+    for (i, (near, _)) in surfaces.iter().enumerate() {
+        for (j, (far, _)) in surfaces.iter().enumerate().skip(i + 1) {
+            if touching(near, far) {
+                let (a, b) = (root(&mut parent, i), root(&mut parent, j));
+                if a != b {
+                    parent[b.max(a)] = a.min(b);
+                }
+            }
+        }
+    }
+    let mut groups: Vec<(usize, Vec<usize>)> = Vec::new();
+    for at in 0..surfaces.len() {
+        let top = root(&mut parent, at);
+        match groups.iter_mut().find(|(known, _)| *known == top) {
+            Some((_, members)) => members.push(at),
+            None => groups.push((top, vec![at])),
+        }
+    }
+    groups.into_iter().map(|(_, members)| members).collect()
+}
+
+fn join_gapless(surfaces: &[Surface]) -> Option<Vec<Surface>> {
+    let groups = touching_groups(surfaces);
+    for members in groups.iter().filter(|members| members.len() > 1) {
+        let pieces: Vec<Bounds<Pixels>> = members.iter().map(|&at| surfaces[at].0).collect();
+        if covers_without_gaps(&pieces) {
+            return Some(joined(surfaces, members));
+        }
+    }
+    for members in groups.iter().filter(|members| members.len() > 2) {
+        for (index, &i) in members.iter().enumerate() {
+            for &j in &members[index + 1..] {
+                let (a, b) = (surfaces[i].0, surfaces[j].0);
+                if touching(&a, &b) && covers_without_gaps(&[a, b]) {
+                    return Some(joined(surfaces, &[i, j]));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn joined(surfaces: &[Surface], members: &[usize]) -> Vec<Surface> {
+    let first = members.iter().copied().min().unwrap_or(0);
+    let (bounds, radius) = members
+        .iter()
+        .fold(surfaces[first], |(bounds, radius), &at| {
+            let (next, next_radius) = surfaces[at];
+            (bounds.union(&next), radius.max(next_radius))
+        });
+    surfaces
+        .iter()
+        .enumerate()
+        .filter_map(|(at, surface)| {
+            if at == first {
+                Some((bounds, radius))
+            } else if members.contains(&at) {
+                None
+            } else {
+                Some(*surface)
+            }
+        })
+        .collect()
+}
+
+fn surface_area(bounds: &Bounds<Pixels>) -> f32 {
+    f32::from(bounds.size.width).max(0.0) * f32::from(bounds.size.height).max(0.0)
+}
+
+fn covered_area(pieces: &[Bounds<Pixels>]) -> Option<f32> {
+    if pieces.len() > MAX_EXACT_COVER_PIECES {
+        return None;
+    }
+    let mut xs: Vec<f32> = pieces
+        .iter()
+        .flat_map(|piece| [f32::from(piece.left()), f32::from(piece.right())])
+        .collect();
+    let mut ys: Vec<f32> = pieces
+        .iter()
+        .flat_map(|piece| [f32::from(piece.top()), f32::from(piece.bottom())])
+        .collect();
+    xs.sort_by(f32::total_cmp);
+    xs.dedup();
+    ys.sort_by(f32::total_cmp);
+    ys.dedup();
+    let mut total = 0.0;
+    for column in xs.windows(2) {
+        let x = (column[0] + column[1]) * 0.5;
+        for row in ys.windows(2) {
+            let y = (row[0] + row[1]) * 0.5;
+            let inside = pieces.iter().any(|piece| {
+                f32::from(piece.left()) <= x
+                    && x <= f32::from(piece.right())
+                    && f32::from(piece.top()) <= y
+                    && y <= f32::from(piece.bottom())
+            });
+            if inside {
+                total += (column[1] - column[0]) * (row[1] - row[0]);
+            }
+        }
+    }
+    Some(total)
+}
+
+fn covers_without_gaps(pieces: &[Bounds<Pixels>]) -> bool {
+    let Some((first, rest)) = pieces.split_first() else {
+        return false;
+    };
+    let outline = rest.iter().fold(*first, |total, next| total.union(next));
+    let Some(covered) = covered_area(pieces) else {
+        return false;
+    };
+    let slack = (f32::from(outline.size.width) + f32::from(outline.size.height)).max(0.0) * 0.5;
+    surface_area(&outline) - covered <= slack
+}
+
+fn within_budget(surfaces: Vec<Surface>) -> Vec<Surface> {
+    if surfaces.len() <= MAX_SURFACE_HOLES {
+        return surfaces;
+    }
+    let mut order: Vec<usize> = (0..surfaces.len()).collect();
+    order.sort_by(|a, b| surface_area(&surfaces[*b].0).total_cmp(&surface_area(&surfaces[*a].0)));
+    order.truncate(MAX_SURFACE_HOLES);
+    order.sort_unstable();
+    order.into_iter().map(|at| surfaces[at]).collect()
 }
 
 struct PageHoleCover {
@@ -1028,10 +1171,55 @@ mod tests {
             vec![(rect(0.0, 0.0, 40.0, 24.0), px(6.0))],
             "a rounded badge painted as touching pieces is one hole"
         );
-        let many: Vec<(Bounds<Pixels>, Pixels)> = (0..MAX_SURFACE_HOLES + 1)
-            .map(|index| (rect(index as f32 * 10.0, 0.0, 4.0, 4.0), px(0.0)))
+    }
+
+    #[test]
+    fn a_full_size_wrapper_with_only_a_border_cuts_four_strips_and_leaves_the_page_center() {
+        let rect = |x: f32, y: f32, w: f32, h: f32| {
+            Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h)))
+        };
+        let strips = vec![
+            (rect(0.0, 0.0, 1000.0, 2.0), px(0.0)),
+            (rect(0.0, 798.0, 1000.0, 2.0), px(0.0)),
+            (rect(0.0, 2.0, 2.0, 796.0), px(0.0)),
+            (rect(998.0, 2.0, 2.0, 796.0), px(0.0)),
+        ];
+        let holes = merged_surfaces(strips.clone());
+        assert_eq!(holes, strips, "each border strip stays its own thin hole");
+        let center = gpui::point(px(500.0), px(400.0));
+        assert!(
+            holes.iter().all(|(bounds, _)| !bounds.contains(&center)),
+            "the page center stays uncovered"
+        );
+    }
+
+    #[test]
+    fn many_separate_badges_keep_the_largest_and_never_span_the_gaps_between_them() {
+        let rect = |x: f32, y: f32, w: f32, h: f32| {
+            Bounds::new(gpui::point(px(x), px(y)), gpui::size(px(w), px(h)))
+        };
+        let badges: Vec<(Bounds<Pixels>, Pixels)> = (0..35)
+            .map(|index| {
+                let side = if index >= 32 { 20.0 } else { 12.0 };
+                (rect(index as f32 * 30.0, 0.0, side, side), px(4.0))
+            })
             .collect();
-        assert_eq!(merged_surfaces(many).len(), 1);
+        let holes = merged_surfaces(badges.clone());
+        assert_eq!(holes.len(), MAX_SURFACE_HOLES);
+        for (bounds, _) in &holes {
+            assert!(
+                badges.iter().any(|(badge, _)| badge == bounds),
+                "{bounds:?} is one badge, not a box across the gaps"
+            );
+        }
+        for (badge, _) in &badges[32..] {
+            assert!(
+                holes.iter().any(|(bounds, _)| bounds == badge),
+                "the larger badges are kept first"
+            );
+        }
+        let gap = gpui::point(px(20.0), px(6.0));
+        assert!(holes.iter().all(|(bounds, _)| !bounds.contains(&gap)));
     }
 
     #[gpui::test]

@@ -541,75 +541,107 @@ impl PluginKeymapRegistry {
     }
 
     pub fn conflicts(&self) -> Vec<KeyConflict> {
-        let mut out: Vec<KeyConflict> = Vec::new();
-        for (index, (_, binding)) in self.bindings.iter().enumerate() {
+        let mut found: Vec<FoundConflict> = Vec::new();
+        for (id, binding) in &self.bindings {
+            let (winner_id, winner) = self.exact_winner(*id, binding);
             let keys = sequence_label(&binding.keys);
-            let overlaps = |other: &PluginBinding| match (&binding.when, &other.when) {
-                (Some(a), Some(b)) => a.can_overlap(b),
-                _ => true,
-            };
-            let mut exact: Vec<&(u64, PluginBinding)> = self
-                .bindings
-                .iter()
-                .enumerate()
-                .filter(|(other, _)| *other != index)
-                .map(|(_, entry)| entry)
-                .filter(|(_, other)| other.keys == binding.keys && overlaps(other))
-                .collect();
-            let winner = if exact.is_empty() {
-                binding
-            } else {
-                exact.push(&self.bindings[index]);
-                exact.sort_by(|(a_id, a), (b_id, b)| b.rank().cmp(&a.rank()).then(a_id.cmp(b_id)));
-                let (_, winner) = exact[0];
-                let context = winner.when.as_ref().map(When::canonical);
-                if !out.iter().any(|conflict| {
-                    !conflict.prefix && conflict.keys == keys && conflict.context == context
-                }) {
-                    out.push(KeyConflict {
-                        keys: keys.clone(),
-                        context,
-                        winner: (winner.owner.clone(), winner.command.clone()),
-                        shadowed: exact[1..]
-                            .iter()
-                            .map(|(_, other)| (other.owner.clone(), other.command.clone()))
-                            .collect(),
-                        prefix: false,
-                    });
-                }
-                winner
-            };
-            let context = winner.when.as_ref().map(When::canonical);
-            if out.iter().any(|conflict| {
-                conflict.prefix && conflict.keys == keys && conflict.context == context
-            }) {
-                continue;
+            if winner_id != *id {
+                note_conflict(
+                    &mut found,
+                    (winner_id, winner),
+                    &keys,
+                    false,
+                    (*id, binding),
+                );
             }
-            let longer: Vec<(String, String)> = self
-                .bindings
-                .iter()
-                .filter(|(_, other)| {
-                    other.keys.len() > binding.keys.len()
-                        && other.keys.starts_with(&binding.keys)
-                        && match (&winner.when, &other.when) {
-                            (Some(a), Some(b)) => a.can_overlap(b),
-                            _ => true,
-                        }
-                })
-                .map(|(_, other)| (other.owner.clone(), other.command.clone()))
-                .collect();
-            if !longer.is_empty() {
-                out.push(KeyConflict {
-                    keys,
-                    context,
-                    winner: (winner.owner.clone(), winner.command.clone()),
-                    shadowed: longer,
-                    prefix: true,
-                });
+            for (longer_id, longer) in self.bindings.iter().filter(|(_, other)| {
+                other.keys.len() > winner.keys.len()
+                    && other.keys.starts_with(&winner.keys)
+                    && bindings_overlap(winner, other)
+            }) {
+                note_conflict(
+                    &mut found,
+                    (winner_id, winner),
+                    &keys,
+                    true,
+                    (*longer_id, longer),
+                );
             }
         }
-        out
+        found.into_iter().map(|found| found.conflict).collect()
     }
+
+    fn exact_winner<'a>(&'a self, id: u64, binding: &'a PluginBinding) -> (u64, &'a PluginBinding) {
+        self.bindings
+            .iter()
+            .filter(|(other_id, other)| {
+                *other_id == id || (other.keys == binding.keys && bindings_overlap(binding, other))
+            })
+            .max_by(|(a_id, a), (b_id, b)| a.rank().cmp(&b.rank()).then(b_id.cmp(a_id)))
+            .map_or((id, binding), |(other_id, other)| (*other_id, other))
+    }
+}
+
+struct FoundConflict {
+    winner: u64,
+    shadowed: Vec<u64>,
+    conflict: KeyConflict,
+}
+
+fn bindings_overlap(a: &PluginBinding, b: &PluginBinding) -> bool {
+    match (&a.when, &b.when) {
+        (Some(a), Some(b)) => a.can_overlap(b),
+        _ => true,
+    }
+}
+
+fn overlap_context(a: Option<&When>, b: Option<&When>) -> Option<String> {
+    match (a, b) {
+        (None, None) => None,
+        (Some(only), None) | (None, Some(only)) => Some(only.canonical()),
+        (Some(a), Some(b)) => Some(
+            When {
+                terms: a.terms.iter().chain(&b.terms).cloned().collect(),
+            }
+            .canonical(),
+        ),
+    }
+}
+
+fn note_conflict(
+    found: &mut Vec<FoundConflict>,
+    (winner_id, winner): (u64, &PluginBinding),
+    keys: &str,
+    prefix: bool,
+    (shadowed_id, shadowed): (u64, &PluginBinding),
+) {
+    let context = overlap_context(winner.when.as_ref(), shadowed.when.as_ref());
+    if let Some(known) = found.iter_mut().find(|known| {
+        known.winner == winner_id
+            && known.conflict.prefix == prefix
+            && known.conflict.keys == keys
+            && known.conflict.context == context
+    }) {
+        if !known.shadowed.contains(&shadowed_id) {
+            known.shadowed.push(shadowed_id);
+            known
+                .conflict
+                .shadowed
+                .push((shadowed.owner.clone(), shadowed.command.clone()));
+        }
+        return;
+    }
+    found.push(FoundConflict {
+        winner: winner_id,
+        shadowed: vec![shadowed_id],
+        conflict: KeyConflict {
+            keys: keys.to_owned(),
+            context,
+            winner: (winner.owner.clone(), winner.command.clone()),
+            shadowed: vec![(shadowed.owner.clone(), shadowed.command.clone())],
+            prefix,
+        },
+    });
 }
 
 #[cfg(test)]
@@ -797,5 +829,91 @@ mod tests {
         assert_eq!(exact.len(), 1, "{conflicts:?}");
         assert_eq!(exact[0].context.as_deref(), Some("Editor"));
         assert_eq!(When::parse("b && !a && b").unwrap().canonical(), "!a && b");
+    }
+
+    fn scoped(owner: &str, command: &str, keys: &str, when: Option<&str>) -> PluginBinding {
+        let binding = PluginBinding::new(owner, command, keys).unwrap();
+        match when {
+            Some(when) => binding.when(when).unwrap(),
+            None => binding.layer(KeyLayer::User),
+        }
+    }
+
+    type Found<'a> = (
+        bool,
+        Option<&'a str>,
+        &'a (String, String),
+        &'a [(String, String)],
+    );
+
+    fn summary<'a>(conflicts: &'a [KeyConflict], keys: &str) -> Vec<Found<'a>> {
+        let mut found: Vec<Found<'a>> = conflicts
+            .iter()
+            .filter(|conflict| conflict.keys == keys)
+            .map(|conflict| {
+                (
+                    conflict.prefix,
+                    conflict.context.as_deref(),
+                    &conflict.winner,
+                    conflict.shadowed.as_slice(),
+                )
+            })
+            .collect();
+        found.sort_by_key(|(prefix, context, _, _)| (*prefix, *context));
+        found
+    }
+
+    #[test]
+    fn a_higher_global_prefix_reports_each_context_it_shadows() {
+        let global = ("user".to_owned(), "go".to_owned());
+        let tab = [("b".to_owned(), "editor-gt".to_owned())];
+        let page = [("c".to_owned(), "page-gu".to_owned())];
+        let bindings = [
+            scoped("b", "editor-gt", "g t", Some("Editor")),
+            scoped("c", "page-gu", "g u", Some("!Editor")),
+            scoped("user", "go", "g", None),
+        ];
+        for order in [[0, 1, 2], [2, 0, 1], [1, 2, 0]] {
+            let mut registry = PluginKeymapRegistry::new();
+            for at in order {
+                let _ = registry.register(bindings[at].clone()).unwrap();
+            }
+            let conflicts = registry.conflicts();
+            assert_eq!(
+                summary(&conflicts, "g"),
+                vec![
+                    (true, Some("!Editor"), &global, &page[..]),
+                    (true, Some("Editor"), &global, &tab[..]),
+                ],
+                "{order:?}: {conflicts:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_higher_global_binding_reports_each_context_it_shadows_exactly() {
+        let global = ("user".to_owned(), "global-x".to_owned());
+        let editor = [("b".to_owned(), "editor-x".to_owned())];
+        let page = [("c".to_owned(), "page-x".to_owned())];
+        let bindings = [
+            scoped("b", "editor-x", "x", Some("Editor")),
+            scoped("c", "page-x", "x", Some("!Editor")),
+            scoped("user", "global-x", "x", None),
+        ];
+        for order in [[0, 1, 2], [2, 0, 1], [1, 2, 0]] {
+            let mut registry = PluginKeymapRegistry::new();
+            for at in order {
+                let _ = registry.register(bindings[at].clone()).unwrap();
+            }
+            let conflicts = registry.conflicts();
+            assert_eq!(
+                summary(&conflicts, "x"),
+                vec![
+                    (false, Some("!Editor"), &global, &page[..]),
+                    (false, Some("Editor"), &global, &editor[..]),
+                ],
+                "{order:?}: {conflicts:?}"
+            );
+        }
     }
 }

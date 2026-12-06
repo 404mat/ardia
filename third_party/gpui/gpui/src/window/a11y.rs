@@ -275,6 +275,32 @@ impl A11y {
         }
     }
 
+    pub(crate) fn mark(&self) -> A11yMark {
+        self.nodes.mark()
+    }
+
+    pub(crate) fn rollback(&mut self, mark: &A11yMark) {
+        let removed = self.nodes.rollback(mark);
+        self.forget(&removed);
+    }
+
+    pub(crate) fn finished_node_count(&self) -> usize {
+        self.nodes.all_nodes.len()
+    }
+
+    pub(crate) fn discard_finished(&mut self, range: std::ops::Range<usize>) {
+        let removed = self.nodes.discard_finished(range);
+        self.forget(&removed);
+    }
+
+    fn forget(&mut self, removed: &FxHashSet<NodeId>) {
+        for id in removed {
+            self.focus_ids.remove(id);
+            self.node_bounds.remove(id);
+            self.action_listeners.remove(id);
+        }
+    }
+
     /// Clear per-frame state and push the root node to start a new frame.
     pub(crate) fn begin_frame(&mut self) {
         #[cfg(any(test, feature = "test-support"))]
@@ -403,6 +429,15 @@ impl<'a> A11ySubtreeBuilder<'a> {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct A11yMark {
+    finished: usize,
+    stack: usize,
+    top_children: usize,
+    focus: Option<NodeId>,
+    active_descendant: Option<NodeId>,
+}
+
 pub(crate) struct A11yNodeBuilder {
     ids_stack: SmallVec<[NodeId; 16]>,
     nodes_stack: SmallVec<[accesskit::Node; 16]>,
@@ -422,6 +457,18 @@ pub(crate) struct A11yNodeBuilder {
     node_info: FxHashMap<NodeId, debug::NodeDebugInfo>,
 }
 
+fn drop_children(node: &mut accesskit::Node, removed: &FxHashSet<NodeId>) {
+    if node.children().iter().any(|child| removed.contains(child)) {
+        let kept = node
+            .children()
+            .iter()
+            .copied()
+            .filter(|child| !removed.contains(child))
+            .collect::<Vec<_>>();
+        node.set_children(kept);
+    }
+}
+
 impl A11yNodeBuilder {
     fn new() -> Self {
         Self {
@@ -433,6 +480,78 @@ impl A11yNodeBuilder {
             active_descendant: None,
             #[cfg(debug_assertions)]
             node_info: FxHashMap::default(),
+        }
+    }
+
+    fn mark(&self) -> A11yMark {
+        A11yMark {
+            finished: self.all_nodes.len(),
+            stack: self.ids_stack.len(),
+            top_children: self
+                .nodes_stack
+                .last()
+                .map_or(0, |node| node.children().len()),
+            focus: self.focus,
+            active_descendant: self.active_descendant,
+        }
+    }
+
+    fn rollback(&mut self, mark: &A11yMark) -> FxHashSet<NodeId> {
+        let mut removed = FxHashSet::default();
+        if self.all_nodes.len() > mark.finished {
+            removed.extend(self.all_nodes.drain(mark.finished..).map(|(id, _)| id));
+        }
+        if self.ids_stack.len() > mark.stack {
+            removed.extend(self.ids_stack.drain(mark.stack..));
+            self.nodes_stack.truncate(mark.stack);
+        }
+        if let Some(top) = self.nodes_stack.last_mut()
+            && top.children().len() > mark.top_children
+        {
+            let kept = top.children()[..mark.top_children].to_vec();
+            top.set_children(kept);
+        }
+        self.forget_seen(&removed);
+        self.focus = mark.focus;
+        self.active_descendant = mark.active_descendant;
+        removed
+    }
+
+    fn discard_finished(&mut self, range: std::ops::Range<usize>) -> FxHashSet<NodeId> {
+        let end = range.end.min(self.all_nodes.len());
+        let start = range.start.min(end);
+        let removed = self
+            .all_nodes
+            .drain(start..end)
+            .map(|(id, _)| id)
+            .collect::<FxHashSet<_>>();
+        if removed.is_empty() {
+            return removed;
+        }
+        for (_, node) in self.all_nodes.iter_mut() {
+            drop_children(node, &removed);
+        }
+        for node in self.nodes_stack.iter_mut() {
+            drop_children(node, &removed);
+        }
+        self.forget_seen(&removed);
+        if self.focus.is_some_and(|focus| removed.contains(&focus)) {
+            self.focus = None;
+        }
+        if self
+            .active_descendant
+            .is_some_and(|descendant| removed.contains(&descendant))
+        {
+            self.active_descendant = None;
+        }
+        removed
+    }
+
+    fn forget_seen(&mut self, removed: &FxHashSet<NodeId>) {
+        for id in removed {
+            self.seen_ids.remove(id);
+            #[cfg(debug_assertions)]
+            self.node_info.remove(id);
         }
     }
 
