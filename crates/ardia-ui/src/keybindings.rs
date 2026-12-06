@@ -230,6 +230,18 @@ pub fn primary_modifier_on(platform: Platform, modifiers: &gpui::Modifiers) -> b
     }
 }
 
+pub fn primary_held(modifiers: &gpui::Modifiers) -> bool {
+    primary_modifier_on(Platform::current(), modifiers)
+}
+
+pub fn primary_modifiers() -> gpui::Modifiers {
+    if Platform::current().is_mac() {
+        gpui::Modifiers::command()
+    } else {
+        gpui::Modifiers::control()
+    }
+}
+
 pub fn pressed_modifiers_on(platform: Platform, pressed: &gpui::Modifiers) -> Modifiers {
     let (control, command) = if platform.is_mac() {
         (pressed.control, pressed.platform)

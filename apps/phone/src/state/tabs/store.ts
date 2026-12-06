@@ -31,6 +31,7 @@ import {
   clearArchive,
   closeAllPrivateTabs,
   closeAllTabs,
+  forgetAllTabs,
   closeTab,
   deleteArchived,
   emptyTabs,
@@ -426,6 +427,12 @@ export const closeEveryTab = () => {
   apply(closeAllTabs(data(), now()));
   useTabs.setState({ incognito: false });
 };
+
+export function forgetEveryTab(): boolean {
+  apply(forgetAllTabs(data()));
+  useTabs.setState({ incognito: false });
+  return flushTabWrites();
+}
 
 export const closePrivateTabs = () => {
   apply(closeAllPrivateTabs(data()));

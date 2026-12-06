@@ -447,6 +447,11 @@ pub fn developer_bar(c: &Chrome, tab: &Tab, width: f32) -> AnyElement {
                                 .child(SharedString::from(without_user_info(&tab.url))),
                         ),
                 )
+                .when(
+                    crate::content::toolbar::incognito_cue_placement(c)
+                        == crate::content::toolbar::IncognitoCuePlacement::CustomBar,
+                    |this| this.child(crate::content::toolbar::inline_incognito_pill(c, ink)),
+                )
                 .child(button(
                     "link",
                     DevIcon::Link,

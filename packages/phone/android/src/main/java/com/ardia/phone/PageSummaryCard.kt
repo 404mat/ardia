@@ -166,7 +166,7 @@ private fun Header(session: PageSummarySession, onClose: () -> Unit) {
             if (session.title.isNotEmpty()) Text(session.title, style = ArdiaType.footnote, color = SystemPalette.secondaryLabel.current, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
         Box(
-            Modifier.size(44.dp).padding(top = Spacing.tight).clickable(onClick = onClose).semantics { contentDescription = "Close Summary" },
+            Modifier.size(48.dp).clickable(onClick = onClose).padding(top = Spacing.tight).semantics { contentDescription = "Close Summary" },
             contentAlignment = Alignment.Center,
         ) {
             Icon(ArdiaSymbols.xmark, null, Modifier.size(16.dp), tint = SystemPalette.secondaryLabel.current)

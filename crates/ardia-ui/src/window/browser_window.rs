@@ -4604,6 +4604,9 @@ impl BrowserWindowView {
             self.layout = Some(layout);
         }
         let toolbar_row = layout.toolbar;
+        layout.toolbar_row = toolbar_row;
+        layout.custom_bar = (developer_bar || plugin_page_bar.is_some()) && !page_full;
+        self.layout = Some(layout);
         let peek_lift = if developer_bar || plugin_page_bar.is_some() {
             0.0
         } else {
@@ -5212,6 +5215,9 @@ impl BrowserWindowView {
                 }),
             )
             .children(capture_scene.map(|scene| self.capture_layer(&chrome, scene, cx)))
+            .children(crate::content::toolbar::floating_incognito_overlay(
+                &chrome, card,
+            ))
             .when_some(collapsed_toolbar, |this, height| {
                 this.child(crate::content::toolbar::toolbar(
                     &chrome,

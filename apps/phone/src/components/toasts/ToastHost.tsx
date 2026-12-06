@@ -421,6 +421,6 @@ const styles = StyleSheet.create({
   lines: { flex: 1, minWidth: 0, gap: toastLayout.textGap },
   title: { fontWeight: "600" },
   detail: { fontWeight: "400" },
-  button: { height: toastLayout.buttonHeight, paddingHorizontal: toastLayout.buttonPadding, borderRadius: toastLayout.buttonHeight / 2, alignItems: "center", justifyContent: "center" },
+  button: { minHeight: toastLayout.buttonHeight, paddingVertical: toastLayout.buttonVerticalPadding, paddingHorizontal: toastLayout.buttonPadding, borderRadius: 999, alignItems: "center", justifyContent: "center" },
   buttonText: { fontWeight: "600" },
 });
