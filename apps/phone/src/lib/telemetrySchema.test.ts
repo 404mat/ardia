@@ -69,6 +69,8 @@ test("a Browse for Me answer counts once under the writer that wrote it, and a C
   assert.deepEqual(browseForMeCounts("failed", false), ["browse_answers_failed"]);
   assert.deepEqual(browseForMeCounts("needs_chatgpt", false, true), ["browse_answers_need_chatgpt", "browse_pages_refused"]);
   assert.deepEqual(browseForMeCounts("failed", true, true), ["browse_answers_failed", "browse_chatgpt_fallbacks", "browse_pages_refused"]);
+  assert.deepEqual(browseForMeCounts("stopped", false), []);
+  assert.deepEqual(browseForMeCounts("stopped", true, true), ["browse_chatgpt_fallbacks", "browse_pages_refused"]);
   for (const field of ["browse_for_me_opened", "browse_answers_chatgpt", "browse_answers_on_device", "browse_answers_need_chatgpt", "browse_answers_failed", "browse_chatgpt_fallbacks", "browse_pages_refused"]) assert.ok((COUNTED as readonly string[]).includes(field), field);
 });
 

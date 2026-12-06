@@ -1,6 +1,7 @@
 package com.ardia.phone
 
 import android.content.Context
+import android.content.Intent
 import android.content.res.Configuration
 import android.graphics.Rect
 import androidx.compose.animation.AnimatedVisibility
@@ -48,6 +49,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.ComposeView
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -206,7 +208,7 @@ private fun Body(session: PageSummarySession) {
                         Icon(ArdiaSymbols.sparkles, null, Modifier.size(16.dp).padding(top = 1.dp), tint = secondary)
                         Text(phase.message, style = ArdiaType.footnote, color = secondary)
                     }
-                    SummaryActions(session, showRetry = true, label = label)
+                    SummaryActions(session, showRetry = true, showShare = session.text.isNotBlank(), label = label)
                 }
             }
             val note = session.note
@@ -216,9 +218,7 @@ private fun Body(session: PageSummarySession) {
                         Icon(ArdiaSymbols.sparkles, null, Modifier.size(16.dp).padding(top = 1.dp), tint = secondary)
                         Text(note, style = ArdiaType.footnote, color = secondary)
                     }
-                    if (session.canUseChatGPTOnPrivate) {
-                        SummaryActions(session, showRetry = false, label = label)
-                    }
+                    SummaryActions(session, showRetry = false, showShare = session.text.isNotBlank(), label = label)
                 }
             }
         }
@@ -227,7 +227,9 @@ private fun Body(session: PageSummarySession) {
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun SummaryActions(session: PageSummarySession, showRetry: Boolean, label: Color) {
+private fun SummaryActions(session: PageSummarySession, showRetry: Boolean, showShare: Boolean, label: Color) {
+    val context = LocalContext.current
+    if (!showRetry && !showShare && !session.canUseChatGPTOnPrivate) return
     FlowRow(
         horizontalArrangement = Arrangement.spacedBy(Spacing.tight),
         verticalArrangement = Arrangement.spacedBy(Spacing.tight),
@@ -243,6 +245,34 @@ private fun SummaryActions(session: PageSummarySession, showRetry: Boolean, labe
                 contentAlignment = Alignment.Center,
             ) {
                 Text("Try Again", style = ArdiaType.subheadline.semibold, color = Color.White)
+            }
+        }
+        if (showShare) {
+            Box(
+                Modifier
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(SystemPalette.tertiaryFill.current)
+                    .clickable(role = Role.Button) {
+                        val body = listOfNotNull(
+                            session.title.takeIf { it.isNotBlank() },
+                            session.text.takeIf { it.isNotBlank() },
+                        ).joinToString("\n\n")
+                        val intent = Intent(Intent.ACTION_SEND).apply {
+                            type = "text/plain"
+                            putExtra(Intent.EXTRA_SUBJECT, session.title)
+                            putExtra(Intent.EXTRA_TEXT, body)
+                        }
+                        runCatching {
+                            context.startActivity(
+                                Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            )
+                        }
+                    }
+                    .padding(horizontal = Spacing.page),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Share", style = ArdiaType.subheadline.semibold, color = label)
             }
         }
         if (session.canUseChatGPTOnPrivate) {

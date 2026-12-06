@@ -187,11 +187,30 @@ export const receivedToast = (sender: string, count: number) => (count === 1 ? `
 
 export const sentToast = (device: string) => `Sent to ${device}`;
 
+export const sendingToast = (device: string) => `Sending to ${device}…`;
+
 export const couldNotSendToast = (device: string) => `Couldn’t Send to ${device}`;
 
 export const queuedSendToast = (device: string) => `Queued for ${device}`;
 
 export const isSyncQueuedOffline = (phase: SyncPhase) => phase === "offline" || phase === "stalled" || phase === "needsFolderAccess";
+
+export type SendDisposition = "sending" | "sent" | "queued";
+
+export function sendDisposition(
+  phase: SyncPhase,
+  isSyncing: boolean,
+  lastSynced: number | null,
+  beforeLastSynced: number | null,
+  sawCycleStart: boolean,
+  isDemo: boolean,
+): SendDisposition {
+  if (isDemo) return "sent";
+  if (isSyncQueuedOffline(phase)) return "queued";
+  if (isSyncing) return "sending";
+  if (phase === "updated" && (sawCycleStart || (lastSynced !== null && lastSynced !== beforeLastSynced))) return "sent";
+  return "sending";
+}
 
 export function queuedSendDetail(phase: SyncPhase): string {
   if (phase === "needsFolderAccess") return "Choose your sync folder to send.";

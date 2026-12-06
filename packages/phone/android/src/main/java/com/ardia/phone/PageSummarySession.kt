@@ -171,12 +171,10 @@ internal class PageSummarySession(
         if (written.text.isBlank()) return fail("Couldn’t summarize this page.")
         text = written.text
         writer = written.writer
-        note = if (isPrivate && using == PageSummaryProvider.OnDevice && provider == PageSummaryProvider.ChatGPT && cloudConnected) {
-            if (sentToCloud) {
-                "ChatGPT couldn’t finish, so Gemini Nano wrote this on your phone."
-            } else {
-                "Private tab stayed on this phone. Written by Gemini Nano."
-            }
+        note = if (isPrivate && using == PageSummaryProvider.OnDevice && sentToCloud) {
+            "ChatGPT couldn’t finish, so Gemini Nano wrote this on your phone."
+        } else if (isPrivate && using == PageSummaryProvider.OnDevice && provider == PageSummaryProvider.ChatGPT && cloudConnected) {
+            "Private tab stayed on this phone. Written by Gemini Nano."
         } else {
             written.note
         }

@@ -297,10 +297,9 @@ impl PluginService {
     }
 
     pub fn turn_on_approved_plugin(&self, name: &str) -> bool {
-        let consent = ardia_telemetry::counts::consent_in_scope();
         let settings = self.env.state().map(|b| b.settings.clone());
         let file_keys = super::super::defaults::file_keys(&self.folders.config_dir);
-        let (patch, asks_control) = {
+        let patch = {
             let mut state = self.state.lock();
             if state.consent.is_some() {
                 return false;
@@ -315,7 +314,6 @@ impl PluginService {
                 return false;
             };
             let keeps_installed = listing.official && manifest.always_on;
-            let asks_control = manifest.permissions.control;
             let defaults = manifest.contributes.settings.defaults.clone();
             let Some(record) = state.records.get_mut(name) else {
                 return false;
@@ -357,12 +355,9 @@ impl PluginService {
             if state.unsaved.as_deref() == Some(name) {
                 state.unsaved = None;
             }
-            (plan.map(|p| p.patch).unwrap_or_default(), asks_control)
+            plan.map(|p| p.patch).unwrap_or_default()
         };
         self.apply_settings_patch(patch);
-        if asks_control {
-            self.enable_control_for_plugin(name, consent);
-        }
         let eager = self
             .state
             .lock()

@@ -39,6 +39,8 @@ import {
   receivedSender,
   receivedToast,
   sendDedupeKey,
+  sendDisposition,
+  sendingToast,
   sendReceivers,
   sentDetail,
   sentToast,
@@ -222,20 +224,49 @@ export async function sendTab(tab: BrowserTab, device: SyncedDevice) {
     haptics.selection();
     return;
   }
+  const beforeLastSynced = syncData().status.lastSynced;
   let sent = false;
   try {
     const countUsage = usageCountingWindow();
     sent = await settled(() => sync.send({ url: tab.url, title: tab.title, deviceId: device.id, profileSyncId, fromPrivateTab: tab.isPrivate }), false);
-    const phase = syncData().status.phase;
+    const status = syncData().status;
     if (sent) {
       if (!tab.isPrivate) countUsage("tabs_sent");
-      const queuedOffline = isSyncQueuedOffline(phase);
-      showToast({
-        title: queuedOffline ? queuedSendToast(device.name) : sentToast(device.name),
-        detail: queuedOffline ? queuedSendDetail(phase) : sentDetail(webHost(tab.url), tab.isPrivate),
-        icon: "sent",
-      });
-    } else showToast({ title: couldNotSendToast(device.name), detail: couldNotSendDetail(phase), icon: "warning" });
+      const toastKey = `send-tab:${device.id}:${tab.url}`;
+      const detail = sentDetail(webHost(tab.url), tab.isPrivate);
+      let sawCycleStart = status.isSyncing;
+      const initial = sendDisposition(status.phase, status.isSyncing, status.lastSynced, beforeLastSynced, sawCycleStart, status.isDemo);
+      if (initial === "sent") {
+        showToast({ key: toastKey, title: sentToast(device.name), detail, icon: "sent" });
+      } else if (initial === "queued") {
+        showToast({ key: toastKey, title: queuedSendToast(device.name), detail: queuedSendDetail(status.phase), icon: "sent" });
+      } else {
+        showToast({ key: toastKey, title: sendingToast(device.name), detail, icon: "sent" });
+        let stop: (() => void) | null = null;
+        let timeout: ReturnType<typeof setTimeout> | null = null;
+        const finish = () => {
+          stop?.();
+          stop = null;
+          if (timeout !== null) {
+            clearTimeout(timeout);
+            timeout = null;
+          }
+        };
+        stop = useSync.subscribe((next) => {
+          const current = next.status;
+          if (current.isSyncing) sawCycleStart = true;
+          const disposition = sendDisposition(current.phase, current.isSyncing, current.lastSynced, beforeLastSynced, sawCycleStart, current.isDemo);
+          if (disposition === "sent") {
+            showToast({ key: toastKey, title: sentToast(device.name), detail, icon: "sent" });
+            finish();
+          } else if (disposition === "queued") {
+            showToast({ key: toastKey, title: queuedSendToast(device.name), detail: queuedSendDetail(current.phase), icon: "sent" });
+            finish();
+          }
+        });
+        timeout = setTimeout(finish, 12_000);
+      }
+    } else showToast({ title: couldNotSendToast(device.name), detail: couldNotSendDetail(status.phase), icon: "warning" });
   } finally {
     sendDedupe.finish(key, sent, Date.now());
   }

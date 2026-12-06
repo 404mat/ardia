@@ -238,20 +238,23 @@ export function pendingUsage(pending: Record<string, unknown>): Counted[] {
 
 export type DailyCounts = { day: string } & Record<(typeof COUNTED)[number], number> & Partial<Record<(typeof PASSWORDS_COUNTED)[number], number>>;
 
-export type BrowseForMeOutcome = "chatgpt" | "on_device" | "needs_chatgpt" | "failed";
+export type BrowseForMeOutcome = "chatgpt" | "on_device" | "needs_chatgpt" | "failed" | "stopped";
 
-const BROWSE_ANSWERS: Record<BrowseForMeOutcome, Counted> = {
+const BROWSE_ANSWERS: Partial<Record<BrowseForMeOutcome, Counted>> = {
   chatgpt: "browse_answers_chatgpt",
   on_device: "browse_answers_on_device",
   needs_chatgpt: "browse_answers_need_chatgpt",
   failed: "browse_answers_failed",
 };
 
-export const browseForMeCounts = (outcome: BrowseForMeOutcome, chatGPTFellBack: boolean, refusedPrivateAddress = false): Counted[] => [
-  BROWSE_ANSWERS[outcome],
-  ...(chatGPTFellBack ? (["browse_chatgpt_fallbacks"] as const) : []),
-  ...(refusedPrivateAddress === true ? (["browse_pages_refused"] as const) : []),
-];
+export const browseForMeCounts = (outcome: BrowseForMeOutcome, chatGPTFellBack: boolean, refusedPrivateAddress = false): Counted[] => {
+  const answer = BROWSE_ANSWERS[outcome];
+  return [
+    ...(answer ? [answer] : []),
+    ...(chatGPTFellBack ? (["browse_chatgpt_fallbacks"] as const) : []),
+    ...(refusedPrivateAddress === true ? (["browse_pages_refused"] as const) : []),
+  ];
+};
 
 export type TalkToMeCount = "answers_read" | "ear_listens" | "voice_downloads" | "download_failed" | "failed" | "route_failed";
 

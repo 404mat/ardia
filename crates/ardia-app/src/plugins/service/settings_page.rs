@@ -188,20 +188,14 @@ impl PluginService {
             .records
             .get(name)
             .is_some_and(|r| r.enabled);
-        let _deferred_release = if enabled {
-            let (off, release) = self.turn_plugin_off_releasing(name);
-            if !off {
-                return PluginRemoval {
-                    removed: false,
-                    reason: Some(
-                        "It couldn't be turned off, because plugins.json couldn't be saved.".into(),
-                    ),
-                };
-            }
-            Some(release)
-        } else {
-            None
-        };
+        if enabled && !self.turn_plugin_off(name) {
+            return PluginRemoval {
+                removed: false,
+                reason: Some(
+                    "It couldn't be turned off, because plugins.json couldn't be saved.".into(),
+                ),
+            };
+        }
         if !may_go_on() {
             return PluginRemoval {
                 removed: false,

@@ -147,18 +147,12 @@ impl PluginService {
             .records
             .get(name)
             .is_some_and(|r| r.enabled);
-        let _deferred_release = if enabled {
-            let (off, release) = self.turn_plugin_off_releasing(name);
-            if !off {
-                return Err((
-                    "failed",
-                    "It couldn't be turned off, because plugins.json couldn't be saved.".to_owned(),
-                ));
-            }
-            Some(release)
-        } else {
-            None
-        };
+        if enabled && !self.turn_plugin_off(name) {
+            return Err((
+                "failed",
+                "It couldn't be turned off, because plugins.json couldn't be saved.".to_owned(),
+            ));
+        }
         if !serving() {
             return Err((
                 "failed",

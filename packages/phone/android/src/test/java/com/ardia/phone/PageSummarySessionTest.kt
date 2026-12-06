@@ -188,7 +188,7 @@ class PageSummarySessionTest {
 
     @Test
     fun privateTabRetryingLocallyAfterACloudAttemptDoesNotClaimItStayedOnThisPhone() {
-        val cloud = Cloud(isConnected = true, fail = true)
+        val cloud = Cloud(isConnected = true)
         val local = Local(OnDeviceWriter.Availability.Available)
         val made = session(PageSummaryProvider.ChatGPT, cloud, local, isPrivate = true)
         made.start()
@@ -202,8 +202,13 @@ class PageSummarySessionTest {
         idle()
         assertEquals(PageSummarySession.Phase.Done, made.phase)
         assertFalse(made.note?.contains("stayed on this phone") == true)
+        assertFalse(made.note?.contains("didn’t leave the phone") == true)
 
         made.cloudConnectivityChanged(false)
         assertFalse(made.canUseChatGPTOnPrivate)
+        made.retry()
+        idle()
+        assertEquals(PageSummarySession.Phase.Done, made.phase)
+        assertFalse(made.note?.contains("didn’t leave the phone") == true)
     }
 }

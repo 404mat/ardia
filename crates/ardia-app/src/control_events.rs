@@ -224,38 +224,6 @@ struct IdleRecord {
     restored_at: Option<i64>,
 }
 
-type AfterReplyJob = Box<dyn FnOnce() + Send>;
-
-thread_local! {
-    static REPLY_SCOPE: std::cell::Cell<Option<(u64, u64)>> = const { std::cell::Cell::new(None) };
-}
-
-pub fn within_reply<R>(connection: u64, request: u64, run: impl FnOnce() -> R) -> R {
-    struct ScopeGuard(Option<(u64, u64)>);
-    impl Drop for ScopeGuard {
-        fn drop(&mut self) {
-            REPLY_SCOPE.with(|slot| slot.set(self.0));
-        }
-    }
-    let previous = REPLY_SCOPE.with(|slot| slot.replace(Some((connection, request))));
-    let _guard = ScopeGuard(previous);
-    run()
-}
-
-pub fn run_after_reply_or_now(job: AfterReplyJob) {
-    let target = REPLY_SCOPE.with(|slot| slot.get());
-    if let Some((connection, request)) = target {
-        with_book(|book| {
-            book.after_reply_jobs
-                .entry((connection, request))
-                .or_default()
-                .push(job);
-        });
-    } else {
-        job();
-    }
-}
-
 #[derive(Default)]
 struct Book {
     writers: HashMap<u64, (Writer, Permit)>,
@@ -274,7 +242,6 @@ struct Book {
     password_serial: u64,
     permissions: HashMap<TabId, String>,
     pending_replay: HashMap<(u64, u64), Vec<(&'static str, Value)>>,
-    after_reply_jobs: HashMap<(u64, u64), Vec<AfterReplyJob>>,
     launch: Option<(Instant, i64, Value)>,
     launch_sent: HashSet<u64>,
     idle_thread: bool,
@@ -351,30 +318,15 @@ pub fn connected_with(connection: u64, writer: Writer, permit: Permit) {
 
 pub fn closed(connection: u64) {
     crate::control_decide::drop_responder(connection);
-    let (stop, jobs) = with_book(|book| {
+    let stop = with_book(|book| {
         book.writers.remove(&connection);
         book.queues.remove(&connection);
         book.pending_replay
             .retain(|(listed, _), _| *listed != connection);
-        let keys: Vec<(u64, u64)> = book
-            .after_reply_jobs
-            .keys()
-            .copied()
-            .filter(|(listed, _)| *listed == connection)
-            .collect();
-        let mut jobs = Vec::new();
-        for key in keys {
-            if let Some(mut queued) = book.after_reply_jobs.remove(&key) {
-                jobs.append(&mut queued);
-            }
-        }
         book.launch_sent.remove(&connection);
         book.subs.remove(&connection);
-        (book.subs.is_empty(), jobs)
+        book.subs.is_empty()
     });
-    for job in jobs {
-        job();
-    }
     refresh_user_idle();
     if stop {
         stop_watching();
@@ -382,29 +334,14 @@ pub fn closed(connection: u64) {
 }
 
 pub fn retire_connection(connection: u64) {
-    let (stop, jobs) = with_book(|book| {
+    let stop = with_book(|book| {
         book.queues.remove(&connection);
         book.pending_replay
             .retain(|(listed, _), _| *listed != connection);
-        let keys: Vec<(u64, u64)> = book
-            .after_reply_jobs
-            .keys()
-            .copied()
-            .filter(|(listed, _)| *listed == connection)
-            .collect();
-        let mut jobs = Vec::new();
-        for key in keys {
-            if let Some(mut queued) = book.after_reply_jobs.remove(&key) {
-                jobs.append(&mut queued);
-            }
-        }
         book.launch_sent.remove(&connection);
         book.subs.remove(&connection);
-        (book.subs.is_empty(), jobs)
+        book.subs.is_empty()
     });
-    for job in jobs {
-        job();
-    }
     refresh_user_idle();
     if stop {
         stop_watching();
@@ -2096,43 +2033,32 @@ fn serving_abandoned() -> bool {
 }
 
 pub fn abandon_request(connection: u64, request: u64, abandoned: &AtomicBool) {
-    let jobs = with_book(|book| {
+    with_book(|book| {
         abandoned.store(true, Ordering::Release);
         let forgotten = book.pending_replay.remove(&(connection, request));
         if forgotten.is_some_and(|replay| replay.iter().any(|(name, _)| *name == "app.launched")) {
             book.launch_sent.remove(&connection);
         }
-        book.after_reply_jobs
-            .remove(&(connection, request))
-            .unwrap_or_default()
     });
-    for job in jobs {
-        job();
-    }
 }
 
 pub fn after_reply(connection: u64, request: u64) {
-    let jobs = with_book(|book| {
+    with_book(|book| {
         book.pending_replay
             .retain(|(listed, made_for), _| *listed != connection || *made_for >= request);
-        if let Some(replay) = book.pending_replay.remove(&(connection, request)) {
-            let now = ardia_state::store::now_ms();
-            for (name, mut data) in replay {
-                let time = data
-                    .as_object_mut()
-                    .and_then(|f| f.remove("__time"))
-                    .and_then(|t| t.as_i64())
-                    .unwrap_or(now);
-                deliver_to(book, connection, name, &data, time);
-            }
+        let Some(replay) = book.pending_replay.remove(&(connection, request)) else {
+            return;
+        };
+        let now = ardia_state::store::now_ms();
+        for (name, mut data) in replay {
+            let time = data
+                .as_object_mut()
+                .and_then(|f| f.remove("__time"))
+                .and_then(|t| t.as_i64())
+                .unwrap_or(now);
+            deliver_to(book, connection, name, &data, time);
         }
-        book.after_reply_jobs
-            .remove(&(connection, request))
-            .unwrap_or_default()
     });
-    for job in jobs {
-        job();
-    }
 }
 
 pub fn subscribed(connection: u64) -> bool {
