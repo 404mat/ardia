@@ -1240,6 +1240,24 @@ export default function App(_props: {}, cx: any) {
         getterCaught = err.message;
       }
       seen.push(`getter:${getterCaught}`);
+      const custom = {
+        [Symbol.asyncIterator]() {
+          let n = 0;
+          return {
+            next() {
+              n += 1;
+              return Promise.resolve(
+                n < 2 ? { value: Promise.resolve("p"), done: false } : { value: "end", done: true },
+              );
+            },
+          };
+        },
+      };
+      async function* passOn() {
+        yield* custom as any;
+      }
+      const passed = await passOn().next();
+      seen.push(`deleg:${passed.value instanceof Promise ? "promise" : passed.value}`);
       setOut(seen.join("|"));
     })();
   }
@@ -1264,7 +1282,7 @@ export default function App(_props: {}, cx: any) {
     wait_for_text(
         &view,
         &mut cx,
-        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom",
+        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom|deleg:promise",
     );
     click_center(&mut cx);
     wait_for_text(&view, &mut cx, "thenable-ok");

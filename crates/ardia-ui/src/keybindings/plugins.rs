@@ -647,221 +647,112 @@ impl PluginKeymapRegistry {
         overlap: Option<&When>,
         candidate: (u64, &PluginBinding),
     ) -> bool {
-        let higher: Vec<Option<&When>> = self
+        let Some(blockers) = self
             .bindings
             .iter()
             .filter(|(other_id, other)| {
                 other.keys == keys && outranks((*other_id, other), candidate)
             })
             .map(|(_, other)| other.when.as_ref())
-            .collect();
-        let start = overlap.cloned().unwrap_or_default();
-        uncovered_in(&start, &higher)
+            .collect::<Option<Vec<&When>>>()
+        else {
+            return false;
+        };
+        uncovered_in(overlap.map_or(&[][..], |when| &when.terms), &blockers)
     }
 }
 
-fn uncovered_in(region: &When, higher: &[Option<&When>]) -> bool {
+fn uncovered_in(region: &[(bool, String)], blockers: &[&When]) -> bool {
     let mut vars: HashMap<&str, usize> = HashMap::new();
-    for (_, name) in &region.terms {
+    for (_, name) in region
+        .iter()
+        .chain(blockers.iter().flat_map(|blocker| &blocker.terms))
+    {
         let next = vars.len();
         vars.entry(name.as_str()).or_insert(next);
     }
-    for blocker in higher {
-        let Some(blocker) = blocker else {
-            return false;
-        };
-        for (_, name) in &blocker.terms {
-            let next = vars.len();
-            vars.entry(name.as_str()).or_insert(next);
-        }
-    }
     let mut assignment = vec![None; vars.len()];
-    for (positive, name) in &region.terms {
-        let var = vars[name.as_str()];
-        if assignment[var] == Some(!*positive) {
+    for (positive, name) in region {
+        let slot = &mut assignment[vars[name.as_str()]];
+        if *slot == Some(!*positive) {
             return false;
         }
-        assignment[var] = Some(*positive);
+        *slot = Some(*positive);
     }
-    let mut clauses: Vec<Vec<(usize, bool)>> = Vec::with_capacity(higher.len());
-    for blocker in higher {
-        let Some(blocker) = blocker else {
-            return false;
-        };
-        let mut clause: Vec<(usize, bool)> = Vec::with_capacity(blocker.terms.len());
-        let mut tautology = false;
-        for (positive, name) in &blocker.terms {
-            let literal = (vars[name.as_str()], !*positive);
-            if clause.contains(&(literal.0, !literal.1)) {
-                tautology = true;
-                break;
-            }
-            if !clause.contains(&literal) {
-                clause.push(literal);
-            }
-        }
-        if tautology {
-            continue;
-        }
-        if clause.is_empty() {
-            return false;
-        }
-        clauses.push(clause);
-    }
-    dpll_satisfiable(&clauses, &mut assignment)
+    let clauses: Vec<Vec<(usize, bool)>> = blockers
+        .iter()
+        .map(|blocker| {
+            blocker
+                .terms
+                .iter()
+                .map(|(positive, name)| (vars[name.as_str()], !*positive))
+                .collect()
+        })
+        .collect();
+    satisfiable(&clauses, &mut assignment)
 }
 
-fn dpll_satisfiable(clauses: &[Vec<(usize, bool)>], assignment: &mut [Option<bool>]) -> bool {
-    const MAX_DPLL_STEPS: usize = 4096;
-    struct Frame {
-        trail: Vec<usize>,
-        branch: Option<(usize, bool, bool)>,
+fn satisfiable(clauses: &[Vec<(usize, bool)>], assignment: &mut [Option<bool>]) -> bool {
+    const MAX_STEPS: usize = 4096;
+    enum Next {
+        Satisfied,
+        Conflict,
+        Imply(usize, bool),
+        Decide(usize, bool),
     }
-    let mut stack: Vec<Frame> = vec![Frame {
-        trail: Vec::new(),
-        branch: None,
-    }];
-    let mut steps = 0usize;
-    let mut backtrack = false;
-    while let Some(frame) = stack.last_mut() {
-        if backtrack {
-            for var in frame.trail.drain(..) {
-                assignment[var] = None;
-            }
-            if let Some((var, pol, tried_alt)) = frame.branch {
-                if !tried_alt {
-                    frame.branch = Some((var, pol, true));
-                    assignment[var] = Some(!pol);
-                    frame.trail.push(var);
-                    backtrack = false;
-                } else {
-                    stack.pop();
-                    continue;
-                }
-            } else {
-                stack.pop();
+    let mut trail: Vec<(usize, bool)> = Vec::new();
+    for _ in 0..MAX_STEPS {
+        let mut next = Next::Satisfied;
+        let mut narrowest = usize::MAX;
+        for clause in clauses {
+            if clause
+                .iter()
+                .any(|&(var, positive)| assignment[var] == Some(positive))
+            {
                 continue;
             }
-        }
-        let mut conflict = false;
-        let mut best: Option<(usize, (usize, bool))> = None;
-        loop {
-            steps += 1;
-            if steps > MAX_DPLL_STEPS {
-                return true;
-            }
-            let mut propagated = false;
-            for clause in clauses {
-                let mut satisfied = false;
-                let mut unassigned = 0usize;
-                let mut unit = None;
-                for &(var, positive) in clause {
-                    match assignment[var] {
-                        Some(value) if value == positive => {
-                            satisfied = true;
-                            break;
-                        }
-                        Some(_) => {}
-                        None => {
-                            unassigned += 1;
-                            unit = Some((var, positive));
-                        }
-                    }
-                }
-                if satisfied {
-                    continue;
-                }
-                if unassigned == 0 {
-                    conflict = true;
-                    break;
-                }
-                if unassigned == 1
-                    && let Some((var, positive)) = unit
-                {
-                    assignment[var] = Some(positive);
-                    frame.trail.push(var);
-                    propagated = true;
-                }
-            }
-            if conflict {
+            let mut open = clause.iter().filter(|&&(var, _)| assignment[var].is_none());
+            let Some(&(var, positive)) = open.next() else {
+                next = Next::Conflict;
                 break;
-            }
-            if propagated {
-                continue;
-            }
-            let mut seen_pos = vec![false; assignment.len()];
-            let mut seen_neg = vec![false; assignment.len()];
-            best = None;
-            for clause in clauses {
-                let mut satisfied = false;
-                let mut unassigned = 0usize;
-                let mut first_open = None;
-                for &(var, positive) in clause {
-                    match assignment[var] {
-                        Some(value) if value == positive => {
-                            satisfied = true;
-                            break;
-                        }
-                        Some(_) => {}
-                        None => {
-                            unassigned += 1;
-                            if first_open.is_none() {
-                                first_open = Some((var, positive));
-                            }
-                        }
-                    }
+            };
+            match open.count() {
+                0 => next = Next::Imply(var, positive),
+                rest if rest < narrowest && !matches!(next, Next::Imply(..)) => {
+                    narrowest = rest;
+                    next = Next::Decide(var, positive);
                 }
-                if satisfied {
-                    continue;
-                }
-                for &(var, positive) in clause {
-                    if assignment[var].is_none() {
-                        if positive {
-                            seen_pos[var] = true;
-                        } else {
-                            seen_neg[var] = true;
-                        }
-                    }
-                }
-                if let Some(pick) = first_open
-                    && best.is_none_or(|(len, _)| unassigned < len)
-                {
-                    best = Some((unassigned, pick));
-                }
+                _ => {}
             }
-            if best.is_none() {
-                return true;
-            }
-            let mut pure_assigned = false;
-            for var in 0..assignment.len() {
-                if assignment[var].is_none() && seen_pos[var] != seen_neg[var] {
-                    assignment[var] = Some(seen_pos[var]);
-                    frame.trail.push(var);
-                    pure_assigned = true;
-                }
-            }
-            if pure_assigned {
-                continue;
-            }
-            break;
         }
-        if conflict {
-            backtrack = true;
-            continue;
-        }
-        if let Some((_, (branch_var, branch_pol))) = best {
-            let mut next_trail = Vec::new();
-            assignment[branch_var] = Some(branch_pol);
-            next_trail.push(branch_var);
-            stack.push(Frame {
-                trail: next_trail,
-                branch: Some((branch_var, branch_pol, false)),
-            });
-        } else {
-            return true;
+        let (var, value, decided) = match next {
+            Next::Satisfied => return true,
+            Next::Imply(var, value) => (var, value, false),
+            Next::Decide(var, value) => (var, value, true),
+            Next::Conflict => {
+                let Some(flipped) = backtrack(&mut trail, assignment) else {
+                    return false;
+                };
+                flipped
+            }
+        };
+        assignment[var] = Some(value);
+        trail.push((var, decided));
+    }
+    true
+}
+
+fn backtrack(
+    trail: &mut Vec<(usize, bool)>,
+    assignment: &mut [Option<bool>],
+) -> Option<(usize, bool, bool)> {
+    while let Some((var, decided)) = trail.pop() {
+        let tried = assignment[var].take();
+        if decided {
+            return tried.map(|value| (var, !value, false));
         }
     }
-    false
+    None
 }
 
 struct FoundConflict {

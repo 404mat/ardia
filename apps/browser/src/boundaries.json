@@ -2779,11 +2779,11 @@
     {
       "id": "plugin-keybindings:binding",
       "source": "plugin",
-      "guard": "Plugin keybinding registrations bound every untrusted string before storage or per-keystroke evaluation: PluginBinding::new rejects owner or command ids over MAX_BINDING_ID_LEN (256 bytes), parse_sequence rejects key strings over MAX_KEYS_LEN (256 bytes) or chords over MAX_CHORD_LEN (4 strokes), When::parse rejects expressions over MAX_WHEN_LEN (1024 bytes) or MAX_WHEN_TERMS (32 terms) and non-identifier names over 64 bytes, invalid inputs in error payloads are clipped to 128 bytes across Stroke::parse, parse_sequence, When::parse and PluginBinding::new, PluginKeymapRegistry caps total bindings at MAX_BINDINGS (4096) and same-key bindings at MAX_BINDINGS_PER_KEY (64) while reserving safe-mode and Escape recovery strokes, and conflicts() evaluates scope coverage with an iterative DPLL solver bounded to 4096 steps",
+      "guard": "Plugin keybinding registrations bound every untrusted string before storage or per-keystroke evaluation: PluginBinding::new rejects owner or command ids over MAX_BINDING_ID_LEN (256 bytes), parse_sequence rejects key strings over MAX_KEYS_LEN (256 bytes) or chords over MAX_CHORD_LEN (4 strokes), When::parse rejects expressions over MAX_WHEN_LEN (1024 bytes) or MAX_WHEN_TERMS (32 terms) and non-identifier names over 64 bytes, invalid inputs in error payloads are clipped to 128 bytes across Stroke::parse, parse_sequence, When::parse and PluginBinding::new, PluginKeymapRegistry caps total bindings at MAX_BINDINGS (4096) and same-key bindings at MAX_BINDINGS_PER_KEY (64), refuses any binding that contains the safe-mode stroke, handles the safe-mode stroke and the triple-Escape recovery in feed before any binding can match, and conflicts() evaluates scope coverage with a non-recursive backtracking solver (unit propagation, trail-based undo) bounded to 4096 clause passes per check",
       "checks": [
         "crates/ardia-ui/src/keybindings/plugins.rs#pub fn parse_sequence",
         "crates/ardia-ui/src/keybindings/plugins.rs#pub fn parse",
-        "crates/ardia-ui/src/keybindings/plugins.rs#fn dpll_satisfiable",
+        "crates/ardia-ui/src/keybindings/plugins.rs#fn satisfiable",
         "crates/ardia-ui/src/keybindings/plugins.rs#oversized_when_and_binding_strings_are_rejected"
       ],
       "detected": false

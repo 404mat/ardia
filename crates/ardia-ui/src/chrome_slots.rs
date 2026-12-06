@@ -432,25 +432,23 @@ pub fn register(contribution: Contribution, cx: &mut App) -> SlotHandle {
 }
 
 pub fn register_dock_panel(edge: DockEdge, panel: DockPanel, cx: &mut App) -> SlotHandle {
-    let foreign = cx.try_global::<Registry>().is_some_and(|registry| {
-        registry
-            .table
-            .panels
-            .iter()
-            .flatten()
-            .any(|entry| entry.panel.id == panel.id && entry.panel.owner != panel.owner)
-    });
+    let (foreign, replaces) = cx
+        .try_global::<Registry>()
+        .map_or((false, false), |registry| {
+            registry
+                .table
+                .panels
+                .iter()
+                .flatten()
+                .filter(|entry| entry.panel.id == panel.id)
+                .fold((false, false), |(foreign, replaces), entry| {
+                    let own = entry.panel.owner == panel.owner;
+                    (foreign || !own, replaces || own)
+                })
+        });
     if foreign {
         return capped();
     }
-    let replaces = cx.try_global::<Registry>().is_some_and(|registry| {
-        registry
-            .table
-            .panels
-            .iter()
-            .flatten()
-            .any(|entry| entry.panel.id == panel.id && entry.panel.owner == panel.owner)
-    });
     if !replaces && dock_panel_count(cx) >= MAX_DOCK_PANEL_REGISTRATIONS {
         return capped();
     }

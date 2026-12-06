@@ -308,20 +308,18 @@ impl TabViewport {
                 if fresh {
                     window.request_animation_frame();
                 }
-                if let Some(drawn) = drawn {
-                    return shell
-                        .when_some(background, |shell, fill| shell.bg(fill))
-                        .child(drawn)
-                        .into_any_element();
+                let shell = shell.when_some(background, |shell, fill| shell.bg(fill));
+                match drawn {
+                    Some(drawn) => shell.child(drawn).into_any_element(),
+                    None => shell
+                        .when_some(PageSlots::current(window), |shell, slots| {
+                            shell.child(slots.measure(&self.tab))
+                        })
+                        .when_some(view, |shell, view| {
+                            shell.child(div().size_full().child(view))
+                        })
+                        .into_any_element(),
                 }
-                let slots = PageSlots::current(window);
-                shell
-                    .when_some(background, |shell, fill| shell.bg(fill))
-                    .when_some(slots, |shell, slots| shell.child(slots.measure(&self.tab)))
-                    .when_some(view, |shell, view| {
-                        shell.child(div().size_full().child(view))
-                    })
-                    .into_any_element()
             }
             Placement::Duplicate | Placement::Foreign => shell.into_any_element(),
         }
