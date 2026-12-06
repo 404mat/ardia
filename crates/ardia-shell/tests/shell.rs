@@ -1465,7 +1465,30 @@ export default function App(_props: {}, cx: any) {
       });
       await afterAwait;
       await Promise.resolve();
-      seen.push(`brand:${protoVal}:${revErr}:${tickOrder.join(">")}`);
+      let ctorErr = "none";
+      try {
+        await Promise.resolve();
+        const badCtor = Promise.resolve("ok");
+        Object.defineProperty(badCtor, "constructor", {
+          get() {
+            throw new Error("ctor-boom");
+          },
+        });
+        await badCtor;
+      } catch (err: any) {
+        ctorErr = err.message;
+      }
+      class UpperPromise extends Promise<any> {
+        then(onFulfilled?: any, onRejected?: any) {
+          return super.then(
+            onFulfilled ? (v: any) => onFulfilled(String(v).toUpperCase()) : onFulfilled,
+            onRejected,
+          );
+        }
+      }
+      const subDirect = await new UpperPromise((r) => r("hi"));
+      const subNested = await { then: (r: any) => r(new UpperPromise((r2) => r2("yo"))) };
+      seen.push(`brand:${protoVal}:${revErr}:${tickOrder.join(">")}:${ctorErr}:${subDirect}:${subNested}`);
       setOut(seen.join("|"));
     })();
   }
@@ -1490,7 +1513,7 @@ export default function App(_props: {}, cx: any) {
     wait_for_text(
         &view,
         &mut cx,
-        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom|deleg:promise|fake:TypeError:TypeError|rejnext:orig-next-err|dnt:true:TypeError|thenreads:1:true|order:before>after>return|proxy:1:true|brand:custom-proto:TypeError:await>then",
+        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom|deleg:promise|fake:TypeError:TypeError|rejnext:orig-next-err|dnt:true:TypeError|thenreads:1:true|order:before>after>return|proxy:1:true|brand:custom-proto:TypeError:await>then:ctor-boom:HI:YO",
     );
     click_center(&mut cx);
     wait_for_text(&view, &mut cx, "thenable-ok");

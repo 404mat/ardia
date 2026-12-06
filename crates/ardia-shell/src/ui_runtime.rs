@@ -318,7 +318,12 @@ const resolveBoxed = (value, captured) => new NativePromise((resolve, reject) =>
     let native = false;
     try { native = isNativePromise(val); } catch (error) { reject(error); return; }
     if (native) {
-      try { nativeThen.call(val, (resolved) => resolve([resolved]), reject); } catch (error) { reject(error); }
+      try {
+        const resolved = withOrigin(captured, () => nativeResolve(val));
+        nativeThen.call(resolved, (inner) => resolve([inner]), reject);
+      } catch (error) {
+        reject(error);
+      }
       return;
     }
     if (!isObjectLike(val)) { resolve([val]); return; }
@@ -340,7 +345,12 @@ const thenAssimilate = (value, captured, onFulfilled, onRejected) => {
     return nativeThen.call(nativeReject(error), onFulfilled, onRejected);
   }
   if (native || !isObjectLike(value)) {
-    return nativeThen.call(nativeResolve(value), onFulfilled, onRejected);
+    try {
+      const resolved = native ? withOrigin(captured, () => nativeResolve(value)) : nativeResolve(value);
+      return nativeThen.call(resolved, onFulfilled, onRejected);
+    } catch (error) {
+      return nativeThen.call(nativeReject(error), onFulfilled, onRejected);
+    }
   }
   return nativeThen.call(
     resolveBoxed(value, captured),
@@ -886,7 +896,7 @@ const ui = Object.freeze({
       withOrigin(seq > 0 ? { seq, path } : NO_ORIGIN, () => {
         const result = callback(jsonParse(payloadJson), view.cx);
         if (isObjectLike(result)) {
-          thenAssimilate(result, origin, undefined, (error) => {
+          thenAssimilate(result, origin, () => {}, (error) => {
             view.hasAsyncError = true;
             view.asyncError = error === undefined ? new Error("async handler rejected") : error;
             dirty.add(view.id);
