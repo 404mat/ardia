@@ -1983,7 +1983,7 @@ impl AppCoordinator {
                 self.sync_user_scripts();
                 #[cfg(target_os = "macos")]
                 self.fetch_extensions(profile);
-                self.push_memory_saver_afresh();
+                self.push_memory_saver();
                 return Some(id);
             }
             self.note_profile_reopening(&wanted);
@@ -2205,7 +2205,7 @@ impl AppCoordinator {
                     self.fetch_extensions(profile);
                 }
                 if !profile.is_incognito() {
-                    self.push_memory_saver_afresh();
+                    self.push_memory_saver();
                 }
                 self.mark_dirty();
                 self.note_profile_loaded(profile);

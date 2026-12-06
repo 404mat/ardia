@@ -60,7 +60,6 @@ pub struct BlockerBook {
     picking: HashSet<TabId>,
     keys: Option<Arc<PickerKeys>>,
     fail_next: bool,
-    idle_timer_fails: bool,
     idle_after: Option<Duration>,
     menu_point: Option<menu_pick::MenuPoint>,
 }
@@ -561,36 +560,10 @@ impl AppCoordinator {
         let weak = self.weak();
         self.spawn(async move {
             loop {
-                let Some(timer) = weak.upgrade().map(|me| me.blocker_idle_timer(wait)) else {
-                    return;
-                };
-                let timed = timer.await.is_ok();
+                let timed = delay(wait).await.is_ok();
                 let Some(me) = weak.upgrade() else {
                     return;
                 };
-                if !timed {
-                    let lock = {
-                        let mut bridge = me.bridge.lock();
-                        bridge.blocker.idle_deadlines.remove(&profile);
-                        bridge.blocker.idle_watching.remove(&profile);
-                        bridge.blocker.lock_for(profile)
-                    };
-                    drop(me);
-                    let _idle = lock.lock().await;
-                    let Some(me) = weak.upgrade() else {
-                        return;
-                    };
-                    let rearmed = me
-                        .bridge
-                        .lock()
-                        .blocker
-                        .idle_deadlines
-                        .contains_key(&profile);
-                    if !rearmed {
-                        me.close_blocker_window(profile);
-                    }
-                    return;
-                }
                 let now = me.clock_now();
                 let next = {
                     let mut bridge = me.bridge.lock();
@@ -598,7 +571,7 @@ impl AppCoordinator {
                         bridge.blocker.idle_watching.remove(&profile);
                         return;
                     };
-                    if deadline > now {
+                    if timed && deadline > now {
                         Some(deadline - now)
                     } else {
                         bridge.blocker.idle_deadlines.remove(&profile);
@@ -614,13 +587,6 @@ impl AppCoordinator {
                 return;
             }
         });
-    }
-
-    fn blocker_idle_timer(&self, wait: Duration) -> futures::channel::oneshot::Receiver<()> {
-        if self.bridge.lock().blocker.idle_timer_fails {
-            return futures::channel::oneshot::channel().1;
-        }
-        delay(wait)
     }
 
     fn close_idle_blocker_window(&self, profile: EngineProfileId) {
@@ -1544,10 +1510,6 @@ impl AppCoordinator {
 
     pub fn blocker_fail_next_message(&self) {
         self.bridge.lock().blocker.fail_next = true;
-    }
-
-    pub fn fail_content_blocker_idle_timers(&self, fail: bool) {
-        self.bridge.lock().blocker.idle_timer_fails = fail;
     }
 
     pub fn set_content_blocker_idle(&self, idle: Duration) {

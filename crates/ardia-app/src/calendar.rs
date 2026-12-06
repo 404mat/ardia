@@ -283,12 +283,7 @@ impl CalendarHub {
         self.wake.notify();
     }
 
-    fn publish_refresh(
-        &self,
-        ticket: u64,
-        wake: bool,
-        change: impl FnOnce(&mut CalendarView),
-    ) -> bool {
+    fn publish_refresh(&self, ticket: u64, change: impl FnOnce(&mut CalendarView)) -> bool {
         {
             let mut order = self.refreshes.lock();
             if ticket < order.published {
@@ -299,9 +294,7 @@ impl CalendarHub {
             let mut view = self.view.lock();
             change(Arc::make_mut(&mut view));
         }
-        if wake {
-            self.wake_loop();
-        }
+        self.wake_loop();
         for listener in self.notify.lock().clone() {
             listener();
         }
@@ -331,27 +324,17 @@ impl CalendarHub {
     }
 
     fn set(&self, change: impl FnOnce(&mut CalendarView)) {
-        self.set_inner(true, change);
-    }
-
-    fn set_inner(&self, wake: bool, change: impl FnOnce(&mut CalendarView)) {
         {
             let mut view = self.view.lock();
             change(Arc::make_mut(&mut view));
         }
-        if wake {
-            self.wake_loop();
-        }
+        self.wake_loop();
         for listener in self.notify.lock().clone() {
             listener();
         }
     }
 
     pub fn refresh(&self) {
-        self.refresh_inner(true);
-    }
-
-    fn refresh_inner(&self, wake: bool) {
         let ticket = {
             let mut order = self.refreshes.lock();
             order.started += 1;
@@ -359,7 +342,7 @@ impl CalendarHub {
         };
         let access = self.source.access();
         if !access.connected() {
-            self.publish_refresh(ticket, wake, |v| {
+            self.publish_refresh(ticket, |v| {
                 if v.access != access {
                     v.request_error = None;
                 }
@@ -369,7 +352,7 @@ impl CalendarHub {
                 v.error = None;
                 v.loading = false;
             });
-            self.check_alerts_inner(wake);
+            self.check_alerts();
             return;
         }
         self.mark_loading(ticket);
@@ -388,7 +371,7 @@ impl CalendarHub {
                 .events(start_of_today(now), now + HORIZON_MS, &ids)
         };
         events.sort_by_key(|e| e.start);
-        let published = self.publish_refresh(ticket, wake, |v| {
+        let published = self.publish_refresh(ticket, |v| {
             v.access = access;
             v.calendars = calendars;
             v.events = events;
@@ -398,7 +381,7 @@ impl CalendarHub {
             v.loading = false;
         });
         if published {
-            self.check_alerts_inner(wake);
+            self.check_alerts();
         }
     }
 
@@ -455,10 +438,6 @@ impl CalendarHub {
     }
 
     pub fn check_alerts(&self) {
-        self.check_alerts_inner(true);
-    }
-
-    fn check_alerts_inner(&self, wake: bool) {
         let live = self.live.snapshot();
         let event = live.calendar.alert_minutes().and_then(|lead| {
             let dismissed = live.dismissed_alerts.iter().cloned().collect();
@@ -468,7 +447,7 @@ impl CalendarHub {
         });
         let current = self.view().alert.as_ref().map(|e| e.occurrence.clone());
         if event.as_ref().map(|e| &e.occurrence) != current.as_ref() {
-            self.set_inner(wake, |v| v.alert = event.clone());
+            self.set(|v| v.alert = event.clone());
         }
         let Some(event) = event else {
             return;
@@ -901,7 +880,7 @@ impl CalendarHub {
             .name("ardia-calendar".into())
             .spawn(move || {
                 if let Some(hub) = weak.upgrade() {
-                    hub.refresh_inner(false);
+                    hub.refresh();
                 }
                 loop {
                     let next_wait = {
@@ -919,9 +898,9 @@ impl CalendarHub {
                         (view.access.connected(), !view.events.is_empty())
                     };
                     if connected && hub.refresh_due(Instant::now()) {
-                        hub.refresh_inner(false);
+                        hub.refresh();
                     } else if connected || has_events {
-                        hub.check_alerts_inner(false);
+                        hub.check_alerts();
                     }
                     if hub.needs_meeting_tick() {
                         let target = Arc::clone(&hub);
@@ -2183,7 +2162,7 @@ mod tests {
     }
 
     #[test]
-    fn calendar_ignores_non_meetings_and_ongoing_meetings_past_alert_cutoff_and_avoids_self_wake() {
+    fn calendar_ignores_non_meetings_and_ongoing_meetings_past_alert_cutoff() {
         let dir = tempfile::tempdir().expect("dir");
         let base = 1_700_000_000_000i64;
         let fixture = dir.path().join("non-alertable.json");
@@ -2234,12 +2213,7 @@ mod tests {
             Some(store),
             Arc::new(crate::notifications::Silent),
         );
-        *hub.wake.notified.lock() = false;
-        hub.refresh_inner(false);
-        assert!(
-            !*hub.wake.notified.lock(),
-            "internal refresh_inner(false) must not self-wake the calendar loop"
-        );
+        hub.refresh();
         assert!(
             !hub.refresh_due(Instant::now()),
             "recent refresh must satisfy refresh_due so external refresh does not double-refresh"
