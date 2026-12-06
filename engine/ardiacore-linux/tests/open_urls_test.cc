@@ -27,7 +27,11 @@ void Policy() {
                               "https://exa mple.com/", "https://example.com/\n", ":https://example.com/", "ftp://example.com/"}) {
     assert(!open_urls::ShellTakesLaunch(Running({refused})));
     assert(!open_urls::ShellTakesLaunch(Running({"https://example.com/", refused})));
+    assert(!open_urls::ShellTakesUrl(refused));
   }
+  assert(open_urls::ShellTakesUrl("https://example.com/"));
+  assert(open_urls::ShellTakesUrl("FILE:///home/me/page.html"));
+  assert(!open_urls::ShellTakesUrl("https://example.com/" + std::string(open_urls::kUrlBytes - 19, 'a')));
   assert(!open_urls::ShellTakesLaunch(Running({std::string("https://example.com/\0x", 22)})));
   assert(open_urls::ShellTakesLaunch(Running({"https://example.com/" + std::string(open_urls::kUrlBytes - 20, 'a')})));
   assert(!open_urls::ShellTakesLaunch(Running({"https://example.com/" + std::string(open_urls::kUrlBytes - 19, 'a')})));

@@ -68,12 +68,34 @@ source_set("open_urls") {
   sources = [
     "ac_linux_launch_urls.cc",
     "ac_linux_launch_urls.h",
-    "ac_linux_open_urls.cc",
-    "ac_linux_open_urls.h",
   ]
+  public_deps = [ ":open_urls_core" ]
   deps = [
     "//ardia/core:launch_switches",
     "//base",
+    "//url",
+  ]
+}
+
+source_set("open_urls_core") {
+  sources = [
+    "ac_linux_open_urls.cc",
+    "ac_linux_open_urls.h",
+  ]
+}
+
+source_set("hand_off") {
+  sources = [
+    "ac_linux_hand_off.cc",
+    "ac_linux_hand_off.h",
+    "ac_linux_hand_off_launch.cc",
+    "ac_linux_hand_off_launch.h",
+  ]
+  deps = [
+    ":open_urls_core",
+    "//base",
+    "//chrome/common:constants",
+    "//components/url_formatter",
     "//url",
   ]
 }

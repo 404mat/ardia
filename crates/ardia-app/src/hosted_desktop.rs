@@ -94,6 +94,8 @@ pub fn start(
     config: LaunchConfig,
 ) -> anyhow::Result<()> {
     anyhow::ensure!(!is_running(), "the app already runs on this thread");
+    #[cfg(target_os = "linux")]
+    crate::control_peer::remember_own_executable();
     let instance = prepare_profile(&config)?;
     #[cfg(target_os = "linux")]
     let native_messaging = crate::native_messaging::sync_at_launch(&config.chromium_data_dir());

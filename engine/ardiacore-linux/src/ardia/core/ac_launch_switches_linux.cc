@@ -9,6 +9,7 @@
 
 #include "ardia/linux/ac_linux_app_launch_policy.h"
 #include "ardia/linux/ac_linux_cast_core.h"
+#include "ardia/linux/ac_linux_hand_off_launch.h"
 #include "ardia/linux/ac_linux_launch_config.h"
 #include "base/base_paths.h"
 #include "base/command_line.h"
@@ -301,8 +302,10 @@ void InitializeLinuxLaunchConfig() {
     return;
   }
   auto* command = base::CommandLine::ForCurrentProcess();
+  const std::vector<std::string> launch_argv =
+      original_args.empty() ? command->argv() : original_args;
   const std::string cli_data_dir = linux_app::DataDirSwitchValue(
-      original_args.empty() ? command->argv() : original_args,
+      launch_argv,
       command->GetSwitchValueNative(
           std::string(linux_app::kDataDirSwitchName)));
   const auto environment = base::Environment::Create();
@@ -346,6 +349,7 @@ void InitializeLinuxLaunchConfig() {
               switches::kUserDataDir,
               linux_app::ChromiumUserDataDirFor(*data_dir));
         }
+        SetLinuxHandOffLaunch(*data_dir, launch_argv);
       }
       if (command->HasSwitch(kBackgroundSwitch)) {
         command->AppendSwitch("mute-audio");

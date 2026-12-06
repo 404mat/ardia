@@ -41,13 +41,15 @@ bool SchemeGoesToShell(std::string_view url) {
   return url.substr(colon + 1).starts_with("//");
 }
 
+bool ShellTakesUrl(std::string_view url) {
+  return !url.empty() && url.size() <= kUrlBytes && Printable(url) && SchemeGoesToShell(url);
+}
+
 bool ShellTakesLaunch(const Launch& launch) {
   if (launch.background || launch.urls.empty() || launch.urls.size() > kLaunchUrls) return false;
   if (!launch.process_startup && !launch.has_window) return false;
   if (std::ranges::any_of(launch.switches, SwitchKeepsChromiumOpening)) return false;
-  return std::ranges::all_of(launch.urls, [](const std::string& url) {
-    return !url.empty() && url.size() <= kUrlBytes && Printable(url) && SchemeGoesToShell(url);
-  });
+  return std::ranges::all_of(launch.urls, [](const std::string& url) { return ShellTakesUrl(url); });
 }
 
 Inbox::Inbox() = default;

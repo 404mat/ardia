@@ -180,10 +180,22 @@ inline constexpr char kGpuProcess[] = "gpu-process";
 '''
 
 HARNESS = r'''
+#include <algorithm>
 #include <cassert>
 #include "ardia/core/ac_launch_switches.h"
+#include "ardia/linux/ac_linux_hand_off_launch.h"
 #include "ardia/linux/ac_linux_launch_config.h"
 #include "base/command_line.h"
+namespace ardiacore {
+int hand_off_launches = 0;
+std::string hand_off_data_dir;
+std::vector<std::string> hand_off_argv;
+void SetLinuxHandOffLaunch(std::string data_dir, std::vector<std::string> launch_argv) {
+  ++hand_off_launches;
+  hand_off_data_dir = std::move(data_dir);
+  hand_off_argv = std::move(launch_argv);
+}
+}
 int main(int argc, char** argv) {
   assert(argc >= 4);
   const std::string scenario = argv[1];
@@ -219,6 +231,10 @@ int main(int argc, char** argv) {
   }
   ardiacore::InitializeLinuxLaunchConfig();
   ardiacore::InitializeLinuxLaunchConfig();
+  assert(ardiacore::hand_off_launches == (ardiacore::LinuxAppLibraryMode() ? 1 : 0));
+  assert(std::ranges::none_of(ardiacore::hand_off_argv, [](const std::string& arg) {
+    return arg == "--no-startup-window" || arg == "--background" || arg.starts_with("--user-data-dir");
+  }));
   ardiacore::DecideTestGateAtStartup();
   assert(ardiacore::SignedForDistribution());
   assert(!ardiacore::TestInstance());
@@ -342,6 +358,12 @@ int main(int argc, char** argv) {
     assert(expected != nullptr);
     assert(command->GetSwitchValueNative("ardia-data-dir") == std::string(expected));
     assert(command->GetSwitchValueNative("user-data-dir") == std::string(expected) + "/Chromium");
+    assert(ardiacore::hand_off_data_dir == std::string(expected));
+    assert(!ardiacore::hand_off_argv.empty());
+    assert(ardiacore::hand_off_argv.front() == "ardia");
+    if (const char* passed = std::getenv("FIXTURE_LAUNCH_ARG")) {
+      assert(std::ranges::find(ardiacore::hand_off_argv, std::string(passed)) != ardiacore::hand_off_argv.end());
+    }
   } else if (scenario == "app-library-inactive") {
     assert(!ardiacore::LinuxAppLibraryMode());
   } else {
@@ -519,6 +541,7 @@ class LaunchSwitchTests(unittest.TestCase):
                 'ARDIA_BACKGROUND': '1',
                 'ARDIA_DATA_DIR': '/tmp/ardia-env',
                 'FIXTURE_EXPECTED_DATA_DIR': '/custom/path',
+                'FIXTURE_LAUNCH_ARG': '/custom/path',
             },
         )
         self.run_case(
