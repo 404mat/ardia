@@ -90,7 +90,6 @@ impl LaunchOptions {
             self.tab_freezing_switch(),
             self.unfocused_full_screen_switch(),
             "--profile-directory=Default".into(),
-            "--js-flags=--no-memory-reducer".into(),
             ENERGY_SAVER_KEEPS_FULL_FRAME_RATE.into(),
         ];
         if self.mock_keychain {
@@ -976,6 +975,30 @@ mod tests {
         assert!(
             !enabled_features(&args).contains(&TAB_FREEZING.to_owned()),
             "{args:?}"
+        );
+    }
+
+    #[test]
+    fn web_pages_keep_v8s_memory_reducer_unless_a_switch_asks() {
+        let js_flags = |args: &[String]| -> Vec<String> {
+            args.iter()
+                .filter(|arg| arg.starts_with("--js-flags"))
+                .cloned()
+                .collect()
+        };
+        assert_eq!(
+            js_flags(&LaunchOptions::new("/tmp/x").to_args()),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            js_flags(&hidden_test_launch().to_args()),
+            Vec::<String>::new()
+        );
+        let mut asked = LaunchOptions::new("/tmp/x");
+        asked.extra_switches = strings(&["--js-flags=--no-memory-reducer"]);
+        assert_eq!(
+            js_flags(&asked.to_args()),
+            strings(&["--js-flags=--no-memory-reducer"])
         );
     }
 
