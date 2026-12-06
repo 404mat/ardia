@@ -95,12 +95,13 @@ impl HostPolicy for AppPolicy {
     }
 
     fn handle_key(&self, window: EngineWindowId, event: &ardia_engine::KeyEvent) -> bool {
-        if !is_unmodified_escape(event) {
+        let Some(coordinator) = self.coordinator.upgrade() else {
             return false;
+        };
+        if is_unmodified_escape(event) {
+            return coordinator.handle_unclaimed_escape(window);
         }
-        self.coordinator
-            .upgrade()
-            .is_some_and(|coordinator| coordinator.handle_unclaimed_escape(window))
+        coordinator.take_linux_unhandled_page_key(window, event)
     }
 
     fn window_should_close(&self, window: EngineWindowId) -> bool {
@@ -227,11 +228,40 @@ impl AppCoordinator {
             }
             return false;
         }
-        if self.focused_page_full_screen() {
+        self.run_linux_page_key(
+            engine_window,
+            event,
+            crate::linux_page_keys::keystrokes(event),
+            ardia_ui::keybindings::PageKeyReach::Reserved,
+        )
+    }
+
+    pub fn take_linux_unhandled_page_key(
+        &self,
+        engine_window: EngineWindowId,
+        event: &ardia_engine::KeyEvent,
+    ) -> bool {
+        if self.backend() != ardia_engine::EngineBackend::Linux
+            || event.kind != ardia_engine::KeyEventKind::Down
+        {
             return false;
         }
-        let keys = crate::linux_page_keys::keystrokes(event);
-        if keys.is_empty() {
+        self.run_linux_page_key(
+            engine_window,
+            event,
+            crate::linux_page_keys::unhandled_keystrokes(event),
+            ardia_ui::keybindings::PageKeyReach::Unhandled,
+        )
+    }
+
+    fn run_linux_page_key(
+        &self,
+        engine_window: EngineWindowId,
+        event: &ardia_engine::KeyEvent,
+        keys: Vec<String>,
+        reach: ardia_ui::keybindings::PageKeyReach,
+    ) -> bool {
+        if self.focused_page_full_screen() || keys.is_empty() {
             return false;
         }
         let Some(window) = self
@@ -245,12 +275,17 @@ impl AppCoordinator {
         let Some(kind) = state.window(window.as_str()).map(|shown| shown.kind) else {
             return false;
         };
-        let Some(command) = ardia_ui::keybindings::reserved_command_for_keys_on(
+        let Some(command) = ardia_ui::keybindings::page_command_for_keys_on(
             ardia_state::shortcuts::Platform::Linux,
             &state,
             &keys,
             kind == WindowKind::LittleArdia,
-        ) else {
+            reach,
+        )
+        .filter(|command| {
+            reach == ardia_ui::keybindings::PageKeyReach::Reserved
+                || !crate::linux_page_keys::chromium_keeps_unhandled(command)
+        }) else {
             return false;
         };
         let Some(mut bridge) = self.bridge.try_lock() else {
@@ -258,7 +293,12 @@ impl AppCoordinator {
         };
         let hold = bridge.linux_page_holds.take(event.modifiers);
         drop(bridge);
-        ardia_telemetry::counts::count("linux_page_shortcuts_taken");
+        ardia_telemetry::counts::count(match reach {
+            ardia_ui::keybindings::PageKeyReach::Reserved => "linux_page_shortcuts_taken",
+            ardia_ui::keybindings::PageKeyReach::Unhandled => {
+                "linux_page_unhandled_shortcuts_taken"
+            }
+        });
         self.effect(crate::coordinator::ShellEffect::RunPageShortcut {
             window,
             command,

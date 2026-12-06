@@ -1425,6 +1425,9 @@ class LinuxAppHost : public BrowserCollectionObserver,
       default:
         return false;
     }
+    if (event.GetModifiers() & blink::WebInputEvent::kAltGrKey) {
+      return false;
+    }
     Browser* browser = BrowserOf(contents);
     auto hosted = browser ? hosted_.find(browser) : hosted_.end();
     if (hosted == hosted_.end()) {

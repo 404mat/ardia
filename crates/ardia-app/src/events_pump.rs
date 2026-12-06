@@ -806,8 +806,14 @@ impl AppCoordinator {
                 tab,
                 opener,
                 disposition,
-            } => self.on_tab_inserted(window, tab, opener, &disposition),
-            EngineEvent::TabRemoved { window, tab } => self.hidden_tab_removed(window, tab),
+            } => {
+                self.finish_adopting_offer(tab, true);
+                self.on_tab_inserted(window, tab, opener, &disposition)
+            }
+            EngineEvent::TabRemoved { window, tab } => {
+                self.finish_adopting_offer(tab, false);
+                self.hidden_tab_removed(window, tab)
+            }
             EngineEvent::RendererGone { .. } => {}
             EngineEvent::TabActivated { window, tab } => self.on_tab_activated(window, tab),
             EngineEvent::ActivationRequested { tab, .. } => {
@@ -822,6 +828,7 @@ impl AppCoordinator {
                 }
             }
             EngineEvent::TabWillClose { tab } => {
+                self.finish_adopting_offer(tab, false);
                 self.hidden_tab_will_close(tab);
                 self.on_tab_will_close(tab);
             }
@@ -1192,12 +1199,7 @@ impl AppCoordinator {
             EngineEvent::Unresponsive { tab } => {
                 log::info!("{tab} stopped responding");
             }
-            EngineEvent::TabOffered { offer } => {
-                log::info!(
-                    "the engine offered a tab for {} that this host doesn't adopt",
-                    offer.url
-                );
-            }
+            EngineEvent::TabOffered { offer } => self.take_tab_offer(offer),
             EngineEvent::PageMessage { tab, message } => {
                 if self.peek_page_message(tab, &message) {
                 } else if message.kind == "newTabLink" {
