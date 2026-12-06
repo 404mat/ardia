@@ -31,7 +31,6 @@ import {
   couldNotSendDetail,
   couldNotSendToast,
   createSendDedupe,
-  isSyncQueuedOffline,
   pinAnnouncement,
   type PinOutcome,
   queuedSendDetail,
@@ -234,8 +233,7 @@ export async function sendTab(tab: BrowserTab, device: SyncedDevice) {
       if (!tab.isPrivate) countUsage("tabs_sent");
       const toastKey = `send-tab:${device.id}:${tab.url}`;
       const detail = sentDetail(webHost(tab.url), tab.isPrivate);
-      let sawCycleStart = status.isSyncing;
-      const initial = sendDisposition(status.phase, status.isSyncing, status.lastSynced, beforeLastSynced, sawCycleStart, status.isDemo);
+      const initial = sendDisposition(status.phase, status.isSyncing, status.lastSynced, beforeLastSynced, status.isDemo);
       if (initial === "sent") {
         showToast({ key: toastKey, title: sentToast(device.name), detail, icon: "sent" });
       } else if (initial === "queued") {
@@ -254,8 +252,7 @@ export async function sendTab(tab: BrowserTab, device: SyncedDevice) {
         };
         stop = useSync.subscribe((next) => {
           const current = next.status;
-          if (current.isSyncing) sawCycleStart = true;
-          const disposition = sendDisposition(current.phase, current.isSyncing, current.lastSynced, beforeLastSynced, sawCycleStart, current.isDemo);
+          const disposition = sendDisposition(current.phase, current.isSyncing, current.lastSynced, beforeLastSynced, current.isDemo);
           if (disposition === "sent") {
             showToast({ key: toastKey, title: sentToast(device.name), detail, icon: "sent" });
             finish();

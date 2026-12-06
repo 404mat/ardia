@@ -194,7 +194,7 @@ class PageSummarySessionTest {
         made.start()
         idle()
         assertTrue(made.canUseChatGPTOnPrivate)
-        assertTrue(made.note?.contains("stayed on this phone") == true)
+        assertEquals("This summary was written on your phone by Gemini Nano.", made.note)
 
         made.useChatGPTOnPrivate()
         idle()
@@ -210,5 +210,23 @@ class PageSummarySessionTest {
         idle()
         assertEquals(PageSummarySession.Phase.Done, made.phase)
         assertFalse(made.note?.contains("didn’t leave the phone") == true)
+    }
+
+    @Test
+    fun privateTabOffersOneTapChatGPTOptInEvenWhenDefaultProviderIsOnDevice() {
+        val cloud = Cloud(isConnected = true, reply = "- Cloud summary")
+        val local = Local(OnDeviceWriter.Availability.Available)
+        val made = session(PageSummaryProvider.OnDevice, cloud, local, isPrivate = true)
+        made.start()
+        idle()
+        assertEquals(PageSummarySession.Phase.Done, made.phase)
+        assertEquals(0, cloud.asked)
+        assertTrue(made.canUseChatGPTOnPrivate)
+
+        made.useChatGPTOnPrivate()
+        idle()
+        assertEquals(1, cloud.asked)
+        assertEquals("- Cloud summary", made.text)
+        assertFalse(made.canUseChatGPTOnPrivate)
     }
 }

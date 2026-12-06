@@ -176,7 +176,7 @@ private fun Body(session: PageSummarySession) {
     when (val phase = session.phase) {
         is PageSummarySession.Phase.Failed -> Column(Modifier.padding(top = Spacing.tight), verticalArrangement = Arrangement.spacedBy(Spacing.small)) {
             Text(phase.message, style = ArdiaType.body, color = secondary, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
-            SummaryActions(session, showRetry = true, label = label)
+            SummaryActions(session, showRetry = true, showShare = false, label = label)
         }
         else -> {
             if (session.text.isEmpty()) {
@@ -211,12 +211,14 @@ private fun Body(session: PageSummarySession) {
                     SummaryActions(session, showRetry = true, showShare = session.text.isNotBlank(), label = label)
                 }
             }
-            val note = session.note
-            if (note != null && phase is PageSummarySession.Phase.Done) {
+            if (phase is PageSummarySession.Phase.Done) {
+                val note = session.note
                 Column(Modifier.padding(top = Spacing.hairline), verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
-                    Row(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, horizontalArrangement = Arrangement.spacedBy(Spacing.tight)) {
-                        Icon(ArdiaSymbols.sparkles, null, Modifier.size(16.dp).padding(top = 1.dp), tint = secondary)
-                        Text(note, style = ArdiaType.footnote, color = secondary)
+                    if (note != null) {
+                        Row(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, horizontalArrangement = Arrangement.spacedBy(Spacing.tight)) {
+                            Icon(ArdiaSymbols.sparkles, null, Modifier.size(16.dp).padding(top = 1.dp), tint = secondary)
+                            Text(note, style = ArdiaType.footnote, color = secondary)
+                        }
                     }
                     SummaryActions(session, showRetry = false, showShare = session.text.isNotBlank(), label = label)
                 }
@@ -254,9 +256,19 @@ private fun SummaryActions(session: PageSummarySession, showRetry: Boolean, show
                     .clip(RoundedCornerShape(50))
                     .background(SystemPalette.tertiaryFill.current)
                     .clickable(role = Role.Button) {
+                        val cleaned = ResearchAnswer.blocks(session.text)
+                            .mapNotNull { block ->
+                                val line = when (block) {
+                                    is ResearchAnswer.Block.Heading -> ResearchAnswer.withoutCitations(block.text)
+                                    is ResearchAnswer.Block.Bullet -> "• ${ResearchAnswer.withoutCitations(block.text)}"
+                                    is ResearchAnswer.Block.Paragraph -> ResearchAnswer.withoutCitations(block.text)
+                                }.trim()
+                                line.takeIf { it.isNotEmpty() }
+                            }
+                            .joinToString("\n")
                         val body = listOfNotNull(
                             session.title.takeIf { it.isNotBlank() },
-                            session.text.takeIf { it.isNotBlank() },
+                            cleaned.takeIf { it.isNotBlank() },
                         ).joinToString("\n\n")
                         val intent = Intent(Intent.ACTION_SEND).apply {
                             type = "text/plain"
@@ -267,6 +279,8 @@ private fun SummaryActions(session: PageSummarySession, showRetry: Boolean, show
                             context.startActivity(
                                 Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                             )
+                        }.onSuccess {
+                            PhonePages.report(session.pageId, "page.summaryShared", "isPrivate" to session.isPrivate)
                         }
                     }
                     .padding(horizontal = Spacing.page),

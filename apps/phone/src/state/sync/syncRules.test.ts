@@ -380,13 +380,13 @@ test("send dedupe blocks rapid repeats, retries failures, separates profiles, an
   assert.equal(dedupe.size(), 1);
 });
 
-test("sendDisposition never claims Sent on a stale updated phase until the triggered cycle settles", () => {
+test("sendDisposition requires a newer sync timestamp before claiming Sent and flags skipped cycles honestly", () => {
   assert.equal(sendingToast("MacBook"), "Sending to MacBook…");
-  assert.equal(sendDisposition("updated", false, 1000, 1000, false, false), "sending");
-  assert.equal(sendDisposition("updated", true, 1000, 1000, true, false), "sending");
-  assert.equal(sendDisposition("offline", false, 1000, 1000, true, false), "queued");
-  assert.equal(sendDisposition("stalled", false, 1000, 1000, true, false), "queued");
-  assert.equal(sendDisposition("updated", false, 1000, 1000, true, false), "sent");
-  assert.equal(sendDisposition("updated", false, 1500, 1000, false, false), "sent");
-  assert.equal(sendDisposition("updated", false, 1000, 1000, false, true), "sent");
+  assert.equal(sendDisposition("updated", false, 1000, 1000, false), "sending");
+  assert.equal(sendDisposition("updated", true, 1000, 1000, false), "sending");
+  assert.equal(sendDisposition("updated", false, 1000, 1000, false), "sending");
+  assert.equal(sendDisposition("offline", false, 1000, 1000, false), "queued");
+  assert.equal(sendDisposition("stalled", false, 1000, 1000, false), "queued");
+  assert.equal(sendDisposition("updated", false, 1500, 1000, false), "sent");
+  assert.equal(sendDisposition("updated", false, 1000, 1000, true), "sent");
 });

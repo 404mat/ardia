@@ -69,7 +69,7 @@ internal class PageSummarySession(
     val usesChatGPT: Boolean get() = provider == PageSummaryProvider.ChatGPT
 
     val canUseChatGPTOnPrivate: Boolean
-        get() = isPrivate && provider == PageSummaryProvider.ChatGPT && cloudConnected && content != null && writer !is PageSummaryWriting.Writer.ChatGPT
+        get() = isPrivate && cloudConnected && content != null && writer !is PageSummaryWriting.Writer.ChatGPT
 
     fun start() {
         if (task != null) return
@@ -171,10 +171,12 @@ internal class PageSummarySession(
         if (written.text.isBlank()) return fail("Couldn’t summarize this page.")
         text = written.text
         writer = written.writer
-        note = if (isPrivate && using == PageSummaryProvider.OnDevice && sentToCloud) {
-            "ChatGPT couldn’t finish, so Gemini Nano wrote this on your phone."
-        } else if (isPrivate && using == PageSummaryProvider.OnDevice && provider == PageSummaryProvider.ChatGPT && cloudConnected) {
-            "Private tab stayed on this phone. Written by Gemini Nano."
+        note = if (isPrivate && using == PageSummaryProvider.OnDevice) {
+            if (sentToCloud) {
+                "ChatGPT couldn’t finish, so Gemini Nano wrote this on your phone."
+            } else {
+                "This summary was written on your phone by Gemini Nano."
+            }
         } else {
             written.note
         }

@@ -202,13 +202,12 @@ export function sendDisposition(
   isSyncing: boolean,
   lastSynced: number | null,
   beforeLastSynced: number | null,
-  sawCycleStart: boolean,
   isDemo: boolean,
 ): SendDisposition {
   if (isDemo) return "sent";
   if (isSyncQueuedOffline(phase)) return "queued";
   if (isSyncing) return "sending";
-  if (phase === "updated" && (sawCycleStart || (lastSynced !== null && lastSynced !== beforeLastSynced))) return "sent";
+  if (phase === "updated" && lastSynced !== null && lastSynced !== beforeLastSynced) return "sent";
   return "sending";
 }
 

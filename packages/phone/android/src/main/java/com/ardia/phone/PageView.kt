@@ -739,7 +739,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         summaryPresenter.shown = true
         layer.visibility = View.VISIBLE
         layOutChildren()
-        if (made.usesChatGPT) summaryWatch = scope?.launch { account.state.collect { made.cloudConnectivityChanged(it.isConnected) } }
+        if (made.usesChatGPT || made.isPrivate) summaryWatch = scope?.launch { account.state.collect { made.cloudConnectivityChanged(it.isConnected) } }
         made.start()
         PhonePages.report(opened.id, "page.summaryOpened", "trigger" to trigger.raw, "isPrivate" to opened.isPrivate)
         return true
