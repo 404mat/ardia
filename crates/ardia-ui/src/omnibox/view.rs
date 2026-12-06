@@ -17,7 +17,7 @@ use gpui::{
 use crate::look::Look;
 use crate::msg::Msg;
 use crate::omnibox::frame::{
-    Frame, UrlAnchor, Variant, centred_frame, dropdown_frame, field_frame,
+    Frame, UrlAnchor, Variant, centred_frame, dropdown_frame, field_frame_for,
 };
 use crate::omnibox::labels::{destination_label, removable_url, row_hint, suggestion_labels};
 use crate::omnibox::pulse::{
@@ -289,7 +289,12 @@ pub fn panel_frame(c: &Chrome, variant: Variant) -> Frame {
             } else {
                 width
             };
-            field_frame(url_anchor(c), insecure, reach)
+            field_frame_for(
+                url_anchor(c),
+                insecure,
+                crate::content::toolbar::shows_incognito_badge_for_active(c),
+                reach,
+            )
         }
     }
 }
@@ -561,6 +566,20 @@ fn suggestion_row(
         (title, Some(accessory)) => format!("{title} \u{2014} {accessory}"),
         (title, None) => title,
     };
+    let parsed_hint = hint.map(|hint| {
+        match hint
+            .strip_suffix("  \u{21e5}")
+            .or_else(|| hint.strip_suffix('\u{21e5}'))
+        {
+            Some(prefix) => (prefix.trim_end().to_owned(), true),
+            None => (hint, false),
+        }
+    });
+    let spoken = match &parsed_hint {
+        Some((label, true)) => format!("{spoken} \u{2014} {label}, Press Tab"),
+        Some((label, false)) => format!("{spoken} \u{2014} {label}"),
+        None => spoken,
+    };
     div()
         .id(("suggestion", index))
         .a11y(Role::ListBoxOption, spoken)
@@ -586,10 +605,15 @@ fn suggestion_row(
         .child(suggestion_icon(c, s, c.p.text_secondary))
         .child(row_title(c, s))
         .child(div().flex_1())
-        .when_some(hint, |this, hint| {
+        .when_some(parsed_hint, |this, (label, has_tab)| {
             this.child(
                 div()
-                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .flex_shrink(1.0)
+                    .min_w_0()
+                    .max_w(px(180.))
                     .text_size(px(font_small()))
                     .text_color(c.p.text_tertiary)
                     .when(remove_shown, |this| {
@@ -599,7 +623,14 @@ fn suggestion_row(
                             this.group_hover(group.clone(), |style| style.opacity(0.))
                         }
                     })
-                    .child(SharedString::from(hint)),
+                    .child(div().min_w_0().truncate().child(SharedString::from(label)))
+                    .when(has_tab, |this| {
+                        this.child(
+                            div()
+                                .flex_none()
+                                .child(SharedString::new_static("\u{21e5}")),
+                        )
+                    }),
             )
         })
         .when(remove_shown, |this| {

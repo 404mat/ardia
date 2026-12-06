@@ -13,6 +13,7 @@ use crate::content::find_bar::with_shortcut;
 use crate::content::nav_buttons::{HistoryButton, NavPlace, ReloadButton, back_msgs, history_of};
 use crate::keybindings::hint;
 use crate::msg::{MenuTarget, Msg};
+use crate::primitives::a11y::Accessible;
 use crate::primitives::controls::{IconButton, progress_ring, tooltip};
 use crate::primitives::icons::{Icon, icon};
 use crate::window::chrome::Chrome;
@@ -259,7 +260,9 @@ fn indicator_plate(c: &Chrome, id: &'static str, incognito: bool) -> gpui::State
         .items_center()
         .justify_center()
         .when(incognito, |this| {
-            this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            this.a11y(crate::primitives::a11y::Role::Group, "Incognito")
+                .tooltip(tooltip("Incognito".into(), c.p))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
                 .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
         })
@@ -294,7 +297,11 @@ fn indicator_plate(c: &Chrome, id: &'static str, incognito: bool) -> gpui::State
 }
 
 pub fn indicator_wanted(c: &Chrome) -> bool {
-    c.window.kind == WindowKind::Incognito || c.state.profile_order.len() >= 2
+    matches!(
+        crate::content::toolbar::incognito_cue_placement(c.window.kind, c.layout),
+        crate::content::toolbar::IncognitoCuePlacement::SidebarHeader
+            | crate::content::toolbar::IncognitoCuePlacement::TabStrip
+    ) || (c.window.kind != WindowKind::Incognito && c.state.profile_order.len() >= 2)
 }
 
 pub fn profile_indicator(c: &Chrome, room: f32) -> AnyElement {
@@ -329,7 +336,15 @@ pub fn profile_indicator(c: &Chrome, room: f32) -> AnyElement {
     let glyph = indicator_plate(c, "profile-indicator-icon", incognito)
         .debug_selector(|| "profile-indicator-icon".into())
         .w(px(INDICATOR_ICON_WIDTH))
-        .child(icon(Icon::Person, 14., color))
+        .child(icon(
+            if incognito {
+                Icon::Incognito
+            } else {
+                Icon::Person
+            },
+            14.,
+            color,
+        ))
         .into_any_element();
     ByFit {
         text: name,
@@ -582,7 +597,22 @@ pub fn header(c: &Chrome) -> AnyElement {
             }
         });
     if arc {
-        return base.children(header_tools(c)).into_any_element();
+        let show_incognito =
+            crate::content::toolbar::incognito_cue_placement(c.window.kind, c.layout)
+                == crate::content::toolbar::IncognitoCuePlacement::SidebarHeader;
+        let room = (c.layout.sidebar_width - INDICATOR_X - HEADER_RIGHT).max(0.0);
+        return base
+            .children(header_tools(c))
+            .when(show_incognito, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .left(px(INDICATOR_X))
+                        .top(px(lights::ARC_CENTER[1] - INDICATOR_HEIGHT / 2.0))
+                        .child(profile_indicator(c, room)),
+                )
+            })
+            .into_any_element();
     }
     let profile_shown = !ardia_theme::theme_look::hides("profile");
     let centred = c.window.is_full_screen();

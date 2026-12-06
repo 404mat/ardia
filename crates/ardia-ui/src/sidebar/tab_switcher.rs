@@ -130,8 +130,7 @@ pub fn revealed_offset(index: usize, offset: f32, viewport: f32, size: f32, stri
 }
 
 pub fn is_light(color: [f32; 3]) -> bool {
-    let luminance = 0.299 * color[0] + 0.587 * color[1] + 0.114 * color[2];
-    luminance > 0.5
+    ardia_theme::RgbaColor::new(color[0], color[1], color[2], 1.0).is_light()
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1761,6 +1760,7 @@ mod tests {
     #[test]
     fn light_theme_colours_get_dark_icons() {
         assert!(is_light([1.0, 1.0, 1.0]));
+        assert!(is_light([0.5, 0.5, 0.5]));
         assert!(!is_light([0.1, 0.1, 0.1]));
     }
 

@@ -33,6 +33,58 @@ pub const SPLIT_GLYPH: f32 = 15.0;
 pub const FIELD_MIN_WIDTH: f32 = 160.0;
 pub const DIVIDER: f32 = 0.5;
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IncognitoCuePlacement {
+    None,
+    SidebarHeader,
+    SidebarAddressField,
+    TabStrip,
+    ToolbarLeadingPane,
+}
+
+pub fn incognito_cue_placement(
+    kind: ardia_state::windows::WindowKind,
+    layout: &crate::window::layout::ChromeLayout,
+) -> IncognitoCuePlacement {
+    if kind != ardia_state::windows::WindowKind::Incognito {
+        return IncognitoCuePlacement::None;
+    }
+    if layout.strip.is_some() {
+        return IncognitoCuePlacement::TabStrip;
+    }
+    if layout.sidebar_field {
+        return IncognitoCuePlacement::SidebarAddressField;
+    }
+    if layout.sidebar.is_some() || layout.toolbar <= 0.0 {
+        return IncognitoCuePlacement::SidebarHeader;
+    }
+    IncognitoCuePlacement::ToolbarLeadingPane
+}
+
+pub fn active_pane_leading(c: &Chrome) -> bool {
+    let Some(active) = c.active else {
+        return true;
+    };
+    let Some(split) = c.state.split_of(active.id.as_str()) else {
+        return true;
+    };
+    let page = c.layout.page();
+    crate::content::split_view::pane_rects(split, page.w, page.h, c.layout.frame.split_gap)
+        .into_iter()
+        .find(|(id, _)| *id == active.id)
+        .is_none_or(|(_, rect)| rect.x <= 0.5 && rect.y <= 0.5)
+}
+
+pub fn shows_incognito_badge(c: &Chrome, leading: bool) -> bool {
+    leading
+        && incognito_cue_placement(c.window.kind, c.layout)
+            == IncognitoCuePlacement::ToolbarLeadingPane
+}
+
+pub fn shows_incognito_badge_for_active(c: &Chrome) -> bool {
+    shows_incognito_badge(c, active_pane_leading(c))
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToolbarAction {
     pub id: String,
@@ -634,6 +686,7 @@ fn address(
     left: f32,
     width: f32,
     in_split: bool,
+    leading: bool,
     focus: Option<Msg>,
 ) -> AnyElement {
     let c = bar.c;
@@ -758,45 +811,68 @@ fn address(
             color: field_load_color(c),
             radius: row.field_radius,
         })
-        .when(shown.lock, |this| {
-            this.child(
+        .map(|this| {
+            let show_incognito = shows_incognito_badge(c, leading);
+            this.when(show_incognito, |this| {
+                this.child(
+                    div()
+                        .id("url-incognito")
+                        .a11y(crate::primitives::a11y::Role::Group, "Incognito")
+                        .debug_selector(|| "url-incognito".into())
+                        .flex_none()
+                        .ml(px(LOCK_LEFT))
+                        .w(px(LOCK_WIDTH))
+                        .h(px(row.field))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .tooltip(crate::primitives::controls::tooltip(
+                            "Incognito".into(),
+                            c.p,
+                        ))
+                        .child(icon(Icon::Incognito, 12., ink.secondary)),
+                )
+            })
+            .when(shown.lock, |this| {
+                this.child(
+                    div()
+                        .id("url-lock")
+                        .a11y_button("Connection is not secure")
+                        .debug_selector(|| "url-lock".into())
+                        .flex_none()
+                        .ml(px(if show_incognito { 0. } else { LOCK_LEFT }))
+                        .w(px(LOCK_WIDTH))
+                        .h(px(row.field))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(send_all(
+                            c.emit,
+                            focus_first(Msg::TogglePopover(Popover::SiteControls)),
+                        ))
+                        .tooltip(crate::primitives::controls::tooltip(
+                            "Connection is not secure".into(),
+                            c.p,
+                        ))
+                        .child(icon(Icon::LockWarning, 12., lock_color)),
+                )
+            })
+            .child(
                 div()
-                    .id("url-lock")
-                    .a11y_button("Connection is not secure")
-                    .debug_selector(|| "url-lock".into())
-                    .flex_none()
-                    .ml(px(LOCK_LEFT))
-                    .w(px(LOCK_WIDTH))
-                    .h(px(row.field))
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
                     .flex()
                     .items_center()
-                    .justify_center()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_click(send_all(
-                        c.emit,
-                        focus_first(Msg::TogglePopover(Popover::SiteControls)),
-                    ))
-                    .tooltip(crate::primitives::controls::tooltip(
-                        "Connection is not secure".into(),
-                        c.p,
-                    ))
-                    .child(icon(Icon::LockWarning, 12., lock_color)),
+                    .pl(px(if show_incognito || shown.lock {
+                        LOCK_GAP
+                    } else {
+                        FIELD_TEXT_LEFT
+                    }))
+                    .child(text),
             )
         })
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .flex()
-                .items_center()
-                .pl(px(if shown.lock {
-                    LOCK_GAP
-                } else {
-                    FIELD_TEXT_LEFT
-                }))
-                .child(text),
-        )
         .child(
             div()
                 .id("url-field-buttons")
@@ -1627,6 +1703,7 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
             plan.field_left,
             plan.field_width,
             pane.in_split,
+            pane.leading,
             focus,
         ));
     }

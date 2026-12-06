@@ -745,3 +745,215 @@ fn strip_drag_routes_overlapping_windows_to_the_source_first() {
         strip_drag::forget_window(&behind);
     }
 }
+
+#[gpui::test]
+fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppContext) {
+    use crate::content::auto_hide::{GLIDE, with_motion};
+    use ardia_state::model::Orientation;
+    use gpui::accesskit::Role;
+    use std::time::Instant;
+
+    let browser = Browser::open_kind(cx, WindowKind::Incognito, |_| {});
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let first = browser.new_tab(cx, "https://one.example/");
+    let second = browser.new_tab(cx, "https://two.example/");
+    browser.act(cx, Action::ActivateTab { tab: first.clone() });
+    browser.redraw(cx);
+
+    let cues = |cx: &mut TestAppContext| -> (Vec<&'static str>, usize) {
+        browser.redraw(cx);
+        let selectors: Vec<&'static str> = [
+            "profile-indicator",
+            "profile-indicator-icon",
+            "arc-address-incognito",
+            "url-incognito",
+            "auto-hide-incognito",
+        ]
+        .into_iter()
+        .filter(|sel| browser.bounds(cx, sel).is_some())
+        .collect();
+        let window: gpui::AnyWindowHandle = browser.handle.into();
+        window
+            .update(cx, |_, window, _| window.activate_a11y_for_tests())
+            .expect("open");
+        cx.run_until_parked();
+        browser.redraw(cx);
+        let ax_count = window
+            .update(cx, |_, window, _| {
+                window
+                    .a11y_tree_for_tests()
+                    .expect("a11y tree")
+                    .nodes
+                    .iter()
+                    .filter(|(_, node)| {
+                        node.role() == Role::Group && node.label() == Some("Incognito")
+                    })
+                    .count()
+            })
+            .expect("open");
+        (selectors, ax_count)
+    };
+
+    let (selectors, ax_count) = cues(cx);
+    assert_eq!(selectors.len(), 1, "vertical sidebar docked: {selectors:?}");
+    assert!(
+        matches!(selectors[0], "profile-indicator" | "profile-indicator-icon"),
+        "vertical sidebar docked should show header indicator: {selectors:?}"
+    );
+    assert_eq!(ax_count, 1, "vertical sidebar docked AX count");
+
+    browser.act(
+        cx,
+        Action::ToggleSidebar {
+            window: browser.window.clone(),
+        },
+    );
+    let (selectors, ax_count) = cues(cx);
+    assert_eq!(
+        selectors,
+        vec!["url-incognito"],
+        "vertical sidebar collapsed should show url-incognito"
+    );
+    assert_eq!(ax_count, 1, "vertical sidebar collapsed AX count");
+
+    browser.act(
+        cx,
+        Action::SplitTabs {
+            tabs: vec![first.clone(), second.clone()],
+            orientation: Orientation::Horizontal,
+        },
+    );
+    browser.act(cx, Action::ActivateTab { tab: first.clone() });
+    let (selectors, ax_count) = cues(cx);
+    assert_eq!(
+        selectors,
+        vec!["url-incognito"],
+        "split view leading active should show url-incognito"
+    );
+    assert_eq!(
+        ax_count, 1,
+        "split view leading active must not duplicate cue"
+    );
+
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: second.clone(),
+        },
+    );
+    let (selectors, ax_count) = cues(cx);
+    assert_eq!(
+        selectors,
+        vec!["url-incognito"],
+        "split view trailing active should show url-incognito once"
+    );
+    assert_eq!(
+        ax_count, 1,
+        "split view trailing active must not duplicate cue"
+    );
+
+    browser.act(
+        cx,
+        Action::CloseTabs {
+            tabs: vec![second],
+            last_closes_window: false,
+        },
+    );
+    browser.host.set_native_views(
+        first.clone(),
+        Some(ardia_engine::NativeViewHandle(
+            0x4200_0200 as *mut std::ffi::c_void,
+        )),
+        None,
+    );
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set("hideToolbarWhileScrolling", true),
+            from_sync: false,
+        },
+    );
+    browser.host.scroll_toolbar_down(&first);
+    browser.redraw(cx);
+    with_motion(&browser.window, |motion| {
+        assert!(motion.collapsed);
+        motion.from = 0.0;
+        motion.start = Some(Instant::now() - GLIDE / 10);
+    });
+    let (selectors, ax_count) = cues(cx);
+    assert_eq!(
+        selectors,
+        vec!["url-incognito"],
+        "mid-collapse auto-hide toolbar owns single cue"
+    );
+    assert_eq!(ax_count, 1, "mid-collapse AX count");
+
+    with_motion(&browser.window, |motion| {
+        motion.start = Some(Instant::now() - GLIDE);
+    });
+    let (selectors, ax_count) = cues(cx);
+    assert_eq!(
+        selectors,
+        vec!["auto-hide-incognito"],
+        "collapsed auto-hide toolbar should show auto-hide-incognito"
+    );
+    assert_eq!(ax_count, 1, "collapsed auto-hide AX count");
+
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("hideToolbarWhileScrolling", false)
+                .set("tabLayout", "top"),
+            from_sync: false,
+        },
+    );
+    if !browser.state().sidebar_shown(browser.window.as_str()) {
+        browser.act(
+            cx,
+            Action::ToggleSidebar {
+                window: browser.window.clone(),
+            },
+        );
+    }
+    let (selectors, ax_count) = cues(cx);
+    assert_eq!(selectors.len(), 1, "top strip: {selectors:?}");
+    assert!(
+        matches!(selectors[0], "profile-indicator" | "profile-indicator-icon"),
+        "top strip should show strip profile indicator: {selectors:?}"
+    );
+    assert_eq!(ax_count, 1, "top strip AX count");
+
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("tabLayout", "sidebar")
+                .set("addressBar", "sidebar")
+                .set("minimalismMode", false),
+            from_sync: false,
+        },
+    );
+    let (selectors, ax_count) = cues(cx);
+    assert_eq!(
+        selectors,
+        vec!["arc-address-incognito"],
+        "arc sidebar without minimalism should show arc-address-incognito"
+    );
+    assert_eq!(ax_count, 1, "arc sidebar AX count");
+
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set("minimalismMode", true),
+            from_sync: false,
+        },
+    );
+    let (selectors, ax_count) = cues(cx);
+    assert_eq!(selectors.len(), 1, "arc minimalism: {selectors:?}");
+    assert!(
+        matches!(selectors[0], "profile-indicator" | "profile-indicator-icon"),
+        "arc sidebar with minimalism should fall back to header indicator: {selectors:?}"
+    );
+    assert_eq!(ax_count, 1, "arc minimalism AX count");
+}
