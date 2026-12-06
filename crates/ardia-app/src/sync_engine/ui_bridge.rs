@@ -677,7 +677,8 @@ pub fn shutdown_saving_choices_by(
     if let Some(engine) = running(coordinator) {
         engine.host().stop_waiting_for_main();
     }
-    let built_in_time = cold_start_finished_by(cold_start.as_deref(), choices_by, false).finished;
+    let built_in_time =
+        cold_start_finished_by(cold_start.as_deref(), choices_by.min(deadline), false).finished;
     let (mut choices_saved, unretried_error) = {
         let _serial = drain_save.lock();
         let held = take_choices(coordinator);
