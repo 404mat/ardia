@@ -3435,6 +3435,7 @@ impl Interactivity {
                     let source_bounds = hitbox.bounds;
                     move |window: &Window| {
                         !window.last_input_was_keyboard()
+                            && !window.pointer_exited()
                             && pending_mouse_down.borrow().is_none()
                             && source_bounds.contains(&window.mouse_position())
                     }
@@ -4067,6 +4068,20 @@ pub(crate) fn register_tooltip_mouse_handlers(
 
     window.on_mouse_event({
         let active_tooltip = active_tooltip.clone();
+        move |_: &MouseExitEvent, phase, _window: &mut Window, _cx| {
+            if phase.bubble()
+                && matches!(
+                    active_tooltip.borrow().as_ref(),
+                    Some(ActiveTooltip::WaitingForShow { .. })
+                )
+            {
+                active_tooltip.borrow_mut().take();
+            }
+        }
+    });
+
+    window.on_mouse_event({
+        let active_tooltip = active_tooltip.clone();
         move |_: &ScrollEvent, _phase, window: &mut Window, _cx| {
             if !tooltip_id.is_some_and(|tooltip_id| tooltip_id.is_hovered(window)) {
                 clear_active_tooltip_if_not_hoverable(&active_tooltip, window);
@@ -4251,7 +4266,9 @@ fn handle_tooltip_check_visible_and_update(
     }
 
     let is_hovered = check_is_hovered(window)
-        || (tooltip_is_hoverable && tooltip_bounds.contains(&window.mouse_position()));
+        || (tooltip_is_hoverable
+            && !window.pointer_exited()
+            && tooltip_bounds.contains(&window.mouse_position()));
     let action = match active_tooltip.borrow().as_ref() {
         Some(ActiveTooltip::Visible { tooltip, .. }) => {
             if is_hovered {
@@ -5435,6 +5452,77 @@ mod tests {
         drop(active_tooltip);
 
         assert!(weak_active_tooltip.upgrade().is_none());
+    }
+
+    fn leave_tooltip_owner(test_app: &mut TestAppContext, any_window: crate::AnyWindowHandle) {
+        test_app
+            .update_window(any_window, |_, window, cx| {
+                window.dispatch_event(
+                    MouseExitEvent {
+                        position: point(px(10.), px(10.)),
+                        ..Default::default()
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        test_app.run_until_parked();
+    }
+
+    #[test]
+    fn a_pending_tooltip_never_shows_after_the_pointer_leaves_the_window() {
+        let (mut test_app, any_window, captured_active_tooltip) = setup_tooltip_owner_test(None);
+        let active_tooltip = captured_active_tooltip
+            .borrow()
+            .clone()
+            .unwrap()
+            .upgrade()
+            .unwrap();
+
+        leave_tooltip_owner(&mut test_app, any_window);
+        test_app
+            .dispatcher
+            .advance_clock(DEFAULT_TOOLTIP_SHOW_DELAY * 2);
+        test_app.run_until_parked();
+        test_app
+            .update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        assert!(
+            active_tooltip.borrow().is_none(),
+            "the tooltip showed for a pointer that left the window"
+        );
+    }
+
+    #[test]
+    fn a_shown_tooltip_hides_on_the_next_paint_after_the_pointer_leaves_the_window() {
+        let (mut test_app, any_window, captured_active_tooltip) = setup_tooltip_owner_test(None);
+        let active_tooltip = captured_active_tooltip
+            .borrow()
+            .clone()
+            .unwrap()
+            .upgrade()
+            .unwrap();
+        test_app
+            .dispatcher
+            .advance_clock(DEFAULT_TOOLTIP_SHOW_DELAY);
+        test_app.run_until_parked();
+        assert!(matches!(
+            active_tooltip.borrow().as_ref(),
+            Some(ActiveTooltip::Visible { .. })
+        ));
+
+        leave_tooltip_owner(&mut test_app, any_window);
+        test_app
+            .update_window(any_window, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+
+        assert!(
+            active_tooltip.borrow().is_none(),
+            "the tooltip stayed up for a pointer that left the window"
+        );
     }
 
     #[test]

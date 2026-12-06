@@ -1110,6 +1110,7 @@ impl TooltipId {
             .as_ref()
             .is_some_and(|tooltip_bounds| {
                 tooltip_bounds.id == *self
+                    && !window.pointer_exited
                     && tooltip_bounds.bounds.contains(&window.mouse_position())
             })
     }
@@ -1652,6 +1653,7 @@ pub struct Window {
     default_prevented: bool,
     mouse_position: Point<Pixels>,
     mouse_hit_test: HitTest,
+    pointer_exited: bool,
     modifiers: Modifiers,
     capslock: Capslock,
     scale_factor: f32,
@@ -2832,8 +2834,9 @@ impl Window {
             Box::new(move || {
                 handle
                     .update(&mut cx, |_, window, _cx| {
+                        let hit_test = window.rendered_frame.hit_test(window.mouse_position);
                         for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
-                            if window.mouse_hit_test.ids.contains(&hitbox.id) {
+                            if hit_test.ids.contains(&hitbox.id) {
                                 return Some(*area);
                             }
                         }
@@ -3006,6 +3009,7 @@ impl Window {
             default_prevented: true,
             mouse_position,
             mouse_hit_test: HitTest::default(),
+            pointer_exited: false,
             modifiers,
             capslock,
             scale_factor,
@@ -4593,6 +4597,29 @@ impl Window {
         self.mouse_position
     }
 
+    pub(crate) fn pointer_exited(&self) -> bool {
+        self.pointer_exited
+    }
+
+    fn track_pointer(&mut self, position: Point<Pixels>) {
+        self.mouse_position = position;
+        self.pointer_exited = false;
+    }
+
+    fn pointer_hit_test(&self, frame: &Frame) -> HitTest {
+        if self.pointer_exited {
+            HitTest::default()
+        } else {
+            frame.hit_test(self.mouse_position)
+        }
+    }
+
+    fn leave_pointer(&mut self) {
+        self.pointer_exited = true;
+        self.mouse_hit_test = HitTest::default();
+        self.refresh();
+    }
+
     /// Captures the pointer for the given hitbox. While captured, all mouse move and mouse up
     /// events will be routed to listeners that check this hitbox's `is_hovered` status,
     /// regardless of actual hit testing. This enables drag operations that continue
@@ -5024,7 +5051,7 @@ impl Window {
             tooltip_element = self.prepaint_tooltip(cx);
         }
 
-        self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
+        self.mouse_hit_test = self.pointer_hit_test(&self.next_frame);
 
         // Now actually paint the elements.
         let paint_start = measures_frames.then(Instant::now);
@@ -7922,17 +7949,17 @@ impl Window {
             // Track the mouse position with our own state, since accessing the platform
             // API for the mouse position can only occur on the main thread.
             PlatformInput::MouseMove(mouse_move) => {
-                self.mouse_position = mouse_move.position;
+                self.track_pointer(mouse_move.position);
                 self.modifiers = mouse_move.modifiers;
                 PlatformInput::MouseMove(mouse_move)
             }
             PlatformInput::MouseDown(mouse_down) => {
-                self.mouse_position = mouse_down.position;
+                self.track_pointer(mouse_down.position);
                 self.modifiers = mouse_down.modifiers;
                 PlatformInput::MouseDown(mouse_down)
             }
             PlatformInput::MouseUp(mouse_up) => {
-                self.mouse_position = mouse_up.position;
+                self.track_pointer(mouse_up.position);
                 self.modifiers = mouse_up.modifiers;
                 PlatformInput::MouseUp(mouse_up)
             }
@@ -7949,12 +7976,12 @@ impl Window {
                 PlatformInput::ModifiersChanged(modifiers_changed)
             }
             PlatformInput::Scroll(scroll_wheel) => {
-                self.mouse_position = scroll_wheel.position;
+                self.track_pointer(scroll_wheel.position);
                 self.modifiers = scroll_wheel.modifiers;
                 PlatformInput::Scroll(scroll_wheel)
             }
             PlatformInput::Pinch(pinch) => {
-                self.mouse_position = pinch.position;
+                self.track_pointer(pinch.position);
                 self.modifiers = pinch.modifiers;
                 PlatformInput::Pinch(pinch)
             }
@@ -7962,7 +7989,7 @@ impl Window {
             // to internal drag and drop events.
             PlatformInput::FileDrop(file_drop) => match file_drop {
                 FileDropEvent::Entered { position, paths } => {
-                    self.mouse_position = position;
+                    self.track_pointer(position);
                     let source_window = self.handle.window_id();
                     if !cx.restore_platform_drag(source_window) && cx.active_drag.is_none() {
                         cx.active_drag = Some(AnyDrag {
@@ -7980,7 +8007,7 @@ impl Window {
                     })
                 }
                 FileDropEvent::ItemsEntered { position, items } => {
-                    self.mouse_position = position;
+                    self.track_pointer(position);
                     let source_window = self.handle.window_id();
                     if !cx.restore_platform_drag(source_window) && cx.active_drag.is_none() {
                         cx.active_drag = Some(items.into_drag(position, cx));
@@ -7992,7 +8019,7 @@ impl Window {
                     })
                 }
                 FileDropEvent::Pending { position } => {
-                    self.mouse_position = position;
+                    self.track_pointer(position);
                     PlatformInput::MouseMove(MouseMoveEvent {
                         position,
                         pressed_button: Some(MouseButton::Left),
@@ -8001,7 +8028,7 @@ impl Window {
                 }
                 FileDropEvent::Submit { position } => {
                     cx.activate(true);
-                    self.mouse_position = position;
+                    self.track_pointer(position);
                     PlatformInput::MouseUp(MouseUpEvent {
                         button: MouseButton::Left,
                         position,
@@ -8024,22 +8051,22 @@ impl Window {
             },
             PlatformInput::Touch(touch) => PlatformInput::Touch(touch),
             PlatformInput::LongPress(long_press) => {
-                self.mouse_position = if long_press.phase == crate::TouchPhase::Started {
+                self.track_pointer(if long_press.phase == crate::TouchPhase::Started {
                     long_press.start_position
                 } else {
                     long_press.position
-                };
+                });
                 if long_press.phase == crate::TouchPhase::Started {
                     self.long_press_capture = None;
                 }
                 PlatformInput::LongPress(long_press)
             }
             PlatformInput::TouchDrag(touch_drag) => {
-                self.mouse_position = touch_drag.start_position;
+                self.track_pointer(touch_drag.start_position);
                 PlatformInput::TouchDrag(touch_drag)
             }
             PlatformInput::BackGesture(back) => {
-                self.mouse_position = back.start_position;
+                self.track_pointer(back.start_position);
                 PlatformInput::BackGesture(back)
             }
             PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_) => event,
@@ -8050,6 +8077,9 @@ impl Window {
                 self.last_key_down_held = None;
             }
             self.dispatch_mouse_event(any_mouse_event, cx);
+            if any_mouse_event.is::<crate::MouseExitEvent>() {
+                self.leave_pointer();
+            }
         } else if let Some(any_key_event) = event.keyboard_event() {
             if let Some(key_down) = any_key_event.downcast_ref::<KeyDownEvent>() {
                 self.last_key_down_held = Some(key_down.is_held);
@@ -8181,19 +8211,19 @@ impl Window {
     fn dispatch_recognized_touch_gesture(&mut self, gesture: RecognizedTouchGesture, cx: &mut App) {
         match gesture {
             RecognizedTouchGesture::Scroll(scroll_wheel) => {
-                self.mouse_position = scroll_wheel.position;
+                self.track_pointer(scroll_wheel.position);
                 cx.propagate_event = true;
                 self.dispatch_mouse_event(&scroll_wheel, cx);
             }
             RecognizedTouchGesture::Tap { down, up } => {
-                self.mouse_position = up.position;
+                self.track_pointer(up.position);
                 cx.propagate_event = true;
                 self.dispatch_mouse_event(&down, cx);
                 cx.propagate_event = true;
                 self.dispatch_mouse_event(&up, cx);
             }
             RecognizedTouchGesture::TouchDrag(touch_drag) => {
-                self.mouse_position = touch_drag.start_position;
+                self.track_pointer(touch_drag.start_position);
                 cx.propagate_event = true;
                 self.default_prevented = false;
                 let started = touch_drag.phase == crate::TouchPhase::Started;
@@ -8204,11 +8234,11 @@ impl Window {
                 }
             }
             RecognizedTouchGesture::LongPress(long_press) => {
-                self.mouse_position = if long_press.phase == crate::TouchPhase::Started {
+                self.track_pointer(if long_press.phase == crate::TouchPhase::Started {
                     long_press.start_position
                 } else {
                     long_press.position
-                };
+                });
                 cx.propagate_event = true;
                 self.default_prevented = false;
                 let started = long_press.phase == crate::TouchPhase::Started;
@@ -8266,7 +8296,7 @@ impl Window {
     }
 
     fn dispatch_mouse_event(&mut self, event: &dyn Any, cx: &mut App) {
-        self.mouse_hit_test = self.rendered_frame.hit_test(self.mouse_position());
+        self.mouse_hit_test = self.pointer_hit_test(&self.rendered_frame);
 
         #[cfg(any(feature = "inspector", debug_assertions))]
         if self.is_inspector_picking(cx) {
@@ -14132,5 +14162,251 @@ mod inspector_tests {
             }
         })
         .expect("closed inspector has no bookkeeping and no style overrides");
+    }
+}
+
+#[cfg(test)]
+mod pointer_exit_tests {
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
+
+    use crate::{
+        AnyWindowHandle, AppContext as _, Bounds, Context, ExternalPaths, FileDropEvent,
+        InputEvent as _, InteractiveElement as _, IntoElement, Modifiers, MouseButton,
+        MouseDownEvent, MouseUpEvent, ParentElement, PinchEvent, Pixels, PlatformInput, Point,
+        Render, ScrollEvent, StatefulInteractiveElement as _, Styled, TestAppContext, Window,
+        canvas, div, point, px, size,
+    };
+
+    struct LeavesWindowView {
+        transitions: Rc<RefCell<Vec<bool>>>,
+        exits: Rc<Cell<usize>>,
+        hitbox: Rc<RefCell<Option<super::Hitbox>>>,
+    }
+
+    impl Render for LeavesWindowView {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let transitions = self.transitions.clone();
+            let exits = self.exits.clone();
+            let hitbox = self.hitbox.clone();
+            div().size_full().child(
+                div()
+                    .id("left-behind")
+                    .size(px(40.))
+                    .on_hover(move |hovered, _, _| transitions.borrow_mut().push(*hovered))
+                    .on_mouse_exit(move |_, _, _| exits.set(exits.get() + 1))
+                    .child(
+                        canvas(
+                            |bounds, window, _| {
+                                window.insert_hitbox(bounds, super::HitboxBehavior::Normal)
+                            },
+                            move |_, inserted, _, _| *hitbox.borrow_mut() = Some(inserted),
+                        )
+                        .size_full(),
+                    ),
+            )
+        }
+    }
+
+    fn leaves_window(
+        cx: &mut TestAppContext,
+    ) -> (
+        AnyWindowHandle,
+        Rc<RefCell<Vec<bool>>>,
+        Rc<Cell<usize>>,
+        Rc<RefCell<Option<super::Hitbox>>>,
+    ) {
+        let transitions = Rc::new(RefCell::new(Vec::new()));
+        let exits = Rc::new(Cell::new(0));
+        let hitbox = Rc::new(RefCell::new(None));
+        let window = cx.add_window({
+            let (transitions, exits, hitbox) = (transitions.clone(), exits.clone(), hitbox.clone());
+            move |_, _| LeavesWindowView {
+                transitions,
+                exits,
+                hitbox,
+            }
+        });
+        (window.into(), transitions, exits, hitbox)
+    }
+
+    fn leave_at(position: Point<Pixels>) -> PlatformInput {
+        crate::MouseExitEvent {
+            position,
+            ..Default::default()
+        }
+        .to_platform_input()
+    }
+
+    fn tooltip_over(position: Point<Pixels>, window: &mut Window) -> super::TooltipId {
+        let id = super::TooltipId(7);
+        window.tooltip_bounds = Some(super::TooltipBounds {
+            id,
+            bounds: Bounds::new(position - point(px(1.), px(1.)), size(px(4.), px(4.))),
+        });
+        id
+    }
+
+    #[gpui::test]
+    fn hover_stays_off_across_paints_after_the_pointer_leaves_the_window(cx: &mut TestAppContext) {
+        let (handle, transitions, exits, hitbox) = leaves_window(cx);
+        let inside = point(px(10.), px(10.));
+        let hovered = |window: &Window| {
+            let hitbox = hitbox
+                .borrow()
+                .clone()
+                .expect("the canvas painted its hitbox");
+            (
+                hitbox.is_hovered(window),
+                hitbox.id.is_hovered_ignoring_last_input(window),
+                hitbox.should_handle_scroll(window),
+            )
+        };
+
+        cx.update_window(handle, |_, window, cx| {
+            window.simulate_mouse_move(inside, cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(hovered(window), (true, true, true));
+            assert!(tooltip_over(inside, window).is_hovered(window));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(*transitions.borrow(), [true]);
+
+        cx.update_window(handle, |_, window, cx| {
+            window.dispatch_event(leave_at(inside), cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            exits.get(),
+            1,
+            "the element under the pointer hears it leave"
+        );
+        assert_eq!(*transitions.borrow(), [true, false]);
+
+        for _ in 0..3 {
+            cx.update_window(handle, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                assert_eq!(hovered(window), (false, false, false));
+                assert!(!tooltip_over(inside, window).is_hovered(window));
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+        assert_eq!(
+            *transitions.borrow(),
+            [true, false],
+            "a paint after the pointer left must not hover the element under its last position"
+        );
+
+        cx.update_window(handle, |_, window, cx| {
+            window.simulate_mouse_move(inside, cx);
+            window.draw(cx).clear(cx);
+            assert_eq!(hovered(window), (true, true, true));
+            assert!(tooltip_over(inside, window).is_hovered(window));
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(
+            *transitions.borrow(),
+            [true, false, true],
+            "moving again over the same pixel hovers it again"
+        );
+    }
+
+    #[gpui::test]
+    fn every_pointer_event_brings_hover_back_after_the_pointer_left(cx: &mut TestAppContext) {
+        let (handle, _, _, hitbox) = leaves_window(cx);
+        let inside = point(px(10.), px(10.));
+        let returns: [(&str, PlatformInput); 5] = [
+            (
+                "mouse down",
+                MouseDownEvent {
+                    position: inside,
+                    button: MouseButton::Left,
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                    first_mouse: false,
+                }
+                .to_platform_input(),
+            ),
+            (
+                "mouse up",
+                MouseUpEvent {
+                    position: inside,
+                    button: MouseButton::Left,
+                    modifiers: Modifiers::none(),
+                    click_count: 1,
+                }
+                .to_platform_input(),
+            ),
+            (
+                "scroll",
+                ScrollEvent {
+                    position: inside,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+            ),
+            (
+                "pinch",
+                PinchEvent {
+                    position: inside,
+                    ..Default::default()
+                }
+                .to_platform_input(),
+            ),
+            (
+                "file drag entering",
+                PlatformInput::FileDrop(FileDropEvent::Entered {
+                    position: inside,
+                    paths: ExternalPaths(Default::default()),
+                }),
+            ),
+        ];
+        for (name, event) in returns {
+            cx.update_window(handle, |_, window, cx| {
+                window.simulate_mouse_move(inside, cx);
+                window.draw(cx).clear(cx);
+                window.dispatch_event(leave_at(inside), cx);
+                window.draw(cx).clear(cx);
+                let hovered = |window: &Window| {
+                    let hitbox = hitbox.borrow().clone().unwrap();
+                    hitbox.id.is_hovered_ignoring_last_input(window)
+                };
+                assert!(!hovered(window), "{name}");
+                window.dispatch_event(event, cx);
+                window.draw(cx).clear(cx);
+                assert!(hovered(window), "{name}");
+                window.dispatch_event(PlatformInput::FileDrop(FileDropEvent::Exited), cx);
+                cx.active_drag = None;
+            })
+            .unwrap();
+            cx.run_until_parked();
+        }
+    }
+
+    #[gpui::test]
+    fn a_captured_hitbox_stays_hovered_after_the_pointer_leaves_the_window(
+        cx: &mut TestAppContext,
+    ) {
+        let (handle, _, _, hitbox) = leaves_window(cx);
+        let inside = point(px(10.), px(10.));
+        cx.update_window(handle, |_, window, cx| {
+            window.simulate_mouse_move(inside, cx);
+            window.draw(cx).clear(cx);
+            let hitbox = hitbox.borrow().clone().unwrap();
+            window.capture_pointer(hitbox.id);
+            window.dispatch_event(leave_at(inside), cx);
+            window.draw(cx).clear(cx);
+            assert!(hitbox.is_hovered(window), "the drag keeps its pointer");
+            window.release_pointer();
+            assert!(!hitbox.is_hovered(window));
+        })
+        .unwrap();
     }
 }
