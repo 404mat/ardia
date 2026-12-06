@@ -486,8 +486,7 @@ public final class SyncService {
   private func connectNow(phrase: String, folder: URL) async -> ConnectResult {
     guard !stopping else { return .busy }
     started = true
-    foreground = true
-    backgrounded = false
+    if !backgrounded { foreground = true }
     let entropy: Data
     do {
       entropy = try RecoveryPhrase.entropy(from: phrase)

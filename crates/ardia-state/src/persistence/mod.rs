@@ -365,14 +365,15 @@ impl DataDir {
                     if matches!(
                         rename_err.kind(),
                         io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
-                    ) && !matches!(
-                        link_err.kind(),
-                        io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
                     ) =>
                 {
-                    Err(link_err)
+                    let _ = link_err;
+                    Err(rename_err)
                 }
-                Err(rename_err) => Err(rename_err),
+                Err(rename_err) => {
+                    let _ = link_err;
+                    Err(rename_err)
+                }
             },
         })
     }
@@ -485,7 +486,39 @@ impl DataDir {
                 let aside =
                     aside_name(name, now, ASIDE_COUNTER.fetch_add(1, Ordering::Relaxed) + 1);
                 let target = self.path(&aside)?;
-                if self.publish_staged_new_with(&temp, &target, &link, &rename_excl)? {
+                let created =
+                    match self.publish_staged_new_with(&temp, &target, &link, &rename_excl) {
+                        Err(PersistError::Io(ref e))
+                            if matches!(
+                                e.kind(),
+                                io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
+                            ) =>
+                        {
+                            self.fence.commit(|| {
+                                let mut copy = match private_new_file().open(&target) {
+                                    Ok(file) => file,
+                                    Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                                        return Ok(false);
+                                    }
+                                    Err(e) => return Err(e),
+                                };
+                                let write = (|| {
+                                    let mut staged = fs::File::open(&temp)?;
+                                    io::copy(&mut staged, &mut copy)?;
+                                    copy.sync_all()?;
+                                    drop(copy);
+                                    sync_dir(&self.root)
+                                })();
+                                if let Err(e) = write {
+                                    let _ = fs::remove_file(&target);
+                                    return Err(e);
+                                }
+                                Ok(true)
+                            })?
+                        }
+                        other => other?,
+                    };
+                if created {
                     return Ok(Some(aside));
                 }
             }
@@ -759,20 +792,15 @@ mod tests {
         let denied = |_: &Path, _: &Path| {
             Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
-                "link denied",
+                "hard link denied on non-posix volume",
             ))
         };
-        let preserved = data.keep_aside_with("session.json", 42, denied, unsupported);
-        assert!(
-            matches!(preserved, Err(PersistError::Io(ref e)) if e.kind() == io::ErrorKind::PermissionDenied),
-            "non-unsupported link error must not be masked by rename fallback: {preserved:?}"
-        );
-
+        let uncategorized = |_: &Path, _: &Path| Err(io::Error::other("hard link not supported"));
         assert!(
             data.create_new_with(
-                "fallback.json",
-                b"exclusive-fallback",
-                &unsupported,
+                "fallback-uncat.json",
+                b"windows-fat-fallback",
+                &uncategorized,
                 &unsupported
             )
             .unwrap()
@@ -780,16 +808,25 @@ mod tests {
         assert!(
             !data
                 .create_new_with(
-                    "fallback.json",
+                    "fallback-uncat.json",
                     b"overwrite-attempt",
-                    &unsupported,
+                    &denied,
                     &unsupported
                 )
                 .unwrap()
         );
         assert_eq!(
-            data.read("fallback.json", 64).unwrap().unwrap(),
-            b"exclusive-fallback"
+            data.read("fallback-uncat.json", 64).unwrap().unwrap(),
+            b"windows-fat-fallback"
+        );
+
+        let fallback_aside = data
+            .keep_aside_with("session.json", 42, denied, unsupported)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            data.read(&fallback_aside, 64).unwrap().unwrap(),
+            b"original-payload"
         );
 
         let before_failed_entries: Vec<String> = fs::read_dir(dir.path())
@@ -797,8 +834,11 @@ mod tests {
             .filter_map(Result::ok)
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        let err = data.keep_aside_with("session.json", 42, unsupported, unsupported);
-        assert!(err.is_err());
+        let err = data.keep_aside_with("session.json", 42, denied, denied);
+        assert!(
+            matches!(err, Err(PersistError::Io(ref e)) if e.kind() == io::ErrorKind::PermissionDenied),
+            "genuine rename error must propagate: {err:?}"
+        );
         let after_failed_entries: Vec<String> = fs::read_dir(dir.path())
             .unwrap()
             .filter_map(Result::ok)

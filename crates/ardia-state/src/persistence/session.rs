@@ -16,6 +16,7 @@ use serde_json::{Map, Value};
 use std::collections::HashSet;
 
 pub const SESSION: &str = "session.json";
+const RECOVERY_SESSION: &str = "session-recovery.json";
 pub const DAILY_BACKUP: &str = "session-backup-";
 pub const MIGRATION_BACKUP: &str = "session-premigration-";
 const MAX_BACKUP_SEQ: u64 = 9_999_999_999_999_999;
@@ -588,6 +589,28 @@ pub fn load<T>(
     }
     if report.problem.is_some() || report.newer_build {
         let mut partial = None;
+        if files.target_unusable
+            && let Found::Usable(doc, _, _) = find(dir, RECOVERY_SESSION)
+        {
+            let (value, lost, realigned) = prepared(doc);
+            let source = SessionSource::Backup {
+                name: RECOVERY_SESSION.to_owned(),
+                age_days: 0,
+            };
+            if lost == 0 {
+                report.source = source;
+                report.from_version = Some(SESSION_VERSION);
+                report.dropped_rows = 0;
+                report.windows_realigned_to_auto_hide_tabs = realigned;
+                files.recovering = true;
+                return Loaded {
+                    value,
+                    report,
+                    files,
+                };
+            }
+            partial = Some((value, source, lost, realigned));
+        }
         for backup in backups(dir, &[DAILY_BACKUP, MIGRATION_BACKUP], now) {
             let (value, lost, realigned) = prepared(backup.doc);
             let source = SessionSource::Backup {
@@ -630,7 +653,6 @@ pub struct SessionFiles {
     pub(crate) downloads_aside: bool,
     keep_aside: bool,
     target_unusable: bool,
-    recovery_backup: Option<String>,
     recovering: bool,
     premigration: Option<String>,
     next_daily_check: Millis,
@@ -644,7 +666,6 @@ impl SessionFiles {
             downloads_aside: false,
             keep_aside: false,
             target_unusable: false,
-            recovery_backup: None,
             recovering: false,
             premigration: None,
             next_daily_check: 0,
@@ -731,17 +752,6 @@ impl SessionFiles {
         }
     }
 
-    fn write_recovery_backup(&mut self, at: Millis, session: &str) -> Result<String, PersistError> {
-        if let Some(name) = self.recovery_backup.clone() {
-            let body = format!("{{\"backupAt\":{at},\"session\":{session}}}");
-            self.dir.write_atomic(&name, body.as_bytes())?;
-            return Ok(name);
-        }
-        let name = self.create_backup(DAILY_BACKUP, at, session)?;
-        self.recovery_backup = Some(name.clone());
-        Ok(name)
-    }
-
     pub fn write_session(&mut self, json: &str, now: Millis) -> Result<(), PersistError> {
         self.write_session_with(json, now, |dir, target, at| dir.keep_aside(target, at))
     }
@@ -755,12 +765,13 @@ impl SessionFiles {
     where
         F: FnOnce(&DataDir, &str, Millis) -> Result<Option<String>, PersistError>,
     {
+        let mut cleared_unusable = false;
         if self.keep_aside {
             match keep_aside(&self.dir, &self.target, now) {
                 Ok(_) => {
+                    cleared_unusable = self.target_unusable && self.target == SESSION;
                     self.keep_aside = false;
                     self.target_unusable = false;
-                    self.recovery_backup = None;
                 }
                 Err(PersistError::Io(ref e))
                     if self.target_unusable
@@ -770,7 +781,7 @@ impl SessionFiles {
                             std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
                         ) =>
                 {
-                    self.write_recovery_backup(now, json)?;
+                    self.dir.write_atomic(RECOVERY_SESSION, json.as_bytes())?;
                     return Ok(());
                 }
                 Err(e) => return Err(e),
@@ -781,11 +792,15 @@ impl SessionFiles {
             self.premigration = None;
             self.prune(MIGRATION_BACKUP, MIGRATION_BACKUPS_KEPT, &name, now);
         }
-        self.dir.write_atomic(&self.target, json.as_bytes())
+        self.dir.write_atomic(&self.target, json.as_bytes())?;
+        if cleared_unusable {
+            let _ = self.dir.remove(RECOVERY_SESSION);
+        }
+        Ok(())
     }
 
     pub fn write_daily_backup(&mut self, json: &str, now: Millis) -> Result<(), PersistError> {
-        if self.recovery_backup.is_some() {
+        if self.target_unusable {
             return Ok(());
         }
         if self.target == SESSION && now >= self.next_daily_check {
@@ -1578,30 +1593,26 @@ mod tests {
             .unwrap();
         files.write_daily_backup(&first_update, NOW).unwrap();
         assert!(files.recovering);
-        let recovery_name = files.recovery_backup.clone().unwrap();
         assert_eq!(
             data_dir.list(DAILY_BACKUP).len(),
-            DAILY_BACKUPS_KEPT + 1,
-            "first recovery save preserves all pre-recovery daily backups"
+            DAILY_BACKUPS_KEPT,
+            "recovery saves write to dedicated recovery file without adding or pruning daily backups"
         );
 
+        let rolled_back_now = NOW - 10 * BACKUP_EVERY_MS;
         let second_update = whole(&["https://recovered-2.test"]).to_string();
         for step in 1..=10 {
             files
-                .write_session_with(&second_update, NOW + step, unsupported)
+                .write_session_with(&second_update, rolled_back_now + step, unsupported)
                 .unwrap();
             files
-                .write_daily_backup(&second_update, NOW + step)
+                .write_daily_backup(&second_update, rolled_back_now + step)
                 .unwrap();
         }
         assert_eq!(
-            files.recovery_backup.as_deref(),
-            Some(recovery_name.as_str())
-        );
-        assert_eq!(
             data_dir.list(DAILY_BACKUP).len(),
-            DAILY_BACKUPS_KEPT + 1,
-            "repeated recovery saves update one backup in place without pruning pre-recovery backups"
+            DAILY_BACKUPS_KEPT,
+            "repeated recovery saves update the single recovery file without touching daily backups"
         );
         assert_eq!(
             data_dir.read(SESSION, 64).unwrap().unwrap(),
@@ -1609,14 +1620,47 @@ mod tests {
             "original unreadable session stays intact on disk"
         );
 
-        let (reloaded, report, _) = load_plain(&data_dir);
-        assert!(
-            matches!(report.source, SessionSource::Backup { .. }),
-            "unexpected report: {report:?}"
+        let second_launch = load(&data_dir, LoadOptions::default(), rolled_back_now, |d| {
+            (d, 0)
+        });
+        assert_eq!(
+            second_launch.report.source,
+            SessionSource::Backup {
+                name: RECOVERY_SESSION.to_owned(),
+                age_days: 0,
+            }
         );
         assert!(
-            format!("{reloaded:?}").contains("https://recovered-2.test"),
-            "next launch recovers the latest saved session from backup: {reloaded:?}"
+            format!("{:?}", second_launch.value).contains("https://recovered-2.test"),
+            "relaunch with a rolled-back clock still restores the durable recovery file"
+        );
+        let mut second_files = second_launch.files;
+        let third_update = whole(&["https://recovered-3.test"]).to_string();
+        second_files
+            .write_session_with(
+                &third_update,
+                rolled_back_now - BACKUP_EVERY_MS,
+                unsupported,
+            )
+            .unwrap();
+        second_files
+            .write_daily_backup(&third_update, rolled_back_now - BACKUP_EVERY_MS)
+            .unwrap();
+        assert_eq!(
+            data_dir.list(DAILY_BACKUP).len(),
+            DAILY_BACKUPS_KEPT,
+            "relaunching in recovery mode never allocates extra daily backups"
+        );
+        let third_launch = load(&data_dir, LoadOptions::default(), NOW, |d| (d, 0));
+        assert!(
+            format!("{:?}", third_launch.value).contains("https://recovered-3.test"),
+            "subsequent relaunch restores latest recovery save"
+        );
+        let mut third_files = third_launch.files;
+        third_files.save(&third_update, NOW).unwrap();
+        assert!(
+            data_dir.read(RECOVERY_SESSION, 64).unwrap().is_none(),
+            "recovery file is removed once primary session is kept aside and rewritten"
         );
 
         let usable_dir = tempfile::tempdir().unwrap();
