@@ -122,6 +122,18 @@ impl ChromeLayout {
         )
     }
 
+    pub(crate) fn resting_peek_edge(&self, sidebar_width: f32) -> Rect {
+        let rest = resting_peek(
+            self.frame,
+            self.width,
+            self.height,
+            sidebar_width,
+            self.trailing,
+        );
+        let edge = if self.trailing { rest.x } else { rest.right() };
+        Rect::new(edge - RESIZE_HANDLE / 2.0, rest.y, RESIZE_HANDLE, rest.h)
+    }
+
     pub fn peek_shown(&self) -> f32 {
         let Some(peek) = self.peek else {
             return 0.0;

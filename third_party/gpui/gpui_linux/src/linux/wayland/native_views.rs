@@ -12,7 +12,7 @@ use gpui_util::ResultExt as _;
 use wayland_backend::client::ObjectId;
 use wayland_client::{
     Connection, Proxy, QueueHandle,
-    protocol::{wl_subcompositor, wl_subsurface, wl_surface},
+    protocol::{wl_callback, wl_subcompositor, wl_subsurface, wl_surface},
 };
 
 use crate::linux::{HostLoop, NativeViewFrame, NativeViewNotice, WaylandClientStatePtr};
@@ -59,6 +59,24 @@ pub(crate) fn handle_notice(notice: NativeViewNotice) {
                 owners.remove(&(surface as usize));
             });
         }
+    }
+}
+
+fn page_redrawn_after(previous: NativeViewFrame, placement: NativeViewFrame) -> bool {
+    let crop = |placement: NativeViewFrame| {
+        (
+            placement.visible.origin.x - placement.frame.origin.x,
+            placement.visible.origin.y - placement.frame.origin.y,
+            placement.visible.size,
+            placement.frame.size,
+        )
+    };
+    crop(previous) != crop(placement)
+}
+
+pub(crate) fn placement_shown(shown: PlacementShown) {
+    if let Some((views, _)) = owner_of(shown.key) {
+        views.placement_shown(shown);
     }
 }
 
@@ -155,7 +173,17 @@ struct AttachedView {
     parked_uncommitted: bool,
     attach_reported: bool,
     subsurface: Option<wl_subsurface::WlSubsurface>,
+    surface: wl_surface::WlSurface,
     placement: Option<NativeViewFrame>,
+    placements_sent: u64,
+    placement_unshown: Option<(u64, wl_callback::WlCallback)>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PlacementShown {
+    key: usize,
+    generation: u64,
+    placement: u64,
 }
 
 pub(crate) struct WaylandNativeViews {
@@ -281,7 +309,10 @@ impl WaylandNativeViews {
             parked_uncommitted: true,
             attach_reported: false,
             subsurface: Some(subsurface),
+            surface,
             placement: None,
+            placements_sent: 0,
+            placement_unshown: None,
         });
         OWNERS.with_borrow_mut(|owners| {
             owners.insert(key, (Rc::downgrade(self), id));
@@ -411,6 +442,11 @@ impl WaylandNativeViews {
             if attached.placement == placement {
                 continue;
             }
+            let redrawn = placement.is_some_and(|placement| {
+                attached
+                    .placement
+                    .is_none_or(|previous| page_redrawn_after(previous, placement))
+            });
             attached.placement = placement;
             let (x, y) = placement.map_or((PARKED_POSITION, PARKED_POSITION), |placement| {
                 (placement.visible.origin.x, placement.visible.origin.y)
@@ -419,14 +455,42 @@ impl WaylandNativeViews {
                 subsurface.set_position(x, y);
             }
             if let Some(placement) = placement {
-                to_report.push((attached.key as u64, placement));
+                attached.placements_sent = attached.placements_sent.wrapping_add(1);
+                to_report.push((
+                    attached.key,
+                    attached.generation,
+                    attached.placements_sent,
+                    redrawn.then(|| attached.surface.clone()),
+                    placement,
+                ));
+            } else {
+                attached.placement_unshown = None;
             }
             changed = true;
         }
         if let Some(host) = &self.host {
             let window = self.window_handle();
-            for (view, placement) in to_report {
-                host.place_native_view(window, view, placement);
+            for (key, generation, sent, surface, placement) in to_report {
+                host.place_native_view(window, key as u64, placement);
+                let Some(surface) = surface else {
+                    continue;
+                };
+                let shown = surface.frame(
+                    &self.qh,
+                    PlacementShown {
+                        key,
+                        generation,
+                        placement: sent,
+                    },
+                );
+                if let Some(attached) = self
+                    .views
+                    .borrow_mut()
+                    .iter_mut()
+                    .find(|attached| attached.key == key && attached.generation == generation)
+                {
+                    attached.placement_unshown = Some((sent, shown));
+                }
             }
         }
         if *self.stacked.borrow() != shown_order {
@@ -445,6 +509,31 @@ impl WaylandNativeViews {
             changed = true;
         }
         changed
+    }
+
+    pub(crate) fn placements_shown(&self) -> bool {
+        let Ok(views) = self.views.try_borrow() else {
+            return true;
+        };
+        views
+            .iter()
+            .all(|attached| attached.placement_unshown.is_none())
+    }
+
+    fn placement_shown(&self, shown: PlacementShown) {
+        let Ok(mut views) = self.views.try_borrow_mut() else {
+            return;
+        };
+        if let Some(attached) = views.iter_mut().find(|attached| {
+            attached.key == shown.key
+                && attached.generation == shown.generation
+                && attached
+                    .placement_unshown
+                    .as_ref()
+                    .is_some_and(|(sent, _)| *sent == shown.placement)
+        }) {
+            attached.placement_unshown = None;
+        }
     }
 
     pub(crate) fn set_focused(&self, id: Option<NativeViewId>) {
@@ -596,6 +685,46 @@ mod tests {
         .unwrap();
         assert_eq!(placed.frame, rect(0, 0, 800, 600));
         assert_eq!(placed.visible, rect(100, 50, 300, 550));
+    }
+
+    #[test]
+    fn only_a_new_crop_or_size_waits_for_the_page_to_draw_again() {
+        let whole = native_view_frame(
+            view(
+                bounds(0.0, 0.0, 800.0, 600.0),
+                bounds(0.0, 0.0, 4000.0, 4000.0),
+            ),
+            1.0,
+        )
+        .unwrap();
+        let moved = native_view_frame(
+            view(
+                bounds(40.0, 0.0, 800.0, 600.0),
+                bounds(0.0, 0.0, 4000.0, 4000.0),
+            ),
+            1.0,
+        )
+        .unwrap();
+        let cropped = native_view_frame(
+            view(
+                bounds(0.0, 0.0, 800.0, 600.0),
+                bounds(240.0, 0.0, 4000.0, 4000.0),
+            ),
+            1.0,
+        )
+        .unwrap();
+        let narrowed = native_view_frame(
+            view(
+                bounds(0.0, 0.0, 800.0, 600.0),
+                bounds(0.0, 0.0, 560.0, 4000.0),
+            ),
+            1.0,
+        )
+        .unwrap();
+        assert!(!page_redrawn_after(whole, moved));
+        assert!(page_redrawn_after(whole, cropped));
+        assert!(page_redrawn_after(cropped, whole));
+        assert!(page_redrawn_after(whole, narrowed));
     }
 
     #[test]

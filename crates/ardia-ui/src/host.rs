@@ -79,6 +79,9 @@ pub trait UiHost: Send + Sync + 'static {
     fn tracks_page_slots(&self) -> bool {
         false
     }
+    fn pages_cover_overlays(&self) -> bool {
+        false
+    }
     fn page_slots(
         &self,
         _window: WindowId,

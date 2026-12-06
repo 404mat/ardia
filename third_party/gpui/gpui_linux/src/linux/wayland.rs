@@ -12,8 +12,8 @@ pub mod layer_shell;
 
 pub(crate) use client::*;
 pub(crate) use native_views::{
-    WaylandNativeViews, attached_host, forget_shell, native_view_of_surface, remember_shell,
-    set_attached_host,
+    PlacementShown, WaylandNativeViews, attached_host, forget_shell, native_view_of_surface,
+    placement_shown, remember_shell, set_attached_host,
 };
 pub use native_views::{WaylandShellSurfaces, wayland_shell_surfaces};
 
