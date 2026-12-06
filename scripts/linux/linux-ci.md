@@ -365,10 +365,12 @@ answering makes dnf fail the whole repository, so there is only ever the one.) T
 4. keep the old key in `ardia.asc` for good: older releases, and a repository `publish.sh` carries forward, stay
    signed with it. Remove a key from `ardia.asc` only when it is compromised so new installs never import it.
    Removing it from `ardia.asc` does not revoke trust on machines that already imported it: to revoke a compromised
-   key on existing installs, publish an advisory instructing users to remove the key from their RPM database
-   (`rpm -qa 'gpg-pubkey*' --qf '%{NAME}-%{VERSION}-%{RELEASE} %{SUMMARY}\n'` then `sudo rpm -e gpg-pubkey-<id>`)
-   and refresh the repository (`sudo dnf --refresh makecache` or `sudo zypper --gpg-auto-import-keys refresh ardia`)
-   so only the replacement key remains trusted.
+   key on existing installs, publish an advisory instructing users to remove the key from both the RPM database
+   (`rpm -qa 'gpg-pubkey*' --qf '%{NAME}-%{VERSION}-%{RELEASE} %{SUMMARY}\n'` then `sudo rpm -e gpg-pubkey-<id>`) and,
+   for dnf's `repo_gpgcheck=1` repository-metadata keyring, dnf's per-repository cache
+   (`sudo rm -rf /var/cache/dnf/ardia-*/pubring /var/cache/libdnf5/ardia-*/pubring`), then refresh the repository
+   (`sudo dnf --refresh makecache` or `sudo zypper --gpg-auto-import-keys refresh ardia`) so only the replacement key
+   remains trusted for both packages and repository metadata.
 
 ### The AUR
 

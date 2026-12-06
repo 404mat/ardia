@@ -48,16 +48,6 @@ give_up() {
   fi
   exit 0
 }
-digest_of() {
-  if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256sum "$1"; fi | cut -d' ' -f1
-}
-listed_assets() {
-  gh api "repos/$repo/releases/tags/$1" --jq '.assets[] | "\(.name) \(.digest // "")"' > "$2" 2>/dev/null
-}
-digest_listed() {
-  awk -v name="$1" '$1 == name { print $2 }' "$2"
-}
-
 run_with_deadline() {
   local seconds=$1
   shift
@@ -67,6 +57,15 @@ try:
 except subprocess.TimeoutExpired:
     raise SystemExit(124)
 ' "$seconds" "$@"
+}
+digest_of() {
+  if command -v shasum >/dev/null; then shasum -a 256 "$1"; else sha256sum "$1"; fi | cut -d' ' -f1
+}
+listed_assets() {
+  run_with_deadline 120 gh api "repos/$repo/releases/tags/$1" --jq '.assets[] | "\(.name) \(.digest // "")"' > "$2" 2>/dev/null
+}
+digest_listed() {
+  awk -v name="$1" '$1 == name { print $2 }' "$2"
 }
 
 work="$scratch/previous-rpm-repodata"
