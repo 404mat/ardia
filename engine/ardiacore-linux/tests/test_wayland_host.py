@@ -76,6 +76,16 @@ class WaylandHostTests(unittest.TestCase):
         self.assertEqual(registered, 'shares_display ? connection_.get() : nullptr')
         self.assertRegex(platform, r'if \(shares_display\) \{\s*use_threaded_polling = true;')
 
+    def test_a_shared_display_is_read_before_chromium_has_a_window(self):
+        platform = added_lines(PATCH.read_text(), 'ui/ozone/platform/wayland/ozone_platform_wayland.cc')
+        shared = platform.index('SetArdiaWaylandConnection(')
+        started = platform.index('connection_->event_source()->StartProcessingEvents();')
+        self.assertLess(shared, started)
+        self.assertRegex(
+            platform[shared:],
+            r'if \(shares_display\) \{\s*connection_->event_source\(\)->StartProcessingEvents\(\);\s*\}',
+        )
+
     def test_the_polling_thread_never_waits_on_a_ui_thread_that_is_stopping_it(self):
         watcher = added_lines(PATCH.read_text(), 'ui/events/platform/wayland/wayland_event_watcher.cc')
         self.assertIn('base::WaitableEvent& ui_thread_stopping() { return ui_thread_stopping_; }', watcher)

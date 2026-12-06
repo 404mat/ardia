@@ -5,7 +5,8 @@ GTK and Mesa's Vulkan and EGL drivers all use that one copy, and chrome finds it
 Chromium marks every wl_surface and wl_output it creates (wl_proxy_set_tag) and ignores input, focus and output
 events that name a surface or output it didn't create, instead of reading their user data as its own.
 --ardia-shared-wayland-display moves Chromium's socket reads to its wayland-fd thread, so the app and the Vulkan
-driver can read on the UI thread without deadlocking, and only then is the display shared. Stopping that thread wakes
+driver can read on the UI thread without deadlocking, and only then is the display shared. That thread starts as soon as
+the platform is up, not with Chromium's first window, so the app's own windows get their input while no page is open. Stopping that thread wakes
 a dispatch it is waiting on the UI thread to run and waits until it has stopped watching, so a connection torn down
 after the UI loop ended (quit) joins it instead of hanging on it. After each dispatch, and
 after each UI-thread roundtrip, g_ardia_wayland_after_dispatch tells the app so it can drain its own queue. A normal
@@ -1644,6 +1645,17 @@ new file mode 100644
  
      if (drm_render_node_fd.is_valid()) {
        connection_->buffer_manager_host()->SetDrmSyncobjWrapper(
+@@ -320,6 +328,10 @@
+         base::Unretained(connection_.get()),
+         base::Unretained(connection_->event_source()));
+ 
++    if (shares_display) {
++      connection_->event_source()->StartProcessingEvents();
++    }
++
+     return true;
+   }
+ 
 --- a/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
 +++ b/ui/ozone/platform/wayland/host/wayland_toplevel_window.cc
 @@ -4,6 +4,8 @@
