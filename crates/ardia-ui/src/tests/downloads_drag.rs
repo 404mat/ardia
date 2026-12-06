@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use ardia_state::downloads::{Download, DownloadState};
 use ardia_state::windows::Popover;
@@ -17,7 +17,7 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn download(id: &str, path: &PathBuf, state: DownloadState, start_time: f64) -> Download {
+fn download(id: &str, path: &Path, state: DownloadState, start_time: f64) -> Download {
     Download {
         id: DownloadId::new(id),
         url: format!("https://files.example/{id}"),
