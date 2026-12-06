@@ -461,42 +461,89 @@ fn pip_button(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
     )
 }
 
-fn speaker(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
-    let mute = ardia_state::mute::mute_state(c.state, tab);
-    if !tab.live.audible && mute.is_none() {
-        return None;
+pub fn toggle_mute_press(
+    c: &Chrome,
+    tab: &Tab,
+) -> impl Fn(&gpui::ClickEvent, &mut gpui::Window, &mut gpui::App) + 'static {
+    let emit = c.emit.clone();
+    let msg = Msg::Stores(ardia_state::mute::toggle_mute(c.state, tab));
+    move |_, window, cx| {
+        cx.stop_propagation();
+        emit.send(msg.clone(), window, cx);
     }
-    let muted = mute.is_some();
+}
+
+pub fn speaker_glyph(c: &Chrome, tab: &Tab) -> Option<Icon> {
+    let mute = ardia_state::mute::mute_state(c.state, tab);
+    (tab.live.audible || mute.is_some()).then_some(if mute.is_some() {
+        Icon::SpeakerSlash
+    } else {
+        Icon::Speaker
+    })
+}
+
+pub struct SpeakerBadge {
+    pub id: &'static str,
+    pub size: (f32, f32),
+    pub radius: f32,
+    pub backing: Option<gpui::Hsla>,
+}
+
+pub fn speaker_badge(
+    c: &Chrome,
+    tab: &Tab,
+    badge: SpeakerBadge,
+    glyph: AnyElement,
+) -> gpui::Stateful<gpui::Div> {
+    let title = ardia_state::mute::mute_title(ardia_state::mute::mute_state(c.state, tab));
+    let selector = format!("{}:{}", badge.id, tab.id);
+    let (w, h) = badge.size;
+    div()
+        .id(row_id(badge.id, tab.id.as_str()))
+        .a11y_button(title)
+        .debug_selector(move || selector)
+        .w(px(w))
+        .h(px(h))
+        .rounded(px(badge.radius))
+        .when_some(badge.backing, |this, fill| this.bg(fill))
+        .flex()
+        .items_center()
+        .justify_center()
+        .tooltip(tooltip(title.into(), c.p))
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(toggle_mute_press(c, tab))
+        .child(
+            div()
+                .id("fill")
+                .absolute()
+                .inset_0()
+                .rounded(px(badge.radius))
+                .hover(|s| s.bg(c.p.toolbar_hover))
+                .active(|s| s.bg(c.p.toolbar_pressed)),
+        )
+        .child(glyph)
+}
+
+fn speaker(c: &Chrome, tab: &Tab) -> Option<AnyElement> {
+    let glyph = speaker_glyph(c, tab)?;
     let (w, h) = STATUS_GLYPH_FRAME;
     Some(
-        div()
-            .id(row_id("mute", tab.id.as_str()))
-            .a11y_button(ardia_state::mute::mute_title(mute))
-            .debug_selector(|| "row-mute".into())
-            .flex_none()
-            .ml(px(STATUS_GAP - TITLE_GAP))
-            .w(px(c.points(w)))
-            .h(px(c.look.icon_points(h)))
-            .flex()
-            .items_center()
-            .justify_center()
-            .active(|s| s.scale(crate::primitives::tokens::press_scale::ICON))
-            .tooltip(tooltip(ardia_state::mute::mute_title(mute).into(), c.p))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .on_click(
-                c.emit
-                    .click(Msg::Stores(ardia_state::mute::toggle_mute(c.state, tab))),
-            )
-            .child(icon(
-                if muted {
-                    Icon::SpeakerSlash
-                } else {
-                    Icon::Speaker
-                },
-                c.points(12.),
-                c.p.text_tab,
-            ))
-            .into_any_element(),
+        speaker_badge(
+            c,
+            tab,
+            SpeakerBadge {
+                id: "row-mute",
+                size: (c.points(w), c.look.icon_points(h)),
+                radius: row_look::close_radius(),
+                backing: None,
+            },
+            icon(glyph, c.points(12.), c.p.text_tab).into_any_element(),
+        )
+        .relative()
+        .flex_none()
+        .ml(px(STATUS_GAP - TITLE_GAP))
+        .active(|s| s.scale(crate::primitives::tokens::press_scale::ICON))
+        .into_any_element(),
     )
 }
 
@@ -1161,8 +1208,8 @@ fn attach_split_drag(
 
 pub const PANE_CLOSE_INSET: f32 = 2.0;
 pub const PANE_LEADING: f32 = 6.0;
-pub const PANE_TITLE_GAP: f32 = 4.0;
 pub const PANE_LABEL_GAP: f32 = 6.0;
+pub const PANE_SPEAKER_PAD: f32 = 2.0;
 pub const PANE_ICON: f32 = 14.0;
 pub fn pane_title_size() -> f32 {
     crate::primitives::tokens::type_size::small()
@@ -1192,8 +1239,56 @@ pub fn split_pane_width(row_width: f32, panes: usize) -> f32 {
     ((row_width - PANE_INSET * 2.0 - PANE_GAP * (panes - 1.0)) / panes).max(0.0)
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PaneLeads {
+    pub favicon: bool,
+    pub speaker: bool,
+}
+
+pub fn pane_speaker_width(icon: f32) -> f32 {
+    icon + PANE_SPEAKER_PAD + PANE_LABEL_GAP
+}
+
+pub fn pane_favicon_width(icon: f32) -> f32 {
+    icon + PANE_LABEL_GAP
+}
+
+pub fn pane_controls_width(shape: PaneShape) -> f32 {
+    PANE_LEADING + shape.close_box + PANE_CLOSE_INSET * 2.0
+}
+
+pub fn pane_leads(
+    pane_width: f32,
+    icon: f32,
+    speaker: bool,
+    closes: bool,
+    shape: PaneShape,
+) -> PaneLeads {
+    let room = pane_width - pane_controls_width(shape);
+    let favicon = pane_favicon_width(icon);
+    if speaker {
+        let speaker_width = pane_speaker_width(icon);
+        if room >= favicon + speaker_width {
+            return PaneLeads {
+                favicon: true,
+                speaker: true,
+            };
+        }
+        if room >= speaker_width {
+            return PaneLeads {
+                favicon: false,
+                speaker: true,
+            };
+        }
+    }
+    PaneLeads {
+        favicon: !closes || room >= favicon,
+        speaker: false,
+    }
+}
+
 pub fn pane_icon_gives_way(pane_width: f32, icon: f32, shape: PaneShape) -> bool {
-    pane_width < PANE_LEADING + icon + PANE_TITLE_GAP + shape.close_box + PANE_CLOSE_INSET * 2.0
+    !pane_leads(pane_width, icon, false, true, shape).favicon
 }
 
 pub fn split_pane_hover_key(window: &str) -> String {
@@ -1317,6 +1412,28 @@ fn attach_pane_drag(
     })
 }
 
+fn pane_speaker(c: &Chrome, tab: &Tab, side: f32, ink: gpui::Hsla) -> Option<AnyElement> {
+    let glyph = speaker_glyph(c, tab)?;
+    Some(
+        speaker_badge(
+            c,
+            tab,
+            SpeakerBadge {
+                id: "pane-mute",
+                size: (side + PANE_SPEAKER_PAD, side),
+                radius: row_look::close_radius(),
+                backing: None,
+            },
+            icon(glyph, c.points(11.), ink).into_any_element(),
+        )
+        .relative()
+        .flex_none()
+        .mr(px(PANE_LABEL_GAP))
+        .active(|s| s.scale(crate::primitives::tokens::press_scale::ICON))
+        .into_any_element(),
+    )
+}
+
 fn split_pane(
     c: &Chrome,
     tab: &Tab,
@@ -1333,7 +1450,13 @@ fn split_pane(
     let hovered = row_look::is_hovered(&hover_key, &item);
     let closes = hovered && !c.renaming_tab(&tab.id);
     let icon_size = c.look.icon_points(PANE_ICON);
-    let icon_gives_way = closes && pane_icon_gives_way(pane_width, icon_size, shape);
+    let leads = pane_leads(
+        pane_width,
+        icon_size,
+        speaker_glyph(c, tab).is_some(),
+        closes,
+        shape,
+    );
     let fill = split_pane_fill(tones, row_active, current);
     let (fade, fading) = if fill.hover.is_some() {
         row_look::hover_fade(&hover_key, &item)
@@ -1408,7 +1531,7 @@ fn split_pane(
         })
         .on_mouse_down(MouseButton::Right, menu(c, tab))
         .on_mouse_down(MouseButton::Middle, middle_close(c, tab))
-        .when(!icon_gives_way, |this| {
+        .when(leads.favicon, |this| {
             this.child(
                 div()
                     .flex_none()
@@ -1418,6 +1541,9 @@ fn split_pane(
                     })
                     .child(render_favicon(&c.favicon(tab), icon_size, c.p)),
             )
+        })
+        .when(leads.speaker, |this| {
+            this.children(pane_speaker(c, tab, icon_size, ink))
         })
         .child(title)
         .when(closes, |this| this.child(split_pane_close(c, tab, shape)));
@@ -2093,6 +2219,69 @@ mod split_row_tests {
         assert!(three < two);
         assert!(!pane_icon_gives_way(two, PANE_ICON, shape));
         assert!(pane_icon_gives_way(40.0, PANE_ICON, shape));
+    }
+
+    #[test]
+    fn a_narrow_pane_drops_its_favicon_for_the_speaker_whether_hovered_or_not() {
+        let shape = split_pane_shape();
+        let used = |leads: PaneLeads| {
+            pane_controls_width(shape)
+                + if leads.favicon {
+                    pane_favicon_width(PANE_ICON)
+                } else {
+                    0.0
+                }
+                + if leads.speaker {
+                    pane_speaker_width(PANE_ICON)
+                } else {
+                    0.0
+                }
+        };
+        let everything = pane_controls_width(shape)
+            + pane_favicon_width(PANE_ICON)
+            + pane_speaker_width(PANE_ICON);
+        let narrow = 65.0;
+        assert!(
+            everything > narrow,
+            "a 65 pt pane cannot hold the favicon, the speaker and the close button together"
+        );
+        for closes in [false, true] {
+            let leads = pane_leads(narrow, PANE_ICON, true, closes, shape);
+            assert_eq!(
+                leads,
+                PaneLeads {
+                    favicon: false,
+                    speaker: true
+                },
+                "hovered {closes}"
+            );
+            assert!(used(leads) <= narrow, "{} > {narrow}", used(leads));
+        }
+        for closes in [false, true] {
+            assert_eq!(
+                pane_leads(everything, PANE_ICON, true, closes, shape),
+                PaneLeads {
+                    favicon: true,
+                    speaker: true
+                }
+            );
+        }
+        assert_eq!(
+            pane_leads(everything - 0.5, PANE_ICON, true, true, shape),
+            PaneLeads {
+                favicon: false,
+                speaker: true
+            },
+            "the favicon's 6 pt margin counts, so the close button never overflows just above the cutoff"
+        );
+        let tiny = pane_controls_width(shape) + pane_favicon_width(PANE_ICON);
+        for closes in [false, true] {
+            let squeezed = pane_leads(tiny, PANE_ICON, true, closes, shape);
+            assert!(!squeezed.speaker, "hovered {closes}");
+            assert!(used(squeezed) <= tiny);
+        }
+        assert!(!pane_icon_gives_way(tiny, PANE_ICON, shape));
+        assert!(pane_icon_gives_way(tiny - 0.5, PANE_ICON, shape));
     }
 }
 
