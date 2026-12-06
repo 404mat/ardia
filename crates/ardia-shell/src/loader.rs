@@ -64,12 +64,25 @@ pub fn with_revision(path: &str, revision: u64) -> String {
 }
 
 pub struct DirectorySource {
+    #[cfg(not(unix))]
     root: PathBuf,
+    #[cfg(unix)]
+    root_fd: Option<std::os::fd::OwnedFd>,
 }
 
 impl DirectorySource {
     pub fn new(root: impl Into<PathBuf>) -> Self {
-        Self { root: root.into() }
+        let root = root.into();
+        #[cfg(unix)]
+        {
+            Self {
+                root_fd: open_root_dir(&root),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            Self { root }
+        }
     }
 
     fn components(path: &str) -> Option<Vec<&str>> {
@@ -82,16 +95,41 @@ impl DirectorySource {
 
     fn open_contained(&self, path: &str) -> Option<File> {
         let parts = Self::components(path)?;
-        let root = std::fs::canonicalize(&self.root).ok()?;
-        open_beneath(&root, &parts)
+        #[cfg(unix)]
+        {
+            use std::os::fd::AsRawFd;
+            let root_fd = self.root_fd.as_ref()?;
+            open_beneath_fd(root_fd.as_raw_fd(), &parts)
+        }
+        #[cfg(not(unix))]
+        {
+            let root = std::fs::canonicalize(&self.root).ok()?;
+            open_beneath(&root, &parts)
+        }
     }
 }
 
 #[cfg(unix)]
-fn open_beneath(root: &Path, parts: &[&str]) -> Option<File> {
+fn open_root_dir(root: &Path) -> Option<std::os::fd::OwnedFd> {
+    use std::ffi::CString;
+    use std::os::fd::FromRawFd;
+    use std::os::unix::ffi::OsStrExt;
+
+    let canonical = std::fs::canonicalize(root).ok()?;
+    let root_name = CString::new(canonical.as_os_str().as_bytes()).ok()?;
+    let descriptor = unsafe {
+        libc::open(
+            root_name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+        )
+    };
+    (descriptor >= 0).then(|| unsafe { std::os::fd::OwnedFd::from_raw_fd(descriptor) })
+}
+
+#[cfg(unix)]
+fn open_beneath_fd(root_fd: std::os::fd::RawFd, parts: &[&str]) -> Option<File> {
     use std::ffi::{CStr, CString};
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
-    use std::os::unix::ffi::OsStrExt;
 
     fn open_at(directory: RawFd, name: &CStr, flags: libc::c_int) -> Option<OwnedFd> {
         let descriptor = unsafe { libc::openat(directory, name.as_ptr(), flags) };
@@ -99,23 +137,20 @@ fn open_beneath(root: &Path, parts: &[&str]) -> Option<File> {
     }
 
     let (last, walk) = parts.split_last()?;
-    let root_name = CString::new(root.as_os_str().as_bytes()).ok()?;
-    let mut directory = open_at(
-        libc::AT_FDCWD,
-        &root_name,
-        libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
-    )?;
+    let mut owned: Option<OwnedFd> = None;
     for part in walk {
         let name = CString::new(*part).ok()?;
-        directory = open_at(
-            directory.as_raw_fd(),
+        let parent = owned.as_ref().map_or(root_fd, AsRawFd::as_raw_fd);
+        owned = Some(open_at(
+            parent,
             &name,
             libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
-        )?;
+        )?);
     }
     let name = CString::new(*last).ok()?;
+    let parent = owned.as_ref().map_or(root_fd, AsRawFd::as_raw_fd);
     let file = File::from(open_at(
-        directory.as_raw_fd(),
+        parent,
         &name,
         libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOCTTY | libc::O_CLOEXEC,
     )?);

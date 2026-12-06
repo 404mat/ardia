@@ -291,7 +291,11 @@ let current = null;
 const flat = (value) => String(value).trim().replace(/\s+/g, "_");
 const tokenish = /^[a-z][a-z0-9-]*(\/[0-9]+)?$/;
 const formatValue = (kind, value) => {
-  if (kind === 1 || kind === 3) return "[" + flat(value) + "]";
+  if (kind === 1 || kind === 3) {
+    const text = flat(value);
+    if (text === "full" || text === "auto") return text;
+    return "[" + text + "]";
+  }
   if (kind === 2) { const text = String(value).trim(); return tokenish.test(text) ? text : "[" + flat(text) + "]"; }
   return flat(value);
 };
@@ -351,17 +355,30 @@ const applyProps = (node, props, widgetProps) => {
 };
 const widget = (name, props) => { const node = new El("widget"); node.$x = String(name ?? ""); applyProps(node, props ?? {}, true); return node; };
 function Fragment(props) { const out = []; pushChild(out, props == null ? null : props.children); return out; }
+const cloneWithKey = (node, key) => {
+  const copy = new El(node.$k);
+  copy.$s = node.$s;
+  copy.$c = node.$c;
+  copy.$h = node.$h;
+  copy.$x = node.$x;
+  copy.$p = node.$p;
+  copy.$kv = key == null ? null : String(key);
+  return copy;
+};
 const keyedText = (value, key) => { const node = new El("text"); node.$x = String(value); return node.key(key); };
 const keyed = (out, key) => {
   if (key == null) return out;
-  if (out instanceof El) return out.key(key);
+  if (out instanceof El) return cloneWithKey(out, key);
   if (Array.isArray(out)) {
     const items = [];
     pushChild(items, out);
     const prefix = String(key);
     return items.map((item, index) => {
-      if (item instanceof El) return item.key(prefix + ":" + (item.$kv ?? index));
-      return keyedText(item, prefix + ":" + index);
+      if (item instanceof El) {
+        const suffix = item.$kv != null ? jsonStringify([prefix, "k", item.$kv]) : jsonStringify([prefix, "i", index]);
+        return cloneWithKey(item, suffix);
+      }
+      return keyedText(item, jsonStringify([prefix, "i", index]));
     });
   }
   if (out == null || out === false || out === true) return out;
@@ -460,7 +477,7 @@ const ui = Object.freeze({
     if (typeof target !== "function") throw new TypeError("ardia/ui: " + spec + " has no view export named " + exportName);
     const props = jsonParse(propsJson);
     const gen = Number.isFinite(generationBase) && generationBase > 0 ? generationBase : 0;
-    const view = { id, hooks: [], hook: 0, handlers: [], gen, props, cx: null, render: null, asyncError: null, subs: new Set() };
+    const view = { id, hooks: [], hook: 0, handlers: [], gen, props, cx: null, render: null, hasAsyncError: false, asyncError: null, subs: new Set() };
     view.cx = makeCx(view);
     views.set(id, view);
     if (target.prototype && typeof target.prototype.render === "function") {
@@ -484,7 +501,7 @@ const ui = Object.freeze({
   render(id) {
     const view = views.get(id);
     if (!view) throw new Error("ardia/ui: view " + id + " is not mounted");
-    if (view.asyncError) { const error = view.asyncError; view.asyncError = null; throw error; }
+    if (view.hasAsyncError) { const error = view.asyncError; view.hasAsyncError = false; view.asyncError = null; throw error; }
     view.handlers = [];
     view.hook = 0;
     view.gen++;
@@ -508,7 +525,7 @@ const ui = Object.freeze({
     try {
       const result = fn(jsonParse(payloadJson), view.cx);
       if (result && typeof result.then === "function") {
-        result.then(undefined, (error) => { view.asyncError = error ?? new Error("async handler rejected"); dirty.add(view.id); });
+        result.then(undefined, (error) => { view.hasAsyncError = true; view.asyncError = error === undefined ? new Error("async handler rejected") : error; dirty.add(view.id); });
       }
     } finally {
       current = previous;
@@ -545,32 +562,33 @@ const host = Object.freeze({
       on(callback) {
         if (typeof callback !== "function") throw new TypeError("ardia: event listeners must be functions");
         const owner = current;
-        let byCallback = listeners.get(key);
-        if (!byCallback) { byCallback = new Map(); listeners.set(key, byCallback); }
-        let byOwner = byCallback.get(callback);
-        if (!byOwner) { byOwner = new Map(); byCallback.set(callback, byOwner); }
+        let bucket = listeners.get(key);
+        if (!bucket) { bucket = { order: new Set(), byCallback: new Map() }; listeners.set(key, bucket); }
+        let byOwner = bucket.byCallback.get(callback);
+        if (!byOwner) { byOwner = new Map(); bucket.byCallback.set(callback, byOwner); }
         const existing = byOwner.get(owner);
         if (existing) return existing.off;
         const record = { callback, owner, active: true, off: null };
         record.off = () => {
           if (!record.active) return;
           record.active = false;
+          bucket.order.delete(record);
           if (byOwner.get(owner) === record) byOwner.delete(owner);
-          if (byOwner.size === 0 && byCallback.get(callback) === byOwner) byCallback.delete(callback);
-          if (byCallback.size === 0 && listeners.get(key) === byCallback) listeners.delete(key);
+          if (byOwner.size === 0 && bucket.byCallback.get(callback) === byOwner) bucket.byCallback.delete(callback);
+          if (bucket.order.size === 0 && listeners.get(key) === bucket) listeners.delete(key);
           if (owner) owner.subs.delete(record.off);
         };
         byOwner.set(owner, record);
+        bucket.order.add(record);
         if (owner) owner.subs.add(record.off);
         return record.off;
       },
     });
   },
   emit(module, name, payload) {
-    const byCallback = listeners.get(module + "\u0000" + name);
-    if (!byCallback) return "[]";
-    const records = [];
-    for (const byOwner of byCallback.values()) for (const record of byOwner.values()) records.push(record);
+    const bucket = listeners.get(module + "\u0000" + name);
+    if (!bucket) return "[]";
+    const records = [...bucket.order];
     const value = jsonParse(payload);
     const failures = [];
     for (const record of records) {
@@ -581,9 +599,20 @@ const host = Object.freeze({
       try {
         callback(value);
       } catch (error) {
-        const message = error && typeof error.message === "string" ? error.message : String(error);
-        const stack = error && typeof error.stack === "string" ? error.stack : null;
-        failures.push({ view: record.owner ? record.owner.id : null, message, stack });
+        let message = "host event subscriber threw";
+        let stack = null;
+        try {
+          if (error && typeof error.message === "string") message = error.message;
+          else message = String(error);
+        } catch {}
+        try {
+          if (error && typeof error.stack === "string") stack = error.stack;
+        } catch {}
+        failures.push({
+          view: record.owner ? record.owner.id : null,
+          message: message.slice(0, 4096),
+          stack: stack ? stack.slice(0, 16384) : null,
+        });
       } finally {
         current = previous;
       }

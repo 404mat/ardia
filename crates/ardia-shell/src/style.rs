@@ -233,7 +233,7 @@ impl StyleCache {
     }
 
     fn evict_all(&mut self) {
-        self.entries.clear();
+        self.entries = HashMap::new();
         self.retained_bytes = 0;
     }
 

@@ -399,11 +399,11 @@ fn jsx_keys_survive_function_components(app: &mut TestAppContext) {
             "row-a",
             "row-b",
             "7",
-            "pair:0",
-            "pair:second",
+            r#"["pair","i",0]"#,
+            r#"["pair","k","second"]"#,
             "label",
-            "frag:0",
-            "frag:1"
+            r#"["frag","i",0]"#,
+            r#"["frag","i",1]"#,
         ]
     );
     let texts = view_texts(&view, &mut cx);
@@ -637,4 +637,148 @@ export default () => text(`got ${__host()}`);"#,
     );
     let (view, mut cx) = open(app, &runtime, MountSpec::new("app.js"));
     wait_for_text(&view, &mut cx, "got ok");
+}
+
+#[gpui::test]
+fn host_module_export_named_global_this_imports_and_runs(app: &mut TestAppContext) {
+    let module = HostModule::new("ardia/shadow")
+        .sync_fn("globalThis", Signature::new().returns("string"), |_| {
+            Ok(json!("shadow-ok"))
+        })
+        .event("ping", "number");
+    let runtime = spawn(
+        config(&[(
+            "app.js",
+            r#"import { globalThis as gt, ping } from "ardia/shadow";
+import { text } from "ardia/ui";
+export default () => text(`${gt()} ${typeof ping.on}`);"#,
+        )])
+        .host_module(module),
+    );
+    let (view, mut cx) = open(app, &runtime, MountSpec::new("app.js"));
+    wait_for_text(&view, &mut cx, "shadow-ok function");
+}
+
+#[gpui::test]
+fn hostile_thrown_object_in_subscriber_still_delivers_to_later_views_in_order(
+    app: &mut TestAppContext,
+) {
+    let order: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = order.clone();
+    let module = HostModule::new("ardia/bus")
+        .event("ping", "number")
+        .sync_fn("record", Signature::new(), move |args| {
+            if let Some(tag) = args.first().and_then(|v| v.as_str()) {
+                seen.lock().push(tag.to_owned());
+            }
+            Ok(json!(null))
+        });
+    let runtime = spawn(
+        config(&[
+            (
+                "first.js",
+                r#"import { ping, record } from "ardia/bus";
+import { text } from "ardia/ui";
+export default function First(_props, cx) {
+  const [n, setN] = cx.useState(0);
+  const sub = cx.useRef(false);
+  if (!sub.current) {
+    sub.current = true;
+    ping.on((v) => { record("first"); setN(v); });
+  }
+  return text(`first ${n}`);
+}"#,
+            ),
+            (
+                "hostile.js",
+                r#"import { ping } from "ardia/bus";
+import { text } from "ardia/ui";
+export default function Hostile(_props, cx) {
+  const sub = cx.useRef(false);
+  if (!sub.current) {
+    sub.current = true;
+    ping.on(() => {
+      throw {
+        get message() { throw new Error("getter boom"); },
+        toString() { throw new Error("string boom"); },
+      };
+    });
+  }
+  return text("hostile");
+}"#,
+            ),
+            (
+                "third.js",
+                r#"import { ping, record } from "ardia/bus";
+import { text } from "ardia/ui";
+export default function Third(_props, cx) {
+  const [n, setN] = cx.useState(0);
+  const sub = cx.useRef(false);
+  if (!sub.current) {
+    sub.current = true;
+    ping.on((v) => { record("third"); setN(v); });
+  }
+  return text(`third ${n}`);
+}"#,
+            ),
+        ])
+        .host_module(module),
+    );
+    let emitter = runtime.emitter("ardia/bus", "ping").unwrap();
+    let (first, mut first_cx) = open(app, &runtime, MountSpec::new("first.js"));
+    let (hostile, mut hostile_cx) = open(app, &runtime, MountSpec::new("hostile.js"));
+    let (third, mut third_cx) = open(app, &runtime, MountSpec::new("third.js"));
+    wait_for_text(&first, &mut first_cx, "first 0");
+    wait_for_text(&hostile, &mut hostile_cx, "hostile");
+    wait_for_text(&third, &mut third_cx, "third 0");
+    assert!(emitter.emit(&json!(1)));
+    wait_for_text(&first, &mut first_cx, "first 1");
+    wait_for_text(&third, &mut third_cx, "third 1");
+    settle(&hostile, &mut hostile_cx);
+    let (kind, _) = failure(&hostile, &mut hostile_cx).expect("hostile view failed");
+    assert_eq!(kind, ErrorKind::Exception);
+    assert!(failure(&first, &mut first_cx).is_none());
+    assert!(failure(&third, &mut third_cx).is_none());
+    assert_eq!(*order.lock(), vec!["first".to_owned(), "third".to_owned()]);
+}
+
+#[gpui::test]
+fn falsy_async_handler_rejection_still_surfaces_as_view_failure(app: &mut TestAppContext) {
+    let runtime = spawn(config(&[(
+        "app.js",
+        r#"import { div } from "ardia/ui";
+export default () => div().onClick(() => Promise.reject(false)).child("tap");"#,
+    )]));
+    let (view, mut cx) = open(app, &runtime, MountSpec::new("app.js"));
+    wait_for_text(&view, &mut cx, "tap");
+    let current = snapshot(&view, &mut cx).unwrap();
+    let handler = click_handler(&current).unwrap();
+    assert!(runtime.dispatch(
+        view_id(&view, &mut cx),
+        current.generation,
+        handler,
+        &json!({})
+    ));
+    wait_for(&view, &mut cx, "falsy rejection failure", |view| {
+        view.failure().is_some()
+    });
+}
+
+#[gpui::test]
+fn fluent_rounded_full_emits_unbracketed_rounded_full_class(app: &mut TestAppContext) {
+    let runtime = spawn(config(&[(
+        "app.js",
+        r#"import { div } from "ardia/ui";
+export default () => div().rounded("full").child("pill");"#,
+    )]));
+    let (view, mut cx) = open(app, &runtime, MountSpec::new("app.js"));
+    wait_for_text(&view, &mut cx, "pill");
+    let current = snapshot(&view, &mut cx).unwrap();
+    let style_index = current.nodes[0].style.expect("root style") as usize;
+    let root_style = &current.styles[style_index];
+    assert!(
+        root_style.unknown.is_empty(),
+        "unexpected unknown tokens: {:?}",
+        root_style.unknown
+    );
 }

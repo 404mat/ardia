@@ -220,7 +220,14 @@ impl Resolver for ShellResolver {
         if BUILTIN_MODULES.contains(&name) || self.host.get(name).is_some() {
             return Ok(name.to_owned());
         }
-        let root = self.root.lock().clone();
+        let root = {
+            let mut slot = self.root.lock();
+            if (base.is_empty() || base == "eval_script") && slot.as_deref() == Some(name) {
+                slot.take()
+            } else {
+                None
+            }
+        };
         resolve_module(self.sources.as_ref(), root.as_deref(), base, name)
             .map_err(|message| rquickjs::Error::new_resolving_message(base, name, message))
     }

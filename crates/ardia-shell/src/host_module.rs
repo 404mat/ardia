@@ -158,22 +158,32 @@ impl HostModule {
 
     pub fn js_source(&self) -> String {
         let module = json_string(&self.name);
-        let mut source = String::new();
-        for export in &self.exports {
+        let mut prefix = String::from("__ardia_h");
+        while self
+            .exports
+            .iter()
+            .any(|export| export.name.starts_with(&prefix))
+        {
+            prefix.push('_');
+        }
+        let bridge = format!("{prefix}b");
+        let mut source = format!("const {bridge} = globalThis.__ardiaHost;\n");
+        for (index, export) in self.exports.iter().enumerate() {
             let name = &export.name;
+            let local = format!("{prefix}{index}");
             let call = json_string(name);
             let _ = match export.kind {
                 HostExportKind::Sync(_) => writeln!(
                     source,
-                    "export function {name}(...args) {{ return globalThis.__ardiaHost.callSync({module}, {call}, args); }}"
+                    "function {local}(...args) {{ return {bridge}.callSync({module}, {call}, args); }}\nexport {{ {local} as {name} }};"
                 ),
                 HostExportKind::Async(_) => writeln!(
                     source,
-                    "export function {name}(...args) {{ return globalThis.__ardiaHost.callAsync({module}, {call}, args); }}"
+                    "function {local}(...args) {{ return {bridge}.callAsync({module}, {call}, args); }}\nexport {{ {local} as {name} }};"
                 ),
                 HostExportKind::Event => writeln!(
                     source,
-                    "export const {name} = globalThis.__ardiaHost.event({module}, {call});"
+                    "const {local} = {bridge}.event({module}, {call});\nexport {{ {local} as {name} }};"
                 ),
             };
         }
@@ -474,8 +484,8 @@ mod tests {
             })
             .event("tick", "number");
         let source = module.js_source();
-        assert!(source.contains("export function add"));
-        assert!(source.contains("export function later"));
-        assert!(source.contains("export const tick"));
+        assert!(source.contains(" as add };"), "{source}");
+        assert!(source.contains(" as later };"), "{source}");
+        assert!(source.contains(" as tick };"), "{source}");
     }
 }

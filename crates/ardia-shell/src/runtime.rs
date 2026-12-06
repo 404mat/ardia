@@ -568,7 +568,10 @@ fn scroll_delta(text: &str) -> Option<(f64, f64, serde_json::Map<String, JsonVal
 fn sum_scroll(earlier: &str, later: &str) -> Option<String> {
     let (earlier_dx, earlier_dy, earlier_fields) = scroll_delta(earlier)?;
     let (later_dx, later_dy, mut later_fields) = scroll_delta(later)?;
-    if earlier_fields.get("unit") != later_fields.get("unit") {
+    let unit = earlier_fields.get("unit").and_then(JsonValue::as_str)?;
+    if !matches!(unit, "pixels" | "lines")
+        || later_fields.get("unit").and_then(JsonValue::as_str) != Some(unit)
+    {
         return None;
     }
     let total = |left: f64, right: f64| {
@@ -690,10 +693,22 @@ impl Worker {
                     record.failed = false;
                     record.revision = self.next_revision;
                 }
-                if self.retired_revisions >= MAX_RETIRED_REVISIONS {
+                let recycled = if self.retired_revisions >= MAX_RETIRED_REVISIONS {
                     self.recycle_engine(view);
-                }
+                    true
+                } else {
+                    false
+                };
                 self.mount_view(view);
+                if !recycled
+                    && self
+                        .engine
+                        .as_ref()
+                        .is_some_and(|engine| engine.is_poisoned())
+                {
+                    self.recycle_engine(view);
+                    self.mount_view(view);
+                }
             }
             WorkerMsg::Event {
                 view,
