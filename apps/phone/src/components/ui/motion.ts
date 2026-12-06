@@ -1,6 +1,6 @@
 import { Easing, Platform } from "react-native";
 import { CARD_MOVE_RESPONSE, GLASS_FADE_MS, SETTLE_RESPONSE } from "../../lib/sharedMotion";
-import { TRAY_LIFT } from "../../lib/trayMotion";
+import { TRAY_ARRIVAL, TRAY_LIFT } from "../../lib/trayMotion";
 import { Easing as WorkletEasing, withSpring, withTiming, type AnimationCallback, type WithTimingConfig } from "react-native-reanimated";
 
 const onIPhone = Platform.OS === "ios";
@@ -101,7 +101,7 @@ export const trayMotion = {
   reduced: 200,
   resultsIn: 100,
   rise: trayRise,
-  arrive: { ms: 160, rise: 24 },
+  arrive: spring(TRAY_ARRIVAL.response, TRAY_ARRIVAL.dampingFraction),
 } as const;
 
 export const barReturnMotion = { leaveMs: 100, fadeMs: glassFadeMs, shift: 12 } as const;

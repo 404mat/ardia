@@ -120,6 +120,7 @@ import { deckLivePreview, deckLivePreviewShrink, deckPull, expandLiveDeckPreview
 import { cardHitSeq, currentPhoneGeneration, DECK_HIT_LABELS, deckAwaitsEntrance, deckTurn, deckCardLift, deckChromeOwned, deckChromeTurn, deckCommandPending, deckLiftCurrent, settleDeckCommand, deckGeometryChanged, deckHitMark, deckLive, deckOwnsInput, deckRevisionOf, dropDeckHits, followDeckChromeOnUI, forgetPreparedDeck, markDeckEntranceCommitted, peekDeckHit, prepareDeck, takeDeckCardHit, takeDeckHit, useDeckHits, usePhoneTurn, type DeckCardLift, type DeckHitCommand } from "../../state/browse/deckTurn";
 import { UiFrameMark, uiFrameMarkStyle } from "../ui/UiFrameMark";
 import { DECK_PULL, DECK_PULL_SPRING, pullTarget, stackPullTarget } from "../../lib/deckPull";
+import { deckEnterPose, deckEnterReveal } from "../../lib/deckEnter";
 import { glassFadeMs } from "../ui/motion";
 import { barSpanCenter, deckHeaderSides, deckStripOf, incognitoInHeader } from "../../lib/bottomBarSpan";
 import { useBarGlyphFade, useDeckPulled } from "./deckPulled";
@@ -129,9 +130,6 @@ type Phase = { kind: "opening" | "settled" | "closing"; id: string | null };
 type DeckPrivateBackdrop = "instant" | "fade" | null;
 
 export const deckGlassPrivately = (incognito: boolean, side: boolean, privateBackdrop: DeckPrivateBackdrop) => incognito || side || privateBackdrop !== null;
-
-const DECK_ENTER_SCALE = 0.92;
-const DECK_ENTER_SHIFT = 28;
 
 const SETTLED: Phase = { kind: "settled", id: null };
 
@@ -350,8 +348,8 @@ export const TabDeck = memo(function TabDeck() {
     if (!shown) handedOverAway.value = 0;
   }, [shown]);
   const cardsStyle = useAnimatedStyle(() => {
-    const reveal = waking.value ? 1 : deckReveal.value;
-    const transform = reveal < 1 ? [{ translateY: (1 - reveal) * DECK_ENTER_SHIFT }, { scale: DECK_ENTER_SCALE + (1 - DECK_ENTER_SCALE) * reveal }] : [];
+    const pose = deckEnterPose(deckEnterReveal({ pulling: pulling.value, warm: deckPull.warm.value, liveTurn: deckLive.value, reveal: deckReveal.value }));
+    const transform = pose ? [{ translateY: pose.translateY }, { scale: pose.scale }] : [];
     if (!redesigned) return { opacity: cardsOpacity.value, transform };
     return { opacity: waking.value ? 1 : cardsOpacity.value * sideFade.value, transform };
   }, [redesigned]);

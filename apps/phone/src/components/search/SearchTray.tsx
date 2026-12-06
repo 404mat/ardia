@@ -22,7 +22,7 @@ import { SearchStage, SearchStagePanel, searchStageIsNative, type SearchStageHan
 import { useScreenLayout } from "../../state/app/screenLayout";
 import { isOpenDuo } from "../../lib/bottomBarSpan";
 import { initialPresence, presenceSettled, presenceShown, presenceTarget } from "../../lib/sheetPresence";
-import { clampedProgress, keyboardIsUp, keyboardProgress, liveLift, TRAY_LIFT, trayDragDismisses, trayDragOffset, trayDragReleasesKeyboard, trayDragTranslation, trayOffset, trayVelocity } from "../../lib/trayMotion";
+import { clampedProgress, keyboardIsUp, keyboardProgress, liveLift, TRAY_LIFT, trayArrivalPose, trayDragDismisses, trayDragOffset, trayDragReleasesKeyboard, trayDragTranslation, trayOffset, trayVelocity } from "../../lib/trayMotion";
 import { useOnboarding } from "../../state/onboarding/store";
 import { useVoice } from "../../state/voice/store";
 import { idleScrub, SCRUB, scrubBegin, scrubEnd, scrubMove, type RowFrame, type ScrubState } from "../../lib/trayScrub";
@@ -331,7 +331,11 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     () => !standby || shownNow.value,
     (shown, was) => {
       if (!arrives || shown === was) return;
-      arrival.value = shown ? withTiming(1, { duration: reduceMotion ? trayMotion.reduced : trayMotion.arrive.ms, easing: trayMotion.dimEasing, reduceMotion: ReduceMotion.Never }) : 0;
+      if (!shown) {
+        arrival.value = 0;
+        return;
+      }
+      arrival.value = reduceMotion ? withTiming(1, { duration: trayMotion.reduced, easing: trayMotion.dimEasing, reduceMotion: ReduceMotion.Never }) : withSpring(1, { ...trayMotion.arrive, reduceMotion: ReduceMotion.Never });
     },
   );
   const shownMark = useAnimatedProps(() => ({ markWhenShown: armed.value !== 0 ? `search-ui:${armed.value}` : "" }));
@@ -677,7 +681,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     "worklet";
     return departurePose.value?.lift ?? liftOf(heldLift.value, frameHeight ?? keyboard.height.value, keyboard.full.value, hasLanded.value, isClosing.value, pinned.value, floor.value, typesOnHardware.value);
   };
-  const dimStyle = useAnimatedStyle(() => ({ opacity: dim.value * arrival.value * (1 - clampedProgress(drag.value, trayHeight + currentLift())) }), [trayHeight, safeBottom]);
+  const dimStyle = useAnimatedStyle(() => ({ opacity: dim.value * trayArrivalPose(arrival.value, reduceMotion).opacity * (1 - clampedProgress(drag.value, trayHeight + currentLift())) }), [trayHeight, safeBottom, reduceMotion]);
   const covered = useTrayCovers((state) => state.covers > 0);
   const voicePresented = useVoice((state) => state.presented);
   const trayOnTop = !closing && !covered && !voicePresented && !standby;
@@ -709,9 +713,11 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     const liveRise = departurePose.value?.rise ?? Math.max(landing.value, keyboardProgress(keyboard.height.value, keyboard.full.value, 0));
     const rise = reduceMotion ? 1 : liveRise;
     if (command) return commandBarMotion(liveRise, dim.value, reduceMotion, drag.value, back.value * trayBackTravel);
+    const arriving = trayArrivalPose(arrival.value, reduceMotion);
     return {
-      opacity: reduceMotion ? dim.value * arrival.value : arrival.value,
-      transform: [{ translateY: trayOffset(lift, drag.value, rise, trayHeight, panelRadius) + back.value * trayBackTravel + (reduceMotion ? 0 : (1 - arrival.value) * trayMotion.arrive.rise) }],
+      opacity: reduceMotion ? dim.value * arriving.opacity : arriving.opacity,
+      transformOrigin: ["50%", trayHeight / 2, 0],
+      transform: [{ translateY: trayOffset(lift, drag.value, rise, trayHeight, panelRadius) + back.value * trayBackTravel + arriving.rise }, { scale: arriving.scale }],
     };
   }, [trayHeight, safeBottom, reduceMotion, command !== null, panelRadius]);
 

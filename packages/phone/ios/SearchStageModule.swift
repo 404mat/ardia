@@ -187,8 +187,7 @@ final class SearchStageView: ExpoView {
   private var safeBottom: CGFloat { window?.safeAreaInsets.bottom ?? 0 }
 
   private var liveLift: CGFloat {
-    let restsWithoutKeyboard = (hasLanded || (isShown && !isClosing && anticipatedLift != nil)) && !keyboardUp && !isClosing
-    return restsWithoutKeyboard ? max(anticipatedLift ?? keyboardHeight, safeBottom) : keyboardHeight
+    StageLiftState(keyboardHeight: keyboardHeight, safeBottom: safeBottom, anticipated: anticipatedLift, hasLanded: hasLanded, isShown: isShown, isClosing: isClosing, reduceMotion: reduceMotion).lift
   }
 
   private func stopAnticipating() {
