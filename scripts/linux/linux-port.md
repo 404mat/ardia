@@ -2412,7 +2412,8 @@ prerequisite for naming the Linux executable `ardia`.
   `StartupTabProviderImpl` does, a relative file through `url_formatter::FixupRelativeFile`, without the value of a
   separate `--data-dir`) go to `<data dir>/ArdiaControl.sock` as `open_url` requests, one line each, at most 64 and only
   those the shell takes from another app (`ShellTakesUrl`: `http`, `https` or `file`, at most 32 KiB). The socket must
-  belong to this user and be served by the pid the engine lock names. A launch with a switch Chromium must honour itself
+  belong to this user and, when its peer's pid is visible here, be served by the pid the engine lock names (a peer
+  in another pid namespace shows no pid, so only its user is checked). A launch with a switch Chromium must honour itself
   (`SwitchKeepsChromiumOpening`: `--incognito`, `--guest`, `--app`, `--new-window`, `--profile-directory` and the rest,
   `--no-startup-window` included when it is in the launch's own arguments: passed by whoever started it, or copied from
   the old process's command line by a Chromium restart, which is then refused for that switch only once the old process
@@ -2422,10 +2423,10 @@ prerequisite for naming the Linux executable `ardia`.
   `--profile-directory` or `--incognito` comes back as the browser when the exiting Ardia lets go of its locks within
   it. Other schemes are refused too, and a launch without links asks for nothing: before it reports that Ardia as
   running, it tries the lock once more, and if the Ardia quit in the meantime it says so and to open Ardia again.
-- **Who the running Ardia lets in.** It admits a launch-only peer (`open_url` and nothing else, without program
-  control) whose executable is its own, or is `ardia` or `chrome` in the folder its own executable was installed in
-  (`launched_from_own_install`), even after a package update deleted its own binary and `/proc/self/exe` ends in `
-  (deleted)`, and across the rename from `chrome` to `ardia`. An AppImage (a new mount path for each run) and a
+- **Who the running Ardia lets in.** It admits a launch-only peer (`open_url` and `open_queued` only, without
+  program control) whose executable is its own, or is `ardia` or `chrome` in the folder its own executable was
+  installed in (`launched_from_own_install`), even after a package update deleted its own binary and `/proc/self/exe`
+  ends in ` (deleted)`, and across the rename from `chrome` to `ardia`. An AppImage (a new mount path for each run) and a
   Flatpak launch (pid 0 across pid namespaces, so no peer token) aren't admitted, so those fall-backs are refused;
   their launches still reach a running Ardia through the singleton. With consent, `control_launch_only_admissions`
   counts the launch-only peers let in and `control_linux_peer_refusals` the Linux peers turned away (unidentified, or
