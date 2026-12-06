@@ -32,6 +32,7 @@ static RETRIES_STOPPED: std::sync::atomic::AtomicBool = std::sync::atomic::Atomi
 
 pub fn stop_retries() {
     RETRIES_STOPPED.store(true, std::sync::atomic::Ordering::Release);
+    #[cfg(target_os = "macos")]
     crate::update_prewarm::stop();
 }
 
@@ -951,6 +952,7 @@ fn drop_staged(staged: &Staged, latest: Option<String>) {
             channel_name(current_channel())
         ),
     }
+    #[cfg(target_os = "macos")]
     crate::update_prewarm::reject();
     STAGED_ACTION
         .with(|action| *action.borrow_mut() = Some((staged.build.clone(), StagedAction::Drop)));
@@ -960,6 +962,7 @@ fn drop_staged(staged: &Staged, latest: Option<String>) {
 
 pub fn staged_skipped_by_user(build: Option<String>) {
     log::info!("[updater] the update was skipped in the updater's window");
+    #[cfg(target_os = "macos")]
     crate::update_prewarm::reject();
     let staged_build = STAGED.with(|staged| staged.borrow_mut().take().map(|staged| staged.build));
     STAGED_ACTION.with(|action| *action.borrow_mut() = None);
