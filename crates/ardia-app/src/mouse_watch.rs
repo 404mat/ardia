@@ -229,7 +229,7 @@ mod tests {
             (VK_MENU, ardia_state::settings::PeekModifier::Alt, "alt"),
         ] {
             let mut state = state();
-            state.settings.peek_modifier = setting;
+            std::sync::Arc::make_mut(&mut state.settings).peek_modifier = setting;
             scope.run(|| {
                 assert!(
                     decide(
@@ -271,7 +271,8 @@ mod tests {
         let _hook = Hook(install());
         let tab = TabId::new("tab");
         let mut state = state();
-        state.settings.peek_modifier = ardia_state::settings::PeekModifier::Shift;
+        std::sync::Arc::make_mut(&mut state.settings).peek_modifier =
+            ardia_state::settings::PeekModifier::Shift;
         scope.run(|| {
             {
                 let _held = Held::keys(&[]);
