@@ -1913,7 +1913,19 @@
         send("drm", { keySystem, stage });
       };
       const progressed = (m) => m.readyState >= 2 && m.currentTime > 0;
-      const anyProgressed = () => [...attempted, ...document.querySelectorAll("video, audio")].some(progressed);
+      const SHADOW_DEPTH = 8;
+      const shadowMediaIn = (root, depth, found) => {
+        if (depth > SHADOW_DEPTH) return found;
+        for (const el of root.querySelectorAll("*")) {
+          const inner = el.shadowRoot;
+          if (!inner) continue;
+          for (const m of inner.querySelectorAll("video, audio")) found.push(m);
+          shadowMediaIn(inner, depth + 1, found);
+        }
+        return found;
+      };
+      const shadowMedia = () => shadowMediaIn(document, 0, []);
+      const anyProgressed = () => [...attempted, ...document.querySelectorAll("video, audio"), ...shadowMedia()].some(progressed);
       const after = (ms, fn) => setTimeout(guard(fn), ms);
       let pendingOffer = 0;
       let pendingOfferAddress = "";
@@ -1921,7 +1933,11 @@
         if (pendingOffer) clearTimeout(pendingOffer);
         pendingOffer = 0;
       };
+      const onAddressChange = () => {
+        if (pendingOffer && location.href !== pendingOfferAddress) cancelOffer();
+      };
       const armOffer = (keySystem, stage) => {
+        onAddressChange();
         if (pendingOffer) return;
         pendingOfferAddress = location.href;
         pendingOffer = after(GRACE_MS, () => {
@@ -1929,11 +1945,25 @@
           if (location.href === pendingOfferAddress && !anyProgressed()) needsProtectedPlayback(refused || keySystem, refusedStage || stage);
         });
       };
-      const shownBox = (el) => {
-        const r = el.getBoundingClientRect();
-        return r.width > 1 && r.height > 1;
+      const watchedShadowMedia = new WeakSet();
+      const watchShadowPlaying = (m) => {
+        if (watchedShadowMedia.has(m)) return;
+        watchedShadowMedia.add(m);
+        m.addEventListener("playing", guard(cancelOffer));
       };
-      const showsPlayer = guard(() => innerWidth > 1 && innerHeight > 1 && [...document.querySelectorAll("video")].some(shownBox));
+      const shownVideo = (el) => {
+        const r = el.getBoundingClientRect();
+        if (!(r.width > 1 && r.height > 1)) return false;
+        const style = getComputedStyle(el);
+        return style.display !== "none" && style.visibility !== "hidden" && style.visibility !== "collapse" && !(parseFloat(style.opacity) <= 0);
+      };
+      const isVideo = (m) => m.localName === "video";
+      const showsPlayer = guard(() => {
+        if (!(innerWidth > 1 && innerHeight > 1)) return false;
+        const inShadow = shadowMedia();
+        for (const m of inShadow) watchShadowPlaying(m);
+        return [...document.querySelectorAll("video"), ...inShadow.filter(isVideo)].some(shownVideo);
+      });
       const stalled = (m) => !m.paused && !m.ended && !progressed(m);
       const judgeAttempt = (m) =>
         after(GRACE_MS, () => {
@@ -1971,6 +2001,9 @@
         for (const type of drmMediaEvents) m.addEventListener(type, guard(onDrmMediaEvent));
       });
       addEventListener("pagehide", guard(cancelOffer));
+      addEventListener("popstate", guard(onAddressChange));
+      addEventListener("hashchange", guard(onAddressChange));
+      if (window.navigation && typeof window.navigation.addEventListener === "function") window.navigation.addEventListener("currententrychange", guard(onAddressChange));
       const onRefused = (keySystem, activated, stage) => {
         if (drmSent) return;
         if (!refused || (refusedStage === "access" && stage !== "access")) {

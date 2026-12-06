@@ -26,6 +26,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   let drmReject = null;
   let keysReject = null;
   let pageMedia = [];
+  let pageHosts = [];
 
   const targetOf = (receiver) => (receiver && typeof receiver === "object" ? receiver : sandbox);
   const bucketFor = (receiver) => {
@@ -319,6 +320,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       return null;
     }
     querySelectorAll(selector) {
+      if (selector === "*") return pageHosts;
       return selector === "video, audio" || selector === "video" ? pageMedia : [];
     }
     getSelection() {
@@ -464,7 +466,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     },
     requestAnimationFrame: (fn) => frames.push(fn),
     queueMicrotask: (fn) => Promise.resolve().then(fn),
-    getComputedStyle: () => ({ backgroundColor: pageColor }),
+    getComputedStyle: (el) => (el && el._style ? el._style : { backgroundColor: pageColor }),
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   };
 
@@ -486,6 +488,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   if (idle) sandbox.requestIdleCallback = (fn, options) => idles.push({ fn, options });
 
   sandbox.window = sandbox;
+  sandbox.navigation = new EventTarget();
   sandbox.top = top ? sandbox : { document: {} };
   sandbox.parent = sandbox.top;
   sandbox.self = sandbox;
@@ -503,6 +506,18 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     for (const { fn } of idles.splice(0)) fn({ didTimeout: timedOut, timeRemaining: () => (timedOut ? 0 : 50) });
   };
   const pendingDelays = () => [...timers.values()].map((entry) => entry.ms);
+  const dispatchAlong = (path, event) => {
+    const target = path[path.length - 1];
+    const fire = (node, capture) => {
+      for (const entry of [...(listeners.get(targetOf(node)) ?? [])]) {
+        if (entry.type === event.type && (node === target || entry.capture === capture)) entry.fn.call(node, event);
+      }
+    };
+    const ancestors = path.slice(0, -1);
+    for (const node of ancestors) fire(node, true);
+    fire(target, null);
+    if (event.bubbles) for (const node of [...ancestors].reverse()) fire(node, false);
+  };
   const listenerTypes = (target) => (listeners.get(target) ?? []).map((entry) => entry.type);
 
   const flushTimers = () => {
@@ -535,6 +550,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     observed,
     pendingDelays,
     listenerTypes,
+    dispatchAlong,
     layoutReads: () => layoutReads,
     setPageColor: (css) => {
       pageColor = css;
@@ -551,6 +567,9 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     },
     setPageMedia: (media) => {
       pageMedia = media;
+    },
+    setPageHosts: (hosts) => {
+      pageHosts = hosts;
     },
     createSvgLink: ({ href, xlinkHref, baseURI = "https://site.example/dir/page" } = {}) => {
       const attrs = href !== undefined ? { href } : {};
@@ -752,13 +771,18 @@ test("DRM key system check resists RegExp.prototype.exec overrides", async () =>
   }
 });
 
-const shownVideo = (env, { width = 640, height = 360 } = {}) => {
+const shownVideo = (env, { width = 640, height = 360, style } = {}) => {
   const video = new env.sandbox.HTMLMediaElement();
   video.readyState = 0;
   video.currentTime = 0;
   video.getBoundingClientRect = () => ({ width, height });
+  if (style) video._style = style;
   return video;
 };
+
+const shadowHostOf = (media) => ({
+  shadowRoot: { querySelectorAll: (selector) => (selector === "video, audio" ? media : []) },
+});
 
 const refuseWidevineKeys = async (env, times = 1) => {
   env.setUserActive(false);
@@ -770,6 +794,7 @@ const refuseWidevineKeys = async (env, times = 1) => {
 
 const drmReports = (env) => env.messages.filter((m) => m.kind === "drm").map((m) => m.data);
 const graceTimers = (env) => env.pendingDelays().filter((ms) => ms === 5000).length;
+const mediaEvent = (type, target) => ({ type, target, bubbles: false, isTrusted: true });
 
 test("Widevine keys refused for a player set up without a click offer WebKit once nothing plays", async () => {
   const env = loadPageScript();
@@ -808,7 +833,37 @@ test("Widevine keys refused without a click in a zero-size background frame stay
   assert.deepEqual(drmReports(env), []);
 });
 
-test("repeated key refusals arm one offer, and playback within the grace period cancels it", async () => {
+test("Widevine keys refused without a click beside a CSS-hidden video stay quiet", async () => {
+  for (const style of [{ visibility: "hidden" }, { visibility: "collapse" }, { display: "none" }, { opacity: "0" }]) {
+    const env = loadPageScript();
+    env.setPageMedia([shownVideo(env, { style })]);
+    await refuseWidevineKeys(env);
+    assert.equal(graceTimers(env), 0, JSON.stringify(style));
+    env.flushTimers();
+    assert.deepEqual(drmReports(env), [], JSON.stringify(style));
+  }
+});
+
+test("a shown video inside an open shadow root counts as the player, and its playing cancels the offer", async () => {
+  const shown = loadPageScript();
+  shown.setPageHosts([shadowHostOf([shownVideo(shown)])]);
+  await refuseWidevineKeys(shown);
+  shown.flushTimers();
+  assert.deepEqual(drmReports(shown), [{ keySystem: "com.widevine.alpha", stage: "createMediaKeys" }]);
+
+  const played = loadPageScript();
+  const video = shownVideo(played);
+  const host = shadowHostOf([video]);
+  played.setPageHosts([host]);
+  await refuseWidevineKeys(played);
+  assert.equal(graceTimers(played), 1);
+  played.dispatchAlong([host.shadowRoot, video], mediaEvent("playing", video));
+  assert.equal(graceTimers(played), 0);
+  played.flushTimers();
+  assert.deepEqual(drmReports(played), []);
+});
+
+test("repeated key refusals arm one offer, and a non-bubbling playing on the video cancels it", async () => {
   const env = loadPageScript();
   const video = shownVideo(env);
   env.setPageMedia([video]);
@@ -816,7 +871,7 @@ test("repeated key refusals arm one offer, and playback within the grace period 
   assert.equal(graceTimers(env), 1);
   video.readyState = 4;
   video.currentTime = 1;
-  env.document.dispatchEvent({ type: "playing", target: video });
+  env.dispatchAlong([env.sandbox, env.document, video], mediaEvent("playing", video));
   assert.equal(graceTimers(env), 0);
   video.readyState = 0;
   video.currentTime = 0;
@@ -839,6 +894,34 @@ test("a pending key refusal offer is dropped when the page leaves or its address
   moved.sandbox.location.href = "https://site.example/dir/other";
   moved.flushTimers();
   assert.deepEqual(drmReports(moved), []);
+});
+
+test("a refusal on the page navigated to replaces the offer pending from the page before", async () => {
+  const env = loadPageScript();
+  env.setPageMedia([shownVideo(env)]);
+  await refuseWidevineKeys(env);
+  env.sandbox.location.href = "https://site.example/watch/b";
+  await refuseWidevineKeys(env);
+  assert.equal(graceTimers(env), 1);
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), [{ keySystem: "com.widevine.alpha", stage: "createMediaKeys" }]);
+});
+
+test("an offer pending from a page left and returned to within the grace period never fires", async () => {
+  for (const [target, type] of [["navigation", "currententrychange"], ["window", "popstate"]]) {
+    const env = loadPageScript();
+    env.setPageMedia([shownVideo(env)]);
+    const start = env.sandbox.location.href;
+    await refuseWidevineKeys(env);
+    const fireOn = target === "navigation" ? env.sandbox.navigation : env.sandbox;
+    env.sandbox.location.href = "https://site.example/watch/b";
+    fireOn.dispatchEvent({ type, isTrusted: true });
+    env.sandbox.location.href = start;
+    fireOn.dispatchEvent({ type, isTrusted: true });
+    assert.equal(graceTimers(env), 0, type);
+    env.flushTimers();
+    assert.deepEqual(drmReports(env), [], type);
+  }
 });
 
 test("a Widevine probe refused without a click stays quiet", async () => {
