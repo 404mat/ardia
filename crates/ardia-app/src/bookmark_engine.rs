@@ -5633,11 +5633,13 @@ mod tests {
             let reply = strict_chrome_apply(&mut live, &ops, "");
             assert_eq!(reply, json!({ "applied": 2, "skipped": 0, "invalid": [] }));
             assert_eq!(live, desired);
+            let fetched = flat_from_engine(&engine_tree_from_flat(&live, ""), "").unwrap();
             for prior in [None, Some(&stale)] {
-                let rebuilt = tree_from_flat(&live, "", prior, 20);
+                let rebuilt = tree_from_flat(&fetched, "", prior, 20);
                 assert_eq!(node_sync_key(rebuilt.get(&folder).unwrap()), key);
                 assert_eq!(node_sync_key(rebuilt.get(&child).unwrap()), key);
                 assert_eq!(rebuilt.children(&folder), &[BookmarkId::new(&child)]);
+                assert_eq!(rebuilt.get(&child).unwrap().title(), "Child");
             }
         }
         assert_eq!(live, original);
