@@ -1071,12 +1071,13 @@ fn tab_chip_tucked(c: &Chrome, tab: &Tab, width: f32, tuck: Option<TabId>) -> An
         None if active => p.tab_selected_text,
         None => p.text_tab,
     };
-    let closing = closable
-        && !compact
-        && crate::sidebar::row_look::is_hovered(
-            &chip_hover_key(c.window.id.as_str()),
-            tab.id.as_str(),
-        );
+    let hovered = crate::sidebar::row_look::is_hovered(
+        &chip_hover_key(c.window.id.as_str()),
+        tab.id.as_str(),
+    );
+    let marks = crate::sidebar::row_look::shown_marks(c.state, tab, active, hovered);
+    let ink = marks.title_ink(ink);
+    let closing = closable && !compact && hovered;
     let inset = compact.then(|| (width - FAVICON) / 2.0);
     let mute = ardia_state::mute::mute_state(c.state, tab);
     let sound = tab.live.audible || mute.is_some();
@@ -1097,6 +1098,9 @@ fn tab_chip_tucked(c: &Chrome, tab: &Tab, width: f32, tuck: Option<TabId>) -> An
         div()
             .flex_none()
             .relative()
+            .when(marks.icon_dimmed(), |this| {
+                this.opacity(marks.icon_opacity())
+            })
             .child(crate::media::tab_badges::with_badges(
                 c,
                 tab,
@@ -1307,12 +1311,21 @@ fn split_chip(c: &Chrome, tabs: &[TabId], width: f32) -> AnyElement {
         .filter_map(|(i, id)| {
             let tab = c.state.tab(id.as_str())?;
             let is_focused = c.is_active(id);
-            let color = match site {
+            let marks = crate::sidebar::row_look::shown_marks(
+                c.state,
+                tab,
+                is_focused,
+                crate::sidebar::row_look::is_hovered(
+                    &chip_hover_key(c.window.id.as_str()),
+                    id.as_str(),
+                ),
+            );
+            let color = marks.title_ink(match site {
                 Some(s) if is_focused => s.text,
                 Some(s) => s.secondary,
                 None if is_focused => p.tab_selected_text,
                 None => p.text_tab,
-            };
+            });
             let part = div()
                 .id(row_id("strip-split-part", id.as_str()))
                 .flex_1()
@@ -1346,6 +1359,9 @@ fn split_chip(c: &Chrome, tabs: &[TabId], width: f32) -> AnyElement {
                 .child(
                     div()
                         .flex_none()
+                        .when(marks.icon_dimmed(), |this| {
+                            this.opacity(marks.icon_opacity())
+                        })
                         .child(render_favicon(&c.favicon(tab), FAVICON, c.p)),
                 )
                 .child(
