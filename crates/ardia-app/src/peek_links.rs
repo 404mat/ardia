@@ -432,7 +432,13 @@ impl AppCoordinator {
         state
             .tab(tab.as_str())
             .and_then(|listed| state.window(listed.window_id.as_str()))
-            .is_some_and(|w| w.active_tab() == Some(tab))
+            .is_some_and(|w| {
+                w.active_tab() == Some(tab)
+                    || w.chrome
+                        .peek
+                        .as_ref()
+                        .is_some_and(|peek| peek.tab_id == *tab)
+            })
     }
 
     fn open_link_window(&self, tab: &TabId, url: String) {
@@ -891,6 +897,30 @@ mod tests {
         assert!(state.split_of(other.as_str()).is_none());
         assert!(state.split_of(live.tab.as_str()).is_none());
         assert!(!has_url(&state, "https://example.com/late-split"));
+    }
+
+    #[test]
+    fn a_split_click_inside_an_open_peek_splits_beside_the_page_under_it() {
+        let live = Live::new("engine-peek-split");
+        live.engine_asks("peek", "https://example.com/peeked");
+        let peek = live
+            .app
+            .store()
+            .snapshot()
+            .window(live.window.as_str())
+            .and_then(|w| w.chrome.peek.clone())
+            .expect("a peek is open");
+        live.engine_asks_from(&peek.tab_id, "split", "https://example.com/beside-peek");
+        let state = live.app.store().snapshot();
+        let split = state
+            .split_of(live.tab.as_str())
+            .expect("the split opened beside the page under the peek");
+        assert!(
+            split.tab_ids().iter().any(|pane| state
+                .tab(pane.as_str())
+                .is_some_and(|t| t.url == "https://example.com/beside-peek")),
+            "the split shows the clicked link"
+        );
     }
 
     #[test]
