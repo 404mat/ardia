@@ -189,6 +189,19 @@ pub fn display_version(version: &str) -> String {
     format!("{} Nightly {number}", &version[..at])
 }
 
+pub fn channel_of_version(version: &str) -> UpdateChannel {
+    match version.rsplit_once("-nightly.") {
+        Some((_, number)) if !number.is_empty() && number.bytes().all(|b| b.is_ascii_digit()) => {
+            UpdateChannel::Nightly
+        }
+        _ => UpdateChannel::Stable,
+    }
+}
+
+pub fn chosen_channel(saved: Option<&str>, build: impl FnOnce() -> UpdateChannel) -> UpdateChannel {
+    saved.and_then(channel_named).unwrap_or_else(build)
+}
+
 pub fn channel_named(name: &str) -> Option<UpdateChannel> {
     match name {
         "stable" => Some(UpdateChannel::Stable),
@@ -1207,7 +1220,7 @@ impl Updater {
     }
 
     fn remember_install(now: i64) -> (i64, bool) {
-        let version = platform::info_string("CFBundleShortVersionString").unwrap_or_default();
+        let version = platform::short_version().unwrap_or_default();
         let stored = platform::default_string(INSTALLED_DEFAULTS_KEY)
             .as_deref()
             .and_then(update_cadence::parse_stamp);
@@ -1455,17 +1468,14 @@ impl Updater {
     }
 
     pub fn build_channel() -> UpdateChannel {
-        match platform::info_string(CHANNEL_DEFAULTS_KEY).as_deref() {
-            Some("nightly") => UpdateChannel::Nightly,
-            _ => UpdateChannel::Stable,
-        }
+        platform::build_channel()
     }
 
     pub fn channel(&self) -> UpdateChannel {
-        platform::default_string(CHANNEL_DEFAULTS_KEY)
-            .as_deref()
-            .and_then(channel_named)
-            .unwrap_or_else(Self::build_channel)
+        chosen_channel(
+            platform::default_string(CHANNEL_DEFAULTS_KEY).as_deref(),
+            Self::build_channel,
+        )
     }
 
     fn remember_channel(&self) {
@@ -1475,7 +1485,7 @@ impl Updater {
     }
 
     pub fn state(&self) -> UpdaterState {
-        let version = platform::info_string("CFBundleShortVersionString").unwrap_or_default();
+        let version = platform::short_version().unwrap_or_default();
         let sparkle = self.sparkle.as_ref();
         UpdaterState {
             configured: self.configured(),
@@ -1743,6 +1753,17 @@ mod platform {
 
     fn defaults() -> Option<Retained<AnyObject>> {
         unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] }
+    }
+
+    pub fn short_version() -> Option<String> {
+        info_string("CFBundleShortVersionString")
+    }
+
+    pub fn build_channel() -> super::UpdateChannel {
+        match info_string(super::CHANNEL_DEFAULTS_KEY).as_deref() {
+            Some("nightly") => super::UpdateChannel::Nightly,
+            _ => super::UpdateChannel::Stable,
+        }
     }
 
     pub fn info_string(key: &str) -> Option<String> {
@@ -2209,6 +2230,12 @@ mod platform {
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
+    pub fn short_version() -> Option<String> {
+        Some(crate::cli::current_app_version())
+    }
+    pub fn build_channel() -> super::UpdateChannel {
+        super::channel_of_version(&crate::cli::current_app_version())
+    }
     pub fn info_string(_key: &str) -> Option<String> {
         None
     }
@@ -2638,5 +2665,40 @@ mod tests {
         );
         UPDATER.with(|slot| *slot.borrow_mut() = None);
         reset();
+    }
+
+    #[test]
+    fn a_nightly_version_belongs_to_the_nightly_channel() {
+        for (version, channel) in [
+            ("0.2.51-nightly.2", NIGHTLY),
+            ("0.2.51", STABLE),
+            ("0.2.51-nightly.", STABLE),
+            ("0.2.51-nightly.x", STABLE),
+            ("", STABLE),
+        ] {
+            assert_eq!(channel_of_version(version), channel, "{version}");
+        }
+    }
+
+    #[test]
+    fn a_saved_channel_wins_over_the_build_channel() {
+        let unused = || -> UpdateChannel { panic!("a saved channel skips the build channel") };
+        assert_eq!(chosen_channel(Some("stable"), unused), STABLE);
+        assert_eq!(chosen_channel(Some("nightly"), unused), NIGHTLY);
+        assert_eq!(chosen_channel(None, || NIGHTLY), NIGHTLY);
+        assert_eq!(chosen_channel(Some("beta"), || NIGHTLY), NIGHTLY);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn a_build_without_a_bundle_reports_the_ardia_version_and_its_channel() {
+        let version = crate::cli::current_app_version();
+        let state = Updater::new(true, false).state();
+        assert!(!version.is_empty());
+        assert_eq!(state.version, version);
+        assert_eq!(state.display_version, display_version(&version));
+        assert_eq!(state.channel, channel_of_version(&version));
+        assert_eq!(Updater::build_channel(), channel_of_version(&version));
+        assert!(!state.configured);
     }
 }
