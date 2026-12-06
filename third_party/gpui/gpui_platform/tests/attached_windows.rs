@@ -798,20 +798,27 @@ mod windows_host {
             )
         };
         pump_for(Duration::from_millis(50));
-        unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
-        let order = inputs
-            .borrow()
-            .iter()
-            .filter_map(|input| match input {
-                PlatformInput::MouseUp(_) => Some("up"),
-                PlatformInput::MouseExited(_) => Some("exit"),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
+        let order = || {
+            inputs
+                .borrow()
+                .iter()
+                .filter_map(|input| match input {
+                    PlatformInput::MouseUp(_) => Some("up"),
+                    PlatformInput::MouseExited(_) => Some("exit"),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        };
         assert_eq!(
-            order,
+            order(),
             ["up", "exit"],
             "a release off the window reaches GPUI as the mouse up, then the one mouse exit"
+        );
+        unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
+        assert_eq!(
+            order(),
+            ["up", "exit"],
+            "a late leave after the release is no second exit"
         );
         assert!(
             unsafe { GetCapture() } != hwnd,
@@ -827,11 +834,16 @@ mod windows_host {
         assert_eq!(exits(inputs), 0, "still captured, so no exit yet");
         unsafe { ReleaseCapture() }.expect("losing capture another way");
         pump_for(Duration::from_millis(50));
-        unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
         assert_eq!(
             exits(inputs),
             1,
             "capture lost off the window without a mouse up is still the one mouse exit"
+        );
+        unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
+        assert_eq!(
+            exits(inputs),
+            1,
+            "a late leave after capture is lost is no second exit"
         );
 
         stop_leave_tracking(hwnd);
