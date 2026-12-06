@@ -6234,7 +6234,7 @@ void ShellHostView::CreateTabIn(
   std::string text = String(args, "url");
   if (text.starts_with("ardia://")) text.replace(0, 8, "chrome://");
   const GURL url(text.empty() ? "about:blank" : text);
-  if (!url.is_valid() || url.SchemeIs("javascript") ||
+  if (!url.is_valid() || url.SchemeIs("javascript") || desktop_policy::IsJavaScriptUrl(text) ||
       (url.SchemeIs("chrome") && url.host() == "ardia")) {
     return std::move(done).Run(false, base::Value("Invalid or reserved tab URL"));
   }
@@ -6474,7 +6474,7 @@ void ShellHostView::TabCommand(
     std::string text = ArgumentString(values, 0);
     if (text.starts_with("ardia://")) text.replace(0, 8, "chrome://");
     const GURL url(text);
-    if (!url.is_valid() || url.SchemeIs("javascript") ||
+    if (!url.is_valid() || url.SchemeIs("javascript") || desktop_policy::IsJavaScriptUrl(text) ||
         (url.SchemeIs("chrome") && url.host() == "ardia")) {
       return std::move(done).Run(false, base::Value("Invalid or reserved tab URL"));
     }
