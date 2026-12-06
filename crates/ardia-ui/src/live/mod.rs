@@ -259,15 +259,16 @@ fn word_id(segment: &str) -> Option<&str> {
 
 pub fn meeting_of(url: &str) -> Option<(MeetingProvider, String)> {
     let (h, p) = split_url(url)?;
-    let segments: Vec<&str> = p.trim_start_matches('/').split('/').collect();
     if h == "meet.google.com" {
-        let first = segments.first()?;
+        let first = p.trim_start_matches('/').split('/').next()?;
         let code = first
             .split(|c: char| !(c.is_ascii_alphabetic() || c == '-'))
             .next()?;
         return meet_code(code).map(|code| (MeetingProvider::Meet, format!("meet:{code}")));
     }
     if h == "zoom.us" || h.ends_with(".zoom.us") || h == "zoom.com" || h.ends_with(".zoom.com") {
+        let lower = p.to_ascii_lowercase();
+        let segments: Vec<&str> = lower.trim_start_matches('/').split('/').collect();
         let id = match segments.as_slice() {
             ["wc", "join", id, ..] => word_id(id),
             ["wc", number, "join", ..]
@@ -284,25 +285,53 @@ pub fn meeting_of(url: &str) -> Option<(MeetingProvider, String)> {
         ));
     }
     if is_teams(&h) {
-        let joins = p.starts_with("/l/meetup-join/")
-            || p.starts_with("/meet/")
-            || (p.starts_with("/v2/") && url.contains("meetup-join"));
+        let path = call_path(&percent_decoded(&p));
+        let joins = path.starts_with("/l/meetup-join/")
+            || path.starts_with("/meet/")
+            || (path.starts_with("/v2/") && url.to_ascii_lowercase().contains("meetup-join"));
         if joins {
-            let key: String = percent_decoded(&p).chars().take(160).collect();
+            let key: String = path.chars().take(160).collect();
             return Some((MeetingProvider::Teams, format!("teams:{key}")));
         }
         return None;
     }
     if h.ends_with(".webex.com") {
+        let path = call_path(&p);
+        let segments: Vec<&str> = path.trim_start_matches('/').split('/').collect();
         let first = segments.first().copied().unwrap_or_default();
         let ok = first.starts_with("meet")
             || first.starts_with("join")
             || segments.get(1).is_some_and(|s| s.starts_with("j.php"));
         if ok {
-            return Some((MeetingProvider::Webex, format!("webex:{h}{p}")));
+            let key = match query_value(url, "mtid") {
+                Some(mtid) => format!("webex:{h}{path}?mtid={mtid}"),
+                None => format!("webex:{h}{path}"),
+            };
+            return Some((MeetingProvider::Webex, key));
         }
     }
     None
+}
+
+fn call_path(path: &str) -> String {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() {
+        "/".to_owned()
+    } else {
+        trimmed.to_lowercase()
+    }
+}
+
+fn query_value(url: &str, name: &str) -> Option<String> {
+    let query = url.split('#').next()?.split_once('?')?.1;
+    query.split('&').find_map(|pair| {
+        let (key, value) = pair.split_once('=')?;
+        if !key.eq_ignore_ascii_case(name) {
+            return None;
+        }
+        let value = percent_decoded(value).trim().to_lowercase();
+        (!value.is_empty()).then_some(value)
+    })
 }
 
 fn percent_decoded(text: &str) -> String {
@@ -395,16 +424,18 @@ pub fn related_links(event: &CalendarEvent) -> Vec<String> {
         .collect()
 }
 
+pub fn call_key(event: &CalendarEvent) -> Option<String> {
+    join_link(event)
+        .and_then(|(link, _)| meeting_of(&link))
+        .map(|(_, key)| key)
+}
+
 pub fn event_for_call(events: &[CalendarEvent], url: &str, now: i64) -> Option<CalendarEvent> {
     let (_, key) = meeting_of(url)?;
     events
         .iter()
         .filter(|e| is_meeting(e))
-        .filter(|e| {
-            join_link(e)
-                .and_then(|(link, _)| meeting_of(&link))
-                .is_some_and(|(_, k)| k == key)
-        })
+        .filter(|e| call_key(e).is_some_and(|k| k == key))
         .min_by_key(|e| (e.start - now).abs())
         .cloned()
 }
@@ -712,6 +743,63 @@ mod tests {
         assert_eq!(
             meeting_of("https://acme.webex.com/meet/pat").map(|m| m.0),
             Some(MeetingProvider::Webex)
+        );
+    }
+
+    #[test]
+    fn one_call_has_one_key_whatever_its_link_carries() {
+        let key = |url: &str| meeting_of(url).map(|(_, key)| key);
+        for url in [
+            "https://meet.google.com/abc-defg-hij",
+            "https://meet.google.com/ABC-DEFG-HIJ/",
+            "https://meet.google.com/abc-defg-hij?authuser=1&hs=179&ijlm=1700000000",
+            "https://meet.google.com/abc-defg-hij/?pli=1#tab",
+        ] {
+            assert_eq!(key(url).as_deref(), Some("meet:abc-defg-hij"), "{url}");
+        }
+        assert_ne!(
+            key("https://meet.google.com/abc-defg-hij"),
+            key("https://meet.google.com/abc-defg-hik")
+        );
+        for url in [
+            "https://us02web.zoom.us/j/8123",
+            "https://us02web.zoom.us/j/8123/?pwd=x",
+            "https://zoom.us/J/8123?uname=y",
+            "https://app.zoom.us/wc/8123/join?fromPWA=1",
+        ] {
+            assert_eq!(key(url).as_deref(), Some("zoom:8123"), "{url}");
+        }
+        let teams = "https://teams.microsoft.com/l/meetup-join/19%3ameeting_AbC%40thread.v2/0";
+        for url in [
+            teams.to_owned(),
+            format!("{teams}/"),
+            format!("{teams}?context=%7b%22Tid%22%7d&anon=true"),
+            teams.replace("meeting_AbC", "MEETING_abc"),
+        ] {
+            assert_eq!(key(&url), key(teams), "{url}");
+        }
+        assert_ne!(
+            key(teams),
+            key(&teams.replace("meeting_AbC", "meeting_XyZ"))
+        );
+        assert_eq!(
+            key("https://teams.microsoft.com/meet/123456?p=abc"),
+            key("https://teams.microsoft.com/MEET/123456/?p=def")
+        );
+        let webex = |mtid: &str| format!("https://acme.webex.com/acme/j.php?MTID={mtid}");
+        assert_ne!(key(&webex("m1a2b3")), key(&webex("m9z8y7")));
+        assert_eq!(key(&webex("m1a2b3")), key(&webex("M1A2B3 ")));
+        assert_eq!(
+            key(&webex("m1a2b3")),
+            key("https://acme.webex.com/ACME/j.php/?from=mail&mtid=M1A2B3")
+        );
+        assert_ne!(
+            key("https://acme.webex.com/acme/j.php"),
+            key(&webex("m1a2b3"))
+        );
+        assert_eq!(
+            key("https://acme.webex.com/meet/Pat/"),
+            key("https://acme.webex.com/meet/pat")
         );
     }
 
