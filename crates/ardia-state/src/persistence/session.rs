@@ -522,11 +522,7 @@ pub fn load<T>(
     hydrate: impl Fn(SessionData) -> (T, usize),
 ) -> Loaded<T> {
     let mut files = SessionFiles::new(dir.clone(), SESSION.to_owned());
-    files.recovery_present = dir
-        .read(RECOVERY_SESSION, Limits::SESSION.max_bytes)
-        .ok()
-        .flatten()
-        .is_some();
+    files.recovery_present = dir.exists(RECOVERY_SESSION);
     let mut report = LoadReport {
         source: SessionSource::Fresh,
         from_version: None,

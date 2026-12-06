@@ -202,7 +202,7 @@ class SyncController(
         publish()
         updateBackground()
         if (result == ConnectResult.Connected && !current.isDemo && current.isEnabled && current.isRunning) {
-            startLoop()
+            if (inForeground) startLoop()
             requestCycle()
         }
         return result
