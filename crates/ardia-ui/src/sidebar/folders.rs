@@ -713,4 +713,14 @@ mod tests {
         assert_eq!(first_row, 100.0 + sidebar::pinned_tile_height() + PANEL_GAP);
         assert!(second_row > first_row);
     }
+
+    #[test]
+    fn a_balanced_grid_opens_the_panel_under_the_row_its_folder_sits_in() {
+        let pitch = sidebar::pinned_tile_height() + sidebar::PINNED_TILE_GAP;
+        let spread = panel_top(3, 5, 400.0, false, 100.0);
+        let balanced = panel_top(3, 5, 400.0, true, 100.0);
+        assert_eq!(spread, 100.0 + sidebar::pinned_tile_height() + PANEL_GAP);
+        assert_eq!(balanced, spread + pitch);
+        assert_eq!(panel_top(2, 5, 400.0, true, 100.0), spread);
+    }
 }

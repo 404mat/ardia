@@ -28,6 +28,7 @@ use crate::sidebar::drag_motion::{
     self, Lane, Metrics, Preview, Room, RoomKey, RowFrame, aim_preview, aim_rows, aim_section,
     gap_beside, pins_a_row, room_targets, split_hit,
 };
+use crate::sidebar::pinned_grid::{DeviceScale, GridFit, fitted_grid};
 use crate::sidebar::row_look::{self, SidebarTokens};
 use crate::window::chrome::{Chrome, TabDrag};
 
@@ -370,8 +371,7 @@ pub fn tile_part(
     grid: Bounds<Pixels>,
     slot: usize,
     gap: Option<usize>,
-    columns: usize,
-    width: f32,
+    fit: GridFit,
     pointer: Point<Pixels>,
     folders: bool,
     held: bool,
@@ -380,10 +380,9 @@ pub fn tile_part(
         return (None, TilePart::Gap);
     };
     let index = if slot < gap { slot } else { slot - 1 };
-    let columns = columns.max(1);
+    let columns = fit.columns.max(1);
     let scale = f32::from(px(1.0));
-    let tile_gap = sidebar::PINNED_TILE_GAP;
-    let height = sidebar::pinned_tile_height();
+    let (width, tile_gap, height) = (fit.width, fit.gap, fit.height);
     let x = (f32::from(pointer.x) - f32::from(grid.origin.x)) / scale;
     let y = (f32::from(pointer.y) - f32::from(grid.origin.y)) / scale;
     let mid = (slot % columns) as f32 * (width + tile_gap) + width / 2.0;
@@ -3192,13 +3191,13 @@ pub fn next_outside(order: &[TabId], target: &TabId, moving: &[TabId]) -> Option
 pub fn tile_slot(
     grid: Bounds<Pixels>,
     total: usize,
-    width: f32,
-    columns: usize,
+    fit: GridFit,
     pointer: Point<Pixels>,
 ) -> usize {
-    let gap = px(sidebar::PINNED_TILE_GAP);
-    let height = px(sidebar::pinned_tile_height());
-    let columns = columns.max(1);
+    let gap = px(fit.gap);
+    let height = px(fit.height);
+    let width = fit.width;
+    let columns = fit.columns.max(1);
     let rows = total.div_ceil(columns).max(1);
     let y = pointer.y - grid.origin.y + gap / 2.0;
     let x = pointer.x - grid.origin.x + gap / 2.0;
@@ -3216,6 +3215,7 @@ pub struct GridTarget {
     pub home: Option<usize>,
     pub inner: f32,
     pub balanced: bool,
+    pub scale: DeviceScale,
     pub heads: Rc<Vec<(TabId, bool)>>,
     pub folders: bool,
     pub can_folder: Rc<HashSet<TabId>>,
@@ -3273,8 +3273,8 @@ impl GridTarget {
         cx: &mut App,
     ) {
         let total = self.cells + 1;
-        let (columns, width) =
-            crate::sidebar::pinned_grid::pin_grid(total, self.inner, self.balanced);
+        let fit = fitted_grid(total, self.inner, self.balanced, self.scale);
+        let width = fit.width;
         let floor = f32::from(px(self.floor));
         with_drag(&self.window, |s| {
             s.tiles = Some(bounds);
@@ -3305,7 +3305,7 @@ impl GridTarget {
             }
             return;
         }
-        let slot = tile_slot(bounds, total, width, columns, pointer);
+        let slot = tile_slot(bounds, total, fit, pointer);
         let folders = self.folders && self.can_folder.contains(&dragged);
         let (gap, held) = with_drag(&self.window, |s| {
             let gap = match (&s.spot, s.over_tiles) {
@@ -3321,8 +3321,7 @@ impl GridTarget {
             bounds,
             slot,
             Some(gap),
-            columns,
-            width,
+            fit,
             pointer,
             folders,
             index_head(&self.heads, Some(gap), slot).is_some_and(|h| held.as_ref() == Some(&h)),
@@ -4852,25 +4851,31 @@ mod tests {
     fn a_tile_takes_a_folder_only_near_its_middle() {
         let grid = Bounds::new(point(px(0.0), px(0.0)), size(px(178.0), px(100.0)));
         let width = 55.0;
+        let fit = GridFit {
+            columns: 3,
+            width,
+            gap: sidebar::PINNED_TILE_GAP,
+            height: sidebar::pinned_tile_height(),
+        };
         let centre = point(
             px(width * 1.5 + sidebar::PINNED_TILE_GAP),
             px(sidebar::pinned_tile_height() / 2.0),
         );
         assert_eq!(
-            tile_part(grid, 1, Some(0), 3, width, centre, true, false),
+            tile_part(grid, 1, Some(0), fit, centre, true, false),
             (Some(0), TilePart::Centre)
         );
         assert_eq!(
-            tile_part(grid, 1, Some(0), 3, width, centre, false, false).1,
+            tile_part(grid, 1, Some(0), fit, centre, false, false).1,
             TilePart::After
         );
         assert_eq!(
-            tile_part(grid, 1, Some(1), 3, width, centre, true, false),
+            tile_part(grid, 1, Some(1), fit, centre, true, false),
             (None, TilePart::Gap)
         );
         let edge = point(px(width + sidebar::PINNED_TILE_GAP + 4.0), px(10.0));
         assert_eq!(
-            tile_part(grid, 1, Some(0), 3, width, edge, true, false).1,
+            tile_part(grid, 1, Some(0), fit, edge, true, false).1,
             TilePart::Before
         );
         let held_edge = point(
@@ -4878,11 +4883,11 @@ mod tests {
             px(10.0),
         );
         assert_eq!(
-            tile_part(grid, 1, Some(0), 3, width, held_edge, true, false).1,
+            tile_part(grid, 1, Some(0), fit, held_edge, true, false).1,
             TilePart::Before
         );
         assert_eq!(
-            tile_part(grid, 1, Some(0), 3, width, held_edge, true, true).1,
+            tile_part(grid, 1, Some(0), fit, held_edge, true, true).1,
             TilePart::Centre
         );
     }
@@ -5391,12 +5396,18 @@ mod tests {
     #[test]
     fn tile_slots_follow_the_grid() {
         let grid = row_at(0., 88.);
+        let fit = GridFit {
+            columns: 3,
+            width: 62.,
+            gap: sidebar::PINNED_TILE_GAP,
+            height: sidebar::pinned_tile_height(),
+        };
         assert_eq!(
-            tile_slot(grid, 6, 62., 3, point(gpui::px(5.), gpui::px(5.))),
+            tile_slot(grid, 6, fit, point(gpui::px(5.), gpui::px(5.))),
             0
         );
         assert_eq!(
-            tile_slot(grid, 6, 62., 3, point(gpui::px(140.), gpui::px(60.))),
+            tile_slot(grid, 6, fit, point(gpui::px(140.), gpui::px(60.))),
             5
         );
     }

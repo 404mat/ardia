@@ -4,7 +4,7 @@ use ardia_state::model::TileFolder;
 use ardia_state::{ProfileId, TabId};
 
 use crate::primitives::a11y::Accessible;
-use crate::scale::{px, snap_to_device};
+use crate::scale::px;
 use ardia_state::tabs::Tab;
 use ardia_theme::layout::sidebar;
 use ardia_theme::{
@@ -112,20 +112,69 @@ pub fn pin_grid(count: usize, inner_width: f32, balanced: bool) -> (usize, f32) 
     (columns, width.max(0.0))
 }
 
-pub fn device_fit_width(columns: usize, inner_width: f32, width: f32, device: f32) -> f32 {
-    if columns == 0 || !(device.is_finite() && device > 0.0) {
-        return width;
-    }
-    let gaps = snap_to_device(sidebar::PINNED_TILE_GAP, device) * (columns - 1) as f32;
-    let room = (snap_to_device(inner_width, device) - gaps).max(0.0);
-    let fitting = (room * device / columns as f32 + DEVICE_SLACK).floor() / device;
-    width.min(fitting).max(0.0)
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeviceScale {
+    pub interface: f32,
+    pub backing: f32,
 }
 
-const DEVICE_SLACK: f32 = 1e-3;
+impl DeviceScale {
+    pub fn of(c: &Chrome) -> Self {
+        DeviceScale {
+            interface: crate::scale::current(),
+            backing: f32::from_bits(c.ui.scale_bits),
+        }
+    }
 
-pub fn grid_device(c: &Chrome) -> f32 {
-    crate::scale::current() * f32::from_bits(c.ui.scale_bits)
+    pub fn bits(self) -> u64 {
+        (u64::from(self.interface.to_bits()) << 32) | u64::from(self.backing.to_bits())
+    }
+
+    fn usable(self) -> bool {
+        [self.interface, self.backing]
+            .iter()
+            .all(|v| v.is_finite() && *v > 0.0)
+    }
+
+    pub fn drawn_pixels(self, points: f32) -> f32 {
+        let pixels = points * self.interface * self.backing;
+        (pixels.abs() - 0.5).ceil().copysign(pixels)
+    }
+
+    fn points_of(self, pixels: f32) -> f32 {
+        pixels / self.backing / self.interface
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct GridFit {
+    pub columns: usize,
+    pub width: f32,
+    pub gap: f32,
+    pub height: f32,
+}
+
+pub fn fitted_grid(count: usize, inner_width: f32, balanced: bool, scale: DeviceScale) -> GridFit {
+    let (columns, width) = pin_grid(count, inner_width, balanced);
+    let gap = sidebar::PINNED_TILE_GAP;
+    let height = sidebar::pinned_tile_height();
+    if !scale.usable() {
+        return GridFit {
+            columns,
+            width,
+            gap,
+            height,
+        };
+    }
+    let gap_pixels = scale.drawn_pixels(gap);
+    let room = scale.drawn_pixels(inner_width) - gap_pixels * (columns - 1) as f32;
+    let fitting = (room / columns as f32).floor().max(0.0);
+    GridFit {
+        columns,
+        width: scale.points_of(scale.drawn_pixels(width).min(fitting)),
+        gap: scale.points_of(gap_pixels),
+        height: scale.points_of(scale.drawn_pixels(height)),
+    }
 }
 
 pub(crate) fn top_app_look(
@@ -1045,8 +1094,9 @@ pub fn pinned_grid(
         .or_else(|| home.filter(|_| dragging.spot.is_none()))
         .map(|i| i.min(cells.len()));
     let total = cells.len() + usize::from(gap_at.is_some());
-    let (columns, width) = pin_grid(total, inner_width, balanced);
-    let width = device_fit_width(columns, inner_width, width, grid_device(c));
+    let scale = DeviceScale::of(c);
+    let fit = fitted_grid(total, inner_width, balanced, scale);
+    let (columns, width) = (fit.columns, fit.width);
     let drops = DropContext::new(c);
     let heads: Vec<(TabId, bool)> = cells
         .iter()
@@ -1074,6 +1124,7 @@ pub fn pinned_grid(
         home,
         inner: inner_width,
         balanced,
+        scale,
         heads: std::rc::Rc::new(heads),
         folders: c.state.settings.top_app_folders,
         can_folder,
@@ -1219,24 +1270,31 @@ mod tests {
         assert_eq!(pin_grid(3, 178., false).1, 55.0);
     }
 
+    fn gpui_pixels(points: f32, scale: DeviceScale) -> f32 {
+        let pixels = (points * scale.interface) * scale.backing;
+        (pixels.abs() - 0.5).ceil().copysign(pixels)
+    }
+
     #[test]
     fn a_grid_row_fits_its_width_once_every_length_is_rounded_to_device_pixels() {
-        let gap = sidebar::PINNED_TILE_GAP;
         let mut overflows = Vec::new();
         for backing in [1.0_f32, 2.0, 3.0] {
             for percent in (80..=150).step_by(5) {
-                let device = percent as f32 / 100.0 * backing;
+                let scale = DeviceScale {
+                    interface: percent as f32 / 100.0,
+                    backing,
+                };
                 for quarter in 400..=1600 {
                     let inner = quarter as f32 / 4.0;
                     for count in 1..=8 {
                         for balanced in [false, true] {
-                            let (columns, width) = pin_grid(count, inner, balanced);
-                            let fitted = device_fit_width(columns, inner, width, device);
-                            let row = columns as f32 * snap_to_device(fitted, device)
-                                + (columns - 1) as f32 * snap_to_device(gap, device);
-                            if row > snap_to_device(inner, device) + 1e-4
-                                || (width - fitted) * device > 1.5 + 1e-3
-                            {
+                            let (_, width) = pin_grid(count, inner, balanced);
+                            let fit = fitted_grid(count, inner, balanced, scale);
+                            let row = fit.columns as f32 * gpui_pixels(fit.width, scale)
+                                + (fit.columns - 1) as f32
+                                    * gpui_pixels(sidebar::PINNED_TILE_GAP, scale);
+                            let shrunk = gpui_pixels(width, scale) - gpui_pixels(fit.width, scale);
+                            if row > gpui_pixels(inner, scale) || shrunk > 2.0 {
                                 overflows.push((backing, percent, inner, count, balanced));
                             }
                         }
@@ -1246,12 +1304,50 @@ mod tests {
         }
         assert!(
             overflows.is_empty(),
-            "{} grids overflow or shrink past a device pixel, first {:?}",
+            "{} grids overflow or shrink past two device pixels, first {:?}",
             overflows.len(),
             overflows.first()
         );
-        assert_eq!(device_fit_width(3, 178.0, 55.0, 2.0), 55.0);
-        assert_eq!(device_fit_width(3, 178.0, 55.0, 0.0), 55.0);
+    }
+
+    #[test]
+    fn a_grid_follows_gpuis_interface_then_backing_rounding_on_a_3x_display() {
+        let scale = DeviceScale {
+            interface: 0.85,
+            backing: 3.0,
+        };
+        let fit = fitted_grid(2, 150.0, false, scale);
+        let row =
+            2.0 * gpui_pixels(fit.width, scale) + gpui_pixels(sidebar::PINNED_TILE_GAP, scale);
+        assert!(
+            row <= gpui_pixels(150.0, scale),
+            "{row} px in a {} px grid",
+            gpui_pixels(150.0, scale)
+        );
+    }
+
+    #[test]
+    fn a_grid_at_100_percent_keeps_its_half_point_tiles() {
+        let fit = fitted_grid(
+            3,
+            178.0,
+            false,
+            DeviceScale {
+                interface: 1.0,
+                backing: 2.0,
+            },
+        );
+        assert_eq!((fit.columns, fit.width, fit.gap), (3, 55.0, 6.0));
+        let unknown = fitted_grid(
+            3,
+            178.0,
+            false,
+            DeviceScale {
+                interface: 1.0,
+                backing: 0.0,
+            },
+        );
+        assert_eq!((unknown.columns, unknown.width), (3, 55.0));
     }
 
     #[test]
