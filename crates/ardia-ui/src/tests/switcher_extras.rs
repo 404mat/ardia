@@ -828,6 +828,52 @@ fn a_pane_taken_out_of_the_split_never_takes_the_split_entry_back(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_split_that_gains_a_pane_while_the_switcher_is_open_keeps_its_entry(cx: &mut TestAppContext) {
+    let browser = switching(cx, "recent", "thumbnails");
+    let clock = Clock::new();
+    let outside = browser.active();
+    let a = browser.new_tab(cx, "https://a.example/");
+    let b = browser.new_tab(cx, "https://b.example/");
+    let joins = browser.new_tab(cx, "https://joins.example/");
+    split_of(&browser, cx, &[&a, &b]);
+    for tab in [&joins, &a, &b, &outside] {
+        clock.focus(&browser, cx, tab);
+    }
+    browser.keys(cx, "ctrl-tab");
+    assert_eq!(
+        open_now(&browser).expect("the switcher opens").ids,
+        [outside.clone(), b.clone(), joins.clone()]
+    );
+    browser.act(
+        cx,
+        ardia_state::Action::DropIntoSplit {
+            tab: joins.clone(),
+            anchor: b.clone(),
+            side: ardia_state::splits::SplitSide::Right,
+        },
+    );
+    assert_eq!(
+        browser.state().split_of(b.as_str()).map(|s| s.pane_count()),
+        Some(3)
+    );
+    browser.act(
+        cx,
+        ardia_state::Action::CloseTabs {
+            tabs: vec![b.clone()],
+            last_closes_window: false,
+        },
+    );
+    browser.redraw(cx);
+    let open = open_now(&browser).expect("the switcher stays open");
+    assert_eq!(
+        open.ids,
+        [outside, a.clone(), joins],
+        "the grown split keeps its entry on a pane still in it"
+    );
+    assert_eq!(open.index, 1);
+}
+
+#[gpui::test]
 fn ctrl_tab_still_steps_through_tabs_that_are_not_split(cx: &mut TestAppContext) {
     for order in ["recent", "inOrder"] {
         let browser = switching(cx, order, "thumbnails");
