@@ -155,6 +155,7 @@ pub enum Custom {
     SyncSection,
     SyncSectionPart,
     InterfaceSize,
+    DefaultPageZoom,
     ProfileBar,
     ProfileColour,
     SearchEngine,
@@ -923,6 +924,9 @@ pub const ROWS: &[Row] = &[
     row("appearance.interfaceScale", Appearance, "Size and text", "Interface size", Control::Custom(C::InterfaceSize))
         .explains("Resizes Ardia, not web pages.")
         .keys("scale scaling ui scale ui size interface scale zoom zoom interface fractional scaling 1440p 4k high resolution retina bigger smaller larger display monitor density accessibility low vision"),
+    row("appearance.defaultPageZoom", Appearance, "Size and text", "Default page zoom", Control::Custom(C::DefaultPageZoom))
+        .explains("Sites you zoom yourself keep their own zoom.")
+        .keys("page zoom default zoom zoom level web page size page size text size bigger smaller larger accessibility low vision"),
     row("appearance.sidebarTextSize", Appearance, "Size and text", "Sidebar text size", Popup("sidebarTextSize", SIDEBAR_TEXT_SIZES))
         .says("Titles and icons in the sidebar.")
         .keys("bigger text larger text large text text size small text readability readable low vision accessibility a11y tab titles arc")
@@ -1048,7 +1052,7 @@ pub const ROWS: &[Row] = &[
     row("shortcuts.ctrlTab", Shortcuts, "Keyboard", "⌃Tab goes to", Control::Custom(C::CtrlTab))
         .keys("ctrl tab control tab tab switcher"),
     row("shortcuts.undoReopensClosedTab", Shortcuts, "Keyboard", "⌘Z reopens closed tabs", Toggle("undoReopensClosedTab"))
-        .explains("Outside text fields, and ⇧⌘Z closes them again. In a text field, ⌘Z still undoes typing.")
+        .explains("Outside text fields, ⌘Z also undoes moving, pinning and filing tabs, and ⇧⌘Z redoes. In a text field, ⌘Z still undoes typing.")
         .keys("undo undo close tab reopen restore tab arc cmd z"),
     row("shortcuts.menuCommands", Shortcuts, "Keyboard", "Keyboard shortcuts", Control::Custom(C::ShortcutList))
         .keys("shortcuts keyboard shortcuts hotkeys keybindings remap menu shortcuts customize keyboard shortcuts"),
@@ -1077,8 +1081,8 @@ pub const ROWS: &[Row] = &[
         .explains("Sites that use ⌘-scroll themselves, like maps, still get it.")
         .keys("scroll wheel mouse wheel command scroll cmd scroll ctrl scroll mouse zoom wheel zoom accidental zoom page zoom pinch bettermouse"),
     row("advanced.chromeSettings", Advanced, "Browsing", "Chromium settings", Button("Open Chromium Settings", Act::Url("chrome://settings")))
-        .explains("Chrome's own settings, for zoom, fonts, languages and more.")
-        .keys("chrome://settings zoom page zoom font font size fonts accessibility languages default zoom chrome settings"),
+        .explains("Chrome's own settings, for fonts, languages and more.")
+        .keys("chrome://settings font font size fonts accessibility languages chrome settings"),
     row("advanced.memorySaver", Advanced, "Performance", "Memory Saver", Control::Custom(C::MemorySaver))
         .explains("How hard Ardia works to free memory.")
         .keys("sleep sleeping tabs tab sleeping discard hibernate memory ram inactive tabs unload suspend performance moderate balanced maximum memory savings profiles launch extensions lazy defer load profiles when opened idle inactive timeout unload inactive profiles"),

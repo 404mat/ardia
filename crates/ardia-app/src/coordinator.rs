@@ -168,6 +168,11 @@ pub enum ShellEffect {
         command: String,
         mouse_flags: Option<u64>,
     },
+    RunPageShortcut {
+        window: WindowId,
+        command: String,
+        hold: u64,
+    },
     AskControlPeer {
         question: crate::control_doorbell::Question,
         window: Option<WindowId>,
@@ -231,6 +236,7 @@ pub struct TabSwitchTicket {
 
 #[derive(Default)]
 pub struct Bridge {
+    pub linux_page_holds: crate::linux_page_keys::PageHolds,
     pub windows: BiMap<WindowId, EngineWindowId>,
     pub tabs: BiMap<TabId, EngineTabId>,
     pub tab_homes: HashMap<TabId, WindowId>,
@@ -280,6 +286,8 @@ pub struct Bridge {
     pub strip_follow: crate::strip_follow::StripFollow,
     pub window_profiles: HashMap<WindowId, ProfileId>,
     pub applied: HashMap<TabId, Applied>,
+    pub default_page_zoom: HashMap<(EngineProfileId, u64), u64>,
+    pub followed_page_zoom: Option<u64>,
     pub icon_themes: HashMap<TabId, IconTheme>,
     pub icon_urls: HashMap<TabId, String>,
     pub favicon_pages: HashMap<TabId, String>,
@@ -438,7 +446,7 @@ pub struct AppCoordinator {
     #[cfg(not(target_os = "macos"))]
     sync_pickers: Mutex<HashMap<uuid::Uuid, SyncFolderReply>>,
     effects: Mutex<Vec<ShellEffect>>,
-    pub(crate) undone_closes: Mutex<Vec<ardia_state::actions::Reopened>>,
+    pub(crate) key_history: Mutex<crate::undo_reopen::KeyHistory>,
     jobs: Mutex<VecDeque<Job>>,
     pub(crate) feed: Arc<EngineFeed>,
     waker: Mutex<Option<Waker>>,
@@ -567,7 +575,7 @@ impl AppCoordinator {
             #[cfg(not(target_os = "macos"))]
             sync_pickers: Mutex::default(),
             effects: Mutex::new(Vec::new()),
-            undone_closes: Mutex::default(),
+            key_history: Mutex::default(),
             jobs: Mutex::new(VecDeque::new()),
             feed,
             waker: Mutex::new(None),
@@ -1430,8 +1438,11 @@ impl AppCoordinator {
             for job in jobs {
                 job(self);
             }
+            let front_incognito = (!urls.is_empty())
+                .then(|| crate::links::front_incognito(&self.store.snapshot()))
+                .flatten();
             for url in urls {
-                url.run(|(url, batch)| self.open_url_at(&url, batch));
+                url.run(|(url, batch)| self.open_url_seen(&url, batch, front_incognito.clone()));
             }
             let needs_reconcile = dirty
                 || had_jobs_or_urls
@@ -1589,7 +1600,11 @@ impl AppCoordinator {
             Action::PromoteLittleArdia { window } => Some(window.clone()),
             _ => None,
         };
+        let arranged = self.arrangement_before(&action);
         let outcome = self.store.dispatch(action)?;
+        if let Some(before) = arranged {
+            self.remember_move(before);
+        }
         if let Some(window) = promoting.as_ref() {
             crate::little_handoff::promoted(window);
         }
@@ -2425,6 +2440,16 @@ impl AppCoordinator {
     }
 
     pub fn open_url_at(&self, url: &str, batch: Batch) -> bool {
+        let front_incognito = crate::links::front_incognito(&self.store.snapshot());
+        self.open_url_seen(url, batch, front_incognito)
+    }
+
+    pub(crate) fn open_url_seen(
+        &self,
+        url: &str,
+        batch: Batch,
+        front_incognito: Option<crate::links::FrontIncognito>,
+    ) -> bool {
         let state = self.store.snapshot();
         let scripted =
             state.settings.allow_javascript_from_apple_events && crate::links::runs_javascript(url);
@@ -2474,7 +2499,7 @@ impl AppCoordinator {
                     })),
                 );
             }
-            me.route_external_link(url, source, batch, return_to);
+            me.route_external_link(url, source, batch, return_to, front_incognito);
         });
         true
     }
@@ -2485,13 +2510,14 @@ impl AppCoordinator {
         source: ardia_state::air_traffic::LinkSource,
         batch: Batch,
         return_to: Option<crate::little_handoff::LinkReturn>,
+        front_incognito: Option<crate::links::FrontIncognito>,
     ) {
         let state = self.store.snapshot();
         if matches!(
             state.route_link(&url, &source).by,
             Some(ardia_state::air_traffic::RoutedBy::Rule(_))
         ) {
-            let plan = plan_link(&state, &url, &source, batch);
+            let plan = plan_link(&state, &url, &source, batch, None);
             return self.settle_planned_link(url, plan, batch, return_to);
         }
         let routed_source = source.clone();
@@ -2509,7 +2535,7 @@ impl AppCoordinator {
                 }) => {
                     crate::control_decide::plan_routed(&state, profile, open, window, &url, batch)
                 }
-                None => plan_link(&state, &url, &source, batch),
+                None => plan_link(&state, &url, &source, batch, front_incognito.as_ref()),
             };
             me.settle_planned_link(url, plan, batch, return_to);
         });
@@ -2541,7 +2567,16 @@ impl AppCoordinator {
         opened: &crate::links::BatchOpened,
     ) {
         let state = self.store.snapshot();
-        let plan = crate::links::revalidated(&state, plan);
+        let private_window = match &plan {
+            LinkPlan::NewTab {
+                window, profile, ..
+            } if profile.is_incognito() => Some(window.clone()),
+            _ => None,
+        };
+        let Some(plan) = crate::links::revalidated(&state, plan, opened) else {
+            log::info!("dropped a link for a private window whose profile is gone");
+            return;
+        };
         match plan {
             LinkPlan::NewTab {
                 window,
@@ -2566,6 +2601,9 @@ impl AppCoordinator {
                     },
                 });
                 let tab = outcome.and_then(|o| o.tab);
+                if tab.is_some() && private_window.is_some() {
+                    ardia_telemetry::counts::count("external_links_front_incognito");
+                }
                 if let Some(tab) = tab.as_ref()
                     && group.is_none()
                     && !self.store.snapshot().in_pinned_container(tab.as_str())
@@ -2600,6 +2638,23 @@ impl AppCoordinator {
                         && let Some(tab) = outcome.tab.as_ref()
                     {
                         opened.remember(window.clone(), profile, tab.clone());
+                    }
+                    if kind == WindowKind::Incognito
+                        && let Some(closed) = private_window
+                        && let Some(window) = outcome.window.as_ref()
+                        && let Some(tab) = outcome.tab.as_ref()
+                    {
+                        ardia_telemetry::counts::count("external_links_front_incognito");
+                        opened.replaced(closed, window.clone());
+                        if let Some(private) = self
+                            .store
+                            .snapshot()
+                            .windows
+                            .get(window)
+                            .map(|w| w.profile_id.clone())
+                        {
+                            opened.remember(window.clone(), private, tab.clone());
+                        }
                     }
                     if kind == WindowKind::LittleArdia
                         && let Some(window) = outcome.window
@@ -4425,10 +4480,12 @@ impl UiHost for AppCoordinator {
         if self.is_shutting_down() || self.store.snapshot().window(window.as_str()).is_none() {
             return;
         }
-        let holes = if self
-            .engine()
-            .is_some_and(|engine| engine.backend() == ardia_engine::EngineBackend::Windows)
-        {
+        let holes = if self.engine().is_some_and(|engine| {
+            matches!(
+                engine.backend(),
+                ardia_engine::EngineBackend::Windows | ardia_engine::EngineBackend::Linux
+            )
+        }) {
             holes
         } else {
             Vec::new()
@@ -5138,6 +5195,10 @@ impl UiHost for AppCoordinator {
         })
     }
 
+    fn window_corner(&self, window: &gpui::Window) -> Option<ardia_ui::WindowCorner> {
+        crate::window_corner::corner(window)
+    }
+
     fn shows_mini_player(&self, tab_id: &TabId) -> bool {
         self.shows_mini_player_for(tab_id)
     }
@@ -5569,7 +5630,10 @@ impl UiHost for AppCoordinator {
     }
 
     fn switcher_keys_held(&self, binding: ardia_state::shortcuts::Modifiers) -> bool {
-        crate::synthetic_input::enabled() || crate::menu_tracking::switcher_keys_held(binding)
+        crate::synthetic_input::enabled()
+            || self
+                .linux_page_keys_held(binding)
+                .unwrap_or_else(|| crate::menu_tracking::switcher_keys_held(binding))
     }
 
     fn video_tour(&self) -> bool {

@@ -3323,6 +3323,20 @@ impl BrowserWindowView {
         self.run_command(&action.id, window, cx);
     }
 
+    fn close_prompt_takes_escape_first<A>(
+        &mut self,
+        _: &A,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.confirm_close {
+            return;
+        }
+        self.confirm_close = false;
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
         if crate::sidebar::tab_switcher::is_open(self.window_id.as_str()) {
             crate::sidebar::tab_switcher::cancel(self.window_id.as_str());
@@ -3701,6 +3715,7 @@ impl BrowserWindowView {
             .ui
             .sidebar_drag
             .unwrap_or_else(|| self.state.sidebar_width(Some(width)));
+        let corner = crate::window::layout::window_corner_in(self.host.window_corner(window));
         let computed = chrome_layout(LayoutInput {
             width,
             height,
@@ -3721,6 +3736,8 @@ impl BrowserWindowView {
             field_hidden: self.state.minimalism_in(id)
                 || ardia_theme::theme_look::hides("addressField")
                 || ardia_theme::theme_look::address_field_bottom(),
+            window_radius: corner.windowed,
+            window_edge_radius: corner.current,
         });
         self.layout = Some(computed);
         computed
@@ -5072,6 +5089,10 @@ impl BrowserWindowView {
             }))
             .on_action(cx.listener(Self::on_run_command))
             .on_action(cx.listener(Self::on_reserved_command))
+            .capture_action(cx.listener(Self::close_prompt_takes_escape_first::<Dismiss>))
+            .capture_action(cx.listener(
+                Self::close_prompt_takes_escape_first::<crate::primitives::text_input::Cancel>,
+            ))
             .on_action(cx.listener(Self::on_dismiss))
             .when(!browser.profile_id.is_incognito(), |this| {
                 let emit = self.emit.clone();

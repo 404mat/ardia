@@ -38,10 +38,43 @@ use small_chrome::{
 };
 
 pub const COPIED_FOR: std::time::Duration = std::time::Duration::from_millis(1400);
+pub const LITTLE_ARDIA_TOP_RADIUS: f32 = 6.0;
 
 pub struct LittleBarState {
     pub copied: bool,
     pub panel_open: bool,
+}
+
+pub fn handles_command(id: &str) -> bool {
+    matches!(
+        id,
+        "closeTab"
+            | "std:closeWindow:"
+            | "openFile"
+            | "openPeekAsTab"
+            | "littleArdia:promote"
+            | "focusCommandBar"
+            | "findInPage"
+            | "findAndReplace"
+            | "findNext"
+            | "findPrevious"
+            | "useSelectionForFind"
+            | "littleArdia:copyLink"
+            | "littleArdia:profileMenu"
+            | "copyUrl"
+            | "reload"
+            | "forceReload"
+            | "back"
+            | "forward"
+            | "zoomIn"
+            | "zoomOut"
+            | "zoomReset"
+            | "nextProfile"
+            | "previousProfile"
+    ) || id.starts_with("switchProfile:")
+        || ardia_state::commands::Command::parse_id(id).is_some_and(|(command, arg)| {
+            crate::settings::SettingsDestination::from_command(command, arg, None).is_some()
+        })
 }
 
 pub struct LittleArdiaWindowView {
@@ -54,7 +87,7 @@ pub struct LittleArdiaWindowView {
     pub(crate) find: find::LittleFind,
     focus: FocusHandle,
     rename: Entity<TextInput>,
-    natives: NativeViews,
+    pub(crate) natives: NativeViews,
     pub(crate) backdrop: BackdropDriver,
     removed: bool,
     page_focus_parked: bool,
@@ -709,6 +742,10 @@ impl LittleArdiaWindowView {
     }
 
     fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !handles_command(id) {
+            log::debug!("{id} does nothing in Little Ardia");
+            return;
+        }
         self.history_menu.close_history();
         let tab = self
             .state
@@ -805,8 +842,6 @@ impl LittleArdiaWindowView {
                     }
                     self.host
                         .open_utility_window(crate::host::UtilityWindowKind::Settings);
-                } else {
-                    log::debug!("{other} does nothing in Little Ardia");
                 }
             }
         }
@@ -1125,7 +1160,10 @@ impl LittleArdiaWindowView {
         let (width, height) = crate::scale::logical_size(window.viewport_size());
         let inset = state.settings.page_frame_inset(false, false);
         let (card, _) = little_ardia_layout(width, height, inset);
-        let radius = ardia_theme::layout::scaled_card_radius(inset).max(6.0);
+        let window_corner =
+            crate::window::layout::window_corner_in(self.host.window_corner(window));
+        let window_radius = window_corner.windowed;
+        let radius = ardia_theme::layout::PageFrame::concentric(inset, window_radius).radius;
         let now = Instant::now();
         let zoom = self.zoom.value(now);
         let swipe_x = self.swipe.offset(now);
@@ -1198,17 +1236,10 @@ impl LittleArdiaWindowView {
                 let gradients = self.backdrop.gradients();
                 gradients.opacity(gradients.opacity * swipe_alpha)
             }));
-        let headroom = LITTLE_ARDIA_BAR_HEIGHT.min(crate::window::layout::WINDOW_CORNER_RADIUS);
-        let corner = gestures::zoomed_corner(
-            zoom,
-            width,
-            height,
-            inset,
-            radius,
-            crate::window::layout::WINDOW_CORNER_RADIUS,
-        )
-        .unwrap_or(0.0);
-        let card_top_radius = radius.max(corner - headroom);
+        let headroom = LITTLE_ARDIA_BAR_HEIGHT.min(window_radius);
+        let corner = gestures::zoomed_corner(zoom, width, height, inset, radius, window_radius)
+            .unwrap_or(0.0);
+        let card_top_radius = radius.max(LITTLE_ARDIA_TOP_RADIUS).max(corner - headroom);
         let card_bottom_radius = radius.max(corner);
         let base: ChromeLayout = chrome_layout(LayoutInput {
             width,
@@ -1224,6 +1255,8 @@ impl LittleArdiaWindowView {
             page_full_screen: false,
             has_sidebar: false,
             field_hidden: false,
+            window_radius,
+            window_edge_radius: window_corner.current,
         });
         let layout = ChromeLayout {
             card,

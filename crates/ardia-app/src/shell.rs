@@ -544,6 +544,23 @@ impl Shell {
                     log::debug!("a mouse shortcut found {window} closed");
                 }
             }
+            ShellEffect::RunPageShortcut {
+                window,
+                command,
+                hold,
+            } => {
+                let coordinator = self.coordinator.clone();
+                let step = move |step, _: &mut App| coordinator.step_linux_page_hold(hold, step);
+                match self.coordinator.gpui_window(&window) {
+                    Some(handle) => crate::linux_page_keys::dispatch_page_shortcut(
+                        handle,
+                        ardia_ui::keybindings::action_for(&command),
+                        cx,
+                        step,
+                    ),
+                    None => step(crate::linux_page_keys::HoldStep::Finish, cx),
+                }
+            }
             ShellEffect::AskControlPeer { question, window } => {
                 crate::control_doorbell::present(&self.coordinator, question, window, cx);
             }
@@ -838,14 +855,7 @@ impl Shell {
     fn open_utility(&mut self, kind: UtilityWindowKind, cx: &mut App) {
         if let Some(handle) = self.utility.get(&kind).copied() {
             let background = self.coordinator.config().background;
-            let alive = handle
-                .update(cx, |_, window, _| {
-                    if !background {
-                        window.activate_window();
-                    }
-                })
-                .is_ok();
-            if alive {
+            if ardia_ui::bring_forward_utility(handle, !background, cx) {
                 return;
             }
             self.utility.remove(&kind);

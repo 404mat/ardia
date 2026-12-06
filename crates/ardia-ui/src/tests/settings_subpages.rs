@@ -153,6 +153,38 @@ fn open_unlocked_password_sheet(
 }
 
 #[gpui::test]
+fn the_passwords_search_clears_when_settings_is_left_and_reopened(cx: &mut TestAppContext) {
+    use crate::tests::support::{activate, bring_forward, other_window};
+    let (_, handle, _) = open_unlocked_password_sheet(cx);
+    let browser = other_window(cx);
+    activate(cx, handle.into());
+    click(cx, handle.into(), "passwords-search");
+    cx.simulate_input(handle.into(), "git");
+    cx.run_until_parked();
+    let query = |cx: &mut TestAppContext| {
+        handle
+            .read_with(cx, |view, cx| {
+                (
+                    view.sub.query.clone(),
+                    view.sub
+                        .search
+                        .as_ref()
+                        .map(|search| search.read(cx).text().to_owned()),
+                )
+            })
+            .expect("open")
+    };
+    assert_eq!(query(cx), ("git".to_owned(), Some("git".to_owned())));
+    activate(cx, browser);
+    assert!(bring_forward(cx, handle.into()));
+    assert_eq!(query(cx), (String::new(), Some(String::new())));
+    assert_eq!(detail(cx, handle), Some(Detail::Passwords));
+    cx.simulate_keystrokes(handle.into(), &crate::tests::support::chord("cmd-z"));
+    cx.run_until_parked();
+    assert_eq!(query(cx), (String::new(), Some(String::new())));
+}
+
+#[gpui::test]
 fn relocking_closes_the_password_sheet_and_forgets_the_password(cx: &mut TestAppContext) {
     let (host, handle, profile) = open_unlocked_password_sheet(cx);
     host.reply_to_settings("RevealPassword", json!({"password": "hunter2"}));
@@ -937,4 +969,26 @@ fn extension_links_open_in_settings_profile_and_create_window_when_missing(
             .url
             .starts_with("https://chromewebstore.google.com")
     );
+}
+
+#[gpui::test]
+fn a_site_zoom_reset_asks_for_the_default_instead_of_sending_a_level(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    let profile = profile(&host);
+    host.set_settings_value(
+        SettingsQuery::SiteOrigins(profile.clone()),
+        json!({"origins": ["https://maps.example"]}),
+    );
+    host.set_settings_value(
+        SettingsQuery::Zooms(profile.clone()),
+        json!({"levels": {"maps.example": 2.0}}),
+    );
+    click(cx, handle.into(), "settings-pane:Profiles");
+    click(cx, handle.into(), "setting:profiles.siteSettings");
+    click(cx, handle.into(), "site:https://maps.example");
+    send(cx, handle, "settings:sub:zoomReset:maps.example");
+    assert!(host.settings_calls().contains(&SettingsCall::ResetZoom {
+        profile,
+        host: "maps.example".into(),
+    }));
 }

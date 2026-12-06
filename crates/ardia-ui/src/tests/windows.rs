@@ -783,6 +783,46 @@ fn little_ardia_shows_page_and_promotes_in_active_or_switched_profile(cx: &mut T
     }
 }
 
+fn little_ardia_page_corners(cx: &mut TestAppContext, page_frame: u8) -> gpui::Corners<Pixels> {
+    let (mut w, little) = open_little(cx, |h| {
+        h.dispatch(Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set("pageFrame", page_frame),
+            from_sync: false,
+        });
+        h.set_window_corner(Some(crate::WindowCorner::same(16.0)));
+    });
+    let page = w
+        .state()
+        .active_tab(little.as_str())
+        .expect("a page")
+        .id
+        .clone();
+    let raw = std::ptr::NonNull::<u8>::dangling().as_ptr().cast();
+    let view = Some(ardia_engine::NativeViewHandle(raw));
+    w.host.set_native_views(page.clone(), view, None);
+    w.update(|_, window, cx| {
+        window.refresh();
+        cx.notify();
+    });
+    w.cx.run_until_parked();
+    w.read_cx(|v, cx| v.natives.corners(&page, cx))
+        .expect("the page is mounted")
+}
+
+#[gpui::test]
+fn little_ardia_edge_to_edge_has_square_bottom_corners_and_round_top_ones(cx: &mut TestAppContext) {
+    let c = little_ardia_page_corners(cx, 0);
+    assert_eq!((c.top_left, c.top_right), (px(6.), px(6.)));
+    assert_eq!((c.bottom_left, c.bottom_right), (px(0.), px(0.)));
+}
+
+#[gpui::test]
+fn little_ardias_framed_page_nests_in_the_window_corner(cx: &mut TestAppContext) {
+    let c = little_ardia_page_corners(cx, 9);
+    let all = (c.top_left, c.top_right, c.bottom_left, c.bottom_right);
+    assert_eq!(all, (px(7.), px(7.), px(7.), px(7.)));
+}
+
 #[gpui::test]
 fn import_walks_the_old_choose_and_profiles_steps(cx: &mut TestAppContext) {
     let mut w =

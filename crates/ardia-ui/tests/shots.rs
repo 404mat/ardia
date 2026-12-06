@@ -671,6 +671,75 @@ mod mac {
         drive(&mut shot, "split-pane-drag-out", steps, 220, 420);
     }
 
+    fn bounds_of(shot: &mut Shot, selector: &str) -> gpui::Bounds<Pixels> {
+        shot.settle();
+        shot.cx
+            .update_window(shot.handle, |_, window, _| window.debug_bounds(selector))
+            .expect("the window is open")
+            .unwrap_or_else(|| panic!("{selector} is drawn"))
+    }
+
+    fn film_a_top_app_dragged_into_split_view() {
+        let mut tabs: Vec<TabId> = Vec::new();
+        let mut shot = Shot::open(|host, window| tabs = titled_tabs(host, window, 4));
+        shot.act(Action::SetPin {
+            tab: tabs[0].clone(),
+            pin: Some(ardia_state::model::TabPin::TILE),
+        });
+        shot.act(Action::ActivateTab {
+            tab: tabs[2].clone(),
+        });
+        let tile = bounds_of(&mut shot, &format!("tile:{}", tabs[0].as_str())).center();
+        let page = bounds_of(&mut shot, "page");
+        let edge = gpui::point(
+            page.origin.x + page.size.width - gpui::px(40.0),
+            page.center().y,
+        );
+        let lifted = nudge(tile, 12.0, 8.0);
+        let mut steps = vec![Step::Down(tile), Step::Move(lifted)];
+        steps.extend(path(lifted, edge, 16));
+        steps.push(Step::Wait(10));
+        steps.push(Step::Up(edge));
+        steps.push(Step::Wait(30));
+        let width = f32::from(page.origin.x + page.size.width) as u32;
+        let height = f32::from(page.origin.y + page.size.height) as u32;
+        drive(&mut shot, "top-app-split", steps, width, height);
+    }
+
+    fn film_a_top_app_held_on_a_sidebar_tab() {
+        let mut tabs: Vec<TabId> = Vec::new();
+        let mut shot = Shot::open(|host, window| {
+            tabs = titled_tabs(host, window, 4);
+            host.dispatch(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("tabHold", "split"),
+                from_sync: false,
+            });
+        });
+        shot.act(Action::SetPin {
+            tab: tabs[0].clone(),
+            pin: Some(ardia_state::model::TabPin::TILE),
+        });
+        shot.act(Action::ActivateTab {
+            tab: tabs[2].clone(),
+        });
+        let tile = bounds_of(&mut shot, &format!("tile:{}", tabs[0].as_str())).center();
+        let (top, left, width) = placed(&mut shot, tabs[2].as_str());
+        let height = ardia_theme::layout::sidebar::row_height();
+        let right = gpui::point(gpui::px(left + width * 0.75), gpui::px(top + height / 2.0));
+        let lifted = nudge(tile, 0.0, 12.0);
+        let mut steps = vec![Step::Down(tile), Step::Move(lifted)];
+        steps.extend(path(lifted, right, 12));
+        steps.push(Step::Wait(24));
+        steps.push(Step::Move(nudge(right, 1.0, 0.0)));
+        steps.push(Step::Wait(4));
+        steps.push(Step::Up(nudge(right, 1.0, 0.0)));
+        steps.push(Step::Wait(30));
+        let page = bounds_of(&mut shot, "page");
+        let width = f32::from(page.origin.x + page.size.width) as u32;
+        let height = f32::from(page.origin.y + page.size.height) as u32;
+        drive(&mut shot, "top-app-sidebar-split", steps, width, height);
+    }
+
     fn film_a_pinned_folder_opening() {
         let mut tabs: Vec<TabId> = Vec::new();
         let mut shot = Shot::open(|host, window| tabs = titled_tabs(host, window, 6));
@@ -952,6 +1021,93 @@ mod mac {
         }
     }
 
+    fn press(shot: &mut Shot, at: Point<Pixels>) {
+        for input in [
+            PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: at,
+                modifiers: Modifiers::none(),
+                click_count: 1,
+            }),
+        ] {
+            mouse(shot, input);
+        }
+        shot.settle();
+    }
+
+    fn shoot_tab_speakers() {
+        for (look, surface) in [
+            ("light", "row"),
+            ("dark", "row"),
+            ("light", "strip"),
+            ("dark", "strip"),
+            ("light", "tile"),
+            ("dark", "tile"),
+        ] {
+            let mut tabs: Vec<TabId> = Vec::new();
+            let mut shot = Shot::open(|host, window| {
+                tabs = titled_tabs(host, window, 3);
+                host.dispatch(Action::UpdateSettings {
+                    patch: SettingsPatch::new()
+                        .set("appearance", look)
+                        .set("showTopAppBadges", true),
+                    from_sync: false,
+                });
+                host.dispatch(Action::SetTabLayout {
+                    window: Some(window.clone()),
+                    layout: if surface == "strip" {
+                        TabLayout::Top
+                    } else {
+                        TabLayout::Sidebar
+                    },
+                });
+                if surface == "tile" {
+                    host.dispatch(Action::SetPin {
+                        tab: tabs[0].clone(),
+                        pin: Some(ardia_state::model::TabPin::TILE),
+                    });
+                }
+                for tab in &tabs[..2] {
+                    host.dispatch(Action::UpdatePage {
+                        tab: tab.clone(),
+                        update: ardia_state::actions::PageUpdate {
+                            audible: Some(true),
+                            ..Default::default()
+                        },
+                    });
+                }
+            });
+            let (width, height) = if surface == "strip" {
+                (900, 60)
+            } else {
+                (260, 300)
+            };
+            let name = format!("speaker-{surface}-{look}");
+            let target = tabs[0].clone();
+            let speaker = bounds_of(&mut shot, &format!("{surface}-mute:{target}"));
+            shot.pointer(speaker.center());
+            shot.film_frame(&name, 0, width, height);
+            press(&mut shot, speaker.center());
+            shot.pointer(speaker.center());
+            shot.film_frame(&name, 1, width, height);
+            let state = shot.host.store().snapshot();
+            eprintln!(
+                "{name}: muted {} selected {}",
+                state.tab(target.as_str()).is_some_and(|t| t.muted),
+                state
+                    .active_tab(shot.window.as_str())
+                    .is_some_and(|t| t.id == target)
+            );
+        }
+    }
+
     pub fn main() {
         if std::env::var_os("ARDIA_SHOTS").is_none() {
             eprintln!("shots: set ARDIA_SHOTS=<dir> and ARDIA_SHOT_LABEL=<label> to render them");
@@ -959,6 +1115,7 @@ mod mac {
         }
         let films: &[(&str, fn())] = &[
             ("sleeping-tabs", shoot_sleeping_and_live_tabs_side_by_side),
+            ("tab-speakers", shoot_tab_speakers),
             (
                 "settings-auto-hide",
                 shoot_the_auto_hide_tabs_row_in_settings,
@@ -997,6 +1154,11 @@ mod mac {
             ("split-pane-drag-out", film_a_split_pane_dragged_out),
             ("tab-switcher-split", shoot_the_tab_switcher_over_a_split),
             ("pinned-folder-open", film_a_pinned_folder_opening),
+            ("top-app-split", film_a_top_app_dragged_into_split_view),
+            (
+                "top-app-sidebar-split",
+                film_a_top_app_held_on_a_sidebar_tab,
+            ),
             ("nested-group", shoot_grouping_across_a_nested_group),
             (
                 "selected-row-dark-green",

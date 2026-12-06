@@ -519,7 +519,7 @@ export function reporter(logFile, { name = "run" } = {}) {
   return r;
 }
 
-if (process.argv[1] === here) {
+if (process.argv[1] && existsSync(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(here)) {
   const args = process.argv.slice(2);
   if (args[0] === "--metro-proxy") await metroProxyMain(args[1], Number(args[2]));
   else if (args[0] === "--self-test") {

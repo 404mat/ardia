@@ -819,6 +819,79 @@ fn little_ardia_promotion_hooks_and_air_traffic_routing() {
 }
 
 #[test]
+fn a_new_default_page_zoom_reaches_the_engine_and_new_tabs_push_no_stale_zoom() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let h = Harness::with_engine(|engine| {
+        engine.set_service_handler("ac_zoom_default", |_, args| {
+            Ok(json!({ "level": args["level"] }))
+        });
+    });
+    let window = h.window();
+    h.app.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("defaultPageZoom", 1.25),
+        from_sync: false,
+    });
+    h.pump();
+    let tab = h.open(&window, "https://zoom.example");
+    let engine_tab = h.live(&tab);
+    h.pump();
+    let calls = h.calls();
+    let wanted = ardia_app::page_zoom::zoom_level(1.25);
+    assert!(calls.iter().any(|call| matches!(
+        call,
+        MockCall::Service { name, args, .. }
+            if name == "ac_zoom_default"
+                && args["level"].as_f64().is_some_and(|level| (level - wanted).abs() < 1e-9)
+    )));
+    assert_eq!(h.state().tab(tab.as_str()).unwrap().zoom, 1.25);
+    assert!(
+        !calls.iter().any(
+            |call| matches!(call, MockCall::Tab(t, TabCommand::SetZoom { .. }) if *t == engine_tab)
+        ),
+        "a page that opens at the default isn't given a site zoom"
+    );
+}
+
+#[test]
+fn changing_the_default_page_zoom_sends_no_site_zoom_for_tabs_that_followed_it() {
+    let _scope = ardia_app::control_scope::ControlScope::isolated();
+    let h = Harness::with_engine(|engine| {
+        engine.set_service_handler("ac_zoom_default", |_, args| {
+            Ok(json!({ "level": args["level"] }))
+        });
+    });
+    let window = h.window();
+    let plain = h.open(&window, "https://same.example/a");
+    let zoomed = h.open(&window, "https://same.example/b");
+    let plain_engine = h.live(&plain);
+    let zoomed_engine = h.live(&zoomed);
+    h.app.set_zoom(zoomed.clone(), 1.5);
+    h.pump();
+    let site_zooms = |h: &Harness, engine_tab: EngineTabId| {
+        h.calls()
+            .into_iter()
+            .filter(|call| matches!(call, MockCall::Tab(t, TabCommand::SetZoom { .. }) if *t == engine_tab))
+            .count()
+    };
+    let (plain_before, zoomed_before) =
+        (site_zooms(&h, plain_engine), site_zooms(&h, zoomed_engine));
+    h.app.dispatch(Action::UpdateSettings {
+        patch: SettingsPatch::new().set("defaultPageZoom", 1.25),
+        from_sync: false,
+    });
+    h.pump();
+    h.pump();
+    assert_eq!(h.state().tab(plain.as_str()).unwrap().zoom, 1.25);
+    assert_eq!(h.state().tab(zoomed.as_str()).unwrap().zoom, 1.5);
+    assert_eq!(
+        site_zooms(&h, plain_engine),
+        plain_before,
+        "the engine already moved the tab with its default; a site zoom here would reach private windows"
+    );
+    assert_eq!(site_zooms(&h, zoomed_engine), zoomed_before);
+}
+
+#[test]
 fn menu_commands_platform_focus_window_close_and_dock_profiles() {
     let h = Harness::new();
     let work = h.create_profile("Work");
