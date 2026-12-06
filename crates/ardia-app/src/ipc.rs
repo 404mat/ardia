@@ -1667,7 +1667,7 @@ pub mod socket {
                     if matches!(
                         problem.kind(),
                         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
-                    ) && shared.lock().until.is_some() =>
+                    ) =>
                 {
                     let mut grant = shared.lock();
                     if !expired(&grant, now_seconds()) || still_approved(coordinator, &mut grant) {
