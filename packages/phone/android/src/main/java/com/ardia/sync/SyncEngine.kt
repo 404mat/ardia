@@ -74,7 +74,7 @@ interface RunningSync {
 
     fun send(url: String, title: String, to: String, profileSyncId: String, key: String)
 
-    fun isSendPublished(key: String): Boolean = false
+    fun sendState(key: String): String? = null
 
     fun acknowledge(tabs: List<ReceivedTab>)
 
@@ -244,11 +244,11 @@ class SyncEngine(
     }
 
     @Synchronized
-    override fun isSendPublished(key: String): Boolean {
+    override fun sendState(key: String): String? {
         checkLive()
         load()
         val json = script.call(SharedScript.SYNC, "companionSendPublished", listOf(syncJson.encodeToString(SendStatusInput(key.lowercase()))))
-        return runCatching { syncJson.decodeFromString<SendPublished>(json).published }.getOrDefault(false)
+        return runCatching { syncJson.decodeFromString<SendPublished>(json).state }.getOrNull()
     }
 
     @Synchronized
@@ -448,7 +448,7 @@ private data class SendInput(val profile: String, val key: String, val u: String
 private data class SendStatusInput(val key: String)
 
 @Serializable
-private data class SendPublished(val published: Boolean = false)
+private data class SendPublished(val published: Boolean = false, val state: String = "queued")
 
 @Serializable
 private data class AckInput(val items: List<Item>) {

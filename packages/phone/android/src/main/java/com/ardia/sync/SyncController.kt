@@ -253,8 +253,8 @@ class SyncController(
         sent
     }
 
-    suspend fun isSendPublished(key: String): Boolean = onSyncThread { current ->
-        current.isSendPublished(key)
+    suspend fun sendState(key: String): String? = onSyncThread { current ->
+        current.sendState(key)
     }
 
     suspend fun pinToMac(url: String, title: String, profileSyncId: String? = null, fromPrivateTab: Boolean = false): Boolean = onSyncThread { current ->

@@ -381,17 +381,20 @@ test("send dedupe blocks rapid repeats, retries failures, separates profiles, an
   assert.equal(dedupe.size(), 1);
 });
 
-test("sendDisposition requires exact publication confirmation before claiming Sent", () => {
+test("sendDisposition distinguishes published, queued, missingSpace, oversized, and unknown states", () => {
   assert.equal(sendingToast("MacBook"), "Sending to MacBook…");
-  assert.equal(sendDisposition("updated", false, false, false), "failed");
+  assert.equal(sendDisposition("updated", false, "queued", false), "queued");
   assert.equal(sendDisposition("updated", false, null, false), "queued");
-  assert.equal(sendDisposition("updated", true, false, false), "sending");
-  assert.equal(sendDisposition("offline", false, false, false), "queued");
-  assert.equal(sendDisposition("offline", false, true, false), "sent");
-  assert.equal(sendDisposition("stalled", false, false, false), "queued");
-  assert.equal(sendDisposition("updated", false, true, false), "sent");
-  assert.equal(sendDisposition("updated", false, false, true), "sent");
+  assert.equal(sendDisposition("updated", false, "missingSpace", false), "failed");
+  assert.equal(sendDisposition("updated", false, "oversized", false), "failed");
+  assert.equal(sendDisposition("updated", true, "queued", false), "sending");
+  assert.equal(sendDisposition("offline", false, "queued", false), "queued");
+  assert.equal(sendDisposition("offline", false, "published", false), "sent");
+  assert.equal(sendDisposition("stalled", false, "queued", false), "queued");
+  assert.equal(sendDisposition("updated", false, "published", false), "sent");
+  assert.equal(sendDisposition("updated", false, "queued", true), "sent");
   assert.equal(queuedSendDetail("updated"), "Will send when sync catches up.");
-  assert.equal(couldNotSendDetail("updated"), "This Space may no longer be synced on your Mac.");
+  assert.equal(couldNotSendDetail("updated", "missingSpace"), "This Space isn’t synced on your Mac anymore.");
+  assert.equal(couldNotSendDetail("updated", "oversized"), "This link is too large for Google Drive sync.");
   assert.match(createSendKey(), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 });

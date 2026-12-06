@@ -1,4 +1,4 @@
-import type { ConnectResult, PhraseCheck, SyncedDevice, SyncedProfile, SyncedView, SyncPhase, SyncStatus } from "../../platform/sync.ts";
+import type { ConnectResult, PhraseCheck, SendState, SyncedDevice, SyncedProfile, SyncedView, SyncPhase, SyncStatus } from "../../platform/sync.ts";
 import { copy } from "../../lib/platformCopy.ts";
 import { syncWords } from "../../lib/sharedWords.ts";
 
@@ -200,13 +200,13 @@ export type SendDisposition = "sending" | "sent" | "queued" | "failed";
 export function sendDisposition(
   phase: SyncPhase,
   isSyncing: boolean,
-  published: boolean | null,
+  state: SendState | null,
   isDemo: boolean,
 ): SendDisposition {
-  if (isDemo || published === true) return "sent";
+  if (isDemo || state === "published") return "sent";
+  if (state === "missingSpace" || state === "oversized") return "failed";
   if (isSyncQueuedOffline(phase)) return "queued";
   if (isSyncing) return "sending";
-  if (published === false && phase === "updated") return "failed";
   return "queued";
 }
 
@@ -232,9 +232,10 @@ export function queuedSendDetail(phase: SyncPhase): string {
 
 export const COULD_NOT_SEND_DETAIL = "Check your connection and try again.";
 
-export function couldNotSendDetail(phase: SyncPhase): string {
+export function couldNotSendDetail(phase: SyncPhase, state: SendState | null = null): string {
+  if (state === "missingSpace") return "This Space isn’t synced on your Mac anymore.";
+  if (state === "oversized") return "This link is too large for Google Drive sync.";
   if (phase === "needsFolderAccess") return "Choose your sync folder in Settings and try again.";
-  if (phase === "updated") return "This Space may no longer be synced on your Mac.";
   return COULD_NOT_SEND_DETAIL;
 }
 

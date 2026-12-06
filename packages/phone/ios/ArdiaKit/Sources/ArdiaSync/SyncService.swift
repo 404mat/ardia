@@ -819,10 +819,10 @@ public final class SyncService {
     return true
   }
 
-  public func isSendPublished(key: UUID) async -> Bool {
-    guard !isDemo else { return true }
-    guard let engine else { return false }
-    return (try? await engine.isSendPublished(key: key)) ?? false
+  public func sendState(key: UUID) async -> String? {
+    guard !isDemo else { return "published" }
+    guard let engine else { return nil }
+    return (try? await engine.sendState(key: key)) ?? nil
   }
 
   @discardableResult

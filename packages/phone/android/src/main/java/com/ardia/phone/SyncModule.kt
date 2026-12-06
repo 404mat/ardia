@@ -190,8 +190,8 @@ class SyncModule : Module() {
             sync.send(url, title, target, profileSyncId, key = sendKey, fromPrivateTab = fromPrivateTab)
         }
 
-        AsyncFunction("isSendPublished") Coroutine { key: String ->
-            controller.isSendPublished(key)
+        AsyncFunction("sendState") Coroutine { key: String ->
+            controller.sendState(key)
         }
 
         AsyncFunction("pinToMac") Coroutine { url: String, title: String, profileSyncId: String?, fromPrivateTab: Boolean ->

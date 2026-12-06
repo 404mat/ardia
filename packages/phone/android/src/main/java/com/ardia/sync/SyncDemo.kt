@@ -209,7 +209,7 @@ class DemoSyncDevice(private val now: Long = System.currentTimeMillis()) : SyncD
 
     override fun send(url: String, title: String, to: SyncedDevice, profileSyncId: String?, key: String, fromPrivateTab: Boolean): Boolean = !fromPrivateTab
 
-    override fun isSendPublished(key: String): Boolean = on
+    override fun sendState(key: String): String? = if (on) "published" else null
 
     override fun addBookmark(url: String, title: String, profileSyncId: String?, fromPrivateTab: Boolean): Boolean {
         if (fromPrivateTab || !on) return false

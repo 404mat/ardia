@@ -132,10 +132,10 @@ public final class SyncModule: Module {
       }
     }
 
-    AsyncFunction("isSendPublished") { (key: String, promise: Promise) in
-      PageViewModule.main(promise) { () -> Bool in
-        guard let sendKey = UUID(uuidString: key) else { return false }
-        return await PhoneSyncHost.shared.ready().isSendPublished(key: sendKey)
+    AsyncFunction("sendState") { (key: String, promise: Promise) in
+      PageViewModule.main(promise) { () -> String? in
+        guard let sendKey = UUID(uuidString: key) else { return nil }
+        return await PhoneSyncHost.shared.ready().sendState(key: sendKey)
       }
     }
 

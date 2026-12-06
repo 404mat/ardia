@@ -4,7 +4,8 @@ import { canonical } from "../canon.ts";
 import { Clock } from "../hlc.ts";
 import { compact, syncScope, visible } from "../scope.ts";
 import { emptyScope, type Adapter, type SyncRecord, type Listing, type LogFile, type ScopeState, type Transport } from "../scopeState.ts";
-import { companionAcknowledge, companionAddBookmark, companionRemoveBookmark, companionRemovalsDone, companionSend, companionSendPublished, runCompanionCycle, type CycleInput } from "./cycle.ts";
+import { companionAcknowledge, companionAddBookmark, companionRemoveBookmark, companionRemovalsDone, companionSend, runCompanionCycle, type CycleInput } from "./cycle.ts";
+import { companionSendPublished } from "./sendState.ts";
 import { companionSaveLogin } from "./saves.ts";
 import { companionChangeFolder, companionForgetView, companionLoad, companionUnload, loaded, type CompanionState, type Host } from "./state.ts";
 import { escapedBytes, fillableOrigin, INDEX_HEADER_BYTES, LONGEST_OWNER_ESCAPED_BYTES, LONGEST_PROFILE_ESCAPED_BYTES, LONGEST_SEALED, LONGEST_USERNAME, MOST_INDEX_BYTES, MOST_LOGIN_BYTES, MOST_LOGINS, ROW_OVERHEAD } from "./logins.ts";
@@ -1693,30 +1694,30 @@ test("companionSendPublished distinguishes queued, deleted-space, published, and
   await phone.cycle();
 
   assert.equal(companionSend({ profile: P2, key: "send-deleted-space", u: "https://work.example/", t: "Work", to: MAC, at: folder.now }).saved, true);
-  assert.equal(companionSendPublished({ key: "send-deleted-space" }).published, false);
+  assert.deepEqual(companionSendPublished({ key: "send-deleted-space" }), { published: false, state: "queued" });
   folder.now += 1000;
   mac.remove("app", `prof:${P2}`);
   await mac.sync(["app"]);
   const afterDelete = await phone.cycle();
   assert.equal(afterDelete.status, "ok");
-  assert.equal(companionSendPublished({ key: "send-deleted-space" }).published, false);
+  assert.deepEqual(companionSendPublished({ key: "send-deleted-space" }), { published: false, state: "missingSpace" });
 
   assert.equal(companionSend({ profile: P1, key: "send-live-space", u: "https://live.example/", t: "Live", to: MAC, at: folder.now }).saved, true);
-  assert.equal(companionSendPublished({ key: "send-live-space" }).published, false);
+  assert.deepEqual(companionSendPublished({ key: "send-live-space" }), { published: false, state: "queued" });
   folder.now += 1000;
   const afterPublish = await phone.cycle();
   assert.equal(afterPublish.status, "ok");
-  assert.equal(companionSendPublished({ key: "send-live-space" }).published, true);
+  assert.deepEqual(companionSendPublished({ key: "send-live-space" }), { published: true, state: "published" });
 
   folder.chain = false;
   const offlineCycle = await phone.cycle();
   assert.equal(offlineCycle.status, "missing");
-  assert.equal(companionSendPublished({ key: "send-live-space" }).published, true);
+  assert.deepEqual(companionSendPublished({ key: "send-live-space" }), { published: true, state: "published" });
 
   folder.chain = true;
   await mac.sync([s1]);
   mac.remove(s1, "send:send-live-space");
   await mac.sync([s1]);
   await phone.cycle();
-  assert.equal(companionSendPublished({ key: "send-live-space" }).published, true);
+  assert.deepEqual(companionSendPublished({ key: "send-live-space" }), { published: true, state: "published" });
 });
