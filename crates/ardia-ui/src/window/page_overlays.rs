@@ -28,7 +28,7 @@ use crate::primitives::icons::{Icon, icon};
 use crate::primitives::tokens::capsule;
 use crate::scale::px;
 use crate::window::chrome::Chrome;
-use crate::window::layout::Rect;
+use crate::window::layout::{ChromeLayout, Rect};
 use crate::window::motion::{Curve, Motion};
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -116,8 +116,34 @@ pub struct HistoryMenu {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct HistoryPlacement {
-    pub sidebar: Option<Rect>,
+    pub settled: Option<Rect>,
+    pub live: Option<Rect>,
     pub width: f32,
+}
+
+impl HistoryPlacement {
+    pub fn of(layout: &ChromeLayout) -> HistoryPlacement {
+        if layout.sidebar_shows_address() {
+            let settled = layout
+                .sidebar
+                .or(layout.peek.map(|_| layout.resting_peek()));
+            return HistoryPlacement {
+                settled,
+                live: layout.shown_sidebar(),
+                width: layout.width,
+            };
+        }
+        let bar = Some(Rect::new(layout.card.x, layout.card.y, 0.0, layout.toolbar));
+        HistoryPlacement {
+            settled: bar,
+            live: bar,
+            width: layout.width,
+        }
+    }
+
+    fn holds(&self, settled: &HistoryPlacement) -> bool {
+        self.settled == settled.settled && self.width == settled.width
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -820,6 +846,7 @@ pub struct PaneOverlays {
     status: StatusPresence,
     loading: LoadingPresence,
     history: Option<HistoryMenu>,
+    placement: Option<HistoryPlacement>,
     swipe: SwipeTrack,
     empty_cards: HashSet<TabId>,
     control: ControlPresence,
@@ -869,21 +896,25 @@ impl PaneOverlays {
         self.history.take().is_some()
     }
 
-    pub fn close_history_moved_from(&mut self, placement: HistoryPlacement) -> bool {
+    pub fn place_history(&mut self, placement: HistoryPlacement) -> bool {
+        self.placement = Some(placement);
         let Some(menu) = self.history.as_mut().filter(|menu| menu.anchor.is_some()) else {
             return false;
         };
-        match menu.placed_in {
-            None => {
-                menu.placed_in = Some(placement);
-                false
-            }
-            Some(placed) if placed == placement => false,
-            Some(_) => {
-                self.history = None;
-                true
-            }
+        let Some(before) = menu.placed_in.replace(placement) else {
+            return false;
+        };
+        if !before.holds(&placement) {
+            self.history = None;
+            return true;
         }
+        if let (Some(anchor), Some(from), Some(to)) =
+            (menu.anchor.as_mut(), before.live, placement.live)
+        {
+            anchor.x += to.x - from.x;
+            anchor.y += to.y - from.y;
+        }
+        false
     }
 
     pub fn close_history_of(&mut self, tab: Option<&TabId>) -> bool {
@@ -929,7 +960,7 @@ impl PaneOverlays {
                         direction,
                         items,
                         anchor,
-                        placed_in: None,
+                        placed_in: self.placement,
                     });
                 }
             }
@@ -1734,6 +1765,7 @@ pub fn tab_swipe_handler(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ardia_state::model::EffectiveLayout;
 
     fn step(url: &str, title: &str, current: bool) -> NavigationStep {
         NavigationStep {
@@ -2339,5 +2371,77 @@ mod tests {
         assert!((light.status_text.a - 0xC7 as f32 / 255.0).abs() < 1e-4);
         assert_eq!(hud_radius(HudShape::Capsule, 28.0), 14.0);
         assert_eq!(hud_radius(HudShape::Tile, 22.0), radius::tile());
+    }
+
+    fn layout_of(kind: EffectiveLayout, dock: f32, peek: f32) -> ChromeLayout {
+        crate::window::layout::chrome_layout(crate::window::layout::LayoutInput {
+            width: 1200.0,
+            height: 800.0,
+            layout: kind,
+            inset: 9.0,
+            sidebar_width: 236.0,
+            trailing: false,
+            dock,
+            peek,
+            compact: false,
+            full_screen: false,
+            page_full_screen: false,
+            has_sidebar: true,
+            field_hidden: false,
+        })
+    }
+
+    fn opened_in(placement: HistoryPlacement) -> PaneOverlays {
+        let mut overlays = PaneOverlays::default();
+        overlays.place_history(placement);
+        overlays.history = Some(HistoryMenu {
+            tab: TabId::from("tab"),
+            direction: HistoryDirection::Back,
+            items: Vec::new(),
+            anchor: Some(Rect::new(120.0, 20.0, 30.0, 30.0)),
+            placed_in: overlays.placement,
+        });
+        overlays
+    }
+
+    #[test]
+    fn a_toolbar_history_menu_ignores_a_floating_sidebar_and_closes_when_the_toolbar_folds() {
+        let hidden = layout_of(EffectiveLayout::Sidebar, 0.0, 0.0);
+        let floating = layout_of(EffectiveLayout::Sidebar, 0.0, 1.0);
+        let mut overlays = opened_in(HistoryPlacement::of(&hidden));
+        assert!(!overlays.place_history(HistoryPlacement::of(&floating)));
+        assert!(overlays.history_open());
+        let mut folded = floating;
+        folded.toolbar = 0.0;
+        assert!(overlays.place_history(HistoryPlacement::of(&folded)));
+        assert!(!overlays.history_open());
+    }
+
+    #[test]
+    fn a_sidebar_history_menu_follows_a_floating_sidebar_still_sliding_in() {
+        let sliding = layout_of(EffectiveLayout::ArcSidebar, 0.0, 0.5);
+        let out = layout_of(EffectiveLayout::ArcSidebar, 0.0, 1.0);
+        let moved = out.peek.expect("out").x - sliding.peek.expect("sliding").x;
+        assert!(moved > 0.0, "the floating sidebar is still sliding in");
+        let mut overlays = opened_in(HistoryPlacement::of(&sliding));
+        assert!(!overlays.place_history(HistoryPlacement::of(&out)));
+        let anchor = overlays
+            .history()
+            .and_then(|menu| menu.anchor)
+            .expect("open");
+        assert_eq!(anchor.x, 120.0 + moved);
+        let docked = layout_of(EffectiveLayout::ArcSidebar, 1.0, 0.0);
+        assert!(overlays.place_history(HistoryPlacement::of(&docked)));
+        assert!(!overlays.history_open());
+    }
+
+    #[test]
+    fn a_history_menu_closes_when_the_window_resizes_before_it_draws() {
+        let before = layout_of(EffectiveLayout::ArcSidebar, 1.0, 0.0);
+        let mut overlays = opened_in(HistoryPlacement::of(&before));
+        let mut wider = before;
+        wider.width += 100.0;
+        assert!(overlays.place_history(HistoryPlacement::of(&wider)));
+        assert!(!overlays.history_open());
     }
 }
