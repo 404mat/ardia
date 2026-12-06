@@ -338,8 +338,13 @@ pub fn on_bundle() -> Option<&'static str> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn load(data_dir: Option<std::path::PathBuf>, loaded: impl FnOnce() + Send + 'static) {
+pub fn load(data_dir: Option<std::path::PathBuf>, loaded: impl FnOnce(bool) + Send + 'static) {
     platform::load(data_dir, loaded);
+}
+
+#[cfg(all(test, not(target_os = "macos")))]
+pub fn loaded_by(deadline: std::time::Instant) -> bool {
+    platform::loaded_by(deadline)
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1100,6 +1105,20 @@ mod platform {
         writes: Arc<Writes>,
         applied: Option<&'static str>,
         refused: bool,
+        loads: Arc<Loads>,
+    }
+
+    #[derive(Default)]
+    struct Loads {
+        finished: Mutex<bool>,
+        done: Condvar,
+    }
+
+    impl Loads {
+        fn finish(&self) {
+            *held(&self.finished) = true;
+            self.done.notify_all();
+        }
     }
 
     #[derive(Default)]
@@ -1131,9 +1150,14 @@ mod platform {
         saved.get("icon")?.as_str().map(str::to_owned)
     }
 
-    pub fn load(dir: Option<PathBuf>, loaded: impl FnOnce() + Send + 'static) {
+    pub fn load(dir: Option<PathBuf>, loaded: impl FnOnce(bool) + Send + 'static) {
         let dir = dir.map(DataDir::new);
-        STORE.with(|store| store.dir.clone_from(&dir));
+        let loads = STORE.with(|store| {
+            store.dir.clone_from(&dir);
+            store.loads = Arc::default();
+            Arc::clone(&store.loads)
+        });
+        let finishes = Arc::clone(&loads);
         let scope = ControlScope::current();
         let started = crate::counted::thread_under(
             "ardia-app-icon-load",
@@ -1141,19 +1165,35 @@ mod platform {
             move || {
                 scope.run(|| {
                     let id = dir.as_ref().and_then(read);
-                    STORE.with(|store| {
-                        if !store.loaded {
-                            store.loaded = true;
-                            store.id = id;
+                    let changed = STORE.with(|store| {
+                        if store.loaded {
+                            return false;
                         }
+                        store.loaded = true;
+                        let before = super::checked(store.id.as_deref());
+                        store.id = id;
+                        super::checked(store.id.as_deref()) != before
                     });
-                    loaded();
-                })
+                    loaded(changed);
+                });
+                finishes.finish();
             },
         );
         if let Err(problem) = started {
             log::warn!("[app-icon] couldn't read the saved app icon: {problem}");
+            loads.finish();
         }
+    }
+
+    #[cfg(test)]
+    pub fn loaded_by(deadline: std::time::Instant) -> bool {
+        let loads = STORE.with(|store| Arc::clone(&store.loads));
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        let (finished, _) = loads
+            .done
+            .wait_timeout_while(held(&loads.finished), left, |finished| !*finished)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *finished
     }
 
     pub fn saved() -> Option<String> {
@@ -1454,7 +1494,7 @@ mod tests {
     #[cfg(not(target_os = "macos"))]
     fn launch_in(dir: &std::path::Path) {
         let (loaded, wait) = std::sync::mpsc::channel();
-        load(Some(dir.to_owned()), move || loaded.send(()).unwrap());
+        load(Some(dir.to_owned()), move |_| loaded.send(()).unwrap());
         wait.recv_timeout(std::time::Duration::from_secs(10))
             .unwrap();
     }
