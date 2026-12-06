@@ -326,14 +326,7 @@ const resolveBoxed = (value, captured) => new NativePromise((resolve, reject) =>
     try { native = isNativePromise(val); } catch (error) { reject(error); return; }
     let then;
     try { then = withOrigin(captured, () => val.then); } catch (error) { reject(error); return; }
-    if (typeof then !== "function") {
-      if (native) {
-        try { nativeThen.call(val, (inner) => resolve([inner]), reject); } catch (error) { reject(error); }
-      } else {
-        resolve([val]);
-      }
-      return;
-    }
+    if (typeof then !== "function") { resolve([val]); return; }
     nativeThen.call(nativeResolve(), () => {
       let settled = false;
       const onReject = (error) => { if (!settled) { settled = true; reject(error); } };
