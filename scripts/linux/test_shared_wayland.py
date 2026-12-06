@@ -225,6 +225,8 @@ class WaylandDispatchProbeTests(unittest.TestCase):
         library = self.root / behaviour / WAYLAND
         library.parent.mkdir()
         subprocess.run([compiler, '-shared', '-fPIC', '-O1', str(source), '-o', str(library)], check=True, timeout=120)
+        if not runtime_files.loadable_here(library):
+            self.skipTest('the stub library does not load on this machine')
         return library
 
     def test_a_library_that_hands_the_event_to_the_dispatcher_passes(self):
@@ -234,6 +236,17 @@ class WaylandDispatchProbeTests(unittest.TestCase):
         problems = runtime_files.dispatch_problems(self.stub('traps'))
         self.assertEqual(len(problems), 1)
         self.assertRegex(problems[0], r'dies with SIG(ILL|TRAP)')
+        self.assertIn('//build/config/sanitizers:cfi_icall_disable', problems[0])
+
+    def test_a_relative_library_path_probes_that_file_not_the_systems_libwayland(self):
+        trapping = self.stub('traps')
+        before = os.getcwd()
+        os.chdir(trapping.parent)
+        try:
+            problems = runtime_files.dispatch_problems(pathlib.Path(WAYLAND))
+        finally:
+            os.chdir(before)
+        self.assertEqual(len(problems), 1)
         self.assertIn('//build/config/sanitizers:cfi_icall_disable', problems[0])
 
     def test_a_library_that_never_calls_the_dispatcher_is_refused(self):

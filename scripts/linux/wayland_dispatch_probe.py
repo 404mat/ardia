@@ -7,6 +7,7 @@ when the dispatcher ran. A library whose dispatcher call traps (CFI icall) dies 
 """
 import ctypes
 import os
+import resource
 import socket
 import struct
 import sys
@@ -24,6 +25,7 @@ def global_event(name, interface, version):
 
 
 def main(path):
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     library = ctypes.CDLL(path)
     client, server = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
     library.wl_display_connect_to_fd.restype = ctypes.c_void_p

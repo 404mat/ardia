@@ -288,14 +288,14 @@ def loadable_here(path):
         return False
     machine, = struct.unpack_from('<H', header, 18)
     program_headers, = struct.unpack_from('<H', header, 56)
-    return program_headers > 0 and machine == HOST_ELF_MACHINES.get(platform.machine())
+    return sys.platform == 'linux' and program_headers > 0 and machine == HOST_ELF_MACHINES.get(platform.machine())
 
 
 def dispatch_problems(library):
     if not library.is_file() or not loadable_here(library):
         return []
     try:
-        result = subprocess.run([sys.executable, '-I', str(SHARED_WAYLAND_PROBE), str(library)], capture_output=True, text=True,
+        result = subprocess.run([sys.executable, '-I', str(SHARED_WAYLAND_PROBE), str(library.resolve())], capture_output=True, text=True,
                                 timeout=SHARED_WAYLAND_PROBE_SECONDS)
     except subprocess.TimeoutExpired:
         return [f'{SHARED_WAYLAND} handed no event to a wl_proxy dispatcher within {SHARED_WAYLAND_PROBE_SECONDS} s']
