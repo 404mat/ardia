@@ -2845,7 +2845,13 @@ impl Window {
             text_style_stack: crate::fast::text_style::TextStyleStack::default(),
             fast_glyph_bounds: crate::fast::glyphs::GlyphBoundsCache::default(),
             fast_glyph_transformation: crate::fast::glyph_transform::GlyphTransformation::default(),
-            fast_layers: crate::fast::layers::WindowLayers::default(),
+            fast_layers: {
+                let mut layers = crate::fast::layers::WindowLayers::default();
+                if cx.is_test() {
+                    layers.hover_freeze.disable();
+                }
+                layers
+            },
             fast_composition: crate::fast::composition::WindowCompositionHandle::default(),
             fast_popups: Default::default(),
             rendered_entity_stack: Vec::new(),

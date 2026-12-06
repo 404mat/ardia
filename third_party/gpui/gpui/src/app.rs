@@ -2453,6 +2453,8 @@ impl App {
                         self.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
                             .unwrap();
                     }
+                    self.release_dropped_entities();
+                    self.release_dropped_focus_handles();
                 }
 
                 if self.pending_effects.is_empty() {

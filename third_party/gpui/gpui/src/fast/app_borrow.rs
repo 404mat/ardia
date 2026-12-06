@@ -33,10 +33,12 @@ pub(crate) fn track_app(cell: &Rc<AppCell>) {
 /// (e.g. by queueing the message) rather than calling `borrow_mut`.
 #[doc(hidden)]
 pub fn app_is_borrowed() -> bool {
-    APP_CELL.with(|cell| {
-        cell.borrow()
-            .as_ref()
-            .and_then(Weak::upgrade)
-            .is_some_and(|app| app.app.try_borrow_mut().is_err())
-    })
+    APP_CELL
+        .try_with(|cell| {
+            cell.borrow()
+                .as_ref()
+                .and_then(Weak::upgrade)
+                .is_some_and(|app| app.app.try_borrow_mut().is_err())
+        })
+        .unwrap_or(false)
 }

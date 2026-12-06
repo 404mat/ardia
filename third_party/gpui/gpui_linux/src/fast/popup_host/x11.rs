@@ -487,7 +487,11 @@ pub(crate) fn activated(window: &X11WindowStatePtr, active: bool) {
 /// Forwarded to by `fast::composition::x11` as window `x_window` is dropped,
 /// before its colormap and renderer go.
 pub(crate) fn destroyed(xcb: &Rc<XCBConnection>, x_window: xproto::Window) {
-    let Some(host) = HOSTS.with_borrow_mut(|hosts| hosts.remove(&x_window)) else {
+    let Some(host) = HOSTS
+        .try_with(|hosts| hosts.borrow_mut().remove(&x_window))
+        .ok()
+        .flatten()
+    else {
         return;
     };
     for popup in host.shown.into_values() {

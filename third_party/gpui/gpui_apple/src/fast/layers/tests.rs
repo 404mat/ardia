@@ -745,7 +745,7 @@ fn add_content(
         shape_bounds: at(380., 420., 120., 70.),
         shape_corner_radii: Corners::all(ScaledPixels(6.)),
         inset: false.into(),
-        pad: 0,
+        knockout: 0,
     });
     scene.insert_primitive(Quad {
         bounds: at(600., 600., 300., 200.),
@@ -918,6 +918,7 @@ fn image_tile(harness: &Harness) -> AtlasTile {
     let key = AtlasKey::Image(RenderImageParams {
         image_id: ImageId(9_999),
         frame_index: 0,
+        half_float: false,
     });
     let bytes: Vec<u8> = (0..20 * 20)
         .flat_map(|i: u32| {

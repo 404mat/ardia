@@ -805,7 +805,7 @@ impl MacWindowState {
         }
     }
 
-    pub(super) fn apply_traffic_light_request(
+    pub(in crate::window) fn apply_traffic_light_request(
         &mut self,
         request: traffic_lights::TrafficLightRequest,
     ) {

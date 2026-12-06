@@ -467,7 +467,10 @@ pub(crate) fn mouse_left(inner: &WindowsWindowInner) -> Option<()> {
 /// Forwarded to by `fast::teardown` as the GPUI window is destroyed, after
 /// its popups, which it owned.
 pub(crate) fn destroyed(window: HWND) {
-    let host = HOSTS.with_borrow_mut(|hosts| hosts.remove(&(window.0 as isize)));
+    let host = HOSTS
+        .try_with(|hosts| hosts.borrow_mut().remove(&(window.0 as isize)))
+        .ok()
+        .flatten();
     drop(host);
 }
 

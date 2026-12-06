@@ -243,7 +243,7 @@ impl X11NativeSurfaceState {
     }
 
     fn destroy(&mut self) {
-        INPUT_WINDOWS.with(|windows| windows.borrow_mut().remove(&self.x_window));
+        let _ = INPUT_WINDOWS.try_with(|windows| windows.borrow_mut().remove(&self.x_window));
         if std::mem::replace(&mut self.destroyed, true) {
             return;
         }
@@ -476,8 +476,8 @@ impl X11Composition {
     fn destroy(&mut self) {
         // Its popups go first: they are made with its colormap.
         crate::fast::popup_host::x11::destroyed(&self.xcb, self.x_window);
-        STACKS.with_borrow_mut(|stacks| stacks.remove(&self.x_window));
-        INPUT_WINDOWS.with(|windows| {
+        let _ = STACKS.try_with(|stacks| stacks.borrow_mut().remove(&self.x_window));
+        let _ = INPUT_WINDOWS.try_with(|windows| {
             let mut windows = windows.borrow_mut();
             for id in self.input_windows.drain(..) {
                 windows.remove(&id);
@@ -1069,7 +1069,7 @@ impl OverlayWindow {
 
     /// Destroys the window, returning its renderer with its surface released.
     pub(crate) fn destroy(mut self, xcb: &XCBConnection) -> WgpuRenderer {
-        INPUT_WINDOWS.with(|windows| windows.borrow_mut().remove(&self.x_window));
+        let _ = INPUT_WINDOWS.try_with(|windows| windows.borrow_mut().remove(&self.x_window));
         unstack(self.x_window);
         // Release the wgpu surface before the window it presents to.
         self.renderer.unconfigure_surface();
@@ -1232,8 +1232,8 @@ fn stack(xcb: &XCBConnection, owner: xproto::Window, window: xproto::Window, pla
 
 /// Takes `window`, being destroyed, out of the windows kept above a window.
 fn unstack(window: xproto::Window) {
-    STACKS.with_borrow_mut(|stacks| {
-        for stack in stacks.values_mut() {
+    let _ = STACKS.try_with(|stacks| {
+        for stack in stacks.borrow_mut().values_mut() {
             stack.windows.retain(|stacked| *stacked != window);
         }
     });

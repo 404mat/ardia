@@ -483,6 +483,29 @@ impl Scene {
                 });
             }
         }
+        const ROUNDED_CLIP_TEXTURE_BASE: u32 = 0xF100_0000;
+        const ROUNDED_CLIP_GEOMETRY_KEY: crate::LayerKey = crate::LayerKey(u32::MAX);
+        flat.polychrome_sprites
+            .retain(|sprite| sprite.tile.texture_id.index < ROUNDED_CLIP_TEXTURE_BASE);
+        for frame in self
+            .layers
+            .frames
+            .iter()
+            .filter(|frame| frame.tile_size == 0 && frame.key != ROUNDED_CLIP_GEOMETRY_KEY)
+        {
+            let Some(scene) = frame.content.scene() else {
+                continue;
+            };
+            let content = scene.flatten_groups();
+            flat.shadows.extend(content.shadows);
+            flat.quads.extend(content.quads);
+            flat.paths.extend(content.paths);
+            flat.underlines.extend(content.underlines);
+            flat.monochrome_sprites.extend(content.monochrome_sprites);
+            flat.subpixel_sprites.extend(content.subpixel_sprites);
+            flat.polychrome_sprites.extend(content.polychrome_sprites);
+            flat.surfaces.extend(content.surfaces);
+        }
         flat.finish();
         flat
     }

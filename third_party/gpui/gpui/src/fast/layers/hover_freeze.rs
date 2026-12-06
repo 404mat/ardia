@@ -305,6 +305,10 @@ pub(crate) fn frozen(window: &Window) -> bool {
 }
 
 impl HoverFreeze {
+    pub(crate) fn disable(&mut self) {
+        self.enabled = false;
+    }
+
     /// Whether the wheel holds hover still, wherever the pointer is: a wheel
     /// event came less than [`HOVER_FREEZE`] ago, or a swipe's fingers are
     /// still down.

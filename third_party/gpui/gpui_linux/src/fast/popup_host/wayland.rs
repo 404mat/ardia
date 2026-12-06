@@ -589,16 +589,24 @@ pub(crate) fn activated(window: &WaylandWindowStatePtr, active: bool) {
 /// Forwarded to by `fast::composition::wayland` as a window closes: its
 /// popups go with it.
 pub(crate) fn window_closed(window: &WaylandWindowStatePtr) {
-    let key = HOSTS.with_borrow(|hosts| {
-        hosts
-            .iter()
-            .find(|(_, host)| host.window.ptr_eq(window))
-            .map(|(key, _)| key.clone())
-    });
+    let key = HOSTS
+        .try_with(|hosts| {
+            hosts
+                .borrow()
+                .iter()
+                .find(|(_, host)| host.window.ptr_eq(window))
+                .map(|(key, _)| key.clone())
+        })
+        .ok()
+        .flatten();
     let Some(key) = key else {
         return;
     };
-    let Some(mut host) = HOSTS.with_borrow_mut(|hosts| hosts.remove(&key)) else {
+    let Some(mut host) = HOSTS
+        .try_with(|hosts| hosts.borrow_mut().remove(&key))
+        .ok()
+        .flatten()
+    else {
         return;
     };
     let client = host.client.clone();

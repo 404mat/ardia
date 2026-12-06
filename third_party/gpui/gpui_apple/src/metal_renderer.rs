@@ -1156,7 +1156,7 @@ impl MetalRenderer {
         self.render_frame(scene, texture, viewport_size)
     }
 
-    fn render_frame(
+    pub(crate) fn render_frame(
         &mut self,
         scene: &Scene,
         texture: &ProtocolObject<dyn MTLTexture>,
