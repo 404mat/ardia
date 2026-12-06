@@ -85,7 +85,7 @@ export function browserBusyMs(events, t0, t1) {
   const main = events.find((e) => e.ph === "M" && e.name === "thread_name" && e.args?.name === "CrBrowserMain");
   if (!main) return null;
   const busy = events
-    .filter((e) => e.pid === main.pid && e.tid === main.tid && e.ph === "X" && e.name === "ThreadControllerImpl::RunTask" && e.ts >= t0 && e.ts <= t1)
-    .reduce((sum, e) => sum + (e.dur ?? 0), 0);
+    .filter((e) => e.pid === main.pid && e.tid === main.tid && e.ph === "X" && e.name === "ThreadControllerImpl::RunTask")
+    .reduce((sum, e) => sum + Math.max(0, Math.min(e.ts + (e.dur ?? 0), t1) - Math.max(e.ts, t0)), 0);
   return Math.round(busy / 1000);
 }

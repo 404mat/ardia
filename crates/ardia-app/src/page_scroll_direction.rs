@@ -9,7 +9,7 @@ pub fn payload(on: bool) -> &'static str {
 }
 
 pub fn tells_every_page(told: Option<bool>, wanted: bool) -> bool {
-    told.unwrap_or(false) != wanted
+    told != Some(wanted)
 }
 
 pub const ASK: &str = "scrollDirectionAsk";
@@ -174,8 +174,27 @@ mod tests {
     }
 
     #[test]
+    fn turning_the_setting_off_after_a_launch_with_it_on_reaches_every_page() {
+        let world = World::new(1);
+        let front = world.engine_tab(&world.front);
+        let hidden = world.engine_tab(&world.hidden[0]);
+        hide_toolbar(&world, true);
+        world.app.bridge.lock().page_scroll_direction = None;
+        let told_front = switches(&world, front).len();
+        let told_hidden = switches(&world, hidden).len();
+        hello(&world, front, true);
+        hello(&world, hidden, true);
+        assert_eq!(switches(&world, front)[told_front..], ["true"]);
+        assert_eq!(switches(&world, hidden)[told_hidden..], ["true"]);
+
+        hide_toolbar(&world, false);
+        assert_eq!(switches(&world, front)[told_front..], ["true", "false"]);
+        assert_eq!(switches(&world, hidden)[told_hidden..], ["true", "false"]);
+    }
+
+    #[test]
     fn only_a_change_from_what_the_pages_were_told_reaches_every_page() {
-        assert!(!tells_every_page(None, false));
+        assert!(tells_every_page(None, false));
         assert!(tells_every_page(None, true));
         assert!(!tells_every_page(Some(true), true));
         assert!(tells_every_page(Some(true), false));

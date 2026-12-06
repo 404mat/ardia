@@ -42,6 +42,15 @@ test("the browser main thread's busy time sums its tasks inside the window", () 
     { ph: "X", name: "ThreadControllerImpl::RunTask", pid: 1, tid: 3, ts: 200, dur: 9000 },
     { ph: "X", name: "ThreadControllerImpl::RunTask", pid: 1, tid: 2, ts: 50000, dur: 9000 },
   ];
-  assert.equal(browserBusyMs(events, 0, 10000), 7);
+  assert.equal(browserBusyMs(events, 0, 10000), 5);
   assert.equal(browserBusyMs([], 0, 10000), null);
+});
+
+test("the browser main thread's busy time counts only the part of each task inside the window", () => {
+  const thread = { ph: "M", name: "thread_name", pid: 1, tid: 2, args: { name: "CrBrowserMain" } };
+  const task = (ts, dur) => ({ ph: "X", name: "ThreadControllerImpl::RunTask", pid: 1, tid: 2, ts, dur });
+  assert.equal(browserBusyMs([thread, task(-3000, 5000)], 0, 10000), 2);
+  assert.equal(browserBusyMs([thread, task(8000, 6000)], 0, 10000), 2);
+  assert.equal(browserBusyMs([thread, task(-5000, 20000)], 0, 10000), 10);
+  assert.equal(browserBusyMs([thread, task(-9000, 4000), task(12000, 4000)], 0, 10000), 0);
 });
