@@ -5,6 +5,8 @@ use crate::coordinator::AppCoordinator;
 use crate::telemetry_events::{ago, bucket};
 
 pub const LAST_WINDOW_RESTORED_EVENT: &str = "last_window_restored";
+pub const LAST_WINDOW_QUITS: &str = "last_window_quits";
+pub const QUITS_WITH_LAST_WINDOW: bool = cfg!(target_os = "linux");
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LastWindowSource {
@@ -51,6 +53,10 @@ pub fn opens_a_fresh_window(state: &BrowserState) -> bool {
         && !state.closed.windows.last().is_some_and(|c| c.last_window)
 }
 
+pub fn quits_without_windows(quits_with_last_window: bool, state: &BrowserState) -> bool {
+    quits_with_last_window && state.windows.is_empty()
+}
+
 impl AppCoordinator {
     pub(crate) fn open_last_window_or_new(&self, source: LastWindowSource) {
         if opens_a_fresh_window(&self.store().snapshot()) {
@@ -67,6 +73,21 @@ impl AppCoordinator {
         if let Some(props) = restoring {
             ardia_telemetry::capture_for(LAST_WINDOW_RESTORED_EVENT, props, consent.as_ref());
         }
+    }
+
+    pub(crate) fn quit_if_no_window_is_left(&self) {
+        self.quit_when_windows_run_out(QUITS_WITH_LAST_WINDOW);
+    }
+
+    fn quit_when_windows_run_out(&self, quits_with_last_window: bool) {
+        if self.is_shutting_down()
+            || !quits_without_windows(quits_with_last_window, &self.store().snapshot())
+        {
+            return;
+        }
+        log::info!("the last window closed, so Ardia quits");
+        ardia_telemetry::counts::count(LAST_WINDOW_QUITS);
+        self.request_quit();
     }
 }
 
@@ -127,5 +148,40 @@ mod tests {
         );
         app.open_last_window_or_new(LastWindowSource::Dock);
         assert_eq!(app.store().snapshot().window_order.len(), 1);
+    }
+
+    #[test]
+    fn closing_the_last_window_quits_only_where_ardia_quits_with_it() {
+        assert_eq!(QUITS_WITH_LAST_WINDOW, cfg!(target_os = "linux"));
+        for quits_with_last_window in [true, false] {
+            let now = 1_795_000_000_000;
+            let store = Arc::new(BrowserStore::in_memory(
+                BrowserState::from_session(SessionData::fresh(LoadOptions::default()), now),
+                IdGen::with_launch("w7140"),
+            ));
+            let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+            let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+            app.open_home_window_now(None);
+            app.open_home_window_now(None);
+            let windows = app.store().snapshot().window_order.clone();
+            assert_eq!(windows.len(), 2);
+            let quit = |app: &AppCoordinator| {
+                app.take_effects()
+                    .contains(&crate::coordinator::ShellEffect::Quit)
+            };
+
+            app.dispatch_quietly(Action::CloseWindow {
+                window: windows[0].clone(),
+            });
+            app.quit_when_windows_run_out(quits_with_last_window);
+            assert!(!quit(&app), "a window is still open");
+
+            app.dispatch_quietly(Action::CloseWindow {
+                window: windows[1].clone(),
+            });
+            assert!(app.store().snapshot().windows.is_empty());
+            app.quit_when_windows_run_out(quits_with_last_window);
+            assert_eq!(quit(&app), quits_with_last_window);
+        }
     }
 }

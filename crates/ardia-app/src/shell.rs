@@ -1238,11 +1238,14 @@ pub fn install(
     }
     {
         let coordinator = coordinator.clone();
-        cx.on_window_closed(move |_, closed| {
+        cx.on_window_closed(move |cx, closed| {
             #[cfg(target_os = "macos")]
             coordinator.unregister_settings_window(closed);
             if let Some(window) = coordinator.state_window_for_gpui(closed) {
                 coordinator.unregister_gpui_window(window);
+            }
+            if crate::last_window::QUITS_WITH_LAST_WINDOW && cx.windows().is_empty() {
+                coordinator.post(AppCoordinator::quit_if_no_window_is_left);
             }
         })
         .detach();

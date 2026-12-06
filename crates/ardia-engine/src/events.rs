@@ -303,6 +303,7 @@ pub enum EngineEvent {
     DockReopen {
         has_visible_windows: bool,
     },
+    WindowRequested,
     MenuCommand {
         command: String,
         arg: Option<String>,
