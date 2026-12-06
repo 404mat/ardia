@@ -1,5 +1,6 @@
 import { launchArguments, probes } from "../../state/app/launchFlags";
 import { whenIdle } from "../../lib/whenIdle";
+import { closeStageBeforeKeyboard } from "../../lib/stageClose";
 import { createContext, memo, startTransition, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { labLog, labTrace, markShownFrame, traceSlice } from "../../platform/lab";
 import { hardwareKeyboardShown, subscribeHardwareKeyboard, system, type KeyboardWarmUp } from "@ardia/phone-native";
@@ -946,10 +947,9 @@ function StagedTray() {
     clearHeldRelease();
     setClosing(true);
     setHoldsScroll(true);
-    putKeyboardAway();
     const velocity = now.velocity;
     now.velocity = 0;
-    stage.current?.close(stageExit(searchState().ending, now.morphs), velocity);
+    closeStageBeforeKeyboard({ closeStage: () => stage.current?.close(stageExit(searchState().ending, now.morphs), velocity), putKeyboardAway });
   }, [open, session]);
 
 
