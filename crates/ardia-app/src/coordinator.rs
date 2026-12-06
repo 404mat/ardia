@@ -92,6 +92,7 @@ pub(crate) struct QuitAttempt {
     pub downloads_confirmed: bool,
     pub handed_to_engine: bool,
     pub update_hold_until: Option<std::time::Instant>,
+    pub relaunch: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -282,6 +283,7 @@ pub struct Bridge {
         HashMap<WindowId, HashMap<EngineTabId, crate::reconcile::SlotPlacement>>,
     pub(crate) page_slot_retries: HashMap<WindowId, std::time::Instant>,
     pub offscreen: crate::control_ops::offscreen::Offscreen,
+    pub(crate) gpu_access: crate::gpu_access::GpuAccess,
     pub hidden: crate::hidden_windows::HiddenWindows,
     pub confirm_hold: Option<Vec<futures::channel::oneshot::Sender<bool>>>,
     pub control_wait_cap: Option<std::time::Duration>,
@@ -3047,6 +3049,7 @@ impl AppCoordinator {
                     downloads_confirmed: false,
                     handed_to_engine: false,
                     update_hold_until: None,
+                    relaunch: false,
                 });
                 (id, true)
             }
@@ -3056,6 +3059,20 @@ impl AppCoordinator {
             self.system_quit.lock().bind_app(id);
         }
         fresh.then_some(id)
+    }
+
+    pub(crate) fn mark_quit_relaunches(&self) {
+        if let Some(attempt) = self.quit_attempt.lock().as_mut()
+            && !attempt.handed_to_engine
+        {
+            attempt.relaunch = true;
+        }
+    }
+
+    pub(crate) fn quit_relaunches(&self) -> bool {
+        self.quit_attempt
+            .lock()
+            .is_some_and(|attempt| attempt.relaunch && attempt.handed_to_engine)
     }
 
     fn take_quit_attempt(&self, ends: impl FnOnce(&QuitAttempt) -> bool) -> Option<QuitAttempt> {
@@ -4656,6 +4673,7 @@ impl UiHost for AppCoordinator {
             return true;
         }
         crate::config_problems::toast_command(command)
+            || crate::gpu_access::toast_command(self, command)
             || self.password_app_toast_command(command)
             || self.busy_toast_command(command)
             || self.quote_link_command(command)
@@ -6821,6 +6839,55 @@ mod tests {
         assert!(!app.is_shutting_down() && app.plugin_service().is_some());
         app.begin_shutdown();
         assert!(app.plugin_service().is_none());
+    }
+
+    #[test]
+    fn a_relaunch_belongs_to_the_quit_that_asked_for_it() {
+        let (app, _) = plain_app();
+        app.request_quit_to_relaunch();
+        assert!(quits(&app));
+        assert!(app.quit_relaunches(), "a quit nothing held up relaunches");
+
+        let (app, _) = quitting_app();
+        app.request_quit_to_relaunch();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        assert!(
+            !app.quit_relaunches(),
+            "nothing relaunches while it still asks"
+        );
+        app.quit_with_downloads_declined(current_attempt(&app));
+        assert!(!app.quit_relaunches());
+        app.request_quit_from_user();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        assert!(app.is_shutting_down());
+        assert!(
+            !app.quit_relaunches(),
+            "a later ordinary quit doesn't relaunch after the relaunch was declined"
+        );
+
+        let (app, _) = quitting_app();
+        app.request_quit_to_relaunch();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        assert!(
+            app.quit_relaunches(),
+            "confirming however late still relaunches"
+        );
+
+        let (app, mock) = plain_app();
+        app.request_quit_to_relaunch();
+        assert!(app.quit_relaunches());
+        mock.emit(EngineEvent::QuitCancelled);
+        app.pump();
+        assert!(!app.is_shutting_down());
+        assert!(
+            !app.quit_relaunches(),
+            "a quit the engine cancelled doesn't relaunch"
+        );
+        app.request_quit_from_user();
+        assert!(quits(&app));
+        assert!(!app.quit_relaunches());
     }
 
     #[test]
