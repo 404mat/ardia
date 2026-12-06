@@ -862,78 +862,247 @@ pub fn popup(
                     &view.host,
                     &view.emit,
                     pop_up_choices(&items),
-                    Msg::Command(menu_command(id)),
+                    Msg::Command(fitted_menu_command(id)),
                 )),
             ),
         )
+        .child(menu_trigger(view, popup_menu_id(id)))
         .when(open, |this| {
-            let rows = items
+            let items = items
                 .into_iter()
                 .enumerate()
-                .map(|(index, item)| {
-                    let emit = view.emit.clone();
-                    let msgs = item.msgs;
-                    MenuRow::new(
-                        SharedString::from(format!("popup-item:{id}:{index}")),
-                        item.label,
-                        &p,
-                    )
-                    .checked(item.checked)
-                    .on_click(move |_, window, cx| {
-                        emit.send(Msg::CloseOverlays, window, cx);
-                        for msg in &msgs {
-                            emit.send(msg.clone(), window, cx);
-                        }
-                    })
-                    .into_any_element()
+                .map(|(index, item)| FittedItem {
+                    id: SharedString::from(format!("popup-item:{id}:{index}")),
+                    label: item.label,
+                    checked: item.checked,
+                    msgs: item.msgs,
                 })
                 .collect();
             this.child(fitted_menu(
                 view,
-                SharedString::from(format!("popup-menu:{id}")),
+                popup_menu_id(id),
                 min_width.max(160.),
-                POPUP_HEIGHT + 2.,
-                rows,
+                items,
             ))
         })
         .into_any_element()
 }
 
-pub const MENU_MARGIN: f32 = 8.0;
+fn popup_menu_id(id: &str) -> SharedString {
+    SharedString::from(format!("popup-menu:{id}"))
+}
 
-pub fn menu_max_height(room: f32) -> f32 {
-    (room - 2.0 * MENU_MARGIN).max(ardia_theme::layout::panel::ROW_HEIGHT)
+pub const MENU_MARGIN: f32 = 8.0;
+pub const MENU_GAP: f32 = 2.0;
+const FITTED_MENU_COMMAND: &str = "settings:fittedMenu:";
+pub const MENU_ACTIVE_COMMAND: &str = "settings:menuActive:";
+
+pub fn fitted_menu_command(id: &str) -> SharedString {
+    SharedString::from(format!("{FITTED_MENU_COMMAND}{id}"))
+}
+
+pub fn fitted_menu_of(command: &str) -> Option<&str> {
+    command.strip_prefix(FITTED_MENU_COMMAND)
+}
+
+pub struct FittedItem {
+    pub id: SharedString,
+    pub label: SharedString,
+    pub checked: bool,
+    pub msgs: Vec<Msg>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MenuPlace {
+    pub left: f32,
+    pub top: f32,
+    pub width: f32,
+    pub max_height: f32,
+    pub above: bool,
+}
+
+pub fn place_menu(
+    trigger: gpui::Bounds<gpui::Pixels>,
+    viewport: gpui::Size<gpui::Pixels>,
+    width: f32,
+    content: f32,
+    gap: f32,
+    margin: f32,
+) -> MenuPlace {
+    let (view_width, view_height) = (f32::from(viewport.width), f32::from(viewport.height));
+    let width = width.min((view_width - 2.0 * margin).max(0.0));
+    let right = f32::from(trigger.right())
+        .min(view_width - margin)
+        .max(margin + width);
+    let below = view_height - margin - f32::from(trigger.bottom()) - gap;
+    let over = f32::from(trigger.top()) - gap - margin;
+    let above = content > below && over > below;
+    let max_height = if above { over } else { below }
+        .min(view_height - 2.0 * margin)
+        .max(0.0);
+    let height = content.min(max_height);
+    let top = if above {
+        f32::from(trigger.top()) - gap - height
+    } else {
+        f32::from(trigger.bottom()) + gap
+    };
+    MenuPlace {
+        left: right - width,
+        top: top.min(view_height - margin - height).max(margin),
+        width,
+        max_height,
+        above,
+    }
+}
+
+fn menu_trigger(view: &SettingsWindowView, menu: SharedString) -> AnyElement {
+    let anchors = Rc::clone(&view.menu_anchors);
+    gpui::canvas(
+        move |bounds, _, _| {
+            anchors.borrow_mut().insert(menu, bounds);
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
+fn pick_menu_item(
+    emit: &crate::msg::Emit,
+    msgs: &[Msg],
+    window: &mut gpui::Window,
+    cx: &mut gpui::App,
+) {
+    emit.send(Msg::CloseOverlays, window, cx);
+    for msg in msgs {
+        emit.send(msg.clone(), window, cx);
+    }
 }
 
 fn fitted_menu(
     view: &SettingsWindowView,
     id: SharedString,
     width: f32,
-    top: f32,
-    rows: Vec<AnyElement>,
+    items: Vec<FittedItem>,
 ) -> AnyElement {
+    let p = view.look.p;
+    let viewport = view.menu_viewport;
+    let trigger = view
+        .menu_anchors
+        .borrow()
+        .get(&id)
+        .copied()
+        .unwrap_or_else(|| {
+            gpui::Bounds::new(
+                gpui::point(viewport.width, gpui::Pixels::ZERO),
+                gpui::Size::default(),
+            )
+        });
+    let rows_height = items.len() as f32 * ardia_theme::layout::panel::ROW_HEIGHT
+        + 2.0 * ardia_theme::layout::panel::LIST_PADDING;
+    let place = place_menu(
+        trigger,
+        viewport,
+        f32::from(px(width)),
+        f32::from(px(rows_height)),
+        f32::from(px(MENU_GAP)),
+        f32::from(px(MENU_MARGIN)),
+    );
+    let count = items.len();
+    let checked = items.iter().position(|item| item.checked).unwrap_or(0);
+    let active = view
+        .menu_active
+        .unwrap_or(checked)
+        .min(count.saturating_sub(1));
+    let picks: Vec<Vec<Msg>> = items.iter().map(|item| item.msgs.clone()).collect();
+    let rows: Vec<AnyElement> = items
+        .into_iter()
+        .enumerate()
+        .map(|(index, item)| {
+            let emit = view.emit.clone();
+            let msgs = item.msgs;
+            MenuRow::new(item.id, item.label, &p)
+                .checked(item.checked)
+                .selected(index == active)
+                .on_click(move |_, window, cx| pick_menu_item(&emit, &msgs, window, cx))
+                .into_any_element()
+        })
+        .collect();
+    let keys = view.emit.clone();
+    let dismiss = view.emit.clone();
     let selector = id.clone();
-    div()
-        .absolute()
-        .top(px(top))
-        .right_0()
-        .child(
-            gpui::deferred(
+    let dismiss_id = SharedString::from(format!("{id}-dismiss"));
+    let dismiss_selector = dismiss_id.clone();
+    gpui::deferred(
+        div()
+            .absolute()
+            .child(
                 gpui::anchored()
-                    .anchor(gpui::Anchor::TopRight)
-                    .snap_to_window_with_margin(px(MENU_MARGIN))
+                    .position(gpui::point(gpui::Pixels::ZERO, gpui::Pixels::ZERO))
                     .child(
-                        popover(id, false, width, &view.look.p)
-                            .debug_selector(move || selector.to_string())
+                        div()
+                            .id(dismiss_id)
+                            .debug_selector(move || dismiss_selector.to_string())
                             .occlude()
-                            .max_h(px(menu_max_height(view.menu_room)))
-                            .overflow_y_scroll()
-                            .children(rows),
+                            .w(viewport.width)
+                            .h(viewport.height)
+                            .on_any_mouse_down(move |_, window, cx| {
+                                cx.stop_propagation();
+                                dismiss.send(Msg::CloseOverlays, window, cx);
+                            }),
                     ),
             )
-            .with_priority(2),
-        )
-        .into_any_element()
+            .child(
+                gpui::anchored()
+                    .position(gpui::point(gpui::px(place.left), gpui::px(place.top)))
+                    .child(
+                        popover(id, false, width, &p)
+                            .debug_selector(move || selector.to_string())
+                            .occlude()
+                            .w(gpui::px(place.width))
+                            .max_h(gpui::px(place.max_height))
+                            .track_focus(&view.menu_focus)
+                            .track_scroll(&view.menu_scroll)
+                            .overflow_y_scroll()
+                            .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
+                                let last = count.saturating_sub(1);
+                                let go = match event.keystroke.key.as_str() {
+                                    "down" => Some((active + 1).min(last)),
+                                    "up" => Some(active.saturating_sub(1)),
+                                    "home" | "pageup" => Some(0),
+                                    "end" | "pagedown" => Some(last),
+                                    "enter" | "space" => {
+                                        if let Some(msgs) = picks.get(active) {
+                                            pick_menu_item(&keys, msgs, window, cx);
+                                        }
+                                        None
+                                    }
+                                    "escape" => {
+                                        keys.send(Msg::CloseOverlays, window, cx);
+                                        None
+                                    }
+                                    _ => return,
+                                };
+                                cx.stop_propagation();
+                                if let Some(index) = go {
+                                    keys.send(
+                                        Msg::Command(SharedString::from(format!(
+                                            "{MENU_ACTIVE_COMMAND}{index}"
+                                        ))),
+                                        window,
+                                        cx,
+                                    );
+                                }
+                            })
+                            .children(rows),
+                    ),
+            ),
+    )
+    .with_priority(2)
+    .into_any_element()
 }
 
 fn choice_popup(
@@ -4083,39 +4252,25 @@ fn interface_size(view: &SettingsWindowView) -> AnyElement {
                 )),
             ),
         )
+        .child(menu_trigger(
+            view,
+            SharedString::new_static("interface-size-menu"),
+        ))
         .when(open, |this| {
-            let rows = INTERFACE_STEPS
+            let items = INTERFACE_STEPS
                 .iter()
-                .map(|step| {
-                    MenuRow::new(
-                        SharedString::from(format!("interface-size:{step}")),
-                        format!("{step}%"),
-                        &p,
-                    )
-                    .checked(*step == percent)
-                    .on_click({
-                        let emit = view.emit.clone();
-                        let step = *step;
-                        move |_, window, cx| {
-                            emit.send(
-                                Msg::Command(SharedString::new_static(
-                                    "settings:interfaceSizeMenu",
-                                )),
-                                window,
-                                cx,
-                            );
-                            emit.send(set("interfaceScale", f64::from(step) / 100.0), window, cx);
-                        }
-                    })
-                    .into_any_element()
+                .map(|step| FittedItem {
+                    id: SharedString::from(format!("interface-size:{step}")),
+                    label: SharedString::from(format!("{step}%")),
+                    checked: *step == percent,
+                    msgs: vec![set("interfaceScale", f64::from(*step) / 100.0)],
                 })
                 .collect();
             this.child(fitted_menu(
                 view,
                 SharedString::new_static("interface-size-menu"),
                 110.,
-                24.,
-                rows,
+                items,
             ))
         })
         .into_any_element()
@@ -4127,6 +4282,103 @@ pub fn sync_section(view: &SettingsWindowView) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    fn trigger(left: f32, top: f32, right: f32, bottom: f32) -> gpui::Bounds<gpui::Pixels> {
+        gpui::Bounds::from_corners(
+            gpui::point(gpui::px(left), gpui::px(top)),
+            gpui::point(gpui::px(right), gpui::px(bottom)),
+        )
+    }
+
+    fn window(width: f32, height: f32) -> gpui::Size<gpui::Pixels> {
+        gpui::size(gpui::px(width), gpui::px(height))
+    }
+
+    #[test]
+    fn a_menu_that_fits_below_hangs_under_its_trigger() {
+        let place = super::place_menu(
+            trigger(500., 100., 600., 122.),
+            window(820., 640.),
+            160.,
+            200.,
+            2.,
+            8.,
+        );
+        assert_eq!(
+            place,
+            super::MenuPlace {
+                left: 440.,
+                top: 124.,
+                width: 160.,
+                max_height: 508.,
+                above: false,
+            }
+        );
+    }
+
+    #[test]
+    fn a_menu_with_more_room_above_opens_above_without_covering_its_trigger() {
+        let place = super::place_menu(
+            trigger(500., 500., 600., 522.),
+            window(820., 640.),
+            110.,
+            500.,
+            2.,
+            8.,
+        );
+        assert!(place.above, "{place:?}");
+        assert_eq!(place.max_height, 490.);
+        assert_eq!(place.top, 8.);
+        assert!(
+            place.top + place.max_height.min(500.) <= 500. - 2.,
+            "the menu ends above the trigger, {place:?}"
+        );
+    }
+
+    #[test]
+    fn a_long_menu_keeps_the_side_with_more_room_and_scrolls() {
+        let place = super::place_menu(
+            trigger(500., 200., 600., 222.),
+            window(820., 640.),
+            110.,
+            500.,
+            2.,
+            8.,
+        );
+        assert!(!place.above, "more room below, {place:?}");
+        assert_eq!(place.top, 224.);
+        assert_eq!(place.max_height, 408.);
+    }
+
+    #[test]
+    fn a_narrow_or_short_window_clamps_the_menu_inside_it() {
+        let place = super::place_menu(
+            trigger(40., 30., 120., 52.),
+            window(100., 60.),
+            160.,
+            500.,
+            2.,
+            8.,
+        );
+        assert_eq!(place.width, 84.);
+        assert_eq!(place.left, 8.);
+        assert!(
+            place.top >= 8. && place.top + place.max_height <= 52.,
+            "{place:?}"
+        );
+        let gone = super::place_menu(
+            trigger(40., 300., 120., 322.),
+            window(200., 60.),
+            160.,
+            500.,
+            2.,
+            8.,
+        );
+        assert!(
+            gone.top >= 8. && gone.top + gone.max_height <= 52.,
+            "{gone:?}"
+        );
+    }
+
     #[test]
     fn the_switching_tabs_note_names_the_platforms_key() {
         assert_eq!(super::switch_tabs_key(Platform::Mac), "\u{2303}Tab");
