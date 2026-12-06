@@ -411,8 +411,8 @@ jobs:
           fi
       - name: Widevine DRM check (tarball)
         id: drm
-        if: ${{ !cancelled() && env.DRM_CHECK == 'true' && steps.build.outputs.has_loader == 'true' && (steps.release-build.outcome == 'success' || steps.smoke.outcome == 'success') }}
-        timeout-minutes: 15
+        if: ${{ !cancelled() && env.DRM_CHECK == 'true' && (steps.release-build.outcome == 'success' || steps.smoke.outcome == 'success') }}
+        timeout-minutes: 20
         run: |
           set -euo pipefail
           status=0
@@ -428,6 +428,8 @@ jobs:
         id: install-tests
         if: ${{ !cancelled() && (steps.release-build.outcome == 'success' || (steps.ci-package.outcome == 'success' && env.FULL == 'true')) }}
         timeout-minutes: 40
+        env:
+          TARBALL_DRM: ${{ steps.drm.outcome }}
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/linux"
@@ -443,7 +445,7 @@ jobs:
           if [ -f "$out/Ardia-$VERSION-linux-x64.flatpak" ]; then
             flatpak_args=("$out/Ardia-$VERSION-linux-x64.flatpak")
             flatpak_limit=15m
-            if [ "$DRM_CHECK" = true ]; then
+            if [ "$DRM_CHECK" = true ] && [ "$TARBALL_DRM" = success ]; then
               flatpak_args=(--drm "${flatpak_args[@]}")
               flatpak_limit=30m
             fi

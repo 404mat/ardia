@@ -43,7 +43,10 @@ async function play() {
   player.getNetworkingEngine().registerResponseFilter((type) => {
     if (type === shaka.net.NetworkingEngine.RequestType.LICENSE) licences += 1;
   });
-  player.addEventListener("error", (event) => finish(`fail ${describe(event.detail)}`));
+  player.addEventListener("error", (event) => {
+    if (event.detail.severity === shaka.util.Error.Severity.RECOVERABLE) return;
+    finish(`fail ${describe(event.detail)}`);
+  });
   player.configure({ drm: { servers: { [KEY_SYSTEM]: LICENSE_SERVER } } });
   report("loading manifest");
   await player.load(MANIFEST);

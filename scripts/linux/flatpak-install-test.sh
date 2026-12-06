@@ -392,7 +392,7 @@ run_image() {
   fi
   local extra=()
   [ -z "$with_drm" ] || extra=(-e DRM=1 -v "$page:/pkg/widevine-check.html:ro")
-  if ! "$engine" run --rm --privileged -e CHECK="$check" "${extra[@]}" -v "$bundle:/pkg/ardia.flatpak:ro" "$image" bash -c "$setup"; then
+  if ! "$engine" run --rm --privileged -e CHECK="$check" ${extra[@]+"${extra[@]}"} -v "$bundle:/pkg/ardia.flatpak:ro" "$image" bash -c "$setup"; then
     echo "FAIL $image"
     return 1
   fi

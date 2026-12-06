@@ -154,11 +154,11 @@ package job red after almost every merge.
   it open in the running Ardia (with the socket in place, Chromium's singleton would take the link, and a background
   instance leaves such links to Chromium). Each install test gates the workflow, so a change that breaks a package fails CI before a release: its PR
   when it touches `scripts/linux` or `linux.yml` (or has the `full-ci` label), otherwise its push to main.
+
+  Its apt list covers the libraries `chrome` links (`readelf -d`) plus GTK and libsecret, which it loads at runtime.
 - **Widevine.** A release build, a release candidate included, and a run dispatched with `drm` also prove DRM
   video plays, since the smoke tests launch without component updates or the network. `scripts/linux/drm-check.mjs`
   runs on the tarball, and `flatpak-install-test.sh --drm` in its Ubuntu container. See [Widevine check](#widevine-check).
-
-  Its apt list covers the libraries `chrome` links (`readelf -d`) plus GTK and libsecret, which it loads at runtime.
 
 The Ubuntu compatibility risk is small. The engine builds against Chromium's own sysroot (`use_sysroot=true`), and
 `chrome` needs at most GLIBC 2.25.
@@ -248,8 +248,8 @@ without which the CDM downloads but can't load (#4800).
 
 The check runs on release builds (release candidates included) and on a `linux.yml` run dispatched with `drm`. It
 doesn't run on pull requests, because it depends on outside servers and takes a few minutes. When the tarball fails
-it, the job fails, since every Linux package shares that engine. When only the Flatpak fails, the Flatpak is dropped
-like any other install test failure.
+it, the job fails, since every Linux package shares that engine, and the Flatpak skips its own Widevine run. When
+only the Flatpak fails, the Flatpak is dropped like any other install test failure.
 
 ## Linux releases
 
