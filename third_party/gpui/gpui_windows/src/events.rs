@@ -1677,6 +1677,29 @@ fn parse_immutable(vkey: VIRTUAL_KEY) -> Option<String> {
     )
 }
 
+pub fn key_down_keystroke(message: u32, wparam: usize, lparam: isize) -> Option<Keystroke> {
+    if message != WM_KEYDOWN && message != WM_SYSKEYDOWN {
+        return None;
+    }
+    let vkey = VIRTUAL_KEY(WPARAM(wparam).loword());
+    if matches!(
+        vkey,
+        VK_SHIFT
+            | VK_CONTROL
+            | VK_MENU
+            | VK_LMENU
+            | VK_RMENU
+            | VK_LWIN
+            | VK_RWIN
+            | VK_PACKET
+            | VK_CAPITAL
+            | VK_PROCESSKEY
+    ) {
+        return None;
+    }
+    parse_normal_key(vkey, LPARAM(lparam), current_modifiers()).map(|(keystroke, _)| keystroke)
+}
+
 fn parse_normal_key(
     vkey: VIRTUAL_KEY,
     lparam: LPARAM,
@@ -1905,8 +1928,27 @@ fn notify_frame_changed(handle: HWND) {
 
 #[cfg(test)]
 mod tests {
-    use super::message_time_since_boot;
+    use super::{key_down_keystroke, message_time_since_boot};
     use std::time::Duration;
+    use windows::Win32::UI::{
+        Input::KeyboardAndMouse::{VK_CONTROL, VK_PROCESSKEY, VK_SHIFT},
+        WindowsAndMessaging::{WM_CHAR, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN},
+    };
+
+    #[test]
+    fn only_a_press_of_a_key_that_types_or_names_something_reads_as_a_keystroke() {
+        let t = usize::from(b'T');
+        assert!(key_down_keystroke(WM_KEYDOWN, t, 0x0014_0001).is_some());
+        assert!(key_down_keystroke(WM_SYSKEYDOWN, t, 0x2014_0001).is_some());
+        assert!(key_down_keystroke(WM_KEYUP, t, 0xC014_0001_u32 as isize).is_none());
+        assert!(key_down_keystroke(WM_CHAR, t, 0x0014_0001).is_none());
+        for held in [VK_CONTROL, VK_SHIFT, VK_PROCESSKEY] {
+            assert!(
+                key_down_keystroke(WM_KEYDOWN, usize::from(held.0), 0x001D_0001).is_none(),
+                "{held:?} alone is no keystroke"
+            );
+        }
+    }
 
     #[test]
     fn message_time_extends_to_the_64_bit_tick_count() {

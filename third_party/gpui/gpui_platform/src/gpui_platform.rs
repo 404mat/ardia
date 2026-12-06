@@ -31,7 +31,8 @@ pub fn attached_macos_application() -> gpui::Application {
 
 #[cfg(target_os = "windows")]
 pub use gpui_windows::{
-    MSG as WindowsMessage, pre_translate_message as windows_pre_translate_message,
+    MSG as WindowsMessage, key_down_keystroke as windows_key_down_keystroke,
+    pre_translate_message as windows_pre_translate_message,
 };
 
 #[cfg(target_os = "windows")]

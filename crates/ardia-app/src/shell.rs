@@ -780,6 +780,8 @@ impl Shell {
             && let Ok(Some((native, content))) =
                 handle.update(cx, |_, window, _| app_window_surface(window))
         {
+            #[cfg(target_os = "windows")]
+            crate::page_keys::watch(native.0 as isize, handle, cx.to_async());
             self.coordinator.attach_app_window(&window, native, content);
         }
         let opening = (kind == WindowKind::LittleArdia).then(|| {

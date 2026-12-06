@@ -121,6 +121,8 @@ pub mod page_actions;
 pub mod page_icons;
 #[cfg(windows)]
 pub mod page_inert;
+#[cfg(windows)]
+pub mod page_keys;
 pub mod page_notifications;
 pub mod page_overlays;
 pub mod page_script;
