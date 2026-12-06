@@ -111,7 +111,8 @@ impl WindowsWindowInner {
             WM_CLOSE => self.handle_close_msg(handle),
             WM_DESTROY => self.handle_destroy_msg(handle),
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
-            WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(),
+            WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(handle),
+            WM_CAPTURECHANGED => self.handle_capture_changed_msg(handle),
             WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
             // Treat double click as a second single click, since we track the double clicks ourselves.
             // If you don't interact with any elements, this will fall through to the windows default
@@ -387,7 +388,11 @@ impl WindowsWindowInner {
         // repaints under the cursor (e.g. command palette opening). These are not
         // real mouse movements and should not move the editor cursor or clobber
         // selections. A real move always has a different position OR a button held.
-        if pressed_button.is_none() && new_position == self.state.mouse_position.get() {
+        let after_exit = self.state.exited.replace(false);
+        if pressed_button.is_none()
+            && !after_exit
+            && new_position == self.state.mouse_position.get()
+        {
             return Some(1);
         }
         self.state.mouse_position.set(new_position);
@@ -406,8 +411,19 @@ impl WindowsWindowInner {
         if handled { Some(0) } else { Some(1) }
     }
 
-    fn handle_mouse_leave_msg(&self) -> Option<isize> {
+    fn handle_mouse_leave_msg(&self, handle: HWND) -> Option<isize> {
         self.state.hovered.set(false);
+        let (cursor, under_cursor) = cursor_and_window_under();
+        match leave_outcome(
+            self.state.exited.get(),
+            captured_by(handle),
+            under_cursor,
+            handle,
+        ) {
+            Leave::Exit => self.send_mouse_exit(handle, cursor),
+            Leave::AfterCapture => self.state.exit_after_capture.set(true),
+            Leave::Stay => {}
+        }
         // The next window's `WM_SETCURSOR` picks its own cursor, so we just clear
         // the flag for tight `is_cursor_visible()` semantics.
         self.state.cursor_visible.store(true, Ordering::Relaxed);
@@ -420,6 +436,50 @@ impl WindowsWindowInner {
         }
 
         Some(0)
+    }
+
+    fn handle_capture_changed_msg(&self, handle: HWND) -> Option<isize> {
+        if !self.state.releasing_capture_for_mouse_up.get() {
+            self.send_exit_held_by_capture(handle);
+        }
+        None
+    }
+
+    fn send_exit_held_by_capture(&self, handle: HWND) {
+        if self.state.exit_after_capture.take() && !self.state.exited.get() {
+            let (cursor, under_cursor) = cursor_and_window_under();
+            if leave_exits_window(under_cursor, handle) {
+                self.send_mouse_exit(handle, cursor);
+            }
+        }
+    }
+
+    fn send_mouse_exit(&self, handle: HWND, cursor: Option<POINT>) {
+        let position = cursor
+            .and_then(|mut cursor| {
+                unsafe { ScreenToClient(handle, &mut cursor) }
+                    .as_bool()
+                    .then_some(cursor)
+            })
+            .map_or_else(
+                || self.state.mouse_position.get(),
+                |cursor| {
+                    logical_point(
+                        cursor.x as f32,
+                        cursor.y as f32,
+                        self.state.scale_factor.get(),
+                    )
+                },
+            );
+        if let Some(mut func) = self.state.callbacks.input.take() {
+            func(PlatformInput::MouseExited(MouseExitEvent {
+                position,
+                pressed_button: current_pressed_button(),
+                modifiers: current_modifiers(),
+            }));
+            self.state.callbacks.input.set(Some(func));
+        }
+        self.state.exited.set(true);
     }
 
     fn handle_syskeyup_msg(&self, wparam: WPARAM, lparam: LPARAM) -> Option<isize> {
@@ -541,12 +601,19 @@ impl WindowsWindowInner {
 
     fn handle_mouse_up_msg(
         &self,
-        _handle: HWND,
+        handle: HWND,
         button: MouseButton,
         lparam: LPARAM,
     ) -> Option<isize> {
+        self.state.releasing_capture_for_mouse_up.set(true);
         unsafe { ReleaseCapture().log_err() };
+        self.state.releasing_capture_for_mouse_up.set(false);
+        let result = self.send_mouse_up(button, lparam);
+        self.send_exit_held_by_capture(handle);
+        result
+    }
 
+    fn send_mouse_up(&self, button: MouseButton, lparam: LPARAM) -> Option<isize> {
         let Some(mut func) = self.state.callbacks.input.take() else {
             return Some(1);
         };
@@ -1077,6 +1144,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_nc_mouse_move_msg(&self, handle: HWND, lparam: LPARAM) -> Option<isize> {
+        self.state.exited.set(false);
         self.start_tracking_mouse(handle, TME_LEAVE | TME_NONCLIENT);
         self.restore_cursor_after_hide();
 
@@ -1502,7 +1570,12 @@ impl WindowsWindowInner {
     }
 
     fn start_tracking_mouse(&self, handle: HWND, flags: TRACKMOUSEEVENT_FLAGS) {
-        if !self.state.hovered.get() {
+        if self.state.hovered.get() {
+            return;
+        }
+        let captured = captured_by(handle);
+        let under_cursor = captured.then(|| cursor_and_window_under().1).flatten();
+        if arms_leave_tracking(captured, under_cursor, handle) {
             self.state.hovered.set(true);
             unsafe {
                 TrackMouseEvent(&mut TRACKMOUSEEVENT {
@@ -1837,6 +1910,67 @@ fn is_virtual_key_pressed(vkey: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(vkey.0 as i32) < 0 }
 }
 
+fn leave_exits_window(under_cursor: Option<HWND>, window: HWND) -> bool {
+    under_cursor != Some(window)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Leave {
+    Exit,
+    AfterCapture,
+    Stay,
+}
+
+fn leave_outcome(
+    already_exited: bool,
+    captured: bool,
+    under_cursor: Option<HWND>,
+    window: HWND,
+) -> Leave {
+    if already_exited || !leave_exits_window(under_cursor, window) {
+        Leave::Stay
+    } else if captured {
+        Leave::AfterCapture
+    } else {
+        Leave::Exit
+    }
+}
+
+fn arms_leave_tracking(captured: bool, under_cursor: Option<HWND>, window: HWND) -> bool {
+    !(captured && leave_exits_window(under_cursor, window))
+}
+
+fn captured_by(window: HWND) -> bool {
+    (unsafe { GetCapture() }) == window
+}
+
+fn cursor_and_window_under() -> (Option<POINT>, Option<HWND>) {
+    let mut cursor = POINT::default();
+    if unsafe { GetCursorPos(&mut cursor) }.is_err() {
+        return (None, None);
+    }
+    (Some(cursor), Some(unsafe { WindowFromPoint(cursor) }))
+}
+
+fn current_pressed_button() -> Option<MouseButton> {
+    [
+        (VK_LBUTTON, MouseButton::Left),
+        (VK_RBUTTON, MouseButton::Right),
+        (VK_MBUTTON, MouseButton::Middle),
+        (
+            VK_XBUTTON1,
+            MouseButton::Navigate(NavigationDirection::Back),
+        ),
+        (
+            VK_XBUTTON2,
+            MouseButton::Navigate(NavigationDirection::Forward),
+        ),
+    ]
+    .into_iter()
+    .find(|(key, _)| is_virtual_key_pressed(*key))
+    .map(|(_, button)| button)
+}
+
 #[inline]
 pub(crate) fn current_modifiers() -> Modifiers {
     Modifiers {
@@ -1905,8 +2039,63 @@ fn notify_frame_changed(handle: HWND) {
 
 #[cfg(test)]
 mod tests {
-    use super::message_time_since_boot;
+    use super::{
+        Leave, arms_leave_tracking, leave_exits_window, leave_outcome, message_time_since_boot,
+    };
     use std::time::Duration;
+    use windows::Win32::Foundation::HWND;
+
+    #[test]
+    fn leaving_onto_a_child_page_window_exits_but_a_hop_onto_the_caption_does_not() {
+        let window = HWND(0x10 as *mut _);
+        let page = HWND(0x20 as *mut _);
+        assert!(leave_exits_window(Some(page), window));
+        assert!(leave_exits_window(Some(HWND::default()), window));
+        assert!(leave_exits_window(None, window));
+        assert!(!leave_exits_window(Some(window), window));
+    }
+
+    #[test]
+    fn a_leave_while_holding_capture_waits_for_the_capture_to_end() {
+        let window = HWND(0x10 as *mut _);
+        let page = HWND(0x20 as *mut _);
+        assert_eq!(leave_outcome(false, false, Some(page), window), Leave::Exit);
+        assert_eq!(
+            leave_outcome(false, true, Some(page), window),
+            Leave::AfterCapture
+        );
+        assert_eq!(
+            leave_outcome(false, true, None, window),
+            Leave::AfterCapture
+        );
+        assert_eq!(
+            leave_outcome(false, false, Some(window), window),
+            Leave::Stay
+        );
+        assert_eq!(
+            leave_outcome(false, true, Some(window), window),
+            Leave::Stay
+        );
+    }
+
+    #[test]
+    fn a_leave_after_the_exit_was_already_sent_is_not_a_second_exit() {
+        let window = HWND(0x10 as *mut _);
+        let page = HWND(0x20 as *mut _);
+        assert_eq!(leave_outcome(true, false, Some(page), window), Leave::Stay);
+        assert_eq!(leave_outcome(true, true, Some(page), window), Leave::Stay);
+    }
+
+    #[test]
+    fn leave_tracking_rearms_unless_a_captured_pointer_is_off_the_window() {
+        let window = HWND(0x10 as *mut _);
+        let page = HWND(0x20 as *mut _);
+        assert!(arms_leave_tracking(false, None, window));
+        assert!(arms_leave_tracking(false, Some(page), window));
+        assert!(arms_leave_tracking(true, Some(window), window));
+        assert!(!arms_leave_tracking(true, Some(page), window));
+        assert!(!arms_leave_tracking(true, None, window));
+    }
 
     #[test]
     fn message_time_extends_to_the_64_bit_tick_count() {
