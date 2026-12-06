@@ -40,3 +40,52 @@ export function scrollDrawFailure(rows, expected, floor) {
   const hz = median(moving.map((row) => row.drawHz));
   return hz < floor ? `${hz} Hz is below ${floor.toFixed(1)} Hz` : null;
 }
+
+const SCROLL_UPDATES = new Set(["GESTURE_SCROLL_UPDATE", "FIRST_GESTURE_SCROLL_UPDATE", "INERTIAL_GESTURE_SCROLL_UPDATE"]);
+const TO_COMPOSITOR = "GenerationToRendererCompositor";
+const percentile = (values, p) => {
+  if (!values.length) return null;
+  const sorted = [...values].sort((a, b) => a - b);
+  return +sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))].toFixed(1);
+};
+
+export function scrollLatency(events, t0, t1) {
+  const open = new Map();
+  const spans = new Map();
+  const keyOf = (e) => `${e.pid}:${e.cat}:${e.id2?.local ?? e.id2?.global ?? e.id}`;
+  for (const e of [...events].filter((e) => e.ph === "b" || e.ph === "e").sort((a, b) => a.ts - b.ts)) {
+    const key = `${keyOf(e)}:${e.name}`;
+    if (e.ph === "b") open.set(key, e);
+    else if (open.has(key)) {
+      const begin = open.get(key);
+      open.delete(key);
+      const group = spans.get(keyOf(e)) ?? {};
+      group[e.name] = { ts: begin.ts, ms: (e.ts - begin.ts) / 1000, type: begin.args?.event_latency?.event_type ?? e.args?.event_latency?.event_type };
+      spans.set(keyOf(e), group);
+    }
+  }
+  const total = [];
+  const toCompositor = [];
+  for (const group of spans.values()) {
+    const latency = group.EventLatency;
+    if (!latency || !SCROLL_UPDATES.has(latency.type) || latency.ts < t0 || latency.ts > t1) continue;
+    total.push(latency.ms);
+    if (group[TO_COMPOSITOR]) toCompositor.push(group[TO_COMPOSITOR].ms);
+  }
+  return {
+    latencyN: total.length,
+    latencyMs: percentile(total, 50),
+    latencyP95Ms: percentile(total, 95),
+    toCompositorMs: percentile(toCompositor, 50),
+    toCompositorP95Ms: percentile(toCompositor, 95),
+  };
+}
+
+export function browserBusyMs(events, t0, t1) {
+  const main = events.find((e) => e.ph === "M" && e.name === "thread_name" && e.args?.name === "CrBrowserMain");
+  if (!main) return null;
+  const busy = events
+    .filter((e) => e.pid === main.pid && e.tid === main.tid && e.ph === "X" && e.name === "ThreadControllerImpl::RunTask" && e.ts >= t0 && e.ts <= t1)
+    .reduce((sum, e) => sum + (e.dur ?? 0), 0);
+  return Math.round(busy / 1000);
+}

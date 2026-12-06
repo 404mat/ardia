@@ -1,0 +1,47 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { browserBusyMs, scrollLatency } from "./frame-rates.mjs";
+
+const latency = (id, ts, ms, type, toCompositorMs) => [
+  { ph: "b", pid: 7, cat: "cc,benchmark,input", id2: { local: id }, name: "EventLatency", ts, args: { event_latency: { event_type: type } } },
+  ...(toCompositorMs === undefined
+    ? []
+    : [
+        { ph: "b", pid: 7, cat: "cc,benchmark,input", id2: { local: id }, name: "GenerationToRendererCompositor", ts },
+        { ph: "e", pid: 7, cat: "cc,benchmark,input", id2: { local: id }, name: "GenerationToRendererCompositor", ts: ts + toCompositorMs * 1000 },
+      ]),
+  { ph: "e", pid: 7, cat: "cc,benchmark,input", id2: { local: id }, name: "EventLatency", ts: ts + ms * 1000 },
+];
+
+test("scroll latency takes scroll updates inside the window and their time to the compositor", () => {
+  const events = [
+    ...latency("0x1", 1000, 20, "GESTURE_SCROLL_UPDATE", 4),
+    ...latency("0x2", 2000, 30, "INERTIAL_GESTURE_SCROLL_UPDATE", 6),
+    ...latency("0x3", 3000, 90, "FIRST_GESTURE_SCROLL_UPDATE", 50),
+    ...latency("0x4", 4000, 500, "MOUSE_PRESSED", 1),
+    ...latency("0x5", 99000, 700, "GESTURE_SCROLL_UPDATE", 1),
+  ];
+  assert.deepEqual(scrollLatency(events, 0, 10000), { latencyN: 3, latencyMs: 30, latencyP95Ms: 90, toCompositorMs: 6, toCompositorP95Ms: 50 });
+});
+
+test("scroll latency is empty without scroll updates", () => {
+  assert.deepEqual(scrollLatency(latency("0x1", 1000, 20, "KEY_PRESSED", 1), 0, 10000), {
+    latencyN: 0,
+    latencyMs: null,
+    latencyP95Ms: null,
+    toCompositorMs: null,
+    toCompositorP95Ms: null,
+  });
+});
+
+test("the browser main thread's busy time sums its tasks inside the window", () => {
+  const events = [
+    { ph: "M", name: "thread_name", pid: 1, tid: 2, args: { name: "CrBrowserMain" } },
+    { ph: "X", name: "ThreadControllerImpl::RunTask", pid: 1, tid: 2, ts: 100, dur: 4000 },
+    { ph: "X", name: "ThreadControllerImpl::RunTask", pid: 1, tid: 2, ts: 9000, dur: 3000 },
+    { ph: "X", name: "ThreadControllerImpl::RunTask", pid: 1, tid: 3, ts: 200, dur: 9000 },
+    { ph: "X", name: "ThreadControllerImpl::RunTask", pid: 1, tid: 2, ts: 50000, dur: 9000 },
+  ];
+  assert.equal(browserBusyMs(events, 0, 10000), 7);
+  assert.equal(browserBusyMs([], 0, 10000), null);
+});
