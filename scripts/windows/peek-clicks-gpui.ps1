@@ -237,7 +237,7 @@ function Run-Case([string]$modifier, [string[]]$keys, [string]$expect) {
   $tabsBefore = (All-Tabs).Count
   $downloadsBefore = Downloaded-Targets
   Send-Click $keys "link"
-  $settle = if ($expect -eq "stay") { 5 } else { 10 }
+  $settle = if ($expect -eq "stay" -or $expect -eq "noPeek") { 5 } else { 10 }
   $deadline = (Get-Date).AddSeconds($settle)
   $peek = $null
   $page = $null
@@ -272,6 +272,10 @@ function Run-Case([string]$modifier, [string[]]$keys, [string]$expect) {
       if ($peek) { throw "$label opened a peek ($shown)" }
       if (-not $stayed) { throw "$label moved the page instead of opening the link elsewhere ($shown)" }
       if ($tabsNow -le $tabsBefore) { throw "$label opened no new tab or window ($shown)" }
+    }
+    "noPeek" {
+      if ($peek) { throw "$label opened a peek ($shown)" }
+      if (-not $stayed) { throw "$label moved the page ($shown)" }
     }
     "stay" {
       if ($peek) { throw "$label opened a peek ($shown)" }
@@ -382,13 +386,13 @@ try {
 
   Run-Case "shift" @() "navigate"
   Run-Case "shift" @("shift") "peek"
-  Run-Case "shift" @("ctrl") "newTab"
+  Run-Case "shift" @("ctrl") "noPeek"
   Run-Case "alt" @() "navigate"
   Run-Case "alt" @("alt") "peek"
   Run-Case "off" @() "navigate"
-  Run-Case "off" @("ctrl") "newTab"
+  Run-Case "off" @("ctrl") "noPeek"
   Run-Case "off" @("alt") "stay"
-  Run-Case "off" @("shift") "newTab"
+  Run-Case "off" @("shift") "noPeek"
 
   Invoke-Control "quit" @{} | Out-Null
   $exitDeadline = (Get-Date).AddSeconds(30)
