@@ -12,44 +12,54 @@ pub fn tells_every_page(told: Option<bool>, wanted: bool) -> bool {
     told.unwrap_or(false) != wanted
 }
 
+pub const ASK: &str = "scrollDirectionAsk";
+
 impl AppCoordinator {
-    pub(crate) fn tell_page_scroll_direction(&self, tab: EngineTabId) {
-        if !self
-            .store()
+    fn hides_toolbar_while_scrolling(&self) -> bool {
+        self.store()
             .snapshot()
             .settings
             .hide_toolbar_while_scrolling
-        {
-            return;
-        }
+    }
+
+    fn switch_page_scroll_direction(&self, tab: EngineTabId, on: bool) {
         if let Some(engine) = self.engine()
-            && let Err(problem) = engine.call_page(tab, HANDLER, payload(true))
+            && let Err(problem) = engine.call_page(tab, HANDLER, payload(on))
         {
             log::debug!("{tab} didn't take the scroll direction switch: {problem}");
         }
     }
 
+    pub(crate) fn tell_page_scroll_direction(&self, tab: EngineTabId) {
+        if self.hides_toolbar_while_scrolling() {
+            self.switch_page_scroll_direction(tab, true);
+        }
+    }
+
+    pub(crate) fn answer_page_scroll_direction(&self, tab: EngineTabId) {
+        self.switch_page_scroll_direction(tab, self.hides_toolbar_while_scrolling());
+    }
+
     pub(crate) fn sync_page_scroll_direction(&self) {
-        let wanted = self
-            .store()
-            .snapshot()
-            .settings
-            .hide_toolbar_while_scrolling;
-        let tabs: Vec<EngineTabId> = {
+        let wanted = self.hides_toolbar_while_scrolling();
+        let (tabs, shown) = {
             let mut bridge = self.bridge.lock();
             let told = bridge.page_scroll_direction.replace(wanted);
             if !tells_every_page(told, wanted) {
                 return;
             }
-            bridge.tabs.iter().map(|(_, tab)| *tab).collect()
-        };
-        let Some(engine) = self.engine() else {
-            return;
-        };
-        for tab in tabs {
-            if let Err(problem) = engine.call_page(tab, HANDLER, payload(wanted)) {
-                log::debug!("{tab} didn't take the scroll direction switch: {problem}");
+            let shown = !wanted && !bridge.scrolled_down.is_empty();
+            if !wanted {
+                bridge.scrolled_down.clear();
             }
+            let tabs: Vec<EngineTabId> = bridge.tabs.iter().map(|(_, tab)| *tab).collect();
+            (tabs, shown)
+        };
+        if shown {
+            self.signal.emit(ardia_ui::host_data::HostTopics::PAGE);
+        }
+        for tab in tabs {
+            self.switch_page_scroll_direction(tab, wanted);
         }
     }
 }
@@ -74,11 +84,15 @@ mod tests {
     }
 
     fn hello(world: &World, tab: EngineTabId, main_frame: bool) {
+        page_says(world, tab, "hello", "{\"top\":true}", main_frame);
+    }
+
+    fn page_says(world: &World, tab: EngineTabId, kind: &str, json: &str, main_frame: bool) {
         world.engine.emit(EngineEvent::PageMessage {
             tab,
             message: PageMessage {
-                kind: "hello".into(),
-                json: "{\"top\":true}".into(),
+                kind: kind.into(),
+                json: json.into(),
                 frame_id: if main_frame {
                     String::new()
                 } else {
@@ -122,6 +136,41 @@ mod tests {
         hello(&world, hidden, true);
         world.app.sync_page_scroll_direction();
         assert_eq!(switches(&world, hidden), ["true", "false"]);
+    }
+
+    #[test]
+    fn a_page_back_from_the_cache_or_a_prerender_gets_the_setting_as_it_is_now() {
+        let world = World::new(1);
+        let front = world.engine_tab(&world.front);
+        page_says(&world, front, ASK, "{}", true);
+        assert_eq!(switches(&world, front), ["false"]);
+
+        hide_toolbar(&world, true);
+        assert_eq!(switches(&world, front), ["false", "true"]);
+        page_says(&world, front, ASK, "{}", true);
+        assert_eq!(switches(&world, front), ["false", "true", "true"]);
+
+        page_says(&world, front, ASK, "{}", false);
+        assert_eq!(switches(&world, front), ["false", "true", "true"]);
+    }
+
+    #[test]
+    fn turning_the_setting_back_on_at_the_top_of_a_page_keeps_the_toolbar() {
+        let world = World::new(1);
+        let front = world.engine_tab(&world.front);
+        let tab = world.front.clone();
+        hide_toolbar(&world, true);
+        page_says(&world, front, "scroll", "{\"state\":\"down\"}", true);
+        assert!(world.app.bridge.lock().scrolled_down.contains(&tab));
+
+        hide_toolbar(&world, false);
+        assert!(!world.app.bridge.lock().scrolled_down.contains(&tab));
+        page_says(&world, front, "scroll", "{\"state\":\"top\"}", true);
+        hide_toolbar(&world, true);
+        assert!(!world.app.bridge.lock().scrolled_down.contains(&tab));
+
+        page_says(&world, front, "scroll", "{\"state\":\"down\"}", true);
+        assert!(world.app.bridge.lock().scrolled_down.contains(&tab));
     }
 
     #[test]

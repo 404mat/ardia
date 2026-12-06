@@ -1211,6 +1211,8 @@ impl AppCoordinator {
                     self.chromium_page_notification(tab, &message);
                 } else if message.kind == "hello" && message.main_frame {
                     self.tell_page_scroll_direction(tab);
+                } else if message.kind == crate::page_scroll_direction::ASK && message.main_frame {
+                    self.answer_page_scroll_direction(tab);
                 } else if message.kind == "scroll" && message.main_frame {
                     self.note_page_scroll(tab, &message.json);
                 } else if message.kind == "theme" && message.main_frame {

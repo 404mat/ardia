@@ -2459,7 +2459,8 @@
       queueScrollSample();
     }, 150);
     const target = e && e.target;
-    if (!scrolledPastTop && (target === document || target === document.documentElement || target === document.scrollingElement)) queueScrollSample();
+    const pageScrolled = target === document || target === document.documentElement || target === document.scrollingElement;
+    if (pageScrolled && window.scrollY > 4 !== scrolledPastTop) queueScrollSample();
   };
   addEventListener("scroll", scrollTheme, { passive: true, capture: true });
   addEventListener("resize", scheduleTheme);
@@ -2645,7 +2646,7 @@
       },
     };
   };
-  const direction = scrollDirection();
+  let direction = scrollDirection();
   let scroller = null;
   let scrollTarget = null;
   let inputAt = -1e9;
@@ -2690,11 +2691,15 @@
   handlers.scrollDirection = (on) => {
     if (!on === !directionListening) return;
     directionListening = !!on;
+    direction = scrollDirection();
     scroller = null;
     scrollTarget = null;
     for (const [type, listener, options] of directionListeners)
       on ? addEventListener(type, listener, options) : removeEventListener(type, listener, options);
   };
+  const askScrollDirection = () => send("scrollDirectionAsk", {});
+  addEventListener("pageshow", (e) => e.persisted && askScrollDirection());
+  document.addEventListener("prerenderingchange", askScrollDirection);
 
   return receive;
 })

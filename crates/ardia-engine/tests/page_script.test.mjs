@@ -1158,3 +1158,50 @@ test("scrolling an inner scroller asks for no frame per scroll and samples the t
   page.settle(400);
   assert.equal(page.reads.hits, 3);
 });
+
+test("a page back from the cache or out of a prerender asks for the scroll direction setting and follows the answer", () => {
+  const page = scrollingPage();
+  const asks = () => page.env.messages.filter((m) => m.kind === "scrollDirectionAsk").length;
+  assert.equal(asks(), 0);
+  page.env.sandbox.dispatchEvent(new page.env.sandbox.PageTransitionEvent("pageshow", { persisted: false }));
+  assert.equal(asks(), 0);
+  page.env.sandbox.dispatchEvent(new page.env.sandbox.PageTransitionEvent("pageshow", { persisted: true }));
+  assert.equal(asks(), 1);
+  page.env.document.dispatchEvent(new page.env.sandbox.Event("prerenderingchange"));
+  assert.equal(asks(), 2);
+  page.env.receive("scrollDirection", "true");
+  page.gesture(10, 40);
+  page.settle(400);
+  assert.deepEqual(page.scrollStates(), ["down"]);
+});
+
+test("the toolbar tint is sampled at once when the page returns to the top and never mid-page", () => {
+  const page = scrollingPage();
+  page.gesture(60, 40);
+  page.settle(400);
+  page.reads.hits = 0;
+  page.framesAsked = 0;
+  page.gesture(30, -20);
+  assert.equal(page.reads.hits, 0, "mid-page scrolling samples nothing");
+  assert.equal(page.framesAsked, 0, "mid-page scrolling asks for no frame");
+  page.gesture(90, -20);
+  assert.equal(page.reads.hits, 3, "returning to the top samples before the gesture settles");
+  page.settle(400);
+  assert.equal(page.reads.hits, 6);
+});
+
+test("switching scroll direction off and on starts from where the page is", () => {
+  const page = scrollingPage();
+  page.env.receive("scrollDirection", "true");
+  page.gesture(10, 40);
+  page.settle(400);
+  page.env.receive("scrollDirection", "false");
+  page.gesture(10, -40);
+  page.settle(400);
+  page.env.receive("scrollDirection", "true");
+  page.settle(400);
+  assert.deepEqual(page.scrollStates(), ["down"]);
+  page.gesture(10, 40);
+  page.settle(400);
+  assert.deepEqual(page.scrollStates(), ["down", "down"]);
+});

@@ -63,6 +63,7 @@ import { devtools, launch, sleep } from "../../lib/instance.mjs";
 import { browserBusyMs, frameRates, rate, scrollDrawFailure, scrollLatency } from "./frame-rates.mjs";
 import { medianOrNull as median } from "./median.mjs";
 import { armLaunchOptions, parseArm } from "./scroll-frames-arm.mjs";
+import { liveCases, liveLoadFailure, navigationFailure } from "./scroll-frames-live.mjs";
 import { pdfFrameTargets, pdfRates, pdfRep, servePdf } from "./scroll-frames-pdf.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -103,14 +104,11 @@ const CASES = [
   { id: "panes/trackpad", page: "panes", src: "trackpad" },
   { id: "pdf/trackpad", page: "pdf", src: "trackpad", pdf: true },
 ];
-for (const spec of opt.url) {
-  const eq = spec.indexOf("=");
-  if (eq <= 0 || !/^https?:\/\//.test(spec.slice(eq + 1))) {
-    console.error(`invalid --url "${spec}": expected <name>=<http(s) url>`);
-    process.exit(64);
-  }
-  const [page, url] = [spec.slice(0, eq), spec.slice(eq + 1)];
-  for (const src of ["trackpad", "wheel"]) CASES.push({ id: `${page}/${src}`, page, src, url, noRaf: true });
+try {
+  CASES.push(...liveCases(opt.url));
+} catch (error) {
+  console.error(error.message);
+  process.exit(64);
 }
 
 if (opt.help || (!opt.list && (!opt.out || !opt.arm.length))) {
@@ -324,14 +322,22 @@ try {
         await sleep(3000);
         if (arm.battery) await batterySaverOn(inst);
         for (const c of cases) {
-          await d.send("Page.navigate", { url: c.url ?? `http://127.0.0.1:${pagePort}/${c.page}` });
+          const navigateTo = c.url ?? `http://127.0.0.1:${pagePort}/${c.page}`;
+          const navigated = await d.send("Page.navigate", { url: navigateTo });
+          const refused = navigationFailure(navigateTo, navigated);
+          if (refused) throw new Error(`${c.id}: ${refused}`);
           const ready = c.url
             ? async () => (await d.eval("document.readyState === 'complete'").catch(() => false)) && (await d.eval(`(window.__probe || ${PROBE.trim().replace(/;$/, "")}, !!window.__probe)`).catch(() => false))
             : c.pdf
             ? async () => { const f = pdfFrameTargets(await inst.targets(), `http://127.0.0.1:${pagePort}/${c.page}`); return !!(f.viewer && f.content); }
             : () => d.eval("document.readyState === 'complete' && !!window.__probe").catch(() => false);
-          for (const end = Date.now() + (c.url ? 45000 : 15000); Date.now() < end; await sleep(150)) if (await ready()) break;
-          if (c.url) await sleep(3000);
+          let loaded = false;
+          for (const end = Date.now() + (c.url ? 45000 : 15000); Date.now() < end; await sleep(150)) if ((loaded = await ready())) break;
+          if (c.url) {
+            const unloaded = liveLoadFailure(c.url, { loaded, location: await d.eval("location.href").catch(() => "") });
+            if (unloaded) throw new Error(`${c.id}: ${unloaded}`);
+            await sleep(3000);
+          }
           if (+opt["cpu-throttle"] > 1) await d.send("Emulation.setCPUThrottlingRate", { rate: +opt["cpu-throttle"] });
           await sleep(1500);
           const geo = await d.eval("({ x: screenX, y: screenY, iw: innerWidth, ow: outerWidth, oh: outerHeight })");
