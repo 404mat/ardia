@@ -975,7 +975,7 @@ fn history_row(ctx: &Ctx, layout: &HistoryLayout, at: usize, view: &RowView) -> 
                                         return;
                                     }
                                     let mode = open_mode_for(
-                                        modifiers.platform,
+                                        crate::keybindings::primary_held(&modifiers),
                                         modifiers.shift,
                                         modifiers.alt,
                                         false,

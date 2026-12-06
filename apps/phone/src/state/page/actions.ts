@@ -2,6 +2,7 @@ import { blocking } from "../../platform/blocking";
 import { returnToMediaTab, startMediaSettings, takeMediaEvent, webVideoCount } from "../media/store";
 import { downloads, type DownloadEvent } from "../../platform/downloads";
 import { pages, type PageEngineEvent, type PageRequestAnswer } from "../../platform/pages";
+import { whileAwayForPage } from "../privacy/pageTrips";
 
 export type { ReadableContent } from "../../platform/pages";
 import { cleanLinkTitle, cleanUrl } from "@ardia/core/src/cleanUrl.ts";
@@ -700,7 +701,7 @@ export function setBlockersOn(on: boolean) {
 
 export function answerRequest(pageId: string, request: Request, answer: PageRequestAnswer) {
   storeRequest(pageId, null);
-  quietly(() => pages.answerRequest(pageId, request.id, answer));
+  quietly(() => whileAwayForPage(request, answer, () => pages.answerRequest(pageId, request.id, answer)));
 }
 
 export const dismissPress = () => usePageUi.setState({ press: null });
