@@ -156,7 +156,7 @@ def runtime_problems(directory):
     if not problems and not os.access(directory / 'chrome', os.X_OK):
         problems.append('chrome is not executable')
     if not problems:
-        problems.extend(shared_wayland_problems(directory))
+        problems.extend(shared_wayland_contract_problems(directory))
     return problems
 
 
@@ -309,8 +309,12 @@ def dispatch_problems(library):
     return [f'{SHARED_WAYLAND} did not hand an event to a wl_proxy dispatcher ({detail})']
 
 
+def shared_wayland_contract_problems(directory):
+    return shared_wayland_problems(directory) or dispatch_problems(directory / SHARED_WAYLAND)
+
+
 def check_shared_wayland(directory):
-    problems = shared_wayland_problems(directory) or dispatch_problems(directory / SHARED_WAYLAND)
+    problems = shared_wayland_contract_problems(directory)
     if problems:
         raise ValueError(f'the engine in {directory} breaks the shared libwayland contract: ' + '; '.join(problems))
 

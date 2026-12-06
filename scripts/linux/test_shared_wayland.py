@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import ctypes.util
+import json
 import os
 import pathlib
 import shutil
@@ -44,6 +45,17 @@ def engine(directory, chrome_bytes=None, wayland_bytes=None):
     if wayland_bytes is not None:
         (directory / WAYLAND).write_bytes(wayland_bytes)
     return directory
+
+
+def write_manifest(directory, key):
+    manifest = {
+        'format': runtime_files.MANIFEST_FORMAT,
+        'engine_key': key,
+        'target_os': runtime_files.TARGET_OS,
+        'target_cpu': runtime_files.TARGET_CPU,
+        'chrome_sha256': runtime_files.sha256_of(directory / 'chrome'),
+    }
+    (directory / 'manifest.json').write_text(json.dumps(manifest))
 
 
 class SharedWaylandContractTests(unittest.TestCase):
@@ -188,6 +200,18 @@ class SharedWaylandContractTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'which is missing'):
                 publish_engine.publish(out, self.root, self.root / 'dest2', 'owner/name', False, 'x64')
 
+    def test_serves_rejects_a_cached_engine_whose_wayland_dispatch_probe_fails(self):
+        key = 'a' * 40
+        directory = engine(self.root / key[:12], chrome(), shared_wayland())
+        write_manifest(directory, key)
+        table = self.root / 'prebuilt-engines-linux.tsv'
+        with mock.patch.object(runtime_files, 'dispatch_problems', return_value=[]):
+            self.assertTrue(runtime_files.serves(directory, key, table))
+        failure = [f'{WAYLAND} dies with SIGILL when it hands an event to a wl_proxy dispatcher']
+        with mock.patch.object(runtime_files, 'dispatch_problems', return_value=failure):
+            self.assertFalse(runtime_files.serves(directory, key, table))
+            self.assertEqual(runtime_files.runtime_problems(directory), failure)
+
 
 STUB_LIBWAYLAND = """#include <stdint.h>
 struct wl_interface { const char *name; };
@@ -196,8 +220,15 @@ typedef int (*dispatcher_t)(const void *, void *, uint32_t, const void *, void *
 static dispatcher_t dispatcher;
 static int display;
 static int registry;
+void *wl_display_connect(const char *name) { return 0; }
 void *wl_display_connect_to_fd(int fd) { return fd >= 0 ? &display : 0; }
 void *wl_proxy_marshal_flags(void *proxy, uint32_t opcode, const void *interface, uint32_t version, uint32_t flags, ...) { return &registry; }
+void wl_proxy_set_tag(void *proxy, const char *const *tag) {}
+const char *const *wl_proxy_get_tag(void *proxy) { return 0; }
+int wl_display_prepare_read_queue(void *display_ptr, void *queue) { return 0; }
+int wl_display_dispatch_queue_pending(void *display_ptr, void *queue) { return 0; }
+void *wl_display_create_queue(void *display_ptr) { return 0; }
+void *wl_proxy_create_wrapper(void *proxy) { return 0; }
 int wl_proxy_add_dispatcher(void *proxy, dispatcher_t given, const void *implementation, void *data) { dispatcher = given; return 0; }
 int wl_display_dispatch(void *proxy) { DISPATCH }
 """
@@ -216,15 +247,20 @@ class WaylandDispatchProbeTests(unittest.TestCase):
     def tearDown(self):
         self.scratch.cleanup()
 
-    def stub(self, behaviour):
+    def stub(self, behaviour, soname=None):
+        if sys.platform != 'linux':
+            self.skipTest('the stub library does not load on this machine')
         compiler = os.environ.get('CC', 'cc')
         if shutil.which(compiler) is None:
             self.skipTest(f'{compiler} is unavailable')
         source = self.root / f'{behaviour}.c'
         source.write_text(STUB_LIBWAYLAND.replace('DISPATCH', DISPATCHES[behaviour]))
-        library = self.root / behaviour / WAYLAND
-        library.parent.mkdir()
-        subprocess.run([compiler, '-shared', '-fPIC', '-O1', str(source), '-o', str(library)], check=True, timeout=120)
+        library = self.root / (f'{behaviour}-soname' if soname else behaviour) / WAYLAND
+        library.parent.mkdir(exist_ok=True)
+        command = [compiler, '-shared', '-fPIC', '-O1', str(source), '-o', str(library)]
+        if soname:
+            command.extend(['-nostdlib', '-fno-stack-protector', f'-Wl,-soname,{soname}'])
+        subprocess.run(command, check=True, timeout=120)
         if not runtime_files.loadable_here(library):
             self.skipTest('the stub library does not load on this machine')
         return library
@@ -260,6 +296,52 @@ class WaylandDispatchProbeTests(unittest.TestCase):
         with mock.patch.object(runtime_files, 'shared_wayland_problems', return_value=[]):
             with self.assertRaisesRegex(ValueError, 'breaks the shared libwayland contract: .*cfi_icall_disable'):
                 runtime_files.check_shared_wayland(directory)
+
+    def test_serves_and_fetch_engine_reject_a_cached_engine_whose_libwayland_traps(self):
+        delivers = self.stub('delivers', soname=WAYLAND)
+        traps = self.stub('traps', soname=WAYLAND)
+        key = 'a' * 40
+        sha = 'b' * 64
+        repo = self.root / 'repo'
+        scripts_dir = repo / 'scripts' / 'linux'
+        scripts_dir.mkdir(parents=True)
+        for name in ('fetch-engine.sh', 'runtime_files.py', 'wayland_dispatch_probe.py', 'glibc_baseline.py'):
+            shutil.copy2(HERE / name, scripts_dir / name)
+        key_script = repo / 'engine' / 'engine-key.sh'
+        key_script.parent.mkdir(parents=True)
+        key_script.write_text(f'#!/usr/bin/env bash\nif [ "${{3:-}}" = "--paths" ]; then echo engine/engine-key.sh; exit 0; fi\necho {key}\n')
+        key_script.chmod(0o755)
+        subprocess.run(['git', 'init', '-q'], cwd=repo, check=True)
+        subprocess.run(['git', 'config', 'user.email', 'test@example.com'], cwd=repo, check=True)
+        subprocess.run(['git', 'config', 'user.name', 'test'], cwd=repo, check=True)
+        subprocess.run(['git', 'add', 'engine/engine-key.sh'], cwd=repo, check=True)
+        subprocess.run(['git', 'commit', '-q', '-m', 'init'], cwd=repo, check=True)
+        cached = engine(repo / 'apps' / 'browser' / 'build-ardiacore' / 'prebuilt-linux-x86_64' / key[:12], chrome())
+        shutil.copyfile(delivers, cached / WAYLAND)
+        write_manifest(cached, key)
+        (cached / '.complete').write_text(f'{sha}\n')
+        table = repo / 'empty.tsv'
+        table.write_text('')
+        self.assertTrue(runtime_files.serves(cached, key, table))
+        env = {**os.environ, 'ARDIACORE_PREBUILT_LINUX_TABLE': str(table), 'ARDIACORE_PREBUILT_TABLE_URL': 'none',
+               'ARDIACORE_PREBUILT_ASSETS': f'file://{self.root / "missing-assets"}'}
+        ok_unlisted = subprocess.run([str(scripts_dir / 'fetch-engine.sh')], cwd=repo, env=env, capture_output=True, text=True)
+        self.assertEqual(ok_unlisted.returncode, 0, ok_unlisted.stderr)
+        self.assertEqual(ok_unlisted.stdout.strip(), str(cached))
+        listed_table = repo / 'listed.tsv'
+        listed_table.write_text(f'{key}\tengine-{key[:12]}\t{sha}\n')
+        listed_env = {**env, 'ARDIACORE_PREBUILT_LINUX_TABLE': str(listed_table)}
+        ok_listed = subprocess.run([str(scripts_dir / 'fetch-engine.sh')], cwd=repo, env=listed_env, capture_output=True, text=True)
+        self.assertEqual(ok_listed.returncode, 0, ok_listed.stderr)
+        self.assertEqual(ok_listed.stdout.strip(), str(cached))
+        shutil.copyfile(traps, cached / WAYLAND)
+        self.assertFalse(runtime_files.serves(cached, key, table))
+        bad_unlisted = subprocess.run([str(scripts_dir / 'fetch-engine.sh')], cwd=repo, env=env, capture_output=True, text=True)
+        self.assertNotEqual(bad_unlisted.returncode, 0)
+        self.assertNotIn('using the cached Linux engine', bad_unlisted.stderr)
+        bad_listed = subprocess.run([str(scripts_dir / 'fetch-engine.sh')], cwd=repo, env=listed_env, capture_output=True, text=True)
+        self.assertNotEqual(bad_listed.returncode, 0)
+        self.assertNotIn('using the cached Linux engine', bad_listed.stderr)
 
     def test_a_section_only_fixture_is_not_loaded(self):
         library = self.root / WAYLAND
