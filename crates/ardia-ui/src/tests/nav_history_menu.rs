@@ -443,3 +443,128 @@ fn rapid_second_click_after_back_disables_itself_does_not_zoom(cx: &mut TestAppC
         );
     }
 }
+
+fn with_history_both_ways(cx: &mut TestAppContext, layout: &[(&str, &str)]) -> Browser {
+    let browser = with_history(cx, layout);
+    let tab = browser.active();
+    browser.host.stage(|staged| {
+        staged.navigation.insert(
+            tab.clone(),
+            [
+                "https://a.example/",
+                "https://b.example/",
+                "https://c.example/",
+            ]
+            .iter()
+            .enumerate()
+            .map(|(index, url)| NavigationStep {
+                url: (*url).into(),
+                title: format!("Page {index}"),
+                current: index == 1,
+            })
+            .collect(),
+        );
+    });
+    browser.act(
+        cx,
+        Action::UpdatePage {
+            tab,
+            update: PageUpdate {
+                can_go_back: Some(true),
+                can_go_forward: Some(true),
+                ..PageUpdate::default()
+            },
+        },
+    );
+    browser.redraw(cx);
+    browser
+}
+
+fn float_the_sidebar(browser: &Browser, cx: &mut TestAppContext) {
+    browser.keys(cx, "cmd-s");
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.dock.snap(0.0);
+            view.handle(crate::msg::Msg::EdgeHover(true), window, cx);
+            view.peek.snap(1.0);
+        })
+        .expect("open");
+    browser.redraw(cx);
+}
+
+fn assert_menu_hangs_under(
+    browser: &Browser,
+    cx: &mut TestAppContext,
+    name: &str,
+    button: &'static str,
+) {
+    let anchor = browser
+        .bounds(cx, button)
+        .unwrap_or_else(|| panic!("{name}: {button} is on screen"));
+    let menu = browser
+        .bounds(cx, "history-menu")
+        .unwrap_or_else(|| panic!("{name}: {button} opens the history menu"));
+    let under = anchor.origin.y + anchor.size.height;
+    assert!(
+        menu.origin.y >= under && menu.origin.y <= under + gpui::px(24.0),
+        "{name}: the menu opened by {button} starts just below it, button {anchor:?}, menu {menu:?}"
+    );
+    let center = anchor.center().x;
+    assert!(
+        menu.origin.x <= center && center <= menu.origin.x + menu.size.width,
+        "{name}: the menu opened by {button} sits under it, button {anchor:?}, menu {menu:?}"
+    );
+}
+
+type AnchorLayout = (
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    bool,
+    [&'static str; 2],
+);
+
+const ANCHOR_LAYOUTS: &[AnchorLayout] = &[
+    ("toolbar", &[], false, ["toolbar-back", "toolbar-forward"]),
+    (
+        "address in a docked left sidebar",
+        &[("addressBar", "sidebar")],
+        false,
+        ["arc-back", "arc-forward"],
+    ),
+    (
+        "address in a docked right sidebar",
+        &[("addressBar", "sidebar"), ("sidebarSide", "right")],
+        false,
+        ["arc-back", "arc-forward"],
+    ),
+    (
+        "address in a floating sidebar",
+        &[("addressBar", "sidebar")],
+        true,
+        ["arc-back", "arc-forward"],
+    ),
+];
+
+#[gpui::test]
+fn the_history_menu_hangs_under_the_button_that_opened_it_in_every_layout(cx: &mut TestAppContext) {
+    for (name, layout, floating, buttons) in ANCHOR_LAYOUTS {
+        for &button in buttons {
+            let browser = with_history_both_ways(cx, layout);
+            if *floating {
+                float_the_sidebar(&browser, cx);
+            }
+            right_click(&browser, cx, button);
+            assert_menu_hangs_under(&browser, cx, name, button);
+        }
+    }
+}
+
+#[gpui::test]
+fn holding_a_sidebar_history_button_opens_the_menu_under_it(cx: &mut TestAppContext) {
+    for button in ["arc-back", "arc-forward"] {
+        let browser = with_history_both_ways(cx, &[("addressBar", "sidebar")]);
+        long_press(&browser, cx, button);
+        assert_menu_hangs_under(&browser, cx, "hold", button);
+    }
+}

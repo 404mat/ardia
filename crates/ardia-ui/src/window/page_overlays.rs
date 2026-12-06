@@ -105,11 +105,12 @@ pub struct HistoryItem {
     pub offset: i32,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct HistoryMenu {
     pub tab: TabId,
     pub direction: HistoryDirection,
     pub items: Vec<HistoryItem>,
+    pub anchor: Option<Rect>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -123,6 +124,7 @@ pub enum PaneOverlayMsg {
     ToggleHistory {
         tab: TabId,
         direction: HistoryDirection,
+        anchor: Option<Rect>,
     },
     PickHistory {
         index: usize,
@@ -882,7 +884,11 @@ impl PaneOverlays {
         now: Instant,
     ) -> Option<&'static str> {
         match msg {
-            PaneOverlayMsg::ToggleHistory { tab, direction } => {
+            PaneOverlayMsg::ToggleHistory {
+                tab,
+                direction,
+                anchor,
+            } => {
                 if self
                     .history
                     .as_ref()
@@ -898,6 +904,7 @@ impl PaneOverlays {
                         tab,
                         direction,
                         items,
+                        anchor,
                     });
                 }
             }
@@ -1047,6 +1054,9 @@ impl PaneOverlays {
             return self.render_history_under(c, page, back, forward);
         }
         let menu = self.history.as_ref()?;
+        if let Some(anchor) = menu.anchor {
+            return Some(history_popover_below(c, menu, anchor));
+        }
         let want = if c.layout.trailing {
             f32::INFINITY
         } else {
@@ -1079,6 +1089,22 @@ fn history_popover_in(c: &Chrome, menu: &HistoryMenu, page: Rect, want: f32) -> 
         history_rows_that_fit(page.h),
         page.x + left,
         page.y + panel::POPOVER_MARGIN,
+    )
+}
+
+fn history_popover_below(c: &Chrome, menu: &HistoryMenu, anchor: Rect) -> AnyElement {
+    let left = fit_left(
+        under_button(anchor.x + anchor.w / 2.0),
+        c.layout.width,
+        HISTORY_MENU_WIDTH,
+    );
+    let top = anchor.bottom();
+    history_popover(
+        c,
+        menu,
+        history_rows_that_fit(c.layout.height - top),
+        left,
+        top + panel::POPOVER_MARGIN,
     )
 }
 
