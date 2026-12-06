@@ -148,6 +148,7 @@ void ReadDesktopEnvironment(base::Environment& environment) {
     desktop.application_directories.push_back(Below(directory, "applications"));
   }
   desktop.search_path = AbsoluteDirectories(environment.GetVar("PATH").value_or(""));
+  desktop.current_desktop = environment.GetVar("XDG_CURRENT_DESKTOP").value_or("");
 }
 
 const base::CommandLine& CommandLine() {
