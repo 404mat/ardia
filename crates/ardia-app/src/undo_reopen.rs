@@ -43,10 +43,13 @@ fn close_again(state: &BrowserState, reopened: &Reopened) -> Option<Action> {
     match reopened {
         Reopened::Tab(tab) => {
             let open = state.tabs.get(tab)?;
-            if open.page.is_asleep() && state.in_pinned_container(tab.as_str()) {
+            let window = &open.window_id;
+            if open.page.is_asleep()
+                && state.in_pinned_container(tab.as_str())
+                && state.active_tab(window.as_str()).map(|t| &t.id) != Some(tab)
+            {
                 return None;
             }
-            let window = &open.window_id;
             if state.window(window.as_str())?.kind == WindowKind::LittleArdia {
                 return Some(Action::CloseWindow {
                     window: window.clone(),
@@ -91,6 +94,7 @@ fn asks_to_close(action: &Action) -> bool {
             | Action::DeleteGroup { .. }
             | Action::ClearUnpinned { .. }
             | Action::CloseDuplicateTabs { .. }
+            | Action::UnloadTopApp { .. }
             | Action::RemoveClosedPin { .. }
     )
 }
@@ -354,6 +358,23 @@ mod tests {
         let other = open(&mut state, &ids, "https://d.example");
         forget_redo_after(&state, &mut undone, &close(&other));
         assert!(undone.is_empty());
+    }
+
+    #[test]
+    fn a_reopened_pin_can_be_closed_again_before_its_page_loads() {
+        let (mut state, ids) = browser();
+        let tab = open(&mut state, &ids, "https://b.example");
+        act(
+            &mut state,
+            &ids,
+            Action::SetPin {
+                tab: tab.clone(),
+                pin: Some(ardia_state::model::TabPin::Row),
+            },
+        );
+        act(&mut state, &ids, close(&tab));
+        let mut undone = vec![reopen(&mut state, &ids)];
+        assert!(next_redo(&state, &mut undone).is_some());
     }
 
     #[test]
