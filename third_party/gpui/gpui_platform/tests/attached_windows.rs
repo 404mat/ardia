@@ -789,12 +789,47 @@ mod windows_host {
             !leave_tracked_for(hwnd),
             "a captured drag off the window doesn't re-arm leave tracking"
         );
-        unsafe { ReleaseCapture() }.expect("releasing capture");
+        unsafe {
+            SendMessageW(
+                hwnd,
+                WM_LBUTTONUP,
+                Some(WPARAM(0)),
+                Some(client_lparam(on_page)),
+            )
+        };
+        pump_for(Duration::from_millis(50));
+        let order = inputs
+            .borrow()
+            .iter()
+            .filter_map(|input| match input {
+                PlatformInput::MouseUp(_) => Some("up"),
+                PlatformInput::MouseExited(_) => Some("exit"),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(
+            order,
+            ["up", "exit"],
+            "a release off the window reaches GPUI as the mouse up, then the one mouse exit"
+        );
+        assert!(
+            unsafe { GetCapture() } != hwnd,
+            "the mouse up releases capture"
+        );
+
+        pointer_over(hwnd, on_chrome, hwnd, "GPUI chrome");
+        unsafe { SendMessageW(hwnd, WM_MOUSEMOVE, None, Some(client_lparam(on_chrome))) };
+        inputs.borrow_mut().clear();
+        unsafe { SetCapture(hwnd) };
+        pointer_over(hwnd, on_page, page, "the page");
+        unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
+        assert_eq!(exits(inputs), 0, "still captured, so no exit yet");
+        unsafe { ReleaseCapture() }.expect("losing capture another way");
         pump_for(Duration::from_millis(50));
         assert_eq!(
             exits(inputs),
             1,
-            "releasing capture off the window is the one mouse exit"
+            "capture lost off the window without a mouse up is still the one mouse exit"
         );
 
         stop_leave_tracking(hwnd);

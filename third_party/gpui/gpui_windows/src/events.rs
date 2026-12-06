@@ -434,13 +434,19 @@ impl WindowsWindowInner {
     }
 
     fn handle_capture_changed_msg(&self, handle: HWND) -> Option<isize> {
+        if !self.state.releasing_capture_for_mouse_up.get() {
+            self.send_exit_held_by_capture(handle);
+        }
+        None
+    }
+
+    fn send_exit_held_by_capture(&self, handle: HWND) {
         if self.state.exit_after_capture.take() {
             let (cursor, under_cursor) = cursor_and_window_under();
             if leave_exits_window(under_cursor, handle) {
                 self.send_mouse_exit(handle, cursor);
             }
         }
-        None
     }
 
     fn send_mouse_exit(&self, handle: HWND, cursor: Option<POINT>) {
@@ -590,12 +596,19 @@ impl WindowsWindowInner {
 
     fn handle_mouse_up_msg(
         &self,
-        _handle: HWND,
+        handle: HWND,
         button: MouseButton,
         lparam: LPARAM,
     ) -> Option<isize> {
+        self.state.releasing_capture_for_mouse_up.set(true);
         unsafe { ReleaseCapture().log_err() };
+        self.state.releasing_capture_for_mouse_up.set(false);
+        let result = self.send_mouse_up(button, lparam);
+        self.send_exit_held_by_capture(handle);
+        result
+    }
 
+    fn send_mouse_up(&self, button: MouseButton, lparam: LPARAM) -> Option<isize> {
         let Some(mut func) = self.state.callbacks.input.take() else {
             return Some(1);
         };
