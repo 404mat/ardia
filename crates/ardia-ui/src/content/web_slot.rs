@@ -658,12 +658,14 @@ impl gpui::Element for PageHoleCover {
         if self.below.is_some() {
             let pane = self.pane;
             let parts = self.parts.clone();
-            let hook: Rc<dyn Fn(&Window, usize)> = Rc::new(move |window, start| {
-                record_covered_surfaces(window, window_id, start, None, pane, &parts);
-            });
-            window.with_deferred_paint_hook(hook, |window| {
-                self.child.prepaint(window, cx);
-            });
+            window.with_deferred_paint_hook(
+                Rc::new(move |window, start| {
+                    record_covered_surfaces(window, window_id, start, None, pane, &parts);
+                }),
+                |window| {
+                    self.child.prepaint(window, cx);
+                },
+            );
         } else {
             self.child.prepaint(window, cx);
         }
