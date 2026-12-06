@@ -172,22 +172,50 @@ pub fn macos_only(source: Source) -> bool {
     matches!(source, Source::Safari)
 }
 
-pub fn source_tiles(exists: impl Fn(&str) -> bool) -> Vec<SourceTile> {
-    source_tiles_on(cfg!(target_os = "macos"), exists)
+pub fn source_tiles(exists: impl Fn(&str) -> bool, detected: &[String]) -> Vec<SourceTile> {
+    source_tiles_on(cfg!(target_os = "macos"), exists, detected)
 }
 
-pub fn source_tiles_on(macos: bool, exists: impl Fn(&str) -> bool) -> Vec<SourceTile> {
+pub fn found_label() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "Found on this Mac"
+    } else if cfg!(windows) {
+        "Found on this PC"
+    } else {
+        "Found on this computer"
+    }
+}
+
+pub fn source_tiles_on(
+    macos: bool,
+    exists: impl Fn(&str) -> bool,
+    detected: &[String],
+) -> Vec<SourceTile> {
+    let detected_id = |c: &Candidate| {
+        let id = c.import_id.unwrap_or(c.source.key());
+        detected.iter().any(|found| found == id)
+    };
     GROUPS
         .iter()
         .filter(|group| !group[0].listed_only)
         .filter(|group| macos || !macos_only(group[0].source))
         .filter_map(|group| {
-            if let Some(found) = group.iter().find(|c| !c.app.is_empty() && exists(c.app)) {
+            let installed = group
+                .iter()
+                .find(|c| !c.app.is_empty() && exists(c.app))
+                .map(|c| (c, Some(c.app)));
+            let with_data = || {
+                group
+                    .iter()
+                    .find(|c| !macos && detected_id(c))
+                    .map(|c| (c, None))
+            };
+            if let Some((found, app)) = installed.or_else(with_data) {
                 return Some(SourceTile {
                     source: found.source,
                     name: found.name.to_owned(),
                     found: true,
-                    app: Some(found.app),
+                    app,
                     import_id: found.import_id,
                 });
             }
@@ -1061,7 +1089,7 @@ mod tests {
     #[test]
     fn safari_is_offered_only_on_macos() {
         let names = |macos| -> Vec<String> {
-            source_tiles_on(macos, |_| false)
+            source_tiles_on(macos, |_| false, &[])
                 .into_iter()
                 .map(|t| t.name)
                 .collect()
@@ -1072,19 +1100,19 @@ mod tests {
             ["Arc", "Dia", "Chrome", "Firefox", "Zen", "Brave or Edge"]
         );
         assert_eq!(
-            source_tiles(|_| false)
+            source_tiles(|_| false, &[])
                 .iter()
                 .any(|t| t.source == Source::Safari),
             cfg!(target_os = "macos")
         );
         let safari = |path: &str| path.contains("Safari.app");
         assert!(
-            !source_tiles_on(false, safari)
+            !source_tiles_on(false, safari, &[])
                 .iter()
                 .any(|t| t.source == Source::Safari)
         );
         assert!(
-            source_tiles_on(true, safari)
+            source_tiles_on(true, safari, &[])
                 .iter()
                 .any(|t| t.source == Source::Safari && t.found)
         );
@@ -1092,7 +1120,7 @@ mod tests {
 
     #[test]
     fn tiles_group_brave_and_edge_and_hide_found_only_browsers() {
-        let none = source_tiles_on(true, |_| false);
+        let none = source_tiles_on(true, |_| false, &[]);
         let names: Vec<&str> = none.iter().map(|t| t.name.as_str()).collect();
         assert_eq!(
             names,
@@ -1106,9 +1134,13 @@ mod tests {
                 "Brave or Edge"
             ]
         );
-        let found = source_tiles(|path| {
-            path == "/Applications/Microsoft Edge Beta.app" || path == "/Applications/Helium.app"
-        });
+        let found = source_tiles(
+            |path| {
+                path == "/Applications/Microsoft Edge Beta.app"
+                    || path == "/Applications/Helium.app"
+            },
+            &[],
+        );
         let edge = found
             .iter()
             .find(|t| t.source == Source::Edge)
@@ -1119,6 +1151,37 @@ mod tests {
         );
         assert!(found.iter().any(|t| t.source == Source::Helium && t.found));
         assert!(!found.iter().any(|t| t.source == Source::Brave));
+    }
+
+    #[test]
+    fn off_macos_browsers_with_data_on_disk_are_found() {
+        let detected: Vec<String> = ["arc", "edgeBeta", "firefox", "chromeDev"]
+            .map(str::to_owned)
+            .to_vec();
+        let tiles = source_tiles_on(false, |_| false, &detected);
+        let found: Vec<(&str, Option<&str>, Option<&str>)> = tiles
+            .iter()
+            .filter(|t| t.found)
+            .map(|t| (t.name.as_str(), t.import_id, t.app))
+            .collect();
+        assert_eq!(
+            found,
+            [
+                ("Arc", None, None),
+                ("Firefox", None, None),
+                ("Edge Beta", Some("edgeBeta"), None)
+            ]
+        );
+        assert!(
+            source_tiles_on(true, |_| false, &detected)
+                .iter()
+                .all(|t| !t.found)
+        );
+        assert!(
+            source_tiles_on(false, |_| false, &[])
+                .iter()
+                .all(|t| !t.found)
+        );
     }
 
     #[test]

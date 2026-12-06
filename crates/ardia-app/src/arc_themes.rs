@@ -29,13 +29,20 @@ impl ArcThemeSpace {
     }
 }
 
-pub fn sidebar_path(home: &Path) -> PathBuf {
-    home.join("Library/Application Support/Arc/StorableSidebar.json")
+pub fn sidebar_path(home: &Path) -> Option<PathBuf> {
+    crate::import::arc_folder(home)
+        .map(|folder| folder.join(crate::import_readers::arc_sidebar::SIDEBAR_FILE))
 }
 
 pub fn read_spaces(home: &Path) -> Vec<ArcThemeSpace> {
-    let path = sidebar_path(home);
-    crate::opened_file::read_regular(&path, MAX_SIDEBAR_BYTES, crate::opened_file::Links::Follow)
+    sidebar_path(home)
+        .and_then(|path| {
+            crate::opened_file::read_regular(
+                &path,
+                MAX_SIDEBAR_BYTES,
+                crate::opened_file::Links::Follow,
+            )
+        })
         .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
         .map(|sidebar| themed_spaces(&sidebar))
         .unwrap_or_default()

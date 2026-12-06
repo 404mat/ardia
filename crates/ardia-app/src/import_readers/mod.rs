@@ -3,7 +3,6 @@ mod adversarial_tests;
 pub mod arc_extras;
 pub mod arc_sidebar;
 pub mod chromium_autofill;
-#[cfg(target_os = "macos")]
 pub mod chromium_history;
 pub mod chromium_search_engine;
 pub mod chromium_secrets;
@@ -13,11 +12,8 @@ pub mod csv;
 pub mod dia_sidebar;
 pub mod dia_tabs;
 pub mod extensions;
-#[cfg(target_os = "macos")]
 pub mod favicons;
-#[cfg(target_os = "macos")]
 pub mod firefox;
-#[cfg(target_os = "macos")]
 pub mod firefox_logins;
 pub mod plist;
 #[cfg(target_os = "macos")]
@@ -25,7 +21,6 @@ pub mod safari;
 #[cfg(target_os = "macos")]
 pub mod safari_cookies;
 pub mod sqlite;
-#[cfg(target_os = "macos")]
 pub mod zen;
 pub mod zip;
 
@@ -430,6 +425,24 @@ pub(crate) fn fixture(path: &str) -> std::path::PathBuf {
         .join("../../packages/import/fixtures")
         .join(path)
 }
+
+#[cfg(test)]
+pub(crate) fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let target = to.join(entry.file_name());
+        if entry.file_type().unwrap().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            std::fs::copy(entry.path(), target).unwrap();
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) const WINDOWS_ARC_FOLDER: &str =
+    "AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc";
 
 #[cfg(test)]
 mod card_tests {
