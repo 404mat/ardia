@@ -2429,17 +2429,14 @@
   document.addEventListener("prerenderingchange", resendTheme);
   addEventListener("load", scheduleTheme);
   let scrollSampleQueued = false;
-  let scrollSampledAt = -Infinity;
   let scrolledPastTop = false;
   let scrollSettle = 0;
   let scrollSettled = false;
   const sampleScroll = guard((settled) => {
     if (!document.documentElement || (cachedMetaColor() && !lightMetaOnDarkPage)) return;
     const past = window.scrollY > 4;
-    const now = performance.now();
-    if (!settled && past === scrolledPastTop && now - scrollSampledAt < 150) return;
+    if (!settled && past === scrolledPastTop) return;
     scrolledPastTop = past;
-    scrollSampledAt = now;
     reportTheme();
   });
   const queueScrollSample = () => {
@@ -2454,14 +2451,16 @@
       }, 0),
     );
   };
-  const scrollTheme = () => {
+  const scrollTheme = (e) => {
     if (metaCache && !lightMetaOnDarkPage) return;
     apply(clearTimer, window, [scrollSettle]);
     scrollSettle = after(() => {
       scrollSettled = true;
       queueScrollSample();
     }, 150);
-    queueScrollSample();
+    const target = e && e.target;
+    const pageScrolled = target === document || target === document.documentElement || target === document.scrollingElement;
+    if (pageScrolled && window.scrollY > 4 !== scrolledPastTop) queueScrollSample();
   };
   addEventListener("scroll", scrollTheme, { passive: true, capture: true });
   addEventListener("resize", scheduleTheme);
@@ -2647,7 +2646,7 @@
       },
     };
   };
-  const direction = scrollDirection();
+  let direction = scrollDirection();
   let scroller = null;
   let scrollTarget = null;
   let inputAt = -1e9;
@@ -2659,16 +2658,6 @@
     direction.undirected();
     noteInput();
   };
-  addEventListener(
-    "wheel",
-    (e) => {
-      direction.wheeled(e.deltaX, e.deltaY, e.ctrlKey);
-      noteInput();
-    },
-    { passive: true, capture: true },
-  );
-  for (const type of ["keydown", "mousedown", "touchstart"]) addEventListener(type, noteUndirectedInput, { passive: true, capture: true });
-  addEventListener("mousemove", (e) => e.buttons && noteUndirectedInput(), { passive: true, capture: true });
   const measureScroll = guard(() => {
     const target = scrollTarget;
     scrollTarget = null;
@@ -2681,15 +2670,36 @@
     const state = direction.scrolled(el.scrollTop, el.scrollHeight - el.clientHeight, innerHeight, now, now - inputAt < 1000, style.scrollSnapType, /^(vertical|sideways)/.test(style.writingMode));
     if (state) send("scroll", { state });
   });
-  addEventListener(
-    "scroll",
-    (e) => {
-      if (!scrollTarget) requestAnimationFrame(measureScroll);
-      scrollTarget = e.target;
-    },
-    { passive: true, capture: true },
-  );
-  addEventListener("resize", () => direction.resized(innerHeight, performance.now()));
+  const quiet = { passive: true, capture: true };
+  const directionListeners = [
+    ["wheel", (e) => (direction.wheeled(e.deltaX, e.deltaY, e.ctrlKey), noteInput()), quiet],
+    ["keydown", noteUndirectedInput, quiet],
+    ["mousedown", noteUndirectedInput, quiet],
+    ["touchstart", noteUndirectedInput, quiet],
+    ["mousemove", (e) => e.buttons && noteUndirectedInput(), quiet],
+    [
+      "scroll",
+      (e) => {
+        if (!scrollTarget) requestAnimationFrame(measureScroll);
+        scrollTarget = e.target;
+      },
+      quiet,
+    ],
+    ["resize", () => direction.resized(innerHeight, performance.now()), false],
+  ];
+  let directionListening = false;
+  handlers.scrollDirection = (on) => {
+    if (!on === !directionListening) return;
+    directionListening = !!on;
+    direction = scrollDirection();
+    scroller = null;
+    scrollTarget = null;
+    for (const [type, listener, options] of directionListeners)
+      on ? addEventListener(type, listener, options) : removeEventListener(type, listener, options);
+  };
+  const askScrollDirection = () => send("scrollDirectionAsk", {});
+  addEventListener("pageshow", (e) => e.isTrusted && e.persisted && askScrollDirection());
+  document.addEventListener("prerenderingchange", (e) => e.isTrusted && askScrollDirection());
 
   return receive;
 })
