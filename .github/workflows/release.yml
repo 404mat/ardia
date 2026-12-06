@@ -192,8 +192,6 @@ jobs:
           restore-keys: core-rs-${{ runner.os }}-
       - run: pnpm --filter @ardia/sync test
       - if: ${{ !cancelled() }}
-        run: pnpm --filter @ardia/ardiacore test:portable
-      - if: ${{ !cancelled() }}
         run: pnpm run test:root
 
   build:

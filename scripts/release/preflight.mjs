@@ -95,9 +95,17 @@ export function feedFacts(xml, version) {
   if ((xml.match(/<channel>/g) ?? []).length !== 1 || (xml.match(/<\/channel>/g) ?? []).length !== 1) return null;
   const parsed = parsedItems(xml);
   if (!parsed || parsed.length === 0) return null;
-  const items = xml.match(/<item>[\s\S]*?<\/item>/g) ?? [];
+  if ((xml.match(/<item[\s>]/g) ?? []).length !== parsed.length || (xml.match(/<\/item\s*>/g) ?? []).length !== parsed.length) return null;
+  const items = [];
+  for (let at = 0; ; ) {
+    const start = xml.indexOf("<item>", at);
+    if (start < 0) break;
+    const end = xml.indexOf("</item>", start + 6);
+    if (end < 0) return null;
+    items.push(xml.slice(start, end + 7));
+    at = end + 7;
+  }
   if (parsed.length !== items.length) return null;
-  if ((xml.match(/<item[\s>]/g) ?? []).length !== items.length || (xml.match(/<\/item\s*>/g) ?? []).length !== items.length) return null;
   let newest = null;
   let newestOther = null;
   const listedBuilds = [];

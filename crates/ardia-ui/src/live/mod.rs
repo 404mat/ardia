@@ -783,7 +783,7 @@ mod tests {
             key: Option<String>,
         }
         let cases: Vec<Case> = serde_json::from_str(include_str!(
-            "../../../../apps/browser/src/state/live/fixtures/meeting-keys.json"
+            "../../../ardia-state/src/live/fixtures/meeting-keys.json"
         ))
         .expect("the shared meeting key cases parse");
         assert!(cases.len() > 20);

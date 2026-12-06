@@ -2048,89 +2048,118 @@ mod key_tests {
         ]
     }
 
-    #[test]
-    fn arrows_walk_the_actionable_rows_and_wrap() {
-        let entries = sample();
-        assert_eq!(
-            menu_key(&entries, &[], "down"),
-            MenuKeyOutcome::Moved(vec![0])
-        );
-        assert_eq!(
-            menu_key(&entries, &[], "up"),
-            MenuKeyOutcome::Moved(vec![4])
-        );
-        assert_eq!(
-            menu_key(&entries, &[0], "down"),
-            MenuKeyOutcome::Moved(vec![3])
-        );
-        assert_eq!(
-            menu_key(&entries, &[4], "down"),
-            MenuKeyOutcome::Moved(vec![0])
-        );
-        assert_eq!(
-            menu_key(&entries, &[3], "up"),
-            MenuKeyOutcome::Moved(vec![0])
-        );
+    fn assert_keys(entries: &[MenuEntry], cases: &[(&[usize], &[usize], &str, MenuKeyOutcome)]) {
+        for (path, open, key, want) in cases {
+            assert_eq!(
+                menu_key_open(entries, path, open, key),
+                *want,
+                "path={path:?} open={open:?} key={key}"
+            );
+        }
+    }
+
+    fn drawn_submenus(anchor: f32, viewport: f32, scale: f32, depth: usize) -> Vec<f32> {
+        let width = MENU_WIDTH * scale;
+        let margin = MENU_MARGIN * scale;
+        let hi = (viewport - margin - width).max(margin);
+        let root_left = anchor.clamp(margin, hi);
+        let mut drawn = vec![root_left];
+        for left in submenu_lefts(anchor, viewport, scale, depth) {
+            let x = root_left + left * scale;
+            assert!(
+                x >= margin - 0.01 && x + width <= viewport - margin + 0.01,
+                "a submenu at {x} spills out of a {viewport} window at scale {scale}"
+            );
+            drawn.push(x);
+        }
+        drawn
     }
 
     #[test]
-    fn enter_picks_a_row_and_opens_a_submenu_that_left_and_escape_close() {
+    fn arrows_enter_escape_and_left_navigate_menus_and_submenus() {
+        use MenuKeyOutcome::*;
         let entries = sample();
-        assert_eq!(
-            menu_key(&entries, &[0], "enter"),
-            MenuKeyOutcome::Pick(vec![0])
+        assert_keys(
+            &entries,
+            &[
+                (&[], &[], "down", Moved(vec![0])),
+                (&[], &[], "up", Moved(vec![4])),
+                (&[0], &[], "down", Moved(vec![3])),
+                (&[4], &[], "down", Moved(vec![0])),
+                (&[3], &[], "up", Moved(vec![0])),
+                (&[0], &[], "enter", Pick(vec![0])),
+                (&[3], &[], "right", Moved(vec![3, 0])),
+                (&[3], &[], "enter", Moved(vec![3, 0])),
+                (&[3, 0], &[], "down", Moved(vec![3, 1])),
+                (&[3, 1], &[], "enter", Pick(vec![3, 1])),
+                (&[3, 1], &[], "left", Moved(vec![3])),
+                (&[3, 1], &[], "escape", Moved(vec![3])),
+                (&[3], &[], "escape", Close),
+                (&[], &[], "escape", Close),
+                (&[0], &[], "right", Ignored),
+                (&[3], &[], "left", Ignored),
+                (&[3], &[3], "escape", Moved(vec![3])),
+                (&[NO_ROW], &[3], "escape", Moved(vec![3])),
+                (&[3, 0], &[3], "escape", Moved(vec![3])),
+                (&[3], &[3], "left", Moved(vec![3])),
+                (&[NO_ROW], &[3], "left", Moved(vec![3])),
+                (&[3, 0], &[3], "left", Moved(vec![3])),
+            ],
         );
+        assert_eq!(open_keys(&entries, &[3, 1]), [SharedString::from("help")]);
+        assert!(open_keys(&entries, &[3]).is_empty());
         assert_eq!(
-            menu_key(&entries, &[3], "right"),
-            MenuKeyOutcome::Moved(vec![3, 0])
-        );
-        assert_eq!(
-            menu_key(&entries, &[3], "enter"),
-            MenuKeyOutcome::Moved(vec![3, 0])
-        );
-        assert_eq!(
-            menu_key(&entries, &[3, 0], "down"),
-            MenuKeyOutcome::Moved(vec![3, 1])
-        );
-        assert_eq!(
-            menu_key(&entries, &[3, 1], "enter"),
-            MenuKeyOutcome::Pick(vec![3, 1])
-        );
-        assert_eq!(
-            open_keys(&entries, &[3, 1]),
-            vec![SharedString::from("help")]
-        );
-        assert_eq!(
-            menu_key(&entries, &[3, 1], "left"),
-            MenuKeyOutcome::Moved(vec![3])
-        );
-        assert_eq!(
-            menu_key(&entries, &[3, 1], "escape"),
-            MenuKeyOutcome::Moved(vec![3])
-        );
-        assert_eq!(menu_key(&entries, &[3], "escape"), MenuKeyOutcome::Close);
-        assert_eq!(menu_key(&entries, &[], "escape"), MenuKeyOutcome::Close);
-        assert_eq!(menu_key(&entries, &[0], "right"), MenuKeyOutcome::Ignored);
-    }
-
-    #[test]
-    fn a_hover_that_closes_a_submenu_takes_the_keyboard_out_of_it_too() {
-        let entries = sample();
-        let help = [SharedString::from("help")];
-        assert_eq!(synced_path(&entries, &[3, 1], &help), vec![3, 1]);
-        assert_eq!(synced_path(&entries, &[3, 1], &[]), vec![3]);
-        assert_eq!(
-            synced_path(&entries, &[3, 1], &[SharedString::from("other")]),
+            open_indices(&entries, &[SharedString::from("help")]),
             vec![3]
         );
-        assert_eq!(synced_path(&entries, &[0], &[]), vec![0]);
-        assert_eq!(synced_path(&entries, &[], &help), Vec::<usize>::new());
-        let after_hover = synced_path(&entries, &[3, 1], &[]);
+        assert!(open_indices(&entries, &[SharedString::from("gone")]).is_empty());
+    }
+
+    #[test]
+    fn hover_sync_and_pointer_leave_keep_keyboard_selection_aligned() {
+        let entries = sample();
+        let help = [SharedString::from("help")];
+        let other = [SharedString::from("other")];
+        for (path, open, want) in [
+            (&[3, 1][..], &help[..], vec![3, 1]),
+            (&[3, 1], &[], vec![3]),
+            (&[3, 1], &other[..], vec![3]),
+            (&[0], &[], vec![0]),
+            (&[], &help[..], vec![]),
+        ] {
+            assert_eq!(synced_path(&entries, path, open), want);
+        }
         assert_eq!(
-            menu_key(&entries, &after_hover, "enter"),
+            menu_key(&entries, &synced_path(&entries, &[3, 1], &[]), "enter"),
             MenuKeyOutcome::Moved(vec![3, 0]),
             "Enter reopens the submenu instead of running its hidden row"
         );
+        for (path, prefix, row, entered, want) in [
+            (&[12][..], &[][..], Some(10), true, Some(vec![10])),
+            (&[10], &[], Some(10), true, None),
+            (&[12], &[], None, true, Some(vec![NO_ROW])),
+            (&[NO_ROW], &[], None, true, None),
+            (&[10], &[], Some(10), false, Some(vec![NO_ROW])),
+            (&[11], &[], Some(10), false, None),
+            (&[3, 1], &[3], Some(0), true, Some(vec![3, 0])),
+            (&[3, 1], &[3], None, true, Some(vec![3, NO_ROW])),
+            (&[3, 1], &[], Some(3), true, Some(vec![3])),
+        ] {
+            assert_eq!(hovered_path(path, prefix, row, entered), want);
+        }
+        let left_inside = hovered_path(&[3, 1], &[3], Some(1), false).expect("cleared");
+        let path = synced_path(&entries, &left_inside, &help);
+        assert_keys(
+            &entries,
+            &[
+                (&path, &[], "down", MenuKeyOutcome::Moved(vec![3, 0])),
+                (&path, &[], "up", MenuKeyOutcome::Moved(vec![3, 1])),
+                (&path, &[], "enter", MenuKeyOutcome::Ignored),
+                (&path, &[], "left", MenuKeyOutcome::Moved(vec![3])),
+                (&[NO_ROW], &[], "down", MenuKeyOutcome::Moved(vec![0])),
+            ],
+        );
+        assert_eq!(synced_path(&entries, &left_inside, &[]), vec![3]);
     }
 
     #[test]
@@ -2141,192 +2170,61 @@ mod key_tests {
     }
 
     #[test]
-    fn the_pointer_moves_the_keyboard_selection_to_the_row_it_is_over() {
-        assert_eq!(hovered_path(&[12], &[], Some(10), true), Some(vec![10]));
-        assert_eq!(hovered_path(&[10], &[], Some(10), true), None);
-        assert_eq!(hovered_path(&[12], &[], None, true), Some(vec![NO_ROW]));
-        assert_eq!(hovered_path(&[NO_ROW], &[], None, true), None);
-        assert_eq!(
-            hovered_path(&[10], &[], Some(10), false),
-            Some(vec![NO_ROW])
-        );
-        assert_eq!(hovered_path(&[11], &[], Some(10), false), None);
-        assert_eq!(hovered_path(&[3, 1], &[3], Some(0), true), Some(vec![3, 0]));
-        assert_eq!(
-            hovered_path(&[3, 1], &[3], None, true),
-            Some(vec![3, NO_ROW])
-        );
-        assert_eq!(
-            hovered_path(&[3, 1], &[], Some(3), true),
-            Some(vec![3]),
-            "pointing at a submenu row forgets a row picked inside it"
-        );
-    }
-
-    #[test]
-    fn arrows_stay_in_an_open_submenu_after_the_pointer_leaves_its_rows() {
-        let entries = sample();
-        let help = [SharedString::from("help")];
-        let left_inside = hovered_path(&[3, 1], &[3], Some(1), false).expect("cleared");
-        let path = synced_path(&entries, &left_inside, &help);
-        assert_eq!(
-            menu_key(&entries, &path, "down"),
-            MenuKeyOutcome::Moved(vec![3, 0]),
-            "Down picks Help's first row, not the root's next one"
-        );
-        assert_eq!(
-            menu_key(&entries, &path, "up"),
-            MenuKeyOutcome::Moved(vec![3, 1])
-        );
-        assert_eq!(menu_key(&entries, &path, "enter"), MenuKeyOutcome::Ignored);
-        assert_eq!(
-            menu_key(&entries, &path, "left"),
-            MenuKeyOutcome::Moved(vec![3])
-        );
-        assert_eq!(
-            menu_key(&entries, &[NO_ROW], "down"),
-            MenuKeyOutcome::Moved(vec![0])
-        );
-        assert_eq!(
-            synced_path(&entries, &left_inside, &[]),
-            vec![3],
-            "once Help closes the keyboard is back on its row"
-        );
-    }
-
-    #[test]
-    fn narrow_windows_keep_every_submenu_inside_and_cascading_one_way() {
+    fn submenu_placement_stays_inside_window_and_marks_stacked_levels() {
         for scale in [1.0, 1.25] {
-            let viewport: f32 = 500.0;
-            let width = MENU_WIDTH * scale;
-            let margin = MENU_MARGIN * scale;
-            let hi = (viewport - margin - width).max(margin);
-            let root_left = (viewport - 30.0).clamp(margin, hi);
-            let mut drawn = vec![root_left];
-            for left in submenu_lefts(viewport - 30.0, viewport, scale, 3) {
-                let x = root_left + left * scale;
-                assert!(
-                    x >= margin - 0.01 && x + width <= viewport - margin + 0.01,
-                    "a submenu at {x} spills out of a {viewport} window at scale {scale}"
-                );
-                drawn.push(x);
-            }
+            let drawn = drawn_submenus(470.0, 500.0, scale, 3);
+            assert!(drawn[1] < drawn[0], "scale {scale}: {drawn:?}");
             assert!(
-                drawn[1] < drawn[0],
-                "against the right edge the cascade turns left at scale {scale}: {drawn:?}"
+                drawn.windows(2).all(|p| p[1] <= p[0]),
+                "scale {scale}: {drawn:?}"
             );
-            assert!(
-                drawn.windows(2).all(|pair| pair[1] <= pair[0]),
-                "once it turns left it never comes back over the menus it opened from at scale {scale}: {drawn:?}"
-            );
+            drawn_submenus(1160.0, 1200.0, scale, 2);
         }
-        let viewport: f32 = 500.0;
-        let mut drawn = vec![MENU_MARGIN];
-        for left in submenu_lefts(0.0, viewport, 1.0, 3) {
-            drawn.push(MENU_MARGIN + left);
+        let from_left = drawn_submenus(0.0, 500.0, 1.0, 3);
+        assert!(from_left.windows(2).all(|p| p[1] >= p[0]));
+        let step = MENU_WIDTH - panel::ROW_INSET - SUBMENU_OVERLAP;
+        assert_eq!(submenu_lefts(40.0, 1200.0, 1.0, 2), vec![step, step * 2.0]);
+        assert_eq!(submenu_lefts(940.0, 1200.0, 1.0, 1), vec![-step]);
+        assert!(submenu_lefts(8.0, 300.0, 1.0, 1)[0] > 0.0);
+        assert_eq!(
+            submenu_lefts(1160.0, 1200.0, 1.0, 2),
+            vec![-step, -step * 2.0]
+        );
+        for (lefts, want) in [
+            (&[step, step * 2.0][..], vec![false, false]),
+            (&[-step], vec![false]),
+            (&[-32.0], vec![true]),
+            (&[step, step + 14.0, step + 14.0], vec![false, true, true]),
+        ] {
+            assert_eq!(stacked_levels(lefts), want);
         }
-        assert!(
-            drawn.windows(2).all(|pair| pair[1] >= pair[0])
-                && drawn
-                    .iter()
-                    .all(|x| x + MENU_WIDTH <= viewport - MENU_MARGIN + 0.01),
-            "from the left edge it cascades right and stops at the window: {drawn:?}"
+        assert_eq!(
+            stacked_levels(&submenu_lefts(470.0, 500.0, 1.25, 2)),
+            vec![true, true]
         );
     }
 
     #[test]
-    fn menus_and_submenus_stay_inside_a_short_window() {
+    fn menus_submenus_back_rows_and_scrolled_parents_stay_aligned_and_in_bounds() {
         for scale in [1.0, 1.25] {
-            let viewport: f32 = 400.0;
-            let view = viewport / scale;
-            let room = menu_room(viewport, scale);
+            let view = 400.0 / scale;
+            let room = menu_room(400.0, scale);
             let heights: [f32; 3] = [430.0, 96.0, 500.0];
-            let offsets = [330.0, 40.0];
             let root_top = (40.0_f32 / scale)
                 .min(view - MENU_MARGIN - heights[0].min(room))
                 .max(MENU_MARGIN);
-            let tops = submenu_tops(40.0, viewport, scale, &heights, &offsets);
+            let tops = submenu_tops(40.0, 400.0, scale, &heights, &[330.0, 40.0]);
             assert_eq!(tops.len(), 2);
             for (top, height) in tops.iter().zip(&heights[1..]) {
                 let top = root_top + top;
                 assert!(
                     top >= MENU_MARGIN - 0.01
                         && top + height.min(room) <= view - MENU_MARGIN + 0.01,
-                    "a submenu from {top} for {height} leaves a {view} window at scale {scale}"
+                    "top={top} height={height} view={view} scale={scale}"
                 );
             }
-            assert!(
-                room < heights[0],
-                "the root menu scrolls instead of clipping"
-            );
+            assert!(room < heights[0]);
         }
-    }
-
-    #[test]
-    fn a_reopened_or_sibling_submenu_starts_scrolled_to_its_top() {
-        let help = SharedString::from("help");
-        let folders = SharedString::from("folders");
-        let mut scrolls = Vec::new();
-        sync_scrolls(&mut scrolls, std::slice::from_ref(&help));
-        assert!(scrolls_match(&scrolls, std::slice::from_ref(&help)));
-        let scrolled = gpui::point(gpui::px(0.0), gpui::px(-80.0));
-        scrolls[0].1.set_offset(scrolled);
-        scrolls[1].1.set_offset(scrolled);
-
-        sync_scrolls(&mut scrolls, std::slice::from_ref(&help));
-        assert_eq!(
-            scrolls[1].1.offset(),
-            scrolled,
-            "a submenu that stays open keeps its scroll"
-        );
-
-        sync_scrolls(&mut scrolls, std::slice::from_ref(&folders));
-        assert_eq!(scrolls[0].1.offset(), scrolled, "the root keeps its scroll");
-        assert_eq!(
-            scrolls[1].1.offset(),
-            gpui::Point::default(),
-            "a sibling submenu starts at its top"
-        );
-        scrolls[1].1.set_offset(scrolled);
-
-        sync_scrolls(&mut scrolls, &[]);
-        assert_eq!(scrolls.len(), 1);
-        sync_scrolls(&mut scrolls, std::slice::from_ref(&folders));
-        assert_eq!(
-            scrolls[1].1.offset(),
-            gpui::Point::default(),
-            "a closed and reopened submenu starts at its top"
-        );
-    }
-
-    #[test]
-    fn a_pointer_close_and_reopen_before_any_render_starts_the_submenu_at_its_top() {
-        let help = SharedString::from("help");
-        let mut path = vec![help.clone()];
-        let mut scrolls = Vec::new();
-        sync_scrolls(&mut scrolls, &path);
-        let scrolled = gpui::point(gpui::px(0.0), gpui::px(-80.0));
-        scrolls[1].1.set_offset(scrolled);
-        assert!(reopened(&mut path, &mut scrolls, 0, None));
-        assert!(path.is_empty());
-        assert!(reopened(&mut path, &mut scrolls, 0, Some(help.clone())));
-        assert_eq!(path, vec![help.clone()]);
-        assert_eq!(
-            scrolls[1].1.offset(),
-            gpui::Point::default(),
-            "Help reopened by the pointer starts at its top"
-        );
-        scrolls[1].1.set_offset(scrolled);
-        assert!(!reopened(&mut path, &mut scrolls, 0, Some(help)));
-        assert_eq!(
-            scrolls[1].1.offset(),
-            scrolled,
-            "hovering the open row again keeps the scroll"
-        );
-    }
-
-    #[test]
-    fn a_submenu_below_a_back_row_opens_level_with_its_row() {
         assert_eq!(
             below_back_rows(&[100.0, 40.0, 20.0], &[true, true, false]),
             vec![100.0, 40.0 + panel::ROW_HEIGHT, 20.0 + panel::ROW_HEIGHT]
@@ -2335,179 +2233,95 @@ mod key_tests {
             below_back_rows(&[100.0, 40.0], &[false, false]),
             vec![100.0, 40.0]
         );
-        let heights = [400.0, 200.0, 100.0];
         let tops = submenu_tops(
             40.0,
             2000.0,
             1.0,
-            &heights,
+            &[400.0, 200.0, 100.0],
             &below_back_rows(&[100.0, 40.0], &[true, true]),
         );
-        assert_eq!(
-            tops[1] - tops[0],
-            40.0 + panel::ROW_HEIGHT,
-            "a grandchild lines up with its row under the child's Back row"
-        );
-    }
-
-    #[test]
-    fn a_submenu_that_lands_on_its_parent_is_marked_stacked() {
-        let step = MENU_WIDTH - panel::ROW_INSET - SUBMENU_OVERLAP;
-        assert_eq!(stacked_levels(&[step, step * 2.0]), vec![false, false]);
-        assert_eq!(stacked_levels(&[-step]), vec![false]);
-        assert_eq!(stacked_levels(&[-32.0]), vec![true]);
-        assert_eq!(
-            stacked_levels(&[step, step + 14.0, step + 14.0]),
-            vec![false, true, true]
-        );
-        let narrow = submenu_lefts(470.0, 500.0, 1.25, 2);
-        assert_eq!(
-            stacked_levels(&narrow),
-            vec![true, true],
-            "at 125% a 500 px window has no room beside either menu: {narrow:?}"
-        );
-    }
-
-    #[test]
-    fn escape_and_left_close_a_submenu_the_pointer_opened_before_the_menu() {
-        let entries = sample();
-        for key in ["escape", "left"] {
-            assert_eq!(
-                menu_key_open(&entries, &[3], &[3], key),
-                MenuKeyOutcome::Moved(vec![3]),
-                "{key} with Help opened by the pointer closes Help"
-            );
-            assert_eq!(
-                menu_key_open(&entries, &[NO_ROW], &[3], key),
-                MenuKeyOutcome::Moved(vec![3])
-            );
-            assert_eq!(
-                menu_key_open(&entries, &[3, 0], &[3], key),
-                MenuKeyOutcome::Moved(vec![3])
-            );
-        }
-        assert_eq!(
-            open_keys(&entries, &[3]),
-            Vec::<SharedString>::new(),
-            "landing on Help's row leaves Help closed"
-        );
-        assert_eq!(
-            menu_key_open(&entries, &[3], &[], "escape"),
-            MenuKeyOutcome::Close,
-            "with nothing open Escape still closes the menu"
-        );
-        assert_eq!(
-            menu_key_open(&entries, &[3], &[], "left"),
-            MenuKeyOutcome::Ignored
-        );
-    }
-
-    #[test]
-    fn a_submenu_opens_level_with_its_row_in_a_scrolled_parent() {
+        assert_eq!(tops[1] - tops[0], 40.0 + panel::ROW_HEIGHT);
         assert_eq!(
             scrolled_offsets(&[300.0, 40.0], &[-120.0, -10.0]),
             vec![180.0, 30.0]
         );
         assert_eq!(scrolled_offsets(&[300.0], &[]), vec![300.0]);
-        assert_eq!(
-            settled_scroll(-500.0, 120.0),
-            -120.0,
-            "a wheel past the end of the parent moves its submenu no further than the parent scrolls"
-        );
-        assert_eq!(settled_scroll(40.0, 120.0), 0.0, "nor past its top");
-        assert_eq!(settled_scroll(-60.0, 120.0), -60.0);
-        assert_eq!(
-            settled_scroll(-60.0, 0.0),
-            0.0,
-            "a parent that cannot scroll never moves it"
-        );
+        for (raw, max, want) in [
+            (-500.0, 120.0, -120.0),
+            (40.0, 120.0, 0.0),
+            (-60.0, 120.0, -60.0),
+            (-60.0, 0.0, 0.0),
+        ] {
+            assert_eq!(settled_scroll(raw, max), want);
+        }
     }
 
     #[test]
-    fn keyboard_picks_run_the_alternate_alt_shows() {
-        let alternate = MenuItem::new("closeAll", "Close All");
-        let mut item = MenuItem::new("close", "Close");
-        item.alternate = Some(Box::new(alternate));
-        assert_eq!(shown_item(&item, false).key.as_ref(), "close");
+    fn reopened_and_sibling_submenus_reset_scroll_while_open_ones_keep_it() {
+        let help = SharedString::from("help");
+        let folders = SharedString::from("folders");
+        let scrolled = gpui::point(gpui::px(0.0), gpui::px(-80.0));
+        let top = gpui::Point::default();
+
+        let mut scrolls = Vec::new();
+        sync_scrolls(&mut scrolls, std::slice::from_ref(&help));
+        assert!(scrolls_match(&scrolls, std::slice::from_ref(&help)));
+        scrolls[0].1.set_offset(scrolled);
+        scrolls[1].1.set_offset(scrolled);
+        sync_scrolls(&mut scrolls, std::slice::from_ref(&help));
+        assert_eq!(scrolls[1].1.offset(), scrolled);
+        sync_scrolls(&mut scrolls, std::slice::from_ref(&folders));
         assert_eq!(
-            shown_item(&item, true).key.as_ref(),
-            "closeAll",
-            "with Alt held Enter runs the row Alt shows"
+            (scrolls[0].1.offset(), scrolls[1].1.offset()),
+            (scrolled, top)
         );
+        scrolls[1].1.set_offset(scrolled);
+        sync_scrolls(&mut scrolls, &[]);
+        assert_eq!(scrolls.len(), 1);
+        sync_scrolls(&mut scrolls, std::slice::from_ref(&folders));
+        assert_eq!(scrolls[1].1.offset(), top);
+
+        let mut path = vec![help.clone()];
+        let mut scrolls = Vec::new();
+        sync_scrolls(&mut scrolls, &path);
+        scrolls[1].1.set_offset(scrolled);
+        assert!(reopened(&mut path, &mut scrolls, 0, None));
+        assert!(path.is_empty());
+        assert!(reopened(&mut path, &mut scrolls, 0, Some(help.clone())));
+        assert_eq!(
+            (path.as_slice(), scrolls[1].1.offset()),
+            (&[help.clone()][..], top)
+        );
+        scrolls[1].1.set_offset(scrolled);
+        assert!(!reopened(&mut path, &mut scrolls, 0, Some(help)));
+        assert_eq!(scrolls[1].1.offset(), scrolled);
+    }
+
+    #[test]
+    fn keyboard_picks_honor_alternates_only_when_enabled_and_actionable() {
+        let with_alt =
+            MenuItem::new("close", "Close").alternate(MenuItem::new("closeAll", "Close All"));
         let plain = MenuItem::new("plain", "Plain");
+        assert_eq!(shown_item(&with_alt, false).key.as_ref(), "close");
+        assert_eq!(shown_item(&with_alt, true).key.as_ref(), "closeAll");
         assert_eq!(shown_item(&plain, true).key.as_ref(), "plain");
-    }
 
-    #[test]
-    fn alt_enter_never_runs_an_alternate_that_is_disabled_or_does_nothing() {
         let primary = || MenuItem::new("copy", "Copy Link").msg(Msg::Menu(None));
         let disabled = primary().alternate(
             MenuItem::new("copyMd", "Copy Link as Markdown")
                 .msg(Msg::Menu(None))
                 .enabled(false),
         );
-        assert!(
-            keyboard_pick(&disabled, true).is_none(),
-            "a disabled alternate keeps the menu open"
-        );
         let empty = primary().alternate(MenuItem::new("copyMd", "Copy Link as Markdown"));
-        assert!(
-            keyboard_pick(&empty, true).is_none(),
-            "an alternate with nothing to run keeps the menu open"
-        );
-        assert_eq!(
-            keyboard_pick(&disabled, false).map(|item| item.key.as_ref()),
-            Some("copy"),
-            "without Alt the primary still runs"
-        );
         let live = primary()
             .alternate(MenuItem::new("copyMd", "Copy Link as Markdown").msg(Msg::Menu(None)));
-        assert_eq!(
-            keyboard_pick(&live, true).map(|item| item.key.as_ref()),
-            Some("copyMd")
-        );
-    }
-
-    #[test]
-    fn open_submenus_resolve_to_their_row_indices() {
-        let entries = sample();
-        assert_eq!(
-            open_indices(&entries, &[SharedString::from("help")]),
-            vec![3]
-        );
-        assert_eq!(
-            open_indices(&entries, &[SharedString::from("gone")]),
-            Vec::<usize>::new()
-        );
-    }
-
-    #[test]
-    fn a_submenu_opens_left_when_it_would_leave_the_window_on_the_right() {
-        let step = MENU_WIDTH - panel::ROW_INSET - SUBMENU_OVERLAP;
-        assert_eq!(submenu_lefts(40.0, 1200.0, 1.0, 2), vec![step, step * 2.0]);
-        assert_eq!(submenu_lefts(940.0, 1200.0, 1.0, 1), vec![-step]);
-        assert!(
-            submenu_lefts(8.0, 300.0, 1.0, 1)[0] > 0.0,
-            "with no room either side it opens toward the larger side"
-        );
-        assert_eq!(
-            submenu_lefts(1160.0, 1200.0, 1.0, 2),
-            vec![-step, -step * 2.0],
-            "once a submenu opens left the next one keeps going left instead of covering the menu"
-        );
-        for scale in [1.0, 1.25] {
-            let viewport: f32 = 1200.0;
-            let anchor = viewport - 40.0;
-            let width = MENU_WIDTH * scale;
-            let margin = MENU_MARGIN * scale;
-            let root_left = anchor.min(viewport - margin - width);
-            for left in submenu_lefts(anchor, viewport, scale, 2) {
-                let x = root_left + left * scale;
-                assert!(
-                    x >= margin && x + width <= viewport - margin,
-                    "a submenu at {x} spills out of a {viewport} window at scale {scale}"
-                );
-            }
+        for (item, alt, want) in [
+            (&disabled, true, None),
+            (&empty, true, None),
+            (&disabled, false, Some("copy")),
+            (&live, true, Some("copyMd")),
+        ] {
+            assert_eq!(keyboard_pick(item, alt).map(|i| i.key.as_ref()), want);
         }
     }
 }
@@ -2528,8 +2342,42 @@ mod menu_window_tests {
         cx.run_until_parked();
     }
 
-    fn open_app_menu(browser: &Browser, cx: &mut TestAppContext, at: Point<Pixels>) {
-        send(browser, cx, Msg::Menu(Some((MenuTarget::App, at))));
+    fn open_app_menu(browser: &Browser, cx: &mut TestAppContext) {
+        send(
+            browser,
+            cx,
+            Msg::Menu(Some((
+                MenuTarget::App,
+                gpui::point(gpui::px(40.0), gpui::px(40.0)),
+            ))),
+        );
+    }
+
+    fn open_help(browser: &Browser, cx: &mut TestAppContext) {
+        for key in ["up", "up", "right"] {
+            browser.keys(cx, key);
+        }
+    }
+
+    fn resize(browser: &Browser, cx: &mut TestAppContext, width: Option<f32>, height: f32) {
+        let w = width.map(gpui::px).unwrap_or_else(|| {
+            browser
+                .handle
+                .update(cx, |_, window, _| window.viewport_size().width)
+                .expect("the window is open")
+        });
+        let visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_resize(gpui::size(w, gpui::px(height)));
+        browser.redraw(cx);
+    }
+
+    fn focus_root(browser: &Browser, cx: &mut TestAppContext) {
+        browser
+            .handle
+            .update(cx, |view, window, cx| window.focus(&view.focus, cx))
+            .expect("the window is open");
+        browser.redraw(cx);
+        cx.run_until_parked();
     }
 
     fn root_focused(browser: &Browser, cx: &mut TestAppContext) -> bool {
@@ -2541,38 +2389,57 @@ mod menu_window_tests {
             .expect("the window is open")
     }
 
+    fn move_mouse(browser: &Browser, cx: &mut TestAppContext, at: Point<Pixels>) {
+        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_mouse_move(at, None, gpui::Modifiers::none());
+        browser.redraw(cx);
+    }
+
+    fn quit_and_settings(browser: &Browser) -> (usize, usize) {
+        let calls = browser.host.take_calls();
+        let quits = calls
+            .iter()
+            .filter(|c| matches!(c, HostCall::AppCommand { command, .. } if command == "std:quit:"))
+            .count();
+        let settings = calls
+            .iter()
+            .filter(|c| matches!(c, HostCall::Utility(crate::UtilityWindowKind::Settings)))
+            .count();
+        (quits, settings)
+    }
+
+    fn menu_open(browser: &Browser, cx: &mut TestAppContext) -> Option<MenuTarget> {
+        browser.view(cx, |view| view.ui.menu.as_ref().map(|(t, _)| t.clone()))
+    }
+
+    fn open_help_over_the_app_menu(browser: &Browser, cx: &mut TestAppContext) -> Bounds<Pixels> {
+        open_app_menu(browser, cx);
+        open_help(browser, cx);
+        let back = browser
+            .bounds(cx, "menu-back:1")
+            .expect("Help sits on the app menu, so it offers Back");
+        let settings = browser
+            .bounds(cx, "menu-openSettings")
+            .expect("the app menu lists Settings");
+        assert!(settings.contains(&back.center()), "{back:?} {settings:?}");
+        browser.click(cx, "menu-back:1");
+        browser.redraw(cx);
+        browser.redraw(cx);
+        settings
+    }
+
     #[gpui::test]
     fn enter_runs_the_row_under_the_pointer_and_not_an_older_arrow_pick(cx: &mut TestAppContext) {
         let browser = Browser::open(cx);
-        open_app_menu(&browser, cx, gpui::point(gpui::px(40.0), gpui::px(40.0)));
+        open_app_menu(&browser, cx);
         browser.keys(cx, "up");
         let settings = browser
             .bounds(cx, "menu-openSettings")
             .expect("the app menu lists Settings");
-        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
-        visual.simulate_mouse_move(settings.center(), None, gpui::Modifiers::none());
-        browser.redraw(cx);
+        move_mouse(&browser, cx, settings.center());
         browser.host.take_calls();
         browser.keys(cx, "enter");
-        let calls = browser.host.take_calls();
-        let quits = calls
-            .iter()
-            .filter(|call| {
-                matches!(call, HostCall::AppCommand { command, .. } if command == "std:quit:")
-            })
-            .count();
-        let settings = calls
-            .iter()
-            .filter(|call| matches!(call, HostCall::Utility(crate::UtilityWindowKind::Settings)))
-            .count();
-        assert_eq!(
-            quits, 0,
-            "arrows picked Quit but the pointer moved on: {calls:?}"
-        );
-        assert_eq!(
-            settings, 1,
-            "Enter runs the hovered Settings row: {calls:?}"
-        );
+        assert_eq!(quit_and_settings(&browser), (0, 1));
     }
 
     #[gpui::test]
@@ -2591,277 +2458,124 @@ mod menu_window_tests {
             .handle
             .update(cx, |_, window, _| window.viewport_size())
             .expect("the window is open");
-        let at = gpui::point(viewport.width - gpui::px(30.0), gpui::px(40.0));
-        open_app_menu(&browser, cx, at);
-        browser.keys(cx, "up");
-        browser.keys(cx, "up");
-        browser.keys(cx, "right");
-        let menu = browser
-            .bounds(cx, "context-menu")
-            .expect("the app menu is drawn");
-        let help = browser
-            .bounds(cx, "context-submenu")
-            .expect("Right opens Help");
-        assert!(
-            help.right() <= viewport.width && help.left() >= gpui::px(0.0),
-            "Help {help:?} stays inside the {viewport:?} window"
+        send(
+            &browser,
+            cx,
+            Msg::Menu(Some((
+                MenuTarget::App,
+                gpui::point(viewport.width - gpui::px(30.0), gpui::px(40.0)),
+            ))),
         );
-        assert!(
-            help.left() < menu.left(),
-            "Help {help:?} opens left of the menu {menu:?}"
-        );
+        open_help(&browser, cx);
+        let menu = browser.bounds(cx, "context-menu").expect("app menu");
+        let help = browser.bounds(cx, "context-submenu").expect("Help");
+        assert!(help.right() <= viewport.width && help.left() >= gpui::px(0.0));
+        assert!(help.left() < menu.left());
     }
 
     #[gpui::test]
-    fn tab_closes_the_app_menu_and_gives_focus_back(cx: &mut TestAppContext) {
+    fn app_menu_closes_on_tab_and_focus_loss_and_restores_focus(cx: &mut TestAppContext) {
         let browser = Browser::open(cx);
-        browser
-            .handle
-            .update(cx, |view, window, cx| window.focus(&view.focus, cx))
-            .expect("the window is open");
-        cx.run_until_parked();
+        focus_root(&browser, cx);
         for keys in ["tab", "shift-tab"] {
-            open_app_menu(&browser, cx, gpui::point(gpui::px(40.0), gpui::px(40.0)));
-            assert!(!root_focused(&browser, cx), "the app menu takes focus");
+            open_app_menu(&browser, cx);
+            assert!(!root_focused(&browser, cx));
             browser.keys(cx, keys);
             browser.redraw(cx);
             cx.run_until_parked();
-            let menu = browser.view(cx, |view| view.ui.menu.clone());
-            assert!(menu.is_none(), "{keys} closes the app menu: {menu:?}");
-            assert!(
-                root_focused(&browser, cx),
-                "and focus comes back after {keys}"
-            );
+            assert!(menu_open(&browser, cx).is_none());
+            assert!(root_focused(&browser, cx));
         }
+        open_app_menu(&browser, cx);
+        assert!(!root_focused(&browser, cx));
+        focus_root(&browser, cx);
+        assert!(menu_open(&browser, cx).is_none());
     }
 
     #[gpui::test]
-    fn the_app_menu_closes_when_focus_moves_out_of_it(cx: &mut TestAppContext) {
+    fn short_window_fits_app_menu_and_help_and_scrolls_arrow_selection(cx: &mut TestAppContext) {
         let browser = Browser::open(cx);
-        open_app_menu(&browser, cx, gpui::point(gpui::px(40.0), gpui::px(40.0)));
-        assert!(!root_focused(&browser, cx), "the app menu takes focus");
-        browser
-            .handle
-            .update(cx, |view, window, cx| window.focus(&view.focus, cx))
-            .expect("the window is open");
-        browser.redraw(cx);
-        cx.run_until_parked();
-        let menu = browser.view(cx, |view| view.ui.menu.clone());
-        assert!(menu.is_none(), "focus leaving closes the menu: {menu:?}");
-    }
-
-    #[gpui::test]
-    fn the_app_menu_and_help_fit_a_window_at_its_minimum_height(cx: &mut TestAppContext) {
-        let browser = Browser::open(cx);
-        let width = browser
-            .handle
-            .update(cx, |_, window, _| window.viewport_size().width)
-            .expect("the window is open");
-        let visual = VisualTestContext::from_window(browser.handle.into(), cx);
-        visual.simulate_resize(gpui::size(width, gpui::px(400.0)));
-        browser.redraw(cx);
-        open_app_menu(&browser, cx, gpui::point(gpui::px(40.0), gpui::px(40.0)));
-        let menu = browser
-            .bounds(cx, "context-menu")
-            .expect("the app menu is drawn");
-        assert!(
-            menu.top() >= gpui::px(0.0) && menu.bottom() <= gpui::px(400.0),
-            "the app menu {menu:?} fits a 400 px window"
-        );
+        resize(&browser, cx, None, 400.0);
+        open_app_menu(&browser, cx);
+        let menu = browser.bounds(cx, "context-menu").expect("app menu");
+        assert!(menu.top() >= gpui::px(0.0) && menu.bottom() <= gpui::px(400.0));
+        let quit = browser.bounds(cx, "menu-std:quit:").expect("Quit");
+        assert!(quit.bottom() > menu.bottom());
         browser.keys(cx, "up");
+        browser.redraw(cx);
+        let quit = browser.bounds(cx, "menu-std:quit:").expect("Quit");
+        let menu = browser.bounds(cx, "context-menu").expect("app menu");
+        assert!(quit.top() >= menu.top() && quit.bottom() <= menu.bottom());
         browser.keys(cx, "up");
         browser.keys(cx, "right");
-        let help = browser
-            .bounds(cx, "context-submenu")
-            .expect("Right opens Help");
-        assert!(
-            help.top() >= gpui::px(0.0) && help.bottom() <= gpui::px(400.0),
-            "Help {help:?} fits a 400 px window"
-        );
+        let help = browser.bounds(cx, "context-submenu").expect("Help");
+        assert!(help.top() >= gpui::px(0.0) && help.bottom() <= gpui::px(400.0));
     }
 
     #[gpui::test]
-    fn arrows_scroll_a_hidden_row_into_view_in_a_short_window(cx: &mut TestAppContext) {
+    fn submenu_shows_back_row_only_when_stacked_over_parent(cx: &mut TestAppContext) {
         let browser = Browser::open(cx);
-        let width = browser
-            .handle
-            .update(cx, |_, window, _| window.viewport_size().width)
-            .expect("the window is open");
-        let visual = VisualTestContext::from_window(browser.handle.into(), cx);
-        visual.simulate_resize(gpui::size(width, gpui::px(400.0)));
-        browser.redraw(cx);
-        open_app_menu(&browser, cx, gpui::point(gpui::px(40.0), gpui::px(40.0)));
-        let menu = browser
-            .bounds(cx, "context-menu")
-            .expect("the app menu is drawn");
-        let quit = browser
-            .bounds(cx, "menu-std:quit:")
-            .expect("the app menu lists Quit");
-        assert!(
-            quit.bottom() > menu.bottom(),
-            "Quit {quit:?} starts below the scrolled-off end of {menu:?}"
-        );
-        browser.keys(cx, "up");
-        browser.redraw(cx);
-        let quit = browser
-            .bounds(cx, "menu-std:quit:")
-            .expect("the app menu lists Quit");
-        let menu = browser
-            .bounds(cx, "context-menu")
-            .expect("the app menu is drawn");
-        assert!(
-            quit.top() >= menu.top() && quit.bottom() <= menu.bottom(),
-            "Up scrolls the selected Quit {quit:?} into the menu {menu:?}"
-        );
-    }
-
-    #[gpui::test]
-    fn a_submenu_drawn_over_its_parent_offers_a_way_back(cx: &mut TestAppContext) {
-        let browser = Browser::open(cx);
-        let visual = VisualTestContext::from_window(browser.handle.into(), cx);
-        visual.simulate_resize(gpui::size(gpui::px(300.0), gpui::px(700.0)));
-        browser.redraw(cx);
-        open_app_menu(&browser, cx, gpui::point(gpui::px(40.0), gpui::px(40.0)));
-        browser.keys(cx, "up");
-        browser.keys(cx, "up");
-        browser.keys(cx, "right");
-        assert!(
-            browser.bounds(cx, "context-submenu").is_some(),
-            "Right opens Help"
-        );
-        assert!(
-            browser.bounds(cx, "menu-back:1").is_some(),
-            "Help sits on the app menu in a 300 px window, so it offers Back"
-        );
+        open_app_menu(&browser, cx);
+        open_help(&browser, cx);
+        assert!(browser.bounds(cx, "context-submenu").is_some());
+        assert!(browser.bounds(cx, "menu-back:1").is_none());
+        send(&browser, cx, Msg::CloseOverlays);
+        resize(&browser, cx, Some(300.0), 700.0);
+        open_app_menu(&browser, cx);
+        open_help(&browser, cx);
+        assert!(browser.bounds(cx, "context-submenu").is_some());
+        assert!(browser.bounds(cx, "menu-back:1").is_some());
         browser.click(cx, "menu-back:1");
         browser.redraw(cx);
-        assert!(
-            browser.bounds(cx, "context-submenu").is_none(),
-            "Back closes Help"
-        );
-        let menu = browser.view(cx, |view| view.ui.menu.clone());
-        assert!(
-            matches!(menu, Some((MenuTarget::App, _))),
-            "and leaves the app menu open: {menu:?}"
-        );
-    }
-
-    fn open_help_over_the_app_menu(browser: &Browser, cx: &mut TestAppContext) -> Bounds<Pixels> {
-        open_app_menu(browser, cx, gpui::point(gpui::px(40.0), gpui::px(40.0)));
-        browser.keys(cx, "up");
-        browser.keys(cx, "up");
-        browser.keys(cx, "right");
-        let back = browser
-            .bounds(cx, "menu-back:1")
-            .expect("Help sits on the app menu, so it offers Back");
-        let settings = browser
-            .bounds(cx, "menu-openSettings")
-            .expect("the app menu lists Settings");
-        assert!(
-            settings.contains(&back.center()),
-            "Help is pushed up, so Back sits over Settings: {back:?} {settings:?}"
-        );
-        browser.click(cx, "menu-back:1");
-        browser.redraw(cx);
-        browser.redraw(cx);
-        settings
+        assert!(browser.bounds(cx, "context-submenu").is_none());
+        assert_eq!(menu_open(&browser, cx), Some(MenuTarget::App));
     }
 
     #[gpui::test]
     fn back_keeps_the_keyboard_on_the_parent_row_until_the_pointer_moves(cx: &mut TestAppContext) {
         let browser = Browser::open(cx);
-        let visual = VisualTestContext::from_window(browser.handle.into(), cx);
-        visual.simulate_resize(gpui::size(gpui::px(300.0), gpui::px(536.0)));
-        browser.redraw(cx);
+        resize(&browser, cx, Some(300.0), 536.0);
 
         open_help_over_the_app_menu(&browser, cx);
         browser.host.take_calls();
         browser.keys(cx, "down");
         browser.keys(cx, "enter");
-        let calls = browser.host.take_calls();
-        assert!(
-            calls.iter().any(|call| {
-                matches!(call, HostCall::AppCommand { command, .. } if command == "std:quit:")
-            }),
-            "with the pointer still, Back left the keyboard on Help, so Down then Enter runs Quit: {calls:?}"
-        );
+        assert!(quit_and_settings(&browser).0 > 0);
 
         let settings = open_help_over_the_app_menu(&browser, cx);
         let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
         let at = visual.update(|window, _| window.mouse_position())
             + gpui::point(gpui::px(4.0), gpui::px(3.0));
-        assert!(settings.contains(&at), "the move stays inside Settings");
-        visual.simulate_mouse_move(at, None, gpui::Modifiers::none());
-        browser.redraw(cx);
+        assert!(settings.contains(&at));
+        move_mouse(&browser, cx, at);
         browser.host.take_calls();
         browser.keys(cx, "enter");
-        let calls = browser.host.take_calls();
-        assert!(
-            calls
-                .iter()
-                .any(|call| matches!(call, HostCall::Utility(crate::UtilityWindowKind::Settings))),
-            "moving inside the row Back exposed selects it, so Enter opens Settings: {calls:?}"
-        );
-    }
-
-    #[gpui::test]
-    fn a_submenu_with_room_beside_its_parent_has_no_back_row(cx: &mut TestAppContext) {
-        let browser = Browser::open(cx);
-        open_app_menu(&browser, cx, gpui::point(gpui::px(40.0), gpui::px(40.0)));
-        browser.keys(cx, "up");
-        browser.keys(cx, "up");
-        browser.keys(cx, "right");
-        assert!(browser.bounds(cx, "context-submenu").is_some());
-        assert!(browser.bounds(cx, "menu-back:1").is_none());
+        assert!(quit_and_settings(&browser).1 > 0);
     }
 
     #[gpui::test]
     fn escape_closes_only_a_submenu_the_pointer_opened(cx: &mut TestAppContext) {
         let browser = Browser::open(cx);
-        open_app_menu(&browser, cx, gpui::point(gpui::px(40.0), gpui::px(40.0)));
-        let help = browser
-            .bounds(cx, "menu-help")
-            .expect("the app menu lists Help");
-        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
-        visual.simulate_mouse_move(help.center(), None, gpui::Modifiers::none());
-        browser.redraw(cx);
-        assert!(
-            browser.bounds(cx, "context-submenu").is_some(),
-            "resting on Help opens it"
-        );
+        open_app_menu(&browser, cx);
+        let help = browser.bounds(cx, "menu-help").expect("Help");
+        move_mouse(&browser, cx, help.center());
+        assert!(browser.bounds(cx, "context-submenu").is_some());
         browser.keys(cx, "escape");
         browser.redraw(cx);
-        assert!(
-            browser.bounds(cx, "context-submenu").is_none(),
-            "Escape closes Help"
-        );
-        let menu = browser.view(cx, |view| view.ui.menu.clone());
-        assert!(
-            matches!(menu, Some((MenuTarget::App, _))),
-            "and leaves the app menu open: {menu:?}"
-        );
+        assert!(browser.bounds(cx, "context-submenu").is_none());
+        assert_eq!(menu_open(&browser, cx), Some(MenuTarget::App));
         browser.host.take_calls();
         browser.keys(cx, "down");
         browser.keys(cx, "enter");
-        let calls = browser.host.take_calls();
-        assert!(
-            calls.iter().any(|call| {
-                matches!(call, HostCall::AppCommand { command, .. } if command == "std:quit:")
-            }),
-            "with the pointer still on Help, the keyboard stays on Help's row, so Down then Enter runs Quit: {calls:?}"
-        );
+        assert!(quit_and_settings(&browser).0 > 0);
     }
 
     #[gpui::test]
     fn closing_a_menu_while_one_of_its_rows_holds_focus_gives_focus_back(cx: &mut TestAppContext) {
         let browser = Browser::open(cx);
-        browser
-            .handle
-            .update(cx, |view, window, cx| window.focus(&view.focus, cx))
-            .expect("the window is open");
-        cx.run_until_parked();
+        focus_root(&browser, cx);
         assert!(root_focused(&browser, cx));
-        open_app_menu(&browser, cx, gpui::point(gpui::px(40.0), gpui::px(40.0)));
+        open_app_menu(&browser, cx);
         let row_focused = browser
             .handle
             .update(cx, |_, window, cx| {
@@ -2883,12 +2597,9 @@ mod menu_window_tests {
                 false
             })
             .expect("the window is open");
-        assert!(row_focused, "a row inside the app menu takes focus");
+        assert!(row_focused);
         cx.run_until_parked();
         send(&browser, cx, Msg::CloseOverlays);
-        assert!(
-            root_focused(&browser, cx),
-            "focus comes back although a row, not the menu, held it"
-        );
+        assert!(root_focused(&browser, cx));
     }
 }

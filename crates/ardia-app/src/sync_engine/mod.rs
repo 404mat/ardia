@@ -2957,165 +2957,93 @@ mod cycle_timer_tests {
         drop(CycleTimer::start(None));
         let taken = ardia_telemetry::counts::take(consent.as_ref());
         assert_eq!(taken[SYNC_CYCLES], serde_json::json!(2));
-        assert!(taken[SYNC_CYCLE_MS].as_u64().unwrap_or(0) >= 40);
-        assert!(taken[SYNC_CYCLE_LONGEST_MS].as_u64().unwrap_or(0) >= 40);
+        for key in [SYNC_CYCLE_MS, SYNC_CYCLE_LONGEST_MS] {
+            assert!(taken[key].as_u64().unwrap_or(0) >= 40, "{key}");
+        }
     }
 }
 
 #[cfg(test)]
 mod stalled_migration_tests {
+    use std::fs;
     use std::path::Path;
-    use std::sync::Arc;
 
-    use ardia_state::ids::IdGen;
-    use ardia_state::persistence::session::{LoadOptions, SessionData};
-    use ardia_state::{BrowserState, BrowserStore};
     use ardia_ui::sync_api::SyncState;
 
-    use super::adapters::DeviceDetails;
     use super::keys::{FileKeyStore, KeyStore};
     use super::store::migrate;
-    use super::vault::PlainFolders;
-    use super::{Durable, RealFs, SyncEngine};
+    use super::tests::{fresh_store, open_engine, pstr, tmp};
+    use super::{Durable, RealFs};
 
     const FIXTURES: &str = concat!(
         env!("CARGO_MANIFEST_DIR"),
-        "/src/sync_engine/store/fixtures"
+        "/src/sync_engine/store/fixtures/with-device"
     );
 
-    fn engine(data: &Path) -> Arc<SyncEngine> {
-        let store = Arc::new(BrowserStore::in_memory(
-            BrowserState::from_session(
-                SessionData::fresh(LoadOptions::default()),
-                1_795_000_000_000,
-            ),
-            IdGen::with_launch("stalled"),
-        ));
-        let engine = SyncEngine::with_parts(
-            data,
-            true,
-            store,
-            None,
-            Box::new(FileKeyStore::new(data)),
-            Arc::new(PlainFolders),
-            "Stalled Mac".to_owned(),
-            DeviceDetails::default(),
-        );
-        engine.prepare();
-        engine
-    }
-
-    fn identity(path: &Path) -> (u64, std::time::SystemTime) {
-        let meta = std::fs::metadata(path).unwrap();
-        (meta.len(), meta.modified().unwrap())
-    }
-
     #[test]
-    fn stopping_a_stalled_migration_keeps_the_key_for_files_never_folded() {
+    fn stalled_migration_stop_and_away_folder_keep_key_and_handle_unchecked_sync_json() {
         let _quiet = crate::telemetry::test_client::quiet_unless_counting();
-        let data = tempfile::tempdir().unwrap();
-        let from = Path::new(FIXTURES).join("with-device");
-        for entry in std::fs::read_dir(&from).unwrap() {
-            let entry = entry.unwrap();
-            std::fs::copy(entry.path(), data.path().join(entry.file_name())).unwrap();
-        }
-        assert!(FileKeyStore::new(data.path()).save(&[9u8; 32], "DEV"));
-        let state = data.path().join(migrate::LEGACY_STATE);
-        crate::sparse_files::grow(&std::fs::File::create(&state).unwrap(), 1 << 40).unwrap();
-        let before = identity(&state);
-        let stalled = engine(data.path());
-        assert_eq!(stalled.published().status.state, SyncState::Stalled);
-        assert!(stalled.enabled());
-        let stopped = stalled.stop_checked(false);
-        assert_eq!(stopped, Ok(()));
-        assert!(!stalled.enabled());
-        assert_ne!(stalled.published().status.state, SyncState::Stalled);
-        assert!(
-            FileKeyStore::new(data.path()).load("DEV").is_some(),
-            "the old files still in place need the stopped setup's key"
-        );
-        drop(stalled);
-        assert_eq!(identity(&state), before, "the old state is left as it was");
-        assert!(!migrate::deferred(&RealFs, data.path()));
-        let relaunched = engine(data.path());
-        assert_eq!(relaunched.published().status.state, SyncState::Off);
-        assert!(!relaunched.enabled());
-        assert!(RealFs.exists(&state));
-        assert_eq!(identity(&state), before);
-        assert!(FileKeyStore::new(data.path()).load("DEV").is_some());
-        drop(relaunched);
-        std::fs::copy(from.join(migrate::LEGACY_STATE), &state).unwrap();
-        let moved = engine(data.path());
-        assert!(!moved.enabled());
-        assert!(
-            !RealFs.exists(&state),
-            "a launch that can read it moves it aside"
-        );
-        assert!(
-            FileKeyStore::new(data.path()).load("DEV").is_some(),
-            "the moved files were never folded, so their key stays until they're discarded"
-        );
-    }
+        let fixture = || {
+            let dir = tmp();
+            for e in fs::read_dir(FIXTURES).unwrap().map(Result::unwrap) {
+                fs::copy(e.path(), dir.path().join(e.file_name())).unwrap();
+            }
+            dir
+        };
+        let launch = |d: &Path| open_engine(d, fresh_store("stalled"), "Stalled Mac");
+        let has_key = |d: &Path| FileKeyStore::new(d).load("DEV").is_some();
+        let id = |p: &Path| {
+            let m = fs::metadata(p).unwrap();
+            (m.len(), m.modified().unwrap())
+        };
+        let stall_and_stop = |d: &Path, delete_data: bool| {
+            assert!(FileKeyStore::new(d).save(&[9u8; 32], "DEV"));
+            let state = d.join(migrate::LEGACY_STATE);
+            crate::sparse_files::grow(&fs::File::create(&state).unwrap(), 1 << 40).unwrap();
+            let before = id(&state);
+            let e = launch(d);
+            assert_eq!(e.published().status.state, SyncState::Stalled);
+            assert!(e.enabled() && e.stop_checked(delete_data).is_ok() && !e.enabled());
+            assert!(e.published().status.state != SyncState::Stalled && has_key(d));
+            (state, before)
+        };
+        let restore_and_move = |d: &Path, state: &Path| {
+            fs::copy(Path::new(FIXTURES).join(migrate::LEGACY_STATE), state).unwrap();
+            assert!(!launch(d).enabled() && !RealFs.exists(state) && has_key(d));
+        };
 
-    #[test]
-    fn a_sync_json_that_cant_be_checked_at_launch_stops_writes_instead_of_using_an_older_head() {
-        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
-        let data = tempfile::tempdir().unwrap();
-        let from = Path::new(FIXTURES).join("with-device");
-        for entry in std::fs::read_dir(&from).unwrap() {
-            let entry = entry.unwrap();
-            std::fs::copy(entry.path(), data.path().join(entry.file_name())).unwrap();
-        }
-        std::fs::create_dir_all(super::store::store_root(data.path()).join(migrate::MARKER))
-            .unwrap();
-        let launched = engine(data.path());
-        let writer = &launched.inner.lock().writer;
-        assert!(!writer.deferred());
+        let data = fixture();
+        let (state, before) = stall_and_stop(data.path(), false);
+        assert!(id(&state) == before && !migrate::deferred(&RealFs, data.path()));
+        let rel = launch(data.path());
+        assert_eq!(rel.published().status.state, SyncState::Off);
         assert!(
-            writer
-                .problem()
-                .is_some_and(|problem| problem.contains("couldn't be checked")),
-            "{:?}",
-            writer.problem()
+            !rel.enabled() && RealFs.exists(&state) && id(&state) == before && has_key(data.path())
         );
-    }
+        drop(rel);
+        restore_and_move(data.path(), &state);
 
-    #[test]
-    fn deleting_sync_data_while_its_folder_is_away_keeps_the_key_for_the_retry() {
-        let _quiet = crate::telemetry::test_client::quiet_unless_counting();
-        let data = tempfile::tempdir().unwrap();
-        let from = Path::new(FIXTURES).join("with-device");
-        for entry in std::fs::read_dir(&from).unwrap() {
-            let entry = entry.unwrap();
-            std::fs::copy(entry.path(), data.path().join(entry.file_name())).unwrap();
-        }
-        let away = data.path().join("away-folder");
-        let doc = data.path().join(migrate::LEGACY_DOC);
+        let unchecked = fixture();
+        let marker = super::store::store_root(unchecked.path()).join(migrate::MARKER);
+        fs::create_dir_all(marker).unwrap();
+        let launched = launch(unchecked.path());
+        let w = &launched.inner.lock().writer;
+        assert!(
+            !w.deferred()
+                && w.problem()
+                    .is_some_and(|p| p.contains("couldn't be checked"))
+        );
+
+        let away_dir = fixture();
+        let d = away_dir.path();
+        let (away, doc) = (d.join("away-folder"), d.join(migrate::LEGACY_DOC));
         let mut legacy: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(&doc).unwrap()).unwrap();
-        legacy["folder"] = serde_json::Value::String(away.to_string_lossy().into_owned());
-        std::fs::write(&doc, serde_json::to_vec(&legacy).unwrap()).unwrap();
-        assert!(FileKeyStore::new(data.path()).save(&[9u8; 32], "DEV"));
-        let state = data.path().join(migrate::LEGACY_STATE);
-        crate::sparse_files::grow(&std::fs::File::create(&state).unwrap(), 1 << 40).unwrap();
-        let stalled = engine(data.path());
-        assert_eq!(stalled.published().status.state, SyncState::Stalled);
-        assert_eq!(stalled.stop_checked(true), Ok(()));
-        drop(stalled);
-        std::fs::copy(from.join(migrate::LEGACY_STATE), &state).unwrap();
-        let moved = engine(data.path());
-        assert!(!RealFs.exists(&state));
-        assert!(
-            FileKeyStore::new(data.path()).load("DEV").is_some(),
-            "the sync data still waiting to be deleted needs its key"
-        );
-        drop(moved);
-        std::fs::create_dir(&away).unwrap();
-        let back = engine(data.path());
-        assert!(!back.enabled());
-        assert!(
-            FileKeyStore::new(data.path()).load("DEV").is_some(),
-            "its sync data is deleted, but the moved files were never folded, so their key stays"
-        );
+            serde_json::from_slice(&fs::read(&doc).unwrap()).unwrap();
+        legacy["folder"] = serde_json::Value::String(pstr(&away));
+        fs::write(&doc, serde_json::to_vec(&legacy).unwrap()).unwrap();
+        let (away_state, _) = stall_and_stop(d, true);
+        restore_and_move(d, &away_state);
+        fs::create_dir(&away).unwrap();
+        assert!(!launch(d).enabled() && has_key(d));
     }
 }

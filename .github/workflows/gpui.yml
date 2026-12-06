@@ -29,8 +29,6 @@ on:
       - ".github/actions/rust-env/**"
       - ".github/actions/rust-cache-save/**"
       - "scripts/gpui-checks.sh"
-      - "scripts/gpui-patch.sh"
-      - "patches/gpui-liquid-glass.patch"
       - "scripts/lint-patterns.sh"
       - "sgconfig.yml"
       - "tools/lint-rules/**"
@@ -43,8 +41,6 @@ on:
       - "engine/ardiacore/src/ardia/core/**"
       - "engine/patches/build/env.sh"
       - "apps/browser/official-plugins.json"
-      - "apps/browser/src/state/settings/configAllowlist.ts"
-      - "apps/browser/src/state/**"
       - ".github/workflows/gpui.yml"
   push:
     branches: [main]
@@ -127,8 +123,6 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
-      - name: Vendored GPUI matches its patch
-        run: scripts/gpui-patch.sh check
       - id: env
         uses: ./.github/actions/rust-env
         with:

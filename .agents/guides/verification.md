@@ -85,7 +85,7 @@ Monitor application activation throughout. If Settings unexpectedly becomes fron
 ## Security Boundaries and Telemetry
 
 - **Boundary tests**: any code accepting data from a page, frame, device, app, plugin, or control socket gets a row in `apps/browser/src/boundaries.json` and runs shared hostile inputs checked at the sink.
-- **Telemetry**: every feature and fix ships with consent-gated telemetry (`crates/ardia-telemetry` on macOS, `apps/browser/src/state/telemetry` on shared UI): use counts, timings, enums, and flags only — never URLs, titles, page content, or free text. Update "What's Sent" copy when adding events/fields and note what metric to watch in the PR.
+- **Telemetry**: every feature and fix ships with consent-gated telemetry (`crates/ardia-telemetry`): use counts, timings, enums, and flags only — never URLs, titles, page content, or free text. Update "What's Sent" copy when adding events/fields and note what metric to watch in the PR.
 
 ## Launch Variables Quick Reference
 

@@ -1409,17 +1409,6 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_sanitizer_counts_the_same_images_as_ours() {
-        let shell = include_str!("../../../apps/browser/src/state/telemetry/sanitize.ts");
-        let shell_images = shell
-            .split_once("const OUR_IMAGES = /")
-            .and_then(|(_, rest)| rest.split_once("/;"))
-            .map(|(pattern, _)| pattern)
-            .expect("sanitize.ts declares OUR_IMAGES as a regex literal");
-        assert_eq!(shell_images, our_images().as_str());
-    }
-
-    #[test]
     fn crash_images_and_frames_agree_on_which_images_are_ours() {
         let header = json!({"app_version": "0.3.0", "bundleID": "dev.ardia"});
         let body = json!({

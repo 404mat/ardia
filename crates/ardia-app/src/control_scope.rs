@@ -253,8 +253,15 @@ mod tests {
                 ]
                 .iter()
                 .any(|kind| ty.contains(kind));
+                let immutable_lazy = ty.contains("LazyLock<")
+                    && !ty.contains("Mutex<")
+                    && !ty.contains("RwLock<")
+                    && !ty.contains("RefCell<")
+                    && !ty.contains("Cell<")
+                    && !ty.contains("Atomic");
                 let control_atomic = control_file && ty.contains("Atomic");
-                if (collection || control_atomic) && !ty.contains("PerScope<") {
+                if ((collection && !immutable_lazy) || control_atomic) && !ty.contains("PerScope<")
+                {
                     found.push(format!("{relative} {}", name.trim()));
                 }
             }

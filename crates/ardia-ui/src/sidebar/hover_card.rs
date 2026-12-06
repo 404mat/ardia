@@ -1335,50 +1335,32 @@ mod tests {
         Bounds::new(point_of(x, y), size(gpui::px(209.), gpui::px(34.)))
     }
 
+    fn frame(side: SidebarSide, sidebar_edge: f32) -> Frame {
+        Frame {
+            side,
+            window_width: 1200.,
+            sidebar_edge,
+        }
+    }
+
     #[test]
-    fn tile_captions_use_the_tiny_type_on_its_thirteen_point_line() {
+    fn hover_card_layout_metrics_and_addresses() {
         use crate::primitives::tokens::{line_height, type_size};
-        assert_eq!(type_size::tiny(), 10.0);
-        assert_eq!(line_height::tiny(), 13.0);
-        let column = 16.0 + ACTION_GAP + line_height::tiny();
-        assert_eq!((ACTION_HEIGHT - column) / 2.0, 5.5);
-    }
-
-    #[test]
-    fn the_card_sits_eight_points_past_the_sidebar_edge_level_with_the_row_title() {
-        let frame = Frame {
-            side: SidebarSide::Left,
-            window_width: 1200.,
-            sidebar_edge: 221.,
-        };
-        let (x, y) = card_origin(row(6., 200.), frame, 1.);
-        assert_eq!(x, 229.);
-        assert_eq!(y, 200. + 17. - 19.);
-    }
-
-    #[test]
-    fn a_right_sidebar_puts_the_card_on_its_left() {
-        let frame = Frame {
-            side: SidebarSide::Right,
-            window_width: 1200.,
-            sidebar_edge: 979.,
-        };
-        let (x, _) = card_origin(row(985., 100.), frame, 1.);
-        assert_eq!(x, 979. - 8. - WIDTH);
-    }
-
-    #[test]
-    fn the_card_never_rises_above_the_window_margin() {
-        let frame = Frame {
-            side: SidebarSide::Left,
-            window_width: 1200.,
-            sidebar_edge: 221.,
-        };
-        assert_eq!(card_origin(row(6., -30.), frame, 1.).1, WINDOW_MARGIN);
-    }
-
-    #[test]
-    fn addresses_show_the_host_unless_the_full_url_is_asked_for() {
+        assert_eq!((type_size::tiny(), line_height::tiny()), (10.0, 13.0));
+        assert_eq!(
+            (ACTION_HEIGHT - (16.0 + ACTION_GAP + line_height::tiny())) / 2.0,
+            5.5
+        );
+        let left = frame(SidebarSide::Left, 221.);
+        assert_eq!(
+            card_origin(row(6., 200.), left, 1.),
+            (229., 200. + 17. - 19.)
+        );
+        assert_eq!(card_origin(row(6., -30.), left, 1.).1, WINDOW_MARGIN);
+        assert_eq!(
+            card_origin(row(985., 100.), frame(SidebarSide::Right, 979.), 1.).0,
+            979. - 8. - WIDTH
+        );
         assert_eq!(card_address("", false), "");
         assert!(!card_address("https://github.com/a/b", false).contains('/'));
         assert!(card_address("https://github.com/a/b", true).contains("/a/b"));

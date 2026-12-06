@@ -2076,118 +2076,72 @@ pub fn floating_sidebar(
 
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn sidebar_scrolls_and_stalls_in_a_steady_scroll_are_counted_like_the_old_app() {
-        use std::time::Duration;
-        let t0 = std::time::Instant::now();
-        let at = |ms: u64| t0 + Duration::from_millis(ms);
-        let mut c = super::ScrollCadence::default();
-        let steps: Vec<Option<&str>> = vec![
-            c.scrolled(at(0), 0.0, "w:a"),
-            c.scrolled(at(16), 10.0, "w:a"),
-            c.scrolled(at(32), 20.0, "w:a"),
-            c.scrolled(at(100), 30.0, "w:a"),
-            c.scrolled(at(150), 31.0, "w:a"),
-            c.scrolled(at(200), 32.0, "w:a"),
-            c.scrolled(at(216), 33.0, "w:a"),
-            c.scrolled(at(300), 40.0, "w:a"),
-            c.scrolled(at(316), 50.0, "w:b"),
-            c.scrolled(at(332), 60.0, "w:b"),
-            c.scrolled(at(380), 70.0, "w:b"),
-            c.scrolled(at(1000), 80.0, "w:b"),
-        ];
-        assert_eq!(
-            steps,
-            vec![
-                Some("sidebar_scrolls"),
-                None,
-                None,
-                Some("sidebar_scroll_stalls"),
-                None,
-                None,
-                None,
-                None,
-                None,
-                None,
-                Some("sidebar_scroll_stalls"),
-                Some("sidebar_scrolls"),
-            ]
-        );
-    }
+    use super::*;
+    use std::time::{Duration, Instant};
 
     #[test]
-    fn a_sidebar_list_that_moves_counts_one_scroll() {
+    fn sidebar_scroll_cadence_and_list_scrolling() {
+        let t0 = Instant::now();
+        let mut c = ScrollCadence::default();
+        for (ms, y, key, want) in [
+            (0, 0.0, "w:a", Some("sidebar_scrolls")),
+            (16, 10.0, "w:a", None),
+            (32, 20.0, "w:a", None),
+            (100, 30.0, "w:a", Some("sidebar_scroll_stalls")),
+            (150, 31.0, "w:a", None),
+            (200, 32.0, "w:a", None),
+            (216, 33.0, "w:a", None),
+            (300, 40.0, "w:a", None),
+            (316, 50.0, "w:b", None),
+            (332, 60.0, "w:b", None),
+            (380, 70.0, "w:b", Some("sidebar_scroll_stalls")),
+            (1000, 80.0, "w:b", Some("sidebar_scrolls")),
+        ] {
+            assert_eq!(c.scrolled(t0 + Duration::from_millis(ms), y, key), want);
+        }
         let sharing = crate::tests::sharing::on("sidebar-list-scrolls");
-        let t0 = std::time::Instant::now();
-        let window = "sidebar-scroll-test";
-        let key = "sidebar-scroll-test:p";
-        assert!(!super::list_scrolling(window, key, 0.0, t0));
-        assert!(!super::list_scrolling(window, key, 0.0, t0));
-        assert!(super::scroll_hold::settle_left(window, t0).is_zero());
-        let moved = t0 + std::time::Duration::from_millis(5);
-        assert!(super::list_scrolling(window, key, 12.0, moved));
+        let (window, key) = ("sidebar-scroll-test", "sidebar-scroll-test:p");
+        assert!(!list_scrolling(window, key, 0.0, t0) && !list_scrolling(window, key, 0.0, t0));
+        assert!(scroll_hold::settle_left(window, t0).is_zero());
+        let moved = t0 + Duration::from_millis(5);
+        assert!(list_scrolling(window, key, 12.0, moved));
         assert_eq!(sharing.taken("sidebar_scrolls"), 1);
         assert_eq!(
-            super::scroll_hold::settle_left(window, moved),
-            super::scroll_hold::ROWS_SETTLE
+            scroll_hold::settle_left(window, moved),
+            scroll_hold::ROWS_SETTLE
         );
-        super::forget_window(window);
+        forget_window(window);
     }
-    use super::*;
 
     #[test]
-    fn tiles_stay_docked_while_they_fit_two_fifths_of_the_page() {
+    fn layout_docking_glow_field_buttons_and_visible_slots() {
         assert!(tiles_fit_dock(0, 222.0, 100.0, 8.0, false));
         assert!(tiles_fit_dock(5, 222.0, 800.0, 8.0, false));
         assert!(!tiles_fit_dock(40, 222.0, 400.0, 8.0, false));
-        assert_eq!(grid_height(5, 222.0, false), 2.0 * 41.0 + 6.0);
-    }
-
-    #[test]
-    fn a_balanced_grid_docks_by_the_rows_it_renders() {
-        assert_eq!(grid_height(5, 300.0, false), 41.0);
-        assert_eq!(grid_height(5, 300.0, true), 2.0 * 41.0 + 6.0);
         assert!(tiles_fit_dock(5, 300.0, 160.0, 0.0, false));
         assert!(!tiles_fit_dock(5, 300.0, 160.0, 0.0, true));
-    }
-
-    #[test]
-    fn the_list_keeps_room_above_for_the_selected_row_glow() {
+        assert_eq!(grid_height(5, 222.0, false), 2.0 * 41.0 + 6.0);
+        assert_eq!(grid_height(5, 300.0, false), 41.0);
+        assert_eq!(grid_height(5, 300.0, true), 2.0 * 41.0 + 6.0);
         assert_eq!(list_glow_room(false, 3.0, false), GLOW_ROOM);
         assert_eq!(list_glow_room(true, 3.0, false), 3.0);
         assert_eq!(list_glow_room(true, -2.0, false), 0.0);
         assert_eq!(list_glow_room(false, 0.0, true), TILES_TO_LIST);
         assert_eq!(list_glow_room(true, 0.0, true), 0.0);
-    }
-
-    #[test]
-    fn the_paged_list_leaves_glow_room_past_each_page_edge() {
-        assert_eq!(list_side_room(true), GLOW_ROOM);
-        assert_eq!(list_side_room(false), 0.0);
-    }
-
-    #[test]
-    fn the_new_tab_row_docks_with_hysteresis() {
-        assert!(docked_after(false, 11.0));
-        assert!(!docked_after(false, 12.0));
-        assert!(docked_after(true, 0.5));
-        assert!(!docked_after(true, 1.0));
-    }
-
-    #[test]
-    fn field_buttons_follow_hover_and_security() {
-        let rest = field_buttons(false, false, false);
-        assert!(!rest.leading && !rest.page && !rest.site_controls);
-        let hovered = field_buttons(false, true, false);
-        assert!(!hovered.leading && hovered.page && hovered.site_controls);
-        let insecure = field_buttons(false, true, true);
-        assert!(insecure.leading && !insecure.site_controls);
-        let always = field_buttons(true, false, false);
-        assert!(always.leading && always.page && !always.site_controls);
-    }
-
-    #[test]
-    fn only_pages_in_view_are_built() {
+        assert_eq!(
+            (list_side_room(true), list_side_room(false)),
+            (GLOW_ROOM, 0.0)
+        );
+        assert!(docked_after(false, 11.0) && !docked_after(false, 12.0));
+        assert!(docked_after(true, 0.5) && !docked_after(true, 1.0));
+        let fb = |a, h, i| {
+            let b = field_buttons(a, h, i);
+            (b.leading, b.page, b.site_controls)
+        };
+        assert_eq!(fb(false, false, false), (false, false, false));
+        assert_eq!(fb(false, true, false), (false, true, true));
+        assert_eq!(fb(false, true, true), (true, true, false));
+        assert_eq!(fb(true, false, false), (true, true, false));
         assert_eq!(visible_slots(1.0, 4), vec![1]);
         assert_eq!(visible_slots(1.5, 4), vec![1, 2]);
         assert_eq!(visible_slots(-0.2, 4), vec![0]);

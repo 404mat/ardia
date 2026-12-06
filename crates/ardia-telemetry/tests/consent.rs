@@ -117,8 +117,12 @@ fn start(dir: &Path, poster: Arc<Capture>) -> ardia_telemetry::ClientSession {
 }
 
 fn flush_until_sent(poster: &Capture, events: &[&str]) -> bool {
-    ardia_telemetry::flush();
     wait_for(SETTLE, || {
+        if let Some(client) = ardia_telemetry::client() {
+            let _ = client.flush_now(Duration::from_secs(2));
+        } else {
+            ardia_telemetry::flush();
+        }
         let names = poster.names();
         events
             .iter()
@@ -733,8 +737,7 @@ fn a_launch_while_sharing_was_off_is_not_sent_when_the_hardware_probe_finishes_a
         client.persist_now(SETTLE);
         local_lines(dir.path()).contains("\"event\":\"app_launched\"")
     }));
-    ardia_telemetry::flush();
-    wait_for(Duration::from_millis(500), || false);
+    assert!(client.flush_now(Duration::from_secs(2)));
     assert!(!poster.names().contains(&"app_launched".to_owned()));
     let local = local_lines(dir.path());
     let launched = local

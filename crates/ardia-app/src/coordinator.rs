@@ -1,5 +1,6 @@
 use std::cell::RefCell;
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -6057,28 +6058,14 @@ impl UiHost for AppCoordinator {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ardia_engine::mock::MockCall;
+    use ardia_engine::{
+        EngineEvent, EngineTabId, GlobalCommand, HostPolicy, MockBrowserEngine, PromptKey,
+    };
+    use ardia_state::settings::SettingsPatch;
+    use ardia_state::windows::WindowKind;
 
-    #[test]
-    fn action_names_are_short() {
-        assert_eq!(
-            action_name(&Action::OpenLastWindowOrNew),
-            "OpenLastWindowOrNew"
-        );
-        assert_eq!(
-            action_name(&Action::ActivateTab {
-                tab: TabId::new("t")
-            }),
-            "ActivateTab"
-        );
-        assert_eq!(password_action("notNow"), Some(PasswordPromptAction::Nope));
-        assert_eq!(password_action("bogus"), None);
-        assert_eq!(
-            autofill_action("accept"),
-            Some(AutofillPromptAction::Accept)
-        );
-    }
-
-    fn mock_coordinator() -> Arc<AppCoordinator> {
+    fn unstarted_app(launch: &str) -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
         let store = Arc::new(BrowserStore::in_memory(
             ardia_state::BrowserState::from_session(
                 ardia_state::persistence::session::SessionData::fresh(
@@ -6086,392 +6073,57 @@ mod tests {
                 ),
                 1_795_000_000_000,
             ),
-            ardia_state::ids::IdGen::with_launch("unit"),
+            ardia_state::ids::IdGen::with_launch(launch),
         ));
-        let engine: Arc<dyn BrowserEngine> = Arc::new(ardia_engine::MockBrowserEngine::started());
-        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
-        app.start();
-        app.pump();
-        app
-    }
-
-    #[test]
-    fn launch_tail_work_waits_for_the_pass_after_the_first_windows_and_runs_once() {
-        let store = Arc::new(BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(
-                    ardia_state::persistence::session::LoadOptions::default(),
-                ),
-                1_795_000_000_000,
-            ),
-            ardia_state::ids::IdGen::with_launch("unit"),
-        ));
-        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
+        let mock = Arc::new(MockBrowserEngine::started());
         let engine: Arc<dyn BrowserEngine> = mock.clone();
         let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
-        app.show_windows_before_tabs();
-        let ran = Arc::new(std::sync::atomic::AtomicUsize::new(0));
-        let tabs_when_ran = Arc::new(Mutex::new(None));
-        {
-            let ran = ran.clone();
-            let tabs_when_ran = tabs_when_ran.clone();
-            let mock = mock.clone();
-            app.after_first_windows(move |_| {
-                ran.fetch_add(1, Ordering::SeqCst);
-                *tabs_when_ran.lock() = Some(mock.live_tabs().len());
-            });
-        }
-        let restored = app
-            .dispatch_action(Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: None,
-                url: Some("https://restored.example/".into()),
-                frame: None,
-            })
-            .expect("a window")
-            .window
-            .expect("its id");
-        assert!(
-            mock.live_tabs().is_empty(),
-            "nothing reaches the engine before the app starts"
-        );
-        app.start();
-        assert!(
-            app.take_effects().iter().any(|e| matches!(e, ShellEffect::OpenBrowserWindow { window, .. } if *window == restored)),
-            "the launch pass asks for the restored window first"
-        );
-        assert_eq!(
-            ran.load(Ordering::SeqCst),
-            0,
-            "and leaves the launch tail for the next pass"
-        );
-        app.pump();
-        assert_eq!(
-            ran.load(Ordering::SeqCst),
-            1,
-            "the pass after it runs the launch tail"
-        );
-        assert!(
-            tabs_when_ran.lock().is_some_and(|tabs| tabs > 0),
-            "the tail runs after that pass has asked the engine for the window's tabs"
-        );
-        app.pump();
-        app.pump();
-        assert_eq!(ran.load(Ordering::SeqCst), 1, "and only once");
+        (app, mock)
     }
 
-    #[test]
-    fn launch_opens_focused_window_before_secondary_windows() {
-        let store = Arc::new(BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(
-                    ardia_state::persistence::session::LoadOptions::default(),
-                ),
-                1_795_000_000_000,
-            ),
-            ardia_state::ids::IdGen::with_launch("unit-multi"),
-        ));
-        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
-        let engine: Arc<dyn BrowserEngine> = mock.clone();
-        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
-        app.show_windows_before_tabs();
-        let first = app
-            .dispatch_action(Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: None,
-                url: Some("https://first.example/".into()),
-                frame: None,
-            })
-            .expect("first window")
-            .window
-            .expect("first id");
-        let second = app
-            .dispatch_action(Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: None,
-                url: Some("https://second.example/".into()),
-                frame: None,
-            })
-            .expect("second window")
-            .window
-            .expect("second id");
-        assert_eq!(app.focused_window().as_ref(), Some(&second));
-        assert!(app.should_focus_browser_window(&second));
-        assert!(!app.should_focus_browser_window(&first));
-        app.start();
-        let opened_pass_1: Vec<WindowId> = app
-            .take_effects()
-            .into_iter()
-            .filter_map(|effect| match effect {
-                ShellEffect::OpenBrowserWindow { window, .. } => Some(window),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(opened_pass_1, vec![second]);
-        assert!(mock.live_tabs().is_empty());
-        app.pump();
-        let opened_pass_2: Vec<WindowId> = app
-            .take_effects()
-            .into_iter()
-            .filter_map(|effect| match effect {
-                ShellEffect::OpenBrowserWindow { window, .. } => Some(window),
-                _ => None,
-            })
-            .collect();
-        assert_eq!(opened_pass_2, vec![first]);
-        assert_eq!(mock.live_tabs().len(), 1);
-        app.pump();
-        assert_eq!(mock.live_tabs().len(), 2);
-    }
-
-    #[test]
-    fn secondary_windows_wait_while_the_focused_window_profile_is_loading() {
-        let store = Arc::new(BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(
-                    ardia_state::persistence::session::LoadOptions::default(),
-                ),
-                1_795_000_000_000,
-            ),
-            ardia_state::ids::IdGen::with_launch("unit-primary-hold"),
-        ));
-        let engine: Arc<dyn BrowserEngine> = Arc::new(ardia_engine::MockBrowserEngine::started());
-        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
-        app.show_windows_before_tabs();
-        let work = app
-            .dispatch_action(Action::CreateProfile {
-                name: "Work".into(),
-                color: None,
-                icon: None,
-            })
-            .expect("work profile")
-            .profile
-            .expect("work id");
-        let first = app
-            .dispatch_action(Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: None,
-                url: Some("https://first.example/".into()),
-                frame: None,
-            })
-            .expect("first window")
-            .window
-            .expect("first id");
-        let second = app
-            .dispatch_action(Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: Some(work.clone()),
-                url: Some("https://second.example/".into()),
-                frame: None,
-            })
-            .expect("second window")
-            .window
-            .expect("second id");
-        assert_eq!(app.focused_window().as_ref(), Some(&second));
-        app.bridge.lock().profile_waits.insert(work, 1);
-        let opened = |app: &AppCoordinator| -> Vec<WindowId> {
-            app.take_effects()
-                .into_iter()
-                .filter_map(|effect| match effect {
-                    ShellEffect::OpenBrowserWindow { window, .. } => Some(window),
-                    _ => None,
-                })
-                .collect()
-        };
-        app.start();
-        assert_eq!(opened(&app), vec![second]);
-        for _ in 0..3 {
-            app.mark_dirty();
-            app.pump();
-            assert!(
-                opened(&app).is_empty(),
-                "a secondary window opened while the focused window's profile was still loading"
-            );
-        }
-        assert!(
-            !app.first_window_tabs_shown
-                .load(std::sync::atomic::Ordering::Acquire)
-        );
-
-        *app.first_window_hold_since.lock() =
-            Some(std::time::Instant::now() - std::time::Duration::from_secs(3));
-        app.mark_dirty();
-        app.pump();
-        assert_eq!(opened(&app), vec![first]);
-        assert!(
-            app.first_window_tabs_shown
-                .load(std::sync::atomic::Ordering::Acquire)
-        );
-    }
-
-    #[test]
-    fn secondary_windows_wait_while_the_focused_plugin_page_waits_for_discovery() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = std::fs::canonicalize(dir.path()).unwrap();
-        let store = Arc::new(BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(
-                    ardia_state::persistence::session::LoadOptions::default(),
-                ),
-                1_795_000_000_000,
-            ),
-            ardia_state::ids::IdGen::with_launch("unit-primary-plugin-hold"),
-        ));
-        let engine: Arc<dyn BrowserEngine> = Arc::new(ardia_engine::MockBrowserEngine::started());
-        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
-        app.show_windows_before_tabs();
-        let service = crate::plugins::create(&app, &data, true);
-        service.begin_async_start();
-        *app.plugins.lock() = Some(Arc::clone(&service));
-        let first = app
-            .dispatch_action(Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: None,
-                url: Some("https://first.example/".into()),
-                frame: None,
-            })
-            .expect("first window")
-            .window
-            .expect("first id");
-        let focused = app
-            .dispatch_action(Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: None,
-                url: Some("ardia://demo-plugin/home".into()),
-                frame: None,
-            })
-            .expect("plugin window")
-            .window
-            .expect("plugin window id");
-        assert_eq!(app.focused_window().as_ref(), Some(&focused));
-        let plugin_tab = app
-            .store()
-            .snapshot()
-            .window(focused.as_str())
-            .and_then(|w| w.active_tab().cloned())
-            .expect("plugin tab");
-        let opened = |app: &AppCoordinator| -> Vec<WindowId> {
-            app.take_effects()
-                .into_iter()
-                .filter_map(|effect| match effect {
-                    ShellEffect::OpenBrowserWindow { window, .. } => Some(window),
-                    _ => None,
-                })
-                .collect()
-        };
-        app.start();
-        assert_eq!(opened(&app), vec![focused]);
-        for _ in 0..3 {
-            app.mark_dirty();
-            app.pump();
-            assert!(
-                opened(&app).is_empty(),
-                "a secondary window opened while the focused plugin page waited for discovery"
-            );
-        }
-        assert!(app.engine_tab(&plugin_tab).is_none());
-        assert!(
-            !app.first_window_tabs_shown
-                .load(std::sync::atomic::Ordering::Acquire)
-        );
-
-        service.finish_discovery();
-        let mut later: Vec<WindowId> = Vec::new();
-        for _ in 0..3 {
-            app.mark_dirty();
-            app.pump();
-            later.extend(opened(&app));
-        }
-        assert!(app.engine_tab(&plugin_tab).is_some());
-        assert_eq!(later, vec![first]);
-        assert!(
-            app.first_window_tabs_shown
-                .load(std::sync::atomic::Ordering::Acquire)
-        );
-    }
-
-    #[test]
-    fn saved_plugin_page_and_queued_launch_urls_wait_for_plugin_discovery() {
-        let dir = tempfile::tempdir().unwrap();
-        let data = std::fs::canonicalize(dir.path()).unwrap();
-        let store = Arc::new(BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(
-                    ardia_state::persistence::session::LoadOptions::default(),
-                ),
-                1_795_000_000_000,
-            ),
-            ardia_state::ids::IdGen::with_launch("unit-plugin-defer"),
-        ));
-        let engine: Arc<dyn BrowserEngine> = Arc::new(ardia_engine::MockBrowserEngine::started());
-        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
-        let service = crate::plugins::create(&app, &data, true);
-        service.begin_async_start();
-        *app.plugins.lock() = Some(Arc::clone(&service));
-
-        let window = app
-            .dispatch_action(Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: None,
-                url: Some("ardia://demo-plugin/home".into()),
-                frame: None,
-            })
-            .expect("window")
-            .window
-            .expect("window id");
-        let plugin_tab = app
-            .store()
-            .snapshot()
-            .window(window.as_str())
-            .and_then(|w| w.active_tab().cloned())
-            .expect("plugin tab");
-        app.queue_urls(["https://launch-link.example/".to_owned()]);
+    fn plain_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
+        let (app, mock) = unstarted_app("unit");
         app.start();
         app.pump();
-
-        assert!(app.engine_tab(&plugin_tab).is_none());
-        assert_eq!(app.pending_urls.lock().len(), 1);
-
-        service.finish_discovery();
-        app.pump();
-
-        assert!(app.engine_tab(&plugin_tab).is_some());
-        assert!(app.pending_urls.lock().is_empty());
-    }
-
-    #[test]
-    fn switching_to_a_tab_in_another_window_puts_that_window_on_screen() {
-        let app = mock_coordinator();
-        let open = |url: &str| {
-            app.dispatch_action(Action::OpenWindow {
-                kind: ardia_state::windows::WindowKind::Main,
-                profile: None,
-                url: Some(url.to_owned()),
-                frame: None,
-            })
-            .expect("a window")
-            .window
-            .expect("its id")
-        };
-        let here = open("https://here.example/");
-        let there = open("https://x.example/");
-        app.dispatch_action(Action::FocusWindow { window: here })
-            .expect("focused");
-        let x = app
-            .store
-            .snapshot()
-            .active_tab(there.as_str())
-            .map(|t| t.id.clone())
-            .expect("x.com is shown there");
         app.take_effects();
-        ardia_ui::switch_tab::switch_to_tab(app.as_ref(), x);
-        assert_eq!(app.store.snapshot().focus_order.first(), Some(&there));
-        assert!(
-            app.take_effects()
-                .iter()
-                .any(|e| matches!(e, ShellEffect::FocusWindow { window } if *window == there)),
-            "the shell activates that window's native window"
-        );
+        (app, mock)
+    }
+
+    fn open_window(
+        app: &AppCoordinator,
+        kind: WindowKind,
+        profile: Option<ProfileId>,
+        url: Option<&str>,
+    ) -> WindowId {
+        app.dispatch_action(Action::OpenWindow {
+            kind,
+            profile,
+            url: url.map(str::to_owned),
+            frame: None,
+        })
+        .expect("window")
+        .window
+        .expect("window id")
+    }
+
+    fn opened_windows(app: &AppCoordinator) -> Vec<WindowId> {
+        app.take_effects()
+            .into_iter()
+            .filter_map(|effect| match effect {
+                ShellEffect::OpenBrowserWindow { window, .. } => Some(window),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn first_engine_window(app: &AppCoordinator) -> EngineWindowId {
+        *app.bridge
+            .lock()
+            .windows
+            .iter()
+            .next()
+            .expect("engine window")
+            .1
     }
 
     fn downloading(app: &AppCoordinator, id: &str) {
@@ -6501,891 +6153,83 @@ mod tests {
             .collect()
     }
 
-    fn quitting_app() -> (Arc<AppCoordinator>, Arc<ardia_engine::MockBrowserEngine>) {
-        let store = Arc::new(BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(
-                    ardia_state::persistence::session::LoadOptions::default(),
-                ),
-                1_795_000_000_000,
-            ),
-            ardia_state::ids::IdGen::with_launch("unit"),
-        ));
-        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
-        let engine: Arc<dyn BrowserEngine> = mock.clone();
-        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
-        app.start();
-        app.pump();
-        app.dispatch_action(Action::OpenWindow {
-            kind: ardia_state::windows::WindowKind::Main,
-            profile: None,
-            url: None,
-            frame: None,
-        })
-        .expect("a window");
+    fn quitting_app() -> (Arc<AppCoordinator>, Arc<MockBrowserEngine>) {
+        let (app, mock) = plain_app();
+        open_window(&app, WindowKind::Main, None, None);
         app.pump();
         downloading(&app, &format!("{}1", crate::webkit::downloads::ID_PREFIX));
         app.take_effects();
         (app, mock)
     }
 
-    #[test]
-    fn asking_to_quit_again_while_asked_shows_one_question() {
-        let (app, _mock) = quitting_app();
-        app.request_quit_from_user();
-        app.request_quit_from_user();
-        app.request_quit();
-        assert_eq!(download_questions(&app), [(1, true)]);
-    }
-
-    #[test]
-    fn a_quit_from_the_system_asks_about_downloads_before_the_engine_quits() {
-        let (app, mock) = quitting_app();
-        mock.emit(ardia_engine::EngineEvent::MenuCommand {
-            command: "terminateRequested".into(),
-            arg: None,
-        });
-        app.pump();
-        assert_eq!(
-            download_questions(&app),
-            [(1, true)],
-            "a system quit asks about the WebKit download first"
-        );
-        assert!(!app.is_shutting_down());
-        assert!(terminate_answers(&mock).is_empty(), "the engine waits");
-        app.quit_with_downloads_confirmed(current_attempt(&app));
-        assert_eq!(terminate_answers(&mock), [true]);
-        assert!(
-            !mock.calls().contains(&ardia_engine::mock::MockCall::Quit),
-            "the engine's own terminate goes on instead of a second quit"
-        );
-    }
-
-    #[test]
-    fn declining_a_system_quit_tells_the_engine_and_ends_that_attempt() {
-        let (app, mock) = quitting_app();
-        mock.emit(ardia_engine::EngineEvent::MenuCommand {
-            command: "terminateRequested".into(),
-            arg: None,
-        });
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        app.quit_with_downloads_declined(current_attempt(&app));
-        assert_eq!(terminate_answers(&mock), [false]);
-        app.request_quit_from_user();
-        assert_eq!(
-            download_questions(&app),
-            [(1, true)],
-            "a new attempt asks again"
-        );
-        app.quit_with_downloads_declined(current_attempt(&app));
-        app.hold_for_quit();
-        let window = *app
-            .bridge
-            .lock()
-            .windows
-            .iter()
-            .next()
-            .expect("engine window")
-            .1;
-        mock.emit(ardia_engine::EngineEvent::ConfirmCloseWithDownloads {
-            window,
-            count: 1,
-            request: 9,
-        });
-        app.pump();
-        assert_eq!(
-            download_questions(&app),
-            [(2, true)],
-            "a declined attempt never answers the engine's question for you"
-        );
-    }
-
-    #[test]
-    fn a_download_question_stands_in_for_the_quit_warning() {
-        let (app, _mock) = quitting_app();
-        app.dispatch_action(Action::UpdateSettings {
-            patch: ardia_state::settings::SettingsPatch::new().set("warnBeforeQuitting", true),
-            from_sync: false,
-        })
-        .expect("settings");
-        app.take_effects();
-        app.request_quit_from_user();
-        assert_eq!(download_questions(&app), [(1, true)]);
-    }
-
-    fn system_quit() -> ardia_engine::EngineEvent {
-        ardia_engine::EngineEvent::MenuCommand {
+    fn system_quit() -> EngineEvent {
+        EngineEvent::MenuCommand {
             command: "terminateRequested".into(),
             arg: None,
         }
     }
 
-    fn holds_terminate(app: &Arc<AppCoordinator>) -> bool {
-        use ardia_engine::HostPolicy;
-        crate::policy::AppPolicy::new(Arc::downgrade(app), Vec::new()).holds_terminate()
-    }
-
-    #[test]
-    fn a_system_quit_lost_to_an_event_overflow_is_asked_after_the_resync() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit());
-        for n in 0..(ardia_engine::DEFAULT_EVENT_CAPACITY as u64 * 4 + 8) {
-            mock.emit(ardia_engine::EngineEvent::TabWillClose {
-                tab: ardia_engine::EngineTabId::from_raw(1_000_000 + n).expect("tab"),
-            });
-        }
-        app.pump();
-        assert_eq!(
-            download_questions(&app),
-            [(1, true)],
-            "the dropped system quit comes back with the resync and asks"
-        );
-        assert!(holds_terminate(&app), "the host holds the system quit");
-        app.quit_with_downloads_declined(current_attempt(&app));
-        assert_eq!(terminate_answers(&mock), [false]);
-        assert!(mock.events().open_prompts().is_empty());
-    }
-
-    #[test]
-    fn a_system_quit_the_engine_refused_to_hear_answered_is_left_to_cancel() {
-        let (app, mock) = quitting_app();
-        assert!(!holds_terminate(&app), "nothing is held before a quit");
-        mock.emit(system_quit());
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        assert!(
-            holds_terminate(&app),
-            "while the question is up the bridge keeps waiting"
-        );
-        mock.refuse_terminate_answers(true);
-        app.quit_with_downloads_confirmed(current_attempt(&app));
-        assert!(
-            !holds_terminate(&app),
-            "an answer that didn't get through leaves the bridge to cancel the quit"
-        );
-        mock.refuse_terminate_answers(false);
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        app.pump();
-        mock.emit(system_quit());
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)], "the next quit asks");
-        assert!(holds_terminate(&app));
-        app.quit_with_downloads_declined(current_attempt(&app));
-        assert!(!holds_terminate(&app), "a declined quit isn't held");
-    }
-
-    fn system_quit_attempt(command: &str, attempt: &str) -> ardia_engine::EngineEvent {
-        ardia_engine::EngineEvent::MenuCommand {
+    fn system_quit_attempt(command: &str, attempt: &str) -> EngineEvent {
+        EngineEvent::MenuCommand {
             command: command.into(),
             arg: Some(attempt.into()),
         }
     }
 
-    fn terminate_attempts(mock: &ardia_engine::MockBrowserEngine) -> Vec<(bool, Option<String>)> {
+    fn emit_confirm_downloads(mock: &MockBrowserEngine, window: EngineWindowId, request: u64) {
+        mock.emit(EngineEvent::ConfirmCloseWithDownloads {
+            window,
+            count: 1,
+            request,
+        });
+    }
+
+    fn emit_overflow(mock: &MockBrowserEngine, base: u64) {
+        for n in 0..(ardia_engine::DEFAULT_EVENT_CAPACITY as u64 * 4 + 8) {
+            mock.emit(EngineEvent::TabWillClose {
+                tab: EngineTabId::from_raw(base + n).expect("tab"),
+            });
+        }
+    }
+
+    fn holds_terminate(app: &Arc<AppCoordinator>) -> bool {
+        crate::policy::AppPolicy::new(Arc::downgrade(app), Vec::new()).holds_terminate()
+    }
+
+    fn terminate_attempts(mock: &MockBrowserEngine) -> Vec<(bool, Option<String>)> {
         mock.calls()
             .into_iter()
             .filter_map(|call| match call {
-                ardia_engine::mock::MockCall::Global(
-                    ardia_engine::GlobalCommand::AnswerTerminate { quit, attempt },
-                ) => Some((quit, attempt)),
+                MockCall::Global(GlobalCommand::AnswerTerminate { quit, attempt }) => {
+                    Some((quit, attempt))
+                }
                 _ => None,
             })
             .collect()
     }
 
-    #[test]
-    fn a_system_quit_that_ended_before_the_app_heard_it_never_starts_shutting_down() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit());
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        app.pump();
-        assert!(download_questions(&app).is_empty(), "nothing asks about it");
-        assert!(!app.is_shutting_down());
-        assert!(terminate_answers(&mock).is_empty());
-        mock.emit(system_quit_attempt("terminateRequested", "4"));
-        mock.emit(system_quit_attempt("terminateUnanswered", "4"));
-        app.pump();
-        assert!(download_questions(&app).is_empty());
-        assert!(!app.is_shutting_down());
-        assert!(terminate_answers(&mock).is_empty());
+    fn terminate_answers(mock: &MockBrowserEngine) -> Vec<bool> {
+        terminate_attempts(mock)
+            .into_iter()
+            .map(|(quit, _)| quit)
+            .collect()
     }
 
-    #[test]
-    fn a_question_for_an_older_engine_quit_never_answers_the_newer_one() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit_attempt("terminateRequested", "1"));
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        let first = current_attempt(&app);
-        mock.emit(system_quit_attempt("terminateUnanswered", "1"));
-        app.pump();
-        assert_eq!(current_attempt(&app), 0, "the engine ended that quit");
-        assert!(
-            app.take_effects()
-                .contains(&ShellEffect::DismissQuitQuestion { attempt: first }),
-            "the ended quit's question closes"
-        );
-        mock.emit(system_quit_attempt("terminateRequested", "2"));
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)], "the new quit asks");
-        app.quit_with_downloads_confirmed(first);
-        assert!(
-            terminate_attempts(&mock).is_empty(),
-            "the old question's answer goes nowhere"
-        );
-        app.quit_with_downloads_confirmed(current_attempt(&app));
-        assert_eq!(terminate_attempts(&mock), [(true, Some("2".into()))]);
-    }
-
-    #[test]
-    fn confirming_a_quit_the_engine_already_ended_never_starts_shutting_down() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit_attempt("terminateRequested", "1"));
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        mock.emit(system_quit_attempt("terminateUnanswered", "1"));
-        app.quit_with_downloads_confirmed(current_attempt(&app));
-        assert!(
-            !app.is_shutting_down(),
-            "an ended quit doesn't shut the app down"
-        );
-        assert!(terminate_attempts(&mock).is_empty());
-        app.pump();
-        mock.emit(system_quit_attempt("terminateRequested", "2"));
-        app.pump();
-        assert_eq!(
-            download_questions(&app),
-            [(1, true)],
-            "the next quit asks instead of being approved unseen"
-        );
-        assert!(terminate_attempts(&mock).is_empty());
-    }
-
-    #[test]
-    fn a_newer_system_quit_replaces_a_question_whose_end_was_lost() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit_attempt("terminateRequested", "1"));
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        let first = current_attempt(&app);
-        mock.events()
-            .settle_prompt(&ardia_engine::PromptKey::Terminate);
-        mock.emit(system_quit_attempt("terminateRequested", "2"));
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)], "the new quit asks");
-        assert_ne!(current_attempt(&app), first);
-        app.quit_with_downloads_confirmed(current_attempt(&app));
-        assert_eq!(terminate_attempts(&mock), [(true, Some("2".into()))]);
-    }
-
-    #[test]
-    fn a_refused_quit_answer_leaves_shutdown_and_the_next_quit_asks() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit_attempt("terminateRequested", "1"));
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        mock.refuse_terminate_answers(true);
-        app.quit_with_downloads_confirmed(current_attempt(&app));
-        mock.refuse_terminate_answers(false);
-        assert!(!app.is_shutting_down(), "a refused answer leaves shutdown");
-        assert_eq!(current_attempt(&app), 0);
-        mock.emit(system_quit_attempt("terminateUnanswered", "1"));
-        mock.emit(system_quit_attempt("terminateRequested", "2"));
-        app.pump();
-        assert_eq!(
-            download_questions(&app),
-            [(1, true)],
-            "the next quit is asked, not approved unseen"
-        );
-        assert!(
-            terminate_attempts(&mock)
-                .iter()
-                .all(|(_, attempt)| attempt.as_deref() != Some("2"))
-        );
-    }
-
-    #[test]
-    fn a_cancelled_handoff_lost_to_an_overflow_frees_the_next_quit() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit_attempt("terminateRequested", "1"));
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        app.quit_with_downloads_confirmed(current_attempt(&app));
-        assert!(app.is_shutting_down());
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        for n in 0..(ardia_engine::DEFAULT_EVENT_CAPACITY as u64 * 4 + 8) {
-            mock.emit(ardia_engine::EngineEvent::TabWillClose {
-                tab: ardia_engine::EngineTabId::from_raw(2_000_000 + n).expect("tab"),
-            });
-        }
-        app.pump();
-        assert!(!app.is_shutting_down());
-        assert_eq!(
-            current_attempt(&app),
-            0,
-            "the lost cancel's attempt is gone"
-        );
-        mock.emit(system_quit_attempt("terminateRequested", "2"));
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)], "the next quit asks");
-    }
-
-    #[test]
-    fn an_unnumbered_unanswered_quit_ends_the_question_it_belongs_to() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit());
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        let first = current_attempt(&app);
-        mock.emit(ardia_engine::EngineEvent::MenuCommand {
-            command: "terminateUnanswered".into(),
-            arg: None,
-        });
-        app.pump();
-        assert_eq!(current_attempt(&app), 0);
-        mock.emit(system_quit());
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)], "the next quit asks");
-        app.quit_with_downloads_confirmed(first);
-        assert!(
-            terminate_answers(&mock).is_empty(),
-            "the old question's answer never approves the new quit"
-        );
-    }
-
-    #[test]
-    fn a_cancel_queued_behind_will_shut_down_still_makes_the_next_quit_ask() {
-        let (app, mock) = quitting_app();
-        mock.emit(ardia_engine::EngineEvent::WillShutDown);
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        mock.emit(system_quit_attempt("terminateRequested", "2"));
-        app.pump();
-        assert!(
-            !app.is_shutting_down(),
-            "the cancel applied after the shutdown wins"
-        );
-        assert_eq!(download_questions(&app), [(1, true)], "the new quit asks");
-        assert!(
-            terminate_attempts(&mock).is_empty(),
-            "nothing approves it unseen"
-        );
-    }
-
-    #[test]
-    fn a_lost_unanswered_notice_frees_a_later_local_quit() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit_attempt("terminateRequested", "1"));
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        mock.emit(system_quit_attempt("terminateUnanswered", "1"));
-        for n in 0..(ardia_engine::DEFAULT_EVENT_CAPACITY as u64 * 4 + 8) {
-            mock.emit(ardia_engine::EngineEvent::TabWillClose {
-                tab: ardia_engine::EngineTabId::from_raw(3_000_000 + n).expect("tab"),
-            });
-        }
-        app.pump();
-        assert_eq!(
-            current_attempt(&app),
-            0,
-            "the resync ends the question the engine dropped"
-        );
-        assert!(!app.holds_system_quit());
-        app.request_quit_from_user();
-        assert_eq!(
-            download_questions(&app),
-            [(1, true)],
-            "a local quit asks again"
-        );
-    }
-
-    #[test]
-    fn a_cancel_queued_after_an_overflow_applies_once_and_in_order() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit_attempt("terminateRequested", "1"));
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        for n in 0..(ardia_engine::DEFAULT_EVENT_CAPACITY as u64 * 4 + 8) {
-            mock.emit(ardia_engine::EngineEvent::TabWillClose {
-                tab: ardia_engine::EngineTabId::from_raw(4_000_000 + n).expect("tab"),
-            });
-        }
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        mock.emit(system_quit_attempt("terminateRequested", "2"));
-        app.pump();
-        assert_eq!(
-            download_questions(&app),
-            [(1, true)],
-            "quit 2 is asked once, after its cancelled predecessor"
-        );
-        assert!(app.holds_system_quit(), "quit 2 is still being asked");
-        app.quit_with_downloads_confirmed(current_attempt(&app));
-        assert_eq!(terminate_attempts(&mock), [(true, Some("2".into()))]);
-    }
-
-    #[test]
-    fn confirming_an_old_unnumbered_quit_never_approves_its_replacement() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit());
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        let first = current_attempt(&app);
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        mock.emit(system_quit());
-        app.quit_with_downloads_confirmed(first);
-        assert!(
-            terminate_attempts(&mock).is_empty(),
-            "the old question's yes doesn't reach the new unnumbered quit"
-        );
-        assert!(!app.is_shutting_down());
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)], "the new quit asks");
-        app.quit_with_downloads_confirmed(current_attempt(&app));
-        assert_eq!(terminate_attempts(&mock), [(true, Some("~2".into()))]);
-    }
-
-    #[test]
-    fn a_shutdown_lost_to_an_overflow_is_rebuilt_on_resync() {
-        let (app, mock) = quitting_app();
-        mock.emit(ardia_engine::EngineEvent::WillShutDown);
-        for n in 0..(ardia_engine::DEFAULT_EVENT_CAPACITY as u64 * 4 + 8) {
-            mock.emit(ardia_engine::EngineEvent::TabWillClose {
-                tab: ardia_engine::EngineTabId::from_raw(5_000_000 + n).expect("tab"),
-            });
-        }
-        app.pump();
-        assert_eq!(
-            *app.system_quit.lock(),
-            crate::system_quit::SystemQuit::ShuttingDown { attempt: None }
-        );
-        mock.emit(system_quit_attempt("terminateRequested", "2"));
-        app.pump();
-        assert!(
-            download_questions(&app).is_empty(),
-            "a quit during a shutdown isn't asked"
-        );
-        assert_eq!(terminate_attempts(&mock), [(true, Some("2".into()))]);
-    }
-
-    #[test]
-    fn a_stale_unnumbered_request_never_binds_to_its_replacement() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit());
-        app.pump();
-        app.quit_with_downloads_confirmed(current_attempt(&app));
-        assert_eq!(terminate_attempts(&mock), [(true, Some("~1".into()))]);
-        download_questions(&app);
-        mock.emit(system_quit());
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        mock.emit(system_quit());
-        app.pump();
-        assert_eq!(
-            terminate_attempts(&mock),
-            [(true, Some("~1".into()))],
-            "request 2 is stale and request 3 isn't approved on its behalf"
-        );
-        assert_eq!(download_questions(&app), [(1, true)], "request 3 asks");
-    }
-
-    #[test]
-    fn declining_an_old_unnumbered_quit_never_answers_its_replacement() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit());
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        let first = current_attempt(&app);
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        mock.emit(system_quit());
-        app.quit_with_downloads_declined(first);
-        assert!(
-            terminate_attempts(&mock).is_empty(),
-            "the old question's no doesn't reach the new quit"
-        );
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)], "the new quit asks");
-    }
-
-    #[test]
-    fn a_question_open_through_a_cancelled_shutdown_never_answers_the_next_quit() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit_attempt("terminateRequested", "1"));
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        let first = current_attempt(&app);
-        mock.emit(ardia_engine::EngineEvent::WillShutDown);
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        mock.emit(system_quit_attempt("terminateRequested", "2"));
-        app.pump();
-        assert_eq!(
-            download_questions(&app),
-            [(1, true)],
-            "quit 2 asks with its own question"
-        );
-        assert_ne!(current_attempt(&app), first);
-        app.quit_with_downloads_confirmed(first);
-        app.quit_with_downloads_declined(first);
-        assert!(
-            terminate_attempts(&mock).is_empty(),
-            "the old question answers nothing"
-        );
-        app.quit_with_downloads_confirmed(current_attempt(&app));
-        assert_eq!(terminate_attempts(&mock), [(true, Some("2".into()))]);
-    }
-
-    #[test]
-    fn a_request_lost_behind_an_in_flight_cancel_is_asked_after_it() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit_attempt("terminateRequested", "1"));
-        app.pump();
-        app.quit_with_downloads_confirmed(current_attempt(&app));
-        download_questions(&app);
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        mock.emit(system_quit_attempt("terminateRequested", "2"));
-        drop(app.feed.take_counted());
-        *app.events_ahead.lock() = VecDeque::from([ardia_engine::EngineEvent::QuitCancelled]);
-        app.resync();
-        assert_eq!(
-            terminate_attempts(&mock),
-            [(true, Some("1".into()))],
-            "the replay waits for the cancel instead of approving quit 2"
-        );
-        app.events_ahead.lock().clear();
-        app.quit_cancelled_by_engine();
-        assert_eq!(
-            download_questions(&app),
-            [(1, true)],
-            "quit 2 asks after the cancel"
-        );
-    }
-
-    #[test]
-    fn a_shutdown_older_than_a_recovered_cancel_changes_nothing() {
-        let (app, mock) = quitting_app();
-        mock.emit(ardia_engine::EngineEvent::WillShutDown);
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        drop(app.feed.take_counted());
-        *app.events_ahead.lock() = VecDeque::from([ardia_engine::EngineEvent::WillShutDown]);
-        app.resync();
-        app.apply_counted_events(vec![crate::counted::Counted::new(
-            ardia_engine::EngineEvent::WillShutDown,
-        )]);
-        assert!(
-            !app.is_shutting_down(),
-            "the cancel the resync recovered outranks the older shutdown notice"
-        );
-        mock.emit(system_quit_attempt("terminateRequested", "2"));
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)], "the next quit asks");
-    }
-
-    #[test]
-    fn two_cancels_ahead_of_a_request_ask_it_once() {
-        let (app, mock) = quitting_app();
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        mock.emit(system_quit_attempt("terminateRequested", "2"));
-        app.pump();
-        assert_eq!(
-            download_questions(&app),
-            [(1, true)],
-            "quit 2 is asked once"
-        );
-    }
-
-    #[test]
-    fn an_automatic_yes_the_engine_refused_ends_the_quit_so_the_next_one_asks() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit_attempt("terminateRequested", "1"));
-        app.pump();
-        app.quit_with_downloads_confirmed(current_attempt(&app));
-        mock.refuse_terminate_answers(true);
-        mock.emit(system_quit_attempt("terminateRequested", "2"));
-        app.pump();
-        mock.refuse_terminate_answers(false);
-        assert!(
-            !app.is_shutting_down(),
-            "a quit the engine wouldn't take, while it isn't shutting down, is over"
-        );
-        app.take_effects();
-        mock.emit(system_quit_attempt("terminateUnanswered", "2"));
-        mock.emit(system_quit_attempt("terminateRequested", "3"));
-        app.pump();
-        assert_eq!(
-            download_questions(&app),
-            [(1, true)],
-            "the next quit asks again instead of being ignored or approved unasked"
-        );
-    }
-
-    #[test]
-    fn an_automatic_yes_refused_while_the_engine_shuts_down_is_retried_on_resync() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit_attempt("terminateRequested", "1"));
-        app.pump();
-        app.quit_with_downloads_confirmed(current_attempt(&app));
-        mock.emit(ardia_engine::EngineEvent::WillShutDown);
-        app.pump();
-        mock.refuse_terminate_answers(true);
-        mock.emit(system_quit_attempt("terminateRequested", "2"));
-        app.pump();
-        mock.refuse_terminate_answers(false);
-        assert!(app.is_shutting_down());
-        let before = terminate_attempts(&mock)
-            .iter()
-            .filter(|(_, attempt)| attempt.as_deref() == Some("2"))
-            .count();
-        mock.emit(ardia_engine::EngineEvent::EventsDropped {
-            count: 1,
-            resync: true,
-        });
-        app.pump();
-        let after = terminate_attempts(&mock)
-            .iter()
-            .filter(|(quit, attempt)| *quit && attempt.as_deref() == Some("2"))
-            .count();
-        assert!(after > before, "the refused yes for quit 2 is sent again");
-    }
-
-    #[test]
-    fn a_replacement_quit_never_inherits_a_question_the_user_also_asked() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit_attempt("terminateRequested", "1"));
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        let first = current_attempt(&app);
-        app.request_quit_from_user();
-        assert!(
-            download_questions(&app).is_empty(),
-            "the user's quit joins the open question"
-        );
-        mock.emit(system_quit_attempt("terminateRequested", "2"));
-        app.pump();
-        assert_eq!(
-            download_questions(&app),
-            [(1, true)],
-            "quit 2 asks with its own question"
-        );
-        assert_ne!(current_attempt(&app), first);
-        app.quit_with_downloads_confirmed(first);
-        app.quit_with_downloads_declined(first);
-        assert!(
-            terminate_attempts(&mock).is_empty(),
-            "the old question answers nothing"
-        );
-    }
-
-    #[test]
-    fn only_the_last_cancel_in_flight_asks_the_open_quit() {
-        let (app, mock) = quitting_app();
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        mock.emit(system_quit_attempt("terminateRequested", "2"));
-        drop(app.feed.take_counted());
-        *app.events_ahead.lock() = VecDeque::from([ardia_engine::EngineEvent::QuitCancelled]);
-        app.quit_cancelled_by_engine();
-        assert!(
-            download_questions(&app).is_empty(),
-            "a cancel still ahead asks nothing yet"
-        );
-        app.events_ahead.lock().clear();
-        app.quit_cancelled_by_engine();
-        assert_eq!(
-            download_questions(&app),
-            [(1, true)],
-            "the last cancel asks once"
-        );
+    fn has_resolved_downloads(mock: &MockBrowserEngine, request: u64) -> bool {
+        mock.calls().contains(&MockCall::Global(
+            GlobalCommand::ResolveCloseWithDownloads {
+                request,
+                close_anyway: true,
+            },
+        ))
     }
 
     fn current_attempt(app: &AppCoordinator) -> u64 {
         app.quit_attempt.lock().map_or(0, |attempt| attempt.id)
     }
 
-    #[test]
-    fn a_late_cancel_or_answer_for_an_ended_quit_leaves_the_next_one_alone() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit());
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        let first = current_attempt(&app);
-        app.quit_with_downloads_declined(first);
-        assert_eq!(terminate_answers(&mock), [false]);
-        app.request_quit_from_user();
-        assert_eq!(download_questions(&app), [(1, true)], "the next quit asks");
-        let second = current_attempt(&app);
-        assert_ne!(first, second);
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        app.pump();
-        app.quit_with_downloads_declined(first);
-        app.quit_with_downloads_confirmed(first);
-        app.request_quit_from_user();
-        assert_eq!(
-            download_questions(&app),
-            [],
-            "the first quit's late cancel and answers leave the second one asking"
-        );
-        assert!(!app.is_shutting_down());
-        app.quit_with_downloads_confirmed(second);
-        assert!(app.take_effects().contains(&ShellEffect::Quit));
-    }
-
-    #[test]
-    fn the_users_own_quit_outlives_a_system_quit_that_joined_it() {
-        let (app, mock) = quitting_app();
-        app.request_quit_from_user();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        let own = current_attempt(&app);
-        mock.emit(system_quit_attempt("terminateRequested", "1"));
-        app.pump();
-        assert!(
-            download_questions(&app).is_empty(),
-            "the system quit joins the open question"
-        );
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        app.pump();
-        assert_eq!(current_attempt(&app), own, "the user's question stays live");
-        app.quit_with_downloads_confirmed(own);
-        assert!(
-            app.take_effects().contains(&ShellEffect::Quit),
-            "answering Quit quits"
-        );
-        assert!(terminate_answers(&mock).is_empty());
-    }
-
-    #[test]
-    fn a_shutdown_after_the_system_quit_ended_ends_the_users_question_too() {
-        let (app, mock) = quitting_app();
-        app.request_quit_from_user();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        let own = current_attempt(&app);
-        mock.emit(system_quit_attempt("terminateRequested", "1"));
-        app.pump();
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        mock.emit(ardia_engine::EngineEvent::WillShutDown);
-        app.pump();
-        app.quit_with_downloads_confirmed(own);
-        assert!(
-            !app.take_effects().contains(&ShellEffect::Quit),
-            "the engine is already shutting down"
-        );
-    }
-
-    fn terminate_answers(mock: &ardia_engine::MockBrowserEngine) -> Vec<bool> {
-        mock.calls()
-            .into_iter()
-            .filter_map(|call| match call {
-                ardia_engine::mock::MockCall::Global(
-                    ardia_engine::GlobalCommand::AnswerTerminate { quit, .. },
-                ) => Some(quit),
-                _ => None,
-            })
-            .collect()
-    }
-
-    #[test]
-    fn quitting_with_a_webkit_download_asks_once_with_every_download_counted() {
-        let store = Arc::new(BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(
-                    ardia_state::persistence::session::LoadOptions::default(),
-                ),
-                1_795_000_000_000,
-            ),
-            ardia_state::ids::IdGen::with_launch("unit"),
-        ));
-        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
-        let engine: Arc<dyn BrowserEngine> = mock.clone();
-        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
-        app.start();
-        app.pump();
-        app.dispatch_action(Action::OpenWindow {
-            kind: ardia_state::windows::WindowKind::Main,
-            profile: None,
-            url: None,
-            frame: None,
-        })
-        .expect("a window");
-        app.pump();
-        assert!(!app.bridge.lock().windows.is_empty(), "a window is open");
-        downloading(&app, &format!("{}1", crate::webkit::downloads::ID_PREFIX));
-        downloading(&app, "chromium-download-1");
-        app.take_effects();
-        app.request_quit();
-        assert_eq!(
-            download_questions(&app),
-            [(2, true)],
-            "a WebKit download asks before quitting even with a window open"
-        );
-        assert!(!app.is_shutting_down());
-        app.quit_with_downloads_confirmed(current_attempt(&app));
-        assert!(app.is_shutting_down());
-        let window = *app
-            .bridge
-            .lock()
-            .windows
-            .iter()
-            .next()
-            .expect("engine window")
-            .1;
-        mock.emit(ardia_engine::EngineEvent::ConfirmCloseWithDownloads {
-            window,
-            count: 1,
-            request: 7,
-        });
-        app.pump();
-        assert_eq!(
-            download_questions(&app),
-            [],
-            "the engine's own question isn't asked a second time"
-        );
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        app.pump();
-        app.hold_for_quit();
-        mock.emit(ardia_engine::EngineEvent::ConfirmCloseWithDownloads {
-            window,
-            count: 1,
-            request: 8,
-        });
-        app.pump();
-        assert_eq!(
-            download_questions(&app),
-            [(2, true)],
-            "a quit the engine asks about counts WebKit's downloads too"
-        );
-    }
-
-    #[test]
-    fn a_quit_the_engine_cancels_keeps_plugins_running() {
-        let store = Arc::new(BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(
-                    ardia_state::persistence::session::LoadOptions::default(),
-                ),
-                1_795_000_000_000,
-            ),
-            ardia_state::ids::IdGen::with_launch("unit"),
-        ));
-        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
-        let engine: Arc<dyn BrowserEngine> = mock.clone();
-        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
-        app.start();
-        app.pump();
-        let dir = tempfile::tempdir().unwrap();
-        let service = crate::plugins::PluginService::new(
-            crate::plugins::PluginFolders::new(dir.path().to_path_buf(), dir.path().join("config")),
-            Arc::new(crate::plugins::CoordinatorEnv::new(app.weak())),
-        );
-        *app.plugins.lock() = Some(service);
-        app.quit_now();
-        assert!(app.is_shutting_down());
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        app.pump();
-        assert!(!app.is_shutting_down());
-        assert!(
-            app.plugin_service().is_some(),
-            "plugins stop only once the quit is committed"
-        );
-        app.begin_shutdown();
-        assert!(app.plugin_service().is_none());
+    fn quits(app: &AppCoordinator) -> bool {
+        app.take_effects().contains(&ShellEffect::Quit)
     }
 
     fn background_tab(app: &AppCoordinator, window: &WindowId, url: &str) -> TabId {
@@ -7402,52 +6246,265 @@ mod tests {
         .unwrap()
     }
 
+    fn setup_rejected_update(with_copy: bool) -> tempfile::TempDir {
+        let caches = tempfile::tempdir().unwrap();
+        if with_copy {
+            let copy = caches.path().join("abc").join("Ardia.app");
+            std::fs::create_dir_all(copy.join("Contents")).unwrap();
+            std::fs::write(
+                copy.join("Contents/Info.plist"),
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
+                 <plist version=\"1.0\"><dict>\
+                 <key>CFBundleVersion</key><string>100</string>\
+                 </dict></plist>",
+            )
+            .unwrap();
+        }
+        crate::updater::staged_copies::under_for_test(caches.path().to_path_buf());
+        crate::updater::reject_staged_for_test("100");
+        caches
+    }
+
     #[test]
-    fn a_page_that_stayed_never_closes_with_its_source() {
-        let app = mock_coordinator();
+    fn action_names_and_replay_tab_equality() {
+        assert_eq!(
+            action_name(&Action::OpenLastWindowOrNew),
+            "OpenLastWindowOrNew"
+        );
+        assert_eq!(
+            action_name(&Action::ActivateTab {
+                tab: TabId::new("t")
+            }),
+            "ActivateTab"
+        );
+        assert_eq!(password_action("notNow"), Some(PasswordPromptAction::Nope));
+        assert_eq!(password_action("bogus"), None);
+        assert_eq!(
+            autofill_action("accept"),
+            Some(AutofillPromptAction::Accept)
+        );
+        let tabs = |ids: &[&str]| ids.iter().map(|id| TabId::new(*id)).collect::<Vec<_>>();
+        assert!(same_tabs(&tabs(&["a", "b"]), &tabs(&["b", "a"])));
+        assert!(!same_tabs(&tabs(&["a", "b"]), &tabs(&["a"])));
+        assert!(!same_tabs(&tabs(&["a"]), &tabs(&["c"])));
+        let pages = ClosingPages {
+            removed: tabs(&["a"]),
+            unloaded: tabs(&["p"]),
+        };
+        assert_eq!(pages.all(), tabs(&["a", "p"]));
+    }
+
+    #[test]
+    fn launch_ordering_waits_for_focused_window_profile_and_plugin_discovery() {
+        let (app, mock) = unstarted_app("unit");
+        app.show_windows_before_tabs();
+        let ran = Arc::new(AtomicUsize::new(0));
+        let tabs_when_ran = Arc::new(Mutex::new(None));
+        {
+            let (ran, tabs_when_ran, mock) = (ran.clone(), tabs_when_ran.clone(), mock.clone());
+            app.after_first_windows(move |_| {
+                ran.fetch_add(1, Ordering::SeqCst);
+                *tabs_when_ran.lock() = Some(mock.live_tabs().len());
+            });
+        }
+        let restored = open_window(
+            &app,
+            WindowKind::Main,
+            None,
+            Some("https://restored.example/"),
+        );
+        assert!(mock.live_tabs().is_empty());
+        app.start();
+        assert!(opened_windows(&app).contains(&restored));
+        assert_eq!(ran.load(Ordering::SeqCst), 0);
+        app.pump();
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+        assert!(tabs_when_ran.lock().is_some_and(|tabs| tabs > 0));
+        app.pump();
+        app.pump();
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+
+        let (app, mock) = unstarted_app("unit-multi");
+        app.show_windows_before_tabs();
+        let first = open_window(&app, WindowKind::Main, None, Some("https://first.example/"));
+        let second = open_window(
+            &app,
+            WindowKind::Main,
+            None,
+            Some("https://second.example/"),
+        );
+        assert_eq!(app.focused_window().as_ref(), Some(&second));
+        assert!(app.should_focus_browser_window(&second));
+        assert!(!app.should_focus_browser_window(&first));
+        app.start();
+        assert_eq!(opened_windows(&app), vec![second]);
+        assert!(mock.live_tabs().is_empty());
+        app.pump();
+        assert_eq!(opened_windows(&app), vec![first]);
+        assert_eq!(mock.live_tabs().len(), 1);
+        app.pump();
+        assert_eq!(mock.live_tabs().len(), 2);
+
+        let (app, _) = unstarted_app("unit-primary-hold");
+        app.show_windows_before_tabs();
+        let work = app
+            .dispatch_action(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .unwrap()
+            .profile
+            .unwrap();
+        let first = open_window(&app, WindowKind::Main, None, Some("https://first.example/"));
+        let second = open_window(
+            &app,
+            WindowKind::Main,
+            Some(work.clone()),
+            Some("https://second.example/"),
+        );
+        assert_eq!(app.focused_window().as_ref(), Some(&second));
+        app.bridge.lock().profile_waits.insert(work, 1);
+        app.start();
+        assert_eq!(opened_windows(&app), vec![second]);
+        for _ in 0..3 {
+            app.mark_dirty();
+            app.pump();
+            assert!(opened_windows(&app).is_empty());
+        }
+        assert!(!app.first_window_tabs_shown.load(Ordering::Acquire));
+        *app.first_window_hold_since.lock() =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(3));
+        app.mark_dirty();
+        app.pump();
+        assert_eq!(opened_windows(&app), vec![first]);
+        assert!(app.first_window_tabs_shown.load(Ordering::Acquire));
+
+        let dir = tempfile::tempdir().unwrap();
+        let data = std::fs::canonicalize(dir.path()).unwrap();
+        let (app, _) = unstarted_app("unit-primary-plugin-hold");
+        app.show_windows_before_tabs();
+        let service = crate::plugins::create(&app, &data, true);
+        service.begin_async_start();
+        *app.plugins.lock() = Some(Arc::clone(&service));
+        let first = open_window(&app, WindowKind::Main, None, Some("https://first.example/"));
+        let focused = open_window(
+            &app,
+            WindowKind::Main,
+            None,
+            Some("ardia://demo-plugin/home"),
+        );
+        assert_eq!(app.focused_window().as_ref(), Some(&focused));
+        let plugin_tab = app
+            .store()
+            .snapshot()
+            .window(focused.as_str())
+            .and_then(|w| w.active_tab().cloned())
+            .unwrap();
+        app.start();
+        assert_eq!(opened_windows(&app), vec![focused]);
+        for _ in 0..3 {
+            app.mark_dirty();
+            app.pump();
+            assert!(opened_windows(&app).is_empty());
+        }
+        assert!(app.engine_tab(&plugin_tab).is_none());
+        assert!(!app.first_window_tabs_shown.load(Ordering::Acquire));
+        service.finish_discovery();
+        let mut later = Vec::new();
+        for _ in 0..3 {
+            app.mark_dirty();
+            app.pump();
+            later.extend(opened_windows(&app));
+        }
+        assert!(app.engine_tab(&plugin_tab).is_some());
+        assert_eq!(later, vec![first]);
+        assert!(app.first_window_tabs_shown.load(Ordering::Acquire));
+
+        let (app, _) = unstarted_app("unit-plugin-defer");
+        let service = crate::plugins::create(&app, &data, true);
+        service.begin_async_start();
+        *app.plugins.lock() = Some(Arc::clone(&service));
+        let window = open_window(
+            &app,
+            WindowKind::Main,
+            None,
+            Some("ardia://demo-plugin/home"),
+        );
+        let plugin_tab = app
+            .store()
+            .snapshot()
+            .window(window.as_str())
+            .and_then(|w| w.active_tab().cloned())
+            .unwrap();
+        app.queue_urls(["https://launch-link.example/".to_owned()]);
+        app.start();
+        app.pump();
+        assert!(app.engine_tab(&plugin_tab).is_none());
+        assert_eq!(app.pending_urls.lock().len(), 1);
+        service.finish_discovery();
+        app.pump();
+        assert!(app.engine_tab(&plugin_tab).is_some());
+        assert!(app.pending_urls.lock().is_empty());
+    }
+
+    #[test]
+    fn switching_to_a_tab_in_another_window_and_closing_after_asking() {
+        let (app, _) = plain_app();
+        let here = open_window(&app, WindowKind::Main, None, Some("https://here.example/"));
+        let there = open_window(&app, WindowKind::Main, None, Some("https://x.example/"));
+        app.dispatch_action(Action::FocusWindow { window: here })
+            .unwrap();
+        let x = app
+            .store
+            .snapshot()
+            .active_tab(there.as_str())
+            .map(|t| t.id.clone())
+            .unwrap();
+        app.take_effects();
+        ardia_ui::switch_tab::switch_to_tab(app.as_ref(), x);
+        assert_eq!(app.store.snapshot().focus_order.first(), Some(&there));
+        assert!(
+            app.take_effects()
+                .iter()
+                .any(|e| matches!(e, ShellEffect::FocusWindow { window } if *window == there))
+        );
+
+        let (app, _) = plain_app();
         let window = app.focused_window().unwrap();
         let source = background_tab(&app, &window, "https://source.example/");
         let other = background_tab(&app, &window, "https://other.example/");
         let peek = app
             .dispatch_action(Action::OpenPeek {
-                window,
+                window: window.clone(),
                 url: "https://peek.example/".into(),
                 source: Some(source.clone()),
             })
             .unwrap()
             .tab
             .unwrap();
-        let everything = Action::CloseTabs {
-            tabs: vec![source.clone(), other.clone(), peek.clone()],
-            last_closes_window: false,
-        };
         assert!(
             app.pages_closed_by(&Action::CloseTabs {
                 tabs: vec![source.clone()],
                 last_closes_window: false,
             })
             .all()
-            .contains(&peek),
-            "closing the source takes its Peek along"
+            .contains(&peek)
         );
         let chosen = app
             .closing_after_asking(
-                everything,
+                Action::CloseTabs {
+                    tabs: vec![source.clone(), other.clone(), peek.clone()],
+                    last_closes_window: false,
+                },
                 &[source.clone(), other.clone()],
                 std::slice::from_ref(&peek),
                 false,
             )
-            .expect("the other tab can still close");
+            .expect("other tab can close");
         let closes = app.pages_closed_by(&chosen).all();
-        assert!(!closes.contains(&peek), "the page that stayed stays");
-        assert!(!closes.contains(&source), "and so does the tab it needs");
-        assert!(closes.contains(&other));
-    }
+        assert!(!closes.contains(&peek) && !closes.contains(&source) && closes.contains(&other));
 
-    #[test]
-    fn a_group_with_a_page_that_stayed_still_closes_as_a_group() {
-        let app = mock_coordinator();
-        let window = app.focused_window().unwrap();
         let first = background_tab(&app, &window, "https://first.example/");
         let second = background_tab(&app, &window, "https://second.example/");
         let group = app
@@ -7467,35 +6524,24 @@ mod tests {
                 std::slice::from_ref(&second),
                 false,
             )
-            .expect("the rest of the group closes");
+            .expect("rest of group closes");
         assert_eq!(chosen, Action::CloseGroup { group });
         assert_eq!(app.pages_closed_by(&chosen).all(), vec![first]);
-        let state = app.store().snapshot();
-        assert!(
-            state.group_of(second.as_str()).is_none(),
-            "the page that stayed left the group"
-        );
-    }
+        assert!(app.store().snapshot().group_of(second.as_str()).is_none());
 
-    #[test]
-    fn a_little_ardia_switch_that_no_longer_applies_after_asking_closes_nothing() {
-        let app = mock_coordinator();
-        let little = app
-            .dispatch_action(Action::OpenWindow {
-                kind: WindowKind::LittleArdia,
-                profile: None,
-                url: Some("https://form.example/".into()),
-                frame: None,
-            })
-            .unwrap()
-            .window
-            .unwrap();
+        let little = open_window(
+            &app,
+            WindowKind::LittleArdia,
+            None,
+            Some("https://form.example/"),
+        );
         let page = app
             .store()
             .snapshot()
             .active_tab(little.as_str())
-            .map(|t| t.id.clone())
-            .unwrap();
+            .unwrap()
+            .id
+            .clone();
         let gone = Action::SwitchProfile {
             window: little,
             profile: ProfileId::new("deleted-while-asking"),
@@ -7507,63 +6553,511 @@ mod tests {
     }
 
     #[test]
-    fn a_replay_must_close_the_same_tabs() {
-        let tabs = |ids: &[&str]| ids.iter().map(|id| TabId::new(*id)).collect::<Vec<_>>();
-        assert!(same_tabs(&tabs(&["a", "b"]), &tabs(&["b", "a"])));
-        assert!(!same_tabs(&tabs(&["a", "b"]), &tabs(&["a"])));
-        assert!(!same_tabs(&tabs(&["a"]), &tabs(&["c"])));
-        let pages = ClosingPages {
-            removed: tabs(&["a"]),
-            unloaded: tabs(&["p"]),
-        };
-        assert_eq!(pages.all(), tabs(&["a", "p"]));
-    }
+    fn user_and_system_quit_download_prompts_and_plugin_shutdown() {
+        let (app, _) = quitting_app();
+        app.request_quit_from_user();
+        app.request_quit_from_user();
+        app.request_quit();
+        assert_eq!(download_questions(&app), [(1, true)]);
 
-    fn plain_app() -> (Arc<AppCoordinator>, Arc<ardia_engine::MockBrowserEngine>) {
-        let store = Arc::new(BrowserStore::in_memory(
-            ardia_state::BrowserState::from_session(
-                ardia_state::persistence::session::SessionData::fresh(
-                    ardia_state::persistence::session::LoadOptions::default(),
-                ),
-                1_795_000_000_000,
-            ),
-            ardia_state::ids::IdGen::with_launch("unit"),
-        ));
-        let mock = Arc::new(ardia_engine::MockBrowserEngine::started());
-        let engine: Arc<dyn BrowserEngine> = mock.clone();
-        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
-        app.start();
-        app.pump();
+        let (app, _) = quitting_app();
+        app.dispatch_action(Action::UpdateSettings {
+            patch: SettingsPatch::new().set("warnBeforeQuitting", true),
+            from_sync: false,
+        })
+        .unwrap();
         app.take_effects();
-        (app, mock)
-    }
+        app.request_quit_from_user();
+        assert_eq!(download_questions(&app), [(1, true)]);
 
-    fn quits(app: &AppCoordinator) -> bool {
-        app.take_effects().contains(&ShellEffect::Quit)
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit());
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        assert!(!app.is_shutting_down() && terminate_answers(&mock).is_empty());
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        assert_eq!(terminate_answers(&mock), [true]);
+        assert!(!mock.calls().contains(&MockCall::Quit));
+
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit());
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        app.quit_with_downloads_declined(current_attempt(&app));
+        assert_eq!(terminate_answers(&mock), [false]);
+        app.request_quit_from_user();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        app.quit_with_downloads_declined(current_attempt(&app));
+        app.hold_for_quit();
+        emit_confirm_downloads(&mock, first_engine_window(&app), 9);
+        app.pump();
+        assert_eq!(download_questions(&app), [(2, true)]);
+
+        let (app, mock) = quitting_app();
+        assert!(!app.bridge.lock().windows.is_empty());
+        downloading(&app, "chromium-download-1");
+        app.take_effects();
+        app.request_quit();
+        assert_eq!(download_questions(&app), [(2, true)]);
+        assert!(!app.is_shutting_down());
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        assert!(app.is_shutting_down());
+        let window = first_engine_window(&app);
+        emit_confirm_downloads(&mock, window, 7);
+        app.pump();
+        assert_eq!(download_questions(&app), []);
+        mock.emit(EngineEvent::QuitCancelled);
+        app.pump();
+        app.hold_for_quit();
+        emit_confirm_downloads(&mock, window, 8);
+        app.pump();
+        assert_eq!(download_questions(&app), [(2, true)]);
+
+        let (app, mock) = plain_app();
+        let dir = tempfile::tempdir().unwrap();
+        let service = crate::plugins::PluginService::new(
+            crate::plugins::PluginFolders::new(dir.path().to_path_buf(), dir.path().join("config")),
+            Arc::new(crate::plugins::CoordinatorEnv::new(app.weak())),
+        );
+        *app.plugins.lock() = Some(service);
+        app.quit_now();
+        assert!(app.is_shutting_down());
+        mock.emit(EngineEvent::QuitCancelled);
+        app.pump();
+        assert!(!app.is_shutting_down() && app.plugin_service().is_some());
+        app.begin_shutdown();
+        assert!(app.plugin_service().is_none());
     }
 
     #[test]
-    fn a_quit_waits_until_sparkle_has_dropped_the_rejected_staged_copy() {
-        let caches = tempfile::tempdir().unwrap();
-        let copy = caches.path().join("abc").join("Ardia.app");
-        std::fs::create_dir_all(copy.join("Contents")).unwrap();
-        std::fs::write(
-            copy.join("Contents/Info.plist"),
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
-             <plist version=\"1.0\"><dict>\
-             <key>CFBundleVersion</key><string>100</string>\
-             </dict></plist>",
-        )
-        .unwrap();
-        crate::updater::staged_copies::under_for_test(caches.path().to_path_buf());
-        crate::updater::reject_staged_for_test("100");
+    fn system_quit_overflows_resyncs_and_in_flight_cancel_ordering() {
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit());
+        emit_overflow(&mock, 1_000_000);
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        assert!(holds_terminate(&app));
+        app.quit_with_downloads_declined(current_attempt(&app));
+        assert_eq!(terminate_answers(&mock), [false]);
+        assert!(mock.events().open_prompts().is_empty());
+
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit_attempt("terminateRequested", "1"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        assert!(app.is_shutting_down());
+        mock.emit(EngineEvent::QuitCancelled);
+        emit_overflow(&mock, 2_000_000);
+        app.pump();
+        assert!(!app.is_shutting_down() && current_attempt(&app) == 0);
+        mock.emit(system_quit_attempt("terminateRequested", "2"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit_attempt("terminateRequested", "1"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        mock.emit(system_quit_attempt("terminateUnanswered", "1"));
+        emit_overflow(&mock, 3_000_000);
+        app.pump();
+        assert_eq!(current_attempt(&app), 0);
+        assert!(!app.holds_system_quit());
+        app.request_quit_from_user();
+        assert_eq!(download_questions(&app), [(1, true)]);
+
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit_attempt("terminateRequested", "1"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        emit_overflow(&mock, 4_000_000);
+        mock.emit(EngineEvent::QuitCancelled);
+        mock.emit(system_quit_attempt("terminateRequested", "2"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        assert!(app.holds_system_quit());
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        assert_eq!(terminate_attempts(&mock), [(true, Some("2".into()))]);
+
+        let (app, mock) = quitting_app();
+        mock.emit(EngineEvent::WillShutDown);
+        emit_overflow(&mock, 5_000_000);
+        app.pump();
+        assert_eq!(
+            *app.system_quit.lock(),
+            crate::system_quit::SystemQuit::ShuttingDown { attempt: None }
+        );
+        mock.emit(system_quit_attempt("terminateRequested", "2"));
+        app.pump();
+        assert!(download_questions(&app).is_empty());
+        assert_eq!(terminate_attempts(&mock), [(true, Some("2".into()))]);
+
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit_attempt("terminateRequested", "1"));
+        app.pump();
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        download_questions(&app);
+        mock.emit(EngineEvent::QuitCancelled);
+        mock.emit(system_quit_attempt("terminateRequested", "2"));
+        drop(app.feed.take_counted());
+        *app.events_ahead.lock() = VecDeque::from([EngineEvent::QuitCancelled]);
+        app.resync();
+        assert_eq!(terminate_attempts(&mock), [(true, Some("1".into()))]);
+        app.events_ahead.lock().clear();
+        app.quit_cancelled_by_engine();
+        assert_eq!(download_questions(&app), [(1, true)]);
+
+        let (app, mock) = quitting_app();
+        mock.emit(EngineEvent::WillShutDown);
+        mock.emit(EngineEvent::QuitCancelled);
+        drop(app.feed.take_counted());
+        *app.events_ahead.lock() = VecDeque::from([EngineEvent::WillShutDown]);
+        app.resync();
+        app.apply_counted_events(vec![crate::counted::Counted::new(
+            EngineEvent::WillShutDown,
+        )]);
+        assert!(!app.is_shutting_down());
+        mock.emit(system_quit_attempt("terminateRequested", "2"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+
+        let (app, mock) = quitting_app();
+        mock.emit(EngineEvent::QuitCancelled);
+        mock.emit(EngineEvent::QuitCancelled);
+        mock.emit(system_quit_attempt("terminateRequested", "2"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+
+        let (app, mock) = quitting_app();
+        mock.emit(EngineEvent::QuitCancelled);
+        mock.emit(EngineEvent::QuitCancelled);
+        mock.emit(system_quit_attempt("terminateRequested", "2"));
+        drop(app.feed.take_counted());
+        *app.events_ahead.lock() = VecDeque::from([EngineEvent::QuitCancelled]);
+        app.quit_cancelled_by_engine();
+        assert!(download_questions(&app).is_empty());
+        app.events_ahead.lock().clear();
+        app.quit_cancelled_by_engine();
+        assert_eq!(download_questions(&app), [(1, true)]);
+    }
+
+    #[test]
+    fn system_quit_refused_answers_and_superseded_attempts() {
+        let (app, mock) = quitting_app();
+        assert!(!holds_terminate(&app));
+        mock.emit(system_quit());
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        assert!(holds_terminate(&app));
+        mock.refuse_terminate_answers(true);
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        assert!(!holds_terminate(&app));
+        mock.refuse_terminate_answers(false);
+        mock.emit(EngineEvent::QuitCancelled);
+        app.pump();
+        mock.emit(system_quit());
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        assert!(holds_terminate(&app));
+        app.quit_with_downloads_declined(current_attempt(&app));
+        assert!(!holds_terminate(&app));
+
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit());
+        mock.emit(EngineEvent::QuitCancelled);
+        app.pump();
+        assert!(
+            download_questions(&app).is_empty()
+                && !app.is_shutting_down()
+                && terminate_answers(&mock).is_empty()
+        );
+        mock.emit(system_quit_attempt("terminateRequested", "4"));
+        mock.emit(system_quit_attempt("terminateUnanswered", "4"));
+        app.pump();
+        assert!(
+            download_questions(&app).is_empty()
+                && !app.is_shutting_down()
+                && terminate_answers(&mock).is_empty()
+        );
+
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit_attempt("terminateRequested", "1"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        let first = current_attempt(&app);
+        mock.emit(system_quit_attempt("terminateUnanswered", "1"));
+        app.pump();
+        assert_eq!(current_attempt(&app), 0);
+        assert!(
+            app.take_effects()
+                .contains(&ShellEffect::DismissQuitQuestion { attempt: first })
+        );
+        mock.emit(system_quit_attempt("terminateRequested", "2"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        app.quit_with_downloads_confirmed(first);
+        assert!(terminate_attempts(&mock).is_empty());
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        assert_eq!(terminate_attempts(&mock), [(true, Some("2".into()))]);
+
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit_attempt("terminateRequested", "1"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        mock.emit(system_quit_attempt("terminateUnanswered", "1"));
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        assert!(!app.is_shutting_down() && terminate_attempts(&mock).is_empty());
+        app.pump();
+        mock.emit(system_quit_attempt("terminateRequested", "2"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        assert!(terminate_attempts(&mock).is_empty());
+
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit_attempt("terminateRequested", "1"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        let first = current_attempt(&app);
+        mock.events().settle_prompt(&PromptKey::Terminate);
+        mock.emit(system_quit_attempt("terminateRequested", "2"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        assert_ne!(current_attempt(&app), first);
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        assert_eq!(terminate_attempts(&mock), [(true, Some("2".into()))]);
+
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit_attempt("terminateRequested", "1"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        mock.refuse_terminate_answers(true);
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        mock.refuse_terminate_answers(false);
+        assert!(!app.is_shutting_down() && current_attempt(&app) == 0);
+        mock.emit(system_quit_attempt("terminateUnanswered", "1"));
+        mock.emit(system_quit_attempt("terminateRequested", "2"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        assert!(
+            terminate_attempts(&mock)
+                .iter()
+                .all(|(_, a)| a.as_deref() != Some("2"))
+        );
+
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit());
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        let first = current_attempt(&app);
+        mock.emit(EngineEvent::MenuCommand {
+            command: "terminateUnanswered".into(),
+            arg: None,
+        });
+        app.pump();
+        assert_eq!(current_attempt(&app), 0);
+        mock.emit(system_quit());
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        app.quit_with_downloads_confirmed(first);
+        assert!(terminate_answers(&mock).is_empty());
+
+        let (app, mock) = quitting_app();
+        mock.emit(EngineEvent::WillShutDown);
+        mock.emit(EngineEvent::QuitCancelled);
+        mock.emit(system_quit_attempt("terminateRequested", "2"));
+        app.pump();
+        assert!(!app.is_shutting_down());
+        assert_eq!(download_questions(&app), [(1, true)]);
+        assert!(terminate_attempts(&mock).is_empty());
+    }
+
+    #[test]
+    fn unnumbered_automatic_joined_and_cancelled_system_quits() {
+        for confirm_old in [true, false] {
+            let (app, mock) = quitting_app();
+            mock.emit(system_quit());
+            app.pump();
+            assert_eq!(download_questions(&app), [(1, true)]);
+            let first = current_attempt(&app);
+            mock.emit(EngineEvent::QuitCancelled);
+            mock.emit(system_quit());
+            if confirm_old {
+                app.quit_with_downloads_confirmed(first);
+                assert!(!app.is_shutting_down());
+            } else {
+                app.quit_with_downloads_declined(first);
+            }
+            assert!(terminate_attempts(&mock).is_empty());
+            app.pump();
+            assert_eq!(download_questions(&app), [(1, true)]);
+            if confirm_old {
+                app.quit_with_downloads_confirmed(current_attempt(&app));
+                assert_eq!(terminate_attempts(&mock), [(true, Some("~2".into()))]);
+            }
+        }
+
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit());
+        app.pump();
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        assert_eq!(terminate_attempts(&mock), [(true, Some("~1".into()))]);
+        download_questions(&app);
+        mock.emit(system_quit());
+        mock.emit(EngineEvent::QuitCancelled);
+        mock.emit(system_quit());
+        app.pump();
+        assert_eq!(terminate_attempts(&mock), [(true, Some("~1".into()))]);
+        assert_eq!(download_questions(&app), [(1, true)]);
+
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit_attempt("terminateRequested", "1"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        let first = current_attempt(&app);
+        mock.emit(EngineEvent::WillShutDown);
+        mock.emit(EngineEvent::QuitCancelled);
+        mock.emit(system_quit_attempt("terminateRequested", "2"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        assert_ne!(current_attempt(&app), first);
+        app.quit_with_downloads_confirmed(first);
+        app.quit_with_downloads_declined(first);
+        assert!(terminate_attempts(&mock).is_empty());
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        assert_eq!(terminate_attempts(&mock), [(true, Some("2".into()))]);
+
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit_attempt("terminateRequested", "1"));
+        app.pump();
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        mock.refuse_terminate_answers(true);
+        mock.emit(system_quit_attempt("terminateRequested", "2"));
+        app.pump();
+        mock.refuse_terminate_answers(false);
+        assert!(!app.is_shutting_down());
+        app.take_effects();
+        mock.emit(system_quit_attempt("terminateUnanswered", "2"));
+        mock.emit(system_quit_attempt("terminateRequested", "3"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit_attempt("terminateRequested", "1"));
+        app.pump();
+        app.quit_with_downloads_confirmed(current_attempt(&app));
+        mock.emit(EngineEvent::WillShutDown);
+        app.pump();
+        mock.refuse_terminate_answers(true);
+        mock.emit(system_quit_attempt("terminateRequested", "2"));
+        app.pump();
+        mock.refuse_terminate_answers(false);
+        assert!(app.is_shutting_down());
+        let count_2 = |only_yes: bool| {
+            terminate_attempts(&mock)
+                .iter()
+                .filter(|(q, a)| (!only_yes || *q) && a.as_deref() == Some("2"))
+                .count()
+        };
+        let before = count_2(false);
+        mock.emit(EngineEvent::EventsDropped {
+            count: 1,
+            resync: true,
+        });
+        app.pump();
+        assert!(count_2(true) > before);
+
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit_attempt("terminateRequested", "1"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        let first = current_attempt(&app);
+        app.request_quit_from_user();
+        assert!(download_questions(&app).is_empty());
+        mock.emit(system_quit_attempt("terminateRequested", "2"));
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        assert_ne!(current_attempt(&app), first);
+        app.quit_with_downloads_confirmed(first);
+        app.quit_with_downloads_declined(first);
+        assert!(terminate_attempts(&mock).is_empty());
+
+        let (app, mock) = quitting_app();
+        mock.emit(system_quit());
+        app.pump();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        let first = current_attempt(&app);
+        app.quit_with_downloads_declined(first);
+        assert_eq!(terminate_answers(&mock), [false]);
+        app.request_quit_from_user();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        let second = current_attempt(&app);
+        assert_ne!(first, second);
+        mock.emit(EngineEvent::QuitCancelled);
+        app.pump();
+        app.quit_with_downloads_declined(first);
+        app.quit_with_downloads_confirmed(first);
+        app.request_quit_from_user();
+        assert_eq!(download_questions(&app), []);
+        assert!(!app.is_shutting_down());
+        app.quit_with_downloads_confirmed(second);
+        assert!(quits(&app));
+
+        let (app, mock) = quitting_app();
+        app.request_quit_from_user();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        let own = current_attempt(&app);
+        mock.emit(system_quit_attempt("terminateRequested", "1"));
+        app.pump();
+        assert!(download_questions(&app).is_empty());
+        mock.emit(EngineEvent::QuitCancelled);
+        app.pump();
+        assert_eq!(current_attempt(&app), own);
+        app.quit_with_downloads_confirmed(own);
+        assert!(quits(&app) && terminate_answers(&mock).is_empty());
+
+        let (app, mock) = quitting_app();
+        app.request_quit_from_user();
+        assert_eq!(download_questions(&app), [(1, true)]);
+        let own = current_attempt(&app);
+        mock.emit(system_quit_attempt("terminateRequested", "1"));
+        app.pump();
+        mock.emit(EngineEvent::QuitCancelled);
+        mock.emit(EngineEvent::WillShutDown);
+        app.pump();
+        app.quit_with_downloads_confirmed(own);
+        assert!(!quits(&app));
+
+        for end_via_unanswered in [false, true] {
+            let (app, mock) = quitting_app();
+            let id = if end_via_unanswered { "11" } else { "9" };
+            mock.emit(system_quit_attempt("terminateRequested", id));
+            app.pump();
+            assert_eq!(download_questions(&app), [(1, true)]);
+            let answered = current_attempt(&app);
+            app.quit_with_downloads_confirmed(answered);
+            assert_eq!(terminate_attempts(&mock), [(true, Some(id.into()))]);
+            assert!(app.is_shutting_down());
+            if end_via_unanswered {
+                mock.emit(system_quit_attempt("terminateUnanswered", id));
+            } else {
+                mock.emit(EngineEvent::QuitCancelled);
+            }
+            app.pump();
+            assert!(!app.is_shutting_down());
+            app.request_quit_from_user();
+            assert_ne!(current_attempt(&app), answered);
+            assert_eq!(download_questions(&app), [(1, true)]);
+        }
+    }
+
+    #[test]
+    fn rejected_update_holds_quits_and_download_confirmations() {
+        let caches = setup_rejected_update(true);
         let (app, _) = plain_app();
         let asked = std::time::Instant::now();
         app.request_quit_from_user();
-        assert!(
-            !quits(&app),
-            "quitting waits while the rejected update is still to be skipped"
-        );
+        assert!(!quits(&app));
         let attempt = current_attempt(&app);
         assert!(matches!(
             crate::updater::answer_for_staged("100", "1.0", None, false),
@@ -7571,47 +7065,26 @@ mod tests {
         ));
         crate::updater::wait_for_skip_probe_for_test();
         app.check_update_hold(attempt, asked);
-        assert!(
-            !quits(&app),
-            "Sparkle was told to skip, but its staged copy is still there"
-        );
+        assert!(!quits(&app));
         std::fs::remove_dir_all(caches.path().join("abc")).unwrap();
         crate::updater::recheck_skip_probe_for_test();
         app.check_update_hold(attempt, asked);
-        assert!(
-            quits(&app),
-            "once the staged copy is gone, the quit goes ahead"
-        );
+        assert!(quits(&app));
         assert!(!crate::updater::rejected_update_outstanding());
-    }
 
-    #[test]
-    fn a_quit_held_for_a_rejected_update_goes_ahead_at_its_deadline() {
-        let caches = tempfile::tempdir().unwrap();
-        crate::updater::staged_copies::under_for_test(caches.path().to_path_buf());
-        crate::updater::reject_staged_for_test("100");
+        let _caches = setup_rejected_update(false);
         let (app, _) = plain_app();
         app.request_quit_from_user();
         let attempt = current_attempt(&app);
         app.check_update_hold(attempt, std::time::Instant::now());
         assert!(!quits(&app));
-        app.check_update_hold(
-            attempt,
-            std::time::Instant::now() + crate::updater::REJECTED_UPDATE_HOLD,
-        );
-        assert!(quits(&app), "the hold ends at its deadline");
-        app.check_update_hold(
-            attempt,
-            std::time::Instant::now() + crate::updater::REJECTED_UPDATE_HOLD,
-        );
-        assert!(!quits(&app), "a late check doesn't quit a second time");
-    }
+        let past = std::time::Instant::now() + crate::updater::REJECTED_UPDATE_HOLD;
+        app.check_update_hold(attempt, past);
+        assert!(quits(&app));
+        app.check_update_hold(attempt, past);
+        assert!(!quits(&app));
 
-    #[test]
-    fn a_hold_for_a_quit_that_ended_never_moves_another_quit() {
-        let caches = tempfile::tempdir().unwrap();
-        crate::updater::staged_copies::under_for_test(caches.path().to_path_buf());
-        crate::updater::reject_staged_for_test("100");
+        let _caches = setup_rejected_update(false);
         let (app, _) = plain_app();
         app.request_quit_from_user();
         let ended = current_attempt(&app);
@@ -7622,38 +7095,16 @@ mod tests {
         crate::updater::answer_for_staged("100", "1.0", None, false);
         crate::updater::wait_for_skip_probe_for_test();
         app.check_update_hold(ended, std::time::Instant::now());
-        assert!(
-            !quits(&app),
-            "the ended quit's check doesn't move the new one"
-        );
+        assert!(!quits(&app));
         app.check_update_hold(next, std::time::Instant::now());
         assert!(quits(&app));
-    }
 
-    #[test]
-    fn a_system_quit_held_for_a_rejected_update_answers_the_engine_once_dropped() {
-        let caches = tempfile::tempdir().unwrap();
-        let copy = caches.path().join("abc").join("Ardia.app");
-        std::fs::create_dir_all(copy.join("Contents")).unwrap();
-        std::fs::write(
-            copy.join("Contents/Info.plist"),
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
-             <plist version=\"1.0\"><dict>\
-             <key>CFBundleVersion</key><string>100</string>\
-             </dict></plist>",
-        )
-        .unwrap();
-        crate::updater::staged_copies::under_for_test(caches.path().to_path_buf());
-        crate::updater::reject_staged_for_test("100");
+        let caches = setup_rejected_update(true);
         let (app, mock) = plain_app();
         let asked = std::time::Instant::now();
         mock.emit(system_quit_attempt("terminateRequested", "7"));
         app.pump();
-        assert!(
-            app.holds_system_quit(),
-            "the bridge keeps waiting while the update hold is active"
-        );
-        assert!(terminate_attempts(&mock).is_empty());
+        assert!(app.holds_system_quit() && terminate_attempts(&mock).is_empty());
         let attempt = current_attempt(&app);
         assert!(matches!(
             crate::updater::answer_for_staged("100", "1.0", None, false),
@@ -7666,212 +7117,68 @@ mod tests {
         crate::updater::recheck_skip_probe_for_test();
         app.check_update_hold(attempt, asked);
         assert_eq!(terminate_attempts(&mock), [(true, Some("7".into()))]);
-    }
 
-    #[test]
-    fn confirming_engine_downloads_during_quit_waits_for_a_rejected_update_but_window_close_does_not()
-     {
-        let caches = tempfile::tempdir().unwrap();
-        let copy = caches.path().join("abc").join("Ardia.app");
-        std::fs::create_dir_all(copy.join("Contents")).unwrap();
-        std::fs::write(
-            copy.join("Contents/Info.plist"),
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
-             <plist version=\"1.0\"><dict>\
-             <key>CFBundleVersion</key><string>100</string>\
-             </dict></plist>",
-        )
-        .unwrap();
-        crate::updater::staged_copies::under_for_test(caches.path().to_path_buf());
+        let caches = setup_rejected_update(true);
         let (app, mock) = quitting_app();
-        let window = *app
-            .bridge
-            .lock()
-            .windows
-            .iter()
-            .next()
-            .expect("engine window")
-            .1;
-        crate::updater::reject_staged_for_test("100");
-        mock.emit(ardia_engine::EngineEvent::ConfirmCloseWithDownloads {
-            window,
-            count: 1,
-            request: 41,
-        });
+        let window = first_engine_window(&app);
+        emit_confirm_downloads(&mock, window, 41);
         app.pump();
         app.answer_close_with_downloads(41, true);
-        assert!(
-            mock.calls().contains(&ardia_engine::mock::MockCall::Global(
-                ardia_engine::GlobalCommand::ResolveCloseWithDownloads {
-                    request: 41,
-                    close_anyway: true,
-                },
-            )),
-            "an ordinary window close isn't held for an update"
-        );
+        assert!(has_resolved_downloads(&mock, 41));
         app.hold_for_quit();
-        mock.emit(ardia_engine::EngineEvent::ConfirmCloseWithDownloads {
-            window,
-            count: 1,
-            request: 42,
-        });
+        emit_confirm_downloads(&mock, window, 42);
         app.pump();
         let asked = std::time::Instant::now();
         app.answer_close_with_downloads(42, true);
-        assert!(
-            !mock.calls().contains(&ardia_engine::mock::MockCall::Global(
-                ardia_engine::GlobalCommand::ResolveCloseWithDownloads {
-                    request: 42,
-                    close_anyway: true,
-                },
-            )),
-            "confirming a quit's downloads waits while a rejected update is outstanding"
-        );
+        assert!(!has_resolved_downloads(&mock, 42));
         assert!(matches!(
             crate::updater::answer_for_staged("100", "1.0", None, false),
             crate::updater::StagedAnswer::Skip
         ));
         crate::updater::wait_for_skip_probe_for_test();
         app.check_download_quit_hold(42, asked);
-        assert!(
-            !mock.calls().contains(&ardia_engine::mock::MockCall::Global(
-                ardia_engine::GlobalCommand::ResolveCloseWithDownloads {
-                    request: 42,
-                    close_anyway: true,
-                },
-            )),
-        );
+        assert!(!has_resolved_downloads(&mock, 42));
         std::fs::remove_dir_all(caches.path().join("abc")).unwrap();
         crate::updater::recheck_skip_probe_for_test();
         app.check_download_quit_hold(42, asked);
-        assert!(
-            mock.calls().contains(&ardia_engine::mock::MockCall::Global(
-                ardia_engine::GlobalCommand::ResolveCloseWithDownloads {
-                    request: 42,
-                    close_anyway: true,
-                },
-            )),
-            "once dropped, the quit downloads confirmation resolves"
-        );
-    }
+        assert!(has_resolved_downloads(&mock, 42));
 
-    #[test]
-    fn a_cancelled_quit_never_resolves_a_held_downloads_confirmation_late() {
-        let caches = tempfile::tempdir().unwrap();
-        crate::updater::staged_copies::under_for_test(caches.path().to_path_buf());
-        crate::updater::reject_staged_for_test("100");
+        let _caches = setup_rejected_update(false);
         let (app, mock) = quitting_app();
-        let window = *app
-            .bridge
-            .lock()
-            .windows
-            .iter()
-            .next()
-            .expect("engine window")
-            .1;
+        let window = first_engine_window(&app);
         app.hold_for_quit();
-        mock.emit(ardia_engine::EngineEvent::ConfirmCloseWithDownloads {
-            window,
-            count: 1,
-            request: 55,
-        });
+        emit_confirm_downloads(&mock, window, 55);
         app.pump();
         app.answer_close_with_downloads(55, true);
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
+        mock.emit(EngineEvent::QuitCancelled);
         app.pump();
         crate::updater::answer_for_staged("100", "1.0", None, false);
         crate::updater::wait_for_skip_probe_for_test();
         app.check_download_quit_hold(55, std::time::Instant::now());
-        assert!(
-            !mock.calls().contains(&ardia_engine::mock::MockCall::Global(
-                ardia_engine::GlobalCommand::ResolveCloseWithDownloads {
-                    request: 55,
-                    close_anyway: true,
-                },
-            )),
-            "a cancelled quit never answers its old downloads confirmation"
-        );
-    }
+        assert!(!has_resolved_downloads(&mock, 55));
 
-    #[test]
-    fn resync_during_a_held_downloads_confirmation_never_reopens_the_dialog() {
-        let caches = tempfile::tempdir().unwrap();
-        crate::updater::staged_copies::under_for_test(caches.path().to_path_buf());
-        crate::updater::reject_staged_for_test("100");
+        let _caches = setup_rejected_update(false);
         let (app, mock) = quitting_app();
-        let window = *app
-            .bridge
-            .lock()
-            .windows
-            .iter()
-            .next()
-            .expect("engine window")
-            .1;
+        let window = first_engine_window(&app);
         app.hold_for_quit();
-        mock.emit(ardia_engine::EngineEvent::ConfirmCloseWithDownloads {
-            window,
-            count: 1,
-            request: 56,
-        });
+        emit_confirm_downloads(&mock, window, 56);
         app.pump();
         assert_eq!(download_questions(&app), [(2, true)]);
         app.answer_close_with_downloads(56, true);
         app.resync();
-        assert!(
-            download_questions(&app).is_empty(),
-            "resync does not re-show a quit downloads prompt already held for update drop"
-        );
-    }
+        assert!(download_questions(&app).is_empty());
 
-    #[test]
-    fn a_window_close_downloads_dialog_opened_before_quit_is_not_held_for_an_update() {
-        let caches = tempfile::tempdir().unwrap();
-        crate::updater::staged_copies::under_for_test(caches.path().to_path_buf());
-        crate::updater::reject_staged_for_test("100");
+        let _caches = setup_rejected_update(false);
         let (app, mock) = quitting_app();
-        let window = *app
-            .bridge
-            .lock()
-            .windows
-            .iter()
-            .next()
-            .expect("engine window")
-            .1;
-        mock.emit(ardia_engine::EngineEvent::ConfirmCloseWithDownloads {
-            window,
-            count: 1,
-            request: 57,
-        });
+        let window = first_engine_window(&app);
+        emit_confirm_downloads(&mock, window, 57);
         app.pump();
         assert_eq!(download_questions(&app), [(1, false)]);
         app.hold_for_quit();
         app.answer_close_with_downloads(57, true);
-        assert!(
-            mock.calls().contains(&ardia_engine::mock::MockCall::Global(
-                ardia_engine::GlobalCommand::ResolveCloseWithDownloads {
-                    request: 57,
-                    close_anyway: true,
-                },
-            )),
-            "a window-close prompt opened before quit started resolves immediately"
-        );
-    }
+        assert!(has_resolved_downloads(&mock, 57));
 
-    #[test]
-    fn a_newer_staged_build_clears_a_previous_skip_hold() {
-        let caches = tempfile::tempdir().unwrap();
-        let copy = caches.path().join("abc").join("Ardia.app");
-        std::fs::create_dir_all(copy.join("Contents")).unwrap();
-        std::fs::write(
-            copy.join("Contents/Info.plist"),
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
-             <plist version=\"1.0\"><dict>\
-             <key>CFBundleVersion</key><string>100</string>\
-             </dict></plist>",
-        )
-        .unwrap();
-        crate::updater::staged_copies::under_for_test(caches.path().to_path_buf());
-        crate::updater::reject_staged_for_test("100");
+        let _caches = setup_rejected_update(true);
         assert!(matches!(
             crate::updater::answer_for_staged("100", "1.0", None, false),
             crate::updater::StagedAnswer::Skip
@@ -7883,122 +7190,43 @@ mod tests {
     }
 
     #[test]
-    fn a_system_quit_the_delegate_cancelled_after_our_yes_frees_the_next_quit() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit_attempt("terminateRequested", "9"));
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        let answered = current_attempt(&app);
-        app.quit_with_downloads_confirmed(answered);
-        assert_eq!(terminate_attempts(&mock), [(true, Some("9".into()))]);
-        assert!(app.is_shutting_down());
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        app.pump();
-        assert!(
-            !app.is_shutting_down(),
-            "a delegate's cancel clears shutdown state"
-        );
-        app.request_quit_from_user();
-        assert_ne!(
-            current_attempt(&app),
-            answered,
-            "the next quit is a fresh attempt"
-        );
-        assert_eq!(
-            download_questions(&app),
-            [(1, true)],
-            "the next quit asks instead of joining the cancelled one"
-        );
-    }
-
-    #[test]
-    fn terminate_unanswered_after_an_approved_system_quit_clears_shutting_down() {
-        let (app, mock) = quitting_app();
-        mock.emit(system_quit_attempt("terminateRequested", "11"));
-        app.pump();
-        assert_eq!(download_questions(&app), [(1, true)]);
-        app.quit_with_downloads_confirmed(current_attempt(&app));
-        assert!(app.is_shutting_down());
-        mock.emit(system_quit_attempt("terminateUnanswered", "11"));
-        app.pump();
-        assert!(
-            !app.is_shutting_down(),
-            "unanswered clears shutting_down when the approved attempt ended"
-        );
-        app.request_quit_from_user();
-        assert_eq!(download_questions(&app), [(1, true)]);
-    }
-
-    #[test]
     fn answering_an_ordinary_quit_warning_after_a_joined_system_quit_ended_frees_subsequent_quits()
     {
         let warnings = crate::close_warnings::WarningCaptureGuard::new();
         let (app, mock) = plain_app();
         app.dispatch_action(Action::UpdateSettings {
-            patch: ardia_state::settings::SettingsPatch::new().set("warnBeforeQuitting", true),
+            patch: SettingsPatch::new().set("warnBeforeQuitting", true),
             from_sync: false,
         })
-        .expect("settings");
+        .unwrap();
         app.take_effects();
 
         app.request_quit_from_user();
         let first_attempt = current_attempt(&app);
         assert_ne!(first_attempt, 0);
-        let first_reply = warnings
-            .take_reply()
-            .expect("the user's quit opens an ordinary quit warning");
-
+        let first_reply = warnings.take_reply().expect("quit warning");
         mock.emit(system_quit_attempt("terminateRequested", "1"));
         app.pump();
-        assert!(
-            warnings.take_reply().is_none(),
-            "the system quit joins the existing quit warning"
-        );
-        assert_eq!(current_attempt(&app), first_attempt);
+        assert!(warnings.take_reply().is_none() && current_attempt(&app) == first_attempt);
 
-        mock.emit(ardia_engine::EngineEvent::QuitCancelled);
-        first_reply
-            .send(crate::close_warnings::WarningAnswer {
-                confirmed: true,
-                suppressed: false,
-                dismissed: false,
-            })
-            .expect("send warning answer");
+        let confirm = || crate::close_warnings::WarningAnswer {
+            confirmed: true,
+            suppressed: false,
+            dismissed: false,
+        };
+        mock.emit(EngineEvent::QuitCancelled);
+        first_reply.send(confirm()).unwrap();
         app.poll_parked();
-        assert!(!quits(&app));
-        assert!(terminate_attempts(&mock).is_empty());
-        assert_eq!(
-            current_attempt(&app),
-            0,
-            "answering the warning retires the ended quit attempt"
-        );
-
+        assert!(!quits(&app) && terminate_attempts(&mock).is_empty() && current_attempt(&app) == 0);
         app.pump();
-        assert_eq!(
-            current_attempt(&app),
-            0,
-            "applying QuitCancelled does not revive the answered quit attempt"
-        );
+        assert_eq!(current_attempt(&app), 0);
 
         app.request_quit_from_user();
         let second_attempt = current_attempt(&app);
-        assert_ne!(second_attempt, 0);
-        assert_ne!(second_attempt, first_attempt);
-        let second_reply = warnings
-            .take_reply()
-            .expect("a subsequent quit opens a fresh quit warning");
-        second_reply
-            .send(crate::close_warnings::WarningAnswer {
-                confirmed: true,
-                suppressed: false,
-                dismissed: false,
-            })
-            .expect("send second warning answer");
+        assert!(second_attempt != 0 && second_attempt != first_attempt);
+        warnings.take_reply().unwrap().send(confirm()).unwrap();
         app.poll_parked();
-        assert!(
-            quits(&app),
-            "confirming the subsequent quit warning quits the app"
-        );
+        assert!(quits(&app));
     }
 
     #[test]

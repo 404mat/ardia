@@ -251,6 +251,7 @@ impl<'a> Tx<'a> {
             &mut self.noted_groups_len,
             id,
         );
+        self.s.lookups.reset_groups();
         Arc::make_mut(&mut self.s.groups)
             .get_mut(id)
             .map(Arc::make_mut)
@@ -258,11 +259,13 @@ impl<'a> Tx<'a> {
 
     fn set_groups(&mut self, groups: groups::Groups) {
         self.out.changes.note(Topics::GROUPS, false);
+        self.s.lookups.reset_groups();
         self.s.groups = Arc::new(groups);
     }
 
     fn splits_mut(&mut self) -> &mut crate::state::SplitMap {
         self.out.changes.note(Topics::SPLITS, false);
+        self.s.lookups.reset_splits();
         Arc::make_mut(&mut self.s.splits)
     }
 
@@ -928,12 +931,40 @@ impl BrowserState {
         if let Action::TearOffTabs { tabs, frame } = &action {
             return self.tear_off(tabs, *frame, now, ids);
         }
+        if let Action::UpdatePage { tab, update } = &action
+            && self.is_fast_live_update(tab, update)
+        {
+            let mut next = self.clone();
+            let mut tx = Tx::new(&mut next, now, ids);
+            tx.update_page(tab, update.clone())?;
+            let out = std::mem::take(&mut tx.out);
+            return Ok((next, out));
+        }
         let mut next = self.clone();
         let mut tx = Tx::new(&mut next, now, ids);
         tx.run(action)?;
         let out = std::mem::take(&mut tx.out);
         let moved = std::mem::take(&mut tx.sidebar_moves);
         Ok(next.settled_with(self, now, ids, out, &moved))
+    }
+
+    fn is_fast_live_update(&self, id: &TabId, update: &PageUpdate) -> bool {
+        if update.url.is_some() || update.engine_tab_id.is_some() || update.requested.is_some() {
+            return false;
+        }
+        if self.settings.share_tabs_across_windows
+            && (update.title.is_some() || update.favicon.is_some() || update.security.is_some())
+        {
+            return false;
+        }
+        let Some(tab) = self.tabs.get(id) else {
+            return false;
+        };
+        tab.pin.is_none()
+            && !tab.live.peek
+            && tab.pin_key.is_none()
+            && tab.live_item.is_none()
+            && !self.in_pinned_container(id.as_str())
     }
 
     fn tear_off(
@@ -1015,6 +1046,12 @@ impl BrowserState {
             out.changes.note(Topics::PINS, false);
         }
         out.counts.extend(shown_change_counts(next, prev));
+        if !Arc::ptr_eq(&next.splits, &prev.splits) {
+            next.lookups.reset_splits();
+        }
+        if !Arc::ptr_eq(&next.groups, &prev.groups) {
+            next.lookups.reset_groups();
+        }
         (self, out)
     }
 
@@ -1024,6 +1061,15 @@ impl BrowserState {
         now: Millis,
         ids: &IdGen,
     ) -> Result<Outcome, ActionError> {
+        if let Action::UpdatePage { tab, update } = &action
+            && self.is_fast_live_update(tab, update)
+        {
+            let tab = tab.clone();
+            let update = update.clone();
+            let mut tx = Tx::new(self, now, ids);
+            tx.update_page(&tab, update)?;
+            return Ok(std::mem::take(&mut tx.out));
+        }
         let (next, out) = self.reduce(action, now, ids)?;
         *self = next;
         Ok(out)
