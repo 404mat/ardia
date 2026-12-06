@@ -608,7 +608,7 @@ struct Clock(std::cell::Cell<ardia_state::Millis>);
 impl Clock {
     fn new() -> Self {
         Clock(std::cell::Cell::new(
-            ardia_state::store::now_ms() - 60 * 60 * 1000,
+            ardia_state::store::now_ms() + 60 * 60 * 1000,
         ))
     }
 
@@ -789,6 +789,42 @@ fn closing_the_pane_a_split_entry_shows_keeps_the_split_in_the_open_switcher(
         browser.redraw(cx);
         assert_eq!(browser.active(), survivor, "{panes} panes");
     }
+}
+
+#[gpui::test]
+fn a_pane_taken_out_of_the_split_never_takes_the_split_entry_back(cx: &mut TestAppContext) {
+    let browser = switching(cx, "recent", "thumbnails");
+    let clock = Clock::new();
+    let outside = browser.active();
+    let tabs: Vec<ardia_state::TabId> = (0..4)
+        .map(|i| browser.new_tab(cx, &format!("https://pane{i}.example/")))
+        .collect();
+    let (stays, moved, shown, other) = (&tabs[0], &tabs[1], &tabs[2], &tabs[3]);
+    split_of(&browser, cx, &[stays, moved, shown]);
+    for tab in [other, stays, moved, shown, &outside] {
+        clock.focus(&browser, cx, tab);
+    }
+    browser.keys(cx, "ctrl-tab");
+    assert_eq!(
+        open_now(&browser).expect("the switcher opens").ids,
+        [outside.clone(), shown.clone(), other.clone()]
+    );
+    split_of(&browser, cx, &[moved, other]);
+    browser.act(
+        cx,
+        ardia_state::Action::CloseTabs {
+            tabs: vec![shown.clone()],
+            last_closes_window: false,
+        },
+    );
+    browser.redraw(cx);
+    let open = open_now(&browser).expect("the switcher stays open");
+    assert_eq!(
+        open.ids,
+        [outside, stays.clone(), other.clone()],
+        "the pane left behind takes the entry, not the one moved into another split"
+    );
+    assert_eq!(open.index, 1);
 }
 
 #[gpui::test]

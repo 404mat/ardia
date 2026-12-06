@@ -331,9 +331,38 @@ fn split_entry(
         .or_else(|| {
             candidates
                 .iter()
-                .max_by_key(|tab| tab.last_active_at)
+                .max_by_key(|tab| (!tab.unseen, tab.last_active_at))
                 .map(|tab| tab.id.clone())
         })
+}
+
+fn surviving_split_entry(
+    state: &BrowserState,
+    owner: &BrowserWindow,
+    panes: &[TabId],
+    shown: &HashSet<&TabId>,
+) -> Option<TabId> {
+    let mut together: HashMap<&ardia_state::SplitId, usize> = HashMap::new();
+    for pane in panes {
+        if let Some(split) = state.split_of(pane.as_str()) {
+            *together.entry(&split.id).or_default() += 1;
+        }
+    }
+    let live_split = panes
+        .iter()
+        .filter_map(|pane| state.split_of(pane.as_str()))
+        .filter(|split| together[&split.id] >= 2)
+        .max_by_key(|split| together[&split.id]);
+    let free: Vec<TabId> = panes
+        .iter()
+        .filter(|pane| match live_split {
+            Some(split) => split.contains(pane.as_str()),
+            None => state.split_of(pane.as_str()).is_none(),
+        })
+        .filter(|pane| !shown.contains(pane))
+        .cloned()
+        .collect();
+    split_entry(state, owner, &free, None)
 }
 
 fn split_panes_of(state: &BrowserState, ids: &[TabId]) -> HashMap<TabId, Vec<TabId>> {
@@ -993,12 +1022,13 @@ fn sync_tabs(state: &BrowserState, window: &str) {
         let mut listed: HashSet<TabId> = HashSet::new();
         let mut split_panes: HashMap<TabId, Vec<TabId>> = HashMap::new();
         let mut index = None;
+        let shown: HashSet<&TabId> = open.ids.iter().collect();
         for (at, id) in open.ids.iter().enumerate() {
             let panes = open.split_panes.get(id);
             let entry = if present.contains(id) {
                 Some(id.clone())
             } else {
-                panes.and_then(|panes| split_entry(state, owner, panes, None))
+                panes.and_then(|panes| surviving_split_entry(state, owner, panes, &shown))
             };
             let Some(entry) = entry.filter(|entry| listed.insert(entry.clone())) else {
                 continue;
@@ -1939,6 +1969,24 @@ mod tests {
             one_entry_per_split(&state, owner, vec![x.clone(), a], Some(&x)),
             [x, b]
         );
+    }
+
+    #[test]
+    fn a_split_entry_prefers_a_focused_pane_over_a_newer_one_never_shown() {
+        let mut session = Session::new();
+        let x = session.first_tab();
+        let a = session.open("a", None, false);
+        let b = session.open("b", None, false);
+        session.show(&x);
+        let fresh = session.open("fresh", None, true);
+        session.split(&[&a, &b, &fresh]);
+        assert!(
+            session
+                .store
+                .read(|s| s.tab(fresh.as_str()).is_some_and(|t| t.unseen))
+        );
+        assert_eq!(session.order(), ["x", "b"]);
+        assert_eq!(session.in_order(), ["x", "b"]);
     }
 
     #[test]
