@@ -71,6 +71,41 @@ pub struct ToolbarInk {
     pub divider: Hsla,
 }
 
+pub fn site_ink(color: ardia_theme::RgbaColor) -> ToolbarInk {
+    let roles = site_toolbar_roles(color);
+    ToolbarInk {
+        fill: Some(hsla(color.opaque())),
+        text: hsla(roles.text),
+        secondary: hsla(roles.secondary),
+        icon: hsla(roles.icon),
+        icon_disabled: hsla(roles.icon_disabled),
+        hover: hsla(roles.hover),
+        pressed: hsla(roles.pressed),
+        pill: hsla(roles.pill),
+        divider: hsla(roles.divider),
+    }
+}
+
+pub fn corner_ink(c: &Chrome) -> ToolbarInk {
+    let Some(active) = c.active else {
+        return ink(c);
+    };
+    let Some(split) = c.state.split_of(active.id.as_str()) else {
+        return ink(c);
+    };
+    let page = c.layout.page();
+    let rightmost =
+        crate::content::split_view::pane_rects(split, page.w, page.h, c.layout.frame.split_gap)
+            .into_iter()
+            .filter(|(_, rect)| rect.y <= 0.5)
+            .max_by(|(_, a), (_, b)| a.right().total_cmp(&b.right()))
+            .and_then(|(id, _)| c.state.tab(id.as_str()));
+    match rightmost {
+        Some(tab) => ink_for(c, Some(tab)),
+        None => ink(c),
+    }
+}
+
 pub fn ink(c: &Chrome) -> ToolbarInk {
     ink_for(c, c.active.map(|tab| tab.as_ref()))
 }
@@ -88,20 +123,7 @@ pub fn ink_for(c: &Chrome, tab: Option<&Tab>) -> ToolbarInk {
         })
         .filter(|color| color.a > 0.5);
     match site {
-        Some(color) => {
-            let roles = site_toolbar_roles(color);
-            ToolbarInk {
-                fill: Some(hsla(color.opaque())),
-                text: hsla(roles.text),
-                secondary: hsla(roles.secondary),
-                icon: hsla(roles.icon),
-                icon_disabled: hsla(roles.icon_disabled),
-                hover: hsla(roles.hover),
-                pressed: hsla(roles.pressed),
-                pill: hsla(roles.pill),
-                divider: hsla(roles.divider),
-            }
-        }
+        Some(color) => site_ink(color),
         None => ToolbarInk {
             fill: None,
             text: p.text,

@@ -129,10 +129,56 @@ pub fn press_caption(control: Control, close: &CloseWith, window: &mut Window, c
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct CaptionInk {
+    pub icon: Hsla,
+    pub hover: Hsla,
+    pub pressed: Hsla,
+}
+
+impl CaptionInk {
+    pub fn of_palette(p: &Palette) -> CaptionInk {
+        CaptionInk {
+            icon: p.icon,
+            hover: p.toolbar_hover,
+            pressed: p.toolbar_pressed,
+        }
+    }
+
+    pub fn of_toolbar(ink: &crate::content::toolbar::ToolbarInk) -> CaptionInk {
+        CaptionInk {
+            icon: ink.icon,
+            hover: ink.hover,
+            pressed: ink.pressed,
+        }
+    }
+}
+
+pub fn corner_caption_ink(
+    toolbar: &crate::content::toolbar::ToolbarInk,
+    on_plate: bool,
+    p: &Palette,
+) -> CaptionInk {
+    if on_plate {
+        CaptionInk::of_palette(p)
+    } else {
+        CaptionInk::of_toolbar(toolbar)
+    }
+}
+
 pub fn caption_button(
     control: Control,
     center: [f32; 2],
     p: &Palette,
+    close_with: CloseWith,
+) -> AnyElement {
+    inked_caption_button(control, center, CaptionInk::of_palette(p), close_with)
+}
+
+pub fn inked_caption_button(
+    control: Control,
+    center: [f32; 2],
+    ink: CaptionInk,
     close_with: CloseWith,
 ) -> AnyElement {
     let selector = control.selector();
@@ -140,7 +186,7 @@ pub fn caption_button(
     let (hover, pressed) = if close {
         (close_hover_fill(), close_pressed_fill())
     } else {
-        (p.toolbar_hover, p.toolbar_pressed)
+        (ink.hover, ink.pressed)
     };
     let group = selector;
     let glyph = |color: Hsla| icon(control.glyph(), GLYPH, color);
@@ -170,7 +216,7 @@ pub fn caption_button(
                     .id("caption-close-glyph")
                     .group_hover(group, |style| style.opacity(0.0))
                     .group_active(group, |style| style.opacity(0.0))
-                    .child(glyph(p.icon)),
+                    .child(glyph(ink.icon)),
             )
             .child(
                 div()
@@ -187,7 +233,7 @@ pub fn caption_button(
             )
             .into_any_element()
     } else {
-        button.child(glyph(p.icon)).into_any_element()
+        button.child(glyph(ink.icon)).into_any_element()
     }
 }
 
@@ -357,6 +403,11 @@ pub fn corner_captions(
     if shown.is_empty() {
         return Vec::new();
     }
+    let ink = corner_caption_ink(
+        &crate::content::toolbar::corner_ink(c),
+        plate.is_some(),
+        c.p,
+    );
     let left = first[0] - BUTTON / 2.0;
     let top = first[1] - BUTTON / 2.0;
     let group = div()
@@ -367,10 +418,10 @@ pub fn corner_captions(
         .w(px(corner[0] - CORNER_INSET - left))
         .h(px(BUTTON))
         .children(shown.into_iter().enumerate().map(|(index, control)| {
-            caption_button(
+            inked_caption_button(
                 control,
                 [BUTTON / 2.0 + index as f32 * PITCH, BUTTON / 2.0],
-                c.p,
+                ink,
                 closes_the_browser_window(c),
             )
         }))
@@ -854,6 +905,40 @@ mod tests {
         assert_eq!(
             strip_body_right(&layout, Platform::Mac, body_right, 8.0),
             8.0
+        );
+    }
+
+    #[test]
+    fn corner_caption_buttons_take_the_toolbar_ink_on_a_coloured_toolbar() {
+        let look = crate::look::Look::new(
+            &ardia_state::BrowserState::default(),
+            "corner",
+            gpui::WindowAppearance::Light,
+        );
+        for (name, site) in [
+            ("dark", ardia_theme::RgbaColor::new(0.08, 0.09, 0.14, 1.0)),
+            ("light", ardia_theme::RgbaColor::new(0.97, 0.95, 0.86, 1.0)),
+            (
+                "saturated",
+                ardia_theme::RgbaColor::new(0.80, 0.10, 0.20, 1.0),
+            ),
+        ] {
+            let toolbar = crate::content::toolbar::site_ink(site);
+            let fill = toolbar.fill.expect("a site toolbar has a fill");
+            let ink = corner_caption_ink(&toolbar, false, &look.p);
+            assert_eq!(ink, CaptionInk::of_toolbar(&toolbar), "{name}");
+            assert!(
+                contrast(ink.icon, fill) >= 3.0,
+                "{name}: caption glyphs read on the toolbar: {}",
+                contrast(ink.icon, fill)
+            );
+        }
+        let toolbar =
+            crate::content::toolbar::site_ink(ardia_theme::RgbaColor::new(0.08, 0.09, 0.14, 1.0));
+        assert_eq!(
+            corner_caption_ink(&toolbar, true, &look.p),
+            CaptionInk::of_palette(&look.p),
+            "on the plate over the page they keep the window's own ink"
         );
     }
 
