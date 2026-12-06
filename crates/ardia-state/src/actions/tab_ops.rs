@@ -726,7 +726,8 @@ impl Tx<'_> {
             || update.favicon.as_ref().is_some_and(|f| *f != tab.favicon);
         let restore_taken =
             matches!(update.engine_tab_id, Some(Some(_))) && tab.page.pending_restore().is_some();
-        let topics = if persisted || cosmetic || restore_taken {
+        let gains_page = update.url.is_some() && !tab.page.has_page();
+        let topics = if persisted || cosmetic || restore_taken || gains_page {
             Topics::TABS | Topics::LIVE
         } else {
             Topics::LIVE

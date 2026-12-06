@@ -1,5 +1,5 @@
 import type { CalendarParticipant, SystemCalendarEvent } from "../../platform/calendar";
-import { UI_LOCALE } from "../../lib/uiLocale";
+import { UI_LOCALE } from "../../lib/uiLocale.ts";
 
 export type CalendarEvent = SystemCalendarEvent;
 type MeetingProvider = "meet" | "zoom" | "teams" | "webex" | "other";
@@ -37,16 +37,54 @@ export function meetingOf(url: string): { provider: MeetingProvider; key: string
     return code ? { provider: "meet", key: `meet:${code.toLowerCase()}` } : null;
   }
   if (h === "zoom.us" || h.endsWith(".zoom.us") || h === "zoom.com" || h.endsWith(".zoom.com")) {
-    const id = p.match(/^\/(?:j|s|w|wc(?:\/join)?|my)\/([\w.-]+)/)?.[1] ?? p.match(/^\/wc\/([\d]+)\/join/)?.[1];
+    const id = p.match(/^\/(?:j|s|w|wc(?:\/join)?|my)\/([\w.-]+)/i)?.[1] ?? p.match(/^\/wc\/([\d]+)\/join/i)?.[1];
     return id ? { provider: "zoom", key: `zoom:${id.toLowerCase()}` } : null;
   }
   if (h === "teams.microsoft.com" || h === "teams.cloud.microsoft" || h === "teams.live.com") {
-    if (p.startsWith("/l/meetup-join/") || p.startsWith("/meet/") || (p.startsWith("/v2/") && url.includes("meetup-join"))) {
-      return { provider: "teams", key: `teams:${decodeURIComponent(p).slice(0, 160)}` };
+    const teamsPath = callPath(safeDecode(p));
+    const v2 = teamsPath === "/v2" || teamsPath.startsWith("/v2/");
+    const decodedUrl = safeDecode(url).toLowerCase();
+    if (teamsPath.startsWith("/l/meetup-join/") || teamsPath.startsWith("/meet/") || (v2 && decodedUrl.includes("meetup-join"))) {
+      const keyPath = (v2 && teamsJoinPath(decodedUrl)) || teamsPath;
+      return { provider: "teams", key: `teams:${keyPath.slice(0, 160)}` };
     }
     return null;
   }
-  if (h.endsWith(".webex.com") && /^\/(meet|join|[\w-]+\/j\.php)/.test(p)) return { provider: "webex", key: `webex:${h}${p}` };
+  const webexPath = callPath(p);
+  if (h.endsWith(".webex.com") && /^\/(meet|join|[\w-]+\/j\.php)/.test(webexPath)) {
+    const mtid = queryValue(url, "mtid");
+    return { provider: "webex", key: mtid ? `webex:${h}${webexPath}?mtid=${mtid}` : `webex:${h}${webexPath}` };
+  }
+  return null;
+}
+
+function callPath(p: string): string {
+  const trimmed = p.replace(/\/+$/, "");
+  return trimmed ? trimmed.toLowerCase() : "/";
+}
+
+function teamsJoinPath(decodedUrl: string): string | null {
+  const at = decodedUrl.indexOf("/l/meetup-join/");
+  return at < 0 ? null : callPath(decodedUrl.slice(at).split(/[?&]/)[0]!);
+}
+
+function safeDecode(text: string): string {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+}
+
+function queryValue(url: string, name: string): string | null {
+  try {
+    for (const [key, value] of new URL(url).searchParams) {
+      const trimmed = value.trim().toLowerCase();
+      if (key.toLowerCase() === name && trimmed) return trimmed;
+    }
+  } catch {
+    return null;
+  }
   return null;
 }
 
