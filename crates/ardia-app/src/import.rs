@@ -3,6 +3,7 @@ use std::path::{Path, PathBuf};
 use ardia_import_core::BookmarkNode;
 use ardia_state::ProfileId;
 use ardia_state::import::{BookmarkSource, import_bookmarks_file, import_chromium_profile};
+pub use ardia_state::shortcuts::Platform;
 use serde_json::{Value, json};
 
 use ardia_ui::host_data::{
@@ -80,14 +81,14 @@ impl BrowserDefinition {
     }
 
     pub fn data_dir_in(&self, places: &Places) -> Option<PathBuf> {
-        match places.os {
-            Os::Mac => Some(
+        match places.platform {
+            Platform::Mac => Some(
                 places
                     .home
                     .join("Library/Application Support")
                     .join(self.data_path?),
             ),
-            Os::Windows => match self.family {
+            Platform::Windows => match self.family {
                 Family::Arc => {
                     Some(windows_arc_folder(&places.local_app_data())?.join("User Data"))
                 }
@@ -100,42 +101,23 @@ impl BrowserDefinition {
                     Some(places.local_app_data().join(windows_data_path(self.id)?))
                 }
             },
-            Os::Linux => Some(places.home.join(self.linux_path?)),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Os {
-    Mac,
-    Windows,
-    Linux,
-}
-
-impl Os {
-    pub const fn current() -> Self {
-        if cfg!(target_os = "macos") {
-            Os::Mac
-        } else if cfg!(windows) {
-            Os::Windows
-        } else {
-            Os::Linux
+            Platform::Linux => Some(places.home.join(self.linux_path?)),
         }
     }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Places {
-    pub os: Os,
+    pub platform: Platform,
     pub home: PathBuf,
     pub local: Option<PathBuf>,
     pub roaming: Option<PathBuf>,
 }
 
 impl Places {
-    pub fn on(os: Os, home: &Path) -> Self {
+    pub fn on(platform: Platform, home: &Path) -> Self {
         Places {
-            os,
+            platform,
             home: home.to_path_buf(),
             local: None,
             roaming: None,
@@ -146,7 +128,7 @@ impl Places {
         Places {
             local: configured_app_data("LOCALAPPDATA"),
             roaming: configured_app_data("APPDATA"),
-            ..Places::on(Os::current(), home)
+            ..Places::on(Platform::current(), home)
         }
     }
 
@@ -1089,7 +1071,7 @@ pub fn detect_browsers_with(
     home: &Path,
     installed: &dyn Fn(&[&str]) -> bool,
 ) -> Vec<ImportBrowser> {
-    detect_browsers_at(&Places::on(Os::current(), home), installed)
+    detect_browsers_at(&Places::on(Platform::current(), home), installed)
 }
 
 fn detect_browsers_at(places: &Places, installed: &dyn Fn(&[&str]) -> bool) -> Vec<ImportBrowser> {
@@ -1099,7 +1081,7 @@ fn detect_browsers_at(places: &Places, installed: &dyn Fn(&[&str]) -> bool) -> V
         .filter_map(|definition| {
             let mut profiles = match definition.family {
                 Family::Safari => {
-                    if !(places.os == Os::Mac && home.join("Library/Safari").is_dir()) {
+                    if !(places.platform == Platform::Mac && home.join("Library/Safari").is_dir()) {
                         return None;
                     }
                     Vec::new()
@@ -1844,7 +1826,7 @@ mod tests {
     #[test]
     fn windows_discovery_finds_arc_in_its_store_package_and_every_common_browser() {
         let home = windows_home();
-        let found = detect_browsers_at(&Places::on(Os::Windows, home.path()), &|_| false);
+        let found = detect_browsers_at(&Places::on(Platform::Windows, home.path()), &|_| false);
         let ids: Vec<&str> = found.iter().map(|b| b.id.as_str()).collect();
         for id in ["chrome", "arc", "brave", "edge", "firefox", "zen"] {
             assert!(ids.contains(&id), "{id} in {ids:?}");
@@ -1890,7 +1872,7 @@ mod tests {
         let places = Places {
             local: Some(moved.path().join("Local")),
             roaming: Some(moved.path().join("Roaming")),
-            ..Places::on(Os::Windows, home.path())
+            ..Places::on(Platform::Windows, home.path())
         };
         let ids: Vec<String> = detect_browsers_at(&places, &|_| false)
             .into_iter()
@@ -1920,26 +1902,32 @@ mod tests {
         let local = tempfile::tempdir().unwrap();
         let packages = local.path().join("Packages");
         std::fs::create_dir_all(&packages).unwrap();
-        link_dir(
+        if !link_dir(
             outside.path(),
             &packages.join("TheBrowserCompany.Arc_ttt1ap7aakyb4"),
-        );
+        ) {
+            return;
+        }
         assert_eq!(windows_arc_folder(local.path()), None);
         let linked_cache = packages.join("TheBrowserCompany.Arc_aaaaaaaaaaaaa");
         std::fs::create_dir_all(&linked_cache).unwrap();
-        link_dir(
+        if !link_dir(
             &outside.path().join("LocalCache"),
             &linked_cache.join("LocalCache"),
-        );
+        ) {
+            return;
+        }
         assert_eq!(windows_arc_folder(local.path()), None);
         let linked_profiles = packages
             .join("TheBrowserCompany.Arc_bbbbbbbbbbbbb")
             .join(ARC_PACKAGE_FOLDER);
         std::fs::create_dir_all(&linked_profiles).unwrap();
-        link_dir(
+        if !link_dir(
             &outside_arc.join("User Data"),
             &linked_profiles.join("User Data"),
-        );
+        ) {
+            return;
+        }
         assert_eq!(windows_arc_folder(local.path()), None);
         let real = packages
             .join("TheBrowserCompany.Arc_ccccccccccccc")

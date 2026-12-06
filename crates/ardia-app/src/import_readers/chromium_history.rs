@@ -95,7 +95,9 @@ mod tests {
              INSERT INTO urls VALUES (1, 'https://secret.example/', 'Secret', 1, 0, 13300000000000000);",
         );
         let profile = tempfile::tempdir().unwrap();
-        super::super::link_file(&history, &profile.path().join("History"));
+        if !super::super::link_file(&history, &profile.path().join("History")) {
+            return;
+        }
         assert!(super::super::read_regular(&profile.path().join("History"), 1 << 20).is_err());
         assert!(read(profile.path()).is_err());
         assert_eq!(read(outside.path()).unwrap().len(), 1);

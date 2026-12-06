@@ -447,19 +447,35 @@ pub(crate) fn copy_tree(from: &std::path::Path, to: &std::path::Path) {
 }
 
 #[cfg(test)]
-pub(crate) fn link_file(target: &std::path::Path, link: &std::path::Path) {
-    #[cfg(unix)]
-    std::os::unix::fs::symlink(target, link).unwrap();
-    #[cfg(windows)]
-    std::os::windows::fs::symlink_file(target, link).unwrap();
+fn linked(made: std::io::Result<()>) -> bool {
+    match made {
+        Ok(()) => true,
+        Err(problem) => {
+            assert!(
+                cfg!(windows) && problem.raw_os_error() == Some(1314),
+                "the test link was made: {problem}"
+            );
+            false
+        }
+    }
 }
 
 #[cfg(test)]
-pub(crate) fn link_dir(target: &std::path::Path, link: &std::path::Path) {
+pub(crate) fn link_file(target: &std::path::Path, link: &std::path::Path) -> bool {
     #[cfg(unix)]
-    std::os::unix::fs::symlink(target, link).unwrap();
+    let made = std::os::unix::fs::symlink(target, link);
     #[cfg(windows)]
-    std::os::windows::fs::symlink_dir(target, link).unwrap();
+    let made = std::os::windows::fs::symlink_file(target, link);
+    linked(made)
+}
+
+#[cfg(test)]
+pub(crate) fn link_dir(target: &std::path::Path, link: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    let made = std::os::unix::fs::symlink(target, link);
+    #[cfg(windows)]
+    let made = std::os::windows::fs::symlink_dir(target, link);
+    linked(made)
 }
 
 #[cfg(test)]
