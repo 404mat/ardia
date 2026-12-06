@@ -248,9 +248,14 @@ pub fn source_tiles_on(
         .collect()
 }
 
-pub fn reconciled_source(picked: Option<Source>, tiles: &[SourceTile]) -> Option<Source> {
+pub fn reconciled_source(
+    picked: Option<Source>,
+    before: &[SourceTile],
+    tiles: &[SourceTile],
+) -> Option<Source> {
     let picked = picked?;
-    if tiles.iter().any(|tile| tile.source == picked) {
+    let has_tile = |list: &[SourceTile]| list.iter().any(|tile| tile.source == picked);
+    if has_tile(tiles) || !has_tile(before) {
         return Some(picked);
     }
     GROUPS
@@ -1207,16 +1212,30 @@ mod tests {
         let after = source_tiles_on(false, |_| false, &["edgeBeta".to_owned()]);
         assert!(!after.iter().any(|t| t.source == Source::Brave));
         assert_eq!(
-            reconciled_source(Some(Source::Brave), &after),
+            reconciled_source(Some(Source::Brave), &before, &after),
             Some(Source::Edge)
         );
         for kept in [Source::Arc, Source::Chrome, Source::Fresh] {
-            assert_eq!(reconciled_source(Some(kept), &after), Some(kept));
+            assert_eq!(reconciled_source(Some(kept), &before, &after), Some(kept));
         }
-        assert_eq!(reconciled_source(None, &after), None);
+        assert_eq!(reconciled_source(None, &before, &after), None);
         assert_eq!(
-            reconciled_source(Some(Source::Edge), &before),
+            reconciled_source(Some(Source::Edge), &after, &before),
             Some(Source::Brave)
+        );
+    }
+
+    #[test]
+    fn a_saved_choice_without_a_tile_is_never_changed() {
+        let tiles = source_tiles_on(false, |_| false, &[]);
+        assert!(!tiles.iter().any(|t| t.source == Source::Edge));
+        assert_eq!(
+            reconciled_source(Some(Source::Edge), &[], &tiles),
+            Some(Source::Edge)
+        );
+        assert_eq!(
+            reconciled_source(Some(Source::Edge), &tiles, &tiles),
+            Some(Source::Edge)
         );
     }
 

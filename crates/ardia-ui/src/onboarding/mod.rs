@@ -773,10 +773,13 @@ impl OnboardingWindowView {
             .into_iter()
             .map(|browser| browser.id)
             .collect();
-        self.tiles = source::source_tiles(|path| std::path::Path::new(path).exists(), &detected);
-        let reconciled = source::reconciled_source(self.flow.source, &self.tiles);
+        let before = std::mem::replace(
+            &mut self.tiles,
+            source::source_tiles(|path| std::path::Path::new(path).exists(), &detected),
+        );
+        let reconciled = source::reconciled_source(self.flow.source, &before, &self.tiles);
         if reconciled != self.flow.source {
-            self.flow.choose_source(reconciled);
+            self.flow.follow_tile(reconciled);
         }
     }
 
