@@ -199,7 +199,10 @@ pub fn shown_toasts<'a>(
         .filter(move |toast| still_shown(state, &window.id, toast))
 }
 
-pub fn note_stacked_arrivals(live: &[u64], seen: &mut std::collections::HashSet<u64>) -> usize {
+pub fn note_stacked_arrivals<S: std::hash::BuildHasher>(
+    live: &[u64],
+    seen: &mut std::collections::HashSet<u64, S>,
+) -> usize {
     let mut showing = live.iter().any(|id| seen.contains(id));
     let mut stacked = 0;
     for id in live {

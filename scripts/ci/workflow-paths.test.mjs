@@ -115,24 +115,6 @@ function assertRepoJobStartsOnNamedPaths(repo, files, root = REPO) {
   }
 }
 
-const IMPORT = /(?:from\s+|import\s*\(\s*)["'](\.{1,2}\/[^"']+)["']/g;
-
-function relativeImports(entries) {
-  const seen = new Set();
-  const visit = (path) => {
-    if (seen.has(path)) return;
-    seen.add(path);
-    for (const [, spec] of readFileSync(join(REPO, path), "utf8").matchAll(IMPORT)) {
-      const target = posix.normalize(posix.join(posix.dirname(path), spec));
-      const found = [target, `${target}.ts`, `${target}.mjs`, `${target}.js`, `${target}/index.ts`].find((candidate) => existsSync(join(REPO, candidate)) && statSync(join(REPO, candidate)).isFile());
-      if (found && /\.(?:[cm]?[jt]s)$/.test(found)) visit(found);
-      else if (found) seen.add(found);
-    }
-  };
-  entries.forEach(visit);
-  return [...seen].sort();
-}
-
 test("Checks starts on the paths its jobs read, the same on pull requests and on main", () => {
   const text = workflow("checks.yml");
   const filters = changeFilters(text);
@@ -174,17 +156,6 @@ test("Checks runs every phone test script: the typecheck and the node tests", ()
   const job = (name) => text.split(/\n  (?=[a-z0-9-]+:\n)/).find((block) => block.startsWith(`${name}:\n`));
   assert.match(job("phone"), /\n        run: pnpm run typecheck\n/);
   assert.match(job("phone"), /\n        run: pnpm test\n/);
-});
-
-test("Checks' code filter covers every site file the meadow check builds from", () => {
-  const meadow = readFileSync(join(REPO, "packages/shaders/scripts/meadow.mjs"), "utf8");
-  const entries = [...meadow.matchAll(/join\(site, "([^"]+\.(?:ts|mjs))"\)/g)].map(([, path]) => `apps/site/src/${path}`);
-  assert.ok(entries.length >= 2, "meadow.mjs still names its site entry points");
-  const code = changeFilters(workflow("checks.yml")).code;
-  for (const path of relativeImports(entries)) assert.ok(matched(code, path), `a change to ${path} runs the meadow check`);
-  for (const [, dir] of meadow.matchAll(/join\(site, "([^".]+)"\)/g)) {
-    assert.ok(matched(code, `apps/site/src/${dir}/any`), `a change under apps/site/src/${dir} runs the meadow check`);
-  }
 });
 
 test("Linux engine fixtures start on every repository file its fixture suites read", () => {

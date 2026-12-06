@@ -79,11 +79,10 @@ Where things live:
 | Path | What |
 | --- | --- |
 | `crates/` | The GPUI desktop app |
-| `apps/browser` | Shared browser source for the website demo |
-| `packages/ardiacore` | The engine, ArdiaCore: Chrome's framework and the native modules the app calls |
-| `packages/demo-shell` | Host bindings used by the website demo |
+| `apps/browser` | Repo conventions, security boundary table, and official plugins pin |
+| `packages/ardiacore` | Prebuilt engine index, fetch/strip scripts, and engine fixtures |
 | `packages/core` | Omnibox parsing and suggestions, pure TypeScript with tests |
-| `packages/import`, `packages/sync`, `packages/shaders` | Importing from other browsers, iCloud sync, Metal views |
+| `packages/core-rs`, `packages/sync`, `packages/plugin-broker`, `packages/plugin-sdk` | Shared Rust cores, iCloud sync, plugin host and SDK |
 | `engine/` | Our patches to Chromium and our Chrome-side code |
 | `apps/site` | ardia.dev (Astro) |
 | `infra/<service>` | Deploy setups, one folder per service |
@@ -143,12 +142,7 @@ to follow real wall-clock time doesn't count as proof.
   stay.
 - Read the surrounding code first and match its naming and idioms. New features go in new files where that makes
   sense.
-- Read `apps/browser/store-api.md` before you touch app state.
 - Skills live only in the root `.claude/skills`. Deploy setups live only in `infra/<service>`.
-- Patched npm dependencies live in `patches/`, listed in `pnpm-workspace.yaml`. `.agents/guides/architecture.md` explains how
-  to change one.
-- When the shared UI starts needing desktop host code older hosts lack, bump `NATIVE_API_VERSION` in
-  `apps/browser/src/platform/nativeApi.ts`.
 
 ## Testing
 

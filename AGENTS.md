@@ -1,6 +1,6 @@
 # AGENTS.md
 
-Ardia is a macOS-first Chromium browser (GPUI/Rust desktop app in `crates/`, ArdiaCore Chromium framework in `engine/`, Expo phone app in `apps/phone/`, shared web UI/demo in `apps/browser/`).
+Ardia is a macOS-first Chromium browser (GPUI/Rust desktop app in `crates/`, ArdiaCore Chromium framework in `engine/`, Expo phone app in `apps/phone/`, shared cores in `packages/`).
 
 This file holds universal rules and pointers. Read the domain guide in `.agents/guides/` or the nearest nested `AGENTS.md` before working in that area.
 
@@ -32,7 +32,7 @@ Every change must look right, run faster, fail gracefully, and pipe cleanly.
 - **Dia parity with numbers.** Match Dia's UI and UX (`spec/dia-parity.md`, `spec/dia-spec.md`) with Arc's sidebar layout; verify against captures in the same crop and state across layouts and modes (vertical/horizontal tabs, docked/floating sidebar, minimalism, light/dark, nested groups). High-frequency interactions stay instant and snappy with zero bounce or overshoot; rare large transitions may use soft springs and glass.
 - **Verify on the real path before pushing.** Start fixes from a failing real-path test or real-input reproduction (`cua-driver` or `ARDIA_TEST_INPUT=1` control socket), confirm it fails with the fix reverted, and attach before/after proof for user-visible changes. Run checks in proportion:
   - Rust (`crates/`): `scripts/gpui-checks.sh --touched fmt lint clippy test` (via `scripts/agent/run`); also run `--ci --runner ubuntu` when touching `cfg(not(macos))` paths.
-  - Shared UI (`apps/browser`, `packages/`): `node apps/browser/src/conventions.test.mjs`, package tests, and `tsrs` typecheck.
+  - Shared packages (`packages/`): `node apps/browser/src/conventions.test.mjs`, package tests, and `tsrs` typecheck.
   - Phone (`apps/phone`, `packages/phone`): build full iOS/Android app targets for native Swift/Kotlin changes; keep iPhone and Android at feature parity (`apps/phone/AGENTS.md`).
   - Security & telemetry: add boundary rows in `apps/browser/src/boundaries.json` for untrusted inputs, and add consent-gated counts/timings/error events (`crates/ardia-telemetry`) with zero URLs, titles, or free text.
 - **Issues first, clean git hygiene, manual merge on green gate.** Every PR closes an issue (`Closes #N`). Use a git worktree (`scripts/agent/worktree-setup <dir>`) for isolated PRs, keep per-agent `CARGO_TARGET_DIR` inside `target/<name>`, stage only your own hunks, never pipe `git push` through `tail`/`head`, avoid polling GitHub (use `scripts/agent/land --watch <pr>`), label `land` only when completely ready, and merge by hand (`gh pr merge <pr> --squash`) once the Land gate is green.
@@ -61,5 +61,5 @@ Load the relevant guide or skill on demand before starting work in that area:
 - `spec/`: cross-cutting product specs (`dia-parity.md`, `dia-spec.md`, `privacy.md`, `config.md`, `control-socket.md`, `automation.md`, `cli.md`, `feedback.md`, `omnibox-ux.md`, `peek-motion.md`, `onboarding-redesign.md`, `engine/`, `known-issues/`, `research/`).
 - `assets/brand/`: Ardia brand marks and icon build scripts.
 - `apps/phone/`, `packages/phone/`: Expo iOS + Android apps (`apps/phone/AGENTS.md`, `ARCHITECTURE.md`) and native Swift/Kotlin modules.
-- `apps/browser/`, `apps/desktop/`, `packages/{ardiacore,core,core-rs,demo,demo-shell,hostapi,import,plugin-broker,shaders,sync}`: shared cores, host API schema, web demo, and shared desktop UI.
+- `apps/browser/` (conventions, boundaries, official-plugins pin), `packages/{ardiacore,core,core-rs,import,plugin-broker,plugin-sdk,sync}`: shared cores, plugin SDK/broker, sync, and engine helper scripts.
 - `apps/site/` (`ardia.dev`, with release notes in `src/content/release-notes/`), `apps/docs/` (`docs.ardia.dev`), `apps/dashboard/`, `apps/videos/`, `infra/`, `extras/`, `scripts/`, `patches/`, `version.env`.

@@ -2146,35 +2146,32 @@ mod tests {
     #[test]
     fn a_floating_sidebar_holds_a_dragged_folder_on_either_side() {
         let leading = SidebarEdge::of(&crate::window::layout::floating_for_tests(false, 1.0));
-        assert!(!leading.trailing);
-        assert!(leading.holds(100.0, 60.0) && !leading.holds(400.0, 60.0));
+        assert!(!leading.trailing && leading.holds(100.0, 60.0) && !leading.holds(400.0, 60.0));
         assert!(!leading.holds(100.0, 855.0) && !leading.holds(2.0, 60.0));
         let trailing = SidebarEdge::of(&crate::window::layout::floating_for_tests(true, 1.0));
-        assert!(trailing.trailing);
-        assert!(trailing.holds(1300.0, 60.0) && !trailing.holds(900.0, 60.0));
+        assert!(trailing.trailing && trailing.holds(1300.0, 60.0) && !trailing.holds(900.0, 60.0));
     }
 
     #[test]
     fn panels_toggle_cascade_and_close_like_the_old_menus() {
         let mut ui = BarUi::new();
-        let anchor = fit::Rect {
-            x: 0.0,
-            y: 0.0,
-            w: 10.0,
-            h: 10.0,
-        };
         let panel = |key: &str, level| Panel {
             key: key.into(),
             parent: BookmarkId::new(key),
             from: 0,
-            anchor,
+            anchor: fit::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 10.0,
+                h: 10.0,
+            },
             level,
         };
         ui.toggle_panel(panel("a", 0));
         assert_eq!(ui.panels.len(), 1);
-        ui.open_panel(panel("b", 1), false);
-        ui.open_panel(panel("c", 2), false);
-        ui.open_panel(panel("d", 1), false);
+        for (key, level) in [("b", 1), ("c", 2), ("d", 1)] {
+            ui.open_panel(panel(key, level), false);
+        }
         assert_eq!(
             ui.panels.iter().map(|p| p.key.as_str()).collect::<Vec<_>>(),
             ["a", "d"]
@@ -2184,10 +2181,7 @@ mod tests {
         ui.toggle_panel(panel("a", 0));
         ui.close_all(true);
         ui.toggle_panel(panel("a", 0));
-        assert!(
-            ui.panels.is_empty(),
-            "a click right after an outside close doesn't reopen"
-        );
+        assert!(ui.panels.is_empty());
         assert_eq!(panel_key(&BookmarkId::new("f"), 3), "f+3");
         assert_eq!(
             open_mode_for(Modifiers::command(), false),

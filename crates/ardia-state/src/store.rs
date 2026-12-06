@@ -166,13 +166,13 @@ impl Drop for Subscription {
         let Some(shared) = self.shared.upgrade() else {
             return;
         };
-        let removed: Vec<(u64, Interest, Listener)> = {
+        let removed = {
             let mut listeners = shared.listeners.write();
-            let (gone, kept) = std::mem::take(&mut listeners.entries)
-                .into_iter()
-                .partition(|(id, _, _)| *id == self.id);
-            listeners.entries = kept;
-            gone
+            listeners
+                .entries
+                .iter()
+                .position(|(id, _, _)| *id == self.id)
+                .map(|idx| listeners.entries.remove(idx))
         };
         drop(removed);
     }

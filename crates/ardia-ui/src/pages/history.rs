@@ -1601,16 +1601,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn clear_requests_are_taken_once_per_window() {
+    fn clear_requests_and_ranges_match_the_old_dialog() {
         let window = WindowId::new("w-clear-test");
         request_clear_data(&window);
         request_clear_data(&window);
         assert!(take_clear_request(&window));
         assert!(!take_clear_request(&window));
-    }
-
-    #[test]
-    fn ranges_match_the_old_dialog() {
         let titles: Vec<&str> = ClearRange::ALL.iter().map(|r| r.title()).collect();
         assert_eq!(
             titles,

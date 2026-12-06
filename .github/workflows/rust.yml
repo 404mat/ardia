@@ -28,7 +28,6 @@ on:
       - "scripts/linux/dev.ardia.linux.policy"
       - "scripts/linux/arch/**"
       - ".github/actions/linux-update-verify/**"
-      - "apps/browser/src/lib/versions.ts"
       - "packages/import/ios/Core/**"
       - "scripts/windows/windows-update.pem"
       - "scripts/windows/sign-update.mjs"
@@ -107,7 +106,6 @@ jobs:
               - "scripts/windows/windows-update.pem"
               - "scripts/windows/sign-update*"
               - "scripts/security/hostile-inputs.mjs"
-              - "apps/browser/src/lib/versions.ts"
               - ".github/workflows/rust.yml"
             core_macos:
               - "packages/core-rs/**"
@@ -129,12 +127,11 @@ jobs:
               - "packages/core-rs/crates/ardia-crypto/**"
               - "packages/core-rs/crates/ardia-update-*/**"
               - "scripts/linux/**"
-              - "apps/browser/src/lib/versions.ts"
+              - "packages/core-rs/tests/linux-update/**"
               - ".github/actions/linux-update-verify/**"
               - ".github/workflows/rust.yml"
             plugin_broker:
               - "packages/plugin-broker/**"
-              - "packages/shaders/package.json"
               - ".github/workflows/rust.yml"
 
   core-linux:
@@ -433,7 +430,7 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
         with:
           node-version: 24
-      - name: esbuild for the sdk-bench fixture, at the version packages/shaders pins
-        run: npm install --no-save --no-package-lock --prefix . "esbuild@$(node -p 'require("../shaders/package.json").devDependencies.esbuild')"
+      - name: esbuild for the sdk-bench fixture
+        run: npm install --no-save --no-package-lock --prefix . esbuild@0.28.2
       - name: Plugin host sandbox order and end to end
         run: cargo test --locked -p ardia-plugin-host --test confine_order --test e2e

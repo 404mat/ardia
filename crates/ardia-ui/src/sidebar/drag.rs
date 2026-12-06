@@ -4493,15 +4493,50 @@ pub fn order(c: &Chrome) -> Rc<Vec<TabId>> {
 
 #[cfg(test)]
 mod tests {
-    fn frame_at(tab: &str, top: f32, pinned: bool, group: Option<&str>) -> super::RowFrame {
-        super::RowFrame {
-            tab: super::TabId::from(tab),
+    use super::*;
+    use ardia_state::ProfileId;
+    use gpui::size;
+
+    fn id(s: &str) -> TabId {
+        TabId::from(s)
+    }
+
+    fn ids(xs: &[&str]) -> Vec<TabId> {
+        xs.iter().copied().map(id).collect()
+    }
+
+    fn pt(x: f32, y: f32) -> Point<Pixels> {
+        point(px(x), px(y))
+    }
+
+    fn pin_map(xs: &[(&str, Option<TabPin>)]) -> HashMap<TabId, Option<TabPin>> {
+        xs.iter().map(|(k, v)| (id(k), v.clone())).collect()
+    }
+
+    fn group_map(xs: &[(&str, &str)]) -> HashMap<TabId, GroupId> {
+        xs.iter().map(|(k, g)| (id(k), GroupId::new(*g))).collect()
+    }
+
+    fn folded_head(members: &[&str], parent: Option<&str>, collapsed: bool) -> FoldedHead {
+        let list = ids(members);
+        FoldedHead {
+            first: list[0].clone(),
+            last: list[list.len() - 1].clone(),
+            members: Rc::from(list),
+            parent: parent.map(GroupId::new),
+            collapsed,
+        }
+    }
+
+    fn frame_at(tab: &str, top: f32, pinned: bool, group: Option<&str>) -> RowFrame {
+        RowFrame {
+            tab: id(tab),
             top,
             left: 9.0,
             width: 172.0,
-            lane: super::Lane {
+            lane: Lane {
                 pinned: pinned && group.is_none(),
-                group: group.map(super::GroupId::new),
+                group: group.map(GroupId::new),
             },
             pinned_section: pinned,
             splits: true,
@@ -4510,50 +4545,85 @@ mod tests {
         }
     }
 
+    fn row_at(y: f32, h: f32) -> Bounds<Pixels> {
+        Bounds::new(pt(0., y), size(px(200.), px(h)))
+    }
+
+    struct DropFixture {
+        order: Vec<TabId>,
+        pins: HashMap<TabId, Option<TabPin>>,
+        groups: HashMap<TabId, GroupId>,
+        folded: HashMap<TabId, FoldedHead>,
+    }
+
+    impl DropFixture {
+        fn new(order: &[&str]) -> Self {
+            Self {
+                order: ids(order),
+                pins: HashMap::new(),
+                groups: HashMap::new(),
+                folded: HashMap::new(),
+            }
+        }
+
+        fn move_group(
+            &self,
+            group: &str,
+            members: &[&str],
+            spot: DropSpot,
+        ) -> (Option<TabId>, Option<String>, bool) {
+            let set: HashSet<TabId> = ids(members).into_iter().collect();
+            let msgs = group_drop_messages(
+                &self.order,
+                &self.pins,
+                &self.groups,
+                &self.folded,
+                GroupId::new(group),
+                &spot,
+                &set,
+            );
+            match msgs.as_slice() {
+                [
+                    Msg::Store(Action::MoveGroup {
+                        before,
+                        parent,
+                        pinned,
+                        ..
+                    }),
+                ] => (
+                    before.clone(),
+                    parent.as_ref().map(|p| p.as_str().to_owned()),
+                    *pinned,
+                ),
+                other => panic!("{other:?}"),
+            }
+        }
+
+        fn drop_folder(&self, tiles: &[&str], members: &[&str], spot: DropSpot) -> Vec<Msg> {
+            let (tiles, members) = (ids(tiles), ids(members));
+            folder_drop_messages(
+                &tiles,
+                &self.order,
+                &self.pins,
+                &self.groups,
+                &self.folded,
+                "w",
+                &spot,
+                &members,
+            )
+        }
+    }
+
     #[test]
-    fn dropping_pinned_rows_at_the_end_sends_one_store_action() {
-        use super::*;
-        let tabs = [TabId::from("a"), TabId::from("mail")];
+    fn pinned_row_drops_and_under_pinned_group_detection() {
+        let tabs = [id("a"), id("mail")];
         assert!(matches!(
             pinned_row_messages(&tabs, None).as_slice(),
             [Msg::Store(Action::DropPinnedRows { tabs: moved, before: None })] if moved == &tabs
         ));
-    }
 
-    #[test]
-    fn a_drop_into_another_profile_is_not_a_pinned_row_drop_here() {
-        use super::*;
-        let state = DragState {
-            kind: Some(DragKind::Row),
-            spot: Some(DropSpot::PinnedEnd),
-            frames: Rc::new(vec![
-                frame_at("m", 40.0, true, Some("g")),
-                frame_at("l", 120.0, false, None),
-            ]),
-            source: Some(frame_at("s", 200.0, false, None)),
-            ..DragState::default()
-        };
-        let home = vec![Msg::DropTab {
-            tab: TabId::from("s"),
-            before: None,
-            group: None,
-            pin: None,
-        }];
-        assert_eq!(pinned_row_drop(&state, &home), Some(true));
-        let away = vec![Msg::Store(Action::DropTabsInProfile {
-            tabs: vec![TabId::from("s")],
-            profile: ardia_state::ProfileId::new("work"),
-            before: None,
-            lane: ardia_state::actions::ProfileLane::Row,
-        })];
-        assert_eq!(pinned_row_drop(&state, &away), None);
-    }
-
-    #[test]
-    fn only_a_tab_list_row_dropped_under_a_pinned_group_or_its_folded_row_counts_as_under_it() {
-        use super::*;
         let folded = drag_motion::group_row_key(&GroupId::new("g"));
-        let state = |last: RowFrame, source: Option<RowFrame>| DragState {
+        let make = |last: RowFrame, source: Option<RowFrame>| DragState {
             kind: Some(DragKind::Row),
             spot: Some(DropSpot::PinnedEnd),
             frames: Rc::new(vec![
@@ -4566,150 +4636,92 @@ mod tests {
         };
         let from_list = Some(frame_at("s", 200.0, false, None));
         let member = frame_at("m", 40.0, true, Some("g"));
-        let head = frame_at(folded.as_str(), 40.0, true, None);
-        assert!(up_under_a_pinned_group(&state(
-            member.clone(),
-            from_list.clone()
+        let base = make(member.clone(), from_list.clone());
+        let home = [Msg::DropTab {
+            tab: id("s"),
+            before: None,
+            group: None,
+            pin: None,
+        }];
+        let away_msg = [Msg::Store(Action::DropTabsInProfile {
+            tabs: ids(&["s"]),
+            profile: ProfileId::new("work"),
+            before: None,
+            lane: ardia_state::actions::ProfileLane::Row,
+        })];
+        assert_eq!(pinned_row_drop(&base, &home), Some(true));
+        assert_eq!(pinned_row_drop(&base, &away_msg), None);
+
+        assert!(up_under_a_pinned_group(&base));
+        assert!(up_under_a_pinned_group(&make(
+            frame_at(folded.as_str(), 40.0, true, None),
+            from_list.clone(),
         )));
-        assert!(up_under_a_pinned_group(&state(head, from_list.clone())));
-        assert!(!up_under_a_pinned_group(&state(
+        assert!(!up_under_a_pinned_group(&make(
             frame_at("r", 40.0, true, None),
-            from_list.clone()
+            from_list
         )));
-        assert!(!up_under_a_pinned_group(&state(
+        assert!(!up_under_a_pinned_group(&make(
             member.clone(),
             Some(frame_at("s", 10.0, true, None))
         )));
-        assert!(
-            !up_under_a_pinned_group(&state(member.clone(), None)),
-            "a tile or a tab from another profile has no row here"
-        );
-        let mut pane = state(member.clone(), from_list.clone());
-        pane.pane = Some(PaneDrag {
-            split: TabId::from("~split:x"),
-            panes: Rc::new(vec![TabId::from("s"), TabId::from("o")]),
+        assert!(!up_under_a_pinned_group(&make(member, None)));
+        let pane = PaneDrag {
+            split: id("~split:x"),
+            panes: Rc::new(ids(&["s", "o"])),
             from: 0,
             lead: 0.0,
             content: 172.0,
-        });
-        assert!(!up_under_a_pinned_group(&pane), "a split pane dragged out");
-        let mut away = state(member.clone(), from_list.clone());
-        away.home = Some(ardia_state::ProfileId::default_profile());
-        away.page = Some(ardia_state::ProfileId::new("work"));
-        assert!(
-            !up_under_a_pinned_group(&away),
-            "dropped in another profile"
-        );
-        let mut aimed_in = state(member, from_list);
-        aimed_in.spot = Some(DropSpot::AfterRow(TabId::from("m")));
-        assert!(!up_under_a_pinned_group(&aimed_in));
+        };
+        assert!(!up_under_a_pinned_group(&DragState {
+            pane: Some(pane),
+            ..base.clone()
+        }));
+        assert!(!up_under_a_pinned_group(&DragState {
+            home: Some(ProfileId::default_profile()),
+            page: Some(ProfileId::new("work")),
+            ..base.clone()
+        }));
+        assert!(!up_under_a_pinned_group(&DragState {
+            spot: Some(DropSpot::AfterRow(id("m"))),
+            ..base
+        }));
     }
 
     #[test]
-    fn a_drag_that_pages_to_another_profile_measures_that_page_again() {
-        use super::*;
-        let home = ardia_state::ProfileId::default_profile();
-        let work = ardia_state::ProfileId::new("work");
-        let old_scroll = gpui::ScrollHandle::new();
+    fn profile_paging_and_folder_hold_rearming() {
+        let (home, work) = (ProfileId::default_profile(), ProfileId::new("work"));
+        assert_eq!(page_of(None, &home), (home.clone(), true));
+        assert_eq!(page_of(Some(&home), &home), (home.clone(), true));
+        assert_eq!(page_of(Some(&work), &home), (work.clone(), false));
+
         let new_scroll = gpui::ScrollHandle::new();
         let mut s = DragState {
-            dragging: Some(TabId::from("t")),
+            dragging: Some(id("t")),
             lifted: true,
             home: Some(home.clone()),
             spot: Some(DropSpot::RowsEnd),
-            frames: Rc::new(vec![crate::sidebar::drag_motion::RowFrame {
-                tab: TabId::from("h"),
-                top: 0.0,
-                left: 0.0,
-                width: 10.0,
-                lane: crate::sidebar::drag_motion::Lane {
-                    pinned: false,
-                    group: None,
-                },
-                pinned_section: false,
-                splits: false,
-                panes: 1,
-                open_group: false,
-            }]),
-            scroll: Some(old_scroll),
+            frames: Rc::new(vec![frame_at("h", 0.0, false, None)]),
+            scroll: Some(gpui::ScrollHandle::new()),
             ..DragState::default()
         };
-        let lanes: LaneTables = (Rc::default(), Rc::default(), Rc::default(), Rc::default());
-        let order = Rc::new(vec![TabId::from("w")]);
-        assert!(!follow_page(
-            &mut s,
-            &home,
-            lanes.clone(),
-            order.clone(),
-            new_scroll.clone()
-        ));
-        assert!(follow_page(
-            &mut s,
-            &work,
-            lanes.clone(),
-            order.clone(),
-            new_scroll.clone()
-        ));
+        let lanes: LaneTables = Default::default();
+        let order = Rc::new(ids(&["w"]));
+        let follow = |s: &mut DragState, p: &ProfileId| {
+            follow_page(s, p, lanes.clone(), order.clone(), new_scroll.clone())
+        };
+        assert!(!follow(&mut s, &home));
+        assert!(follow(&mut s, &work));
         assert!(s.relift && s.frames.is_empty() && s.spot.is_none());
         assert_eq!(s.order.as_slice(), order.as_slice());
-        assert!(!follow_page(
-            &mut s,
-            &work,
-            lanes.clone(),
-            order.clone(),
-            new_scroll.clone()
-        ));
-        assert!(follow_page(&mut s, &home, lanes, order, new_scroll));
+        assert!(!follow(&mut s, &work));
+        assert!(follow(&mut s, &home));
         assert_eq!(s.page, Some(home));
-    }
 
-    #[test]
-    fn a_split_row_is_one_target_carrying_its_panes_and_its_lead_lane() {
-        use super::*;
-        let (a, b, c) = (TabId::from("a"), TabId::from("b"), TabId::from("c"));
-        let key = split_row_key("s1");
-        let pins: HashMap<TabId, Option<TabPin>> =
-            [(a.clone(), None), (b.clone(), None), (c.clone(), None)].into();
-        let splits: HashMap<TabId, SplitRow> = [(
-            key.clone(),
-            SplitRow {
-                panes: vec![a.clone(), b],
-                size: 2,
-                stacked: false,
-            },
-        )]
-        .into();
-        let lanes: LaneTables = (Rc::new(pins), Rc::default(), Rc::new(splits), Rc::default());
-        let rows = vec![
-            (a, 40.0, 0.0, 100.0),
-            (key.clone(), 40.0, 0.0, 100.0),
-            (c.clone(), 77.0, 0.0, 100.0),
-        ];
-        let (frames, source) = row_snapshot(rows, &c, &lanes);
-        assert_eq!(source.map(|f| f.tab), Some(c));
-        assert_eq!(frames.len(), 1, "a stale pane row never targets on its own");
-        assert_eq!(frames[0].tab, key);
-        assert_eq!(frames[0].panes, 2);
-        assert!(frames[0].splits);
-        assert_eq!(split_row_id(&key), Some("s1"));
-    }
-
-    #[test]
-    fn only_the_windows_own_profile_page_takes_drops() {
-        let home = ardia_state::ProfileId::default_profile();
-        let work = ardia_state::ProfileId::new("work");
-        assert_eq!(super::page_of(None, &home), (home.clone(), true));
-        assert_eq!(super::page_of(Some(&home), &home), (home.clone(), true));
-        assert_eq!(super::page_of(Some(&work), &home), (work, false));
-    }
-
-    #[test]
-    fn a_folder_hold_restarted_after_leaving_waits_its_own_time() {
-        use super::*;
-        let head = TabId::from("head");
+        let head = id("head");
         let first = Instant::now();
         let again = first + Duration::from_millis(150);
-        let mut s = DragState {
+        let mut hold = DragState {
             spot: Some(DropSpot::Tile(2)),
             over_tiles: true,
             hold: Some(FolderHold {
@@ -4719,137 +4731,126 @@ mod tests {
             }),
             ..DragState::default()
         };
-        assert!(!arm_folder(&mut s, &head, first));
-        assert_eq!(s.spot, Some(DropSpot::Tile(2)));
-        assert!(arm_folder(&mut s, &head, again));
-        assert_eq!(s.spot, Some(DropSpot::Folder(head, 2)));
+        assert!(!arm_folder(&mut hold, &head, first));
+        assert_eq!(hold.spot, Some(DropSpot::Tile(2)));
+        assert!(arm_folder(&mut hold, &head, again));
+        assert_eq!(hold.spot, Some(DropSpot::Folder(head, 2)));
     }
 
     #[test]
-    fn split_pane_tones_read_translucent_ink_over_the_pane_like_the_old_app() {
-        use ardia_theme::RgbaColor;
+    fn split_rows_lanes_and_pane_tones() {
+        let (a, b, c) = (id("a"), id("b"), id("c"));
+        let key = split_row_key("s1");
+        let pins = pin_map(&[("a", None), ("b", None), ("c", None)]);
+        let splits = HashMap::from([(
+            key.clone(),
+            SplitRow {
+                panes: vec![a.clone(), b],
+                size: 2,
+                stacked: false,
+            },
+        )]);
+        let lanes: LaneTables = (Rc::new(pins), Rc::default(), Rc::new(splits), Rc::default());
+        let rows = vec![
+            (a, 40.0, 0.0, 100.0),
+            (key.clone(), 40.0, 0.0, 100.0),
+            (c.clone(), 77.0, 0.0, 100.0),
+        ];
+        let (frames, source) = row_snapshot(rows, &c, &lanes);
+        assert_eq!(source.map(|f| f.tab), Some(c));
+        assert_eq!(frames.len(), 1);
+        assert_eq!(
+            (&frames[0].tab, frames[0].panes, frames[0].splits),
+            (&key, 2, true)
+        );
+        assert_eq!(split_row_id(&key), Some("s1"));
+
+        let pins = pin_map(&[
+            ("list", None),
+            ("other", None),
+            ("row", Some(TabPin::Row)),
+            ("tile", Some(TabPin::Tile { folder: None })),
+        ]);
+        for (tab, anchor, want) in [
+            ("list", "row", Some(true)),
+            ("row", "list", Some(false)),
+            ("tile", "row", Some(true)),
+            ("list", "other", None),
+            ("list", "tile", None),
+        ] {
+            let msg = [Msg::Store(Action::DropIntoSplit {
+                tab: id(tab),
+                anchor: id(anchor),
+                side: ardia_state::splits::SplitSide::Left,
+            })];
+            assert_eq!(split_lane_joined(&msg, &pins), want);
+        }
+        assert_eq!(split_lane_joined(&[], &pins), None);
+
         let surface = RgbaColor::new(0.38, 0.38, 0.38, 1.0);
         let grey = RgbaColor::new(0.5, 0.5, 0.5, 1.0);
         let ink = RgbaColor::new(1.0, 1.0, 1.0, 0.6);
-        let tones = super::pane_colors(surface, grey, true, ink, ink);
+        let tones = pane_colors(surface, grey, true, ink, ink);
         assert!(tones.rest.luminance() < surface.luminance());
         assert!(tones.hover.luminance() < tones.rest.luminance());
         assert!(tones.pressed.luminance() < tones.hover.luminance());
         let opaque = RgbaColor::new(1.0, 1.0, 1.0, 1.0);
-        let bright = super::pane_colors(surface, grey, true, opaque, opaque);
+        let bright = pane_colors(surface, grey, true, opaque, opaque);
         assert!(bright.rest.luminance() > surface.luminance());
-        assert!(bright.selected.distance(bright.rest) >= super::MIN_SHOWN_PANE_DISTANCE);
+        assert!(bright.selected.distance(bright.rest) >= MIN_SHOWN_PANE_DISTANCE);
+        let fill = tone_step(
+            RgbaColor::hex(0x2A1E23),
+            RgbaColor::hex(0x6E4BD8),
+            -GHOST_STEP_DEEPER,
+        );
+        assert!(fill.a == 1.0 && fill.r <= 1.0 && fill.g >= 0.0);
     }
 
     #[test]
-    fn dropped_links_and_text_open_web_pages_only() {
-        let items = gpui::ExternalItems {
-            paths: Vec::new(),
-            urls: vec![
-                " https://example.com/a ".into(),
-                "ftp://x.test/".into(),
-                "https:///nohost".into(),
-            ],
-            text: Some("ardia.dev".into()),
-        };
-        let urls = dropped_item_urls(&items);
-        assert_eq!(urls[0], "https://example.com/a");
-        assert_eq!(urls.len(), 2);
-        assert!(urls[1].contains("ardia.dev"));
-        let prose = gpui::ExternalItems {
-            paths: Vec::new(),
-            urls: Vec::new(),
-            text: Some("two words".into()),
-        };
-        assert!(dropped_item_urls(&prose).is_empty());
-    }
-
-    use super::*;
-    use gpui::size;
-
-    fn id(s: &str) -> TabId {
-        TabId::from(s)
-    }
-
-    #[test]
-    fn a_split_drop_names_the_lane_the_dragged_tab_joins_like_the_old_app() {
-        let (list, row, other, tile) = (id("list"), id("row"), id("other"), id("tile"));
-        let pins: HashMap<TabId, Option<TabPin>> = [
-            (list.clone(), None),
-            (other.clone(), None),
-            (row.clone(), Some(TabPin::Row)),
-            (tile.clone(), Some(TabPin::Tile { folder: None })),
-        ]
-        .into();
-        let split = |tab: &TabId, anchor: &TabId| {
-            vec![Msg::Store(Action::DropIntoSplit {
-                tab: tab.clone(),
-                anchor: anchor.clone(),
-                side: ardia_state::splits::SplitSide::Left,
-            })]
-        };
-        assert_eq!(split_lane_joined(&split(&list, &row), &pins), Some(true));
-        assert_eq!(split_lane_joined(&split(&row, &list), &pins), Some(false));
-        assert_eq!(split_lane_joined(&split(&tile, &row), &pins), Some(true));
-        assert_eq!(split_lane_joined(&split(&list, &other), &pins), None);
-        assert_eq!(split_lane_joined(&split(&list, &tile), &pins), None);
-        assert_eq!(split_lane_joined(&[], &pins), None);
-    }
-
-    fn row_at(y: f32, h: f32) -> Bounds<Pixels> {
-        Bounds::new(
-            point(gpui::px(0.), gpui::px(y)),
-            size(gpui::px(200.), gpui::px(h)),
-        )
-    }
-
-    #[test]
-    fn a_row_flips_its_gap_only_past_its_drawn_centre() {
+    fn row_zone_group_split_and_tile_hit_testing() {
         let tab = id("t");
-        let plain = row_at(100., sidebar::row_height());
+        let h = sidebar::row_height();
         assert_eq!(
-            row_spot(plain, false, point(gpui::px(10.), gpui::px(110.)), &tab),
+            row_spot(row_at(100., h), false, pt(10., 110.), &tab),
             DropSpot::BeforeRow(tab.clone())
         );
         assert_eq!(
-            row_spot(plain, false, point(gpui::px(10.), gpui::px(120.)), &tab),
+            row_spot(row_at(100., h), false, pt(10., 120.), &tab),
             DropSpot::AfterRow(tab.clone())
         );
-        let gapped = row_at(100., sidebar::row_height() + sidebar::row_pitch());
         assert_eq!(
-            row_spot(gapped, true, point(gpui::px(10.), gpui::px(120.)), &tab),
-            DropSpot::BeforeRow(tab.clone())
+            row_spot(
+                row_at(100., h + sidebar::row_pitch()),
+                true,
+                pt(10., 120.),
+                &tab
+            ),
+            DropSpot::BeforeRow(tab),
         );
-    }
-
-    #[test]
-    fn the_pin_zone_keeps_six_points_of_hysteresis() {
-        assert!(over_pins(103., 100., true));
-        assert!(!over_pins(103., 100., false));
-        assert!(over_pins(93., 100., false));
-    }
-
-    #[test]
-    fn the_field_pin_zone_reaches_six_points_past_its_edges() {
+        assert!(
+            over_pins(103., 100., true)
+                && !over_pins(103., 100., false)
+                && over_pins(93., 100., false)
+        );
         let zone = row_at(46., 34.);
-        assert!(inside_zone(zone, point(gpui::px(-6.), gpui::px(40.))));
-        assert!(!inside_zone(zone, point(gpui::px(-7.), gpui::px(60.))));
-        assert!(inside_zone(zone, point(gpui::px(100.), gpui::px(86.))));
-        assert!(!inside_zone(zone, point(gpui::px(100.), gpui::px(87.))));
-        assert!(!inside_zone(zone, point(gpui::px(100.), gpui::px(39.))));
-    }
+        for (x, y, want) in [
+            (-6., 40., true),
+            (-7., 60., false),
+            (100., 86., true),
+            (100., 87., false),
+            (100., 39., false),
+        ] {
+            assert_eq!(inside_zone(zone, pt(x, y)), want);
+        }
+        assert!(into_group_band(100.0, 36.0, 118.0) && into_group_band(100.0, 36.0, 106.5));
+        assert!(!into_group_band(100.0, 36.0, 105.0) && !into_group_band(100.0, 36.0, 131.0));
+        assert!(
+            !in_split_band(px(0.), pt(0., 8.))
+                && in_split_band(px(0.), pt(0., 17.))
+                && !in_split_band(px(0.), pt(0., 26.))
+        );
 
-    #[test]
-    fn a_collapsed_group_takes_tabs_in_its_headers_middle_third() {
-        assert!(into_group_band(100.0, 36.0, 118.0));
-        assert!(into_group_band(100.0, 36.0, 106.5));
-        assert!(!into_group_band(100.0, 36.0, 105.0));
-        assert!(!into_group_band(100.0, 36.0, 131.0));
-    }
-
-    #[test]
-    fn a_tile_takes_a_folder_only_near_its_middle() {
-        let grid = Bounds::new(point(px(0.0), px(0.0)), size(px(178.0), px(100.0)));
+        let grid = Bounds::new(pt(0.0, 0.0), size(px(178.0), px(100.0)));
         let width = 55.0;
         let fit = GridFit {
             columns: 3,
@@ -4857,434 +4858,228 @@ mod tests {
             gap: sidebar::PINNED_TILE_GAP,
             height: sidebar::pinned_tile_height(),
         };
-        let centre = point(
-            px(width * 1.5 + sidebar::PINNED_TILE_GAP),
-            px(sidebar::pinned_tile_height() / 2.0),
+        let centre = pt(
+            width * 1.5 + sidebar::PINNED_TILE_GAP,
+            sidebar::pinned_tile_height() / 2.0,
         );
-        assert_eq!(
-            tile_part(grid, 1, Some(0), fit, centre, true, false),
-            (Some(0), TilePart::Centre)
-        );
-        assert_eq!(
-            tile_part(grid, 1, Some(0), fit, centre, false, false).1,
-            TilePart::After
-        );
-        assert_eq!(
-            tile_part(grid, 1, Some(1), fit, centre, true, false),
-            (None, TilePart::Gap)
-        );
-        let edge = point(px(width + sidebar::PINNED_TILE_GAP + 4.0), px(10.0));
-        assert_eq!(
-            tile_part(grid, 1, Some(0), fit, edge, true, false).1,
-            TilePart::Before
-        );
-        let held_edge = point(
-            px(width + sidebar::PINNED_TILE_GAP + width * 0.12),
-            px(10.0),
-        );
-        assert_eq!(
-            tile_part(grid, 1, Some(0), fit, held_edge, true, false).1,
-            TilePart::Before
-        );
-        assert_eq!(
-            tile_part(grid, 1, Some(0), fit, held_edge, true, true).1,
-            TilePart::Centre
-        );
-    }
-
-    #[test]
-    fn a_dropped_group_lands_before_the_row_after_its_gap() {
-        let order = vec![id("a"), id("g1"), id("g2"), id("b"), id("c")];
-        let groups: HashMap<TabId, GroupId> = [(id("c"), ardia_state::GroupId::new("other"))]
-            .into_iter()
-            .collect();
-        let pins = HashMap::new();
-        let folded = HashMap::new();
-        let messages = |group: GroupId, spot: DropSpot, members: &HashSet<TabId>| {
-            group_drop_messages(&order, &pins, &groups, &folded, group, &spot, members)
+        let edge = pt(width + sidebar::PINNED_TILE_GAP + 4.0, 10.0);
+        let held_edge = pt(width + sidebar::PINNED_TILE_GAP + width * 0.12, 10.0);
+        for (at, dragged, ok, held, want) in [
+            (centre, Some(0), true, false, (Some(0), TilePart::Centre)),
+            (centre, Some(0), false, false, (Some(0), TilePart::After)),
+            (centre, Some(1), true, false, (None, TilePart::Gap)),
+            (edge, Some(0), true, false, (Some(0), TilePart::Before)),
+            (held_edge, Some(0), true, false, (Some(0), TilePart::Before)),
+            (held_edge, Some(0), true, true, (Some(0), TilePart::Centre)),
+        ] {
+            assert_eq!(tile_part(grid, 1, dragged, fit, at, ok, held), want);
+        }
+        let slot_grid = row_at(0., 88.);
+        let slot_fit = GridFit {
+            columns: 3,
+            width: 62.,
+            gap: sidebar::PINNED_TILE_GAP,
+            height: sidebar::pinned_tile_height(),
         };
-        let members: HashSet<TabId> = [id("g1"), id("g2")].into_iter().collect();
-        let group = ardia_state::GroupId::new("g");
-        let after = messages(group.clone(), DropSpot::AfterRow(id("a")), &members);
-        assert!(
-            matches!(&after[..], [Msg::Store(Action::MoveGroup { before: Some(b), parent: None, pinned: false, .. })] if *b == id("b"))
-        );
-        let inside = messages(group.clone(), DropSpot::BeforeRow(id("c")), &members);
-        assert!(
-            matches!(&inside[..], [Msg::Store(Action::MoveGroup { parent: Some(p), .. })] if p.as_str() == "other")
-        );
-        let end = messages(group, DropSpot::RowsEnd, &members);
-        assert!(matches!(
-            &end[..],
-            [Msg::Store(Action::MoveGroup {
-                before: None,
-                parent: None,
-                ..
-            })]
-        ));
+        assert_eq!(tile_slot(slot_grid, 6, slot_fit, pt(5., 5.)), 0);
+        assert_eq!(tile_slot(slot_grid, 6, slot_fit, pt(140., 60.)), 5);
     }
 
     #[test]
-    fn a_dropped_group_beside_a_folded_pinned_group_resolves_its_tabs_and_stays_pinned() {
-        let order = vec![id("a1"), id("a2"), id("b1"), id("b2"), id("u1")];
+    fn group_drop_messages_resolve_gaps_folded_heads_and_nested_parents() {
+        let mut f = DropFixture::new(&["a", "g1", "g2", "b", "c"]);
+        f.groups = group_map(&[("c", "other")]);
+        assert_eq!(
+            f.move_group("g", &["g1", "g2"], DropSpot::AfterRow(id("a"))),
+            (Some(id("b")), None, false)
+        );
+        assert_eq!(
+            f.move_group("g", &["g1", "g2"], DropSpot::BeforeRow(id("c"))),
+            (Some(id("c")), Some("other".into()), false),
+        );
+        assert_eq!(
+            f.move_group("g", &["g1", "g2"], DropSpot::RowsEnd),
+            (None, None, false)
+        );
+
         let key = drag_motion::group_row_key(&GroupId::new("top"));
-        let pins: HashMap<TabId, Option<TabPin>> = [(key.clone(), Some(TabPin::Row))].into();
-        let groups = HashMap::new();
-        let folded: HashMap<TabId, FoldedHead> = [(
-            key.clone(),
-            FoldedHead {
-                first: id("a1"),
-                members: Rc::from([id("a1"), id("a2")]),
-                last: id("a2"),
-                parent: None,
-                collapsed: true,
-            },
-        )]
-        .into();
-        let members: HashSet<TabId> = [id("b1"), id("b2")].into_iter().collect();
-        let group = GroupId::new("bottom");
-        let before = group_drop_messages(
-            &order,
-            &pins,
-            &groups,
-            &folded,
-            group.clone(),
-            &DropSpot::BeforeRow(key.clone()),
-            &members,
+        let mut f = DropFixture::new(&["a1", "a2", "b1", "b2", "u1"]);
+        f.pins.insert(key.clone(), Some(TabPin::Row));
+        f.folded
+            .insert(key.clone(), folded_head(&["a1", "a2"], None, true));
+        assert_eq!(
+            f.move_group("bottom", &["b1", "b2"], DropSpot::BeforeRow(key.clone())),
+            (Some(id("a1")), None, true)
         );
-        assert!(matches!(
-            &before[..],
-            [Msg::Store(Action::MoveGroup { before: Some(b), pinned: true, parent: None, .. })] if *b == id("a1")
-        ));
-        let after = group_drop_messages(
-            &order,
-            &pins,
-            &groups,
-            &folded,
-            group,
-            &DropSpot::AfterRow(key),
-            &members,
+        assert_eq!(
+            f.move_group("bottom", &["b1", "b2"], DropSpot::AfterRow(key)),
+            (Some(id("u1")), None, true)
         );
-        assert!(matches!(
-            &after[..],
-            [Msg::Store(Action::MoveGroup { before: Some(b), pinned: true, parent: None, .. })] if *b == id("u1")
-        ));
+
+        let pkey = drag_motion::group_row_key(&GroupId::new("outer"));
+        let mut f = DropFixture::new(&["a1", "a2", "rest", "outside"]);
+        f.pins.insert(pkey.clone(), Some(TabPin::Row));
+        f.folded.insert(
+            pkey.clone(),
+            folded_head(&["a1", "a2", "rest"], None, false),
+        );
+        assert_eq!(
+            f.move_group("inner", &["a1", "a2"], DropSpot::BeforeRow(pkey)),
+            (Some(id("rest")), None, true)
+        );
+    }
+
+    fn drop_tabs(msgs: &[Msg]) -> Vec<(Option<TabId>, Option<String>, Option<bool>)> {
+        msgs.iter()
+            .map(|m| match m {
+                Msg::DropTab {
+                    before, group, pin, ..
+                } => (
+                    before.clone(),
+                    group.as_ref().map(|g| g.as_str().to_owned()),
+                    *pin,
+                ),
+                other => panic!("{other:?}"),
+            })
+            .collect()
     }
 
     #[test]
-    fn a_first_nested_group_dropped_before_its_parent_head_anchors_before_the_parents_next_tab() {
-        let order = vec![id("a1"), id("a2"), id("rest"), id("outside")];
-        let parent_key = drag_motion::group_row_key(&GroupId::new("outer"));
-        let pins: HashMap<TabId, Option<TabPin>> = [(parent_key.clone(), Some(TabPin::Row))].into();
-        let groups = HashMap::new();
-        let folded: HashMap<TabId, FoldedHead> = [(
-            parent_key.clone(),
-            FoldedHead {
-                first: id("a1"),
-                members: Rc::from([id("a1"), id("a2"), id("rest")]),
-                last: id("rest"),
-                parent: None,
-                collapsed: false,
-            },
-        )]
-        .into();
-        let members: HashSet<TabId> = [id("a1"), id("a2")].into_iter().collect();
-        let before = group_drop_messages(
-            &order,
-            &pins,
-            &groups,
-            &folded,
-            GroupId::new("inner"),
-            &DropSpot::BeforeRow(parent_key),
-            &members,
-        );
-        assert!(matches!(
-            &before[..],
-            [Msg::Store(Action::MoveGroup { before: Some(b), pinned: true, parent: None, .. })] if *b == id("rest")
-        ));
-    }
+    fn folder_drop_messages_preserve_lanes_and_move_members_together() {
+        let m = &["f1", "f2"];
+        let members = ids(m);
 
-    #[test]
-    fn a_folder_dropped_before_a_pinned_row_becomes_pinned_rows() {
-        let tiles = vec![id("f1"), id("f2")];
-        let order = vec![id("f1"), id("f2"), id("r"), id("l")];
-        let pins: HashMap<TabId, Option<TabPin>> = [
-            (id("f1"), Some(TabPin::TILE)),
-            (id("f2"), Some(TabPin::TILE)),
-            (id("r"), Some(TabPin::Row)),
-            (id("l"), None),
-        ]
-        .into_iter()
-        .collect();
-        let groups = HashMap::new();
-        let folded = HashMap::new();
-        let members = vec![id("f1"), id("f2")];
-        let onto_row = folder_drop_messages(
-            &tiles,
-            &order,
-            &pins,
-            &groups,
-            &folded,
-            "w",
-            &DropSpot::BeforeRow(id("r")),
-            &members,
+        let mut f = DropFixture::new(&["f1", "f2", "r", "l"]);
+        f.pins = pin_map(&[
+            ("f1", Some(TabPin::TILE)),
+            ("f2", Some(TabPin::TILE)),
+            ("r", Some(TabPin::Row)),
+            ("l", None),
+        ]);
+        let onto_row = f.drop_folder(m, m, DropSpot::BeforeRow(id("r")));
+        assert!(
+            matches!(&onto_row[0], Msg::Store(Action::PinTabs { tabs, pin: Some(TabPin::Row) }) if *tabs == members)
         );
-        assert!(matches!(
-            &onto_row[0],
-            Msg::Store(Action::PinTabs { tabs, pin: Some(TabPin::Row) }) if *tabs == members
-        ));
-        assert!(onto_row[1..].iter().all(
-            |m| matches!(m, Msg::DropTab { before: Some(b), pin: None, .. } if *b == id("r"))
-        ));
-        let onto_list = folder_drop_messages(
-            &tiles,
-            &order,
-            &pins,
-            &groups,
-            &folded,
-            "w",
-            &DropSpot::BeforeRow(id("l")),
-            &members,
+        assert_eq!(
+            drop_tabs(&onto_row[1..]),
+            vec![(Some(id("r")), None, None); 2]
         );
-        assert!(onto_list.iter().all(
-            |m| matches!(m, Msg::DropTab { before: Some(b), pin: Some(false), .. } if *b == id("l"))
-        ));
-    }
+        assert_eq!(
+            drop_tabs(&f.drop_folder(m, m, DropSpot::BeforeRow(id("l")))),
+            vec![(Some(id("l")), None, Some(false)); 2],
+        );
 
-    #[test]
-    fn a_folder_dropped_beside_a_folded_unpinned_or_nested_group_keeps_its_target_lane() {
-        let tiles = vec![id("f1"), id("f2")];
-        let order = vec![id("f1"), id("f2"), id("g1"), id("g2"), id("n1"), id("n2")];
-        let members = vec![id("f1"), id("f2")];
-        let pins: HashMap<TabId, Option<TabPin>> = [
-            (id("f1"), Some(TabPin::TILE)),
-            (id("f2"), Some(TabPin::TILE)),
-            (id("g1"), None),
-            (id("g2"), None),
-            (id("n1"), None),
-            (id("n2"), None),
-        ]
-        .into_iter()
-        .collect();
-        let groups: HashMap<TabId, GroupId> = [
-            (id("g1"), GroupId::new("g")),
-            (id("g2"), GroupId::new("g")),
-            (id("n1"), GroupId::new("inner")),
-            (id("n2"), GroupId::new("inner")),
-        ]
-        .into_iter()
-        .collect();
         let g_key = drag_motion::group_row_key(&GroupId::new("g"));
         let n_key = drag_motion::group_row_key(&GroupId::new("inner"));
-        let folded: HashMap<TabId, FoldedHead> = [
-            (
-                g_key.clone(),
-                FoldedHead {
-                    first: id("g1"),
-                    members: Rc::from([id("g1"), id("g2")]),
-                    last: id("g2"),
-                    parent: None,
-                    collapsed: true,
-                },
-            ),
+        let mut f = DropFixture::new(&["f1", "f2", "g1", "g2", "n1", "n2"]);
+        f.pins = pin_map(&[
+            ("f1", Some(TabPin::TILE)),
+            ("f2", Some(TabPin::TILE)),
+            ("g1", None),
+            ("g2", None),
+            ("n1", None),
+            ("n2", None),
+        ]);
+        f.groups = group_map(&[("g1", "g"), ("g2", "g"), ("n1", "inner"), ("n2", "inner")]);
+        f.folded = HashMap::from([
+            (g_key.clone(), folded_head(&["g1", "g2"], None, true)),
             (
                 n_key.clone(),
-                FoldedHead {
-                    first: id("n1"),
-                    members: Rc::from([id("n1"), id("n2")]),
-                    last: id("n2"),
-                    parent: Some(GroupId::new("outer")),
-                    collapsed: true,
-                },
+                folded_head(&["n1", "n2"], Some("outer"), true),
             ),
-        ]
-        .into_iter()
-        .collect();
-        let outside = folder_drop_messages(
-            &tiles,
-            &order,
-            &pins,
-            &groups,
-            &folded,
-            "w",
-            &DropSpot::BeforeRow(g_key),
-            &members,
-        );
+        ]);
+        let outside = f.drop_folder(m, m, DropSpot::BeforeRow(g_key));
         assert_eq!(outside.len(), 3);
-        assert!(outside[..2].iter().all(|m| matches!(
-            m,
-            Msg::DropTab {
-                before: None,
-                group: None,
-                pin: Some(false),
-                ..
-            }
-        )));
-        assert!(matches!(
-            &outside[2],
-            Msg::Store(Action::MoveTabs { tabs, before: Some(b), .. }) if *tabs == members && *b == id("g1")
-        ));
-        let nested = folder_drop_messages(
-            &tiles,
-            &order,
-            &pins,
-            &groups,
-            &folded,
-            "w",
-            &DropSpot::BeforeRow(n_key),
-            &members,
+        assert_eq!(drop_tabs(&outside[..2]), vec![(None, None, Some(false)); 2]);
+        assert!(
+            matches!(&outside[2], Msg::Store(Action::MoveTabs { tabs, before: Some(b), .. }) if *tabs == members && *b == id("g1"))
         );
-        assert_eq!(nested.len(), 2);
-        assert!(nested.iter().all(|m| matches!(
-            m,
-            Msg::DropTab {
-                before: Some(b),
-                group: Some(p),
-                pin: Some(false),
-                ..
-            } if *b == id("n1") && p.as_str() == "outer"
-        )));
-    }
-
-    #[test]
-    fn a_dragged_folder_moves_all_its_members_together() {
-        let tiles = vec![id("a"), id("f1"), id("f2"), id("b")];
-        let order = vec![id("a"), id("f1"), id("f2"), id("b"), id("r")];
-        let members = vec![id("f1"), id("f2")];
-        let groups = HashMap::new();
-        let folded = HashMap::new();
-        let first = folder_drop_messages(
-            &tiles,
-            &order,
-            &HashMap::new(),
-            &groups,
-            &folded,
-            "w",
-            &DropSpot::Tile(0),
-            &members,
+        assert_eq!(
+            drop_tabs(&f.drop_folder(m, m, DropSpot::BeforeRow(n_key))),
+            vec![(Some(id("n1")), Some("outer".into()), Some(false)); 2],
         );
-        assert_eq!(first.len(), 2);
-        assert!(first.iter().all(
-            |m| matches!(m, Msg::DropTab { before: Some(b), pin: Some(true), .. } if *b == id("a"))
-        ));
-        let rows = folder_drop_messages(
-            &tiles,
-            &order,
-            &HashMap::new(),
-            &groups,
-            &folded,
-            "w",
-            &DropSpot::RowsEnd,
-            &members,
+
+        let f = DropFixture::new(&["a", "f1", "f2", "b", "r"]);
+        assert_eq!(
+            drop_tabs(&f.drop_folder(&["a", "f1", "f2", "b"], m, DropSpot::Tile(0))),
+            vec![(Some(id("a")), None, Some(true)); 2],
         );
-        assert!(rows.iter().all(|m| matches!(
-            m,
-            Msg::DropTab {
-                before: None,
-                pin: Some(false),
-                ..
-            }
-        )));
+        assert_eq!(
+            drop_tabs(&f.drop_folder(&["a", "f1", "f2", "b"], m, DropSpot::RowsEnd)),
+            vec![(None, None, Some(false)); 2],
+        );
     }
 
     #[test]
-    fn the_split_band_is_the_rows_middle_half() {
-        let top = gpui::px(0.);
-        assert!(!in_split_band(top, point(gpui::px(0.), gpui::px(8.))));
-        assert!(in_split_band(top, point(gpui::px(0.), gpui::px(17.))));
-        assert!(!in_split_band(top, point(gpui::px(0.), gpui::px(26.))));
-    }
-
-    #[test]
-    fn an_outside_drag_gap_lasts_only_while_the_drag_keeps_arriving() {
-        let window = "external-test";
-        with_drag(window, |s| {
-            s.spot = Some(DropSpot::AfterRow(id("b")));
-            s.external_at = Some(Instant::now());
-        });
-        assert!(with_drag(window, |s| s.live()));
-        let order = vec![id("a"), id("b"), id("c")];
-        assert_eq!(external_index(window, &order), Some(2));
-        assert!(!with_drag(window, |s| s.live()));
-        with_drag(window, |s| {
-            s.spot = Some(DropSpot::BeforeRow(id("a")));
-            s.external_at = Some(Instant::now() - Duration::from_millis(EXTERNAL_HOLD_MS + 50));
-        });
-        assert_eq!(external_index(window, &order), None);
-    }
-
-    #[test]
-    fn the_right_edge_glow_fades_toward_the_list() {
+    fn edge_detection_handles_bands_overshoot_docking_wobble_and_scale() {
+        const { assert!(EDGE_HOLD_MS <= 350 && EDGE_HOLD_MS > SPLIT_HOLD_MS) };
         let right = edge_fade(Edge::Right);
-        assert_eq!(right.first(), Some(&(0.0, 0.0)));
-        assert_eq!(right.last(), Some(&(1.0, 1.0)));
-        assert_eq!(edge_fade(Edge::Left)[1], (0.15, 0.75));
-    }
-
-    #[test]
-    fn edges_are_wide_bands_inside_the_sidebar() {
-        let zone = edge_zone(0., 200., 1000., 1.);
-        assert_eq!(edge_at(zone, 5., None), Some(Edge::Left));
-        assert_eq!(edge_at(zone, 23., None), Some(Edge::Left));
-        assert_eq!(edge_at(zone, 25., None), None);
-        assert_eq!(edge_at(zone, 195., None), Some(Edge::Right));
-        assert_eq!(edge_at(zone, 177., None), Some(Edge::Right));
-        assert_eq!(edge_at(zone, 100., None), None);
-        assert_eq!(edge_at(edge_zone(0., 60., 1000., 1.), 5., None), None);
-    }
-
-    #[test]
-    fn overshooting_the_sidebar_keeps_the_edge() {
-        let floating = edge_zone(300., 200., 1000., 1.);
-        assert_eq!(edge_at(floating, 280., None), Some(Edge::Left));
-        assert_eq!(edge_at(floating, 260., None), None);
-        assert_eq!(edge_at(floating, 530., None), Some(Edge::Right));
-        assert_eq!(edge_at(floating, 540., None), None);
-        let docked_left = edge_zone(0., 240., 1000., 1.);
-        assert_eq!(edge_at(docked_left, -20., None), Some(Edge::Left));
-        assert_eq!(edge_at(docked_left, -32., None), Some(Edge::Left));
-        let peeking_left = edge_zone(8., 240., 1000., 1.);
-        assert_eq!(edge_at(peeking_left, -20., None), Some(Edge::Left));
-        let docked_right = edge_zone(760., 240., 1000., 1.);
-        assert_eq!(edge_at(docked_right, 1020., None), Some(Edge::Right));
-        assert_eq!(edge_at(docked_right, 1032., None), Some(Edge::Right));
-        let peeking_right = edge_zone(752., 240., 1000., 1.);
-        assert_eq!(edge_at(peeking_right, 1020., None), Some(Edge::Right));
-    }
-
-    #[test]
-    fn a_docked_sidebar_ignores_a_pointer_far_outside_its_window() {
-        let docked_left = edge_zone(0., 240., 1000., 1.);
-        assert_eq!(edge_at(docked_left, -33., None), None);
-        assert_eq!(edge_at(docked_left, -400., None), None);
-        assert_eq!(edge_at(docked_left, -400., Some(Edge::Left)), None);
-        let peeking_left = edge_zone(8., 240., 1000., 1.);
-        assert_eq!(edge_at(peeking_left, -400., None), None);
-        let docked_right = edge_zone(760., 240., 1000., 1.);
-        assert_eq!(edge_at(docked_right, 1033., None), None);
-        assert_eq!(edge_at(docked_right, 1600., None), None);
-        assert_eq!(edge_at(docked_right, 1600., Some(Edge::Right)), None);
-        let peeking_right = edge_zone(752., 240., 1000., 1.);
-        assert_eq!(edge_at(peeking_right, 1600., None), None);
-        let scaled = edge_zone(0., 300., 1000., 1.5);
-        assert_eq!(edge_at(scaled, -47., None), Some(Edge::Left));
-        assert_eq!(edge_at(scaled, -49., None), None);
+        assert_eq!(
+            (right.first(), right.last(), edge_fade(Edge::Left)[1]),
+            (Some(&(0.0, 0.0)), Some(&(1.0, 1.0)), (0.15, 0.75))
+        );
+        let (l, r) = (Some(Edge::Left), Some(Edge::Right));
+        for (left, width, scale, x, armed, want) in [
+            (0., 200., 1., 5., None, l),
+            (0., 200., 1., 23., None, l),
+            (0., 200., 1., 25., None, None),
+            (0., 200., 1., 195., None, r),
+            (0., 200., 1., 177., None, r),
+            (0., 200., 1., 100., None, None),
+            (0., 60., 1., 5., None, None),
+            (300., 200., 1., 280., None, l),
+            (300., 200., 1., 260., None, None),
+            (300., 200., 1., 530., None, r),
+            (300., 200., 1., 540., None, None),
+            (300., 200., 1., 330., None, None),
+            (300., 200., 1., 330., l, l),
+            (300., 200., 1., 335., l, None),
+            (300., 200., 1., 262., l, l),
+            (300., 200., 1., 470., r, r),
+            (300., 200., 1., 330., r, None),
+            (0., 240., 1., -20., None, l),
+            (0., 240., 1., -32., None, l),
+            (0., 240., 1., -33., None, None),
+            (0., 240., 1., -400., None, None),
+            (0., 240., 1., -400., l, None),
+            (8., 240., 1., -20., None, l),
+            (8., 240., 1., -400., None, None),
+            (760., 240., 1., 1020., None, r),
+            (760., 240., 1., 1032., None, r),
+            (760., 240., 1., 1033., None, None),
+            (760., 240., 1., 1600., None, None),
+            (760., 240., 1., 1600., r, None),
+            (752., 240., 1., 1020., None, r),
+            (752., 240., 1., 1600., None, None),
+            (0., 300., 1.5, -47., None, l),
+            (0., 300., 1.5, -49., None, None),
+            (0., 300., 1.5, 30., None, l),
+            (0., 300., 1.5, 37., None, None),
+            (0., 300., 1.5, 265., None, r),
+        ] {
+            let zone = EdgeZone {
+                left,
+                width,
+                window_width: 1000.,
+                scale,
+            };
+            assert_eq!(
+                edge_at(zone, x, armed),
+                want,
+                "left={left} x={x} armed={armed:?}"
+            );
+        }
     }
 
     #[test]
     fn dropping_a_group_in_another_profile_moves_the_group_to_the_aimed_slot_and_lane() {
-        let home = ardia_state::ProfileId::default_profile();
-        let work = ardia_state::ProfileId::new("work");
-        let incognito = ardia_state::ProfileId::incognito(&ardia_state::WindowId::new("w1"), &work);
+        let (home, work) = (ProfileId::default_profile(), ProfileId::new("work"));
+        let incognito = ProfileId::incognito(&ardia_state::WindowId::new("w1"), &work);
         let group = GroupId::new("g1");
-        let order = vec![id("pinned"), id("w1"), id("w2")];
-        let pins = HashMap::from([
-            (id("pinned"), Some(TabPin::Row)),
-            (id("w1"), None),
-            (id("w2"), None),
-        ]);
-        let members = HashSet::from([id("g-a"), id("g-b")]);
-        let drop_on = |target: &ardia_state::ProfileId, spot: DropSpot| {
+        let order = ids(&["pinned", "w1", "w2"]);
+        let pins = pin_map(&[("pinned", Some(TabPin::Row)), ("w1", None), ("w2", None)]);
+        let members: HashSet<TabId> = ids(&["g-a", "g-b"]).into_iter().collect();
+        let drop_on = |target: &ProfileId, spot: DropSpot| {
             let place = group_drop_place(
                 &order,
                 &pins,
@@ -5304,122 +5099,82 @@ mod tests {
                     background: false,
                     place: Some(place),
                 }),
-            ] if *g == group && *p == work => place.clone(),
+            ] if *g == group && *p == work => (place.before.clone(), place.pinned),
             other => panic!("{other:?}"),
         };
-        let before_w1 = placed(DropSpot::BeforeRow(id("w1")));
-        let before_w2 = placed(DropSpot::BeforeRow(id("w2")));
-        assert_eq!(before_w1.before, Some(id("w1")));
-        assert_eq!(before_w2.before, Some(id("w2")));
-        assert!(!before_w1.pinned && !before_w2.pinned);
-        let pinned_end = placed(DropSpot::PinnedEnd);
-        assert!(pinned_end.pinned, "a drop on the pinned end pins the group");
-        assert_eq!(pinned_end.before, None);
-        assert!(placed(DropSpot::AfterRow(id("pinned"))).pinned);
-        let rows_end = placed(DropSpot::RowsEnd);
-        assert!(!rows_end.pinned, "a drop on the list end unpins the group");
+        assert_eq!(
+            placed(DropSpot::BeforeRow(id("w1"))),
+            (Some(id("w1")), false)
+        );
+        assert_eq!(
+            placed(DropSpot::BeforeRow(id("w2"))),
+            (Some(id("w2")), false)
+        );
+        assert_eq!(placed(DropSpot::PinnedEnd), (None, true));
+        assert!(placed(DropSpot::AfterRow(id("pinned"))).1);
+        assert_eq!(placed(DropSpot::RowsEnd), (None, false));
         assert!(drop_on(&incognito, DropSpot::RowsEnd).is_empty());
         assert!(drop_on(&work, DropSpot::Tile(0)).is_empty());
         assert!(drop_on(&home, DropSpot::RowsEnd).is_empty());
     }
 
     #[test]
-    fn an_armed_edge_survives_a_wobble_out_of_its_band() {
-        let zone = edge_zone(300., 200., 1000., 1.);
-        assert_eq!(edge_at(zone, 330., None), None);
-        assert_eq!(edge_at(zone, 330., Some(Edge::Left)), Some(Edge::Left));
-        assert_eq!(edge_at(zone, 335., Some(Edge::Left)), None);
-        assert_eq!(edge_at(zone, 262., Some(Edge::Left)), Some(Edge::Left));
-        assert_eq!(edge_at(zone, 470., Some(Edge::Right)), Some(Edge::Right));
-        assert_eq!(edge_at(zone, 330., Some(Edge::Right)), None);
-    }
+    fn external_drags_pinning_ordering_and_dropped_urls() {
+        let window = "external-test";
+        let order = ids(&["a", "b", "c"]);
+        with_drag(window, |s| {
+            s.spot = Some(DropSpot::AfterRow(id("b")));
+            s.external_at = Some(Instant::now());
+        });
+        assert!(with_drag(window, |s| s.live()));
+        assert_eq!(external_index(window, &order), Some(2));
+        assert!(!with_drag(window, |s| s.live()));
+        with_drag(window, |s| {
+            s.spot = Some(DropSpot::BeforeRow(id("a")));
+            s.external_at = Some(Instant::now() - Duration::from_millis(EXTERNAL_HOLD_MS + 50));
+        });
+        assert_eq!(external_index(window, &order), None);
 
-    #[test]
-    fn edge_bands_follow_the_ui_scale() {
-        let zone = edge_zone(0., 300., 1000., 1.5);
-        assert_eq!(edge_at(zone, 30., None), Some(Edge::Left));
-        assert_eq!(edge_at(zone, 37., None), None);
-        assert_eq!(edge_at(zone, 265., None), Some(Edge::Right));
-    }
-
-    #[test]
-    fn the_edge_hold_is_short() {
-        const { assert!(EDGE_HOLD_MS <= 350) };
-        const { assert!(EDGE_HOLD_MS > SPLIT_HOLD_MS) };
-    }
-
-    fn edge_zone(left: f32, width: f32, window_width: f32, scale: f32) -> EdgeZone {
-        EdgeZone {
-            left,
-            width,
-            window_width,
-            scale,
-        }
-    }
-
-    #[test]
-    fn only_tile_spots_and_pinned_rows_pin_on_drop() {
-        let mut pins = HashMap::new();
-        pins.insert(id("row"), Some(TabPin::Row));
-        pins.insert(id("plain"), None);
+        let pins = pin_map(&[("row", Some(TabPin::Row)), ("plain", None)]);
         assert!(pins_on_drop(&DropSpot::Tile(0), &pins));
         assert!(pins_on_drop(&DropSpot::Folder(id("row"), 0), &pins));
         assert!(pins_on_drop(&DropSpot::BeforeRow(id("row")), &pins));
         assert!(!pins_on_drop(&DropSpot::AfterRow(id("plain")), &pins));
         assert!(!pins_on_drop(&DropSpot::RowsEnd, &pins));
-    }
 
-    #[test]
-    fn dropped_files_become_file_urls() {
-        let urls = dropped_file_urls(&[
-            std::path::PathBuf::from("/tmp/a b.html"),
-            std::path::PathBuf::from("relative.txt"),
-        ]);
-        assert_eq!(urls, vec!["file:///tmp/a%20b.html".to_owned()]);
-    }
-
-    #[test]
-    fn a_tab_from_another_window_lands_before_the_row_under_it() {
         let rows = vec![(id("a"), 100.), (id("b"), 137.)];
         assert_eq!(incoming_before(&rows, 110., 34.), Incoming::Before(id("a")));
         assert_eq!(incoming_before(&rows, 130., 34.), Incoming::Before(id("b")));
         assert_eq!(incoming_before(&rows, 200., 34.), Incoming::End);
-    }
-
-    #[test]
-    fn dropping_after_a_row_lands_before_the_next_one() {
-        let order = vec![id("a"), id("b"), id("c")];
         assert_eq!(next_after(&order, &id("a"), &id("b")), Some(id("c")));
         assert_eq!(next_after(&order, &id("c"), &id("a")), None);
-    }
 
-    #[test]
-    fn tile_slots_follow_the_grid() {
-        let grid = row_at(0., 88.);
-        let fit = GridFit {
-            columns: 3,
-            width: 62.,
-            gap: sidebar::PINNED_TILE_GAP,
-            height: sidebar::pinned_tile_height(),
-        };
-        assert_eq!(
-            tile_slot(grid, 6, fit, point(gpui::px(5.), gpui::px(5.))),
-            0
+        let urls = dropped_item_urls(&gpui::ExternalItems {
+            paths: Vec::new(),
+            urls: vec![
+                " https://example.com/a ".into(),
+                "ftp://x.test/".into(),
+                "https:///nohost".into(),
+            ],
+            text: Some("ardia.dev".into()),
+        });
+        assert_eq!(urls.len(), 2);
+        assert_eq!(urls[0], "https://example.com/a");
+        assert!(urls[1].contains("ardia.dev"));
+        assert!(
+            dropped_item_urls(&gpui::ExternalItems {
+                paths: Vec::new(),
+                urls: Vec::new(),
+                text: Some("two words".into())
+            })
+            .is_empty()
         );
         assert_eq!(
-            tile_slot(grid, 6, fit, point(gpui::px(140.), gpui::px(60.))),
-            5
+            dropped_file_urls(&[
+                std::path::PathBuf::from("/tmp/a b.html"),
+                std::path::PathBuf::from("relative.txt")
+            ]),
+            vec!["file:///tmp/a%20b.html".to_owned()],
         );
-    }
-
-    #[test]
-    fn the_ghost_tone_stays_opaque_and_in_gamut() {
-        let fill = tone_step(
-            RgbaColor::hex(0x2A1E23),
-            RgbaColor::hex(0x6E4BD8),
-            -GHOST_STEP_DEEPER,
-        );
-        assert_eq!(fill.a, 1.0);
-        assert!(fill.r <= 1.0 && fill.g >= 0.0);
     }
 }
