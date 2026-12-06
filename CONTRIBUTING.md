@@ -1,25 +1,25 @@
 # Contributing to Ardia
 
 Ardia is a macOS browser with Dia's polish and Arc's sidebar, running on Chrome's own framework (Chromium 157). Two
-people run it, with a lot of help from coding agents, and ship nightlies most days. From outside the team we take bug
-fixes, and only bug fixes. This page is the rules, and what the owner keeps asking for in review, written down so you
-don't have to learn it there.
+people run it, with a lot of help from coding agents, and ship nightlies most days. We take bug fixes and features
+from anyone. This page is the rules, and what the owner keeps asking for in review, written down so you don't have to
+learn it there.
 
 ## Who can send what
 
-We are short of review time, not of ideas or code. Reviewing a pull request takes longer than writing one, so what
-you can send depends on who you are.
+We are short of review time, not of ideas or code. Reviewing a pull request takes longer than writing one, so how
+much you can have open at once depends on who you are.
 
-| You are | You can send |
-| --- | --- |
-| Anyone | A bug fix |
-| On the vouched list, `.github/VOUCHED.td` | Bug fixes and features |
-| The team, `.github/TEAM.td` | Anything |
+| You are | You can send | Limits |
+| --- | --- | --- |
+| Anyone | Bug reports, feature requests, bug fixes and features | 3 claimed issues and 3 open PRs; CI waits for a maintainer |
+| On the vouched list, `.github/VOUCHED.td` | The same | None; CI runs by itself |
+| The team, `.github/TEAM.td` | Anything | None |
 
 A crash, a regression, and something that shipped and behaves wrong are bugs. A new setting, a new shortcut, a
-restyle, a new platform, and a Dia feature Ardia doesn't have yet are features, even when the pull request calls it a
-fix. Feature ideas go in [Ideas](https://github.com/ardia-browser/ardia/discussions/categories/ideas), not in an
-issue or a pull request.
+restyle, a new platform, and a Dia feature Ardia doesn't have yet are features. Both start as an issue: use the bug
+report or feature request form. If you only have a rough idea and want to talk it through first, post it in
+[Ideas](https://github.com/ardia-browser/ardia/discussions/categories/ideas).
 
 The best help often isn't a pull request:
 
@@ -43,8 +43,8 @@ Out of scope:
 - **Accounts or sign-in of our own.** Sync goes through the user's iCloud Drive and nothing else.
 - **Telemetry that carries browsing data.** Crash reports are opt-in and never include sites or searches.
 
-`spec/dia-parity.md` is the checklist of what's done and what isn't. If you're vouched and want something to
-do, pick from there, and update its row in the same PR.
+`spec/dia-parity.md` is the checklist of what's done and what isn't. If you want something to do, pick from there,
+open or claim its issue, and update its row in the same PR.
 
 ## Getting it running
 
@@ -185,9 +185,9 @@ prompts, re-auth) needs a strong reason in the PR.
 
 ## Reporting a bug
 
-Use the bug report form; blank issues are off, and feature requests go to
-[Ideas](https://github.com/ardia-browser/ardia/discussions/categories/ideas). The form adds the `bug` label, and a
-maintainer takes it off when the report turns out to be a feature request.
+Use the bug report form; blank issues are off. The form adds the `bug` label. Something Ardia doesn't do yet goes in
+the feature request form instead, which adds `enhancement`: say what you want, why it helps, and show how Dia or Arc
+does it if they do. A maintainer swaps the label when a report lands in the wrong form.
 
 The fastest bug to fix is one with a screen recording. Include:
 
@@ -200,13 +200,13 @@ The fastest bug to fix is one with a screen recording. Include:
 
 ## Claiming an issue
 
-One person works on an issue at a time, so two people don't fix the same bug. Before you start, look at the issue's
+One person works on an issue at a time, so two people don't build the same thing. Before you start, look at the issue's
 assignee and its linked pull requests. If either is someone else, the issue is taken: pick another one, or ask on
 it. [This search](https://github.com/ardia-browser/ardia/issues?q=is%3Aissue+is%3Aopen+no%3Aassignee+-linked%3Apr)
 lists the free ones.
 
 - **Take it.** Comment `/take` and you're assigned; or open a pull request, a draft is fine, with `Closes #<issue>`.
-  From outside the vouched list you can take issues labelled `bug`, and be assigned 3 at a time.
+  Anyone can take any open issue, bug or feature. From outside the vouched list you can be assigned 3 at a time.
 - **Give it back.** Comment `/drop` when you stop, and close your pull request if you opened one: an open pull
   request holds the issue for as long as it stays open. A claim with no pull request lapses by itself after 5 quiet
   days: no comment from you, no pull request of yours closed in that time.
@@ -219,15 +219,15 @@ issue.
 
 ## Pull requests
 
-- **Issue first.** Every PR closes an issue. Open one (or find the existing one) describing the bug or the request
-  before you open the PR, then put `Closes #<issue>` in the PR description. A PR with no linked issue fails the
+- **Issue first.** Every PR closes an issue. Open one (or find the existing one) with the bug report or feature
+  request form before you open the PR, then put `Closes #<issue>` in the PR description. A PR with no linked issue fails the
   "Land gate" check and won't be reviewed. Take the issue first ([Claiming an issue](#claiming-an-issue)): one
   person's PRs may close the same issue, but a PR for an issue someone else holds gets `already-claimed`. GitHub
   links an issue only for a PR into `main`; for a PR stacked on another PR's branch the check reads
   `Closes #<issue>` from the description itself.
-- **A bug fix, unless you're vouched.** From outside the vouched list, the issue your PR closes has to carry the
-  `bug` label. If it doesn't, the PR gets `not-a-bug-fix` and a failed `bug-fix-only` status. When a maintainer
-  labels the issue `bug`, both clear by themselves.
+- **Bug fixes and features.** Anyone can send either. A feature still has to fit
+  [What we will and won't take](#what-we-will-and-wont-take): it makes Ardia behave more like Dia, or Arc for the
+  sidebar, and puts no AI in the base browser.
 - **One problem per PR.** Fix one problem and include everything that fix needs: code, tests, docs. Cleanup,
   refactors and a second fix go in their own PRs. Describe the change the way a user would notice it ("dragging a
   tab onto another groups them").
@@ -249,8 +249,8 @@ issue.
   closes. Any push or comment takes the label off, and commenting on a PR it closed reopens it. `ready`, `pinned`
   and `keep-open` PRs are never touched.
 - **Getting vouched.** Maintainers vouch for contributors with [vouch](https://github.com/mitchellh/vouch). The list
-  is `.github/VOUCHED.td`; collaborators and bots always count as vouched. Being vouched means we take features from
-  you, so it follows a few good bug fixes, not a first pull request. A maintainer comments `vouch` on your issue or
+  is `.github/VOUCHED.td`; collaborators and bots always count as vouched. Being vouched means your builds run
+  without a maintainer and the 3-at-a-time limits are off, so it follows a few good pull requests, not a first one. A maintainer comments `vouch` on your issue or
   pull request (`vouch @you` on someone else's), which adds you to the list until a maintainer removes you. Until
   then your PR carries `vouch:unvouched`, and the iOS and Android builds and CodeRabbit wait for a maintainer to
   start them with the `run-ci` label; you don't need to push again.
