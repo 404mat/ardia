@@ -562,10 +562,10 @@ fn arc_reads(
 
 fn arc_folder_of_plan(plan: &ImportPlan, home: Option<&Path>) -> Option<PathBuf> {
     let from_profile = plan.profiles.iter().find_map(|profile| {
-        let user_data = Path::new(&profile.path).parent()?;
+        let user_data = crate::import::user_data_of_profile(Path::new(&profile.path), &profile.id)?;
         crate::import::arc_folder_of(user_data).map(Path::to_path_buf)
     });
-    from_profile.or_else(|| crate::import::arc_folder(home?))
+    from_profile.or_else(|| crate::import::arc_folder(&crate::import::Places::current(home?)))
 }
 
 fn read_arc_extras(
@@ -3018,6 +3018,20 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read[0].spaces.as_ref().unwrap().as_ref().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn the_arc_folder_keeps_every_part_of_a_nested_profile_id() {
+        let arc = PathBuf::from("arc-root");
+        let mut plan = arc_plan(&[]);
+        for id in ["Default", "Nested/Profile 1"] {
+            plan.profiles[0].id = id.to_owned();
+            plan.profiles[0].path = arc.join("User Data").join(id).display().to_string();
+            assert_eq!(arc_folder_of_plan(&plan, None), Some(arc.clone()), "{id}");
+        }
+        plan.profiles[0].id = "Nested/Profile 1".to_owned();
+        plan.profiles[0].path = arc.join("User Data/Other").display().to_string();
+        assert_eq!(arc_folder_of_plan(&plan, None), None);
     }
 
     #[test]

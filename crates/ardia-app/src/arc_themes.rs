@@ -29,13 +29,17 @@ impl ArcThemeSpace {
     }
 }
 
-pub fn sidebar_path(home: &Path) -> Option<PathBuf> {
-    crate::import::arc_folder(home)
+pub fn sidebar_path(places: &crate::import::Places) -> Option<PathBuf> {
+    crate::import::arc_folder(places)
         .map(|folder| folder.join(crate::import_readers::arc_sidebar::SIDEBAR_FILE))
 }
 
 pub fn read_spaces(home: &Path) -> Vec<ArcThemeSpace> {
-    sidebar_path(home)
+    read_spaces_in(&crate::import::Places::current(home))
+}
+
+pub fn read_spaces_in(places: &crate::import::Places) -> Vec<ArcThemeSpace> {
+    sidebar_path(places)
         .and_then(|path| {
             crate::opened_file::read_regular(
                 &path,
@@ -384,6 +388,7 @@ pub fn accent_rgb(theme: &ProfileTheme) -> u32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::import::{Os, Places};
 
     fn color(r: f64, g: f64, b: f64) -> Value {
         json!({ "red": r, "green": g, "blue": b, "alpha": 1.0 })
@@ -488,7 +493,22 @@ mod tests {
     #[test]
     fn a_missing_or_foreign_sidebar_lists_nothing() {
         assert!(themed_spaces(&json!({ "sidebar": {} })).is_empty());
-        assert!(read_spaces(Path::new("/nonexistent-ardia-home")).is_empty());
+        let home = tempfile::tempdir().unwrap();
+        for os in [Os::Mac, Os::Windows, Os::Linux] {
+            assert!(read_spaces_in(&Places::on(os, home.path())).is_empty());
+        }
+    }
+
+    #[test]
+    fn windows_themes_come_from_arc_in_its_store_package() {
+        let home = tempfile::tempdir().unwrap();
+        crate::import_readers::copy_tree(
+            &crate::import_readers::fixture("home/Library/Application Support/Arc"),
+            &home.path().join(crate::import_readers::WINDOWS_ARC_FOLDER),
+        );
+        let windows = Places::on(Os::Windows, home.path());
+        assert!(!read_spaces_in(&windows).is_empty());
+        assert!(read_spaces_in(&Places::on(Os::Mac, home.path())).is_empty());
     }
 
     #[test]

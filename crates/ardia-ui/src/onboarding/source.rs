@@ -248,6 +248,22 @@ pub fn source_tiles_on(
         .collect()
 }
 
+pub fn reconciled_source(picked: Option<Source>, tiles: &[SourceTile]) -> Option<Source> {
+    let picked = picked?;
+    if tiles.iter().any(|tile| tile.source == picked) {
+        return Some(picked);
+    }
+    GROUPS
+        .iter()
+        .find(|group| group.iter().any(|c| c.source == picked))
+        .and_then(|group| {
+            tiles
+                .iter()
+                .find(|tile| group.iter().any(|c| c.source == tile.source))
+        })
+        .map_or(Some(picked), |tile| Some(tile.source))
+}
+
 macro_rules! bundled {
     ($($source:ident => $file:literal),+ $(,)?) => {
         fn bundled_bytes(source: Source) -> Option<&'static [u8]> {
@@ -1181,6 +1197,26 @@ mod tests {
             source_tiles_on(false, |_| false, &[])
                 .iter()
                 .all(|t| !t.found)
+        );
+    }
+
+    #[test]
+    fn a_pick_follows_its_tile_when_discovery_renames_it() {
+        let before = source_tiles_on(false, |_| false, &[]);
+        assert!(before.iter().any(|t| t.source == Source::Brave));
+        let after = source_tiles_on(false, |_| false, &["edgeBeta".to_owned()]);
+        assert!(!after.iter().any(|t| t.source == Source::Brave));
+        assert_eq!(
+            reconciled_source(Some(Source::Brave), &after),
+            Some(Source::Edge)
+        );
+        for kept in [Source::Arc, Source::Chrome, Source::Fresh] {
+            assert_eq!(reconciled_source(Some(kept), &after), Some(kept));
+        }
+        assert_eq!(reconciled_source(None, &after), None);
+        assert_eq!(
+            reconciled_source(Some(Source::Edge), &before),
+            Some(Source::Brave)
         );
     }
 

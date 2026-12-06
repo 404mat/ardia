@@ -774,6 +774,10 @@ impl OnboardingWindowView {
             .map(|browser| browser.id)
             .collect();
         self.tiles = source::source_tiles(|path| std::path::Path::new(path).exists(), &detected);
+        let reconciled = source::reconciled_source(self.flow.source, &self.tiles);
+        if reconciled != self.flow.source {
+            self.flow.choose_source(reconciled);
+        }
     }
 
     fn on_host_change(

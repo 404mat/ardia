@@ -167,33 +167,60 @@ pub const ARC_PACKAGE_PREFIX: &str = "thebrowsercompany.arc_";
 pub const ARC_PACKAGE_FOLDER: &str = "LocalCache/Local/Arc";
 
 fn windows_arc_folder(local: &Path) -> Option<PathBuf> {
-    let mut folders: Vec<PathBuf> = std::fs::read_dir(local.join("Packages"))
+    let packages = local.join("Packages");
+    let real_packages = packages.canonicalize().ok()?;
+    let mut folders: Vec<(PathBuf, PathBuf)> = std::fs::read_dir(&packages)
         .ok()?
         .flatten()
         .filter(|entry| {
-            entry
-                .file_name()
-                .to_string_lossy()
-                .to_ascii_lowercase()
-                .starts_with(ARC_PACKAGE_PREFIX)
+            entry.file_type().is_ok_and(|kind| kind.is_dir())
+                && entry
+                    .file_name()
+                    .to_string_lossy()
+                    .to_ascii_lowercase()
+                    .starts_with(ARC_PACKAGE_PREFIX)
         })
-        .map(|entry| entry.path().join(ARC_PACKAGE_FOLDER))
+        .filter_map(|entry| {
+            let real_package = entry.path().canonicalize().ok()?;
+            let folder = entry.path().join(ARC_PACKAGE_FOLDER);
+            (real_package.parent() == Some(real_packages.as_path())
+                && resolves_inside(&folder, &real_package))
+            .then_some((folder, real_package))
+        })
         .collect();
     folders.sort();
-    let in_use = folders
-        .iter()
-        .position(|folder| folder.join("User Data").is_dir())
-        .unwrap_or(0);
-    (in_use < folders.len()).then(|| folders.swap_remove(in_use))
+    folders
+        .into_iter()
+        .find(|(folder, package)| {
+            let user_data = folder.join("User Data");
+            user_data.is_dir() && resolves_inside(&user_data, package)
+        })
+        .map(|(folder, _)| folder)
+}
+
+fn resolves_inside(path: &Path, real_root: &Path) -> bool {
+    path.canonicalize()
+        .is_ok_and(|real| real.starts_with(real_root) && real != real_root)
 }
 
 pub fn arc_folder_of(user_data: &Path) -> Option<&Path> {
     user_data.parent()
 }
 
-pub fn arc_folder(home: &Path) -> Option<PathBuf> {
-    let user_data = definition("arc")?.data_dir(home)?;
+pub fn arc_folder(places: &Places) -> Option<PathBuf> {
+    let user_data = definition("arc")?.data_dir_in(places)?;
     arc_folder_of(&user_data).map(Path::to_path_buf)
+}
+
+pub fn user_data_of_profile<'a>(path: &'a Path, id: &str) -> Option<&'a Path> {
+    let id = Path::new(id);
+    let depth = id
+        .components()
+        .filter(|part| matches!(part, std::path::Component::Normal(_)))
+        .count();
+    (depth == 0 || path.ends_with(id))
+        .then(|| path.ancestors().nth(depth))
+        .flatten()
 }
 
 const fn chromium(
@@ -1882,6 +1909,43 @@ mod tests {
                     .join("User Data")
             )
         );
+    }
+
+    #[test]
+    fn windows_arc_never_follows_a_link_out_of_its_package() {
+        use crate::import_readers::link_dir;
+        let outside = tempfile::tempdir().unwrap();
+        let outside_arc = outside.path().join(ARC_PACKAGE_FOLDER);
+        std::fs::create_dir_all(outside_arc.join("User Data/Default")).unwrap();
+        let local = tempfile::tempdir().unwrap();
+        let packages = local.path().join("Packages");
+        std::fs::create_dir_all(&packages).unwrap();
+        link_dir(
+            outside.path(),
+            &packages.join("TheBrowserCompany.Arc_ttt1ap7aakyb4"),
+        );
+        assert_eq!(windows_arc_folder(local.path()), None);
+        let linked_cache = packages.join("TheBrowserCompany.Arc_aaaaaaaaaaaaa");
+        std::fs::create_dir_all(&linked_cache).unwrap();
+        link_dir(
+            &outside.path().join("LocalCache"),
+            &linked_cache.join("LocalCache"),
+        );
+        assert_eq!(windows_arc_folder(local.path()), None);
+        let linked_profiles = packages
+            .join("TheBrowserCompany.Arc_bbbbbbbbbbbbb")
+            .join(ARC_PACKAGE_FOLDER);
+        std::fs::create_dir_all(&linked_profiles).unwrap();
+        link_dir(
+            &outside_arc.join("User Data"),
+            &linked_profiles.join("User Data"),
+        );
+        assert_eq!(windows_arc_folder(local.path()), None);
+        let real = packages
+            .join("TheBrowserCompany.Arc_ccccccccccccc")
+            .join(ARC_PACKAGE_FOLDER);
+        std::fs::create_dir_all(real.join("User Data")).unwrap();
+        assert_eq!(windows_arc_folder(local.path()), Some(real));
     }
 
     #[test]
