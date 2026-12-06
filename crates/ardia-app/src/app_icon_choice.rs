@@ -1179,44 +1179,52 @@ mod tests {
             ));
         }
 
-        let damaged = dir.path().join("Damaged.app");
-        std::fs::create_dir_all(&damaged).unwrap();
-        let icon_file = crate::bundle_icon::custom_icon_path(&damaged);
-        std::fs::write(&icon_file, b"").unwrap();
-        let mut rsrc = icon_file.into_os_string();
-        rsrc.push("/..namedfork/rsrc");
-        let mut empty_fork = vec![0u8; 286];
-        empty_fork[0..4].copy_from_slice(&256u32.to_be_bytes());
-        empty_fork[4..8].copy_from_slice(&256u32.to_be_bytes());
-        empty_fork[12..16].copy_from_slice(&30u32.to_be_bytes());
-        empty_fork[256 + 24..256 + 26].copy_from_slice(&28u16.to_be_bytes());
-        empty_fork[256 + 26..256 + 28].copy_from_slice(&30u16.to_be_bytes());
-        empty_fork[256 + 28..256 + 30].copy_from_slice(&(-1i16).to_be_bytes());
-        std::fs::write(&rsrc, &empty_fork).unwrap();
-        assert_eq!(
-            platform::probe(&damaged),
-            crate::bundle_icon::IconProbe::Damaged
-        );
+        let mut damaged_keys = Vec::new();
+        for (shown, chosen) in [("default", false), ("noir", true)] {
+            let damaged = dir.path().join(format!("Damaged-{shown}.app"));
+            std::fs::create_dir_all(&damaged).unwrap();
+            let icon_file = crate::bundle_icon::custom_icon_path(&damaged);
+            std::fs::write(&icon_file, b"").unwrap();
+            let mut rsrc = icon_file.into_os_string();
+            rsrc.push("/..namedfork/rsrc");
+            let mut empty_fork = vec![0u8; 286];
+            empty_fork[0..4].copy_from_slice(&256u32.to_be_bytes());
+            empty_fork[4..8].copy_from_slice(&256u32.to_be_bytes());
+            empty_fork[12..16].copy_from_slice(&30u32.to_be_bytes());
+            empty_fork[256 + 24..256 + 26].copy_from_slice(&28u16.to_be_bytes());
+            empty_fork[256 + 26..256 + 28].copy_from_slice(&30u16.to_be_bytes());
+            empty_fork[256 + 28..256 + 30].copy_from_slice(&(-1i16).to_be_bytes());
+            std::fs::write(&rsrc, &empty_fork).unwrap();
+            assert_eq!(
+                platform::probe(&damaged),
+                crate::bundle_icon::IconProbe::Damaged
+            );
 
-        let damaged_key = format!("ACAppIconWritten.TestDamaged.{pid}");
-        let damaged_writer = platform::test_writer(damaged.clone(), damaged_key.clone());
-        damaged_writer.sync("default", false);
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-        while std::time::Instant::now() < deadline {
-            if platform::probe(&damaged) == crate::bundle_icon::IconProbe::None {
-                break;
+            let damaged_key = format!("ACAppIconWritten.TestDamaged.{pid}.{shown}");
+            let damaged_writer = platform::test_writer(damaged.clone(), damaged_key.clone());
+            damaged_keys.push(damaged_key);
+            damaged_writer.sync(shown, chosen);
+            let settled = if chosen { "picked" } else { "default" };
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while std::time::Instant::now() < deadline {
+                if damaged_writer.state_now(shown) == settled {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
             }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+            assert_eq!(damaged_writer.state_now(shown), settled);
+            let probed = platform::probe(&damaged);
+            if chosen {
+                assert!(matches!(probed, crate::bundle_icon::IconProbe::Valid(_)));
+            } else {
+                assert_eq!(probed, crate::bundle_icon::IconProbe::None);
+            }
         }
-        assert_eq!(
-            platform::probe(&damaged),
-            crate::bundle_icon::IconProbe::None
-        );
 
         let defaults: Option<Retained<AnyObject>> =
             unsafe { msg_send![class!(NSUserDefaults), standardUserDefaults] };
         if let Some(defaults) = defaults {
-            for key in keys.iter().chain(std::iter::once(&damaged_key)) {
+            for key in keys.iter().chain(damaged_keys.iter()) {
                 let k = NSString::from_str(key);
                 let _: () = unsafe { msg_send![&*defaults, removeObjectForKey: &*k] };
             }
