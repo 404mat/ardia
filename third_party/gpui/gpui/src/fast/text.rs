@@ -312,15 +312,11 @@ static REPORTED_UNMEASURED: AtomicBool = AtomicBool::new(false);
 /// time, and at debug level after that, since a frame that finds it is likely
 /// to be followed by many that find it again.
 fn report_unmeasured(what: &str, text: &str) {
-    const SHOWN_CHARS: usize = 32;
-    let mut shown: String = text.chars().take(SHOWN_CHARS).collect();
-    if text.chars().nth(SHOWN_CHARS).is_some() {
-        shown.push('…');
-    }
+    let len = text.len();
     if REPORTED_UNMEASURED.swap(true, Ordering::Relaxed) {
-        log::debug!("{what}: {shown:?}");
+        log::debug!("{what} ({len} bytes)");
     } else {
-        log::error!("{what}: {shown:?}");
+        log::error!("{what} ({len} bytes)");
     }
 }
 
