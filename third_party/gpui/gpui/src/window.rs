@@ -1199,9 +1199,9 @@ pub(crate) struct DeferredDraw {
     pub(crate) enclosing_retained: crate::fast::retained::EnclosingRetained,
     pub(crate) retained_records: crate::fast::retained::DeferredRecords,
     pub(crate) fast_beyond_window: crate::fast::beyond_window::DeferredBeyond,
-    a11y_ids: Vec<accesskit::NodeId>,
-    guard: Option<Rc<std::cell::Cell<bool>>>,
-    caught_token: Option<CaughtPrepaintToken>,
+    pub(crate) a11y_ids: Vec<accesskit::NodeId>,
+    pub(crate) guard: Option<Rc<std::cell::Cell<bool>>>,
+    pub(crate) caught_token: Option<CaughtPrepaintToken>,
 }
 
 pub(crate) struct Frame {
@@ -1630,8 +1630,8 @@ pub struct Window {
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
     pub(crate) next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
     pub(crate) dirty_views: FxHashSet<EntityId>,
-    guard_stack: Vec<Rc<std::cell::Cell<bool>>>,
-    active_deferred_priority: Option<usize>,
+    pub(crate) guard_stack: Vec<Rc<std::cell::Cell<bool>>>,
+    pub(crate) active_deferred_priority: Option<usize>,
     active_deferred_depth: usize,
     pub(crate) scene_replay_drift: Vec<(usize, isize)>,
     pub(crate) view_cache_hits: FxHashSet<EntityId>,

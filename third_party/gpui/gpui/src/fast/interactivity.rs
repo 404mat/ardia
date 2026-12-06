@@ -110,7 +110,7 @@ impl<T> LazyVec<T> {
     }
 
     pub(crate) fn pop(&mut self) -> Option<T> {
-        self.0.as_mut().and_then(Vec::pop)
+        self.0.as_mut().and_then(|vec| vec.pop())
     }
 
     pub(crate) fn clear(&mut self) {
