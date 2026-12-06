@@ -1350,6 +1350,8 @@ impl WaylandClientStatePtr {
         {
             state.cursor_hidden_window = Some(window);
         }
+        drop(state);
+        crate::fast::popup_host::wayland::window_closed(&closed_window);
     }
 }
 
