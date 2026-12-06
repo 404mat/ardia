@@ -42,7 +42,7 @@ BOOL OnStashHandle(NSWindow *window, NSEvent *event) {
   return NSPointInRect([handle convertPoint:event.locationInWindow fromView:nil], handle.bounds);
 }
 
-__weak NSWindow *gCentreClickWindow;
+ardia_pip_click::CentreClickMemory gCentreClick;
 
 ardia_pip_click::Press PressOf(NSWindow *window, NSEvent *event, BOOL followsCentreClick) {
   ArdiaPiPController *controller = [ArdiaPiPController forWindow:window];
@@ -90,13 +90,12 @@ void InstallDragMonitor() {
                                                     if (event.type == NSEventTypeLeftMouseDown) {
                                                       NSWindow *window = event.window;
                                                       ArdiaPiPController *pressed = window ? [ArdiaPiPController forWindow:window] : nil;
+                                                      const BOOL followsCentreClick = ardia_pip_click::TakeCentreClick(gCentreClick, window.windowNumber);
                                                       if ([ArdiaPiPZoom beginEdgeResize:window event:event]) {
                                                         NotePress(window, event, @"edge resize");
                                                         ActivateWithOnlyPictureInPicture(pressed, NO);
                                                         return nil;
                                                       }
-                                                      const BOOL followsCentreClick = window && gCentreClickWindow == window;
-                                                      gCentreClickWindow = nil;
                                                       const auto press = pressed ? PressOf(window, event, followsCentreClick) : ardia_pip_click::Press{};
                                                       NSString *passes = pressed ? WhyPressPasses(window, event, press) : @"";
                                                       ArdiaPiPController *grabbed = passes ? nil : pressed;
@@ -122,7 +121,7 @@ void InstallDragMonitor() {
                                                     if (event.type == NSEventTypeLeftMouseUp) {
                                                       gDragged = nil;
                                                       [dragged dragEnded:event];
-                                                      if (ardia_pip_click::LeavesCentreClick(gGrab, gGrabTravel)) gCentreClickWindow = dragged.window;
+                                                      ardia_pip_click::NoteRelease(gCentreClick, dragged.window.windowNumber, gGrab, gGrabTravel);
                                                       const auto release = ardia_pip_click::ReleaseOf(gGrab, gGrabTravel);
                                                       NoteGesture(@"release window=%ld travel=%.0f click=%d skip=%+.0f handle=%d back=%d", (long)dragged.window.windowNumber,
                                                                   gGrabTravel, ardia_pip_seek::IsClick(gGrabTravel), gGrab.skipSeconds, gGrab.onHandle,

@@ -358,7 +358,9 @@ NSString *CornerName(int corner) {
 }
 
 - (NSScreen *)gestureHome {
-  return _stashedEdge != ArdiaPiPEdgeNone && _stashScreen ? _stashScreen : [self homeScreen];
+  NSScreen *stashScreen = _stashScreen;
+  const BOOL connected = stashScreen && [NSScreen.screens indexOfObjectIdenticalTo:stashScreen] != NSNotFound;
+  return _stashedEdge != ArdiaPiPEdgeNone && connected ? stashScreen : [self homeScreen];
 }
 
 - (void)rescueIfLost {
@@ -385,7 +387,7 @@ NSString *CornerName(int corner) {
 }
 
 - (void)unstash {
-  if (_stashedEdge != ArdiaPiPEdgeNone) [self leaveTuckAt:_stashedEdge on:[self homeScreen].visibleFrame velocity:NSZeroPoint];
+  if (_stashedEdge != ArdiaPiPEdgeNone) [self leaveTuckAt:_stashedEdge on:[self gestureHome].visibleFrame velocity:NSZeroPoint];
 }
 
 - (NSRect)leaveTuckAt:(ArdiaPiPEdge)edge on:(NSRect)visible velocity:(NSPoint)velocity {

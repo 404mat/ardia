@@ -55,5 +55,29 @@ int main() {
   assert(!PassesDoubleClick({2, left, false, false, false}));
   assert(!PassesDoubleClick({2, 0, true, true, false}));
   assert(!PassesDoubleClick(first));
+
+  CentreClickMemory memory;
+  NoteRelease(memory, 7, first, 0);
+  assert(TakeCentreClick(memory, 7));
+  assert(!TakeCentreClick(memory, 7));
+
+  NoteRelease(memory, 7, first, 0);
+  assert(!TakeCentreClick(memory, 8));
+  assert(!TakeCentreClick(memory, 7));
+
+  NoteRelease(memory, 7, first, 0);
+  TakeCentreClick(memory, 7);
+  const Press afterEdgeResize{2, centre, false, false, TakeCentreClick(memory, 7)};
+  assert(!BacksToTab(afterEdgeResize));
+  assert(ReleaseOf(afterEdgeResize, 0) == Release::Nothing);
+
+  NoteRelease(memory, 7, first, 0);
+  NoteRelease(memory, 7, {1, centre, false, false, false}, 3);
+  assert(!TakeCentreClick(memory, 7));
+  NoteRelease(memory, 7, first, 0);
+  NoteRelease(memory, 7, {1, left, false, false, false}, 0);
+  assert(!TakeCentreClick(memory, 7));
+  NoteRelease(memory, 7, first, 0);
+  assert(!TakeCentreClick(memory, 0));
   return 0;
 }

@@ -36,4 +36,18 @@ inline bool LeavesCentreClick(const Press& press, double travel) {
   return press.clickCount == 1 && OnCentre(press) && ardia_pip_seek::IsClick(travel);
 }
 
+struct CentreClickMemory {
+  long window = 0;
+};
+
+inline bool TakeCentreClick(CentreClickMemory& memory, long window) {
+  const bool follows = window != 0 && memory.window == window;
+  memory.window = 0;
+  return follows;
+}
+
+inline void NoteRelease(CentreClickMemory& memory, long window, const Press& press, double travel) {
+  memory.window = LeavesCentreClick(press, travel) ? window : 0;
+}
+
 }
