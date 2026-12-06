@@ -62,6 +62,7 @@ export function groupMenuItems(s: BrowserState, windowId: string, groupId: strin
   return sections<GroupMenuItem>(
     [
       { id: "newTab", title: "New Tab in Group", symbol: "plus.app", ...hintWhen(shown, "newTabInGroup", s) },
+      { id: "rename", title: "Rename…", symbol: "pencil" },
       ...withAlternate({ id: "copy", title: "Copy All Links", symbol: "link" }, { id: "copyMd", title: "Copy All Links as Markdown", symbol: "link" }, null),
       { id: "duplicate", title: "Duplicate Group", symbol: "plus.square.on.square" },
     ],
@@ -82,7 +83,6 @@ export function groupMenuItems(s: BrowserState, windowId: string, groupId: strin
         title: "Customize",
         symbol: "slider.horizontal.3",
         children: [
-          { id: "rename", title: "Rename…", symbol: "pencil" },
           { id: "icon", title: hasOwnGroupIcon(g.icon) ? "Change Icon…" : "Add Icon…", symbol: "photo" },
           { id: "color", title: "Color", symbol: "paintpalette", children: groupColorItems(g.color, siteColor) },
           { separator: true },
