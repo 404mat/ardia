@@ -309,7 +309,7 @@ fn own_executable() -> Option<String> {
     None
 }
 
-#[cfg(any(target_os = "linux", test))]
+#[cfg(target_os = "linux")]
 pub fn launched_from_own_install(own_executable: &str, peer: &str) -> bool {
     let own = std::path::Path::new(
         own_executable
@@ -735,6 +735,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn a_launch_from_the_browsers_own_install_folder_is_its_own_code_across_an_update() {
         let ours = [
             ("/usr/lib/ardia/chrome (deleted)", "/usr/lib/ardia/ardia"),
