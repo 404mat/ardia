@@ -339,3 +339,60 @@ fn group_panel_at_150_percent_scale_in_400pt_window_reaches_the_last_row(cx: &mu
         "the last row sits inside the 400pt window: {last:?}"
     );
 }
+
+#[gpui::test]
+fn scrolling_down_and_back_leaves_new_tab_in_a_list_that_barely_overflows(cx: &mut TestAppContext) {
+    use ardia_state::model::TabPin;
+
+    let browser = Browser::open(cx);
+    let tile = browser.new_tab(cx, "https://tile.test/");
+    browser.act(
+        cx,
+        Action::PinTabs {
+            tabs: vec![tile],
+            pin: Some(TabPin::Tile { folder: None }),
+        },
+    );
+    for i in 0..8 {
+        browser.new_tab(cx, &format!("https://barely{i}.test/"));
+    }
+    let profile = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("the window")
+        .profile_id
+        .clone();
+    let handle = scroll_edge::handle(&format!("{}:{profile}", browser.window.as_str()));
+    let resize = |cx: &mut TestAppContext, height: f32| {
+        cx.simulate_window_resize(browser.handle.into(), gpui::size(px(1000.0), px(height)));
+        cx.run_until_parked();
+        browser.redraw(cx);
+        browser.settle_rows(cx);
+        browser.redraw(cx);
+    };
+    let height = 900.0;
+    resize(cx, height);
+    let list = browser.bounds(cx, "sidebar-list").expect("the list");
+    let rows = handle.bounds_for_item(0).expect("the rows");
+    let spare = f32::from(list.bottom() - rows.bottom());
+    resize(cx, height - spare + 18.0);
+    let overflow = f32::from(handle.max_offset().y);
+    assert!(
+        overflow > 0.0 && overflow <= 12.0,
+        "the list barely overflows, by {overflow}"
+    );
+    let undocked = browser.bounds(cx, "sidebar-list").expect("the list");
+    for delta in [-50.0, 50.0] {
+        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_event(gpui::ScrollEvent {
+            position: undocked.center(),
+            delta: gpui::ScrollDelta::Pixels(point(px(0.), px(delta))),
+            ..Default::default()
+        });
+        visual.run_until_parked();
+        browser.redraw(cx);
+        browser.redraw(cx);
+    }
+    let after = browser.bounds(cx, "sidebar-list").expect("the list");
+    assert_eq!(after.size.height, undocked.size.height, "New Tab docked");
+}
