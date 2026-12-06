@@ -784,10 +784,12 @@ const shadowHostOf = (media) => ({
   shadowRoot: { querySelectorAll: (selector) => (selector === "video, audio" ? media : []) },
 });
 
-const refuseWidevineKeys = async (env, times = 1) => {
-  env.setUserActive(false);
+const refuseWidevineKeys = (env, times = 1) => refuseKeys(env, "com.widevine.alpha", times);
+
+const refuseKeys = async (env, keySystem, times = 1, { clicked = false } = {}) => {
+  env.setUserActive(clicked);
   env.setKeysReject(new Error("CDM Factory creation failed."));
-  const access = await env.navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{}]);
+  const access = await env.navigator.requestMediaKeySystemAccess(keySystem, [{}]);
   for (let i = 0; i < times; i++) await assert.rejects(() => access.createMediaKeys(), /CDM Factory creation failed/);
   await Promise.resolve();
 };
@@ -941,6 +943,29 @@ test("an offer pending from a page left and returned to within the grace period 
     env.flushTimers();
     assert.deepEqual(drmReports(env), [], type);
   }
+});
+
+test("an offer replaced after a same-document move reports the new page's key system", async () => {
+  const env = loadPageScript();
+  env.setPageMedia([shownVideo(env)]);
+  await refuseKeys(env, "com.widevine.alpha");
+  env.sandbox.location.href = "https://site.example/watch/b";
+  await refuseKeys(env, "com.microsoft.playready");
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), [{ keySystem: "com.microsoft.playready", stage: "createMediaKeys" }]);
+});
+
+test("a shadow-root video playing cancels the offer a click armed in a subframe", async () => {
+  const env = loadPageScript({ top: false });
+  const video = shownVideo(env);
+  const host = shadowHostOf([video]);
+  env.setPageHosts([host]);
+  await refuseKeys(env, "com.widevine.alpha", 1, { clicked: true });
+  assert.equal(graceTimers(env), 1);
+  env.dispatchAlong([host.shadowRoot, video], mediaEvent("playing", video));
+  assert.equal(graceTimers(env), 0);
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), []);
 });
 
 test("a Widevine probe refused without a click stays quiet", async () => {

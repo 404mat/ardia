@@ -1903,6 +1903,7 @@
       let drmSent = false;
       let refused = "";
       let refusedStage = "";
+      let refusedAddress = "";
       const attempted = new Set();
       const grantedOnActivation = new WeakSet();
       const protectedKeys = new WeakMap();
@@ -1933,12 +1934,20 @@
         if (pendingOffer) clearTimeout(pendingOffer);
         pendingOffer = 0;
       };
+      const forgetRefusalElsewhere = () => {
+        if (refused && refusedAddress !== location.href) {
+          refused = "";
+          refusedStage = "";
+        }
+      };
       const onAddressChange = () => {
+        forgetRefusalElsewhere();
         if (pendingOffer && location.href !== pendingOfferAddress) cancelOffer();
       };
       const armOffer = (keySystem, stage) => {
         onAddressChange();
         if (pendingOffer) return;
+        watchShadowMediaPlaying();
         pendingOfferAddress = location.href;
         pendingOffer = after(GRACE_MS, () => {
           pendingOffer = 0;
@@ -1951,6 +1960,9 @@
         watchedShadowMedia.add(m);
         m.addEventListener("playing", guard(cancelOffer));
       };
+      const watchShadowMediaPlaying = guard(() => {
+        for (const m of shadowMedia()) watchShadowPlaying(m);
+      });
       const shownVideo = (el) => {
         const r = el.getBoundingClientRect();
         if (!(r.width > 1 && r.height > 1)) return false;
@@ -1960,9 +1972,7 @@
       const isVideo = (m) => m.localName === "video";
       const showsPlayer = guard(() => {
         if (!(innerWidth > 1 && innerHeight > 1)) return false;
-        const inShadow = shadowMedia();
-        for (const m of inShadow) watchShadowPlaying(m);
-        return [...document.querySelectorAll("video"), ...inShadow.filter(isVideo)].some(shownVideo);
+        return [...document.querySelectorAll("video"), ...shadowMedia().filter(isVideo)].some(shownVideo);
       });
       const stalled = (m) => !m.paused && !m.ended && !progressed(m);
       const judgeAttempt = (m) =>
@@ -2006,9 +2016,11 @@
       if (window.navigation && typeof window.navigation.addEventListener === "function") window.navigation.addEventListener("currententrychange", guard(onAddressChange));
       const onRefused = (keySystem, activated, stage) => {
         if (drmSent) return;
+        forgetRefusalElsewhere();
         if (!refused || (refusedStage === "access" && stage !== "access")) {
           refused = keySystem;
           refusedStage = stage;
+          refusedAddress = location.href;
         }
         for (const m of attempted) if (stalled(m)) judgeAttempt(m);
         if (activated || (stage === "createMediaKeys" && isTop && showsPlayer())) armOffer(keySystem, stage);
