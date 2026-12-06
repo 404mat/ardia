@@ -576,13 +576,14 @@ test("deckCardAt uses the same animated gap slots as deckCloseAt so a visible cl
   const remaining = ["b", "c"];
   const from = { a: 0, b: 1, c: 2 };
   const scroll = 0;
-  const shift = -1;
-  const gap = 0;
+  const shift = 0;
+  const gap = 0.5;
   const bSlot = deckSlot("b", 0, from, shift, gap);
   const bClose = deckCloseCenter(g, bSlot - scroll, false, 8, 20, 0);
   const cLift = -56;
   const closing = deckCloseAt(g, 2, remaining, from, shift, gap, scroll, 8, 20, bClose.x, bClose.y, 1, cLift);
   const card = deckCardAt(g, 2, scroll, bClose.x, bClose.y, 0, Infinity, 1, cLift, remaining, from, shift, gap);
   assert.equal(closing, 0);
+  assert.equal(card, -1);
   assert.ok(closing >= card, `expected closing ${closing} >= card ${card}`);
 });

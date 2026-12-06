@@ -573,7 +573,7 @@ export const TabDeck = memo(function TabDeck() {
     return () => void hideArchiveCard();
   }, [shown]);
 
-  const shiftDeck = (ids: readonly string[], target: number, shift: number, expanded: number, keeps: boolean, faded: boolean, joining: { id: string; spec: DeckLeave } | null) => {
+  const shiftDeck = (ids: readonly string[], target: number, shift: number, expanded: number, keeps: boolean, faded: boolean, joining: { id: string; spec: DeckLeave; liveLift?: boolean } | null) => {
       "worklet";
       const preview = liveDeckPreview(deckLivePreview.value, deckTurn.live.value);
       if (preview && (ids.indexOf(preview.id) !== orderIds.value.indexOf(preview.id) || target !== scroll.value)) {
@@ -589,7 +589,9 @@ export const TabDeck = memo(function TabDeck() {
           flyClock.value = 0;
           flyClock.value = withTiming(FLY_CLOCK_SPAN_MS, { duration: FLY_CLOCK_SPAN_MS, easing: Easing.linear });
         }
-        still[joining.id] = { ...joining.spec, t0: flyClock.value };
+        const liveLift = joining.liveLift && dragIndex.value >= 0 && orderIds.value[dragIndex.value] === joining.id ? dragLift.value : joining.spec.lift;
+        const spec = liveLift === joining.spec.lift ? joining.spec : { ...joining.spec, lift: liveLift, push: deckFlyPush(0, liveLift, joining.spec.away) };
+        still[joining.id] = { ...spec, t0: flyClock.value };
         cancelAnimation(dragLift);
         dragIndex.value = -1;
         dragLift.value = 0;
@@ -603,7 +605,7 @@ export const TabDeck = memo(function TabDeck() {
       gap.value = 0;
       gap.value = faded ? withTiming(1, { duration: tabsMotion.fade }) : material ? materialMove(1, "emphasized", materialDuration.short4) : withSpring(1, tabsMotion.gapClose);
   };
-  const moveCards = (next: readonly string[], to: number, by: number, expandedAt: number, keepsExpanded: boolean, reduced: boolean, leave: { id: string; spec: DeckLeave } | null) =>
+  const moveCards = (next: readonly string[], to: number, by: number, expandedAt: number, keepsExpanded: boolean, reduced: boolean, leave: { id: string; spec: DeckLeave; liveLift?: boolean } | null) =>
     runOnUI(shiftDeck)(next, to, by, expandedAt, keepsExpanded, reduced, leave);
 
   useEffect(() => {
@@ -1119,7 +1121,7 @@ export const TabDeck = memo(function TabDeck() {
     if (closesDeck) closeTabFromDeck(id);
   };
 
-  const close = (index: number, startLift: number, velocity = 0) => {
+  const close = (index: number, startLift: number, velocity = 0, liveLift = false) => {
     if (deckPhase.value === DECK_PHASE.closing) return;
     const id = order[index];
     const tab = id ? tabs.get(id) : undefined;
@@ -1133,7 +1135,7 @@ export const TabDeck = memo(function TabDeck() {
     const before = scroll.value;
     const after = deckScrollAfterChange(order, next, before, false);
     const spec = flySpec(index, order.length, startLift, velocity);
-    moveCards(next, after, after - before, -1, false, reduceMotion, { id, spec });
+    moveCards(next, after, after - before, -1, false, reduceMotion, { id, spec, liveLift });
     flownOff(id, index, spec, next, after);
   };
 
@@ -1199,12 +1201,12 @@ export const TabDeck = memo(function TabDeck() {
       () => latestActions.current.order.includes(id),
     );
   };
-  const closeFromX = (index: number, startLift = 0) => {
+  const closeFromX = (index: number) => {
     const id = order[index];
     if (!id || phase.kind !== "settled" || leavingIds.current.has(id)) return;
     haptics.barPress();
     if (!tabs.get(id)?.isPrivate) countUsage("card_close_tapped");
-    close(index, startLift);
+    close(index, 0, 0, true);
   };
   const settleAnchor = (target: number) => {
     if (deckWindow(target, count) !== deckWindow(anchor, count)) setAnchor(target);
@@ -1257,7 +1259,7 @@ export const TabDeck = memo(function TabDeck() {
     };
     const openCard = (id: string) => withCard(id, (at) => gestureActions.current.open(at));
     const flyOff = (id: string, at: number, spec: DeckLeave, next: readonly string[], after: number) => gestureActions.current.flownOff(id, at, spec, next, after);
-    const closeCardFromX = (id: string, lift = 0) => withCard(id, (at) => gestureActions.current.closeFromX(at, lift));
+    const closeCardFromX = (id: string) => withCard(id, (at) => gestureActions.current.closeFromX(at));
     const holdCardMenu = (id: string, x: number, y: number) => withCard(id, (at) => gestureActions.current.showHeldCardMenu(at, x, y));
     const anchorAt = (target: number) => gestureActions.current.settleAnchor(target);
     const pan = Gesture.Pan()
@@ -1435,9 +1437,8 @@ export const TabDeck = memo(function TabDeck() {
           const cardId = card >= 0 ? orderIds.value[card] : undefined;
           if (closing >= 0 && closing >= card) {
             if (closingId !== undefined) {
-              const currentLift = closing === dragIndex.value ? dragLift.value : 0;
               releaseLiveDeckPreview(deckTurn.live.value, true);
-              runOnJS(closeCardFromX)(closingId, currentLift);
+              runOnJS(closeCardFromX)(closingId);
             }
           } else if (card >= 0) {
             if (cardId !== undefined && cutsAway && !grid && deckPhase.value === DECK_PHASE.settled && dragIndex.value !== card && takeDeckCardHit()) {
