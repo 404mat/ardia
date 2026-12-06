@@ -11,7 +11,7 @@ export type ExitClearSteps = {
   enabled: () => boolean;
   sessionMarked: () => boolean;
   markSession: (marked: boolean) => void;
-  mustWait: () => boolean;
+  mustWait: () => boolean | Promise<boolean>;
   clearTabsAndHistory: () => boolean;
   clearWebsiteData: () => Promise<void>;
   cleared: (moment: ExitClearMoment) => void;
@@ -83,7 +83,11 @@ export function exitClear(steps: ExitClearSteps): ExitClear {
       if (steps.enabled()) markIfUnmarked();
     },
     async left() {
-      if (!steps.enabled() || launching || steps.mustWait()) return false;
+      if (!steps.enabled() || launching) return false;
+      const session = sessions;
+      const waiting = steps.mustWait();
+      if (typeof waiting === "boolean" ? waiting : await waiting.catch(() => false)) return false;
+      if (session !== sessions || launching) return false;
       return (await clear("leaving")) === "cleared";
     },
     turnedOn: markIfUnmarked,
@@ -119,10 +123,23 @@ export type MediaOnLeaving = Pick<PlayingMedia, "state" | "hasVideo" | "canPictu
 
 const floatsOnLeaving = (media: MediaOnLeaving, autoPictureInPicture: boolean) => autoPictureInPicture && media.state === "playing" && media.hasVideo && media.fullscreen && media.canPictureInPicture;
 
-export const pictureInPictureReportIsNative = (platform: string) => platform === "android";
+export const PICTURE_IN_PICTURE_ASK_LONGEST_MS = 1_000;
 
-export function pictureInPictureHoldsClear(media: readonly MediaOnLeaving[], autoPictureInPicture: boolean, reportIsNative: boolean): boolean {
-  return media.some((item) => (reportIsNative && item.inPictureInPicture) || floatsOnLeaving(item, autoPictureInPicture));
+export function pictureInPictureHoldsClear(
+  media: readonly MediaOnLeaving[],
+  autoPictureInPicture: boolean,
+  askNative: () => Promise<boolean | null>,
+  wait: (ms: number) => Promise<void>,
+): boolean | Promise<boolean> {
+  if (media.some((item) => floatsOnLeaving(item, autoPictureInPicture))) return true;
+  if (!media.some((item) => item.inPictureInPicture)) return false;
+  return Promise.race([
+    askNative().then(
+      (shown) => shown ?? true,
+      () => false,
+    ),
+    wait(PICTURE_IN_PICTURE_ASK_LONGEST_MS).then(() => false),
+  ]);
 }
 
 const PICKER_ANSWERS: ReadonlySet<RequestAnswer["type"]> = new Set(["pickFiles", "takePhoto", "recordVideo"]);

@@ -48,7 +48,7 @@ class HostVisibilityTest {
         val watching = HostVisibility(
             shown = { reports += "shown" },
             hidden = { leaving -> reports += if (leaving) "left" else "recreating" },
-            recreating = { recreatingNow },
+            staying = { recreatingNow },
         )
         val host = onScreen()
         watching.watch(host)
@@ -60,6 +60,34 @@ class HostVisibilityTest {
         recreatingNow = false
         host.reach(Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME, Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP)
         assertEquals(listOf("shown", "recreating", "shown", "left"), reports)
+    }
+
+    @Test
+    fun aStopWhileArdiaWaitsForAResultIsNotLeaving() {
+        val reports = mutableListOf<Boolean>()
+        val watching = HostVisibility(shown = {}, hidden = { leaving -> reports += leaving })
+        val host = onScreen()
+        watching.watch(host)
+        try {
+            HostTrips.forResult { host.reach(Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP) }
+            assertEquals("a folder picker or a sign-in Ardia opened is not the person leaving", listOf(false), reports)
+
+            HostTrips.returned()
+            host.reach(Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME, Lifecycle.Event.ON_PAUSE, Lifecycle.Event.ON_STOP)
+            assertEquals(listOf(false, true), reports)
+        } finally {
+            HostTrips.returned()
+        }
+    }
+
+    @Test
+    fun aLaunchThatFailsLeavesNothingWaiting() {
+        try {
+            HostTrips.forResult { throw IllegalStateException("no activity") }
+        } catch (expected: IllegalStateException) {
+            assertFalse(HostTrips.awaitingResult)
+        }
+        assertFalse(HostTrips.awaitingResult)
     }
 
     @Test

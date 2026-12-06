@@ -12,7 +12,7 @@ import { forgetEveryTab } from "../tabs/store";
 import { countUsage } from "../telemetry/telemetry";
 import { showToast } from "../toasts/store";
 import { launchClearWarning } from "./copy";
-import { exitClear, leavingSignal, pictureInPictureHoldsClear, pictureInPictureReportIsNative, settledOrLongest, type ClearResult } from "./exitClear";
+import { exitClear, leavingSignal, pictureInPictureHoldsClear, settledOrLongest, type ClearResult } from "./exitClear";
 import { awayForPage } from "./pageTrips";
 
 export const EXIT_CLEAR_SESSION_KEY = "privacy.clearDataOnExitPending";
@@ -28,7 +28,7 @@ function markSession(next: boolean) {
 
 function pictureInPictureOpen() {
   const media = Object.values(useMedia.getState().shelf).map((item) => ({ ...item, fullscreen: pageIsFullscreen(item.pageId) }));
-  return pictureInPictureHoldsClear(media, currentPreferences().autoPictureInPicture, NATIVE_PICTURE_IN_PICTURE);
+  return pictureInPictureHoldsClear(media, currentPreferences().autoPictureInPicture, pages.pictureInPictureShown, waitFor);
 }
 
 const clearer = exitClear({
@@ -75,8 +75,6 @@ export function afterLaunchClear(run: () => void): Promise<void> | null {
 export const exitClearBecameActive = () => clearer.becameActive();
 
 const SIGNAL = leavingSignal(Platform.OS);
-
-const NATIVE_PICTURE_IN_PICTURE = pictureInPictureReportIsNative(Platform.OS);
 
 export function clearDataOnLeaving() {
   if (SIGNAL === "appState") void clearer.left();

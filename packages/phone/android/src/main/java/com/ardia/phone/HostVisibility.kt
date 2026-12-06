@@ -9,7 +9,7 @@ import java.lang.ref.WeakReference
 internal class HostVisibility(
     private val shown: () -> Unit,
     private val hidden: (leaving: Boolean) -> Unit,
-    private val recreating: (LifecycleOwner) -> Boolean = { (it as? Activity)?.isChangingConfigurations == true },
+    private val staying: (LifecycleOwner) -> Boolean = { HostTrips.awaitingResult || (it as? Activity)?.isChangingConfigurations == true },
 ) : DefaultLifecycleObserver {
     private var watched: WeakReference<LifecycleOwner>? = null
 
@@ -22,7 +22,7 @@ internal class HostVisibility(
         before?.lifecycle?.removeObserver(this)
         watched = owner?.let(::WeakReference)
         owner?.lifecycle?.addObserver(this)
-        if (hostIsOffScreen) hidden(owner?.let { !recreating(it) } ?: true)
+        if (hostIsOffScreen) hidden(owner?.let { !staying(it) } ?: true)
     }
 
     override fun onStart(owner: LifecycleOwner) {
@@ -30,6 +30,6 @@ internal class HostVisibility(
     }
 
     override fun onStop(owner: LifecycleOwner) {
-        if (watched?.get() === owner) hidden(!recreating(owner))
+        if (watched?.get() === owner) hidden(!staying(owner))
     }
 }

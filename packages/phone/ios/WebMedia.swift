@@ -302,6 +302,17 @@ final class WebMedia {
     return true
   }
 
+  static let pictureInPictureQuery = "!!document.pictureInPictureElement || Array.from(document.querySelectorAll('video')).some((video) => video.webkitPresentationMode === 'picture-in-picture')"
+
+  func pictureInPictureShown() async -> Bool {
+    let claimed = frames.flatMap { pageID, pageFrames in pageFrames.values.filter(\.report.inPictureInPicture).map { (pageID, $0.frame) } }
+    for (pageID, frame) in claimed {
+      guard let webView = host.webView(pageID) else { continue }
+      if (try? await webView.evaluateJavaScript(Self.pictureInPictureQuery, in: frame, contentWorld: .defaultClient)) as? Bool == true { return true }
+    }
+    return false
+  }
+
   private func willLeave() {
     departure += 1
     returning.resignedActive()

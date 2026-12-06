@@ -266,6 +266,10 @@ public final class PageViewModule: Module {
       WebMedia.pictureInPictureSupported || PhoneTestBuild.flag("ArdiaSettingsShowPictureInPicture")
     }
 
+    AsyncFunction("pictureInPictureShown") { (promise: Promise) in
+      Self.main(promise) { await PhonePages.shared.media?.pictureInPictureShown() ?? false }
+    }.runOnQueue(.main)
+
     AsyncFunction("mediaCommand") { (pageID: String, command: String, seconds: Double?, promise: Promise) in
       Self.main(promise) { await PhonePages.shared.media?.command(pageID, command, seconds: seconds) ?? false }
     }.runOnQueue(.main)

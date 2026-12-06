@@ -94,9 +94,13 @@ Night Shade verdicts and clears cache, cookies and site data for all time throug
 phones use for Clear Browsing Data. Ardia then shows the start page, closing Settings, search, the library and sheets.
 The code is shared in `src/state/privacy`.
 - **Leaving.** On iPhone, `AppState` `background`, not `inactive` (Control Center, the app switcher). On Android,
-  `pages.hostHidden`, sent from `HostVisibility` when the activity stops and not while it is recreated for a rotation
-  or a theme or font change, since `AppState` reports `background` on every pause, a permission dialog or the passkey
-  sheet included.
+  `pages.hostHidden`, sent from `HostVisibility` when the activity stops, since `AppState` reports `background` on
+  every pause, a permission dialog or the passkey sheet included. A stop is not leaving while the activity is
+  recreated (rotation, a theme or font change) or while Ardia waits for a result from an activity it opened itself:
+  `BrowserActivity` routes `startActivityForResult` and `startIntentSenderForResult` through `HostTrips`, so a page's
+  file picker or camera, the sync folder picker and Drive sign-in, and the default browser request hold it off until
+  Ardia resumes. An accepted Open in app prompt (`intent://`, `mailto:`, a store link) hands the person to another app,
+  as Home does, and clears, the same as on iPhone, where opening another app sends Ardia to the background.
 - **The mark.** The session is marked uncleared (`privacy.clearDataOnExitPending`) when the switch turns on, at launch
   and each time Ardia comes back, including a return before startup finishes. It is removed only after a clear on
   leaving has committed the tab removal to the database and the website data is gone, with no return in between. A
@@ -110,9 +114,12 @@ The code is shared in `src/state/privacy`.
   again, and the hung clear, if it ever ends, neither counts nor touches the mark.
 - **What holds it off.** Leaving does not clear while a page's picker, camera, recorder or permission request is out
   (from the answer until the native call settles), or while Picture in Picture is on screen: a window already open,
-  playing or paused, as Android's own Picture in Picture reports it (`PictureInPicture.marked`; iPhone's
-  `inPictureInPicture` comes from the page script, so a page could claim it, and it is not trusted), or, with
-  automatic Picture in Picture on, a playing video in the page's native full screen that will float. The person
+  playing or paused, or, with automatic Picture in Picture on, a playing video in the page's native full screen that
+  will float. Android's `inPictureInPicture` is native (`PictureInPicture.marked`). iPhone's comes from the page script,
+  so a page could claim it: leaving asks `WebMedia.pictureInPictureShown`, which reads `document.pictureInPictureElement`
+  and each video's `webkitPresentationMode` in the frames that claim it, in WebKit's `defaultClient` content world,
+  where page scripts can't replace those getters. No answer within 1 s
+  (`PICTURE_IN_PICTURE_ASK_LONGEST_MS`), an error or a no clears. The person
   can see and close that window. Background audio and inline video never hold it off, even with Keep playing in the
   background on: a page could loop a silent track to keep its session, so the clear runs and the playing page ends with
   it. The mark stays while the clear is held off, so the next leaving or launch clears.
