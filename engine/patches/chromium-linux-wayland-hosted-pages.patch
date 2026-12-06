@@ -5,7 +5,9 @@ GTK and Mesa's Vulkan and EGL drivers all use that one copy, and chrome finds it
 Chromium marks every wl_surface and wl_output it creates (wl_proxy_set_tag) and ignores input, focus and output
 events that name a surface or output it didn't create, instead of reading their user data as its own.
 --ardia-shared-wayland-display moves Chromium's socket reads to its wayland-fd thread, so the app and the Vulkan
-driver can read on the UI thread without deadlocking, and only then is the display shared. After each dispatch, and
+driver can read on the UI thread without deadlocking, and only then is the display shared. Stopping that thread wakes
+a dispatch it is waiting on the UI thread to run and waits until it has stopped watching, so a connection torn down
+after the UI loop ended (quit) joins it instead of hanging on it. After each dispatch, and
 after each UI-thread roundtrip, g_ardia_wayland_after_dispatch tells the app so it can drain its own queue. A normal
 window whose app id is ardia-hosted-page becomes a WaylandHostedWindow: a surface with no shell role, configured
 once it is shown. Its popups open under the host's xdg_surface, offset to where the page sits in the host, and fail
@@ -212,7 +214,13 @@ g_ardia_wayland_hosted_page_focused and g_ardia_wayland_hosted_page_gone.
    configs += [
 --- a/ui/events/platform/wayland/wayland_event_watcher.cc
 +++ b/ui/events/platform/wayland/wayland_event_watcher.cc
-@@ -16,13 +16,26 @@
+@@ -11,19 +11,33 @@
+ #include "base/check.h"
+ #include "base/environment.h"
+ #include "base/logging.h"
++#include "base/memory/ref_counted.h"
+ #include "base/nix/xdg_util.h"
+ #include "base/strings/string_util.h"
  #include "base/strings/stringprintf.h"
  #include "base/synchronization/waitable_event.h"
  #include "base/task/current_thread.h"
@@ -227,7 +235,7 @@ g_ardia_wayland_hosted_page_focused and g_ardia_wayland_hosted_page_gone.
  namespace ui {
  
  namespace {
-+
+ 
 +void RunArdiaAfterDispatch() {
 +  if (g_ardia_wayland_after_dispatch) {
 +    g_ardia_wayland_after_dispatch();
@@ -236,10 +244,35 @@ g_ardia_wayland_hosted_page_focused and g_ardia_wayland_hosted_page_gone.
 +    g_ardia_wayland_after_app_dispatch();
 +  }
 +}
- 
++
  // Formats the |message| by removing '@' char followed by any digits until the
  // next char. Also removes new line, tab and carriage-return.
-@@ -197,6 +210,11 @@
+ void FormatErrorMessage(std::string* message) {
+@@ -101,10 +115,23 @@
+     std::move(start_processing_events_cb_).Run();
+   }
+ 
++  base::WaitableEvent& ui_thread_stopping() { return ui_thread_stopping_; }
++
+  private:
+   base::OnceClosure start_processing_events_cb_;
++  base::WaitableEvent ui_thread_stopping_{
++      base::WaitableEvent::ResetPolicy::MANUAL,
++      base::WaitableEvent::InitialState::NOT_SIGNALED};
+ };
+ 
++namespace {
++
++base::WaitableEvent& UiThreadStopping(base::Thread* thread) {
++  return static_cast<WaylandEventWatcherThread*>(thread)->ui_thread_stopping();
++}
++
++}
++
+ WaylandEventWatcher::WaylandEventWatcher(wl_display* display,
+                                          wl_event_queue* event_queue,
+                                          bool use_threaded_polling)
+@@ -197,21 +224,54 @@
      WlDisplayCancelRead();
    }
    wl_display_roundtrip_queue(display_, event_queue_);
@@ -251,7 +284,88 @@ g_ardia_wayland_hosted_page_focused and g_ardia_wayland_hosted_page_gone.
  }
  
  void WaylandEventWatcher::StopProcessingEvents() {
-@@ -299,7 +317,9 @@
+-  if (!watching_) {
++  if (!use_threaded_polling_) {
++    if (watching_) {
++      StopProcessingEventsInternal();
++    }
+     return;
+   }
+ 
+-  if (use_threaded_polling_) {
+-    watching_thread_task_runner_->PostTask(
+-        FROM_HERE,
+-        base::BindOnce(&WaylandEventWatcher::StopProcessingEventsInternal,
+-                       base::Unretained(this)));
+-  } else {
+-    StopProcessingEventsInternal();
++  if (!thread_) {
++    return;
+   }
++  scoped_refptr<base::SingleThreadTaskRunner> polling_task_runner =
++      thread_->task_runner();
++  if (!polling_task_runner) {
++    return;
++  }
++  if (polling_task_runner->BelongsToCurrentThread()) {
++    if (watching_) {
++      StopProcessingEventsInternal();
++    }
++    return;
++  }
++  if (!thread_->IsRunning()) {
++    return;
++  }
++
++  base::WaitableEvent& ui_thread_stopping = UiThreadStopping(thread_.get());
++  ui_thread_stopping.Signal();
++  base::WaitableEvent stopped;
++  polling_task_runner->PostTask(
++      FROM_HERE, base::BindOnce(
++                     [](WaylandEventWatcher* watcher,
++                        base::WaitableEvent* stopped) {
++                       if (watcher->watching_) {
++                         watcher->StopProcessingEventsInternal();
++                       }
++                       stopped->Signal();
++                     },
++                     base::Unretained(this), base::Unretained(&stopped)));
++  stopped.Wait();
++  ui_thread_stopping.Reset();
+ }
+ 
+ void WaylandEventWatcher::StopProcessingEventsInternal() {
+@@ -276,12 +336,23 @@
+ void WaylandEventWatcher::WlDisplayDispatchPendingQueue() {
+   if (use_threaded_polling_ &&
+       watching_thread_task_runner_->BelongsToCurrentThread()) {
+-    base::WaitableEvent event;
+-    auto cb = base::BindOnce(
+-        &WaylandEventWatcher::WlDisplayDispatchPendingQueueInternal, weak_this_,
+-        &event);
+-    ui_thread_task_runner_->PostTask(FROM_HERE, std::move(cb));
+-    event.Wait();
++    auto dispatched =
++        base::MakeRefCounted<base::RefCountedData<base::WaitableEvent>>();
++    ui_thread_task_runner_->PostTask(
++        FROM_HERE,
++        base::BindOnce(
++            [](base::WeakPtr<WaylandEventWatcher> watcher,
++               scoped_refptr<base::RefCountedData<base::WaitableEvent>>
++                   dispatched) {
++              if (watcher) {
++                watcher->WlDisplayDispatchPendingQueueInternal(
++                    &dispatched->data);
++              }
++            },
++            weak_this_, dispatched));
++    base::WaitableEvent* waits[] = {&dispatched->data,
++                                    &UiThreadStopping(thread_.get())};
++    base::WaitableEvent::WaitMany(waits);
+   } else {
+     WlDisplayDispatchPendingQueueInternal(nullptr);
+   }
+@@ -299,7 +370,9 @@
    // browser as this is an unrecoverable error.
    if (wl_display_dispatch_queue_pending(display_, event_queue_) < 0) {
      WlDisplayCheckForErrors();
