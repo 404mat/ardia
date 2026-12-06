@@ -3,7 +3,6 @@ use crate::json::Fields;
 use crate::macros::string_enum;
 use crate::model::{PageEngine, SidebarSide, TabLayout};
 use crate::omnibox::engines::{CustomSearchEngine, ExtensionSearchEngine, custom_engines_from};
-use crate::omnibox::site_search::{CustomSiteSearch, custom_site_searches_from};
 use ardia_theme::SidebarTextSize;
 use ardia_theme::layout::{
     DEFAULT_SIDEBAR_WIDTH, FrameRules, PAGE_FRAME_DEFAULT, PAGE_FRAME_MAX, PAGE_FRAME_MIN,
@@ -102,7 +101,7 @@ pub const DEFAULT_PAGE_ZOOM_STOPS: [(u16, f64); 11] = [
 pub const MAX_LAUNCH_ACTIONS: usize = 20;
 pub const COMMAND_BAR_START_MAX_TABS: u64 = 50;
 
-const LOCAL_ONLY_KEYS: [&str; 18] = [
+const LOCAL_ONLY_KEYS: [&str; 17] = [
     "cliControl",
     "allowJavaScriptFromAppleEvents",
     "extensionSearchEngines",
@@ -110,7 +109,6 @@ const LOCAL_ONLY_KEYS: [&str; 18] = [
     "customSearchUrl",
     "newTabUrl",
     "customSearchEngines",
-    "customSiteSearches",
     "engineMode",
     "pageEngine",
     "websiteEngines",
@@ -348,7 +346,6 @@ settings! {
     search_engine: "searchEngine" => String = "google".to_owned(), any, true;
     custom_search_url: "customSearchUrl" => String = String::new(), any, true;
     custom_search_engines: "customSearchEngines" => Vec<CustomSearchEngine> = Vec::new(), any, true;
-    custom_site_searches: "customSiteSearches" => Vec<CustomSiteSearch> = Vec::new(), any, true;
     extension_search_engines: "extensionSearchEngines" => Vec<ExtensionSearchEngine> = Vec::new(), any, false;
     search_suggestions: "searchSuggestions" => bool = true, any, true;
     command_bar_history: "commandBarHistory" => bool = true, any, true;
@@ -624,7 +621,6 @@ impl Settings {
             }
         }
         settings.custom_search_engines = custom_engines_from(&settings.custom_search_engines);
-        settings.custom_site_searches = custom_site_searches_from(&settings.custom_site_searches);
         if fields.get("hideBookmarksBarImport") == Some(&Value::Bool(true)) {
             settings.bookmarks_import_dismissed = true;
         }
@@ -636,9 +632,6 @@ impl Settings {
         self.assign(key, value)?;
         if key == "customSearchEngines" {
             self.custom_search_engines = custom_engines_from(&self.custom_search_engines);
-        }
-        if key == "customSiteSearches" {
-            self.custom_site_searches = custom_site_searches_from(&self.custom_site_searches);
         }
         Ok(())
     }
@@ -863,45 +856,8 @@ mod tests {
         keys.dedup();
         assert_eq!(keys.len(), SETTINGS.len());
         assert_eq!(Settings::from_value(Some(&Value::Object(fields))), defaults);
-        assert_eq!(SETTINGS.len(), 143);
-        assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 18);
-    }
-
-    #[test]
-    fn custom_site_searches_sanitize_templates_and_brand_colors() {
-        let raw = json!({
-            "customSiteSearches": [
-                {
-                    "id": "s1",
-                    "name": " Prshv ",
-                    "keyword": " PRSHV ",
-                    "url": "https://prshv.com/search?q=%s",
-                    "brandColor": "#6366f1"
-                },
-                {
-                    "id": "s2",
-                    "name": "Bad Color",
-                    "keyword": "bc",
-                    "url": "https://bc.example/?q=%s",
-                    "brandColor": "nope"
-                },
-                {
-                    "id": "s3",
-                    "name": "Bad Url",
-                    "keyword": "bu",
-                    "url": "javascript:alert(%s)"
-                }
-            ]
-        });
-        let settings = Settings::from_value(Some(&raw));
-        assert_eq!(settings.custom_site_searches.len(), 2);
-        assert_eq!(settings.custom_site_searches[0].name, "Prshv");
-        assert_eq!(settings.custom_site_searches[0].keyword, "prshv");
-        assert_eq!(
-            settings.custom_site_searches[0].brand_color.as_deref(),
-            Some("#6366F1")
-        );
-        assert_eq!(settings.custom_site_searches[1].brand_color, None);
+        assert_eq!(SETTINGS.len(), 142);
+        assert_eq!(SETTINGS.iter().filter(|s| !s.config_file).count(), 17);
     }
 
     #[test]

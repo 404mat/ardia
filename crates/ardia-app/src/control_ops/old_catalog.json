@@ -2392,10 +2392,6 @@
     "url": {
      "type": "string",
      "description": "Its search URL, with %s for the query"
-    },
-    "brandColor": {
-     "type": "string",
-     "description": "Optional hex brand colour for Tab-to-search (for example #D97757)"
     }
    },
    "required": [
@@ -2430,10 +2426,6 @@
     "url": {
      "type": "string",
      "description": "Its search URL, with %s for the query"
-    },
-    "brandColor": {
-     "type": "string",
-     "description": "Optional hex brand colour for Tab-to-search, or empty string to clear"
     }
    },
    "required": [

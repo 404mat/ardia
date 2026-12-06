@@ -1282,6 +1282,32 @@ impl AppCoordinator {
         })
     }
 
+    pub(crate) fn profile_user_filters(
+        &self,
+        profile: &ProfileId,
+    ) -> Option<impl std::future::Future<Output = Result<Value, String>> + 'static> {
+        let engine_profile = self.saved_engine_profile(profile)?;
+        Some(self.blocker_call(
+            engine_profile,
+            scripts::with_hiding_rules(scripts::READ_USER_FILTERS),
+            true,
+        ))
+    }
+
+    pub(crate) fn save_profile_user_filters(
+        &self,
+        profile: &ProfileId,
+        expected: &str,
+        text: &str,
+    ) -> Option<impl std::future::Future<Output = Result<Value, String>> + 'static> {
+        let engine_profile = self.saved_engine_profile(profile)?;
+        Some(self.blocker_call(
+            engine_profile,
+            scripts::save_user_filters(expected, text),
+            true,
+        ))
+    }
+
     pub(crate) fn restore_profile_hidden(
         &self,
         profile: &ProfileId,

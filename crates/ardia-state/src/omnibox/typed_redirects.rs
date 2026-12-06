@@ -393,7 +393,6 @@ mod tests {
             suggest_url: None,
             custom: true,
             extension: None,
-            brand_color: None,
         }
     }
 
