@@ -10,7 +10,7 @@ use ardia_state::{BrowserState, WindowId};
 use ardia_theme::layout::toolbar;
 use gpui::{
     App, ClickEvent, ElementId, Hsla, IntoElement, MouseButton, ParentElement, RenderOnce,
-    SharedString, Styled, Transformation, Window, div, prelude::*, radians, size, svg,
+    SharedString, Styled, Transformation, Window, canvas, div, prelude::*, radians, size, svg,
 };
 
 use crate::content::load_fill::ease_enter;
@@ -21,6 +21,7 @@ use crate::msg::{Emit, Msg};
 use crate::pages::links::{OpenMode, open_mode_for, open_url};
 use crate::primitives::controls::tooltip;
 use crate::primitives::icons::Icon;
+use crate::window::layout::Rect;
 use crate::window::page_overlays::{HistoryDirection, PaneOverlayMsg, history_items};
 
 pub const STATE_IN: Duration = Duration::from_millis(150);
@@ -312,6 +313,26 @@ struct HistoryButtonState {
     pressed: u64,
     long_fired: bool,
     disabled_sequence: bool,
+    bounds: Option<Rect>,
+}
+
+fn bounds_probe(state: gpui::Entity<HistoryButtonState>) -> impl IntoElement {
+    canvas(
+        move |bounds, _, cx| {
+            let drawn = Some(Rect::new(
+                crate::scale::points(bounds.origin.x),
+                crate::scale::points(bounds.origin.y),
+                crate::scale::points(bounds.size.width),
+                crate::scale::points(bounds.size.height),
+            ));
+            if state.read(cx).bounds != drawn {
+                state.update(cx, |state, _| state.bounds = drawn);
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .inset_0()
 }
 
 #[derive(IntoElement)]
@@ -421,6 +442,7 @@ impl RenderOnce for HistoryButton {
                 inert_press(this, state.clone(), |s| &mut s.disabled_sequence)
             })
             .tooltip(tooltip(tip, &self.p))
+            .child(bounds_probe(state))
             .children(face)
     }
 }
@@ -446,14 +468,17 @@ impl HistoryGesture {
             let emit = self.emit.clone();
             let tab = self.tab.id.clone();
             let focus = self.focus.clone();
+            let drawn = state.clone();
             Rc::new(move |window: &mut Window, cx: &mut App| {
                 if let Some(focus) = focus.clone() {
                     emit.send(focus, window, cx);
                 }
+                let anchor = drawn.read(cx).bounds;
                 emit.send(
                     Msg::PaneOverlay(PaneOverlayMsg::ToggleHistory {
                         tab: tab.clone(),
                         direction,
+                        anchor,
                     }),
                     window,
                     cx,
