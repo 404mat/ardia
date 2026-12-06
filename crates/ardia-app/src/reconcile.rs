@@ -363,7 +363,9 @@ impl AppCoordinator {
                 }
             );
         }
-        self.reconcile_webkit(&self.store().snapshot());
+        let state = self.store().snapshot();
+        self.apply_default_page_zoom(state.settings.page_zoom());
+        self.reconcile_webkit(&state);
         let state = self.store().snapshot();
         let mut primary_tabs = None;
         self.bridge.lock().lifecycle.begin_pass();
@@ -2655,6 +2657,9 @@ impl AppCoordinator {
                     .as_ref()
                     .is_some_and(|info| !info.closed && !info.discarded);
             let applied = bridge.applied.entry(tab.clone()).or_default();
+            if fresh {
+                applied.zoom = state.settings.page_zoom();
+            }
             if woke {
                 applied.asleep = false;
             }
