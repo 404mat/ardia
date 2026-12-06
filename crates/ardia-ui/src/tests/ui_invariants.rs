@@ -1131,6 +1131,49 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
         "floating incognito overlay must cut a page hole for native webviews"
     );
 
+    for side in ["left", "right"] {
+        browser.act(
+            cx,
+            Action::UpdateSettings {
+                patch: SettingsPatch::new().set("sidebarSide", side),
+                from_sync: false,
+            },
+        );
+        browser
+            .handle
+            .update(cx, |view, _, _| view.dock.snap(0.75))
+            .expect("open");
+        let (selectors, ax_count) = cues(cx);
+        assert_eq!(
+            selectors,
+            vec!["arc-hidden-incognito"],
+            "intermediate {side} Arc dock slide must keep floating incognito cue on screen while sidebar edge is offscreen"
+        );
+        assert_eq!(ax_count, 1, "intermediate {side} Arc dock slide AX count");
+        browser
+            .handle
+            .update(cx, |view, _, _| view.dock.snap(1.0))
+            .expect("open");
+        let (selectors, ax_count) = cues(cx);
+        assert_eq!(
+            selectors,
+            vec!["arc-address-incognito"],
+            "fully docked {side} Arc sidebar hands incognito cue to sidebar address field"
+        );
+        assert_eq!(ax_count, 1, "full {side} Arc dock AX count");
+        browser
+            .handle
+            .update(cx, |view, _, _| view.dock.snap(0.0))
+            .expect("open");
+    }
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set("sidebarSide", "left"),
+            from_sync: false,
+        },
+    );
+
     browser
         .handle
         .update(cx, |view, window, cx| {

@@ -44,11 +44,10 @@ pub enum IncognitoCuePlacement {
     FloatingOverlay,
 }
 
-fn peek_cue_visible(c: &Chrome) -> bool {
-    let Some(rect) = c.layout.peek else {
-        return false;
-    };
-    rect.x >= 0.0 && rect.right() <= c.layout.width
+const ON_SCREEN_EPS: f32 = 0.5;
+
+fn rect_on_screen(rect: Option<Rect>, width: f32) -> bool {
+    rect.is_some_and(|rect| rect.x >= -ON_SCREEN_EPS && rect.right() <= width + ON_SCREEN_EPS)
 }
 
 pub fn incognito_cue_placement(c: &Chrome) -> IncognitoCuePlacement {
@@ -59,14 +58,15 @@ pub fn incognito_cue_placement(c: &Chrome) -> IncognitoCuePlacement {
         return IncognitoCuePlacement::TabStrip;
     }
     let has_toolbar_row = c.layout.toolbar_row > 0.0;
-    let docked_sidebar = c.layout.sidebar.is_some();
+    let docked_sidebar = rect_on_screen(c.layout.sidebar, c.layout.width);
+    let peek_sidebar = rect_on_screen(c.layout.peek, c.layout.width);
     let sidebar_shows_field = c.layout.sidebar_field || crate::sidebar::footer::bottom_field(c);
     let sidebar_header_can_show =
         c.layout.sidebar_shows_address() || !ardia_theme::theme_look::hides("profile");
     let sidebar_can_show = sidebar_shows_field || sidebar_header_can_show;
     let use_sidebar = sidebar_can_show
         && (docked_sidebar
-            || (peek_cue_visible(c) && (!has_toolbar_row || c.layout.sidebar_shows_address())));
+            || (peek_sidebar && (!has_toolbar_row || c.layout.sidebar_shows_address())));
     if use_sidebar && sidebar_shows_field {
         return IncognitoCuePlacement::SidebarAddressField;
     }
