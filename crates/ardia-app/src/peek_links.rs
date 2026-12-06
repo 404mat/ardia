@@ -277,7 +277,14 @@ pub fn watch_mouse() {
     });
 }
 
-#[cfg(not(target_os = "macos"))]
+#[cfg(windows)]
+pub fn watch_mouse() {
+    WATCHING_MOUSE.call_once(|| {
+        crate::mouse_watch::install();
+    });
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
 pub fn watch_mouse() {
     WATCHING_MOUSE.call_once(|| {});
 }
