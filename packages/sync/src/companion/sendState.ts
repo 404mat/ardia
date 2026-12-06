@@ -1,3 +1,4 @@
+import { pullSettled } from "../fileHealth.ts";
 import type { ScopeState } from "../scopeState.ts";
 import { loaded } from "./state.ts";
 import { liveProfiles } from "./view.ts";
@@ -28,7 +29,8 @@ export function companionSendPublished(input: { key: string }): { published: boo
       return { published: false, state: "oversized" };
     }
     const profileId = queued.scope.startsWith("p:") ? queued.scope.slice(2) : null;
-    if (profileId && c.pulled[APP] && !liveProfiles(c.scopes[APP]).has(profileId)) {
+    const appScope = c.scopes[APP];
+    if (profileId && c.pulled[APP] && appScope && pullSettled(appScope) && !liveProfiles(appScope).has(profileId)) {
       return { published: false, state: "missingSpace" };
     }
     return { published: false, state: "queued" };

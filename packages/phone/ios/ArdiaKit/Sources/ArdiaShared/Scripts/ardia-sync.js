@@ -3094,6 +3094,7 @@ function themeOf(app            , syncId        , profileTheme         )        
 });
 __define("packages/sync/src/companion/sendState.ts", function (exports, __require) {
   __export(exports, "companionSendPublished", () => companionSendPublished);
+const { pullSettled } = __require("packages/sync/src/fileHealth.ts");
                                                    
 const { loaded } = __require("packages/sync/src/companion/state.ts");
 const { liveProfiles } = __require("packages/sync/src/companion/view.ts");
@@ -3124,7 +3125,8 @@ function companionSendPublished(input                 )                         
       return { published: false, state: "oversized" };
     }
     const profileId = queued.scope.startsWith("p:") ? queued.scope.slice(2) : null;
-    if (profileId && c.pulled[APP] && !liveProfiles(c.scopes[APP]).has(profileId)) {
+    const appScope = c.scopes[APP];
+    if (profileId && c.pulled[APP] && appScope && pullSettled(appScope) && !liveProfiles(appScope).has(profileId)) {
       return { published: false, state: "missingSpace" };
     }
     return { published: false, state: "queued" };

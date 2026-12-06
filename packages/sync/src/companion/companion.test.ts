@@ -1721,3 +1721,50 @@ test("companionSendPublished distinguishes queued, deleted-space, published, and
   await phone.cycle();
   assert.deepEqual(companionSendPublished({ key: "send-live-space" }), { published: true, state: "published" });
 });
+
+test("companionSendPublished keeps a send queued while app files are still downloading and publishes once they arrive", async () => {
+  const { folder, phone } = await joined();
+  await phone.cycle();
+  assert.equal(companionSend({ profile: P1, key: "send-pending-app", u: "https://pending.example/", t: "Pending", to: MAC, at: folder.now }).saved, true);
+
+  const nextFolder = new Folder();
+  nextFolder.now = folder.now + 1000;
+  const nextMac = new Mac(nextFolder, MAC);
+  nextMac.put("app", `prof:${P1}`, { n: "Personal", c: "blue", i: null });
+  nextMac.put("app", `dev:${MAC}`, { n: "Mac", k: "mac", f: ["send"] });
+  await nextMac.sync(["app"]);
+
+  phone.folder = nextFolder;
+  companionChangeFolder();
+  const baseHost = phone.host();
+  (globalThis as { __host?: Host }).__host = {
+    ...baseHost,
+    read: (scope, known) => {
+      const listing = JSON.parse(baseHost.read(scope, known)) as Listing;
+      if (scope !== "app") return JSON.stringify(listing);
+      return JSON.stringify({
+        files: [],
+        pending: listing.files.map((f) => f.id),
+        damaged: listing.damaged,
+        present: listing.present,
+      } satisfies Listing);
+    },
+  };
+  await runCompanionCycle({ name: "iPhone", now: nextFolder.now, tabs: [], visits: null });
+  assert.deepEqual(companionSendPublished({ key: "send-pending-app" }), { published: false, state: "queued" });
+
+  nextFolder.now += 1000;
+  await phone.cycle();
+  assert.deepEqual(companionSendPublished({ key: "send-pending-app" }), { published: true, state: "published" });
+});
+
+test("companionSendPublished reports oversized sends skipped by the Drive payload limit", async () => {
+  const { folder, phone } = await joined();
+  const options = { drivePayloadBytes: 2048 };
+  await phone.cycle(options);
+  assert.equal(companionSend({ profile: P1, key: "send-oversized", u: "https://oversized.example/", t: "x".repeat(4096), to: MAC, at: folder.now }).saved, true);
+  folder.now += 1000;
+  const out = await phone.cycle(options);
+  assert.equal(out.status, "ok");
+  assert.deepEqual(companionSendPublished({ key: "send-oversized" }), { published: false, state: "oversized" });
+});
