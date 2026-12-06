@@ -1185,8 +1185,7 @@ fn the_app_icon_picker_says_so_when_the_desktop_keeps_its_own_window_icon(cx: &m
     };
     assert_eq!(note_shown(cx), (true, false));
     host.stage(|staged| {
-        staged.app_icon_note =
-            Some("Saved. This desktop doesn't let Ardia change its window icon.");
+        staged.app_icon_note = Some("Ardia can't change its window icon on this desktop yet.");
     });
     assert_eq!(note_shown(cx), (true, true));
 }
