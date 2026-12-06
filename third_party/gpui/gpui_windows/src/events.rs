@@ -111,7 +111,7 @@ impl WindowsWindowInner {
             WM_CLOSE => self.handle_close_msg(handle),
             WM_DESTROY => self.handle_destroy_msg(handle),
             WM_MOUSEMOVE => self.handle_mouse_move_msg(handle, lparam, wparam),
-            WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(),
+            WM_MOUSELEAVE | WM_NCMOUSELEAVE => self.handle_mouse_leave_msg(handle),
             WM_NCMOUSEMOVE => self.handle_nc_mouse_move_msg(handle, lparam),
             // Treat double click as a second single click, since we track the double clicks ourselves.
             // If you don't interact with any elements, this will fall through to the windows default
@@ -406,8 +406,31 @@ impl WindowsWindowInner {
         if handled { Some(0) } else { Some(1) }
     }
 
-    fn handle_mouse_leave_msg(&self) -> Option<isize> {
+    fn handle_mouse_leave_msg(&self, handle: HWND) -> Option<isize> {
         self.state.hovered.set(false);
+        let mut cursor = POINT::default();
+        let cursor_known = unsafe { GetCursorPos(&mut cursor) }.is_ok();
+        let under_cursor = cursor_known.then(|| unsafe { WindowFromPoint(cursor) });
+        if leave_exits_window(under_cursor, handle) {
+            let position =
+                if cursor_known && unsafe { ScreenToClient(handle, &mut cursor) }.as_bool() {
+                    logical_point(
+                        cursor.x as f32,
+                        cursor.y as f32,
+                        self.state.scale_factor.get(),
+                    )
+                } else {
+                    self.state.mouse_position.get()
+                };
+            if let Some(mut func) = self.state.callbacks.input.take() {
+                func(PlatformInput::MouseExited(MouseExitEvent {
+                    position,
+                    pressed_button: current_pressed_button(),
+                    modifiers: current_modifiers(),
+                }));
+                self.state.callbacks.input.set(Some(func));
+            }
+        }
         // The next window's `WM_SETCURSOR` picks its own cursor, so we just clear
         // the flag for tight `is_cursor_visible()` semantics.
         self.state.cursor_visible.store(true, Ordering::Relaxed);
@@ -1837,6 +1860,29 @@ fn is_virtual_key_pressed(vkey: VIRTUAL_KEY) -> bool {
     unsafe { GetKeyState(vkey.0 as i32) < 0 }
 }
 
+fn leave_exits_window(under_cursor: Option<HWND>, window: HWND) -> bool {
+    under_cursor != Some(window)
+}
+
+fn current_pressed_button() -> Option<MouseButton> {
+    [
+        (VK_LBUTTON, MouseButton::Left),
+        (VK_RBUTTON, MouseButton::Right),
+        (VK_MBUTTON, MouseButton::Middle),
+        (
+            VK_XBUTTON1,
+            MouseButton::Navigate(NavigationDirection::Back),
+        ),
+        (
+            VK_XBUTTON2,
+            MouseButton::Navigate(NavigationDirection::Forward),
+        ),
+    ]
+    .into_iter()
+    .find(|(key, _)| is_virtual_key_pressed(*key))
+    .map(|(_, button)| button)
+}
+
 #[inline]
 pub(crate) fn current_modifiers() -> Modifiers {
     Modifiers {
@@ -1905,8 +1951,19 @@ fn notify_frame_changed(handle: HWND) {
 
 #[cfg(test)]
 mod tests {
-    use super::message_time_since_boot;
+    use super::{leave_exits_window, message_time_since_boot};
     use std::time::Duration;
+    use windows::Win32::Foundation::HWND;
+
+    #[test]
+    fn leaving_onto_a_child_page_window_exits_but_a_hop_onto_the_caption_does_not() {
+        let window = HWND(0x10 as *mut _);
+        let page = HWND(0x20 as *mut _);
+        assert!(leave_exits_window(Some(page), window));
+        assert!(leave_exits_window(Some(HWND::default()), window));
+        assert!(leave_exits_window(None, window));
+        assert!(!leave_exits_window(Some(window), window));
+    }
 
     #[test]
     fn message_time_extends_to_the_64_bit_tick_count() {

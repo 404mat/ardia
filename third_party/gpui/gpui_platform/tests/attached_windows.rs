@@ -57,7 +57,7 @@ mod windows_host {
             },
             Storage::Xps::{PRINT_WINDOW_FLAGS, PrintWindow},
             System::LibraryLoader::GetModuleHandleW,
-            UI::{Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
+            UI::{Controls::WM_MOUSELEAVE, Input::KeyboardAndMouse::*, WindowsAndMessaging::*},
         },
         core::*,
     };
@@ -664,6 +664,30 @@ mod windows_host {
         }
     }
 
+    fn place_under_cursor(window: HWND, client: [i32; 2]) -> Option<HWND> {
+        let mut cursor = POINT::default();
+        unsafe { GetCursorPos(&mut cursor) }.ok()?;
+        let mut origin = POINT::default();
+        unsafe { ClientToScreen(window, &mut origin) }.ok().ok()?;
+        let mut frame = RECT::default();
+        unsafe { GetWindowRect(window, &mut frame) }.ok()?;
+        let x = frame.left + cursor.x - client[0] - origin.x;
+        let y = frame.top + cursor.y - client[1] - origin.y;
+        unsafe {
+            SetWindowPos(
+                window,
+                None,
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .ok()?
+        };
+        Some(unsafe { WindowFromPoint(cursor) })
+    }
+
     fn deliver(msg: &MSG) -> bool {
         let taken = windows_pre_translate_message(msg);
         if !taken {
@@ -864,6 +888,41 @@ mod windows_host {
             "a page holding capture keeps its gesture over GPUI"
         );
         unsafe { ReleaseCapture().ok() };
+
+        place_under_cursor(hwnd, inside[..2].try_into().unwrap());
+        inputs.borrow_mut().clear();
+        unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
+        assert!(
+            inputs
+                .borrow()
+                .iter()
+                .any(|input| matches!(input, PlatformInput::MouseExited(_))),
+            "leaving GPUI for the page under the pointer is a mouse exit"
+        );
+        let chrome = device([20., 20., 0., 0.], scale);
+        if place_under_cursor(hwnd, chrome[..2].try_into().unwrap()) == Some(hwnd) {
+            inputs.borrow_mut().clear();
+            unsafe { SendMessageW(hwnd, WM_MOUSELEAVE, None, None) };
+            assert!(
+                !inputs
+                    .borrow()
+                    .iter()
+                    .any(|input| matches!(input, PlatformInput::MouseExited(_))),
+                "a leave while the pointer is still over the window is no exit"
+            );
+        }
+        unsafe {
+            SetWindowPos(
+                hwnd,
+                None,
+                40,
+                40,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            )
+            .ok()
+        };
 
         unsafe { SetForegroundWindow(hwnd).ok().ok() };
         window.set_focused_native_view(Some(page_id));
