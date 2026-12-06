@@ -1,3 +1,5 @@
+pub mod hex;
+
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::{Arc, OnceLock};
@@ -579,6 +581,32 @@ impl ThemeEditor {
             .into_any_element()
     }
 
+    fn hex_entry(&self) -> AnyElement {
+        let index = self
+            .selected
+            .min(self.theme.look.stops.len().saturating_sub(1));
+        let Some(stop) = self.theme.look.stops.get(index) else {
+            return div().into_any_element();
+        };
+        let base = self.theme.clone();
+        let change = self.on_change.clone();
+        let apply: hex::ApplyHex = Rc::new(move |color, settle, window, cx| {
+            let mut next = base.clone();
+            next.look = next
+                .look
+                .with_stop_color(index, ThemeColor::from_rgba(color));
+            change(next, settle, window, cx);
+        });
+        hex::HexEntry {
+            id: SharedString::from(format!("{}-hex", self.id)),
+            color: stop.color.to_rgba(),
+            apply,
+            p: self.p,
+            width: PAD,
+        }
+        .into_any_element()
+    }
+
     fn stop_row(&self) -> AnyElement {
         let p = self.p;
         let count = self.theme.look.stops.len();
@@ -835,6 +863,7 @@ impl ThemeEditor {
             .gap(px(8.))
             .child(self.pad())
             .child(self.lightness())
+            .child(self.hex_entry())
             .child(self.stop_row());
         let controls = div()
             .flex_1()

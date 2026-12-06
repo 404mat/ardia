@@ -122,6 +122,7 @@ mod tab_strip_close;
 mod tab_switcher_keys;
 #[cfg(target_os = "macos")]
 mod tab_switcher_page_focus;
+mod theme_hex;
 mod theme_layout;
 mod theme_mode;
 mod tick_scope;
