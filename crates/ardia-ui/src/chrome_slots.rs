@@ -96,6 +96,10 @@ impl SlotId {
         )
     }
 
+    pub const fn layered(self) -> bool {
+        matches!(self, SlotId::WindowRoot | SlotId::ContentOverlay)
+    }
+
     pub const fn dock(edge: DockEdge) -> SlotId {
         match edge {
             DockEdge::Left => SlotId::DockLeft,
@@ -202,7 +206,6 @@ pub struct SlotTable {
     revisions: [u64; SLOT_COUNT],
     muted: [bool; SLOT_COUNT],
     panels: [Vec<PanelEntry>; 4],
-    panel_revision: u64,
 }
 
 impl Default for SlotTable {
@@ -212,7 +215,6 @@ impl Default for SlotTable {
             revisions: [0; SLOT_COUNT],
             muted: [false; SLOT_COUNT],
             panels: std::array::from_fn(|_| Vec::new()),
-            panel_revision: 0,
         }
     }
 }
@@ -235,7 +237,21 @@ fn ranks_before(a: &Entry, b: &Entry) -> std::cmp::Ordering {
 
 impl SlotTable {
     fn active(&self, slot: SlotId) -> bool {
-        !self.muted[slot.index()] && !self.entries[slot.index()].is_empty()
+        !self.muted[slot.index()]
+            && (!self.entries[slot.index()].is_empty() || !self.docked(slot).is_empty())
+    }
+
+    fn docked(&self, slot: SlotId) -> &[PanelEntry] {
+        slot.dock_edge()
+            .map_or(&[], |edge| self.panels[edge_index(edge)].as_slice())
+    }
+
+    fn shown_panels(&self, edge: DockEdge) -> &[PanelEntry] {
+        if self.muted[SlotId::dock(edge).index()] {
+            &[]
+        } else {
+            &self.panels[edge_index(edge)]
+        }
     }
 
     fn replacer(&self, slot: SlotId) -> Option<&Entry> {
@@ -278,6 +294,14 @@ pub struct SlotsChanged(pub u64);
 
 impl Global for SlotsChanged {}
 
+pub fn recoverable() -> bool {
+    THREAD_TABLE.with_borrow(|table| {
+        table
+            .as_ref()
+            .is_some_and(|table| SlotId::ALL.iter().any(|slot| table.active(*slot)))
+    })
+}
+
 thread_local! {
     static THREAD_TABLE: RefCell<Option<Rc<SlotTable>>> = const { RefCell::new(None) };
     static PORTALS: RefCell<Vec<PortalFrame>> = const { RefCell::new(Vec::new()) };
@@ -305,11 +329,12 @@ impl SlotHandle {
                     removed = true;
                 }
             }
-            for panels in &mut table.panels {
+            for edge in DockEdge::ALL {
+                let panels = &mut table.panels[edge_index(edge)];
                 let before = panels.len();
                 panels.retain(|entry| entry.id != self.id);
                 if panels.len() != before {
-                    table.panel_revision += 1;
+                    table.revisions[SlotId::dock(edge).index()] += 1;
                     removed = true;
                 }
             }
@@ -356,7 +381,7 @@ pub fn register_dock_panel(edge: DockEdge, panel: DockPanel, cx: &mut App) -> Sl
         let panels = &mut table.panels[edge_index(edge)];
         panels.retain(|entry| entry.panel.id != panel.id);
         panels.push(PanelEntry { id, panel });
-        table.panel_revision += 1;
+        table.revisions[SlotId::dock(edge).index()] += 1;
     });
     SlotHandle { id }
 }
@@ -486,13 +511,18 @@ pub fn replaced(slot: SlotId) -> bool {
     with_table(|table| table.replacer(slot).is_some()).unwrap_or(false)
 }
 
+pub fn muted(slot: SlotId) -> bool {
+    with_table(|table| table.muted[slot.index()]).unwrap_or(false)
+}
+
 pub fn revision(slot: SlotId) -> u64 {
     with_table(|table| table.revisions[slot.index()]).unwrap_or(0)
 }
 
 pub fn dock_panels(edge: DockEdge) -> Vec<DockPanel> {
     with_table(|table| {
-        table.panels[edge_index(edge)]
+        table
+            .shown_panels(edge)
             .iter()
             .map(|entry| entry.panel.clone())
             .collect()
@@ -500,8 +530,28 @@ pub fn dock_panels(edge: DockEdge) -> Vec<DockPanel> {
     .unwrap_or_default()
 }
 
+pub fn all_dock_panels() -> Vec<(DockEdge, DockPanel)> {
+    with_table(|table| {
+        DockEdge::ALL
+            .into_iter()
+            .flat_map(|edge| {
+                table
+                    .shown_panels(edge)
+                    .iter()
+                    .map(move |entry| (edge, entry.panel.clone()))
+            })
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
 pub fn has_dock_panels() -> bool {
-    with_table(|table| table.panels.iter().any(|panels| !panels.is_empty())).unwrap_or(false)
+    with_table(|table| {
+        DockEdge::ALL
+            .into_iter()
+            .any(|edge| !table.shown_panels(edge).is_empty())
+    })
+    .unwrap_or(false)
 }
 
 fn guarded(owner: &SharedString, render: impl FnOnce() -> AnyElement) -> AnyElement {
@@ -521,6 +571,18 @@ pub fn compose(
     key: Option<&str>,
     default: impl FnOnce() -> AnyElement,
 ) -> AnyElement {
+    compose_covered(slot, window, key, default, None)
+}
+
+pub type Cover<'a> = &'a dyn Fn(AnyElement) -> AnyElement;
+
+pub fn compose_covered(
+    slot: SlotId,
+    window: &str,
+    key: Option<&str>,
+    default: impl FnOnce() -> AnyElement,
+    cover: Option<Cover<'_>>,
+) -> AnyElement {
     let table = THREAD_TABLE.with_borrow(|thread| {
         thread
             .as_ref()
@@ -532,12 +594,16 @@ pub fn compose(
     };
     let context = SlotContext { slot, window, key };
     let entries = &table.entries[slot.index()];
+    let covered = |element: AnyElement| match cover {
+        Some(cover) => cover(element),
+        None => element,
+    };
     let mut base = match table.replacer(slot) {
         Some(entry) => {
             let inner = default();
-            guarded(&entry.contribution.owner, || {
+            covered(guarded(&entry.contribution.owner, || {
                 (entry.contribution.render)(&context, Some(inner))
-            })
+            }))
         }
         None => default(),
     };
@@ -546,9 +612,9 @@ pub fn compose(
         .rev()
         .filter(|entry| entry.contribution.mode == Composition::Wrap)
     {
-        base = guarded(&entry.contribution.owner, || {
+        base = covered(guarded(&entry.contribution.owner, || {
             (entry.contribution.render)(&context, Some(base))
-        });
+        }));
     }
     let mut before = entries
         .iter()
@@ -562,10 +628,21 @@ pub fn compose(
         return base;
     }
     let render = |entry: &Entry| {
-        guarded(&entry.contribution.owner, || {
+        covered(guarded(&entry.contribution.owner, || {
             (entry.contribution.render)(&context, None)
-        })
+        }))
     };
+    if slot.layered() {
+        let layer =
+            |element: AnyElement| div().absolute().inset_0().child(element).into_any_element();
+        return div()
+            .relative()
+            .size_full()
+            .children(before.map(render).map(layer))
+            .child(layer(base))
+            .children(after.map(render).map(layer))
+            .into_any_element();
+    }
     let row = div().flex().when_horizontal(slot.horizontal());
     row.children(before.map(render))
         .child(base)
@@ -787,7 +864,7 @@ pub fn view_contribution(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{InteractiveElement, TestAppContext};
+    use gpui::{AppContext, InteractiveElement, TestAppContext};
 
     fn label(text: &'static str) -> impl Fn(&SlotContext<'_>, Option<AnyElement>) -> AnyElement {
         move |_, inner| {
@@ -862,6 +939,48 @@ mod tests {
             assert!(!active(SlotId::ToolbarRoot));
             assert!(revision(SlotId::ToolbarRoot) > 0);
         });
+    }
+
+    #[gpui::test]
+    fn safe_mode_mutes_dock_panels_with_no_other_slot_override(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let view = cx.new(|_| Blank).into();
+            let handle = register_dock_panel(
+                DockEdge::Left,
+                DockPanel {
+                    id: "files".into(),
+                    title: "Files".into(),
+                    owner: "p".into(),
+                    view,
+                },
+                cx,
+            );
+            assert!(
+                SlotId::ALL
+                    .iter()
+                    .all(|slot| contributions(*slot, cx).is_empty())
+            );
+            assert!(has_dock_panels() && active(SlotId::DockLeft) && recoverable());
+            assert!(recover(cx));
+            assert!(is_muted(SlotId::DockLeft, cx));
+            assert!(!has_dock_panels());
+            assert!(dock_panels(DockEdge::Left).is_empty());
+            assert!(all_dock_panels().is_empty());
+            assert!(!recoverable());
+            assert!(set_muted(SlotId::DockLeft, false, cx));
+            assert_eq!(dock_panels(DockEdge::Left).len(), 1);
+            assert!(has_dock_panels() && recoverable());
+            assert!(handle.dispose(cx));
+            assert!(!active(SlotId::DockLeft));
+        });
+    }
+
+    struct Blank;
+
+    impl gpui::Render for Blank {
+        fn render(&mut self, _: &mut Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            div()
+        }
     }
 
     #[gpui::test]

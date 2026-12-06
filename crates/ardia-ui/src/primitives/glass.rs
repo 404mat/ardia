@@ -277,6 +277,20 @@ pub fn surface_rim(dark: bool, radius: f32, rim: [f32; 2]) -> Vec<gpui::AnyEleme
     }
 }
 
+pub fn widget_glass(fill: RgbaColor, dark: bool, radius: f32, available: bool) -> Div {
+    if !available {
+        return surface_glass(fill, dark, radius);
+    }
+    div().absolute().inset_0().rounded(px(radius)).child(
+        liquid_glass()
+            .absolute()
+            .inset_0()
+            .corner_radius(px(radius))
+            .style(LiquidGlassStyle::Regular)
+            .tint(glass_rgba(fill)),
+    )
+}
+
 pub fn panel_glass(look: &Look, radius: f32, fill: RgbaColor) -> Div {
     let tint = GlassLook::of_look(look).tint;
     div()

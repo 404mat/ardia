@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use crate::UiHost;
-use crate::chrome_slots::{self, DockPanel};
+use crate::chrome_slots::{self, DockPanel, SlotId};
 use crate::look::Palette;
 use crate::scale::px;
 use crate::window::layout::{ChromeLayout, Rect};
@@ -25,24 +25,36 @@ pub struct RailPlan {
 }
 
 pub fn plan(docks: &Docks) -> Vec<RailPlan> {
-    if !chrome_slots::has_dock_panels() {
+    let any_slot = DockEdge::ALL
+        .into_iter()
+        .any(|edge| chrome_slots::active(SlotId::dock(edge)));
+    if !chrome_slots::has_dock_panels() && !any_slot {
         return Vec::new();
     }
+    let registered = chrome_slots::all_dock_panels();
     DockEdge::ALL
         .into_iter()
         .filter_map(|edge| {
             let rail = docks.rail(edge);
-            let registered = chrome_slots::dock_panels(edge);
-            if registered.is_empty() || rail.collapsed {
+            let slot = SlotId::dock(edge);
+            if rail.collapsed || chrome_slots::muted(slot) {
                 return None;
             }
-            let ids: Vec<&str> = registered.iter().map(|panel| panel.id.as_ref()).collect();
+            let here: Vec<&DockPanel> = registered
+                .iter()
+                .filter(|(home, panel)| docks.edge_of(&panel.id).unwrap_or(*home) == edge)
+                .map(|(_, panel)| panel)
+                .collect();
+            if here.is_empty() && !chrome_slots::active(slot) {
+                return None;
+            }
+            let ids: Vec<&str> = here.iter().map(|panel| panel.id.as_ref()).collect();
             let order = rail.ordered(&ids);
             let active_id = rail.active_of(&ids);
             let panels: Vec<DockPanel> = order
                 .iter()
-                .filter_map(|id| registered.iter().find(|panel| panel.id.as_ref() == *id))
-                .cloned()
+                .filter_map(|id| here.iter().find(|panel| panel.id.as_ref() == *id))
+                .map(|panel| (*panel).clone())
                 .collect();
             let active = panels
                 .iter()
@@ -58,26 +70,28 @@ pub fn plan(docks: &Docks) -> Vec<RailPlan> {
         .collect()
 }
 
-pub fn reserve(plans: &mut [RailPlan], docks: &Docks, layout: &mut ChromeLayout) {
-    if plans.is_empty() {
-        return;
-    }
+pub fn reserve(
+    plans: &mut [RailPlan],
+    docks: &Docks,
+    layout: &mut ChromeLayout,
+    side_room: f32,
+) -> Option<Rect> {
     let mut sizes = [0.0; 4];
     for plan in plans.iter() {
-        let index = DockEdge::ALL
-            .iter()
-            .position(|edge| *edge == plan.edge)
-            .unwrap_or(0);
-        sizes[index] = docks.rail(plan.edge).size_or(plan.edge) as f32;
+        sizes[edge_slot(plan.edge)] = docks.rail(plan.edge).size_or(plan.edge) as f32;
     }
-    let rects = layout.reserve_dock_room(sizes);
+    let (rects, side) = layout.reserve_docks_and_side_panels(sizes, side_room);
     for plan in plans.iter_mut() {
-        let index = DockEdge::ALL
-            .iter()
-            .position(|edge| *edge == plan.edge)
-            .unwrap_or(0);
-        plan.rect = rects[index];
+        plan.rect = rects[edge_slot(plan.edge)];
     }
+    side
+}
+
+fn edge_slot(edge: DockEdge) -> usize {
+    DockEdge::ALL
+        .iter()
+        .position(|known| *known == edge)
+        .unwrap_or(0)
 }
 
 #[derive(Clone, Copy)]

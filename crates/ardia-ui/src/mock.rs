@@ -306,6 +306,7 @@ struct Recorded {
     editing_pages: HashMap<TabId, Option<bool>>,
     page_slots: Vec<(TabId, ardia_engine::Rect)>,
     page_holes: Vec<(TabId, ardia_engine::PageHole)>,
+    mounted_viewports: HashMap<WindowId, Vec<TabId>>,
     page_presses: std::collections::HashSet<WindowId>,
     inert_pages: std::collections::HashSet<WindowId>,
     tab_pictures: HashMap<TabId, Arc<gpui::RenderImage>>,
@@ -409,6 +410,15 @@ pub fn fresh_state() -> BrowserState {
 impl MockUiHost {
     pub fn enable_page_slots(&self) {
         self.recorded.lock().tracks_page_slots = true;
+    }
+
+    pub fn mounted_viewports(&self, window: &WindowId) -> Vec<TabId> {
+        self.recorded
+            .lock()
+            .mounted_viewports
+            .get(window)
+            .cloned()
+            .unwrap_or_default()
     }
 
     pub fn measured_page_slots(&self) -> Vec<(TabId, ardia_engine::Rect)> {
@@ -1643,6 +1653,15 @@ impl UiHost for MockUiHost {
 
     fn tracks_page_slots(&self) -> bool {
         self.recorded.lock().tracks_page_slots
+    }
+
+    fn set_mounted_viewports(&self, window: WindowId, tabs: Vec<TabId>) {
+        let mut recorded = self.recorded.lock();
+        if tabs.is_empty() {
+            recorded.mounted_viewports.remove(&window);
+        } else {
+            recorded.mounted_viewports.insert(window, tabs);
+        }
     }
 
     fn take_page_press(&self, window: &WindowId) -> bool {

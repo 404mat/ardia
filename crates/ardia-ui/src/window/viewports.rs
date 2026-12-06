@@ -15,6 +15,8 @@ struct Mounts {
     declared: Vec<(TabId, f32)>,
     previous: Vec<(TabId, f32)>,
     views: HashMap<TabId, NativeView>,
+    drawn: HashMap<TabId, AnyElement>,
+    drawn_ids: HashSet<TabId>,
     allowed: HashSet<TabId>,
     taken: Vec<TabId>,
     background: Option<Hsla>,
@@ -63,6 +65,8 @@ pub(crate) fn begin_frame(
         mounts.allowed = allowed.into_iter().collect();
         mounts.taken = taken;
         mounts.background = Some(background);
+        mounts.drawn.clear();
+        mounts.drawn_ids.clear();
         Frame {
             mounted: mounts.previous.clone(),
             unmounted,
@@ -91,6 +95,41 @@ pub(crate) fn publish(window: gpui::WindowId, views: HashMap<TabId, NativeView>)
     });
 }
 
+pub(crate) fn publish_drawn(window: gpui::WindowId, drawn: HashMap<TabId, AnyElement>) {
+    MOUNTS.with_borrow_mut(|all| {
+        if let Some(mounts) = all.get_mut(&window) {
+            mounts.drawn_ids = drawn.keys().cloned().collect();
+            mounts.drawn = drawn;
+        }
+    });
+}
+
+pub(crate) fn lost_since_begin(window: gpui::WindowId) -> bool {
+    MOUNTS.with_borrow(|all| {
+        all.get(&window).is_some_and(|mounts| {
+            mounts
+                .previous
+                .iter()
+                .any(|(tab, _)| !mounts.declared.iter().any(|(kept, _)| kept == tab))
+        })
+    })
+}
+
+pub(crate) fn sweep() -> impl IntoElement {
+    gpui::canvas(
+        |_, window, cx| {
+            let id = window.window_handle().window_id();
+            if lost_since_begin(id) {
+                ardia_telemetry::counts::count("tab_viewports_swept_after_layout");
+                window.defer(cx, |window, _| window.refresh());
+            }
+        },
+        |_, (), _, _| {},
+    )
+    .absolute()
+    .size_0()
+}
+
 pub(crate) fn forget(window: gpui::WindowId) {
     MOUNTS.with_borrow_mut(|all| all.remove(&window));
 }
@@ -103,7 +142,9 @@ pub fn report(window: gpui::WindowId) -> ViewportReport {
                 live: mounts
                     .previous
                     .iter()
-                    .filter(|(tab, _)| mounts.views.contains_key(tab))
+                    .filter(|(tab, _)| {
+                        mounts.views.contains_key(tab) || mounts.drawn_ids.contains(tab)
+                    })
                     .map(|(tab, _)| tab.clone())
                     .collect(),
                 duplicates: mounts.duplicates,
@@ -116,6 +157,7 @@ pub fn report(window: gpui::WindowId) -> ViewportReport {
 enum Placement {
     Live {
         view: Option<NativeView>,
+        drawn: Option<AnyElement>,
         fresh: bool,
         background: Option<Hsla>,
     },
@@ -139,6 +181,7 @@ fn place(window: gpui::WindowId, tab: &TabId, radius: f32) -> Placement {
         mounts.declared.push((tab.clone(), radius));
         Placement::Live {
             view: mounts.views.get(tab).cloned(),
+            drawn: mounts.drawn.remove(tab),
             fresh: !mounts.previous.iter().any(|(mounted, _)| mounted == tab),
             background: mounts.background,
         }
@@ -188,11 +231,18 @@ impl TabViewport {
         match placement {
             Placement::Live {
                 view,
+                drawn,
                 fresh,
                 background,
             } => {
                 if fresh {
                     window.request_animation_frame();
+                }
+                if let Some(drawn) = drawn {
+                    return shell
+                        .when_some(background, |shell, fill| shell.bg(fill))
+                        .child(drawn)
+                        .into_any_element();
                 }
                 let slots = PageSlots::current(window);
                 shell

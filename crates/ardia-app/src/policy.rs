@@ -296,18 +296,27 @@ impl AppCoordinator {
     }
 
     pub fn handle_unclaimed_escape_in_window(&self, state_window: ardia_state::WindowId) -> bool {
-        let (has_popup, has_gpui) = {
+        let (has_popup, has_gpui, chrome_recoverable) = {
             let Some(bridge) = self.bridge.try_lock() else {
                 return false;
             };
             let has_popup = bridge.popups.contains_key(&state_window);
             let has_gpui = bridge.gpui.contains_key(&state_window);
-            (has_popup, has_gpui)
+            let chrome_recoverable = bridge.chrome_recoverable.contains(&state_window);
+            (has_popup, has_gpui, chrome_recoverable)
         };
         let state = self.store().snapshot();
         let Some(browser) = state.window(state_window.as_str()) else {
             return false;
         };
+        if has_gpui && chrome_recoverable {
+            self.effect(crate::coordinator::ShellEffect::RunCommand {
+                window: state_window.clone(),
+                window_number: None,
+                command: ardia_ui::keybindings::PAGE_ESCAPE_COMMAND.to_owned(),
+                mouse_flags: None,
+            });
+        }
         if browser.chrome.command_bar.open {
             return false;
         }

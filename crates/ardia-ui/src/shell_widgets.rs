@@ -155,29 +155,26 @@ impl NativeWidget for LiquidGlassWidget {
         )
     }
 
-    fn render(&self, cx: WidgetContext<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+    fn render(&self, cx: WidgetContext<'_>, window: &mut Window, _: &mut App) -> AnyElement {
         let radius = finite(cx.prop_f64("radius"), 0.0, 64.0, 12.0);
         let tint = finite(cx.prop_f64("tint"), 0.0, 1.0, 0.55);
         let surface = color(&cx, "surface", gpui::black());
-        let rim = color(&cx, "border", gpui::white().opacity(0.2));
-        styled(
-            div()
-                .debug_selector(|| "liquid-glass".to_owned())
-                .absolute()
-                .inset_0()
-                .rounded(px(radius))
-                .bg(surface.opacity(tint))
-                .border_1()
-                .border_color(rim),
-            cx.style,
-        )
-        .into_any_element()
+        let channels = gpui::Rgba::from(surface);
+        let fill = ardia_theme::RgbaColor::new(channels.r, channels.g, channels.b, tint);
+        let glass = crate::primitives::glass::widget_glass(
+            fill,
+            surface.l < 0.5,
+            radius,
+            window.liquid_glass_available(),
+        );
+        styled(glass.debug_selector(|| "liquid-glass".to_owned()), cx.style).into_any_element()
     }
 }
 
 struct ShellInput {
     input: Entity<TextInput>,
     placeholder: SharedString,
+    last_value: Option<String>,
     emitter: Option<WidgetEmitter>,
     _events: Subscription,
 }
@@ -202,6 +199,7 @@ impl ShellInput {
         ShellInput {
             input,
             placeholder,
+            last_value: None,
             emitter: None,
             _events: events,
         }
@@ -251,11 +249,13 @@ impl NativeWidget for TextInputWidget {
             })
         };
         let emitter = cx.emitter.clone();
-        let (input, stale) = state.update(app, |shell, _| {
+        let (input, stale, value_changed) = state.update(app, |shell, _| {
             shell.emitter = Some(emitter);
             let stale = shell.placeholder != placeholder;
             shell.placeholder = placeholder.clone();
-            (shell.input.clone(), stale)
+            let value_changed = shell.last_value != value;
+            shell.last_value = value.clone();
+            (shell.input.clone(), stale, value_changed)
         });
         let focused = input.read(app).is_focused(window);
         input.update(app, |input, icx| {
@@ -273,7 +273,7 @@ impl NativeWidget for TextInputWidget {
                 icx,
             );
             if let Some(value) = value.as_deref()
-                && !focused
+                && (value_changed || !focused)
                 && input.text() != value
             {
                 input.set_text(value.to_owned(), false, icx);

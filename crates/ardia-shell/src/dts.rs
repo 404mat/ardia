@@ -171,7 +171,7 @@ pub fn generate_dts(
             FluentParam::None => String::new(),
             FluentParam::Length => "value: Length".to_owned(),
             FluentParam::Color => "value: Color".to_owned(),
-            FluentParam::Number => "value: number".to_owned(),
+            FluentParam::Number | FluentParam::Count => "value: number".to_owned(),
             FluentParam::Raw(ts) => format!("value: {ts}"),
         };
         let _ = writeln!(

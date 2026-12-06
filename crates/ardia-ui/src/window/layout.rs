@@ -146,6 +146,23 @@ impl ChromeLayout {
         rects
     }
 
+    pub fn reserve_docks_and_side_panels(
+        &mut self,
+        dock_sizes: [f32; 4],
+        side_room: f32,
+    ) -> ([Option<Rect>; 4], Option<Rect>) {
+        let rails = self.reserve_dock_room(dock_sizes);
+        let room = if side_room.is_finite() {
+            side_room.clamp(0.0, self.card.w)
+        } else {
+            0.0
+        };
+        self.reserve_side_panel_room(room);
+        let side =
+            (room > 0.0).then(|| Rect::new(self.card.right(), self.card.y, room, self.card.h));
+        (rails, side)
+    }
+
     pub(crate) fn native_page(&self, dock_sliding: bool) -> Rect {
         let page = self.page();
         let width = self.undocked_card_width;
@@ -571,6 +588,34 @@ pub(crate) fn floating_for_tests(trailing: bool, peek: f32) -> ChromeLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn overlaps(a: Rect, b: Rect) -> bool {
+        a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+    }
+
+    #[test]
+    fn dock_rails_and_side_panels_take_distinct_rects_in_one_pass() {
+        for sizes in [
+            [0.0, 320.0, 0.0, 0.0],
+            [240.0, 320.0, 180.0, 220.0],
+            [0.0, 1600.0, 0.0, 1600.0],
+        ] {
+            let mut laid = floating_for_tests(false, 0.0);
+            let stock = laid.card;
+            let (rails, side) = laid.reserve_docks_and_side_panels(sizes, 380.0);
+            let side = side.expect("a side panel rect");
+            let right = rails[1].expect("a right rail");
+            assert!(!overlaps(side, right), "{side:?} {right:?}");
+            for rail in rails.iter().flatten() {
+                assert!(!overlaps(*rail, laid.card), "{rail:?} {:?}", laid.card);
+                assert!(!overlaps(*rail, side), "{rail:?} {side:?}");
+                assert!(rail.x >= stock.x && rail.right() <= stock.right() + 0.01);
+            }
+            assert!(!overlaps(side, laid.card));
+            assert!((side.x - laid.card.right()).abs() < 0.01);
+            assert!(side.right() <= right.x + 0.01, "{side:?} {right:?}");
+        }
+    }
 
     fn input(layout: EffectiveLayout, inset: f32) -> LayoutInput {
         LayoutInput {

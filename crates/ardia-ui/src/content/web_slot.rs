@@ -158,6 +158,88 @@ pub fn page_hole(radius: f32) -> impl IntoElement {
     .inset_0()
 }
 
+pub fn page_hole_cover(child: AnyElement) -> AnyElement {
+    PageHoleCover {
+        child,
+        hole: Some(page_hole(0.0).into_any_element()),
+        cut: None,
+    }
+    .into_any_element()
+}
+
+struct PageHoleCover {
+    child: AnyElement,
+    hole: Option<AnyElement>,
+    cut: Option<AnyElement>,
+}
+
+impl gpui::Element for PageHoleCover {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<gpui::ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (gpui::LayoutId, Self::RequestLayoutState) {
+        (self.child.request_layout(window, cx), ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        if has_area(bounds)
+            && let Some(hole) = self.hole.take()
+        {
+            let mut cut = div()
+                .w(bounds.size.width)
+                .h(bounds.size.height)
+                .child(hole)
+                .into_any_element();
+            cut.prepaint_as_root(
+                bounds.origin,
+                bounds.size.map(gpui::AvailableSpace::Definite),
+                window,
+                cx,
+            );
+            self.cut = Some(cut);
+        }
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&gpui::GlobalElementId>,
+        _inspector_id: Option<&gpui::InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(cut) = self.cut.as_mut() {
+            cut.paint(window, cx);
+        }
+        self.child.paint(window, cx);
+    }
+}
+
 fn has_area(bounds: Bounds<Pixels>) -> bool {
     f32::from(bounds.size.width) > 0.0 && f32::from(bounds.size.height) > 0.0
 }

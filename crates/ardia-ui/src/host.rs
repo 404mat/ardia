@@ -79,6 +79,8 @@ pub trait UiHost: Send + Sync + 'static {
     fn tracks_page_slots(&self) -> bool {
         false
     }
+    fn set_mounted_viewports(&self, _window: WindowId, _tabs: Vec<TabId>) {}
+    fn set_chrome_recoverable(&self, _window: WindowId, _recoverable: bool) {}
     fn page_slots(
         &self,
         _window: WindowId,

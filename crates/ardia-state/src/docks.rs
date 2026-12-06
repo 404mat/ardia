@@ -235,7 +235,7 @@ impl Docks {
                 }
             }
             DockOp::Activate { edge, panel } => {
-                if valid_panel_id(&panel) {
+                if valid_panel_id(&panel) && self.has_room(edge, &panel) {
                     self.take_from_other_edges(edge, &panel);
                     let rail = self.rail_mut(edge);
                     if rail.list(&panel) {
@@ -251,24 +251,27 @@ impl Docks {
             }
             DockOp::RemovePanel { edge, panel } => self.rail_mut(edge).unlist(&panel),
             DockOp::MovePanel { panel, edge, index } => {
-                if valid_panel_id(&panel) {
+                if valid_panel_id(&panel) && self.has_room(edge, &panel) {
                     let was_active = self
                         .edge_of(&panel)
                         .is_some_and(|from| self.rail(from).active.as_deref() == Some(&panel));
                     self.take_from_other_edges(edge, &panel);
                     let rail = self.rail_mut(edge);
                     rail.panels.retain(|known| known != &panel);
-                    if rail.panels.len() < MAX_DOCK_PANELS {
-                        let at = index.min(rail.panels.len());
-                        rail.panels.insert(at, panel.clone());
-                        if was_active || rail.active.is_none() {
-                            rail.active = Some(panel);
-                        }
+                    let at = index.min(rail.panels.len());
+                    rail.panels.insert(at, panel.clone());
+                    if was_active || rail.active.is_none() {
+                        rail.active = Some(panel);
                     }
                 }
             }
         }
         *self != before
+    }
+
+    fn has_room(&self, edge: DockEdge, panel: &str) -> bool {
+        let rail = self.rail(edge);
+        rail.panels.len() < MAX_DOCK_PANELS || rail.panels.iter().any(|known| known == panel)
     }
 
     fn take_from_other_edges(&mut self, keep: DockEdge, panel: &str) {
@@ -378,5 +381,30 @@ mod tests {
         assert!(parsed.left.is_default());
         assert!(parsed.right.collapsed);
         assert_eq!(parsed.right.size_or(DockEdge::Right), 400);
+    }
+
+    #[test]
+    fn moving_or_activating_into_a_full_rail_keeps_source_placement() {
+        let mut docks = Docks::default();
+        for index in 0..MAX_DOCK_PANELS {
+            add(&mut docks, DockEdge::Bottom, &format!("b{index}"));
+        }
+        add(&mut docks, DockEdge::Right, "chat");
+        assert!(docks.apply(DockOp::Activate {
+            edge: DockEdge::Right,
+            panel: "chat".into(),
+        }));
+        let before = docks.clone();
+        assert!(!docks.apply(DockOp::MovePanel {
+            panel: "chat".into(),
+            edge: DockEdge::Bottom,
+            index: 0,
+        }));
+        assert_eq!(docks, before);
+        assert!(!docks.apply(DockOp::Activate {
+            edge: DockEdge::Bottom,
+            panel: "chat".into(),
+        }));
+        assert_eq!(docks, before);
     }
 }

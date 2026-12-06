@@ -240,7 +240,9 @@ impl Materializer<'_> {
                 );
             });
         }
-        let needs_id = handlers.any_stateful() || style.is_some_and(|style| style.needs_id);
+        let needs_id = handlers.any_stateful()
+            || style.is_some_and(|style| style.needs_id)
+            || node.key.is_some();
         if !needs_id {
             return element.into_any_element();
         }

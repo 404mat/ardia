@@ -148,6 +148,8 @@ pub struct BrowserWindowView {
     applied_revision: u64,
     gpui_window: gpui::WindowId,
     focus_watch: HashMap<usize, Subscription>,
+    mounted_viewports: Vec<TabId>,
+    chrome_recoverable: bool,
     switch_hold: Option<crate::window::switch_hold::SwitchHold>,
     warmed_pages: HashMap<TabId, u64>,
     last_bar: Option<CommandBarState>,
@@ -185,22 +187,30 @@ impl Focusable for BrowserWindowView {
 
 fn recovery_interceptor(window: &Window, cx: &mut Context<BrowserWindowView>) -> Subscription {
     let me = window.window_handle().window_id();
-    let mut watch = crate::keybindings::plugins::RecoveryWatch::default();
     cx.intercept_keystrokes(move |event, window, cx| {
         if window.window_handle().window_id() != me || !crate::chrome_slots::any() {
             return;
         }
         let stroke = crate::keybindings::plugins::Stroke::from_keystroke(&event.keystroke);
-        let reserved = watch.note(
+        if crate::keybindings::plugins::note_recovery_key(
+            me,
             &stroke,
             crate::sidebar::motion_clock::now(),
-            crate::keybindings::plugins::CHORD_TIMEOUT,
-        );
-        if reserved.is_some() && crate::chrome_slots::recover(cx) {
+        )
+        .is_some()
+            && recover_chrome(window, cx)
+        {
             cx.stop_propagation();
-            window.refresh();
         }
     })
+}
+
+fn recover_chrome(window: &mut Window, cx: &mut App) -> bool {
+    let recovered = crate::chrome_slots::recover(cx);
+    if recovered {
+        window.refresh();
+    }
+    recovered
 }
 
 fn input_style(look: &Look, surface: FieldSurface, font_size: f32) -> InputStyle {
@@ -465,6 +475,8 @@ impl BrowserWindowView {
             applied_revision,
             gpui_window: window.window_handle().window_id(),
             focus_watch: HashMap::new(),
+            mounted_viewports: Vec::new(),
+            chrome_recoverable: false,
             switch_hold: None,
             warmed_pages: HashMap::new(),
             last_bar: None,
@@ -1082,6 +1094,7 @@ impl BrowserWindowView {
         self.removed = true;
         crate::window::forget::forget_window(&self.window_id, cx);
         crate::window::viewports::forget(self.gpui_window);
+        crate::keybindings::plugins::forget_recovery_watch(self.gpui_window);
         self.focus_watch.clear();
         self.natives.release_all(self.gpui_window, cx);
         self.popup_natives.release_all(self.gpui_window, cx);
@@ -3374,7 +3387,16 @@ impl BrowserWindowView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.run_command(&action.id, window, cx);
+        let stroke = match action.id.as_ref() {
+            keybindings::SAFE_MODE_COMMAND => crate::keybindings::plugins::safe_mode_stroke(),
+            keybindings::PAGE_ESCAPE_COMMAND => crate::keybindings::plugins::Stroke::new("escape"),
+            _ => return self.run_command(&action.id, window, cx),
+        };
+        let now = crate::sidebar::motion_clock::now();
+        if crate::keybindings::plugins::note_recovery_key(self.gpui_window, &stroke, now).is_some()
+        {
+            recover_chrome(window, cx);
+        }
     }
 
     fn close_prompt_takes_escape_first<A>(
@@ -3995,6 +4017,7 @@ impl BrowserWindowView {
         &mut self,
         browser: &ardia_state::windows::BrowserWindow,
         stock: &HashMap<TabId, (Option<NativeView>, Option<NativeView>)>,
+        root_replaced: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -4003,30 +4026,47 @@ impl BrowserWindowView {
             return;
         }
         crate::window::viewports::open(me);
-        let shown: Vec<TabId> = stock
-            .iter()
-            .filter(|(_, (page, _))| page.is_some())
-            .map(|(tab, _)| tab.clone())
-            .collect();
         let frame = crate::window::viewports::begin_frame(
             me,
             browser.tab_ids.iter().cloned(),
-            shown.clone(),
+            stock.keys().cloned().collect(),
             self.look.p.card,
         );
-        let gone: Vec<TabId> = frame
-            .unmounted
-            .into_iter()
-            .filter(|tab| !stock.contains_key(tab))
-            .collect();
-        if !gone.is_empty() {
-            self.natives.retain(me, |tab| !gone.contains(tab), cx);
-            ardia_telemetry::counts::add("tab_viewports_detached", gone.len() as u64);
+        if root_replaced {
+            let detached = self.natives.retain(
+                me,
+                |tab| stock.contains_key(tab) || frame.mounted.iter().any(|(kept, _)| kept == tab),
+                cx,
+            );
+            for pointer in &detached {
+                self.focus_watch.remove(pointer);
+            }
+            if !detached.is_empty() {
+                ardia_telemetry::counts::add("tab_viewports_detached", detached.len() as u64);
+            }
+        } else {
+            let gone: Vec<TabId> = frame
+                .unmounted
+                .into_iter()
+                .filter(|tab| !stock.contains_key(tab))
+                .collect();
+            if !gone.is_empty() {
+                for pointer in self.natives.retain(me, |tab| !gone.contains(tab), cx) {
+                    self.focus_watch.remove(&pointer);
+                }
+                ardia_telemetry::counts::add("tab_viewports_detached", gone.len() as u64);
+            }
+        }
+        let mounted: Vec<TabId> = frame.mounted.iter().map(|(tab, _)| tab.clone()).collect();
+        if mounted != self.mounted_viewports {
+            self.host
+                .set_mounted_viewports(self.window_id.clone(), mounted.clone());
+            self.mounted_viewports = mounted;
         }
         let background = self.look.p.card;
         let mut views = HashMap::new();
         for (tab, radius) in frame.mounted {
-            if shown.contains(&tab) {
+            if stock.contains_key(&tab) {
                 continue;
             }
             let Some(live) = self.state.tab(tab.as_str()).cloned() else {
@@ -4070,6 +4110,10 @@ impl BrowserWindowView {
 
     pub fn viewport_report(&self) -> crate::window::viewports::ViewportReport {
         crate::window::viewports::report(self.gpui_window)
+    }
+
+    pub fn watches_page_focus(&self, handle: ardia_engine::NativeViewHandle) -> bool {
+        self.focus_watch.contains_key(&(handle.as_ptr() as usize))
     }
 
     fn attach_natives(
@@ -4263,6 +4307,80 @@ impl BrowserWindowView {
             .unwrap_or_default()
     }
 
+    fn drawn_tab_body(&self, chrome: &Chrome, tab: &Arc<Tab>, rect: Rect) -> Option<AnyElement> {
+        if shows_empty_card(chrome.state, tab) {
+            return Some(crate::window::page_overlays::new_tab_drop_area(
+                div().size_full().into_any_element(),
+                &tab.id,
+                chrome.emit,
+            ));
+        }
+        if let Some(pane) = self
+            .split_empty
+            .panes
+            .get(&tab.id)
+            .filter(|_| crate::content::split_empty::shows_split_empty(chrome.state, tab))
+        {
+            return Some(crate::content::split_empty::split_empty_state(
+                chrome,
+                tab,
+                rect,
+                crate::content::split_empty::SplitEmptyView { pane },
+            ));
+        }
+        if is_new_tab_page(Some(tab)) {
+            return Some(crate::window::page_overlays::new_tab_drop_area(
+                new_tab_page(
+                    chrome,
+                    Rect::new(0.0, 0.0, rect.w, rect.h),
+                    tab,
+                    self.panel.is_hero() && self.panel.hero_tab.as_ref() == Some(&tab.id),
+                ),
+                &tab.id,
+                chrome.emit,
+            ));
+        }
+        if let Some(page) = crate::plugins::overlays::mounted_page(&tab.id) {
+            return Some(page);
+        }
+        if crate::window::frozen_page::is_frozen(tab) {
+            return Some(crate::window::frozen_page::frozen_page(
+                chrome,
+                &tab.id,
+                self.host.frozen_picture(&self.window_id),
+            ));
+        }
+        None
+    }
+
+    fn publish_viewport_drawn_pages(
+        &self,
+        chrome: &Chrome,
+        page: Rect,
+        stock: &HashMap<TabId, (Option<NativeView>, Option<NativeView>)>,
+    ) {
+        if self.mounted_viewports.is_empty() {
+            return;
+        }
+        let mut drawn = HashMap::new();
+        for tab_id in &self.mounted_viewports {
+            if stock.contains_key(tab_id) {
+                continue;
+            }
+            let Some(tab) = chrome.state.tab(tab_id.as_str()) else {
+                continue;
+            };
+            let element = self.drawn_tab_body(chrome, tab, page).or_else(|| {
+                crate::pages::InternalPage::of(&tab.url)
+                    .and_then(|internal| crate::pages::internal_page(chrome, tab, &internal))
+            });
+            if let Some(element) = element {
+                drawn.insert(tab_id.clone(), element);
+            }
+        }
+        crate::window::viewports::publish_drawn(self.gpui_window, drawn);
+    }
+
     fn page_content(
         &self,
         chrome: &Chrome,
@@ -4286,47 +4404,8 @@ impl BrowserWindowView {
             bottom: radius,
         };
         let slot = |tab: &Arc<Tab>, rect: Rect, viewport: Rect| -> AnyElement {
-            if shows_empty_card(chrome.state, tab) {
-                return crate::window::page_overlays::new_tab_drop_area(
-                    div().size_full().into_any_element(),
-                    &tab.id,
-                    chrome.emit,
-                );
-            }
-            if let Some(pane) = self
-                .split_empty
-                .panes
-                .get(&tab.id)
-                .filter(|_| crate::content::split_empty::shows_split_empty(chrome.state, tab))
-            {
-                return crate::content::split_empty::split_empty_state(
-                    chrome,
-                    tab,
-                    rect,
-                    crate::content::split_empty::SplitEmptyView { pane },
-                );
-            }
-            if is_new_tab_page(Some(tab)) {
-                return crate::window::page_overlays::new_tab_drop_area(
-                    new_tab_page(
-                        chrome,
-                        Rect::new(0.0, 0.0, rect.w, rect.h),
-                        tab,
-                        self.panel.is_hero() && self.panel.hero_tab.as_ref() == Some(&tab.id),
-                    ),
-                    &tab.id,
-                    chrome.emit,
-                );
-            }
-            if let Some(page) = crate::plugins::overlays::mounted_page(&tab.id) {
-                return page;
-            }
-            if crate::window::frozen_page::is_frozen(tab) {
-                return crate::window::frozen_page::frozen_page(
-                    chrome,
-                    &tab.id,
-                    self.host.frozen_picture(&self.window_id),
-                );
+            if let Some(drawn) = self.drawn_tab_body(chrome, tab, rect) {
+                return drawn;
             }
             let (page_view, devtools) = natives.get(&tab.id).cloned().unwrap_or((None, None));
             let dt_layout = devtools.as_ref().and_then(|_| {
@@ -4721,15 +4800,21 @@ impl BrowserWindowView {
             cx,
         );
         let plugin_room = if page_full { 0.0 } else { plugin_room };
-        layout.reserve_side_panel_room(extension_room + plugin_room);
         let mut dock_plans = if page_full {
             Vec::new()
         } else {
             crate::window::dock_rails::plan(&browser.docks)
         };
         if !root_replaced && !dock_plans.is_empty() {
-            crate::window::dock_rails::reserve(&mut dock_plans, &browser.docks, &mut layout);
+            crate::window::dock_rails::reserve(
+                &mut dock_plans,
+                &browser.docks,
+                &mut layout,
+                extension_room + plugin_room,
+            );
             self.layout = Some(layout);
+        } else {
+            layout.reserve_side_panel_room(extension_room + plugin_room);
         }
         self.pager_tint(window, cx, now);
         let fading = self.sync_platform(&layout, window, cx, now);
@@ -4849,7 +4934,13 @@ impl BrowserWindowView {
             window,
             cx,
         );
-        self.attach_viewports(&browser, &natives, window, cx);
+        self.attach_viewports(&browser, &natives, root_replaced, window, cx);
+        let recoverable = crate::chrome_slots::recoverable();
+        if recoverable != self.chrome_recoverable {
+            self.host
+                .set_chrome_recoverable(self.window_id.clone(), recoverable);
+            self.chrome_recoverable = recoverable;
+        }
         self.sync_window_title(window);
         crate::content::pane_drag::forget_unless_shown(&self.shown_split_panes(), window, cx);
         self.settle_pending_page_focus(window, cx);
@@ -5156,30 +5247,106 @@ impl BrowserWindowView {
                 tab_strip::tab_strip(&chrome.ink(), rect),
             ));
         }
+        self.publish_viewport_drawn_pages(&chrome, page, &natives);
         let dock_elements: Vec<AnyElement> = dock_plans
             .iter()
             .filter_map(|plan| {
-                let rail = crate::window::dock_rails::rail(
-                    plan,
-                    &self.host,
-                    &self.window_id,
-                    &p,
-                    layout.frame.radius,
+                let slot = SlotId::dock(plan.edge);
+                let element = crate::chrome_slots::compose(
+                    slot,
+                    self.window_id.as_str(),
+                    active_id.as_ref().map(TabId::as_str),
+                    || {
+                        if plan.panels.is_empty() {
+                            div().size_full().into_any_element()
+                        } else {
+                            crate::window::dock_rails::rail(
+                                plan,
+                                &self.host,
+                                &self.window_id,
+                                &p,
+                                layout.frame.radius,
+                            )
+                        }
+                    },
                 );
                 if root_replaced {
-                    root_portal.push((SlotId::dock(plan.edge).as_str().into(), rail));
+                    root_portal.push((slot.as_str().into(), element));
                     None
                 } else {
-                    crate::window::dock_rails::placed(plan, rail)
+                    crate::window::dock_rails::placed(plan, element)
                 }
             })
             .collect();
-        let root_layer = root_layered.then(|| {
+        let content_overlay =
+            (!root_replaced && !page_full && crate::chrome_slots::active(SlotId::ContentOverlay))
+                .then(|| {
+                    div()
+                        .absolute()
+                        .left(px(page.x))
+                        .top(px(page.y))
+                        .w(px(page.w))
+                        .h(px(page.h))
+                        .child(crate::chrome_slots::compose_covered(
+                            SlotId::ContentOverlay,
+                            self.window_id.as_str(),
+                            active_id.as_ref().map(TabId::as_str),
+                            || div().into_any_element(),
+                            Some(&crate::content::web_slot::page_hole_cover),
+                        ))
+                        .into_any_element()
+                });
+        let stock_chrome = div()
+            .absolute()
+            .inset_0()
+            .children(sidebar_view)
+            .when_some(strip_rect, |this, rect| {
+                this.child(tab_strip::tab_strip(&chrome.ink(), rect))
+            })
+            .when(!root_replaced, |this| {
+                this.children(docked_resize.map(&resize_handle))
+                    .child(card_view)
+                    .children(dock_elements)
+                    .child(crate::window::swipe_tracker::swipe_area(
+                        Arc::clone(&self.host),
+                        self.window_id.clone(),
+                        self.swipe_panes(page),
+                        self.page_content(
+                            &chrome,
+                            native_page,
+                            page_glide,
+                            &natives,
+                            page_slots.as_ref(),
+                            window,
+                        ),
+                    ))
+                    .children(frozen_bridge.map(|picture| {
+                        crate::window::frozen_page::bridge_layer(&chrome, page, picture)
+                    }))
+                    .children(capture_scene.map(|scene| self.capture_layer(&chrome, scene, cx)))
+                    .when_some(collapsed_toolbar, |this, height| {
+                        this.child(crate::content::toolbar::toolbar(
+                            &chrome,
+                            card,
+                            Some(height),
+                        ))
+                    })
+                    .child(crate::bookmarks_bar::bookmarks_layer(&chrome, window, cx))
+                    .children(content_overlay)
+            })
+            .into_any_element();
+        let chrome_root = if root_layered {
             let mut portal = Portal::new(crate::chrome_slots::compose(
                 SlotId::WindowRoot,
                 self.window_id.as_str(),
                 None,
-                || div().size_full().into_any_element(),
+                move || {
+                    if root_replaced {
+                        div().size_full().into_any_element()
+                    } else {
+                        stock_chrome
+                    }
+                },
             ));
             for (name, element) in root_portal.drain(..) {
                 portal = portal.named(name, element);
@@ -5191,24 +5358,9 @@ impl BrowserWindowView {
                 .inset_0()
                 .child(portal)
                 .into_any_element()
-        });
-        let content_overlay =
-            (!root_replaced && !page_full && crate::chrome_slots::active(SlotId::ContentOverlay))
-                .then(|| {
-                    div()
-                        .absolute()
-                        .left(px(page.x))
-                        .top(px(page.y))
-                        .w(px(page.w))
-                        .h(px(page.h))
-                        .child(crate::chrome_slots::compose(
-                            SlotId::ContentOverlay,
-                            self.window_id.as_str(),
-                            active_id.as_ref().map(TabId::as_str),
-                            || div().size_full().into_any_element(),
-                        ))
-                        .into_any_element()
-                });
+        } else {
+            stock_chrome
+        };
         let control_platform = crate::window::caption_buttons::platform();
         let (maximized, full_screen) = (window.is_maximized(), window.is_fullscreen());
         let peek_controls = layout
@@ -5342,42 +5494,11 @@ impl BrowserWindowView {
             .children(crate::sidebar::header::frame_drag_strips(
                 crate::window::layout::frame_drag_rects(&layout, window_full, page_full),
             ))
-            .children(sidebar_view)
-            .when_some(strip_rect, |this, rect| {
-                this.child(tab_strip::tab_strip(&chrome.ink(), rect))
-            })
-            .when(!root_replaced, |this| {
-                this.children(docked_resize.map(&resize_handle))
-                    .child(card_view)
-                    .children(dock_elements)
-                    .child(crate::window::swipe_tracker::swipe_area(
-                        Arc::clone(&self.host),
-                        self.window_id.clone(),
-                        self.swipe_panes(page),
-                        self.page_content(
-                            &chrome,
-                            native_page,
-                            page_glide,
-                            &natives,
-                            page_slots.as_ref(),
-                            window,
-                        ),
-                    ))
-                    .children(frozen_bridge.map(|picture| {
-                        crate::window::frozen_page::bridge_layer(&chrome, page, picture)
-                    }))
-                    .children(capture_scene.map(|scene| self.capture_layer(&chrome, scene, cx)))
-                    .when_some(collapsed_toolbar, |this, height| {
-                        this.child(crate::content::toolbar::toolbar(
-                            &chrome,
-                            card,
-                            Some(height),
-                        ))
-                    })
-                    .child(crate::bookmarks_bar::bookmarks_layer(&chrome, window, cx))
-                    .children(content_overlay)
-            })
-            .children(root_layer)
+            .child(chrome_root)
+            .when(!crate::window::viewports::idle(self.gpui_window), |this| {
+                this.child(crate::window::viewports::sweep())
+            });
+        let body = body
             .when_some(
                 active_id.as_ref().filter(|_| !root_replaced),
                 |this, tab| {

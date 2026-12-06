@@ -8,6 +8,7 @@ pub enum FluentParam {
     Length,
     Color,
     Number,
+    Count,
     Raw(&'static str),
 }
 
@@ -47,6 +48,14 @@ const fn number(name: &'static str, template: &'static str) -> FluentMethod {
         name,
         template,
         param: FluentParam::Number,
+    }
+}
+
+const fn count(name: &'static str, template: &'static str) -> FluentMethod {
+    FluentMethod {
+        name,
+        template,
+        param: FluentParam::Count,
     }
 }
 
@@ -199,7 +208,7 @@ pub const FLUENT_METHODS: &[FluentMethod] = &[
     color("border_color", "border-$"),
     number("opacity", "opacity-$"),
     number("font_weight", "font-$"),
-    number("line_clamp", "line-clamp-$"),
+    count("line_clamp", "line-clamp-$"),
     number("aspect_ratio", "aspect-$"),
     raw(
         "cursor",
@@ -262,6 +271,7 @@ fn fluent_table() -> String {
             FluentParam::Color => 2,
             FluentParam::Number => 3,
             FluentParam::Raw(_) => 4,
+            FluentParam::Count => 5,
         };
         let _ = write!(
             table,
@@ -297,6 +307,7 @@ const formatValue = (kind, value) => {
     return "[" + text + "]";
   }
   if (kind === 2) { const text = String(value).trim(); return tokenish.test(text) ? text : "[" + flat(text) + "]"; }
+  if (kind === 5) { const count = Number(value); return Number.isFinite(count) && count >= 1 ? String(Math.floor(count)) : null; }
   return flat(value);
 };
 const pushChild = (list, node) => {
@@ -330,7 +341,7 @@ class El {
 for (const [name, template, kind] of FLUENT) {
   El.prototype[name] = kind === 0
     ? function () { return this.class(template); }
-    : function (value) { return value == null ? this : this.class(template.replace("$", formatValue(kind, value))); };
+    : function (value) { if (value == null) return this; const formatted = formatValue(kind, value); return formatted == null ? this : this.class(template.replace("$", formatted)); };
 }
 const isElement = (value) => value instanceof El;
 const div = () => new El("div");
@@ -697,14 +708,8 @@ mod tests {
                 FluentParam::None => method.template.to_owned(),
                 FluentParam::Length => method.template.replace('$', "[8]"),
                 FluentParam::Color => method.template.replace('$', "[#1e1e2e]"),
-                FluentParam::Number => {
-                    let value = if method.name == "line_clamp" {
-                        "2"
-                    } else {
-                        "[0.5]"
-                    };
-                    method.template.replace('$', value)
-                }
+                FluentParam::Number => method.template.replace('$', "[0.5]"),
+                FluentParam::Count => method.template.replace('$', "2"),
                 FluentParam::Raw(_) => method
                     .template
                     .replace('$', "pointer")

@@ -208,7 +208,9 @@ fn pointer_floods_coalesce_per_handler_and_still_commit(app: &mut TestAppContext
         .recv_timeout(Duration::from_secs(20))
         .expect("the click handler is holding the worker");
     let sink = runtime.event_sink(id);
-    let flood: u64 = 1000;
+    let flood = (ardia_shell::runtime::MAX_PENDING_EVENTS
+        - ardia_shell::runtime::DISCRETE_EVENT_HEADROOM
+        - 1) as u64;
     for x in 0..flood {
         sink.send_coalesced(
             snapshot.generation,
@@ -906,4 +908,31 @@ export default () => div().onClick(() => hold()).onMouseMove(() => {}).child("bo
     }
     assert!(accepted <= ardia_shell::runtime::MAX_PENDING_EVENTS);
     assert!(rejected >= 128);
+}
+
+#[gpui::test]
+fn fluent_line_clamp_floors_fractions_and_drops_non_positive_counts(app: &mut TestAppContext) {
+    let runtime = spawn(config(&[(
+        "app.js",
+        r#"import { div } from "ardia/ui";
+export default () => div().children(
+  div().line_clamp(2.5).child("fraction"),
+  div().line_clamp(0).child("zero"),
+  div().line_clamp(-3).child("negative"),
+  div().line_clamp(NaN).child("nan"),
+  div().line_clamp(Infinity).child("infinite"),
+);"#,
+    )]));
+    let (view, mut cx) = open(app, &runtime, MountSpec::new("app.js"));
+    wait_for_text(&view, &mut cx, "fraction");
+    let current = snapshot(&view, &mut cx).unwrap();
+    let clamps: Vec<Option<usize>> = current
+        .styles
+        .iter()
+        .map(|style| {
+            assert!(style.unknown.is_empty(), "{:?}", style.unknown);
+            style.base.text.line_clamp
+        })
+        .collect();
+    assert_eq!(clamps, vec![Some(2)]);
 }

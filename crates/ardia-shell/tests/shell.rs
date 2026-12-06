@@ -12,7 +12,7 @@ use ardia_shell::{
 use common::*;
 use gpui::{
     AnyElement, App, AppContext, Context, Entity, InteractiveElement, IntoElement, ParentElement,
-    Render, Styled, TestAppContext, Window, div,
+    Render, RenderOnce, Styled, TestAppContext, Window, div,
 };
 use parking_lot::Mutex;
 use serde_json::json;
@@ -447,4 +447,97 @@ fn generated_dts_covers_ui_jsx_widgets_and_host_modules() {
             method.name
         );
     }
+}
+
+struct Probe;
+
+impl NativeWidget for Probe {
+    fn props_type(&self) -> &str {
+        "{ label: string }"
+    }
+
+    fn render(&self, cx: WidgetContext<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+        ProbeLabel {
+            label: cx.prop_str("label").unwrap_or("").to_owned(),
+        }
+        .into_any_element()
+    }
+}
+
+#[derive(IntoElement)]
+struct ProbeLabel {
+    label: String,
+}
+
+impl RenderOnce for ProbeLabel {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let label = self.label;
+        let kept = window.use_keyed_state("probe-first-label", cx, move |_, _| label);
+        let shown = kept.read(cx).clone();
+        div()
+            .debug_selector(move || format!("probe:{shown}"))
+            .size(gpui::px(10.0))
+    }
+}
+
+const KEYED_PROBES: &str = r#"
+import { Probe } from "ardia/widgets";
+export default function App(props: {}, cx: any) {
+  const [flipped, setFlipped] = cx.useState(false);
+  const rows = flipped ? ["b", "a"] : ["a", "b"];
+  return (
+    <div class="flex flex-col size-full" onClick={() => setFlipped(!flipped)}>
+      {rows.map((row) => (
+        <div key={row}>
+          <Probe label={row} />
+        </div>
+      ))}
+    </div>
+  );
+}
+"#;
+
+#[gpui::test]
+fn keyed_wrappers_give_stateful_widgets_their_own_identity(app: &mut TestAppContext) {
+    let mut widgets = NativeWidgetRegistry::new();
+    widgets.register("Probe", Arc::new(Probe)).unwrap();
+    let runtime = spawn(config(&[("probes.tsx", KEYED_PROBES)]).widgets(Arc::new(widgets)));
+    let (view, mut cx) = open(app, &runtime, MountSpec::new("probes.tsx"));
+    let snapshot = snapshot(&view, &mut cx).unwrap();
+    let keys: Vec<String> = snapshot
+        .nodes
+        .iter()
+        .filter_map(|node| node.key.as_ref().map(|key| key.to_string()))
+        .collect();
+    assert_eq!(keys, vec!["a", "b"]);
+    cx.run_until_parked();
+    let a = cx
+        .debug_bounds("probe:a")
+        .expect("the first row keeps its own state");
+    let b = cx
+        .debug_bounds("probe:b")
+        .expect("the second row keeps its own state");
+    assert!(a.top() < b.top(), "{a:?} {b:?}");
+    click_center(&mut cx);
+    wait_for(&view, &mut cx, "the rows swap", |view| {
+        view.snapshot().is_some_and(|snapshot| {
+            snapshot
+                .nodes
+                .iter()
+                .filter_map(|node| node.key.as_ref().map(|key| key.to_string()))
+                .collect::<Vec<_>>()
+                == vec!["b", "a"]
+        })
+    });
+    settle(&view, &mut cx);
+    let a = cx
+        .debug_bounds("probe:a")
+        .expect("row a still shows its own state");
+    let b = cx
+        .debug_bounds("probe:b")
+        .expect("row b still shows its own state");
+    assert!(
+        b.top() < a.top(),
+        "state follows the key when rows reorder: {a:?} {b:?}"
+    );
 }

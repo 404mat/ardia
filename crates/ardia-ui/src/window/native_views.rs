@@ -335,7 +335,12 @@ impl NativeViews {
         }
     }
 
-    pub fn retain(&mut self, owner: WindowId, keep: impl Fn(&TabId) -> bool, cx: &mut App) {
+    pub fn retain(
+        &mut self,
+        owner: WindowId,
+        keep: impl Fn(&TabId) -> bool,
+        cx: &mut App,
+    ) -> Vec<usize> {
         let gone: Vec<usize> = self
             .slots
             .iter()
@@ -343,9 +348,10 @@ impl NativeViews {
             .map(|(_, pointer)| *pointer)
             .collect();
         self.slots.retain(|(tab, _), _| keep(tab));
-        for pointer in gone {
-            release(pointer, owner, cx);
+        for pointer in &gone {
+            release(*pointer, owner, cx);
         }
+        gone
     }
 
     pub fn release_retired(&mut self, owner: WindowId, cx: &mut App) -> Vec<usize> {

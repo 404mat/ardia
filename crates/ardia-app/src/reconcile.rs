@@ -1169,6 +1169,8 @@ impl AppCoordinator {
                 bridge.shown.remove(&window);
                 bridge.page_slots.remove(&window);
                 bridge.page_holes.remove(&window);
+                bridge.mounted_viewports.remove(&window);
+                bridge.chrome_recoverable.remove(&window);
                 bridge.placed_slots.remove(&window);
                 bridge.page_slot_retries.remove(&window);
                 bridge.window_profiles.remove(&window);
@@ -1258,7 +1260,22 @@ impl AppCoordinator {
                 }
             }
         }
-        let wanted = shown_tabs(state, window);
+        let mut wanted = shown_tabs(state, window);
+        let mounted = self
+            .bridge
+            .lock()
+            .mounted_viewports
+            .get(&window.id)
+            .cloned()
+            .unwrap_or_default();
+        for tab in mounted {
+            let here = state
+                .tab(tab.as_str())
+                .is_some_and(|listed| listed.window_id == window.id);
+            if here && !wanted.contains(&tab) {
+                wanted.push(tab);
+            }
+        }
         let mut live: Vec<(TabId, EngineTabId)> = Vec::new();
         for tab in &wanted {
             if !self.new_tab_page_ready(state, window, tab) {
@@ -3995,6 +4012,98 @@ mod tests {
     }
 
     #[test]
+    fn a_plugin_viewport_materializes_an_inactive_tab_and_keeps_its_page_slot() {
+        for backend in [EngineBackend::Linux, EngineBackend::Windows] {
+            let h = SlotApp::build(backend, false);
+            let side = h
+                .app
+                .dispatch_action(Action::NewTab {
+                    window: h.window.clone(),
+                    tab: ardia_state::actions::NewTab {
+                        url: Some("https://slot-reconcile.test/side".into()),
+                        background: true,
+                        ..Default::default()
+                    },
+                })
+                .unwrap()
+                .tab
+                .unwrap();
+            h.pump_all();
+            let side_frame = Rect::new(960.0, 45.0, 300.0, 560.0);
+            let both = || vec![(h.tab.clone(), h.frame), (side.clone(), side_frame)];
+            let side_shows = |h: &SlotApp| {
+                h.show_calls()
+                    .iter()
+                    .filter(|args| args["visible"] == json!(true) && args["width"] == json!(300.0))
+                    .count()
+            };
+            h.app.page_slots(h.window.clone(), both(), Vec::new());
+            h.pump_all();
+            assert_eq!(
+                side_shows(&h),
+                0,
+                "{backend:?}: a frame for a tab nothing mounted is ignored"
+            );
+
+            h.app
+                .set_mounted_viewports(h.window.clone(), vec![side.clone()]);
+            h.app.page_slots(h.window.clone(), both(), Vec::new());
+            h.pump_all();
+            let side_engine = h
+                .app
+                .engine_tab(&side)
+                .expect("the mounted tab is materialized");
+            assert_eq!(
+                side_shows(&h),
+                1,
+                "{backend:?}: the mounted tab takes its frame"
+            );
+            assert!(
+                h.app
+                    .bridge
+                    .lock()
+                    .placed_slots
+                    .get(&h.window)
+                    .and_then(|slots| slots.get(&side_engine))
+                    .is_some_and(SlotPlacement::is_visible),
+                "{backend:?}: the mounted tab's page slot is kept"
+            );
+            let state = h.app.store().snapshot();
+            assert_eq!(
+                state
+                    .active_tab(h.window.as_str())
+                    .map(|tab| tab.id.clone()),
+                Some(h.tab.clone()),
+                "{backend:?}: mounting a viewport never changes the active tab"
+            );
+            let active_engine = h.app.bridge.lock().engine_active.get(&h.window).copied();
+            assert_eq!(active_engine, h.app.engine_tab(&h.tab));
+            h.app.reconcile();
+            h.pump_all();
+            assert_eq!(
+                side_shows(&h),
+                1,
+                "{backend:?}: a later pass keeps the frame"
+            );
+
+            h.app.set_mounted_viewports(h.window.clone(), Vec::new());
+            h.app
+                .page_slots(h.window.clone(), vec![(h.tab.clone(), h.frame)], Vec::new());
+            h.pump_all();
+            assert!(
+                !h.app
+                    .bridge
+                    .lock()
+                    .placed_slots
+                    .get(&h.window)
+                    .and_then(|slots| slots.get(&side_engine))
+                    .is_some_and(SlotPlacement::is_visible),
+                "{backend:?}: an unmounted viewport gives up its slot"
+            );
+        }
+    }
+
+    #[test]
     fn a_reserved_shortcut_pressed_in_a_linux_page_runs_ardias_command_in_that_window() {
         use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
         let press = |key_code: u16, characters: &str, modifiers: Modifiers| KeyEvent {
@@ -4016,6 +4125,10 @@ mod tests {
             (press(0x57, "w", ctrl), "closeTab"),
             (press(0x54, "T", ctrl | Modifiers::SHIFT), "reopenClosedTab"),
             (press(0x09, "\t", ctrl), "tabSwitcher:forward"),
+            (
+                press(0x53, "S", ctrl | Modifiers::OPTION | Modifiers::SHIFT),
+                ardia_ui::keybindings::SAFE_MODE_COMMAND,
+            ),
         ] {
             assert!(
                 h.app.take_linux_page_shortcut(engine_window, &event),

@@ -24,6 +24,7 @@ pub const MAX_BATCH: usize = 64;
 pub const MAX_CASCADE_RENDERS: usize = 8;
 pub const MAX_RETIRED_REVISIONS: usize = 8;
 pub const MAX_PENDING_EVENTS: usize = 1024;
+pub const DISCRETE_EVENT_HEADROOM: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Coalesce {
@@ -225,10 +226,14 @@ impl EventSink {
         payload: &JsonValue,
         coalesce: Coalesce,
     ) -> bool {
+        let cap = match coalesce {
+            Coalesce::Never => MAX_PENDING_EVENTS,
+            Coalesce::Latest | Coalesce::SumScroll => MAX_PENDING_EVENTS - DISCRETE_EVENT_HEADROOM,
+        };
         if self
             .pending_events
             .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < MAX_PENDING_EVENTS).then_some(count + 1)
+                (count < cap).then_some(count + 1)
             })
             .is_err()
         {
@@ -1007,6 +1012,34 @@ fn store_duration(slot: &AtomicU64, duration: Duration) {
 mod tests {
     use super::*;
     use futures::StreamExt;
+
+    #[test]
+    fn a_flood_of_coalesced_pointer_events_leaves_room_for_clicks_and_keys() {
+        let (tx, rx) = channel();
+        let sink = EventSink {
+            tx,
+            pending_events: Arc::new(AtomicUsize::new(0)),
+            view: 1,
+        };
+        let moved = serde_json::json!({ "x": 1.0, "y": 2.0 });
+        let mut accepted = 0;
+        while sink.send_coalesced(1, 1, &moved, Coalesce::Latest) {
+            accepted += 1;
+            assert!(accepted <= MAX_PENDING_EVENTS, "the flood never stops");
+        }
+        assert_eq!(accepted, MAX_PENDING_EVENTS - DISCRETE_EVENT_HEADROOM);
+        assert!(!sink.send_coalesced(1, 1, &moved, Coalesce::SumScroll));
+        assert!(
+            sink.send(1, 1, &serde_json::json!({ "click": 1 })),
+            "a click still lands after pointer moves hit their cap"
+        );
+        let mut discrete = 1;
+        while sink.send(1, 1, &serde_json::json!({ "key": "a" })) {
+            discrete += 1;
+        }
+        assert_eq!(discrete, DISCRETE_EVENT_HEADROOM);
+        assert_eq!(rx.try_iter().count(), MAX_PENDING_EVENTS);
+    }
 
     #[test]
     fn mailbox_keeps_the_latest_update_and_wakes_the_ui_pump() {
