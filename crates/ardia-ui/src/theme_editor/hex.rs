@@ -42,6 +42,7 @@ fn hex_style(p: &Palette) -> InputStyle {
 
 pub struct HexField {
     input: Entity<TextInput>,
+    target: Option<SharedString>,
     shown: Option<String>,
     apply: Option<ApplyHex>,
     _subscriptions: Vec<Subscription>,
@@ -57,6 +58,7 @@ impl HexField {
         ];
         Self {
             input,
+            target: None,
             shown: None,
             apply: None,
             _subscriptions: subscriptions,
@@ -73,6 +75,7 @@ impl HexField {
 
     pub fn follow(
         &mut self,
+        target: SharedString,
         color: RgbaColor,
         apply: ApplyHex,
         style: InputStyle,
@@ -81,14 +84,21 @@ impl HexField {
         self.apply = Some(apply);
         self.input
             .update(cx, |input, cx| input.set_style(style, cx));
+        let retargeted = self.target.as_ref() != Some(&target);
+        if retargeted {
+            self.target = Some(target);
+        }
         let hex = color.to_hex_rgb();
-        if self.shown.as_deref() == Some(hex.as_str()) {
+        if !retargeted && self.shown.as_deref() == Some(hex.as_str()) {
             return;
         }
         self.shown = Some(hex.clone());
         let typed = typed_colour(self.input.read(cx).text()).map(RgbaColor::to_hex_rgb);
-        if typed.as_deref() != Some(hex.as_str()) {
+        if retargeted || typed.as_deref() != Some(hex.as_str()) {
             self.show(hex, cx);
+        }
+        if retargeted {
+            self.input.update(cx, |input, _| input.clear_history());
         }
     }
 
@@ -167,6 +177,7 @@ impl Render for HexField {
 #[derive(IntoElement)]
 pub struct HexEntry {
     pub id: SharedString,
+    pub target: SharedString,
     pub color: RgbaColor,
     pub apply: ApplyHex,
     pub p: Palette,
@@ -180,7 +191,7 @@ impl RenderOnce for HexEntry {
         });
         let style = hex_style(&self.p);
         field.update(cx, |field, cx| {
-            field.follow(self.color, self.apply, style, cx)
+            field.follow(self.target, self.color, self.apply, style, cx)
         });
         let p = self.p;
         let debug_id = self.id.clone();

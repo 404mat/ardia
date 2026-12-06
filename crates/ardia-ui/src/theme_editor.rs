@@ -212,6 +212,7 @@ pub fn pad_image() -> Arc<Image> {
 
 pub struct ThemeEditor {
     pub id: SharedString,
+    pub subject: SharedString,
     pub theme: ProfileTheme,
     pub start: Option<ProfileTheme>,
     pub selected: usize,
@@ -599,6 +600,7 @@ impl ThemeEditor {
         });
         hex::HexEntry {
             id: SharedString::from(format!("{}-hex", self.id)),
+            target: SharedString::from(format!("{}:{index}", self.subject)),
             color: stop.color.to_rgba(),
             apply,
             p: self.p,

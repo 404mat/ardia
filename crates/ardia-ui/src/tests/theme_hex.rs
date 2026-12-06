@@ -1,8 +1,10 @@
 use std::sync::Arc;
 
+use ardia_state::Action;
 use ardia_state::ProfileId;
+use ardia_state::actions::ProfilePatch;
 use ardia_theme::ProfileTheme;
-use ardia_theme::profile_theme::pad_position;
+use ardia_theme::profile_theme::{PAD_LIGHTNESS, ThemeStop, pad_color, pad_position};
 use gpui::{
     ClipboardItem, Modifiers, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point,
     px,
@@ -235,10 +237,7 @@ fn settings_hex_field_follows_the_colour_pad(cx: &mut TestAppContext) {
     );
 }
 
-#[gpui::test]
-fn personalize_hex_field_applies_typed_hex(cx: &mut TestAppContext) {
-    let browser = Browser::open(cx);
-    let profile = browser.state().profile_order[0].clone();
+fn open_personalize(browser: &Browser, cx: &mut TestAppContext) -> VisualTestContext {
     browser.keys(cx, "cmd-t");
     browser.redraw(cx);
     let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
@@ -247,9 +246,32 @@ fn personalize_hex_field_applies_typed_hex(cx: &mut TestAppContext) {
         .expect("Personalize button");
     visual.simulate_click(button.center(), Modifiers::none());
     visual.run_until_parked();
+    visual
+}
 
-    let field = format!("personalize-theme:{}-hex", browser.window.as_str());
-    focus(&mut visual, &field);
+fn personalize_hex(browser: &Browser) -> String {
+    format!("personalize-theme:{}-hex", browser.window.as_str())
+}
+
+fn stop_hexes(browser: &Browser, profile: &ProfileId) -> Vec<String> {
+    stored(browser, profile)
+        .map(|t| {
+            t.look
+                .stops
+                .iter()
+                .map(|s| s.color.to_rgba().to_hex_rgb())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[gpui::test]
+fn personalize_hex_field_applies_typed_hex(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let profile = browser.state().profile_order[0].clone();
+    let mut visual = open_personalize(&browser, cx);
+
+    focus(&mut visual, &personalize_hex(&browser));
     retype(&mut visual, "#0a7");
     keys(&mut visual, "enter");
     assert_eq!(
@@ -258,4 +280,161 @@ fn personalize_hex_field_applies_typed_hex(cx: &mut TestAppContext) {
     );
     assert_knob_on_colour(&browser, &profile);
     assert_eq!(field_text(&mut visual), "#00AA77");
+}
+
+#[gpui::test]
+fn personalize_clicking_the_panel_commits_the_hex_draft(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let profile = browser.state().profile_order[0].clone();
+    let mut visual = open_personalize(&browser, cx);
+    focus(&mut visual, &personalize_hex(&browser));
+    retype(&mut visual, "#0a7");
+    assert!(
+        stored(&browser, &profile).is_none(),
+        "a three-digit draft waits for Enter or blur"
+    );
+
+    let panel = visual
+        .debug_bounds("personalize-panel")
+        .expect("the Personalize panel");
+    let heading = point(
+        panel.left() + px(PANEL_HEADING_INSET),
+        panel.top() + px(PANEL_HEADING_INSET),
+    );
+    visual.simulate_click(heading, Modifiers::none());
+    visual.run_until_parked();
+
+    assert_eq!(
+        first_stop_hex(&browser, &profile).as_deref(),
+        Some("#00AA77"),
+        "clicking the panel heading blurs the field and commits the draft"
+    );
+    assert!(
+        visual.debug_bounds("personalize-panel").is_some(),
+        "clicking inside the panel keeps it open"
+    );
+    focus(&mut visual, &personalize_hex(&browser));
+    assert_eq!(field_text(&mut visual), "#00AA77");
+}
+
+const PANEL_HEADING_INSET: f32 = 22.0;
+
+fn twin_stop_theme(browser: &Browser) -> (ProfileTheme, String) {
+    let profile = browser.state().profile_order[0].clone();
+    let swatch = browser
+        .state()
+        .profile(profile.as_str())
+        .expect("a profile")
+        .color
+        .preset()
+        .spec()
+        .swatch;
+    let mut theme = ProfileTheme::starting(swatch);
+    let twin = pad_color(0.8, 0.5, PAD_LIGHTNESS);
+    theme.look.stops = vec![
+        ThemeStop {
+            color: twin,
+            x: 0.2,
+            y: 0.5,
+        },
+        ThemeStop {
+            color: twin,
+            x: 0.8,
+            y: 0.5,
+        },
+    ];
+    (theme, twin.to_rgba().to_hex_rgb())
+}
+
+#[gpui::test]
+fn a_hex_draft_never_lands_on_another_stop_with_the_same_colour(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let profile = browser.state().profile_order[0].clone();
+    let (theme, twin) = twin_stop_theme(&browser);
+    browser.act(
+        cx,
+        Action::UpdateProfile {
+            profile: profile.clone(),
+            patch: ProfilePatch {
+                theme: Some(Some(Arc::new(theme))),
+                ..ProfilePatch::default()
+            },
+        },
+    );
+    let mut visual = open_settings_editor(&browser, cx);
+    focus(&mut visual, SETTINGS_HEX);
+    assert_eq!(field_text(&mut visual), twin, "stop A is selected");
+    retype(&mut visual, "123");
+
+    let pad = visual.debug_bounds("theme-pad").expect("the colour pad");
+    let second_knob = point(
+        pad.left() + pad.size.width * 0.8,
+        pad.top() + pad.size.height * 0.5,
+    );
+    visual.simulate_click(second_knob, Modifiers::none());
+    visual.run_until_parked();
+    keys(&mut visual, "enter");
+
+    assert_eq!(
+        stop_hexes(&browser, &profile),
+        vec![twin.clone(), twin.clone()],
+        "the draft typed on stop A never writes stop B"
+    );
+    focus(&mut visual, SETTINGS_HEX);
+    keys(&mut visual, "cmd-z");
+    assert_eq!(
+        field_text(&mut visual),
+        twin,
+        "undo cannot bring stop A's draft back onto stop B"
+    );
+}
+
+#[gpui::test]
+fn a_hex_draft_never_lands_on_another_profile_with_the_same_colour(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    let first = browser.state().profile_order[0].clone();
+    let colour = browser
+        .state()
+        .profile(first.as_str())
+        .expect("a profile")
+        .color
+        .preset();
+    browser.act(
+        cx,
+        Action::CreateProfile {
+            name: "Work".into(),
+            color: Some(colour),
+            icon: None,
+        },
+    );
+    let second = browser.state().profile_order[1].clone();
+    let mut visual = open_personalize(&browser, cx);
+    focus(&mut visual, &personalize_hex(&browser));
+    retype(&mut visual, "123");
+
+    browser.act(
+        cx,
+        Action::SwitchProfile {
+            window: browser.window.clone(),
+            profile: second.clone(),
+        },
+    );
+    browser.redraw(cx);
+    let field = personalize_hex(&browser);
+    assert!(
+        visual
+            .update(|window, _| window.debug_bounds(&field))
+            .is_some(),
+        "the Personalize hex field stays up across the profile switch"
+    );
+    keys(&mut visual, "enter");
+
+    assert!(
+        stored(&browser, &second).is_none(),
+        "the draft typed for one profile never writes the next profile's theme"
+    );
+    assert!(
+        stored(&browser, &first).is_none(),
+        "the abandoned draft never writes the profile it was typed for either"
+    );
 }

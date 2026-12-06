@@ -1091,6 +1091,10 @@ impl TextInput {
         self.folds_pasted_lines = folds;
     }
 
+    pub fn clear_history(&mut self) {
+        self.history.clear();
+    }
+
     pub fn can_undo(&self) -> bool {
         self.history.can_undo()
     }
