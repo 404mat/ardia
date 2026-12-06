@@ -703,10 +703,10 @@ and again only when that status changes.
 7. **Once only:** after a link, go to Recents and back to Ardia, and rotate if the screen allows: no new line.
 8. **Cold start:** force-stop the app, then run step 1 with `--ez com.ardia.phone.PAGE_LAB true` added: open
    System; the initial link line shows the link.
-   Expected on every cold start, as in both native apps, and not a failure: with Auto-Open Keyboard on the app
-   opens on the start page with the tray and keyboard up over the start page's backdrop (its logo and bar faded out,
-   so nothing else shows behind the tray), never over the last page or the deck. Back closes the tray onto the
-   selected tab. Report only a white or empty frame behind the tray, which e10082e90 removed.
+   Expected on a normal cold start without an incoming link, held link, or Search shortcut, and not a failure: the app
+   opens on the start page with no tray and no keyboard, never over the last page or the deck, whatever Auto-Open
+   Keyboard was set to before (#7179). Tapping `+` raises the tray. Report a tray or keyboard that comes up by itself,
+   or a white or empty frame behind the start page.
 9. **Default browser:** the status line shows isDefault and canAsk; Request role shows the system dialog and
    the line follows the answer; Default apps settings opens the settings page.
    `adb shell cmd role get-role-holders android.app.role.BROWSER` agrees. With Ardia as the default, step 1
@@ -1437,7 +1437,10 @@ Pass A
    - The Archive has both entries with their thumbnails, and restoring the one that went three pages deep goes Back
      through them.
    - All the visits are there (History in the app, and search finds old ones), with no visit twice.
-   - Every setting you changed holds: the color, search engine and suggestions, auto-open keyboard, auto-archive,
+   - Auto-open keyboard is no longer in Settings, and the app never raises the tray on a normal launch whatever its
+     imported value (#7179): on step 7 the held link `example.com/held-a` opens as expected, and a subsequent cold
+     launch with no incoming or held action lands on the start page with no tray and no keyboard.
+   - Every other setting you changed holds: the color, search engine and suggestions, auto-archive,
      Open App Links In, Night Shade, swipe, bottom bar, the Reader's size, serif and theme, each site's zoom and
      Night Shade, cookie banners, the trusted site, My Filters and the list you turned off.
    - Onboarding doesn't show (it does when the Compose app's onboarding wasn't finished).
@@ -4385,7 +4388,7 @@ Not audited at all: Compose's `SyncSetupContent` internals inside onboarding.
 - Licences are generated from the shipped code, not a hand-written list (aa44da003); the iPhone list's content is the gap above.
 - The sync demo keeps its tabs in memory (the owner's decision, "Decided by the owner"); Reset › Connect Again acknowledging the reset first and Bookmarks in iPhone Spaces (253515009) are the owner's choices, in "Waiting on the owner".
 - The tray's rows end at the last whole row and don't scroll at normal text sizes, so no partial row is drawn for a fade mask (992441306, 7287c72fd); both apps clip with a fade instead.
-- Matches both apps, not a gap: a cold start opens on the start page, never on the last page, and with Auto-Open Keyboard on raises the launch tray there, with the start page's logo and bar faded out behind it. Compose and SwiftUI both start on `Surface.Search`/`.search` and raise the tray when the start page appears (`SearchHomeView.kt` `openTrayIfWanted`, `SearchHomeView.swift`'s `.task`); neither brings back the page after a kill or a long absence. On Android the launch tray is at rest from the app's first frame and the keyboard lifts it when it comes, with the start page's bar drawn under it (0716fff91): it used to wait up to 450 ms for the keyboard, unseen, while its backdrop caught taps and closed it onto the last page (the F4's "dropped" taps at 674 to 971 ms and its launches that landed on the page, 16 Nov 2026). Back then closes the tray onto the selected tab's page, as Compose's `cancelSearch` (M3 sync12 item 6, checked 2026-11-15).
+- Decided, not a gap: a cold start opens on the start page, never on the last page, and never raises the tray or the keyboard by itself (#7179); the user taps `+` to search. The Auto-Open Keyboard setting is gone from both phones. Before #7179, with Auto-Open Keyboard on it raised the launch tray there, with the start page's logo and bar faded out behind it. Compose and SwiftUI both start on `Surface.Search`/`.search` and raise the tray when the start page appears (`SearchHomeView.kt` `openTrayIfWanted`, `SearchHomeView.swift`'s `.task`); neither brings back the page after a kill or a long absence. On Android the launch tray is at rest from the app's first frame and the keyboard lifts it when it comes, with the start page's bar drawn under it (0716fff91): it used to wait up to 450 ms for the keyboard, unseen, while its backdrop caught taps and closed it onto the last page (the F4's "dropped" taps at 674 to 971 ms and its launches that landed on the page, 16 Nov 2026). Back then closes the tray onto the selected tab's page, as Compose's `cancelSearch` (M3 sync12 item 6, checked 2026-11-15).
 - Matches Compose, not a gap: with the on-screen keyboard up, the first Back only drops the keyboard and the tray stays, with the start page's logo hidden behind it, because the keyboard takes that Back in both apps (F4 sync12, the owner's call on 2026-11-15).
 
 ## Build and run
