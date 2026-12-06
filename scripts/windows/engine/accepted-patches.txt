@@ -31,6 +31,7 @@ chromium-webstore-direct.patch
 chromium-extension-updates.patch
 chromium-component-updater-security-only.patch
 chromium-no-clear-data-on-exit-flag.patch
+chromium-captive-portal.patch
 chromium-extension-omaha-attributes.patch
 chromium-extension-management-policy-hook.patch
 chromium-extension-sync-installer-hook.patch
