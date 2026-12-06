@@ -161,10 +161,7 @@ class SyncController(
     }
 
     fun appBackgrounded() {
-        synchronized(lock) {
-            inForeground = false
-            stopLoopLocked()
-        }
+        synchronized(lock) { inForeground = false; stopLoopLocked() }
         backgrounded = true
         val editWaiting = cancelDebounce()
         submit {
@@ -473,25 +470,19 @@ class SyncController(
         runCatching { background.update(wanted) }
     }
 
-    private fun startLoop() {
-        synchronized(lock) {
-            if (!inForeground) return
-            loopWanted = true
-            if (loopTimer == null) loopTimer = loopAfterInterval()
-        }
+    private fun startLoop() = synchronized(lock) {
+        if (!inForeground) return
+        loopWanted = true
+        if (loopTimer == null) loopTimer = loopAfterInterval()
     }
 
-    private fun rescheduleLoop() {
-        synchronized(lock) {
-            if (!loopWanted) return
-            loopTimer?.cancel()
-            loopTimer = loopAfterInterval()
-        }
+    private fun rescheduleLoop() = synchronized(lock) {
+        if (!loopWanted) return
+        loopTimer?.cancel()
+        loopTimer = loopAfterInterval()
     }
 
-    private fun stopLoop() {
-        synchronized(lock) { stopLoopLocked() }
-    }
+    private fun stopLoop() = synchronized(lock) { stopLoopLocked() }
 
     private fun stopLoopLocked() {
         loopWanted = false
