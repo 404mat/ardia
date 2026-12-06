@@ -277,7 +277,10 @@ extension PageView {
   func summarize(_ trigger: PageSummarySession.Trigger) -> Bool {
     guard PageSummarySwitch.shared.isOn, registeredPageID != nil, let page, let moment = pinchMoment(), moment.isVisible, !moment.isLoading, window != nil else { return false }
     if let current = summarySession, current.isCurrent(for: page) {
-      if case .failed = current.phase {} else { return true }
+      switch current.phase {
+      case .failed, .interrupted: break
+      default: return true
+      }
     }
     endPinchNow()
     guard let webView = hostedWebView else { return false }

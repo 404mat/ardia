@@ -253,6 +253,10 @@ class SyncController(
         sent
     }
 
+    suspend fun sendState(key: String): String? = onSyncThread { current ->
+        current.sendState(key)
+    }
+
     suspend fun pinToMac(url: String, title: String, profileSyncId: String? = null, fromPrivateTab: Boolean = false): Boolean = onSyncThread { current ->
         val pinned = current.addBookmark(url, title, profileSyncId, fromPrivateTab)
         if (pinned) requestCycle()

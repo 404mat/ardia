@@ -2843,8 +2843,8 @@ The same action, card and menu row, with a choice of writer in Settings › Expe
   (`BrowseForMeHost.account`, the same connection, model and Thinking choice), straight to OpenAI. If it fails or
   answers nothing, Gemini Nano writes the summary and the note gives the reason; if the account isn't connected, that
   run stays on the phone with a reconnect note and the saved choice is kept. A disconnect while ChatGPT writes
-  rewrites the summary on the phone. The choice applies to every page, Incognito included, as Browse for Me's
-  connected account does.
+  rewrites the summary on the phone. Incognito pages stay on this phone by default and only send extracted text to
+  OpenAI if the user explicitly taps Summarize with ChatGPT on the summary card while connected.
 - **No key lines.** Android never quotes the page. When no writer succeeds the card says so plainly and the outcome
   is `failed` (`PageSummaryWriting.Unwritten`): the reason from `OnDeviceWriter.Availability` (such as "Google lets
   apps use Gemini Nano only on newer phones, such as the Pixel 9 and Galaxy S25."), "Gemini Nano is still

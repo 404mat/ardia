@@ -819,6 +819,12 @@ public final class SyncService {
     return true
   }
 
+  public func sendState(key: UUID) async -> String? {
+    guard !isDemo else { return "published" }
+    guard let engine else { return nil }
+    return try? await engine.sendState(key: key)
+  }
+
   @discardableResult
   public func addBookmark(url: URL, title: String, profileSyncId: String? = nil) async -> PinOutcome {
     let page = url.absoluteString

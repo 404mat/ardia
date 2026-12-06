@@ -133,6 +133,9 @@ function useShownToast(reduceMotion: boolean) {
   const departing = useSharedValue(0);
   const shownId = toast?.id ?? null;
   useLayoutEffect(() => {
+    if (toast) last.current = toast;
+  }, [toast]);
+  useLayoutEffect(() => {
     if (toast) {
       last.current = toast;
       setLeaving(null);

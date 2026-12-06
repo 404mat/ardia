@@ -20,6 +20,7 @@ __define("packages/sync/src/companion/index.ts", function (exports, __require) {
   __exportAll(exports, __require("packages/sync/src/scopeState.ts"));
   __exportAll(exports, __require("packages/sync/src/companion/state.ts"));
   __exportAll(exports, __require("packages/sync/src/companion/cycle.ts"));
+  __exportAll(exports, __require("packages/sync/src/companion/sendState.ts"));
   __export(exports, "companionSaveLogin", () => __require("packages/sync/src/companion/saves.ts")["companionSaveLogin"]);
   __export(exports, "buildView", () => __require("packages/sync/src/companion/view.ts")["buildView"]);
   __export(exports, "escapedBytes", () => __require("packages/sync/src/companion/logins.ts")["escapedBytes"]);
@@ -33,6 +34,7 @@ __define("packages/sync/src/companion/index.ts", function (exports, __require) {
   __export(exports, "MOST_LOGIN_BYTES", () => __require("packages/sync/src/companion/logins.ts")["MOST_LOGIN_BYTES"]);
   __export(exports, "MOST_LOGINS", () => __require("packages/sync/src/companion/logins.ts")["MOST_LOGINS"]);
   __export(exports, "ROW_OVERHEAD", () => __require("packages/sync/src/companion/logins.ts")["ROW_OVERHEAD"]);
+
 
 
 
@@ -3087,6 +3089,50 @@ function themeOf(app            , syncId        , profileTheme         )        
   const dark = themeLookOf(t.dark, angles?.d ?? (t.dark                                       )?.angle ?? lightAngle);
   const mode = t.mode === "light" || t.mode === "dark" ? t.mode : "auto";
   return { colors, darkColors: colorsOf(t.dark), mode, look, dark };
+}
+
+});
+__define("packages/sync/src/companion/sendState.ts", function (exports, __require) {
+  __export(exports, "companionSendPublished", () => companionSendPublished);
+const { pullSettled } = __require("packages/sync/src/fileHealth.ts");
+                                                   
+const { loaded } = __require("packages/sync/src/companion/state.ts");
+const { liveProfiles } = __require("packages/sync/src/companion/view.ts");
+
+const APP = "app";
+
+                                                                              
+
+function recordPublished(state                        , key        )          {
+  if (!state) return false;
+  const record = state.records[key];
+  if (!record) return false;
+  if (state.outbox.some((op) => op.k === key)) return false;
+  if ((state.journal ?? []).some((file) => file.ops.some((op) => op.k === key))) return false;
+  if (state.skippedOversized?.[key] === record.h) return false;
+  return true;
+}
+
+function companionSendPublished(input                 )                                           {
+  const c = loaded();
+  const key = `send:${input.key}`;
+  const queued = c.sends.find((s) => s.key === key);
+  if (queued) {
+    const state = c.scopes[queued.scope];
+    if (recordPublished(state, key)) return { published: true, state: "published" };
+    const record = state?.records[key];
+    if (record && state?.skippedOversized?.[key] === record.h) {
+      return { published: false, state: "oversized" };
+    }
+    const profileId = queued.scope.startsWith("p:") ? queued.scope.slice(2) : null;
+    const appScope = c.scopes[APP];
+    if (profileId && c.pulled[APP] && appScope && pullSettled(appScope) && !liveProfiles(appScope).has(profileId)) {
+      return { published: false, state: "missingSpace" };
+    }
+    return { published: false, state: "queued" };
+  }
+  const published = Object.values(c.scopes).some((state) => recordPublished(state, key));
+  return { published, state: published ? "published" : "queued" };
 }
 
 });
