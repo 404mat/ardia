@@ -365,13 +365,13 @@ export function deckCloseReserve(available: number): number {
   return (DECK_HEADER.closeSize + DECK_HEADER.closeGap) * deckCloseReveal(available);
 }
 
-export function deckCloseCenter(g: DeckGeometry, relative: number, isLast: boolean, headerGap: number, headerHeight: number): { x: number; y: number; available: number } {
+export function deckCloseCenter(g: DeckGeometry, relative: number, isLast: boolean, headerGap: number, headerHeight: number, lift = 0): { x: number; y: number; available: number } {
   "worklet";
   const scale = deckPileScale(g, relative);
   const visible = deckVisibleWidth(g, relative, isLast);
   const cardLeft = deckLeading(g, relative) + (g.cardWidth * (1 - scale)) / 2;
   const place = g.stack === "arc" ? deckArcHeaderPlacement(cardLeft, visible) : deckHeaderPlacement(cardLeft, visible);
-  const headerTop = g.cardCenterY - (g.cardHeight * scale) / 2 - headerGap - headerHeight;
+  const headerTop = g.cardCenterY + lift - (g.cardHeight * scale) / 2 - headerGap - headerHeight;
   return {
     x: place.left + place.available - DECK_HEADER.closeSize / 2,
     y: headerTop + headerHeight / 2,
@@ -379,9 +379,10 @@ export function deckCloseCenter(g: DeckGeometry, relative: number, isLast: boole
   };
 }
 
-export function deckCloseHit(g: DeckGeometry, relative: number, isLast: boolean, headerGap: number, headerHeight: number, x: number, y: number): boolean {
+export function deckCloseHit(g: DeckGeometry, relative: number, isLast: boolean, headerGap: number, headerHeight: number, x: number, y: number, lift = 0): boolean {
   "worklet";
-  const close = deckCloseCenter(g, relative, isLast, headerGap, headerHeight);
+  if (1 + lift / 120 <= 0) return false;
+  const close = deckCloseCenter(g, relative, isLast, headerGap, headerHeight, lift);
   const half = DECK_HEADER.closeHit / 2;
   return deckCloseReveal(close.available) > 0 && Math.abs(x - close.x) <= half && Math.abs(y - close.y) <= half;
 }
@@ -398,12 +399,15 @@ export function deckCloseAt(
   headerHeight: number,
   x: number,
   y: number,
+  liftedIndex = -1,
+  liftOffset = 0,
 ): number {
   "worklet";
   for (let index = count - 1; index >= 0; index--) {
     const id = ids[index];
     const relative = (id !== undefined ? deckSlot(id, index, from, shift, gap) : index) - scroll;
-    if (deckCloseHit(g, relative, index === count - 1, headerGap, headerHeight, x, y)) return index;
+    const lift = index === liftedIndex ? liftOffset : 0;
+    if (deckCloseHit(g, relative, index === count - 1, headerGap, headerHeight, x, y, lift)) return index;
   }
   return -1;
 }

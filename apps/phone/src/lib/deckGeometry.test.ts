@@ -559,3 +559,14 @@ test("deckCardAt hit-tests animated lifted card bounds in paint order so an expo
   assert.equal(deckCardAt(g, 2, 0, 310, 650, 0, Infinity, 1, -130), 0);
   assert.equal(deckCardAt(g, 2, 0, 310, g.cardCenterY - 130, 0, Infinity, 1, -130), 1);
 });
+
+test("deckCloseAt follows the lifted header and disables close hits once the header fades out", () => {
+  const g = deckGeometry(402, 874, 62, 34, 0, "ios", "redesigned", 48, 55, "arc");
+  const ids = ["a", "b"];
+  const resting = deckCloseCenter(g, 0, true, 8, 20, 0);
+  const lifted = deckCloseCenter(g, 0, true, 8, 20, -48);
+  assert.equal(deckCloseAt(g, 2, ids, {}, 0, 1, 1, 8, 20, resting.x, resting.y, 1, -48), -1);
+  assert.equal(deckCloseAt(g, 2, ids, {}, 0, 1, 1, 8, 20, lifted.x, lifted.y, 1, -48), 1);
+  const faded = deckCloseCenter(g, 0, true, 8, 20, -120);
+  assert.equal(deckCloseAt(g, 2, ids, {}, 0, 1, 1, 8, 20, faded.x, faded.y, 1, -120), -1);
+});

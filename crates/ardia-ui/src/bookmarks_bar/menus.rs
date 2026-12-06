@@ -71,6 +71,9 @@ fn enter_panel_hover(ui: &mut super::BarUi, panel_level: usize) {
     if ui.aim_hold.is_some_and(|(level, _, _)| level < panel_level) {
         ui.aim_hold = None;
     }
+    if ui.aim_from.is_some_and(|(level, _)| level < panel_level) {
+        ui.aim_from = None;
+    }
     let hovering_in_or_above = ui
         .hovered_row
         .as_deref()
@@ -114,6 +117,60 @@ fn submenu_aim_remaining(
     .then(|| SUBMENU_AIM_HOLD.saturating_sub(elapsed))
 }
 
+fn plan_hover_delay(
+    ui: &mut super::BarUi,
+    level: usize,
+    id: &BookmarkId,
+    pointer: gpui::Point<gpui::Pixels>,
+    now: std::time::Instant,
+) -> Duration {
+    let same_open_child = ui
+        .panels
+        .iter()
+        .any(|panel| panel.level == level + 1 && panel.parent == *id);
+    let child_bounds = (!same_open_child)
+        .then(|| open_child_bounds(ui, level))
+        .flatten();
+    if same_open_child {
+        ui.aim_from = Some((level, pointer));
+        ui.aim_hold = None;
+    } else if child_bounds.is_some()
+        && ui.aim_hold.is_none_or(|(l, _, _)| l != level)
+        && let Some((from_level, exit)) = ui.aim_from
+        && from_level == level
+    {
+        ui.aim_from = None;
+        ui.aim_hold = Some((level, exit, now));
+    }
+    if let Some(remaining) = submenu_aim_remaining(ui.aim_hold, level, child_bounds, pointer, now) {
+        remaining
+    } else {
+        ui.aim_hold = None;
+        Duration::from_millis(fit::HOVER_OPEN_MS)
+    }
+}
+
+fn should_release_aim_hold(
+    ui: &mut super::BarUi,
+    level: usize,
+    pointer: gpui::Point<gpui::Pixels>,
+    now: std::time::Instant,
+) -> bool {
+    let Some((held_level, _, at)) = ui.aim_hold else {
+        return false;
+    };
+    if held_level == level && now.saturating_duration_since(at) >= SUBMENU_AIM_HOLD {
+        return false;
+    }
+    let child_bounds = open_child_bounds(ui, level);
+    if submenu_aim_remaining(ui.aim_hold, level, child_bounds, pointer, now).is_some() {
+        false
+    } else {
+        ui.aim_hold = None;
+        true
+    }
+}
+
 fn hover_row(
     ctx: &BarCtx,
     level: usize,
@@ -126,30 +183,7 @@ fn hover_row(
     let (generation, delay) = ctx.ui.update(cx, |ui, _| {
         ui.hover_generation += 1;
         ui.hovered_row = Some(row_key(level, id));
-        let same_open_child = ui
-            .panels
-            .iter()
-            .any(|panel| panel.level == level + 1 && panel.parent == *id);
-        let child_bounds = (!same_open_child)
-            .then(|| open_child_bounds(ui, level))
-            .flatten();
-        if same_open_child {
-            ui.aim_from = Some((level, pointer));
-            ui.aim_hold = None;
-        } else if child_bounds.is_some() && ui.aim_hold.is_none_or(|(l, _, _)| l != level) {
-            ui.aim_hold = ui
-                .aim_from
-                .filter(|(l, _)| *l == level)
-                .map(|(_, exit)| (level, exit, now));
-        }
-        let delay = if let Some(remaining) =
-            submenu_aim_remaining(ui.aim_hold, level, child_bounds, pointer, now)
-        {
-            remaining
-        } else {
-            ui.aim_hold = None;
-            Duration::from_millis(fit::HOVER_OPEN_MS)
-        };
+        let delay = plan_hover_delay(ui, level, id, pointer, now);
         (ui.hover_generation, delay)
     });
     if ctx.ui.read(cx).dragging.is_some() {
@@ -374,18 +408,7 @@ fn menu_row(
                 if ui.hovered_row.as_deref() != Some(row_k.as_str()) {
                     return false;
                 }
-                if ui.aim_hold.is_none() {
-                    return false;
-                }
-                let child_bounds = open_child_bounds(ui, level);
-                if submenu_aim_remaining(ui.aim_hold, level, child_bounds, event.position, now)
-                    .is_some()
-                {
-                    false
-                } else {
-                    ui.aim_hold = None;
-                    true
-                }
+                should_release_aim_hold(ui, level, event.position, now)
             });
             if release {
                 hover_row(&hover, level, &hover_id, folder, event.position, cx);
@@ -1096,9 +1119,95 @@ mod tests {
         assert_eq!(ui.hover_generation, 7);
 
         ui.aim_hold = Some((0, point(px(160.0), px(64.0)), now));
+        ui.aim_from = Some((0, point(px(160.0), px(64.0))));
         ui.hovered_row = Some(row_key(0, &BookmarkId::from("parent-row")));
         enter_panel_hover(&mut ui, 1);
         assert_eq!(ui.aim_hold, None);
+        assert_eq!(ui.aim_from, None);
         assert_eq!(ui.hover_generation, 8);
+    }
+
+    #[test]
+    fn expired_or_released_aim_hold_does_not_rearm_without_reentering_open_folder() {
+        let now = std::time::Instant::now();
+        let mut ui = super::super::BarUi::new();
+        let open_folder = BookmarkId::from("open-folder");
+        let row_b = BookmarkId::from("row-b");
+        let row_c = BookmarkId::from("row-c");
+        let row_d = BookmarkId::from("row-d");
+        ui.panels.push(Panel {
+            key: "open-folder:0".to_owned(),
+            parent: open_folder.clone(),
+            from: 0,
+            anchor: fit::Rect {
+                x: 0.0,
+                y: 0.0,
+                w: 100.0,
+                h: 28.0,
+            },
+            level: 1,
+        });
+        ui.bounds.insert(
+            "menu:1".to_owned(),
+            gpui::Bounds {
+                origin: point(px(220.0), px(40.0)),
+                size: gpui::size(px(220.0), px(180.0)),
+            },
+        );
+        let exit = point(px(160.0), px(64.0));
+        let in_corridor = point(px(185.0), px(92.0));
+        assert_eq!(
+            plan_hover_delay(&mut ui, 0, &open_folder, exit, now),
+            Duration::from_millis(fit::HOVER_OPEN_MS),
+        );
+        assert_eq!(
+            plan_hover_delay(&mut ui, 0, &row_b, in_corridor, now),
+            SUBMENU_AIM_HOLD,
+        );
+        assert_eq!(ui.aim_from, None);
+        assert!(
+            !should_release_aim_hold(&mut ui, 0, in_corridor, now + SUBMENU_AIM_HOLD),
+            "expired hold must not cancel the already-due callback on mouse move"
+        );
+        assert_eq!(
+            plan_hover_delay(
+                &mut ui,
+                0,
+                &row_c,
+                in_corridor,
+                now + SUBMENU_AIM_HOLD + Duration::from_millis(10),
+            ),
+            Duration::from_millis(fit::HOVER_OPEN_MS),
+        );
+        assert_eq!(
+            plan_hover_delay(
+                &mut ui,
+                0,
+                &row_d,
+                in_corridor,
+                now + SUBMENU_AIM_HOLD + Duration::from_millis(50),
+            ),
+            Duration::from_millis(fit::HOVER_OPEN_MS),
+        );
+        assert_eq!(
+            plan_hover_delay(
+                &mut ui,
+                0,
+                &open_folder,
+                exit,
+                now + SUBMENU_AIM_HOLD + Duration::from_millis(80),
+            ),
+            Duration::from_millis(fit::HOVER_OPEN_MS),
+        );
+        assert_eq!(
+            plan_hover_delay(
+                &mut ui,
+                0,
+                &row_b,
+                in_corridor,
+                now + SUBMENU_AIM_HOLD + Duration::from_millis(90),
+            ),
+            SUBMENU_AIM_HOLD,
+        );
     }
 }
