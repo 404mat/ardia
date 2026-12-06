@@ -454,9 +454,8 @@ fn address_field(c: &Chrome) -> AnyElement {
             text: None,
         }))
         .map(|this| {
-            let show_incognito =
-                crate::content::toolbar::incognito_cue_placement(c.window.kind, c.layout)
-                    == crate::content::toolbar::IncognitoCuePlacement::SidebarAddressField;
+            let show_incognito = crate::content::toolbar::incognito_cue_placement(c)
+                == crate::content::toolbar::IncognitoCuePlacement::SidebarAddressField;
             let this = this.when(show_incognito, |this| {
                 use crate::primitives::a11y::Accessible;
                 this.child(

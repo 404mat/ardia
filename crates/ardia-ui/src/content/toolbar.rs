@@ -40,49 +40,63 @@ pub enum IncognitoCuePlacement {
     SidebarAddressField,
     TabStrip,
     ToolbarLeadingPane,
+    FloatingCardBadge,
 }
 
-pub fn incognito_cue_placement(
-    kind: ardia_state::windows::WindowKind,
-    layout: &crate::window::layout::ChromeLayout,
-) -> IncognitoCuePlacement {
-    if kind != ardia_state::windows::WindowKind::Incognito {
+pub fn incognito_cue_placement(c: &Chrome) -> IncognitoCuePlacement {
+    if c.window.kind != ardia_state::windows::WindowKind::Incognito {
         return IncognitoCuePlacement::None;
     }
-    if layout.strip.is_some() {
+    if c.layout.strip.is_some() {
         return IncognitoCuePlacement::TabStrip;
     }
-    if layout.sidebar_field {
+    let sidebar_mounted = c.layout.sidebar.is_some() || c.layout.peek.is_some();
+    if sidebar_mounted && (c.layout.sidebar_field || crate::sidebar::footer::bottom_field(c)) {
         return IncognitoCuePlacement::SidebarAddressField;
     }
-    if layout.sidebar.is_some() || layout.toolbar <= 0.0 {
+    if sidebar_mounted {
         return IncognitoCuePlacement::SidebarHeader;
     }
-    IncognitoCuePlacement::ToolbarLeadingPane
+    if c.layout.toolbar > 0.0 {
+        return IncognitoCuePlacement::ToolbarLeadingPane;
+    }
+    IncognitoCuePlacement::FloatingCardBadge
 }
 
-pub fn active_pane_leading(c: &Chrome) -> bool {
-    let Some(active) = c.active else {
-        return true;
-    };
+pub fn toolbar_incognito_owner(c: &Chrome) -> Option<TabId> {
+    let active = c.active?;
     let Some(split) = c.state.split_of(active.id.as_str()) else {
-        return true;
+        return Some(active.id.clone());
     };
     let page = c.layout.page();
-    crate::content::split_view::pane_rects(split, page.w, page.h, c.layout.frame.split_gap)
-        .into_iter()
-        .find(|(id, _)| *id == active.id)
-        .is_none_or(|(_, rect)| rect.x <= 0.5 && rect.y <= 0.5)
+    let mut panes =
+        crate::content::split_view::pane_rects(split, page.w, page.h, c.layout.frame.split_gap);
+    panes.sort_by(|(_, a), (_, b)| a.y.total_cmp(&b.y).then_with(|| a.x.total_cmp(&b.x)));
+    panes
+        .iter()
+        .find_map(|(id, _)| {
+            let tab = c.state.tab(id.as_str())?;
+            (!is_new_tab_page(Some(tab.as_ref()))).then(|| id.clone())
+        })
+        .or_else(|| panes.first().map(|(id, _)| id.clone()))
 }
 
-pub fn shows_incognito_badge(c: &Chrome, leading: bool) -> bool {
-    leading
-        && incognito_cue_placement(c.window.kind, c.layout)
-            == IncognitoCuePlacement::ToolbarLeadingPane
+pub fn pane_owns_incognito(c: &Chrome, tab: Option<&Tab>, leading: bool) -> bool {
+    if incognito_cue_placement(c) != IncognitoCuePlacement::ToolbarLeadingPane {
+        return false;
+    }
+    match (tab, toolbar_incognito_owner(c)) {
+        (Some(tab), Some(owner)) => owner == tab.id,
+        _ => leading,
+    }
+}
+
+pub fn shows_incognito_badge(c: &Chrome, owns_incognito: bool) -> bool {
+    owns_incognito && incognito_cue_placement(c) == IncognitoCuePlacement::ToolbarLeadingPane
 }
 
 pub fn shows_incognito_badge_for_active(c: &Chrome) -> bool {
-    shows_incognito_badge(c, active_pane_leading(c))
+    pane_owns_incognito(c, c.active.map(|t| t.as_ref()), true)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1539,6 +1553,7 @@ pub struct PaneBar<'a> {
     pub left: f32,
     pub width: f32,
     pub leading: bool,
+    pub owns_incognito: bool,
     pub in_split: bool,
     pub focused: bool,
 }
@@ -1703,9 +1718,33 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
             plan.field_left,
             plan.field_width,
             pane.in_split,
-            pane.leading,
+            pane.owns_incognito,
             focus,
         ));
+    } else if shows_incognito_badge(c, pane.owns_incognito) {
+        controls = controls.child(
+            div()
+                .id("url-incognito")
+                .a11y(crate::primitives::a11y::Role::Group, "Incognito")
+                .debug_selector(|| "url-incognito".into())
+                .absolute()
+                .left(px(plan.field_left))
+                .top(px(toolbar::url_field_top(row)))
+                .h(px(row.field))
+                .px(px(8.))
+                .rounded(px(row.field_radius))
+                .flex()
+                .items_center()
+                .gap(px(5.))
+                .text_size(px(crate::primitives::tokens::type_size::small()))
+                .text_color(bar.ink.secondary)
+                .tooltip(crate::primitives::controls::tooltip(
+                    "Incognito".into(),
+                    c.p,
+                ))
+                .child(icon(Icon::Incognito, 12., bar.ink.secondary))
+                .child(SharedString::new_static("Incognito")),
+        );
     }
     if let Some(shown) = tab.filter(|_| plan.items.count() > 0) {
         controls = controls.child(trailing(&bar, shown, actions, plan.items, plan.trailing));
@@ -1931,6 +1970,7 @@ pub fn lower_pane(c: &Chrome, tab: &TabId, rect: Rect, content: AnyElement) -> A
                 left: 0.0,
                 width: rect.w,
                 leading: false,
+                owns_incognito: pane_owns_incognito(c, Some(shown.as_ref()), false),
                 in_split: true,
                 focused: c.is_active(tab),
             },
@@ -1963,6 +2003,7 @@ pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElem
                         left: 0.0,
                         width: card.w,
                         leading: true,
+                        owns_incognito: pane_owns_incognito(c, Some(active.as_ref()), true),
                         in_split: false,
                         focused: true,
                     },
@@ -1980,6 +2021,7 @@ pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElem
                 left: 0.0,
                 width: card.w,
                 leading: true,
+                owns_incognito: pane_owns_incognito(c, None, true),
                 in_split: false,
                 focused: true,
             },
@@ -1994,6 +2036,7 @@ pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElem
                 left: 0.0,
                 width: card.w,
                 leading: true,
+                owns_incognito: pane_owns_incognito(c, Some(active.as_ref()), true),
                 in_split: false,
                 focused: true,
             },
@@ -2020,6 +2063,11 @@ pub fn toolbar(c: &Chrome, card: Rect, collapsed_height: Option<f32>) -> AnyElem
                             left: rect.x,
                             width: rect.w,
                             leading: rect.x <= 0.5,
+                            owns_incognito: pane_owns_incognito(
+                                c,
+                                Some(tab.as_ref()),
+                                rect.x <= 0.5,
+                            ),
                             in_split: true,
                             focused: c.is_active(&id),
                         },

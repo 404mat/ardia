@@ -608,6 +608,7 @@ fn suggestion_row(
         .when_some(parsed_hint, |this, (label, has_tab)| {
             this.child(
                 div()
+                    .debug_selector(move || format!("suggestion-hint-{index}"))
                     .flex()
                     .items_center()
                     .gap(px(4.))
@@ -616,13 +617,6 @@ fn suggestion_row(
                     .max_w(px(180.))
                     .text_size(px(font_small()))
                     .text_color(c.p.text_tertiary)
-                    .when(remove_shown, |this| {
-                        if selected {
-                            this.invisible()
-                        } else {
-                            this.group_hover(group.clone(), |style| style.opacity(0.))
-                        }
-                    })
                     .child(div().min_w_0().truncate().child(SharedString::from(label)))
                     .when(has_tab, |this| {
                         this.child(
@@ -640,6 +634,7 @@ fn suggestion_row(
                 div()
                     .id(("suggestion-remove", index))
                     .a11y_button("Remove from History")
+                    .debug_selector(move || format!("suggestion-remove-{index}"))
                     .flex_none()
                     .size(px(REMOVE_BOX))
                     .rounded(px(REMOVE_RADIUS))

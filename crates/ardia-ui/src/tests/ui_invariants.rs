@@ -749,38 +749,67 @@ fn strip_drag_routes_overlapping_windows_to_the_source_first() {
 #[gpui::test]
 fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppContext) {
     use crate::content::auto_hide::{GLIDE, with_motion};
+    use crate::sidebar::motion_clock;
     use ardia_state::model::Orientation;
     use gpui::accesskit::Role;
-    use std::time::Instant;
+
+    struct ClockGuard;
+    impl Drop for ClockGuard {
+        fn drop(&mut self) {
+            motion_clock::run_freely();
+        }
+    }
+    struct LookGuard;
+    impl Drop for LookGuard {
+        fn drop(&mut self) {
+            ardia_theme::theme_look::set_thread_look(None);
+        }
+    }
+    let wear = |doc: serde_json::Value| -> LookGuard {
+        let mut problems = Vec::new();
+        let look = ardia_theme::theme_look::parse_look(
+            "incognito-test.json",
+            doc.as_object().expect("json object"),
+            &mut problems,
+        );
+        assert!(problems.is_empty(), "{problems:?}");
+        ardia_theme::theme_look::set_thread_look(Some(look));
+        LookGuard
+    };
+
+    motion_clock::step_by_hand();
+    let _clock = ClockGuard;
 
     let browser = Browser::open_kind(cx, WindowKind::Incognito, |_| {});
     cx.update(|cx| cx.set_reduce_motion(true));
     let first = browser.new_tab(cx, "https://one.example/");
     let second = browser.new_tab(cx, "https://two.example/");
     browser.act(cx, Action::ActivateTab { tab: first.clone() });
+    let window: gpui::AnyWindowHandle = browser.handle.into();
+    window
+        .update(cx, |_, window, _| window.activate_a11y_for_tests())
+        .expect("open");
+    cx.run_until_parked();
     browser.redraw(cx);
 
     let cues = |cx: &mut TestAppContext| -> (Vec<&'static str>, usize) {
         browser.redraw(cx);
-        let selectors: Vec<&'static str> = [
-            "profile-indicator",
-            "profile-indicator-icon",
-            "arc-address-incognito",
-            "url-incognito",
-            "auto-hide-incognito",
-        ]
-        .into_iter()
-        .filter(|sel| browser.bounds(cx, sel).is_some())
-        .collect();
-        let window: gpui::AnyWindowHandle = browser.handle.into();
         window
-            .update(cx, |_, window, _| window.activate_a11y_for_tests())
-            .expect("open");
-        cx.run_until_parked();
-        browser.redraw(cx);
-        let ax_count = window
             .update(cx, |_, window, _| {
-                window
+                let mut selectors = Vec::new();
+                for sel in [
+                    "profile-indicator",
+                    "profile-indicator-icon",
+                    "arc-address-incognito",
+                    "url-incognito",
+                    "auto-hide-incognito",
+                    "arc-hidden-incognito",
+                ] {
+                    for _ in 0..window.debug_bounds_count(sel) {
+                        selectors.push(sel);
+                    }
+                }
+                let ax_count = window
                     .a11y_tree_for_tests()
                     .expect("a11y tree")
                     .nodes
@@ -788,10 +817,10 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
                     .filter(|(_, node)| {
                         node.role() == Role::Group && node.label() == Some("Incognito")
                     })
-                    .count()
+                    .count();
+                (selectors, ax_count)
             })
-            .expect("open");
-        (selectors, ax_count)
+            .expect("open")
     };
 
     let (selectors, ax_count) = cues(cx);
@@ -855,12 +884,42 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
     browser.act(
         cx,
         Action::CloseTabs {
-            tabs: vec![second],
+            tabs: vec![first, second],
+            last_closes_window: false,
+        },
+    );
+    let empty_leading = browser.new_tab(cx, "");
+    let loaded_trailing = browser.new_tab(cx, "https://trailing.example/");
+    browser.act(
+        cx,
+        Action::SplitTabs {
+            tabs: vec![empty_leading.clone(), loaded_trailing.clone()],
+            orientation: Orientation::Horizontal,
+        },
+    );
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: loaded_trailing.clone(),
+        },
+    );
+    let (selectors, ax_count) = cues(cx);
+    assert_eq!(
+        selectors,
+        vec!["url-incognito"],
+        "hidden sidebar split with empty leading pane must show url-incognito on trailing pane"
+    );
+    assert_eq!(ax_count, 1, "empty leading split AX count");
+
+    browser.act(
+        cx,
+        Action::CloseTabs {
+            tabs: vec![empty_leading],
             last_closes_window: false,
         },
     );
     browser.host.set_native_views(
-        first.clone(),
+        loaded_trailing.clone(),
         Some(ardia_engine::NativeViewHandle(
             0x4200_0200 as *mut std::ffi::c_void,
         )),
@@ -873,13 +932,15 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
             from_sync: false,
         },
     );
-    browser.host.scroll_toolbar_down(&first);
+    browser.host.scroll_toolbar_down(&loaded_trailing);
     browser.redraw(cx);
+    let start = motion_clock::now();
     with_motion(&browser.window, |motion| {
         assert!(motion.collapsed);
         motion.from = 0.0;
-        motion.start = Some(Instant::now() - GLIDE / 10);
+        motion.start = Some(start);
     });
+    motion_clock::advance(GLIDE / 10);
     let (selectors, ax_count) = cues(cx);
     assert_eq!(
         selectors,
@@ -888,9 +949,7 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
     );
     assert_eq!(ax_count, 1, "mid-collapse AX count");
 
-    with_motion(&browser.window, |motion| {
-        motion.start = Some(Instant::now() - GLIDE);
-    });
+    motion_clock::advance(GLIDE);
     let (selectors, ax_count) = cues(cx);
     assert_eq!(
         selectors,
@@ -942,6 +1001,41 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
     );
     assert_eq!(ax_count, 1, "arc sidebar AX count");
 
+    {
+        let _look = wear(serde_json::json!({"layout": {"addressField": "bottom"}}));
+        let (selectors, ax_count) = cues(cx);
+        assert_eq!(
+            selectors,
+            vec!["arc-address-incognito"],
+            "arc footer address field should own arc-address-incognito"
+        );
+        assert_eq!(ax_count, 1, "arc footer address field AX count");
+    }
+
+    {
+        let _look = wear(serde_json::json!({"layout": {"hide": ["addressField"]}}));
+        let (selectors, ax_count) = cues(cx);
+        assert_eq!(
+            selectors.len(),
+            1,
+            "arc hidden address field: {selectors:?}"
+        );
+        assert!(
+            matches!(selectors[0], "profile-indicator" | "profile-indicator-icon"),
+            "arc hidden address field falls back to header indicator: {selectors:?}"
+        );
+        assert_eq!(ax_count, 1, "arc hidden address field AX count");
+        if let (Some(toggle), Some(indicator)) = (
+            browser.bounds(cx, "arc-sidebar-toggle"),
+            browser.bounds(cx, selectors[0]),
+        ) {
+            assert!(
+                indicator.left() >= toggle.right(),
+                "header indicator {indicator:?} must not overlap sidebar toggle {toggle:?}"
+            );
+        }
+    }
+
     browser.act(
         cx,
         Action::UpdateSettings {
@@ -956,4 +1050,87 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
         "arc sidebar with minimalism should fall back to header indicator: {selectors:?}"
     );
     assert_eq!(ax_count, 1, "arc minimalism AX count");
+
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set("minimalismMode", false),
+            from_sync: false,
+        },
+    );
+    browser.act(
+        cx,
+        Action::ToggleSidebar {
+            window: browser.window.clone(),
+        },
+    );
+    let (selectors, ax_count) = cues(cx);
+    assert_eq!(
+        selectors,
+        vec!["arc-hidden-incognito"],
+        "hidden arc sidebar with peek closed must still show incognito cue"
+    );
+    assert_eq!(ax_count, 1, "hidden arc sidebar AX count");
+}
+
+#[gpui::test]
+fn omnibox_tab_to_search_hint_stays_visible_beside_remove_button(cx: &mut TestAppContext) {
+    use gpui::accesskit::Role;
+
+    let browser = Browser::open(cx);
+    let profile = browser
+        .state()
+        .window(browser.window.as_str())
+        .expect("window")
+        .profile_id
+        .clone();
+    browser.act(
+        cx,
+        Action::RecordVisit {
+            profile,
+            url: "https://github.com/".into(),
+            title: "GitHub".into(),
+            favicon: None,
+        },
+    );
+    browser.keys(cx, "cmd-l");
+    browser.typed(cx, "github");
+    let window: gpui::AnyWindowHandle = browser.handle.into();
+    window
+        .update(cx, |_, window, _| window.activate_a11y_for_tests())
+        .expect("open");
+    cx.run_until_parked();
+    browser.redraw(cx);
+
+    let hint = browser
+        .bounds(cx, "suggestion-hint-0")
+        .expect("Tab-to-Search hint should remain rendered");
+    let remove = browser
+        .bounds(cx, "suggestion-remove-0")
+        .expect("Remove from History button should remain rendered");
+    assert!(
+        hint.size.width > gpui::px(0.0) && remove.size.width > gpui::px(0.0),
+        "hint {hint:?} and remove {remove:?} must both have non-zero width"
+    );
+    assert!(
+        hint.right() <= remove.left(),
+        "hint {hint:?} must sit beside remove {remove:?} without overlapping"
+    );
+    let has_press_tab = window
+        .update(cx, |_, window, _| {
+            window
+                .a11y_tree_for_tests()
+                .expect("a11y tree")
+                .nodes
+                .iter()
+                .any(|(_, node)| {
+                    node.role() == Role::ListBoxOption
+                        && node.label().is_some_and(|l| l.contains("Press Tab"))
+                })
+        })
+        .expect("open");
+    assert!(
+        has_press_tab,
+        "selected row AX label should announce Press Tab"
+    );
 }

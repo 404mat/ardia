@@ -289,7 +289,7 @@ pub fn collapsed_bar(
         )
         .children((!peek).then(|| {
             let show_incognito = p >= 0.6
-                && crate::content::toolbar::incognito_cue_placement(c.window.kind, c.layout)
+                && crate::content::toolbar::incognito_cue_placement(c)
                     == crate::content::toolbar::IncognitoCuePlacement::ToolbarLeadingPane;
             div()
                 .absolute()

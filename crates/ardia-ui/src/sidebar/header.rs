@@ -298,7 +298,7 @@ fn indicator_plate(c: &Chrome, id: &'static str, incognito: bool) -> gpui::State
 
 pub fn indicator_wanted(c: &Chrome) -> bool {
     matches!(
-        crate::content::toolbar::incognito_cue_placement(c.window.kind, c.layout),
+        crate::content::toolbar::incognito_cue_placement(c),
         crate::content::toolbar::IncognitoCuePlacement::SidebarHeader
             | crate::content::toolbar::IncognitoCuePlacement::TabStrip
     ) || (c.window.kind != WindowKind::Incognito && c.state.profile_order.len() >= 2)
@@ -597,17 +597,32 @@ pub fn header(c: &Chrome) -> AnyElement {
             }
         });
     if arc {
-        let show_incognito =
-            crate::content::toolbar::incognito_cue_placement(c.window.kind, c.layout)
-                == crate::content::toolbar::IncognitoCuePlacement::SidebarHeader;
-        let room = (c.layout.sidebar_width - INDICATOR_X - HEADER_RIGHT).max(0.0);
+        let show_incognito = crate::content::toolbar::incognito_cue_placement(c)
+            == crate::content::toolbar::IncognitoCuePlacement::SidebarHeader;
+        let minimal = c.state.minimalism_in(c.window.id.as_str());
+        let has_toggle = !minimal
+            && !c.layout.trailing
+            && c.state.settings.show_sidebar_button
+            && !ardia_theme::theme_look::hides("sidebarToggle");
+        let left = if has_toggle {
+            let at = toggle_x(
+                c.window.is_full_screen()
+                    && !crate::sidebar::app_menu::shown_on(
+                        ardia_state::shortcuts::Platform::current(),
+                    ),
+            );
+            (at + TOOLS_PLATE / 2.0 + 6.0).max(INDICATOR_X)
+        } else {
+            INDICATOR_X
+        };
+        let room = (c.layout.sidebar_width - left - HEADER_RIGHT).max(0.0);
         return base
             .children(header_tools(c))
             .when(show_incognito, |this| {
                 this.child(
                     div()
                         .absolute()
-                        .left(px(INDICATOR_X))
+                        .left(px(left))
                         .top(px(lights::ARC_CENTER[1] - INDICATOR_HEIGHT / 2.0))
                         .child(profile_indicator(c, room)),
                 )

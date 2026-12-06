@@ -15,6 +15,7 @@ use crate::host::UiHost;
 use crate::look::Look;
 use crate::msg::Emit;
 use crate::plugins::model::PageBarMatch;
+use crate::primitives::a11y::Accessible;
 use crate::primitives::text_input::TextInput;
 use crate::scale::px;
 use crate::sidebar::model::Sections;
@@ -470,6 +471,12 @@ pub fn draw_card(c: &Chrome, spec: &CardSpec, window: &mut Window, cx: &mut App)
     let toolbar_row = spec.toolbar_row;
     let bookmarks_bar = spec.bookmarks_bar;
     let share_bar = spec.share_bar;
+    let placement = crate::content::toolbar::incognito_cue_placement(c);
+    let floating_incognito = placement
+        == crate::content::toolbar::IncognitoCuePlacement::FloatingCardBadge
+        || (placement == crate::content::toolbar::IncognitoCuePlacement::ToolbarLeadingPane
+            && !spec.collapsed_toolbar
+            && (spec.developer_bar || spec.page_bar.is_some()));
     div()
         .id("content-card")
         .debug_selector(|| "content-card".into())
@@ -488,6 +495,36 @@ pub fn draw_card(c: &Chrome, spec: &CardSpec, window: &mut Window, cx: &mut App)
                 (Some(tab), Some(bar)) => crate::plugins::page_bar::page_bar(c, tab, bar, card.w),
                 _ => crate::content::toolbar::toolbar(c, card, None),
             })
+        })
+        .when(floating_incognito, |this| {
+            this.child(
+                div()
+                    .id("arc-hidden-incognito")
+                    .a11y(crate::primitives::a11y::Role::Group, "Incognito")
+                    .debug_selector(|| "arc-hidden-incognito".into())
+                    .absolute()
+                    .top(px(8.))
+                    .right(px(10.))
+                    .h(px(22.))
+                    .px(px(8.))
+                    .rounded_full()
+                    .bg(c.p.toolbar_hover)
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .text_size(px(crate::primitives::tokens::type_size::small()))
+                    .text_color(c.p.text_secondary)
+                    .tooltip(crate::primitives::controls::tooltip(
+                        "Incognito".into(),
+                        c.p,
+                    ))
+                    .child(crate::primitives::icons::icon(
+                        crate::primitives::icons::Icon::Incognito,
+                        12.,
+                        c.p.text_secondary,
+                    ))
+                    .child(gpui::SharedString::new_static("Incognito")),
+            )
         })
         .when(bookmarks_bar > 0.0, |this| {
             this.child(
