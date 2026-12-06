@@ -4,7 +4,7 @@ usage='usage: scripts/linux/rpm-install-test.sh <Ardia-<version>-linux-x64.rpm> 
 
 Installs the .rpm in fresh containers (docker or podman) with the distribution'"'"'s
 own package manager, dnf on Fedora and AlmaLinux and zypper on openSUSE, and checks that its
-dependencies resolve, every library chrome needs is found, ardia --version
+dependencies resolve, every library the ardia binary needs is found, ardia --version
 runs, chrome-sandbox is setuid root, the desktop entries validate and run
 /usr/bin/ardia, the icon and the polkit policy are there without the self-update
 action, ardia-update leaves updates to the package manager (kind: managed),
@@ -15,7 +15,9 @@ stays), and removing it leaves the file system as it was before the install
 
   --older RPM   the build to upgrade from; by default one is made from this
                 .rpm with the version before it (X becomes X-nightly.1,
-                X-nightly.N becomes X-nightly.N-1) and a file only it carries,
+                X-nightly.N becomes X-nightly.N-1), a file only it carries and,
+                as builds before the rename did, the browser at lib/ardia/chrome
+                with the AppArmor profile attached there,
                 with linux_formats.py rpm in a fedora container; only that
                 made build is checked for its file before and after
 
@@ -77,6 +79,9 @@ if [ -z "$older" ]; then
     (cd "$work/tree" && rpm2cpio "$rpm_file" | cpio -idm --quiet)
     echo "$older_version" > "$work/tree/usr/lib/ardia/VERSION"
     echo older > "$work/tree/usr/lib/ardia/older-build-only"
+    cp -p "$work/tree/usr/lib/ardia/ardia" "$work/tree/usr/lib/ardia/chrome"
+    sed -i "s|^profile ardia /usr/lib/ardia/ardia |profile ardia /usr/lib/ardia/chrome |" "$work/tree/usr/share/ardia/apparmor/ardia"
+    grep -q "^profile ardia /usr/lib/ardia/chrome " "$work/tree/usr/share/ardia/apparmor/ardia" || { echo "FAIL could not attach the older build's AppArmor profile to chrome"; exit 1; }
     python3 -I "$here/linux_formats.py" rpm --fast --tree "$work/tree" --version "$older_version" --destination "$work/older.rpm" >/dev/null
     echo "older build $older_version"
   else
@@ -98,6 +103,9 @@ if [ -z "$older" ]; then
       rpm2cpio /pkg/new.rpm | cpio -idm --quiet
       echo "$older" > usr/lib/ardia/VERSION
       echo older > usr/lib/ardia/older-build-only
+      cp -p usr/lib/ardia/ardia usr/lib/ardia/chrome
+      sed -i "s|^profile ardia /usr/lib/ardia/ardia |profile ardia /usr/lib/ardia/chrome |" usr/share/ardia/apparmor/ardia
+      grep -q "^profile ardia /usr/lib/ardia/chrome " usr/share/ardia/apparmor/ardia || { echo "could not attach the older build'"'"'s AppArmor profile to chrome"; exit 1; }
       python3 -I /scripts/linux_formats.py rpm --fast --tree /tmp/tree --version "$older" --destination /out/older.rpm >/dev/null
       echo "older build $older"
     ' || { echo "FAIL could not make the older build"; exit 1; }
@@ -148,16 +156,21 @@ snapshot >/tmp/before
 install /pkg/older.rpm >/tmp/older.log 2>&1 || { cat /tmp/older.log; fail "the older build does not install"; }
 older=$(rpm -q --qf "%{VERSION}" ardia)
 [ "$GENERATED_OLDER" = 0 ] || test -f /usr/lib/ardia/older-build-only || fail "the older build lacks its own file"
+[ "$GENERATED_OLDER" = 0 ] || [ "$(head -c 4 /usr/lib/ardia/chrome | tail -c 3)" = ELF ] || fail "the older build does not run its browser from lib/ardia/chrome"
+if [ "$GENERATED_OLDER" = 1 ] && [ -e /etc/apparmor.d/abi/4.0 ]; then
+  grep -q "^profile ardia /usr/lib/ardia/chrome " /etc/apparmor.d/ardia || fail "the older build'"'"'s AppArmor profile is not attached to /usr/lib/ardia/chrome"
+fi
 install /pkg/new.rpm >/tmp/install.log 2>&1 || { cat /tmp/install.log; fail "the upgrade from $older does not install"; }
 expected=$(rpm -qp --qf "%{NAME}-%{VERSION}-%{RELEASE}.%{ARCH}" /pkg/new.rpm 2>/dev/null)
 [ "$(rpm -q ardia)" = "$expected" ] || fail "rpm -q ardia says $(rpm -q ardia | tr "\n" " "), not $expected"
 [ "$GENERATED_OLDER" = 0 ] || test ! -e /usr/lib/ardia/older-build-only || fail "the upgrade left the older build'"'"'s own file"
+[ "$(head -c 2 /usr/lib/ardia/chrome)" = "#!" ] || fail "the upgrade left a browser binary at /usr/lib/ardia/chrome instead of the relaunch script"
 echo "ok   $older upgrades to $expected"
 rpm --verify ardia >/tmp/verify.log 2>&1 || { cat /tmp/verify.log; fail "rpm --verify ardia"; }
 echo "ok   rpm --verify"
 test -f /usr/lib/ardia/libardia_app.so || fail "no libardia_app.so"
 test ! -e /usr/lib/ardia/ardia-ui || fail "retired ardia-ui folder is present"
-check_bins=(/usr/lib/ardia/chrome /usr/lib/ardia/chrome_crashpad_handler /usr/lib/ardia/libardia_app.so)
+check_bins=(/usr/lib/ardia/ardia /usr/lib/ardia/chrome_crashpad_handler /usr/lib/ardia/libardia_app.so)
 if [ -x /usr/lib/ardia/ardia-plugin-host ]; then check_bins+=(/usr/lib/ardia/ardia-plugin-host); fi
 linked=$(LD_LIBRARY_PATH=/usr/lib/ardia ldd "${check_bins[@]}" 2>&1) || fail "ldd could not inspect ${check_bins[*]}: $linked"
 missing=$(grep "not found" <<<"$linked" || true)
@@ -167,6 +180,8 @@ echo "ok   libraries resolve"
 echo "ok   chrome-sandbox is setuid root"
 version=$(/usr/bin/ardia --version) || fail "ardia --version exited $?"
 echo "ok   $version"
+[ "$(/usr/lib/ardia/chrome --version)" = "$version" ] || fail "/usr/lib/ardia/chrome, the path a browser from before the rename relaunches, does not run ardia"
+echo "ok   /usr/lib/ardia/chrome still runs ardia"
 for class in ardia-little ardia-settings ardia-import; do
   grep -q "^StartupWMClass=$class$" "/usr/share/applications/$class.desktop" || fail "no $class.desktop for the $class windows"
   grep -q "^NoDisplay=true$" "/usr/share/applications/$class.desktop" || fail "$class.desktop is not hidden"
@@ -185,7 +200,7 @@ kind=$(/usr/lib/ardia/ardia-update kind) || fail "ardia-update kind exited $?"
 [ "$kind" = managed ] || fail "ardia-update kind says $kind, not managed"
 echo "ok   updates are left to $family (ardia-update kind: managed)"
 if [ -e /etc/apparmor.d/abi/4.0 ]; then
-  grep -q "profile ardia /usr/lib/ardia/chrome " /etc/apparmor.d/ardia || fail "no AppArmor profile for /usr/lib/ardia/chrome"
+  grep -q "profile ardia /usr/lib/ardia/ardia " /etc/apparmor.d/ardia || fail "no AppArmor profile for /usr/lib/ardia/ardia"
   echo "ok   AppArmor profile installed"
 else
   test ! -e /etc/apparmor.d/ardia || fail "an AppArmor profile without the 4.0 ABI"

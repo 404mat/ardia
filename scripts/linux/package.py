@@ -25,6 +25,11 @@ UPDATE_HELPER = REPO / 'scripts/linux/ardia-update'
 UPDATE_KEY = REPO / 'scripts/linux/linux-update.pem'
 APP_LIBRARY_NAME = 'libardia_app.so'
 PLUGIN_HOST_NAME = 'ardia-plugin-host'
+BROWSER_NAME = linux_formats.BROWSER_NAME
+ENGINE_BROWSER_NAME = 'chrome'
+PRE_RENAME_BROWSER_NAME = 'chrome'
+PRE_RENAME_BROWSER_SHIM = '#!/bin/sh\nexec "$(dirname -- "$(readlink -f -- "$0")")/' + BROWSER_NAME + '" "$@"\n'
+HAND_OFF_MARKER = b'Ardia hand-off: '
 LEGACY_UI_DIR = 'ardia-ui'
 UPDATE_VERIFY_TARGET = 'x86_64-unknown-linux-musl'
 ELF_IDENT_64_LE_V1 = b'\x7fELF\x02\x01\x01'
@@ -189,6 +194,17 @@ def check_plugin_launcher(path, require_executable=True):
         raise ValueError(f'{path} {problem}')
 
 
+def carries_hand_off(engine):
+    overlap = len(HAND_OFF_MARKER) - 1
+    tail = b''
+    with open(engine, 'rb') as stream:
+        while chunk := stream.read(1 << 20):
+            if HAND_OFF_MARKER in tail + chunk:
+                return True
+            tail = chunk[-overlap:]
+    return False
+
+
 def package(output, app_lib, destination, content_blocker=None, version=None, cli=None, deb=None, appimage=None, update_verify=None, rpm=None, flatpak=None, plugin_host=None, plugin_launcher=None, xz_level=6):
     if version is not None:
         check_version(version)
@@ -225,8 +241,11 @@ def package(output, app_lib, destination, content_blocker=None, version=None, cl
     glibc_baseline.check(app_lib)
     if plugin_host is not None:
         glibc_baseline.check(plugin_host)
-    if not os.access(output / 'chrome', os.X_OK):
-        raise ValueError('chrome is not executable')
+    if not os.access(output / ENGINE_BROWSER_NAME, os.X_OK):
+        raise ValueError(f'{ENGINE_BROWSER_NAME} is not executable')
+    if not carries_hand_off(output / ENGINE_BROWSER_NAME):
+        raise ValueError(f'{ENGINE_BROWSER_NAME} has no second-launch hand-off, which a browser named {BROWSER_NAME} needs: '
+                         "Chromium's singleton only recognises a running browser named chrome")
     for path in (destination, deb, appimage, rpm, flatpak):
         if path is not None and path.exists():
             raise ValueError(f'refusing to overwrite {path}')
@@ -238,6 +257,9 @@ def package(output, app_lib, destination, content_blocker=None, version=None, cl
         runtime_files.copy(output, runtime)
         if (runtime / 'chrome_sandbox').is_file():
             (runtime / 'chrome_sandbox').rename(runtime / 'chrome-sandbox')
+        (runtime / ENGINE_BROWSER_NAME).rename(runtime / BROWSER_NAME)
+        (runtime / PRE_RENAME_BROWSER_NAME).write_text(PRE_RENAME_BROWSER_SHIM)
+        (runtime / PRE_RENAME_BROWSER_NAME).chmod(0o755)
         shutil.copyfile(app_lib, runtime / APP_LIBRARY_NAME)
         (runtime / APP_LIBRARY_NAME).chmod(0o755)
         if plugin_host is not None:

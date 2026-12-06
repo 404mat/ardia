@@ -2198,6 +2198,9 @@ mod tests {
         )));
         assert!(!is_app_executable(Path::new("/bin/sleep")));
         assert!(!is_app_executable(Path::new("/bin/zsh")));
+        assert!(is_app_executable(Path::new("/usr/lib/ardia/ardia")));
+        assert!(!is_app_executable(Path::new("/usr/lib/ardia/chrome")));
+        assert!(!is_app_executable(Path::new("/opt/google/chrome/chrome")));
     }
 
     #[test]

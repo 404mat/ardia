@@ -20,7 +20,7 @@ Linux CI follows the Mac's prebuilt-engine model. Chromium is compiled only on a
 | [`scripts/linux/smoke.mjs`](smoke.mjs) | Strict smoke gate for a packaged tarball |
 | `scripts/linux/release.sh` on the legacy desktop release line | Builds a versioned Linux release with the CLI, smoke-tests it and prints the upload command; the Release workflow's `linux` job runs it |
 | [`scripts/linux/linux_formats.py`](linux_formats.py) | Builds the `.deb` (its `Depends` read from the binaries), the `.rpm` (rpm's own dependency generator) and the AppImage from package.py's staged tree, and the Flatpak bundle and its Flathub manifest from the tarball |
-| [`scripts/linux/deb-install-test.sh`](deb-install-test.sh) | Installs and purges a `.deb` in Debian 13 and Ubuntu 24.04 containers |
+| [`scripts/linux/deb-install-test.sh`](deb-install-test.sh) | Upgrades a `.deb` from a pre-rename build of itself while its browser runs, then purges it, in Debian 13 and Ubuntu 24.04 containers |
 | [`scripts/linux/rpm-install-test.sh`](rpm-install-test.sh) | Installs, upgrades and removes an `.rpm` in Fedora 43 and AlmaLinux 9 (dnf) and openSUSE Tumbleweed (zypper) containers |
 | [`scripts/linux/flatpak-install-test.sh`](flatpak-install-test.sh) | Installs, runs and uninstalls the Flatpak bundle in Ubuntu 24.04 and Fedora 43 containers |
 | [`scripts/linux/arch/`](arch) | The Arch package `ardia-bin`: PKGBUILD and `.SRCINFO`, `update-pkgbuild.sh` to point them at a release, `publish-aur.sh` to push them to the AUR |
@@ -69,7 +69,7 @@ Linux CI follows the Mac's prebuilt-engine model. Chromium is compiled only on a
   `ArdiaCore-<key12>-linux-x64-symbols.tar.xz`, with its own `.sha256`, uploaded to the same prerelease. It holds
   `ardiacore-linux-x64-symbols/.build-id/<2>/<rest>.debug` per file, the layout gdb and debuginfod read, and a
   `symbols.json` naming each file's build ID. A `symbol_level=0` build has no debug info, so this is the symbol
-  table: function names, no lines. Crash reports name `chrome` by its build ID (`crash_images`) and give each frame as
+  table: function names, no lines. Crash reports name the browser binary (`ardia` in a package, `chrome` in a raw build) by its build ID (`crash_images`) and give each frame as
   an offset; [`scripts/linux/symbolize.py`](symbolize.py) names them:
   `scripts/linux/symbolize.py --symbols ArdiaCore-<key12>-linux-x64-symbols.tar.xz --build-id <id> <offset>...`
   (crashing frame first; the others are return addresses). The fetcher never downloads the symbols.
@@ -148,7 +148,10 @@ package job red after almost every merge.
   `libardia_app.so`, the Flatpak from the tarball, and runs `scripts/linux/rpm-install-test.sh` and
   `scripts/linux/flatpak-install-test.sh` on them. The Flatpak test launches Ardia on Xvfb with a scratch data folder
   and drives it over its control socket, as `smoke-gpui.mjs` does, since the GPUI app needs X11 and has no DevTools
-  tabs. Each install test gates the workflow, so a change that breaks a package fails CI before a release: its PR
+  tabs, then removes the running Ardia's `SingletonSocket` and starts a second `flatpak run` with a link, in a sandbox
+  and pid namespace of its own, which must hand that link over `ArdiaControl.sock`, exit 0 within 30 seconds and leave
+  it open in the running Ardia (with the socket in place, Chromium's singleton would take the link, and a background
+  instance leaves such links to Chromium). Each install test gates the workflow, so a change that breaks a package fails CI before a release: its PR
   when it touches `scripts/linux` or `linux.yml` (or has the `full-ci` label), otherwise its push to main.
 
   Its apt list covers the libraries `chrome` links (`readelf -d`) plus GTK and libsecret, which it loads at runtime.
@@ -175,7 +178,7 @@ It refuses any sandbox-disabling switch. Every check must run and pass:
 5. Every renderer runs under seccomp in its own user and pid namespace.
 6. The shipped uBlock Origin and its Linux bridge are present and the content blocker reports ready.
 7. A clean quit and relaunch restores the tab.
-8. `install.sh --destdir` stages the launcher, desktop entry, chrome, UI and polkit policy with the right modes, plus
+8. `install.sh --destdir` stages the launcher, desktop entry, `ardia` binary, UI and polkit policy with the right modes, plus
    `lib/ardia/VERSION` and `lib/ardia/cli/` when the package has them. For a `.deb` it checks the control file, the
    maintainer scripts, root ownership, the setuid `chrome-sandbox`, the policy and the AppArmor profile; for an
    `.rpm` its name, architecture and version, root ownership, the setuid `chrome-sandbox`, the launcher link, the
@@ -291,7 +294,7 @@ hand. The one-time setup is in [releasing.md](../../.agents/guides/releasing-ref
 - **In CI.** The workflow lifts the restriction on its throwaway runner before the smoke step and never passes
   `--no-sandbox`.
 - **For users.** Users on Ubuntu 24.04 hit the same restriction. `sudo ./ardia/install.sh` installs and loads an
-  AppArmor profile for the installed `chrome`, as Chrome's `.deb` does ([linux-port.md](linux-port.md) › Packaging
+  AppArmor profile for the installed `ardia`, as Chrome's `.deb` does ([linux-port.md](linux-port.md) › Packaging
   and installing). An extracted tarball run in place says how to fix it and exits; an AppImage runs without the
   sandbox there and says so.
 

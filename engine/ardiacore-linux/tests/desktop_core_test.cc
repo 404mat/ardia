@@ -63,7 +63,7 @@ desktop::Install Installed(const std::string& root) {
   install.autostart_directory = root + "/home/config/autostart";
   install.search_path = {root + "/empty", root + "/usr/bin"};
   install.launcher = root + "/usr/bin/ardia";
-  install.executable = root + "/usr/lib/ardia/chrome";
+  install.executable = root + "/usr/lib/ardia/ardia";
   Write(install.launcher, "#!/bin/sh\n", 0755);
   Write(install.executable, "#!/bin/sh\n", 0755);
   return install;
