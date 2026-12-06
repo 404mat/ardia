@@ -1399,7 +1399,9 @@ impl AppCoordinator {
             Ok(result) if result == "popup" => {
                 self.open_extension_popup(&window, tab, extension_id)
             }
-            Ok(result) if result == "sidePanel" => self.flip_side_panel(&window, extension_id),
+            Ok(result) if result == "sidePanel" => {
+                self.flip_side_panel_on(&window, Some(tab.clone()), extension_id)
+            }
             Ok(result) if result == "none" => {}
             Ok(result) => log::debug!("{extension_id} answered its click with {result}"),
             Err(problem) => log::warn!("{tab} couldn't run {extension_id}: {problem}"),
@@ -1636,6 +1638,19 @@ impl AppCoordinator {
     }
 
     pub(crate) fn flip_side_panel(&self, window: &WindowId, extension_id: &str) {
+        self.flip_side_panel_on(window, self.panel_page(window), extension_id);
+    }
+
+    fn flip_side_panel_on(&self, window: &WindowId, page: Option<TabId>, extension_id: &str) {
+        let stale = self
+            .bridge
+            .lock()
+            .side_panels
+            .get(window)
+            .is_some_and(|panel| panel.extension_id == extension_id && panel.synced_for != page);
+        if stale {
+            self.sync_side_panel_on(window, page.clone());
+        }
         let showing = self
             .bridge
             .lock()
@@ -1643,9 +1658,9 @@ impl AppCoordinator {
             .get(window)
             .is_some_and(|panel| panel.extension_id == extension_id && !panel.hidden);
         if showing {
-            self.close_side_panel_on_tab(window);
+            self.close_side_panel_on(window, page);
         } else {
-            self.open_side_panel(window, extension_id);
+            self.open_side_panel(window, page, extension_id);
         }
     }
 
@@ -1661,7 +1676,7 @@ impl AppCoordinator {
             return;
         }
         if flag(panel, "open") {
-            self.open_side_panel(&window, &extension_id);
+            self.open_side_panel(&window, self.panel_page(&window), &extension_id);
         } else if self
             .bridge
             .lock()
@@ -1681,7 +1696,7 @@ impl AppCoordinator {
             .or_else(|| state.active_tab(window.as_str()).map(|tab| tab.id.clone()))
     }
 
-    fn open_side_panel(&self, window: &WindowId, extension_id: &str) {
+    fn open_side_panel(&self, window: &WindowId, page: Option<TabId>, extension_id: &str) {
         let reopening = self
             .bridge
             .lock()
@@ -1699,16 +1714,19 @@ impl AppCoordinator {
                 },
             );
         }
-        if let Some(tab) = self.panel_page(window)
+        if let Some(tab) = &page
             && let Some(entry) = self.bridge.lock().side_panels.get_mut(window)
         {
-            entry.closed_tabs.remove(&tab);
+            entry.closed_tabs.remove(tab);
         }
-        self.sync_side_panel(window);
+        self.sync_side_panel_on(window, page);
     }
 
     pub(crate) fn close_side_panel_on_tab(&self, window: &WindowId) {
-        let tab = self.panel_page(window);
+        self.close_side_panel_on(window, self.panel_page(window));
+    }
+
+    fn close_side_panel_on(&self, window: &WindowId, tab: Option<TabId>) {
         let others = {
             let state = self.store.snapshot();
             let mut bridge = self.bridge.lock();
@@ -1748,14 +1766,17 @@ impl AppCoordinator {
     }
 
     fn sync_side_panel(&self, window: &WindowId) {
+        self.sync_side_panel_on(window, self.panel_page(window));
+    }
+
+    fn sync_side_panel_on(&self, window: &WindowId, page: Option<TabId>) {
         let Some((extension_id, closed)) = ({
-            let tab = self.panel_page(window);
             let mut bridge = self.bridge.lock();
             bridge.side_panels.get_mut(window).map(|entry| {
-                entry.synced_for = tab.clone();
+                entry.synced_for = page.clone();
                 (
                     entry.extension_id.clone(),
-                    tab.as_ref().is_some_and(|t| entry.closed_tabs.contains(t)),
+                    page.as_ref().is_some_and(|t| entry.closed_tabs.contains(t)),
                 )
             })
         }) else {
@@ -1765,7 +1786,7 @@ impl AppCoordinator {
             self.hide_side_panel(window);
             return;
         }
-        let Some(tab) = self.panel_page(window) else {
+        let Some(tab) = page else {
             return;
         };
         let (Some(engine_tab), Some(engine), Some(engine_window), Some(profile)) = (
