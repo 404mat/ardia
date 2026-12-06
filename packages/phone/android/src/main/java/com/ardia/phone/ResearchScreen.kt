@@ -63,8 +63,9 @@ import com.ardia.design.Palette
 import com.ardia.design.Spacing
 import com.ardia.design.SystemPalette
 import com.ardia.design.bold
+import com.ardia.design.medium
+import com.ardia.design.monospacedDigits
 import com.ardia.design.semibold
-import com.ardia.design.weight
 import com.ardia.research.ResearchAnswer
 import com.ardia.research.ResearchSearch
 import kotlinx.coroutines.delay
@@ -117,7 +118,7 @@ private fun TopBar(session: ResearchSession, host: BrowseForMeHost, onCopied: ()
     var menu by remember { mutableStateOf(false) }
     Row(Modifier.fillMaxWidth().padding(horizontal = Spacing.tight, vertical = Spacing.hairline), verticalAlignment = Alignment.CenterVertically) {
         Box {
-            Box(Modifier.size(44.dp).clickable { menu = true }.semantics { contentDescription = "More" }, contentAlignment = Alignment.Center) {
+            Box(Modifier.size(48.dp).clickable { menu = true }.semantics { contentDescription = "More" }, contentAlignment = Alignment.Center) {
                 Icon(ArdiaSymbols.ellipsis, null, Modifier.size(22.dp), tint = SystemPalette.label.current)
             }
             DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
@@ -141,7 +142,7 @@ private fun TopBar(session: ResearchSession, host: BrowseForMeHost, onCopied: ()
             }
         }
         Spacer(Modifier.weight(1f))
-        Box(Modifier.heightIn(min = 44.dp).clickable { host.dismiss() }.padding(horizontal = Spacing.small), contentAlignment = Alignment.Center) {
+        Box(Modifier.heightIn(min = 48.dp).clickable { host.dismiss() }.padding(horizontal = Spacing.small), contentAlignment = Alignment.Center) {
             Text("Done", style = ArdiaType.body.semibold, color = Palette.formAccent.current)
         }
     }
@@ -162,7 +163,7 @@ private fun Status(session: ResearchSession) {
     }
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.small), verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(18.dp), color = SystemPalette.secondaryLabel.current, strokeWidth = 2.dp)
-        Text(text, style = ArdiaType.subheadline.weight(FontWeight.Medium).copy(fontFeatureSettings = "tnum"), color = SystemPalette.secondaryLabel.current, modifier = Modifier.weight(1f))
+        Text(text, style = ArdiaType.subheadline.medium.monospacedDigits, color = SystemPalette.secondaryLabel.current, modifier = Modifier.weight(1f))
         if (session.phase is ResearchSession.Phase.Writing) {
             Pill("Stop", prominent = false) { session.stopEarly() }
         }
@@ -196,7 +197,7 @@ private fun Sources(session: ResearchSession, host: BrowseForMeHost) {
                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     Icon(ArdiaSymbols.globe, null, Modifier.size(14.dp), tint = SystemPalette.secondaryLabel.current)
                     Text(chip.site, style = ArdiaType.caption.semibold, color = SystemPalette.label.current, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-                    chip.number?.let { Text("$it", style = ArdiaType.caption.bold, color = SystemPalette.secondaryLabel.current) }
+                    chip.number?.let { Text("$it", style = ArdiaType.caption.bold.monospacedDigits, color = SystemPalette.secondaryLabel.current) }
                 }
                 Text(chip.title, style = ArdiaType.footnote, color = SystemPalette.secondaryLabel.current, maxLines = 2, minLines = 2, overflow = TextOverflow.Ellipsis)
             }
@@ -310,7 +311,7 @@ internal fun ContinueWithChatGPT(signingIn: Boolean, onPress: () -> Unit) {
 private fun Pill(title: String, prominent: Boolean, onPress: () -> Unit) {
     val fill = if (prominent) Palette.formAccent.current else SystemPalette.tertiaryFill.current
     val ink = if (prominent) Color.White else SystemPalette.label.current
-    Box(Modifier.heightIn(min = 40.dp).widthIn(min = 44.dp).background(fill, RoundedCornerShape(50)).clickable(onClick = onPress).padding(horizontal = Spacing.page), contentAlignment = Alignment.Center) {
+    Box(Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp).background(fill, RoundedCornerShape(50)).clickable(onClick = onPress).padding(horizontal = Spacing.page), contentAlignment = Alignment.Center) {
         Text(title, style = ArdiaType.subheadline.semibold, color = ink)
     }
 }

@@ -165,6 +165,7 @@ using linux_app::AppPhase;
 using linux_app::AsksAppForPageShortcut;
 using linux_app::AttachedWindows;
 using linux_app::CheckedInt;
+using linux_app::ClearX11WindowShape;
 using linux_app::CreateLinuxHostedFrameView;
 using linux_app::DeviceScaleForBrowser;
 using linux_app::FocusedX11Window;
@@ -2020,6 +2021,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     if (!shape) {
       widget->SetShape(nullptr);
+      ClearX11WindowShape(X11WindowOf(browser));
       hosted.shaped = false;
       return;
     }
