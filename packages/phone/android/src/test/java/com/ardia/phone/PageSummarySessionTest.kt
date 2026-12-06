@@ -142,7 +142,7 @@ class PageSummarySessionTest {
         assertEquals(1, local.asked)
         assertEquals(PageSummarySession.Phase.Done, made.phase)
         assertTrue(made.canUseChatGPTOnPrivate)
-        assertEquals("Private tab stayed on this phone. Written by Gemini Nano.", made.note)
+        assertEquals("This summary was written on your phone by Gemini Nano.", made.note)
 
         made.useChatGPTOnPrivate()
         idle()

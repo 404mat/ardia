@@ -1,9 +1,13 @@
 package com.ardia.phone
 
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.res.Configuration
 import android.graphics.Rect
+import androidx.core.content.ContextCompat
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.MutableTransitionState
 import androidx.compose.animation.core.tween
@@ -34,6 +38,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -231,76 +236,109 @@ private fun Body(session: PageSummarySession) {
 @Composable
 private fun SummaryActions(session: PageSummarySession, showRetry: Boolean, showShare: Boolean, label: Color) {
     val context = LocalContext.current
-    if (!showRetry && !showShare && !session.canUseChatGPTOnPrivate) return
-    FlowRow(
-        horizontalArrangement = Arrangement.spacedBy(Spacing.tight),
-        verticalArrangement = Arrangement.spacedBy(Spacing.tight),
-    ) {
-        if (showRetry) {
-            Box(
-                Modifier
-                    .heightIn(min = 44.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(Palette.formAccent.current)
-                    .clickable(role = Role.Button) { session.retry() }
-                    .padding(horizontal = Spacing.page),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("Try Again", style = ArdiaType.subheadline.semibold, color = Color.White)
-            }
+    val secondary = SystemPalette.secondaryLabel.current
+    val appContext = context.applicationContext
+    val shareAction = remember(session.id) { "${appContext.packageName}.SUMMARY_SHARED.${session.id}" }
+    val activeReceiver = remember(session.id) { mutableStateOf<BroadcastReceiver?>(null) }
+    DisposableEffect(session.id) {
+        onDispose {
+            activeReceiver.value?.let { runCatching { appContext.unregisterReceiver(it) } }
+            activeReceiver.value = null
         }
-        if (showShare) {
-            Box(
-                Modifier
-                    .heightIn(min = 44.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(SystemPalette.tertiaryFill.current)
-                    .clickable(role = Role.Button) {
-                        val cleaned = ResearchAnswer.blocks(session.text)
-                            .mapNotNull { block ->
-                                val line = when (block) {
-                                    is ResearchAnswer.Block.Heading -> ResearchAnswer.withoutCitations(block.text)
-                                    is ResearchAnswer.Block.Bullet -> "• ${ResearchAnswer.withoutCitations(block.text)}"
-                                    is ResearchAnswer.Block.Paragraph -> ResearchAnswer.withoutCitations(block.text)
-                                }.trim()
-                                line.takeIf { it.isNotEmpty() }
+    }
+    if (!showRetry && !showShare && !session.canUseChatGPTOnPrivate) return
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.hairline)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(Spacing.tight),
+            verticalArrangement = Arrangement.spacedBy(Spacing.tight),
+        ) {
+            if (showRetry) {
+                Box(
+                    Modifier
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(Palette.formAccent.current)
+                        .clickable(role = Role.Button) { session.retry() }
+                        .padding(horizontal = Spacing.page),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Try Again", style = ArdiaType.subheadline.semibold, color = Color.White)
+                }
+            }
+            if (showShare) {
+                Box(
+                    Modifier
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(SystemPalette.tertiaryFill.current)
+                        .clickable(role = Role.Button) {
+                            val cleaned = ResearchAnswer.blocks(session.text)
+                                .mapNotNull { block ->
+                                    val line = when (block) {
+                                        is ResearchAnswer.Block.Heading -> ResearchAnswer.withoutCitations(block.text)
+                                        is ResearchAnswer.Block.Bullet -> "• ${ResearchAnswer.withoutCitations(block.text)}"
+                                        is ResearchAnswer.Block.Paragraph -> ResearchAnswer.withoutCitations(block.text)
+                                    }.trim()
+                                    line.takeIf { it.isNotEmpty() }
+                                }
+                                .joinToString("\n")
+                            val body = listOfNotNull(
+                                session.title.takeIf { it.isNotBlank() },
+                                cleaned.takeIf { it.isNotBlank() },
+                            ).joinToString("\n\n")
+                            val intent = Intent(Intent.ACTION_SEND).apply {
+                                type = "text/plain"
+                                putExtra(Intent.EXTRA_SUBJECT, session.title)
+                                putExtra(Intent.EXTRA_TEXT, body)
                             }
-                            .joinToString("\n")
-                        val body = listOfNotNull(
-                            session.title.takeIf { it.isNotBlank() },
-                            cleaned.takeIf { it.isNotBlank() },
-                        ).joinToString("\n\n")
-                        val intent = Intent(Intent.ACTION_SEND).apply {
-                            type = "text/plain"
-                            putExtra(Intent.EXTRA_SUBJECT, session.title)
-                            putExtra(Intent.EXTRA_TEXT, body)
-                        }
-                        runCatching {
-                            context.startActivity(
-                                Intent.createChooser(intent, null).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                            activeReceiver.value?.let { runCatching { appContext.unregisterReceiver(it) } }
+                            val receiver = object : BroadcastReceiver() {
+                                override fun onReceive(ctx: Context?, received: Intent?) {
+                                    runCatching { appContext.unregisterReceiver(this) }
+                                    if (activeReceiver.value === this) activeReceiver.value = null
+                                    PhonePages.report(session.pageId, "page.summaryShared", "isPrivate" to session.isPrivate)
+                                }
+                            }
+                            activeReceiver.value = receiver
+                            ContextCompat.registerReceiver(appContext, receiver, IntentFilter(shareAction), ContextCompat.RECEIVER_NOT_EXPORTED)
+                            val callback = PendingIntent.getBroadcast(
+                                appContext,
+                                session.id.hashCode(),
+                                Intent(shareAction).setPackage(appContext.packageName),
+                                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
                             )
-                        }.onSuccess {
-                            PhonePages.report(session.pageId, "page.summaryShared", "isPrivate" to session.isPrivate)
+                            val chooser = Intent.createChooser(intent, null, callback.intentSender).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                            runCatching { context.startActivity(chooser) }.onFailure {
+                                runCatching { appContext.unregisterReceiver(receiver) }
+                                if (activeReceiver.value === receiver) activeReceiver.value = null
+                            }
                         }
-                    }
-                    .padding(horizontal = Spacing.page),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("Share", style = ArdiaType.subheadline.semibold, color = label)
+                        .padding(horizontal = Spacing.page),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Share", style = ArdiaType.subheadline.semibold, color = label)
+                }
+            }
+            if (session.canUseChatGPTOnPrivate) {
+                Box(
+                    Modifier
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(SystemPalette.tertiaryFill.current)
+                        .clickable(role = Role.Button) { session.useChatGPTOnPrivate() }
+                        .padding(horizontal = Spacing.page),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text("Summarize with ChatGPT", style = ArdiaType.subheadline.semibold, color = label)
+                }
             }
         }
         if (session.canUseChatGPTOnPrivate) {
-            Box(
-                Modifier
-                    .heightIn(min = 44.dp)
-                    .clip(RoundedCornerShape(50))
-                    .background(SystemPalette.tertiaryFill.current)
-                    .clickable(role = Role.Button) { session.useChatGPTOnPrivate() }
-                    .padding(horizontal = Spacing.page),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text("Summarize with ChatGPT", style = ArdiaType.subheadline.semibold, color = label)
-            }
+            Text(
+                "Tapping Summarize with ChatGPT sends this page’s extracted text to OpenAI.",
+                style = ArdiaType.footnote,
+                color = secondary,
+            )
         }
     }
 }

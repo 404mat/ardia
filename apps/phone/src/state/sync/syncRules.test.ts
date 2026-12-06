@@ -384,7 +384,7 @@ test("sendDisposition requires a newer sync timestamp before claiming Sent and f
   assert.equal(sendingToast("MacBook"), "Sending to MacBook…");
   assert.equal(sendDisposition("updated", false, 1000, 1000, false), "sending");
   assert.equal(sendDisposition("updated", true, 1000, 1000, false), "sending");
-  assert.equal(sendDisposition("updated", false, 1000, 1000, false), "sending");
+  assert.equal(sendDisposition("updated", false, 1000, null, false), "sent");
   assert.equal(sendDisposition("offline", false, 1000, 1000, false), "queued");
   assert.equal(sendDisposition("stalled", false, 1000, 1000, false), "queued");
   assert.equal(sendDisposition("updated", false, 1500, 1000, false), "sent");
