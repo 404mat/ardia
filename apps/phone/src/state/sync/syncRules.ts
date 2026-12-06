@@ -195,7 +195,7 @@ export const queuedSendToast = (device: string) => `Queued for ${device}`;
 
 export const isSyncQueuedOffline = (phase: SyncPhase) => phase === "offline" || phase === "stalled" || phase === "needsFolderAccess";
 
-export type SendDisposition = "sending" | "sent" | "queued";
+export type SendDisposition = "sending" | "sent" | "queued" | "failed";
 
 export function sendDisposition(
   phase: SyncPhase,
@@ -206,6 +206,7 @@ export function sendDisposition(
   if (isDemo || published === true) return "sent";
   if (isSyncQueuedOffline(phase)) return "queued";
   if (isSyncing) return "sending";
+  if (published === false && phase === "updated") return "failed";
   return "queued";
 }
 
@@ -233,6 +234,7 @@ export const COULD_NOT_SEND_DETAIL = "Check your connection and try again.";
 
 export function couldNotSendDetail(phase: SyncPhase): string {
   if (phase === "needsFolderAccess") return "Choose your sync folder in Settings and try again.";
+  if (phase === "updated") return "This Space may no longer be synced on your Mac.";
   return COULD_NOT_SEND_DETAIL;
 }
 

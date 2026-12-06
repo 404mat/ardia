@@ -383,7 +383,7 @@ test("send dedupe blocks rapid repeats, retries failures, separates profiles, an
 
 test("sendDisposition requires exact publication confirmation before claiming Sent", () => {
   assert.equal(sendingToast("MacBook"), "Sending to MacBook…");
-  assert.equal(sendDisposition("updated", false, false, false), "queued");
+  assert.equal(sendDisposition("updated", false, false, false), "failed");
   assert.equal(sendDisposition("updated", false, null, false), "queued");
   assert.equal(sendDisposition("updated", true, false, false), "sending");
   assert.equal(sendDisposition("offline", false, false, false), "queued");
@@ -392,5 +392,6 @@ test("sendDisposition requires exact publication confirmation before claiming Se
   assert.equal(sendDisposition("updated", false, true, false), "sent");
   assert.equal(sendDisposition("updated", false, false, true), "sent");
   assert.equal(queuedSendDetail("updated"), "Will send when sync catches up.");
+  assert.equal(couldNotSendDetail("updated"), "This Space may no longer be synced on your Mac.");
   assert.match(createSendKey(), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 });
