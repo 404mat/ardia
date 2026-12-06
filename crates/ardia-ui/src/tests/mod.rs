@@ -60,6 +60,7 @@ mod pages;
 mod pane_animations;
 mod pane_drop_release;
 mod peek_colour_space;
+mod peek_expand_back;
 mod peek_fade;
 mod peek_glass;
 mod peek_split_find;

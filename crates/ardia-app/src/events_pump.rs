@@ -2732,7 +2732,7 @@ impl AppCoordinator {
                 .store
                 .snapshot()
                 .tab(tab.as_str())
-                .is_some_and(|listed| listed.url.is_empty())
+                .is_some_and(|listed| listed.url.is_empty() && !listed.live.peek)
         {
             bridge.back_to_new_tab.insert(tab.clone());
         }

@@ -441,7 +441,9 @@ impl AppCoordinator {
             "capture" | "captureVisiblePage" | "captureFullPage" => tab.is_some_and(|t| {
                 crate::capture::captures_page(&t.url) && self.engine_tab(&t.id).is_some()
             }),
-            "back" => tab.is_some_and(|t| t.live.can_go_back),
+            "back" => {
+                tab.is_some_and(|t| ardia_ui::content::nav_buttons::history_of(state, t, self).back)
+            }
             "forward" => tab.is_some_and(|t| t.live.can_go_forward),
             "returnToPinnedUrl" => tab.is_some_and(|t| {
                 t.pinned_url.as_deref().is_some_and(|home| {
@@ -613,6 +615,79 @@ mod popup_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn started_app(launch: &str) -> (std::sync::Arc<AppCoordinator>, WindowId) {
+        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch(launch),
+        ));
+        let engine: std::sync::Arc<dyn ardia_engine::BrowserEngine> =
+            std::sync::Arc::new(ardia_engine::MockBrowserEngine::started());
+        let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        app.set_waker(|| {});
+        app.start();
+        let window = app
+            .store()
+            .snapshot()
+            .window_order
+            .first()
+            .cloned()
+            .expect("window");
+        (app, window)
+    }
+
+    fn go_back_enabled(app: &AppCoordinator, window: &WindowId) -> bool {
+        app.command_enabled_in(
+            &app.store().snapshot(),
+            Some(window),
+            &crate::menu_marks::MenuMarks::default(),
+            "back",
+            None,
+        )
+    }
+
+    #[test]
+    fn go_back_is_enabled_when_back_closes_a_shown_or_expanded_peek() {
+        let (app, window) = started_app("peek-back-menu");
+        let source = app
+            .dispatch_action(ardia_state::Action::NewTab {
+                window: window.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://source.example/".into()),
+                    ..ardia_state::actions::NewTab::default()
+                },
+            })
+            .unwrap()
+            .tab
+            .expect("source tab");
+        assert!(!go_back_enabled(&app, &window));
+        let peek = app
+            .dispatch_action(ardia_state::Action::OpenPeek {
+                window: window.clone(),
+                url: "https://peek.example/article".into(),
+                source: Some(source),
+            })
+            .unwrap()
+            .tab
+            .expect("peek tab");
+        assert!(go_back_enabled(&app, &window));
+        app.dispatch_action(ardia_state::Action::PromotePeek {
+            window: window.clone(),
+        })
+        .unwrap();
+        let state = app.store().snapshot();
+        assert_eq!(
+            state.active_tab(window.as_str()).map(|t| t.id.clone()),
+            Some(peek.clone())
+        );
+        assert!(!state.tab(peek.as_str()).expect("expanded").live.can_go_back);
+        assert!(go_back_enabled(&app, &window));
+    }
 
     #[test]
     fn return_to_pinned_url_menu_command_uses_alias_aware_same_page() {
