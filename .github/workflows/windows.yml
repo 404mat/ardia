@@ -387,7 +387,7 @@ jobs:
             ${{ runner.temp }}/peek-clicks/peek-clicks.md
             ${{ runner.temp }}/peek-clicks/stdout.log
             ${{ runner.temp }}/peek-clicks/stderr.log
-            ${{ runner.temp }}/peek-clicks/scratch-data/logs
+            ${{ runner.temp }}/peek-clicks/launch.log
           if-no-files-found: ignore
           retention-days: 14
 

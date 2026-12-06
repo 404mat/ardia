@@ -422,6 +422,7 @@ impl AppCoordinator {
         self.apply_tab_settings(&state, &engine);
         self.apply_auto_pip_for(&state, &engine);
         self.apply_video_upscaling(state.settings.video_upscaling, &engine);
+        self.apply_link_keys(&state, &engine);
         self.apply_pip_close_pauses_video(state.settings.pip_close_pauses_video, &engine);
         self.sync_global_hotkey();
         self.apply_command_scroll_zoom(state.settings.command_scroll_zoom);

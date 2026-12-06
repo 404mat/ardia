@@ -1,6 +1,7 @@
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use ardia_engine::{EngineTabId, PageMessage};
+use ardia_engine::{BrowserEngine, EngineError, EngineTabId, PageMessage};
 use ardia_state::settings::{PeekModifier, SplitLinkModifier};
 use ardia_state::splits::SplitSide;
 use ardia_state::windows::WindowKind;
@@ -11,6 +12,7 @@ use crate::coordinator::AppCoordinator;
 
 pub const GESTURE_LIFETIME: Duration = Duration::from_secs(10);
 pub const MAX_PEEK_URL: usize = 8192;
+pub const ENGINE_LINK_TOPIC: &str = "tab.openWindow";
 
 pub const KEY_SHIFT: u8 = 1;
 pub const KEY_OPTION: u8 = 1 << 1;
@@ -58,6 +60,38 @@ pub fn note_mouse_up(keys: u8, at: Instant) {
 pub enum LinkAction {
     Peek,
     Split,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EngineLinkOpen {
+    Link(LinkAction),
+    Window,
+    Background,
+}
+
+pub fn engine_link_open(data: &Value) -> Option<(EngineLinkOpen, String)> {
+    if data.get("adoptId").is_some() || data.get("linkWait").is_some() {
+        return None;
+    }
+    let url = data
+        .get("url")
+        .and_then(Value::as_str)
+        .filter(|url| url.len() <= MAX_PEEK_URL && http(url))?;
+    let open = match data.get("disposition").and_then(Value::as_str)? {
+        "peek" => EngineLinkOpen::Link(LinkAction::Peek),
+        "split" => EngineLinkOpen::Link(LinkAction::Split),
+        "window" => EngineLinkOpen::Window,
+        "background" => EngineLinkOpen::Background,
+        _ => return None,
+    };
+    Some((open, url.to_owned()))
+}
+
+pub fn link_keys(state: &BrowserState) -> (&'static str, &'static str) {
+    (
+        peek_key(state.settings.peek_modifier),
+        split_key(state.settings.split_link_modifier()),
+    )
 }
 
 pub fn key_flags(key: &str) -> u8 {
@@ -352,6 +386,87 @@ impl AppCoordinator {
         if data.get("key").and_then(Value::as_str) != Some("site") {
             MOUSE.with(|held| held.used = held.seq);
         }
+        self.open_link(tab, action, url, click_px(&data, message.main_frame));
+    }
+
+    pub(crate) fn apply_link_keys(&self, state: &BrowserState, engine: &Arc<dyn BrowserEngine>) {
+        let keys = link_keys(state);
+        if self.bridge.lock().link_keys_applied == Some(keys) {
+            return;
+        }
+        match engine.set_link_keys(keys.0, keys.1) {
+            Ok(()) | Err(EngineError::Unsupported(_)) => {
+                self.bridge.lock().link_keys_applied = Some(keys);
+            }
+            Err(problem) => log::debug!("the engine didn't take the link peek keys: {problem}"),
+        }
+    }
+
+    pub(crate) fn engine_link_opened(&self, payload: &Value) {
+        let Some(engine_tab) = payload
+            .get("tab")
+            .and_then(Value::as_u64)
+            .and_then(EngineTabId::from_raw)
+        else {
+            return;
+        };
+        let Some((open, url)) = payload.get("data").and_then(engine_link_open) else {
+            log::debug!("{engine_tab} asked for a window this app doesn't open from a link");
+            return;
+        };
+        let Some(tab) = self.state_tab(engine_tab) else {
+            return;
+        };
+        match open {
+            EngineLinkOpen::Link(action) => self.open_link(tab, action, url, None),
+            EngineLinkOpen::Window => self.open_link_window(&tab, url),
+            EngineLinkOpen::Background => self.open_link_background(&tab, url),
+        }
+    }
+
+    fn open_link_window(&self, tab: &TabId, url: String) {
+        let state = self.store.snapshot();
+        let Some(listed) = state.tab(tab.as_str()) else {
+            return;
+        };
+        let kind = match state.window(listed.window_id.as_str()).map(|w| w.kind) {
+            Some(WindowKind::Incognito) => WindowKind::Incognito,
+            _ => WindowKind::Main,
+        };
+        if let Err(problem) = self.dispatch_action(Action::OpenWindow {
+            kind,
+            profile: Some(listed.profile_id.clone()),
+            url: Some(url),
+            frame: None,
+        }) {
+            log::debug!("a link didn't open in a new window: {problem}");
+        }
+    }
+
+    fn open_link_background(&self, tab: &TabId, url: String) {
+        let Some(window) = self
+            .store
+            .snapshot()
+            .tab(tab.as_str())
+            .map(|listed| listed.window_id.clone())
+        else {
+            return;
+        };
+        if let Err(problem) = self.dispatch_action(Action::NewTab {
+            window,
+            tab: ardia_state::actions::NewTab {
+                url: Some(url),
+                opener: Some(tab.clone()),
+                background: true,
+                ..ardia_state::actions::NewTab::default()
+            },
+        }) {
+            log::debug!("a link didn't open in a background tab: {problem}");
+        }
+    }
+
+    fn open_link(&self, tab: TabId, action: LinkAction, url: String, click_px: Option<[f32; 2]>) {
+        let state = self.store.snapshot();
         let Some(listed) = state.tab(tab.as_str()) else {
             return;
         };
@@ -374,7 +489,7 @@ impl AppCoordinator {
                 ardia_ui::UiHost::navigate(self, window, tab, url);
             }
             LinkAction::Peek => {
-                let action = match click_px(&data, message.main_frame) {
+                let action = match click_px {
                     Some(click_px) => Action::OpenPeekAt {
                         window,
                         url,
@@ -445,6 +560,225 @@ mod tests {
         let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
         app.start();
         assert!(watching_mouse());
+    }
+
+    #[test]
+    fn the_engines_link_requests_decode_only_for_web_links_it_opens_from_a_click() {
+        let asked = |disposition: &str| json!({ "url": "https://example.com/next", "disposition": disposition, "userGesture": true });
+        let url = "https://example.com/next".to_owned();
+        assert_eq!(
+            engine_link_open(&asked("peek")),
+            Some((EngineLinkOpen::Link(LinkAction::Peek), url.clone()))
+        );
+        assert_eq!(
+            engine_link_open(&asked("split")),
+            Some((EngineLinkOpen::Link(LinkAction::Split), url.clone()))
+        );
+        assert_eq!(
+            engine_link_open(&asked("window")),
+            Some((EngineLinkOpen::Window, url.clone()))
+        );
+        assert_eq!(
+            engine_link_open(&asked("background")),
+            Some((EngineLinkOpen::Background, url))
+        );
+        assert_eq!(engine_link_open(&asked("current")), None);
+        assert_eq!(
+            engine_link_open(
+                &json!({ "url": "https://example.com/", "disposition": "background", "adoptId": "tab:4" })
+            ),
+            None,
+            "an opened tab is offered to the app on its own"
+        );
+        assert_eq!(
+            engine_link_open(
+                &json!({ "url": "https://example.com/", "disposition": "current", "linkWait": "w" })
+            ),
+            None
+        );
+        assert_eq!(
+            engine_link_open(&json!({ "url": "file:///c:/x", "disposition": "peek" })),
+            None
+        );
+        assert_eq!(
+            engine_link_open(
+                &json!({ "url": format!("https://example.com/{}", "a".repeat(MAX_PEEK_URL)), "disposition": "peek" })
+            ),
+            None
+        );
+    }
+
+    struct Live {
+        app: std::sync::Arc<AppCoordinator>,
+        engine: std::sync::Arc<ardia_engine::MockBrowserEngine>,
+        window: ardia_state::WindowId,
+        tab: TabId,
+    }
+
+    impl Live {
+        fn new(launch: &str) -> Self {
+            use ardia_engine::MockBrowserEngine;
+
+            let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+                BrowserState::from_session(
+                    ardia_state::persistence::session::SessionData::fresh(
+                        ardia_state::persistence::session::LoadOptions::default(),
+                    ),
+                    1_795_000_000_000,
+                ),
+                ardia_state::ids::IdGen::with_launch(launch),
+            ));
+            let engine = std::sync::Arc::new(MockBrowserEngine::started());
+            let shared: std::sync::Arc<dyn BrowserEngine> = engine.clone();
+            let app = AppCoordinator::new(store, shared, crate::CoordinatorConfig::default());
+            app.set_waker(|| {});
+            app.start();
+            let window = app.store().snapshot().window_order[0].clone();
+            let tab = app
+                .store()
+                .dispatch(Action::NewTab {
+                    window: window.clone(),
+                    tab: ardia_state::actions::NewTab {
+                        url: Some("https://source.example/".into()),
+                        ..ardia_state::actions::NewTab::default()
+                    },
+                })
+                .expect("a tab")
+                .tab
+                .expect("its id");
+            let live = Live {
+                app,
+                engine,
+                window,
+                tab,
+            };
+            live.pump();
+            live
+        }
+
+        fn pump(&self) {
+            for _ in 0..12 {
+                self.app.poll_parked();
+                if self.app.pump().rounds == 0 && self.app.poll_parked() == 0 {
+                    break;
+                }
+            }
+        }
+
+        fn engine_asks(&self, disposition: &str, url: &str) {
+            let engine_tab = self
+                .app
+                .engine_tab(&self.tab)
+                .expect("the source tab is live");
+            self.engine
+                .emit(ardia_engine::EngineEvent::Service(ardia_engine::ServiceEvent {
+                    topic: ENGINE_LINK_TOPIC.into(),
+                    profile: None,
+                    off_the_record: false,
+                    payload: json!({
+                        "tab": engine_tab.get(),
+                        "data": { "url": url, "disposition": disposition, "userGesture": true, "site": false, "point": { "x": 4.0, "y": 5.0 } }
+                    }),
+                }));
+            self.pump();
+        }
+    }
+
+    #[test]
+    fn a_peek_the_desktop_engine_opens_from_a_shift_or_alt_click_shows_over_its_tab() {
+        let live = Live::new("engine-peek");
+        live.engine_asks("peek", "https://example.com/peeked");
+        let state = live.app.store().snapshot();
+        let peek = state
+            .window(live.window.as_str())
+            .and_then(|w| w.chrome.peek.clone())
+            .expect("the engine's peek request opened a peek");
+        assert_eq!(peek.source_tab_id.as_ref(), Some(&live.tab));
+        assert_eq!(
+            state.tab(peek.tab_id.as_str()).map(|t| t.url.as_str()),
+            Some("https://example.com/peeked")
+        );
+        assert_eq!(
+            state.tab(live.tab.as_str()).map(|t| t.url.as_str()),
+            Some("https://source.example/"),
+            "the page itself stays where it was"
+        );
+    }
+
+    #[test]
+    fn the_desktop_engines_split_and_background_link_requests_open_where_asked() {
+        let live = Live::new("engine-split");
+        let before = live.app.store().snapshot().tabs.len();
+        live.engine_asks("background", "https://example.com/behind");
+        let state = live.app.store().snapshot();
+        assert_eq!(state.tabs.len(), before + 1);
+        assert!(
+            state
+                .tabs
+                .values()
+                .any(|t| t.url == "https://example.com/behind")
+        );
+        assert_eq!(
+            state.active_tab(live.window.as_str()).map(|t| t.id.clone()),
+            Some(live.tab.clone()),
+            "a background link leaves its page in front"
+        );
+        live.engine_asks("split", "https://example.com/beside");
+        let state = live.app.store().snapshot();
+        assert!(
+            state.split_of(live.tab.as_str()).is_some(),
+            "the split link opened beside its page"
+        );
+        assert!(
+            state
+                .window(live.window.as_str())
+                .is_some_and(|w| w.chrome.peek.is_none())
+        );
+    }
+
+    #[test]
+    fn a_tab_the_engine_offers_on_its_own_opens_nothing_more_from_its_window_request() {
+        let live = Live::new("engine-offer");
+        let before = live.app.store().snapshot().tabs.len();
+        let engine_tab = live.app.engine_tab(&live.tab).expect("live");
+        live.engine
+            .emit(ardia_engine::EngineEvent::Service(ardia_engine::ServiceEvent {
+                topic: ENGINE_LINK_TOPIC.into(),
+                profile: None,
+                off_the_record: false,
+                payload: json!({
+                    "tab": engine_tab.get(),
+                    "data": { "url": "https://example.com/offered", "disposition": "background", "adoptId": "tab:9", "profile": "" }
+                }),
+            }));
+        live.pump();
+        let state = live.app.store().snapshot();
+        assert_eq!(state.tabs.len(), before);
+        assert!(
+            state
+                .window(live.window.as_str())
+                .is_some_and(|w| w.chrome.peek.is_none())
+        );
+    }
+
+    #[test]
+    fn the_engine_learns_the_peek_and_split_keys_once_per_change() {
+        let live = Live::new("engine-keys");
+        assert_eq!(
+            live.app.bridge.lock().link_keys_applied,
+            Some(("shift", "altShift"))
+        );
+        live.app
+            .dispatch_action(Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new().set("peekModifier", "alt"),
+                from_sync: false,
+            })
+            .expect("settings");
+        live.pump();
+        assert_eq!(
+            live.app.bridge.lock().link_keys_applied,
+            Some(("alt", "altShift"))
+        );
     }
 
     #[test]

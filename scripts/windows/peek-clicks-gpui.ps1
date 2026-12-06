@@ -35,6 +35,8 @@ public static class PeekInput {
   [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr hwnd);
   [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
 
+  static readonly ushort[] Modifiers = { 0x10, 0x11, 0x12 };
+
   public static void DpiAware() { SetProcessDPIAware(); }
 
   public static RECT PageRect(int pid) {
@@ -73,18 +75,28 @@ public static class PeekInput {
     return input;
   }
 
+  static uint Send(INPUT input) {
+    uint sent = SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT)));
+    System.Threading.Thread.Sleep(40);
+    return sent;
+  }
+
+  public static void ReleaseAll() {
+    Send(Button(true));
+    foreach (var key in Modifiers) Send(Key(key, true));
+  }
+
   public static uint Click(int x, int y, ushort[] keys) {
     SetCursorPos(x, y);
     System.Threading.Thread.Sleep(60);
-    var inputs = new List<INPUT>();
-    foreach (var key in keys) inputs.Add(Key(key, false));
-    inputs.Add(Button(false));
-    inputs.Add(Button(true));
-    for (int i = keys.Length - 1; i >= 0; i--) inputs.Add(Key(keys[i], true));
     uint sent = 0;
-    foreach (var input in inputs) {
-      sent += SendInput(1, new[] { input }, Marshal.SizeOf(typeof(INPUT)));
-      System.Threading.Thread.Sleep(40);
+    try {
+      foreach (var key in keys) sent += Send(Key(key, false));
+      sent += Send(Button(false));
+      sent += Send(Button(true));
+      for (int i = keys.Length - 1; i >= 0; i--) sent += Send(Key(keys[i], true));
+    } finally {
+      ReleaseAll();
     }
     return sent;
   }
@@ -95,59 +107,24 @@ public static class PeekInput {
 
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
 $outRoot = (Resolve-Path -LiteralPath $Out).Path
-$dataDir = Join-Path $outRoot "scratch-data"
-New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
-
+$dataDir = Join-Path ([System.IO.Path]::GetTempPath()) "ardia-peek-$([guid]::NewGuid().ToString('N'))"
 $utf8 = New-Object System.Text.UTF8Encoding $false
-$seedSession = [ordered]@{
-  version = 2
-  profiles = @{ default = @{ id = "default"; name = "Personal"; color = "#007AFF"; icon = $null; createdAt = 1 } }
-  profileOrder = @("default")
-  windows = @(
-    @{
-      id = "peek-w1"
-      profileId = "default"
-      incognito = $false
-      sidebarOpen = $true
-      frame = @(0, 0, 1000, 700)
-      createdAt = 1
-      tabIds = @()
-      activeTabIds = @{}
-    }
-  )
-  windowOrder = @("peek-w1")
-  focusedWindowId = "peek-w1"
-  tabs = @()
-  groups = @()
-  splits = @()
-  closedTabs = @()
-  closedWindows = @()
-  closedGroups = @()
-  cleanedTabs = @()
-  settings = @{
-    defaultProfileId = "default"
-    onboardingCompleted = $true
-    cliControl = $true
-    restoreSession = $false
-    warnBeforeQuitting = $false
-    warnBeforeClosingWindow = $false
-    warnBeforeClosingLastTab = $false
-  }
-} | ConvertTo-Json -Depth 10
-[System.IO.File]::WriteAllText((Join-Path $dataDir "session.json"), $seedSession, $utf8)
+$downloads = Join-Path $env:USERPROFILE "Downloads"
 
-$listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
-$listener.Start()
-$httpPort = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
-$listener.Stop()
-$base = "http://127.0.0.1:$httpPort"
-
-$http = New-Object System.Net.HttpListener
-$http.Prefixes.Add("$base/")
-$http.Start()
-$httpTask = $http.GetContextAsync()
 $linksPage = "<!doctype html><html><head><title>Peek Links</title><style>html,body{margin:0;height:100%;background:#fff}a{display:block;height:50vh;background:#cde}</style></head><body><a href=`"/target`">target</a></body></html>"
 $targetPage = "<!doctype html><html><head><title>Peek Target</title></head><body>target</body></html>"
+$keyCodes = @{ shift = [uint16]0x10; ctrl = [uint16]0x11; alt = [uint16]0x12 }
+
+$script:http = $null
+$script:httpTask = $null
+$script:proc = $null
+$script:writer = $null
+$script:reader = $null
+$script:requestId = 0
+$pipe = $null
+$stdoutTask = $null
+$stderrTask = $null
+$results = [System.Collections.Generic.List[string]]::new()
 
 function Pump-Http {
   while ($script:httpTask -and $script:httpTask.IsCompleted) {
@@ -188,7 +165,6 @@ function Find-ControlPipe([string]$dir, [string]$sid) {
   return $match.Substring("\\.\pipe\".Length)
 }
 
-$script:requestId = 0
 function Invoke-Control([string]$method, [hashtable]$params) {
   $script:requestId += 1
   $req = [ordered]@{ id = $script:requestId; method = $method; params = $params } | ConvertTo-Json -Depth 10 -Compress
@@ -208,12 +184,19 @@ function Invoke-Control([string]$method, [hashtable]$params) {
   return $reply.result
 }
 
+function All-Tabs { return @(Invoke-Control "list_tabs" @{}) }
+
 function Find-Tab([string]$id) {
-  return @(Invoke-Control "list_tabs" @{}) | Where-Object { $_.id -eq $id } | Select-Object -First 1
+  return All-Tabs | Where-Object { $_.id -eq $id } | Select-Object -First 1
 }
 
 function Peek-Over([string]$tab) {
   return @(Invoke-Control "peek.list" @{}) | Where-Object { $_.source -eq $tab } | Select-Object -First 1
+}
+
+function Downloaded-Targets {
+  if (-not (Test-Path -LiteralPath $downloads -PathType Container)) { return @() }
+  return @(Get-ChildItem -LiteralPath $downloads -File -ErrorAction SilentlyContinue | Where-Object { $_.Name -like "target*" } | ForEach-Object { $_.FullName })
 }
 
 function Open-Links {
@@ -231,8 +214,6 @@ function Open-Links {
   }
   throw "tab $($opened.tab) did not load the links page"
 }
-
-$keyCodes = @{ shift = [uint16]0x10; ctrl = [uint16]0x11; alt = [uint16]0x12 }
 
 function Send-Click([string[]]$keys, [string]$where) {
   $rect = [PeekInput]::PageRect($script:proc.Id)
@@ -253,72 +234,129 @@ function Run-Case([string]$modifier, [string[]]$keys, [string]$expect) {
   $tab = Open-Links
   Send-Click @() "blank"
   Wait-Pumping 400
+  $tabsBefore = (All-Tabs).Count
+  $downloadsBefore = Downloaded-Targets
   Send-Click $keys "link"
-  $deadline = (Get-Date).AddSeconds($(if ($expect -eq "peek" -or $expect -eq "navigate") { 10 } else { 4 }))
+  $settle = if ($expect -eq "stay") { 5 } else { 10 }
+  $deadline = (Get-Date).AddSeconds($settle)
   $peek = $null
   $page = $null
+  $tabsNow = $tabsBefore
   while ((Get-Date) -lt $deadline) {
     $peek = Peek-Over $tab
     $page = Find-Tab $tab
+    $tabsNow = (All-Tabs).Count
     if ($expect -eq "peek" -and $peek) { break }
     if ($expect -eq "navigate" -and $page -and $page.url -like "*/target") { break }
+    if ($expect -eq "newTab" -and $tabsNow -gt $tabsBefore) { break }
     Wait-Pumping 200
   }
+  Wait-Pumping 500
   $peek = Peek-Over $tab
   $page = Find-Tab $tab
-  $shown = "peek=$(if ($peek) { $peek.url } else { 'none' }), tab url=$(if ($page) { $page.url } else { 'gone' })"
+  $tabsNow = (All-Tabs).Count
+  $newDownloads = @(Downloaded-Targets | Where-Object { $downloadsBefore -notcontains $_ })
+  $shown = "peek=$(if ($peek) { $peek.url } else { 'none' }), tab url=$(if ($page) { $page.url } else { 'gone' }), tabs $tabsBefore->$tabsNow, downloads=$($newDownloads.Count)"
+  $stayed = $page -and $page.url -like "*/links*"
   switch ($expect) {
     "peek" {
       if (-not $peek -or $peek.url -notlike "*/target") { throw "$label opened no peek of /target ($shown)" }
-      if ($page.url -like "*/target") { throw "$label navigated the page as well as peeking ($shown)" }
+      if (-not $stayed) { throw "$label moved the page as well as peeking ($shown)" }
+      if ($tabsNow -ne $tabsBefore) { throw "$label opened a tab as well as peeking ($shown)" }
     }
     "navigate" {
       if ($peek) { throw "$label opened a peek ($shown)" }
       if (-not $page -or $page.url -notlike "*/target") { throw "$label did not follow the link, so the click never landed ($shown)" }
     }
-    "none" {
+    "newTab" {
       if ($peek) { throw "$label opened a peek ($shown)" }
+      if (-not $stayed) { throw "$label moved the page instead of opening the link elsewhere ($shown)" }
+      if ($tabsNow -le $tabsBefore) { throw "$label opened no new tab or window ($shown)" }
+    }
+    "stay" {
+      if ($peek) { throw "$label opened a peek ($shown)" }
+      if (-not $stayed) { throw "$label moved the page ($shown)" }
+      if ($tabsNow -ne $tabsBefore) { throw "$label opened a tab ($shown)" }
     }
   }
-  $script:results.Add("PASS  $label -> $expect ($shown)")
+  $results.Add("PASS  $label -> $expect ($shown)")
   if ($peek) { Invoke-Control "peek.close" @{ tab = $tab } | Out-Null }
   if (Find-Tab $tab) { Invoke-Control "close_tab" @{ tab = $tab } | Out-Null }
   Wait-Pumping 300
 }
 
-$sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
-$stdoutPath = Join-Path $outRoot "stdout.log"
-$stderrPath = Join-Path $outRoot "stderr.log"
-
-$psi = New-Object System.Diagnostics.ProcessStartInfo
-$psi.FileName = $exe
-$psi.Arguments = "--no-onboarding"
-$psi.WorkingDirectory = Split-Path -Parent $exe
-$psi.UseShellExecute = $false
-$psi.RedirectStandardOutput = $true
-$psi.RedirectStandardError = $true
-$psi.EnvironmentVariables["ARDIA_DATA_DIR"] = $dataDir
-$psi.EnvironmentVariables["RUST_LOG"] = "info,ardia_app=debug"
-$psi.EnvironmentVariables.Remove("ARDIA_BACKGROUND")
-$psi.EnvironmentVariables.Remove("ARDIA_TEST_INPUT")
-
-$proc = New-Object System.Diagnostics.Process
-$proc.StartInfo = $psi
-if (-not $proc.Start()) { throw "could not start $exe" }
-$stdoutTask = $proc.StandardOutput.ReadToEndAsync()
-$stderrTask = $proc.StandardError.ReadToEndAsync()
-
-$results = [System.Collections.Generic.List[string]]::new()
-$pipe = $null
-$writer = $null
-$reader = $null
-
 try {
+  New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+  $seedSession = [ordered]@{
+    version = 2
+    profiles = @{ default = @{ id = "default"; name = "Personal"; color = "#007AFF"; icon = $null; createdAt = 1 } }
+    profileOrder = @("default")
+    windows = @(
+      @{
+        id = "peek-w1"
+        profileId = "default"
+        incognito = $false
+        sidebarOpen = $true
+        frame = @(0, 0, 1000, 700)
+        createdAt = 1
+        tabIds = @()
+        activeTabIds = @{}
+      }
+    )
+    windowOrder = @("peek-w1")
+    focusedWindowId = "peek-w1"
+    tabs = @()
+    groups = @()
+    splits = @()
+    closedTabs = @()
+    closedWindows = @()
+    closedGroups = @()
+    cleanedTabs = @()
+    settings = @{
+      defaultProfileId = "default"
+      onboardingCompleted = $true
+      cliControl = $true
+      restoreSession = $false
+      warnBeforeQuitting = $false
+      warnBeforeClosingWindow = $false
+      warnBeforeClosingLastTab = $false
+    }
+  } | ConvertTo-Json -Depth 10
+  [System.IO.File]::WriteAllText((Join-Path $dataDir "session.json"), $seedSession, $utf8)
+
+  $listener = New-Object System.Net.Sockets.TcpListener([System.Net.IPAddress]::Loopback, 0)
+  $listener.Start()
+  $httpPort = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
+  $listener.Stop()
+  $base = "http://127.0.0.1:$httpPort"
+  $script:http = New-Object System.Net.HttpListener
+  $script:http.Prefixes.Add("$base/")
+  $script:http.Start()
+  $script:httpTask = $script:http.GetContextAsync()
+
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $exe
+  $psi.Arguments = "--no-onboarding"
+  $psi.WorkingDirectory = Split-Path -Parent $exe
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.EnvironmentVariables["ARDIA_DATA_DIR"] = $dataDir
+  $psi.EnvironmentVariables["RUST_LOG"] = "info,ardia_app=debug"
+  $psi.EnvironmentVariables.Remove("ARDIA_BACKGROUND")
+  $psi.EnvironmentVariables.Remove("ARDIA_TEST_INPUT")
+  $script:proc = New-Object System.Diagnostics.Process
+  $script:proc.StartInfo = $psi
+  if (-not $script:proc.Start()) { throw "could not start $exe" }
+  $stdoutTask = $script:proc.StandardOutput.ReadToEndAsync()
+  $stderrTask = $script:proc.StandardError.ReadToEndAsync()
+
+  $sid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value
   $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
   $pipeName = $null
   while ((Get-Date) -lt $deadline) {
     Pump-Http
-    if ($proc.HasExited) { throw "Ardia.exe exited early with code $($proc.ExitCode)" }
+    if ($script:proc.HasExited) { throw "Ardia.exe exited early with code $($script:proc.ExitCode)" }
     $pipeName = Find-ControlPipe $dataDir $sid
     if ($pipeName) { break }
     Start-Sleep -Milliseconds 250
@@ -327,9 +365,9 @@ try {
 
   $pipe = New-Object System.IO.Pipes.NamedPipeClientStream(".", $pipeName, [System.IO.Pipes.PipeDirection]::InOut, [System.IO.Pipes.PipeOptions]::Asynchronous)
   $pipe.Connect(10000)
-  $writer = New-Object System.IO.StreamWriter($pipe, $utf8, 4096, $true)
-  $writer.NewLine = "`n"
-  $reader = New-Object System.IO.StreamReader($pipe, $utf8, $false, 4096, $true)
+  $script:writer = New-Object System.IO.StreamWriter($pipe, $utf8, 4096, $true)
+  $script:writer.NewLine = "`n"
+  $script:reader = New-Object System.IO.StreamReader($pipe, $utf8, $false, 4096, $true)
 
   $hello = Invoke-Control "hello" @{ protocol = 4 }
   if ($hello.app -ne "Ardia") { throw "hello returned app='$($hello.app)'" }
@@ -344,43 +382,47 @@ try {
 
   Run-Case "shift" @() "navigate"
   Run-Case "shift" @("shift") "peek"
-  Run-Case "shift" @("ctrl") "none"
-  Run-Case "alt" @("alt") "peek"
+  Run-Case "shift" @("ctrl") "newTab"
   Run-Case "alt" @() "navigate"
+  Run-Case "alt" @("alt") "peek"
   Run-Case "off" @() "navigate"
-  Run-Case "off" @("ctrl") "none"
-  Run-Case "off" @("alt") "none"
-  Run-Case "off" @("shift") "none"
+  Run-Case "off" @("ctrl") "newTab"
+  Run-Case "off" @("alt") "stay"
+  Run-Case "off" @("shift") "newTab"
 
   Invoke-Control "quit" @{} | Out-Null
   $exitDeadline = (Get-Date).AddSeconds(30)
-  while (-not $proc.HasExited -and (Get-Date) -lt $exitDeadline) { Wait-Pumping 200 }
+  while (-not $script:proc.HasExited -and (Get-Date) -lt $exitDeadline) { Wait-Pumping 200 }
 } catch {
   $results.Add("FAIL  $($_.Exception.Message)")
   throw
 } finally {
-  if ($writer) { try { $writer.Dispose() } catch {} }
-  if ($reader) { try { $reader.Dispose() } catch {} }
+  try { [PeekInput]::ReleaseAll() } catch {}
+  if ($script:writer) { try { $script:writer.Dispose() } catch {} }
+  if ($script:reader) { try { $script:reader.Dispose() } catch {} }
   if ($pipe) { try { $pipe.Dispose() } catch {} }
-  if ($http -and $http.IsListening) { try { $http.Stop(); $http.Close() } catch {} }
-  if ($proc -and -not $proc.HasExited) {
-    try { $proc.Kill($true) } catch {}
-    try { $proc.WaitForExit(5000) | Out-Null } catch {}
+  if ($script:http -and $script:http.IsListening) { try { $script:http.Stop(); $script:http.Close() } catch {} }
+  if ($script:proc -and -not $script:proc.HasExited) {
+    try { $script:proc.Kill($true) } catch {}
+    try { $script:proc.WaitForExit(5000) | Out-Null } catch {}
   }
   try {
-    if ($stdoutTask.Wait(3000)) { [System.IO.File]::WriteAllText($stdoutPath, $stdoutTask.Result, $utf8) }
-    if ($stderrTask.Wait(3000)) { [System.IO.File]::WriteAllText($stderrPath, $stderrTask.Result, $utf8) }
+    if ($stdoutTask -and $stdoutTask.Wait(3000)) { [System.IO.File]::WriteAllText((Join-Path $outRoot "stdout.log"), $stdoutTask.Result, $utf8) }
+    if ($stderrTask -and $stderrTask.Wait(3000)) { [System.IO.File]::WriteAllText((Join-Path $outRoot "stderr.log"), $stderrTask.Result, $utf8) }
   } catch {}
+  $launchLog = Join-Path $dataDir "logs\launch.log"
+  if (Test-Path -LiteralPath $launchLog -PathType Leaf) { Copy-Item -LiteralPath $launchLog -Destination (Join-Path $outRoot "launch.log") -Force }
   $summary = @("### Windows GPUI Peek clicks", '```') + $results + @('```')
   [System.IO.File]::WriteAllText((Join-Path $outRoot "peek-clicks.md"), ($summary -join "`n") + "`n", $utf8)
   foreach ($line in $results) { Write-Host $line }
-  foreach ($log in @($stderrPath, (Join-Path $dataDir "logs\launch.log"))) {
+  foreach ($log in @((Join-Path $outRoot "stderr.log"), (Join-Path $outRoot "launch.log"))) {
     if (Test-Path -LiteralPath $log -PathType Leaf) {
-      $peekLines = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "peek" } | Select-Object -Last 40)
-      if ($peekLines.Count) {
-        Write-Host "--- peek lines in $(Split-Path -Leaf $log) ---"
-        $peekLines | ForEach-Object { Write-Host $_ }
+      $linkLines = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "peek|openWindow|ardia links|link" } | Select-Object -Last 60)
+      if ($linkLines.Count) {
+        Write-Host "--- link lines in $(Split-Path -Leaf $log) ---"
+        $linkLines | ForEach-Object { Write-Host $_ }
       }
     }
   }
+  if (Test-Path -LiteralPath $dataDir) { try { Remove-Item -LiteralPath $dataDir -Recurse -Force } catch {} }
 }
