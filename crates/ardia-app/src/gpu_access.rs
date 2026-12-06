@@ -144,7 +144,7 @@ impl RelaunchTarget {
     pub fn open_args(&self) -> Vec<String> {
         let data_dir = self.data_dir.display().to_string();
         let mut args = vec!["-n".to_owned()];
-        if self.background {
+        if self.background && self.scratch {
             args.push("-g".to_owned());
             args.push("--env".to_owned());
             args.push(format!("{}=1", crate::cli::BACKGROUND_ENV));
@@ -230,6 +230,7 @@ pub enum Notice {
     Shown {
         window: WindowId,
         toast: u64,
+        lasting: bool,
         reading: GpuReading,
     },
     Answered,
@@ -260,10 +261,11 @@ pub fn place(
         Notice::Shown {
             window,
             toast,
+            lasting,
             reading,
         } => {
             let held = holds_toast(window, *toast);
-            if held && in_sight(window) {
+            if (held && in_sight(window)) || (!held && !lasting) {
                 return None;
             }
             let show_in = match seen {
@@ -278,6 +280,10 @@ pub fn place(
             })
         }
     }
+}
+
+pub fn passed(notice: &Notice, holds_toast: impl Fn(&WindowId, u64) -> bool) -> bool {
+    matches!(notice, Notice::Shown { window, toast, lasting: false, .. } if !holds_toast(window, *toast))
 }
 
 #[derive(Default)]
@@ -371,11 +377,15 @@ fn show_in_sight(app: &AppCoordinator, fallback: Option<GpuReading>) {
     let Some(placement) = place(&notice, fallback, &windows, holds_toast, |window| {
         in_sight(app, window)
     }) else {
+        if passed(&notice, holds_toast) {
+            set_notice(app, Notice::Answered);
+        }
         return;
     };
     let can_relaunch = app.bridge.lock().gpu_access.target.is_some();
     let toast = notice_toast(can_relaunch, placement.reading);
     let toast_id = toast.id;
+    let lasting = toast.expires_at.is_none();
     if app
         .dispatch_quietly(Action::PushToast {
             window: placement.show_in.clone(),
@@ -396,6 +406,7 @@ fn show_in_sight(app: &AppCoordinator, fallback: Option<GpuReading>) {
         bridge.gpu_access.notice = Notice::Shown {
             window: placement.show_in,
             toast: toast_id,
+            lasting,
             reading: placement.reading,
         };
     }
@@ -690,26 +701,41 @@ mod tests {
 
     #[test]
     fn a_relative_data_dir_relaunches_where_it_pointed_at_launch() {
-        let relative = target(&["--data-dir", "scratch/one"], &[]);
-        assert_eq!(
-            relative.data_dir,
-            PathBuf::from("/Users/me/projects/scratch/one")
-        );
+        let relative = target(&["--data-dir", "scratch"], &[]);
+        let expected = Path::new(CWD).join("scratch");
+        assert_eq!(relative.data_dir, expected);
+        let shown = expected.display().to_string();
         assert_eq!(
             relative.open_args(),
             argv(&[
                 "-n",
                 "--env",
-                "ARDIA_DATA_DIR=/Users/me/projects/scratch/one",
+                &format!("ARDIA_DATA_DIR={shown}"),
                 "/Applications/Ardia.app",
                 "--args",
                 "--data-dir",
-                "/Users/me/projects/scratch/one",
+                &shown,
             ])
         );
         assert_eq!(
             target(&[], &[("ARDIA_DATA_DIR", "rel")]).data_dir,
-            PathBuf::from("/Users/me/projects/rel")
+            Path::new(CWD).join("rel")
+        );
+    }
+
+    #[test]
+    fn a_relaunch_of_the_installed_profile_comes_up_in_front() {
+        let chosen = target(&["--background"], &[("ARDIA_BACKGROUND", "1")]);
+        assert!(chosen.background && !chosen.scratch);
+        assert_eq!(
+            chosen.open_args(),
+            argv(&[
+                "-n",
+                "/Applications/Ardia.app",
+                "--args",
+                "--data-dir",
+                &installed(),
+            ])
         );
     }
 
@@ -860,8 +886,59 @@ mod tests {
         Notice::Shown {
             window: WindowId::new(window),
             toast,
+            lasting: true,
             reading: reading(),
         }
+    }
+
+    fn timed_in(window: &str, toast: u64) -> Notice {
+        Notice::Shown {
+            window: WindowId::new(window),
+            toast,
+            lasting: false,
+            reading: reading(),
+        }
+    }
+
+    #[test]
+    fn a_timed_notice_that_ran_out_is_never_shown_again() {
+        let gone = |_: &WindowId, _: u64| false;
+        assert_eq!(
+            place(
+                &timed_in("w-1", 7),
+                None,
+                &windows(&["w-1", "w-2"]),
+                gone,
+                |_| true
+            ),
+            None
+        );
+        assert_eq!(
+            place(
+                &timed_in("w-gone", 7),
+                None,
+                &windows(&["w-2"]),
+                gone,
+                |_| true
+            ),
+            None
+        );
+        assert!(passed(&timed_in("w-1", 7), gone));
+        let held = |window: &WindowId, toast: u64| window.as_str() == "w-1" && toast == 7;
+        assert!(!passed(&timed_in("w-1", 7), held));
+        assert!(!passed(&shown_in("w-1", 7), gone));
+        assert_eq!(
+            place(
+                &timed_in("w-1", 7),
+                None,
+                &windows(&["w-1", "w-2"]),
+                held,
+                |window| { window.as_str() == "w-2" }
+            )
+            .map(|placed| placed.show_in),
+            Some(WindowId::new("w-2")),
+            "a timed notice still showing moves out of a minimized window"
+        );
     }
 
     #[test]

@@ -315,10 +315,12 @@ impl BrowserWindow {
         self.chrome.toasts.retain(|shown| !shown.is_twin_of(&toast));
         self.chrome.toasts.push_back(toast);
         while self.chrome.toasts.len() > MAX_TOASTS {
+            let older = self.chrome.toasts.len() - 1;
             let oldest_passing = self
                 .chrome
                 .toasts
                 .iter()
+                .take(older)
                 .position(|shown| shown.expires_at.is_some())
                 .unwrap_or(0);
             self.chrome.toasts.remove(oldest_passing);
@@ -422,6 +424,33 @@ mod tests {
         assert_eq!(
             w.chrome.toasts.iter().map(|t| t.id).collect::<Vec<_>>(),
             vec![1, 6, 7]
+        );
+    }
+
+    #[test]
+    fn a_new_timed_toast_shows_even_when_every_shown_toast_waits_for_an_answer() {
+        let mut w = BrowserWindow::new(
+            WindowId::new("w"),
+            WindowKind::Main,
+            ProfileId::default_profile(),
+            0,
+        );
+        let toast = |id: u64, expires_at: Option<i64>| Toast {
+            id,
+            kind: ToastKind::Info,
+            message: format!("{id}"),
+            action: None,
+            icon: None,
+            created_at: id as i64,
+            expires_at,
+        };
+        for id in 1..4 {
+            w.push_toast(toast(id, None));
+        }
+        w.push_toast(toast(4, Some(4_000)));
+        assert_eq!(
+            w.chrome.toasts.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![2, 3, 4]
         );
     }
 
