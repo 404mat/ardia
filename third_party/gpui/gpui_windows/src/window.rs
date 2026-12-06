@@ -91,6 +91,9 @@ pub struct WindowsWindowState {
     hwnd: HWND,
     pub(crate) a11y: RefCell<Option<A11yState>>,
     pub mouse_position: Cell<Point<Pixels>>,
+    pub exited: Cell<bool>,
+    pub exit_after_capture: Cell<bool>,
+    pub releasing_capture_for_mouse_up: Cell<bool>,
 }
 
 pub(crate) struct WindowsWindowInner {
@@ -194,6 +197,9 @@ impl WindowsWindowState {
             direct_manipulation,
             a11y: RefCell::new(None),
             mouse_position: Cell::new(Point::default()),
+            exited: Cell::new(false),
+            exit_after_capture: Cell::new(false),
+            releasing_capture_for_mouse_up: Cell::new(false),
         })
     }
 

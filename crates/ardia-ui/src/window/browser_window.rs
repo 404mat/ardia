@@ -4981,7 +4981,7 @@ impl BrowserWindowView {
             },
             cx,
         );
-        let control_platform = ardia_state::shortcuts::Platform::current();
+        let control_platform = crate::window::caption_buttons::platform();
         let (maximized, full_screen) = (window.is_maximized(), window.is_fullscreen());
         let peek_controls = layout
             .peek
@@ -5010,8 +5010,14 @@ impl BrowserWindowView {
         } else {
             Vec::new()
         };
+        let corner_captions = crate::window::caption_buttons::corner_captions(
+            &chrome,
+            control_platform,
+            maximized,
+            full_screen,
+        );
         let strip_peek_controls = if strip_peek {
-            crate::window::caption_buttons::window_controls_at(
+            crate::window::caption_buttons::strip_peek_window_controls(
                 &chrome,
                 tab_strip::peek_controls_first(),
                 control_platform,
@@ -5262,6 +5268,7 @@ impl BrowserWindowView {
                     strip_peek_controls,
                 ))
             })
+            .children(corner_captions)
             .when(downloads_open || downloads_appear > 0.0, |this| {
                 this.child(
                     deferred(downloads(&chrome, downloads_appear, downloads_press_away))

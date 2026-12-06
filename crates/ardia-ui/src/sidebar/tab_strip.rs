@@ -3931,6 +3931,10 @@ fn reveal_peek(window: &WindowId) -> (bool, bool) {
     })
 }
 
+pub fn peek_top(slide: f32) -> f32 {
+    PEEK_TOP + (1.0 - slide) * -(PEEK_HEIGHT + 8.0)
+}
+
 pub fn peek_controls_first() -> [f32; 2] {
     use crate::window::caption_buttons::{BUTTON, LEAD};
     [PEEK_CONTROLS_LEFT + LEAD + BUTTON / 2.0, PEEK_HEIGHT / 2.0]
@@ -4047,7 +4051,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32, controls: Vec<AnyElement>) -> A
                     .absolute()
                     .left(px(PEEK_LEFT))
                     .w(px(window_width - PEEK_LEFT * 2.0))
-                    .top(px(PEEK_TOP + (1.0 - slide) * -(PEEK_HEIGHT + 8.0)))
+                    .top(px(peek_top(slide)))
                     .h(px(PEEK_HEIGHT))
                     .opacity(slide)
                     .rounded(px(12.))
@@ -4082,7 +4086,12 @@ pub fn strip_peek(c: &Chrome, window_width: f32, controls: Vec<AnyElement>) -> A
                                     origin: PEEK_LEFT + PEEK_BORDER,
                                     width: window_width - 12.0 - PEEK_BORDER * 2.0,
                                     left: PEEK_CONTROLS_LEFT + controls_room,
-                                    right: 8.0,
+                                    right: crate::window::caption_buttons::strip_body_right(
+                                        c.layout,
+                                        crate::window::caption_buttons::platform(),
+                                        window_width - PEEK_LEFT - PEEK_BORDER,
+                                        8.0,
+                                    ),
                                     floating: true,
                                 },
                             )),

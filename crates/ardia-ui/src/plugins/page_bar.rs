@@ -333,12 +333,22 @@ pub fn page_bar(c: &Chrome, tab: &Tab, bar: &PageBarMatch, width: f32) -> AnyEle
                 .flex()
                 .items_center()
                 .pl(px(LEADING_EDGE))
-                .pr(px(TRAILING_EDGE))
+                .pr(px(crate::window::caption_buttons::bar_trailing_edge(
+                    c.layout,
+                    crate::window::caption_buttons::platform(),
+                    width,
+                    TRAILING_EDGE,
+                )))
                 .when(!leading.is_empty(), |this| {
                     this.child(buttons_row(c, tab, &leading, ink, None))
                 })
                 .child(label)
-                .child(buttons_row(c, tab, &trailing, ink, None)),
+                .child(
+                    div()
+                        .debug_selector(|| "plugin-page-bar-trailing".into())
+                        .flex_none()
+                        .child(buttons_row(c, tab, &trailing, ink, None)),
+                ),
         )
         .child(
             div()

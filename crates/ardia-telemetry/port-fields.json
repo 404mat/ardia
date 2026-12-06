@@ -287,7 +287,6 @@
     "usage_counts.sidebar_ink_flips": "Times a window's look was built with the sidebar text flipped to the other light or dark palette over a bright or dark profile colour, while the card, bars and Settings kept the window's own appearance",
     "usage_counts.sidebar_peeks_inactive_window": "Times the hidden sidebar started sliding out in a window that was not the key window, such as when the pointer reaches it while another app is in front",
     "usage_counts.sidebar_peeks_low_power": "Times the hidden sidebar started sliding out while the Mac was in Low Power Mode",
-    "usage_counts.sidebar_scroller_drags": "Times a press on a sidebar scroll bar (the tab list, a tab group panel or a Top Apps folder panel) started dragging its thumb or jumped to the press",
     "usage_counts.sidebar_slide_dropped_frames": "Refreshes the window skipped while its sidebar slid in or out, counted against the display's own refresh rate, or against 60 Hz for a frame that has no target refresh time",
     "usage_counts.sidebar_slide_frames": "Frames the window drew while its docked sidebar slid in or out (\u2318S or Auto-Hide Tabs), summed over each slide; a slide reversed midway counts up to the reversal. Hover peeks are not counted",
     "usage_counts.sidebar_slide_late_frames": "Of the frames the window drew while its sidebar slid in or out, how many were submitted past the refresh they were aimed at (judged when the frame is handed over, from its target time, or from its duration against a fixed budget when there is none; not when it reached the screen)",

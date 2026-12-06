@@ -18,6 +18,7 @@
 #include "ardia/win/main.h"
 #include "ardia/win/page_links.h"
 #include "ardia/win/private_sessions.h"
+#include "ardia/win/profile_ops.h"
 #include "ardia/win/profiles.h"
 #include "ardia/win/renderer_efficiency.h"
 #include "ardia/win/tab_calls.h"
@@ -355,6 +356,10 @@ void Host::Call(const std::string& verb,
   }
   if (verb == "tab.create") {
     CreateTab(std::move(args), window, std::move(reply));
+    return;
+  }
+  if (verb == "profile.op") {
+    RunProfileOp(std::move(args), std::move(reply));
     return;
   }
   if (verb == "tab.call") {

@@ -1001,11 +1001,14 @@ impl BrowserEngine for MacEngine {
         &self,
         profile: EngineProfileId,
         path: &str,
-    ) -> EngineResult<Option<String>> {
-        typed(self.profile_call(
-            profile,
-            &json!({ "op": "loadComponentExtension", "path": path }),
-        )?)
+    ) -> Reply<Option<String>> {
+        Reply::ready(
+            self.profile_call(
+                profile,
+                &json!({ "op": "loadComponentExtension", "path": path }),
+            )
+            .and_then(typed),
+        )
     }
 
     fn sleep_idle_profile(

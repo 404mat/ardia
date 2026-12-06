@@ -511,7 +511,7 @@ answers `{"ok": true}` on desktop; the Mac answers `null` for most of them.
 | `offTheRecord` | `profile.op` | none | `{profile}`: the private profile's name, `@<original>` as `profiles.cc` names it; any other name is a bad reply | `off_the_record_profile` |
 | `delete` | `profile.op` | none | `{deleted}` | `delete_profile` |
 | `info` | `profile.op` | none | `ProfileInfo` | `profile_info` |
-| `loadComponentExtension` | `profile.op` | `path` | `{id}` or null | `load_component_extension` |
+| `loadComponentExtension` | `profile.op` | `path` | `{id}` or null | `load_component_extension`; the one op also sent to a v1 engine, and the Windows host serves it ahead of v2 (`profile_ops.cc`), loading only a folder under the launcher's `Resources\Extensions` |
 | `sleepIdleProfile` | `profile.op` | `tabs` (keys) | reason or null | `sleep_idle_profile` |
 | `unloadIdleProfile` | `profile.op` | none | outcome string | `unload_idle_profile` |
 | `fetchIcon` | `profile.op` | `url, maxBytes` | `{bytes}` with base64 `data` | `fetch_icon` |
