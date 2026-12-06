@@ -152,7 +152,11 @@ impl AppCoordinator {
             return;
         }
         ardia_telemetry::counts::count(WINDOWS_OPENED);
-        self.open_home_window_now(None);
+        if self.store().snapshot().main_window_for(None).is_none() {
+            self.open_last_window_or_new(crate::last_window::LastWindowSource::Launch);
+        } else {
+            self.open_home_window_now(None);
+        }
     }
 }
 
@@ -375,7 +379,7 @@ mod tests {
     }
 
     #[test]
-    fn a_relaunch_handed_to_an_ardia_without_windows_opens_a_new_window_each_time() {
+    fn a_relaunch_into_an_ardia_without_windows_brings_its_last_window_back_then_opens_new_ones() {
         let _scope = crate::control_scope::ControlScope::isolated();
         let mock = Arc::new(MockBrowserEngine::started());
         let store = Arc::new(BrowserStore::in_memory(
@@ -391,16 +395,32 @@ mod tests {
         let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
         app.start();
         settle(&app);
-        for window in app.store().snapshot().window_order.iter().cloned() {
-            app.dispatch_action(ardia_state::actions::Action::CloseWindow { window })
-                .unwrap();
-        }
+        let window = app.store().snapshot().window_order[0].clone();
+        let tab = app
+            .store()
+            .snapshot()
+            .active_tab(window.as_str())
+            .map(|tab| tab.id.clone())
+            .expect("a tab");
+        app.dispatch_action(ardia_state::actions::Action::Navigate {
+            tab,
+            input: "https://kept.test/".into(),
+        })
+        .unwrap();
+        settle(&app);
+        app.dispatch_action(ardia_state::actions::Action::CloseWindow { window })
+            .unwrap();
         settle(&app);
         assert!(app.store().snapshot().windows.is_empty());
 
         mock.emit(ardia_engine::EngineEvent::WindowRequested);
         settle(&app);
-        assert_eq!(windows(&app, WindowKind::Main).len(), 1);
+        assert_eq!(
+            windows(&app, WindowKind::Main),
+            [(1, vec!["https://kept.test/".to_owned()])],
+            "the kept last window comes back instead of going to Recently Closed"
+        );
+        assert!(app.store().snapshot().closed.windows.is_empty());
 
         mock.emit(ardia_engine::EngineEvent::WindowRequested);
         settle(&app);

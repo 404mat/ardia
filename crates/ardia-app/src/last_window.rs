@@ -53,8 +53,8 @@ pub fn opens_a_fresh_window(state: &BrowserState) -> bool {
         && !state.closed.windows.last().is_some_and(|c| c.last_window)
 }
 
-pub fn quits_without_windows(quits_with_last_window: bool, state: &BrowserState) -> bool {
-    quits_with_last_window && state.windows.is_empty()
+pub fn quits_without_windows(state: &BrowserState, background: bool, downloading: u32) -> bool {
+    !background && downloading == 0 && state.windows.is_empty()
 }
 
 impl AppCoordinator {
@@ -76,18 +76,24 @@ impl AppCoordinator {
     }
 
     pub(crate) fn quit_if_no_window_is_left(&self) {
-        self.quit_when_windows_run_out(QUITS_WITH_LAST_WINDOW);
-    }
-
-    fn quit_when_windows_run_out(&self, quits_with_last_window: bool) {
         if self.is_shutting_down()
-            || !quits_without_windows(quits_with_last_window, &self.store().snapshot())
+            || !quits_without_windows(
+                &self.store().snapshot(),
+                self.config().background,
+                self.downloads_in_progress(),
+            )
         {
             return;
         }
         log::info!("the last window closed, so Ardia quits");
         ardia_telemetry::counts::count(LAST_WINDOW_QUITS);
         self.request_quit();
+    }
+
+    pub(crate) fn note_downloads_without_windows(&self) {
+        if self.store().snapshot().windows.is_empty() && self.downloads_in_progress() == 0 {
+            self.effect(crate::coordinator::ShellEffect::WindowsRanOut);
+        }
     }
 }
 
@@ -150,38 +156,97 @@ mod tests {
         assert_eq!(app.store().snapshot().window_order.len(), 1);
     }
 
-    #[test]
-    fn closing_the_last_window_quits_only_where_ardia_quits_with_it() {
-        assert_eq!(QUITS_WITH_LAST_WINDOW, cfg!(target_os = "linux"));
-        for quits_with_last_window in [true, false] {
-            let now = 1_795_000_000_000;
-            let store = Arc::new(BrowserStore::in_memory(
-                BrowserState::from_session(SessionData::fresh(LoadOptions::default()), now),
-                IdGen::with_launch("w7140"),
-            ));
-            let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
-            let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
-            app.open_home_window_now(None);
-            app.open_home_window_now(None);
-            let windows = app.store().snapshot().window_order.clone();
-            assert_eq!(windows.len(), 2);
-            let quit = |app: &AppCoordinator| {
-                app.take_effects()
-                    .contains(&crate::coordinator::ShellEffect::Quit)
-            };
+    fn windowed_app(background: bool) -> Arc<AppCoordinator> {
+        let store = Arc::new(BrowserStore::in_memory(
+            BrowserState::from_session(
+                SessionData::fresh(LoadOptions::default()),
+                1_795_000_000_000,
+            ),
+            IdGen::with_launch("w7140"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let config = crate::CoordinatorConfig {
+            background,
+            ..crate::CoordinatorConfig::default()
+        };
+        let app = AppCoordinator::new(store, engine, config);
+        app.open_home_window_now(None);
+        app.open_home_window_now(None);
+        app
+    }
 
-            app.dispatch_quietly(Action::CloseWindow {
-                window: windows[0].clone(),
-            });
-            app.quit_when_windows_run_out(quits_with_last_window);
-            assert!(!quit(&app), "a window is still open");
+    fn quits(app: &AppCoordinator) -> bool {
+        app.take_effects()
+            .contains(&crate::coordinator::ShellEffect::Quit)
+    }
 
-            app.dispatch_quietly(Action::CloseWindow {
-                window: windows[1].clone(),
-            });
-            assert!(app.store().snapshot().windows.is_empty());
-            app.quit_when_windows_run_out(quits_with_last_window);
-            assert_eq!(quit(&app), quits_with_last_window);
+    fn close_all(app: &AppCoordinator) {
+        for window in app.store().snapshot().window_order.iter().cloned() {
+            app.dispatch_quietly(Action::CloseWindow { window });
         }
+        assert!(app.store().snapshot().windows.is_empty());
+    }
+
+    fn downloading(app: &AppCoordinator, state: &str) {
+        let row: ardia_state::downloads::Download = serde_json::from_value(json!({
+            "id": "d7140",
+            "url": "https://files.test/big.zip",
+            "filename": "big.zip",
+            "state": state,
+        }))
+        .expect("row");
+        app.dispatch_quietly(Action::UpsertDownload {
+            download: Box::new(row),
+        });
+    }
+
+    #[test]
+    fn ardia_quits_once_its_last_window_closes_and_nothing_else_keeps_it() {
+        let app = windowed_app(false);
+        let first = app.store().snapshot().window_order[0].clone();
+        app.dispatch_quietly(Action::CloseWindow { window: first });
+        app.quit_if_no_window_is_left();
+        assert!(!quits(&app), "a window is still open");
+
+        close_all(&app);
+        app.quit_if_no_window_is_left();
+        assert!(quits(&app));
+    }
+
+    #[test]
+    fn a_hidden_instance_stays_when_its_last_window_closes() {
+        let app = windowed_app(true);
+        close_all(&app);
+        app.quit_if_no_window_is_left();
+        assert!(!quits(&app));
+    }
+
+    #[test]
+    fn a_download_keeps_ardia_running_without_windows_until_it_ends() {
+        let app = windowed_app(false);
+        downloading(&app, "downloading");
+        close_all(&app);
+        app.take_effects();
+        app.quit_if_no_window_is_left();
+        assert!(
+            !quits(&app),
+            "closing the last window never cancels a download"
+        );
+
+        app.note_downloads_without_windows();
+        assert!(
+            !app.take_effects()
+                .contains(&crate::coordinator::ShellEffect::WindowsRanOut),
+            "nothing to look at while the download runs"
+        );
+        downloading(&app, "finished");
+        app.note_downloads_without_windows();
+        assert!(
+            app.take_effects()
+                .contains(&crate::coordinator::ShellEffect::WindowsRanOut),
+            "the ended download hands the windowless check back to the shell"
+        );
+        app.quit_if_no_window_is_left();
+        assert!(quits(&app));
     }
 }

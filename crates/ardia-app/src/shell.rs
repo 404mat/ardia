@@ -126,8 +126,23 @@ struct MenuSyncKey {
     peek_reader: Option<ardia_ui::ReaderStatus>,
 }
 
+fn watch_closed_windows(coordinator: Arc<AppCoordinator>, cx: &mut App) {
+    cx.on_window_closed(move |cx, closed| {
+        #[cfg(target_os = "macos")]
+        coordinator.unregister_settings_window(closed);
+        if let Some(window) = coordinator.state_window_for_gpui(closed) {
+            coordinator.unregister_gpui_window(window);
+        }
+        if cx.windows().is_empty() {
+            coordinator.effect(ShellEffect::WindowsRanOut);
+        }
+    })
+    .detach();
+}
+
 pub struct Shell {
     coordinator: Arc<AppCoordinator>,
+    quits_with_last_window: bool,
     mode: ShellMode,
     utility: HashMap<UtilityWindowKind, AnyWindowHandle>,
     menu_signature: Option<(u64, Option<u64>)>,
@@ -155,6 +170,7 @@ impl Shell {
     pub fn new(coordinator: Arc<AppCoordinator>, mode: ShellMode) -> Self {
         Self {
             coordinator,
+            quits_with_last_window: crate::last_window::QUITS_WITH_LAST_WINDOW,
             mode,
             utility: HashMap::new(),
             menu_signature: None,
@@ -382,6 +398,11 @@ impl Shell {
                 self.ask_about_quitting_with_downloads(count, attempt, cx);
             }
             ShellEffect::DismissQuitQuestion { attempt } => dismiss_quit_question(attempt),
+            ShellEffect::WindowsRanOut => {
+                if self.quits_with_last_window && cx.windows().is_empty() {
+                    self.coordinator.quit_if_no_window_is_left();
+                }
+            }
             ShellEffect::InstallMenu => {
                 self.menu_signature = None;
                 #[cfg(target_os = "macos")]
@@ -1236,20 +1257,7 @@ pub fn install(
         })
         .detach();
     }
-    {
-        let coordinator = coordinator.clone();
-        cx.on_window_closed(move |cx, closed| {
-            #[cfg(target_os = "macos")]
-            coordinator.unregister_settings_window(closed);
-            if let Some(window) = coordinator.state_window_for_gpui(closed) {
-                coordinator.unregister_gpui_window(window);
-            }
-            if crate::last_window::QUITS_WITH_LAST_WINDOW && cx.windows().is_empty() {
-                coordinator.post(AppCoordinator::quit_if_no_window_is_left);
-            }
-        })
-        .detach();
-    }
+    watch_closed_windows(coordinator.clone(), cx);
     if crate::hidden_frames::nudges_hidden_windows(coordinator.config().background) {
         crate::hidden_frames::keep_drawing(cx);
     }
@@ -1946,6 +1954,79 @@ mod tests {
         assert_eq!(shell.interface_scale, 1.25);
         assert_eq!(ardia_ui::scale::current(), 1.25);
         ardia_ui::scale::set(1.0);
+    }
+
+    #[gpui::test]
+    fn the_last_window_quits_only_when_no_window_opened_before_the_check_ran(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::sync::Arc;
+
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::actions::Action;
+
+        use crate::ShellEffect;
+
+        struct Blank;
+        impl gpui::Render for Blank {
+            fn render(
+                &mut self,
+                _: &mut gpui::Window,
+                _: &mut gpui::Context<Self>,
+            ) -> impl gpui::IntoElement {
+                gpui::div()
+            }
+        }
+
+        let store = Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("w7140-race"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = Arc::new(MockBrowserEngine::started());
+        let app = crate::AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
+        app.open_home_window_now(None);
+        let main = app.store().snapshot().window_order[0].clone();
+        let browser: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        app.bridge.lock().gpui.insert(main.clone(), browser);
+        let mut shell = super::Shell::new(app.clone(), super::ShellMode::Standalone);
+        shell.quits_with_last_window = true;
+        cx.update(|cx| super::watch_closed_windows(app.clone(), cx));
+        let run_out_checks = |shell: &mut super::Shell, cx: &mut gpui::TestAppContext| {
+            let ran_out: Vec<ShellEffect> = app
+                .take_effects()
+                .into_iter()
+                .filter(|effect| *effect == ShellEffect::WindowsRanOut)
+                .collect();
+            let checks = ran_out.len();
+            cx.update(|cx| {
+                for effect in ran_out {
+                    shell.apply(effect, cx);
+                }
+            });
+            checks
+        };
+
+        app.dispatch_quietly(Action::CloseWindow { window: main });
+        cx.update(|cx| browser.update(cx, |_, window, _| window.remove_window()))
+            .unwrap();
+        cx.run_until_parked();
+        let settings: gpui::AnyWindowHandle = cx.add_window(|_, _| Blank).into();
+        assert_eq!(run_out_checks(&mut shell, cx), 1);
+        assert!(
+            !app.take_effects().contains(&ShellEffect::Quit),
+            "Settings opened after the browser window closed, so Ardia stays"
+        );
+
+        cx.update(|cx| settings.update(cx, |_, window, _| window.remove_window()))
+            .unwrap();
+        cx.run_until_parked();
+        assert_eq!(run_out_checks(&mut shell, cx), 1);
+        assert!(app.take_effects().contains(&ShellEffect::Quit));
     }
 
     #[gpui::test]
