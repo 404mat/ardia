@@ -16,7 +16,6 @@
 
 #include "ardia/core/ac_content_hooks.h"
 #include "ardia/core/ac_host_visibility.h"
-#include "base/json/json_reader.h"
 #include "base/containers/span.h"
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
@@ -25,6 +24,7 @@
 #include "base/strings/strcat.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_cli_page_signals.h"
+#include "chrome/browser/ardia/ac_cli_token_command.h"
 #include "chrome/browser/ardia/ac_cli_token_policy_internal.h"
 #include "chrome/browser/devtools/devtools_availability_checker.h"
 #include "chrome/browser/profiles/profile.h"
@@ -253,14 +253,13 @@ bool TokenClient::FilterCommand(std::string& message, std::string* reply) {
                         "ardia: this connection's approval ended");
     return false;
   }
-  std::optional<base::Value> parsed =
-      base::JSONReader::Read(message, base::JSON_PARSE_RFC);
-  if (!parsed || !parsed->is_dict()) {
+  std::optional<base::DictValue> parsed = ReadTokenCommand(message);
+  if (!parsed) {
     *reply = ErrorReply(0, std::string(), kParseError,
                         "ardia: a command must be a JSON object");
     return false;
   }
-  base::DictValue& command = parsed->GetDict();
+  const base::DictValue& command = *parsed;
   const std::string* session_id = command.FindString("sessionId");
   const std::string session = session_id ? *session_id : std::string();
   std::optional<int> id = command.FindInt("id");
@@ -314,11 +313,12 @@ bool TokenClient::FilterCommand(std::string& message, std::string* reply) {
                            reply);
   }
   outstanding_[key] = NeedsResponse(*method) ? *method : std::string();
-  message = base::WriteJson(command).value_or(std::string());
-  if (message.empty()) {
+  std::optional<std::string> canonical = CanonicalTokenCommand(command);
+  if (!canonical) {
     outstanding_.erase(key);
     return false;
   }
+  message = std::move(*canonical);
   if (*method == "Tracing.start") {
     if (!tracing_active()) {
       trace_start_epoch_ = PrivateProfileEpoch();

@@ -254,7 +254,8 @@ class CliSession : public content::WebContentsObserver {
   void Event(const std::string& method,
              base::DictValue params,
              const std::string& child,
-             size_t bytes) {
+             size_t bytes,
+             bool cut) {
     ++CliCounts().session_events;
     base::DictValue payload;
     payload.Set("session", id_);
@@ -266,7 +267,7 @@ class CliSession : public content::WebContentsObserver {
       CliCounts().session_events_cut += dropped;
       payload.Set("dropped", static_cast<double>(dropped));
     }
-    if (bytes > (full_ ? kMaxSocketEventBytes : kMaxInspectEventBytes)) {
+    if (cut || bytes > (full_ ? kMaxSocketEventBytes : kMaxInspectEventBytes)) {
       ++CliCounts().session_events_cut;
       payload.Set("cut", true);
       payload.Set("bytes", static_cast<double>(bytes));
