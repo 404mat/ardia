@@ -73,6 +73,9 @@ pub fn engine_link_open(data: &Value) -> Option<(EngineLinkOpen, String)> {
     if data.get("adoptId").is_some() || data.get("linkWait").is_some() {
         return None;
     }
+    if data.get("userGesture").and_then(Value::as_bool) != Some(true) {
+        return None;
+    }
     let url = data
         .get("url")
         .and_then(Value::as_str)
@@ -431,14 +434,7 @@ impl AppCoordinator {
         let state = self.store.snapshot();
         state
             .tab(tab.as_str())
-            .and_then(|listed| state.window(listed.window_id.as_str()))
-            .is_some_and(|w| {
-                w.active_tab() == Some(tab)
-                    || w.chrome
-                        .peek
-                        .as_ref()
-                        .is_some_and(|peek| peek.tab_id == *tab)
-            })
+            .is_some_and(|listed| state.tab_is_active_or_peek(listed.window_id.as_str(), tab))
     }
 
     fn open_link_window(&self, tab: &TabId, url: String) {
@@ -607,6 +603,20 @@ mod tests {
             Some((EngineLinkOpen::Background, url))
         );
         assert_eq!(engine_link_open(&asked("current")), None);
+        assert_eq!(
+            engine_link_open(
+                &json!({ "url": "https://example.com/next", "disposition": "peek", "userGesture": false })
+            ),
+            None,
+            "a page can't open a peek without a click"
+        );
+        assert_eq!(
+            engine_link_open(
+                &json!({ "url": "https://example.com/next", "disposition": "background" })
+            ),
+            None,
+            "a request that doesn't say it came from a click opens nothing"
+        );
         assert_eq!(
             engine_link_open(
                 &json!({ "url": "https://example.com/", "disposition": "background", "adoptId": "tab:4" })
@@ -921,6 +931,39 @@ mod tests {
                 .is_some_and(|t| t.url == "https://example.com/beside-peek")),
             "the split shows the clicked link"
         );
+    }
+
+    #[test]
+    fn a_split_click_from_a_peek_hidden_behind_another_tab_splits_nothing() {
+        let live = Live::new("engine-hidden-peek");
+        live.engine_asks("peek", "https://example.com/peeked");
+        let peek = live
+            .app
+            .store()
+            .snapshot()
+            .window(live.window.as_str())
+            .and_then(|w| w.chrome.peek.clone())
+            .expect("a peek is open");
+        let other = live
+            .open(Action::NewTab {
+                window: live.window.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://other.example/".into()),
+                    ..ardia_state::actions::NewTab::default()
+                },
+            })
+            .tab
+            .expect("another tab");
+        let state = live.app.store().snapshot();
+        assert!(
+            state.shown_peek(live.window.as_str()).is_none(),
+            "the peek is hidden behind the other tab"
+        );
+        live.engine_asks_from(&peek.tab_id, "split", "https://example.com/hidden-split");
+        let state = live.app.store().snapshot();
+        assert!(state.split_of(other.as_str()).is_none());
+        assert!(state.split_of(live.tab.as_str()).is_none());
+        assert!(!has_url(&state, "https://example.com/hidden-split"));
     }
 
     #[test]
