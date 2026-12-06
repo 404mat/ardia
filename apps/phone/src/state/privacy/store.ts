@@ -12,7 +12,7 @@ import { forgetEveryTab } from "../tabs/store";
 import { countUsage } from "../telemetry/telemetry";
 import { showToast } from "../toasts/store";
 import { launchClearWarning } from "./copy";
-import { exitClear, leavingSignal, mediaKeepsPageAlive, settledOrLongest } from "./exitClear";
+import { exitClear, leavingSignal, mediaKeepsPageAlive, settledOrLongest, type ClearResult } from "./exitClear";
 import { awayForPage } from "./pageTrips";
 
 export const EXIT_CLEAR_SESSION_KEY = "privacy.clearDataOnExitPending";
@@ -51,7 +51,7 @@ const clearer = exitClear({
   cleared: (moment) => countUsage(moment === "launch" ? "data_cleared_at_launch" : "data_cleared_on_leaving"),
 });
 
-let launchClearing: Promise<boolean> | null = null;
+let launchClearing: Promise<ClearResult> | null = null;
 
 export function clearDataLeftFromLastSession() {
   launchClearing = clearer.launched();
@@ -66,7 +66,7 @@ export function afterLaunchClear(run: () => void): Promise<void> | null {
     run();
     return null;
   }
-  return settledOrLongest(clearing, waitFor).then((outcome) => {
+  return settledOrLongest(clearing, waitFor, clearer.launchTimedOut).then((outcome) => {
     run();
     const warning = launchClearWarning(outcome);
     if (warning) showToast({ ...warning, icon: "warning" });

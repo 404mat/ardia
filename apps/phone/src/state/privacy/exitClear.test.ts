@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Request, RequestAnswer } from "../page/pagePrompts.ts";
-import { launchClearWarning, LAUNCH_CLEAR_UNFINISHED } from "./copy.ts";
-import { answerLeavesForPage, exitClear, LAUNCH_CLEAR_LONGEST_MS, leavingSignal, mediaKeepsPageAlive, pageTrips, settledOrLongest, type ExitClearMoment, type MediaOnLeaving } from "./exitClear.ts";
+import { launchClearWarning, LAUNCH_CLEAR_UNFINISHED, LAUNCH_TABS_KEPT } from "./copy.ts";
+import { answerLeavesForPage, exitClear, LAUNCH_CLEAR_LONGEST_MS, leavingSignal, mediaKeepsPageAlive, pageTrips, settledOrLongest, type ClearResult, type ExitClearMoment, type MediaOnLeaving } from "./exitClear.ts";
 
 type Phone = {
   enabled: boolean;
@@ -75,7 +75,7 @@ test("leaving clears tabs and history before website data, counts it and unmarks
 
 test("a launch after a session that never cleared clears everything and keeps the new session marked", async () => {
   const { state, clear } = phone({ marked: true });
-  assert.equal(await clear.launched(), true);
+  assert.equal(await clear.launched(), "cleared");
   assert.deepEqual(state.cleared, ["launch"]);
   assert.equal(state.tabsAndHistory, false);
   assert.equal(state.websiteData, false);
@@ -98,7 +98,7 @@ test("the app killed in the background after leaving without finishing is cleare
   assert.equal(first.state.marked, true);
   assert.deepEqual(first.state.cleared, []);
   const next = phone({ marked: first.state.marked });
-  assert.equal(await next.clear.launched(), true);
+  assert.equal(await next.clear.launched(), "cleared");
   assert.deepEqual(next.state.cleared, ["launch"]);
   assert.equal(next.state.websiteData, false);
 });
@@ -110,7 +110,7 @@ test("coming back marks the session again, so a crash while in front still clear
   clear.becameActive();
   assert.equal(state.marked, true);
   const relaunched = phone({ marked: state.marked });
-  assert.equal(await relaunched.clear.launched(), true);
+  assert.equal(await relaunched.clear.launched(), "cleared");
 });
 
 test("a return before website data finishes clearing keeps the new session marked", async () => {
@@ -179,19 +179,19 @@ test("a failed tab write keeps the session marked, so the next launch clears the
   assert.equal(state.marked, true);
   assert.deepEqual(state.cleared, []);
   const relaunched = phone({ marked: state.marked });
-  assert.equal(await relaunched.clear.launched(), true);
+  assert.equal(await relaunched.clear.launched(), "cleared");
 });
 
 test("a failed tab write at launch reports the launch clear as not done", async () => {
   const { state, clear } = phone({ marked: true, tabWritesFail: true });
-  assert.equal(await clear.launched(), false);
+  assert.equal(await clear.launched(), "tabsKept");
   assert.equal(state.marked, true);
 });
 
 test("a failed tab write still clears website data, at launch and on leaving, before reporting the clear as not done", async () => {
   for (const moment of ["launch", "leaving"] as const) {
     const { state, clear } = phone({ marked: true, tabWritesFail: true });
-    assert.equal(await (moment === "launch" ? clear.launched() : clear.left()), false);
+    assert.equal(moment === "launch" ? await clear.launched() : await clear.left(), moment === "launch" ? "tabsKept" : false);
     assert.deepEqual(state.calls, ["tabsAndHistory", "websiteData"]);
     assert.equal(state.websiteData, false);
     assert.equal(state.marked, true);
@@ -225,7 +225,7 @@ test("leaving while the launch clear runs starts no second clear and can't remov
   clear.becameActive();
   state.finishWebsite?.();
   assert.equal(await leaving, false);
-  assert.equal(await launching, true);
+  assert.equal(await launching, "cleared");
   assert.equal(state.marked, true);
   state.holdsWebsite = false;
   assert.equal(await clear.left(), true);
@@ -252,7 +252,7 @@ test("startup waits for website data to finish clearing before going on", async 
   await Promise.resolve();
   assert.equal(went, false);
   state.finishWebsite?.();
-  assert.equal(await settledOrLongest(Promise.resolve(true), () => new Promise<void>(() => undefined)), "cleared");
+  assert.equal(await settledOrLongest(Promise.resolve("cleared"), () => new Promise<void>(() => undefined)), "cleared");
   await going;
   assert.equal(went, true);
   assert.equal(state.websiteData, false);
@@ -262,11 +262,12 @@ test("startup waits for website data to finish clearing before going on", async 
 
 test("startup goes on after a failed launch clear, and after the longest wait when the clear never answers, and says which", async () => {
   const never = () => new Promise<void>(() => undefined);
-  assert.equal(await settledOrLongest(Promise.reject(new Error("store unavailable")), never), "failed");
-  assert.equal(await settledOrLongest(Promise.resolve(false), never), "failed");
+  assert.equal(await settledOrLongest(Promise.reject(new Error("store unavailable")), never), "websiteDataKept");
+  assert.equal(await settledOrLongest(Promise.resolve("websiteDataKept"), never), "websiteDataKept");
+  assert.equal(await settledOrLongest(Promise.resolve("tabsKept"), never), "tabsKept");
   let outcome: string | null = null;
   let longest: () => void = () => undefined;
-  const going = settledOrLongest(new Promise<boolean>(() => undefined), () => new Promise<void>((resolve) => (longest = resolve))).then((settled) => (outcome = settled));
+  const going = settledOrLongest(new Promise<ClearResult>(() => undefined), () => new Promise<void>((resolve) => (longest = resolve))).then((settled) => (outcome = settled));
   await Promise.resolve();
   assert.equal(outcome, null);
   longest();
@@ -276,7 +277,7 @@ test("startup goes on after a failed launch clear, and after the longest wait wh
 
 test("a launch clear that failed or ran out of time warns that sign-ins may remain, and one that finished says nothing", () => {
   assert.equal(launchClearWarning("cleared"), null);
-  assert.deepEqual(launchClearWarning("failed"), LAUNCH_CLEAR_UNFINISHED);
+  assert.deepEqual(launchClearWarning("websiteDataKept"), LAUNCH_CLEAR_UNFINISHED);
   assert.deepEqual(launchClearWarning("timedOut"), LAUNCH_CLEAR_UNFINISHED);
 });
 
@@ -324,4 +325,50 @@ test("answers that never leave Ardia are sent without marking a trip, and overla
   second();
   await b;
   assert.equal(trips.away(), false);
+});
+
+test("a launch clear that only failed to remove tabs warns about the tabs, not about website data", async () => {
+  const { state, clear } = phone({ marked: true, tabWritesFail: true });
+  const outcome = await settledOrLongest(clear.launched()!, () => new Promise<void>(() => undefined));
+  assert.equal(outcome, "tabsKept");
+  assert.equal(state.websiteData, false);
+  assert.deepEqual(launchClearWarning(outcome), LAUNCH_TABS_KEPT);
+  assert.notDeepEqual(LAUNCH_TABS_KEPT.title, LAUNCH_CLEAR_UNFINISHED.title);
+});
+
+test("a timed-out launch clear lets the next exit clear again, and the hung clear can't touch the newer session when it ends", async () => {
+  const { state, clear } = phone({ marked: true, holdsWebsite: true });
+  const hung = clear.launched()!;
+  let longest: () => void = () => undefined;
+  let timedOut = 0;
+  const going = settledOrLongest(hung, () => new Promise<void>((resolve) => (longest = resolve)), () => {
+    timedOut += 1;
+    clear.launchTimedOut();
+  });
+  assert.equal(await clear.left(), false);
+  longest();
+  assert.equal(await going, "timedOut");
+  assert.equal(timedOut, 1);
+  const finishHung = state.finishWebsite!;
+  state.finishWebsite = null;
+  state.holdsWebsite = false;
+  assert.equal(await clear.left(), true);
+  assert.equal(state.marked, false);
+  assert.deepEqual(state.cleared, ["leaving"]);
+  clear.becameActive();
+  assert.equal(state.marked, true);
+  finishHung();
+  assert.equal(await hung, "cleared");
+  assert.equal(state.marked, true);
+  assert.deepEqual(state.cleared, ["leaving"]);
+});
+
+test("the timeout hook is not called when the launch clear finishes first", async () => {
+  let timedOut = 0;
+  let longest: () => void = () => undefined;
+  const outcome = await settledOrLongest(Promise.resolve("cleared"), () => new Promise<void>((resolve) => (longest = resolve)), () => (timedOut += 1));
+  longest();
+  await Promise.resolve();
+  assert.equal(outcome, "cleared");
+  assert.equal(timedOut, 0);
 });

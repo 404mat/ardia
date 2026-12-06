@@ -104,8 +104,10 @@ The code is shared in `src/state/privacy`.
 - **The launch fallback.** A launch that finds the mark (killed while leaving, a crash in front, a failed clear)
   clears everything right after the tabs load and holds the app's start until the website data is gone: no interface,
   incoming link, launch scenario or page until then, or until 15 s pass (`LAUNCH_CLEAR_LONGEST_MS`), so a native clear
-  that never answers can't keep Ardia from opening. A launch clear that failed or ran out of time keeps the mark and
-  shows the warning toast "Website Data Not Cleared". Leaving while the launch clear runs starts no second clear.
+  that never answers can't keep Ardia from opening. A launch clear that didn't finish keeps the mark and says what
+  is left: "Website Data Not Cleared" when site data failed or the 15 s ran out, "Tabs Not Cleared" when only the tab
+  write failed. Leaving while the launch clear runs starts no second clear; once the 15 s run out, leaving clears
+  again, and the hung clear, if it ever ends, neither counts nor touches the newer session's mark.
 - **What holds it off.** Leaving does not clear while a page's picker, camera, recorder or permission request is out
   (from the answer until the native call settles), while a Picture in Picture window is open, playing or paused, or
   while media will keep playing: Keep playing in the background, or, with automatic Picture in Picture on, a

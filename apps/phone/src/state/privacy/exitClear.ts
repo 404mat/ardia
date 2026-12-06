@@ -17,8 +17,11 @@ export type ExitClearSteps = {
   cleared: (moment: ExitClearMoment) => void;
 };
 
+export type ClearResult = "cleared" | "tabsKept" | "websiteDataKept";
+
 export type ExitClear = {
-  launched: () => Promise<boolean> | null;
+  launched: () => Promise<ClearResult> | null;
+  launchTimedOut: () => void;
   becameActive: () => void;
   left: () => Promise<boolean>;
   turnedOn: () => void;
@@ -27,7 +30,8 @@ export type ExitClear = {
 
 export function exitClear(steps: ExitClearSteps): ExitClear {
   let sessions = 0;
-  let launching: Promise<boolean> | null = null;
+  let launching: Promise<ClearResult> | null = null;
+  let attempts = 0;
 
   function forgetTabsAndHistory() {
     try {
@@ -37,18 +41,20 @@ export function exitClear(steps: ExitClearSteps): ExitClear {
     }
   }
 
-  async function clear(moment: ExitClearMoment): Promise<boolean> {
+  async function clear(moment: ExitClearMoment): Promise<ClearResult> {
     const session = sessions;
+    const attempt = (attempts += 1);
     const tabsGone = forgetTabsAndHistory();
     try {
       await steps.clearWebsiteData();
     } catch {
-      return false;
+      return "websiteDataKept";
     }
-    if (!tabsGone) return false;
+    if (!tabsGone) return "tabsKept";
+    if (attempt !== attempts) return "cleared";
     steps.cleared(moment);
     if (moment === "leaving" && session === sessions) steps.markSession(false);
-    return true;
+    return "cleared";
   }
 
   const markIfUnmarked = () => {
@@ -68,13 +74,16 @@ export function exitClear(steps: ExitClearSteps): ExitClear {
       launching = clearing;
       return clearing;
     },
+    launchTimedOut() {
+      launching = null;
+    },
     becameActive() {
       sessions += 1;
       if (steps.enabled()) markIfUnmarked();
     },
     async left() {
       if (!steps.enabled() || launching || steps.mustWait()) return false;
-      return clear("leaving");
+      return (await clear("leaving")) === "cleared";
     },
     turnedOn: markIfUnmarked,
     turnedOff() {
@@ -85,15 +94,23 @@ export function exitClear(steps: ExitClearSteps): ExitClear {
 
 export const LAUNCH_CLEAR_LONGEST_MS = 15_000;
 
-export type LaunchClearOutcome = "cleared" | "failed" | "timedOut";
+export type LaunchClearOutcome = ClearResult | "timedOut";
 
-export function settledOrLongest(clearing: Promise<boolean>, wait: (ms: number) => Promise<void>): Promise<LaunchClearOutcome> {
+export function settledOrLongest(clearing: Promise<ClearResult>, wait: (ms: number) => Promise<void>, timedOut: () => void = () => undefined): Promise<LaunchClearOutcome> {
+  let settled = false;
+  const finished = clearing.then(
+    (result): LaunchClearOutcome => result,
+    (): LaunchClearOutcome => "websiteDataKept",
+  );
   return Promise.race([
-    clearing.then(
-      (cleared): LaunchClearOutcome => (cleared ? "cleared" : "failed"),
-      (): LaunchClearOutcome => "failed",
-    ),
-    wait(LAUNCH_CLEAR_LONGEST_MS).then((): LaunchClearOutcome => "timedOut"),
+    finished.then((outcome) => {
+      settled = true;
+      return outcome;
+    }),
+    wait(LAUNCH_CLEAR_LONGEST_MS).then((): LaunchClearOutcome => {
+      if (!settled) timedOut();
+      return "timedOut";
+    }),
   ]);
 }
 
