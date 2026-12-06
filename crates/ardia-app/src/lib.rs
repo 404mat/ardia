@@ -65,6 +65,7 @@ pub mod folder_watch;
 pub(crate) mod fs_modes;
 pub mod full_screen_menu_bar;
 pub mod global_hotkey;
+pub mod held_keys;
 pub mod hidden_frames;
 pub mod hidden_pages;
 pub mod hidden_windows;
