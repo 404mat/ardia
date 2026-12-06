@@ -144,11 +144,14 @@ fn untitled_links_keep_an_empty_title_and_untitled_folders_still_come_over() {
             f("", vec![u("https://inside.example/")]),
         ]
     );
-    let untitled = p.child_named(&p.tree.bar(), "");
-    assert_eq!(
-        p.tree.get(untitled.as_str()).unwrap().label(),
-        ardia_state::bookmarks::UNTITLED_FOLDER
-    );
+    let untitled = p
+        .tree
+        .children(p.tree.bar().as_str())
+        .iter()
+        .filter_map(|id| p.tree.get(id.as_str()))
+        .find(|node| matches!(node, BookmarkNode::Folder { .. }))
+        .unwrap();
+    assert_eq!(untitled.label(), ardia_state::bookmarks::UNTITLED_FOLDER);
 }
 
 #[test]
