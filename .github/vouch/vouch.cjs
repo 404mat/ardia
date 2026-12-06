@@ -928,10 +928,32 @@ function statusDiffers(current, wanted) {
   return current.state !== wanted.state || current.description !== wanted.description || current.targetUrl !== wanted.target_url;
 }
 
+function carriesRetiredLabel(labels) {
+  return RETIRED_RULE_LABELS.some((name) => labels.includes(name));
+}
+
+function hasRetiredLeftovers(facts) {
+  return carriesRetiredLabel(facts.labels) || Boolean(facts.currentStatus && facts.currentStatus.state !== "success");
+}
+
+function planRetiredCleanup(session, facts, tier) {
+  if (!hasRetiredLeftovers(facts)) return null;
+  const remove = RETIRED_RULE_LABELS.filter((name) => facts.labels.includes(name));
+  const failedStatus = Boolean(facts.currentStatus) && facts.currentStatus.state !== "success" && Boolean(facts.headSha);
+  const wantedStatus = failedStatus
+    ? { state: "success", description: BUG_FIX_DESCRIPTION, target_url: contributingUrl(session, facts.defaultBranch), context: BUG_FIX_STATUS_CONTEXT }
+    : null;
+  if (!remove.length && !wantedStatus) return null;
+  const present = MANAGED_RULE_LABELS.filter((name) => facts.labels.includes(name));
+  const to = present.filter((name) => !remove.includes(name));
+  const change = { number: facts.number, login: facts.login, tier, from: present, to, add: [], remove, status: wantedStatus ? wantedStatus.state : null, note: false };
+  return { facts, change, add: [], remove, note: false, wantedStatus };
+}
+
 async function planRules(session, facts, around) {
   if (facts.state !== "open" || !createdSinceRules(facts.createdAt)) return null;
   const tier = await tierOf(session, facts.login, facts.association);
-  if (!RULED_TIERS.includes(tier)) return null;
+  if (!RULED_TIERS.includes(tier)) return tier === "denounced" ? null : planRetiredCleanup(session, facts, tier);
   const position = tier === "outsider" ? await positionOf(session, facts, around) : 1;
   const linkedIssues = await linkedIssuesOf(session, facts);
   const wanted = ruleLabels({ ...facts, tier, position, linkedIssues });
@@ -996,7 +1018,10 @@ async function applyRules(session, given, { dryRun = false, around = {}, readAga
 async function evaluatePullRules(session, number, options = {}) {
   const facts = await readRulePull(session, number);
   if (!facts || facts.state !== "open" || !createdSinceRules(facts.createdAt)) return null;
-  if (!RULED_TIERS.includes(await tierOf(session, facts.login, facts.association))) return null;
+  const tier = await tierOf(session, facts.login, facts.association);
+  if (!RULED_TIERS.includes(tier)) {
+    return tier !== "denounced" && hasRetiredLeftovers(facts) ? applyRules(session, facts, options) : null;
+  }
   await settleMergeable(session, [facts]);
   return applyRules(session, facts, options);
 }
@@ -1013,7 +1038,8 @@ async function evaluateAuthorRules(session, pull, { closed }) {
     if (change) changes.push(change);
   };
   const tier = login ? await tierOf(session, login, pull.author_association) : null;
-  if (!closed && createdSinceRules(pull.created_at) && RULED_TIERS.includes(tier || "outsider")) await evaluate(pull.number);
+  const leftover = tier !== "denounced" && carriesRetiredLabel(labelNames(pull));
+  if (!closed && createdSinceRules(pull.created_at) && (RULED_TIERS.includes(tier || "outsider") || leftover)) await evaluate(pull.number);
   if (tier === "outsider") {
     const others = (await openPullsOf(session)).filter(
       (other) =>
@@ -1347,7 +1373,8 @@ async function run(args) {
   if (eventName === "pull_request_target" && PULL_RULE_ACTIONS.includes(action)) {
     const pull = payload.pull_request;
     if (pull.state !== "open" || !createdSinceRules(pull.created_at)) return null;
-    if (!RULED_TIERS.includes(await tierOf(session, loginOf(pull), pull.author_association))) return null;
+    const tier = await tierOf(session, loginOf(pull), pull.author_association);
+    if (!RULED_TIERS.includes(tier) && (tier === "denounced" || !carriesRetiredLabel(labelNames(pull)))) return null;
     return evaluatePullRules(session, pull.number);
   }
   if (eventName === "issues" && (action === "opened" || action === "reopened")) {

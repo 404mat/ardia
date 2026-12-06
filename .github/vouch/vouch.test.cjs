@@ -1464,6 +1464,48 @@ test("our own stale bug-fix-only status never blocks ready, but a check run with
   assert.deepEqual(ruleWrites(second)[0], ["add", 96, INCOMPLETE]);
 });
 
+test("a contributor who joined the team has a leftover not-a-bug-fix and failed bug-fix-only cleared, and nothing else", async () => {
+  const failed = { state: "FAILURE", description: "From outside the team we take bug fixes only: no linked issue is labelled bug", targetUrl: RULES_URL };
+  const leftover = fresh(500, "shivamhwp", { linked: [101], labels: [vouch.TRUSTED, NOT_A_BUG_FIX, INCOMPLETE], bugFix: failed });
+  const clean = fresh(501, "shivamhwp", { linked: [], labels: [vouch.TRUSTED, INCOMPLETE], draft: true, mergeable: "CONFLICTING" });
+  const passed = fresh(502, "mantrakp04", { linked: [], labels: [vouch.TRUSTED], bugFix: OK_STATUS });
+  const github = fakeGithub({ pulls: [leftover, clean, passed], issues: [FEATURE] });
+  const { result, core } = await invoke("run", { github, eventName: "schedule" });
+  assert.deepEqual(ruleWrites(github), [["remove", 500, NOT_A_BUG_FIX], ["status", "sha500", "success"]]);
+  const [status] = github.named("repos.createCommitStatus");
+  assert.deepEqual([status.params.context, status.params.description, status.params.target_url], ["bug-fix-only", OK_DESCRIPTION, RULES_URL]);
+  assert.deepEqual(result.rules.map((change) => change.number), [500]);
+  assert.match(core.summaries[0], /pull request #500: -not-a-bug-fix status success/);
+
+  const pushed = fresh(503, "shivamhwp", { linked: [], labels: [vouch.TRUSTED, NOT_A_BUG_FIX] });
+  const onPush = fakeGithub({ pulls: [pushed] });
+  await event(onPush, "synchronize", pushed);
+  assert.deepEqual(ruleWrites(onPush), [["remove", 503, NOT_A_BUG_FIX]]);
+  assert.deepEqual(onPush.named("graphql.VouchMergeable"), []);
+
+  const statusOnly = fresh(504, "shivamhwp", { linked: [], labels: [vouch.TRUSTED], bugFix: failed });
+  const onRecheck = fakeGithub({ pulls: [statusOnly] });
+  await invoke("run", {
+    github: onRecheck,
+    eventName: "issue_comment",
+    payload: { action: "created", comment: { body: "/recheck" }, issue: { ...statusOnly, created_at: NEW, pull_request: {} } },
+  });
+  assert.deepEqual(ruleWrites(onRecheck), [["status", "sha504", "success"]]);
+
+  const cleanRecheck = fakeGithub({ pulls: [passed] });
+  await invoke("run", {
+    github: cleanRecheck,
+    eventName: "issue_comment",
+    payload: { action: "created", comment: { body: "/recheck" }, issue: { ...passed, created_at: NEW, pull_request: {} } },
+  });
+  assert.deepEqual(cleanRecheck.writes(), []);
+
+  const opened = fresh(505, "shivamhwp", { linked: [], labels: [NOT_A_BUG_FIX], bugFix: failed });
+  const onOpen = fakeGithub({ pulls: [opened] });
+  await event(onOpen, "reopened", opened);
+  assert.deepEqual(ruleWrites(onOpen), [["remove", 505, NOT_A_BUG_FIX], ["status", "sha505", "success"]]);
+});
+
 test("a team member with no write access is trusted: no note, and the gate lets the build run", async () => {
   const pull = fresh(97, "shivamhwp", { linked: [] });
   const github = fakeGithub({ pulls: [pull] });
