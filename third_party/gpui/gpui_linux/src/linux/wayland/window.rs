@@ -898,6 +898,17 @@ impl WaylandWindow {
             globals.subcompositor.clone(),
             globals.qh.clone(),
             super::attached_host(),
+            globals
+                .viewporter
+                .clone()
+                .zip(globals.single_pixel_buffer.clone())
+                .map(
+                    |(viewporter, single_pixel_buffer)| super::native_views::BackdropGlobals {
+                        compositor: globals.compositor.clone(),
+                        viewporter,
+                        single_pixel_buffer,
+                    },
+                ),
         );
         native_views.set_keyboard_released(Box::new({
             let client = client.clone();
@@ -2204,7 +2215,6 @@ impl PlatformWindow for WaylandWindow {
         let Some(renderer) = &mut state.renderer else {
             return false;
         };
-        renderer.set_erases_native_views(hosts_native_views);
 
         if renderer.device_lost() {
             let raw_window = RawWindow {
@@ -2228,25 +2238,26 @@ impl PlatformWindow for WaylandWindow {
             return false;
         }
 
-        self.0.native_views.set_scale(state.scale);
-        let resync = self
-            .0
-            .native_views
-            .set_synchronized(state.interactive_resize);
-        let placed = self.0.native_views.place(scene) || resync;
+        let native_views = &self.0.native_views;
+        native_views.set_scale(state.scale);
+        native_views.set_synchronized(state.interactive_resize);
         // Surface state changed during this GPUI tick is included in this presentation.
         state.redraw_requested = false;
         if state.pending_frame_callback.is_none() {
             let callback = state.surface.frame(&state.globals.qh, state.surface.id());
             state.pending_frame_callback = Some(callback);
         }
-        let drew = renderer.draw(scene);
-        if placed && !drew {
-            state.surface.commit();
-        }
-        if drew || placed {
-            self.0.native_views.after_commit();
-        }
+        let scale = state.scale;
+        let drew = present_frame(
+            || native_views.place(scene),
+            |shown| {
+                renderer.set_native_view_holes(
+                    hosts_native_views.then(|| gpui_wgpu::NativeViewHoles { scale, shown }),
+                );
+                renderer.draw(scene)
+            },
+            || native_views.after_commit(),
+        );
         if drew {
             state.presentation = PresentationState::Presented;
             self.0.frame_loop.set(FrameLoop::AwaitingCallback);
@@ -2621,6 +2632,37 @@ mod input_region_tests {
 }
 
 #[cfg(test)]
+mod present_frame_tests {
+    use super::present_frame;
+    use std::cell::{Cell, RefCell};
+
+    #[test]
+    fn a_failed_acquisition_between_two_page_positions_presents_each_position_with_its_own_hole() {
+        let pending_position = Cell::new(0);
+        let on_screen = RefCell::new(Vec::new());
+        let reported = Cell::new(0);
+        for (position, acquires) in [(10, true), (20, false), (20, true)] {
+            let drew = present_frame(
+                || {
+                    pending_position.set(position);
+                    position
+                },
+                |hole| {
+                    if acquires {
+                        on_screen.borrow_mut().push((pending_position.get(), hole));
+                    }
+                    acquires
+                },
+                || reported.set(reported.get() + 1),
+            );
+            assert_eq!(drew, acquires);
+        }
+        assert_eq!(*on_screen.borrow(), [(10, 10), (20, 20)]);
+        assert_eq!(reported.get(), 2);
+    }
+}
+
+#[cfg(test)]
 mod double_click_tests {
     use super::double_click_zooms;
 
@@ -2695,6 +2737,18 @@ mod rounded_rect_tests {
             assert!(rectangles(area, Corners::all(px(4.0))).is_empty());
         }
     }
+}
+
+fn present_frame<Placed>(
+    place: impl FnOnce() -> Placed,
+    draw: impl FnOnce(Placed) -> bool,
+    committed: impl FnOnce(),
+) -> bool {
+    let drew = draw(place());
+    if drew {
+        committed();
+    }
+    drew
 }
 
 const WHOLE_SURFACE: i32 = 1 << 24;

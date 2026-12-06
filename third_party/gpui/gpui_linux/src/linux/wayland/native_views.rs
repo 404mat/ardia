@@ -7,12 +7,16 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use gpui::{Bounds, NativeViewId, PaintNativeView, ScaledPixels, Scene, point, size};
+use gpui::{Bounds, DrawOrder, Hsla, NativeViewId, PaintNativeView, Rgba, ScaledPixels, Scene};
 use gpui_util::ResultExt as _;
 use wayland_backend::client::ObjectId;
 use wayland_client::{
     Connection, Proxy, QueueHandle,
-    protocol::{wl_subcompositor, wl_subsurface, wl_surface},
+    protocol::{wl_buffer, wl_compositor, wl_subcompositor, wl_subsurface, wl_surface},
+};
+use wayland_protocols::wp::{
+    single_pixel_buffer::v1::client::wp_single_pixel_buffer_manager_v1::WpSinglePixelBufferManagerV1,
+    viewporter::client::{wp_viewport, wp_viewporter},
 };
 
 use crate::linux::{HostLoop, NativeViewFrame, NativeViewNotice, WaylandClientStatePtr};
@@ -99,25 +103,7 @@ pub(crate) fn native_view_of_surface(
 }
 
 pub(crate) fn logical_rect(bounds: Bounds<ScaledPixels>, scale: f32) -> Option<Bounds<i32>> {
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
-    let edge = |value: f32| {
-        let logical = (value / scale).round();
-        logical
-            .is_finite()
-            .then(|| logical.clamp(i32::MIN as f32, i32::MAX as f32) as i32)
-    };
-    let left = edge(bounds.origin.x.0)?;
-    let top = edge(bounds.origin.y.0)?;
-    let right = edge((bounds.origin.x + bounds.size.width).0)?;
-    let bottom = edge((bounds.origin.y + bounds.size.height).0)?;
-    Some(Bounds {
-        origin: point(left, top),
-        size: size(right.saturating_sub(left), bottom.saturating_sub(top)),
-    })
+    gpui_wgpu::native_view_logical_rect(bounds, scale)
 }
 
 pub(crate) fn native_view_frame(
@@ -148,6 +134,46 @@ fn placement_of(
     })
 }
 
+pub(crate) struct BackdropGlobals {
+    pub(crate) compositor: wl_compositor::WlCompositor,
+    pub(crate) viewporter: wp_viewporter::WpViewporter,
+    pub(crate) single_pixel_buffer: WpSinglePixelBufferManagerV1,
+}
+
+struct Backdrop {
+    surface: wl_surface::WlSurface,
+    subsurface: wl_subsurface::WlSubsurface,
+    viewport: wp_viewport::WpViewport,
+    buffer: Option<(wl_buffer::WlBuffer, [u32; 3])>,
+    area: Option<Bounds<i32>>,
+}
+
+impl Backdrop {
+    fn destroy(self) {
+        self.subsurface.destroy();
+        self.viewport.destroy();
+        self.surface.destroy();
+        if let Some((buffer, _)) = self.buffer {
+            buffer.destroy();
+        }
+    }
+}
+
+pub(crate) fn backdrop_rgb(background: Hsla) -> [u32; 3] {
+    let color = if background.a > 0.0 {
+        Rgba::from(background)
+    } else {
+        Rgba::from(gpui::white())
+    };
+    let channel =
+        |value: f32| (f64::from(value.clamp(0.0, 1.0)) * f64::from(u32::MAX)).round() as u32;
+    [channel(color.r), channel(color.g), channel(color.b)]
+}
+
+fn backdrop_area(visible: impl Iterator<Item = Bounds<i32>>) -> Option<Bounds<i32>> {
+    visible.reduce(|area, visible| area.union(&visible))
+}
+
 struct AttachedView {
     id: NativeViewId,
     generation: u64,
@@ -164,6 +190,8 @@ pub(crate) struct WaylandNativeViews {
     subcompositor: Option<wl_subcompositor::WlSubcompositor>,
     qh: QueueHandle<WaylandClientStatePtr>,
     host: Option<Rc<dyn HostLoop>>,
+    backdrop_globals: Option<BackdropGlobals>,
+    backdrop: RefCell<Option<Backdrop>>,
     views: RefCell<Vec<AttachedView>>,
     stacked: RefCell<Vec<NativeViewId>>,
     focused: Cell<Option<NativeViewId>>,
@@ -195,6 +223,7 @@ impl WaylandNativeViews {
         subcompositor: Option<wl_subcompositor::WlSubcompositor>,
         qh: QueueHandle<WaylandClientStatePtr>,
         host: Option<Rc<dyn HostLoop>>,
+        backdrop_globals: Option<BackdropGlobals>,
     ) -> Rc<Self> {
         Rc::new(Self {
             connection,
@@ -202,6 +231,8 @@ impl WaylandNativeViews {
             subcompositor,
             qh,
             host,
+            backdrop_globals,
+            backdrop: RefCell::default(),
             views: RefCell::default(),
             stacked: RefCell::default(),
             focused: Cell::new(None),
@@ -352,15 +383,18 @@ impl WaylandNativeViews {
         for id in ids {
             self.detach(id);
         }
+        if let Some(backdrop) = self.backdrop.borrow_mut().take() {
+            backdrop.destroy();
+        }
     }
 
     pub(crate) fn has_views(&self) -> bool {
         !self.views.borrow().is_empty()
     }
 
-    pub(crate) fn set_synchronized(&self, synchronized: bool) -> bool {
+    pub(crate) fn set_synchronized(&self, synchronized: bool) {
         if self.synchronized.replace(synchronized) == synchronized {
-            return false;
+            return;
         }
         for attached in self.views.borrow().iter() {
             if let Some(subsurface) = &attached.subsurface {
@@ -371,16 +405,18 @@ impl WaylandNativeViews {
                 }
             }
         }
-        !self.views.borrow().is_empty()
     }
 
-    pub(crate) fn place(&self, scene: &Scene) -> bool {
+    pub(crate) fn place(&self, scene: &Scene) -> Vec<DrawOrder> {
         if self.views.borrow().is_empty() {
-            return false;
+            self.place_backdrop(None, Hsla::default());
+            return Vec::new();
         }
         let scale = self.scale.get();
         let mut shown_order = Vec::new();
         let mut placements = Vec::new();
+        let mut background = None;
+        let mut shown = Vec::new();
         for native_view in scene.attached_native_views() {
             if shown_order.contains(&native_view.id) {
                 continue;
@@ -394,20 +430,19 @@ impl WaylandNativeViews {
                 continue;
             }
             if let Some(placement) = native_view_frame(native_view, scale) {
+                background.get_or_insert(native_view.background);
                 shown_order.push(native_view.id);
                 placements.push((native_view.id, placement));
+                shown.push(native_view.order);
             }
         }
-        let mut changed = false;
         let mut to_report = Vec::new();
         for attached in self.views.borrow_mut().iter_mut() {
             let placement = placements
                 .iter()
                 .find(|(id, _)| *id == attached.id)
                 .map(|(_, placement)| *placement);
-            if std::mem::take(&mut attached.parked_uncommitted) {
-                changed = true;
-            }
+            attached.parked_uncommitted = false;
             if attached.placement == placement {
                 continue;
             }
@@ -421,7 +456,6 @@ impl WaylandNativeViews {
             if let Some(placement) = placement {
                 to_report.push((attached.key as u64, placement));
             }
-            changed = true;
         }
         if let Some(host) = &self.host {
             let window = self.window_handle();
@@ -429,7 +463,12 @@ impl WaylandNativeViews {
                 host.place_native_view(window, view, placement);
             }
         }
-        if *self.stacked.borrow() != shown_order {
+        let area = backdrop_area(placements.iter().map(|(_, placement)| placement.visible));
+        let backdrop_created = self.place_backdrop(area, background.unwrap_or_default());
+        if backdrop_created || *self.stacked.borrow() != shown_order {
+            if let Some(backdrop) = self.backdrop.borrow().as_ref() {
+                backdrop.subsurface.place_below(&self.parent);
+            }
             for id in shown_order.iter() {
                 if let Some(subsurface) = self
                     .views
@@ -442,9 +481,76 @@ impl WaylandNativeViews {
                 }
             }
             *self.stacked.borrow_mut() = shown_order;
-            changed = true;
         }
-        changed
+        shown
+    }
+
+    fn place_backdrop(&self, area: Option<Bounds<i32>>, background: Hsla) -> bool {
+        let (Some(globals), Some(subcompositor)) = (&self.backdrop_globals, &self.subcompositor)
+        else {
+            return false;
+        };
+        let mut backdrop = self.backdrop.borrow_mut();
+        let created = backdrop.is_none() && area.is_some();
+        if created {
+            let surface = globals.compositor.create_surface(&self.qh, ());
+            let subsurface = subcompositor.get_subsurface(&surface, &self.parent, &self.qh, ());
+            subsurface.set_sync();
+            let viewport = globals.viewporter.get_viewport(&surface, &self.qh, ());
+            let no_input = globals.compositor.create_region(&self.qh, ());
+            surface.set_input_region(Some(&no_input));
+            no_input.destroy();
+            *backdrop = Some(Backdrop {
+                surface,
+                subsurface,
+                viewport,
+                buffer: None,
+                area: None,
+            });
+        }
+        let Some(backdrop) = backdrop.as_mut() else {
+            return false;
+        };
+        let rgb = backdrop_rgb(background);
+        let repaint = backdrop.buffer.as_ref().map(|(_, painted)| *painted) != Some(rgb);
+        if backdrop.area == area && (area.is_none() || !repaint) {
+            return created;
+        }
+        let Some(area) = area else {
+            backdrop
+                .subsurface
+                .set_position(PARKED_POSITION, PARKED_POSITION);
+            backdrop.area = None;
+            return created;
+        };
+        if repaint {
+            let [red, green, blue] = rgb;
+            let buffer = globals.single_pixel_buffer.create_u32_rgba_buffer(
+                red,
+                green,
+                blue,
+                u32::MAX,
+                &self.qh,
+                (),
+            );
+            backdrop.surface.attach(Some(&buffer), 0, 0);
+            if let Some((previous, _)) = backdrop.buffer.replace((buffer, rgb)) {
+                previous.destroy();
+            }
+        }
+        let (width, height) = (area.size.width, area.size.height);
+        backdrop.viewport.set_destination(width, height);
+        let opaque = globals.compositor.create_region(&self.qh, ());
+        opaque.add(0, 0, width, height);
+        backdrop.surface.set_opaque_region(Some(&opaque));
+        opaque.destroy();
+        backdrop.surface.damage(0, 0, width, height);
+        backdrop.surface.commit();
+        backdrop
+            .subsurface
+            .set_position(area.origin.x, area.origin.y);
+        backdrop.area = Some(area);
+        created
     }
 
     pub(crate) fn set_focused(&self, id: Option<NativeViewId>) {
@@ -525,6 +631,7 @@ fn focus_notice(focused: Option<NativeViewId>, noticed: NativeViewId) -> FocusNo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::{point, size};
 
     #[test]
     fn a_focus_notice_for_the_focused_page_asks_the_engine_for_the_keyboard_again() {
@@ -617,6 +724,21 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    #[test]
+    fn the_backdrop_spans_every_shown_page_in_its_background_or_white() {
+        assert_eq!(backdrop_area(std::iter::empty()), None);
+        assert_eq!(
+            backdrop_area([rect(0, 40, 300, 560), rect(320, 0, 480, 600)].into_iter()),
+            Some(rect(0, 0, 800, 600))
+        );
+        assert_eq!(
+            backdrop_rgb(gpui::black()),
+            [0, 0, 0],
+            "a dark page keeps a dark backdrop"
+        );
+        assert_eq!(backdrop_rgb(gpui::transparent_black()), [u32::MAX; 3]);
     }
 
     #[test]

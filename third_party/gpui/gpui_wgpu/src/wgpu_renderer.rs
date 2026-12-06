@@ -3,9 +3,9 @@ use anyhow::{Context as _, Result};
 use bytemuck::{Pod, Zeroable};
 use collections::FxHashMap;
 use gpui::{
-    AtlasTextureId, BorderStyle, Bounds, DevicePixels, Edges, GpuSpecs, Hsla, PaintedPath,
-    PrimitiveBatch, Quad, ScaledPixels, Scene, Size, get_gamma_correction_ratios, quad_depth,
-    quad_depth_scale,
+    AtlasTextureId, BorderStyle, Bounds, ContentMask, DevicePixels, DrawOrder, Edges, GpuSpecs,
+    Hsla, PaintedPath, PrimitiveBatch, Quad, ScaledPixels, Scene, Size,
+    get_gamma_correction_ratios, quad_depth, quad_depth_scale,
 };
 use log::warn;
 #[cfg(not(target_family = "wasm"))]
@@ -228,7 +228,7 @@ struct WgpuRendererCore {
     transient_attachments: bool,
     adapter_info: wgpu::AdapterInfo,
     depth_texture: Option<DepthTexture>,
-    erases_native_views: bool,
+    native_view_holes: Option<NativeViewHoles>,
     /// Read by the headless renderer to create its render target.
     #[cfg(all(
         not(target_family = "wasm"),
@@ -1054,9 +1054,9 @@ impl WgpuRenderer {
         }
     }
 
-    pub fn set_erases_native_views(&mut self, erases: bool) {
+    pub fn set_native_view_holes(&mut self, holes: Option<NativeViewHoles>) {
         if let Some(core) = self.core_mut() {
-            core.erases_native_views = erases;
+            core.native_view_holes = holes;
         }
     }
 
@@ -1322,7 +1322,7 @@ impl WgpuRendererCore {
             transient_attachments: context.supports_transient_attachments(),
             adapter_info: context.adapter.get_info(),
             depth_texture: None,
-            erases_native_views: false,
+            native_view_holes: None,
             #[cfg(all(
                 not(target_family = "wasm"),
                 any(test, feature = "bench-support", feature = "test-support")
@@ -1575,7 +1575,7 @@ impl WgpuRendererCore {
                     // implemented by the WGPU renderer.
                     PrimitiveBatch::Surfaces(_surfaces) => {}
                     PrimitiveBatch::NativeViews(range) => {
-                        if self.erases_native_views {
+                        if self.native_view_holes.is_some() {
                             self.draw_instances(
                                 &instance_bindings.native_views,
                                 &self.resources().pipelines.native_views,
@@ -1670,7 +1670,7 @@ impl WgpuRendererCore {
             native_views: self.write_instance_binding(
                 "native_views_bind_group",
                 instance_offset,
-                &native_view_erases(scene, self.erases_native_views),
+                &native_view_erases(scene, self.native_view_holes.as_ref()),
             )?,
         })
     }
@@ -2407,8 +2407,8 @@ impl WgpuHeadlessRenderer {
         Ok(())
     }
 
-    pub fn set_erases_native_views(&mut self, erases: bool) {
-        self.core.erases_native_views = erases;
+    pub fn set_native_view_holes(&mut self, holes: Option<NativeViewHoles>) {
+        self.core.native_view_holes = holes;
     }
 
     fn render(&mut self, scene: &Scene, size: Size<DevicePixels>) -> anyhow::Result<()> {
@@ -2573,34 +2573,91 @@ const NATIVE_VIEW_ERASE: wgpu::BlendState = wgpu::BlendState {
     },
 };
 
-fn native_view_erases(scene: &Scene, erases: bool) -> Vec<Quad> {
-    if !erases {
+#[derive(Clone, Debug, PartialEq)]
+pub struct NativeViewHoles {
+    pub scale: f32,
+    pub shown: Vec<DrawOrder>,
+}
+
+pub fn native_view_logical_rect(bounds: Bounds<ScaledPixels>, scale: f32) -> Option<Bounds<i32>> {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let edge = |value: f32| {
+        let logical = (value / scale).round();
+        logical
+            .is_finite()
+            .then(|| logical.clamp(i32::MIN as f32, i32::MAX as f32) as i32)
+    };
+    let left = edge(bounds.origin.x.0)?;
+    let top = edge(bounds.origin.y.0)?;
+    let right = edge((bounds.origin.x + bounds.size.width).0)?;
+    let bottom = edge((bounds.origin.y + bounds.size.height).0)?;
+    Some(Bounds {
+        origin: gpui::point(left, top),
+        size: gpui::size(right.saturating_sub(left), bottom.saturating_sub(top)),
+    })
+}
+
+fn placed_device_rect(bounds: Bounds<ScaledPixels>, scale: f32) -> Option<Bounds<ScaledPixels>> {
+    let logical = native_view_logical_rect(bounds, scale)?;
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let device = |value: i32| ScaledPixels(value as f32 * scale);
+    Some(Bounds {
+        origin: gpui::point(device(logical.origin.x), device(logical.origin.y)),
+        size: gpui::size(device(logical.size.width), device(logical.size.height)),
+    })
+}
+
+fn native_view_erases(scene: &Scene, holes: Option<&NativeViewHoles>) -> Vec<Quad> {
+    let Some(holes) = holes else {
         return Vec::new();
-    }
+    };
     scene
         .native_views
         .iter()
-        .map(|native_view| Quad {
-            order: native_view.order,
-            border_style: BorderStyle::Solid,
-            bounds: if native_view.round_visible_clip {
-                native_view
-                    .bounds
-                    .intersect(&native_view.content_mask.bounds)
-            } else {
-                native_view.bounds
-            },
-            content_mask: native_view.content_mask,
-            background: Hsla {
-                h: 0.,
-                s: 0.,
-                l: 0.,
-                a: erased_opacity(native_view.opacity),
+        .map(|native_view| {
+            let placed = holes
+                .shown
+                .contains(&native_view.order)
+                .then(|| {
+                    let frame = placed_device_rect(native_view.bounds, holes.scale)?;
+                    let visible = placed_device_rect(
+                        native_view
+                            .bounds
+                            .intersect(&native_view.content_mask.bounds),
+                        holes.scale,
+                    )?;
+                    Some((frame, visible))
+                })
+                .flatten();
+            let (frame, visible) = placed.unwrap_or_default();
+            Quad {
+                order: native_view.order,
+                border_style: BorderStyle::Solid,
+                bounds: if native_view.round_visible_clip {
+                    visible
+                } else {
+                    frame
+                },
+                content_mask: ContentMask { bounds: visible },
+                background: Hsla {
+                    h: 0.,
+                    s: 0.,
+                    l: 0.,
+                    a: erased_opacity(native_view.opacity),
+                }
+                .into(),
+                border_color: Hsla::transparent_black(),
+                corner_radii: native_view.hole_corner_radii,
+                border_widths: Edges::default(),
             }
-            .into(),
-            border_color: Hsla::transparent_black(),
-            corner_radii: native_view.hole_corner_radii,
-            border_widths: Edges::default(),
         })
         .collect()
 }
@@ -2784,12 +2841,97 @@ mod tests {
     const ERASED: [u8; 4] = [0, 0, 0, 0];
 
     #[cfg(target_os = "linux")]
+    fn holes_for(scene: &Scene, scale: f32) -> Option<NativeViewHoles> {
+        Some(NativeViewHoles {
+            scale,
+            shown: scene
+                .native_views
+                .iter()
+                .map(|native_view| native_view.order)
+                .collect(),
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    fn page_at(x: f32, y: f32, width: f32, height: f32) -> Scene {
+        let page = Bounds {
+            origin: Point {
+                x: x.into(),
+                y: y.into(),
+            },
+            size: Size {
+                width: width.into(),
+                height: height.into(),
+            },
+        };
+        let mut scene = Scene::default();
+        scene.insert_primitive(solid_quad(0.0, 0.0, 64.0, 32.0, gpui::blue()));
+        scene.insert_primitive(gpui::PaintNativeView::new(
+            gpui::NativeViewId::for_test(1),
+            gpui::HitboxId::placeholder(),
+            page,
+            ContentMask { bounds: page },
+            gpui::transparent_black(),
+        ));
+        scene.finish();
+        scene
+    }
+
+    #[cfg(target_os = "linux")]
+    fn erased_columns(image: &image::RgbaImage, y: u32) -> Vec<u32> {
+        (0..image.width())
+            .filter(|&x| image.get_pixel(x, y).0[3] < 128)
+            .collect()
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_page_hole_covers_exactly_the_device_pixels_its_logical_placement_does()
+    -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        for (scale, left, right, top) in [(2.0, 10.6, 41.2, 3.4), (1.5, 9.9, 40.6, 2.6)] {
+            let scene = page_at(left, top, right - left, 24.0);
+            renderer.set_native_view_holes(holes_for(&scene, scale));
+            let image = renderer.render_scene_to_image(&scene, device_size(64, 32))?;
+            let placed = native_view_logical_rect(scene.native_views[0].bounds, scale)
+                .expect("the page is placed");
+            let first_center_inside = |logical: i32| (logical as f32 * scale - 0.5).ceil() as u32;
+            let first = first_center_inside(placed.origin.x);
+            let last = first_center_inside(placed.origin.x + placed.size.width);
+            assert_eq!(
+                erased_columns(&image, 16),
+                (first..last).collect::<Vec<_>>(),
+                "at {scale}x the hole spans the page's logical placement"
+            );
+            let first_row = first_center_inside(placed.origin.y);
+            assert_eq!(image.get_pixel(32, first_row.saturating_sub(1)).0[3], 255);
+            assert_eq!(image.get_pixel(32, first_row).0[3], 0);
+        }
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_page_occurrence_that_is_not_shown_leaves_the_window_painted() -> anyhow::Result<()> {
+        let mut renderer = WgpuHeadlessRenderer::new()?;
+        let scene = page_at(16.0, 0.0, 32.0, 32.0);
+        renderer.set_native_view_holes(Some(NativeViewHoles {
+            scale: 1.0,
+            shown: Vec::new(),
+        }));
+        let image = renderer.render_scene_to_image(&scene, device_size(64, 32))?;
+        assert_pixel(&image, 32, 16, BLUE);
+        Ok(())
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
     fn an_erasing_renderer_shows_the_page_through_and_draws_later_content_over_it()
     -> anyhow::Result<()> {
         let mut renderer = WgpuHeadlessRenderer::new()?;
-        renderer.set_erases_native_views(true);
-        let image = renderer.render_scene_to_image(&page_under_menu(0.0), device_size(64, 32))?;
+        let scene = page_under_menu(0.0);
+        renderer.set_native_view_holes(holes_for(&scene, 1.0));
+        let image = renderer.render_scene_to_image(&scene, device_size(64, 32))?;
         assert_pixel(&image, 8, 16, BLUE);
         assert_pixel(&image, 20, 24, ERASED);
         assert_pixel(&image, 16, 0, ERASED);
@@ -2803,8 +2945,9 @@ mod tests {
     #[test]
     fn a_rounded_page_keeps_what_is_drawn_beneath_its_corners() -> anyhow::Result<()> {
         let mut renderer = WgpuHeadlessRenderer::new()?;
-        renderer.set_erases_native_views(true);
-        let image = renderer.render_scene_to_image(&page_under_menu(8.0), device_size(64, 32))?;
+        let scene = page_under_menu(8.0);
+        renderer.set_native_view_holes(holes_for(&scene, 1.0));
+        let image = renderer.render_scene_to_image(&scene, device_size(64, 32))?;
         assert_pixel(&image, 16, 0, BLUE);
         assert_pixel(&image, 47, 31, BLUE);
         assert_pixel(&image, 20, 16, ERASED);

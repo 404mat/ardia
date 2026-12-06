@@ -485,20 +485,47 @@ impl Window {
 
     pub(super) fn native_view_input_steps(&self) -> Vec<NativeViewInputStep> {
         let scale_factor = self.scale_factor();
-        let views: Vec<(HitboxId, Bounds<Pixels>)> = self
+        let views: Vec<NativeViewInputArea> = self
             .rendered_frame
             .scene
             .attached_native_views()
             .map(|native_view| {
-                (
-                    native_view.hitbox_id,
-                    to_logical(
-                        native_view
-                            .bounds
-                            .intersect(&native_view.content_mask.bounds),
-                        scale_factor,
-                    ),
-                )
+                let visible = to_logical(
+                    native_view
+                        .bounds
+                        .intersect(&native_view.content_mask.bounds),
+                    scale_factor,
+                );
+                let state = self
+                    .native_views
+                    .iter()
+                    .filter_map(Weak::upgrade)
+                    .find(|view| view.id == native_view.id);
+                let radii = state
+                    .as_ref()
+                    .map(|state| state.corner_radii.get())
+                    .unwrap_or_default();
+                let rounded = radii.top_left > Pixels::ZERO
+                    || radii.top_right > Pixels::ZERO
+                    || radii.bottom_right > Pixels::ZERO
+                    || radii.bottom_left > Pixels::ZERO;
+                let shape = if !rounded || native_view.is_transformed() {
+                    None
+                } else if native_view.round_visible_clip {
+                    Some((visible, radii))
+                } else {
+                    self.rendered_frame
+                        .hitboxes
+                        .iter()
+                        .find(|hitbox| hitbox.id == native_view.hitbox_id)
+                        .map(|hitbox| (hitbox.bounds, radii))
+                };
+                NativeViewInputArea {
+                    hitbox_id: native_view.hitbox_id,
+                    holder: state.and_then(|state| state.holder_hitbox.get()),
+                    bounds: visible,
+                    shape,
+                }
             })
             .collect();
         native_view_input_steps(
@@ -637,32 +664,160 @@ fn upright_bounds(
     }
 }
 
+struct NativeViewInputArea {
+    hitbox_id: HitboxId,
+    holder: Option<HitboxId>,
+    bounds: Bounds<Pixels>,
+    shape: Option<(Bounds<Pixels>, Corners<Pixels>)>,
+}
+
 fn native_view_input_steps(
-    views: Vec<(HitboxId, Bounds<Pixels>)>,
+    views: Vec<NativeViewInputArea>,
     hitboxes: impl Iterator<Item = (HitboxId, Bounds<Pixels>)>,
 ) -> Vec<NativeViewInputStep> {
     let mut steps = Vec::new();
     if views.is_empty() {
         return steps;
     }
+    let mut sources: Vec<HitboxId> = Vec::new();
     let mut shown: Vec<Bounds<Pixels>> = Vec::new();
+    let mut given_to_window: Vec<Bounds<Pixels>> = Vec::new();
     for (id, bounds) in hitboxes {
-        if let Some((_, view)) = views.iter().find(|(hitbox, _)| *hitbox == id) {
-            if !view.is_empty() {
-                steps.push(NativeViewInputStep::ToView(*view));
-                shown.push(*view);
+        if let Some(view) = views.iter().find(|view| view.hitbox_id == id) {
+            let area = whole_pixels(view.bounds.intersect(&bounds));
+            if area.is_empty() {
+                continue;
             }
+            let below: Vec<NativeViewInputStep> = steps
+                .iter()
+                .zip(&sources)
+                .filter(|(_, source)| Some(**source) != view.holder)
+                .map(|(step, _)| *step)
+                .collect();
+            let corners = view
+                .shape
+                .map(|(shape, radii)| corners_outside(area, shape, radii, &below))
+                .unwrap_or_default();
+            steps.push(NativeViewInputStep::ToView(area));
+            sources.push(id);
+            given_to_window.clear();
+            for corner in corners {
+                steps.push(NativeViewInputStep::ToWindow(corner));
+                sources.push(id);
+                given_to_window.push(corner);
+            }
+            shown.push(area);
             continue;
         }
         for view in &shown {
             let covered = bounds.intersect(view);
-            let step = NativeViewInputStep::ToWindow(covered);
-            if !covered.is_empty() && steps.last() != Some(&step) {
-                steps.push(step);
+            if covered.is_empty()
+                || given_to_window
+                    .iter()
+                    .any(|given| bounds_cover(given, &covered))
+            {
+                continue;
             }
+            steps.push(NativeViewInputStep::ToWindow(covered));
+            sources.push(id);
+            given_to_window.push(covered);
         }
     }
     steps
+}
+
+fn bounds_cover(outer: &Bounds<Pixels>, inner: &Bounds<Pixels>) -> bool {
+    outer.origin.x <= inner.origin.x
+        && outer.origin.y <= inner.origin.y
+        && outer.origin.x + outer.size.width >= inner.origin.x + inner.size.width
+        && outer.origin.y + outer.size.height >= inner.origin.y + inner.size.height
+}
+
+fn whole_pixels(bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+    let left = bounds.origin.x.0.round();
+    let top = bounds.origin.y.0.round();
+    let right = (bounds.origin.x.0 + bounds.size.width.0).round();
+    let bottom = (bounds.origin.y.0 + bounds.size.height.0).round();
+    Bounds {
+        origin: crate::point(px(left), px(top)),
+        size: crate::size(px((right - left).max(0.)), px((bottom - top).max(0.))),
+    }
+}
+
+fn window_takes_input(steps: &[NativeViewInputStep], position: Point<Pixels>) -> bool {
+    steps.iter().fold(true, |window_takes, step| match step {
+        NativeViewInputStep::ToView(bounds) if bounds.contains(&position) => false,
+        NativeViewInputStep::ToWindow(bounds) if bounds.contains(&position) => true,
+        _ => window_takes,
+    })
+}
+
+fn corners_outside(
+    area: Bounds<Pixels>,
+    shape: Bounds<Pixels>,
+    radii: Corners<Pixels>,
+    below: &[NativeViewInputStep],
+) -> Vec<Bounds<Pixels>> {
+    let limit = shape.size.width.0.min(shape.size.height.0) / 2.;
+    let left = area.origin.x.0 as i32;
+    let top = area.origin.y.0 as i32;
+    let right = left + area.size.width.0 as i32;
+    let bottom = top + area.size.height.0 as i32;
+    let center = |x: i32, y: i32| crate::point(px(x as f32 + 0.5), px(y as f32 + 0.5));
+    let mut rects: Vec<Bounds<Pixels>> = Vec::new();
+    for (radius, from_left, from_top) in [
+        (radii.top_left, true, true),
+        (radii.top_right, false, true),
+        (radii.bottom_right, false, false),
+        (radii.bottom_left, true, false),
+    ] {
+        let radius = radius.0.max(0.).min(limit);
+        if radius <= 0. {
+            continue;
+        }
+        let reach = radius.ceil() as i32 + 1;
+        let rows = if from_top {
+            top..(top + reach).min(bottom)
+        } else {
+            (bottom - reach).max(top)..bottom
+        };
+        for y in rows {
+            let columns: Vec<i32> = if from_left {
+                (left..(left + reach).min(right)).collect()
+            } else {
+                ((right - reach).max(left)..right).rev().collect()
+            };
+            let mut outside: Vec<i32> = columns
+                .into_iter()
+                .take_while(|&x| !rounded_bounds_contain(shape, radii, center(x, y)))
+                .filter(|&x| window_takes_input(below, center(x, y)))
+                .collect();
+            outside.sort_unstable();
+            let mut runs: Vec<(i32, i32)> = Vec::new();
+            for x in outside {
+                match runs.last_mut() {
+                    Some((_, end)) if *end == x => *end = x + 1,
+                    _ => runs.push((x, x + 1)),
+                }
+            }
+            for (start, end) in runs {
+                let row = Bounds {
+                    origin: crate::point(px(start as f32), px(y as f32)),
+                    size: crate::size(px((end - start) as f32), px(1.)),
+                };
+                let merged = rects.iter_mut().rev().find(|rect| {
+                    rect.origin.x == row.origin.x
+                        && rect.size.width == row.size.width
+                        && rect.origin.y + rect.size.height == row.origin.y
+                });
+                match merged {
+                    Some(rect) => rect.size.height += px(1.),
+                    None => rects.push(row),
+                }
+            }
+        }
+    }
+    rects
 }
 
 fn to_logical(bounds: Bounds<ScaledPixels>, scale_factor: f32) -> Bounds<Pixels> {
@@ -739,18 +894,150 @@ fn rounded_bounds_contain(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::window::HitboxId;
     use crate::{
         Context, Entity, FocusHandle, InputHandler, KeyBinding, Keystroke, Modifiers, MouseButton,
         Radians, Render, TestAppContext, UTF16Selection, VisualTestContext, WindowHandle, canvas,
         point, prelude::*, px, rgb,
     };
-    use crate::window::HitboxId;
     use std::ops::Range;
 
     fn rect(x: f32, y: f32, width: f32, height: f32) -> Bounds<Pixels> {
         Bounds {
             origin: point(px(x), px(y)),
             size: crate::size(px(width), px(height)),
+        }
+    }
+
+    fn area(hitbox_id: HitboxId, bounds: Bounds<Pixels>) -> NativeViewInputArea {
+        NativeViewInputArea {
+            hitbox_id,
+            holder: None,
+            bounds,
+            shape: None,
+        }
+    }
+
+    fn rounded(
+        hitbox_id: HitboxId,
+        holder: Option<HitboxId>,
+        bounds: Bounds<Pixels>,
+        radius: f32,
+    ) -> NativeViewInputArea {
+        NativeViewInputArea {
+            hitbox_id,
+            holder,
+            bounds,
+            shape: Some((bounds, Corners::all(px(radius)))),
+        }
+    }
+
+    #[test]
+    fn a_rounded_page_leaves_input_outside_its_corners_to_the_window() {
+        let page = rect(10., 10., 100., 80.);
+        let steps = native_view_input_steps(
+            vec![rounded(HitboxId(2), None, page, 10.)],
+            [(HitboxId(1), rect(0., 0., 200., 200.)), (HitboxId(2), page)].into_iter(),
+        );
+        let takes = |x: f32, y: f32| window_takes_input(&steps, point(px(x), px(y)));
+        assert!(takes(10.5, 10.5) && takes(109.5, 10.5) && takes(10.5, 89.5) && takes(109.5, 89.5));
+        assert!(
+            takes(12.5, 11.5) && !takes(15.5, 15.5) && !takes(20.5, 10.5) && !takes(10.5, 20.5)
+        );
+        assert!(!takes(60.5, 50.5) && takes(9.5, 50.5) && takes(110.5, 50.5));
+        assert!(
+            steps.len() < 4 * 10 + 1,
+            "corner rows that line up are merged: {steps:?}"
+        );
+    }
+
+    #[test]
+    fn a_rounded_page_held_above_another_gives_its_corners_to_the_page_beneath() {
+        let main = rect(0., 0., 800., 600.);
+        let peek = rect(100., 100., 400., 300.);
+        let hitboxes = || {
+            [
+                (HitboxId(1), main),
+                (HitboxId(2), peek),
+                (HitboxId(3), peek),
+            ]
+            .into_iter()
+        };
+        let corner = point(px(100.5), px(100.5));
+        let held = native_view_input_steps(
+            vec![
+                area(HitboxId(1), main),
+                rounded(HitboxId(3), Some(HitboxId(2)), peek, 20.),
+            ],
+            hitboxes(),
+        );
+        assert!(!window_takes_input(&held, corner));
+        let covered = native_view_input_steps(
+            vec![
+                area(HitboxId(1), main),
+                rounded(HitboxId(3), None, peek, 20.),
+            ],
+            hitboxes(),
+        );
+        assert!(window_takes_input(&covered, corner));
+    }
+
+    #[test]
+    fn a_hitbox_inside_one_already_given_to_the_window_adds_nothing() {
+        let page = rect(0., 0., 800., 600.);
+        let menu = rect(500., 40., 200., 300.);
+        let steps = native_view_input_steps(
+            vec![area(HitboxId(1), page)],
+            [
+                (HitboxId(1), page),
+                (HitboxId(2), menu),
+                (HitboxId(3), rect(510., 60., 180., 30.)),
+                (HitboxId(4), rect(510., 100., 180., 30.)),
+            ]
+            .into_iter(),
+        );
+        assert_eq!(
+            steps,
+            [
+                NativeViewInputStep::ToView(page),
+                NativeViewInputStep::ToWindow(menu),
+            ]
+        );
+    }
+
+    #[gpui::test]
+    fn the_input_steps_agree_with_hit_testing_in_rounded_corners(cx: &mut TestAppContext) {
+        let window = open_window(cx);
+        let platform_window = cx.test_window(window.into());
+        window
+            .update(cx, |view, window, cx| {
+                let upper = new_native_view(window, cx);
+                window.set_native_view_corner_radius(&upper, px(12.));
+                view.rounded_view = Some(upper);
+                cx.notify();
+            })
+            .unwrap();
+        for occludes in [false, true] {
+            window
+                .update(cx, |view, _, cx| {
+                    view.occludes_under_rounded_view = occludes;
+                    cx.notify();
+                })
+                .unwrap();
+            cx.run_until_parked();
+            let steps = window
+                .update(cx, |_, window, _| window.native_view_input_steps())
+                .unwrap();
+            for y in 50..110 {
+                for x in 50..110 {
+                    let position = point(px(x as f32 + 0.5), px(y as f32 + 0.5));
+                    assert_eq!(
+                        window_takes_input(&steps, position),
+                        platform_window.hit_test_native_view(position).is_none(),
+                        "at {position:?} with occludes {occludes}: {steps:?}"
+                    );
+                }
+            }
         }
     }
 
@@ -762,7 +1049,7 @@ mod tests {
         let sidebar = rect(0., 0., 300., 600.);
         let toolbar = rect(0., 0., 800., 40.);
         let steps = native_view_input_steps(
-            vec![(page, page_bounds)],
+            vec![area(page, page_bounds)],
             [
                 (HitboxId(1), window),
                 (HitboxId(5), toolbar),
@@ -788,7 +1075,7 @@ mod tests {
         let peek = rect(100., 100., 400., 300.);
         let menu = rect(400., 200., 200., 300.);
         let steps = native_view_input_steps(
-            vec![(HitboxId(1), main), (HitboxId(3), peek)],
+            vec![area(HitboxId(1), main), area(HitboxId(3), peek)],
             [
                 (HitboxId(1), main),
                 (HitboxId(2), menu),
