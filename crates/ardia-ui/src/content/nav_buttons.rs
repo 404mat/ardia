@@ -574,12 +574,20 @@ impl HistoryGesture {
                 return;
             }
             let m = event.modifiers();
-            click(open_mode_for(m.platform, m.shift, m.alt, false), window, cx);
+            click(
+                open_mode_for(crate::keybindings::primary_held(&m), m.shift, m.alt, false),
+                window,
+                cx,
+            );
         })
         .on_mouse_down(MouseButton::Middle, move |event, window, cx| {
             cx.stop_propagation();
             let m = event.modifiers;
-            middle(open_mode_for(m.platform, m.shift, m.alt, true), window, cx);
+            middle(
+                open_mode_for(crate::keybindings::primary_held(&m), m.shift, m.alt, true),
+                window,
+                cx,
+            );
         })
         .on_mouse_down(MouseButton::Right, move |_, window, cx| {
             cx.stop_propagation();
@@ -727,7 +735,11 @@ impl RenderOnce for ReloadButton {
                         emit.send(focus, window, cx);
                     }
                     let m = event.modifiers();
-                    emit.send(reload_click(&tab, loading, m.platform, m.shift), window, cx);
+                    emit.send(
+                        reload_click(&tab, loading, crate::keybindings::primary_held(&m), m.shift),
+                        window,
+                        cx,
+                    );
                 })
                 .on_mouse_down(MouseButton::Middle, move |event, window, cx| {
                     cx.stop_propagation();
@@ -735,7 +747,12 @@ impl RenderOnce for ReloadButton {
                         middle_emit.send(focus, window, cx);
                     }
                     let m = event.modifiers;
-                    for msg in reload_middle_click(&middle_tab, m.platform, m.shift, m.alt) {
+                    for msg in reload_middle_click(
+                        &middle_tab,
+                        crate::keybindings::primary_held(&m),
+                        m.shift,
+                        m.alt,
+                    ) {
                         middle_emit.send(msg, window, cx);
                     }
                 })
