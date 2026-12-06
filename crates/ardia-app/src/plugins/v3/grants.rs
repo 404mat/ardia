@@ -133,20 +133,24 @@ impl GrantBook {
         self.plugins.get(id)
     }
 
-    pub fn set(&mut self, manifest: &ManifestV3, toggle: AccessToggle, on: bool) -> bool {
+    pub fn set(
+        &mut self,
+        manifest: &ManifestV3,
+        toggle: AccessToggle,
+        on: bool,
+    ) -> Result<bool, String> {
+        if toggle == AccessToggle::Enabled && !on {
+            return self.turn_off(&manifest.id);
+        }
         if !available(manifest, toggle) {
-            return false;
+            return Ok(false);
         }
         let hash = manifest.capability_hash();
-        let grants = self.plugins.entry(manifest.id.clone()).or_default();
-        if toggle == AccessToggle::Enabled && on {
+        let mut grants = self.plugins.get(&manifest.id).cloned().unwrap_or_default();
+        if toggle == AccessToggle::Enabled {
             if grants.approved != hash {
-                let previous = std::mem::take(grants);
+                let previous = std::mem::take(&mut grants);
                 grants.approved = hash;
-                grants.private_windows = false;
-                grants.window_root = false;
-                grants.tab_viewport = false;
-                grants.webview_origins = false;
                 let first = previous.approved.is_empty();
                 grants.subprocesses = available(manifest, AccessToggle::Subprocesses)
                     && (first || previous.subprocesses);
@@ -154,44 +158,71 @@ impl GrantBook {
                     && (first || previous.ui_overrides);
             }
         } else if grants.approved != hash {
-            return false;
+            return Ok(false);
         }
         if grants.get(toggle) == on {
-            return false;
+            return Ok(false);
         }
         grants.set(toggle, on);
-        self.save();
-        true
+        self.commit(&manifest.id, grants, on)
     }
 
-    pub fn forget(&mut self, id: &str) {
-        if self.plugins.remove(id).is_some() {
-            self.save();
+    pub fn turn_off(&mut self, id: &str) -> Result<bool, String> {
+        let Some(mut grants) = self.plugins.get(id).cloned() else {
+            return Ok(false);
+        };
+        if !grants.enabled {
+            return Ok(false);
+        }
+        grants.enabled = false;
+        self.commit(id, grants, false)
+    }
+
+    fn commit(&mut self, id: &str, grants: Grants, widens: bool) -> Result<bool, String> {
+        let previous = self.plugins.insert(id.to_owned(), grants);
+        match self.save() {
+            Ok(()) => Ok(true),
+            Err(problem) if widens => {
+                match previous {
+                    Some(previous) => self.plugins.insert(id.to_owned(), previous),
+                    None => self.plugins.remove(id),
+                };
+                Err(problem)
+            }
+            Err(problem) => Err(problem),
         }
     }
 
-    fn save(&self) {
+    pub fn forget(&mut self, id: &str) -> Result<(), String> {
+        if self.plugins.remove(id).is_some() {
+            self.save()?;
+        }
+        Ok(())
+    }
+
+    fn save(&self) -> Result<(), String> {
         let Some(path) = self.path.as_ref() else {
-            return;
+            return Ok(());
         };
         let stored = Stored {
             version: 1,
             plugins: self.plugins.clone(),
         };
-        let Ok(bytes) = serde_json::to_vec_pretty(&stored) else {
-            return;
-        };
-        let written = path
-            .parent()
-            .map_or(Ok(()), std::fs::create_dir_all)
-            .and_then(|()| {
-                let staged = path.with_extension("json.tmp");
-                std::fs::write(&staged, bytes).and_then(|()| std::fs::rename(&staged, path))
+        let written = serde_json::to_vec_pretty(&stored)
+            .map_err(std::io::Error::other)
+            .and_then(|bytes| {
+                path.parent()
+                    .map_or(Ok(()), std::fs::create_dir_all)
+                    .and_then(|()| {
+                        let staged = path.with_extension("json.tmp");
+                        std::fs::write(&staged, bytes).and_then(|()| std::fs::rename(&staged, path))
+                    })
             });
-        if let Err(error) = written {
+        written.map_err(|error| {
             log::warn!(target: "ardia_app::plugins::v3", "couldn't save plugin grants: {error}");
             ardia_telemetry::plugins_v3::failed(ardia_telemetry::plugins_v3::Failure::Grant);
-        }
+            format!("Ardia couldn't save plugin access ({error}), so the change won't last past a restart")
+        })
     }
 }
 
@@ -309,29 +340,39 @@ mod tests {
             r#"{"chrome":true,"windowRoot":true,"tabViewport":true,"webview":["https://example.com"]}"#,
         );
         let mut book = GrantBook::in_memory();
-        assert!(
-            !book.set(&declared, AccessToggle::WindowRoot, true),
+        assert_eq!(
+            book.set(&declared, AccessToggle::WindowRoot, true),
+            Ok(false),
             "nothing before approval"
         );
-        assert!(book.set(&declared, AccessToggle::Enabled, true));
+        assert_eq!(book.set(&declared, AccessToggle::Enabled, true), Ok(true));
         let now = effective(&declared, book.get("p").unwrap());
         assert!(now.enabled);
         assert!(!now.window_root && !now.tab_viewport && !now.webview_origins);
-        assert!(book.set(&declared, AccessToggle::WindowRoot, true));
-        assert!(book.set(&declared, AccessToggle::TabViewport, true));
-        assert!(book.set(&declared, AccessToggle::WebViewOrigins, true));
+        assert_eq!(
+            book.set(&declared, AccessToggle::WindowRoot, true),
+            Ok(true)
+        );
+        assert_eq!(
+            book.set(&declared, AccessToggle::TabViewport, true),
+            Ok(true)
+        );
+        assert_eq!(
+            book.set(&declared, AccessToggle::WebViewOrigins, true),
+            Ok(true)
+        );
         let now = effective(&declared, book.get("p").unwrap());
         assert!(now.window_root && now.tab_viewport && now.webview_origins);
 
         let undeclared = manifest(r#"{"chrome":true}"#);
         let mut book = GrantBook::in_memory();
-        assert!(book.set(&undeclared, AccessToggle::Enabled, true));
+        assert_eq!(book.set(&undeclared, AccessToggle::Enabled, true), Ok(true));
         for toggle in [
             AccessToggle::WindowRoot,
             AccessToggle::TabViewport,
             AccessToggle::WebViewOrigins,
         ] {
-            assert!(!book.set(&undeclared, toggle, true), "{toggle:?}");
+            assert_eq!(book.set(&undeclared, toggle, true), Ok(false), "{toggle:?}");
         }
         let now = effective(&undeclared, book.get("p").unwrap());
         assert!(!now.window_root && !now.tab_viewport && !now.webview_origins);
@@ -341,13 +382,13 @@ mod tests {
     fn grown_capabilities_turn_the_plugin_off_until_reviewed() {
         let first = manifest(r#"{"tabs":true}"#);
         let mut book = GrantBook::in_memory();
-        assert!(book.set(&first, AccessToggle::Enabled, true));
+        assert_eq!(book.set(&first, AccessToggle::Enabled, true), Ok(true));
         assert!(effective(&first, book.get("p").unwrap()).enabled);
         let grown = manifest(r#"{"tabs":true,"process":["git"]}"#);
         assert!(needs_review(&grown, book.get("p")));
         assert!(!effective(&grown, book.get("p").unwrap()).enabled);
         assert!(toggles(&grown, book.get("p")).iter().all(|state| !state.on));
-        assert!(book.set(&grown, AccessToggle::Enabled, true));
+        assert_eq!(book.set(&grown, AccessToggle::Enabled, true), Ok(true));
         assert!(!needs_review(&grown, book.get("p")));
         assert!(effective(&grown, book.get("p").unwrap()).enabled);
     }
@@ -357,11 +398,65 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let declared = manifest(r#"{"process":true,"privateWindows":true}"#);
         let mut book = GrantBook::load(dir.path());
-        assert!(book.set(&declared, AccessToggle::Enabled, true));
-        assert!(book.set(&declared, AccessToggle::PrivateWindows, true));
+        assert_eq!(book.set(&declared, AccessToggle::Enabled, true), Ok(true));
+        assert_eq!(
+            book.set(&declared, AccessToggle::PrivateWindows, true),
+            Ok(true)
+        );
         let again = GrantBook::load(dir.path());
         let now = effective(&declared, again.get("p").unwrap());
         assert!(now.enabled && now.private_windows && now.subprocesses);
+    }
+
+    #[test]
+    fn a_running_plugin_can_always_be_turned_off_even_after_its_manifest_changed() {
+        let first = manifest(r#"{"tabs":true}"#);
+        let mut book = GrantBook::in_memory();
+        assert_eq!(book.set(&first, AccessToggle::Enabled, true), Ok(true));
+        let grown = manifest(r#"{"tabs":true,"process":["git"]}"#);
+        assert_eq!(
+            book.set(&grown, AccessToggle::PrivateWindows, true),
+            Ok(false)
+        );
+        assert_eq!(book.set(&grown, AccessToggle::Enabled, false), Ok(true));
+        assert!(!book.get("p").unwrap().enabled);
+        assert_eq!(book.set(&grown, AccessToggle::Enabled, false), Ok(false));
+        assert_eq!(book.turn_off("p"), Ok(false));
+        assert_eq!(book.turn_off("missing"), Ok(false));
+    }
+
+    #[test]
+    fn a_grant_that_cant_be_saved_is_reported_and_only_a_revocation_sticks_in_memory() {
+        let dir = tempfile::tempdir().unwrap();
+        let declared = manifest(r#"{"tabs":true}"#);
+        let mut book = GrantBook::load(dir.path());
+        assert_eq!(book.set(&declared, AccessToggle::Enabled, true), Ok(true));
+        let folder = dir.path().join(GRANTS_FOLDER);
+        std::fs::remove_dir_all(&folder).unwrap();
+        std::fs::write(&folder, b"not a folder").unwrap();
+
+        let revoked = book.set(&declared, AccessToggle::Enabled, false);
+        assert!(revoked.is_err(), "{revoked:?}");
+        assert!(
+            !effective(&declared, book.get("p").unwrap()).enabled,
+            "turning off holds in memory so the runtime stops"
+        );
+
+        let granted = book.set(&declared, AccessToggle::Enabled, true);
+        assert!(granted.is_err(), "{granted:?}");
+        assert!(
+            !book.get("p").unwrap().enabled,
+            "a grant that didn't save isn't kept"
+        );
+
+        let mut fresh = GrantBook::load(dir.path());
+        let other = parse(r#"{"manifest":3,"id":"q","name":"Q","main":"m.ts"}"#).unwrap();
+        assert!(fresh.set(&other, AccessToggle::Enabled, true).is_err());
+        assert!(
+            fresh.get("q").is_none(),
+            "an unsaved first approval leaves nothing behind"
+        );
+        assert!(fresh.forget("q").is_ok());
     }
 
     #[test]

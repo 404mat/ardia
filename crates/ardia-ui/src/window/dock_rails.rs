@@ -24,14 +24,14 @@ pub struct RailPlan {
     pub active: usize,
 }
 
-pub fn plan(docks: &Docks) -> Vec<RailPlan> {
+pub fn plan(docks: &Docks, private: bool) -> Vec<RailPlan> {
     let any_entries = DockEdge::ALL
         .into_iter()
-        .any(|edge| chrome_slots::contributed(SlotId::dock(edge)));
+        .any(|edge| chrome_slots::contributed_in(SlotId::dock(edge), private));
     if !chrome_slots::has_dock_panels() && !any_entries {
         return Vec::new();
     }
-    let shown = chrome_slots::shown_dock_panels(docks);
+    let shown = chrome_slots::shown_dock_panels_in(docks, private);
     DockEdge::ALL
         .into_iter()
         .filter_map(|edge| {
@@ -45,7 +45,7 @@ pub fn plan(docks: &Docks) -> Vec<RailPlan> {
                 .filter(|(at, _)| *at == edge)
                 .map(|(_, panel)| panel)
                 .collect();
-            if here.is_empty() && !chrome_slots::contributed(slot) {
+            if here.is_empty() && !chrome_slots::contributed_in(slot, private) {
                 return None;
             }
             let ids: Vec<&str> = here.iter().map(|panel| panel.id.as_ref()).collect();

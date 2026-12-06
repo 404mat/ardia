@@ -118,9 +118,15 @@ impl UiSink for ChannelSink {
     }
 }
 
+struct Mount {
+    handle: SlotHandle,
+    _view: Entity<ShellView>,
+    panel: Option<String>,
+}
+
 #[derive(Default)]
 struct Owned {
-    mounts: Vec<(SlotHandle, Entity<ShellView>)>,
+    mounts: Vec<Mount>,
     keys: Vec<(String, KeymapHandle)>,
     private: bool,
 }
@@ -150,17 +156,27 @@ impl UiState {
     #[cfg(test)]
     pub fn mounts(&self, owner: &str) -> Vec<u64> {
         self.owners.get(owner).map_or_else(Vec::new, |owned| {
-            owned.mounts.iter().map(|(handle, _)| handle.id()).collect()
+            owned.mounts.iter().map(|mount| mount.handle.id()).collect()
         })
     }
 
-    fn keep(&mut self, owner: String, handle: SlotHandle, view: Entity<ShellView>) -> u64 {
+    fn keep(
+        &mut self,
+        owner: String,
+        handle: SlotHandle,
+        view: Entity<ShellView>,
+        panel: Option<String>,
+    ) -> u64 {
         let id = handle.id();
-        self.owners
-            .entry(owner)
-            .or_default()
-            .mounts
-            .push((handle, view));
+        let mounts = &mut self.owners.entry(owner).or_default().mounts;
+        if panel.is_some() {
+            mounts.retain(|mount| mount.panel != panel);
+        }
+        mounts.push(Mount {
+            handle,
+            _view: view,
+            panel,
+        });
         id
     }
 
@@ -184,13 +200,13 @@ impl UiState {
                 } = *mount;
                 let (owner, shown) = mount_view(view, cx);
                 let panel = DockPanel {
-                    id: id.into(),
+                    id: id.clone().into(),
                     title: title.into(),
                     owner: owner.clone().into(),
                     view: shown.clone().into(),
                 };
                 let outcome = chrome_slots::register_dock_panel_checked(edge, panel, cx)
-                    .map(|handle| self.keep(owner, handle, shown));
+                    .map(|handle| self.keep(owner, handle, shown, Some(id)));
                 if outcome.is_ok() {
                     ardia_telemetry::plugins_v3::note(
                         ardia_telemetry::plugins_v3::Event::DockPanelRegistered,
@@ -218,7 +234,7 @@ impl UiState {
                 )
                 .priority(priority);
                 let outcome = chrome_slots::register_checked(contribution, policy, cx)
-                    .map(|handle| self.keep(owner, handle, shown));
+                    .map(|handle| self.keep(owner, handle, shown, None));
                 if outcome.is_ok() {
                     ardia_telemetry::plugins_v3::note(
                         ardia_telemetry::plugins_v3::Event::SlotRegistered,
@@ -242,10 +258,10 @@ impl UiState {
                     let at = owned
                         .mounts
                         .iter()
-                        .position(|(kept, _)| kept.id() == handle)?;
+                        .position(|kept| kept.handle.id() == handle)?;
                     Some(owned.mounts.swap_remove(at))
                 });
-                let removed = found.is_some_and(|(handle, _view)| handle.dispose(cx));
+                let removed = found.is_some_and(|mount| mount.handle.dispose(cx));
                 if removed {
                     cx.refresh_windows();
                 }
@@ -328,8 +344,8 @@ impl UiState {
             return 0;
         };
         let mut released = 0;
-        for (handle, _view) in owned.mounts {
-            released += 1 + usize::from(handle.dispose(cx));
+        for mount in owned.mounts {
+            released += 1 + usize::from(mount.handle.dispose(cx));
         }
         let registry = cx.default_global::<PluginKeymapRegistry>();
         for (_, handle) in owned.keys {

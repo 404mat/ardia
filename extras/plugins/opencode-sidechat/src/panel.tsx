@@ -15,7 +15,9 @@ import {
   hostOf,
   parseEvent,
   promptWithContext,
+  withoutPendingReply,
 } from "./runner";
+import { Turns, launch } from "./session";
 import type { Exit, Message, TabContext } from "./runner";
 
 type Output = { id: number; stream: "stdout" | "stderr"; data: string };
@@ -84,6 +86,7 @@ export default function SideChat(_props: {}, cx: ViewContext<{}>) {
   const [draft, setDraft] = cx.useState<string>("");
   const [busy, setBusy] = cx.useState<boolean>(false);
   const run = cx.useRef<Run>(idle());
+  const turns = cx.useRef<Turns>(new Turns());
   const wired = cx.useRef<boolean>(false);
 
   const take = (line: string) => {
@@ -107,10 +110,17 @@ export default function SideChat(_props: {}, cx: ViewContext<{}>) {
     setBusy(false);
   };
   const stop = () => {
-    const id = run.current.id;
-    if (!id) return;
-    run.current.stopped = true;
-    kill(id, "term").catch(() => {});
+    turns.current.cancel();
+    const current = run.current;
+    if (current.waiting) {
+      run.current = idle();
+      setBusy(false);
+      setMessages((all) => withoutPendingReply(all));
+      return;
+    }
+    if (!current.id) return;
+    current.stopped = true;
+    kill(current.id, "term").catch(() => {});
   };
 
   if (!wired.current) {
@@ -141,13 +151,23 @@ export default function SideChat(_props: {}, cx: ViewContext<{}>) {
   const send = async (text: string) => {
     const prompt = text.trim();
     if (!prompt || run.current.waiting || run.current.id) return;
+    const token = turns.current.begin();
     setDraft("");
     setBusy(true);
     setMessages((all) => [...all, { role: "user", text: prompt }, { role: "assistant", text: "" }]);
     run.current = { ...idle(), waiting: true };
     try {
-      const [program, ...args] = commandFor(await get(COMMAND_KEY));
-      const started = await spawn(program, [...args, promptWithContext(prompt, tab)], {});
+      const started = await launch(turns.current, token, {
+        read: async () => get(COMMAND_KEY),
+        start: (stored: unknown) => {
+          const [program, ...args] = commandFor(stored);
+          return spawn(program, [...args, promptWithContext(prompt, tab)], {});
+        },
+        kill: (id: number) => {
+          kill(id, "kill").catch(() => {});
+        },
+      });
+      if (!started) return;
       const early = run.current.early;
       run.current = { ...idle(), id: started.id };
       closeStdin(started.id);
@@ -157,6 +177,7 @@ export default function SideChat(_props: {}, cx: ViewContext<{}>) {
         else finish(item.event);
       }
     } catch (error) {
+      if (!turns.current.live(token)) return;
       run.current = idle();
       setBusy(false);
       setMessages((all) => appendAssistant(all, messageOf(error), true));

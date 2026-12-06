@@ -8,6 +8,8 @@ use serde_json::Value;
 use super::{PluginCtx, text_arg};
 use crate::plugins::secrets::{MAX_KEYS, MAX_VALUE_BYTES, PluginSecrets, is_secret_key};
 
+pub const V3_NAMESPACE: &str = "v3";
+
 pub enum SecretStore {
     Keychain(PluginSecrets),
     Memory(Mutex<BTreeMap<String, String>>),
@@ -23,7 +25,7 @@ impl SecretStore {
     }
 
     pub fn namespace(id: &str) -> String {
-        format!("v3-{id}")
+        format!("{V3_NAMESPACE}.{id}")
     }
 
     pub fn get(&self, id: &str, key: &str) -> Result<Option<String>, String> {
@@ -164,6 +166,53 @@ mod tests {
         );
         store.delete("p", "token").unwrap();
         assert!(store.keys("p").unwrap().is_empty());
-        assert_eq!(SecretStore::namespace("chat"), "v3-chat");
+        assert_eq!(SecretStore::namespace("chat"), "v3.chat");
+    }
+
+    #[test]
+    fn no_v2_plugin_name_reaches_a_v3_plugins_keychain_items() {
+        use crate::plugins::secrets::{index_account, secret_account};
+        let v2_name = "v3-foo";
+        assert!(crate::plugins::manifest::is_name(v2_name));
+        let v3 = SecretStore::namespace("foo");
+        assert_ne!(
+            secret_account(v2_name, "token"),
+            secret_account(&v3, "token")
+        );
+        assert_ne!(index_account(v2_name), index_account(&v3));
+        for name in ["v3", "v3-foo", "v3foo", "foo"] {
+            for key in ["token", "foo.token", "foo"] {
+                if !crate::plugins::secrets::is_secret_key(key) {
+                    continue;
+                }
+                assert_ne!(
+                    secret_account(name, key),
+                    secret_account(&v3, "token"),
+                    "v2 {name}/{key}"
+                );
+                assert_ne!(index_account(name), index_account(&v3), "v2 {name}");
+            }
+        }
+        assert!(
+            !crate::plugins::manifest::is_name(&v3),
+            "a v2 name can never contain the dot that starts every v3 namespace"
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let shared = crate::plugins::secrets::PluginSecrets::isolated(dir.path().to_path_buf());
+        shared.set(v2_name, "token", "v2 secret").unwrap();
+        shared.set(&v3, "token", "v3 secret").unwrap();
+        assert_eq!(
+            shared.get(v2_name, "token").unwrap().as_deref(),
+            Some("v2 secret")
+        );
+        assert_eq!(
+            shared.get(&v3, "token").unwrap().as_deref(),
+            Some("v3 secret")
+        );
+        shared.clear(v2_name).unwrap();
+        assert_eq!(
+            shared.get(&v3, "token").unwrap().as_deref(),
+            Some("v3 secret")
+        );
     }
 }

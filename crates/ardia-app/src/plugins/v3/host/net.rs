@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::TcpStream;
+use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -21,6 +21,9 @@ pub const MAX_HEADERS: usize = 128;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(600);
 pub const SOCKET_POLL: Duration = Duration::from_millis(50);
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
+pub const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const READ_CHUNK: usize = 64 * 1024;
 
 type StreamParts = (
@@ -35,9 +38,15 @@ enum Outgoing {
     Close,
 }
 
+type Control = Arc<Mutex<Option<TcpStream>>>;
+
 enum Handle {
     Fetch(futures::channel::oneshot::Sender<()>),
-    Socket(Sender<Outgoing>),
+    Socket {
+        outgoing: Sender<Outgoing>,
+        control: Control,
+        ready: Arc<AtomicBool>,
+    },
     Stream {
         writer: Arc<Mutex<Box<dyn Write + Send>>>,
         stop: Arc<AtomicBool>,
@@ -83,29 +92,68 @@ impl Open {
         self.live.lock().remove(&id)
     }
 
+    fn holds(&self, id: u64) -> bool {
+        self.live.lock().contains_key(&id)
+    }
+
     fn close_all(&self) -> usize {
         let all: Vec<Handle> = self.live.lock().drain().map(|(_, handle)| handle).collect();
         let count = all.len();
         for handle in all {
-            close(handle);
+            close(handle, true);
         }
         count
     }
 }
 
-fn close(handle: Handle) {
+fn cut(control: &Control) {
+    if let Some(stream) = control.lock().as_ref() {
+        let _ = stream.shutdown(Shutdown::Both);
+    }
+}
+
+fn close(handle: Handle, now: bool) {
     match handle {
         Handle::Fetch(abort) => {
             let _ = abort.send(());
         }
-        Handle::Socket(outgoing) => {
+        Handle::Socket {
+            outgoing,
+            control,
+            ready,
+        } => {
             let _ = outgoing.send(Outgoing::Close);
+            if now || !ready.load(Ordering::Acquire) {
+                cut(&control);
+            }
         }
         Handle::Stream { stop, shutdown, .. } => {
             stop.store(true, Ordering::Release);
             shutdown();
         }
     }
+}
+
+fn dial(host: &str, port: u16) -> Result<TcpStream, String> {
+    let addresses = (host, port)
+        .to_socket_addrs()
+        .map_err(|error| format!("couldn't find {host} ({error})"))?;
+    let mut last = None;
+    for address in addresses {
+        match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
+            Ok(stream) => {
+                stream
+                    .set_write_timeout(Some(WRITE_TIMEOUT))
+                    .map_err(|error| error.to_string())?;
+                return Ok(stream);
+            }
+            Err(error) => last = Some(error),
+        }
+    }
+    Err(match last {
+        Some(error) => format!("couldn't connect ({error})"),
+        None => format!("couldn't find {host}"),
+    })
 }
 
 struct FetchInit {
@@ -279,7 +327,12 @@ fn run_fetch(
                     if init.stream {
                         let data = decode(&mut carry, &chunk);
                         if !data.is_empty()
-                            && !ctx.emit(MODULE, "chunk", &json!({ "id": id, "data": data }))
+                            && !ctx.emit_waiting(
+                                MODULE,
+                                "chunk",
+                                &json!({ "id": id, "data": data }),
+                                &|| kept.holds(id),
+                            )
                         {
                             return Err(STOPPED.into());
                         }
@@ -308,7 +361,12 @@ fn run_fetch(
             (Some(responder), Err(problem)) => responder.reject(problem),
             (Some(responder), Ok(())) => responder.reject("the request ended without an answer"),
             (None, outcome) if init.stream => {
-                ctx.emit(MODULE, "end", &json!({ "id": id, "error": outcome.err() }));
+                ctx.emit_waiting(
+                    MODULE,
+                    "end",
+                    &json!({ "id": id, "error": outcome.err() }),
+                    &|| true,
+                );
             }
             (None, _) => {}
         }
@@ -339,14 +397,22 @@ impl<T: Read + Write + Send> Duplex for T {}
 fn connect_socket(
     url: &url::Url,
     headers: &[(String, String)],
+    shared: &Control,
+    still_open: &dyn Fn() -> bool,
 ) -> Result<tungstenite::WebSocket<Box<dyn Duplex>>, String> {
     use tungstenite::client::IntoClientRequest as _;
     let host = url.host_str().ok_or("the URL has no host")?.to_owned();
     let port = url.port_or_known_default().unwrap_or(443);
-    let tcp = TcpStream::connect((host.as_str(), port))
-        .map_err(|error| format!("couldn't connect ({error})"))?;
+    let tcp = dial(&host, port)?;
     tcp.set_nodelay(true).ok();
+    tcp.set_read_timeout(Some(HANDSHAKE_TIMEOUT))
+        .map_err(|error| error.to_string())?;
     let control = tcp.try_clone().map_err(|error| error.to_string())?;
+    *shared.lock() = Some(tcp.try_clone().map_err(|error| error.to_string())?);
+    if !still_open() {
+        let _ = tcp.shutdown(Shutdown::Both);
+        return Err("the WebSocket was closed".into());
+    }
     let stream: Box<dyn Duplex> = if url.scheme() == "wss" {
         let name = rustls::pki_types::ServerName::try_from(host)
             .map_err(|_| "the host name isn't valid for TLS".to_owned())?;
@@ -380,6 +446,7 @@ fn pump_socket(
     id: u64,
     mut socket: tungstenite::WebSocket<Box<dyn Duplex>>,
     outgoing: &Receiver<Outgoing>,
+    still_open: &dyn Fn() -> bool,
 ) -> Value {
     use tungstenite::Message;
     loop {
@@ -405,18 +472,20 @@ fn pump_socket(
         }
         match socket.read() {
             Ok(Message::Text(text)) => {
-                ctx.emit(
+                ctx.emit_waiting(
                     MODULE,
                     "message",
                     &json!({ "id": id, "data": text.as_str(), "binary": false }),
+                    still_open,
                 );
             }
             Ok(Message::Binary(bytes)) => {
                 let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                ctx.emit(
+                ctx.emit_waiting(
                     MODULE,
                     "message",
                     &json!({ "id": id, "data": data, "binary": true }),
+                    still_open,
                 );
             }
             Ok(Message::Close(frame)) => {
@@ -454,22 +523,32 @@ fn open_socket(ctx: &Arc<PluginCtx>, open: &Arc<Open>, args: &[Value], responder
     };
     let (tx, rx) = channel();
     let id = open.reserve();
-    if let Err(problem) = open.insert(id, Handle::Socket(tx)) {
+    let control: Control = Arc::default();
+    let ready = Arc::new(AtomicBool::new(false));
+    let handle = Handle::Socket {
+        outgoing: tx,
+        control: Arc::clone(&control),
+        ready: Arc::clone(&ready),
+    };
+    if let Err(problem) = open.insert(id, handle) {
         return responder.reject(problem);
     }
     let kept = Arc::clone(open);
     let started = ctx.spawn_thread("websocket", move |ctx| {
-        let socket = match connect_socket(&url, &headers) {
+        let still_open = || ctx.alive() && kept.holds(id);
+        let socket = match connect_socket(&url, &headers, &control, &still_open) {
             Ok(socket) => socket,
             Err(problem) => {
                 kept.remove(id);
                 return responder.reject(problem);
             }
         };
+        ready.store(true, Ordering::Release);
         responder.resolve(json!({ "id": id }));
-        let closed = pump_socket(&ctx, id, socket, &rx);
+        let closed = pump_socket(&ctx, id, socket, &rx, &still_open);
         kept.remove(id);
-        ctx.emit(MODULE, "close", &closed);
+        cut(&control);
+        ctx.emit_waiting(MODULE, "close", &closed, &|| true);
     });
     if !started {
         open.remove(id);
@@ -489,8 +568,7 @@ fn open_stream(ctx: &Arc<PluginCtx>, open: &Arc<Open>, args: &[Value]) -> Result
                 .and_then(Value::as_u64)
                 .filter(|port| (1..=65535).contains(port))
                 .ok_or("port must be 1 to 65535")? as u16;
-            let stream = TcpStream::connect((host, port))
-                .map_err(|error| format!("couldn't connect ({error})"))?;
+            let stream = dial(host, port)?;
             stream.set_read_timeout(Some(SOCKET_POLL)).ok();
             let writer = stream.try_clone().map_err(|error| error.to_string())?;
             let control = stream.try_clone().map_err(|error| error.to_string())?;
@@ -525,7 +603,15 @@ fn open_stream(ctx: &Arc<PluginCtx>, open: &Arc<Open>, args: &[Value]) -> Result
                     } else {
                         decode(&mut carry, &buffer[..read])
                     };
-                    ctx.emit(MODULE, "data", &json!({ "id": id, "data": data }));
+                    let flowing = || !stop.load(Ordering::Acquire);
+                    if !ctx.emit_waiting(
+                        MODULE,
+                        "data",
+                        &json!({ "id": id, "data": data }),
+                        &flowing,
+                    ) {
+                        break;
+                    }
                 }
                 Err(error)
                     if matches!(
@@ -538,13 +624,13 @@ fn open_stream(ctx: &Arc<PluginCtx>, open: &Arc<Open>, args: &[Value]) -> Result
             }
         }
         if let Some(handle) = kept.remove(id) {
-            close(handle);
+            close(handle, true);
         }
-        ctx.emit(MODULE, "closed", &json!({ "id": id }));
+        ctx.emit_waiting(MODULE, "closed", &json!({ "id": id }), &|| true);
     });
     if !started {
         if let Some(handle) = open.remove(id) {
-            close(handle);
+            close(handle, true);
         }
         return Err(STOPPED.into());
     }
@@ -578,7 +664,7 @@ fn send_on(open: &Open, args: &[Value]) -> Result<Value, String> {
     let binary = options_arg(args, 2).get("binary").and_then(Value::as_bool) == Some(true);
     let live = open.live.lock();
     match live.get(&id) {
-        Some(Handle::Socket(outgoing)) => {
+        Some(Handle::Socket { outgoing, .. }) => {
             let message = if binary {
                 Outgoing::Binary(
                     base64::engine::general_purpose::STANDARD
@@ -701,7 +787,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 let handle = close_open.remove(id);
                 let found = handle.is_some();
                 if let Some(handle) = handle {
-                    close(handle);
+                    close(handle, false);
                 }
                 Ok(Value::Bool(found))
             },
@@ -766,5 +852,68 @@ mod tests {
         server.join().unwrap();
         assert_eq!(open.close_all(), 1);
         assert!(send_on(&open, &[json!(id), json!("x")]).is_err());
+    }
+
+    #[test]
+    fn teardown_ends_a_websocket_stuck_on_a_silent_server_at_once() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (accepted, held) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                let _ = accepted.send(stream);
+            }
+        });
+        let open = Arc::new(Open::default());
+        let control: Control = Arc::default();
+        let (outgoing, _incoming) = channel();
+        let id = open
+            .add(Handle::Socket {
+                outgoing,
+                control: Arc::clone(&control),
+                ready: Arc::new(AtomicBool::new(false)),
+            })
+            .unwrap();
+        let url = url::Url::parse(&format!("ws://127.0.0.1:{port}/socket")).unwrap();
+        let dialer = {
+            let open = Arc::clone(&open);
+            let control = Arc::clone(&control);
+            std::thread::spawn(move || {
+                let started = std::time::Instant::now();
+                let outcome = connect_socket(&url, &[], &control, &|| open.holds(id));
+                (outcome.err(), started.elapsed())
+            })
+        };
+        let _server_side = held
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the silent server accepted");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while control.lock().is_none() {
+            assert!(std::time::Instant::now() < deadline, "never connected");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let closing = std::time::Instant::now();
+        assert_eq!(open.close_all(), 1);
+        assert!(closing.elapsed() < Duration::from_millis(500));
+        let (failed, took) = dialer.join().unwrap();
+        assert!(failed.is_some(), "the handshake can't succeed");
+        assert!(
+            took < Duration::from_secs(5),
+            "the handshake was cut after {took:?}, not left to its {HANDSHAKE_TIMEOUT:?} timeout"
+        );
+    }
+
+    #[test]
+    fn a_websocket_closed_before_it_connects_never_starts_its_handshake() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let control: Control = Arc::default();
+        let url = url::Url::parse(&format!("ws://127.0.0.1:{port}/")).unwrap();
+        let started = std::time::Instant::now();
+        let outcome = connect_socket(&url, &[], &control, &|| false);
+        assert_eq!(outcome.err().as_deref(), Some("the WebSocket was closed"));
+        assert!(started.elapsed() < Duration::from_secs(5));
+        drop(listener);
     }
 }

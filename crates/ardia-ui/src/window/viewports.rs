@@ -22,11 +22,21 @@ struct Mounts {
     taken: Vec<TabId>,
     background: Option<Hsla>,
     private: bool,
-    bounds: HashMap<TabId, Bounds<Pixels>>,
-    measured: HashMap<TabId, Bounds<Pixels>>,
+    bounds: HashMap<TabId, Measure>,
+    measured: HashMap<TabId, Measure>,
     duplicates: u64,
     foreign: u64,
     capped: u64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Measure {
+    laid_out: Bounds<Pixels>,
+    shown: Bounds<Pixels>,
+}
+
+pub fn shown_part(bounds: Bounds<Pixels>, mask: Bounds<Pixels>) -> Bounds<Pixels> {
+    bounds.intersect(&mask)
 }
 
 pub const MAX_VIEWPORTS_PER_WINDOW: usize = 16;
@@ -72,7 +82,7 @@ pub(crate) fn awake(
 ) -> Vec<TabId> {
     mounted
         .iter()
-        .filter(|tab| on_screen(measured(window, tab), viewport))
+        .filter(|tab| on_screen(shown(window, tab), viewport))
         .take(MAX_VIEWPORTS_PER_WINDOW)
         .cloned()
         .collect()
@@ -156,7 +166,7 @@ pub(crate) fn publish_drawn(window: gpui::WindowId, drawn: HashMap<TabId, AnyEle
     });
 }
 
-pub(crate) fn measured(window: gpui::WindowId, tab: &TabId) -> Option<Bounds<Pixels>> {
+fn measure(window: gpui::WindowId, tab: &TabId) -> Option<Measure> {
     MOUNTS.with_borrow(|all| {
         let mounts = all.get(&window)?;
         mounts
@@ -167,16 +177,33 @@ pub(crate) fn measured(window: gpui::WindowId, tab: &TabId) -> Option<Bounds<Pix
     })
 }
 
-fn record_bounds(window: gpui::WindowId, tab: &TabId, bounds: Bounds<Pixels>) -> bool {
+pub(crate) fn measured(window: gpui::WindowId, tab: &TabId) -> Option<Bounds<Pixels>> {
+    measure(window, tab).map(|measure| measure.laid_out)
+}
+
+fn shown(window: gpui::WindowId, tab: &TabId) -> Option<Bounds<Pixels>> {
+    measure(window, tab).map(|measure| measure.shown)
+}
+
+fn record_bounds(
+    window: gpui::WindowId,
+    tab: &TabId,
+    laid_out: Bounds<Pixels>,
+    mask: Bounds<Pixels>,
+) -> bool {
     MOUNTS.with_borrow_mut(|all| {
         let Some(mounts) = all.get_mut(&window) else {
             return false;
         };
+        let measure = Measure {
+            laid_out,
+            shown: shown_part(laid_out, mask),
+        };
         let moved = mounts
             .measured
             .get(tab)
-            .is_none_or(|known| *known != bounds);
-        mounts.bounds.insert(tab.clone(), bounds);
+            .is_none_or(|known| *known != measure);
+        mounts.bounds.insert(tab.clone(), measure);
         moved
     })
 }
@@ -411,7 +438,14 @@ impl Element for TabViewport {
         window: &mut Window,
         cx: &mut App,
     ) -> Self::PrepaintState {
-        if self.live && record_bounds(window.window_handle().window_id(), &self.tab, bounds) {
+        if self.live
+            && record_bounds(
+                window.window_handle().window_id(),
+                &self.tab,
+                bounds,
+                window.content_mask().bounds,
+            )
+        {
             window.defer(cx, |window, _| window.refresh());
         }
         if let Some(child) = self.child.as_mut() {
@@ -506,10 +540,57 @@ mod tests {
         );
         let _ = place(window, &shown, 0.);
         let _ = place(window, &hidden, 0.);
-        record_bounds(window, &shown, bounds(0., 0., 400., 300.).unwrap());
-        record_bounds(window, &hidden, bounds(0., 0., 0., 0.).unwrap());
+        let everywhere = bounds(0., 0., 800., 600.).unwrap();
+        record_bounds(
+            window,
+            &shown,
+            bounds(0., 0., 400., 300.).unwrap(),
+            everywhere,
+        );
+        record_bounds(window, &hidden, bounds(0., 0., 0., 0.).unwrap(), everywhere);
         let screen = size(px(800.), px(600.));
         assert_eq!(awake(window, &[shown.clone(), hidden], screen), vec![shown]);
+        forget(window);
+    }
+
+    #[test]
+    fn a_viewport_scrolled_out_of_its_clip_sleeps_but_keeps_its_layout() {
+        let window = gpui::WindowId::from(7_000_003);
+        let clipped = TabId::new("clipped");
+        let peeking = TabId::new("peeking");
+        open(window);
+        begin_frame(
+            window,
+            vec![clipped.clone(), peeking.clone()],
+            Vec::new(),
+            gpui::black(),
+            false,
+        );
+        let _ = place(window, &clipped, 0.);
+        let _ = place(window, &peeking, 0.);
+        let scroller = bounds(0., 100., 400., 200.).unwrap();
+        let below = bounds(0., 400., 400., 150.).unwrap();
+        let half = bounds(0., 250., 400., 150.).unwrap();
+        assert!(record_bounds(window, &clipped, below, scroller));
+        assert!(record_bounds(window, &peeking, half, scroller));
+        let screen = size(px(800.), px(600.));
+        assert!(
+            on_screen(Some(below), screen),
+            "the window alone would keep it awake"
+        );
+        assert_eq!(
+            awake(window, &[clipped.clone(), peeking.clone()], screen),
+            vec![peeking.clone()],
+            "only a viewport some of whose pixels the clip shows stays awake"
+        );
+        assert_eq!(
+            measured(window, &clipped),
+            Some(below),
+            "layout keeps the full bounds"
+        );
+        let shown = shown_part(half, scroller);
+        assert_eq!(f32::from(shown.size.height), 50.);
+        assert!(!on_screen(Some(shown_part(below, scroller)), screen));
         forget(window);
     }
 }

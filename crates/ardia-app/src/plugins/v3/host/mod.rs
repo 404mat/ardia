@@ -15,8 +15,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
-use ardia_shell::{HostEmitter, HostModule, Responder, ShellRuntime};
+use ardia_shell::{Emitted, HostEmitter, HostModule, Responder, ShellRuntime};
 use parking_lot::{Mutex, RwLock};
 use serde_json::{Map, Value};
 
@@ -26,6 +27,7 @@ use super::manifest::ManifestV3;
 use super::ui::UiSink;
 
 pub const MAX_IO_THREADS: usize = 16;
+pub const STALL_NOTE: Duration = Duration::from_secs(10);
 
 pub type Closer = Box<dyn FnOnce() + Send>;
 
@@ -176,6 +178,36 @@ impl PluginCtx {
             .get(&(module.to_owned(), event.to_owned()))
             .cloned();
         emitter.is_some_and(|emitter| emitter.emit(payload))
+    }
+
+    pub fn emit_waiting(
+        &self,
+        module: &str,
+        event: &str,
+        payload: &Value,
+        keep_waiting: &dyn Fn() -> bool,
+    ) -> bool {
+        if !self.alive() {
+            return false;
+        }
+        let emitter = self
+            .emitters
+            .lock()
+            .get(&(module.to_owned(), event.to_owned()))
+            .cloned();
+        let Some(emitter) = emitter else {
+            return false;
+        };
+        let wanted = || self.alive() && keep_waiting();
+        loop {
+            match emitter.emit_waiting(payload, Instant::now() + STALL_NOTE, &wanted) {
+                Emitted::Sent => return true,
+                Emitted::Gone => return false,
+                Emitted::Full => {
+                    log::debug!(target: "ardia_app::plugins::v3", "{} is slow to take {module} {event}", self.id);
+                }
+            }
+        }
     }
 
     pub fn io(

@@ -370,6 +370,8 @@ AC_ARGS_CALL(ac_cli_devtools_open) {
     return out.Error("scope must be full or inspect");
   }
   const bool full = scope == "full";
+  const bool local_files =
+      full && call.args().FindBool("localFiles").value_or(true);
   if (std::optional<std::string> refused = ardia::CliTabRefusal(contents)) {
     ++ardia::CliCounts().sessions_refused;
     return out.Error(*refused);
@@ -388,7 +390,7 @@ AC_ARGS_CALL(ac_cli_devtools_open) {
   std::string error;
   std::unique_ptr<ardia::CdpSession> cdp = ardia::CdpSession::Attach(
       contents,
-      ardia::CdpAccess{.local_files = full,
+      ardia::CdpAccess{.local_files = local_files,
                        .max_event_bytes = full ? ardia::kMaxSocketEventBytes
                                                : ardia::kMaxInspectEventBytes,
                        .max_reply_bytes = full ? ardia::kMaxSocketEventBytes
@@ -409,7 +411,8 @@ AC_ARGS_CALL(ac_cli_devtools_open) {
                .Set("targetId",
                     content::DevToolsAgentHost::GetOrCreateFor(contents)
                         ->GetId())
-               .Set("scope", scope));
+               .Set("scope", scope)
+               .Set("localFiles", local_files));
 }
 
 AC_ARGS_CALL(ac_cli_devtools_send) {

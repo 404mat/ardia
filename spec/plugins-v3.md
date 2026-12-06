@@ -59,8 +59,15 @@ Settings › Plugins › Plugin Access shows one card per manifest 3 plugin, gro
 WebView Origins, Secrets & Clipboard), with toggles: Enabled, Private Windows, Subprocesses,
 UI Overrides, Replace the Whole Window, Show Tabs in Its Panels, Show Its Web Pages.
 
-- Nothing runs until the user turns **Enabled** on. Approval records a hash of the declared
-  capabilities; when a new version asks for more, the plugin stays off until reviewed again.
+- Nothing runs until the user turns **Enabled** on. Approval records a hash of the plugin's id,
+  name, description and declared capabilities; when a new version asks for more or renames itself,
+  the plugin stays off until reviewed again, and a runtime already going stops as soon as Ardia
+  rediscovers the changed, broken or deleted `plugin.json`. **Enabled** can always be turned off
+  while a plugin runs, whatever its `plugin.json` now says.
+- A toggle saves first, then brings the runtime in line with the latest saved grants one plugin
+  change at a time, so a quick off and on never leaves an enabled plugin stopped. A grant that
+  can't be saved is shown on the card and never kept; turning off still stops the plugin and says
+  the change won't last past a restart.
 - Subprocesses and UI Overrides start on with approval when declared. Window Root, Tab Viewport,
   WebView Origins and Private Windows need their own explicit grant, and only exist when declared.
 - Grants live in `<data>/PluginsV3/grants.json`.
@@ -73,12 +80,12 @@ UI Overrides, Replace the Whole Window, Show Tabs in Its Panels, Show Its Web Pa
 | `ardia/fs` | `readText`, `readBase64`, `writeText`, `writeBase64`, `stat`, `exists`, `readDir`, `mkdir`, `remove`, `rename`, `watch`/`unwatch` (event `changed`). Relative paths resolve inside the plugin's storage folder. |
 | `ardia/net` | Streaming `fetch` (events `chunk`, `end`), `websocket` (events `message`, `close`), `connect` to TCP or Unix sockets (events `data`, `closed`), `send`, `close`. |
 | `ardia/storage` | `get`, `set`, `remove`, `keys`, `clear` in `<data>/PluginStorage/<id>/kv.json` (4 MB). |
-| `ardia/secrets` | `get`, `set`, `remove`, `keys` in the system keychain under `v3-<id>`; in memory for hidden and scratch instances. |
+| `ardia/secrets` | `get`, `set`, `remove`, `keys` in the system keychain under `v3.<id>`, a name no manifest 2 plugin can take; in memory for hidden and scratch instances. |
 | `ardia/clipboard` | `readText`, `writeText`; a private clipboard for hidden and scratch instances. |
 | `ardia/worker` | `start(module)`, `post`, `terminate`; event `message`. Inside a worker: `ardia/worker/self` `post` and event `message`. |
-| `ardia/tabs` | `active`, `list`, `open`, `activate`, `close`, `navigate`; events `activeChanged`, `opened`, `updated`, `closed`, diffed from each store commit. Private windows only with the Private Windows grant. |
+| `ardia/tabs` | `active`, `list`, `open`, `activate`, `close`, `navigate`; events `activeChanged`, `opened`, `updated`, `closed`, diffed from each store commit. Private windows only with the Private Windows grant, which also lets the plugin's docks and shortcuts work there; without it a private window shows none of its panels and its shortcuts pass through. |
 | `ardia/browser` | `call(method, params)` over an allow-list of control methods, `windows()`. `tabs.snapshot` and `tabs.waitSettled` read page contents, so they also need `cdp`, which the card discloses as page contents. |
-| `ardia/cdp` | `attach(tabId)`, `send`, `detach`; events `event`, `detached`. Never private tabs. |
+| `ardia/cdp` | `attach(tabId)`, `send`, `detach`; events `event`, `detached`. Never private tabs, and never local files: sessions open with `localFiles: false`, and file-reaching methods (`DOM.setFileInputFiles`, download behavior, `FileSystem.*`, loading `file:` URLs) are refused. |
 | `ardia/theme` | `current`, `isDark`; event `changed`. |
 | `ardia/shortcuts` | `register(command, keys, { when })`, `unregister`; event `fired`. Chords must start with Cmd, Ctrl, Alt or a function key. |
 | `ardia/chrome` | `registerSlot`, `registerDock`, `unregister`, `commands`, `notify`; event `command`. |
@@ -88,5 +95,8 @@ UI Overrides, Replace the Whole Window, Show Tabs in Its Panels, Show Its Web Pa
 `enable` spawns the runtime, loads `main`, then mounts docks, slots and shortcuts on the main thread.
 `disable`, `reload`, `uninstall` and app exit close the plugin's teardown (processes, workers,
 sockets, fetches, watches, CDP sessions, store subscriptions), release every slot, dock, keymap and
-view it owns, and stop its VM. Counts, timings and error kinds go to `ardia_telemetry::plugins_v3`
+view it owns, and stop its VM. App exit gives every plugin 4 seconds in all, including one that is
+still starting. Host events waiting for a plugin's VM hold at most 8 MiB; process and socket readers
+wait for room instead of piling up. Work queued on a plugin's VM counts telemetry under the consent
+in force when it was queued. Counts, timings and error kinds go to `ardia_telemetry::plugins_v3`
 with no URLs, titles or free text.

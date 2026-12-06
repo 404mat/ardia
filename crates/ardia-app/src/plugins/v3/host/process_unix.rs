@@ -4,9 +4,9 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
-use std::sync::OnceLock;
+use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
@@ -14,9 +14,13 @@ use parking_lot::Mutex;
 pub const PATH_SEPARATOR: char = ':';
 pub const EXTENSIONS: &[&str] = &[""];
 pub const LOGIN_PATH_TIMEOUT: Duration = Duration::from_secs(3);
+pub const PIPE_POLL: Duration = Duration::from_millis(25);
+pub const STDIN_CHUNK: usize = 512;
+pub const MAX_LOGIN_OUTPUT: usize = 64 * 1024;
 const PATH_MARK: &str = "__ARDIA_LOGIN_PATH__";
-const WATCHDOG: &str =
-    "while kill -0 \"$1\" 2>/dev/null; do sleep 1; done; kill -KILL -- \"-$2\" 2>/dev/null";
+const PATH_END: &str = "__ARDIA_LOGIN_PATH_END__";
+const WATCHDOG_SHELL: &str = "/bin/sh";
+const WATCHDOG: &str = "read -r lifeline; kill -KILL -\"$1\" 2>/dev/null";
 
 pub struct Launch<'a> {
     pub program: &'a Path,
@@ -32,8 +36,70 @@ pub struct Tree {
     status: Mutex<Option<(Option<i32>, Option<i32>)>>,
     reaped: AtomicBool,
     gone: AtomicBool,
-    watchdog: Mutex<Option<Child>>,
+    watchdog: Mutex<Option<Watchdog>>,
     pty: Option<OwnedFd>,
+}
+
+struct Watchdog {
+    child: Child,
+    lifeline: ChildStdin,
+}
+
+impl Watchdog {
+    fn stand_down(mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        drop(self.lifeline);
+    }
+}
+
+struct PolledStdin {
+    file: File,
+    closed: Arc<AtomicBool>,
+}
+
+fn poll_one(fd: libc::c_int, events: libc::c_short, wait: Duration) -> std::io::Result<bool> {
+    let mut entry = libc::pollfd {
+        fd,
+        events,
+        revents: 0,
+    };
+    let millis = wait.as_millis().min(i32::MAX as u128) as libc::c_int;
+    match unsafe { libc::poll(&raw mut entry, 1, millis) } {
+        ready if ready > 0 => Ok(true),
+        0 => Ok(false),
+        _ => {
+            let error = std::io::Error::last_os_error();
+            if error.kind() == std::io::ErrorKind::Interrupted {
+                Ok(false)
+            } else {
+                Err(error)
+            }
+        }
+    }
+}
+
+impl Write for PolledStdin {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            if self.closed.load(Ordering::Acquire) {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "its stdin was closed",
+                ));
+            }
+            if poll_one(self.file.as_raw_fd(), libc::POLLOUT, PIPE_POLL)? {
+                return self.file.write(&buf[..buf.len().min(STDIN_CHUNK)]);
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.flush()
+    }
 }
 
 impl Tree {
@@ -69,9 +135,8 @@ impl Tree {
 
     pub fn kill(&self) {
         self.signal(libc::SIGKILL);
-        if let Some(mut watchdog) = self.watchdog.lock().take() {
-            let _ = watchdog.kill();
-            let _ = watchdog.wait();
+        if let Some(watchdog) = self.watchdog.lock().take() {
+            watchdog.stand_down();
         }
     }
 
@@ -109,6 +174,7 @@ impl Drop for Tree {
 pub struct Spawned {
     pub pid: u32,
     pub stdin: Option<Box<dyn Write + Send>>,
+    pub stdin_closed: Arc<AtomicBool>,
     pub stdout: Box<dyn Read + Send>,
     pub stderr: Option<Box<dyn Read + Send>>,
     pub tree: Tree,
@@ -202,19 +268,33 @@ fn dup_file(fd: &OwnedFd) -> Result<File, String> {
         .map_err(|error| format!("couldn't share the pty ({error})"))
 }
 
-fn watchdog(pgid: libc::pid_t) -> Option<Child> {
-    Command::new("/bin/sh")
+fn watchdog_in(shell: &str, pgid: libc::pid_t) -> Option<Watchdog> {
+    if pgid <= 0 {
+        return None;
+    }
+    let mut child = Command::new(shell)
         .arg("-c")
         .arg(WATCHDOG)
         .arg("ardia-plugin-watchdog")
-        .arg(std::process::id().to_string())
         .arg(pgid.to_string())
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
-        .ok()
+        .ok()?;
+    match child.stdin.take() {
+        Some(lifeline) => Some(Watchdog { child, lifeline }),
+        None => {
+            let _ = child.kill();
+            let _ = child.wait();
+            None
+        }
+    }
+}
+
+fn watchdog(pgid: libc::pid_t) -> Option<Watchdog> {
+    watchdog_in(WATCHDOG_SHELL, pgid)
 }
 
 #[cfg(target_os = "linux")]
@@ -240,6 +320,13 @@ pub fn spawn(launch: &Launch<'_>) -> Result<Spawned, String> {
         command.env(key, value);
     }
     let mut pty_master = None;
+    let stdin_closed = Arc::new(AtomicBool::new(false));
+    let polled = |file: File| -> Box<dyn Write + Send> {
+        Box::new(PolledStdin {
+            file,
+            closed: Arc::clone(&stdin_closed),
+        })
+    };
     let stdin: Option<Box<dyn Write + Send>>;
     let stdout: Box<dyn Read + Send>;
     let stderr: Option<Box<dyn Read + Send>>;
@@ -267,7 +354,7 @@ pub fn spawn(launch: &Launch<'_>) -> Result<Spawned, String> {
                 .spawn()
                 .map_err(|error| format!("it couldn't start ({error})"))?;
             drop(slave);
-            stdin = Some(Box::new(dup_file(&master)?));
+            stdin = Some(polled(dup_file(&master)?));
             stdout = Box::new(dup_file(&master)?);
             stderr = None;
             pty_master = Some(master);
@@ -288,7 +375,7 @@ pub fn spawn(launch: &Launch<'_>) -> Result<Spawned, String> {
             stdin = child
                 .stdin
                 .take()
-                .map(|pipe| Box::new(pipe) as Box<dyn Write + Send>);
+                .map(|pipe| polled(File::from(OwnedFd::from(pipe))));
             stdout = match child.stdout.take() {
                 Some(pipe) => Box::new(pipe),
                 None => Box::new(std::io::empty()),
@@ -309,6 +396,7 @@ pub fn spawn(launch: &Launch<'_>) -> Result<Spawned, String> {
     Ok(Spawned {
         pid,
         stdin,
+        stdin_closed,
         stdout,
         stderr,
         tree: Tree {
@@ -338,40 +426,80 @@ fn merged(login: &str, current: &str) -> String {
     seen.join(":")
 }
 
-fn ask_login_shell() -> Option<String> {
-    let shell = std::env::var("SHELL")
-        .ok()
-        .filter(|shell| shell.starts_with('/'))
-        .unwrap_or_else(|| "/bin/sh".to_owned());
+fn login_output(text: &str) -> Option<String> {
+    let (_, rest) = text.rsplit_once(PATH_MARK)?;
+    let (path, _) = rest.split_once(PATH_END)?;
+    Some(path.trim().to_owned()).filter(|path| !path.is_empty())
+}
+
+fn read_marked(stdout: &mut std::process::ChildStdout, deadline: Instant) -> Option<String> {
+    let fd = stdout.as_raw_fd();
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+        return None;
+    }
+    let mut text = Vec::new();
+    let mut buffer = [0u8; 4096];
+    loop {
+        match stdout.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                text.extend_from_slice(&buffer[..read]);
+                if text.len() > MAX_LOGIN_OUTPUT {
+                    return None;
+                }
+                if text
+                    .windows(PATH_END.len())
+                    .any(|window| window == PATH_END.as_bytes())
+                {
+                    break;
+                }
+                continue;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(_) => return None,
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        poll_one(fd, libc::POLLIN, left.min(PIPE_POLL)).ok()?;
+    }
+    login_output(&String::from_utf8_lossy(&text))
+}
+
+fn ask_shell(shell: &str, timeout: Duration) -> Option<String> {
     let mut child = Command::new(shell)
         .arg("-l")
         .arg("-c")
-        .arg(format!("printf '\\n{PATH_MARK}%s' \"$PATH\""))
+        .arg(format!(
+            "printf '\\n{PATH_MARK}%s\\n{PATH_END}\\n' \"$PATH\""
+        ))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .process_group(0)
         .spawn()
         .ok()?;
-    let deadline = Instant::now() + LOGIN_PATH_TIMEOUT;
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if Instant::now() < deadline => std::thread::sleep(Duration::from_millis(10)),
-            _ => {
-                unsafe {
-                    libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
-                }
-                let _ = child.wait();
-                return None;
-            }
-        }
+    let deadline = Instant::now() + timeout;
+    let found = child
+        .stdout
+        .take()
+        .and_then(|mut stdout| read_marked(&mut stdout, deadline));
+    unsafe {
+        libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
     }
-    let mut text = String::new();
-    child.stdout.take()?.read_to_string(&mut text).ok()?;
-    text.rsplit_once(PATH_MARK)
-        .map(|(_, path)| path.trim().to_owned())
-        .filter(|path| !path.is_empty())
+    let _ = child.wait();
+    found
+}
+
+fn ask_login_shell() -> Option<String> {
+    let shell = std::env::var("SHELL")
+        .ok()
+        .filter(|shell| shell.starts_with('/'))
+        .unwrap_or_else(|| "/bin/sh".to_owned());
+    ask_shell(&shell, LOGIN_PATH_TIMEOUT)
 }
 
 pub fn login_path() -> Option<String> {
@@ -460,5 +588,132 @@ mod tests {
     #[test]
     fn the_merged_search_path_keeps_order_and_drops_repeats() {
         assert_eq!(merged("/a:/b", "/b:/c::"), "/a:/b:/c");
+    }
+
+    fn pid_gone(pid: i32) -> bool {
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while Instant::now() < deadline {
+            if unsafe { libc::kill(pid, 0) } != 0 {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        false
+    }
+
+    fn first_line(stdout: &mut Box<dyn Read + Send>) -> String {
+        let mut line = Vec::new();
+        let mut byte = [0u8; 1];
+        while stdout.read(&mut byte).unwrap_or(0) == 1 && byte[0] != b'\n' {
+            line.push(byte[0]);
+        }
+        String::from_utf8(line).unwrap()
+    }
+
+    #[test]
+    fn the_watchdog_ends_the_tree_when_the_browser_vanishes() {
+        let mut spawned = run("sleep 30 & echo $!; wait", None);
+        let grandchild: i32 = first_line(&mut spawned.stdout).trim().parse().unwrap();
+        assert!(
+            unsafe { libc::kill(grandchild, 0) } == 0,
+            "the grandchild runs"
+        );
+        let Watchdog {
+            mut child,
+            lifeline,
+        } = spawned
+            .tree
+            .watchdog
+            .lock()
+            .take()
+            .expect("every tree has a watchdog");
+        drop(lifeline);
+        assert!(
+            pid_gone(grandchild),
+            "the watchdog killed the background grandchild after the browser's end of its pipe closed"
+        );
+        let (code, signal) = spawned.tree.wait();
+        assert_eq!((code, signal), (None, Some(libc::SIGKILL)));
+        assert!(
+            child.wait().unwrap().success(),
+            "the watchdog exits on its own"
+        );
+    }
+
+    #[test]
+    fn the_watchdog_script_runs_under_every_posix_shell_here() {
+        for shell in ["/bin/sh", "/bin/dash", "/bin/bash"] {
+            if !Path::new(shell).exists() {
+                continue;
+            }
+            let group = Command::new("/bin/sh")
+                .arg("-c")
+                .arg("sleep 30 & sleep 30 & wait")
+                .process_group(0)
+                .spawn()
+                .unwrap();
+            let pgid = group.id() as libc::pid_t;
+            let Watchdog {
+                mut child,
+                lifeline,
+            } = watchdog_in(shell, pgid).expect("the watchdog starts");
+            std::thread::sleep(Duration::from_millis(50));
+            assert!(unsafe { libc::killpg(pgid, 0) } == 0, "{shell}: alive");
+            drop(lifeline);
+            let mut group = group;
+            let _ = group.wait();
+            assert!(group_gone(pgid), "{shell}: the group is gone");
+            assert!(child.wait().unwrap().success(), "{shell}: kill parsed");
+        }
+        assert!(watchdog_in("/bin/sh", 0).is_none());
+        assert!(watchdog_in("/bin/sh", -5).is_none());
+    }
+
+    fn fake_shell(dir: &Path, body: &str) -> String {
+        let shell = dir.join("fake-login-shell");
+        std::fs::write(&shell, format!("#!/bin/sh\n{body}\n")).unwrap();
+        std::fs::set_permissions(&shell, std::fs::Permissions::from_mode(0o755)).unwrap();
+        shell.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn the_login_path_comes_back_even_when_a_background_job_keeps_stdout_open() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = fake_shell(
+            dir.path(),
+            "sleep 30 &\necho \"$!\" > \"$(dirname \"$0\")/job.pid\"\nexec /bin/sh -c \"$3\"",
+        );
+        let started = Instant::now();
+        let found = ask_shell(&shell, Duration::from_secs(10));
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "took {:?}",
+            started.elapsed()
+        );
+        assert!(found.is_some_and(|path| !path.is_empty()));
+        let job: i32 = std::fs::read_to_string(dir.path().join("job.pid"))
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(pid_gone(job), "the inherited background job is ended");
+    }
+
+    #[test]
+    fn a_login_shell_that_never_answers_gives_up_at_the_deadline() {
+        let dir = tempfile::tempdir().unwrap();
+        let shell = fake_shell(dir.path(), "sleep 30 & sleep 30");
+        let started = Instant::now();
+        assert_eq!(ask_shell(&shell, Duration::from_millis(300)), None);
+        assert!(
+            started.elapsed() < Duration::from_secs(3),
+            "took {:?}",
+            started.elapsed()
+        );
+        assert_eq!(
+            login_output("noise\n__ARDIA_LOGIN_PATH__/a:/b\n__ARDIA_LOGIN_PATH_END__\n").as_deref(),
+            Some("/a:/b")
+        );
+        assert_eq!(login_output("__ARDIA_LOGIN_PATH__/a:/b"), None);
     }
 }

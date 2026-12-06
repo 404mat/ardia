@@ -212,7 +212,11 @@ fn recovery_interceptor(window: &Window, cx: &mut Context<BrowserWindowView>) ->
     })
 }
 
-fn plugin_key_interceptor(window: &Window, cx: &mut Context<BrowserWindowView>) -> Subscription {
+fn plugin_key_interceptor(
+    window: &Window,
+    window_id: WindowId,
+    cx: &mut Context<BrowserWindowView>,
+) -> Subscription {
     let me = window.window_handle().window_id();
     cx.intercept_keystrokes(move |event, window, cx| {
         if event.is_held
@@ -222,9 +226,10 @@ fn plugin_key_interceptor(window: &Window, cx: &mut Context<BrowserWindowView>) 
             return;
         }
         let stroke = crate::keybindings::plugins::Stroke::from_keystroke(&event.keystroke);
-        if crate::keybindings::plugins::dispatch_live(
+        if crate::keybindings::plugins::dispatch_live_in(
             stroke,
             crate::sidebar::motion_clock::now(),
+            crate::chrome_slots::private_window(window_id.as_str()),
             cx,
         ) {
             cx.stop_propagation();
@@ -420,7 +425,7 @@ impl BrowserWindowView {
             }),
         ];
         subscriptions.push(recovery_interceptor(window, cx));
-        subscriptions.push(plugin_key_interceptor(window, cx));
+        subscriptions.push(plugin_key_interceptor(window, window_id.clone(), cx));
         for handle in &toast_focus {
             subscriptions.push(cx.on_focus_in(handle, window, |this, window, cx| {
                 this.toast_focus_changed(window, cx)
@@ -5208,10 +5213,10 @@ impl BrowserWindowView {
             cx,
         );
         let plugin_room = if page_full { 0.0 } else { plugin_room };
-        let mut dock_plans = if page_full || private {
+        let mut dock_plans = if page_full {
             Vec::new()
         } else {
-            crate::window::dock_rails::plan(&browser.docks)
+            crate::window::dock_rails::plan(&browser.docks, private)
         };
         if stock_shown && !dock_plans.is_empty() {
             crate::window::dock_rails::reserve(

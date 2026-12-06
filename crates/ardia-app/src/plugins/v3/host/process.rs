@@ -36,6 +36,7 @@ pub mod os {
     pub struct Spawned {
         pub pid: u32,
         pub stdin: Option<Box<dyn Write + Send>>,
+        pub stdin_closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
         pub stdout: Box<dyn Read + Send>,
         pub stderr: Option<Box<dyn Read + Send>>,
         pub tree: Tree,
@@ -61,7 +62,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ardia_shell::{HostModule, Signature};
@@ -148,11 +149,36 @@ struct Proc {
     command: String,
     tree: os::Tree,
     stdin: Mutex<Option<Box<dyn Write + Send>>>,
+    stdin_closed: Arc<AtomicBool>,
     ended: Mutex<bool>,
     ending: Condvar,
 }
 
 impl Proc {
+    fn write_stdin(&self, data: &str) -> Result<Value, String> {
+        let mut stdin = self.stdin.lock();
+        if self.stdin_closed.load(Ordering::Acquire) {
+            stdin.take();
+            return Err("its stdin is closed".into());
+        }
+        let pipe = stdin.as_mut().ok_or("its stdin is closed")?;
+        let written = pipe.write_all(data.as_bytes()).and_then(|()| pipe.flush());
+        if self.stdin_closed.load(Ordering::Acquire) {
+            stdin.take();
+        }
+        written
+            .map(|()| Value::Null)
+            .map_err(|error| format!("couldn't write to it: {error}"))
+    }
+
+    fn close_stdin(&self) -> bool {
+        let was_open = !self.stdin_closed.swap(true, Ordering::AcqRel);
+        if let Some(mut stdin) = self.stdin.try_lock() {
+            stdin.take();
+        }
+        was_open
+    }
+
     fn mark_ended(&self) {
         *self.ended.lock() = true;
         self.ending.notify_all();
@@ -182,9 +208,7 @@ impl Table {
         }
         for proc in &procs {
             proc.tree.terminate();
-            if let Some(mut stdin) = proc.stdin.try_lock() {
-                stdin.take();
-            }
+            proc.close_stdin();
         }
         let deadline = Instant::now() + grace;
         for proc in &procs {
@@ -276,17 +300,21 @@ fn request(ctx: &PluginCtx, args: &[Value]) -> Result<Request, String> {
 fn pump(ctx: &PluginCtx, id: u64, stream: &'static str, mut reader: Box<dyn Read + Send>) {
     let mut buffer = vec![0u8; CHUNK_BYTES];
     let mut carry = Vec::new();
+    let output = |data: String| {
+        ctx.emit_waiting(
+            MODULE,
+            "output",
+            &json!({ "id": id, "stream": stream, "data": data }),
+            &|| true,
+        )
+    };
     loop {
         match reader.read(&mut buffer) {
             Ok(0) => break,
             Ok(read) => {
                 let data = decode(&mut carry, &buffer[..read]);
-                if !data.is_empty() {
-                    ctx.emit(
-                        MODULE,
-                        "output",
-                        &json!({ "id": id, "stream": stream, "data": data }),
-                    );
+                if !data.is_empty() && !output(data) {
+                    return;
                 }
             }
             Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
@@ -294,12 +322,7 @@ fn pump(ctx: &PluginCtx, id: u64, stream: &'static str, mut reader: Box<dyn Read
         }
     }
     if !carry.is_empty() {
-        let data = String::from_utf8_lossy(&carry).into_owned();
-        ctx.emit(
-            MODULE,
-            "output",
-            &json!({ "id": id, "stream": stream, "data": data }),
-        );
+        output(String::from_utf8_lossy(&carry).into_owned());
     }
 }
 
@@ -337,6 +360,7 @@ pub fn spawn(ctx: &Arc<PluginCtx>, table: &Arc<Table>, args: &[Value]) -> Result
         command: request.command,
         tree: spawned.tree,
         stdin: Mutex::new(spawned.stdin),
+        stdin_closed: spawned.stdin_closed,
         ended: Mutex::new(false),
         ending: Condvar::new(),
     });
@@ -376,10 +400,11 @@ pub fn spawn(ctx: &Arc<PluginCtx>, table: &Arc<Table>, args: &[Value]) -> Result
         }
         waited.tree.kill();
         waiter_table.live.lock().remove(&waited.id);
-        ctx.emit(
+        ctx.emit_waiting(
             MODULE,
             "exit",
             &json!({ "id": waited.id, "code": code, "signal": signal }),
+            &|| true,
         );
     });
     if !started {
@@ -444,24 +469,14 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 let table = Arc::clone(&write_table);
                 write_ctx.io(responder, move |_| {
                     let proc = find(&table, &args)?;
-                    let data = text_arg(&args, 1, "data")?;
-                    let mut stdin = proc.stdin.lock();
-                    let pipe = stdin.as_mut().ok_or("its stdin is closed")?;
-                    pipe.write_all(data.as_bytes())
-                        .and_then(|()| pipe.flush())
-                        .map(|()| Value::Null)
-                        .map_err(|error| format!("couldn't write to it: {error}"))
+                    proc.write_stdin(&text_arg(&args, 1, "data")?)
                 });
             },
         )
         .sync_fn(
             "closeStdin",
             Signature::new().param("id", "number").returns("boolean"),
-            move |args| {
-                let proc = find(&close_table, &args)?;
-                let closed = proc.stdin.lock().take().is_some();
-                Ok(Value::Bool(closed))
-            },
+            move |args| Ok(Value::Bool(find(&close_table, &args)?.close_stdin())),
         )
         .async_fn(
             "kill",
@@ -555,6 +570,7 @@ mod tests {
             command: "sh".into(),
             tree: spawned.tree,
             stdin: Mutex::new(spawned.stdin),
+            stdin_closed: spawned.stdin_closed,
             ended: Mutex::new(false),
             ending: Condvar::new(),
         });
@@ -581,6 +597,56 @@ mod tests {
             blocked.join().unwrap(),
             "the stuck write fails once the tree is gone"
         );
+        proc.tree.wait();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn close_stdin_never_waits_on_a_write_stuck_on_a_full_pipe() {
+        let spawned = os::spawn(&os::Launch {
+            program: Path::new("/bin/sh"),
+            args: &["-c".to_owned(), "sleep 30".to_owned()],
+            cwd: None,
+            env: &[],
+            pty: None,
+        })
+        .expect("sh starts");
+        let proc = Arc::new(Proc {
+            id: 1,
+            pid: spawned.pid,
+            command: "sh".into(),
+            tree: spawned.tree,
+            stdin: Mutex::new(spawned.stdin),
+            stdin_closed: spawned.stdin_closed,
+            ended: Mutex::new(false),
+            ending: Condvar::new(),
+        });
+        let writer = Arc::clone(&proc);
+        let blocked = std::thread::spawn(move || writer.write_stdin(&"x".repeat(4 * 1024 * 1024)));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while proc.stdin.try_lock().is_some() {
+            assert!(Instant::now() < deadline, "the write never started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        let started = Instant::now();
+        assert!(proc.close_stdin());
+        assert!(
+            started.elapsed() < Duration::from_millis(100),
+            "closeStdin took {:?}",
+            started.elapsed()
+        );
+        assert!(!proc.close_stdin(), "a second close finds it closed");
+        let written = blocked.join().unwrap();
+        assert!(written.is_err(), "{written:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the stuck write gave up after {:?}",
+            started.elapsed()
+        );
+        assert!(proc.stdin.lock().is_none(), "the pipe is dropped");
+        assert!(proc.write_stdin("late").is_err());
+        proc.tree.kill();
         proc.tree.wait();
     }
 

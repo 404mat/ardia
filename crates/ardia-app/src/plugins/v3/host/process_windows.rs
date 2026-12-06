@@ -92,6 +92,7 @@ impl Drop for Tree {
 pub struct Spawned {
     pub pid: u32,
     pub stdin: Option<Box<dyn Write + Send>>,
+    pub stdin_closed: std::sync::Arc<AtomicBool>,
     pub stdout: Box<dyn Read + Send>,
     pub stderr: Option<Box<dyn Read + Send>>,
     pub tree: Tree,
@@ -205,6 +206,7 @@ pub fn spawn(launch: &Launch<'_>) -> Result<Spawned, String> {
     Ok(Spawned {
         pid: child.id(),
         stdin,
+        stdin_closed: std::sync::Arc::default(),
         stdout,
         stderr,
         tree: Tree {

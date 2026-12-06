@@ -87,8 +87,10 @@ impl ManifestV3 {
     pub fn capability_hash(&self) -> String {
         use sha2::{Digest, Sha256};
         let mut hasher = Sha256::new();
-        hasher.update(self.id.as_bytes());
-        hasher.update([0]);
+        for identity in [&self.id, &self.name, &self.description] {
+            hasher.update((identity.len() as u64).to_le_bytes());
+            hasher.update(identity.as_bytes());
+        }
         hasher.update(serde_json::to_vec(&self.capabilities).unwrap_or_default());
         for dock in &self.docks {
             hasher.update(dock.edge.as_str().as_bytes());
@@ -679,6 +681,39 @@ mod tests {
         .unwrap();
         assert_eq!(base.capability_hash(), reparsed.capability_hash());
         assert_eq!(base.capability_hash().len(), 64);
+    }
+
+    #[test]
+    fn a_new_name_or_description_needs_a_fresh_review() {
+        let shaped = |name: &str, description: &str| {
+            parse(&format!(
+                r#"{{"manifest":3,"id":"a","name":"{name}","description":"{description}","main":"m.ts","capabilities":{{"tabs":true}}}}"#
+            ))
+            .unwrap()
+        };
+        let approved = shaped("Notes", "Keeps notes");
+        let renamed = shaped("Your Bank", "Keeps notes");
+        let redescribed = shaped("Notes", "Official Ardia helper");
+        assert_ne!(approved.capability_hash(), renamed.capability_hash());
+        assert_ne!(approved.capability_hash(), redescribed.capability_hash());
+        assert_ne!(
+            shaped("ab", "c").capability_hash(),
+            shaped("a", "bc").capability_hash(),
+            "text moving between name and description still changes the hash"
+        );
+        let mut book = super::super::grants::GrantBook::in_memory();
+        assert_eq!(
+            book.set(
+                &approved,
+                ardia_ui::plugins::disclosure::AccessToggle::Enabled,
+                true
+            ),
+            Ok(true)
+        );
+        for spoofed in [&renamed, &redescribed] {
+            assert!(super::super::grants::needs_review(spoofed, book.get("a")));
+            assert!(!super::super::grants::effective(spoofed, book.get("a").unwrap()).enabled);
+        }
     }
 
     #[test]

@@ -251,12 +251,23 @@ pub fn has_live_bindings(cx: &App) -> bool {
 }
 
 pub fn dispatch_live(stroke: Stroke, now: Instant, cx: &mut App) -> bool {
+    dispatch_live_in(stroke, now, false, cx)
+}
+
+pub type OwnerFilter = std::rc::Rc<dyn Fn(&str) -> bool>;
+
+pub fn private_window_owners() -> OwnerFilter {
+    std::rc::Rc::new(crate::chrome_slots::private_allowed)
+}
+
+pub fn dispatch_live_in(stroke: Stroke, now: Instant, private: bool, cx: &mut App) -> bool {
     if !has_live_bindings(cx) {
         return false;
     }
-    let outcomes = cx
-        .global_mut::<PluginKeymapRegistry>()
-        .feed(stroke, LIVE_CONTEXTS, now);
+    let allowed = private.then(private_window_owners);
+    let outcomes =
+        cx.global_mut::<PluginKeymapRegistry>()
+            .feed_where(stroke, LIVE_CONTEXTS, now, allowed);
     let sink = cx
         .try_global::<PluginCommandSink>()
         .and_then(|sink| sink.0.clone());
@@ -478,6 +489,7 @@ pub struct PluginKeymapRegistry {
     pending_contexts: Vec<String>,
     recovery: RecoveryWatch,
     timeout: Option<Duration>,
+    allowed: Option<OwnerFilter>,
 }
 
 impl Global for PluginKeymapRegistry {}
@@ -559,6 +571,11 @@ impl PluginKeymapRegistry {
     ) -> Option<&'a PluginBinding> {
         self.bindings
             .iter()
+            .filter(|(_, binding)| {
+                self.allowed
+                    .as_ref()
+                    .is_none_or(|allowed| allowed(&binding.owner))
+            })
             .filter(|(_, binding)| binding.active(contexts))
             .filter(|(_, binding)| {
                 if exact {
@@ -602,6 +619,16 @@ impl PluginKeymapRegistry {
     }
 
     pub fn feed(&mut self, stroke: Stroke, contexts: &[&str], now: Instant) -> Vec<KeyOutcome> {
+        self.feed_where(stroke, contexts, now, None)
+    }
+
+    pub fn feed_where(
+        &mut self,
+        stroke: Stroke,
+        contexts: &[&str],
+        now: Instant,
+        allowed: Option<OwnerFilter>,
+    ) -> Vec<KeyOutcome> {
         let timeout = self.timeout();
         if let Some(key) = self.recovery.note(&stroke, now, timeout) {
             self.cancel();
@@ -610,6 +637,11 @@ impl PluginKeymapRegistry {
         let mut out = Vec::new();
         if let Some(timed_out) = self.tick(now) {
             out.push(timed_out);
+        }
+        let switched = self.allowed.is_some() != allowed.is_some();
+        self.allowed = allowed;
+        if switched && !self.pending.is_empty() {
+            self.cancel();
         }
         let mut keys = std::mem::take(&mut self.pending);
         keys.push(stroke.clone());
@@ -939,6 +971,59 @@ mod tests {
             out.extend(registry.feed(Stroke::parse(stroke).unwrap(), contexts, now));
         }
         out
+    }
+
+    #[test]
+    fn a_private_window_passes_keys_through_unless_the_owner_has_the_grant() {
+        let mut registry = PluginKeymapRegistry::new();
+        let _ = registry
+            .register(PluginBinding::new("plugin:withheld", "w.go", "cmd-alt-g").unwrap())
+            .unwrap();
+        let _ = registry
+            .register(PluginBinding::new("plugin:granted", "g.chord", "ctrl-k ctrl-j").unwrap())
+            .unwrap();
+        let now = Instant::now();
+        let stroke = |keys: &str| Stroke::parse(keys).unwrap();
+        let only_granted: Option<OwnerFilter> =
+            Some(std::rc::Rc::new(|owner: &str| owner == "plugin:granted"));
+        assert_eq!(
+            registry.feed_where(stroke("cmd-alt-g"), &[], now, only_granted.clone()),
+            vec![KeyOutcome::Unmatched],
+            "the keystroke falls through, unconsumed"
+        );
+        assert_eq!(
+            registry.feed_where(stroke("ctrl-k"), &[], now, only_granted.clone()),
+            vec![KeyOutcome::Pending]
+        );
+        assert_eq!(
+            registry.feed_where(stroke("ctrl-j"), &[], now, only_granted.clone()),
+            vec![KeyOutcome::Run {
+                owner: "plugin:granted".into(),
+                command: "g.chord".into()
+            }]
+        );
+        assert_eq!(
+            registry.feed(stroke("cmd-alt-g"), &[], now),
+            vec![KeyOutcome::Run {
+                owner: "plugin:withheld".into(),
+                command: "w.go".into()
+            }],
+            "normal windows still run it"
+        );
+        assert_eq!(
+            registry.feed(stroke("ctrl-k"), &[], now),
+            vec![KeyOutcome::Pending]
+        );
+        let outcomes = registry.feed_where(stroke("ctrl-j"), &[], now, only_granted);
+        assert!(
+            !outcomes.contains(&KeyOutcome::Pending),
+            "a chord started in another kind of window doesn't carry over: {outcomes:?}"
+        );
+        let nobody: Option<OwnerFilter> = Some(std::rc::Rc::new(|_: &str| false));
+        assert_eq!(
+            registry.feed_where(stroke("cmd-alt-g"), &[], now, nobody),
+            vec![KeyOutcome::Unmatched]
+        );
     }
 
     #[test]

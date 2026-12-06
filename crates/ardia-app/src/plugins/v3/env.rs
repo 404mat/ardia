@@ -84,6 +84,10 @@ fn engine_reply(
     });
 }
 
+pub fn plugin_open_args(chrome_tab: i32, owner: &str) -> Value {
+    json!({ "tab": chrome_tab, "owner": owner, "scope": "full", "localFiles": false })
+}
+
 fn control_failure(error: crate::ipc::ControlError) -> String {
     format!("{}: {}", error.code, error.message)
 }
@@ -160,7 +164,7 @@ impl V3Env for CoordinatorV3Env {
                     return done(Err(format!("tab {tab} has no page open")));
                 };
                 let profile = target.profile.clone();
-                let args = json!({ "tab": target.chrome_tab, "owner": owner, "scope": "full" });
+                let args = plugin_open_args(target.chrome_tab, &owner);
                 engine_reply(
                     c,
                     "ac_cli_devtools_open",

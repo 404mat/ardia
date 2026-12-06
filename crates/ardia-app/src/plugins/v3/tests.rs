@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ardia_shell::{NodeKind, ShellView, Snapshot};
@@ -24,10 +24,26 @@ struct StoreEnv {
     store: Arc<BrowserStore>,
     toasts: Mutex<Vec<String>>,
     changed: AtomicUsize,
+    stall: Mutex<Option<String>>,
+    stalled: AtomicBool,
+}
+
+impl StoreEnv {
+    fn hold_if_stalled(&self) {
+        let here = std::thread::current().name().map(str::to_owned);
+        if here.is_none() || *self.stall.lock() != here {
+            return;
+        }
+        self.stalled.store(true, Ordering::Release);
+        while *self.stall.lock() == here {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
 }
 
 impl V3Env for StoreEnv {
     fn state(&self) -> Option<Arc<ardia_state::BrowserState>> {
+        self.hold_if_stalled();
         Some(self.store.snapshot())
     }
 
@@ -105,6 +121,8 @@ impl World {
             store: Arc::clone(host.store()),
             toasts: Mutex::new(Vec::new()),
             changed: AtomicUsize::new(0),
+            stall: Mutex::new(None),
+            stalled: AtomicBool::new(false),
         });
         let sink = Arc::new(Recorded::default());
         let data = tempfile::tempdir().unwrap();
@@ -166,8 +184,19 @@ impl World {
     }
 
     fn approve(&self, id: &str) {
-        assert!(self.manager.set_grant(id, AccessToggle::Enabled, true));
+        assert_eq!(
+            self.manager.set_grant(id, AccessToggle::Enabled, true),
+            Ok(true)
+        );
         self.manager.enable(id).expect("the plugin starts");
+    }
+
+    fn wait_for_changes(&self, at_least: usize) {
+        let deadline = Instant::now() + WAIT;
+        while self.env.changed.load(Ordering::Acquire) < at_least {
+            assert!(Instant::now() < deadline, "the toggles never settled");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn storage(&self, id: &str) -> Value {
@@ -301,10 +330,11 @@ fn a_broken_entrypoint_is_reported_and_leaves_nothing_running() {
         manifest("broken", json!({})),
         &[("main.ts", "throw new Error('boom');")],
     );
-    assert!(
+    assert_eq!(
         world
             .manager
-            .set_grant("broken", AccessToggle::Enabled, true)
+            .set_grant("broken", AccessToggle::Enabled, true),
+        Ok(true)
     );
     let problem = world.manager.enable("broken").unwrap_err();
     assert!(problem.contains("boom"), "{problem}");
@@ -408,15 +438,17 @@ spawn("definitely-not-a-program", [], {}).catch((error) => set("error", String(e
 "#,
         )],
     );
-    assert!(
+    assert_eq!(
         world
             .manager
-            .set_grant("gated", AccessToggle::Enabled, true)
+            .set_grant("gated", AccessToggle::Enabled, true),
+        Ok(true)
     );
-    assert!(
+    assert_eq!(
         world
             .manager
-            .set_grant("gated", AccessToggle::Subprocesses, false)
+            .set_grant("gated", AccessToggle::Subprocesses, false),
+        Ok(true)
     );
     world.manager.enable("gated").unwrap();
     let error = world.wait_for_storage("gated", "error");
@@ -605,14 +637,13 @@ fn disclosures_gate_root_viewport_and_webview_grants() {
         ctx.effective.ui_overrides,
         "declared overrides start on with approval"
     );
-    assert!(
+    assert_eq!(
         world
             .manager
-            .set_grant("shell", AccessToggle::WindowRoot, true)
+            .set_grant("shell", AccessToggle::WindowRoot, true),
+        Ok(true)
     );
-    world
-        .manager
-        .apply_toggle("shell", AccessToggle::WindowRoot, true);
+    world.manager.reconcile("shell").expect("it reloads");
     let ctx = world.manager.running("shell").unwrap();
     assert!(
         ctx.effective.window_root,
@@ -624,6 +655,230 @@ fn disclosures_gate_root_viewport_and_webview_grants() {
             .any(|state| state.toggle == AccessToggle::WindowRoot && state.on)
     );
     world.manager.shutdown();
+}
+
+#[test]
+fn a_late_toggle_applies_the_latest_saved_grant_not_its_own_snapshot() {
+    let world = World::new();
+    world.plugin("flip", manifest("flip", json!({})), &[("main.ts", "")]);
+    world.approve("flip");
+    assert_eq!(
+        world
+            .manager
+            .set_grant("flip", AccessToggle::Enabled, false),
+        Ok(true)
+    );
+    assert_eq!(
+        world.manager.set_grant("flip", AccessToggle::Enabled, true),
+        Ok(true)
+    );
+    world.manager.reconcile("flip").unwrap();
+    assert!(
+        world.manager.is_running("flip"),
+        "an off toggle that runs after a later on keeps the plugin running"
+    );
+    let before = world.env.changed.load(Ordering::Acquire);
+    let flips = [false, true, false, true, false, true];
+    for on in flips {
+        assert!(world.manager.set_toggle("flip", AccessToggle::Enabled, on));
+    }
+    world.wait_for_changes(before + flips.len());
+    assert!(world.manager.is_running("flip"), "the last toggle wins");
+    let cards = world.manager.disclosures();
+    let card = &cards[0];
+    assert!(card.running);
+    assert!(
+        card.toggles
+            .iter()
+            .any(|state| state.toggle == AccessToggle::Enabled && state.on)
+    );
+    let before = world.env.changed.load(Ordering::Acquire);
+    assert!(
+        world
+            .manager
+            .set_toggle("flip", AccessToggle::Enabled, false)
+    );
+    world.wait_for_changes(before + 1);
+    assert!(!world.manager.is_running("flip"));
+    world.manager.shutdown();
+}
+
+#[test]
+fn rediscovery_stops_a_running_plugin_whose_manifest_grew_or_broke() {
+    let world = World::new();
+    let dir = world.plugin(
+        "drift",
+        manifest("drift", json!({ "tabs": true })),
+        &[("main.ts", "")],
+    );
+    world.approve("drift");
+    assert!(world.manager.is_running("drift"));
+    std::fs::write(
+        dir.join("plugin.json"),
+        manifest("drift", json!({ "tabs": true, "clipboard": true })).to_string(),
+    )
+    .unwrap();
+    world.manager.discover();
+    assert!(
+        !world.manager.is_running("drift"),
+        "the old runtime doesn't outlive the approval"
+    );
+    let cards = world.manager.disclosures();
+    let card = &cards[0];
+    assert!(card.needs_review && !card.running);
+
+    world.approve("drift");
+    assert!(world.manager.is_running("drift"));
+    std::fs::write(
+        dir.join("plugin.json"),
+        json!({ "manifest": 3, "id": "drift", "name": "", "main": "main.ts" }).to_string(),
+    )
+    .unwrap();
+    world.manager.discover();
+    assert!(
+        !world.manager.is_running("drift"),
+        "a manifest that no longer parses stops it"
+    );
+    let cards = world.manager.disclosures();
+    let card = &cards[0];
+    assert!(!card.problems.is_empty() && !card.running);
+    assert_eq!(
+        world
+            .manager
+            .set_grant("drift", AccessToggle::Enabled, false),
+        Ok(true),
+        "the off switch works even with a broken plugin.json"
+    );
+
+    std::fs::write(
+        dir.join("plugin.json"),
+        manifest("drift", json!({ "tabs": true, "clipboard": true })).to_string(),
+    )
+    .unwrap();
+    world.manager.discover();
+    world.approve("drift");
+    std::fs::remove_dir_all(&dir).unwrap();
+    world.manager.discover();
+    assert!(!world.manager.is_running("drift"), "a deleted plugin stops");
+    assert!(world.manager.ids().is_empty());
+}
+
+#[test]
+fn private_window_tabs_reach_only_plugins_granted_private_windows() {
+    use super::host::browser::{focused_window, visible_tabs};
+    let world = World::new();
+    let private = world
+        .host
+        .open_window(WindowKind::Incognito, Some("https://secret.example/"))
+        .expect("a private window");
+    let state = world.host.store().snapshot();
+    let tab = state
+        .active_tab(private.as_str())
+        .expect("the private window has a tab")
+        .id
+        .to_string();
+    assert!(!visible_tabs(&state, false).contains_key(&tab));
+    let granted = visible_tabs(&state, true);
+    assert!(
+        granted[&tab].private,
+        "the grant shows private tabs, marked private"
+    );
+    if state.focus_order.first() == Some(&private) {
+        assert_eq!(focused_window(&state, true), Some(private.clone()));
+        assert_ne!(focused_window(&state, false), Some(private));
+    }
+}
+
+#[test]
+fn closing_waits_for_no_plugin_that_is_still_starting() {
+    let world = World::new();
+    world.plugin(
+        "slow",
+        manifest("slow", json!({ "tabs": true })),
+        &[(
+            "main.ts",
+            r#"import { active } from "ardia/tabs"; active();"#,
+        )],
+    );
+    assert_eq!(
+        world.manager.set_grant("slow", AccessToggle::Enabled, true),
+        Ok(true)
+    );
+    *world.env.stall.lock() = Some("ardia-plugin-slow".to_owned());
+    let manager = Arc::clone(&world.manager);
+    let starting = std::thread::spawn(move || manager.enable("slow"));
+    let deadline = Instant::now() + WAIT;
+    while !world.env.stalled.load(Ordering::Acquire) {
+        assert!(
+            Instant::now() < deadline,
+            "main never reached the slow call"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let closing = Instant::now();
+    assert_eq!(world.manager.shutdown(), 0);
+    assert!(
+        closing.elapsed() < super::manager::SHUTDOWN_BUDGET,
+        "closing took {:?}",
+        closing.elapsed()
+    );
+    assert_eq!(
+        starting.join().unwrap(),
+        Err(super::manager::CLOSING.to_owned())
+    );
+    assert!(!world.manager.is_running("slow"));
+    assert!(
+        world.manager.enable("slow").is_err(),
+        "nothing starts once closing"
+    );
+    *world.env.stall.lock() = None;
+}
+
+#[gpui::test]
+fn replacing_a_dock_panel_keeps_one_view_mounted(cx: &mut TestAppContext) {
+    let runtime = ardia_shell::ShellRuntime::spawn(ardia_shell::RuntimeConfig::memory(
+        ardia_shell::MemorySource::new().with("panel.js", "export default () => null;"),
+    ))
+    .unwrap();
+    let state = std::rc::Rc::new(std::cell::RefCell::new(UiState::new(true)));
+    let dock = |title: &str| {
+        UiOp::Dock(
+            Box::new(super::ui::DockMount {
+                view: super::ui::ViewMount {
+                    owner: "plugin:dock".into(),
+                    runtime: runtime.clone(),
+                    spec: ardia_shell::MountSpec::new("panel.js"),
+                    live: None,
+                },
+                id: "dock.panel".into(),
+                title: title.into(),
+                edge: ardia_state::docks::DockEdge::Right,
+            }),
+            None,
+        )
+    };
+    cx.update(|cx| {
+        for round in 0..5 {
+            state
+                .borrow_mut()
+                .apply(dock(&format!("Panel {round}")), cx);
+            assert_eq!(
+                state.borrow().mounts("plugin:dock").len(),
+                1,
+                "round {round} keeps one mounted view"
+            );
+            assert_eq!(
+                ardia_ui::chrome_slots::owner_registrations("plugin:dock", cx),
+                1
+            );
+        }
+        assert_eq!(state.borrow_mut().release("plugin:dock", cx), 2);
+        assert_eq!(
+            ardia_ui::chrome_slots::owner_registrations("plugin:dock", cx),
+            0
+        );
+    });
+    assert!(runtime.shutdown(WAIT));
 }
 
 fn sidechat_source() -> PathBuf {

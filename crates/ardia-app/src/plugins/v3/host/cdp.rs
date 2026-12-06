@@ -11,6 +11,8 @@ use super::{PluginCtx, STOPPED, number_arg, text_arg};
 
 pub const MODULE: &str = "ardia/cdp";
 pub const MAX_SESSIONS: usize = 8;
+pub const CLOSED_UNSEEN_KEPT: usize = 64;
+pub const CLOSED_AS_IT_OPENED: &str = "the tab closed as its DevTools session opened";
 
 pub fn owner_for(id: &str) -> String {
     use sha2::{Digest, Sha256};
@@ -23,24 +25,46 @@ pub fn owner_for(id: &str) -> String {
 }
 
 #[derive(Default)]
+struct RouteBook {
+    live: HashMap<i64, Weak<PluginCtx>>,
+    closed_unseen: Vec<i64>,
+}
+
+#[derive(Default)]
 pub struct Routes {
-    live: Mutex<HashMap<i64, Weak<PluginCtx>>>,
+    book: Mutex<RouteBook>,
 }
 
 impl Routes {
-    fn insert(&self, session: i64, ctx: Weak<PluginCtx>) {
-        self.live.lock().insert(session, ctx);
+    fn claim(&self, session: i64, ctx: Weak<PluginCtx>) -> bool {
+        let mut book = self.book.lock();
+        if let Some(at) = book.closed_unseen.iter().position(|kept| *kept == session) {
+            book.closed_unseen.remove(at);
+            return false;
+        }
+        book.live.insert(session, ctx);
+        true
     }
 
     fn remove(&self, session: i64) {
-        self.live.lock().remove(&session);
+        self.book.lock().live.remove(&session);
     }
 
     pub fn route(&self, payload: &Value) -> bool {
         let Some(session) = payload.get("session").and_then(Value::as_i64) else {
             return false;
         };
-        let target = self.live.lock().get(&session).cloned();
+        let target = {
+            let mut book = self.book.lock();
+            let target = book.live.get(&session).cloned();
+            if target.is_none() && payload.get("closed").is_some() {
+                if book.closed_unseen.len() >= CLOSED_UNSEEN_KEPT {
+                    book.closed_unseen.remove(0);
+                }
+                book.closed_unseen.push(session);
+            }
+            target
+        };
         let Some(target) = target else {
             return false;
         };
@@ -180,13 +204,17 @@ fn attach(ctx: &Arc<PluginCtx>, args: &[Value], responder: Responder) {
             };
             let session = opened["session"].as_i64().unwrap_or(0);
             let profile = opened["profile"].as_str().unwrap_or_default().to_owned();
+            let mut closed_first = false;
             let kept = opener.cdp.settle(Some((session, profile.clone())), || {
                 if !opener.alive() {
                     return false;
                 }
-                opener.cdp_routes.insert(session, weak);
-                true
+                closed_first = !opener.cdp_routes.claim(session, weak);
+                !closed_first
             });
+            if closed_first {
+                return responder.reject(CLOSED_AS_IT_OPENED);
+            }
             if !kept {
                 close_quietly(&opener, session, profile);
                 return responder.reject(STOPPED);
@@ -198,6 +226,29 @@ fn attach(ctx: &Arc<PluginCtx>, args: &[Value], responder: Responder) {
             }));
         }),
     );
+}
+
+pub fn local_file_refusal(method: &str, params: Option<&Value>) -> Option<String> {
+    let domain = method.split_once('.').map_or(method, |(domain, _)| domain);
+    let named = |known: &str| method.eq_ignore_ascii_case(known);
+    let file_url = || {
+        params
+            .and_then(|params| params.get("url"))
+            .and_then(Value::as_str)
+            .is_some_and(|url| {
+                url.trim_start()
+                    .get(..5)
+                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
+            })
+    };
+    let reaches_disk = named("DOM.setFileInputFiles")
+        || named("Page.setDownloadBehavior")
+        || named("Browser.setDownloadBehavior")
+        || domain.eq_ignore_ascii_case("FileSystem")
+        || (named("Network.loadNetworkResource") && file_url());
+    reaches_disk.then(|| {
+        format!("{method} reaches files on this computer, which plugins can't do over DevTools")
+    })
 }
 
 fn prepared_send(ctx: &PluginCtx, args: &[Value]) -> Result<DevtoolsOp, String> {
@@ -215,6 +266,9 @@ fn prepared_send(ctx: &PluginCtx, args: &[Value]) -> Result<DevtoolsOp, String> 
         Some(value @ Value::Object(_)) => Some(value.clone()),
         Some(_) => return Err("params must be an object".into()),
     };
+    if let Some(refusal) = local_file_refusal(&method, params.as_ref()) {
+        return Err(refusal);
+    }
     let child = match args.get(3) {
         None | Some(Value::Null) => None,
         Some(Value::String(child))
@@ -335,6 +389,72 @@ mod tests {
     fn held(sessions: &Sessions) -> usize {
         let book = sessions.book.lock();
         book.live.len() + book.opening
+    }
+
+    #[test]
+    fn plugin_sessions_open_without_local_file_access_and_file_methods_are_refused() {
+        let args = super::super::super::env::plugin_open_args(12, "v3.abc");
+        assert_eq!(args["localFiles"], json!(false));
+        assert_eq!(args["scope"], json!("full"));
+        assert_eq!(args["tab"], json!(12));
+        for method in [
+            "DOM.setFileInputFiles",
+            "Page.setDownloadBehavior",
+            "Browser.setDownloadBehavior",
+            "FileSystem.requestDirectory",
+            "dom.setfileinputfiles",
+        ] {
+            assert!(local_file_refusal(method, None).is_some(), "{method}");
+        }
+        for url in ["file:///etc/passwd", "  FILE:///Users/me/.ssh/id_ed25519"] {
+            let params = json!({ "url": url, "frameId": "f" });
+            assert!(
+                local_file_refusal("Network.loadNetworkResource", Some(&params)).is_some(),
+                "{url}"
+            );
+        }
+        let web = json!({ "url": "https://example.com/app.js" });
+        assert!(local_file_refusal("Network.loadNetworkResource", Some(&web)).is_none());
+        assert!(local_file_refusal("Runtime.evaluate", None).is_none());
+        assert!(
+            local_file_refusal("Page.navigate", Some(&json!({ "url": "file:///x" }))).is_none()
+        );
+    }
+
+    #[test]
+    fn a_session_closed_before_its_open_settles_never_holds_a_slot() {
+        let routes = Routes::default();
+        let sessions = Sessions::default();
+        assert!(sessions.reserve());
+        assert!(
+            !routes.route(&json!({ "session": 77, "closed": "target_closed" })),
+            "no plugin owns it yet, so the CLI router sees it too"
+        );
+        let mut closed_first = false;
+        let kept = sessions.settle(Some((77, "p".into())), || {
+            closed_first = !routes.claim(77, Weak::new());
+            !closed_first
+        });
+        assert!(!kept && closed_first);
+        assert_eq!(held(&sessions), 0, "the dead session frees its slot");
+        assert!(sessions.profile(77).is_none());
+        assert!(
+            !routes.route(&json!({ "session": 77, "method": "Page.loadEventFired" })),
+            "no route was left behind"
+        );
+        assert!(
+            routes.claim(77, Weak::new()),
+            "a closed id is only skipped once"
+        );
+        for session in 1000..1000 + CLOSED_UNSEEN_KEPT as i64 + 8 {
+            routes.route(&json!({ "session": session, "closed": "gone" }));
+        }
+        assert!(routes.book.lock().closed_unseen.len() <= CLOSED_UNSEEN_KEPT);
+        assert!(
+            routes.claim(1000, Weak::new()),
+            "the oldest unseen close was evicted"
+        );
+        assert!(!routes.claim(1000 + CLOSED_UNSEEN_KEPT as i64, Weak::new()));
     }
 
     #[test]

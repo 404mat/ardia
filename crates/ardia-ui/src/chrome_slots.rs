@@ -762,6 +762,21 @@ pub fn contributed(slot: SlotId) -> bool {
     with_table(|table| table.contributed(slot)).unwrap_or(false)
 }
 
+pub fn contributed_in(slot: SlotId, private: bool) -> bool {
+    with_table(|table| table.contributed(slot) && (!private || table.private_entries(slot)))
+        .unwrap_or(false)
+}
+
+pub fn private_allowed(owner: &str) -> bool {
+    with_table(|table| {
+        table
+            .private_owners
+            .iter()
+            .any(|kept| kept.as_ref() == owner)
+    })
+    .unwrap_or(false)
+}
+
 pub fn replaced(slot: SlotId) -> bool {
     with_table(|table| table.replacer(slot).is_some()).unwrap_or(false)
 }
@@ -779,6 +794,13 @@ pub fn has_dock_panels() -> bool {
 }
 
 pub fn shown_dock_panels(docks: &ardia_state::docks::Docks) -> Vec<(DockEdge, DockPanel)> {
+    shown_dock_panels_in(docks, false)
+}
+
+pub fn shown_dock_panels_in(
+    docks: &ardia_state::docks::Docks,
+    private: bool,
+) -> Vec<(DockEdge, DockPanel)> {
     with_table(|table| {
         DockEdge::ALL
             .into_iter()
@@ -787,6 +809,7 @@ pub fn shown_dock_panels(docks: &ardia_state::docks::Docks) -> Vec<(DockEdge, Do
                     .iter()
                     .map(move |entry| (home, entry))
             })
+            .filter(|(_, entry)| !private || table.allows_private(&entry.panel.owner))
             .filter(|(_, entry)| !docks.is_removed(&entry.panel.id))
             .map(|(home, entry)| (docks.edge_of(&entry.panel.id).unwrap_or(home), entry))
             .filter(|(edge, _)| !table.muted[SlotId::dock(*edge).index()])
@@ -1673,6 +1696,54 @@ mod tests {
             assert!(!shown("private-w"));
             note_private_window("private-w", false);
             assert!(handle.dispose(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn private_windows_dock_only_panels_whose_owner_has_the_grant(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let granted = register_dock_panel(
+                DockEdge::Right,
+                DockPanel {
+                    id: "granted.chat".into(),
+                    title: "Chat".into(),
+                    owner: "plugin:granted".into(),
+                    view: cx.new(|_| Blank).into(),
+                },
+                cx,
+            );
+            let withheld = register_dock_panel(
+                DockEdge::Left,
+                DockPanel {
+                    id: "withheld.files".into(),
+                    title: "Files".into(),
+                    owner: "plugin:withheld".into(),
+                    view: cx.new(|_| Blank).into(),
+                },
+                cx,
+            );
+            let docks = ardia_state::docks::Docks::default();
+            let ids = |private: bool| -> Vec<String> {
+                shown_dock_panels_in(&docks, private)
+                    .into_iter()
+                    .map(|(_, panel)| panel.id.to_string())
+                    .collect()
+            };
+            assert_eq!(ids(false).len(), 2, "normal windows show every panel");
+            assert!(
+                ids(true).is_empty(),
+                "no grant, no panel in a private window"
+            );
+            assert!(!private_allowed("plugin:granted"));
+            assert!(allow_private_windows("plugin:granted", true, cx));
+            assert!(private_allowed("plugin:granted"));
+            assert!(!private_allowed("plugin:withheld"));
+            assert_eq!(ids(true), vec!["granted.chat".to_owned()]);
+            assert_eq!(ids(false).len(), 2);
+            assert!(allow_private_windows("plugin:granted", false, cx));
+            assert!(ids(true).is_empty());
+            assert!(granted.dispose(cx));
+            assert!(withheld.dispose(cx));
         });
     }
 

@@ -138,3 +138,9 @@ export function appendLog(log: string[], line: string): string[] {
   const next = [...log, line];
   return next.length > MAX_LOG ? next.slice(next.length - MAX_LOG) : next;
 }
+
+export function withoutPendingReply(messages: Message[]): Message[] {
+  const last = messages[messages.length - 1];
+  const pending = last !== undefined && last.role === "assistant" && !last.error && last.text === "";
+  return pending ? messages.slice(0, -1) : messages;
+}

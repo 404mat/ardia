@@ -75,8 +75,11 @@ impl TabInfo {
 
 fn window_visible(state: &BrowserState, window: &WindowId, private_windows: bool) -> bool {
     state.window(window.as_str()).is_some_and(|listed| {
-        matches!(listed.kind, WindowKind::Main | WindowKind::LittleArdia)
-            && (private_windows || !listed.profile_id.is_incognito())
+        let private = listed.kind == WindowKind::Incognito || listed.profile_id.is_incognito();
+        matches!(
+            listed.kind,
+            WindowKind::Main | WindowKind::LittleArdia | WindowKind::Incognito
+        ) && (private_windows || !private)
     })
 }
 
