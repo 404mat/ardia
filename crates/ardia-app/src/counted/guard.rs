@@ -100,6 +100,10 @@ const REVIEWED: &[(&str, &str)] = &[
     ("notifications_freedesktop.rs listen thread", "per-event"),
     ("ntp_extras.rs change thread", "no-telemetry"),
     ("ntp_extras.rs set_sharing thread", "no-telemetry"),
+    (
+        "page_keys.rs give_back_if_untouched executor",
+        "no-telemetry",
+    ),
     ("page_swipe.rs hit_chain block", "per-event"),
     ("page_window_drag.rs install block", "per-event"),
     ("peek_links.rs watch_mouse block", "per-event"),
