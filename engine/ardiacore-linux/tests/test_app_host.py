@@ -345,6 +345,30 @@ Log("stop_fn_(now)", 'x', 1'000);
         self.assertLess(early_return, guard_close)
         self.assertLess(guard_close, first_work)
 
+    def test_a_shown_page_is_shown_to_chromium_without_taking_focus_whoever_placed_it(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        show = host[host.index('base::DictValue ShowTab('):host.index('base::DictValue CloseTab(')]
+        self.assertIn('window && !window->IsVisible()) {\n      window->ShowInactive();', show)
+        self.assertNotIn('->Show()', show)
+        placement = show.index('if (has_frame && !hosted.app_owned_placement) {')
+        placement_end = show.index('hosted.parent = parent;', placement)
+        self.assertLess(placement_end, show.index('ShowInactive()'))
+        self.assertLess(show.index('ShowInactive()'), show.index('NoteTabShownByHost(contents, true);'))
+        self.assertLess(show.index('NoteTabShownByHost(contents, true);'), show.index('contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);'))
+
+    def test_a_hidden_page_stops_rendering_but_its_window_stays_mapped_for_gpui(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        hide = host[host.index('void HidePage('):host.index('void CreateTab(')]
+        self.assertIn('NoteTabShownByHost(shown, false);\n      shown->UpdateWebContentsVisibility(content::Visibility::HIDDEN);', hide)
+        self.assertNotIn('->Hide()', hide)
+        rehide = host[host.index('void AppTabObserver::OnVisibilityChanged('):host.index('void AppTabObserver::OnRecentlyAudibleChanged(')]
+        self.assertIn('ShownByHost(web_contents()) != false) {\n    return;', rehide)
+        self.assertIn('PostTask(', rehide)
+        self.assertIn('ShownByHost(contents.get()) == false', rehide)
+        self.assertIn('contents->UpdateWebContentsVisibility(\n                  content::Visibility::HIDDEN);', rehide)
+        replace = host[host.index('void ReplaceTabContents('):host.index('void OnTabStripModelChanged(')]
+        self.assertIn('} else if (ShownByHost(old_contents) == false) {\n      NoteTabShownByHost(new_contents, false);\n    }', replace)
+
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
         self.assertIn('dlopen(library_path.value().c_str(), RTLD_NOW | RTLD_LOCAL)', host)

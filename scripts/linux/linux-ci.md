@@ -133,8 +133,12 @@ package job red after almost every merge.
      --rpm <path> --appimage <path>` (package.py refuses to build without `--plugin-launcher` unless
      `--without-plugin-launcher` is passed; a release runs `scripts/linux/release.sh`, which also adds `--version` and
      the pinned `ardia` command);
-  6. runs `scripts/linux/smoke-gpui.mjs` on the tarball under Xvfb: the layout, then `hello`, `status`, a loaded tab and
-     `quit` over `ArdiaControl.sock` (layout only while the engine can't load `libardia_app.so`);
+  6. runs `scripts/linux/smoke-gpui.mjs` on the tarball under Xvfb: the layout, then `hello`, `status`, a loaded tab,
+     that tab's solid-colour page on the X screen (`scripts/linux/screen_color.py` reads the root window; a tab can
+     finish loading while its page never draws) and `quit` over `ArdiaControl.sock` (layout only while the engine
+     can't load `libardia_app.so`). An unpainted page fails the smoke unless the engine is the nearest published one
+     rather than this commit's own (`runtime_files.py serves`), when it passes `--allow-unpainted` and only warns
+     (releases smoke through `scripts/linux/release.sh`, which never passes it);
   7. installs the `.deb` with `scripts/linux/deb-install-test.sh` in Debian 13 and Ubuntu 24.04 containers
      (dependencies resolve, every library is found, `chrome-sandbox` is setuid root, the AppArmor profile only where
      the 4.0 ABI is, `apt purge` leaves nothing); a failure fails the job;

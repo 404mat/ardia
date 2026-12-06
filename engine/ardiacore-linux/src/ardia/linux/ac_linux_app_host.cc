@@ -112,6 +112,7 @@
 #include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/ssl_status.h"
+#include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "content/public/browser/web_contents_user_data.h"
@@ -693,6 +694,7 @@ class AppTabObserver
   void OnRecentlyAudibleChanged(bool was_recently_audible);
   void SendBlockedPopup(int32_t popup_id, base::DictValue popup);
 
+  void OnVisibilityChanged(content::Visibility visibility) override;
   void DidStartNavigation(content::NavigationHandle* handle) override;
   void DidFinishNavigation(content::NavigationHandle* handle) override;
   void DidStartLoading() override;
@@ -1719,6 +1721,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     }
     if (content::WebContents* shown = FindTab(hosted.shown)) {
       NoteTabShownByHost(shown, false);
+      shown->UpdateWebContentsVisibility(content::Visibility::HIDDEN);
       performance_manager::PageLiveStateDecorator::SetIsActiveTab(shown, false);
       if (ExclusiveAccessManager* manager = ExclusiveAccessManager::From(browser)) {
         manager->OnTabDeactivated(shown);
@@ -1928,10 +1931,15 @@ class LinuxAppHost : public BrowserCollectionObserver,
     if (placed_rect) {
       hosted.place = *placed_rect;
     }
+    if (ui::BaseWindow* window = browser->GetWindow();
+        window && !window->IsVisible()) {
+      window->ShowInactive();
+    }
     hosted.shown = key;
     performance_manager::PageLiveStateDecorator::SetIsActiveTab(contents, true);
     NoteTabInShownSlot(contents);
     NoteTabShownByHost(contents, true);
+    contents->UpdateWebContentsVisibility(content::Visibility::VISIBLE);
     return OkDict();
   }
 
@@ -2722,6 +2730,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
                                                                   true);
       NoteTabInShownSlot(new_contents);
       NoteTabShownByHost(new_contents, true);
+    } else if (ShownByHost(old_contents) == false) {
+      NoteTabShownByHost(new_contents, false);
     }
     if (new_contents->WasDiscarded()) {
       new_observer->NotifyDiscardedIfNeeded();
@@ -3043,6 +3053,24 @@ void AppTabObserver::CheckSecurity() {
   }
   last_security_json_ = std::move(json);
   Send("security", std::move(info));
+}
+
+void AppTabObserver::OnVisibilityChanged(content::Visibility visibility) {
+  if (visibility == content::Visibility::HIDDEN ||
+      ShownByHost(web_contents()) != false) {
+    return;
+  }
+  base::SingleThreadTaskRunner::GetCurrentDefault()->PostTask(
+      FROM_HERE,
+      base::BindOnce(
+          [](base::WeakPtr<content::WebContents> contents) {
+            if (contents && ShownByHost(contents.get()) == false &&
+                contents->GetVisibility() != content::Visibility::HIDDEN) {
+              contents->UpdateWebContentsVisibility(
+                  content::Visibility::HIDDEN);
+            }
+          },
+          web_contents()->GetWeakPtr()));
 }
 
 void AppTabObserver::OnRecentlyAudibleChanged(bool) {

@@ -284,8 +284,13 @@ jobs:
             if grep -aqs 'ArdiaAppStart' "$dir/chrome"; then
               has_loader=true
             fi
+            exact=false
+            if python3 -I scripts/linux/runtime_files.py serves --engine "$dir" --key "${{ steps.engine-key.outputs.tree }}"; then
+              exact=true
+            fi
             printf '%s\n' "$dir" >"$work/engine.dir"
             printf '%s\n' "$has_loader" >"$work/engine.loader"
+            printf '%s\n' "$exact" >"$work/engine.exact"
           ) >"$work/engine.log" 2>&1 &
           engine_pid=$!
           pull_pids=()
@@ -316,6 +321,7 @@ jobs:
           update_verify=$(cat "$work/update-verify.path")
           engine_dir=$(cat "$work/engine.dir")
           has_loader=$(cat "$work/engine.loader")
+          engine_exact=$(cat "$work/engine.exact")
           {
             echo "app_lib=$app_lib"
             echo "plugin_host=$plugin_host"
@@ -323,8 +329,9 @@ jobs:
             echo "update_verify=$update_verify"
             echo "engine_dir=$engine_dir"
             echo "has_loader=$has_loader"
+            echo "engine_exact=$engine_exact"
           } >> "$GITHUB_OUTPUT"
-          echo "Linux engine: $engine_dir (libardia_app.so loader: $has_loader)"
+          echo "Linux engine: $engine_dir (libardia_app.so loader: $has_loader, this commit's own engine: $engine_exact)"
       - name: Package and verify Linux GPUI release
         id: release-build
         if: ${{ !cancelled() && steps.build.outcome == 'success' && env.RELEASE_MODE == 'true' }}
@@ -388,6 +395,10 @@ jobs:
           if [ "${{ steps.build.outputs.has_loader }}" != true ]; then
             echo "::notice::the nearest published Linux engine lacks ArdiaAppStart (#6205); running layout-only smoke verification, and no Flatpak build or install test, until the #6205 engine is published"
             smoke_args+=(--layout-only)
+          fi
+          if [ "${{ steps.build.outputs.engine_exact }}" != true ]; then
+            echo "::notice::the Linux engine is the nearest published one, not this commit's own, so a page that loads but never paints is a warning here; it fails the smoke once this commit's engine is published and on every release"
+            smoke_args+=(--allow-unpainted)
           fi
           node scripts/linux/smoke-gpui.mjs "${smoke_args[@]}"
           if [ -f "$RUNNER_TEMP/smoke-gpui/smoke-gpui.md" ]; then

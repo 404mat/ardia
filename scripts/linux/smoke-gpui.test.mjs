@@ -6,7 +6,10 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { backtraceCommand, captureBacktrace, checkLayout, COMPOSITED_START, launchCommand, crashedBeforeSocket, parseArgs, parseProcStat, quitOnceReady, resolveAppLayout, runSmoke, statusReady, tabLoaded, watchProcessFamily } from "./smoke-gpui.mjs";
+import { backtraceCommand, captureBacktrace, checkLayout, COMPOSITED_START, launchCommand, crashedBeforeSocket, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parseProcStat, quitOnceReady, resolveAppLayout, runSmoke, sampleScreenWithX11, statusReady, tabLoaded, waitForPaint, watchProcessFamily, xDisplayOf } from "./smoke-gpui.mjs";
+
+const paintedScreen = () => ({ width: 1280, height: 1024, matched: PAINT_MIN_PIXELS + 1 });
+const blankScreen = () => ({ width: 1280, height: 1024, matched: 0 });
 
 function makeTempDir(t, beforeRemoving = () => {}) {
   const dir = mkdtempSync(join(tmpdir(), "smoke-gpui-test-"));
@@ -96,6 +99,8 @@ test("parseArgs validates required flags and options", () => {
   assert.equal(parsed.layoutOnly, true);
   assert.equal(parsed.compositor, false);
   assert.equal(parseArgs(["--app", "/tmp/app", "--out", "/tmp/out", "--compositor"]).compositor, true);
+  assert.equal(parsed.allowUnpainted, false);
+  assert.equal(parseArgs(["--app", "/tmp/app", "--out", "/tmp/out", "--allow-unpainted"]).allowUnpainted, true);
   assert.throws(() => parseArgs(["--out", "/tmp/out"]), /exactly one of --app and --package/);
   assert.throws(() => parseArgs(["--app", "/tmp/a", "--package", "/tmp/b.tar.xz", "--out", "/tmp/out"]), /exactly one/);
   assert.throws(() => parseArgs(["--app", "/tmp/a"]), /--out is required/);
@@ -149,13 +154,84 @@ test("runSmoke exercises hello, status, new_tab, list_tabs and quit over ArdiaCo
     layoutOnly: false,
     xvfb: false,
     noSandbox: false,
+    sampleScreen: paintedScreen,
   });
   assert.equal(res.ok, true);
   assert.ok(existsSync(join(out, "smoke-gpui.md")));
   const summary = readFileSync(join(out, "smoke-gpui.md"), "utf8");
   assert.match(summary, /hello -> Ardia 0\.2\.50-nightly\.9 \(protocol 4\)/);
   assert.match(summary, /title='Ardia GPUI Smoke'/);
+  assert.match(summary, /page painted -> 40001 px of rgb\(31,161,91\) on the 1280x1024 screen/);
   assert.match(summary, /quit -> exited cleanly with code 0/);
+});
+
+function smokeApp(dir) {
+  const runtime = join(dir, "app/lib/ardia");
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, "libardia_app.so"), "so");
+  writeFileSync(join(runtime, "chrome"), fakeApp(), "utf8");
+  chmodSync(join(runtime, "chrome"), 0o755);
+  return join(dir, "app");
+}
+
+test("a page that loads but never reaches the screen fails the smoke", async (t) => {
+  const dir = makeTempDir(t);
+  const out = join(dir, "out");
+  await assert.rejects(
+    runSmoke({ ...crashOptions(smokeApp(dir), out, join(dir, "no-gdb")), sampleScreen: blankScreen, paintSeconds: 1 }),
+    /the loaded page never reached the screen: 0 px of rgb\(31,161,91\) on the 1280x1024 screen, need 40000/,
+  );
+  const report = JSON.parse(readFileSync(join(out, "results.json"), "utf8"));
+  assert.equal(report.ok, false);
+});
+
+test("--allow-unpainted reports an unpainted page as a warning and the smoke still passes", async (t) => {
+  const dir = makeTempDir(t);
+  const out = join(dir, "out");
+  const res = await runSmoke({ ...crashOptions(smokeApp(dir), out, join(dir, "no-gdb")), sampleScreen: blankScreen, paintSeconds: 1, allowUnpainted: true });
+  assert.equal(res.ok, true);
+  assert.ok(res.results.some((line) => /^WARN  the loaded page never reached the screen: .*\(allowed by --allow-unpainted\)$/.test(line)));
+  assert.ok(res.results.includes("PASS  quit -> exited cleanly with code 0"));
+});
+
+test("the paint check keeps sampling until the page shows, and a screen it can't read fails even with --allow-unpainted", async () => {
+  let calls = 0;
+  const later = await waitForPaint({ DISPLAY: ":9" }, () => {
+    calls += 1;
+    return calls < 3 ? { width: 10, height: 10, matched: 0 } : { width: 10, height: 10, matched: PAINT_MIN_PIXELS };
+  }, Date.now() + 5_000);
+  assert.equal(later.painted, true);
+  assert.equal(calls, 3);
+  const broken = await waitForPaint({ DISPLAY: ":9" }, () => {
+    throw new Error("XGetImage failed on :9");
+  }, Date.now());
+  assert.equal(broken.painted, false);
+  for (const allowUnpainted of [false, true]) {
+    assert.throws(() => paintVerdict(broken, allowUnpainted), /could not read the X screen to check the page painted: XGetImage failed on :9/);
+  }
+  let flaky = 0;
+  const readOnce = await waitForPaint({ DISPLAY: ":9" }, () => {
+    flaky += 1;
+    if (flaky > 1) throw new Error("XGetImage failed on :9");
+    return { width: 10, height: 10, matched: 0 };
+  }, Date.now() + 700);
+  assert.equal(readOnce.error, null);
+  assert.match(paintVerdict(readOnce, true), /^WARN  the loaded page never reached the screen: 0 px/);
+});
+
+test("the X display is read from the processes xvfb-run started, not the one the smoke inherited", () => {
+  const xvfbRun = "PATH=/usr/bin\0DISPLAY=:0\0ARDIA_SMOKE_RUN_ID=x\0";
+  const chrome = "DISPLAY=:99\0XAUTHORITY=/tmp/xvfb-run.abc/Xauthority\0ARDIA_SMOKE_RUN_ID=x\0";
+  assert.deepEqual(xDisplayOf([xvfbRun, chrome], { DISPLAY: ":0" }), { DISPLAY: ":99", XAUTHORITY: "/tmp/xvfb-run.abc/Xauthority" });
+  assert.deepEqual(xDisplayOf(["DISPLAY=:99\0"], {}), { DISPLAY: ":99", XAUTHORITY: "" });
+  assert.equal(xDisplayOf([xvfbRun], { DISPLAY: ":0" }), null);
+  const staleInherited = { DISPLAY: ":99" };
+  assert.deepEqual(xDisplayOf(["DISPLAY=:99\0ARDIA_SMOKE_RUN_ID=x\0", chrome], staleInherited), { DISPLAY: ":99", XAUTHORITY: "/tmp/xvfb-run.abc/Xauthority" });
+  const xvfbServer = "DISPLAY=:0\0XAUTHORITY=/tmp/xvfb-run.abc/Xauthority\0ARDIA_SMOKE_RUN_ID=x\0";
+  for (const environs of [[xvfbRun, xvfbServer, chrome], [chrome, xvfbServer, xvfbRun]]) {
+    assert.deepEqual(xDisplayOf(environs, { DISPLAY: ":0" }), { DISPLAY: ":99", XAUTHORITY: "/tmp/xvfb-run.abc/Xauthority" });
+  }
+  assert.throws(() => sampleScreenWithX11(null), /no X display found for Ardia/);
 });
 
 function crashingApp(dir) {
@@ -168,7 +244,7 @@ function crashingApp(dir) {
 }
 
 function crashOptions(app, out, debuggerPath) {
-  return { app, pkg: null, out, expectedVersion: null, timeoutSeconds: 15, requireUbo: false, layoutOnly: false, xvfb: false, noSandbox: false, debugger: debuggerPath };
+  return { app, pkg: null, out, expectedVersion: null, timeoutSeconds: 15, requireUbo: false, layoutOnly: false, xvfb: false, noSandbox: false, debugger: debuggerPath, sampleScreen: paintedScreen };
 }
 
 test("an early crash runs Ardia once more under the debugger and keeps its backtrace", async (t) => {
