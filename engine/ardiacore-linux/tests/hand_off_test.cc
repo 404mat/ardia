@@ -432,7 +432,9 @@ void Closed(const std::string& directory) {
 
 void Invalid(const std::string& directory) {
   const Strings replies = {"{\"id\":1,\"result\":{\"opened\":false}}\n", "{\"id\":7,\"result\":{\"opened\":true}}\n",
-                           "not json\n", "{\"id\":1,\"result\":" + std::string(40, '[') + "]}\n"};
+                           "not json\n",
+                           "{\"id\":1,\"result\":{\"opened\":true},\"extra\":" + std::string(hand_off::kJsonDepth + 1, '[') +
+                               std::string(hand_off::kJsonDepth + 1, ']') + "}\n"};
   for (size_t index = 0; index < replies.size(); ++index) {
     const std::string reply = replies[index];
     const std::string folder = directory + "/" + std::to_string(index);
@@ -442,6 +444,12 @@ void Invalid(const std::string& directory) {
     assert(outcome.err == Refusal(folder, "it sent an invalid reply"));
     assert(running.server.lines.size() == 1);
   }
+  Running deepest(directory + "/deepest", Mine());
+  deepest.server.answer = [](const std::string&, size_t) {
+    return "{\"id\":" + std::string("1") + ",\"result\":{\"opened\":true},\"extra\":" +
+           std::string(hand_off::kJsonDepth, '[') + std::string(hand_off::kJsonDepth, ']') + "}\n";
+  };
+  assert(deepest.HandOff({"https://a/"}).verdict == hand_off::Verdict::kHandedOff);
 }
 
 void HungUp(const std::string& directory) {
@@ -604,6 +612,9 @@ void Released(const std::string& directory) {
                             " quit before it took this launch. Open Ardia again.");
   assert(releases == 1);
   assert(!lock.ours);
+  const int other = open(path.c_str(), O_RDWR | O_CLOEXEC);
+  assert(other >= 0 && flock(other, LOCK_EX | LOCK_NB) == 0);
+  close(other);
   assert(pacer.sleeps == kGraceSleeps + 5);
   assert(Read(path) == "1\n");
 }
@@ -672,7 +683,9 @@ void Switches(const std::string& directory) {
   assert(hand_off::LaunchArgs({"/x", "https://a/"}, {"ardia", "--data-dir", " /x ", "https://a/"}) ==
          Strings({"https://a/"}));
   assert(hand_off::LaunchArgs({"--data-dir", "/x", "https://a/"}, {"ardia", " -- ", "--data-dir", "/x", "https://a/"}) ==
-         Strings({"--data-dir", "https://a/"}));
+         Strings({"--data-dir", "/x", "https://a/"}));
+  assert(hand_off::LaunchArgs({"https://a/"}, {"ardia", "--data-dir", "/x", " -- ", "https://a/"}) ==
+         Strings({"https://a/"}));
   assert(hand_off::SwitchNeedingOwnLaunch({"--incognito"}) == std::nullopt);
   assert(hand_off::SwitchNeedingOwnLaunch({}) == std::nullopt);
   Running running(directory, Mine());
@@ -1042,6 +1055,12 @@ void StartingHolder(const std::string& directory) {
   const timespec link_written[2] = {{claim->claimed_milliseconds / 1000 - 60, 0}, {claim->claimed_milliseconds / 1000 - 60, 0}};
   assert(utimensat(AT_FDCWD, (beside_chrome + "/SingletonLock").c_str(), link_written, AT_SYMLINK_NOFOLLOW) == 0);
   assert(!hand_off::LiveSingletonOwner(beside_chrome, probe, claim));
+  chrome_alive = true;
+  probe.self = getpid();
+  assert(!hand_off::LiveSingletonOwner(beside_chrome, probe, claim));
+  assert(hand_off::LiveSingletonOwner(beside_chrome, probe, std::nullopt) == holder);
+  chrome_alive = false;
+  probe.self = holder;
   ScriptedPacer stale_link;
   hand_off::AwaitStartingHolder(
       next_to_chrome.profile,

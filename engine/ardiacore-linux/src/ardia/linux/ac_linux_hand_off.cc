@@ -856,7 +856,7 @@ std::optional<pid_t> HolderPid(int fd) {
 
 std::vector<std::string> LaunchArgs(std::vector<std::string> args, const std::vector<std::string>& argv) {
   for (size_t i = 1; i < argv.size(); ++i) {
-    if (argv[i] == "--") break;
+    if (TrimmedAsChromiumReadsIt(argv[i]) == "--") break;
     if (argv[i] != "--data-dir" || i + 1 >= argv.size()) continue;
     const std::string& value = argv[i + 1];
     if (value.empty() || value == "--" || value.starts_with("--")) continue;
@@ -1077,9 +1077,11 @@ std::optional<pid_t> LiveSingletonOwner(const std::string& profile_dir,
   const std::optional<SingletonOwner> owner =
       ParseSingletonLock(std::string_view(target, static_cast<size_t>(length)));
   if (!owner || owner->host != probe.host) return std::nullopt;
-  struct stat linked = {};
-  if (holder && owner->pid == holder->pid && lstat(link.c_str(), &linked) == 0 &&
-      ModifiedMilliseconds(linked) >= holder->claimed_milliseconds) {
+  if (holder && owner->pid == holder->pid) {
+    struct stat linked = {};
+    if (lstat(link.c_str(), &linked) != 0 || ModifiedMilliseconds(linked) < holder->claimed_milliseconds) {
+      return std::nullopt;
+    }
     return owner->pid;
   }
   if (owner->pid == probe.self || !probe.executable_of) return std::nullopt;
@@ -1355,7 +1357,7 @@ Outcome HandOffAfterSingleton(const Launch& launch,
     return ProfileInUse(HolderPid(profile.fd.get()), profile.dir);
   }
   const Recheck recheck = [engine_fd, &engine_path](std::string* why) {
-    return TakeExclusive(engine_fd, engine_path, why);
+    return ProbeShared(engine_fd, engine_path, why);
   };
   bool released = false;
   Outcome outcome = Hand(launch, pacer, recheck, engine_fd, &released, std::move(graced));
