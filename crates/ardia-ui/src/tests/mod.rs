@@ -114,6 +114,7 @@ mod switch_to_other_window;
 mod switcher_extras;
 mod sync_sheets;
 mod tab_hold;
+mod tab_layout_toggle;
 mod tab_number_keys;
 mod tab_strip_close;
 #[cfg(target_os = "macos")]
