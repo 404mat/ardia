@@ -95,6 +95,7 @@ pub(crate) struct SceneMark {
     paint_transform: Option<PaintTransform>,
     fade_ramps: usize,
     layers: usize,
+    scene_layers: usize,
     layer_stack: usize,
     open_layer: Option<LayerMark>,
     open_groups: usize,
@@ -233,12 +234,13 @@ impl Scene {
             capture: self.capture.as_ref().map(Vec::len),
             paint_transform: self.paint_transform,
             fade_ramps: self.fade_ramps.len(),
-            layers: self.layers.len(),
+            layers: self.pending_layers.len(),
+            scene_layers: self.layers.frames.len(),
             layer_stack: self.layer_stack.len(),
             open_layer: self
                 .layer_stack
                 .last()
-                .and_then(|index| self.layers.get(*index))
+                .and_then(|index| self.pending_layers.get(*index))
                 .map(|layer| LayerMark {
                     primitives: layer.primitives.len(),
                     last_end: layer.primitives.last().map(|range| range.end),
@@ -298,11 +300,12 @@ impl Scene {
         }
         self.paint_transform = mark.paint_transform;
         self.fade_ramps.truncate(mark.fade_ramps);
-        self.layers.truncate(mark.layers);
+        self.pending_layers.truncate(mark.layers);
+        self.layers.frames.truncate(mark.scene_layers);
         self.layer_stack.truncate(mark.layer_stack);
         if let Some(open_layer) = mark.open_layer.as_ref()
             && let Some(index) = self.layer_stack.last().copied()
-            && let Some(layer) = self.layers.get_mut(index)
+            && let Some(layer) = self.pending_layers.get_mut(index)
         {
             layer.primitives.truncate(open_layer.primitives);
             if let Some(end) = open_layer.last_end
