@@ -376,7 +376,12 @@ pub fn developer_bar(c: &Chrome, tab: &Tab, width: f32) -> AnyElement {
                 .absolute()
                 .inset_0()
                 .pl(px(LEADING_EDGE))
-                .pr(px(TRAILING_EDGE))
+                .pr(px(crate::window::caption_buttons::bar_trailing_edge(
+                    c.layout,
+                    crate::window::caption_buttons::platform(),
+                    width,
+                    TRAILING_EDGE,
+                )))
                 .flex()
                 .items_center()
                 .child(button(

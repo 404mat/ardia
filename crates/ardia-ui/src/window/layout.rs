@@ -73,6 +73,7 @@ pub struct ChromeLayout {
     pub strip: Option<Rect>,
     pub lights: Option<[f32; 2]>,
     pub controls: Option<[f32; 2]>,
+    pub caption_corner: Option<[f32; 2]>,
     pub peek: Option<Rect>,
     pub edge_band: f32,
     pub resize: Option<Rect>,
@@ -89,7 +90,12 @@ impl ChromeLayout {
     }
 
     pub(crate) fn reserve_side_panel_room(&mut self, room: f32) {
-        self.card.w = (self.card.w - room).max(0.0);
+        let narrowed = (self.card.w - room).max(0.0);
+        if let Some(corner) = self.caption_corner.as_mut() {
+            corner[0] = (corner[0] - (self.card.w - narrowed))
+                .max(crate::window::caption_buttons::corner_floor());
+        }
+        self.card.w = narrowed;
         self.undocked_card_width = (self.undocked_card_width - room).max(0.0);
     }
 
@@ -176,6 +182,10 @@ pub fn window_corner_in(measured: Option<crate::host::WindowCorner>) -> crate::h
     }
 }
 
+fn caption_corner(card: Rect, row: &toolbar::ToolbarRow, full_screen: bool) -> Option<[f32; 2]> {
+    (!full_screen).then(|| [card.right(), card.y + row.center])
+}
+
 fn ease(value: f32) -> f32 {
     value.clamp(0.0, 1.0)
 }
@@ -196,6 +206,7 @@ pub fn chrome_layout(input: LayoutInput) -> ChromeLayout {
     out.sidebar = None;
     out.lights = None;
     out.controls = None;
+    out.caption_corner = None;
     out
 }
 
@@ -254,6 +265,10 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
                 .filter(|_| !input.full_screen)
                 .map(|_| lights::TOP_STRIP_CENTER),
             controls: strip.map(|_| lights::TOP_STRIP_CENTER),
+            caption_corner: strip
+                .is_none()
+                .then(|| caption_corner(card, row, input.full_screen))
+                .flatten(),
             peek: None,
             edge_band: frame.edge_watch_band(),
             resize: None,
@@ -319,6 +334,8 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
     let reachable_spot =
         light_spot.filter(|spot| spot[0] > -lights::REACH && spot[0] < width + lights::REACH);
     let visible_lights = reachable_spot.filter(|_| !input.full_screen);
+    let on_screen_spot = reachable_spot
+        .filter(|spot| crate::window::caption_buttons::controls_on_screen(*spot, width));
     ChromeLayout {
         layout: input.layout,
         width,
@@ -337,7 +354,11 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
         toolbar: if arc { 0.0 } else { row.height },
         strip: None,
         lights: visible_lights,
-        controls: reachable_spot,
+        controls: on_screen_spot,
+        caption_corner: on_screen_spot
+            .is_none()
+            .then(|| caption_corner(card, row, input.full_screen))
+            .flatten(),
         peek: peek_rect,
         edge_band: frame.edge_watch_band(),
         resize,

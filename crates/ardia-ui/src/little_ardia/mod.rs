@@ -1262,6 +1262,7 @@ impl LittleArdiaWindowView {
             card,
             toolbar: 0.0,
             lights: Some(ardia_theme::layout::lights::LITTLE_ARDIA_CENTER),
+            caption_corner: None,
             ..base
         };
         let active = state.active_tab(self.window_id.as_str()).cloned();

@@ -71,6 +71,41 @@ pub struct ToolbarInk {
     pub divider: Hsla,
 }
 
+pub fn site_ink(color: ardia_theme::RgbaColor) -> ToolbarInk {
+    let roles = site_toolbar_roles(color);
+    ToolbarInk {
+        fill: Some(hsla(color.opaque())),
+        text: hsla(roles.text),
+        secondary: hsla(roles.secondary),
+        icon: hsla(roles.icon),
+        icon_disabled: hsla(roles.icon_disabled),
+        hover: hsla(roles.hover),
+        pressed: hsla(roles.pressed),
+        pill: hsla(roles.pill),
+        divider: hsla(roles.divider),
+    }
+}
+
+pub fn corner_ink(c: &Chrome) -> ToolbarInk {
+    let Some(active) = c.active else {
+        return ink(c);
+    };
+    let Some(split) = c.state.split_of(active.id.as_str()) else {
+        return ink(c);
+    };
+    let page = c.layout.page();
+    let rightmost =
+        crate::content::split_view::pane_rects(split, page.w, page.h, c.layout.frame.split_gap)
+            .into_iter()
+            .filter(|(_, rect)| rect.y <= 0.5)
+            .max_by(|(_, a), (_, b)| a.right().total_cmp(&b.right()))
+            .and_then(|(id, _)| c.state.tab(id.as_str()));
+    match rightmost {
+        Some(tab) => ink_for(c, Some(tab)),
+        None => ink(c),
+    }
+}
+
 pub fn ink(c: &Chrome) -> ToolbarInk {
     ink_for(c, c.active.map(|tab| tab.as_ref()))
 }
@@ -88,20 +123,7 @@ pub fn ink_for(c: &Chrome, tab: Option<&Tab>) -> ToolbarInk {
         })
         .filter(|color| color.a > 0.5);
     match site {
-        Some(color) => {
-            let roles = site_toolbar_roles(color);
-            ToolbarInk {
-                fill: Some(hsla(color.opaque())),
-                text: hsla(roles.text),
-                secondary: hsla(roles.secondary),
-                icon: hsla(roles.icon),
-                icon_disabled: hsla(roles.icon_disabled),
-                hover: hsla(roles.hover),
-                pressed: hsla(roles.pressed),
-                pill: hsla(roles.pill),
-                divider: hsla(roles.divider),
-            }
-        }
+        Some(color) => site_ink(color),
         None => ToolbarInk {
             fill: None,
             text: p.text,
@@ -1460,9 +1482,15 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
     let actions = feed.actions_of(&c.window.profile_id);
     let casting = !pane.in_split && tab.is_some_and(|tab| feed.casting.contains(&tab.id));
     let shown_actions = if pane.in_split { 0 } else { actions.len() };
+    let corner_room = crate::window::caption_buttons::toolbar_corner_room(
+        c.layout,
+        crate::window::caption_buttons::platform(),
+        pane.left + pane.width,
+    );
+    let width = (pane.width - corner_room).max(0.0);
     let mut plan = plan(
         row,
-        pane.width,
+        width,
         c.layout.frame.radius,
         sidebar_toggle,
         casting,
@@ -1486,7 +1514,7 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
                     } else {
                         0.0
                     },
-                pane.left + pane.width,
+                pane.left + width,
             )
         })
         .flatten();
@@ -1515,7 +1543,7 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
             .map(|t| Msg::Store(ardia_state::Action::ActivateTab { tab: t.id.clone() }))
     });
     let focus = focus.flatten();
-    let mut controls = div().absolute().inset_0();
+    let mut controls = div().absolute().left_0().top_0().bottom_0().w(px(width));
     if sidebar_toggle {
         let tip = crate::content::find_bar::with_shortcut(
             if tabs_shown { "Hide Tabs" } else { "Show Tabs" },
