@@ -527,8 +527,8 @@ fn late_rows_wait_while_the_pointer_is_over_the_list(cx: &mut TestAppContext) {
     let late = |cx: &mut TestAppContext, body: &'static str| {
         b.update(cx, |v, _, cx| {
             let (s, w) = (Arc::clone(&v.state), v.window_id.clone());
-            let (_, _, key) = v.panel.remote_request(&s, &w).expect("req");
-            v.panel.take_remote(&key, body, &s, &w, 0, cx);
+            let ask = v.panel.begin_remote(&s, &w).expect("req");
+            v.panel.take_remote(&ask, Some(body), &s, &w, 0, cx);
         });
     };
     let hover = |cx: &mut TestAppContext, o| {
