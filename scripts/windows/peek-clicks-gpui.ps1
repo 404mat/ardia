@@ -401,32 +401,47 @@ try {
   $results.Add("FAIL  $($_.Exception.Message)")
   throw
 } finally {
-  try { [PeekInput]::ReleaseAll() } catch {}
-  if ($script:writer) { try { $script:writer.Dispose() } catch {} }
-  if ($script:reader) { try { $script:reader.Dispose() } catch {} }
-  if ($pipe) { try { $pipe.Dispose() } catch {} }
-  if ($script:http -and $script:http.IsListening) { try { $script:http.Stop(); $script:http.Close() } catch {} }
-  if ($script:proc -and -not $script:proc.HasExited) {
-    try { $script:proc.Kill($true) } catch {}
-    try { $script:proc.WaitForExit(5000) | Out-Null } catch {}
-  }
   try {
-    if ($stdoutTask -and $stdoutTask.Wait(3000)) { [System.IO.File]::WriteAllText((Join-Path $outRoot "stdout.log"), $stdoutTask.Result, $utf8) }
-    if ($stderrTask -and $stderrTask.Wait(3000)) { [System.IO.File]::WriteAllText((Join-Path $outRoot "stderr.log"), $stderrTask.Result, $utf8) }
-  } catch {}
-  $launchLog = Join-Path $dataDir "logs\launch.log"
-  if (Test-Path -LiteralPath $launchLog -PathType Leaf) { Copy-Item -LiteralPath $launchLog -Destination (Join-Path $outRoot "launch.log") -Force }
-  $summary = @("### Windows GPUI Peek clicks", '```') + $results + @('```')
-  [System.IO.File]::WriteAllText((Join-Path $outRoot "peek-clicks.md"), ($summary -join "`n") + "`n", $utf8)
-  foreach ($line in $results) { Write-Host $line }
-  foreach ($log in @((Join-Path $outRoot "stderr.log"), (Join-Path $outRoot "launch.log"))) {
-    if (Test-Path -LiteralPath $log -PathType Leaf) {
-      $linkLines = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "peek|openWindow|ardia links|link" } | Select-Object -Last 60)
-      if ($linkLines.Count) {
-        Write-Host "--- link lines in $(Split-Path -Leaf $log) ---"
-        $linkLines | ForEach-Object { Write-Host $_ }
+    try { [PeekInput]::ReleaseAll() } catch {}
+    if ($script:writer) { try { $script:writer.Dispose() } catch {} }
+    if ($script:reader) { try { $script:reader.Dispose() } catch {} }
+    if ($pipe) { try { $pipe.Dispose() } catch {} }
+    if ($script:http -and $script:http.IsListening) { try { $script:http.Stop(); $script:http.Close() } catch {} }
+    try {
+      if ($script:proc -and -not $script:proc.HasExited) {
+        $script:proc.Kill($true)
+        $script:proc.WaitForExit(5000) | Out-Null
       }
+    } catch {}
+    try {
+      if ($stdoutTask -and $stdoutTask.Wait(3000)) { [System.IO.File]::WriteAllText((Join-Path $outRoot "stdout.log"), $stdoutTask.Result, $utf8) }
+      if ($stderrTask -and $stderrTask.Wait(3000)) { [System.IO.File]::WriteAllText((Join-Path $outRoot "stderr.log"), $stderrTask.Result, $utf8) }
+    } catch {}
+    try {
+      $launchLog = Join-Path $dataDir "logs\launch.log"
+      if (Test-Path -LiteralPath $launchLog -PathType Leaf) { Copy-Item -LiteralPath $launchLog -Destination (Join-Path $outRoot "launch.log") -Force }
+    } catch {}
+    try {
+      $summary = @("### Windows GPUI Peek clicks", '```') + $results + @('```')
+      [System.IO.File]::WriteAllText((Join-Path $outRoot "peek-clicks.md"), ($summary -join "`n") + "`n", $utf8)
+    } catch {}
+    foreach ($line in $results) { Write-Host $line }
+    foreach ($log in @((Join-Path $outRoot "stderr.log"), (Join-Path $outRoot "launch.log"))) {
+      try {
+        if (Test-Path -LiteralPath $log -PathType Leaf) {
+          $linkLines = @(Get-Content -LiteralPath $log | Where-Object { $_ -match "peek|openWindow|ardia links|link" } | Select-Object -Last 60)
+          if ($linkLines.Count) {
+            Write-Host "--- link lines in $(Split-Path -Leaf $log) ---"
+            $linkLines | ForEach-Object { Write-Host $_ }
+          }
+        }
+      } catch {}
+    }
+  } finally {
+    $removeDeadline = (Get-Date).AddSeconds(5)
+    while ((Test-Path -LiteralPath $dataDir) -and (Get-Date) -lt $removeDeadline) {
+      Remove-Item -LiteralPath $dataDir -Recurse -Force -ErrorAction SilentlyContinue
+      if (Test-Path -LiteralPath $dataDir) { Start-Sleep -Milliseconds 200 }
     }
   }
-  if (Test-Path -LiteralPath $dataDir) { try { Remove-Item -LiteralPath $dataDir -Recurse -Force } catch {} }
 }

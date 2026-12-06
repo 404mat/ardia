@@ -418,10 +418,21 @@ impl AppCoordinator {
             return;
         };
         match open {
+            EngineLinkOpen::Link(LinkAction::Split) if !self.in_front(&tab) => {
+                log::debug!("{tab} isn't in front any more, so its split link is dropped");
+            }
             EngineLinkOpen::Link(action) => self.open_link(tab, action, url, None),
             EngineLinkOpen::Window => self.open_link_window(&tab, url),
             EngineLinkOpen::Background => self.open_link_background(&tab, url),
         }
+    }
+
+    fn in_front(&self, tab: &TabId) -> bool {
+        let state = self.store.snapshot();
+        state
+            .tab(tab.as_str())
+            .and_then(|listed| state.window(listed.window_id.as_str()))
+            .is_some_and(|w| w.active_tab() == Some(tab))
     }
 
     fn open_link_window(&self, tab: &TabId, url: String) {
@@ -433,9 +444,14 @@ impl AppCoordinator {
             Some(WindowKind::Incognito) => WindowKind::Incognito,
             _ => WindowKind::Main,
         };
+        let profile = if listed.profile_id.is_incognito() {
+            listed.profile_id.incognito_original()
+        } else {
+            listed.profile_id.clone()
+        };
         if let Err(problem) = self.dispatch_action(Action::OpenWindow {
             kind,
-            profile: Some(listed.profile_id.clone()),
+            profile: Some(profile),
             url: Some(url),
             frame: None,
         }) {
@@ -444,11 +460,11 @@ impl AppCoordinator {
     }
 
     fn open_link_background(&self, tab: &TabId, url: String) {
-        let Some(window) = self
+        let Some((window, profile)) = self
             .store
             .snapshot()
             .tab(tab.as_str())
-            .map(|listed| listed.window_id.clone())
+            .map(|listed| (listed.window_id.clone(), listed.profile_id.clone()))
         else {
             return;
         };
@@ -456,6 +472,8 @@ impl AppCoordinator {
             window,
             tab: ardia_state::actions::NewTab {
                 url: Some(url),
+                profile: Some(profile.clone()),
+                require_profile: Some(profile),
                 opener: Some(tab.clone()),
                 background: true,
                 ..ardia_state::actions::NewTab::default()
@@ -666,10 +684,17 @@ mod tests {
         }
 
         fn engine_asks(&self, disposition: &str, url: &str) {
-            let engine_tab = self
-                .app
-                .engine_tab(&self.tab)
-                .expect("the source tab is live");
+            self.engine_asks_from(&self.tab, disposition, url);
+        }
+
+        fn open(&self, action: Action) -> ardia_state::actions::Outcome {
+            let outcome = self.app.store().dispatch(action).expect("it opens");
+            self.pump();
+            outcome
+        }
+
+        fn engine_asks_from(&self, source: &TabId, disposition: &str, url: &str) {
+            let engine_tab = self.app.engine_tab(source).expect("the source tab is live");
             self.engine
                 .emit(ardia_engine::EngineEvent::Service(ardia_engine::ServiceEvent {
                     topic: ENGINE_LINK_TOPIC.into(),
@@ -758,6 +783,170 @@ mod tests {
             state
                 .window(live.window.as_str())
                 .is_some_and(|w| w.chrome.peek.is_none())
+        );
+    }
+
+    fn has_url(state: &BrowserState, url: &str) -> bool {
+        state.tabs.values().any(|t| t.url == url)
+    }
+
+    #[test]
+    fn a_private_window_link_opens_a_private_window_of_its_own_profile_whoever_was_last_active() {
+        let live = Live::new("engine-private");
+        let personal = live.app.store().snapshot().profile_order[0].clone();
+        let private = live
+            .open(Action::OpenWindow {
+                kind: WindowKind::Incognito,
+                profile: Some(personal.clone()),
+                url: Some("https://private.example/".into()),
+                frame: None,
+            })
+            .window
+            .expect("a private window");
+        let private_tab = live
+            .app
+            .store()
+            .snapshot()
+            .active_tab(private.as_str())
+            .map(|t| t.id.clone())
+            .expect("its tab");
+        let work = live
+            .open(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .profile
+            .expect("a profile");
+        live.open(Action::OpenWindow {
+            kind: WindowKind::Main,
+            profile: Some(work.clone()),
+            url: Some("https://work.example/".into()),
+            frame: None,
+        });
+        assert_eq!(live.app.store().snapshot().last_active_profile(), work);
+        live.app
+            .open_link_window(&private_tab, "https://example.com/private-next".into());
+        live.pump();
+        let state = live.app.store().snapshot();
+        let opened: Vec<_> = state
+            .windows
+            .values()
+            .filter(|w| w.kind == WindowKind::Incognito && w.id != private)
+            .collect();
+        assert_eq!(opened.len(), 1, "one new private window");
+        assert_eq!(
+            opened[0].profile_id.incognito_original(),
+            personal,
+            "it keeps the private window's own profile, not the last active one"
+        );
+    }
+
+    #[test]
+    fn a_background_link_asked_for_before_its_window_switched_profile_opens_nothing() {
+        let live = Live::new("engine-moved-profile");
+        let work = live
+            .open(Action::CreateProfile {
+                name: "Work".into(),
+                color: None,
+                icon: None,
+            })
+            .profile
+            .expect("a profile");
+        live.open(Action::SwitchProfile {
+            window: live.window.clone(),
+            profile: work,
+        });
+        live.engine_asks("background", "https://example.com/late");
+        let state = live.app.store().snapshot();
+        assert!(
+            !has_url(&state, "https://example.com/late"),
+            "a link from the old profile never opens in the new one"
+        );
+    }
+
+    #[test]
+    fn a_split_link_asked_for_by_a_tab_no_longer_in_front_splits_nothing() {
+        let live = Live::new("engine-moved-tab");
+        let other = live
+            .open(Action::NewTab {
+                window: live.window.clone(),
+                tab: ardia_state::actions::NewTab {
+                    url: Some("https://other.example/".into()),
+                    ..ardia_state::actions::NewTab::default()
+                },
+            })
+            .tab
+            .expect("another tab");
+        assert_eq!(
+            live.app
+                .store()
+                .snapshot()
+                .active_tab(live.window.as_str())
+                .map(|t| t.id.clone()),
+            Some(other.clone())
+        );
+        live.engine_asks("split", "https://example.com/late-split");
+        let state = live.app.store().snapshot();
+        assert!(state.split_of(other.as_str()).is_none());
+        assert!(state.split_of(live.tab.as_str()).is_none());
+        assert!(!has_url(&state, "https://example.com/late-split"));
+    }
+
+    #[test]
+    fn the_engine_hears_the_saved_link_keys_before_any_saved_page_opens() {
+        use ardia_engine::MockBrowserEngine;
+        use ardia_engine::mock::MockCall;
+
+        let store = std::sync::Arc::new(ardia_state::BrowserStore::in_memory(
+            BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("engine-keys-first"),
+        ));
+        store
+            .dispatch(Action::UpdateSettings {
+                patch: ardia_state::settings::SettingsPatch::new().set("peekModifier", "alt"),
+                from_sync: false,
+            })
+            .expect("settings");
+        let saved = store
+            .dispatch(Action::OpenWindow {
+                kind: WindowKind::Main,
+                profile: None,
+                url: Some("https://saved.example/".into()),
+                frame: None,
+            })
+            .expect("a window")
+            .tab
+            .expect("its page");
+        let engine = std::sync::Arc::new(MockBrowserEngine::started());
+        let shared: std::sync::Arc<dyn BrowserEngine> = engine.clone();
+        let app = AppCoordinator::new(store, shared, crate::CoordinatorConfig::default());
+        app.set_waker(|| {});
+        app.start();
+        for _ in 0..12 {
+            app.poll_parked();
+            if app.pump().rounds == 0 && app.poll_parked() == 0 {
+                break;
+            }
+        }
+        assert!(app.engine_tab(&saved).is_some(), "the saved page opened");
+        let first = engine.calls().into_iter().find_map(|call| match call {
+            MockCall::LinkKeys {
+                peek,
+                split,
+                tabs_open,
+            } => Some((peek, split, tabs_open)),
+            _ => None,
+        });
+        assert_eq!(
+            first,
+            Some(("alt".to_owned(), "altShift".to_owned(), 0)),
+            "the saved keys reach the engine before its first page"
         );
     }
 
