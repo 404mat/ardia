@@ -1498,7 +1498,26 @@ export default function App(_props: {}, cx: any) {
         },
       });
       const nestedOnceCtor = await { then: (r: any) => r(onceCtor) };
-      seen.push(`brand:${protoVal}:${revErr}:${tickOrder.join(">")}:${ctorErr}:${subDirect}:${subNested}:${nestedOnceCtor}`);
+      let nestedProxyReads = 0;
+      let nestedProxyCalls = 0;
+      const nestedFlipProxy = new Proxy(
+        { tag: "nested" },
+        {
+          get(target: any, prop: PropertyKey, receiver: any) {
+            if (prop === "then") {
+              nestedProxyReads += 1;
+              if (nestedProxyReads === 1) return 123;
+              return (resolve: any) => {
+                nestedProxyCalls += 1;
+                resolve("flipped");
+              };
+            }
+            return Reflect.get(target, prop, receiver);
+          },
+        },
+      );
+      const nestedProxyGot = await { then: (r: any) => r(Promise.resolve(nestedFlipProxy)) };
+      seen.push(`brand:${protoVal}:${revErr}:${tickOrder.join(">")}:${ctorErr}:${subDirect}:${subNested}:${nestedOnceCtor}:${nestedProxyGot === nestedFlipProxy}:${nestedProxyReads}:${nestedProxyCalls}`);
       setOut(seen.join("|"));
     })();
   }
@@ -1537,13 +1556,20 @@ export default function App(_props: {}, cx: any) {
         }
         const c1 = { reads: 0, calls: 0 };
         const c2 = { reads: 0, calls: 0 };
+        const afterDrain = (run: () => void) => {
+          Promise.resolve()
+            .then(() => Promise.resolve())
+            .then(() => Promise.resolve())
+            .then(() => Promise.resolve())
+            .then(run);
+        };
         if (dispatchStep.current === 2) {
           const p = Promise.resolve(makeFlipProxy("base", c1));
-          Promise.resolve().then(() => setDispatchReads(`base:${c1.reads}:${c1.calls}`));
+          afterDrain(() => setDispatchReads(`base:${c1.reads}:${c1.calls}`));
           return p;
         }
         const sp = SubPromise.resolve(makeFlipProxy("sub", c2));
-        Promise.resolve().then(() => setDispatchReads(`sub:${c2.reads}:${c2.calls}`));
+        afterDrain(() => setDispatchReads(`sub:${c2.reads}:${c2.calls}`));
         return sp;
       }}
     >
@@ -1559,7 +1585,7 @@ export default function App(_props: {}, cx: any) {
     wait_for_text(
         &view,
         &mut cx,
-        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom|deleg:promise|fake:TypeError:TypeError|rejnext:orig-next-err|dnt:true:TypeError|thenreads:1:true|order:before>after>return|proxy:1:true|brand:custom-proto:TypeError:await>then:ctor-boom:HI:YO:once-ok",
+        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom|deleg:promise|fake:TypeError:TypeError|rejnext:orig-next-err|dnt:true:TypeError|thenreads:1:true|order:before>after>return|proxy:1:true|brand:custom-proto:TypeError:await>then:ctor-boom:HI:YO:once-ok:true:1:0",
     );
     click_center(&mut cx);
     wait_for_text(&view, &mut cx, "thenable-ok");

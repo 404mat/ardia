@@ -316,13 +316,27 @@ const withOrigin = (captured, run) => {
 const resolveBoxed = (value, captured) => new NativePromise((resolve, reject) => {
   const step = (val) => {
     if (!isObjectLike(val)) { resolve([val]); return; }
+    let native = false;
+    try { native = isNativePromise(val); } catch (error) { reject(error); return; }
     let then;
     try { then = withOrigin(captured, () => val.then); } catch (error) { reject(error); return; }
-    if (typeof then !== "function") { resolve([val]); return; }
+    if (typeof then !== "function") {
+      if (native) {
+        try { nativeThen.call(val, (inner) => resolve([inner]), reject); } catch (error) { reject(error); }
+      } else {
+        resolve([val]);
+      }
+      return;
+    }
     nativeThen.call(nativeResolve(), () => {
       let settled = false;
       const onReject = (error) => { if (!settled) { settled = true; reject(error); } };
-      const onResolve = (next) => { if (!settled) { settled = true; step(next); } };
+      const onResolve = (next) => {
+        if (settled) return;
+        settled = true;
+        if (native && then === NativePromise.prototype.then) resolve([next]);
+        else step(next);
+      };
       try { withOrigin(captured, () => Reflect.apply(then, val, [onResolve, onReject])); } catch (error) { onReject(error); }
     });
   };
@@ -896,6 +910,7 @@ const ui = Object.freeze({
             try {
               const then = result.then;
               if (typeof then === "function") Reflect.apply(then, result, [() => {}, onError]);
+              else nativeThen.call(result, () => {}, onError);
             } catch (error) {
               onError(error);
             }
