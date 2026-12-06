@@ -315,17 +315,6 @@ const withOrigin = (captured, run) => {
 };
 const resolveBoxed = (value, captured) => new NativePromise((resolve, reject) => {
   const step = (val) => {
-    let native = false;
-    try { native = isNativePromise(val); } catch (error) { reject(error); return; }
-    if (native) {
-      try {
-        const resolved = withOrigin(captured, () => nativeResolve(val));
-        nativeThen.call(resolved, (inner) => resolve([inner]), reject);
-      } catch (error) {
-        reject(error);
-      }
-      return;
-    }
     if (!isObjectLike(val)) { resolve([val]); return; }
     let then;
     try { then = withOrigin(captured, () => val.then); } catch (error) { reject(error); return; }
@@ -896,11 +885,23 @@ const ui = Object.freeze({
       withOrigin(seq > 0 ? { seq, path } : NO_ORIGIN, () => {
         const result = callback(jsonParse(payloadJson), view.cx);
         if (isObjectLike(result)) {
-          thenAssimilate(result, origin, () => {}, (error) => {
+          const onError = (error) => {
             view.hasAsyncError = true;
             view.asyncError = error === undefined ? new Error("async handler rejected") : error;
             dirty.add(view.id);
-          });
+          };
+          let native = false;
+          try { native = isNativePromise(result); } catch (error) { onError(error); return; }
+          if (native) {
+            try {
+              const then = result.then;
+              if (typeof then === "function") Reflect.apply(then, result, [() => {}, onError]);
+            } catch (error) {
+              onError(error);
+            }
+            return;
+          }
+          thenAssimilate(result, origin, () => {}, onError);
         }
       });
     } finally {

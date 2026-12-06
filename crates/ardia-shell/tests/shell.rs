@@ -1488,22 +1488,68 @@ export default function App(_props: {}, cx: any) {
       }
       const subDirect = await new UpperPromise((r) => r("hi"));
       const subNested = await { then: (r: any) => r(new UpperPromise((r2) => r2("yo"))) };
-      seen.push(`brand:${protoVal}:${revErr}:${tickOrder.join(">")}:${ctorErr}:${subDirect}:${subNested}`);
+      let ctorCount = 0;
+      const onceCtor = Promise.resolve("once-ok");
+      Object.defineProperty(onceCtor, "constructor", {
+        get() {
+          ctorCount += 1;
+          if (ctorCount === 1) return Promise;
+          throw new Error("second-ctor-read");
+        },
+      });
+      const nestedOnceCtor = await { then: (r: any) => r(onceCtor) };
+      seen.push(`brand:${protoVal}:${revErr}:${tickOrder.join(">")}:${ctorErr}:${subDirect}:${subNested}:${nestedOnceCtor}`);
       setOut(seen.join("|"));
     })();
   }
+  const [dispatchReads, setDispatchReads] = cx.useState("");
+  const dispatchStep = cx.useRef(0);
+  const makeFlipProxy = (tag: string, counter: { reads: number; calls: number }) =>
+    new Proxy(
+      { tag },
+      {
+        get(target: any, prop: PropertyKey, receiver: any) {
+          if (prop === "then") {
+            counter.reads += 1;
+            if (counter.reads === 1) return 123;
+            return (resolve: any) => {
+              counter.calls += 1;
+              resolve("flipped");
+            };
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      },
+    );
+  class SubPromise extends Promise<any> {}
   return (
     <div
       class="size-full"
-      onClick={() => ({
-        then(resolve: any) {
-          setThenableState("thenable-ok");
-          resolve();
-        },
-      })}
+      onClick={() => {
+        dispatchStep.current += 1;
+        if (dispatchStep.current === 1) {
+          return {
+            then(resolve: any) {
+              setThenableState("thenable-ok");
+              resolve();
+            },
+          };
+        }
+        const c1 = { reads: 0, calls: 0 };
+        const c2 = { reads: 0, calls: 0 };
+        if (dispatchStep.current === 2) {
+          const p = Promise.resolve(makeFlipProxy("base", c1));
+          Promise.resolve().then(() => setDispatchReads(`base:${c1.reads}:${c1.calls}`));
+          return p;
+        }
+        const sp = SubPromise.resolve(makeFlipProxy("sub", c2));
+        Promise.resolve().then(() => setDispatchReads(`sub:${c2.reads}:${c2.calls}`));
+        return sp;
+      }}
     >
       <div>{out}</div>
       <div>{thenableState}</div>
+      <div>{dispatchReads}</div>
     </div>
   );
 }
@@ -1513,8 +1559,12 @@ export default function App(_props: {}, cx: any) {
     wait_for_text(
         &view,
         &mut cx,
-        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom|deleg:promise|fake:TypeError:TypeError|rejnext:orig-next-err|dnt:true:TypeError|thenreads:1:true|order:before>after>return|proxy:1:true|brand:custom-proto:TypeError:await>then:ctor-boom:HI:YO",
+        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom|deleg:promise|fake:TypeError:TypeError|rejnext:orig-next-err|dnt:true:TypeError|thenreads:1:true|order:before>after>return|proxy:1:true|brand:custom-proto:TypeError:await>then:ctor-boom:HI:YO:once-ok",
     );
     click_center(&mut cx);
     wait_for_text(&view, &mut cx, "thenable-ok");
+    click_center(&mut cx);
+    wait_for_text(&view, &mut cx, "base:1:0");
+    click_center(&mut cx);
+    wait_for_text(&view, &mut cx, "sub:1:0");
 }
