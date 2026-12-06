@@ -1566,10 +1566,6 @@ pub fn group_menu_full(
         "Customize",
         Some(Icon::Sliders),
         vec![
-            MenuItem::new("rename", "Rename…")
-                .icon(Icon::TextFormat)
-                .msg(Msg::Rename(Some(RenameTarget::Group(group.clone()))))
-                .entry(),
             MenuItem::new(
                 "icon",
                 if g.icon.as_deref().is_some_and(|icon| !icon.is_empty()) {
@@ -1616,6 +1612,10 @@ pub fn group_menu_full(
                 .icon(Icon::Plus)
                 .shortcut(hint_when(shown, state, "newTabInGroup"))
                 .msg(Msg::NewTabInGroup(group.clone()))
+                .entry(),
+            MenuItem::new("rename", "Rename…")
+                .icon(Icon::TextFormat)
+                .msg(Msg::Rename(Some(RenameTarget::Group(group.clone()))))
                 .entry(),
             copy_items(
                 &members,
