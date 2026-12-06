@@ -239,6 +239,17 @@ pub fn downloads_in(state: &BrowserState, window: &WindowId) -> Rc<[Download]> {
     shown_downloads(state, window).items
 }
 
+pub fn newest_draggable_download(state: &BrowserState, window: &WindowId) -> Option<Download> {
+    shown_downloads(state, window)
+        .items
+        .first()
+        .filter(|download| {
+            crate::primitives::file_drag::draggable_download(download)
+                && seen_file(download).is_some()
+        })
+        .cloned()
+}
+
 pub fn recheck_files() {
     EXISTS.with(|cell| cell.borrow_mut().clear());
 }

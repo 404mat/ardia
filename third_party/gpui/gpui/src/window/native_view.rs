@@ -2177,4 +2177,137 @@ mod tests {
         unsafe { NativeView::new(NonNull::dangling(), window, cx) }
             .expect("the test platform attaches native views")
     }
+
+    struct DragOverNativeView {
+        native_view: NativeView,
+        payload: crate::ExternalDragPayload,
+    }
+
+    impl Render for DragOverNativeView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let payload = self.payload.clone();
+            div()
+                .size_full()
+                .child(
+                    div()
+                        .id("drag source")
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size(px(50.))
+                        .on_drag((), |_, _, _, cx| cx.new(|_| crate::Empty))
+                        .external_drag_payload(move |_: &(), _, _| Some(payload.clone())),
+                )
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left(px(100.))
+                        .size(px(100.))
+                        .child(self.native_view.clone()),
+                )
+        }
+    }
+
+    fn drag_toward_native_view(
+        cx: &mut TestAppContext,
+        payload: crate::ExternalDragPayload,
+    ) -> (
+        WindowHandle<DragOverNativeView>,
+        crate::platform::TestWindow,
+    ) {
+        use crate::{InputEvent as _, MouseDownEvent, MouseMoveEvent};
+        let window = cx.add_window(|window, cx| DragOverNativeView {
+            native_view: new_native_view(window, cx),
+            payload,
+        });
+        let platform_window = cx.test_window(window.into());
+        platform_window.set_start_external_drag_result(true);
+        cx.run_until_parked();
+        window
+            .update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    MouseDownEvent {
+                        position: point(px(10.), px(10.)),
+                        button: MouseButton::Left,
+                        modifiers: Modifiers::none(),
+                        click_count: 1,
+                        first_mouse: false,
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position: point(px(70.), px(30.)),
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Modifiers::none(),
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+                assert!(cx.has_active_drag(), "the drag starts inside the window");
+            })
+            .unwrap();
+        (window, platform_window)
+    }
+
+    fn drag_to(
+        cx: &mut TestAppContext,
+        window: WindowHandle<DragOverNativeView>,
+        position: Point<Pixels>,
+    ) {
+        use crate::{InputEvent as _, MouseMoveEvent};
+        window
+            .update(cx, |_, window, cx| {
+                window.dispatch_event(
+                    MouseMoveEvent {
+                        position,
+                        pressed_button: Some(MouseButton::Left),
+                        modifiers: Modifiers::none(),
+                    }
+                    .to_platform_input(),
+                    cx,
+                );
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_file_drag_hands_off_to_the_platform_over_a_native_view(cx: &mut TestAppContext) {
+        let path = std::path::PathBuf::from("/tmp/report.pdf");
+        let (window, platform_window) = drag_toward_native_view(
+            cx,
+            crate::ExternalDragPayload::Files(crate::FileDragPaths::new([(path.clone(), false)])),
+        );
+        assert!(
+            platform_window.external_drag_files().is_empty(),
+            "over GPUI content the drag stays inside"
+        );
+        drag_to(cx, window, point(px(150.), px(50.)));
+        assert_eq!(platform_window.external_drag_files(), vec![(path, false)]);
+        window
+            .update(cx, |_, _, cx| {
+                assert!(!cx.has_active_drag(), "the platform owns the drag")
+            })
+            .unwrap();
+    }
+
+    #[gpui::test]
+    fn a_text_drag_over_a_native_view_waits_for_the_window_edge(cx: &mut TestAppContext) {
+        let (window, platform_window) =
+            drag_toward_native_view(cx, crate::ExternalDragPayload::Text("hello".into()));
+        drag_to(cx, window, point(px(150.), px(50.)));
+        assert!(platform_window.external_drag_texts().is_empty());
+        window
+            .update(cx, |_, _, cx| {
+                assert!(cx.has_active_drag(), "the drag is still GPUI's")
+            })
+            .unwrap();
+        drag_to(cx, window, point(px(-10.), px(-10.)));
+        assert_eq!(
+            platform_window.external_drag_texts(),
+            vec!["hello".to_owned()]
+        );
+    }
 }

@@ -8042,10 +8042,21 @@ impl Window {
         if mouse_move.pressed_button != Some(MouseButton::Left) {
             return;
         }
-        if Bounds::new(Point::default(), self.viewport_size).contains(&mouse_move.position) {
+        if !cx
+            .active_drag
+            .as_ref()
+            .is_some_and(|drag| drag.external_payload_source.is_some())
+        {
             return;
         }
         if !self.platform_window.can_start_external_drag() {
+            return;
+        }
+        let inside_window =
+            Bounds::new(Point::default(), self.viewport_size).contains(&mouse_move.position);
+        let over_native_view =
+            inside_window && self.hit_test_native_view(mouse_move.position).is_some();
+        if inside_window && !over_native_view {
             return;
         }
         let Some(payload_source) = cx
@@ -8058,6 +8069,13 @@ impl Window {
         let Some(payload) = payload_source(self, cx) else {
             return;
         };
+        if over_native_view && !matches!(payload, crate::ExternalDragPayload::Files(_)) {
+            if let Some(drag) = cx.active_drag.as_mut() {
+                drag.external_payload_source =
+                    Some(Box::new(move |_: &mut Window, _: &mut App| Some(payload)));
+            }
+            return;
+        }
         if self.platform_window.start_external_drag(&payload)
             && cx.hand_active_drag_to_platform(self.handle.window_id())
         {

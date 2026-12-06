@@ -19,6 +19,7 @@ mod command_routes;
 mod config_matrix;
 mod control_pill;
 mod download_files;
+mod downloads_drag;
 mod downloads_press;
 mod drag_autohide;
 mod drag_rows;
