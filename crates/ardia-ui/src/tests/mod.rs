@@ -129,6 +129,7 @@ mod tile_glyph;
 mod tile_over_folder;
 mod tool_tour;
 mod toolbar_peek;
+mod top_app_unload_menu;
 mod typed_redirects;
 mod ui_invariants;
 mod under_pinned_group;
