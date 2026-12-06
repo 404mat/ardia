@@ -1522,17 +1522,20 @@ class LinuxAppHost : public BrowserCollectionObserver,
         !event_sink_ || !ardia::LinuxOpenUrlsPending()) {
       return;
     }
+    const bool window_requested = ardia::TakeLinuxWindowRequest();
     base::ListValue urls;
     for (std::string& url : ardia::TakeLinuxOpenUrls()) {
       urls.Append(std::move(url));
     }
-    if (urls.empty()) {
-      return;
+    if (!urls.empty()) {
+      base::DictValue payload;
+      payload.Set("event", "openUrls");
+      payload.Set("urls", std::move(urls));
+      Emit("bridge", std::move(payload));
     }
-    base::DictValue payload;
-    payload.Set("event", "openUrls");
-    payload.Set("urls", std::move(urls));
-    Emit("bridge", std::move(payload));
+    if (window_requested) {
+      Emit("bridge", base::DictValue().Set("event", "openWindow"));
+    }
   }
 
   void TabDestroyed(AppTabObserver* observer) {
