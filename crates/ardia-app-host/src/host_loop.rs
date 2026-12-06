@@ -6,6 +6,8 @@ use std::os::fd::RawFd;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::ptr::NonNull;
 use std::rc::{Rc, Weak};
+use std::sync::Mutex;
+use std::thread::ThreadId;
 use std::time::Duration;
 
 use ardia_engine::engine_api::{
@@ -130,7 +132,28 @@ pub(crate) fn place_args(view: u64, placement: &NativeViewFrame) -> String {
     .to_string()
 }
 
+static DISPLAY_DISPATCH_THREAD: Mutex<Option<ThreadId>> = Mutex::new(None);
+
+fn remember_display_dispatch_thread(installed: bool) {
+    if let Ok(mut thread) = DISPLAY_DISPATCH_THREAD.lock() {
+        *thread = installed.then(|| std::thread::current().id());
+    }
+}
+
+fn display_dispatch_belongs_here() -> bool {
+    DISPLAY_DISPATCH_THREAD
+        .lock()
+        .map(|thread| thread.is_none_or(|id| id == std::thread::current().id()))
+        .unwrap_or(true)
+}
+
 unsafe extern "C" fn run_display_dispatch(_context: *mut c_void) {
+    if !display_dispatch_belongs_here() {
+        log::error!(
+            "the engine ran the GPUI Wayland dispatch off the thread that installed it; skipping it, so the app sees no key events and claims no keys"
+        );
+        return;
+    }
     let taken = DISPLAY_DISPATCH.with(|slot| slot.try_borrow_mut().ok()?.take());
     let Some(mut dispatch) = taken else {
         return;
@@ -331,6 +354,7 @@ impl TableLoop {
         }
         let dispatch = DISPLAY_DISPATCH.with(|slot| slot.try_borrow_mut().ok()?.take());
         drop(dispatch);
+        remember_display_dispatch_thread(false);
         let notices = NATIVE_NOTICES.with(|slot| slot.try_borrow_mut().ok()?.take());
         drop(notices);
         let (watches, tasks) = REGISTRY.with_borrow_mut(|registry| {
@@ -431,6 +455,7 @@ impl HostLoop for TableLoop {
                 .map(|mut slot| std::mem::replace(&mut *slot, dispatch))
         });
         drop(previous);
+        remember_display_dispatch_thread(install);
         let callback = install.then_some(run_display_dispatch as unsafe extern "C" fn(*mut c_void));
         unsafe { set_display_dispatch(callback, std::ptr::null_mut()) };
     }
@@ -570,5 +595,22 @@ mod tests {
             [&json!(100), &json!(0), &json!(300), &json!(600)]
         );
         assert_eq!(args["scale"], 1.5);
+    }
+
+    #[test]
+    fn a_wayland_dispatch_runs_only_on_the_thread_that_installed_it() {
+        remember_display_dispatch_thread(true);
+        assert!(display_dispatch_belongs_here());
+        assert!(
+            !std::thread::spawn(display_dispatch_belongs_here)
+                .join()
+                .unwrap()
+        );
+        remember_display_dispatch_thread(false);
+        assert!(
+            std::thread::spawn(display_dispatch_belongs_here)
+                .join()
+                .unwrap()
+        );
     }
 }

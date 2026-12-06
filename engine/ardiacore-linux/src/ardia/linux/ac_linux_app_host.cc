@@ -1111,6 +1111,11 @@ class LinuxAppHost : public BrowserCollectionObserver,
   }
 
   void RunDisplayDispatch() {
+    if (!TheLifecycle().OnUiThread()) {
+      LOG(ERROR) << "Ardia Linux app host: a Wayland dispatch ran off the UI "
+                    "thread, so the app was not told";
+      return;
+    }
     if (!display_dispatch_ || !TheLifecycle().CanDeliverCallback()) {
       return;
     }
