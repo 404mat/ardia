@@ -11,6 +11,8 @@ use gpui::{
 
 use crate::content::web_slot::PageSlots;
 
+pub const MAX_MOUNTED_VIEWPORTS: usize = 16;
+
 #[derive(Default)]
 struct Mounts {
     declared: Vec<(TabId, f32)>,
@@ -147,6 +149,7 @@ fn redeclare(window: gpui::WindowId, tab: &TabId, radius: f32) {
     MOUNTS.with_borrow_mut(|all| {
         if let Some(mounts) = all.get_mut(&window)
             && mounts.allowed.contains(tab)
+            && mounts.declared.len() < MAX_MOUNTED_VIEWPORTS
             && !mounts.declared.iter().any(|(kept, _)| kept == tab)
         {
             mounts.declared.push((tab.clone(), radius));
@@ -227,6 +230,10 @@ fn place(window: gpui::WindowId, tab: &TabId, radius: f32) -> Placement {
         if mounts.taken.contains(tab) || mounts.declared.iter().any(|(mounted, _)| mounted == tab) {
             mounts.duplicates += 1;
             return Placement::Duplicate;
+        }
+        if mounts.declared.len() >= MAX_MOUNTED_VIEWPORTS {
+            mounts.foreign += 1;
+            return Placement::Foreign;
         }
         mounts.declared.push((tab.clone(), radius));
         Placement::Live {
@@ -381,5 +388,51 @@ impl Element for TabViewport {
         if let Some(child) = self.child.as_mut() {
             child.paint(window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn place_caps_live_mounts_per_window() {
+        let window = gpui::WindowId::from(9101u64);
+        let tabs: Vec<TabId> = (0..(MAX_MOUNTED_VIEWPORTS + 4))
+            .map(|ix| TabId::new(format!("tab-{ix}")))
+            .collect();
+        MOUNTS.with_borrow_mut(|all| {
+            all.insert(window, Mounts::default());
+        });
+        let _ = begin_frame(
+            window,
+            tabs.iter().cloned(),
+            Vec::new(),
+            gpui::hsla(0.0, 0.0, 0.0, 1.0),
+            false,
+        );
+        let mut live = 0;
+        let mut refused = 0;
+        for tab in &tabs {
+            match place(window, tab, 0.0) {
+                Placement::Live { .. } => live += 1,
+                Placement::Foreign => refused += 1,
+                Placement::Duplicate => panic!("distinct tabs should not be duplicates"),
+            }
+        }
+        assert_eq!(live, MAX_MOUNTED_VIEWPORTS);
+        assert_eq!(refused, 4);
+        let extra = TabId::new(format!("tab-{}", MAX_MOUNTED_VIEWPORTS + 1));
+        redeclare(window, &extra, 0.0);
+        let frame = begin_frame(
+            window,
+            tabs.iter().cloned(),
+            Vec::new(),
+            gpui::hsla(0.0, 0.0, 0.0, 1.0),
+            false,
+        );
+        assert_eq!(frame.mounted.len(), MAX_MOUNTED_VIEWPORTS);
+        assert_eq!(report(window).foreign, 4);
+        forget(window);
     }
 }
