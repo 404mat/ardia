@@ -88,7 +88,7 @@ pub struct ChannelSink {
 }
 
 impl ChannelSink {
-    pub fn connect(&self) -> UnboundedReceiver<crate::counted::Counted<UiOp>> {
+    pub(crate) fn connect(&self) -> UnboundedReceiver<crate::counted::Counted<UiOp>> {
         let (tx, rx) = unbounded();
         let mut tx_slot = self.tx.lock();
         for op in self.queued.lock().drain(..) {
