@@ -343,27 +343,23 @@ pub fn start(app: &Arc<AppCoordinator>, config: &LaunchConfig) {
         .ok()
         .and_then(|executable| RelaunchTarget::of(config, &executable));
     app.bridge.lock().gpu_access.target = target;
-    let me: Weak<AppCoordinator> = Arc::downgrade(app);
-    let watching = std::thread::Builder::new()
-        .name("ardia-gpu-access".into())
-        .spawn(move || {
-            loop {
-                std::thread::sleep(CHECK_EVERY);
-                let Some(app) = me.upgrade() else {
-                    return;
-                };
-                if app.is_shutting_down() {
-                    continue;
-                }
-                let consent = crate::counted::current_period();
-                if !ardia_telemetry::counts::counting_under(consent, || check(&app)) {
-                    return;
-                }
-            }
-        });
-    if let Err(problem) = watching {
-        log::warn!("couldn't watch the GPU process: {problem}");
-    }
+    watch_later(Arc::downgrade(app));
+}
+
+fn watch_later(me: Weak<AppCoordinator>) {
+    crate::counted::schedule_under("gpu access", CHECK_EVERY, move || {
+        let Some(app) = me.upgrade() else {
+            return;
+        };
+        let keeps_watching = app.is_shutting_down() || {
+            let consent = crate::counted::current_period();
+            ardia_telemetry::counts::counting_under(consent, || check(&app))
+        };
+        drop(app);
+        if keeps_watching {
+            watch_later(me);
+        }
+    });
 }
 
 #[cfg(test)]

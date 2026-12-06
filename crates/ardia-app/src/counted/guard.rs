@@ -62,7 +62,6 @@ const REVIEWED: &[(&str, &str)] = &[
         "per-event",
     ),
     ("global_hotkey.rs watch_activation block", "per-event"),
-    ("gpu_access.rs start thread", "per-event"),
     ("held_keys.rs install block", "no-telemetry"),
     ("hidden_frames.rs nudge_on_demand executor", "per-event"),
     ("import.rs save_imported_folders thread", "no-telemetry"),
@@ -363,7 +362,7 @@ const REVIEWED_SAMPLES: &[(&str, &str)] = &[
     ("scripting/mac.rs install after-hop", "per-event"),
     ("little_handoff.rs watch_app_links after-hop", "per-event"),
     ("auto_clean_up.rs sweep current", "current-period"),
-    ("gpu_access.rs start current", "current-period"),
+    ("gpu_access.rs watch_later current", "current-period"),
     ("live/mod.rs worker current", "current-period"),
     (
         "telemetry.rs share_native_consent current",
