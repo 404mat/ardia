@@ -571,8 +571,12 @@ pub fn parse(
             _ if is_cocoa_default(&arg) => {
                 args.next();
             }
+            _ if arg.is_empty() => {}
             _ => match open_url_arg(&arg) {
                 Some(url) => open_urls.push(url),
+                None if arg.contains(char::REPLACEMENT_CHARACTER) => {
+                    log::warn!("ardia skipped a launch argument that isn't valid UTF-8");
+                }
                 None => return exit(2, format!("ardia doesn't know {arg:?}\n\n{USAGE}")),
             },
         }
@@ -749,6 +753,26 @@ mod tests {
             CliOutcome::Run(config) => *config,
             other => panic!("expected a launch, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn an_empty_argument_keeps_the_links_and_switches_around_it() {
+        let launched = config(
+            &["", "--enable-logging", "", "https://example.com/", ""],
+            &[],
+        );
+        assert_eq!(launched.open_urls, vec!["https://example.com/".to_owned()]);
+        assert_eq!(launched.switches, vec!["--enable-logging".to_owned()]);
+    }
+
+    #[test]
+    fn an_argument_that_was_not_utf8_keeps_the_links_around_it() {
+        let launched = config(&["bad\u{FFFD}name", "https://example.com/"], &[]);
+        assert_eq!(launched.open_urls, vec!["https://example.com/".to_owned()]);
+        assert!(matches!(
+            run(&["not-a-link-or-file"], &[]),
+            CliOutcome::Exit { code: 2, .. }
+        ));
     }
 
     #[test]
