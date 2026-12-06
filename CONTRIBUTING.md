@@ -142,7 +142,9 @@ to follow real wall-clock time doesn't count as proof.
   stay.
 - Read the surrounding code first and match its naming and idioms. New features go in new files where that makes
   sense.
-- Skills live only in the root `.claude/skills`. Deploy setups live only in `infra/<service>`.
+- Repo skills live only in `.agents/skills` (linked as `.claude/skills`) and hold only Ardia-specific maintainer
+  workflows (`release`, `stats`). Personal workflow skills and generic design or language skills belong in your own
+  agent's user directory, so the repo never overrides them. Deploy setups live only in `infra/<service>`.
 
 ## Testing
 
@@ -151,6 +153,9 @@ Tests run the real production code. A copy of the logic inside a test proves not
 
 Run what covers your change, once before and once after, then the checks next to it. You don't need the full suite
 for a small fix.
+
+Building or running the app locally is not required before you open a PR. If you have limited compute, or don't have
+the full Xcode or Rust toolchain, push the fix and let CI run the build and the checks; its results are on the PR.
 
 ```sh
 pnpm typecheck
@@ -228,7 +233,8 @@ issue.
 - **Show that it works.** Under Verification, say how you reproduced the bug and what you saw after the fix, with
   screenshots, or a video when the change is about motion or timing, ideally next to Dia's. Upload them to the PR;
   don't commit them. "Tests pass" is not evidence. A change with nothing to see still has something to show: the
-  failing check before and the passing one after.
+  failing check before and the passing one after. You don't need a local build to open the PR: push it, let CI
+  build and test it, and add screenshots or a video once you or a maintainer can build it.
 - **Handle the review bots.** Greptile reviews every PR, and CodeRabbit joins once a maintainer starts it. Fix or
   answer each comment and resolve its thread.
 - **`ready` and `incomplete`.** A PR is `ready` when it has a screenshot or video, no open bot threads, no conflicts
@@ -271,10 +277,14 @@ follow `apps/site/src/content/release-notes/README.md`. The site has to look rig
 
 Plenty of Ardia was written by agents, so using one is fine. Point it at `AGENTS.md` and `.agents/guides/architecture.md`
 first. Those files hold the owner's standing rules (hidden test instances, no focus stealing, isolated builds, the
-no-comments rule), and they're why a change goes in without a long back-and-forth. For risky logic (races, object
-lifetimes, security, migrations, sync), get a second model to review the change before and after, and reproduce each
-finding before acting on it. Check the agent's diff yourself before you open the PR. You're the one answering for it.
-End the PR description with the model and harness that did the work.
+no-comments rule), and they're why a change goes in without a long back-and-forth. Your own instructions to the agent
+come first: if you tell it to skip local builds, it pushes and lets CI check the change, and it never needs a full
+local app build or the full toolchain to open a PR. If you want a second opinion on risky logic (races, object
+lifetimes, security, migrations, sync), ask for one with the provider and model of your choice, and reproduce each
+finding before acting on it; an agent doesn't start another provider's model unless you ask. The local multi-agent
+guards (`scripts/agent/guard-git`, `scripts/agent/guard-kill` and a pre-push hook) are off unless you turn them on
+with `scripts/agent/guard-launch --enable`. Check the agent's diff yourself before you open the PR. You're the one
+answering for it. End the PR description with the model and harness that did the work.
 
 ## License
 
