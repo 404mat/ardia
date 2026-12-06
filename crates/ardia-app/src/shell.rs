@@ -544,6 +544,23 @@ impl Shell {
                     log::debug!("a mouse shortcut found {window} closed");
                 }
             }
+            ShellEffect::RunPageShortcut {
+                window,
+                command,
+                hold,
+            } => {
+                let coordinator = self.coordinator.clone();
+                let step = move |step, _: &mut App| coordinator.step_linux_page_hold(hold, step);
+                match self.coordinator.gpui_window(&window) {
+                    Some(handle) => crate::linux_page_keys::dispatch_page_shortcut(
+                        handle,
+                        ardia_ui::keybindings::action_for(&command),
+                        cx,
+                        step,
+                    ),
+                    None => step(crate::linux_page_keys::HoldStep::Finish, cx),
+                }
+            }
             ShellEffect::AskControlPeer { question, window } => {
                 crate::control_doorbell::present(&self.coordinator, question, window, cx);
             }

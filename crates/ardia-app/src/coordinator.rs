@@ -168,6 +168,11 @@ pub enum ShellEffect {
         command: String,
         mouse_flags: Option<u64>,
     },
+    RunPageShortcut {
+        window: WindowId,
+        command: String,
+        hold: u64,
+    },
     AskControlPeer {
         question: crate::control_doorbell::Question,
         window: Option<WindowId>,
@@ -231,6 +236,7 @@ pub struct TabSwitchTicket {
 
 #[derive(Default)]
 pub struct Bridge {
+    pub linux_page_holds: crate::linux_page_keys::PageHolds,
     pub windows: BiMap<WindowId, EngineWindowId>,
     pub tabs: BiMap<TabId, EngineTabId>,
     pub tab_homes: HashMap<TabId, WindowId>,
@@ -4425,10 +4431,12 @@ impl UiHost for AppCoordinator {
         if self.is_shutting_down() || self.store.snapshot().window(window.as_str()).is_none() {
             return;
         }
-        let holes = if self
-            .engine()
-            .is_some_and(|engine| engine.backend() == ardia_engine::EngineBackend::Windows)
-        {
+        let holes = if self.engine().is_some_and(|engine| {
+            matches!(
+                engine.backend(),
+                ardia_engine::EngineBackend::Windows | ardia_engine::EngineBackend::Linux
+            )
+        }) {
             holes
         } else {
             Vec::new()
@@ -5569,7 +5577,10 @@ impl UiHost for AppCoordinator {
     }
 
     fn switcher_keys_held(&self, binding: ardia_state::shortcuts::Modifiers) -> bool {
-        crate::synthetic_input::enabled() || crate::menu_tracking::switcher_keys_held(binding)
+        crate::synthetic_input::enabled()
+            || self
+                .linux_page_keys_held(binding)
+                .unwrap_or_else(|| crate::menu_tracking::switcher_keys_held(binding))
     }
 
     fn video_tour(&self) -> bool {

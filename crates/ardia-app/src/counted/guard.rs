@@ -76,6 +76,14 @@ const REVIEWED: &[(&str, &str)] = &[
     ("link_activation.rs hold block", "per-event"),
     ("link_activation.rs install_hook block", "no-telemetry"),
     ("link_activation.rs observe block", "per-event"),
+    (
+        "linux_page_keys.rs dispatch_page_shortcut executor",
+        "no-telemetry",
+    ),
+    (
+        "linux_page_keys.rs dispatch_page_shortcut executor",
+        "no-telemetry",
+    ),
     ("little_handoff.rs observe_resign_active block", "per-event"),
     (
         "little_handoff.rs observe_workspace_activations block",
@@ -290,6 +298,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("link_clicks.rs notes", "no-telemetry"),
     ("link_clicks.rs tabs", "no-telemetry"),
     ("link_sources.rs SENDERS", "data"),
+    ("linux_page_keys.rs held", "data"),
     ("notifications_freedesktop.rs early", "data"),
     ("notifications_freedesktop.rs shown", "data"),
     ("page_swipe.rs queued", "data"),

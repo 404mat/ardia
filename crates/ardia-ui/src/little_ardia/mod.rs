@@ -44,6 +44,38 @@ pub struct LittleBarState {
     pub panel_open: bool,
 }
 
+pub fn handles_command(id: &str) -> bool {
+    matches!(
+        id,
+        "closeTab"
+            | "std:closeWindow:"
+            | "openFile"
+            | "openPeekAsTab"
+            | "littleArdia:promote"
+            | "focusCommandBar"
+            | "findInPage"
+            | "findAndReplace"
+            | "findNext"
+            | "findPrevious"
+            | "useSelectionForFind"
+            | "littleArdia:copyLink"
+            | "littleArdia:profileMenu"
+            | "copyUrl"
+            | "reload"
+            | "forceReload"
+            | "back"
+            | "forward"
+            | "zoomIn"
+            | "zoomOut"
+            | "zoomReset"
+            | "nextProfile"
+            | "previousProfile"
+    ) || id.starts_with("switchProfile:")
+        || ardia_state::commands::Command::parse_id(id).is_some_and(|(command, arg)| {
+            crate::settings::SettingsDestination::from_command(command, arg, None).is_some()
+        })
+}
+
 pub struct LittleArdiaWindowView {
     pub(crate) host: Arc<dyn UiHost>,
     pub(crate) window_id: WindowId,
@@ -709,6 +741,10 @@ impl LittleArdiaWindowView {
     }
 
     fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if !handles_command(id) {
+            log::debug!("{id} does nothing in Little Ardia");
+            return;
+        }
         self.history_menu.close_history();
         let tab = self
             .state
@@ -805,8 +841,6 @@ impl LittleArdiaWindowView {
                     }
                     self.host
                         .open_utility_window(crate::host::UtilityWindowKind::Settings);
-                } else {
-                    log::debug!("{other} does nothing in Little Ardia");
                 }
             }
         }
