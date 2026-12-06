@@ -144,7 +144,7 @@ class SyncController(
     }
 
     fun appForegrounded() {
-        inForeground = true
+        synchronized(lock) { inForeground = true }
         backgrounded = false
         submit(::resumeInForeground)
     }
@@ -154,16 +154,18 @@ class SyncController(
         current.becameActive()
         publish()
         updateBackground()
-        if (inForeground && !current.isDemo && current.isEnabled && current.isRunning) {
+        if (synchronized(lock) { inForeground } && !current.isDemo && current.isEnabled && current.isRunning) {
             startLoop()
             requestCycle()
         }
     }
 
     fun appBackgrounded() {
-        inForeground = false
+        synchronized(lock) {
+            inForeground = false
+            stopLoopLocked()
+        }
         backgrounded = true
-        stopLoop()
         val editWaiting = cancelDebounce()
         submit {
             val current = device
@@ -202,7 +204,7 @@ class SyncController(
         publish()
         updateBackground()
         if (result == ConnectResult.Connected && !current.isDemo && current.isEnabled && current.isRunning) {
-            if (inForeground) startLoop()
+            startLoop()
             requestCycle()
         }
         return result
@@ -217,7 +219,7 @@ class SyncController(
         current.loginSession()?.let { session -> runCatching { logins.session(session) } }
         publish()
         if (!current.isDemo && current.isEnabled && current.isRunning) {
-            if (result == ConnectResult.Connected && inForeground) startLoop()
+            if (result == ConnectResult.Connected) startLoop()
             requestCycle()
         }
         return result
@@ -473,6 +475,7 @@ class SyncController(
 
     private fun startLoop() {
         synchronized(lock) {
+            if (!inForeground) return
             loopWanted = true
             if (loopTimer == null) loopTimer = loopAfterInterval()
         }
@@ -487,12 +490,14 @@ class SyncController(
     }
 
     private fun stopLoop() {
-        synchronized(lock) {
-            loopWanted = false
-            loopGeneration++
-            loopTimer?.cancel()
-            loopTimer = null
-        }
+        synchronized(lock) { stopLoopLocked() }
+    }
+
+    private fun stopLoopLocked() {
+        loopWanted = false
+        loopGeneration++
+        loopTimer?.cancel()
+        loopTimer = null
     }
 
     private fun loopAfterInterval(): SyncCancellable {

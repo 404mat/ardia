@@ -190,6 +190,7 @@ class SyncControllerTest {
     fun connectingStartsTheLoopAndAFailedConnectStartsNothing() {
         val h = Harness(enabled = false)
         h.controller.start()
+        h.controller.appForegrounded()
         h.device.connectResult = ConnectResult.Mismatch
         val failed = runBlocking { h.controller.connect("words", SyncFolderPick.Tree("content://tree")) }
         assertEquals(ConnectResult.Mismatch, failed)
@@ -477,7 +478,27 @@ class SyncControllerTest {
     fun connectingWhileBackgroundedDoesNotStartForegroundPollingUntilResumed() {
         val h = Harness(enabled = false)
         h.controller.start()
+        h.controller.appForegrounded()
         h.controller.appBackgrounded()
+        val result = runBlocking { h.controller.connect("phrase", SyncFolderPick.Tree("content://x")) }
+        assertEquals(ConnectResult.Connected, result)
+        val afterConnect = h.device.syncs
+        h.timers.advance(60_000)
+        assertEquals(afterConnect, h.device.syncs)
+
+        h.controller.appForegrounded()
+        val afterForeground = h.device.syncs
+        assertEquals(afterConnect + 1, afterForeground)
+        h.timers.advance(15_000)
+        assertEquals(afterForeground + 1, h.device.syncs)
+    }
+
+    @Test
+    fun backgroundingDuringConnectDoesNotStartForegroundPolling() {
+        val h = Harness(enabled = false)
+        h.controller.start()
+        h.controller.appForegrounded()
+        h.device.duringConnect = { h.controller.appBackgrounded() }
         val result = runBlocking { h.controller.connect("phrase", SyncFolderPick.Tree("content://x")) }
         assertEquals(ConnectResult.Connected, result)
         val afterConnect = h.device.syncs
