@@ -174,6 +174,7 @@ pub struct PluginRecord {
     pub approved: Option<String>,
     pub previous: Option<String>,
     pub installed: bool,
+    pub enabled_control: bool,
     pub values: Map<String, Value>,
     pub sites: BTreeMap<String, BTreeMap<String, bool>>,
     pub updated: Option<AutoUpdate>,
@@ -229,6 +230,7 @@ impl PluginRecord {
                 .filter(|h| is_hash(h))
                 .map(str::to_owned),
             installed: raw.get("installed") == Some(&Value::Bool(true)),
+            enabled_control: raw.get("enabledControl") == Some(&Value::Bool(true)),
             values,
             sites,
             updated: raw.get("updated").and_then(AutoUpdate::from_raw),
@@ -252,6 +254,11 @@ impl PluginRecord {
         };
         if self.installed {
             out.insert("installed".into(), Value::Bool(true));
+        }
+        if self.enabled_control {
+            out.insert("enabledControl".into(), Value::Bool(true));
+        } else {
+            out.remove("enabledControl");
         }
         match &self.previous {
             Some(previous) => out.insert("previous".into(), Value::String(previous.clone())),
@@ -358,17 +365,19 @@ mod tests {
     fn records_round_trip_and_drop_bad_entries() {
         let hash = "a".repeat(64);
         let text = format!(
-            r#"{{"plugins":{{"cli":{{"enabled":true,"approved":"{hash}","values":{{"x":1,"bad":{{}}}},"applied":{{}},"installed":true,"extra":7,
+            r#"{{"plugins":{{"cli":{{"enabled":true,"approved":"{hash}","values":{{"x":1,"bad":{{}}}},"applied":{{}},"installed":true,"enabledControl":true,"extra":7,
             "sites":{{"dev":{{"https://a.test":true,"nope":true}}}}}},"Bad Name":{{}},"off":{{"enabled":true,"approved":"short"}}}},"version":1}}"#
         );
         let records = parse_records(Some(&text));
         assert_eq!(records.len(), 2);
         let cli = &records["cli"];
-        assert!(cli.enabled && cli.installed);
+        assert!(cli.enabled && cli.installed && cli.enabled_control);
         assert_eq!(cli.values.len(), 1);
         assert!(cli.site_switch("dev", "https://a.test"));
-        assert!(!records["off"].enabled);
+        assert!(!records["off"].enabled && !records["off"].enabled_control);
         let again = parse_records(Some(&records_json(&records)));
+        assert!(again["cli"].enabled_control);
+        assert!(!again["off"].enabled_control);
         assert_eq!(again["cli"].raw["extra"], serde_json::json!(7));
         assert_eq!(again["cli"].approved, cli.approved);
         assert_eq!(

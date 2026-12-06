@@ -649,6 +649,10 @@ impl AppCoordinator {
         });
     }
 
+    pub(crate) fn release_control_from_plugin(&self) {
+        let _ = self.dispatch_action(ardia_state::Action::ResetControlByPlugin);
+    }
+
     #[cfg(test)]
     pub(crate) fn set_control_by_app(&self, on: bool) {
         let _ = self.dispatch_action(ardia_state::Action::InferSettings {

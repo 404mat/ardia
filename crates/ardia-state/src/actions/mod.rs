@@ -774,6 +774,10 @@ impl<'a> Tx<'a> {
                 self.write_settings(&patch, false, true);
                 Ok(())
             }
+            Action::ResetControlByPlugin => {
+                self.reset_control_by_plugin();
+                Ok(())
+            }
             Action::SetShortcut { id, shortcut } => self.set_shortcut(id, shortcut),
             Action::ResetShortcut { id } => self.reset_shortcut(id),
             Action::SetFind { tab, find } => self

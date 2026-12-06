@@ -34,6 +34,7 @@ internal class PageSummarySession(
         data object Reading : Phase()
         data object Writing : Phase()
         data object Done : Phase()
+        data class Interrupted(val message: String) : Phase()
         data class Failed(val message: String) : Phase()
     }
 
@@ -46,27 +47,63 @@ internal class PageSummarySession(
         private set
     var note: String? by mutableStateOf<String?>(null)
         private set
-    var writer: PageSummaryWriting.Writer? = null
+    var writer: PageSummaryWriting.Writer? by mutableStateOf(null)
         private set
     var chatGPTFellBack = false
         private set
     var geminiNanoMissing: String? = null
         private set
+    var cloudConnected: Boolean by mutableStateOf(writing.isCloudConnected)
+        private set
+    var sentToCloud: Boolean by mutableStateOf(false)
+        private set
     var onSettled: ((PageSummarySession) -> Unit)? = null
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var task: Job? = null
-    private var content: ReadableContent? = null
+    private var content: ReadableContent? by mutableStateOf(null)
     private var writesWithChatGPT = false
 
-    val outcome: String get() = if (phase is Phase.Failed) "failed" else writer?.outcome ?: "failed"
+    val outcome: String get() = if (phase is Phase.Failed || phase is Phase.Interrupted) "failed" else writer?.outcome ?: "failed"
 
     val usesChatGPT: Boolean get() = provider == PageSummaryProvider.ChatGPT
 
+    val canUseChatGPTOnPrivate: Boolean
+        get() = isPrivate && provider == PageSummaryProvider.ChatGPT && cloudConnected && content != null && writer !is PageSummaryWriting.Writer.ChatGPT
+
     fun start() {
         if (task != null) return
-        scope.launch { writing.prepare(provider) }
+        val initialProvider = if (isPrivate) PageSummaryProvider.OnDevice else provider
+        scope.launch { writing.prepare(initialProvider) }
         task = scope.launch { run() }
+    }
+
+    fun retry() {
+        task?.cancel()
+        task = null
+        content = null
+        text = ""
+        note = null
+        writer = null
+        chatGPTFellBack = false
+        phase = Phase.Reading
+        start()
+    }
+
+    fun useChatGPTOnPrivate() {
+        val extracted = content ?: return
+        if (!cloudConnected) return
+        task?.cancel()
+        text = ""
+        note = null
+        writer = null
+        chatGPTFellBack = false
+        task = scope.launch { write(extracted, PageSummaryProvider.ChatGPT, null) }
+    }
+
+    fun cloudConnectivityChanged(connected: Boolean) {
+        cloudConnected = connected
+        if (!connected) chatGPTDisconnected()
     }
 
     fun cancel() {
@@ -97,15 +134,23 @@ internal class PageSummarySession(
         if (extracted.title.isNotEmpty()) title = extracted.title
         if (!PageSummaryDigest.isSummarizable(extracted)) return fail("There isn’t enough text on this page to summarize.")
         content = extracted
-        write(extracted, provider, null)
+        val initialProvider = if (isPrivate) PageSummaryProvider.OnDevice else provider
+        write(extracted, initialProvider, null)
     }
 
     private suspend fun write(extracted: ReadableContent, using: PageSummaryProvider, reason: String?) {
         phase = Phase.Writing
         geminiNanoMissing = null
         writesWithChatGPT = using == PageSummaryProvider.ChatGPT
+        if (writesWithChatGPT) sentToCloud = true
+        var lastPartial = ""
         val result = try {
-            writing.write(extracted, using, { if (isCurrent()) text = it }, reason)
+            writing.write(extracted, using, {
+                if (isCurrent()) {
+                    if (it.isNotBlank()) lastPartial = it
+                    text = it
+                }
+            }, reason)
         } finally {
             writesWithChatGPT = false
         }
@@ -113,6 +158,12 @@ internal class PageSummarySession(
         val written = when (result) {
             is PageSummaryWriting.Unwritten -> {
                 geminiNanoMissing = result.geminiNanoMissing
+                if (lastPartial.isNotBlank()) {
+                    text = lastPartial
+                    phase = Phase.Interrupted("Stopped before finishing, so this summary is incomplete.")
+                    onSettled?.invoke(this)
+                    return
+                }
                 return fail(result.message)
             }
             is PageSummaryWriting.Written -> result
@@ -120,7 +171,15 @@ internal class PageSummarySession(
         if (written.text.isBlank()) return fail("Couldn’t summarize this page.")
         text = written.text
         writer = written.writer
-        note = written.note
+        note = if (isPrivate && using == PageSummaryProvider.OnDevice && provider == PageSummaryProvider.ChatGPT && cloudConnected) {
+            if (sentToCloud) {
+                "ChatGPT couldn’t finish, so Gemini Nano wrote this on your phone."
+            } else {
+                "Private tab stayed on this phone. Written by Gemini Nano."
+            }
+        } else {
+            written.note
+        }
         chatGPTFellBack = written.chatGPTFellBack
         phase = Phase.Done
         onSettled?.invoke(this)

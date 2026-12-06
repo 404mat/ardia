@@ -377,6 +377,17 @@ impl Tx<'_> {
         self.drop_window_overrides(applied.auto_hide_changed, clear_tab_layouts);
     }
 
+    pub(super) fn reset_control_by_plugin(&mut self) {
+        let mut settings = (*self.s.settings).clone();
+        let mut meta = (*self.s.settings_meta).clone();
+        settings.reset_cli_control(&mut meta);
+        if settings != *self.s.settings || meta != *self.s.settings_meta {
+            self.s.settings = Arc::new(settings);
+            self.s.settings_meta = Arc::new(meta);
+            self.out.changes.note(Topics::SETTINGS, false);
+        }
+    }
+
     fn follow_default_page_zoom(&mut self, was: f64, now: f64) {
         let following: Vec<TabId> = self
             .s

@@ -162,9 +162,11 @@ impl Hosted {
 
     fn socket(&self, method: &str, params: Value) -> Value {
         let weak = self.app.weak();
+        let scope = ControlScope::current();
         let line = json!({ "id": 1, "method": method, "params": params }).to_string();
-        let call =
-            std::thread::spawn(move || crate::ipc::socket::answer_line(line.as_bytes(), &weak));
+        let call = std::thread::spawn(move || {
+            scope.run(|| crate::ipc::socket::answer_line(line.as_bytes(), &weak))
+        });
         let deadline = Instant::now() + Duration::from_secs(20);
         while !call.is_finished() {
             assert!(Instant::now() < deadline, "{method} never answered");
@@ -681,4 +683,33 @@ fn removal_never_deletes_plugin_data_that_lives_outside_the_data_folder() {
     assert!(removal.removed, "{removal:?}");
     assert!(removal.reason.is_some(), "the data left behind is reported");
     assert!(real.join("late/keep.txt").exists());
+}
+
+#[test]
+fn socket_disable_and_remove_of_control_owning_plugin_reply_before_releasing_control() {
+    let _scope = ControlScope::isolated();
+    let manifest = r#"{"manifest":2,"name":"ctl-live","title":"Control Live","version":"1.0.0","permissions":{"control":true}}"#;
+    let hosted = Hosted::new("ctl-live-sock", &[("ctl-live", manifest, "")]);
+    hosted.pump();
+    assert!(hosted.app.program_control_on());
+
+    let off = hosted.socket("plugins.disable", json!({ "name": "ctl-live" }));
+    assert_eq!(off["result"], json!({ "ok": true }), "{off}");
+    hosted.pump();
+    assert!(
+        !hosted.app.program_control_on(),
+        "cliControl turns off after plugins.disable reply is delivered"
+    );
+
+    hosted.approve("ctl-live");
+    hosted.pump();
+    assert!(hosted.app.program_control_on());
+
+    let removed = hosted.socket("plugins.remove", json!({ "name": "ctl-live" }));
+    assert_eq!(removed["result"], json!({ "ok": true }), "{removed}");
+    hosted.pump();
+    assert!(
+        !hosted.app.program_control_on(),
+        "cliControl turns off after plugins.remove reply is delivered"
+    );
 }

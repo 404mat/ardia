@@ -85,6 +85,7 @@ pub trait PluginEnv: Send + Sync {
     fn control_on_by_approval(&self) -> bool {
         false
     }
+    fn release_control_from_plugin(&self) {}
     fn control_stopped_itself(&self) -> bool {
         false
     }
@@ -349,6 +350,42 @@ struct State {
     ready_waiters: HashMap<String, Vec<hooks::ReadyWaiter>>,
     ready_pollers: std::collections::HashSet<String>,
     dropped_unsent: std::collections::HashSet<String>,
+    control_user_epoch: u64,
+}
+
+pub(super) struct DeferredControlRelease {
+    me: Weak<PluginService>,
+    epoch: u64,
+    active: bool,
+}
+
+impl Drop for DeferredControlRelease {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+        let me = self.me.clone();
+        let epoch = self.epoch;
+        crate::control_events::run_after_reply_or_now(Box::new(move || {
+            let Some(service) = me.upgrade() else {
+                return;
+            };
+            let weak = Arc::downgrade(&service);
+            service.env.on_main(Box::new(move || {
+                let Some(service) = weak.upgrade() else {
+                    return;
+                };
+                let should_release = {
+                    let state = service.state.lock();
+                    state.control_user_epoch == epoch
+                        && !PluginService::active_control_owner(&state, None)
+                };
+                if should_release {
+                    service.env.release_control_from_plugin();
+                }
+            }));
+        }));
+    }
 }
 
 pub struct PluginService {
@@ -2762,6 +2799,25 @@ impl PluginService {
         {
             let mut state = self.state.lock();
             if let Some(delivered) = delivered {
+                if !delivered.settings.cli_control
+                    && delivered
+                        .settings_meta
+                        .chosen_here(crate::program_control::CONTROL_KEY)
+                {
+                    state.control_user_epoch = state.control_user_epoch.wrapping_add(1);
+                    let mut changed = false;
+                    for record in state.records.values_mut() {
+                        if record.enabled_control {
+                            record.enabled_control = false;
+                            changed = true;
+                        }
+                    }
+                    if changed
+                        && let Err(error) = write_records(&self.folders.data_dir, &state.records)
+                    {
+                        log::warn!("[plugins] couldn't save plugins.json: {error}");
+                    }
+                }
                 state.delivered = Some(delivered);
             }
             if state.subscriptions.is_empty() {
@@ -3526,14 +3582,24 @@ impl PluginService {
             };
             let record = state.records.entry(name.to_owned()).or_default();
             let previous = record.approved.clone().filter(|a| a != hash);
+            let had_control = record.enabled_control;
             record.enabled = true;
             record.approved = Some(hash.to_owned());
             record.previous = previous;
             record.applied = plan.applied;
             record.updated = None;
+            if !asks_control {
+                record.enabled_control = false;
+            }
             for (key, value) in default_values {
                 record.values.entry(key).or_insert(value);
             }
+            let release_dropped_control = !asks_control
+                && had_control
+                && !Self::active_control_owner(&state, Some(name))
+                && (settings.as_ref().is_some_and(|s| s.cli_control)
+                    || self.env.control_stopped_itself());
+            let epoch = state.control_user_epoch;
             if write_records(&self.folders.data_dir, &state.records).is_err() {
                 state.records = records_before;
                 state.unsaved = Some(name.to_owned());
@@ -3544,40 +3610,114 @@ impl PluginService {
             if state.unsaved.as_deref() == Some(name) {
                 state.unsaved = None;
             }
-            (plan.patch, !kept && asks_control)
+            (
+                plan.patch,
+                !kept && asks_control,
+                DeferredControlRelease {
+                    me: self.me.clone(),
+                    epoch,
+                    active: release_dropped_control,
+                },
+            )
         };
-        let (mut patch, may_turn_control_on) = patch;
-        if may_turn_control_on
-            && ardia_telemetry::counts::counting_under(consent, || {
-                self.env.control_on_by_approval()
-            })
-        {
-            patch.push(("cliControl".to_owned(), Value::Bool(true)));
-        }
+        let (patch, may_turn_control_on, _dropped_control) = patch;
         self.apply_settings_patch(patch);
+        if may_turn_control_on {
+            self.enable_control_for_plugin(name, consent);
+        }
         ardia_telemetry::counts::count("plugin_enables");
         true
     }
 
-    pub(super) fn apply_settings_patch(&self, patch: Vec<(String, Value)>) {
-        if patch.is_empty() {
+    fn active_control_owner(state: &State, exclude: Option<&str>) -> bool {
+        state.records.iter().any(|(other, r)| {
+            exclude.is_none_or(|name| other != name)
+                && r.enabled
+                && r.enabled_control
+                && state.active(other).is_some_and(|m| m.permissions.control)
+        })
+    }
+
+    pub(super) fn enable_control_for_plugin(
+        &self,
+        name: &str,
+        consent: Option<ardia_telemetry::Consent>,
+    ) {
+        let other_owns_control = {
+            let state = self.state.lock();
+            if !state.records.get(name).is_some_and(|r| r.enabled) {
+                return;
+            }
+            Self::active_control_owner(&state, Some(name))
+        };
+        let need_patch = if other_owns_control && self.env.control_on() {
+            false
+        } else if ardia_telemetry::counts::counting_under(consent, || {
+            self.env.control_on_by_approval()
+        }) {
+            true
+        } else {
             return;
+        };
+        {
+            let mut state = self.state.lock();
+            if !state.records.get(name).is_some_and(|r| r.enabled) {
+                return;
+            }
+            let records_before = state.records.clone();
+            if let Some(record) = state.records.get_mut(name) {
+                record.enabled_control = true;
+            }
+            if let Err(error) = write_records(&self.folders.data_dir, &state.records) {
+                log::warn!("[plugins] couldn't save plugins.json: {error}");
+                state.records = records_before;
+                return;
+            }
+        }
+        if need_patch
+            && !self.apply_settings_patch(vec![("cliControl".to_owned(), Value::Bool(true))])
+        {
+            let mut state = self.state.lock();
+            if let Some(record) = state.records.get_mut(name) {
+                record.enabled_control = false;
+            }
+            if let Err(error) = write_records(&self.folders.data_dir, &state.records) {
+                log::warn!("[plugins] couldn't roll back plugins.json: {error}");
+            }
+        }
+    }
+
+    pub(super) fn apply_settings_patch(&self, patch: Vec<(String, Value)>) -> bool {
+        if patch.is_empty() {
+            return true;
         }
         if let Err(error) = self.env.dispatch(ardia_state::Action::UpdateSettings {
             patch: ardia_state::settings::SettingsPatch(patch),
             from_sync: false,
         }) {
             log::warn!("[plugins] a plugin's settings defaults weren't applied: {error}");
+            return false;
         }
+        true
     }
 
     pub fn turn_plugin_off(&self, name: &str) -> bool {
+        let (off, _release) = self.turn_plugin_off_releasing(name);
+        off
+    }
+
+    pub(super) fn turn_plugin_off_releasing(&self, name: &str) -> (bool, DeferredControlRelease) {
+        let inactive = DeferredControlRelease {
+            me: self.me.clone(),
+            epoch: 0,
+            active: false,
+        };
         let settings = self.env.state().map(|b| b.settings.clone());
         let file_keys = super::defaults::file_keys(&self.folders.config_dir);
-        let patch = {
+        let (patch, release) = {
             let mut state = self.state.lock();
             if !state.records.contains_key(name) {
-                return false;
+                return (false, inactive);
             }
             let was_enabled = state.records.get(name).is_some_and(|r| r.enabled);
             let patch = match (&settings, was_enabled) {
@@ -3586,19 +3726,28 @@ impl PluginService {
                 }
                 _ => Vec::new(),
             };
+            let owned_control = state.records.get(name).is_some_and(|r| r.enabled_control);
+            let other_owns_control = Self::active_control_owner(&state, Some(name));
+            let release_control = was_enabled
+                && owned_control
+                && !other_owns_control
+                && (settings.as_ref().is_some_and(|s| s.cli_control)
+                    || self.env.control_stopped_itself());
+            let epoch = state.control_user_epoch;
             let records_before = state.records.clone();
             if was_enabled {
                 super::defaults::splice_applied(&mut state.records, name);
             }
             if let Some(record) = state.records.get_mut(name) {
                 record.enabled = false;
+                record.enabled_control = false;
                 if was_enabled {
                     record.applied.clear();
                 }
             }
             if write_records(&self.folders.data_dir, &state.records).is_err() {
                 state.records = records_before;
-                return false;
+                return (false, inactive);
             }
             ardia_telemetry::counts::count("plugin_disables");
             state.activations.remove(name);
@@ -3616,7 +3765,14 @@ impl PluginService {
                 .by_window
                 .retain(|_, (_, p)| p.plugin != name);
             state.command_views.retain(|_, v| v.plugin != name);
-            patch
+            (
+                patch,
+                DeferredControlRelease {
+                    me: self.me.clone(),
+                    epoch,
+                    active: release_control,
+                },
+            )
         };
         self.apply_settings_patch(patch);
         self.drop_stale_page_contexts();
@@ -3626,7 +3782,7 @@ impl PluginService {
         self.stop_process(name);
         self.reconcile_programs();
         self.env.notify();
-        true
+        (true, release)
     }
 
     fn page_bar_match(&self, state: &State, url: &str) -> Option<PageBarMatch> {

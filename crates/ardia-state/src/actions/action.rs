@@ -498,6 +498,7 @@ pub enum Action {
     InferSettings {
         patch: SettingsPatch,
     },
+    ResetControlByPlugin,
     SetShortcut {
         id: String,
         shortcut: Option<Shortcut>,

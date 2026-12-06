@@ -17,6 +17,8 @@ import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -39,7 +41,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -47,6 +51,7 @@ import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.compose.ui.semantics.CustomAccessibilityAction
 import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.heading
@@ -167,7 +172,10 @@ private fun Body(session: PageSummarySession) {
     val secondary = SystemPalette.secondaryLabel.current
     val label = SystemPalette.label.current
     when (val phase = session.phase) {
-        is PageSummarySession.Phase.Failed -> Text(phase.message, style = ArdiaType.body, color = secondary, modifier = Modifier.padding(top = Spacing.tight).semantics { liveRegion = LiveRegionMode.Polite })
+        is PageSummarySession.Phase.Failed -> Column(Modifier.padding(top = Spacing.tight), verticalArrangement = Arrangement.spacedBy(Spacing.small)) {
+            Text(phase.message, style = ArdiaType.body, color = secondary, modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite })
+            SummaryActions(session, showRetry = true, label = label)
+        }
         else -> {
             if (session.text.isEmpty()) {
                 Row(
@@ -192,12 +200,62 @@ private fun Body(session: PageSummarySession) {
                     }
                 }
             }
+            if (phase is PageSummarySession.Phase.Interrupted) {
+                Column(Modifier.padding(top = Spacing.hairline), verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
+                    Row(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, horizontalArrangement = Arrangement.spacedBy(Spacing.tight)) {
+                        Icon(ArdiaSymbols.sparkles, null, Modifier.size(16.dp).padding(top = 1.dp), tint = secondary)
+                        Text(phase.message, style = ArdiaType.footnote, color = secondary)
+                    }
+                    SummaryActions(session, showRetry = true, label = label)
+                }
+            }
             val note = session.note
             if (note != null && phase is PageSummarySession.Phase.Done) {
-                Row(Modifier.padding(top = Spacing.hairline).semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, horizontalArrangement = Arrangement.spacedBy(Spacing.tight)) {
-                    Icon(ArdiaSymbols.sparkles, null, Modifier.size(16.dp).padding(top = 1.dp), tint = secondary)
-                    Text(note, style = ArdiaType.footnote, color = secondary)
+                Column(Modifier.padding(top = Spacing.hairline), verticalArrangement = Arrangement.spacedBy(Spacing.tight)) {
+                    Row(Modifier.semantics(mergeDescendants = true) { liveRegion = LiveRegionMode.Polite }, horizontalArrangement = Arrangement.spacedBy(Spacing.tight)) {
+                        Icon(ArdiaSymbols.sparkles, null, Modifier.size(16.dp).padding(top = 1.dp), tint = secondary)
+                        Text(note, style = ArdiaType.footnote, color = secondary)
+                    }
+                    if (session.canUseChatGPTOnPrivate) {
+                        SummaryActions(session, showRetry = false, label = label)
+                    }
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SummaryActions(session: PageSummarySession, showRetry: Boolean, label: Color) {
+    FlowRow(
+        horizontalArrangement = Arrangement.spacedBy(Spacing.tight),
+        verticalArrangement = Arrangement.spacedBy(Spacing.tight),
+    ) {
+        if (showRetry) {
+            Box(
+                Modifier
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(Palette.formAccent.current)
+                    .clickable(role = Role.Button) { session.retry() }
+                    .padding(horizontal = Spacing.page),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Try Again", style = ArdiaType.subheadline.semibold, color = Color.White)
+            }
+        }
+        if (session.canUseChatGPTOnPrivate) {
+            Box(
+                Modifier
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(SystemPalette.tertiaryFill.current)
+                    .clickable(role = Role.Button) { session.useChatGPTOnPrivate() }
+                    .padding(horizontal = Spacing.page),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text("Summarize with ChatGPT", style = ArdiaType.subheadline.semibold, color = label)
             }
         }
     }

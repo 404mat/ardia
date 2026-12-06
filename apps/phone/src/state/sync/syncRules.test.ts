@@ -5,7 +5,13 @@ import { idleMacTabs, isPinnedOnMac, macTabIndex, pinKey, pinsOnTheirWay, pinsSt
 import {
   syncNowFeedback,
   chooseFolderTitle,
+  couldNotSendDetail,
+  createSendDedupe,
+  isSyncQueuedOffline,
   pinAnnouncement,
+  queuedSendDetail,
+  queuedSendToast,
+  sendDedupeKey,
   connectMessage,
   setupStepLabel,
   abbreviatedAgo,
@@ -338,4 +344,36 @@ test("merging the Mac's history keeps row objects between feeds, so search cache
   assert.equal(syncedBookmarks(work), syncedBookmarks(work));
   const devices = view().devices;
   assert.equal(macTabIndex(work, devices), macTabIndex(work, devices));
+});
+
+test("queued send feedback names each offline, stalled, or folder-access state honestly", () => {
+  assert.equal(isSyncQueuedOffline("offline"), true);
+  assert.equal(isSyncQueuedOffline("stalled"), true);
+  assert.equal(isSyncQueuedOffline("needsFolderAccess"), true);
+  assert.equal(isSyncQueuedOffline("updated"), false);
+  assert.equal(queuedSendToast("MacBook"), "Queued for MacBook");
+  assert.equal(queuedSendDetail("offline"), "Will send when online.");
+  assert.equal(queuedSendDetail("stalled"), "Will send when sync catches up.");
+  assert.equal(queuedSendDetail("needsFolderAccess"), "Choose your sync folder to send.");
+  assert.equal(couldNotSendDetail("needsFolderAccess"), "Choose your sync folder in Settings and try again.");
+  assert.equal(couldNotSendDetail("offline"), "Check your connection and try again.");
+});
+
+test("send dedupe blocks rapid repeats, retries failures, separates profiles, and prunes expired entries", () => {
+  const dedupe = createSendDedupe(3000);
+  const personal = sendDedupeKey("t1", "mac", "personal", "https://ardia.dev");
+  const work = sendDedupeKey("t1", "mac", "work", "https://ardia.dev");
+  assert.equal(dedupe.tryStart(personal, 1000), true);
+  assert.equal(dedupe.tryStart(personal, 1050), false);
+  dedupe.finish(personal, false, 1100);
+  assert.equal(dedupe.tryStart(personal, 1200), true);
+  dedupe.finish(personal, true, 1250);
+  assert.equal(dedupe.tryStart(personal, 4000), false);
+  assert.equal(dedupe.tryStart(work, 4000), true);
+  dedupe.finish(work, true, 4010);
+  assert.equal(dedupe.size(), 2);
+  assert.equal(dedupe.tryStart(personal, 4250), true);
+  assert.equal(dedupe.size(), 1);
+  dedupe.finish(personal, true, 7500);
+  assert.equal(dedupe.size(), 1);
 });

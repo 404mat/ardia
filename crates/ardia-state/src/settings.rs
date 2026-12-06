@@ -787,6 +787,17 @@ impl Settings {
             rejected,
         }
     }
+
+    pub fn reset_cli_control(&mut self, meta: &mut SettingsMeta) {
+        let stopped_itself = !self.cli_control && meta.inferred.iter().any(|k| k == "cliControl");
+        if !self.cli_control && !stopped_itself {
+            return;
+        }
+        self.cli_control = false;
+        meta.chosen.retain(|k| k != "cliControl");
+        meta.inferred.retain(|k| k != "cliControl");
+        meta.chosen_at.shift_remove("cliControl");
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1082,5 +1093,48 @@ mod tests {
         assert!(Settings::info("tabLayout").unwrap().synced);
         assert!(!Settings::info("sidebarWidth").unwrap().synced);
         assert_eq!(Settings::info("nope"), None);
+    }
+
+    #[test]
+    fn reset_cli_control_clears_plugin_owned_or_self_stopped_without_erasing_user_opt_out() {
+        let mut settings = Settings::default();
+        let mut meta = SettingsMeta::default();
+        settings.apply(
+            &mut meta,
+            &SettingsPatch::new().set("cliControl", true),
+            false,
+            false,
+        );
+        meta.chosen_at.insert("cliControl".to_owned(), 100.0);
+        assert!(settings.cli_control);
+        assert!(meta.chosen_here("cliControl"));
+        settings.reset_cli_control(&mut meta);
+        assert!(!settings.cli_control);
+        assert!(!meta.chosen_here("cliControl"));
+        assert!(!meta.inferred.iter().any(|k| k == "cliControl"));
+        assert!(!meta.chosen_at.contains_key("cliControl"));
+
+        settings.apply(
+            &mut meta,
+            &SettingsPatch::new().set("cliControl", false),
+            false,
+            false,
+        );
+        assert!(!settings.cli_control);
+        assert!(meta.chosen_here("cliControl"));
+        settings.reset_cli_control(&mut meta);
+        assert!(
+            meta.chosen_here("cliControl"),
+            "explicit user opt-out must survive plugin control reset"
+        );
+
+        let mut inferred_meta = SettingsMeta {
+            chosen: Vec::new(),
+            inferred: vec!["cliControl".to_owned()],
+            chosen_at: IndexMap::new(),
+        };
+        let mut self_stopped = Settings::default();
+        self_stopped.reset_cli_control(&mut inferred_meta);
+        assert!(!inferred_meta.inferred.iter().any(|k| k == "cliControl"));
     }
 }

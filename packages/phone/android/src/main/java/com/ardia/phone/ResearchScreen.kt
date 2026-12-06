@@ -48,7 +48,9 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.heading
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
 import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.BaselineShift
@@ -123,7 +125,7 @@ private fun TopBar(session: ResearchSession, host: BrowseForMeHost, onCopied: ()
                     menu = false
                     host.searchWeb(session.query)
                 })
-                if (session.phase is ResearchSession.Phase.Done) {
+                if (session.phase is ResearchSession.Phase.Done && session.answer.isNotBlank()) {
                     DropdownMenuItem(text = { Text("Copy Answer") }, leadingIcon = { Icon(ArdiaSymbols.docOnDoc, null, Modifier.size(18.dp)) }, onClick = {
                         menu = false
                         copy(context, ResearchAnswer.spoken(session.answer))
@@ -158,9 +160,12 @@ private fun Status(session: ResearchSession) {
         ResearchSession.Phase.Writing -> "Writing your answer"
         else -> ""
     }
-    Row(Modifier.semantics(mergeDescendants = true) {}, horizontalArrangement = Arrangement.spacedBy(Spacing.small), verticalAlignment = Alignment.CenterVertically) {
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Spacing.small), verticalAlignment = Alignment.CenterVertically) {
         CircularProgressIndicator(Modifier.size(18.dp), color = SystemPalette.secondaryLabel.current, strokeWidth = 2.dp)
-        Text(text, style = ArdiaType.subheadline.weight(FontWeight.Medium), color = SystemPalette.secondaryLabel.current)
+        Text(text, style = ArdiaType.subheadline.weight(FontWeight.Medium).copy(fontFeatureSettings = "tnum"), color = SystemPalette.secondaryLabel.current, modifier = Modifier.weight(1f))
+        if (session.phase is ResearchSession.Phase.Writing) {
+            Pill("Stop", prominent = false) { session.stopEarly() }
+        }
     }
 }
 
@@ -214,20 +219,44 @@ private fun Content(session: ResearchSession, host: BrowseForMeHost) {
     }
     if (phase is ResearchSession.Phase.NeedsChatGPT) return NeedsChatGPT(session, phase, host)
     val secondary = SystemPalette.secondaryLabel.current
+    val accent = Palette.formAccent.current
     val label = SystemPalette.label.current
-    SelectionContainer {
-        Column(verticalArrangement = Arrangement.spacedBy(Spacing.small)) {
-            for (block in ResearchAnswer.blocks(session.answer)) {
-                when (block) {
-                    is ResearchAnswer.Block.Heading -> Text(cited(block.text, secondary), style = ArdiaType.title3.semibold, color = label, modifier = Modifier.padding(top = Spacing.tight).semantics { heading() })
-                    is ResearchAnswer.Block.Bullet -> Row(horizontalArrangement = Arrangement.spacedBy(Spacing.tight)) {
-                        Text("•", style = ArdiaType.body, color = secondary)
-                        Text(cited(block.text, secondary), style = ArdiaType.body, color = label)
+    Column(verticalArrangement = Arrangement.spacedBy(Spacing.small)) {
+        SelectionContainer {
+            Column(verticalArrangement = Arrangement.spacedBy(Spacing.small)) {
+                for (block in ResearchAnswer.blocks(session.answer)) {
+                    when (block) {
+                        is ResearchAnswer.Block.Heading -> Text(cited(block.text, secondary, accent, session, host), style = ArdiaType.title3.semibold, color = label, modifier = Modifier.padding(top = Spacing.tight).semantics { heading() })
+                        is ResearchAnswer.Block.Bullet -> Row(horizontalArrangement = Arrangement.spacedBy(Spacing.tight)) {
+                            Text("•", style = ArdiaType.body, color = secondary)
+                            Text(cited(block.text, secondary, accent, session, host), style = ArdiaType.body, color = label)
+                        }
+                        is ResearchAnswer.Block.Paragraph -> Text(cited(block.text, secondary, accent, session, host), style = ArdiaType.body, color = label)
                     }
-                    is ResearchAnswer.Block.Paragraph -> Text(cited(block.text, secondary), style = ArdiaType.body, color = label)
                 }
             }
         }
+        if (phase is ResearchSession.Phase.Done) {
+            provenanceNote(session)?.let { note ->
+                Row(Modifier.padding(top = Spacing.small), horizontalArrangement = Arrangement.spacedBy(Spacing.tight)) {
+                    Icon(ArdiaSymbols.sparkles, null, Modifier.size(16.dp).padding(top = 1.dp), tint = secondary)
+                    Text(note, style = ArdiaType.footnote, color = secondary)
+                }
+            }
+        }
+    }
+}
+
+private fun provenanceNote(session: ResearchSession): String? {
+    val prefix = if (session.stoppedEarly) "Stopped early. " else ""
+    return when (session.writer) {
+        ResearchSession.Writer.OnDevice -> if (session.chatGPTFellBack) {
+            "${prefix}ChatGPT couldn’t answer, so Gemini Nano wrote this on your phone."
+        } else {
+            "${prefix}Written on this phone by Gemini Nano."
+        }
+        ResearchSession.Writer.ChatGPT -> "${prefix}Written by ChatGPT on your plan from these pages."
+        null -> if (session.stoppedEarly) "Stopped early." else null
     }
 }
 
@@ -286,13 +315,32 @@ private fun Pill(title: String, prominent: Boolean, onPress: () -> Unit) {
     }
 }
 
-private fun cited(text: String, secondary: Color): AnnotatedString = buildAnnotatedString {
+private fun cited(text: String, secondary: Color, accent: Color, session: ResearchSession, host: BrowseForMeHost): AnnotatedString = buildAnnotatedString {
     var cursor = 0
+    val style = SpanStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = secondary, baselineShift = BaselineShift(0.35f), fontFeatureSettings = "tnum")
+    val linkStyle = style.copy(color = accent)
     for (run in ResearchAnswer.citationRuns(text)) {
         append(text.substring(cursor, run.range.first))
-        pushStyle(SpanStyle(fontSize = 11.sp, fontWeight = FontWeight.SemiBold, color = secondary, baselineShift = BaselineShift(0.35f), fontFeatureSettings = "tnum"))
-        append(" " + run.numbers.joinToString(","))
+        pushStyle(style)
+        append(" ")
         pop()
+        run.numbers.forEachIndexed { idx, number ->
+            if (idx > 0) {
+                pushStyle(style)
+                append(",")
+                pop()
+            }
+            val source = session.source(number)
+            if (source != null) {
+                pushLink(LinkAnnotation.Clickable("cite-$number", TextLinkStyles(style = linkStyle)) { host.openSource(source.url) })
+                append("$number")
+                pop()
+            } else {
+                pushStyle(style)
+                append("$number")
+                pop()
+            }
+        }
         cursor = run.range.last + 1
     }
     append(text.substring(cursor))

@@ -205,6 +205,10 @@ impl PluginEnv for CoordinatorEnv {
             .unwrap_or(false)
     }
 
+    fn release_control_from_plugin(&self) {
+        self.with(crate::coordinator::AppCoordinator::release_control_from_plugin);
+    }
+
     fn control_stopped_itself(&self) -> bool {
         self.with(|c| c.control_stopped_itself()).unwrap_or(false)
     }

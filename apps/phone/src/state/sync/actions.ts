@@ -28,12 +28,17 @@ import { copy } from "../../lib/platformCopy";
 import { countUsage, usageCountingWindow } from "../telemetry/telemetry";
 import {
   CONNECTED_TOAST,
-  COULD_NOT_SEND_DETAIL,
+  couldNotSendDetail,
   couldNotSendToast,
+  createSendDedupe,
+  isSyncQueuedOffline,
   pinAnnouncement,
   type PinOutcome,
+  queuedSendDetail,
+  queuedSendToast,
   receivedSender,
   receivedToast,
+  sendDedupeKey,
   sendReceivers,
   sentDetail,
   sentToast,
@@ -207,13 +212,33 @@ export function sendTargetsFor(tab: BrowserTab | null): SyncedDevice[] {
 
 export const spaceMoveTargets = (tab: BrowserTab) => moveTargets(currentTabs().spaces, syncData().view.profiles, tab);
 
+const sendDedupe = createSendDedupe(3000);
+
 export async function sendTab(tab: BrowserTab, device: SyncedDevice) {
   if (!isSyncableUrl(tab.url)) return;
-  const countUsage = usageCountingWindow();
-  const sent = await settled(() => sync.send({ url: tab.url, title: tab.title, deviceId: device.id, profileSyncId: tab.profileSyncId, fromPrivateTab: tab.isPrivate }), false);
-  if (sent && !tab.isPrivate) countUsage("tabs_sent");
-  if (sent) showToast({ title: sentToast(device.name), detail: sentDetail(webHost(tab.url), tab.isPrivate), icon: "sent" });
-  else showToast({ title: couldNotSendToast(device.name), detail: COULD_NOT_SEND_DETAIL, icon: "warning" });
+  const profileSyncId = tab.profileSyncId ?? selectedProfileId();
+  const key = sendDedupeKey(tab.id, device.id, profileSyncId, tab.url);
+  if (!sendDedupe.tryStart(key, Date.now())) {
+    haptics.selection();
+    return;
+  }
+  let sent = false;
+  try {
+    const countUsage = usageCountingWindow();
+    sent = await settled(() => sync.send({ url: tab.url, title: tab.title, deviceId: device.id, profileSyncId, fromPrivateTab: tab.isPrivate }), false);
+    const phase = syncData().status.phase;
+    if (sent) {
+      if (!tab.isPrivate) countUsage("tabs_sent");
+      const queuedOffline = isSyncQueuedOffline(phase);
+      showToast({
+        title: queuedOffline ? queuedSendToast(device.name) : sentToast(device.name),
+        detail: queuedOffline ? queuedSendDetail(phase) : sentDetail(webHost(tab.url), tab.isPrivate),
+        icon: "sent",
+      });
+    } else showToast({ title: couldNotSendToast(device.name), detail: couldNotSendDetail(phase), icon: "warning" });
+  } finally {
+    sendDedupe.finish(key, sent, Date.now());
+  }
 }
 
 export const isTabPinned = (tab: BrowserTab | null) => Boolean(tab && syncData().status.isEnabled && isPinnedOnMac(selectedProfile(), tab.url, pinsOnTheirWay(syncData().view, syncData().pinsOnTheirWay)));

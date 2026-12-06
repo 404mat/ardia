@@ -189,7 +189,51 @@ export const sentToast = (device: string) => `Sent to ${device}`;
 
 export const couldNotSendToast = (device: string) => `Couldn’t Send to ${device}`;
 
+export const queuedSendToast = (device: string) => `Queued for ${device}`;
+
+export const isSyncQueuedOffline = (phase: SyncPhase) => phase === "offline" || phase === "stalled" || phase === "needsFolderAccess";
+
+export function queuedSendDetail(phase: SyncPhase): string {
+  if (phase === "needsFolderAccess") return "Choose your sync folder to send.";
+  if (phase === "stalled") return "Will send when sync catches up.";
+  return "Will send when online.";
+}
+
 export const COULD_NOT_SEND_DETAIL = "Check your connection and try again.";
+
+export function couldNotSendDetail(phase: SyncPhase): string {
+  if (phase === "needsFolderAccess") return "Choose your sync folder in Settings and try again.";
+  return COULD_NOT_SEND_DETAIL;
+}
+
+export const sendDedupeKey = (tabId: string, deviceId: string, profileSyncId: string | null | undefined, url: string) =>
+  `${tabId}|${deviceId}|${profileSyncId ?? ""}|${url}`;
+
+export function createSendDedupe(windowMs = 3000) {
+  const recent = new Map<string, number>();
+  const inFlight = new Set<string>();
+  const prune = (now: number) => {
+    for (const [key, at] of recent) {
+      if (now - at >= windowMs) recent.delete(key);
+    }
+  };
+  return {
+    tryStart(key: string, now: number): boolean {
+      prune(now);
+      if (inFlight.has(key)) return false;
+      const last = recent.get(key);
+      if (last !== undefined && now - last < windowMs) return false;
+      inFlight.add(key);
+      return true;
+    },
+    finish(key: string, succeeded: boolean, now: number) {
+      inFlight.delete(key);
+      prune(now);
+      if (succeeded) recent.set(key, now);
+    },
+    size: () => recent.size,
+  };
+}
 
 export const sentDetail = (host: string | null, isPrivate: boolean) => (isPrivate || !host ? null : host);
 

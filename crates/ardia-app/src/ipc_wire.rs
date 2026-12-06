@@ -47,7 +47,9 @@ pub fn answer_line(line: &[u8], coordinator: &Weak<AppCoordinator>) -> Value {
 }
 
 pub fn answer_line_from(connection: u64, line: &[u8], coordinator: &Weak<AppCoordinator>) -> Value {
-    answer_request(connection, 0, line, coordinator, None).0
+    let answer = answer_request(connection, 0, line, coordinator, None).0;
+    crate::control_events::after_reply(connection, 0);
+    answer
 }
 
 pub fn answer_wire_line(
@@ -246,16 +248,19 @@ fn answer_parsed(
                     return;
                 }
             };
-            plugins.socket_method(
-                &method,
-                &params,
-                serving,
-                write,
-                Box::new(move |answer| {
-                    let _ = sender
-                        .send(answer.map_err(|(code, message)| ControlError::new(code, message)));
-                }),
-            );
+            crate::control_events::within_reply(connection, request, || {
+                plugins.socket_method(
+                    &method,
+                    &params,
+                    serving,
+                    write,
+                    Box::new(move |answer| {
+                        let _ = sender.send(
+                            answer.map_err(|(code, message)| ControlError::new(code, message)),
+                        );
+                    }),
+                );
+            });
         });
     } else {
         let serving = abandoned.clone();

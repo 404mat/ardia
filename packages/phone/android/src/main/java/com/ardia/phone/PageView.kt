@@ -712,7 +712,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         if (!moment.isVisible || moment.isLoading) return false
         val generation = document.generation
         summaryPresenter.session?.let { current ->
-            if (current.pageId == opened.id && current.document == generation && summaryPresenter.shown && current.phase !is PageSummarySession.Phase.Failed) return true
+            if (current.pageId == opened.id && current.document == generation && summaryPresenter.shown && current.phase !is PageSummarySession.Phase.Failed && current.phase !is PageSummarySession.Phase.Interrupted) return true
         }
         dismissSummary(animated = false)
         val web = opened.view.value
@@ -739,7 +739,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         summaryPresenter.shown = true
         layer.visibility = View.VISIBLE
         layOutChildren()
-        if (made.usesChatGPT) summaryWatch = scope?.launch { account.state.collect { if (!it.isConnected) made.chatGPTDisconnected() } }
+        if (made.usesChatGPT) summaryWatch = scope?.launch { account.state.collect { made.cloudConnectivityChanged(it.isConnected) } }
         made.start()
         PhonePages.report(opened.id, "page.summaryOpened", "trigger" to trigger.raw, "isPrivate" to opened.isPrivate)
         return true
