@@ -2667,6 +2667,85 @@
         "crates/ardia-app/src/live/oauth.rs#pub fn is_google_callback_address"
       ],
       "detected": false
+    },
+    {
+      "id": "shell-wire:snapshot",
+      "source": "plugin",
+      "guard": "A plugin view's render output reaches Rust as a flat preorder JSON wire. Snapshot::from_wire refuses a wire over 8 MiB before parsing, parses the rest with serde and builds the arena iteratively (no recursion), keeps at most 96 levels, 50,000 nodes and 64 KiB per text or key, drops children a node falsely claims or a leaf carries, and fails the view (inline error card) on anything unreadable. Every handler on a native widget node, built-in names included, goes only to that widget's own events and never to the view-wide key handlers. The materializer bounds-checks every node and style index, only follows children whose index is larger than their parent's, and catches a native widget's panic into a placeholder. Events carry the snapshot generation, which keeps rising across remounts, reloads and engine restarts (the worker seeds each mount above every generation it has committed), so an event from an earlier mount never dispatches into a later one. The runtime serializes the wire and host-call arguments with JSON functions it captured before any plugin code ran, so a plugin that replaces JSON cannot forge a wire. The worker takes at most 64 messages a turn and, between two discrete events or other messages, keeps only the latest pointer-move and hover event per view, generation, handler and mode, summing scroll deltas only when both payloads are objects with numeric dx and dy in the same unit (anything else stays separate and never panics), so a flood never starves commits or barriers and event order is preserved",
+      "checks": [
+        "crates/ardia-shell/src/snapshot.rs#pub fn from_wire",
+        "crates/ardia-shell/src/snapshot.rs#widget_nodes_keep_every_handler_as_a_widget_event",
+        "crates/ardia-shell/src/runtime.rs#fn coalesce",
+        "crates/ardia-shell/tests/lifecycle.rs#stale_events_from_an_earlier_mount_never_reach_a_reloaded_view",
+        "crates/ardia-shell/tests/lifecycle.rs#pointer_floods_coalesce_per_handler_and_still_commit",
+        "crates/ardia-shell/src/materialize.rs#pub fn build",
+        "crates/ardia-shell/tests/chaos.rs#malformed_snapshots_and_panicking_widgets_materialize_totally",
+        "crates/ardia-shell/tests/chaos.rs#hostile_lengths_and_extreme_nesting_never_panic",
+        "crates/ardia-shell/src/snapshot.rs#wires_over_the_byte_budget_are_refused_before_parsing",
+        "crates/ardia-shell/src/runtime.rs#discrete_events_and_other_messages_are_coalescing_boundaries",
+        "crates/ardia-shell/src/runtime.rs#hostile_scroll_payloads_are_kept_apart_and_never_panic",
+        "crates/ardia-shell/tests/lifecycle.rs#a_plugin_that_replaces_json_cannot_forge_the_wire"
+      ],
+      "detected": false
+    },
+    {
+      "id": "shell-style:classes",
+      "source": "plugin",
+      "guard": "Class strings and fluent style calls compile through one parser that reads at most 4,096 bytes of a class string (clipped at a token boundary), drops non-finite numbers, clamps lengths to plus or minus 100,000 px, sizes, padding, gaps, radii and borders to zero or more, colours to the unit range (percentage rgb() channels as fractions of full intensity), opacity to 0..1 and line-clamp to 1,000, keeps at most 16 unknown-token diagnostics of 64 bytes each, and evicts its cache once it holds 8,192 strings or 2 MiB of retained bytes, counting each compiled style's own size, its box-shadow layers, diagnostic and shared strings, and its key",
+      "checks": [
+        "crates/ardia-shell/src/style.rs#pub fn compile",
+        "crates/ardia-shell/src/style.rs#pub fn clip_classes",
+        "crates/ardia-shell/src/style.rs#hostile_values_clamp_or_drop_and_never_panic",
+        "crates/ardia-shell/src/style.rs#unique_huge_class_strings_never_grow_the_cache_past_its_byte_budget",
+        "crates/ardia-shell/src/style.rs#cache_accounting_covers_the_compiled_style_and_its_heap"
+      ],
+      "detected": false
+    },
+    {
+      "id": "shell-loader:module-path",
+      "source": "plugin",
+      "guard": "Module specifiers resolve only to the built-in ardia/ui modules, declared host modules, or files under the plugin's source root: normalize refuses empty, backslash, NUL, control-character, '?', drive-colon and root-escaping specifiers, so a plugin import can never carry a reload revision; only the worker's own root specifier may, and imports inherit the importer's revision after validation. DirectorySource refuses '.', '..', '~', control-character and separator-bearing components, canonicalizes the root once, then opens every component from the root handle without following links (openat with O_NOFOLLOW on Unix; FILE_FLAG_OPEN_REPARSE_POINT with reparse-point attributes refused on Windows, where the opened handle's final path must also lie strictly inside the root), serves only a handle whose own metadata says regular file, and reads at most 4 MiB. Reload loads the module graph again under a fresh revision so edited files are read anew, and after 8 reloads the worker restarts its engine and remounts live views so retired revisions never accumulate in the heap",
+      "checks": [
+        "crates/ardia-shell/src/loader.rs#pub fn normalize",
+        "crates/ardia-shell/src/loader.rs#fn open_contained",
+        "crates/ardia-shell/src/loader.rs#fn open_beneath",
+        "crates/ardia-shell/src/loader.rs#directory_source_refuses_escapes",
+        "crates/ardia-shell/src/loader.rs#directory_source_refuses_every_symlink_and_special_file_under_the_root",
+        "crates/ardia-shell/src/quickjs.rs#fn resolve_module",
+        "crates/ardia-shell/src/quickjs.rs#only_the_worker_root_may_carry_a_revision_and_imports_inherit_it",
+        "crates/ardia-shell/tests/lifecycle.rs#plugin_imports_cannot_forge_a_reload_revision",
+        "crates/ardia-shell/tests/lifecycle.rs#reload_rereads_edited_sources_after_load_and_render_failures",
+        "crates/ardia-shell/tests/lifecycle.rs#repeated_reloads_recycle_the_engine_instead_of_exhausting_the_heap"
+      ],
+      "detected": false
+    },
+    {
+      "id": "shell-host:call",
+      "source": "plugin",
+      "guard": "Each plugin runs in its own ShellRuntime whose RuntimeConfig registers only the HostModules granted to that plugin (link-time import checks catch misspelled or undeclared exports on imported modules, while per-runtime registration is the permission boundary); arguments must parse as one JSON array, a panicking host function becomes a JavaScript error, and every async call is answered once, with a rejection if the host drops it. Each answer carries the epoch of the engine that made the call and the worker drops any answer from an earlier engine, so a late reply never settles a promise in a fresh VM. Host-event listeners added while a view mounts, renders, handles an event or runs one of its own host-event callbacks belong to that view and are removed when it unmounts or reloads, and registering the same callback again for the same owner returns the existing listener instead of adding a duplicate. Each JS turn runs under a 100 ms watchdog and a per-runtime heap limit on its own worker thread; the limit is enforced by the engine's own allocator, which flags real exhaustion, and only that flag (never error text) marks the engine poisoned and restarts it",
+      "checks": [
+        "crates/ardia-shell/src/host_module.rs#pub fn call_sync",
+        "crates/ardia-shell/src/host_module.rs#pub fn call_async",
+        "crates/ardia-shell/src/quickjs.rs#struct BudgetedAllocator",
+        "crates/ardia-shell/tests/lifecycle.rs#a_late_host_answer_from_a_previous_engine_never_settles_a_fresh_engines_call",
+        "crates/ardia-shell/tests/lifecycle.rs#host_event_subscriptions_die_with_their_view",
+        "crates/ardia-shell/tests/lifecycle.rs#host_event_listeners_dedupe_per_view_and_nested_ones_belong_to_the_view",
+        "crates/ardia-shell/tests/lifecycle.rs#script_errors_that_mention_memory_never_poison_the_engine",
+        "crates/ardia-shell/tests/shell.rs#misspelled_host_imports_fail_at_link_time",
+        "crates/ardia-shell/tests/chaos.rs#an_infinite_render_loop_is_interrupted_and_the_runtime_recovers"
+      ],
+      "detected": false
+    },
+    {
+      "id": "shell-assets:image-source",
+      "source": "plugin",
+      "guard": "A plugin's svg() path and img() source reach GPUI only as a plain relative asset path for the host's embedded asset source (is_asset_path: 1 to 1,024 bytes, no leading '/' or '~', no ':', '\\', NUL, '?', '#' or '%', no empty, '.' or '..' segment). URLs of any scheme (http, https, data, file), absolute and drive paths are never passed on, so a plugin cannot reach the network or the file system through an image; a refused img renders as an empty box that keeps its style and handlers",
+      "checks": [
+        "crates/ardia-shell/src/materialize.rs#pub fn is_asset_path",
+        "crates/ardia-shell/src/materialize.rs#only_plain_relative_asset_paths_reach_gpui",
+        "crates/ardia-shell/tests/lifecycle.rs#svg_and_image_nodes_take_clicks_and_styles"
+      ],
+      "detected": false
     }
   ]
 }
