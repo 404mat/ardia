@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
+import ctypes.util
+import os
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -183,6 +187,85 @@ class SharedWaylandContractTests(unittest.TestCase):
                 mock.patch.object(publish_engine, 'require_binutils'):
             with self.assertRaisesRegex(ValueError, 'which is missing'):
                 publish_engine.publish(out, self.root, self.root / 'dest2', 'owner/name', False, 'x64')
+
+
+STUB_LIBWAYLAND = """#include <stdint.h>
+struct wl_interface { const char *name; };
+const struct wl_interface wl_registry_interface = { "wl_registry" };
+typedef int (*dispatcher_t)(const void *, void *, uint32_t, const void *, void *);
+static dispatcher_t dispatcher;
+static int display;
+static int registry;
+void *wl_display_connect_to_fd(int fd) { return fd >= 0 ? &display : 0; }
+void *wl_proxy_marshal_flags(void *proxy, uint32_t opcode, const void *interface, uint32_t version, uint32_t flags, ...) { return &registry; }
+int wl_proxy_add_dispatcher(void *proxy, dispatcher_t given, const void *implementation, void *data) { dispatcher = given; return 0; }
+int wl_display_dispatch(void *proxy) { DISPATCH }
+"""
+DISPATCHES = {
+    'delivers': 'return dispatcher(0, &registry, 0, 0, 0) == 0 ? 1 : -1;',
+    'traps': '__builtin_trap(); return 0;',
+    'drops': 'return 0;',
+}
+
+
+class WaylandDispatchProbeTests(unittest.TestCase):
+    def setUp(self):
+        self.scratch = tempfile.TemporaryDirectory()
+        self.root = pathlib.Path(self.scratch.name)
+
+    def tearDown(self):
+        self.scratch.cleanup()
+
+    def stub(self, behaviour):
+        compiler = os.environ.get('CC', 'cc')
+        if shutil.which(compiler) is None:
+            self.skipTest(f'{compiler} is unavailable')
+        source = self.root / f'{behaviour}.c'
+        source.write_text(STUB_LIBWAYLAND.replace('DISPATCH', DISPATCHES[behaviour]))
+        library = self.root / behaviour / WAYLAND
+        library.parent.mkdir()
+        subprocess.run([compiler, '-shared', '-fPIC', '-O1', str(source), '-o', str(library)], check=True, timeout=120)
+        return library
+
+    def test_a_library_that_hands_the_event_to_the_dispatcher_passes(self):
+        self.assertEqual(runtime_files.dispatch_problems(self.stub('delivers')), [])
+
+    def test_a_library_that_traps_on_dispatch_names_the_signal_and_the_cfi_fix(self):
+        problems = runtime_files.dispatch_problems(self.stub('traps'))
+        self.assertEqual(len(problems), 1)
+        self.assertRegex(problems[0], r'dies with SIG(ILL|TRAP)')
+        self.assertIn('//build/config/sanitizers:cfi_icall_disable', problems[0])
+
+    def test_a_library_that_never_calls_the_dispatcher_is_refused(self):
+        problems = runtime_files.dispatch_problems(self.stub('drops'))
+        self.assertEqual(len(problems), 1)
+        self.assertIn('did not hand an event to a wl_proxy dispatcher', problems[0])
+
+    def test_the_contract_check_refuses_an_engine_whose_libwayland_traps(self):
+        directory = engine(self.root / 'engine', chrome(), shared_wayland())
+        shutil.copyfile(self.stub('traps'), directory / WAYLAND)
+        with mock.patch.object(runtime_files, 'shared_wayland_problems', return_value=[]):
+            with self.assertRaisesRegex(ValueError, 'breaks the shared libwayland contract: .*cfi_icall_disable'):
+                runtime_files.check_shared_wayland(directory)
+
+    def test_a_section_only_fixture_is_not_loaded(self):
+        library = self.root / WAYLAND
+        library.write_bytes(shared_wayland())
+        self.assertFalse(runtime_files.loadable_here(library))
+        self.assertEqual(runtime_files.dispatch_problems(library), [])
+
+    def test_the_systems_libwayland_hands_events_to_a_dispatcher(self):
+        found = ctypes.util.find_library('wayland-client')
+        if not found:
+            self.skipTest('no libwayland-client on this machine')
+        path = None
+        for candidate in ('/usr/lib/x86_64-linux-gnu', '/usr/lib/aarch64-linux-gnu', '/usr/lib64', '/usr/lib'):
+            if (pathlib.Path(candidate) / found).is_file():
+                path = pathlib.Path(candidate) / found
+                break
+        if path is None:
+            self.skipTest(f'{found} is not in a standard library folder')
+        self.assertEqual(runtime_files.dispatch_problems(path), [])
 
 
 if __name__ == '__main__':

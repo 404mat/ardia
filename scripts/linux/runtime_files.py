@@ -7,11 +7,14 @@ import lzma
 import mmap
 import os
 import pathlib
+import platform
 import posixpath
 import re
 import shutil
+import signal
 import stat
 import struct
+import subprocess
 import sys
 import tarfile
 
@@ -31,6 +34,9 @@ HERE = pathlib.Path(__file__).resolve().parent
 SHARED_WAYLAND = 'libwayland-client.so.0'
 SHARED_WAYLAND_ABI = ('wl_display_connect', 'wl_proxy_marshal_flags', 'wl_proxy_set_tag', 'wl_proxy_get_tag', 'wl_display_prepare_read_queue',
                       'wl_display_dispatch_queue_pending', 'wl_display_create_queue', 'wl_proxy_create_wrapper')
+SHARED_WAYLAND_PROBE = HERE / 'wayland_dispatch_probe.py'
+SHARED_WAYLAND_PROBE_SECONDS = 60
+HOST_ELF_MACHINES = {'x86_64': 62, 'aarch64': 183}
 SHARED_WAYLAND_GLIBC_ADVICE = 'build the engine against Chromium\'s Debian sysroot so its libwayland-client keeps to glibc 2.28'
 ORIGIN_ENTRIES = ('$ORIGIN', '$ORIGIN/.')
 ELF_SECTION = struct.Struct('<IIQQQQIIQQ')
@@ -275,8 +281,36 @@ def shared_wayland_problems(directory):
     return problems
 
 
+def loadable_here(path):
+    with path.open('rb') as handle:
+        header = handle.read(64)
+    if len(header) < 64 or header[:4] != b'\x7fELF' or header[4] != 2 or header[5] != 1:
+        return False
+    machine, = struct.unpack_from('<H', header, 18)
+    program_headers, = struct.unpack_from('<H', header, 56)
+    return program_headers > 0 and machine == HOST_ELF_MACHINES.get(platform.machine())
+
+
+def dispatch_problems(library):
+    if not library.is_file() or not loadable_here(library):
+        return []
+    try:
+        result = subprocess.run([sys.executable, '-I', str(SHARED_WAYLAND_PROBE), str(library)], capture_output=True, text=True,
+                                timeout=SHARED_WAYLAND_PROBE_SECONDS)
+    except subprocess.TimeoutExpired:
+        return [f'{SHARED_WAYLAND} handed no event to a wl_proxy dispatcher within {SHARED_WAYLAND_PROBE_SECONDS} s']
+    if result.returncode == 0:
+        return []
+    if result.returncode < 0:
+        name = signal.Signals(-result.returncode).name
+        return [f'{SHARED_WAYLAND} dies with {name} when it hands an event to a wl_proxy dispatcher, which the GPUI app\'s wayland-backend '
+                'gives every proxy: build it with //build/config/sanitizers:cfi_icall_disable']
+    detail = (result.stderr or result.stdout).strip()[-300:]
+    return [f'{SHARED_WAYLAND} did not hand an event to a wl_proxy dispatcher ({detail})']
+
+
 def check_shared_wayland(directory):
-    problems = shared_wayland_problems(directory)
+    problems = shared_wayland_problems(directory) or dispatch_problems(directory / SHARED_WAYLAND)
     if problems:
         raise ValueError(f'the engine in {directory} breaks the shared libwayland contract: ' + '; '.join(problems))
 
