@@ -1915,6 +1915,25 @@
       const progressed = (m) => m.readyState >= 2 && m.currentTime > 0;
       const anyProgressed = () => [...attempted, ...document.querySelectorAll("video, audio")].some(progressed);
       const after = (ms, fn) => setTimeout(guard(fn), ms);
+      let pendingOffer = 0;
+      let pendingOfferAddress = "";
+      const cancelOffer = () => {
+        if (pendingOffer) clearTimeout(pendingOffer);
+        pendingOffer = 0;
+      };
+      const armOffer = (keySystem, stage) => {
+        if (pendingOffer) return;
+        pendingOfferAddress = location.href;
+        pendingOffer = after(GRACE_MS, () => {
+          pendingOffer = 0;
+          if (location.href === pendingOfferAddress && !anyProgressed()) needsProtectedPlayback(refused || keySystem, refusedStage || stage);
+        });
+      };
+      const shownBox = (el) => {
+        const r = el.getBoundingClientRect();
+        return r.width > 1 && r.height > 1;
+      };
+      const showsPlayer = guard(() => innerWidth > 1 && innerHeight > 1 && [...document.querySelectorAll("video")].some(shownBox));
       const stalled = (m) => !m.paused && !m.ended && !progressed(m);
       const judgeAttempt = (m) =>
         after(GRACE_MS, () => {
@@ -1942,14 +1961,16 @@
         const m = e.target;
         if (drmSent || !(m instanceof HTMLMediaElement)) return;
         if (e.type === "play") onAttempt(m);
+        else if (e.type === "playing") cancelOffer();
         else if (e.type === "encrypted" || e.type === "waitingforkey") onNeedsKey(m);
         else if (e.type === "error") onMediaError(m);
       };
-      const drmMediaEvents = ["play", "encrypted", "waitingforkey", "error"];
+      const drmMediaEvents = ["play", "playing", "encrypted", "waitingforkey", "error"];
       for (const type of drmMediaEvents) document.addEventListener(type, guard(onDrmMediaEvent), true);
       detachedMediaWatchers.push((m) => {
         for (const type of drmMediaEvents) m.addEventListener(type, guard(onDrmMediaEvent));
       });
+      addEventListener("pagehide", guard(cancelOffer));
       const onRefused = (keySystem, activated, stage) => {
         if (drmSent) return;
         if (!refused || (refusedStage === "access" && stage !== "access")) {
@@ -1957,10 +1978,7 @@
           refusedStage = stage;
         }
         for (const m of attempted) if (stalled(m)) judgeAttempt(m);
-        if (activated || stage === "createMediaKeys")
-          after(GRACE_MS, () => {
-            if (!anyProgressed()) needsProtectedPlayback(refused || keySystem, refusedStage || stage);
-          });
+        if (activated || (stage === "createMediaKeys" && showsPlayer())) armOffer(keySystem, stage);
       };
       const wrapped = asNative(requestAccess, (target, self, args) => {
         const result = apply(target, self, args);

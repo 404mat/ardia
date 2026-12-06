@@ -9,7 +9,7 @@ const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
 const defaultScriptPath = new NativeURL("../src/page_script.js", import.meta.url);
 
-function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultScriptPath, top = true, idle = false } = {}) {
+function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultScriptPath, top = true, idle = false, viewport = { width: 1280, height: 800 } } = {}) {
   const source = readFileSync(scriptPath, "utf8");
   const messages = [];
   const frames = [];
@@ -319,7 +319,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       return null;
     }
     querySelectorAll(selector) {
-      return selector === "video, audio" ? pageMedia : [];
+      return selector === "video, audio" || selector === "video" ? pageMedia : [];
     }
     getSelection() {
       return new Selection();
@@ -470,8 +470,8 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
 
   Object.defineProperties(sandbox, {
     devicePixelRatio: { get: () => 2, configurable: true },
-    innerWidth: { get: () => 1280, configurable: true },
-    innerHeight: { get: () => 800, configurable: true },
+    innerWidth: { get: () => viewport.width, configurable: true },
+    innerHeight: { get: () => viewport.height, configurable: true },
     open: {
       value: (...args) => {
         openCalls.push(args);
@@ -752,32 +752,93 @@ test("DRM key system check resists RegExp.prototype.exec overrides", async () =>
   }
 });
 
-const createWidevineKeysOnLoad = async (env) => {
+const shownVideo = (env, { width = 640, height = 360 } = {}) => {
+  const video = new env.sandbox.HTMLMediaElement();
+  video.readyState = 0;
+  video.currentTime = 0;
+  video.getBoundingClientRect = () => ({ width, height });
+  return video;
+};
+
+const refuseWidevineKeys = async (env, times = 1) => {
   env.setUserActive(false);
   env.setKeysReject(new Error("CDM Factory creation failed."));
   const access = await env.navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{}]);
-  await assert.rejects(() => access.createMediaKeys(), /CDM Factory creation failed/);
+  for (let i = 0; i < times; i++) await assert.rejects(() => access.createMediaKeys(), /CDM Factory creation failed/);
   await Promise.resolve();
 };
 
+const drmReports = (env) => env.messages.filter((m) => m.kind === "drm").map((m) => m.data);
+const graceTimers = (env) => env.pendingDelays().filter((ms) => ms === 5000).length;
+
 test("Widevine keys refused for a player set up without a click offer WebKit once nothing plays", async () => {
   const env = loadPageScript();
-  await createWidevineKeysOnLoad(env);
-  assert.ok(env.pendingDelays().includes(5000));
-  assert.deepEqual(env.messages.filter((m) => m.kind === "drm"), []);
+  env.setPageMedia([shownVideo(env)]);
+  await refuseWidevineKeys(env);
+  assert.equal(graceTimers(env), 1);
+  assert.deepEqual(drmReports(env), []);
   env.flushTimers();
-  assert.deepEqual(
-    env.messages.filter((m) => m.kind === "drm").map((m) => m.data),
-    [{ keySystem: "com.widevine.alpha", stage: "createMediaKeys" }],
-  );
+  assert.deepEqual(drmReports(env), [{ keySystem: "com.widevine.alpha", stage: "createMediaKeys" }]);
 });
 
 test("Widevine keys refused without a click stay quiet when the page's video plays anyway", async () => {
   const env = loadPageScript();
-  await createWidevineKeysOnLoad(env);
-  env.setPageMedia([{ readyState: 4, currentTime: 3 }]);
+  const video = shownVideo(env);
+  env.setPageMedia([video]);
+  await refuseWidevineKeys(env);
+  video.readyState = 4;
+  video.currentTime = 3;
   env.flushTimers();
-  assert.deepEqual(env.messages.filter((m) => m.kind === "drm"), []);
+  assert.deepEqual(drmReports(env), []);
+});
+
+test("Widevine keys refused without a click in a capability check with no video stay quiet", async () => {
+  const env = loadPageScript();
+  await refuseWidevineKeys(env);
+  assert.equal(graceTimers(env), 0);
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), []);
+});
+
+test("Widevine keys refused without a click in a zero-size background frame stay quiet", async () => {
+  const env = loadPageScript({ top: false, viewport: { width: 0, height: 0 } });
+  env.setPageMedia([shownVideo(env)]);
+  await refuseWidevineKeys(env);
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), []);
+});
+
+test("repeated key refusals arm one offer, and playback within the grace period cancels it", async () => {
+  const env = loadPageScript();
+  const video = shownVideo(env);
+  env.setPageMedia([video]);
+  await refuseWidevineKeys(env, 4);
+  assert.equal(graceTimers(env), 1);
+  video.readyState = 4;
+  video.currentTime = 1;
+  env.document.dispatchEvent({ type: "playing", target: video });
+  assert.equal(graceTimers(env), 0);
+  video.readyState = 0;
+  video.currentTime = 0;
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), []);
+});
+
+test("a pending key refusal offer is dropped when the page leaves or its address changes", async () => {
+  const left = loadPageScript();
+  left.setPageMedia([shownVideo(left)]);
+  await refuseWidevineKeys(left);
+  left.sandbox.dispatchEvent({ type: "pagehide", isTrusted: true });
+  assert.equal(graceTimers(left), 0);
+  left.flushTimers();
+  assert.deepEqual(drmReports(left), []);
+
+  const moved = loadPageScript();
+  moved.setPageMedia([shownVideo(moved)]);
+  await refuseWidevineKeys(moved);
+  moved.sandbox.location.href = "https://site.example/dir/other";
+  moved.flushTimers();
+  assert.deepEqual(drmReports(moved), []);
 });
 
 test("a Widevine probe refused without a click stays quiet", async () => {
@@ -787,7 +848,7 @@ test("a Widevine probe refused without a click stays quiet", async () => {
   await assert.rejects(() => env.navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{}]), /not supported/);
   await Promise.resolve();
   env.flushTimers();
-  assert.deepEqual(env.messages.filter((m) => m.kind === "drm"), []);
+  assert.deepEqual(drmReports(env), []);
 });
 
 const TOP_FRAME_ONLY_MESSAGES = ["theme", "scroll", "selection", "pinch"];
