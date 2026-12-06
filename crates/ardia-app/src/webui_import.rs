@@ -138,6 +138,18 @@ pub fn import_with(
             Failure::Untouched(problem)
         }
     };
+    if let Ok(meta) = std::fs::symlink_metadata(data_dir.join(MARKER_FILE)) {
+        let unusable = if meta.is_file() {
+            crate::adopt::read_regular(data_dir, MARKER_FILE).err()
+        } else {
+            Some(invalid(format!(
+                "{MARKER_FILE} isn't a plain file, so the import couldn't record that it finished"
+            )))
+        };
+        if let Some(problem) = unusable {
+            return Err(failed(problem));
+        }
+    }
     let source = documents_of(engine_dir);
     let found = (|| {
         Ok::<bool, std::io::Error>(

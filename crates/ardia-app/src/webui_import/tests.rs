@@ -537,6 +537,20 @@ fn a_retry_that_cant_stage_after_documents_moved_stops_the_start_until_it_finish
 }
 
 #[test]
+fn a_marker_path_that_isnt_a_plain_file_leaves_the_profile_untouched() {
+    let (engine, _) = three_documents();
+    let data = fresh_nightly_start();
+    std::fs::create_dir(data.path().join(MARKER_FILE)).unwrap();
+    let before = snapshot(data.path());
+    assert!(matches!(
+        import(engine.path(), data.path(), 3),
+        Err(Failure::Untouched(_))
+    ));
+    assert!(!data.path().join(MOVING_FILE).exists());
+    assert_eq!(snapshot(data.path()), before);
+}
+
+#[test]
 fn a_staging_folder_a_crash_left_is_cleared_and_the_import_goes_on() {
     let (engine, current) = three_documents();
     let data = tempfile::tempdir().unwrap();
