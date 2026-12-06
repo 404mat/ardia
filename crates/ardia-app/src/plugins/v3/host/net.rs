@@ -692,7 +692,7 @@ fn send_on(open: &Open, args: &[Value]) -> Result<Value, String> {
                 Outgoing::Close => 0,
             };
             queued
-                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                     let next = current.checked_add(len)?;
                     (next <= MAX_WS_SEND_QUEUE_BYTES).then_some(next)
                 })
