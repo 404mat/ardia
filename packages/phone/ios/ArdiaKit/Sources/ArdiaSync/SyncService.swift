@@ -487,6 +487,7 @@ public final class SyncService {
     guard !stopping else { return .busy }
     started = true
     foreground = true
+    backgrounded = false
     let entropy: Data
     do {
       entropy = try RecoveryPhrase.entropy(from: phrase)

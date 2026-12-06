@@ -352,7 +352,7 @@ impl DataDir {
                 Ok(true)
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-            Err(_) => match rename_excl(temp, target) {
+            Err(link_err) => match rename_excl(temp, target) {
                 Ok(()) => {
                     if let Err(e) = sync_dir(&self.root) {
                         let _ = fs::remove_file(target);
@@ -361,13 +361,39 @@ impl DataDir {
                     Ok(true)
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-                Err(e) => Err(e),
+                Err(rename_err)
+                    if matches!(
+                        rename_err.kind(),
+                        io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
+                    ) && !matches!(
+                        link_err.kind(),
+                        io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
+                    ) =>
+                {
+                    Err(link_err)
+                }
+                Err(rename_err) => Err(rename_err),
             },
         })
     }
 
     #[cfg_attr(debug_assertions, track_caller)]
     pub fn create_new(&self, name: &str, bytes: &[u8]) -> Result<bool, PersistError> {
+        self.create_new_with(name, bytes, &keep_aside_link, &rename_no_replace)
+    }
+
+    #[cfg_attr(debug_assertions, track_caller)]
+    fn create_new_with<L, R>(
+        &self,
+        name: &str,
+        bytes: &[u8],
+        link: &L,
+        rename_excl: &R,
+    ) -> Result<bool, PersistError>
+    where
+        L: Fn(&Path, &Path) -> io::Result<()>,
+        R: Fn(&Path, &Path) -> io::Result<()>,
+    {
         ardia_profile::strict::blocking(ardia_profile::strict::Blocking::File);
         let target = self.path(name)?;
         create_private_root(&self.root)?;
@@ -386,10 +412,36 @@ impl DataDir {
             let _ = fs::remove_file(&temp);
             return Err(e);
         }
-        let created =
-            self.publish_staged_new_with(&temp, &target, &keep_aside_link, &rename_no_replace);
+        let created = self.publish_staged_new_with(&temp, &target, link, rename_excl);
         let _ = fs::remove_file(&temp);
-        created
+        match created {
+            Err(PersistError::Io(ref e))
+                if matches!(
+                    e.kind(),
+                    io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
+                ) =>
+            {
+                self.fence.commit(|| {
+                    let mut file = match private_new_file().open(&target) {
+                        Ok(file) => file,
+                        Err(e) if e.kind() == io::ErrorKind::AlreadyExists => return Ok(false),
+                        Err(e) => return Err(e),
+                    };
+                    let write = (|| {
+                        file.write_all(bytes)?;
+                        file.sync_all()?;
+                        drop(file);
+                        sync_dir(&self.root)
+                    })();
+                    if let Err(e) = write {
+                        let _ = fs::remove_file(&target);
+                        return Err(e);
+                    }
+                    Ok(true)
+                })
+            }
+            other => other,
+        }
     }
 
     #[cfg_attr(debug_assertions, track_caller)]
@@ -665,53 +717,103 @@ mod tests {
                 "hard links unsupported",
             ))
         };
-        let aside = data
-            .keep_aside_with("session.json", 42, unsupported, rename_no_replace)
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        {
+            let aside = data
+                .keep_aside_with("session.json", 42, unsupported, rename_no_replace)
+                .unwrap()
+                .unwrap();
+            assert_eq!(data.read(&aside, 64).unwrap().unwrap(), b"original-payload");
+            let temps: Vec<_> = fs::read_dir(dir.path())
+                .unwrap()
+                .filter_map(Result::ok)
+                .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+                .collect();
+            assert!(temps.is_empty(), "temp file cleaned up: {temps:?}");
+
+            let collision_attempts = std::sync::atomic::AtomicUsize::new(0);
+            let collided = std::sync::Mutex::new(None::<PathBuf>);
+            let collide_first = |src: &Path, dst: &Path| {
+                if collision_attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    fs::write(dst, b"other-writer-copy")?;
+                    *collided.lock().unwrap() = Some(dst.to_path_buf());
+                }
+                rename_no_replace(src, dst)
+            };
+            let second_aside = data
+                .keep_aside_with("session.json", 42, unsupported, collide_first)
+                .unwrap()
+                .unwrap();
+            assert_eq!(
+                data.read(&second_aside, 64).unwrap().unwrap(),
+                b"original-payload"
+            );
+            let collided_path = collided.lock().unwrap().clone().unwrap();
+            assert_eq!(
+                fs::read(&collided_path).unwrap(),
+                b"other-writer-copy",
+                "atomic no-replace rename must never overwrite an existing destination"
+            );
+        }
+
+        let denied = |_: &Path, _: &Path| {
+            Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "link denied",
+            ))
+        };
+        let preserved = data.keep_aside_with("session.json", 42, denied, unsupported);
+        assert!(
+            matches!(preserved, Err(PersistError::Io(ref e)) if e.kind() == io::ErrorKind::PermissionDenied),
+            "non-unsupported link error must not be masked by rename fallback: {preserved:?}"
+        );
+
+        assert!(
+            data.create_new_with(
+                "fallback.json",
+                b"exclusive-fallback",
+                &unsupported,
+                &unsupported
+            )
             .unwrap()
-            .unwrap();
-        assert_eq!(data.read(&aside, 64).unwrap().unwrap(), b"original-payload");
-        let temps: Vec<_> = fs::read_dir(dir.path())
+        );
+        assert!(
+            !data
+                .create_new_with(
+                    "fallback.json",
+                    b"overwrite-attempt",
+                    &unsupported,
+                    &unsupported
+                )
+                .unwrap()
+        );
+        assert_eq!(
+            data.read("fallback.json", 64).unwrap().unwrap(),
+            b"exclusive-fallback"
+        );
+
+        let before_failed_entries: Vec<String> = fs::read_dir(dir.path())
             .unwrap()
             .filter_map(Result::ok)
-            .filter(|e| e.file_name().to_string_lossy().contains(".tmp"))
+            .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
-        assert!(temps.is_empty(), "temp file cleaned up: {temps:?}");
-
-        let collision_attempts = std::sync::atomic::AtomicUsize::new(0);
-        let collided = std::sync::Mutex::new(None::<PathBuf>);
-        let collide_first = |src: &Path, dst: &Path| {
-            if collision_attempts.fetch_add(1, Ordering::SeqCst) == 0 {
-                fs::write(dst, b"other-writer-copy")?;
-                *collided.lock().unwrap() = Some(dst.to_path_buf());
-            }
-            rename_no_replace(src, dst)
-        };
-        let second_aside = data
-            .keep_aside_with("session.json", 42, unsupported, collide_first)
-            .unwrap()
-            .unwrap();
-        assert_eq!(
-            data.read(&second_aside, 64).unwrap().unwrap(),
-            b"original-payload"
-        );
-        let collided_path = collided.lock().unwrap().clone().unwrap();
-        assert_eq!(
-            fs::read(&collided_path).unwrap(),
-            b"other-writer-copy",
-            "atomic no-replace rename must never overwrite an existing destination"
-        );
-
         let err = data.keep_aside_with("session.json", 42, unsupported, unsupported);
         assert!(err.is_err());
-        let entries: Vec<String> = fs::read_dir(dir.path())
+        let after_failed_entries: Vec<String> = fs::read_dir(dir.path())
             .unwrap()
             .filter_map(Result::ok)
             .map(|e| e.file_name().to_string_lossy().into_owned())
             .collect();
         assert_eq!(
-            entries.len(),
-            5,
-            "failed publication leaves no partial aside or temp files: {entries:?}"
+            after_failed_entries.len(),
+            before_failed_entries.len(),
+            "failed publication leaves no partial aside or temp files: {after_failed_entries:?}"
+        );
+        assert!(
+            after_failed_entries
+                .iter()
+                .all(|name| !name.contains(".tmp")),
+            "failed publication cleans up temp files: {after_failed_entries:?}"
         );
     }
 

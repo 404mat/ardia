@@ -566,6 +566,7 @@ pub fn load<T>(
                 }
             } else {
                 report.problem = Some(problem);
+                files.target_unusable = true;
             }
         }
     }
@@ -628,6 +629,8 @@ pub struct SessionFiles {
     target: String,
     pub(crate) downloads_aside: bool,
     keep_aside: bool,
+    target_unusable: bool,
+    recovery_backup: Option<String>,
     recovering: bool,
     premigration: Option<String>,
     next_daily_check: Millis,
@@ -640,6 +643,8 @@ impl SessionFiles {
             target,
             downloads_aside: false,
             keep_aside: false,
+            target_unusable: false,
+            recovery_backup: None,
             recovering: false,
             premigration: None,
             next_daily_check: 0,
@@ -726,11 +731,14 @@ impl SessionFiles {
         }
     }
 
-    fn write_recovery_backup(&self, at: Millis, session: &str) -> Result<String, PersistError> {
-        let body = format!("{{\"backupAt\":{at},\"session\":{session}}}");
-        let seq = self.next_seq(DAILY_BACKUP, &HashSet::new());
-        let name = format!("{DAILY_BACKUP}{seq}.json");
-        self.dir.write_atomic(&name, body.as_bytes())?;
+    fn write_recovery_backup(&mut self, at: Millis, session: &str) -> Result<String, PersistError> {
+        if let Some(name) = self.recovery_backup.clone() {
+            let body = format!("{{\"backupAt\":{at},\"session\":{session}}}");
+            self.dir.write_atomic(&name, body.as_bytes())?;
+            return Ok(name);
+        }
+        let name = self.create_backup(DAILY_BACKUP, at, session)?;
+        self.recovery_backup = Some(name.clone());
         Ok(name)
     }
 
@@ -749,15 +757,20 @@ impl SessionFiles {
     {
         if self.keep_aside {
             match keep_aside(&self.dir, &self.target, now) {
-                Ok(_) => self.keep_aside = false,
+                Ok(_) => {
+                    self.keep_aside = false;
+                    self.target_unusable = false;
+                    self.recovery_backup = None;
+                }
                 Err(PersistError::Io(ref e))
-                    if matches!(
-                        e.kind(),
-                        std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
-                    ) =>
+                    if self.target_unusable
+                        && self.target == SESSION
+                        && matches!(
+                            e.kind(),
+                            std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
+                        ) =>
                 {
-                    let backup = self.write_recovery_backup(now, json)?;
-                    self.prune(DAILY_BACKUP, DAILY_BACKUPS_KEPT, &backup, now);
+                    self.write_recovery_backup(now, json)?;
                     return Ok(());
                 }
                 Err(e) => return Err(e),
@@ -772,6 +785,9 @@ impl SessionFiles {
     }
 
     pub fn write_daily_backup(&mut self, json: &str, now: Millis) -> Result<(), PersistError> {
+        if self.recovery_backup.is_some() {
+            return Ok(());
+        }
         if self.target == SESSION && now >= self.next_daily_check {
             if let Some(age) = recent_backup_age(&self.dir, DAILY_BACKUP, now) {
                 self.next_daily_check = now + BACKUP_EVERY_MS - age;
@@ -1532,27 +1548,66 @@ mod tests {
     {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = DataDir::new(dir.path());
+        for i in 1..=DAILY_BACKUPS_KEPT {
+            let at = NOW - (DAILY_BACKUPS_KEPT - i + 1) as i64 * BACKUP_EVERY_MS;
+            let body = format!(
+                "{{\"backupAt\":{at},\"session\":{}}}",
+                whole(&[&format!("https://day-{i}.test")])
+            );
+            data_dir
+                .write_atomic(&format!("{DAILY_BACKUP}{i}.json"), body.as_bytes())
+                .unwrap();
+        }
         data_dir
             .write_atomic(SESSION, b"{corrupt original payload")
             .unwrap();
         let (_, _, mut files) = load_plain(&data_dir);
         assert!(files.keep_aside);
+        assert!(files.target_unusable);
+        assert!(files.recovering);
 
-        let updated = whole(&["https://recovered.test"]).to_string();
+        let unsupported = |_: &DataDir, _: &str, _: Millis| {
+            Err(PersistError::Io(std::io::Error::new(
+                std::io::ErrorKind::Unsupported,
+                "atomic publish unsupported",
+            )))
+        };
+        let first_update = whole(&["https://recovered-1.test"]).to_string();
         files
-            .write_session_with(&updated, NOW, |_, _, _| {
-                Err(PersistError::Io(std::io::Error::new(
-                    std::io::ErrorKind::Unsupported,
-                    "atomic publish unsupported",
-                )))
-            })
+            .write_session_with(&first_update, NOW, unsupported)
             .unwrap();
+        files.write_daily_backup(&first_update, NOW).unwrap();
+        assert!(files.recovering);
+        let recovery_name = files.recovery_backup.clone().unwrap();
+        assert_eq!(
+            data_dir.list(DAILY_BACKUP).len(),
+            DAILY_BACKUPS_KEPT + 1,
+            "first recovery save preserves all pre-recovery daily backups"
+        );
+
+        let second_update = whole(&["https://recovered-2.test"]).to_string();
+        for step in 1..=10 {
+            files
+                .write_session_with(&second_update, NOW + step, unsupported)
+                .unwrap();
+            files
+                .write_daily_backup(&second_update, NOW + step)
+                .unwrap();
+        }
+        assert_eq!(
+            files.recovery_backup.as_deref(),
+            Some(recovery_name.as_str())
+        );
+        assert_eq!(
+            data_dir.list(DAILY_BACKUP).len(),
+            DAILY_BACKUPS_KEPT + 1,
+            "repeated recovery saves update one backup in place without pruning pre-recovery backups"
+        );
         assert_eq!(
             data_dir.read(SESSION, 64).unwrap().unwrap(),
             b"{corrupt original payload",
             "original unreadable session stays intact on disk"
         );
-        assert!(files.keep_aside);
 
         let (reloaded, report, _) = load_plain(&data_dir);
         assert!(
@@ -1560,8 +1615,47 @@ mod tests {
             "unexpected report: {report:?}"
         );
         assert!(
-            format!("{reloaded:?}").contains("https://recovered.test"),
-            "next launch recovers the saved session from backup: {reloaded:?}"
+            format!("{reloaded:?}").contains("https://recovered-2.test"),
+            "next launch recovers the latest saved session from backup: {reloaded:?}"
         );
+
+        let usable_dir = tempfile::tempdir().unwrap();
+        let usable_data = DataDir::new(usable_dir.path());
+        usable_data
+            .write_atomic(
+                SESSION,
+                whole(&["https://usable.test"]).to_string().as_bytes(),
+            )
+            .unwrap();
+        let loaded = load(&usable_data, LoadOptions::default(), NOW, |d| (d, 1));
+        assert!(loaded.files.keep_aside);
+        assert!(!loaded.files.target_unusable);
+        let mut usable_files = loaded.files;
+        assert!(
+            usable_files
+                .write_session_with(&second_update, NOW, unsupported)
+                .is_err(),
+            "usable primary with dropped rows must not silently succeed into a shadowed backup"
+        );
+
+        let newer_dir = tempfile::tempdir().unwrap();
+        let newer_data = DataDir::new(newer_dir.path());
+        let future = json!({ "version": SESSION_VERSION + 1, "tabs": [] });
+        newer_data
+            .write_atomic(SESSION, future.to_string().as_bytes())
+            .unwrap();
+        newer_data
+            .write_atomic(&older_build_document(), b"{corrupt older sidecar")
+            .unwrap();
+        let (_, _, mut older_files) = load_plain(&newer_data);
+        assert!(older_files.keep_aside);
+        assert!(!older_files.target_unusable);
+        assert!(
+            older_files
+                .write_session_with(&second_update, NOW, unsupported)
+                .is_err(),
+            "older-build sidecar must not write into or prune newer build daily backups"
+        );
+        assert!(newer_data.list(DAILY_BACKUP).is_empty());
     }
 }
