@@ -578,12 +578,52 @@ impl BrowserWindowView {
         self.look
             .refresh(&self.state, self.window_id.as_str(), window.appearance());
         self.sync_key_appearance(window, cx);
+        self.restyle_inputs(cx);
         self.backdrop.aim(
             self.backdrop_spec(window, cx),
             false,
             crate::sidebar::motion_clock::now(),
         );
         cx.notify();
+    }
+
+    fn restyle_inputs(&mut self, cx: &mut Context<Self>) {
+        let panel_style = crate::omnibox::view::field_style(&self.look, self.panel.variant);
+        self.panel
+            .input
+            .update(cx, |input, cx| input.set_style(panel_style, cx));
+        let find_style = self.find_style();
+        self.find_input
+            .update(cx, |input, cx| input.set_style(find_style, cx));
+        self.replace_input
+            .update(cx, |input, cx| input.set_style(find_style, cx));
+        if let Some(target) = &self.ui.rename {
+            let rename_style = self.rename_style(target);
+            self.rename_input
+                .update(cx, |input, cx| input.set_style(rename_style, cx));
+        }
+    }
+
+    fn find_style(&self) -> InputStyle {
+        input_style(
+            &self.look,
+            FieldSurface::PopoverField,
+            crate::content::find_bar::find_font(),
+        )
+    }
+
+    fn rename_style(&self, target: &RenameTarget) -> InputStyle {
+        let on_window_surface = matches!(target, RenameTarget::Tab(tab)
+            if self.state.effective_layout(self.window_id.as_str()) == EffectiveLayout::TopStrip
+                && self.state.active_tab(self.window_id.as_str()).is_some_and(|active| &active.id == tab));
+        let look = if on_window_surface {
+            &self.look
+        } else {
+            self.look.ink()
+        };
+        let mut style = input_style(look, FieldSurface::Field, look.points(13.));
+        style.text = look.p.text;
+        style
     }
 
     pub(crate) fn dispatch(&mut self, action: Action, window: &mut Window, cx: &mut Context<Self>) {
@@ -844,6 +884,7 @@ impl BrowserWindowView {
             .refresh(&self.state, self.window_id.as_str(), window.appearance())
         {
             self.sync_key_appearance(window, cx);
+            self.restyle_inputs(cx);
             self.backdrop.aim(
                 self.backdrop_spec(window, cx),
                 switched && !self.reduce_motion(cx),
@@ -2277,18 +2318,9 @@ impl BrowserWindowView {
                     self.find_tab = Some(tab.clone());
                     self.host.find_in_page(tab, query.clone(), true);
                 }
-                let replace_style = input_style(
-                    &self.look,
-                    FieldSurface::PopoverField,
-                    crate::content::find_bar::find_font(),
-                );
+                let style = self.find_style();
                 self.replace_input
-                    .update(cx, |input, cx| input.set_style(replace_style, cx));
-                let style = input_style(
-                    &self.look,
-                    FieldSurface::PopoverField,
-                    crate::content::find_bar::find_font(),
-                );
+                    .update(cx, |input, cx| input.set_style(style, cx));
                 self.find_input.update(cx, |input, cx| {
                     input.set_style(style, cx);
                     input.set_text(query, true, cx);
@@ -2417,16 +2449,7 @@ impl BrowserWindowView {
         let Some(current) = current else {
             return;
         };
-        let on_window_surface = matches!(&target, RenameTarget::Tab(tab)
-            if self.state.effective_layout(self.window_id.as_str()) == EffectiveLayout::TopStrip
-                && self.state.active_tab(self.window_id.as_str()).is_some_and(|active| &active.id == tab));
-        let look = if on_window_surface {
-            &self.look
-        } else {
-            self.look.ink()
-        };
-        let mut style = input_style(look, FieldSurface::Field, look.points(13.));
-        style.text = look.p.text;
+        let style = self.rename_style(&target);
         self.rename_input.update(cx, |input, cx| {
             input.set_style(style, cx);
             input.set_text(current, true, cx);

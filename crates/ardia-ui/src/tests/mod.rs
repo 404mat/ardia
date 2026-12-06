@@ -22,6 +22,7 @@ mod drag_autohide;
 mod drag_rows;
 mod drop_cases;
 mod escape_fresh_tab;
+mod field_ink;
 mod glass_material;
 mod go_button_theme;
 mod group_fades;
