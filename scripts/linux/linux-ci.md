@@ -22,7 +22,8 @@ Linux CI follows the Mac's prebuilt-engine model. Chromium is compiled only on a
 | [`scripts/linux/linux_formats.py`](linux_formats.py) | Builds the `.deb` (its `Depends` read from the binaries), the `.rpm` (rpm's own dependency generator) and the AppImage from package.py's staged tree, and the Flatpak bundle and its Flathub manifest from the tarball |
 | [`scripts/linux/deb-install-test.sh`](deb-install-test.sh) | Upgrades a `.deb` from a pre-rename build of itself while its browser runs, then purges it, in Debian 13 and Ubuntu 24.04 containers |
 | [`scripts/linux/rpm-install-test.sh`](rpm-install-test.sh) | Installs, upgrades and removes an `.rpm` in Fedora 43 and AlmaLinux 9 (dnf) and openSUSE Tumbleweed (zypper) containers |
-| [`scripts/linux/flatpak-install-test.sh`](flatpak-install-test.sh) | Installs, runs and uninstalls the Flatpak bundle in Ubuntu 24.04 and Fedora 43 containers |
+| [`scripts/linux/flatpak-install-test.sh`](flatpak-install-test.sh) | Installs, runs and uninstalls the Flatpak bundle in Ubuntu 24.04 and Fedora 43 containers; `--drm` also plays Widevine video in the first |
+| [`scripts/linux/drm-check.mjs`](drm-check.mjs) | Proves a package plays Widevine video: the component updater installs the CDM, and after a restart [`widevine-check.html`](widevine-check.html) plays Shaka's "Angel One" stream |
 | [`scripts/linux/arch/`](arch) | The Arch package `ardia-bin`: PKGBUILD and `.SRCINFO`, `update-pkgbuild.sh` to point them at a release, `publish-aur.sh` to push them to the AUR |
 
 ## Engine archives
@@ -155,6 +156,9 @@ package job red after almost every merge.
   when it touches `scripts/linux` or `linux.yml` (or has the `full-ci` label), otherwise its push to main.
 
   Its apt list covers the libraries `chrome` links (`readelf -d`) plus GTK and libsecret, which it loads at runtime.
+- **Widevine.** A release build, a release candidate included, and a run dispatched with `drm` also prove DRM
+  video plays, since the smoke tests launch without component updates or the network. `scripts/linux/drm-check.mjs`
+  runs on the tarball, and `flatpak-install-test.sh --drm` in its Ubuntu container. See [Widevine check](#widevine-check).
 
 The Ubuntu compatibility risk is small. The engine builds against Chromium's own sysroot (`use_sysroot=true`), and
 `chrome` needs at most GLIBC 2.25.
@@ -219,6 +223,34 @@ It takes about 8 s without the CLI, and writes `results.json`, the launch logs a
 
 A headless smoke can't cover focus, GPU, keyring or desktop dialogs, and no automated check here does.
 
+## Widevine check
+
+`node scripts/linux/drm-check.mjs --package <tar.xz|.deb|.rpm|.AppImage> --out <dir>` proves a package plays
+Widevine video as a new user gets it. Under Xvfb with a scratch data folder it:
+
+1. launches Ardia with component updates on (`--component-updater=fast-update`) and waits, up to 10 minutes, until
+   `Chromium/WidevineCdm/latest-component-updated-widevine-cdm` names a folder holding
+   `_platform_specific/linux_x64/libwidevinecdm.so`;
+2. quits and launches Ardia again on the same data folder, because Chromium loads a CDM that arrived while it ran
+   only after a restart;
+3. opens [`widevine-check.html`](widevine-check.html) from a loopback server. The page plays Shaka's Widevine stream
+   "Angel One" (`cwip-shaka-proxy` licence) muted, with Shaka pinned by version and SRI hash. It titles itself
+   `drm: pass ...` once a licence arrived and `currentTime` advanced 5 s, or `drm: fail ...` with Shaka's error
+   (6001: no Widevine; 6002: the CDM didn't load);
+4. quits and requires exit code 0.
+
+It needs the network: Google's update and licence servers, `storage.googleapis.com` and `cdn.jsdelivr.net`. It
+writes `drm-check.md`, `results.json` and each launch's logs.
+
+`flatpak-install-test.sh --drm <bundle>` runs the same steps inside the Flatpak in its first image, before the
+uninstall, with a Python driver in the sandbox. That also proves the launcher sets `ZYPAK_EXPOSE_WIDEVINE_PATH`,
+without which the CDM downloads but can't load (#4800).
+
+The check runs on release builds (release candidates included) and on a `linux.yml` run dispatched with `drm`. It
+doesn't run on pull requests, because it depends on outside servers and takes a few minutes. When the tarball fails
+it, the job fails, since every Linux package shares that engine, and the Flatpak skips its own Widevine run. When
+only the Flatpak fails, the Flatpak is dropped like any other install test failure.
+
 ## Linux releases
 
 `scripts/linux/release.sh <version>` is the Linux half of a release (`.agents/guides/releasing-reference.md` › Linux package). In order,
@@ -247,8 +279,8 @@ a stable the AUR update. `--allow-dirty` builds from a dirty tree for testing.
 The key's paths must still be clean for a fetched engine, so pass an engine dir then.
 
 The Release workflow (`release.yml`) runs it in its `linux` job, beside the Mac build, with `--engine exact`, runs
-`deb-install-test.sh` on the `.deb`, `rpm-install-test.sh` on the `.rpm` and `flatpak-install-test.sh` on the
-Flatpak, and uploads the assets, their `.sha256` files and `provenance.txt` as the `linux` artifact. When an install
+the [Widevine check](#widevine-check) on the tarball, `deb-install-test.sh` on the `.deb`, `rpm-install-test.sh` on
+the `.rpm` and `flatpak-install-test.sh --drm` on the Flatpak, and uploads the assets, their `.sha256` files and `provenance.txt` as the `linux` artifact. When an install
 test fails (after the package managers' and the image pulls' retries), the job deletes that package and its
 `.sha256`, adds a `deb dropped`, `rpm dropped` or `flatpak dropped` line to `provenance.txt` and reports an error, and still
 succeeds: the other assets ship without it. An `.rpm` or Flatpak that `release.sh` already left out skips its install

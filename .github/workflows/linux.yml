@@ -47,6 +47,10 @@ on:
         description: Release version; when set, builds and verifies the full Linux GPUI release packages (.tar.xz, .deb, .rpm, .AppImage, Flatpak, Arch, CLI) as the linux artifact
         type: string
         default: ""
+      drm:
+        description: Also prove Widevine video plays in the tarball and the Flatpak (scripts/linux/drm-check.mjs, flatpak-install-test.sh --drm; needs the network). Release builds always do
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       version:
@@ -161,6 +165,7 @@ jobs:
       VERSION: ${{ needs.identity.outputs.version }}
       BUILD: ${{ needs.identity.outputs.build }}
       RELEASE_MODE: ${{ inputs.version != '' && 'true' || 'false' }}
+      DRM_CHECK: ${{ (inputs.version != '' || inputs.drm == true) && 'true' || 'false' }}
       ARDIACORE_PREBUILT_REPO: ${{ vars.ARDIACORE_PREBUILT_REPO || 'ardia-browser/ardia' }}
       CARGO_TERM_COLOR: never
       CARGO_INCREMENTAL: "0"
@@ -269,7 +274,7 @@ jobs:
           ) >"$work/verify.log" 2>&1 &
           verify_pid=$!
           (
-            node --test scripts/linux/ardia-launch.test.mjs scripts/linux/ardia-update.test.mjs scripts/linux/sign-update.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/smoke.test.mjs
+            node --test scripts/linux/ardia-launch.test.mjs scripts/linux/ardia-update.test.mjs scripts/linux/sign-update.test.mjs scripts/linux/smoke-gpui.test.mjs scripts/linux/smoke.test.mjs scripts/linux/drm-check.test.mjs
             ARDIA_REQUIRE_HOST_TOOLS=1 python3 -m unittest discover -s scripts/linux -p 'test_*.py' -v
             python3 -m unittest discover -s engine/patches/build/tests -p 'test_linux_distro_packages.py' -v
           ) >"$work/tests.log" 2>&1 &
@@ -404,10 +409,27 @@ jobs:
           if [ -f "$RUNNER_TEMP/smoke-gpui/smoke-gpui.md" ]; then
             cat "$RUNNER_TEMP/smoke-gpui/smoke-gpui.md" >> "$GITHUB_STEP_SUMMARY"
           fi
+      - name: Widevine DRM check (tarball)
+        id: drm
+        if: ${{ !cancelled() && env.DRM_CHECK == 'true' && (steps.release-build.outcome == 'success' || steps.smoke.outcome == 'success') }}
+        timeout-minutes: 20
+        run: |
+          set -euo pipefail
+          status=0
+          node scripts/linux/drm-check.mjs --package "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-x64.tar.xz" --out "$RUNNER_TEMP/drm" || status=$?
+          if [ -f "$RUNNER_TEMP/drm/drm-check.md" ]; then
+            cat "$RUNNER_TEMP/drm/drm-check.md" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          if [ "$status" != 0 ]; then
+            echo "::error::Widevine video doesn't play in Ardia-$VERSION-linux-x64.tar.xz (drm-check.md above), and every Linux package shares its engine"
+          fi
+          exit "$status"
       - name: Install tests (.deb, .rpm and Flatpak in parallel)
         id: install-tests
         if: ${{ !cancelled() && (steps.release-build.outcome == 'success' || (steps.ci-package.outcome == 'success' && env.FULL == 'true')) }}
-        timeout-minutes: 35
+        timeout-minutes: 40
+        env:
+          TARBALL_DRM: ${{ steps.drm.outcome }}
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/linux"
@@ -421,7 +443,13 @@ jobs:
             rpm_pid=$!
           fi
           if [ -f "$out/Ardia-$VERSION-linux-x64.flatpak" ]; then
-            timeout -k 1m 15m scripts/linux/flatpak-install-test.sh "$out/Ardia-$VERSION-linux-x64.flatpak" >"$logs/flatpak.log" 2>&1 &
+            flatpak_args=("$out/Ardia-$VERSION-linux-x64.flatpak")
+            flatpak_limit=15m
+            if [ "$DRM_CHECK" = true ] && [ "$TARBALL_DRM" = success ]; then
+              flatpak_args=(--drm "${flatpak_args[@]}")
+              flatpak_limit=30m
+            fi
+            timeout -k 1m "$flatpak_limit" scripts/linux/flatpak-install-test.sh "${flatpak_args[@]}" >"$logs/flatpak.log" 2>&1 &
             flatpak_pid=$!
           elif [ "$RELEASE_MODE" = true ]; then
             echo "::error::release.sh couldn't build the Flatpak ($(grep -m1 '^flatpak dropped' "$out/provenance.txt" || echo 'see its log')), so the release ships without it"
@@ -536,6 +564,7 @@ jobs:
             ${{ runner.temp }}/smoke-gpui/stderr.log
             ${{ runner.temp }}/smoke-gpui/crash-backtrace.log
             ${{ runner.temp }}/smoke-gpui/scratch-data/logs
+            ${{ runner.temp }}/drm
             ${{ runner.temp }}/linux/*.log
             ${{ runner.temp }}/linux/smoke
             ${{ runner.temp }}/linux/smoke-deb

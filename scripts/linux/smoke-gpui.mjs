@@ -361,7 +361,7 @@ class UnixControlClient {
   }
 }
 
-function tryConnectUnix(socketPath) {
+export function tryConnectUnix(socketPath) {
   return new Promise((resolvePromise, rejectPromise) => {
     const socket = net.createConnection(socketPath);
     const onError = (error) => {
