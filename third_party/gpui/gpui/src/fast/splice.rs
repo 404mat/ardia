@@ -1023,6 +1023,11 @@ impl Window {
                     .cloned()
                     .or_else(|| deferred_draw.guard.clone()),
                 caught_token: None,
+                paint_hook: self
+                    .deferred_paint_stack
+                    .last()
+                    .cloned()
+                    .or_else(|| deferred_draw.paint_hook.clone()),
             });
         }
         removed_states

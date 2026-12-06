@@ -592,6 +592,26 @@ fn within_budget(surfaces: Vec<Surface>) -> Vec<Surface> {
     order.into_iter().map(|at| surfaces[at]).collect()
 }
 
+fn record_covered_surfaces(
+    window: &Window,
+    window_id: gpui::WindowId,
+    start: usize,
+    below: Option<usize>,
+    pane: Option<gpui::EntityId>,
+    parts: &[gpui::EntityId],
+) {
+    let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned()) else {
+        return;
+    };
+    let scale = window.scale_factor();
+    for (bounds, radius) in merged_surfaces(window.painted_surfaces_since(start)) {
+        if let Some(frame) = covering_frame(bounds, scale) {
+            let hole = PageHole::new(frame, hole_radius(f32::from(radius), 1.0, 1.0, scale));
+            record_hole(window_id, &measured, below, hole, pane, parts);
+        }
+    }
+}
+
 struct PageHoleCover {
     child: AnyElement,
     pane: Option<gpui::EntityId>,
@@ -635,7 +655,18 @@ impl gpui::Element for PageHoleCover {
             open.get(&window_id)
                 .map(|measured| measured.borrow().frames.len())
         });
-        self.child.prepaint(window, cx);
+        if self.below.is_some() {
+            let pane = self.pane;
+            let parts = self.parts.clone();
+            let hook: Rc<dyn Fn(&Window, usize)> = Rc::new(move |window, start| {
+                record_covered_surfaces(window, window_id, start, None, pane, &parts);
+            });
+            window.with_deferred_paint_hook(hook, |window| {
+                self.child.prepaint(window, cx);
+            });
+        } else {
+            self.child.prepaint(window, cx);
+        }
     }
 
     fn paint(
@@ -653,24 +684,14 @@ impl gpui::Element for PageHoleCover {
         let Some(below) = self.below else {
             return;
         };
-        let window_id = window.window_handle().window_id();
-        let Some(measured) = OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned()) else {
-            return;
-        };
-        let scale = window.scale_factor();
-        for (bounds, radius) in merged_surfaces(window.painted_surfaces_since(start)) {
-            if let Some(frame) = covering_frame(bounds, scale) {
-                let hole = PageHole::new(frame, hole_radius(f32::from(radius), 1.0, 1.0, scale));
-                record_hole(
-                    window_id,
-                    &measured,
-                    Some(below),
-                    hole,
-                    self.pane,
-                    &self.parts,
-                );
-            }
-        }
+        record_covered_surfaces(
+            window,
+            window.window_handle().window_id(),
+            start,
+            Some(below),
+            self.pane,
+            &self.parts,
+        );
     }
 }
 
@@ -1256,6 +1277,83 @@ mod tests {
             holes.iter().map(|hole| hole.frame).collect::<Vec<_>>(),
             vec![Rect::new(250.0, 200.0, 100.0, 50.0)],
             "a panel at (100, 100, 200 × 100) under a half-scale ancestor about (400, 300) draws at (250, 200, 100 × 50)"
+        );
+    }
+
+    struct DeferredCoverProbe {
+        host: Arc<dyn crate::UiHost>,
+    }
+
+    impl gpui::Render for DeferredCoverProbe {
+        fn render(
+            &mut self,
+            window: &mut Window,
+            cx: &mut gpui::Context<Self>,
+        ) -> impl IntoElement {
+            let slots = PageSlots::collect(&self.host, &WindowId::new("win"), window, cx)
+                .expect("the probe tracks page slots");
+            let overlay = div()
+                .size_full()
+                .child(gpui::deferred(
+                    div()
+                        .absolute()
+                        .left(gpui::px(40.0))
+                        .top(gpui::px(50.0))
+                        .w(gpui::px(120.0))
+                        .h(gpui::px(40.0))
+                        .bg(gpui::rgb(0x112233))
+                        .child(gpui::deferred(
+                            div()
+                                .absolute()
+                                .left(gpui::px(220.0))
+                                .top(gpui::px(100.0))
+                                .w(gpui::px(80.0))
+                                .h(gpui::px(60.0))
+                                .bg(gpui::rgb(0x445566)),
+                        )),
+                ))
+                .into_any_element();
+            div()
+                .size_full()
+                .relative()
+                .child(slots.measure(&TabId::new("page")))
+                .child(page_hole_cover(overlay))
+        }
+    }
+
+    #[gpui::test]
+    fn deferred_and_nested_deferred_overlays_inside_page_hole_cover_record_holes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let mock = crate::mock::MockUiHost::new(Arc::new(ardia_state::BrowserStore::in_memory(
+            ardia_state::BrowserState::default(),
+            ardia_state::IdGen::with_launch("deferred-cover"),
+        )));
+        mock.enable_page_slots();
+        let host: Arc<dyn crate::UiHost> = mock.clone();
+        let window = cx.add_window(|_, _| DeferredCoverProbe { host });
+        let visual = gpui::VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_resize(gpui::size(gpui::px(800.0), gpui::px(600.0)));
+        visual.simulate_scale_factor_change(1.0);
+        window
+            .update(cx, |_, window, cx| {
+                window.refresh();
+                cx.notify();
+            })
+            .expect("the probe is open");
+        cx.run_until_parked();
+        let frames: Vec<Rect> = mock
+            .measured_page_holes()
+            .into_iter()
+            .map(|hole| hole.frame)
+            .collect();
+        assert!(
+            frames.contains(&Rect::new(40.0, 50.0, 120.0, 40.0)),
+            "deferred overlay surface should produce a page hole, got {frames:?}"
+        );
+        assert!(
+            frames.contains(&Rect::new(260.0, 150.0, 80.0, 60.0)),
+            "nested deferred overlay surface should also produce a page hole, got {frames:?}"
         );
     }
 
