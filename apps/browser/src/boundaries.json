@@ -2857,12 +2857,13 @@
     {
       "id": "programmable-plugin:cdp",
       "source": "plugin",
-      "guard": "ardia/cdp opens engine DevTools sessions with an owner derived from a hash of the plugin id (v3.<16 hex>, within ValidCliOwner), refuses private tabs before the engine does, caps 8 sessions per plugin, checks method names and child session ids, routes cliDevTools events only to the plugin that owns the session and closes every session on teardown",
+      "guard": "ardia/cdp opens engine DevTools sessions with an owner derived from a hash of the plugin id (v3.<16 hex>, within ValidCliOwner), refuses private tabs before the engine does, caps 8 sessions per plugin counting opens still in flight, checks method names and child session ids, routes cliDevTools events only to the plugin that owns the session and closes every session on teardown",
       "checks": [
         "crates/ardia-app/src/plugins/v3/host/cdp.rs#pub fn owner_for(",
         "crates/ardia-app/src/plugins/v3/host/cdp.rs#fn method_name(",
         "crates/ardia-app/src/plugins/v3/host/cdp.rs#MAX_SESSIONS",
-        "crates/ardia-app/src/control_ops/devtools.rs#crate::plugins::v3::host::cdp::route"
+        "crates/ardia-app/src/events_pump.rs#plugins.route_cdp(&service.payload)",
+        "crates/ardia-app/src/plugins/v3/host/cdp.rs#fn reserve("
       ],
       "detected": false
     },

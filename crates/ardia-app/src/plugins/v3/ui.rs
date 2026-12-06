@@ -2,7 +2,6 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
-use std::sync::mpsc::SyncSender;
 
 use ardia_shell::{MountSpec, Responder, ShellRuntime, ShellView};
 use ardia_state::docks::DockEdge;
@@ -75,7 +74,6 @@ pub enum UiOp {
     WriteClipboard(String, Responder),
     Release {
         owner: String,
-        done: Option<SyncSender<usize>>,
     },
 }
 
@@ -85,17 +83,18 @@ pub trait UiSink: Send + Sync {
 
 #[derive(Default)]
 pub struct ChannelSink {
-    tx: Mutex<Option<UnboundedSender<UiOp>>>,
-    queued: Mutex<Vec<UiOp>>,
+    tx: Mutex<Option<UnboundedSender<crate::counted::Counted<UiOp>>>>,
+    queued: Mutex<Vec<crate::counted::Counted<UiOp>>>,
 }
 
 impl ChannelSink {
-    pub fn connect(&self) -> UnboundedReceiver<UiOp> {
+    pub fn connect(&self) -> UnboundedReceiver<crate::counted::Counted<UiOp>> {
         let (tx, rx) = unbounded();
+        let mut tx_slot = self.tx.lock();
         for op in self.queued.lock().drain(..) {
             let _ = tx.unbounded_send(op);
         }
-        *self.tx.lock() = Some(tx);
+        *tx_slot = Some(tx);
         rx
     }
 
@@ -106,6 +105,7 @@ impl ChannelSink {
 
 impl UiSink for ChannelSink {
     fn send(&self, op: UiOp) {
+        let op = crate::counted::Counted::new(op);
         let tx = self.tx.lock();
         match tx.as_ref() {
             Some(tx) => {
@@ -120,9 +120,8 @@ impl UiSink for ChannelSink {
 
 #[derive(Default)]
 struct Owned {
-    handles: Vec<SlotHandle>,
+    mounts: Vec<(SlotHandle, Entity<ShellView>)>,
     keys: Vec<(String, KeymapHandle)>,
-    views: Vec<Entity<ShellView>>,
     private: bool,
 }
 
@@ -143,38 +142,25 @@ impl UiState {
     }
 
     pub fn registrations(&self, owner: &str) -> usize {
-        self.owners.get(owner).map_or(0, |owned| {
-            owned.handles.len() + owned.keys.len() + owned.views.len()
+        self.owners
+            .get(owner)
+            .map_or(0, |owned| 2 * owned.mounts.len() + owned.keys.len())
+    }
+
+    #[cfg(test)]
+    pub fn mounts(&self, owner: &str) -> Vec<u64> {
+        self.owners.get(owner).map_or_else(Vec::new, |owned| {
+            owned.mounts.iter().map(|(handle, _)| handle.id()).collect()
         })
     }
 
-    pub fn owners(&self) -> usize {
-        self.owners.len()
-    }
-
-    fn mount_view(&mut self, mount: ViewMount, cx: &mut App) -> Entity<ShellView> {
-        let ViewMount {
-            owner,
-            runtime,
-            spec,
-            live: _,
-        } = mount;
-        let view = cx.new(|cx| ShellView::new(runtime, spec, cx));
+    fn keep(&mut self, owner: String, handle: SlotHandle, view: Entity<ShellView>) -> u64 {
+        let id = handle.id();
         self.owners
             .entry(owner)
             .or_default()
-            .views
-            .push(view.clone());
-        view
-    }
-
-    fn keep(&mut self, owner: &str, handle: SlotHandle) -> u64 {
-        let id = handle.id();
-        self.owners
-            .entry(owner.to_owned())
-            .or_default()
-            .handles
-            .push(handle);
+            .mounts
+            .push((handle, view));
         id
     }
 
@@ -196,26 +182,24 @@ impl UiState {
                     title,
                     edge,
                 } = *mount;
-                let owner = view.owner.clone();
+                let (owner, shown) = mount_view(view, cx);
                 let panel = DockPanel {
                     id: id.into(),
                     title: title.into(),
                     owner: owner.clone().into(),
-                    view: self.mount_view(view, cx).into(),
+                    view: shown.clone().into(),
                 };
                 let outcome = chrome_slots::register_dock_panel_checked(edge, panel, cx)
-                    .map(|handle| self.keep(&owner, handle));
-                answer(
-                    reply,
-                    outcome.map(|id| json!(id)).map_err(|why| why.to_string()),
-                );
+                    .map(|handle| self.keep(owner, handle, shown));
                 if outcome.is_ok() {
                     ardia_telemetry::plugins_v3::note(
                         ardia_telemetry::plugins_v3::Event::DockPanelRegistered,
                     );
-                } else {
-                    self.drop_last_view(&owner);
                 }
+                answer(
+                    reply,
+                    outcome.map(|id| json!(id)).map_err(|why| why.to_string()),
+                );
             }
             UiOp::Slot(mount, reply) => {
                 let SlotMount {
@@ -225,19 +209,21 @@ impl UiState {
                     priority,
                     policy,
                 } = *mount;
-                let owner = view.owner.clone();
-                let shown = self.mount_view(view, cx);
-                let contribution =
-                    chrome_slots::view_contribution(owner.clone(), slot, mode, shown.into())
-                        .priority(priority);
+                let (owner, shown) = mount_view(view, cx);
+                let contribution = chrome_slots::view_contribution(
+                    owner.clone(),
+                    slot,
+                    mode,
+                    shown.clone().into(),
+                )
+                .priority(priority);
                 let outcome = chrome_slots::register_checked(contribution, policy, cx)
-                    .map(|handle| self.keep(&owner, handle));
+                    .map(|handle| self.keep(owner, handle, shown));
                 if outcome.is_ok() {
                     ardia_telemetry::plugins_v3::note(
                         ardia_telemetry::plugins_v3::Event::SlotRegistered,
                     );
                 } else {
-                    self.drop_last_view(&owner);
                     ardia_telemetry::plugins_v3::failed(
                         ardia_telemetry::plugins_v3::Failure::Refused,
                     );
@@ -253,10 +239,16 @@ impl UiState {
                 reply,
             } => {
                 let found = self.owners.get_mut(&owner).and_then(|owned| {
-                    let at = owned.handles.iter().position(|kept| kept.id() == handle)?;
-                    Some(owned.handles.swap_remove(at))
+                    let at = owned
+                        .mounts
+                        .iter()
+                        .position(|(kept, _)| kept.id() == handle)?;
+                    Some(owned.mounts.swap_remove(at))
                 });
-                let removed = found.is_some_and(|handle| handle.dispose(cx));
+                let removed = found.is_some_and(|(handle, _view)| handle.dispose(cx));
+                if removed {
+                    cx.refresh_windows();
+                }
                 answer(reply, Ok(json!(removed)));
             }
             UiOp::Bind(bind, reply) => {
@@ -323,18 +315,9 @@ impl UiState {
                 }
                 reply.resolve(Value::Null);
             }
-            UiOp::Release { owner, done } => {
-                let released = self.release(&owner, cx);
-                if let Some(done) = done {
-                    let _ = done.try_send(released);
-                }
+            UiOp::Release { owner } => {
+                self.release(&owner, cx);
             }
-        }
-    }
-
-    fn drop_last_view(&mut self, owner: &str) {
-        if let Some(owned) = self.owners.get_mut(owner) {
-            owned.views.pop();
         }
     }
 
@@ -345,8 +328,8 @@ impl UiState {
             return 0;
         };
         let mut released = 0;
-        for handle in owned.handles {
-            released += usize::from(handle.dispose(cx));
+        for (handle, _view) in owned.mounts {
+            released += 1 + usize::from(handle.dispose(cx));
         }
         let registry = cx.default_global::<PluginKeymapRegistry>();
         for (_, handle) in owned.keys {
@@ -356,11 +339,19 @@ impl UiState {
         if owned.private {
             chrome_slots::allow_private_windows(owner, false, cx);
         }
-        released += owned.views.len();
-        drop(owned.views);
         cx.refresh_windows();
         released
     }
+}
+
+fn mount_view(mount: ViewMount, cx: &mut App) -> (String, Entity<ShellView>) {
+    let ViewMount {
+        owner,
+        runtime,
+        spec,
+        live: _,
+    } = mount;
+    (owner, cx.new(|cx| ShellView::new(runtime, spec, cx)))
 }
 
 fn answer(reply: Option<Responder>, outcome: Result<Value, String>) {
@@ -411,7 +402,7 @@ pub fn install(
     let applier = Rc::clone(&state);
     cx.spawn(async move |cx| {
         while let Some(op) = ops.next().await {
-            cx.update(|cx| applier.borrow_mut().apply(op, cx));
+            cx.update(|cx| op.run(|op| applier.borrow_mut().apply(op, cx)));
         }
     })
     .detach();

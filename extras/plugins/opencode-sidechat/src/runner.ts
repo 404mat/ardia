@@ -2,6 +2,7 @@ export const DEFAULT_COMMAND: readonly string[] = ["opencode", "run", "--format"
 export const COMMAND_KEY = "command";
 export const MAX_LINE = 1024 * 1024;
 export const MAX_LOG = 500;
+export const MAX_STDERR = 4096;
 
 export type TabContext = {
   id: string;
@@ -19,11 +20,20 @@ export type ChatEvent =
 
 export type Message = { role: "user" | "assistant"; text: string; error?: boolean };
 
+export type Exit = { code: number | null; signal: number | null };
+
+type Fields = { [key: string]: unknown };
+
+function isCommand(stored: unknown): stored is string[] {
+  return (
+    Array.isArray(stored) &&
+    stored.length > 0 &&
+    stored.every((part: unknown) => typeof part === "string" && part.length > 0)
+  );
+}
+
 export function commandFor(stored: unknown): string[] {
-  if (Array.isArray(stored) && stored.length > 0 && stored.every((part) => typeof part === "string" && part.length > 0)) {
-    return stored as string[];
-  }
-  return [...DEFAULT_COMMAND];
+  return isCommand(stored) ? [...stored] : [...DEFAULT_COMMAND];
 }
 
 export function hostOf(url: string): string {
@@ -59,27 +69,39 @@ function textOf(value: unknown): string | null {
   return typeof value === "string" ? value : null;
 }
 
-export function parseEvent(line: string): ChatEvent | null {
-  let event: any;
+function fieldsOf(value: unknown): Fields {
+  return value !== null && typeof value === "object" && !Array.isArray(value) ? (value as Fields) : {};
+}
+
+function parsed(line: string): unknown {
   try {
-    event = JSON.parse(line);
+    return JSON.parse(line);
   } catch {
-    return { kind: "text", text: `${line}\n` };
+    return undefined;
   }
-  if (!event || typeof event !== "object") return null;
-  const part = event.part ?? event.properties?.part ?? {};
-  const type = String(event.type ?? part.type ?? "");
+}
+
+export function parseEvent(line: string): ChatEvent | null {
+  const raw = parsed(line);
+  if (raw === undefined) return { kind: "text", text: `${line}\n` };
+  if (raw === null || typeof raw !== "object" || Array.isArray(raw)) return null;
+  const event = fieldsOf(raw);
+  const part = fieldsOf(event.part ?? fieldsOf(event.properties).part);
+  const partType = textOf(part.type) ?? "";
+  const type = textOf(event.type) ?? partType;
   if (type === "error" || event.error) {
-    const message = textOf(event.error?.message) ?? textOf(event.error) ?? textOf(event.message) ?? "OpenCode reported an error.";
+    const message =
+      textOf(fieldsOf(event.error).message) ?? textOf(event.error) ?? textOf(event.message) ?? "OpenCode reported an error.";
     return { kind: "error", text: message };
   }
-  if (type === "text" || part.type === "text" || type === "message.part.updated") {
+  if (type === "text" || partType === "text" || type === "message.part.updated") {
     const text = textOf(part.text) ?? textOf(event.text) ?? textOf(event.delta);
     return text === null ? null : { kind: "text", text };
   }
-  if (type === "tool_use" || type === "tool" || part.type === "tool") {
+  if (type === "tool_use" || type === "tool" || partType === "tool") {
     const tool = textOf(part.tool) ?? "tool";
-    const title = textOf(part.state?.title) ?? textOf(part.state?.status) ?? "";
+    const state = fieldsOf(part.state);
+    const title = textOf(state.title) ?? textOf(state.status) ?? "";
     return { kind: "tool", text: title ? `${tool}: ${title}` : tool };
   }
   if (type === "step_finish" || type === "done" || type === "finish") return { kind: "done" };
@@ -88,10 +110,28 @@ export function parseEvent(line: string): ChatEvent | null {
 
 export function appendAssistant(messages: Message[], text: string, error = false): Message[] {
   const last = messages[messages.length - 1];
-  if (last && last.role === "assistant" && !last.error && !error) {
-    return [...messages.slice(0, -1), { ...last, text: last.text + text }];
-  }
+  const open = last !== undefined && last.role === "assistant" && !last.error;
+  if (open && !error) return [...messages.slice(0, -1), { ...last, text: last.text + text }];
+  if (open && error && last.text === "") return [...messages.slice(0, -1), { role: "assistant", text, error }];
   return [...messages, { role: "assistant", text, error }];
+}
+
+export function appendBounded(text: string, chunk: string, limit: number = MAX_STDERR): string {
+  const next = text + chunk;
+  return next.length > limit ? next.slice(next.length - limit) : next;
+}
+
+export function exitProblem(exit: Exit, answered: boolean, stderr: string): string | null {
+  if (exit.code === 0 && answered) return null;
+  const detail = stderr.trim();
+  const how =
+    exit.code !== null
+      ? `exited with code ${exit.code}`
+      : exit.signal !== null
+        ? `was stopped by signal ${exit.signal}`
+        : "ended";
+  const summary = exit.code === 0 ? `OpenCode ${how} without an answer` : `OpenCode ${how}`;
+  return detail ? `${summary}:\n\n${detail}` : `${summary}.`;
 }
 
 export function appendLog(log: string[], line: string): string[] {

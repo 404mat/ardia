@@ -641,7 +641,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                     "init",
                     "{ method?: string; headers?: Record<string, string>; body?: string; bodyBase64?: string; timeoutMs?: number; stream?: boolean }",
                 )
-                .returns("Promise<{ id?: number; status: number; headers: Record<string, string>; body?: string }>"),
+                .returns("{ id?: number; status: number; headers: Record<string, string>; body?: string }"),
             move |args, responder| {
                 if !fetch_ctx.alive() {
                     return responder.reject(STOPPED);
@@ -660,7 +660,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param("url", "string")
                 .param("options", "{ headers?: Record<string, string> }")
-                .returns("Promise<{ id: number }>"),
+                .returns("{ id: number }"),
             move |args, responder| {
                 if !socket_ctx.alive() {
                     return responder.reject(STOPPED);
@@ -675,7 +675,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                     "target",
                     "{ host: string; port: number; encoding?: \"utf8\" | \"base64\" } | { path: string; encoding?: \"utf8\" | \"base64\" }",
                 )
-                .returns("Promise<{ id: number }>"),
+                .returns("{ id: number }"),
             move |args, responder| {
                 let open = Arc::clone(&connect_open);
                 connect_ctx.io(responder, move |ctx| open_stream(ctx, &open, &args));
@@ -687,7 +687,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .param("id", "number")
                 .param("data", "string")
                 .param("options", "{ binary?: boolean }")
-                .returns("Promise<void>"),
+                .returns("void"),
             move |args, responder| {
                 let open = Arc::clone(&send_open);
                 send_ctx.io(responder, move |_| send_on(&open, &args));

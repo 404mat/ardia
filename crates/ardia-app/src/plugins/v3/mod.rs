@@ -39,9 +39,11 @@ pub fn create(coordinator: &Arc<AppCoordinator>, data_dir: &Path, scratch: bool)
 
 pub fn start_in_background(manager: &Arc<Manager>) {
     let manager = Arc::clone(manager);
-    let spawned = std::thread::Builder::new()
-        .name("ardia-plugins-v3-start".into())
-        .spawn(move || manager.start());
+    let spawned = crate::counted::thread_under(
+        "ardia-plugins-v3-start",
+        crate::counted::token(),
+        move || manager.start(),
+    );
     if spawned.is_err() {
         log::warn!(target: "ardia_app::plugins::v3", "couldn't start programmable plugins");
     }

@@ -18,6 +18,7 @@ use super::manager::{Manager, ManagerConfig};
 use super::ui::{UiOp, UiSink, UiState};
 
 const WAIT: Duration = Duration::from_secs(30);
+const FAKE_SESSION: i64 = 41;
 
 struct StoreEnv {
     store: Arc<BrowserStore>,
@@ -49,8 +50,13 @@ impl V3Env for StoreEnv {
         done(Err(format!("{method} isn't served in tests")));
     }
 
-    fn devtools(&self, _op: DevtoolsOp, done: Done) {
-        done(Err("no engine in tests".into()));
+    fn devtools(&self, op: DevtoolsOp, done: Done) {
+        match op {
+            DevtoolsOp::Open { .. } => done(Ok(
+                json!({ "session": FAKE_SESSION, "profile": "p", "targetId": "t" }),
+            )),
+            DevtoolsOp::Send { .. } | DevtoolsOp::Close { .. } => done(Ok(json!({}))),
+        }
     }
 
     fn changed(&self) {
@@ -304,6 +310,53 @@ fn a_broken_entrypoint_is_reported_and_leaves_nothing_running() {
     assert!(problem.contains("boom"), "{problem}");
     assert!(!world.manager.is_running("broken"));
     assert!(!world.manager.disclosures()[0].problems.is_empty());
+    assert!(
+        world
+            .sink
+            .take()
+            .iter()
+            .any(|op| matches!(op, UiOp::Release { owner } if owner == "plugin:broken")),
+        "anything main registered before it threw is released"
+    );
+}
+
+#[test]
+fn a_session_the_engine_closes_frees_its_route_and_its_slot() {
+    let world = World::new();
+    world.plugin(
+        "inspector",
+        manifest("inspector", json!({ "cdp": true })),
+        &[(
+            "main.ts",
+            r#"
+import { attach, detached } from "ardia/cdp";
+import { set } from "ardia/storage";
+detached.on((event) => set("detached", event.session));
+attach("any-tab").then((opened) => set("session", opened.session));
+"#,
+        )],
+    );
+    world.approve("inspector");
+    assert_eq!(
+        world.wait_for_storage("inspector", "session"),
+        json!(FAKE_SESSION)
+    );
+    let ctx = world.manager.running("inspector").unwrap();
+    assert!(ctx.cdp.profile(FAKE_SESSION).is_some());
+    let event = json!({ "session": FAKE_SESSION, "method": "Page.loadEventFired" });
+    assert!(world.manager.route_cdp(&event));
+    assert!(
+        world
+            .manager
+            .route_cdp(&json!({ "session": FAKE_SESSION, "closed": "target_closed" }))
+    );
+    assert_eq!(
+        world.wait_for_storage("inspector", "detached"),
+        json!(FAKE_SESSION)
+    );
+    assert!(ctx.cdp.profile(FAKE_SESSION).is_none(), "the slot is free");
+    assert!(!world.manager.route_cdp(&event), "the route is gone");
+    world.manager.shutdown();
 }
 
 #[cfg(unix)]
@@ -652,6 +705,7 @@ fn settle_until(
 fn opencode_side_chat_streams_follows_the_active_tab_and_leaves_no_process_behind(
     cx: &mut TestAppContext,
 ) {
+    cx.executor().allow_parking();
     let world = World::new();
     let first = world.active();
     world.title(&first, "Docs Home");
@@ -741,6 +795,25 @@ fn opencode_side_chat_streams_follows_the_active_tab_and_leaves_no_process_behin
     settle_until(cx, &panel, "the newly active tab", |texts| {
         texts.iter().any(|text| text.contains("Changelog"))
     });
+
+    cx.update(|cx| {
+        let mounted = state.borrow().mounts("plugin:opencode-sidechat");
+        assert_eq!(mounted.len(), 1);
+        state.borrow_mut().apply(
+            UiOp::Unmount {
+                owner: "plugin:opencode-sidechat".into(),
+                handle: mounted[0],
+                reply: None,
+            },
+            cx,
+        );
+    });
+    assert_eq!(
+        state.borrow().registrations("plugin:opencode-sidechat"),
+        2,
+        "unmounting drops the panel and its view and keeps the shortcuts"
+    );
+    assert!(!ardia_ui::chrome_slots::has_dock_panels());
 
     #[cfg(unix)]
     let pid: i32 = std::fs::read_to_string(installed.join("mock").join("mock.pid"))

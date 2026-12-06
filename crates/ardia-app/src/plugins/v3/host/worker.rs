@@ -25,14 +25,44 @@ struct Worker {
 }
 
 #[derive(Default)]
+struct Book {
+    live: HashMap<u64, Worker>,
+    starting: usize,
+}
+
+#[derive(Default)]
 struct Workers {
     next: AtomicU64,
-    live: Mutex<HashMap<u64, Worker>>,
+    book: Mutex<Book>,
 }
 
 impl Workers {
+    fn reserve(&self) -> bool {
+        let mut book = self.book.lock();
+        if book.live.len() + book.starting >= MAX_WORKERS {
+            return false;
+        }
+        book.starting += 1;
+        true
+    }
+
+    fn settle(
+        &self,
+        started: Option<(u64, Worker)>,
+        alive: impl FnOnce() -> bool,
+    ) -> Option<Worker> {
+        let mut book = self.book.lock();
+        book.starting = book.starting.saturating_sub(1);
+        let (id, worker) = started?;
+        if !alive() {
+            return Some(worker);
+        }
+        book.live.insert(id, worker);
+        None
+    }
+
     fn stop(&self, id: u64) -> bool {
-        let worker = self.live.lock().remove(&id);
+        let worker = self.book.lock().live.remove(&id);
         match worker {
             Some(worker) => {
                 worker.runtime.shutdown(STOP_TIMEOUT);
@@ -42,13 +72,17 @@ impl Workers {
         }
     }
 
-    fn stop_all(&self) -> usize {
-        let all: Vec<Worker> = self.live.lock().drain().map(|(_, worker)| worker).collect();
-        let count = all.len();
+    fn stop_all(&self) {
+        let all: Vec<Worker> = self
+            .book
+            .lock()
+            .live
+            .drain()
+            .map(|(_, worker)| worker)
+            .collect();
         for worker in all {
             worker.runtime.shutdown(STOP_TIMEOUT);
         }
-        count
     }
 }
 
@@ -84,6 +118,22 @@ fn self_module(ctx: &Arc<PluginCtx>, id: u64) -> HostModule {
         .event("message", "unknown")
 }
 
+fn launch(ctx: &Arc<PluginCtx>, id: u64, entry: &str) -> Result<Worker, String> {
+    let mut config = RuntimeConfig::new(Arc::new(DirectorySource::new(ctx.dir.clone())))
+        .host_module(self_module(ctx, id));
+    config.thread_name = format!("ardia-plugin-worker-{}", ctx.id);
+    let runtime = ShellRuntime::spawn(config).map_err(|error| error.message)?;
+    if let Err(error) = runtime.load_blocking(entry, LOAD_TIMEOUT) {
+        runtime.shutdown(STOP_TIMEOUT);
+        return Err(format!("the worker didn't load: {}", error.message));
+    }
+    let Some(inbox) = runtime.emitter(SELF_MODULE, "message") else {
+        runtime.shutdown(STOP_TIMEOUT);
+        return Err("the worker has no inbox".into());
+    };
+    Ok(Worker { runtime, inbox })
+}
+
 fn start(ctx: &Arc<PluginCtx>, workers: &Arc<Workers>, args: &[Value]) -> Result<Value, String> {
     if !ctx.alive() {
         return Err(STOPPED.into());
@@ -94,29 +144,21 @@ fn start(ctx: &Arc<PluginCtx>, workers: &Arc<Workers>, args: &[Value]) -> Result
             "module must be a relative .ts, .tsx, .js or .jsx path inside the plugin".into(),
         );
     }
-    if workers.live.lock().len() >= MAX_WORKERS {
+    if !workers.reserve() {
         return Err(format!("a plugin runs at most {MAX_WORKERS} workers"));
     }
     let id = workers.next.fetch_add(1, Ordering::Relaxed) + 1;
-    let mut config = RuntimeConfig::new(Arc::new(DirectorySource::new(ctx.dir.clone())))
-        .host_module(self_module(ctx, id));
-    config.thread_name = format!("ardia-plugin-worker-{}", ctx.id);
-    let runtime = ShellRuntime::spawn(config).map_err(|error| error.message)?;
-    if let Err(error) = runtime.load_blocking(&entry, LOAD_TIMEOUT) {
-        runtime.shutdown(STOP_TIMEOUT);
-        return Err(format!("the worker didn't load: {}", error.message));
-    }
-    let Some(inbox) = runtime.emitter(SELF_MODULE, "message") else {
-        runtime.shutdown(STOP_TIMEOUT);
-        return Err("the worker has no inbox".into());
+    let worker = match launch(ctx, id, &entry) {
+        Ok(worker) => worker,
+        Err(problem) => {
+            workers.settle(None, || false);
+            return Err(problem);
+        }
     };
-    let mut live = workers.live.lock();
-    if !ctx.alive() {
-        drop(live);
-        runtime.shutdown(STOP_TIMEOUT);
+    if let Some(refused) = workers.settle(Some((id, worker)), || ctx.alive()) {
+        refused.runtime.shutdown(STOP_TIMEOUT);
         return Err(STOPPED.into());
     }
-    live.insert(id, Worker { runtime, inbox });
     ardia_telemetry::plugins_v3::note(ardia_telemetry::plugins_v3::Event::WorkerStarted);
     Ok(json!({ "id": id }))
 }
@@ -140,7 +182,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             "start",
             Signature::new()
                 .param("module", "string")
-                .returns("Promise<{ id: number }>"),
+                .returns("{ id: number }"),
             move |args, responder| {
                 let workers = Arc::clone(&start_workers);
                 start_ctx.io(responder, move |ctx| start(ctx, &workers, &args));
@@ -155,8 +197,9 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             move |args| {
                 let id = number_arg(&args, 0, "id")?;
                 let data = checked_message(args.get(1))?;
-                let live = post_workers.live.lock();
-                let worker = live
+                let book = post_workers.book.lock();
+                let worker = book
+                    .live
                     .get(&id)
                     .ok_or_else(|| format!("there's no worker {id}"))?;
                 Ok(Value::Bool(worker.inbox.emit(&data)))
@@ -164,9 +207,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         )
         .async_fn(
             "terminate",
-            Signature::new()
-                .param("id", "number")
-                .returns("Promise<boolean>"),
+            Signature::new().param("id", "number").returns("boolean"),
             move |args, responder| {
                 let workers = Arc::clone(&stop_workers);
                 stop_ctx.io(responder, move |_| {
@@ -175,4 +216,24 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             },
         )
         .event("message", "{ id: number; data: unknown }")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn starting_workers_hold_their_slot_and_a_failed_start_gives_it_back() {
+        let workers = Workers::default();
+        for _ in 0..MAX_WORKERS {
+            assert!(workers.reserve());
+        }
+        assert!(
+            !workers.reserve(),
+            "starts still loading count against the cap"
+        );
+        assert!(workers.settle(None, || true).is_none());
+        assert!(workers.reserve(), "a failed start frees its slot");
+        assert_eq!(workers.book.lock().starting, MAX_WORKERS);
+    }
 }

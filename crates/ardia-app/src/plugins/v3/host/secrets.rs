@@ -93,7 +93,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             "get",
             Signature::new()
                 .param("key", "string")
-                .returns("Promise<string | null>"),
+                .returns("string | null"),
             move |args, responder| {
                 let store = Arc::clone(&get_store);
                 get_ctx.io(responder, move |ctx| {
@@ -108,7 +108,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param("key", "string")
                 .param("value", "string")
-                .returns("Promise<void>"),
+                .returns("void"),
             move |args, responder| {
                 let store = Arc::clone(&set_store);
                 set_ctx.io(responder, move |ctx| {
@@ -120,9 +120,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         )
         .async_fn(
             "remove",
-            Signature::new()
-                .param("key", "string")
-                .returns("Promise<void>"),
+            Signature::new().param("key", "string").returns("void"),
             move |args, responder| {
                 let store = Arc::clone(&delete_store);
                 delete_ctx.io(responder, move |ctx| {
@@ -133,7 +131,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         )
         .async_fn(
             "keys",
-            Signature::new().returns("Promise<string[]>"),
+            Signature::new().returns("string[]"),
             move |_, responder| {
                 let store = Arc::clone(&keys_store);
                 keys_ctx.io(responder, move |ctx| {

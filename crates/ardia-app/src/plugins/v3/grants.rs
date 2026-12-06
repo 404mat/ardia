@@ -238,7 +238,11 @@ pub fn access_items(manifest: &ManifestV3) -> Vec<AccessItem> {
             });
         }
     };
-    flagged(caps.cdp, Blast::Cdp, "DevTools sessions on tabs");
+    flagged(
+        caps.cdp,
+        Blast::Cdp,
+        "DevTools sessions and page contents on tabs",
+    );
     flagged(caps.tabs, Blast::BrowserTabs, "active tab and tab events");
     flagged(
         caps.browser,

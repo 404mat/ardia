@@ -16,7 +16,6 @@ pub fn policy(ctx: &PluginCtx) -> SlotPolicy {
     SlotPolicy {
         window_root: ctx.effective.window_root,
         ui_overrides: ctx.effective.ui_overrides,
-        private_windows: ctx.effective.private_windows,
     }
 }
 
@@ -115,7 +114,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                     "options",
                     "{ slot: string; mode?: \"prepend\" | \"append\" | \"wrap\" | \"replace\"; view: string; export?: string; props?: unknown; priority?: number }",
                 )
-                .returns("Promise<number>"),
+                .returns("number"),
             move |args, responder| {
                 if !slot_ctx.alive() {
                     return responder.reject(STOPPED);
@@ -135,7 +134,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                     "options",
                     "{ id: string; title: string; edge: \"left\" | \"right\" | \"top\" | \"bottom\"; view: string; export?: string; props?: unknown }",
                 )
-                .returns("Promise<number>"),
+                .returns("number"),
             move |args, responder| {
                 if !dock_ctx.alive() {
                     return responder.reject(STOPPED);
@@ -150,7 +149,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         )
         .async_fn(
             "unregister",
-            Signature::new().param("handle", "number").returns("Promise<boolean>"),
+            Signature::new().param("handle", "number").returns("boolean"),
             move |args, responder| match number_arg(&args, 0, "handle") {
                 Ok(handle) => drop_ctx.ui.send(UiOp::Unmount {
                     owner: drop_ctx.owner(),
@@ -179,7 +178,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param("title", "string")
                 .param("body", "string")
-                .returns("Promise<void>"),
+                .returns("void"),
             move |args, responder| {
                 let title = match text_arg(&args, 0, "title") {
                     Ok(title) if !title.is_empty() && title.len() <= 200 => title,

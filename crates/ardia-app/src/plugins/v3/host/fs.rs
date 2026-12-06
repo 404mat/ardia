@@ -67,15 +67,38 @@ pub fn stat(path: &Path) -> Result<Value, String> {
 }
 
 pub fn read(path: &Path, encoding: &str) -> Result<Value, String> {
-    let meta = std::fs::metadata(path).map_err(|error| io_error(path, error))?;
-    if meta.len() > MAX_READ_BYTES {
-        return Err(format!(
+    read_capped(path, encoding, MAX_READ_BYTES)
+}
+
+fn read_capped(path: &Path, encoding: &str, cap: u64) -> Result<Value, String> {
+    use crate::fs_modes::OpenFlags as _;
+    use std::io::Read as _;
+    let too_big = || {
+        format!(
             "{} is over {} MB",
             path.display(),
-            MAX_READ_BYTES / 1024 / 1024
-        ));
+            cap.div_ceil(1024 * 1024)
+        )
+    };
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .open_flags(crate::fs_modes::NO_WAIT)
+        .open(path)
+        .map_err(|error| io_error(path, error))?;
+    let meta = file.metadata().map_err(|error| io_error(path, error))?;
+    if !meta.is_file() {
+        return Err(format!("{} isn't a regular file", path.display()));
     }
-    let bytes = std::fs::read(path).map_err(|error| io_error(path, error))?;
+    if meta.len() > cap {
+        return Err(too_big());
+    }
+    let mut bytes = Vec::with_capacity(meta.len() as usize);
+    file.take(cap + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| io_error(path, error))?;
+    if bytes.len() as u64 > cap {
+        return Err(too_big());
+    }
     match encoding {
         "base64" => Ok(Value::String(
             base64::engine::general_purpose::STANDARD.encode(bytes),
@@ -223,12 +246,12 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         .doc("Reads and writes files with your account's access.")
         .async_fn(
             "readText",
-            Signature::new().param("path", "string").returns("Promise<string>"),
+            Signature::new().param("path", "string").returns("string"),
             path_call(ctx, |_, path, _| read(&path, "utf8")),
         )
         .async_fn(
             "readBase64",
-            Signature::new().param("path", "string").returns("Promise<string>"),
+            Signature::new().param("path", "string").returns("string"),
             path_call(ctx, |_, path, _| read(&path, "base64")),
         )
         .async_fn(
@@ -237,7 +260,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .param("path", "string")
                 .param("text", "string")
                 .param("options", "{ append?: boolean }")
-                .returns("Promise<void>"),
+                .returns("void"),
             path_call(ctx, |_, path, args| {
                 let append = options_arg(args, 2)
                     .get("append")
@@ -251,7 +274,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param("path", "string")
                 .param("data", "string")
-                .returns("Promise<void>"),
+                .returns("void"),
             path_call(ctx, |_, path, args| {
                 write(&path, &text_arg(args, 1, "data")?, "base64", false).map(|()| Value::Null)
             }),
@@ -259,13 +282,13 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         .async_fn(
             "stat",
             Signature::new().param("path", "string").returns(
-                "Promise<{ kind: string; size: number; modified: number | null; created: number | null; readonly: boolean }>",
+                "{ kind: string; size: number; modified: number | null; created: number | null; readonly: boolean }",
             ),
             path_call(ctx, |_, path, _| stat(&path)),
         )
         .async_fn(
             "exists",
-            Signature::new().param("path", "string").returns("Promise<boolean>"),
+            Signature::new().param("path", "string").returns("boolean"),
             path_call(ctx, |_, path, _| {
                 Ok(Value::Bool(std::fs::symlink_metadata(path).is_ok()))
             }),
@@ -274,7 +297,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             "readDir",
             Signature::new()
                 .param("path", "string")
-                .returns("Promise<{ name: string; kind: string }[]>"),
+                .returns("{ name: string; kind: string }[]"),
             path_call(ctx, |_, path, _| list(&path)),
         )
         .async_fn(
@@ -282,7 +305,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param("path", "string")
                 .param("options", "{ recursive?: boolean }")
-                .returns("Promise<void>"),
+                .returns("void"),
             path_call(ctx, |_, path, args| {
                 let recursive = options_arg(args, 1)
                     .get("recursive")
@@ -302,7 +325,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param("path", "string")
                 .param("options", "{ recursive?: boolean }")
-                .returns("Promise<void>"),
+                .returns("void"),
             path_call(ctx, |_, path, args| {
                 let recursive = options_arg(args, 1)
                     .get("recursive")
@@ -324,7 +347,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param("from", "string")
                 .param("to", "string")
-                .returns("Promise<void>"),
+                .returns("void"),
             path_call(ctx, |ctx, from, args| {
                 let to = resolve(ctx, &text_arg(args, 1, "to")?)?;
                 std::fs::rename(&from, &to)
@@ -334,7 +357,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         )
         .async_fn(
             "watch",
-            Signature::new().param("path", "string").returns("Promise<number>"),
+            Signature::new().param("path", "string").returns("number"),
             move |args, responder| {
                 let watches = Arc::clone(&watch_set);
                 watch_ctx.io(responder, move |ctx| {
@@ -382,6 +405,32 @@ mod tests {
         assert_eq!(listed[0]["name"], "a.txt");
         assert_eq!(stat(&file).unwrap()["kind"], "file");
         assert!(stat(&dir.path().join("missing")).is_err());
+    }
+
+    #[test]
+    fn reads_stop_at_the_cap_and_refuse_anything_but_a_regular_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("big.txt");
+        std::fs::write(&file, vec![b'a'; 64]).unwrap();
+        assert_eq!(
+            read_capped(&file, "utf8", 64).unwrap(),
+            json!("a".repeat(64))
+        );
+        let refused = read_capped(&file, "utf8", 63).unwrap_err();
+        assert!(refused.contains("is over"), "{refused}");
+        assert!(read(dir.path(), "utf8").is_err());
+        #[cfg(unix)]
+        {
+            let folder = read(dir.path(), "utf8").unwrap_err();
+            assert!(folder.contains("isn't a regular file"), "{folder}");
+            let endless = read(Path::new("/dev/zero"), "utf8").unwrap_err();
+            assert!(endless.contains("isn't a regular file"), "{endless}");
+            let fifo = dir.path().join("pipe");
+            let name = std::ffi::CString::new(fifo.to_string_lossy().as_bytes()).unwrap();
+            assert_eq!(unsafe { libc::mkfifo(name.as_ptr(), 0o600) }, 0);
+            let piped = read(&fifo, "utf8").unwrap_err();
+            assert!(piped.contains("isn't a regular file"), "{piped}");
+        }
     }
 
     #[test]

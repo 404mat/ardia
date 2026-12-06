@@ -21,7 +21,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .param("command", "string")
                 .param("keys", "string")
                 .param("options", "{ when?: string }")
-                .returns("Promise<boolean>"),
+                .returns("boolean"),
             move |args, responder| {
                 if !register_ctx.alive() {
                     return responder.reject(STOPPED);
@@ -52,7 +52,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         )
         .async_fn(
             "unregister",
-            Signature::new().param("command", "string").returns("Promise<number>"),
+            Signature::new().param("command", "string").returns("number"),
             move |args, responder| match text_arg(&args, 0, "command") {
                 Ok(command) => unregister_ctx.ui.send(UiOp::Unbind {
                     owner: unregister_ctx.owner(),

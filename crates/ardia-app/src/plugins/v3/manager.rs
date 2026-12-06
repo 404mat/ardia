@@ -54,6 +54,7 @@ pub struct Manager {
     plugins: Mutex<BTreeMap<String, Entry>>,
     lifecycle: Mutex<()>,
     stopped: AtomicBool,
+    cdp_routes: Arc<host::cdp::Routes>,
 }
 
 fn hex(color: gpui::Hsla) -> String {
@@ -98,6 +99,7 @@ impl Manager {
             plugins: Mutex::new(BTreeMap::new()),
             lifecycle: Mutex::new(()),
             stopped: AtomicBool::new(false),
+            cdp_routes: Arc::default(),
         })
     }
 
@@ -251,6 +253,7 @@ impl Manager {
             env: Arc::clone(&self.env),
             ui: Arc::clone(&self.ui),
             theme: Arc::clone(&self.theme),
+            cdp_routes: Arc::clone(&self.cdp_routes),
         });
         let modules = host::modules(&ctx);
         let widgets = plugin_widgets(&WidgetPolicy {
@@ -283,6 +286,7 @@ impl Manager {
             && let Err(error) = runtime.load_blocking(main, LOAD_TIMEOUT)
         {
             ctx.teardown.close();
+            self.ui.send(UiOp::Release { owner: ctx.owner() });
             ctx.detach();
             runtime.shutdown(STOP_TIMEOUT);
             telemetry::failed(Failure::Entrypoint);
@@ -306,7 +310,6 @@ impl Manager {
                 runtime.shutdown(STOP_TIMEOUT);
                 self.ui.send(UiOp::Release {
                     owner: host::owner_of(id),
-                    done: None,
                 });
                 return Err(format!("{id} was removed while it started"));
             }
@@ -388,10 +391,7 @@ impl Manager {
         };
         let started = Instant::now();
         ctx.teardown.close();
-        self.ui.send(UiOp::Release {
-            owner: ctx.owner(),
-            done: None,
-        });
+        self.ui.send(UiOp::Release { owner: ctx.owner() });
         ctx.detach();
         if !runtime.shutdown(STOP_TIMEOUT) {
             telemetry::failed(Failure::Teardown);
@@ -426,9 +426,8 @@ impl Manager {
         }
         let manager = Arc::clone(self);
         let id = id.to_owned();
-        let applied = std::thread::Builder::new()
-            .name("ardia-plugins-v3".into())
-            .spawn(move || {
+        let applied =
+            crate::counted::thread_under("ardia-plugins-v3", crate::counted::token(), move || {
                 manager.apply_toggle(&id, toggle, on);
                 manager.env.changed();
             });
@@ -501,35 +500,39 @@ impl Manager {
             .collect();
         let count = all.len();
         let deadline = Instant::now() + SHUTDOWN_BUDGET;
-        let handles: Vec<_> = all
-            .into_iter()
-            .map(|Running { ctx, runtime }| {
-                let ui = Arc::clone(&self.ui);
-                std::thread::Builder::new()
-                    .name("ardia-plugins-v3-stop".into())
-                    .spawn(move || {
-                        ctx.teardown.close();
-                        ui.send(UiOp::Release {
-                            owner: ctx.owner(),
-                            done: None,
-                        });
-                        ctx.detach();
-                        runtime.shutdown(STOP_TIMEOUT);
-                    })
-            })
-            .collect();
-        for handle in handles.into_iter().flatten() {
-            while !handle.is_finished() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            if handle.is_finished() {
-                let _ = handle.join();
+        let (stopped, waiting) = std::sync::mpsc::channel();
+        let mut stopping = 0;
+        for Running { ctx, runtime } in all {
+            let ui = Arc::clone(&self.ui);
+            let stopped = stopped.clone();
+            let started = crate::counted::thread_under(
+                "ardia-plugins-v3-stop",
+                crate::counted::token(),
+                move || {
+                    ctx.teardown.close();
+                    ui.send(UiOp::Release { owner: ctx.owner() });
+                    ctx.detach();
+                    runtime.shutdown(STOP_TIMEOUT);
+                    let _ = stopped.send(());
+                },
+            );
+            stopping += usize::from(started.is_ok());
+        }
+        drop(stopped);
+        for _ in 0..stopping {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if waiting.recv_timeout(left).is_err() {
+                break;
             }
         }
         if count > 0 {
             telemetry::note_many(Event::ShutDown, count as u64);
         }
         count
+    }
+
+    pub fn route_cdp(&self, payload: &serde_json::Value) -> bool {
+        self.cdp_routes.route(payload)
     }
 
     pub fn fire(&self, owner: &str, command: &str) -> bool {

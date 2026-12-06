@@ -96,27 +96,7 @@ impl Tree {
         let Some(master) = self.pty.as_ref() else {
             return Err("only a pty process can be resized".into());
         };
-        let size = libc::winsize {
-            ws_row: rows,
-            ws_col: cols,
-            ws_xpixel: 0,
-            ws_ypixel: 0,
-        };
-        let done = unsafe {
-            libc::ioctl(
-                master.as_raw_fd(),
-                libc::TIOCSWINSZ as _,
-                &size as *const libc::winsize,
-            )
-        };
-        if done == 0 {
-            Ok(())
-        } else {
-            Err(format!(
-                "couldn't resize it ({})",
-                std::io::Error::last_os_error()
-            ))
-        }
+        set_size(master, cols, rows)
     }
 }
 
@@ -140,33 +120,80 @@ fn cloexec(fd: libc::c_int) {
     }
 }
 
-fn open_pty(cols: u16, rows: u16) -> Result<(OwnedFd, OwnedFd), String> {
+fn last_error(doing: &str) -> String {
+    format!("couldn't {doing} ({})", std::io::Error::last_os_error())
+}
+
+#[cfg(target_os = "macos")]
+fn open_pair() -> Result<(OwnedFd, OwnedFd), String> {
     let mut master: libc::c_int = -1;
     let mut slave: libc::c_int = -1;
-    let mut size = libc::winsize {
-        ws_row: rows,
-        ws_col: cols,
-        ws_xpixel: 0,
-        ws_ypixel: 0,
-    };
     let opened = unsafe {
         libc::openpty(
             &raw mut master,
             &raw mut slave,
             std::ptr::null_mut(),
             std::ptr::null_mut::<libc::termios>(),
-            &raw mut size,
+            std::ptr::null_mut::<libc::winsize>(),
         )
     };
     if opened != 0 {
-        return Err(format!(
-            "couldn't open a pty ({})",
-            std::io::Error::last_os_error()
-        ));
+        return Err(last_error("open a pty"));
     }
-    cloexec(master);
-    cloexec(slave);
     Ok(unsafe { (OwnedFd::from_raw_fd(master), OwnedFd::from_raw_fd(slave)) })
+}
+
+#[cfg(not(target_os = "macos"))]
+fn open_pair() -> Result<(OwnedFd, OwnedFd), String> {
+    let flags = libc::O_RDWR | libc::O_NOCTTY | libc::O_CLOEXEC;
+    let master = unsafe { libc::posix_openpt(flags) };
+    if master < 0 {
+        return Err(last_error("open a pty"));
+    }
+    let master = unsafe { OwnedFd::from_raw_fd(master) };
+    if unsafe { libc::grantpt(master.as_raw_fd()) } != 0
+        || unsafe { libc::unlockpt(master.as_raw_fd()) } != 0
+    {
+        return Err(last_error("unlock the pty"));
+    }
+    let mut name = [0 as libc::c_char; 128];
+    if unsafe { libc::ptsname_r(master.as_raw_fd(), name.as_mut_ptr(), name.len()) } != 0 {
+        return Err(last_error("name the pty"));
+    }
+    let slave = unsafe { libc::open(name.as_ptr(), flags) };
+    if slave < 0 {
+        return Err(last_error("open the pty's terminal"));
+    }
+    Ok((master, unsafe { OwnedFd::from_raw_fd(slave) }))
+}
+
+fn set_size(master: &OwnedFd, cols: u16, rows: u16) -> Result<(), String> {
+    let size = libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
+    let done = unsafe {
+        libc::ioctl(
+            master.as_raw_fd(),
+            libc::TIOCSWINSZ as _,
+            &size as *const libc::winsize,
+        )
+    };
+    if done == 0 {
+        Ok(())
+    } else {
+        Err(last_error("resize it"))
+    }
+}
+
+fn open_pty(cols: u16, rows: u16) -> Result<(OwnedFd, OwnedFd), String> {
+    let (master, slave) = open_pair()?;
+    cloexec(master.as_raw_fd());
+    cloexec(slave.as_raw_fd());
+    set_size(&master, cols, rows)?;
+    Ok((master, slave))
 }
 
 fn dup_file(fd: &OwnedFd) -> Result<File, String> {

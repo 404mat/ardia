@@ -12,6 +12,7 @@ use super::{PluginCtx, STOPPED, options_arg, text_arg};
 pub const TABS: &str = "ardia/tabs";
 pub const BROWSER: &str = "ardia/browser";
 pub const MAX_URL_BYTES: usize = 8 * 1024;
+pub const TAB_INFO: &str = "{ id: string; windowId: string; url: string; title: string; profile: string; profileName: string; space: string; loading: boolean; active: boolean; pinned: boolean; private: boolean }";
 pub const CONTROL_METHODS: &[&str] = &[
     "tabs.list",
     "tabs.get",
@@ -30,6 +31,15 @@ pub const CONTROL_METHODS: &[&str] = &[
     "bookmarks.tree",
     "history.search",
 ];
+pub const PAGE_METHODS: &[&str] = &["tabs.snapshot", "tabs.waitSettled"];
+
+pub fn call_refusal(method: &str, cdp: bool) -> Option<String> {
+    if !CONTROL_METHODS.contains(&method) {
+        return Some(format!("{method} isn't open to plugins"));
+    }
+    (PAGE_METHODS.contains(&method) && !cdp)
+        .then(|| format!("{method} reads page contents, so the plugin must ask for cdp"))
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TabInfo {
@@ -279,27 +289,32 @@ pub fn tabs_module(ctx: &Arc<PluginCtx>) -> HostModule {
         .doc("The active tab and live tab events, as they happen.")
         .sync_fn(
             "active",
-            Signature::new().returns("TabInfo | null"),
+            Signature::new().returns(format!("{TAB_INFO} | null")),
             move |_| {
                 let state = active_ctx.env.state().ok_or(STOPPED)?;
                 Ok(active_tab(&state, active_ctx.effective.private_windows)
                     .map_or(Value::Null, |tab| tab.to_json()))
             },
         )
-        .sync_fn("list", Signature::new().returns("TabInfo[]"), move |_| {
-            let state = list_ctx.env.state().ok_or(STOPPED)?;
-            let mut tabs: Vec<TabInfo> = visible_tabs(&state, list_ctx.effective.private_windows)
-                .into_values()
-                .collect();
-            tabs.sort_by(|a, b| (&a.window, &a.id).cmp(&(&b.window, &b.id)));
-            Ok(Value::Array(tabs.iter().map(TabInfo::to_json).collect()))
-        })
+        .sync_fn(
+            "list",
+            Signature::new().returns(format!("{TAB_INFO}[]")),
+            move |_| {
+                let state = list_ctx.env.state().ok_or(STOPPED)?;
+                let mut tabs: Vec<TabInfo> =
+                    visible_tabs(&state, list_ctx.effective.private_windows)
+                        .into_values()
+                        .collect();
+                tabs.sort_by(|a, b| (&a.window, &a.id).cmp(&(&b.window, &b.id)));
+                Ok(Value::Array(tabs.iter().map(TabInfo::to_json).collect()))
+            },
+        )
         .async_fn(
             "open",
             Signature::new()
                 .param("url", "string")
                 .param("options", "{ background?: boolean; windowId?: string }")
-                .returns("Promise<string | null>"),
+                .returns("string | null"),
             move |args, responder| {
                 open_ctx.io(responder, move |ctx| {
                     let url = checked_url(&args)?;
@@ -333,9 +348,7 @@ pub fn tabs_module(ctx: &Arc<PluginCtx>) -> HostModule {
         )
         .async_fn(
             "activate",
-            Signature::new()
-                .param("tabId", "string")
-                .returns("Promise<void>"),
+            Signature::new().param("tabId", "string").returns("void"),
             move |args, responder| {
                 activate_ctx.io(responder, move |ctx| {
                     let tab = visible_tab(ctx, &text_arg(&args, 0, "tabId")?)?;
@@ -346,9 +359,7 @@ pub fn tabs_module(ctx: &Arc<PluginCtx>) -> HostModule {
         )
         .async_fn(
             "close",
-            Signature::new()
-                .param("tabId", "string")
-                .returns("Promise<void>"),
+            Signature::new().param("tabId", "string").returns("void"),
             move |args, responder| {
                 close_ctx.io(responder, move |ctx| {
                     let tab = visible_tab(ctx, &text_arg(&args, 0, "tabId")?)?;
@@ -365,7 +376,7 @@ pub fn tabs_module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param("tabId", "string")
                 .param("url", "string")
-                .returns("Promise<void>"),
+                .returns("void"),
             move |args, responder| {
                 navigate_ctx.io(responder, move |ctx| {
                     let tab = visible_tab(ctx, &text_arg(&args, 0, "tabId")?)?;
@@ -375,9 +386,9 @@ pub fn tabs_module(ctx: &Arc<PluginCtx>) -> HostModule {
                 });
             },
         )
-        .event("activeChanged", "TabInfo | null")
-        .event("opened", "TabInfo")
-        .event("updated", "TabInfo")
+        .event("activeChanged", format!("{TAB_INFO} | null"))
+        .event("opened", TAB_INFO)
+        .event("updated", TAB_INFO)
         .event("closed", "{ id: string }")
 }
 
@@ -391,18 +402,20 @@ pub fn browser_module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param("method", "string")
                 .param("params", "Record<string, unknown>")
-                .returns("Promise<unknown>"),
+                .returns("unknown"),
             move |args, responder| {
                 if !call_ctx.alive() {
                     return responder.reject(STOPPED);
                 }
                 let method = match text_arg(&args, 0, "method") {
-                    Ok(method) if CONTROL_METHODS.contains(&method.as_str()) => method,
-                    Ok(method) => {
-                        return responder.reject(format!("{method} isn't open to plugins"));
-                    }
+                    Ok(method) => method,
                     Err(problem) => return responder.reject(problem),
                 };
+                if let Some(refusal) =
+                    call_refusal(&method, call_ctx.manifest.capabilities.cdp)
+                {
+                    return responder.reject(refusal);
+                }
                 let params = args.get(1).cloned().unwrap_or(json!({}));
                 call_ctx.env.control(
                     &method,
@@ -442,4 +455,20 @@ pub fn browser_module(ctx: &Arc<PluginCtx>) -> HostModule {
                 ))
             },
         )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn page_contents_need_the_disclosed_cdp_capability() {
+        assert_eq!(call_refusal("tabs.list", false), None);
+        for method in PAGE_METHODS {
+            assert!(CONTROL_METHODS.contains(method));
+            assert!(call_refusal(method, false).is_some_and(|why| why.contains("cdp")));
+            assert_eq!(call_refusal(method, true), None);
+        }
+        assert!(call_refusal("eval_command", true).is_some_and(|why| why.contains("isn't open")));
+    }
 }

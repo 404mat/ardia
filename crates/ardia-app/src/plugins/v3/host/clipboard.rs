@@ -12,7 +12,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         .doc("Reads and writes clipboard text. Hidden and test instances use a private clipboard.")
         .async_fn(
             "readText",
-            Signature::new().returns("Promise<string | null>"),
+            Signature::new().returns("string | null"),
             move |_, responder| {
                 if !read_ctx.alive() {
                     return responder.reject(STOPPED);
@@ -22,9 +22,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         )
         .async_fn(
             "writeText",
-            Signature::new()
-                .param("text", "string")
-                .returns("Promise<void>"),
+            Signature::new().param("text", "string").returns("void"),
             move |args, responder| {
                 if !write_ctx.alive() {
                     return responder.reject(STOPPED);

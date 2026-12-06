@@ -65,7 +65,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use ardia_shell::{HostModule, Signature};
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde_json::{Map, Value, json};
 
 use super::{PluginCtx, STOPPED, number_arg, options_arg, text_arg};
@@ -148,6 +148,20 @@ struct Proc {
     command: String,
     tree: os::Tree,
     stdin: Mutex<Option<Box<dyn Write + Send>>>,
+    ended: Mutex<bool>,
+    ending: Condvar,
+}
+
+impl Proc {
+    fn mark_ended(&self) {
+        *self.ended.lock() = true;
+        self.ending.notify_all();
+    }
+
+    fn wait_ended(&self, deadline: Instant) {
+        let mut ended = self.ended.lock();
+        while !*ended && !self.ending.wait_until(&mut ended, deadline).timed_out() {}
+    }
 }
 
 #[derive(Default)]
@@ -157,16 +171,8 @@ pub struct Table {
 }
 
 impl Table {
-    pub fn len(&self) -> usize {
+    fn len(&self) -> usize {
         self.live.lock().len()
-    }
-
-    pub fn is_empty(&self) -> bool {
-        self.live.lock().is_empty()
-    }
-
-    pub fn pids(&self) -> Vec<u32> {
-        self.live.lock().values().map(|proc| proc.pid).collect()
     }
 
     pub fn stop_all(&self, grace: Duration) -> usize {
@@ -175,12 +181,14 @@ impl Table {
             return 0;
         }
         for proc in &procs {
-            drop(proc.stdin.lock().take());
             proc.tree.terminate();
+            if let Some(mut stdin) = proc.stdin.try_lock() {
+                stdin.take();
+            }
         }
         let deadline = Instant::now() + grace;
-        while Instant::now() < deadline && procs.iter().any(|proc| !proc.tree.exited()) {
-            std::thread::sleep(Duration::from_millis(10));
+        for proc in &procs {
+            proc.wait_ended(deadline);
         }
         for proc in &procs {
             proc.tree.kill();
@@ -265,7 +273,7 @@ fn request(ctx: &PluginCtx, args: &[Value]) -> Result<Request, String> {
     })
 }
 
-fn pump(ctx: Arc<PluginCtx>, id: u64, stream: &'static str, mut reader: Box<dyn Read + Send>) {
+fn pump(ctx: &PluginCtx, id: u64, stream: &'static str, mut reader: Box<dyn Read + Send>) {
     let mut buffer = vec![0u8; CHUNK_BYTES];
     let mut carry = Vec::new();
     loop {
@@ -329,6 +337,8 @@ pub fn spawn(ctx: &Arc<PluginCtx>, table: &Arc<Table>, args: &[Value]) -> Result
         command: request.command,
         tree: spawned.tree,
         stdin: Mutex::new(spawned.stdin),
+        ended: Mutex::new(false),
+        ending: Condvar::new(),
     });
     table.live.lock().insert(id, Arc::clone(&proc));
     if !ctx.alive() {
@@ -338,30 +348,30 @@ pub fn spawn(ctx: &Arc<PluginCtx>, table: &Arc<Table>, args: &[Value]) -> Result
         return Err(STOPPED.into());
     }
     ardia_telemetry::plugins_v3::note(Event::ProcessSpawned);
-    let mut readers = Vec::new();
+    let (drained, draining) = std::sync::mpsc::channel();
+    let mut readers = 0;
     for (stream, reader) in [("stdout", Some(spawned.stdout)), ("stderr", spawned.stderr)] {
         let Some(reader) = reader else {
             continue;
         };
-        let pumped = Arc::clone(ctx);
-        if let Ok(handle) = std::thread::Builder::new()
-            .name(format!("ardia-plugin-{stream}-{}", ctx.id))
-            .spawn(move || pump(pumped, id, stream, reader))
-        {
-            readers.push(handle);
-        }
+        let drained = drained.clone();
+        let pumped = ctx.spawn_thread(stream, move |ctx| {
+            pump(&ctx, id, stream, reader);
+            let _ = drained.send(());
+        });
+        readers += usize::from(pumped);
     }
+    drop(drained);
     let waiter_table = Arc::clone(table);
     let waited = Arc::clone(&proc);
     let started = ctx.spawn_thread("wait", move |ctx| {
         let (code, signal) = waited.tree.wait();
+        waited.mark_ended();
         let deadline = Instant::now() + DRAIN_AFTER_EXIT;
-        for reader in readers {
-            while !reader.is_finished() && Instant::now() < deadline {
-                std::thread::sleep(Duration::from_millis(5));
-            }
-            if reader.is_finished() {
-                let _ = reader.join();
+        for _ in 0..readers {
+            let left = deadline.saturating_duration_since(Instant::now());
+            if draining.recv_timeout(left).is_err() {
+                break;
             }
         }
         waited.tree.kill();
@@ -418,7 +428,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                     "options",
                     "{ cwd?: string; env?: Record<string, string>; pty?: boolean; cols?: number; rows?: number }",
                 )
-                .returns("Promise<{ id: number; pid: number }>"),
+                .returns("{ id: number; pid: number }"),
             move |args, responder| match spawn(&spawn_ctx, &spawn_table, &args) {
                 Ok(value) => responder.resolve(value),
                 Err(message) => responder.reject(message),
@@ -429,7 +439,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param("id", "number")
                 .param("data", "string")
-                .returns("Promise<void>"),
+                .returns("void"),
             move |args, responder| {
                 let table = Arc::clone(&write_table);
                 write_ctx.io(responder, move |_| {
@@ -458,7 +468,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param("id", "number")
                 .param("signal", "\"term\" | \"kill\"")
-                .returns("Promise<void>"),
+                .returns("void"),
             move |args, responder| {
                 let table = Arc::clone(&kill_table);
                 kill_ctx.io(responder, move |_| {
@@ -526,6 +536,52 @@ mod tests {
         assert_eq!(format!("{first}{second}"), text);
         assert!(carry.is_empty());
         assert_eq!(decode(&mut carry, &[0xff, b'a']), "\u{fffd}a");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stopping_never_waits_on_a_writer_stuck_on_a_full_stdin_pipe() {
+        let spawned = os::spawn(&os::Launch {
+            program: Path::new("/bin/sh"),
+            args: &["-c".to_owned(), "sleep 30".to_owned()],
+            cwd: None,
+            env: &[],
+            pty: None,
+        })
+        .expect("sh starts");
+        let proc = Arc::new(Proc {
+            id: 1,
+            pid: spawned.pid,
+            command: "sh".into(),
+            tree: spawned.tree,
+            stdin: Mutex::new(spawned.stdin),
+            ended: Mutex::new(false),
+            ending: Condvar::new(),
+        });
+        let table = Table::default();
+        table.live.lock().insert(1, Arc::clone(&proc));
+        let (writing, wrote) = std::sync::mpsc::channel();
+        let writer = Arc::clone(&proc);
+        let blocked = std::thread::spawn(move || {
+            let mut stdin = writer.stdin.lock();
+            let _ = writing.send(());
+            let chunk = vec![b'x'; 1024 * 1024];
+            let outcome = stdin.as_mut().map(|pipe| pipe.write_all(&chunk));
+            matches!(outcome, Some(Err(_)))
+        });
+        wrote.recv().unwrap();
+        let started = Instant::now();
+        assert_eq!(table.stop_all(Duration::from_millis(200)), 1);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "stopping took {:?}",
+            started.elapsed()
+        );
+        assert!(
+            blocked.join().unwrap(),
+            "the stuck write fails once the tree is gone"
+        );
+        proc.tree.wait();
     }
 
     #[test]

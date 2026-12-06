@@ -96,6 +96,8 @@ pub struct PluginCtx {
     pub ui: Arc<dyn UiSink>,
     pub theme: Arc<RwLock<ThemeInfo>>,
     pub teardown: Teardown,
+    pub cdp: cdp::Sessions,
+    pub cdp_routes: Arc<cdp::Routes>,
     emitters: Mutex<HashMap<(String, String), HostEmitter>>,
     runtime: Mutex<Option<ShellRuntime>>,
     io_threads: Arc<AtomicUsize>,
@@ -111,6 +113,7 @@ pub struct CtxParts {
     pub env: Arc<dyn V3Env>,
     pub ui: Arc<dyn UiSink>,
     pub theme: Arc<RwLock<ThemeInfo>>,
+    pub cdp_routes: Arc<cdp::Routes>,
 }
 
 impl PluginCtx {
@@ -126,6 +129,8 @@ impl PluginCtx {
             ui: parts.ui,
             theme: parts.theme,
             teardown: Teardown::default(),
+            cdp: cdp::Sessions::default(),
+            cdp_routes: parts.cdp_routes,
             emitters: Mutex::new(HashMap::new()),
             runtime: Mutex::new(None),
             io_threads: Arc::new(AtomicUsize::new(0)),
@@ -193,16 +198,18 @@ impl PluginCtx {
         }
         let ctx = Arc::clone(self);
         let counter = Arc::clone(&self.io_threads);
-        let spawned = std::thread::Builder::new()
-            .name(format!("ardia-plugin-io-{}", self.id))
-            .spawn(move || {
+        let spawned = crate::counted::thread_under(
+            &format!("ardia-plugin-io-{}", self.id),
+            crate::counted::token(),
+            move || {
                 let outcome = job(&ctx);
                 counter.fetch_sub(1, Ordering::AcqRel);
                 match outcome {
                     Ok(value) => responder.resolve(value),
                     Err(message) => responder.reject(message),
                 }
-            });
+            },
+        );
         if spawned.is_err() {
             self.io_threads.fetch_sub(1, Ordering::AcqRel);
         }
@@ -217,10 +224,12 @@ impl PluginCtx {
             return false;
         }
         let ctx = Arc::clone(self);
-        std::thread::Builder::new()
-            .name(format!("ardia-plugin-{label}-{}", self.id))
-            .spawn(move || job(ctx))
-            .is_ok()
+        crate::counted::thread_under(
+            &format!("ardia-plugin-{label}-{}", self.id),
+            crate::counted::token(),
+            move || job(ctx),
+        )
+        .is_ok()
     }
 }
 

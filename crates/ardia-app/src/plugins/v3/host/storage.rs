@@ -116,9 +116,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         .doc("A persistent key-value store kept for this plugin alone.")
         .async_fn(
             "get",
-            Signature::new()
-                .param("key", "string")
-                .returns("Promise<unknown>"),
+            Signature::new().param("key", "string").returns("unknown"),
             move |args, responder| {
                 let store = Arc::clone(&get_store);
                 get_ctx.io(responder, move |_| {
@@ -131,7 +129,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param("key", "string")
                 .param("value", "unknown")
-                .returns("Promise<void>"),
+                .returns("void"),
             move |args, responder| {
                 let store = Arc::clone(&set_store);
                 set_ctx.io(responder, move |_| {
@@ -143,9 +141,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         )
         .async_fn(
             "remove",
-            Signature::new()
-                .param("key", "string")
-                .returns("Promise<boolean>"),
+            Signature::new().param("key", "string").returns("boolean"),
             move |args, responder| {
                 let store = Arc::clone(&delete_store);
                 delete_ctx.io(responder, move |_| {
@@ -155,7 +151,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         )
         .async_fn(
             "keys",
-            Signature::new().returns("Promise<string[]>"),
+            Signature::new().returns("string[]"),
             move |_, responder| {
                 let store = Arc::clone(&keys_store);
                 keys_ctx.io(responder, move |_| {
@@ -167,7 +163,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         )
         .async_fn(
             "clear",
-            Signature::new().returns("Promise<void>"),
+            Signature::new().returns("void"),
             move |_, responder| {
                 let store = Arc::clone(&store);
                 clear_ctx.io(responder, move |_| store.clear().map(|()| Value::Null));

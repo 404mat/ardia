@@ -425,7 +425,6 @@ pub fn valid_panel_title(title: &str) -> bool {
 pub struct SlotPolicy {
     pub window_root: bool,
     pub ui_overrides: bool,
-    pub private_windows: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1576,7 +1575,6 @@ mod tests {
                 SlotPolicy {
                     window_root: true,
                     ui_overrides: true,
-                    private_windows: false,
                 },
                 cx,
             )

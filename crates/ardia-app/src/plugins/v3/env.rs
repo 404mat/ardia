@@ -84,6 +84,32 @@ fn engine_reply(
     });
 }
 
+fn control_failure(error: crate::ipc::ControlError) -> String {
+    format!("{}: {}", error.code, error.message)
+}
+
+fn answer_control(c: &AppCoordinator, method: &str, params: Value, done: Done) {
+    use crate::control_ops::table::{self, Run};
+    let Some((entry, later)) = table::find(method).and_then(|entry| match &entry.run {
+        Run::Later(later) => Some((entry, *later)),
+        Run::Now(_) => None,
+    }) else {
+        return done(c.answer_control(method, &params).map_err(control_failure));
+    };
+    if let Err(problem) = c
+        .control_admits(0, method)
+        .and_then(|()| entry.checked(&params))
+    {
+        return done(Err(control_failure(problem)));
+    }
+    later(
+        c,
+        0,
+        params,
+        Box::new(move |answer| done(answer.map_err(control_failure))),
+    );
+}
+
 impl V3Env for CoordinatorV3Env {
     fn state(&self) -> Option<Arc<BrowserState>> {
         self.with(|c| c.store().snapshot())
@@ -114,12 +140,7 @@ impl V3Env for CoordinatorV3Env {
             return done(Err("Ardia is closing".into()));
         };
         let method = method.to_owned();
-        coordinator.post(move |c| {
-            done(
-                c.answer_control(&method, &params)
-                    .map_err(|error| format!("{}: {}", error.code, error.message)),
-            )
-        });
+        coordinator.post(move |c| answer_control(c, &method, params, done));
     }
 
     fn devtools(&self, op: DevtoolsOp, done: Done) {
