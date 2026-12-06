@@ -1336,9 +1336,7 @@ mod platform {
             Step::Nothing => {}
             Step::Prepare(id) => prepare(id, again),
             Step::Apply(icon) => {
-                let taken = cx.set_window_icon(icon);
-                let tried = !cx.windows().is_empty();
-                if record(shown, tried.then_some(taken)) {
+                if record(shown, cx.set_window_icon(icon)) {
                     ardia_telemetry::counts::count("app_icon_window_icon_refusals");
                     cx.refresh_windows();
                 }
