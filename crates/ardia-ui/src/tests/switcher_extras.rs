@@ -773,7 +773,7 @@ fn closing_the_pane_a_split_entry_shows_keeps_the_split_in_the_open_switcher(
         browser.act(
             cx,
             ardia_state::Action::CloseTabs {
-                tabs: vec![shown.clone()],
+                tabs: vec![shown],
                 last_closes_window: false,
             },
         );
@@ -781,7 +781,7 @@ fn closing_the_pane_a_split_entry_shows_keeps_the_split_in_the_open_switcher(
         let open = open_now(&browser).expect("the switcher stays open");
         assert_eq!(
             open.ids,
-            [outside.clone(), survivor.clone()],
+            [outside, survivor.clone()],
             "{panes} panes: a surviving pane takes the closed pane's place"
         );
         assert_eq!(open.index, 1, "{panes} panes: the pick stays on the split");

@@ -1936,7 +1936,7 @@ mod tests {
         let state = session.store.snapshot();
         let owner = state.window(session.window.as_str()).expect("the window");
         assert_eq!(
-            one_entry_per_split(&state, owner, vec![x.clone(), a.clone()], Some(&x)),
+            one_entry_per_split(&state, owner, vec![x.clone(), a], Some(&x)),
             [x, b]
         );
     }
