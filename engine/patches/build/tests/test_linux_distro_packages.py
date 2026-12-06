@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
+import contextlib
 import datetime
 import importlib.util
+import io
 import json
 import os
 import pathlib
@@ -10,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 import xml.etree.ElementTree as ElementTree
 
 REPO = pathlib.Path(__file__).resolve().parents[4]
@@ -537,6 +540,45 @@ class FlatpakTests(unittest.TestCase):
         self.assertIsNone(releases[1].find('description'))
         self.assertEqual([release.find("url[@type='details']").text for release in releases],
                          ['https://ardia.dev/release-notes#0.3.0', 'https://ardia.dev/release-notes#0.2.9'])
+
+    def test_from_tarball_forwards_screenshots_ref_to_flatpak_metainfo(self):
+        commit = 'a' * 40
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            tarball = root / 'Ardia-0.2.49-linux-x64.tar.xz'
+            tarball.write_bytes(b'tarball')
+
+            def run_case(output, extra_args):
+                captured = []
+
+                def fake_run(command, **_kwargs):
+                    if 'flatpak-builder' in command:
+                        manifest = pathlib.Path(command[-1])
+                        captured.append((manifest.parent / f'{formats.FLATPAK_ID}.metainfo.xml').read_text())
+                    return subprocess.CompletedProcess(command, 0)
+
+                argv = ['linux_formats.py', 'from-tarball', '--tarball', str(tarball), '--version', '0.2.49', '--flatpak', str(output), *extra_args]
+                with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()), \
+                     mock.patch.object(sys, 'argv', argv), \
+                     mock.patch.object(formats.shutil, 'which', side_effect=lambda tool: f'/usr/bin/{tool}'), \
+                     mock.patch.object(formats.subprocess, 'run', side_effect=fake_run):
+                    formats.main()
+                self.assertEqual(len(captured), 1)
+                return [image.text for image in ElementTree.fromstring(captured[0]).iter('image')]
+
+            pinned = run_case(root / 'pinned.flatpak', ['--screenshots-ref', commit])
+            self.assertTrue(pinned and all(url.startswith(f'https://raw.githubusercontent.com/ardia-browser/ardia/{commit}/') for url in pinned), pinned)
+            default = run_case(root / 'default.flatpak', [])
+            self.assertTrue(default and all(url.startswith('https://raw.githubusercontent.com/ardia-browser/ardia/v0.2.49/') for url in default), default)
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), self.assertRaises(SystemExit) as exited:
+                with mock.patch.object(sys, 'argv', ['linux_formats.py', 'from-tarball', '--tarball', str(tarball), '--version', '0.2.49', '--flatpak', str(root / 'bad.flatpak'), '--screenshots-ref', 'main']), \
+                     mock.patch.object(formats.shutil, 'which', side_effect=lambda tool: f'/usr/bin/{tool}'), \
+                     mock.patch.object(formats.subprocess, 'run') as fake_run:
+                    formats.main()
+            self.assertNotEqual(exited.exception.code, 0)
+            self.assertIn('never a branch', stderr.getvalue())
+            fake_run.assert_not_called()
 
     @unittest.skipUnless(shutil.which('appstreamcli'), 'appstreamcli')
     def test_appstreamcli_accepts_the_metainfo(self):

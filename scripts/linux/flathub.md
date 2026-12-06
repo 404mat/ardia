@@ -15,7 +15,7 @@ what changes in the app once it is there.
 | --- | --- |
 | `dev.ardia.Ardia.json` | The manifest: `org.freedesktop.Platform` and `org.chromium.Chromium.BaseApp` at `FLATPAK_BRANCH`, zypak pinned by tag and commit, and the `ardia` module, whose source is the release tarball as an `archive` with its sha256 |
 | `dev.ardia.Ardia.metainfo.xml` | Name, summary, description, screenshots, light and dark brand colours, URLs, keywords, input and display support, the OARS rating and the last five stable releases, each with its Linux lines from `apps/site/src/content/release-notes/<version>.md` |
-| `cobalt.ini` | The Chromium BaseApp launcher's settings: starts `/app/lib/ardia/chrome` through zypak |
+| `cobalt.ini` | The Chromium BaseApp launcher's settings: starts `/app/lib/ardia/ardia` through zypak |
 | `flathub.json` | `{"only-arches": ["x86_64"]}`: the tarball is x86_64 only, so Flathub doesn't try aarch64 |
 
 ```bash
@@ -64,7 +64,9 @@ tarball, .deb, .rpm, AppImage and this Flatpak. Everything in it is free softwar
 `archive`, not `extra-data`. flatpak-external-data-checker tracks the latest stable GitHub release.
 
 ### Permissions
-- `--share=network`, `--share=ipc`, `--socket=wayland`, `--socket=fallback-x11`, `--socket=pulseaudio`: a browser.
+- `--share=network`, `--share=ipc`, `--socket=wayland`, `--socket=x11`, `--socket=pulseaudio`: a browser. `--socket=x11`
+  is requested instead of `--socket=fallback-x11` because Ardia's GPUI shell hosts Chromium windows over X11/XWayland
+  even on Wayland sessions.
 - `--device=all`: GPU acceleration, webcams and microphones for WebRTC calls, FIDO2 security keys over hidraw for
   WebAuthn, and gamepads for the Gamepad API. `--device=dri` covers only the first. Chrome, Chromium, Brave and
   Vivaldi on Flathub hold the same grant.
@@ -176,10 +178,11 @@ feature completeness.
 - **#3642, native messaging.** A fix that starts host programs needs `--talk-name=org.freedesktop.Flatpak`, which
   reviewers question for any app, so it should stay out of the submission. It is not quick: it needs a wrapper per
   host or the WebExtensions portal, which isn't in xdg-desktop-portal yet.
-- **#3643, default browser.** Not a blocker. The quick, isolated part is UI only: in a Flatpak (the shared UI already
-  knows it is one from `~/.var/app/dev.ardia.Ardia` in its config path, `apps/desktop/src/platform/linux/hostUpdates.ts`),
-  Settings could replace Set Ardia as Default with a line pointing at the desktop's default-apps settings instead of
-  a button that does nothing. Reporting whether Ardia is the default needs the engine.
+- **#3643, default browser.** Not a blocker. The quick, isolated part is UI only: inside a Flatpak (the desktop app
+  already reads `FLATPAK_ID` in `crates/ardia-app/src/system_setup.rs` to resolve its desktop ID), Settings could
+  replace Set Ardia as Default with a line pointing at the desktop's default-apps settings instead of calling
+  `xdg-settings` from inside the sandbox. Reporting whether Ardia is the default from inside the sandbox needs a
+  host-side mechanism or portal.
 
 ## Checking it locally
 
@@ -210,5 +213,5 @@ scripts/linux/flatpak-install-test.sh flathub-submission/ardia.flatpak
 ```
 
 The only remaining note is appstream's pedantic `cid-contains-uppercase-letter`: the id is `dev.ardia.Ardia`, as
-Flathub's own naming rules allow, and Flathub ignores pedantic notes. The Linux workflow's Flatpak job lints the
+Flathub's own naming rules allow, and Flathub ignores pedantic notes. The Linux workflow's `gpui-x64` job lints the
 manifest with the same image (pinned by digest) and validates the metainfo offline on every full run.

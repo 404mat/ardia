@@ -787,7 +787,7 @@ def write_flatpak_manifest(folder, version, source, screenshots_ref=None):
     return manifest
 
 
-def build_flatpak_from_source(source, destination, version, work=None):
+def build_flatpak_from_source(source, destination, version, work=None, screenshots_ref=None):
     for tool in ('flatpak', 'flatpak-builder'):
         if shutil.which(tool) is None:
             raise ValueError(f'{tool} is required to build the Flatpak (apt install flatpak flatpak-builder)')
@@ -797,7 +797,7 @@ def build_flatpak_from_source(source, destination, version, work=None):
         state_env = os.environ.get('ARDIA_FLATPAK_STATE_DIR')
         state_dir = pathlib.Path(state_env) if state_env else folder / 'state'
         state_dir.mkdir(parents=True, exist_ok=True)
-        manifest = write_flatpak_manifest(folder / 'manifest', version, source)
+        manifest = write_flatpak_manifest(folder / 'manifest', version, source, screenshots_ref)
         subprocess.run(['flatpak', 'remote-add', '--user', '--if-not-exists', 'flathub', FLATHUB], check=True)
         subprocess.run([*bus, 'flatpak-builder', '--user', '--install-deps-from=flathub', '--disable-rofiles-fuse', '--force-clean', '--default-branch=stable',
                         f'--state-dir={state_dir}', f'--repo={folder}/repo', str(folder / 'build'), str(manifest)], check=True, stdout=subprocess.DEVNULL)
@@ -806,15 +806,15 @@ def build_flatpak_from_source(source, destination, version, work=None):
     return destination
 
 
-def build_flatpak(tarball, destination, version, work=None):
+def build_flatpak(tarball, destination, version, work=None, screenshots_ref=None):
     tarball = pathlib.Path(tarball).resolve()
     digest = hashlib.sha256(tarball.read_bytes()).hexdigest()
-    return build_flatpak_from_source({'path': str(tarball), 'sha256': digest}, destination, version, work=work)
+    return build_flatpak_from_source({'path': str(tarball), 'sha256': digest}, destination, version, work=work, screenshots_ref=screenshots_ref)
 
 
-def build_flatpak_from_dir(root, destination, version, work=None):
+def build_flatpak_from_dir(root, destination, version, work=None, screenshots_ref=None):
     root = pathlib.Path(root).resolve()
-    return build_flatpak_from_source({'dir': str(root)}, destination, version, work=work)
+    return build_flatpak_from_source({'dir': str(root)}, destination, version, work=work, screenshots_ref=screenshots_ref)
 
 
 def appimage_tools(cache=None):
@@ -870,7 +870,7 @@ def build_appimage(root, destination, tools=None):
     return destination
 
 
-def from_tarball(tarball, version, rpm=None, flatpak=None):
+def from_tarball(tarball, version, rpm=None, flatpak=None, screenshots_ref=None):
     for path in (rpm, flatpak):
         if path is not None and path.exists():
             raise ValueError(f'refusing to overwrite {path}')
@@ -881,7 +881,7 @@ def from_tarball(tarball, version, rpm=None, flatpak=None):
             build_rpm(pathlib.Path(scratch) / 'ardia', rpm, version)
             print(rpm)
     if flatpak is not None:
-        build_flatpak(tarball, flatpak, version)
+        build_flatpak(tarball, flatpak, version, screenshots_ref=screenshots_ref)
         print(flatpak)
 
 
@@ -897,6 +897,7 @@ def main():
     tarball.add_argument('--version', required=True)
     tarball.add_argument('--rpm', type=pathlib.Path)
     tarball.add_argument('--flatpak', type=pathlib.Path)
+    tarball.add_argument('--screenshots-ref', help='the tag or full commit the Flatpak screenshot URLs are pinned to (default: v<version>)')
     rpm = commands.add_parser('rpm', help='build an .rpm from an installed tree (a folder holding usr/), as the .rpm install test does for its older build')
     rpm.add_argument('--tree', type=pathlib.Path, required=True)
     rpm.add_argument('--version', required=True)
@@ -910,7 +911,7 @@ def main():
     args = parser.parse_args()
     try:
         if args.command == 'from-tarball':
-            from_tarball(args.tarball.resolve(), args.version, args.rpm and args.rpm.resolve(), args.flatpak and args.flatpak.resolve())
+            from_tarball(args.tarball.resolve(), args.version, args.rpm and args.rpm.resolve(), args.flatpak and args.flatpak.resolve(), args.screenshots_ref)
         elif args.command == 'rpm':
             print(rpmbuild(args.tree.resolve(), args.destination.resolve(), args.version, 'w1T.zstdio' if args.fast else RPM_PAYLOAD))
         else:
