@@ -52,6 +52,11 @@ bool ShellTakesLaunch(const Launch& launch) {
   return std::ranges::all_of(launch.urls, [](const std::string& url) { return ShellTakesUrl(url); });
 }
 
+bool ShellOpensWindowFor(const Launch& launch) {
+  if (launch.background || launch.process_startup || !launch.has_window || !launch.urls.empty()) return false;
+  return std::ranges::none_of(launch.switches, SwitchKeepsChromiumOpening);
+}
+
 Inbox::Inbox() = default;
 Inbox::~Inbox() = default;
 
