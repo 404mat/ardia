@@ -315,7 +315,13 @@ impl BrowserWindow {
         self.chrome.toasts.retain(|shown| !shown.is_twin_of(&toast));
         self.chrome.toasts.push_back(toast);
         while self.chrome.toasts.len() > MAX_TOASTS {
-            self.chrome.toasts.pop_front();
+            let oldest_passing = self
+                .chrome
+                .toasts
+                .iter()
+                .position(|shown| shown.expires_at.is_some())
+                .unwrap_or(0);
+            self.chrome.toasts.remove(oldest_passing);
         }
     }
 }
@@ -390,6 +396,33 @@ mod tests {
         );
         assert!(WindowKind::Main.is_saved() && !WindowKind::LittleArdia.is_saved());
         assert_eq!(WindowKind::Incognito.key(), "private");
+    }
+
+    #[test]
+    fn a_toast_waiting_for_an_answer_outlasts_passing_ones() {
+        let mut w = BrowserWindow::new(
+            WindowId::new("w"),
+            WindowKind::Main,
+            ProfileId::default_profile(),
+            0,
+        );
+        let toast = |id: u64, expires_at: Option<i64>| Toast {
+            id,
+            kind: ToastKind::Info,
+            message: format!("{id}"),
+            action: None,
+            icon: None,
+            created_at: id as i64,
+            expires_at,
+        };
+        w.push_toast(toast(1, None));
+        for id in 2..8 {
+            w.push_toast(toast(id, Some(id as i64 + 2_600)));
+        }
+        assert_eq!(
+            w.chrome.toasts.iter().map(|t| t.id).collect::<Vec<_>>(),
+            vec![1, 6, 7]
+        );
     }
 
     #[test]
