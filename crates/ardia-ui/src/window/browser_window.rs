@@ -5339,17 +5339,14 @@ impl BrowserWindowView {
             .filter_map(|tab| {
                 let rect = if stock_shown {
                     self.active_pane(page, &tab.id)
-                } else if let Some(bounds) =
-                    crate::window::viewports::measured(self.gpui_window, &tab.id)
-                {
+                } else {
+                    let bounds = crate::window::viewports::measured(self.gpui_window, &tab.id)?;
                     Rect::new(
                         crate::scale::points(bounds.origin.x),
                         crate::scale::points(bounds.origin.y),
                         crate::scale::points(bounds.size.width),
                         crate::scale::points(bounds.size.height),
                     )
-                } else {
-                    return None;
                 };
                 let live = find_target.as_ref() == Some(&tab.id);
                 Some((tab, rect, live))
