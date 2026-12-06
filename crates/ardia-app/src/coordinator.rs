@@ -269,6 +269,7 @@ pub struct Bridge {
     pub(crate) link_waits: HashSet<EngineTabId>,
     pub(crate) adopting_offers: HashSet<EngineTabId>,
     pub(crate) link_peeks: HashMap<TabId, std::time::Instant>,
+    pub(crate) link_keys_applied: Option<(&'static str, &'static str)>,
     pub(crate) unbound_commits: crate::control_events::UnboundCommits,
     pub(crate) page_notes: crate::page_notifications::Book,
     pub shown: HashMap<WindowId, Vec<TabId>>,

@@ -1264,6 +1264,9 @@ impl AppCoordinator {
                     crate::telemetry_events::note_engine_counts(&service.payload)
                 }
                 ardia_engine::ServiceTopic::PagePressed => self.note_page_press(&service.payload),
+                _ if service.topic == crate::peek_links::ENGINE_LINK_TOPIC => {
+                    self.engine_link_opened(&service.payload)
+                }
                 _ => log::debug!("engine service event {}", service.topic),
             },
             EngineEvent::ExtensionActionPopup { tab, popup } => {

@@ -109,6 +109,8 @@ pub mod menu_test;
 pub mod menu_tracking;
 pub mod mouse_gestures;
 pub mod mouse_shortcuts;
+#[cfg(windows)]
+pub mod mouse_watch;
 #[cfg(unix)]
 pub mod native_messaging;
 pub mod native_ui;

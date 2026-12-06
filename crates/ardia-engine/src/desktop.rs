@@ -2359,6 +2359,15 @@ impl<T: DesktopTransport> BrowserEngine for DesktopEngine<T> {
         self.set_page_script_op(script)
     }
 
+    fn set_link_keys(&self, peek: &str, split: &str) -> EngineResult<()> {
+        if self.backend() != EngineBackend::Windows {
+            return Err(EngineError::Unsupported("set the link peek keys"));
+        }
+        self.require_host("set the link peek keys")?;
+        self.sync("peek.config", json!({ "peek": peek, "split": split }), 0)
+            .map(|_| ())
+    }
+
     fn global(&self, command: GlobalCommand) -> EngineResult<()> {
         command.validate()?;
         match command {
@@ -3446,6 +3455,54 @@ mod tests {
             "tab",
             json!({ "key": key, "name": "navigation", "data": data }),
         );
+    }
+
+    #[test]
+    fn the_windows_host_takes_the_link_peek_keys_and_other_hosts_refuse_them() {
+        let (engine, host, _, _) = desktop();
+        engine.set_link_keys("alt", "altShift").unwrap();
+        let (verb, args, native) = host.calls.lock().last().cloned().unwrap();
+        assert_eq!(verb, "peek.config");
+        assert_eq!(args, json!({ "peek": "alt", "split": "altShift" }));
+        assert_eq!(native, 0);
+        *host.linux.lock() = true;
+        let before = host.calls.lock().len();
+        assert!(matches!(
+            engine.set_link_keys("shift", "altShift"),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert_eq!(
+            host.calls.lock().len(),
+            before,
+            "Linux takes no peek.config"
+        );
+    }
+
+    #[test]
+    fn a_link_the_host_opens_reaches_the_app_as_a_tab_open_window_event() {
+        let (engine, host, window, profile) = desktop();
+        let events = engine.subscribe();
+        let tab = open(&engine, window, profile, true);
+        let key = key_of(&engine, tab);
+        let data = json!({
+            "url": "https://b.test/next",
+            "disposition": "peek",
+            "userGesture": true,
+            "site": false,
+            "point": { "x": 4.0, "y": 5.0 }
+        });
+        send(
+            &host,
+            "tab",
+            json!({ "key": key, "name": "openWindow", "data": data }),
+        );
+        let drained = events.drain();
+        assert!(drained.contains(&EngineEvent::Service(ServiceEvent {
+            topic: "tab.openWindow".into(),
+            profile: None,
+            off_the_record: false,
+            payload: json!({ "tab": tab.get(), "data": data }),
+        })));
     }
 
     #[test]

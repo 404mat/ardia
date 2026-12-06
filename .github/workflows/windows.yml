@@ -302,6 +302,19 @@ jobs:
             if (Test-Path "${{ runner.temp }}/smoke-gpui/smoke-gpui.md") { Get-Content "${{ runner.temp }}/smoke-gpui/smoke-gpui.md" >> $env:GITHUB_STEP_SUMMARY }
           }
           exit $code
+      - name: Peek opens from real Shift and Alt clicks on Windows
+        if: ${{ !cancelled() && steps.assemble.outcome == 'success' && env.SMOKE == 'true' }}
+        timeout-minutes: 10
+        shell: pwsh
+        run: |
+          $code = 1
+          try {
+            scripts/windows/peek-clicks-gpui.ps1 -App "${{ runner.temp }}/ArdiaGPUI" -Out "${{ runner.temp }}/peek-clicks"
+            $code = $LASTEXITCODE
+          } finally {
+            if (Test-Path "${{ runner.temp }}/peek-clicks/peek-clicks.md") { Get-Content "${{ runner.temp }}/peek-clicks/peek-clicks.md" >> $env:GITHUB_STEP_SUMMARY }
+          }
+          exit $code
       - name: Make the GPUI installer
         id: installer
         if: ${{ !cancelled() && steps.assemble.outcome == 'success' && env.FULL == 'true' }}
@@ -364,6 +377,17 @@ jobs:
             ${{ runner.temp }}/smoke-gpui/stderr.log
             ${{ runner.temp }}/smoke-gpui/scratch-data/logs
             ${{ runner.temp }}/smoke-gpui/scratch-data/session.json
+          if-no-files-found: ignore
+          retention-days: 14
+      - if: ${{ always() && env.SMOKE == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: peek-clicks-windows-${{ env.SLUG }}
+          path: |
+            ${{ runner.temp }}/peek-clicks/peek-clicks.md
+            ${{ runner.temp }}/peek-clicks/stdout.log
+            ${{ runner.temp }}/peek-clicks/stderr.log
+            ${{ runner.temp }}/peek-clicks/launch.log
           if-no-files-found: ignore
           retention-days: 14
 
