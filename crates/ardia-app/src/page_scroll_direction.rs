@@ -40,8 +40,7 @@ impl AppCoordinator {
         self.switch_page_scroll_direction(tab, self.hides_toolbar_while_scrolling());
     }
 
-    pub(crate) fn sync_page_scroll_direction(&self) {
-        let wanted = self.hides_toolbar_while_scrolling();
+    pub(crate) fn sync_page_scroll_direction(&self, wanted: bool) {
         let (tabs, shown) = {
             let mut bridge = self.bridge.lock();
             let told = bridge.page_scroll_direction.replace(wanted);
@@ -134,7 +133,7 @@ mod tests {
         assert_eq!(switches(&world, hidden), ["true", "false"]);
 
         hello(&world, hidden, true);
-        world.app.sync_page_scroll_direction();
+        world.app.sync_page_scroll_direction(false);
         assert_eq!(switches(&world, hidden), ["true", "false"]);
     }
 
@@ -190,6 +189,27 @@ mod tests {
         hide_toolbar(&world, false);
         assert_eq!(switches(&world, front)[told_front..], ["true", "false"]);
         assert_eq!(switches(&world, hidden)[told_hidden..], ["true", "false"]);
+    }
+
+    #[test]
+    fn turning_the_setting_off_and_on_before_the_pump_still_shows_the_toolbar() {
+        let world = World::new(1);
+        let front = world.engine_tab(&world.front);
+        let tab = world.front.clone();
+        hide_toolbar(&world, true);
+        page_says(&world, front, "scroll", "{\"state\":\"down\"}", true);
+        assert!(world.app.bridge.lock().scrolled_down.contains(&tab));
+        let told = switches(&world, front).len();
+
+        for on in [false, true] {
+            world.app.dispatch_quietly(Action::UpdateSettings {
+                patch: SettingsPatch::new().set("hideToolbarWhileScrolling", on),
+                from_sync: false,
+            });
+        }
+        world.pump();
+        assert!(!world.app.bridge.lock().scrolled_down.contains(&tab));
+        assert_eq!(switches(&world, front)[told..], ["false", "true"]);
     }
 
     #[test]

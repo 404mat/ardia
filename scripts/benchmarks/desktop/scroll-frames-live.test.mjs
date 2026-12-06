@@ -3,7 +3,7 @@ import { spawnSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { liveCases, liveLoadFailure, navigationFailure } from "./scroll-frames-live.mjs";
+import { liveCases, liveLoadFailure, navigationFailure, pageLoadFailure } from "./scroll-frames-live.mjs";
 
 const bench = join(dirname(fileURLToPath(import.meta.url)), "scroll-frames.mjs");
 
@@ -26,6 +26,11 @@ test("a page that never finishes loading or lands on an error page fails the cas
   assert.equal(liveLoadFailure("https://x.example", { loaded: true, location: "https://x.example/" }), null);
   assert.match(liveLoadFailure("https://x.example", { loaded: false, location: "https://x.example/" }), /didn't finish loading/);
   assert.match(liveLoadFailure("https://x.example", { loaded: true, location: "chrome-error://chromewebdata/" }), /ended on chrome-error/);
+});
+
+test("a local bench page that never gets ready fails the case", () => {
+  assert.equal(pageLoadFailure("http://127.0.0.1:9571/article", true), null);
+  assert.match(pageLoadFailure("http://127.0.0.1:9571/article", false), /article didn't finish loading/);
 });
 
 test("the bench lists --url cases and refuses a malformed one", () => {

@@ -63,7 +63,7 @@ import { devtools, launch, sleep } from "../../lib/instance.mjs";
 import { browserBusyMs, frameRates, rate, scrollDrawFailure, scrollLatency } from "./frame-rates.mjs";
 import { medianOrNull as median } from "./median.mjs";
 import { armLaunchOptions, parseArm } from "./scroll-frames-arm.mjs";
-import { liveCases, liveLoadFailure, navigationFailure } from "./scroll-frames-live.mjs";
+import { liveCases, liveLoadFailure, navigationFailure, pageLoadFailure } from "./scroll-frames-live.mjs";
 import { pdfFrameTargets, pdfRates, pdfRep, servePdf } from "./scroll-frames-pdf.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -333,11 +333,11 @@ try {
             : () => d.eval("document.readyState === 'complete' && !!window.__probe").catch(() => false);
           let loaded = false;
           for (const end = Date.now() + (c.url ? 45000 : 15000); Date.now() < end; await sleep(150)) if ((loaded = await ready())) break;
-          if (c.url) {
-            const unloaded = liveLoadFailure(c.url, { loaded, location: await d.eval("location.href").catch(() => "") });
-            if (unloaded) throw new Error(`${c.id}: ${unloaded}`);
-            await sleep(3000);
-          }
+          const unloaded = c.url
+            ? liveLoadFailure(c.url, { loaded, location: await d.eval("location.href").catch(() => "") })
+            : pageLoadFailure(navigateTo, loaded);
+          if (unloaded) throw new Error(`${c.id}: ${unloaded}`);
+          if (c.url) await sleep(3000);
           if (+opt["cpu-throttle"] > 1) await d.send("Emulation.setCPUThrottlingRate", { rate: +opt["cpu-throttle"] });
           await sleep(1500);
           const geo = await d.eval("({ x: screenX, y: screenY, iw: innerWidth, ow: outerWidth, oh: outerHeight })");

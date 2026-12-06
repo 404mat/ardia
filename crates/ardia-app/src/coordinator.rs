@@ -1278,7 +1278,8 @@ impl AppCoordinator {
         if update.changes.topics.intersects(Topics::SETTINGS) {
             self.post(|coordinator| coordinator.sync_control_server());
             self.post(|coordinator| coordinator.note_lifecycle_settings());
-            self.post(|coordinator| coordinator.sync_page_scroll_direction());
+            let hides = update.state.settings.hide_toolbar_while_scrolling;
+            self.post(move |coordinator| coordinator.sync_page_scroll_direction(hides));
         }
         if update
             .changes

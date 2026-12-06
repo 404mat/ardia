@@ -14,8 +14,12 @@ export function navigationFailure(url, navigated) {
   return null;
 }
 
+export function pageLoadFailure(url, loaded) {
+  return loaded ? null : `${url} didn't finish loading`;
+}
+
 export function liveLoadFailure(url, { loaded, location }) {
-  if (!loaded) return `${url} didn't finish loading`;
+  if (!loaded) return pageLoadFailure(url, loaded);
   if (!/^https?:/.test(location ?? "")) return `${url} ended on ${location || "no page"}, not the site`;
   return null;
 }
