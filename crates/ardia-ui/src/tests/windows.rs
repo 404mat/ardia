@@ -354,7 +354,8 @@ fn settings_popups_pick_a_value_and_close(cx: &mut TestAppContext) {
     );
     visual.run_until_parked();
     let settings = host.store().snapshot().settings.clone();
-    assert!(settings.fade_unloaded_tabs && settings.strike_sleeping_tabs);
+    assert!(settings.fade_unloaded_tabs && !settings.strike_sleeping_tabs);
+    assert_eq!(crate::settings::panes::sleeping_look(&settings), "fade");
     assert!(bounds(cx, handle.into(), "popup-menu:tabs.sleepingTabs").is_none());
     handle
         .update(cx, |view, _, cx| view.reveal("tabs.buttons", cx))
