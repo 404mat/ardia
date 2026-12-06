@@ -93,10 +93,7 @@ fn is_release_notes_retired(dir: &Path) -> bool {
         .is_some_and(|s| s.dir == dir && s.retired_release_notes.load(Ordering::Acquire))
 }
 
-pub fn save_release_notes_for_launch(
-    dir: &Path,
-    doc: &ntp_extras::ReleaseNotesDoc,
-) -> bool {
+pub fn save_release_notes_for_launch(dir: &Path, doc: &ntp_extras::ReleaseNotesDoc) -> bool {
     let mut doc = doc.clone();
     if is_release_notes_retired(dir) {
         doc.pending = None;
