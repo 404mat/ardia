@@ -20,6 +20,29 @@ else:
     except Exception:
         sys.exit(0)
 
+
+def agent_guards_enabled(directory):
+    if os.environ.get("ARDIA_AGENT_GUARDS") == "1":
+        return True
+    launched_for = os.environ.get("ARDIA_GUARD_COMMON_DIR")
+    if launched_for:
+        place = ["--git-dir", launched_for]
+    elif isinstance(directory, str) and os.path.isdir(directory):
+        place = ["-C", directory]
+    else:
+        place = []
+    try:
+        setting = subprocess.run(
+            ["git", *place, "config", "--bool", "--get", "ardia.agentGuards"], capture_output=True, text=True, timeout=10
+        )
+    except Exception:
+        return False
+    return setting.returncode == 0 and setting.stdout.strip() == "true"
+
+
+if not CHANGE_BASE and not agent_guards_enabled(cwd):
+    sys.exit(0)
+
 HOME = os.path.expanduser("~")
 ASSIGNMENT = re.compile(r"^[A-Za-z_]\w*=")
 OPERATORS = ("&&", "||", ";;", ";", "|&", "|", "&", "\n")
