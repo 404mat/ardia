@@ -872,6 +872,12 @@ fn a_rollback_leaves_a_launcher_another_installer_replaced_alone() {
     let undone = commit_link(&bin, "undone", &s.places.bin_dir, &ours, &Seen::Absent).unwrap();
     assert!(put_back_launcher(&bin, "undone", &undone, None));
     assert_eq!(bin.exists("undone"), Some(false));
+    assert!(!put_back_launcher(&bin, "undone", &undone, None));
+    assert!(
+        hidden_leftovers(&s).is_empty(),
+        "{:?}",
+        hidden_leftovers(&s)
+    );
 }
 
 fn hidden_leftovers(s: &Scratch) -> Vec<String> {

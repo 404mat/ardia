@@ -456,6 +456,26 @@ impl Bin {
         })
     }
 
+    fn remove_holding(&self, name: &str, expected: &[u8]) -> bool {
+        let entry = self.entry(name);
+        let claimed = self
+            .path
+            .join(format!(".{}.{}.old", os::launcher_file(name), unique_tag()));
+        if !moved_without_replacing(&entry, &claimed) {
+            return false;
+        }
+        if os::read_launcher(&claimed, &self.store).as_deref() == Some(expected) {
+            return std::fs::remove_file(&claimed).is_ok();
+        }
+        if !moved_without_replacing(&claimed, &entry) {
+            log::warn!(
+                "a launcher that changed while Ardia removed it was kept as {}",
+                claimed.display()
+            );
+        }
+        false
+    }
+
     fn remove(&self, name: &str) -> bool {
         std::fs::remove_file(self.entry(name)).is_ok()
     }
@@ -650,7 +670,7 @@ fn put_back_launcher(bin: &Bin, name: &str, linked: &LinkedOne, before: Option<&
     };
     match before {
         Some(before) => bin.swap(name, written, before) == Swapped::Done,
-        None => bin.target_bytes(name).as_deref() == Some(written.as_slice()) && bin.remove(name),
+        None => bin.remove_holding(name, written),
     }
 }
 

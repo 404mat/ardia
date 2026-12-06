@@ -1378,6 +1378,15 @@ fn archive_gone(problem: &std::io::Error) -> bool {
     )
 }
 
+fn archive_present(archive: &Path) -> Result<(), CopyProblem> {
+    match std::fs::symlink_metadata(archive) {
+        Ok(meta) if meta.is_file() && !is_reparse(&meta) => Ok(()),
+        Ok(_) => Err(CopyProblem::Gone),
+        Err(problem) if archive_gone(&problem) => Err(CopyProblem::Gone),
+        Err(_) => Err(CopyProblem::Unreadable),
+    }
+}
+
 fn archive_stamp(archive: &Path) -> Result<[u64; 9], CopyProblem> {
     let file = OpenOptions::new()
         .read(true)
@@ -1475,10 +1484,7 @@ impl Store {
         }
         let path = self.copy_path(name, sha);
         let archive = self.archive_path(name, sha);
-        std::fs::symlink_metadata(&archive)
-            .ok()
-            .filter(|meta| meta.is_file() && !is_reparse(meta))
-            .ok_or(CopyProblem::Gone)?;
+        archive_present(&archive)?;
         let archive_stamp = archive_stamp(&archive)?;
         let folder = Folder::open(&path).map_err(|_| CopyProblem::Gone)?;
         let identity = folder.id().map_err(|_| CopyProblem::Unreadable)?;
@@ -1554,10 +1560,7 @@ impl Store {
         if !is_name(name) || !is_sha(sha) {
             return Err(CopyProblem::Gone);
         }
-        std::fs::symlink_metadata(self.archive_path(name, sha))
-            .ok()
-            .filter(|meta| meta.is_file() && !is_reparse(meta))
-            .ok_or(CopyProblem::Gone)?;
+        archive_present(&self.archive_path(name, sha))?;
         let path = self.copy_path(name, sha);
         let folder = Folder::open(&path).map_err(|_| CopyProblem::Gone)?;
         let pinned = self.pinned(name, sha, false)?;

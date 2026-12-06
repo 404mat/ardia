@@ -393,32 +393,27 @@ fn lease_touching(
     let path = version_folder(places, plugin, version)
         .join(LEASES)
         .join(std::process::id().to_string());
-    let open = |create_new: bool| {
-        std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(create_new)
-            .unix_mode(0o600)
-            .open_flags(NO_FOLLOW)
-            .open(&path)
-    };
-    let (file, created) = match open(true) {
-        Ok(file) => (file, true),
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => match open(false) {
-            Ok(file) => (file, false),
-            Err(_) => return Leased::Unavailable,
-        },
-        Err(_) => return Leased::Unavailable,
+    let fresh = unique_beside(&path);
+    let Ok(mut file) = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .unix_mode(0o600)
+        .open_flags(NO_FOLLOW)
+        .open(&fresh)
+    else {
+        return Leased::Unavailable;
     };
     let stamped = file
-        .set_len(0)
-        .and_then(|()| (&file).write_all(holder_text(std::process::id()).as_bytes()))
+        .write_all(holder_text(std::process::id()).as_bytes())
         .and_then(|()| touch(&file));
+    drop(file);
     if stamped.is_err() {
-        drop(file);
-        if created {
-            let _ = std::fs::remove_file(&path);
-        }
+        let _ = std::fs::remove_file(&fresh);
         return Leased::Failed;
+    }
+    if std::fs::rename(&fresh, &path).is_err() {
+        let _ = std::fs::remove_file(&fresh);
+        return Leased::Unavailable;
     }
     Leased::Held(path)
 }

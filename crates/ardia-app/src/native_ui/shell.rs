@@ -351,12 +351,6 @@ pub(crate) mod freedesktop {
 }
 
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-const ORPHAN_LIMIT: usize = 64;
-
-#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-static ORPHANS: std::sync::Mutex<Vec<std::process::Child>> = std::sync::Mutex::new(Vec::new());
-
-#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn reap_later(name: &str, child: std::process::Child) {
     reap_with(name, child, |job| {
         crate::counted::thread_under(name, crate::counted::token(), job)
@@ -369,40 +363,23 @@ fn reap_with(
     child: std::process::Child,
     watch: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
 ) {
-    let mut orphans = ORPHANS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    orphans.retain_mut(|orphan| !matches!(orphan.try_wait(), Ok(Some(_)) | Err(_)));
-    drop(orphans);
     let held = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
     let watched = std::sync::Arc::clone(&held);
-    let reaped = watch(Box::new(move || {
-        let taken = watched
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .take();
-        if let Some(mut child) = taken {
-            let _ = child.wait();
-        }
-    }));
-    let Err(problem) = reaped else {
-        return;
-    };
-    let left = held
+    let reaped = watch(Box::new(move || reap_held(&watched)));
+    if let Err(problem) = reaped {
+        log::debug!("a {name} helper wasn't watched, so it's reaped here: {problem}");
+        reap_held(&held);
+    }
+}
+
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+fn reap_held(held: &std::sync::Mutex<Option<std::process::Child>>) {
+    let taken = held
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .take();
-    let Some(child) = left else {
-        return;
-    };
-    let mut orphans = ORPHANS
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if orphans.len() < ORPHAN_LIMIT {
-        orphans.push(child);
-        log::debug!("a {name} helper wasn't watched, so it waits to be reaped later: {problem}");
-    } else {
-        log::warn!("a {name} helper wasn't watched and too many already wait: {problem}");
+    if let Some(mut child) = taken {
+        let _ = child.wait();
     }
 }
 
@@ -1311,44 +1288,33 @@ mod tests {
 
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
     #[test]
-    fn a_helper_no_thread_could_watch_is_kept_and_reaped_later() {
-        let quick = || {
-            if cfg!(windows) {
-                std::process::Command::new("cmd")
-                    .args(["/C", "exit 0"])
-                    .spawn()
-            } else {
-                std::process::Command::new("/bin/sh")
-                    .args(["-c", "exit 0"])
-                    .spawn()
-            }
-            .expect("helper")
-        };
-        let child = quick();
+    fn a_helper_no_thread_could_watch_is_reaped_where_it_was_started() {
+        let child = if cfg!(windows) {
+            std::process::Command::new("cmd")
+                .args(["/C", "exit 0"])
+                .spawn()
+        } else {
+            std::process::Command::new("/bin/sh")
+                .args(["-c", "exit 0"])
+                .spawn()
+        }
+        .expect("helper");
         let pid = child.id();
         super::reap_with("test-helper", child, |_| {
             Err(std::io::Error::other("no threads"))
         });
-        let kept = |pid: u32| {
-            super::ORPHANS
-                .lock()
-                .expect("orphans")
-                .iter()
-                .any(|child| child.id() == pid)
-        };
-        assert!(
-            kept(pid),
-            "the helper waits to be reaped instead of being dropped"
-        );
-        let started = std::time::Instant::now();
-        while kept(pid) && started.elapsed() < std::time::Duration::from_secs(10) {
-            std::thread::sleep(std::time::Duration::from_millis(20));
-            super::reap_with("test-helper", quick(), |job| {
-                job();
-                Ok(())
-            });
+        #[cfg(unix)]
+        {
+            let pid = libc::pid_t::try_from(pid).expect("pid");
+            let mut status = 0;
+            let waited = unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) };
+            assert_eq!(
+                waited, -1,
+                "the helper was already reaped, so nothing is left to wait on"
+            );
         }
-        assert!(!kept(pid), "a later helper reaps the one that exited");
+        #[cfg(windows)]
+        let _ = pid;
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]

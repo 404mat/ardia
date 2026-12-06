@@ -617,6 +617,40 @@ fn a_lease_that_cant_be_stamped_is_taken_back_and_holds_nothing() {
     assert_eq!(lease(&places, "kit", "1.0.0-abc"), Leased::Held(mine));
 }
 
+#[test]
+fn renewing_a_lease_never_writes_through_a_hard_link() {
+    let root = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(root.path()).unwrap();
+    let places = places(&root);
+    let folder = version(&places, "kit", "1.0.0-abc");
+    let mine = folder.join(LEASES).join(std::process::id().to_string());
+    let elsewhere = root.join("someone else's file");
+    std::fs::write(&elsewhere, b"keep me").unwrap();
+    std::fs::hard_link(&elsewhere, &mine).unwrap();
+    assert_eq!(
+        lease(&places, "kit", "1.0.0-abc"),
+        Leased::Held(mine.clone())
+    );
+    assert_eq!(std::fs::read(&elsewhere).unwrap(), b"keep me");
+    assert_eq!(
+        std::fs::read_to_string(&mine).unwrap(),
+        crate::plugins::os_fs::holder_text(std::process::id())
+    );
+    let refused = || Err(std::io::Error::other("no clock"));
+    assert_eq!(
+        lease_touching(&places, "kit", "1.0.0-abc", |_| refused()),
+        Leased::Failed
+    );
+    let left: Vec<_> = std::fs::read_dir(folder.join(LEASES))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        left,
+        vec![std::ffi::OsString::from(std::process::id().to_string())]
+    );
+}
+
 #[cfg(windows)]
 #[test]
 fn a_windows_step_never_runs_until_it_is_started() {

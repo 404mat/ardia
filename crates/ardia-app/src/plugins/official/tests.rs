@@ -691,6 +691,22 @@ fn an_archive_that_cant_be_read_stays_unreadable_and_a_missing_one_is_gone() {
     }
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
     assert!(archive_stamp(&locked).is_ok());
+    assert_eq!(archive_present(&locked), Ok(()));
+    assert_eq!(archive_present(&missing), Err(CopyProblem::Gone));
+    assert_eq!(archive_present(dir.path()), Err(CopyProblem::Gone));
+    let shut = dir.path().join("shut");
+    std::fs::create_dir(&shut).unwrap();
+    std::fs::write(shut.join("kit.tar.gz"), b"archive").unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let searchable_anyway = std::fs::symlink_metadata(shut.join("kit.tar.gz")).is_ok();
+    if !searchable_anyway {
+        assert_eq!(
+            archive_present(&shut.join("kit.tar.gz")),
+            Err(CopyProblem::Unreadable),
+            "an archive Ardia can't look at yet stays eligible for a retry"
+        );
+    }
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
 #[test]
