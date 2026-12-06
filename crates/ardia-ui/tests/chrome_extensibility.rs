@@ -4,6 +4,7 @@ use std::time::{Duration, Instant};
 use ardia_engine::NativeViewHandle;
 use ardia_shell::{MemorySource, MountSpec, RuntimeConfig, ShellRuntime, ShellView, ThemePalette};
 use ardia_state::docks::{DockEdge, DockOp};
+use ardia_state::tabs::FindState;
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, BrowserState, NewTab, TabId, WindowId};
 use ardia_ui::chrome_slots::{
@@ -2592,4 +2593,80 @@ fn no_contribution_or_dock_ever_runs_in_an_incognito_window(cx: &mut TestAppCont
         }
         assert!(chat.dispose(cx));
     });
+}
+
+#[gpui::test]
+fn find_bar_stays_visible_when_window_root_embeds_stock_chrome_or_tab_viewport(
+    cx: &mut TestAppContext,
+) {
+    let opened = Opened::open(cx, |host| host.enable_page_slots());
+    let active = opened.active();
+    opened.act(
+        cx,
+        Action::SetFind {
+            tab: active.clone(),
+            find: FindState {
+                open: true,
+                query: "needle".to_owned(),
+                ..FindState::default()
+            },
+        },
+    );
+    opened.settle(cx);
+    assert!(
+        opened.bounds(cx, "find-bar").is_some(),
+        "stock chrome renders the find bar"
+    );
+
+    let embedded = cx.update(|cx| {
+        chrome_slots::register(
+            Contribution::new(
+                "wrapper-root",
+                SlotId::WindowRoot,
+                Composition::Replace,
+                move |_, inner| div().size_full().children(inner).into_any_element(),
+            ),
+            cx,
+        )
+    });
+    opened.settle(cx);
+    assert!(
+        opened.bounds(cx, "find-bar").is_some(),
+        "find bar stays visible when window.root embeds stock chrome"
+    );
+    cx.update(|cx| assert!(embedded.dispose(cx)));
+
+    let target = active.clone();
+    let custom = cx.update(|cx| {
+        chrome_slots::register(
+            Contribution::new(
+                "viewport-root",
+                SlotId::WindowRoot,
+                Composition::Replace,
+                move |_, _| {
+                    div()
+                        .size_full()
+                        .pl(px(120.0))
+                        .pt(px(60.0))
+                        .child(
+                            div()
+                                .w(px(640.0))
+                                .h(px(480.0))
+                                .child(tab_viewport(target.clone())),
+                        )
+                        .into_any_element()
+                },
+            ),
+            cx,
+        )
+    });
+    opened.settle(cx);
+    let bar = opened
+        .bounds(cx, "find-bar")
+        .expect("find bar renders over the mounted TabViewport");
+    assert!(
+        f32::from(bar.origin.x) >= 120.0 && f32::from(bar.origin.y) >= 60.0,
+        "find bar is positioned inside the TabViewport bounds: {bar:?}"
+    );
+    cx.update(|cx| assert!(custom.dispose(cx)));
 }

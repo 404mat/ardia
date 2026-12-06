@@ -5336,10 +5336,23 @@ impl BrowserWindowView {
         let finds: Vec<(Arc<Tab>, Rect, bool)> = self
             .find_panes()
             .into_iter()
-            .map(|tab| {
-                let rect = self.active_pane(page, &tab.id);
+            .filter_map(|tab| {
+                let rect = if stock_shown {
+                    self.active_pane(page, &tab.id)
+                } else if let Some(bounds) =
+                    crate::window::viewports::measured(self.gpui_window, &tab.id)
+                {
+                    Rect::new(
+                        crate::scale::points(bounds.origin.x),
+                        crate::scale::points(bounds.origin.y),
+                        crate::scale::points(bounds.size.width),
+                        crate::scale::points(bounds.size.height),
+                    )
+                } else {
+                    return None;
+                };
                 let live = find_target.as_ref() == Some(&tab.id);
-                (tab, rect, live)
+                Some((tab, rect, live))
             })
             .collect();
         let active_downloads = state
@@ -5772,7 +5785,6 @@ impl BrowserWindowView {
             .children(
                 finds
                     .iter()
-                    .filter(|_| !root_replaced)
                     .map(|(tab, rect, live)| self.find_bar_on(&chrome, tab, *rect, *live)),
             )
             .children(
