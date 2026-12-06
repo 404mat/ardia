@@ -1035,6 +1035,9 @@ fn fitted_menu(
     let dismiss = view.emit.clone();
     let selector = id.clone();
     let dismiss_id = SharedString::from(format!("{id}-dismiss"));
+    let rows_id = SharedString::from(format!("{id}-rows"));
+    let rows_room =
+        (place.max_height - 2.0 * f32::from(px(ardia_theme::layout::panel::LIST_PADDING))).max(0.0);
     let dismiss_selector = dismiss_id.clone();
     gpui::deferred(
         div()
@@ -1063,10 +1066,7 @@ fn fitted_menu(
                             .debug_selector(move || selector.to_string())
                             .occlude()
                             .w(gpui::px(place.width))
-                            .max_h(gpui::px(place.max_height))
                             .track_focus(&view.menu_focus)
-                            .track_scroll(&view.menu_scroll)
-                            .overflow_y_scroll()
                             .on_key_down(move |event: &gpui::KeyDownEvent, window, cx| {
                                 let last = count.saturating_sub(1);
                                 let go = match event.keystroke.key.as_str() {
@@ -1097,7 +1097,16 @@ fn fitted_menu(
                                     );
                                 }
                             })
-                            .children(rows),
+                            .child(
+                                div()
+                                    .id(rows_id)
+                                    .flex()
+                                    .flex_col()
+                                    .max_h(gpui::px(rows_room))
+                                    .overflow_y_scroll()
+                                    .track_scroll(&view.menu_scroll)
+                                    .children(rows),
+                            ),
                     ),
             ),
     )
