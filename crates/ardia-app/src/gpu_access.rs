@@ -115,34 +115,48 @@ pub fn bundle_of(executable: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
+pub fn absolute_in(cwd: &Path, dir: &Path) -> PathBuf {
+    if dir.is_absolute() {
+        dir.to_path_buf()
+    } else {
+        cwd.join(dir)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RelaunchTarget {
     pub bundle: PathBuf,
-    pub data_dir: Option<PathBuf>,
+    pub data_dir: PathBuf,
+    pub scratch: bool,
     pub background: bool,
 }
 
 impl RelaunchTarget {
-    pub fn of(config: &LaunchConfig, executable: &Path) -> Option<Self> {
+    pub fn of(config: &LaunchConfig, executable: &Path, cwd: &Path) -> Option<Self> {
         Some(Self {
             bundle: bundle_of(executable)?,
-            data_dir: config.scratch.then(|| config.data_dir.clone()),
+            data_dir: absolute_in(cwd, &config.data_dir),
+            scratch: config.scratch,
             background: config.background,
         })
     }
 
     pub fn open_args(&self) -> Vec<String> {
+        let data_dir = self.data_dir.display().to_string();
         let mut args = vec!["-n".to_owned()];
         if self.background {
             args.push("-g".to_owned());
             args.push("--env".to_owned());
             args.push(format!("{}=1", crate::cli::BACKGROUND_ENV));
         }
-        if let Some(dir) = &self.data_dir {
+        if self.scratch {
             args.push("--env".to_owned());
-            args.push(format!("{}={}", crate::cli::DATA_DIR_ENV, dir.display()));
+            args.push(format!("{}={data_dir}", crate::cli::DATA_DIR_ENV));
         }
         args.push(self.bundle.display().to_string());
+        args.push("--args".to_owned());
+        args.push("--data-dir".to_owned());
+        args.push(data_dir);
         args
     }
 }
@@ -155,6 +169,8 @@ pub fn waiter(lifeline: PipeReader, program: &str, args: &[String]) -> Command {
         .arg("ardia-relaunch")
         .arg(program)
         .args(args)
+        .env_remove(crate::cli::DATA_DIR_ENV)
+        .env_remove(crate::cli::BACKGROUND_ENV)
         .stdin(Stdio::from(lifeline))
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -194,17 +210,17 @@ pub fn notice(now: i64, can_relaunch: bool, recent_crashes: u32) -> Toast {
     }
 }
 
-pub fn notice_window(state: &BrowserState) -> Option<WindowId> {
-    state
-        .focus_order
-        .iter()
-        .chain(state.window_order.iter())
-        .find(|id| {
-            state
-                .window(id.as_str())
-                .is_some_and(|window| window.kind.has_tabs())
-        })
-        .cloned()
+pub fn browser_windows(state: &BrowserState) -> Vec<WindowId> {
+    let mut windows: Vec<WindowId> = Vec::new();
+    for id in state.focus_order.iter().chain(state.window_order.iter()) {
+        let browser = state
+            .window(id.as_str())
+            .is_some_and(|window| window.kind.has_tabs());
+        if browser && !windows.contains(id) {
+            windows.push(id.clone());
+        }
+    }
+    windows
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -213,16 +229,53 @@ pub enum Notice {
     Unseen,
     Shown {
         window: WindowId,
+        toast: u64,
         reading: GpuReading,
     },
     Answered,
 }
 
-impl Notice {
-    pub fn shows_again(&self, window_open: impl Fn(&WindowId) -> bool) -> Option<GpuReading> {
-        match self {
-            Self::Shown { window, reading } if !window_open(window) => Some(*reading),
-            _ => None,
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Placement {
+    pub take_from: Option<(WindowId, u64)>,
+    pub show_in: WindowId,
+    pub reading: GpuReading,
+}
+
+pub fn place(
+    notice: &Notice,
+    fallback: Option<GpuReading>,
+    windows: &[WindowId],
+    holds_toast: impl Fn(&WindowId, u64) -> bool,
+    in_sight: impl Fn(&WindowId) -> bool,
+) -> Option<Placement> {
+    let seen = windows.iter().find(|window| in_sight(window));
+    match notice {
+        Notice::Answered => None,
+        Notice::Unseen => Some(Placement {
+            take_from: None,
+            show_in: seen.or_else(|| windows.first())?.clone(),
+            reading: fallback?,
+        }),
+        Notice::Shown {
+            window,
+            toast,
+            reading,
+        } => {
+            let held = holds_toast(window, *toast);
+            if held && in_sight(window) {
+                return None;
+            }
+            let show_in = match seen {
+                Some(seen) => seen.clone(),
+                None if held => return None,
+                None => windows.first()?.clone(),
+            };
+            Some(Placement {
+                take_from: held.then(|| (window.clone(), *toast)),
+                show_in,
+                reading: *reading,
+            })
         }
     }
 }
@@ -278,60 +331,111 @@ pub fn toast_command(app: &AppCoordinator, command: &str) -> bool {
     true
 }
 
-fn show(app: &AppCoordinator, reading: GpuReading) -> Option<WindowId> {
-    let window = notice_window(&app.store().snapshot())?;
-    let can_relaunch = app.bridge.lock().gpu_access.target.is_some();
-    let toast = notice(
-        ardia_state::store::now_ms(),
-        can_relaunch,
-        reading.recent_crashes,
-    );
-    app.dispatch_quietly(Action::PushToast {
-        window: window.clone(),
-        toast,
-    })?;
-    Some(window)
-}
-
-fn check(app: &AppCoordinator) -> bool {
-    let notice = app.bridge.lock().gpu_access.notice.clone();
-    let state = app.store().snapshot();
-    let (reading, first) = match &notice {
-        Notice::Answered => return false,
-        Notice::Unseen => match fallback_of(&crate::child_cpu::gpu_commands()) {
-            Some(reading) => (reading, true),
-            None => return true,
-        },
-        Notice::Shown { .. } => {
-            match notice.shows_again(|window| state.window(window.as_str()).is_some()) {
-                Some(reading) => (reading, false),
-                None => return true,
-            }
-        }
+#[cfg(target_os = "macos")]
+fn in_sight(app: &AppCoordinator, window: &WindowId) -> bool {
+    use objc2::msg_send;
+    use objc2::runtime::AnyObject;
+    let Some(engine_window) = app.engine_window(window) else {
+        return false;
     };
-    let Some(window) = show(app, reading) else {
+    let Some(native) = app.hosted_native_window(engine_window) else {
         return true;
     };
+    let pointer = native.handle().0.cast::<AnyObject>();
+    if pointer.is_null() {
+        return false;
+    }
+    let (shown, minimized): (bool, bool) = unsafe {
+        (
+            msg_send![pointer, isVisible],
+            msg_send![pointer, isMiniaturized],
+        )
+    };
+    shown && !minimized
+}
+
+#[cfg(not(target_os = "macos"))]
+fn in_sight(app: &AppCoordinator, window: &WindowId) -> bool {
+    app.engine_window(window).is_some()
+}
+
+fn show_in_sight(app: &AppCoordinator, fallback: Option<GpuReading>) {
+    let notice = app.bridge.lock().gpu_access.notice.clone();
+    let state = app.store().snapshot();
+    let windows = browser_windows(&state);
+    let holds_toast = |window: &WindowId, toast: u64| {
+        state
+            .window(window.as_str())
+            .is_some_and(|shown| shown.chrome.toasts.iter().any(|t| t.id == toast))
+    };
+    let Some(placement) = place(&notice, fallback, &windows, holds_toast, |window| {
+        in_sight(app, window)
+    }) else {
+        return;
+    };
+    let can_relaunch = app.bridge.lock().gpu_access.target.is_some();
+    let toast = notice_toast(can_relaunch, placement.reading);
+    let toast_id = toast.id;
+    if app
+        .dispatch_quietly(Action::PushToast {
+            window: placement.show_in.clone(),
+            toast,
+        })
+        .is_none()
+    {
+        return;
+    }
+    if let Some((window, id)) = placement.take_from {
+        app.dispatch_quietly(Action::DismissToast { window, id });
+    }
     {
         let mut bridge = app.bridge.lock();
-        if bridge.gpu_access.notice == notice {
-            bridge.gpu_access.notice = Notice::Shown { window, reading };
+        if bridge.gpu_access.notice != notice {
+            return;
         }
+        bridge.gpu_access.notice = Notice::Shown {
+            window: placement.show_in,
+            toast: toast_id,
+            reading: placement.reading,
+        };
     }
-    if first {
+    if notice == Notice::Unseen {
         ardia_telemetry::counts::count("gpu_fallback_notices");
         ardia_telemetry::counts::add(
             "gpu_fallback_recent_crashes",
-            u64::from(reading.recent_crashes),
+            u64::from(placement.reading.recent_crashes),
         );
         log::warn!(
             "the GPU process fell back to {:?} after {} recent crash(es)",
-            reading.helper,
-            reading.recent_crashes
+            placement.reading.helper,
+            placement.reading.recent_crashes
         );
     } else {
         ardia_telemetry::counts::count("gpu_fallback_notices_shown_again");
     }
+}
+
+fn notice_toast(can_relaunch: bool, reading: GpuReading) -> Toast {
+    notice(
+        ardia_state::store::now_ms(),
+        can_relaunch,
+        reading.recent_crashes,
+    )
+}
+
+fn check(app: &AppCoordinator) -> bool {
+    let notice = app.bridge.lock().gpu_access.notice.clone();
+    let fallback = match notice {
+        Notice::Answered => return false,
+        Notice::Unseen => match fallback_of(&crate::child_cpu::gpu_commands()) {
+            Some(reading) => Some(reading),
+            None => return true,
+        },
+        Notice::Shown { .. } => None,
+    };
+    app.post_under(crate::counted::token(), move |app| {
+        show_in_sight(app, fallback);
+    });
     true
 }
 
@@ -341,7 +445,8 @@ pub fn start(app: &Arc<AppCoordinator>, config: &LaunchConfig) {
     }
     let target = std::env::current_exe()
         .ok()
-        .and_then(|executable| RelaunchTarget::of(config, &executable));
+        .zip(std::env::current_dir().ok())
+        .and_then(|(executable, cwd)| RelaunchTarget::of(config, &executable, &cwd));
     app.bridge.lock().gpu_access.target = target;
     watch_later(Arc::downgrade(app));
 }
@@ -529,26 +634,89 @@ mod tests {
         assert_eq!(bundle_of(Path::new("/tmp/target/debug/ardia")), None);
     }
 
+    const CWD: &str = "/Users/me/projects";
+
+    fn target(args: &[&str], env: &[(&str, &str)]) -> RelaunchTarget {
+        RelaunchTarget::of(&launch(args, env), Path::new(EXECUTABLE), Path::new(CWD))
+            .expect("a bundle")
+    }
+
+    fn installed() -> String {
+        launch(&[], &[]).data_dir.display().to_string()
+    }
+
     #[test]
-    fn an_installed_launch_relaunches_the_installed_profile() {
-        let target =
-            RelaunchTarget::of(&launch(&[], &[]), Path::new(EXECUTABLE)).expect("a bundle");
-        assert_eq!(target.open_args(), argv(&["-n", "/Applications/Ardia.app"]));
+    fn an_installed_launch_relaunches_the_installed_profile_by_name() {
         assert_eq!(
-            RelaunchTarget::of(&launch(&[], &[]), Path::new("/tmp/target/debug/ardia")),
+            target(&[], &[]).open_args(),
+            argv(&[
+                "-n",
+                "/Applications/Ardia.app",
+                "--args",
+                "--data-dir",
+                &installed(),
+            ])
+        );
+        assert_eq!(
+            RelaunchTarget::of(
+                &launch(&[], &[]),
+                Path::new("/tmp/target/debug/ardia"),
+                Path::new(CWD)
+            ),
             None
         );
     }
 
     #[test]
-    fn a_data_dir_and_background_from_the_command_line_survive_the_relaunch() {
-        let target = RelaunchTarget::of(
-            &launch(&["--data-dir", "/Users/me/scratch", "--background"], &[]),
-            Path::new(EXECUTABLE),
-        )
-        .expect("a bundle");
+    fn an_installed_data_dir_named_on_the_command_line_beats_an_inherited_environment() {
+        let chosen = target(
+            &["--data-dir", &installed()],
+            &[("ARDIA_DATA_DIR", "/Users/me/older")],
+        );
+        assert!(!chosen.scratch);
+        let open = chosen.open_args();
         assert_eq!(
-            target.open_args(),
+            open,
+            argv(&[
+                "-n",
+                "/Applications/Ardia.app",
+                "--args",
+                "--data-dir",
+                &installed(),
+            ])
+        );
+        assert!(!open.iter().any(|arg| arg.contains("ARDIA_DATA_DIR")));
+    }
+
+    #[test]
+    fn a_relative_data_dir_relaunches_where_it_pointed_at_launch() {
+        let relative = target(&["--data-dir", "scratch/one"], &[]);
+        assert_eq!(
+            relative.data_dir,
+            PathBuf::from("/Users/me/projects/scratch/one")
+        );
+        assert_eq!(
+            relative.open_args(),
+            argv(&[
+                "-n",
+                "--env",
+                "ARDIA_DATA_DIR=/Users/me/projects/scratch/one",
+                "/Applications/Ardia.app",
+                "--args",
+                "--data-dir",
+                "/Users/me/projects/scratch/one",
+            ])
+        );
+        assert_eq!(
+            target(&[], &[("ARDIA_DATA_DIR", "rel")]).data_dir,
+            PathBuf::from("/Users/me/projects/rel")
+        );
+    }
+
+    #[test]
+    fn a_data_dir_and_background_from_the_command_line_survive_the_relaunch() {
+        assert_eq!(
+            target(&["--data-dir", "/Users/me/scratch", "--background"], &[]).open_args(),
             argv(&[
                 "-n",
                 "-g",
@@ -557,39 +725,47 @@ mod tests {
                 "--env",
                 "ARDIA_DATA_DIR=/Users/me/scratch",
                 "/Applications/Ardia.app",
+                "--args",
+                "--data-dir",
+                "/Users/me/scratch",
             ])
         );
     }
 
     #[test]
     fn a_data_dir_and_background_from_the_environment_survive_the_relaunch() {
-        let target = RelaunchTarget::of(
-            &launch(
-                &[],
-                &[
-                    ("ARDIA_DATA_DIR", "/Users/me/scratch"),
-                    ("ARDIA_BACKGROUND", "1"),
-                ],
-            ),
-            Path::new(EXECUTABLE),
-        )
-        .expect("a bundle");
-        assert_eq!(target.data_dir, Some(PathBuf::from("/Users/me/scratch")));
-        assert!(target.background);
+        let chosen = target(
+            &[],
+            &[
+                ("ARDIA_DATA_DIR", "/Users/me/scratch"),
+                ("ARDIA_BACKGROUND", "1"),
+            ],
+        );
+        assert_eq!(chosen.data_dir, PathBuf::from("/Users/me/scratch"));
+        assert!(chosen.scratch && chosen.background);
     }
 
     #[test]
     fn the_command_line_data_dir_wins_over_the_environment() {
-        let target = RelaunchTarget::of(
-            &launch(
-                &["--data-dir", "/Users/me/chosen"],
-                &[("ARDIA_DATA_DIR", "/Users/me/older")],
-            ),
-            Path::new(EXECUTABLE),
-        )
-        .expect("a bundle");
-        assert_eq!(target.data_dir, Some(PathBuf::from("/Users/me/chosen")));
-        assert!(!target.background);
+        let chosen = target(
+            &["--data-dir", "/Users/me/chosen"],
+            &[("ARDIA_DATA_DIR", "/Users/me/older")],
+        );
+        assert_eq!(chosen.data_dir, PathBuf::from("/Users/me/chosen"));
+        assert!(!chosen.background);
+    }
+
+    #[test]
+    fn the_waiter_never_hands_on_this_process_data_dir_or_background() {
+        let (lifeline, _keep) = std::io::pipe().expect("pipe");
+        let command = waiter(lifeline, OPEN, &[]);
+        let removed: Vec<String> = command
+            .get_envs()
+            .filter(|(_, value)| value.is_none())
+            .map(|(name, _)| name.to_string_lossy().into_owned())
+            .collect();
+        assert!(removed.contains(&"ARDIA_DATA_DIR".to_owned()));
+        assert!(removed.contains(&"ARDIA_BACKGROUND".to_owned()));
     }
 
     #[test]
@@ -669,19 +845,147 @@ mod tests {
         assert_eq!(toast.expires_at, Some(5 + REOPEN_NOTICE_MS));
     }
 
-    #[test]
-    fn an_unanswered_notice_comes_back_only_when_its_window_closed() {
-        let reading = GpuReading {
+    fn reading() -> GpuReading {
+        GpuReading {
             helper: GpuHelper::SoftwareOnly,
             recent_crashes: 1,
-        };
-        let shown = Notice::Shown {
-            window: WindowId::new("w-1"),
-            reading,
-        };
-        assert_eq!(shown.shows_again(|_| true), None);
-        assert_eq!(shown.shows_again(|_| false), Some(reading));
-        assert_eq!(Notice::Unseen.shows_again(|_| false), None);
-        assert_eq!(Notice::Answered.shows_again(|_| false), None);
+        }
+    }
+
+    fn windows(names: &[&str]) -> Vec<WindowId> {
+        names.iter().map(|name| WindowId::new(*name)).collect()
+    }
+
+    fn shown_in(window: &str, toast: u64) -> Notice {
+        Notice::Shown {
+            window: WindowId::new(window),
+            toast,
+            reading: reading(),
+        }
+    }
+
+    #[test]
+    fn the_first_notice_goes_to_a_window_in_sight() {
+        let placed = place(
+            &Notice::Unseen,
+            Some(reading()),
+            &windows(&["w-1", "w-2"]),
+            |_, _| false,
+            |window| window.as_str() == "w-2",
+        );
+        assert_eq!(
+            placed,
+            Some(Placement {
+                take_from: None,
+                show_in: WindowId::new("w-2"),
+                reading: reading()
+            })
+        );
+        assert_eq!(
+            place(
+                &Notice::Unseen,
+                None,
+                &windows(&["w-1"]),
+                |_, _| false,
+                |_| true
+            ),
+            None
+        );
+        assert_eq!(
+            place(
+                &Notice::Unseen,
+                Some(reading()),
+                &[],
+                |_, _| false,
+                |_| true
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_notice_in_a_minimized_window_moves_to_one_in_sight() {
+        let placed = place(
+            &shown_in("w-1", 7),
+            None,
+            &windows(&["w-1", "w-2"]),
+            |window, toast| window.as_str() == "w-1" && toast == 7,
+            |window| window.as_str() == "w-2",
+        );
+        assert_eq!(
+            placed,
+            Some(Placement {
+                take_from: Some((WindowId::new("w-1"), 7)),
+                show_in: WindowId::new("w-2"),
+                reading: reading()
+            })
+        );
+    }
+
+    #[test]
+    fn an_evicted_notice_comes_back_while_unanswered() {
+        let placed = place(
+            &shown_in("w-1", 7),
+            None,
+            &windows(&["w-1"]),
+            |_, _| false,
+            |_| true,
+        );
+        assert_eq!(
+            placed,
+            Some(Placement {
+                take_from: None,
+                show_in: WindowId::new("w-1"),
+                reading: reading()
+            })
+        );
+        let closed = place(
+            &shown_in("w-gone", 7),
+            None,
+            &windows(&["w-2"]),
+            |_, _| false,
+            |_| false,
+        );
+        assert_eq!(
+            closed.map(|placed| placed.show_in),
+            Some(WindowId::new("w-2")),
+            "a notice whose window closed comes back even when nothing is in sight"
+        );
+    }
+
+    #[test]
+    fn a_notice_in_sight_or_with_nowhere_better_stays_and_an_answered_one_never_shows() {
+        let held = |window: &WindowId, toast: u64| window.as_str() == "w-1" && toast == 7;
+        assert_eq!(
+            place(
+                &shown_in("w-1", 7),
+                None,
+                &windows(&["w-1", "w-2"]),
+                held,
+                |_| true
+            ),
+            None
+        );
+        assert_eq!(
+            place(
+                &shown_in("w-1", 7),
+                None,
+                &windows(&["w-1", "w-2"]),
+                held,
+                |_| false
+            ),
+            None,
+            "every window is minimized, so the notice waits where it is"
+        );
+        assert_eq!(
+            place(
+                &Notice::Answered,
+                Some(reading()),
+                &windows(&["w-1"]),
+                |_, _| false,
+                |_| true
+            ),
+            None
+        );
     }
 }
