@@ -203,7 +203,6 @@ impl EchoGuard {
             return None;
         }
         if origin != 0 && origin < self.latest_edit {
-            self.last_value = Some(value.to_owned());
             return None;
         }
         let changed = self.last_value.as_deref() != Some(value);
@@ -659,6 +658,11 @@ mod tests {
             guard.resolve(Some("a"), 2, 1, "ab", true),
             None,
             "an async handler for a that settles after ab is a stale echo"
+        );
+        assert_eq!(
+            guard.resolve(Some("a"), 2, 0, "ab", true),
+            Some("a".to_owned()),
+            "an intentional external reset to a immediately after rejecting stale a still applies"
         );
         assert_eq!(guard.resolve(Some("ab"), 2, 2, "ab", true), None);
         assert_eq!(

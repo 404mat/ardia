@@ -663,11 +663,11 @@ fn native_await_and_unrelated_updates_preserve_per_input_value_origin(app: &mut 
         .event("status", "string");
 
     struct ProbeWidget {
-        emitter: Arc<Mutex<Option<WidgetEmitter>>>,
+        emitters: Arc<Mutex<std::collections::HashMap<String, WidgetEmitter>>>,
     }
     impl NativeWidget for ProbeWidget {
         fn props_type(&self) -> &str {
-            "{ value?: string }"
+            "{ name?: string; value?: string }"
         }
         fn events(&self) -> &[(&'static str, &'static str)] {
             &[("change", "string"), ("submit", "string")]
@@ -678,18 +678,20 @@ fn native_await_and_unrelated_updates_preserve_per_input_value_origin(app: &mut 
             _: &mut gpui::Window,
             _: &mut gpui::App,
         ) -> gpui::AnyElement {
-            *self.emitter.lock() = Some(cx.emitter);
+            let name = cx.prop_str("name").unwrap_or("default").to_owned();
+            self.emitters.lock().insert(name, cx.emitter);
             div().into_any_element()
         }
     }
 
-    let emitter: Arc<Mutex<Option<WidgetEmitter>>> = Arc::new(Mutex::new(None));
+    let emitters: Arc<Mutex<std::collections::HashMap<String, WidgetEmitter>>> =
+        Arc::new(Mutex::new(std::collections::HashMap::new()));
     let mut widgets = NativeWidgetRegistry::new();
     widgets
         .register(
             "ProbeInput",
             Arc::new(ProbeWidget {
-                emitter: emitter.clone(),
+                emitters: emitters.clone(),
             }),
         )
         .unwrap();
@@ -699,17 +701,19 @@ import { ProbeInput } from "ardia/widgets";
 import { echo, gate, status } from "ardia/async_test";
 export default function App(_props: {}, cx: any) {
   const [draft, setDraft] = cx.useState({ text: "" });
-  const [label, setLabel] = cx.useState("idle");
+  const [label, setLabel] = cx.useState("");
+  const [derived, setDerived] = cx.useState("a");
   const shared = cx.useRef(null);
   if (!shared.current) {
     const p = gate();
-    p.then(() => setLabel("ready"));
+    p.then(() => setLabel("a"));
     shared.current = p;
     status.on((next: string) => setLabel(next));
   }
   return (
     <div class="flex flex-col size-full">
       <ProbeInput
+        name="draft"
         value={draft.text}
         onChange={async (next: string) => {
           if (next === "a") {
@@ -727,6 +731,13 @@ export default function App(_props: {}, cx: any) {
           } else {
             setDraft({ text: "" });
           }
+        }}
+      />
+      <ProbeInput
+        name="derived"
+        value={derived.toUpperCase()}
+        onSubmit={() => {
+          setDerived("a");
         }}
       />
       <div>{label}</div>
@@ -755,7 +766,11 @@ export default function App(_props: {}, cx: any) {
     }
     let respond_gate = pending_gate.lock().remove(0);
 
-    let captured = emitter.lock().clone().expect("widget captured emitter");
+    let captured = emitters
+        .lock()
+        .get("draft")
+        .cloned()
+        .expect("draft widget captured emitter");
     let seq_a = captured
         .emit_seq("change", &json!("a"))
         .expect("change a queued");
@@ -784,18 +799,19 @@ export default function App(_props: {}, cx: any) {
             })
         })
     });
-    let origin_of = |snap: &ardia_shell::Snapshot| {
+    let origin_at = |snap: &ardia_shell::Snapshot, idx: usize| {
         snap.nodes
             .iter()
-            .find_map(|node| match &node.kind {
+            .filter_map(|node| match &node.kind {
                 NodeKind::Widget(w) => Some(w.value_origin),
                 _ => None,
             })
+            .nth(idx)
             .unwrap()
     };
     let snap_ab = snapshot(&view, &mut cx).unwrap();
     assert_eq!(
-        origin_of(&snap_ab),
+        origin_at(&snap_ab, 0),
         seq_ab,
         "native await resumption preserves seq_ab"
     );
@@ -810,28 +826,28 @@ export default function App(_props: {}, cx: any) {
                 snap.nodes.iter().any(|node| match &node.kind {
                     NodeKind::Widget(w) => w.props.get("value") == Some(&json!("a")),
                     _ => false,
-                }) && texts(snap).iter().any(|item| item == "ready")
+                }) && texts(snap).iter().any(|item| item == "a")
             })
         },
     );
     let snap_a = snapshot(&view, &mut cx).unwrap();
     assert_eq!(
-        origin_of(&snap_a),
+        origin_at(&snap_a, 0),
         seq_a,
-        "awaiting a render-started promise keeps seq_a on object state even when a render-time callback updates another hook in the same turn"
+        "awaiting a render-started promise keeps seq_a even when an unrelated hook also starts empty and updates to the same string in the same turn"
     );
 
     assert!(status_emitter.emit(&json!("synced")));
     wait_for_text(&view, &mut cx, "synced");
     let snap_after = snapshot(&view, &mut cx).unwrap();
     assert_eq!(
-        origin_of(&snap_after),
+        origin_at(&snap_after, 0),
         seq_a,
         "an unrelated subsequent render preserves the widget's value_origin"
     );
 
-    let captured = emitter.lock().clone().expect("widget captured emitter");
-    let seq_sub1 = captured
+    let draft_emitter = emitters.lock().get("draft").cloned().unwrap();
+    let seq_sub1 = draft_emitter
         .emit_seq("submit", &json!("clear"))
         .expect("first submit queued");
     wait_for(&view, &mut cx, "first submit clears draft", |view| {
@@ -845,8 +861,8 @@ export default function App(_props: {}, cx: any) {
         })
     });
 
-    let captured = emitter.lock().clone().expect("widget captured emitter");
-    let seq_sub2 = captured
+    let draft_emitter = emitters.lock().get("draft").cloned().unwrap();
+    let seq_sub2 = draft_emitter
         .emit_seq("submit", &json!("bounce"))
         .expect("second submit queued");
     assert!(seq_sub2 > seq_sub1);
@@ -865,4 +881,80 @@ export default function App(_props: {}, cx: any) {
             })
         },
     );
+
+    let derived_emitter = emitters.lock().get("derived").cloned().unwrap();
+    let seq_derived = derived_emitter
+        .emit_seq("submit", &json!("reset"))
+        .expect("derived submit queued");
+    wait_for(
+        &view,
+        &mut cx,
+        "equal-state setter updates value_origin even for derived uppercase values",
+        |view| {
+            view.snapshot()
+                .is_some_and(|snap| origin_at(snap, 1) == seq_derived)
+        },
+    );
+}
+
+#[gpui::test]
+fn async_generator_unwraps_yielded_promises_and_routes_rejections_into_catch(
+    app: &mut TestAppContext,
+) {
+    let source = r#"
+export default function App(_props: {}, cx: any) {
+  const [out, setOut] = cx.useState("idle");
+  const [thenableState, setThenableState] = cx.useState("waiting");
+  const started = cx.useRef(false);
+  if (!started.current) {
+    started.current = true;
+    async function* rows() {
+      yield Promise.resolve("row");
+      yield* [1, Promise.resolve(2)];
+      yield 3;
+      try {
+        yield Promise.reject(new Error("boom"));
+      } catch (err: any) {
+        yield Promise.resolve("caught:" + err.message);
+      }
+      return Promise.resolve("done");
+    }
+    (async () => {
+      const seen: string[] = [];
+      const iter = rows();
+      for (;;) {
+        const step = await iter.next();
+        if (step.done) {
+          seen.push(String(step.value));
+          break;
+        }
+        seen.push(String(step.value));
+      }
+      for await (const item of [Promise.resolve("p1"), Promise.resolve("p2")]) {
+        seen.push(String(item));
+      }
+      setOut(seen.join("|"));
+    })();
+  }
+  return (
+    <div
+      class="size-full"
+      onClick={() => ({
+        then(resolve: any) {
+          setThenableState("thenable-ok");
+          resolve();
+        },
+      })}
+    >
+      <div>{out}</div>
+      <div>{thenableState}</div>
+    </div>
+  );
+}
+"#;
+    let runtime = spawn(config(&[("async_gen.tsx", source)]));
+    let (view, mut cx) = open(app, &runtime, MountSpec::new("async_gen.tsx"));
+    wait_for_text(&view, &mut cx, "row|1|2|3|caught:boom|done|p1|p2");
+    click_center(&mut cx);
+    wait_for_text(&view, &mut cx, "thenable-ok");
 }

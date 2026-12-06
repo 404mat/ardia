@@ -299,37 +299,47 @@ const loads = new Map();
 const dirty = new Set();
 let current = null;
 let activeEventSeq = 0;
+let activeEventPath = null;
 const origPromise = Promise;
 const origPromiseResolve = origPromise.resolve.bind(origPromise);
+const origPromiseReject = origPromise.reject.bind(origPromise);
 const origPromiseThen = origPromise.prototype.then;
 origPromise.prototype.then = function(onFulfilled, onRejected) {
-  const captured = activeEventSeq;
+  const capturedSeq = activeEventSeq;
+  const capturedPath = activeEventPath;
   const wrap = (fn) => typeof fn === "function" ? function(...args) {
-    const prev = activeEventSeq;
-    activeEventSeq = captured;
-    try { return fn.apply(this, args); } finally { activeEventSeq = prev; }
+    const prevSeq = activeEventSeq;
+    const prevPath = activeEventPath;
+    activeEventSeq = capturedSeq;
+    activeEventPath = capturedPath;
+    try { return fn.apply(this, args); } finally { activeEventSeq = prevSeq; activeEventPath = prevPath; }
   } : fn;
   return origPromiseThen.call(this, wrap(onFulfilled), wrap(onRejected));
 };
 function OverloadYield(v, k) { this.v = v; this.k = k; }
 const asyncToGenerator = (fn) => function(...args) {
   const self = this;
-  const captured = activeEventSeq;
+  const capturedSeq = activeEventSeq;
+  const capturedPath = activeEventPath;
   return new origPromise((resolve, reject) => {
     const gen = fn.apply(self, args);
     const step = (key, arg) => {
-      const prev = activeEventSeq;
-      activeEventSeq = captured;
+      const prevSeq = activeEventSeq;
+      const prevPath = activeEventPath;
+      activeEventSeq = capturedSeq;
+      activeEventPath = capturedPath;
       let info, value;
       try {
         info = gen[key](arg);
         value = info.value;
       } catch (error) {
-        activeEventSeq = prev;
+        activeEventSeq = prevSeq;
+        activeEventPath = prevPath;
         reject(error);
         return;
       }
-      activeEventSeq = prev;
+      activeEventSeq = prevSeq;
+      activeEventPath = prevPath;
       if (info.done) {
         resolve(value);
       } else {
@@ -343,7 +353,7 @@ const asyncToGenerator = (fn) => function(...args) {
     step("next", undefined);
   });
 };
-function AsyncGenerator(gen, captured) {
+function AsyncGenerator(gen, capturedSeq, capturedPath) {
   let front = null;
   let back = null;
   const settle = (type, value) => {
@@ -354,26 +364,40 @@ function AsyncGenerator(gen, captured) {
     if (front) resume(front.key, front.arg);
   };
   const resume = (key, arg) => {
-    const prev = activeEventSeq;
-    activeEventSeq = captured;
+    const prevSeq = activeEventSeq;
+    const prevPath = activeEventPath;
+    activeEventSeq = capturedSeq;
+    activeEventPath = capturedPath;
     let result, value;
     try {
       result = gen[key](arg);
       value = result.value;
     } catch (error) {
-      activeEventSeq = prev;
+      activeEventSeq = prevSeq;
+      activeEventPath = prevPath;
       settle("throw", error);
       return;
     }
-    activeEventSeq = prev;
+    activeEventSeq = prevSeq;
+    activeEventPath = prevPath;
     if (value instanceof OverloadYield) {
       origPromiseThen.call(
         origPromiseResolve(value.v),
         (v) => resume("next", v),
         (e) => resume("throw", e),
       );
+    } else if (result.done) {
+      origPromiseThen.call(
+        origPromiseResolve(value),
+        (v) => settle("return", { value: v, done: true }),
+        (e) => settle("throw", e),
+      );
     } else {
-      settle(result.done ? "return" : "normal", result);
+      origPromiseThen.call(
+        origPromiseResolve(value),
+        (v) => settle("normal", { value: v, done: false }),
+        (e) => resume("throw", e),
+      );
     }
   };
   this._invoke = (key, arg) => new origPromise((resolve, reject) => {
@@ -390,9 +414,45 @@ AsyncGenerator.prototype.next = function(arg) { return this._invoke("next", arg)
 AsyncGenerator.prototype.throw = function(arg) { return this._invoke("throw", arg); };
 AsyncGenerator.prototype.return = function(arg) { return this._invoke("return", arg); };
 const wrapAsyncGenerator = (fn) => function(...args) {
-  return new AsyncGenerator(fn.apply(this, args), activeEventSeq);
+  return new AsyncGenerator(fn.apply(this, args), activeEventSeq, activeEventPath);
 };
 const awaitAsyncGenerator = (value) => new OverloadYield(value, 0);
+const asyncFromSyncIterator = (syncIter) => {
+  const step = (method, arg) => {
+    try {
+      const res = method.call(syncIter, arg);
+      return origPromiseThen.call(
+        origPromiseResolve(res.value),
+        (v) => ({ value: v, done: res.done }),
+        (e) => {
+          if (typeof syncIter.return === "function") {
+            try { syncIter.return(); } catch {}
+          }
+          throw e;
+        },
+      );
+    } catch (err) {
+      return origPromiseReject(err);
+    }
+  };
+  const wrapper = {
+    next(arg) { return step(syncIter.next, arg); },
+    return(arg) {
+      if (typeof syncIter.return !== "function") {
+        return origPromiseThen.call(origPromiseResolve(arg), (v) => ({ value: v, done: true }));
+      }
+      return step(syncIter.return, arg);
+    },
+    throw(arg) {
+      if (typeof syncIter.throw !== "function") return origPromiseReject(arg);
+      return step(syncIter.throw, arg);
+    },
+  };
+  if (typeof Symbol === "function" && Symbol.asyncIterator) {
+    wrapper[Symbol.asyncIterator] = () => wrapper;
+  }
+  return wrapper;
+};
 const asyncIterator = (iterable) => {
   let method;
   if (typeof Symbol === "function") {
@@ -402,7 +462,7 @@ const asyncIterator = (iterable) => {
     }
     if (Symbol.iterator) {
       method = iterable[Symbol.iterator];
-      if (method != null) return method.call(iterable);
+      if (method != null) return asyncFromSyncIterator(method.call(iterable));
     }
   }
   throw new TypeError("Object is not async iterable");
@@ -412,10 +472,8 @@ const asyncGeneratorDelegate = (inner) => {
   let waiting = false;
   const pump = (key, value) => {
     waiting = true;
-    return origPromiseThen.call(origPromiseResolve(inner[key](value)), (res) => {
-      waiting = false;
-      return res;
-    });
+    const promise = new origPromise((resolve) => resolve(inner[key](value)));
+    return { done: false, value: new OverloadYield(promise, 1) };
   };
   if (typeof Symbol === "function" && Symbol.iterator) {
     iter[Symbol.iterator] = () => iter;
@@ -425,7 +483,7 @@ const asyncGeneratorDelegate = (inner) => {
     iter.throw = (value) => { if (waiting) { waiting = false; throw value; } return pump("throw", value); };
   }
   if (typeof inner.return === "function") {
-    iter.return = (value) => waiting ? (waiting = false, value) : pump("return", value);
+    iter.return = (value) => { if (waiting) { waiting = false; return value; } return pump("return", value); };
   }
   return iter;
 };
@@ -574,10 +632,18 @@ const jsx = (type, props, key) => {
   if (key != null) node.key(key);
   return node;
 };
+const markMutation = (view) => {
+  view.originSeq = activeEventSeq;
+  view.changedOrigins.add(activeEventSeq);
+  if (activeEventPath !== null && activeEventSeq > 0) {
+    view.mutatedByPath.set(activeEventPath, activeEventSeq);
+  }
+  dirty.add(view.id);
+};
 const makeCx = (view) => ({
   get viewId() { return view.id; },
   get props() { return view.props; },
-  notify() { view.originSeq = activeEventSeq; dirty.add(view.id); },
+  notify() { markMutation(view); },
   useState(initial) {
     const index = view.hook++;
     if (index >= view.hooks.length) {
@@ -589,14 +655,10 @@ const makeCx = (view) => ({
       if (!Object.is(value, view.hooks[index])) {
         view.hooks[index] = value;
         view.hookOrigins[index] = activeEventSeq;
-        view.changedHooks.add(index);
-        view.originSeq = activeEventSeq;
-        dirty.add(view.id);
+        markMutation(view);
       } else if (activeEventSeq > 0 && activeEventSeq !== view.hookOrigins[index]) {
         view.hookOrigins[index] = activeEventSeq;
-        view.changedHooks.add(index);
-        view.originSeq = activeEventSeq;
-        dirty.add(view.id);
+        markMutation(view);
       }
     };
     return [view.hooks[index], set];
@@ -610,102 +672,19 @@ const makeCx = (view) => ({
     return view.hooks[index];
   },
 });
-const containsValue = (root, target) => {
-  if (Object.is(root, target)) return true;
-  if (!root || typeof root !== "object") return false;
-  const seen = new Set();
-  const stack = [[root, 0]];
-  let visits = 0;
-  while (stack.length && visits < 64) {
-    const [item, depth] = stack.pop();
-    if (!item || typeof item !== "object" || seen.has(item)) continue;
-    seen.add(item);
-    visits++;
-    if (Array.isArray(item)) {
-      for (let i = 0; i < item.length; i++) {
-        const v = item[i];
-        if (Object.is(v, target)) return true;
-        if (depth < 6 && v && typeof v === "object") stack.push([v, depth + 1]);
-      }
-    } else {
-      for (const key of Object.keys(item)) {
-        const v = item[key];
-        if (Object.is(v, target)) return true;
-        if (depth < 6 && v && typeof v === "object") stack.push([v, depth + 1]);
-      }
-    }
-  }
-  return false;
-};
-const findHookMatch = (view, indices, value) => {
-  const exact = [];
-  for (const index of indices) {
-    if (Object.is(view.hooks[index], value)) exact.push(index);
-  }
-  if (exact.length > 0) return exact;
-  const nested = [];
-  for (const index of indices) {
-    if (containsValue(view.hooks[index], value)) nested.push(index);
-  }
-  return nested;
-};
-const pickOrigin = (view, indices) => {
-  let maxNonZero = 0;
-  let allSame = true;
-  let first = null;
-  for (const index of indices) {
-    const seq = view.hookOrigins[index];
-    if (first === null) first = seq;
-    else if (seq !== first) allSame = false;
-    if (seq > maxNonZero) maxNonZero = seq;
-  }
-  if (allSame) return first ?? 0;
-  return maxNonZero;
-};
 const resolveValueOrigin = (view, path, value) => {
+  const ownSeq = view.mutatedByPath.get(path);
+  if (ownSeq !== undefined) return ownSeq;
   const prev = view.widgetOrigins.get(path);
-  const changed = [...view.changedHooks];
-  if (prev && prev.hook !== null && view.changedHooks.has(prev.hook)) {
-    const bound = prev.hook;
-    if (containsValue(view.hooks[bound], value)) {
-      return { origin: view.hookOrigins[bound], hook: bound };
+  if (prev && prev.value === value) return prev.origin;
+  if (view.changedOrigins.size > 0) {
+    let maxNonZero = 0;
+    for (const seq of view.changedOrigins) {
+      if (seq > maxNonZero) maxNonZero = seq;
     }
+    return maxNonZero;
   }
-  if (prev && prev.value === value) {
-    if (prev.hook === null && changed.length > 0) {
-      const matched = findHookMatch(view, changed, value);
-      if (matched.length > 0) {
-        return {
-          origin: pickOrigin(view, matched),
-          hook: matched.length === 1 ? matched[0] : null,
-        };
-      }
-    }
-    return { origin: prev.origin, hook: prev.hook };
-  }
-  if (changed.length > 0) {
-    const matched = findHookMatch(view, changed, value);
-    if (matched.length > 0) {
-      return {
-        origin: pickOrigin(view, matched),
-        hook: matched.length === 1 ? matched[0] : null,
-      };
-    }
-    if (prev && prev.hook !== null && view.changedHooks.has(prev.hook)) {
-      return { origin: view.hookOrigins[prev.hook], hook: prev.hook };
-    }
-    return {
-      origin: pickOrigin(view, changed),
-      hook: changed.length === 1 ? changed[0] : (prev ? prev.hook : null),
-    };
-  }
-  if (!prev) {
-    const all = [];
-    for (let i = 0; i < view.hooks.length; i++) all.push(i);
-    const matched = findHookMatch(view, all, value);
-    return { origin: 0, hook: matched.length === 1 ? matched[0] : null };
-  }
-  return { origin: view.originSeq, hook: prev.hook };
+  return 0;
 };
 const flatten = (root, view) => {
   const out = [];
@@ -719,14 +698,14 @@ const flatten = (root, view) => {
     let handlers = null;
     if (node.$h) {
       handlers = {};
-      for (const name of Object.keys(node.$h)) { handlers[name] = view.handlers.length; view.handlers.push(node.$h[name]); }
+      for (const name of Object.keys(node.$h)) { handlers[name] = view.handlers.length; view.handlers.push([node.$h[name], path]); }
     }
     const children = node.$c;
     const nodeIndex = out.length;
     if (node.$k === "widget" && node.$p && typeof node.$p.value === "string") {
-      const resolved = resolveValueOrigin(view, path, node.$p.value);
-      nextWidgetOrigins.set(path, { value: node.$p.value, origin: resolved.origin, hook: resolved.hook });
-      if (resolved.origin > 0) vo.push([nodeIndex, resolved.origin]);
+      const origin = resolveValueOrigin(view, path, node.$p.value);
+      nextWidgetOrigins.set(path, { value: node.$p.value, origin });
+      if (origin > 0) vo.push([nodeIndex, origin]);
     }
     out.push([KIND[node.$k] ?? 0, node.$s || null, node.$x, handlers, children.length, node.$p, node.$kv]);
     for (let index = children.length - 1; index >= 0; index--) {
@@ -736,7 +715,8 @@ const flatten = (root, view) => {
     }
   }
   view.widgetOrigins = nextWidgetOrigins;
-  view.changedHooks.clear();
+  view.changedOrigins.clear();
+  view.mutatedByPath.clear();
   return jsonStringify({ g: view.gen, o: view.originSeq, vo, n: out });
 };
 const releaseView = (view) => {
@@ -767,7 +747,7 @@ const ui = Object.freeze({
     if (typeof target !== "function") throw new TypeError("ardia/ui: " + spec + " has no view export named " + exportName);
     const props = jsonParse(propsJson);
     const gen = Number.isFinite(generationBase) && generationBase > 0 ? generationBase : 0;
-    const view = { id, hooks: [], hookOrigins: [], changedHooks: new Set(), widgetOrigins: new Map(), hook: 0, handlers: [], gen, originSeq: 0, props, cx: null, render: null, hasAsyncError: false, asyncError: null, subs: new Set() };
+    const view = { id, hooks: [], hookOrigins: [], changedOrigins: new Set(), mutatedByPath: new Map(), widgetOrigins: new Map(), hook: 0, handlers: [], gen, originSeq: 0, props, cx: null, render: null, hasAsyncError: false, asyncError: null, subs: new Set() };
     view.cx = makeCx(view);
     views.set(id, view);
     if (target.prototype && typeof target.prototype.render === "function") {
@@ -808,19 +788,23 @@ const ui = Object.freeze({
   dispatch(id, gen, handler, payloadJson, seq) {
     const view = views.get(id);
     if (!view || view.gen !== gen) return false;
-    const fn = view.handlers[handler];
-    if (typeof fn !== "function") return false;
+    const entry = view.handlers[handler];
+    if (!entry || typeof entry[0] !== "function") return false;
+    const fn = entry[0];
     const previous = current;
     const prevSeq = activeEventSeq;
+    const prevPath = activeEventPath;
     current = view;
     activeEventSeq = Number.isFinite(seq) && seq > 0 ? seq : 0;
+    activeEventPath = activeEventSeq > 0 ? entry[1] : null;
     try {
       const result = fn(jsonParse(payloadJson), view.cx);
       if (result && typeof result.then === "function") {
-        origPromiseThen.call(result, undefined, (error) => { view.hasAsyncError = true; view.asyncError = error === undefined ? new Error("async handler rejected") : error; dirty.add(view.id); });
+        origPromiseThen.call(origPromiseResolve(result), undefined, (error) => { view.hasAsyncError = true; view.asyncError = error === undefined ? new Error("async handler rejected") : error; dirty.add(view.id); });
       }
     } finally {
       activeEventSeq = prevSeq;
+      activeEventPath = prevPath;
       current = previous;
     }
     return true;
@@ -848,10 +832,12 @@ const host = Object.freeze({
     if (!entry) return;
     pending.delete(id);
     activeEventSeq = 0;
+    activeEventPath = null;
     if (ok) entry[0](jsonParse(payload)); else entry[1](new Error(payload));
   },
   endTurn() {
     activeEventSeq = 0;
+    activeEventPath = null;
   },
   event(module, name) {
     const key = module + "\u0000" + name;
@@ -884,6 +870,7 @@ const host = Object.freeze({
   },
   emit(module, name, payload) {
     activeEventSeq = 0;
+    activeEventPath = null;
     const bucket = listeners.get(module + "\u0000" + name);
     if (!bucket) return "[]";
     const records = [...bucket.order];

@@ -485,6 +485,7 @@ fn outer_deferred_paint_panic_discards_nested_guarded_deferred_and_recomputes_hi
 ) {
     struct NestedDeferredBomb {
         child: AnyElement,
+        armed: bool,
     }
 
     impl Element for NestedDeferredBomb {
@@ -537,12 +538,17 @@ fn outer_deferred_paint_panic_discards_nested_guarded_deferred_and_recomputes_hi
             cx: &mut App,
         ) {
             self.child.paint(window, cx);
-            panic!("outer deferred paint panicked");
+            if self.armed {
+                panic!("outer deferred paint panicked");
+            }
         }
     }
 
     struct NestedDeferredStage {
         clicks: Rc<Cell<usize>>,
+        armed: bool,
+        outer_priority: usize,
+        nested_priority: usize,
     }
 
     impl Render for NestedDeferredStage {
@@ -556,7 +562,7 @@ fn outer_deferred_paint_panic_discards_nested_guarded_deferred_and_recomputes_hi
                         .bg(green())
                         .occlude(),
                 )
-                .with_priority(2)
+                .with_priority(self.nested_priority)
                 .into_any_element(),
             )
             .into_any_element();
@@ -571,53 +577,79 @@ fn outer_deferred_paint_panic_discards_nested_guarded_deferred_and_recomputes_hi
                 ))
                 .child(
                     div().absolute().size_full().child(Guarded::new(
-                        deferred(NestedDeferredBomb { child: nested })
-                            .with_priority(1)
-                            .into_any_element(),
+                        deferred(NestedDeferredBomb {
+                            child: nested,
+                            armed: self.armed,
+                        })
+                        .with_priority(self.outer_priority)
+                        .into_any_element(),
                     )),
                 )
         }
     }
 
-    let clicks = Rc::new(Cell::new(0));
-    let window = cx.add_window({
-        let clicks = clicks.clone();
-        move |_, _| NestedDeferredStage { clicks }
-    });
-    cx.run_until_parked();
-    let mut visual = VisualTestContext::from_window(window.into(), cx);
-    visual.simulate_mouse_move(point(px(10.0), px(10.0)), None, Modifiers::none());
-    cx.run_until_parked();
-    let (nested_quads, live_draws, hit_ids, expected_ids) = window
-        .update(&mut visual, |_, window, _| {
-            let live_draws = window
-                .rendered_frame
-                .deferred_draws
-                .iter()
-                .filter(|draw| draw.element.is_some())
-                .count();
-            let expected = window.rendered_frame.hit_test(point(px(10.0), px(10.0)));
-            (
-                quads_sized(window, DEFERRED_QUAD),
-                live_draws,
-                window.mouse_hit_test.ids.clone(),
-                expected.ids,
-            )
-        })
-        .unwrap();
-    assert_eq!(
-        nested_quads, 0,
-        "nested deferred draw under its own guard must not paint after outer deferred paint panics"
-    );
-    assert_eq!(live_draws, 0, "no deferred draws remain active after panic");
-    assert_eq!(
-        hit_ids, expected_ids,
-        "mouse_hit_test must be recomputed after deferred paint panic discards an occluding hitbox"
-    );
-    visual.simulate_click(point(px(10.0), px(10.0)), Modifiers::default());
-    assert_eq!(
-        clicks.get(),
-        1,
-        "underlying element receives clicks after both outer and nested deferred hitboxes are discarded"
-    );
+    for (outer_priority, nested_priority) in [(1, 2), (2, 1)] {
+        let clicks = Rc::new(Cell::new(0));
+        let window = cx.add_window({
+            let clicks = clicks.clone();
+            move |_, _| NestedDeferredStage {
+                clicks,
+                armed: false,
+                outer_priority,
+                nested_priority,
+            }
+        });
+        cx.run_until_parked();
+        let mut visual = VisualTestContext::from_window(window.into(), cx);
+        visual.simulate_mouse_move(point(px(10.0), px(10.0)), None, Modifiers::none());
+        cx.run_until_parked();
+        let healthy_hit_ids = window
+            .update(&mut visual, |stage, window, cx| {
+                let ids = window.mouse_hit_test.ids.clone();
+                stage.armed = true;
+                cx.notify();
+                ids
+            })
+            .unwrap();
+        cx.run_until_parked();
+        let (nested_quads, live_draws, hit_ids, expected_ids) = window
+            .update(&mut visual, |_, window, _| {
+                let live_draws = window
+                    .rendered_frame
+                    .deferred_draws
+                    .iter()
+                    .filter(|draw| draw.element.is_some())
+                    .count();
+                let expected = window.rendered_frame.hit_test(point(px(10.0), px(10.0)));
+                (
+                    quads_sized(window, DEFERRED_QUAD),
+                    live_draws,
+                    window.mouse_hit_test.ids.clone(),
+                    expected.ids,
+                )
+            })
+            .unwrap();
+        assert_eq!(
+            nested_quads, 0,
+            "({outer_priority}, {nested_priority}): nested deferred draw under its own guard must not paint after outer deferred paint panics"
+        );
+        assert_eq!(
+            live_draws, 0,
+            "({outer_priority}, {nested_priority}): no deferred draws remain active after panic"
+        );
+        assert_ne!(
+            hit_ids, healthy_hit_ids,
+            "({outer_priority}, {nested_priority}): mouse_hit_test must drop discarded occluding hitboxes immediately during paint"
+        );
+        assert_eq!(
+            hit_ids, expected_ids,
+            "({outer_priority}, {nested_priority}): mouse_hit_test must match the post-panic frame immediately without another input event"
+        );
+        visual.simulate_click(point(px(10.0), px(10.0)), Modifiers::default());
+        assert_eq!(
+            clicks.get(),
+            1,
+            "({outer_priority}, {nested_priority}): underlying element receives clicks after both outer and nested deferred hitboxes are discarded"
+        );
+    }
 }

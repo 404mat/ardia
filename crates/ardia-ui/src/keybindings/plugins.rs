@@ -8,7 +8,23 @@ use gpui::Global;
 pub const CHORD_TIMEOUT: Duration = Duration::from_millis(1200);
 pub const MAX_CHORD_LEN: usize = 4;
 pub const MAX_BINDINGS: usize = 4096;
+pub const MAX_WHEN_TERMS: usize = 32;
+pub const MAX_WHEN_LEN: usize = 1024;
+pub const MAX_BINDING_ID_LEN: usize = 256;
+pub const MAX_KEYS_LEN: usize = 256;
 pub const RECOVERY_ESCAPES: usize = 3;
+
+fn clip_invalid(text: &str) -> String {
+    const LIMIT: usize = 128;
+    if text.len() <= LIMIT {
+        return text.to_owned();
+    }
+    let mut end = LIMIT;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text[..end].to_owned()
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Stroke {
@@ -114,12 +130,15 @@ impl fmt::Display for Stroke {
 }
 
 pub fn parse_sequence(text: &str) -> Result<Vec<Stroke>, KeymapError> {
+    if text.len() > MAX_KEYS_LEN {
+        return Err(KeymapError::Invalid(clip_invalid(text)));
+    }
     let strokes: Vec<Stroke> = text
         .split_whitespace()
         .map(Stroke::parse)
         .collect::<Result<_, _>>()?;
     if strokes.is_empty() || strokes.len() > MAX_CHORD_LEN {
-        return Err(KeymapError::Invalid(text.to_owned()));
+        return Err(KeymapError::Invalid(clip_invalid(text)));
     }
     Ok(strokes)
 }
@@ -224,8 +243,14 @@ pub struct When {
 
 impl When {
     pub fn parse(text: &str) -> Result<When, KeymapError> {
+        if text.len() > MAX_WHEN_LEN {
+            return Err(KeymapError::Invalid(clip_invalid(text)));
+        }
         let mut terms = Vec::new();
         for raw in text.split("&&") {
+            if terms.len() >= MAX_WHEN_TERMS {
+                return Err(KeymapError::Invalid(clip_invalid(text)));
+            }
             let raw = raw.trim();
             let (positive, name) = match raw.strip_prefix('!') {
                 Some(name) => (false, name.trim()),
@@ -237,7 +262,7 @@ impl When {
                     .chars()
                     .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '_');
             if !valid {
-                return Err(KeymapError::Invalid(text.to_owned()));
+                return Err(KeymapError::Invalid(clip_invalid(text)));
             }
             terms.push((positive, name.to_owned()));
         }
@@ -296,9 +321,17 @@ impl PluginBinding {
         command: impl Into<String>,
         keys: &str,
     ) -> Result<PluginBinding, KeymapError> {
+        let owner = owner.into();
+        let command = command.into();
+        if owner.len() > MAX_BINDING_ID_LEN {
+            return Err(KeymapError::Invalid(clip_invalid(&owner)));
+        }
+        if command.len() > MAX_BINDING_ID_LEN {
+            return Err(KeymapError::Invalid(clip_invalid(&command)));
+        }
         Ok(PluginBinding {
-            owner: owner.into(),
-            command: command.into(),
+            owner,
+            command,
             keys: parse_sequence(keys)?,
             when: None,
             layer: KeyLayer::Plugin,
@@ -1243,5 +1276,36 @@ mod tests {
                 .any(|c| c.prefix && c.keys == "g" && c.winner.1 == "global-g"),
             "with all 18 partition branches present, global-g is completely covered: {full:?}"
         );
+    }
+
+    #[test]
+    fn oversized_when_and_binding_strings_are_rejected() {
+        let too_many_terms = (0..=MAX_WHEN_TERMS)
+            .map(|i| format!("F{i}"))
+            .collect::<Vec<_>>()
+            .join(" && ");
+        assert!(matches!(
+            When::parse(&too_many_terms),
+            Err(KeymapError::Invalid(_))
+        ));
+        let too_long_when = "a".repeat(MAX_WHEN_LEN + 1);
+        assert!(matches!(
+            When::parse(&too_long_when),
+            Err(KeymapError::Invalid(_))
+        ));
+        let too_long_id = "x".repeat(MAX_BINDING_ID_LEN + 1);
+        assert!(matches!(
+            PluginBinding::new(&too_long_id, "cmd", "x"),
+            Err(KeymapError::Invalid(_))
+        ));
+        assert!(matches!(
+            PluginBinding::new("owner", &too_long_id, "x"),
+            Err(KeymapError::Invalid(_))
+        ));
+        let too_long_keys = "a ".repeat(MAX_KEYS_LEN);
+        assert!(matches!(
+            PluginBinding::new("owner", "cmd", &too_long_keys),
+            Err(KeymapError::Invalid(_))
+        ));
     }
 }

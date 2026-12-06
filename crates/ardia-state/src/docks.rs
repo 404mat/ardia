@@ -56,10 +56,50 @@ pub struct DockRail {
     pub collapsed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "active_panel"
+    )]
     pub active: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "rail_panels"
+    )]
     pub panels: Vec<String>,
+}
+
+fn active_panel<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let saved: Option<serde_json::Value> = json::lenient(deserializer)?;
+    Ok(saved
+        .as_ref()
+        .and_then(serde_json::Value::as_str)
+        .filter(|panel| valid_panel_id(panel))
+        .map(str::to_owned))
+}
+
+fn rail_panels<'de, D>(deserializer: D) -> Result<Vec<String>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let saved: Vec<serde_json::Value> = json::lenient(deserializer)?;
+    let mut kept: Vec<String> = Vec::new();
+    for panel in saved {
+        if kept.len() >= MAX_DOCK_PANELS {
+            break;
+        }
+        let Some(panel) = panel.as_str() else {
+            continue;
+        };
+        if valid_panel_id(panel) && !kept.iter().any(|known| known == panel) {
+            kept.push(panel.to_owned());
+        }
+    }
+    Ok(kept)
 }
 
 impl DockRail {
@@ -546,5 +586,36 @@ mod tests {
             panel: "chat".into(),
         }));
         assert_eq!(docks, before);
+    }
+
+    #[test]
+    fn saved_dock_rails_validate_and_cap_panels_and_active_ids() {
+        let mut panels: Vec<serde_json::Value> = vec![
+            serde_json::json!(""),
+            serde_json::json!("bad id"),
+            serde_json::json!(99),
+            serde_json::json!("x".repeat(MAX_PANEL_ID_LEN + 1)),
+            serde_json::json!("p0"),
+        ];
+        for index in 0..MAX_DOCK_PANELS + 20 {
+            panels.push(serde_json::json!(format!("p{index}")));
+        }
+        let parsed: Docks = serde_json::from_value(serde_json::json!({
+            "left": {
+                "active": "x".repeat(MAX_PANEL_ID_LEN + 1),
+                "panels": panels,
+            },
+            "right": {
+                "active": "chat",
+                "panels": ["chat", "chat", "notes"],
+            }
+        }))
+        .unwrap();
+        assert_eq!(parsed.left.active, None);
+        assert_eq!(parsed.left.panels.len(), MAX_DOCK_PANELS);
+        assert_eq!(parsed.left.panels.first().map(String::as_str), Some("p0"));
+        assert_eq!(parsed.left.panels.last().map(String::as_str), Some("p63"));
+        assert_eq!(parsed.right.active.as_deref(), Some("chat"));
+        assert_eq!(parsed.right.panels, vec!["chat", "notes"]);
     }
 }
