@@ -1129,6 +1129,7 @@ impl X11Client {
             }
             Event::FocusOut(event) => {
                 let window = self.get_window(event.event)?;
+                crate::fast::x11_window_move::ended(&window);
                 if event.detail == xproto::NotifyDetail::INFERIOR && window.native_views.has_views()
                 {
                     return Some(());
@@ -1213,6 +1214,11 @@ impl X11Client {
             }
             Event::KeyPress(event) => {
                 let window = self.get_window(event.event)?;
+                let escape = self.0.borrow().xkb.key_get_one_sym(event.detail.into())
+                    == xkbc::Keysym::Escape;
+                if escape && crate::fast::x11_window_move::cancelled(&window) {
+                    return Some(());
+                }
                 let mut state = self.0.borrow_mut();
 
                 let modifiers = modifiers_from_state(event.state);
@@ -1304,6 +1310,7 @@ impl X11Client {
                 if window.x_window == event.event {
                     window.note_origin_at_pointer_event(window_origin_at(&event));
                 }
+                crate::fast::x11_window_move::pressed(&window);
                 let mut state = self.0.borrow_mut();
                 crate::fast::x11_pointer_exit::pressed(&mut state.fast_dragged_out, event.event);
 
@@ -1398,6 +1405,7 @@ impl X11Client {
                 if window.x_window == event.event {
                     window.note_origin_at_pointer_event(window_origin_at(&event));
                 }
+                crate::fast::x11_window_move::ended(&window);
                 let mut state = self.0.borrow_mut();
                 crate::fast::x11_pointer_exit::released(&mut state.fast_dragged_out, &event);
                 let modifiers = modifiers_from_xinput_info(event.mods);
@@ -1431,6 +1439,9 @@ impl X11Client {
                 let window = self
                     .get_window(event.event)
                     .or_else(|| crate::fast::composition::x11::pointer_window(event.event))?;
+                if crate::fast::x11_window_move::moved(&window, &event) {
+                    return Some(());
+                }
                 let mut state = self.0.borrow_mut();
                 state.restore_cursor_after_hide();
                 if window.is_blocked() {

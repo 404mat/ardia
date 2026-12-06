@@ -402,6 +402,9 @@ mod linux_host {
             a_pointer_move_between_two_window_moves_lands_where_the_pointer_was(
                 &host, &platform, &engine,
             );
+            a_window_move_no_window_manager_takes_follows_the_pointer(&host, &platform, &engine);
+            a_window_move_a_window_manager_takes_is_left_to_it(&host, &platform, &engine);
+            a_followed_window_move_never_keeps_the_pointer(&host, &platform, &engine);
         }
         quit_asks_the_host(&host, &platform);
 
@@ -1227,6 +1230,261 @@ mod linux_host {
             released_on_screen.borrow()[0],
             [317, 213],
             "a release queued between two window moves lands where the pointer was on the screen"
+        );
+        drop(window);
+        host.pump_for(Duration::from_millis(20));
+    }
+
+    fn fake_pointer(engine: &RustConnection, kind: u8, detail: u8, at: Option<(i16, i16)>) {
+        let root = engine.setup().roots[0].root;
+        let (x, y) = at.unwrap_or_default();
+        engine
+            .xtest_fake_input(
+                kind,
+                detail,
+                x11rb::CURRENT_TIME,
+                if at.is_some() { root } else { x11rb::NONE },
+                x,
+                y,
+                0,
+            )
+            .unwrap();
+        engine.sync().unwrap();
+    }
+
+    fn window_that_moves_on_press(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+        id: u64,
+    ) -> (Rc<dyn PlatformWindow>, xproto::Window, Rc<Cell<usize>>) {
+        let (window, xid) = open_window(platform, id);
+        host.pump_until(|| is_viewable(engine, xid), "the GPUI window to map");
+        let start = [100, 100, 400, 300];
+        place(engine, xid, start);
+        host.pump_until(
+            || device_bounds(window.as_ref()) == start,
+            "the window to settle where it was placed",
+        );
+        let window: Rc<dyn PlatformWindow> = Rc::from(window);
+        let presses = Rc::new(Cell::new(0));
+        window.on_input(Box::new({
+            let window = Rc::downgrade(&window);
+            let presses = presses.clone();
+            move |input| {
+                if let PlatformInput::MouseDown(_) = input
+                    && let Some(window) = window.upgrade()
+                {
+                    presses.set(presses.get() + 1);
+                    window.start_window_move();
+                }
+                DispatchEventResult::default()
+            }
+        }));
+        (window, xid, presses)
+    }
+
+    fn drag_from(
+        host: &PollLoop,
+        engine: &RustConnection,
+        presses: &Cell<usize>,
+        to: [(i16, i16); 4],
+    ) {
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((150, 120)));
+        host.pump_for(Duration::from_millis(20));
+        fake_pointer(engine, xproto::BUTTON_PRESS_EVENT, 1, None);
+        host.pump_until(|| presses.get() == 1, "the press to reach the window");
+        for at in to {
+            fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some(at));
+            host.pump_for(Duration::from_millis(20));
+        }
+    }
+
+    fn pointer_is_free(engine: &RustConnection) -> bool {
+        let root = engine.setup().roots[0].root;
+        let grab = engine
+            .grab_pointer(
+                false,
+                root,
+                xproto::EventMask::NO_EVENT,
+                xproto::GrabMode::ASYNC,
+                xproto::GrabMode::ASYNC,
+                x11rb::NONE,
+                x11rb::NONE,
+                x11rb::CURRENT_TIME,
+            )
+            .unwrap()
+            .reply()
+            .unwrap();
+        engine.ungrab_pointer(x11rb::CURRENT_TIME).unwrap();
+        engine.sync().unwrap();
+        grab.status == xproto::GrabStatus::SUCCESS
+    }
+
+    fn follow(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+        id: u64,
+    ) -> (Rc<dyn PlatformWindow>, xproto::Window) {
+        let (window, xid, presses) = window_that_moves_on_press(host, platform, engine, id);
+        engine
+            .set_input_focus(xproto::InputFocus::PARENT, xid, x11rb::CURRENT_TIME)
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_for(Duration::from_millis(20));
+        drag_from(
+            host,
+            engine,
+            &presses,
+            [(160, 125), (200, 160), (230, 180), (250, 200)],
+        );
+        host.pump_until(
+            || device_bounds(window.as_ref()) == [200, 180, 400, 300],
+            "the window to follow the pointer",
+        );
+        assert!(
+            !pointer_is_free(engine),
+            "a window following the pointer holds it, so the move goes on outside the window"
+        );
+        (window, xid)
+    }
+
+    fn a_window_move_no_window_manager_takes_follows_the_pointer(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (window, _) = follow(host, platform, engine, 6);
+        fake_pointer(engine, xproto::BUTTON_RELEASE_EVENT, 1, None);
+        host.pump_for(Duration::from_millis(20));
+        assert!(pointer_is_free(engine), "the release lets the pointer go");
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((400, 400)));
+        host.pump_for(Duration::from_millis(60));
+        assert_eq!(
+            device_bounds(window.as_ref()),
+            [200, 180, 400, 300],
+            "a window move nobody answers follows the pointer, keeping the grabbed point under it, and stops at the release"
+        );
+        drop(window);
+        host.pump_for(Duration::from_millis(20));
+    }
+
+    fn a_followed_window_move_never_keeps_the_pointer(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let escape = engine
+            .get_keyboard_mapping(
+                engine.setup().min_keycode,
+                engine.setup().max_keycode - engine.setup().min_keycode + 1,
+            )
+            .unwrap()
+            .reply()
+            .unwrap();
+        let per = usize::from(escape.keysyms_per_keycode);
+        let escape = escape
+            .keysyms
+            .chunks(per)
+            .position(|syms| syms.first() == Some(&0xff1b))
+            .map(|index| engine.setup().min_keycode + index as u8)
+            .expect("the keyboard has Escape");
+
+        let (window, _) = follow(host, platform, engine, 8);
+        fake_pointer(engine, xproto::KEY_PRESS_EVENT, escape, None);
+        fake_pointer(engine, xproto::KEY_RELEASE_EVENT, escape, None);
+        host.pump_until(
+            || device_bounds(window.as_ref()) == [100, 100, 400, 300],
+            "Escape to put the window back",
+        );
+        assert!(pointer_is_free(engine), "Escape lets the pointer go");
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((300, 300)));
+        host.pump_for(Duration::from_millis(60));
+        assert_eq!(
+            device_bounds(window.as_ref()),
+            [100, 100, 400, 300],
+            "after Escape the window stays where the move started"
+        );
+        fake_pointer(engine, xproto::BUTTON_RELEASE_EVENT, 1, None);
+        drop(window);
+        host.pump_for(Duration::from_millis(20));
+
+        let (window, _) = follow(host, platform, engine, 9);
+        let root = engine.setup().roots[0].root;
+        engine
+            .set_input_focus(xproto::InputFocus::NONE, root, x11rb::CURRENT_TIME)
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_until(
+            || pointer_is_free(engine),
+            "losing focus to let the pointer go",
+        );
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((300, 300)));
+        host.pump_for(Duration::from_millis(60));
+        assert_eq!(
+            device_bounds(window.as_ref()),
+            [200, 180, 400, 300],
+            "a window that lost focus stops following the pointer"
+        );
+        fake_pointer(engine, xproto::BUTTON_RELEASE_EVENT, 1, None);
+        drop(window);
+        host.pump_for(Duration::from_millis(20));
+
+        let (window, _) = follow(host, platform, engine, 10);
+        drop(window);
+        host.pump_for(Duration::from_millis(20));
+        assert!(
+            pointer_is_free(engine),
+            "closing a window lets the pointer go"
+        );
+        fake_pointer(engine, xproto::BUTTON_RELEASE_EVENT, 1, None);
+        host.pump_for(Duration::from_millis(20));
+    }
+
+    fn a_window_move_a_window_manager_takes_is_left_to_it(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (window, _, presses) = window_that_moves_on_press(host, platform, engine, 7);
+        let root = engine.setup().roots[0].root;
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((150, 120)));
+        host.pump_for(Duration::from_millis(20));
+        fake_pointer(engine, xproto::BUTTON_PRESS_EVENT, 1, None);
+        host.pump_until(|| presses.get() == 1, "the press to reach the window");
+        host.pump_for(Duration::from_millis(20));
+        let grab = engine
+            .grab_pointer(
+                false,
+                root,
+                xproto::EventMask::POINTER_MOTION | xproto::EventMask::BUTTON_RELEASE,
+                xproto::GrabMode::ASYNC,
+                xproto::GrabMode::ASYNC,
+                x11rb::NONE,
+                x11rb::NONE,
+                x11rb::CURRENT_TIME,
+            )
+            .unwrap()
+            .reply()
+            .unwrap();
+        assert_eq!(
+            grab.status,
+            xproto::GrabStatus::SUCCESS,
+            "asking for a window move hands the pointer to the window manager"
+        );
+        for at in [(160, 125), (200, 160), (250, 200)] {
+            fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some(at));
+            host.pump_for(Duration::from_millis(20));
+        }
+        fake_pointer(engine, xproto::BUTTON_RELEASE_EVENT, 1, None);
+        engine.ungrab_pointer(x11rb::CURRENT_TIME).unwrap();
+        engine.sync().unwrap();
+        host.pump_for(Duration::from_millis(60));
+        assert_eq!(
+            device_bounds(window.as_ref()),
+            [100, 100, 400, 300],
+            "a window move the window manager took is left to it"
         );
         drop(window);
         host.pump_for(Duration::from_millis(20));
