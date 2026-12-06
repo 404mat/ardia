@@ -755,11 +755,8 @@ fn chrome_surfaces_and_narrow_sidebar_never_overflow_or_clip(cx: &mut TestAppCon
                     }
                     header_items.push(("arc-sidebar-toggle", toggle));
 
-                    let (fitting, _) = crate::sidebar::header::nav_buttons_fitting(
-                        sidebar_w,
-                        true,
-                        crate::sidebar::header::TOOLS_TOGGLE_X,
-                    );
+                    let (fitting, _) =
+                        crate::sidebar::header::nav_buttons_fitting(sidebar_w, true, false);
                     assert!(
                         !fitting.is_empty(),
                         "expected at least one Arc nav button at {sidebar_w}pt"

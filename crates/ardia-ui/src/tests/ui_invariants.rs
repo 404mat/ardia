@@ -1433,3 +1433,54 @@ fn omnibox_tab_to_search_hint_stays_visible_beside_remove_button(cx: &mut TestAp
         "selected row AX label should announce Press Tab"
     );
 }
+
+#[gpui::test]
+fn reload_stays_in_a_180pt_sidebar_with_the_sidebar_button_hidden(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("tabLayout", "sidebar")
+                .set("addressBar", "sidebar")
+                .set("sidebarWidth", 180)
+                .set("showSidebarButton", false),
+            from_sync: false,
+        },
+    );
+    assert!(browser.bounds(cx, "arc-sidebar-toggle").is_none());
+    for selector in ["arc-back", "arc-forward", "arc-reload"] {
+        assert!(
+            browser.bounds(cx, selector).is_some(),
+            "{selector} must stay in a 180pt sidebar without the sidebar button"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_sidebar_button_keeps_a_full_plate_clear_of_back_at_190pt(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("tabLayout", "sidebar")
+                .set("addressBar", "sidebar")
+                .set("sidebarWidth", 190),
+            from_sync: false,
+        },
+    );
+    let toggle = browser
+        .bounds(cx, "arc-sidebar-toggle")
+        .expect("the sidebar button renders");
+    let back = browser.bounds(cx, "arc-back").expect("back renders");
+    assert_eq!(
+        toggle.size.width,
+        px(crate::sidebar::header::TOOLS_PLATE),
+        "{toggle:?}"
+    );
+    assert!(
+        back.left() >= toggle.right() - px(0.01),
+        "back {back:?} overlaps the sidebar button {toggle:?}"
+    );
+}
