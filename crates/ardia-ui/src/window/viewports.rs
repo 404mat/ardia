@@ -26,7 +26,11 @@ struct Mounts {
     measured: HashMap<TabId, Bounds<Pixels>>,
     duplicates: u64,
     foreign: u64,
+    capped: u64,
 }
+
+pub const MAX_VIEWPORTS_PER_WINDOW: usize = 16;
+pub const MIN_AWAKE_EDGE: f32 = 1.0;
 
 thread_local! {
     static MOUNTS: RefCell<HashMap<gpui::WindowId, Mounts>> = RefCell::new(HashMap::new());
@@ -38,6 +42,40 @@ pub struct ViewportReport {
     pub live: Vec<TabId>,
     pub duplicates: u64,
     pub foreign: u64,
+    pub capped: u64,
+}
+
+pub fn on_screen(bounds: Option<Bounds<Pixels>>, viewport: gpui::Size<Pixels>) -> bool {
+    let Some(bounds) = bounds else {
+        return false;
+    };
+    let width = f32::from(bounds.size.width);
+    let height = f32::from(bounds.size.height);
+    if !(width.is_finite() && height.is_finite())
+        || width < MIN_AWAKE_EDGE
+        || height < MIN_AWAKE_EDGE
+    {
+        return false;
+    }
+    let left = f32::from(bounds.origin.x);
+    let top = f32::from(bounds.origin.y);
+    left < f32::from(viewport.width)
+        && top < f32::from(viewport.height)
+        && left + width > 0.0
+        && top + height > 0.0
+}
+
+pub(crate) fn awake(
+    window: gpui::WindowId,
+    mounted: &[TabId],
+    viewport: gpui::Size<Pixels>,
+) -> Vec<TabId> {
+    mounted
+        .iter()
+        .filter(|tab| on_screen(measured(window, tab), viewport))
+        .take(MAX_VIEWPORTS_PER_WINDOW)
+        .cloned()
+        .collect()
 }
 
 pub(crate) struct Frame {
@@ -147,6 +185,7 @@ fn redeclare(window: gpui::WindowId, tab: &TabId, radius: f32) {
     MOUNTS.with_borrow_mut(|all| {
         if let Some(mounts) = all.get_mut(&window)
             && mounts.allowed.contains(tab)
+            && mounts.declared.len() < MAX_VIEWPORTS_PER_WINDOW
             && !mounts.declared.iter().any(|(kept, _)| kept == tab)
         {
             mounts.declared.push((tab.clone(), radius));
@@ -199,6 +238,7 @@ pub fn report(window: gpui::WindowId) -> ViewportReport {
                     .collect(),
                 duplicates: mounts.duplicates,
                 foreign: mounts.foreign,
+                capped: mounts.capped,
             })
             .unwrap_or_default()
     })
@@ -213,6 +253,7 @@ enum Placement {
     },
     Duplicate,
     Foreign,
+    Capped,
 }
 
 fn place(window: gpui::WindowId, tab: &TabId, radius: f32) -> Placement {
@@ -227,6 +268,13 @@ fn place(window: gpui::WindowId, tab: &TabId, radius: f32) -> Placement {
         if mounts.taken.contains(tab) || mounts.declared.iter().any(|(mounted, _)| mounted == tab) {
             mounts.duplicates += 1;
             return Placement::Duplicate;
+        }
+        if mounts.declared.len() >= MAX_VIEWPORTS_PER_WINDOW {
+            if mounts.capped == 0 {
+                ardia_telemetry::counts::count("tab_viewports_capped");
+            }
+            mounts.capped += 1;
+            return Placement::Capped;
         }
         mounts.declared.push((tab.clone(), radius));
         Placement::Live {
@@ -289,6 +337,7 @@ impl TabViewport {
             Placement::Live { .. } => "tab-viewport",
             Placement::Duplicate => "tab-viewport-duplicate",
             Placement::Foreign => "tab-viewport-unavailable",
+            Placement::Capped => "tab-viewport-capped",
         };
         let selector = format!("{kind}:{}", self.tab);
         let shell = div()
@@ -321,7 +370,9 @@ impl TabViewport {
                         .into_any_element(),
                 }
             }
-            Placement::Duplicate | Placement::Foreign => shell.into_any_element(),
+            Placement::Duplicate | Placement::Foreign | Placement::Capped => {
+                shell.into_any_element()
+            }
         }
     }
 }
@@ -381,5 +432,84 @@ impl Element for TabViewport {
         if let Some(child) = self.child.as_mut() {
             child.paint(window, cx);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{Size, point, px, size};
+
+    fn bounds(x: f32, y: f32, w: f32, h: f32) -> Option<Bounds<Pixels>> {
+        Some(Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
+    }
+
+    #[test]
+    fn only_non_empty_bounds_on_screen_keep_a_tab_awake() {
+        let screen: Size<Pixels> = size(px(800.), px(600.));
+        assert!(on_screen(bounds(10., 10., 300., 200.), screen));
+        assert!(on_screen(bounds(-100., -100., 150., 150.), screen));
+        assert!(!on_screen(None, screen));
+        assert!(!on_screen(bounds(10., 10., 0., 200.), screen));
+        assert!(!on_screen(bounds(10., 10., 300., 0.5), screen));
+        assert!(!on_screen(bounds(900., 10., 300., 200.), screen));
+        assert!(!on_screen(bounds(10., -500., 300., 200.), screen));
+        assert!(!on_screen(bounds(f32::NAN, 0., 10., 10.), screen));
+    }
+
+    #[test]
+    fn a_window_mounts_at_most_the_cap_of_viewports() {
+        let window = gpui::WindowId::from(7_000_001);
+        let tabs: Vec<TabId> = (0..MAX_VIEWPORTS_PER_WINDOW + 4)
+            .map(|n| TabId::new(format!("cap-{n}")))
+            .collect();
+        open(window);
+        begin_frame(window, tabs.clone(), Vec::new(), gpui::black(), false);
+        let placed: Vec<bool> = tabs
+            .iter()
+            .map(|tab| matches!(place(window, tab, 0.), Placement::Live { .. }))
+            .collect();
+        assert_eq!(
+            placed.iter().filter(|live| **live).count(),
+            MAX_VIEWPORTS_PER_WINDOW
+        );
+        assert!(placed[..MAX_VIEWPORTS_PER_WINDOW].iter().all(|live| *live));
+        let frame = begin_frame(window, tabs.clone(), Vec::new(), gpui::black(), false);
+        assert_eq!(frame.mounted.len(), MAX_VIEWPORTS_PER_WINDOW);
+        let report = report(window);
+        assert_eq!(report.capped, 4);
+        for tab in &tabs[..MAX_VIEWPORTS_PER_WINDOW] {
+            let _ = place(window, tab, 0.);
+        }
+        redeclare(window, &tabs[MAX_VIEWPORTS_PER_WINDOW + 1], 0.);
+        let after = begin_frame(window, tabs, Vec::new(), gpui::black(), false);
+        assert_eq!(
+            after.mounted.len(),
+            MAX_VIEWPORTS_PER_WINDOW,
+            "a reused part can't grow past the cap"
+        );
+        forget(window);
+    }
+
+    #[test]
+    fn awake_tabs_need_measured_on_screen_bounds() {
+        let window = gpui::WindowId::from(7_000_002);
+        let shown = TabId::new("shown");
+        let hidden = TabId::new("hidden");
+        open(window);
+        begin_frame(
+            window,
+            vec![shown.clone(), hidden.clone()],
+            Vec::new(),
+            gpui::black(),
+            false,
+        );
+        let _ = place(window, &shown, 0.);
+        let _ = place(window, &hidden, 0.);
+        record_bounds(window, &shown, bounds(0., 0., 400., 300.).unwrap());
+        record_bounds(window, &hidden, bounds(0., 0., 0., 0.).unwrap());
+        let screen = size(px(800.), px(600.));
+        assert_eq!(awake(window, &[shown.clone(), hidden], screen), vec![shown]);
+        forget(window);
     }
 }

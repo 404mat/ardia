@@ -3,7 +3,7 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use ardia_state::shortcuts::Modifiers;
-use gpui::Global;
+use gpui::{App, Global};
 
 pub const CHORD_TIMEOUT: Duration = Duration::from_millis(1200);
 pub const MAX_CHORD_LEN: usize = 4;
@@ -230,6 +230,64 @@ pub fn note_recovery_key(
 
 pub fn forget_recovery_watch(window: gpui::WindowId) {
     WINDOW_WATCHES.with_borrow_mut(|watches| watches.remove(&window));
+}
+
+pub const LIVE_CONTEXTS: &[&str] = &["browser"];
+
+pub type CommandSink = std::rc::Rc<dyn Fn(&str, &str, &mut App)>;
+
+#[derive(Default)]
+pub struct PluginCommandSink(pub Option<CommandSink>);
+
+impl Global for PluginCommandSink {}
+
+pub fn set_command_sink(sink: Option<CommandSink>, cx: &mut App) {
+    cx.set_global(PluginCommandSink(sink));
+}
+
+pub fn has_live_bindings(cx: &App) -> bool {
+    cx.try_global::<PluginKeymapRegistry>()
+        .is_some_and(|registry| !registry.is_empty())
+}
+
+pub fn dispatch_live(stroke: Stroke, now: Instant, cx: &mut App) -> bool {
+    if !has_live_bindings(cx) {
+        return false;
+    }
+    let outcomes = cx
+        .global_mut::<PluginKeymapRegistry>()
+        .feed(stroke, LIVE_CONTEXTS, now);
+    let sink = cx
+        .try_global::<PluginCommandSink>()
+        .and_then(|sink| sink.0.clone());
+    let mut consumed = false;
+    for outcome in outcomes {
+        match outcome {
+            KeyOutcome::Run { owner, command } => {
+                consumed = true;
+                ardia_telemetry::counts::count("plugin_shortcuts_fired");
+                if let Some(sink) = sink.as_ref() {
+                    sink(&owner, &command, cx);
+                }
+            }
+            KeyOutcome::Pending => consumed = true,
+            KeyOutcome::Unmatched | KeyOutcome::Reserved(_) => {}
+        }
+    }
+    consumed
+}
+
+pub fn chord_starts_with_modifier(keys: &[Stroke]) -> bool {
+    keys.first().is_some_and(|first| {
+        first.mods.command
+            || first.mods.control
+            || first.mods.option
+            || (first.key.len() >= 2
+                && first.key.starts_with('f')
+                && first.key[1..]
+                    .parse::<u8>()
+                    .is_ok_and(|n| (1..=24).contains(&n)))
+    })
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]

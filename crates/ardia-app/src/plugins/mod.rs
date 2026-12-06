@@ -22,6 +22,7 @@ pub mod programs;
 pub mod records;
 pub mod secrets;
 pub mod service;
+pub mod v3;
 pub mod workspace;
 
 use std::path::Path;

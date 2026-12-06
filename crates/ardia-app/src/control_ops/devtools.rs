@@ -27,7 +27,7 @@ enum BatchFailure {
     TooLarge,
 }
 
-pub(super) fn size_refusal(reply: &Value) -> Option<String> {
+pub(crate) fn size_refusal(reply: &Value) -> Option<String> {
     (reply.get("refused").and_then(Value::as_str) == Some(REPLY_TOO_LARGE)).then(|| {
         reply
             .get("message")
@@ -594,6 +594,9 @@ pub fn forget_inspection(session: i64) {
 }
 
 pub fn route(payload: &Value) {
+    if crate::plugins::v3::host::cdp::route(payload) {
+        return;
+    }
     let Some(session) = payload.get("session").and_then(Value::as_i64) else {
         return;
     };

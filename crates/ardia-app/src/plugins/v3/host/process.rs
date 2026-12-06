@@ -1,0 +1,553 @@
+#[cfg(unix)]
+#[path = "process_unix.rs"]
+pub mod os;
+#[cfg(windows)]
+#[path = "process_windows.rs"]
+pub mod os;
+#[cfg(not(any(unix, windows)))]
+pub mod os {
+    use std::io::{Read, Write};
+    use std::path::Path;
+
+    pub struct Launch<'a> {
+        pub program: &'a Path,
+        pub args: &'a [String],
+        pub cwd: Option<&'a Path>,
+        pub env: &'a [(String, String)],
+        pub pty: Option<(u16, u16)>,
+    }
+
+    pub struct Tree;
+
+    impl Tree {
+        pub fn terminate(&self) {}
+        pub fn kill(&self) {}
+        pub fn wait(&self) -> (Option<i32>, Option<i32>) {
+            (None, None)
+        }
+        pub fn exited(&self) -> bool {
+            true
+        }
+        pub fn resize(&self, _cols: u16, _rows: u16) -> Result<(), String> {
+            Err("subprocesses aren't supported on this platform".into())
+        }
+    }
+
+    pub struct Spawned {
+        pub pid: u32,
+        pub stdin: Option<Box<dyn Write + Send>>,
+        pub stdout: Box<dyn Read + Send>,
+        pub stderr: Option<Box<dyn Read + Send>>,
+        pub tree: Tree,
+    }
+
+    pub fn spawn(_launch: &Launch<'_>) -> Result<Spawned, String> {
+        Err("subprocesses aren't supported on this platform".into())
+    }
+
+    pub fn login_path() -> Option<String> {
+        std::env::var("PATH").ok()
+    }
+
+    pub fn is_executable(_path: &Path) -> bool {
+        false
+    }
+
+    pub const PATH_SEPARATOR: char = ':';
+    pub const EXTENSIONS: &[&str] = &[""];
+}
+
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{Duration, Instant};
+
+use ardia_shell::{HostModule, Signature};
+use parking_lot::Mutex;
+use serde_json::{Map, Value, json};
+
+use super::{PluginCtx, STOPPED, number_arg, options_arg, text_arg};
+use ardia_telemetry::plugins_v3::{Event, Failure};
+
+pub const MODULE: &str = "ardia/process";
+pub const MAX_PROCESSES: usize = 32;
+pub const MAX_ARGS: usize = 1024;
+pub const MAX_ARG_BYTES: usize = 128 * 1024;
+pub const MAX_ENV: usize = 256;
+pub const CHUNK_BYTES: usize = 64 * 1024;
+pub const TERMINATE_GRACE: Duration = Duration::from_millis(1500);
+pub const DRAIN_AFTER_EXIT: Duration = Duration::from_secs(2);
+pub const SUBPROCESSES_OFF: &str =
+    "Subprocesses are off for this plugin. Turn them on in Settings › Plugins.";
+
+pub fn decode(carry: &mut Vec<u8>, chunk: &[u8]) -> String {
+    carry.extend_from_slice(chunk);
+    match std::str::from_utf8(carry) {
+        Ok(text) => {
+            let out = text.to_owned();
+            carry.clear();
+            out
+        }
+        Err(error) if error.error_len().is_none() => {
+            let valid = error.valid_up_to();
+            let out = String::from_utf8_lossy(&carry[..valid]).into_owned();
+            carry.drain(..valid);
+            out
+        }
+        Err(_) => {
+            let out = String::from_utf8_lossy(carry).into_owned();
+            carry.clear();
+            out
+        }
+    }
+}
+
+pub fn search_path() -> String {
+    os::login_path()
+        .or_else(|| std::env::var("PATH").ok())
+        .unwrap_or_default()
+}
+
+pub fn resolve_program(command: &str, path: &str, cwd: Option<&Path>) -> Option<PathBuf> {
+    if command.is_empty() || command.contains('\0') {
+        return None;
+    }
+    let explicit = command.contains('/') || (cfg!(windows) && command.contains('\\'));
+    if explicit {
+        let given = PathBuf::from(command);
+        let full = match cwd {
+            Some(cwd) if given.is_relative() => cwd.join(given),
+            _ => given,
+        };
+        return os::EXTENSIONS
+            .iter()
+            .map(|extension| {
+                if extension.is_empty() {
+                    full.clone()
+                } else {
+                    full.with_extension(extension.trim_start_matches('.'))
+                }
+            })
+            .find(|candidate| os::is_executable(candidate));
+    }
+    path.split(os::PATH_SEPARATOR)
+        .filter(|dir| !dir.is_empty())
+        .flat_map(|dir| {
+            os::EXTENSIONS
+                .iter()
+                .map(move |extension| Path::new(dir).join(format!("{command}{extension}")))
+        })
+        .find(|candidate| os::is_executable(candidate))
+}
+
+struct Proc {
+    id: u64,
+    pid: u32,
+    command: String,
+    tree: os::Tree,
+    stdin: Mutex<Option<Box<dyn Write + Send>>>,
+}
+
+#[derive(Default)]
+pub struct Table {
+    next: AtomicU64,
+    live: Mutex<HashMap<u64, Arc<Proc>>>,
+}
+
+impl Table {
+    pub fn len(&self) -> usize {
+        self.live.lock().len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.live.lock().is_empty()
+    }
+
+    pub fn pids(&self) -> Vec<u32> {
+        self.live.lock().values().map(|proc| proc.pid).collect()
+    }
+
+    pub fn stop_all(&self, grace: Duration) -> usize {
+        let procs: Vec<Arc<Proc>> = self.live.lock().drain().map(|(_, proc)| proc).collect();
+        if procs.is_empty() {
+            return 0;
+        }
+        for proc in &procs {
+            drop(proc.stdin.lock().take());
+            proc.tree.terminate();
+        }
+        let deadline = Instant::now() + grace;
+        while Instant::now() < deadline && procs.iter().any(|proc| !proc.tree.exited()) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        for proc in &procs {
+            proc.tree.kill();
+        }
+        ardia_telemetry::plugins_v3::note_many(Event::ProcessTreeKilled, procs.len() as u64);
+        procs.len()
+    }
+}
+
+struct Request {
+    command: String,
+    args: Vec<String>,
+    cwd: Option<PathBuf>,
+    env: Vec<(String, String)>,
+    pty: Option<(u16, u16)>,
+}
+
+fn dimension(options: &Map<String, Value>, key: &str, fallback: u16) -> Result<u16, String> {
+    match options.get(key) {
+        None => Ok(fallback),
+        Some(value) => value
+            .as_u64()
+            .filter(|n| (1..=1000).contains(n))
+            .map(|n| n as u16)
+            .ok_or_else(|| format!("{key} must be 1 to 1000")),
+    }
+}
+
+fn request(ctx: &PluginCtx, args: &[Value]) -> Result<Request, String> {
+    let command = text_arg(args, 0, "command")?;
+    let list = match args.get(1) {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) if items.len() <= MAX_ARGS => items
+            .iter()
+            .map(|item| item.as_str().map(str::to_owned))
+            .collect::<Option<Vec<_>>>()
+            .ok_or("args must be strings")?,
+        Some(_) => return Err(format!("args must be a list of at most {MAX_ARGS} strings")),
+    };
+    if list.iter().map(String::len).sum::<usize>() > MAX_ARG_BYTES
+        || list.iter().any(|arg| arg.contains('\0'))
+    {
+        return Err("args are too long or hold a NUL".into());
+    }
+    let options = options_arg(args, 2);
+    let cwd = match options.get("cwd") {
+        None | Some(Value::Null) => None,
+        Some(Value::String(raw)) => Some(super::fs::resolve(ctx, raw)?),
+        Some(_) => return Err("cwd must be a path".into()),
+    };
+    let env = match options.get("env") {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Object(map)) if map.len() <= MAX_ENV => map
+            .iter()
+            .map(|(key, value)| {
+                let value = value.as_str().ok_or("env values must be strings")?;
+                if key.is_empty() || key.contains(['=', '\0']) || value.contains('\0') {
+                    return Err("env names can't be empty or hold = or NUL".to_owned());
+                }
+                Ok((key.clone(), value.to_owned()))
+            })
+            .collect::<Result<Vec<_>, String>>()?,
+        Some(_) => {
+            return Err(format!(
+                "env must be an object of at most {MAX_ENV} strings"
+            ));
+        }
+    };
+    let pty = match options.get("pty") {
+        Some(Value::Bool(true)) => Some((
+            dimension(&options, "cols", 80)?,
+            dimension(&options, "rows", 24)?,
+        )),
+        _ => None,
+    };
+    Ok(Request {
+        command,
+        args: list,
+        cwd,
+        env,
+        pty,
+    })
+}
+
+fn pump(ctx: Arc<PluginCtx>, id: u64, stream: &'static str, mut reader: Box<dyn Read + Send>) {
+    let mut buffer = vec![0u8; CHUNK_BYTES];
+    let mut carry = Vec::new();
+    loop {
+        match reader.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(read) => {
+                let data = decode(&mut carry, &buffer[..read]);
+                if !data.is_empty() {
+                    ctx.emit(
+                        MODULE,
+                        "output",
+                        &json!({ "id": id, "stream": stream, "data": data }),
+                    );
+                }
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    if !carry.is_empty() {
+        let data = String::from_utf8_lossy(&carry).into_owned();
+        ctx.emit(
+            MODULE,
+            "output",
+            &json!({ "id": id, "stream": stream, "data": data }),
+        );
+    }
+}
+
+pub fn spawn(ctx: &Arc<PluginCtx>, table: &Arc<Table>, args: &[Value]) -> Result<Value, String> {
+    if !ctx.alive() {
+        return Err(STOPPED.into());
+    }
+    if !ctx.effective.subprocesses {
+        return Err(SUBPROCESSES_OFF.into());
+    }
+    if table.len() >= MAX_PROCESSES {
+        return Err(format!(
+            "a plugin runs at most {MAX_PROCESSES} processes at once"
+        ));
+    }
+    let request = request(ctx, args)?;
+    let path = search_path();
+    let program = resolve_program(&request.command, &path, request.cwd.as_deref())
+        .ok_or_else(|| format!("{} wasn't found on PATH", request.command))?;
+    let mut env = vec![("PATH".to_owned(), path)];
+    env.extend(request.env);
+    let spawned = os::spawn(&os::Launch {
+        program: &program,
+        args: &request.args,
+        cwd: request.cwd.as_deref(),
+        env: &env,
+        pty: request.pty,
+    })
+    .inspect_err(|_| ardia_telemetry::plugins_v3::failed(Failure::Process))?;
+    let id = table.next.fetch_add(1, Ordering::Relaxed) + 1;
+    let pid = spawned.pid;
+    let proc = Arc::new(Proc {
+        id,
+        pid,
+        command: request.command,
+        tree: spawned.tree,
+        stdin: Mutex::new(spawned.stdin),
+    });
+    table.live.lock().insert(id, Arc::clone(&proc));
+    if !ctx.alive() {
+        table.live.lock().remove(&id);
+        proc.tree.kill();
+        proc.tree.wait();
+        return Err(STOPPED.into());
+    }
+    ardia_telemetry::plugins_v3::note(Event::ProcessSpawned);
+    let mut readers = Vec::new();
+    for (stream, reader) in [("stdout", Some(spawned.stdout)), ("stderr", spawned.stderr)] {
+        let Some(reader) = reader else {
+            continue;
+        };
+        let pumped = Arc::clone(ctx);
+        if let Ok(handle) = std::thread::Builder::new()
+            .name(format!("ardia-plugin-{stream}-{}", ctx.id))
+            .spawn(move || pump(pumped, id, stream, reader))
+        {
+            readers.push(handle);
+        }
+    }
+    let waiter_table = Arc::clone(table);
+    let waited = Arc::clone(&proc);
+    let started = ctx.spawn_thread("wait", move |ctx| {
+        let (code, signal) = waited.tree.wait();
+        let deadline = Instant::now() + DRAIN_AFTER_EXIT;
+        for reader in readers {
+            while !reader.is_finished() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            if reader.is_finished() {
+                let _ = reader.join();
+            }
+        }
+        waited.tree.kill();
+        waiter_table.live.lock().remove(&waited.id);
+        ctx.emit(
+            MODULE,
+            "exit",
+            &json!({ "id": waited.id, "code": code, "signal": signal }),
+        );
+    });
+    if !started {
+        proc.tree.kill();
+        table.live.lock().remove(&id);
+        return Err(STOPPED.into());
+    }
+    Ok(json!({ "id": id, "pid": pid }))
+}
+
+fn find(table: &Table, args: &[Value]) -> Result<Arc<Proc>, String> {
+    let id = number_arg(args, 0, "id")?;
+    table
+        .live
+        .lock()
+        .get(&id)
+        .cloned()
+        .ok_or_else(|| format!("there's no running process {id}"))
+}
+
+pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
+    let table = Arc::new(Table::default());
+    {
+        let table = Arc::clone(&table);
+        ctx.teardown.on_close(Box::new(move || {
+            table.stop_all(TERMINATE_GRACE);
+        }));
+    }
+    let spawn_ctx = Arc::clone(ctx);
+    let spawn_table = Arc::clone(&table);
+    let write_table = Arc::clone(&table);
+    let write_ctx = Arc::clone(ctx);
+    let close_table = Arc::clone(&table);
+    let kill_table = Arc::clone(&table);
+    let kill_ctx = Arc::clone(ctx);
+    let resize_table = Arc::clone(&table);
+    let list_table = Arc::clone(&table);
+    HostModule::new(MODULE)
+        .doc("Starts local programs and streams their output. Every process tree ends when the plugin stops.")
+        .async_fn(
+            "spawn",
+            Signature::new()
+                .param("command", "string")
+                .param("args", "string[]")
+                .param(
+                    "options",
+                    "{ cwd?: string; env?: Record<string, string>; pty?: boolean; cols?: number; rows?: number }",
+                )
+                .returns("Promise<{ id: number; pid: number }>"),
+            move |args, responder| match spawn(&spawn_ctx, &spawn_table, &args) {
+                Ok(value) => responder.resolve(value),
+                Err(message) => responder.reject(message),
+            },
+        )
+        .async_fn(
+            "write",
+            Signature::new()
+                .param("id", "number")
+                .param("data", "string")
+                .returns("Promise<void>"),
+            move |args, responder| {
+                let table = Arc::clone(&write_table);
+                write_ctx.io(responder, move |_| {
+                    let proc = find(&table, &args)?;
+                    let data = text_arg(&args, 1, "data")?;
+                    let mut stdin = proc.stdin.lock();
+                    let pipe = stdin.as_mut().ok_or("its stdin is closed")?;
+                    pipe.write_all(data.as_bytes())
+                        .and_then(|()| pipe.flush())
+                        .map(|()| Value::Null)
+                        .map_err(|error| format!("couldn't write to it: {error}"))
+                });
+            },
+        )
+        .sync_fn(
+            "closeStdin",
+            Signature::new().param("id", "number").returns("boolean"),
+            move |args| {
+                let proc = find(&close_table, &args)?;
+                let closed = proc.stdin.lock().take().is_some();
+                Ok(Value::Bool(closed))
+            },
+        )
+        .async_fn(
+            "kill",
+            Signature::new()
+                .param("id", "number")
+                .param("signal", "\"term\" | \"kill\"")
+                .returns("Promise<void>"),
+            move |args, responder| {
+                let table = Arc::clone(&kill_table);
+                kill_ctx.io(responder, move |_| {
+                    let proc = find(&table, &args)?;
+                    match args.get(1).and_then(Value::as_str) {
+                        Some("kill") => proc.tree.kill(),
+                        _ => proc.tree.terminate(),
+                    }
+                    Ok(Value::Null)
+                });
+            },
+        )
+        .sync_fn(
+            "resize",
+            Signature::new()
+                .param("id", "number")
+                .param("cols", "number")
+                .param("rows", "number")
+                .returns("void"),
+            move |args| {
+                let proc = find(&resize_table, &args)?;
+                let cols = number_arg(&args, 1, "cols")?.clamp(1, 1000) as u16;
+                let rows = number_arg(&args, 2, "rows")?.clamp(1, 1000) as u16;
+                proc.tree.resize(cols, rows).map(|()| Value::Null)
+            },
+        )
+        .sync_fn(
+            "list",
+            Signature::new().returns("{ id: number; pid: number; command: string }[]"),
+            move |_| {
+                let mut listed: Vec<Value> = list_table
+                    .live
+                    .lock()
+                    .values()
+                    .map(|proc| json!({ "id": proc.id, "pid": proc.pid, "command": proc.command }))
+                    .collect();
+                listed.sort_by_key(|item| item["id"].as_u64());
+                Ok(Value::Array(listed))
+            },
+        )
+        .event(
+            "output",
+            "{ id: number; stream: \"stdout\" | \"stderr\"; data: string }",
+        )
+        .event(
+            "exit",
+            "{ id: number; code: number | null; signal: number | null }",
+        )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn split_utf8_sequences_are_carried_to_the_next_chunk() {
+        let mut carry = Vec::new();
+        let text = "héllo ✓";
+        let bytes = text.as_bytes();
+        let cut = bytes.len() - 1;
+        let first = decode(&mut carry, &bytes[..cut]);
+        assert_eq!(first, "héllo ");
+        assert!(!carry.is_empty());
+        let second = decode(&mut carry, &bytes[cut..]);
+        assert_eq!(format!("{first}{second}"), text);
+        assert!(carry.is_empty());
+        assert_eq!(decode(&mut carry, &[0xff, b'a']), "\u{fffd}a");
+    }
+
+    #[test]
+    fn programs_resolve_on_the_search_path_only_when_executable() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = if cfg!(windows) { "tool.exe" } else { "tool" };
+        let tool = dir.path().join(name);
+        std::fs::write(&tool, b"").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                resolve_program("tool", &dir.path().to_string_lossy(), None),
+                None
+            );
+            std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        assert_eq!(
+            resolve_program("tool", &dir.path().to_string_lossy(), None),
+            Some(tool)
+        );
+        assert_eq!(resolve_program("missing-tool", "", None), None);
+        assert_eq!(resolve_program("", "/bin", None), None);
+    }
+}

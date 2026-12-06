@@ -1,0 +1,770 @@
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::TcpStream;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::time::Duration;
+
+use ardia_shell::{HostModule, Responder, Signature};
+use base64::Engine as _;
+use parking_lot::Mutex;
+use serde_json::{Map, Value, json};
+
+use super::process::decode;
+use super::{PluginCtx, STOPPED, number_arg, options_arg, text_arg};
+
+pub const MODULE: &str = "ardia/net";
+pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_OPEN: usize = 64;
+pub const MAX_HEADERS: usize = 128;
+pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
+pub const MAX_TIMEOUT: Duration = Duration::from_secs(600);
+pub const SOCKET_POLL: Duration = Duration::from_millis(50);
+pub const READ_CHUNK: usize = 64 * 1024;
+
+type StreamParts = (
+    Box<dyn Read + Send>,
+    Box<dyn Write + Send>,
+    Box<dyn Fn() + Send>,
+);
+
+enum Outgoing {
+    Text(String),
+    Binary(Vec<u8>),
+    Close,
+}
+
+enum Handle {
+    Fetch(futures::channel::oneshot::Sender<()>),
+    Socket(Sender<Outgoing>),
+    Stream {
+        writer: Arc<Mutex<Box<dyn Write + Send>>>,
+        stop: Arc<AtomicBool>,
+        shutdown: Box<dyn Fn() + Send>,
+    },
+}
+
+#[derive(Default)]
+struct Open {
+    next: AtomicU64,
+    live: Mutex<HashMap<u64, Handle>>,
+}
+
+impl Open {
+    fn add(&self, handle: Handle) -> Result<u64, String> {
+        let mut live = self.live.lock();
+        if live.len() >= MAX_OPEN {
+            return Err(format!(
+                "a plugin keeps at most {MAX_OPEN} connections open"
+            ));
+        }
+        let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
+        live.insert(id, handle);
+        Ok(id)
+    }
+
+    fn reserve(&self) -> u64 {
+        self.next.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    fn insert(&self, id: u64, handle: Handle) -> Result<(), String> {
+        let mut live = self.live.lock();
+        if live.len() >= MAX_OPEN {
+            return Err(format!(
+                "a plugin keeps at most {MAX_OPEN} connections open"
+            ));
+        }
+        live.insert(id, handle);
+        Ok(())
+    }
+
+    fn remove(&self, id: u64) -> Option<Handle> {
+        self.live.lock().remove(&id)
+    }
+
+    fn close_all(&self) -> usize {
+        let all: Vec<Handle> = self.live.lock().drain().map(|(_, handle)| handle).collect();
+        let count = all.len();
+        for handle in all {
+            close(handle);
+        }
+        count
+    }
+}
+
+fn close(handle: Handle) {
+    match handle {
+        Handle::Fetch(abort) => {
+            let _ = abort.send(());
+        }
+        Handle::Socket(outgoing) => {
+            let _ = outgoing.send(Outgoing::Close);
+        }
+        Handle::Stream { stop, shutdown, .. } => {
+            stop.store(true, Ordering::Release);
+            shutdown();
+        }
+    }
+}
+
+struct FetchInit {
+    method: String,
+    headers: Vec<(String, String)>,
+    body: Option<Vec<u8>>,
+    timeout: Duration,
+    stream: bool,
+}
+
+fn fetch_init(options: &Map<String, Value>) -> Result<FetchInit, String> {
+    let method = options
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or("GET")
+        .to_ascii_uppercase();
+    if method.is_empty() || method.len() > 16 || !method.chars().all(|c| c.is_ascii_alphabetic()) {
+        return Err("method must be an HTTP method like GET or POST".into());
+    }
+    let headers = header_list(options.get("headers"))?;
+    let body = match (options.get("body"), options.get("bodyBase64")) {
+        (Some(Value::String(text)), _) => Some(text.as_bytes().to_vec()),
+        (_, Some(Value::String(encoded))) => Some(
+            base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|_| "bodyBase64 isn't base64")?,
+        ),
+        (None | Some(Value::Null), None | Some(Value::Null)) => None,
+        _ => return Err("body must be a string".into()),
+    };
+    let timeout = match options.get("timeoutMs").and_then(Value::as_u64) {
+        Some(ms) => Duration::from_millis(ms).min(MAX_TIMEOUT),
+        None => DEFAULT_TIMEOUT,
+    };
+    Ok(FetchInit {
+        method,
+        headers,
+        body,
+        timeout,
+        stream: options
+            .get("stream")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+    })
+}
+
+fn header_list(value: Option<&Value>) -> Result<Vec<(String, String)>, String> {
+    match value {
+        None | Some(Value::Null) => Ok(Vec::new()),
+        Some(Value::Object(map)) if map.len() <= MAX_HEADERS => map
+            .iter()
+            .map(|(name, value)| {
+                let value = value.as_str().ok_or("header values must be strings")?;
+                if name.is_empty()
+                    || name.contains(['\r', '\n', ':'])
+                    || value.contains(['\r', '\n'])
+                {
+                    return Err("headers can't hold line breaks".to_owned());
+                }
+                Ok((name.clone(), value.to_owned()))
+            })
+            .collect(),
+        Some(_) => Err(format!(
+            "headers must be an object of at most {MAX_HEADERS}"
+        )),
+    }
+}
+
+fn checked_url(raw: &str, schemes: &[&str]) -> Result<url::Url, String> {
+    let url = url::Url::parse(raw).map_err(|_| format!("{raw:?} isn't a URL"))?;
+    if !schemes.contains(&url.scheme()) {
+        return Err(format!("only {} URLs are allowed here", schemes.join(", ")));
+    }
+    Ok(url)
+}
+
+fn header_map(headers: &reqwest::header::HeaderMap) -> Value {
+    let mut out = Map::new();
+    for (name, value) in headers {
+        let Ok(value) = value.to_str() else {
+            continue;
+        };
+        match out.get_mut(name.as_str()) {
+            Some(Value::String(joined)) => {
+                joined.push_str(", ");
+                joined.push_str(value);
+            }
+            _ => {
+                out.insert(name.as_str().to_owned(), Value::String(value.to_owned()));
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+fn describe(error: &reqwest::Error) -> String {
+    if error.is_timeout() {
+        "the request timed out".into()
+    } else if error.is_connect() {
+        "the server couldn't be reached".into()
+    } else {
+        format!("the request failed ({error})")
+    }
+}
+
+fn run_fetch(
+    ctx: &Arc<PluginCtx>,
+    open: &Arc<Open>,
+    url: url::Url,
+    init: FetchInit,
+    responder: Responder,
+) {
+    let id = open.reserve();
+    let (abort_tx, mut abort_rx) = futures::channel::oneshot::channel::<()>();
+    if let Err(problem) = open.insert(id, Handle::Fetch(abort_tx)) {
+        return responder.reject(problem);
+    }
+    let kept = Arc::clone(open);
+    let started = ctx.spawn_thread("fetch", move |ctx| {
+        let mut responder = Some(responder);
+        let outcome = (|| -> Result<(), String> {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| format!("the request couldn't be made ({error})"))?;
+            let client = reqwest::Client::builder()
+                .use_rustls_tls()
+                .timeout(init.timeout)
+                .build()
+                .map_err(|error| format!("the request couldn't be made ({error})"))?;
+            let method = reqwest::Method::from_bytes(init.method.as_bytes())
+                .map_err(|_| "the method isn't valid".to_owned())?;
+            let mut request = client.request(method, url);
+            for (name, value) in &init.headers {
+                request = request.header(name.as_str(), value.as_str());
+            }
+            if let Some(body) = init.body {
+                request = request.body(body);
+            }
+            runtime.block_on(async {
+                let sent = futures::future::select(Box::pin(request.send()), &mut abort_rx).await;
+                let mut response = match sent {
+                    futures::future::Either::Left((Ok(response), _)) => response,
+                    futures::future::Either::Left((Err(error), _)) => return Err(describe(&error)),
+                    futures::future::Either::Right(_) => {
+                        return Err("the request was aborted".into());
+                    }
+                };
+                let status = response.status().as_u16();
+                let headers = header_map(response.headers());
+                if init.stream
+                    && let Some(responder) = responder.take()
+                {
+                    responder.resolve(json!({ "id": id, "status": status, "headers": headers }));
+                }
+                let mut carry = Vec::new();
+                let mut body = Vec::new();
+                loop {
+                    let next =
+                        futures::future::select(Box::pin(response.chunk()), &mut abort_rx).await;
+                    let chunk = match next {
+                        futures::future::Either::Left((Ok(Some(chunk)), _)) => chunk,
+                        futures::future::Either::Left((Ok(None), _)) => break,
+                        futures::future::Either::Left((Err(error), _)) => {
+                            return Err(describe(&error));
+                        }
+                        futures::future::Either::Right(_) => {
+                            return Err("the request was aborted".into());
+                        }
+                    };
+                    if init.stream {
+                        let data = decode(&mut carry, &chunk);
+                        if !data.is_empty()
+                            && !ctx.emit(MODULE, "chunk", &json!({ "id": id, "data": data }))
+                        {
+                            return Err(STOPPED.into());
+                        }
+                    } else {
+                        body.extend_from_slice(&chunk);
+                        if body.len() > MAX_BODY_BYTES {
+                            return Err(format!(
+                                "the answer is over {} MB",
+                                MAX_BODY_BYTES / 1024 / 1024
+                            ));
+                        }
+                    }
+                }
+                if let Some(responder) = responder.take() {
+                    responder.resolve(json!({
+                        "status": status,
+                        "headers": headers,
+                        "body": String::from_utf8_lossy(&body),
+                    }));
+                }
+                Ok(())
+            })
+        })();
+        kept.remove(id);
+        match (responder, outcome) {
+            (Some(responder), Err(problem)) => responder.reject(problem),
+            (Some(responder), Ok(())) => responder.reject("the request ended without an answer"),
+            (None, outcome) if init.stream => {
+                ctx.emit(MODULE, "end", &json!({ "id": id, "error": outcome.err() }));
+            }
+            (None, _) => {}
+        }
+    });
+    if !started {
+        open.remove(id);
+    }
+}
+
+fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
+    let mut roots = rustls::RootCertStore::empty();
+    for cert in rustls_native_certs::load_native_certs().certs {
+        let _ = roots.add(cert);
+    }
+    let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+        rustls::crypto::ring::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|error| error.to_string())?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    Ok(Arc::new(config))
+}
+
+trait Duplex: Read + Write + Send {}
+impl<T: Read + Write + Send> Duplex for T {}
+
+fn connect_socket(
+    url: &url::Url,
+    headers: &[(String, String)],
+) -> Result<tungstenite::WebSocket<Box<dyn Duplex>>, String> {
+    use tungstenite::client::IntoClientRequest as _;
+    let host = url.host_str().ok_or("the URL has no host")?.to_owned();
+    let port = url.port_or_known_default().unwrap_or(443);
+    let tcp = TcpStream::connect((host.as_str(), port))
+        .map_err(|error| format!("couldn't connect ({error})"))?;
+    tcp.set_nodelay(true).ok();
+    let control = tcp.try_clone().map_err(|error| error.to_string())?;
+    let stream: Box<dyn Duplex> = if url.scheme() == "wss" {
+        let name = rustls::pki_types::ServerName::try_from(host)
+            .map_err(|_| "the host name isn't valid for TLS".to_owned())?;
+        let connection = rustls::ClientConnection::new(tls_config()?, name)
+            .map_err(|error| format!("TLS failed ({error})"))?;
+        Box::new(rustls::StreamOwned::new(connection, tcp))
+    } else {
+        Box::new(tcp)
+    };
+    let mut request = url
+        .as_str()
+        .into_client_request()
+        .map_err(|error| format!("the request isn't valid ({error})"))?;
+    for (name, value) in headers {
+        let name = tungstenite::http::HeaderName::from_bytes(name.as_bytes())
+            .map_err(|_| format!("{name:?} isn't a header name"))?;
+        let value = tungstenite::http::HeaderValue::from_str(value)
+            .map_err(|_| "a header value isn't valid".to_owned())?;
+        request.headers_mut().insert(name, value);
+    }
+    let (socket, _) = tungstenite::client::client(request, stream)
+        .map_err(|error| format!("the WebSocket handshake failed ({error})"))?;
+    control
+        .set_read_timeout(Some(SOCKET_POLL))
+        .map_err(|error| error.to_string())?;
+    Ok(socket)
+}
+
+fn pump_socket(
+    ctx: &Arc<PluginCtx>,
+    id: u64,
+    mut socket: tungstenite::WebSocket<Box<dyn Duplex>>,
+    outgoing: &Receiver<Outgoing>,
+) -> Value {
+    use tungstenite::Message;
+    loop {
+        if !ctx.alive() {
+            let _ = socket.close(None);
+            return json!({ "id": id, "error": STOPPED });
+        }
+        loop {
+            match outgoing.try_recv() {
+                Ok(Outgoing::Text(text)) => {
+                    let _ = socket.send(Message::text(text));
+                }
+                Ok(Outgoing::Binary(bytes)) => {
+                    let _ = socket.send(Message::binary(bytes));
+                }
+                Ok(Outgoing::Close) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+                    let _ = socket.close(None);
+                    let _ = socket.flush();
+                    return json!({ "id": id, "code": 1000 });
+                }
+                Err(std::sync::mpsc::TryRecvError::Empty) => break,
+            }
+        }
+        match socket.read() {
+            Ok(Message::Text(text)) => {
+                ctx.emit(
+                    MODULE,
+                    "message",
+                    &json!({ "id": id, "data": text.as_str(), "binary": false }),
+                );
+            }
+            Ok(Message::Binary(bytes)) => {
+                let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+                ctx.emit(
+                    MODULE,
+                    "message",
+                    &json!({ "id": id, "data": data, "binary": true }),
+                );
+            }
+            Ok(Message::Close(frame)) => {
+                return match frame {
+                    Some(frame) => json!({
+                        "id": id,
+                        "code": u16::from(frame.code),
+                        "reason": frame.reason.as_str(),
+                    }),
+                    None => json!({ "id": id }),
+                };
+            }
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(error))
+                if matches!(
+                    error.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) => {}
+            Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
+                return json!({ "id": id });
+            }
+            Err(error) => return json!({ "id": id, "error": error.to_string() }),
+        }
+    }
+}
+
+fn open_socket(ctx: &Arc<PluginCtx>, open: &Arc<Open>, args: &[Value], responder: Responder) {
+    let url = match text_arg(args, 0, "url").and_then(|raw| checked_url(&raw, &["ws", "wss"])) {
+        Ok(url) => url,
+        Err(problem) => return responder.reject(problem),
+    };
+    let headers = match header_list(options_arg(args, 1).get("headers")) {
+        Ok(headers) => headers,
+        Err(problem) => return responder.reject(problem),
+    };
+    let (tx, rx) = channel();
+    let id = open.reserve();
+    if let Err(problem) = open.insert(id, Handle::Socket(tx)) {
+        return responder.reject(problem);
+    }
+    let kept = Arc::clone(open);
+    let started = ctx.spawn_thread("websocket", move |ctx| {
+        let socket = match connect_socket(&url, &headers) {
+            Ok(socket) => socket,
+            Err(problem) => {
+                kept.remove(id);
+                return responder.reject(problem);
+            }
+        };
+        responder.resolve(json!({ "id": id }));
+        let closed = pump_socket(&ctx, id, socket, &rx);
+        kept.remove(id);
+        ctx.emit(MODULE, "close", &closed);
+    });
+    if !started {
+        open.remove(id);
+    }
+}
+
+fn open_stream(ctx: &Arc<PluginCtx>, open: &Arc<Open>, args: &[Value]) -> Result<Value, String> {
+    let options = options_arg(args, 0);
+    let (reader, writer, shutdown): StreamParts = match (
+        options.get("path").and_then(Value::as_str),
+        options.get("host").and_then(Value::as_str),
+    ) {
+        (Some(path), _) => unix_stream(path)?,
+        (None, Some(host)) => {
+            let port = options
+                .get("port")
+                .and_then(Value::as_u64)
+                .filter(|port| (1..=65535).contains(port))
+                .ok_or("port must be 1 to 65535")? as u16;
+            let stream = TcpStream::connect((host, port))
+                .map_err(|error| format!("couldn't connect ({error})"))?;
+            stream.set_read_timeout(Some(SOCKET_POLL)).ok();
+            let writer = stream.try_clone().map_err(|error| error.to_string())?;
+            let control = stream.try_clone().map_err(|error| error.to_string())?;
+            (
+                Box::new(stream),
+                Box::new(writer),
+                Box::new(move || {
+                    let _ = control.shutdown(std::net::Shutdown::Both);
+                }),
+            )
+        }
+        (None, None) => return Err("connect needs { host, port } or { path }".into()),
+    };
+    let stop = Arc::new(AtomicBool::new(false));
+    let id = open.add(Handle::Stream {
+        writer: Arc::new(Mutex::new(writer)),
+        stop: Arc::clone(&stop),
+        shutdown,
+    })?;
+    let kept = Arc::clone(open);
+    let base64_mode = options.get("encoding").and_then(Value::as_str) == Some("base64");
+    let started = ctx.spawn_thread("socket", move |ctx| {
+        let mut reader = reader;
+        let mut buffer = vec![0u8; READ_CHUNK];
+        let mut carry = Vec::new();
+        while !stop.load(Ordering::Acquire) && ctx.alive() {
+            match reader.read(&mut buffer) {
+                Ok(0) => break,
+                Ok(read) => {
+                    let data = if base64_mode {
+                        base64::engine::general_purpose::STANDARD.encode(&buffer[..read])
+                    } else {
+                        decode(&mut carry, &buffer[..read])
+                    };
+                    ctx.emit(MODULE, "data", &json!({ "id": id, "data": data }));
+                }
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock
+                            | std::io::ErrorKind::TimedOut
+                            | std::io::ErrorKind::Interrupted
+                    ) => {}
+                Err(_) => break,
+            }
+        }
+        if let Some(handle) = kept.remove(id) {
+            close(handle);
+        }
+        ctx.emit(MODULE, "closed", &json!({ "id": id }));
+    });
+    if !started {
+        if let Some(handle) = open.remove(id) {
+            close(handle);
+        }
+        return Err(STOPPED.into());
+    }
+    Ok(json!({ "id": id }))
+}
+
+#[cfg(unix)]
+fn unix_stream(path: &str) -> Result<StreamParts, String> {
+    let stream = std::os::unix::net::UnixStream::connect(path)
+        .map_err(|error| format!("couldn't connect to {path} ({error})"))?;
+    stream.set_read_timeout(Some(SOCKET_POLL)).ok();
+    let writer = stream.try_clone().map_err(|error| error.to_string())?;
+    let control = stream.try_clone().map_err(|error| error.to_string())?;
+    Ok((
+        Box::new(stream),
+        Box::new(writer),
+        Box::new(move || {
+            let _ = control.shutdown(std::net::Shutdown::Both);
+        }),
+    ))
+}
+
+#[cfg(not(unix))]
+fn unix_stream(_path: &str) -> Result<StreamParts, String> {
+    Err("Unix sockets aren't available on this platform; connect with { host, port }".into())
+}
+
+fn send_on(open: &Open, args: &[Value]) -> Result<Value, String> {
+    let id = number_arg(args, 0, "id")?;
+    let data = text_arg(args, 1, "data")?;
+    let binary = options_arg(args, 2).get("binary").and_then(Value::as_bool) == Some(true);
+    let live = open.live.lock();
+    match live.get(&id) {
+        Some(Handle::Socket(outgoing)) => {
+            let message = if binary {
+                Outgoing::Binary(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(&data)
+                        .map_err(|_| "binary data must be base64")?,
+                )
+            } else {
+                Outgoing::Text(data)
+            };
+            outgoing
+                .send(message)
+                .map(|()| Value::Null)
+                .map_err(|_| "the WebSocket is closed".to_owned())
+        }
+        Some(Handle::Stream { writer, .. }) => {
+            let bytes = if binary {
+                base64::engine::general_purpose::STANDARD
+                    .decode(&data)
+                    .map_err(|_| "binary data must be base64")?
+            } else {
+                data.into_bytes()
+            };
+            let writer = Arc::clone(writer);
+            drop(live);
+            let mut writer = writer.lock();
+            writer
+                .write_all(&bytes)
+                .and_then(|()| writer.flush())
+                .map(|()| Value::Null)
+                .map_err(|error| format!("couldn't send ({error})"))
+        }
+        _ => Err(format!("there's no open connection {id}")),
+    }
+}
+
+pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
+    let open = Arc::new(Open::default());
+    {
+        let open = Arc::clone(&open);
+        ctx.teardown.on_close(Box::new(move || {
+            open.close_all();
+        }));
+    }
+    let fetch_ctx = Arc::clone(ctx);
+    let fetch_open = Arc::clone(&open);
+    let socket_ctx = Arc::clone(ctx);
+    let socket_open = Arc::clone(&open);
+    let connect_ctx = Arc::clone(ctx);
+    let connect_open = Arc::clone(&open);
+    let send_ctx = Arc::clone(ctx);
+    let send_open = Arc::clone(&open);
+    let close_open = Arc::clone(&open);
+    HostModule::new(MODULE)
+        .doc("Network access: streaming fetch, WebSockets and raw sockets.")
+        .async_fn(
+            "fetch",
+            Signature::new()
+                .param("url", "string")
+                .param(
+                    "init",
+                    "{ method?: string; headers?: Record<string, string>; body?: string; bodyBase64?: string; timeoutMs?: number; stream?: boolean }",
+                )
+                .returns("Promise<{ id?: number; status: number; headers: Record<string, string>; body?: string }>"),
+            move |args, responder| {
+                if !fetch_ctx.alive() {
+                    return responder.reject(STOPPED);
+                }
+                let prepared = text_arg(&args, 0, "url")
+                    .and_then(|raw| checked_url(&raw, &["http", "https"]))
+                    .and_then(|url| Ok((url, fetch_init(&options_arg(&args, 1))?)));
+                match prepared {
+                    Ok((url, init)) => run_fetch(&fetch_ctx, &fetch_open, url, init, responder),
+                    Err(problem) => responder.reject(problem),
+                }
+            },
+        )
+        .async_fn(
+            "websocket",
+            Signature::new()
+                .param("url", "string")
+                .param("options", "{ headers?: Record<string, string> }")
+                .returns("Promise<{ id: number }>"),
+            move |args, responder| {
+                if !socket_ctx.alive() {
+                    return responder.reject(STOPPED);
+                }
+                open_socket(&socket_ctx, &socket_open, &args, responder);
+            },
+        )
+        .async_fn(
+            "connect",
+            Signature::new()
+                .param(
+                    "target",
+                    "{ host: string; port: number; encoding?: \"utf8\" | \"base64\" } | { path: string; encoding?: \"utf8\" | \"base64\" }",
+                )
+                .returns("Promise<{ id: number }>"),
+            move |args, responder| {
+                let open = Arc::clone(&connect_open);
+                connect_ctx.io(responder, move |ctx| open_stream(ctx, &open, &args));
+            },
+        )
+        .async_fn(
+            "send",
+            Signature::new()
+                .param("id", "number")
+                .param("data", "string")
+                .param("options", "{ binary?: boolean }")
+                .returns("Promise<void>"),
+            move |args, responder| {
+                let open = Arc::clone(&send_open);
+                send_ctx.io(responder, move |_| send_on(&open, &args));
+            },
+        )
+        .sync_fn(
+            "close",
+            Signature::new().param("id", "number").returns("boolean"),
+            move |args| {
+                let id = number_arg(&args, 0, "id")?;
+                let handle = close_open.remove(id);
+                let found = handle.is_some();
+                if let Some(handle) = handle {
+                    close(handle);
+                }
+                Ok(Value::Bool(found))
+            },
+        )
+        .event("chunk", "{ id: number; data: string }")
+        .event("end", "{ id: number; error: string | null }")
+        .event("message", "{ id: number; data: string; binary: boolean }")
+        .event(
+            "close",
+            "{ id: number; code?: number; reason?: string; error?: string }",
+        )
+        .event("data", "{ id: number; data: string }")
+        .event("closed", "{ id: number }")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fetch_options_are_checked() {
+        let mut options = Map::new();
+        options.insert("method".into(), json!("post"));
+        options.insert("headers".into(), json!({ "x-a": "1" }));
+        options.insert("body".into(), json!("hi"));
+        options.insert("stream".into(), json!(true));
+        let init = fetch_init(&options).unwrap();
+        assert_eq!(init.method, "POST");
+        assert!(init.stream);
+        assert_eq!(init.body.as_deref(), Some(&b"hi"[..]));
+        options.insert("headers".into(), json!({ "x-a": "1\r\nInjected: yes" }));
+        assert!(fetch_init(&options).is_err());
+        assert!(checked_url("file:///etc/passwd", &["http", "https"]).is_err());
+        assert!(checked_url("wss://example.com/socket", &["ws", "wss"]).is_ok());
+    }
+
+    #[test]
+    fn a_tcp_connection_streams_data_both_ways() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut got = [0u8; 4];
+            stream.read_exact(&mut got).unwrap();
+            stream.write_all(&got).unwrap();
+        });
+        let open = Open::default();
+        let stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let writer = stream.try_clone().unwrap();
+        let id = open
+            .add(Handle::Stream {
+                writer: Arc::new(Mutex::new(Box::new(writer))),
+                stop: Arc::new(AtomicBool::new(false)),
+                shutdown: Box::new(|| {}),
+            })
+            .unwrap();
+        send_on(&open, &[json!(id), json!("ping")]).unwrap();
+        let mut echoed = [0u8; 4];
+        let mut reader = stream;
+        reader.read_exact(&mut echoed).unwrap();
+        assert_eq!(&echoed, b"ping");
+        server.join().unwrap();
+        assert_eq!(open.close_all(), 1);
+        assert!(send_on(&open, &[json!(id), json!("x")]).is_err());
+    }
+}

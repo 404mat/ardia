@@ -210,6 +210,26 @@ fn recovery_interceptor(window: &Window, cx: &mut Context<BrowserWindowView>) ->
     })
 }
 
+fn plugin_key_interceptor(window: &Window, cx: &mut Context<BrowserWindowView>) -> Subscription {
+    let me = window.window_handle().window_id();
+    cx.intercept_keystrokes(move |event, window, cx| {
+        if event.is_held
+            || window.window_handle().window_id() != me
+            || !crate::keybindings::plugins::has_live_bindings(cx)
+        {
+            return;
+        }
+        let stroke = crate::keybindings::plugins::Stroke::from_keystroke(&event.keystroke);
+        if crate::keybindings::plugins::dispatch_live(
+            stroke,
+            crate::sidebar::motion_clock::now(),
+            cx,
+        ) {
+            cx.stop_propagation();
+        }
+    })
+}
+
 fn recover_chrome(window: &mut Window, cx: &mut App) -> bool {
     let recovered = crate::chrome_slots::recover(cx);
     if recovered {
@@ -374,6 +394,7 @@ impl BrowserWindowView {
             }),
         ];
         subscriptions.push(recovery_interceptor(window, cx));
+        subscriptions.push(plugin_key_interceptor(window, cx));
         for handle in &toast_focus {
             subscriptions.push(cx.on_focus_in(handle, window, |this, window, cx| {
                 this.toast_focus_changed(window, cx)
@@ -4199,10 +4220,11 @@ impl BrowserWindowView {
             self.focused_viewport = None;
         }
         self.forget_viewport_focus_if_active_changed();
-        if mounted != self.mounted_viewports {
+        let awake = crate::window::viewports::awake(me, &mounted, window.viewport_size());
+        if awake != self.mounted_viewports {
             self.host
-                .set_mounted_viewports(self.window_id.clone(), mounted.clone());
-            self.mounted_viewports = mounted;
+                .set_mounted_viewports(self.window_id.clone(), awake.clone());
+            self.mounted_viewports = awake;
         }
         let background = self.look.p.card;
         let mut views = HashMap::new();

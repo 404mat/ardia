@@ -1,0 +1,766 @@
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+use ardia_shell::{NodeKind, ShellView, Snapshot};
+use ardia_state::windows::WindowKind;
+use ardia_state::{Action, BrowserStore, NewTab, PageUpdate, TabId, WindowId};
+use ardia_ui::UiHost as _;
+use ardia_ui::plugins::disclosure::AccessToggle;
+use gpui::TestAppContext;
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+
+use super::env::{DevtoolsOp, Done, Guard, V3Env, Watcher};
+use super::host::browser::{TabEvent, TabWatch};
+use super::manager::{Manager, ManagerConfig};
+use super::ui::{UiOp, UiSink, UiState};
+
+const WAIT: Duration = Duration::from_secs(30);
+
+struct StoreEnv {
+    store: Arc<BrowserStore>,
+    toasts: Mutex<Vec<String>>,
+    changed: AtomicUsize,
+}
+
+impl V3Env for StoreEnv {
+    fn state(&self) -> Option<Arc<ardia_state::BrowserState>> {
+        Some(self.store.snapshot())
+    }
+
+    fn watch(&self, changed: Watcher) -> Option<Guard> {
+        let subscription = self.store.subscribe(
+            ardia_state::Interest::Topics(ardia_state::Topics::ALL),
+            move |update| changed(Arc::clone(&update.state)),
+        );
+        Some(Box::new(subscription))
+    }
+
+    fn dispatch(&self, action: Action) -> Result<Option<TabId>, String> {
+        self.store
+            .dispatch(action)
+            .map(|outcome| outcome.tab)
+            .map_err(|error| error.to_string())
+    }
+
+    fn control(&self, method: &str, _params: Value, done: Done) {
+        done(Err(format!("{method} isn't served in tests")));
+    }
+
+    fn devtools(&self, _op: DevtoolsOp, done: Done) {
+        done(Err("no engine in tests".into()));
+    }
+
+    fn changed(&self) {
+        self.changed.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn toast(&self, title: &str, _message: &str) {
+        self.toasts.lock().push(title.to_owned());
+    }
+}
+
+#[derive(Default)]
+struct Recorded {
+    ops: Mutex<Vec<UiOp>>,
+}
+
+impl UiSink for Recorded {
+    fn send(&self, op: UiOp) {
+        self.ops.lock().push(op);
+    }
+}
+
+impl Recorded {
+    fn take(&self) -> Vec<UiOp> {
+        std::mem::take(&mut *self.ops.lock())
+    }
+}
+
+struct World {
+    host: Arc<ardia_ui::MockUiHost>,
+    window: WindowId,
+    env: Arc<StoreEnv>,
+    sink: Arc<Recorded>,
+    manager: Arc<Manager>,
+    data: tempfile::TempDir,
+    config: tempfile::TempDir,
+}
+
+impl World {
+    fn new() -> World {
+        let host = ardia_ui::MockUiHost::fresh();
+        let window = host
+            .open_window(WindowKind::Main, Some("https://example.com/docs"))
+            .expect("a window");
+        let env = Arc::new(StoreEnv {
+            store: Arc::clone(host.store()),
+            toasts: Mutex::new(Vec::new()),
+            changed: AtomicUsize::new(0),
+        });
+        let sink = Arc::new(Recorded::default());
+        let data = tempfile::tempdir().unwrap();
+        let config = tempfile::tempdir().unwrap();
+        let manager = Manager::new(
+            ManagerConfig {
+                data_dir: data.path().to_path_buf(),
+                config_dir: config.path().to_path_buf(),
+                isolated: true,
+                persist_grants: false,
+            },
+            env.clone(),
+            sink.clone(),
+        );
+        World {
+            host,
+            window,
+            env,
+            sink,
+            manager,
+            data,
+            config,
+        }
+    }
+
+    fn active(&self) -> TabId {
+        self.host
+            .store()
+            .snapshot()
+            .active_tab(self.window.as_str())
+            .map(|tab| tab.id.clone())
+            .expect("an active tab")
+    }
+
+    fn title(&self, tab: &TabId, title: &str) {
+        self.host
+            .store()
+            .dispatch(Action::UpdatePage {
+                tab: tab.clone(),
+                update: PageUpdate {
+                    title: Some(title.to_owned()),
+                    ..PageUpdate::default()
+                },
+            })
+            .expect("the title updates");
+    }
+
+    fn plugin(&self, id: &str, manifest: Value, files: &[(&str, &str)]) -> PathBuf {
+        let dir = self.data.path().join("Plugins").join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+        for (path, text) in files {
+            let file = dir.join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        self.manager.discover();
+        dir
+    }
+
+    fn approve(&self, id: &str) {
+        assert!(self.manager.set_grant(id, AccessToggle::Enabled, true));
+        self.manager.enable(id).expect("the plugin starts");
+    }
+
+    fn storage(&self, id: &str) -> Value {
+        let file = self
+            .data
+            .path()
+            .join("PluginStorage")
+            .join(id)
+            .join("kv.json");
+        std::fs::read_to_string(file)
+            .ok()
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .unwrap_or(Value::Null)
+    }
+
+    fn wait_for_storage(&self, id: &str, key: &str) -> Value {
+        let deadline = Instant::now() + WAIT;
+        loop {
+            let value = self.storage(id)[key].clone();
+            if !value.is_null() {
+                return value;
+            }
+            assert!(Instant::now() < deadline, "{id} never stored {key}");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+}
+
+fn manifest(id: &str, caps: Value) -> Value {
+    json!({ "manifest": 3, "id": id, "name": id, "main": "main.ts", "capabilities": caps })
+}
+
+#[cfg(unix)]
+fn group_gone(pgid: i32) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while Instant::now() < deadline {
+        if unsafe { libc::killpg(pgid, 0) } != 0 {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    false
+}
+
+#[test]
+fn v2_and_v3_plugins_share_the_user_folder_without_seeing_each_other() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let user = config.path().join("plugins");
+    std::fs::create_dir_all(user.join("notes")).unwrap();
+    std::fs::write(
+        user.join("notes/plugin.json"),
+        r#"{"manifest":2,"name":"notes","title":"Notes","main":"index.js"}"#,
+    )
+    .unwrap();
+    std::fs::write(user.join("notes/index.js"), "").unwrap();
+    std::fs::create_dir_all(user.join("chat")).unwrap();
+    std::fs::write(
+        user.join("chat/plugin.json"),
+        r#"{"manifest":3,"id":"chat","name":"Chat","main":"main.ts"}"#,
+    )
+    .unwrap();
+    let v2 = crate::plugins::folders::PluginFolders::new(
+        data.path().to_path_buf(),
+        config.path().to_path_buf(),
+    )
+    .list();
+    let v2_names: Vec<&str> = v2.iter().map(|listing| listing.name.as_str()).collect();
+    assert!(v2_names.contains(&"notes"), "{v2_names:?}");
+    assert!(
+        !v2_names.contains(&"chat"),
+        "v2 never lists a manifest 3 plugin: {v2_names:?}"
+    );
+    let v3 = super::discovery::discover(&super::discovery::roots(data.path(), config.path()));
+    assert_eq!(
+        v3.iter().map(|found| found.id.as_str()).collect::<Vec<_>>(),
+        vec!["chat"]
+    );
+}
+
+#[test]
+fn a_plugin_runs_only_once_approved_and_stops_cleanly() {
+    let world = World::new();
+    world.plugin(
+        "keeper",
+        manifest("keeper", json!({})),
+        &[(
+            "main.ts",
+            r#"import { set } from "ardia/storage"; set("started", true);"#,
+        )],
+    );
+    assert!(
+        world.manager.enable("keeper").is_err(),
+        "not before approval"
+    );
+    let cards = world.manager.disclosures();
+    assert_eq!(cards.len(), 1);
+    assert!(cards[0].needs_review);
+    assert!(!cards[0].running);
+    assert_eq!(
+        world.env.toasts.lock().len(),
+        1,
+        "a new plugin asks for review once"
+    );
+    world.approve("keeper");
+    assert!(world.manager.is_running("keeper"));
+    assert_eq!(world.wait_for_storage("keeper", "started"), json!(true));
+    let ctx = world.manager.running("keeper").unwrap();
+    assert!(world.manager.disable("keeper"));
+    assert!(!ctx.alive());
+    assert!(ctx.runtime().is_none(), "the runtime is let go");
+    assert!(
+        world
+            .sink
+            .take()
+            .iter()
+            .any(|op| matches!(op, UiOp::Release { owner, .. } if owner == "plugin:keeper"))
+    );
+    world.manager.reload("keeper").expect("it reloads");
+    assert!(world.manager.is_running("keeper"));
+    world.manager.uninstall("keeper").unwrap();
+    assert!(world.manager.ids().is_empty());
+    assert_eq!(world.manager.shutdown(), 0);
+}
+
+#[test]
+fn a_broken_entrypoint_is_reported_and_leaves_nothing_running() {
+    let world = World::new();
+    world.plugin(
+        "broken",
+        manifest("broken", json!({})),
+        &[("main.ts", "throw new Error('boom');")],
+    );
+    assert!(
+        world
+            .manager
+            .set_grant("broken", AccessToggle::Enabled, true)
+    );
+    let problem = world.manager.enable("broken").unwrap_err();
+    assert!(problem.contains("boom"), "{problem}");
+    assert!(!world.manager.is_running("broken"));
+    assert!(!world.manager.disclosures()[0].problems.is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn disabling_a_plugin_ends_every_process_it_started() {
+    let world = World::new();
+    world.plugin(
+        "spawner",
+        manifest("spawner", json!({ "process": ["sh"] })),
+        &[(
+            "main.ts",
+            r#"
+import { spawn } from "ardia/process";
+import { set } from "ardia/storage";
+spawn("/bin/sh", ["-c", "tail -f /dev/null & tail -f /dev/null & wait"], {}).then((started) => set("pid", started.pid));
+"#,
+        )],
+    );
+    world.approve("spawner");
+    let pid = world.wait_for_storage("spawner", "pid").as_i64().unwrap() as i32;
+    assert!(unsafe { libc::killpg(pid, 0) } == 0, "the tree is running");
+    assert!(world.manager.disable("spawner"));
+    assert!(group_gone(pid), "0 orphan processes after disable");
+
+    world.manager.enable("spawner").unwrap();
+    let again = loop {
+        let value = world.wait_for_storage("spawner", "pid").as_i64().unwrap() as i32;
+        if value != pid {
+            break value;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    };
+    assert_eq!(world.manager.shutdown(), 1);
+    assert!(group_gone(again), "0 orphan processes after app exit");
+}
+
+#[test]
+fn subprocesses_stay_off_until_the_toggle_is_on() {
+    let world = World::new();
+    world.plugin(
+        "gated",
+        manifest("gated", json!({ "process": true })),
+        &[(
+            "main.ts",
+            r#"
+import { spawn } from "ardia/process";
+import { set } from "ardia/storage";
+spawn("definitely-not-a-program", [], {}).catch((error) => set("error", String(error.message)));
+"#,
+        )],
+    );
+    assert!(
+        world
+            .manager
+            .set_grant("gated", AccessToggle::Enabled, true)
+    );
+    assert!(
+        world
+            .manager
+            .set_grant("gated", AccessToggle::Subprocesses, false)
+    );
+    world.manager.enable("gated").unwrap();
+    let error = world.wait_for_storage("gated", "error");
+    assert!(
+        error.as_str().unwrap().contains("Subprocesses are off"),
+        "{error}"
+    );
+}
+
+#[test]
+fn shortcuts_and_commands_reach_the_plugin_that_owns_them() {
+    let world = World::new();
+    world.plugin(
+        "keys",
+        json!({
+            "manifest": 3, "id": "keys", "name": "Keys", "main": "main.ts",
+            "capabilities": { "shortcuts": true },
+            "contributes": { "shortcuts": [{ "command": "keys.go", "keys": "mod-alt-g" }] }
+        }),
+        &[(
+            "main.ts",
+            r#"
+import { fired } from "ardia/shortcuts";
+import { set } from "ardia/storage";
+fired.on((event) => set("fired", event.command));
+"#,
+        )],
+    );
+    world.approve("keys");
+    let binds: Vec<String> = world
+        .sink
+        .take()
+        .into_iter()
+        .filter_map(|op| match op {
+            UiOp::Bind(bind, _) => Some(format!("{}:{}", bind.owner, bind.command)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(binds, vec!["plugin:keys:keys.go".to_owned()]);
+    assert!(!world.manager.fire("plugin:other", "keys.go"));
+    assert!(world.manager.fire("plugin:keys", "keys.go"));
+    assert_eq!(world.wait_for_storage("keys", "fired"), json!("keys.go"));
+}
+
+#[gpui::test]
+fn bound_shortcuts_dispatch_from_live_key_input_and_release_with_the_plugin(
+    cx: &mut TestAppContext,
+) {
+    use ardia_ui::keybindings::plugins::{
+        Stroke, dispatch_live, has_live_bindings, set_command_sink,
+    };
+    let fired: Arc<Mutex<Vec<(String, String)>>> = Arc::default();
+    let seen = Arc::clone(&fired);
+    let state = std::rc::Rc::new(std::cell::RefCell::new(UiState::new(true)));
+    cx.update(|cx| {
+        set_command_sink(
+            Some(std::rc::Rc::new(
+                move |owner: &str, command: &str, _: &mut gpui::App| {
+                    seen.lock().push((owner.to_owned(), command.to_owned()))
+                },
+            )),
+            cx,
+        );
+        state.borrow_mut().apply(
+            UiOp::Bind(
+                Box::new(super::ui::ShortcutBind {
+                    owner: "plugin:keys".into(),
+                    command: "keys.chord".into(),
+                    keys: "ctrl-k ctrl-j".into(),
+                    when: None,
+                    live: None,
+                }),
+                None,
+            ),
+            cx,
+        );
+        assert!(has_live_bindings(cx));
+        let now = Instant::now();
+        assert!(
+            dispatch_live(Stroke::parse("ctrl-k").unwrap(), now, cx),
+            "the chord waits"
+        );
+        assert!(dispatch_live(Stroke::parse("ctrl-j").unwrap(), now, cx));
+        assert!(!dispatch_live(Stroke::parse("ctrl-q").unwrap(), now, cx));
+        assert_eq!(state.borrow_mut().release("plugin:keys", cx), 1);
+        assert!(!has_live_bindings(cx));
+    });
+    assert_eq!(
+        *fired.lock(),
+        vec![("plugin:keys".to_owned(), "keys.chord".to_owned())]
+    );
+}
+
+#[test]
+fn the_tab_stream_reports_opens_updates_activation_and_closes() {
+    let world = World::new();
+    let first = world.active();
+    let mut watch = TabWatch::default();
+    watch.prime(&world.host.store().snapshot(), false);
+    world.title(&first, "Docs");
+    let events = watch.changes(&world.host.store().snapshot(), false);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TabEvent::Updated(tab) if tab.title == "Docs"))
+    );
+    let second = world
+        .host
+        .store()
+        .dispatch(Action::NewTab {
+            window: world.window.clone(),
+            tab: NewTab {
+                url: Some("https://example.com/second".into()),
+                ..NewTab::default()
+            },
+        })
+        .unwrap()
+        .tab
+        .unwrap();
+    let snapshot = world.host.store().snapshot();
+    let started = Instant::now();
+    let events = watch.changes(&snapshot, false);
+    assert!(
+        started.elapsed() < Duration::from_millis(16),
+        "diffing a commit into tab events fits in a frame"
+    );
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TabEvent::Opened(tab) if tab.id == second.to_string()))
+    );
+    assert!(
+        events.iter().any(
+            |event| matches!(event, TabEvent::Active(Some(tab)) if tab.id == second.to_string())
+        )
+    );
+    assert!(
+        watch
+            .changes(&world.host.store().snapshot(), false)
+            .is_empty()
+    );
+    world
+        .host
+        .store()
+        .dispatch(Action::CloseTabs {
+            tabs: vec![second.clone()],
+            last_closes_window: false,
+        })
+        .unwrap();
+    let events = watch.changes(&world.host.store().snapshot(), false);
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, TabEvent::Closed(id) if *id == second.to_string()))
+    );
+}
+
+#[test]
+fn disclosures_gate_root_viewport_and_webview_grants() {
+    let world = World::new();
+    world.plugin(
+        "shell",
+        json!({
+            "manifest": 3, "id": "shell", "name": "Shell", "main": "main.ts",
+            "capabilities": { "chrome": true, "uiOverrides": true, "windowRoot": true, "tabViewport": true, "webview": ["https://example.com"] }
+        }),
+        &[("main.ts", "")],
+    );
+    let toggles = |world: &World| world.manager.disclosures()[0].toggles.clone();
+    let available: Vec<AccessToggle> = toggles(&world)
+        .iter()
+        .filter(|state| state.available)
+        .map(|state| state.toggle)
+        .collect();
+    assert_eq!(
+        available,
+        vec![AccessToggle::Enabled],
+        "nothing else before approval"
+    );
+    world.approve("shell");
+    let ctx = world.manager.running("shell").unwrap();
+    assert!(
+        !ctx.effective.window_root && !ctx.effective.tab_viewport && !ctx.effective.webview_origins
+    );
+    assert!(
+        ctx.effective.ui_overrides,
+        "declared overrides start on with approval"
+    );
+    assert!(
+        world
+            .manager
+            .set_grant("shell", AccessToggle::WindowRoot, true)
+    );
+    world
+        .manager
+        .apply_toggle("shell", AccessToggle::WindowRoot, true);
+    let ctx = world.manager.running("shell").unwrap();
+    assert!(
+        ctx.effective.window_root,
+        "the reload applied the new grant"
+    );
+    assert!(
+        toggles(&world)
+            .iter()
+            .any(|state| state.toggle == AccessToggle::WindowRoot && state.on)
+    );
+    world.manager.shutdown();
+}
+
+fn sidechat_source() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extras/plugins/opencode-sidechat")
+}
+
+fn mock_command(installed: &Path) -> Value {
+    if cfg!(windows) {
+        let comspec =
+            std::env::var("ComSpec").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".into());
+        json!([
+            comspec,
+            "/C",
+            installed
+                .join("mock")
+                .join("opencode-mock.cmd")
+                .to_string_lossy()
+        ])
+    } else {
+        json!([
+            "/bin/sh",
+            installed
+                .join("mock")
+                .join("opencode-mock.sh")
+                .to_string_lossy()
+        ])
+    }
+}
+
+fn named(text: &str, name: &str) -> bool {
+    text == name
+}
+
+fn texts(snapshot: &Snapshot) -> Vec<String> {
+    snapshot
+        .nodes
+        .iter()
+        .filter_map(|node| match &node.kind {
+            NodeKind::Text(text) => Some(text.to_string()),
+            NodeKind::Widget(widget) => widget
+                .props
+                .get("source")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+                .or_else(|| widget.props.get("items").map(Value::to_string)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn settle_until(
+    cx: &mut TestAppContext,
+    view: &gpui::Entity<ShellView>,
+    what: &str,
+    done: impl Fn(&[String]) -> bool,
+) -> Arc<Snapshot> {
+    let deadline = Instant::now() + WAIT;
+    loop {
+        let snapshot = cx.update(|cx| {
+            view.update(cx, |view, cx| {
+                view.flush(Duration::from_millis(200), cx);
+                if let Some(failure) = view.failure() {
+                    panic!("the panel failed: {}", failure.error.message);
+                }
+                view.snapshot().cloned()
+            })
+        });
+        cx.run_until_parked();
+        if let Some(snapshot) = snapshot
+            && done(&texts(&snapshot))
+        {
+            return snapshot;
+        }
+        assert!(Instant::now() < deadline, "the panel never showed {what}");
+    }
+}
+
+#[gpui::test]
+fn opencode_side_chat_streams_follows_the_active_tab_and_leaves_no_process_behind(
+    cx: &mut TestAppContext,
+) {
+    let world = World::new();
+    let first = world.active();
+    world.title(&first, "Docs Home");
+    let id = world
+        .manager
+        .install_from(&sidechat_source())
+        .expect("the reference plugin installs");
+    assert_eq!(id, "opencode-sidechat");
+    let installed = world.data.path().join("Plugins").join(&id);
+    let storage = world.data.path().join("PluginStorage").join(&id);
+    std::fs::create_dir_all(&storage).unwrap();
+    std::fs::write(
+        storage.join("kv.json"),
+        json!({ "command": mock_command(&installed) }).to_string(),
+    )
+    .unwrap();
+    world.approve(&id);
+    let state = std::rc::Rc::new(std::cell::RefCell::new(UiState::new(true)));
+    cx.update(|cx| {
+        for op in world.sink.take() {
+            state.borrow_mut().apply(op, cx);
+        }
+    });
+    assert_eq!(
+        state.borrow().registrations("plugin:opencode-sidechat"),
+        1 + 2 + 1
+    );
+    let shown = cx.update(|_| {
+        ardia_ui::chrome_slots::shown_dock_panels(&ardia_state::docks::Docks::default())
+    });
+    assert_eq!(shown.len(), 1);
+    assert_eq!(shown[0].0, ardia_state::docks::DockEdge::Right);
+    let Ok(panel) = shown[0].1.view.clone().downcast::<ShellView>() else {
+        panic!("the dock holds the plugin's shell view");
+    };
+
+    settle_until(cx, &panel, "the active tab", |texts| {
+        texts.iter().any(|text| text.contains("Docs Home"))
+    });
+
+    let snapshot = cx.update(|cx| panel.read(cx).snapshot().cloned()).unwrap();
+    let submit = snapshot
+        .nodes
+        .iter()
+        .find_map(|node| match &node.kind {
+            NodeKind::Widget(widget) if named(&widget.name, "TextInput") => widget
+                .events
+                .iter()
+                .find(|(event, _)| named(event, "submit"))
+                .map(|(_, handler)| *handler),
+            _ => None,
+        })
+        .expect("the composer listens for submit");
+    let (runtime, view_id) = cx.update(|cx| {
+        let view = panel.read(cx);
+        (view.runtime().clone(), view.view_id())
+    });
+    assert!(runtime.dispatch(
+        view_id,
+        snapshot.generation,
+        submit,
+        &json!("What is this page?")
+    ));
+
+    settle_until(cx, &panel, "the streamed answer", |texts| {
+        texts
+            .iter()
+            .any(|text| text.contains("Hello from the **mock** runner."))
+            && texts.iter().any(|text| text.contains("read: README.md"))
+            && texts.iter().any(|text| text == "What is this page?")
+    });
+
+    let second = world
+        .host
+        .store()
+        .dispatch(Action::NewTab {
+            window: world.window.clone(),
+            tab: NewTab {
+                url: Some("https://example.org/changelog".into()),
+                ..NewTab::default()
+            },
+        })
+        .unwrap()
+        .tab
+        .unwrap();
+    world.title(&second, "Changelog");
+    settle_until(cx, &panel, "the newly active tab", |texts| {
+        texts.iter().any(|text| text.contains("Changelog"))
+    });
+
+    #[cfg(unix)]
+    let pid: i32 = std::fs::read_to_string(installed.join("mock").join("mock.pid"))
+        .expect("the mock wrote its pid")
+        .trim()
+        .parse()
+        .unwrap();
+    assert!(world.manager.disable(&id));
+    #[cfg(unix)]
+    assert!(group_gone(pid), "0 orphan processes after disable");
+    cx.update(|cx| {
+        for op in world.sink.take() {
+            state.borrow_mut().apply(op, cx);
+        }
+        assert_eq!(
+            ardia_ui::chrome_slots::owner_registrations("plugin:opencode-sidechat", cx),
+            0
+        );
+    });
+    assert_eq!(state.borrow().registrations("plugin:opencode-sidechat"), 0);
+    assert!(!ardia_ui::chrome_slots::has_dock_panels());
+    drop(world.config);
+}

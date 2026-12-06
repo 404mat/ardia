@@ -725,6 +725,7 @@ impl Shell {
         {
             return;
         }
+        crate::plugins::v3::window_opened();
         if let Some(host) = host
             && !self.coordinator.host_alive(&window, host)
         {
@@ -1250,6 +1251,7 @@ pub fn install(
     if crate::hidden_frames::nudges_hidden_windows(coordinator.config().background) {
         crate::hidden_frames::keep_drawing(cx);
     }
+    crate::plugins::v3::install_ui(cx, &coordinator);
     let mut shell = Shell::new(coordinator.clone(), mode);
     coordinator.show_windows_before_tabs();
     coordinator.start();
