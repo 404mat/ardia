@@ -1081,6 +1081,8 @@ pub struct App {
     pub(crate) mode: GpuiMode,
     pub(crate) cursor_hide_mode: CursorHideMode,
     pub(crate) reduce_motion: bool,
+    pub(crate) window_icon: Option<Arc<image::RgbaImage>>,
+    pub(crate) window_icon_generation: u64,
     /// Origin of the shared clock that phase-locks synced repeating animations.
     pub(crate) synced_animation_epoch: Instant,
     power_mode: PowerMode,
@@ -1201,6 +1203,8 @@ impl App {
                 quitting: false,
                 cursor_hide_mode: CursorHideMode::default(),
                 reduce_motion: false,
+                window_icon: None,
+                window_icon_generation: 0,
                 synced_animation_epoch,
                 power_mode,
                 accessibility_force_disabled: false,
@@ -1543,6 +1547,19 @@ impl App {
             self.reduce_motion = reduce_motion;
             self.refresh_windows();
         }
+    }
+
+    #[allow(missing_docs)]
+    pub fn set_window_icon(&mut self, icon: Option<Arc<image::RgbaImage>>) -> Option<bool> {
+        self.window_icon = icon;
+        self.window_icon_generation += 1;
+        let mut answer = None;
+        for window in self.windows.values_mut().flatten() {
+            window.icon_generation = self.window_icon_generation;
+            let taken = window.set_icon(self.window_icon.clone());
+            answer = Some(answer.unwrap_or(false) | taken);
+        }
+        answer
     }
 
     /// Schedules all windows in the application to be redrawn. This can be called
@@ -3585,6 +3602,11 @@ impl App {
                         cx.quit();
                     }
                 } else {
+                    let mut window = window;
+                    if window.icon_generation != cx.window_icon_generation {
+                        window.icon_generation = cx.window_icon_generation;
+                        window.set_icon(cx.window_icon.clone());
+                    }
                     cx.windows.get_mut(window_id)?.replace(window);
                 }
                 Some(())
@@ -3973,6 +3995,61 @@ mod test {
         AppContext, Context, Empty, FallbackFontClass, IntoElement, MissingGlyph, Render,
         TestAppContext, Window,
     };
+
+    #[gpui::test]
+    fn the_window_icon_reaches_open_windows_and_every_window_opened_after(cx: &mut TestAppContext) {
+        let icon = std::sync::Arc::new(image::RgbaImage::new(4, 4));
+        assert_eq!(cx.update(|cx| cx.set_window_icon(None)), None);
+        let open = cx.add_window(|_, _| crate::EmptyView);
+        assert_eq!(
+            cx.update(|cx| cx.set_window_icon(Some(icon.clone()))),
+            Some(true)
+        );
+        let opened_after = cx.add_window(|_, _| crate::EmptyView);
+        for window in [open, opened_after] {
+            let shown = cx.test_window(window.into()).icon();
+            assert!(shown.is_some_and(|shown| std::sync::Arc::ptr_eq(&shown, &icon)));
+        }
+        assert_eq!(cx.update(|cx| cx.set_window_icon(None)), Some(true));
+        assert!(cx.test_window(open.into()).icon().is_none());
+        assert!(
+            cx.add_window(|_, _| crate::EmptyView)
+                .update(cx, |_, window, _| window.set_icon(None))
+                .unwrap()
+        );
+    }
+
+    #[gpui::test]
+    fn a_window_icon_set_while_that_window_updates_reaches_it_when_the_update_ends(
+        cx: &mut TestAppContext,
+    ) {
+        let shows = |cx: &TestAppContext,
+                     window: crate::WindowHandle<crate::EmptyView>,
+                     icon: &std::sync::Arc<image::RgbaImage>| {
+            cx.test_window(window.into())
+                .icon()
+                .is_some_and(|shown| std::sync::Arc::ptr_eq(&shown, icon))
+        };
+        let updating = cx.add_window(|_, _| crate::EmptyView);
+        let alone = std::sync::Arc::new(image::RgbaImage::new(4, 4));
+        let asked_alone = updating
+            .update(cx, |_, _, cx| cx.set_window_icon(Some(alone.clone())))
+            .unwrap();
+        assert_eq!(asked_alone, None);
+        assert!(shows(cx, updating, &alone));
+
+        let other = cx.add_window(|_, _| crate::EmptyView);
+        let shared = std::sync::Arc::new(image::RgbaImage::new(4, 4));
+        let asked_with_another = updating
+            .update(cx, |_, _, cx| cx.set_window_icon(Some(shared.clone())))
+            .unwrap();
+        assert_eq!(asked_with_another, Some(true));
+        assert!(shows(cx, updating, &shared) && shows(cx, other, &shared));
+        updating
+            .update(cx, |_, _, cx| cx.set_window_icon(None))
+            .unwrap();
+        assert!(cx.test_window(updating.into()).icon().is_none());
+    }
 
     #[gpui::test]
     fn platform_callbacks_wait_for_a_nested_run_loop_to_release_the_app(cx: &mut TestAppContext) {

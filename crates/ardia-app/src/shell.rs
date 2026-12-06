@@ -588,6 +588,15 @@ impl Shell {
             ShellEffect::DismissControlPeer { ask } => crate::control_doorbell::dismiss(ask, cx),
             ShellEffect::SystemContrast(on) => ardia_ui::look::set_system_increase_contrast(on, cx),
             ShellEffect::SystemReduceMotion(on) => cx.set_reduce_motion(on),
+            #[cfg(not(target_os = "macos"))]
+            ShellEffect::ApplyAppIcon => {
+                let coordinator = self.coordinator.weak();
+                crate::app_icon_choice::apply_to_windows(cx, move || {
+                    if let Some(coordinator) = coordinator.upgrade() {
+                        coordinator.effect(ShellEffect::ApplyAppIcon);
+                    }
+                });
+            }
             ShellEffect::ScreenLocked => crate::screen_lock::locked(&self.coordinator, cx),
             ShellEffect::ToggleKeepOnTop { window } => {
                 #[cfg(target_os = "macos")]
