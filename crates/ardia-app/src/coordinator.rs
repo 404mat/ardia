@@ -3360,6 +3360,7 @@ impl AppCoordinator {
 
     fn leave_shutdown(&self) {
         self.take_quit_attempt(|attempt| attempt.handed_to_engine);
+        crate::gpu_access::disarm_relaunch();
         self.download_quit_holds.lock().clear();
         self.shutting_down.store(false, Ordering::Release);
         self.hidden_wake();
@@ -4576,6 +4577,7 @@ impl UiHost for AppCoordinator {
             return true;
         }
         crate::config_problems::toast_command(command)
+            || crate::gpu_access::toast_command(self, command)
             || self.password_app_toast_command(command)
             || self.busy_toast_command(command)
             || self.quote_link_command(command)

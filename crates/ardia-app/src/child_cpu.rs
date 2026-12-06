@@ -4,12 +4,17 @@ pub fn is_renderer_command(line: &str) -> bool {
     line.contains(" --type=renderer") && !line.contains(" --extension-process")
 }
 
+pub fn is_gpu_command(line: &str) -> bool {
+    line.split_whitespace()
+        .any(|arg| arg == "--type=gpu-process")
+}
+
 #[cfg(target_os = "macos")]
 mod mac {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
 
-    use super::is_renderer_command;
+    use super::{is_gpu_command, is_renderer_command};
     use crate::busy_tabs::CpuReading;
 
     const PROC_PPID_ONLY: u32 = 6;
@@ -31,6 +36,17 @@ mod mac {
     fn known() -> &'static Mutex<HashMap<i32, Known>> {
         static KNOWN: OnceLock<Mutex<HashMap<i32, Known>>> = OnceLock::new();
         KNOWN.get_or_init(|| Mutex::new(HashMap::new()))
+    }
+
+    #[derive(Clone)]
+    struct KnownGpu {
+        started: (u64, u64),
+        command: Option<String>,
+    }
+
+    fn known_gpu() -> &'static Mutex<HashMap<i32, KnownGpu>> {
+        static KNOWN_GPU: OnceLock<Mutex<HashMap<i32, KnownGpu>>> = OnceLock::new();
+        KNOWN_GPU.get_or_init(|| Mutex::new(HashMap::new()))
     }
 
     #[repr(C)]
@@ -118,8 +134,7 @@ mod mac {
         Some(String::from_utf8_lossy(&spaced).into_owned())
     }
 
-    pub fn sample() -> Option<Vec<CpuReading>> {
-        let me = std::process::id() as i32;
+    fn children(me: i32) -> Vec<i32> {
         let mut pids = vec![0i32; MAX_CHILDREN];
         let bytes = unsafe {
             libc::proc_listpids(
@@ -130,13 +145,56 @@ mod mac {
             )
         };
         if bytes <= 0 {
-            return Some(Vec::new());
+            return Vec::new();
         }
         let count = (bytes as usize / std::mem::size_of::<i32>()).min(pids.len());
+        pids.truncate(count);
+        pids.retain(|pid| *pid > 0);
+        pids
+    }
+
+    pub fn gpu_command() -> Option<String> {
+        let me = std::process::id() as i32;
+        let pids = children(me);
+        let mut known = known_gpu().lock().ok()?;
+        let mut alive = HashMap::new();
+        let mut found = None;
+        for pid in pids {
+            let Some(bsd) = bsd_info(pid).filter(|bsd| bsd.ppid == me) else {
+                continue;
+            };
+            let command = match known.get(&pid).filter(|k| k.started == bsd.started) {
+                Some(seen) => seen.command.clone(),
+                None => command_line(pid).filter(|line| is_gpu_command(line)),
+            };
+            if bsd_info(pid).map(|again| again.started) != Some(bsd.started) {
+                continue;
+            }
+            if found.is_none() {
+                found.clone_from(&command);
+            }
+            alive.insert(
+                pid,
+                KnownGpu {
+                    started: bsd.started,
+                    command,
+                },
+            );
+        }
+        *known = alive;
+        found
+    }
+
+    pub fn sample() -> Option<Vec<CpuReading>> {
+        let me = std::process::id() as i32;
+        let pids = children(me);
+        if pids.is_empty() {
+            return Some(Vec::new());
+        }
         let mut known = known().lock().ok()?;
         let mut alive = HashMap::new();
         let mut rows = Vec::new();
-        for pid in pids[..count].iter().copied().filter(|pid| *pid > 0) {
+        for pid in pids {
             let Some(bsd) = bsd_info(pid) else {
                 continue;
             };
@@ -197,6 +255,17 @@ mod mac {
     }
 }
 
+pub fn gpu_command() -> Option<String> {
+    #[cfg(target_os = "macos")]
+    {
+        mac::gpu_command()
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        None
+    }
+}
+
 pub fn sample() -> Option<Vec<CpuReading>> {
     #[cfg(target_os = "macos")]
     {
@@ -221,10 +290,20 @@ mod tests {
         assert!(!is_renderer_command("Helper --type=gpu-process"));
     }
 
+    #[test]
+    fn only_the_gpu_helper_reads_as_the_gpu_process() {
+        assert!(is_gpu_command(
+            "Helper --type=gpu-process --use-gl=disabled --gpu-recent-crash-count=1"
+        ));
+        assert!(!is_gpu_command("Helper --type=renderer"));
+        assert!(!is_gpu_command("Helper --type=gpu-processing"));
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn sampling_this_process_works_without_children() {
         assert!(sample().is_some());
+        assert_eq!(gpu_command(), None);
     }
 
     #[cfg(target_os = "macos")]
