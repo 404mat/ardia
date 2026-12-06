@@ -17,6 +17,10 @@ pub mod cmd {
             && !text.contains(['/', '\\', ':'])
     }
 
+    pub fn launchable(relative: &str) -> bool {
+        relative.split('/').all(safe_piece)
+    }
+
     pub fn is_version(text: &str) -> bool {
         let mut chars = text.chars();
         chars.next().is_some_and(|c| VERSION_FIRST.contains(c))
@@ -196,6 +200,10 @@ mod imp {
     }
 
     pub fn runnable_name(_path: &Path) -> bool {
+        true
+    }
+
+    pub fn launchable_path(_relative: &str) -> bool {
         true
     }
 
@@ -398,6 +406,10 @@ mod imp {
             .into_iter()
             .map(|extension| bin.join(format!("{name}{extension}")))
             .find(|path| std::fs::symlink_metadata(path).is_ok())
+    }
+
+    pub fn launchable_path(relative: &str) -> bool {
+        cmd::launchable(relative)
     }
 
     pub fn runnable_name(path: &Path) -> bool {

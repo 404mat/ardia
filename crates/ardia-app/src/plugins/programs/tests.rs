@@ -817,7 +817,8 @@ fn a_launcher_that_appears_after_the_check_is_never_overwritten() {
     );
     let appeared = bin_entry(&s, "other");
     std::fs::write(&appeared, b"someone else's").unwrap();
-    let refused = commit_link(&bin, "other", &s.places.bin_dir, &target, &Seen::Absent).unwrap();
+    let refused =
+        commit_link(&bin, "other", &s.places.bin_dir, &target, &Seen::Absent).unwrap_err();
     assert_eq!(refused.cause, Cause::Taken);
     assert_eq!(std::fs::read(&appeared).unwrap(), b"someone else's");
     let checked = bin.target_bytes("kit").unwrap();
@@ -831,9 +832,46 @@ fn a_launcher_that_appears_after_the_check_is_never_overwritten() {
         &target,
         &Seen::Present(checked),
     )
-    .unwrap();
+    .unwrap_err();
     assert_eq!(refused.cause, Cause::Taken);
     assert_eq!(std::fs::read(&ours).unwrap(), b"swapped in");
+}
+
+#[test]
+fn a_rollback_leaves_a_launcher_another_installer_replaced_alone() {
+    let s = scratch();
+    install_version(&s, "kit", "1.0.0", &["kit"]).unwrap();
+    let bin = Bin::open(&s.places, false).unwrap();
+    let before = bin.target_bytes("kit").unwrap();
+    let store = s.places.plugin_store("kit").join(CURRENT).join("bin");
+    let ours = os::path_bytes(&store.join(program_file("other")));
+    let written = commit_link(
+        &bin,
+        "kit",
+        &s.places.bin_dir,
+        &ours,
+        &Seen::Present(before.clone()),
+    )
+    .unwrap();
+    assert_eq!(written, LinkedOne::Written(ours.clone()));
+    let theirs = os::path_bytes(&store.join(program_file("theirs")));
+    assert_eq!(bin.swap("kit", &ours, &theirs), Swapped::Done);
+    assert!(!put_back_launcher(&bin, "kit", &written, Some(&before)));
+    assert_eq!(bin.target_bytes("kit"), Some(theirs.clone()));
+    let fresh = commit_link(&bin, "fresh", &s.places.bin_dir, &ours, &Seen::Absent).unwrap();
+    assert_eq!(bin.swap("fresh", &ours, &theirs), Swapped::Done);
+    assert!(!put_back_launcher(&bin, "fresh", &fresh, None));
+    assert_eq!(bin.target_bytes("fresh"), Some(theirs.clone()));
+    assert!(put_back_launcher(
+        &bin,
+        "kit",
+        &LinkedOne::Kept,
+        Some(&before)
+    ));
+    assert_eq!(bin.target_bytes("kit"), Some(theirs));
+    let undone = commit_link(&bin, "undone", &s.places.bin_dir, &ours, &Seen::Absent).unwrap();
+    assert!(put_back_launcher(&bin, "undone", &undone, None));
+    assert_eq!(bin.exists("undone"), Some(false));
 }
 
 fn hidden_leftovers(s: &Scratch) -> Vec<String> {
@@ -994,4 +1032,74 @@ fn a_windows_bin_folder_reached_through_a_junction_is_refused() {
     assert!(linked.linked.is_empty());
     assert_eq!(linked.refused["kit"].cause, Cause::BinFolder);
     assert!(std::fs::read_dir(&real).unwrap().next().is_none());
+}
+
+#[test]
+fn a_reused_copy_always_has_a_private_lease_folder() {
+    let s = scratch();
+    let first = install_version(&s, "kit", "1.0.0", &["kit"]).unwrap();
+    let copy = s.places.plugin_store("kit").join(&first.version);
+    std::fs::remove_dir(copy.join(LEASES)).unwrap();
+    let again = install_version(&s, "kit", "1.0.0", &["kit"]).unwrap();
+    assert_eq!(again.version, first.version);
+    assert!(is_real_folder(&copy.join(LEASES)));
+    #[cfg(unix)]
+    assert_eq!(
+        std::fs::metadata(copy.join(LEASES)).unwrap().mode() & 0o777,
+        0o700
+    );
+    std::fs::remove_dir(copy.join(LEASES)).unwrap();
+    std::fs::write(copy.join(LEASES), b"not a folder").unwrap();
+    let restaged = install_version(&s, "kit", "1.0.0", &["kit"]).unwrap();
+    assert_ne!(restaged.version, first.version);
+    assert!(is_real_folder(
+        &s.places
+            .plugin_store("kit")
+            .join(&restaged.version)
+            .join(LEASES)
+    ));
+}
+
+#[test]
+fn a_program_path_a_cmd_launcher_cant_spell_is_refused_up_front() {
+    assert!(os::cmd::launchable("bin/kit.cmd"));
+    assert!(os::cmd::launchable("tools/v1.2/kit-cli.exe"));
+    for hostile in [
+        "bin/a&b.cmd",
+        "bin/100%.exe",
+        "bin/é.cmd",
+        "bin/a!b.exe",
+        "bin/../kit.cmd",
+        "bin//kit.cmd",
+        "c:/kit.cmd",
+    ] {
+        assert!(!os::cmd::launchable(hostile), "{hostile}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn a_windows_install_refuses_an_unlaunchable_program_before_switching() {
+    let s = scratch();
+    let (folder, text) = plugin_folder(&s.root, "kit", "1.0.0", &["kit"]);
+    let id = "id-kit";
+    let error = install(
+        "kit",
+        &folder,
+        id,
+        &approval_hash(&text, id),
+        Some("1.0.0"),
+        &[Program {
+            name: "kit".into(),
+            path: "bin/a&b.cmd".into(),
+        }],
+        &s.places,
+    )
+    .err()
+    .unwrap();
+    assert!(error.contains("bin/a&b.cmd"), "{error}");
+    assert_eq!(
+        link_target(&s.places.plugin_store("kit").join(CURRENT)),
+        None
+    );
 }

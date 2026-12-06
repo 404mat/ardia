@@ -1379,21 +1379,24 @@ Programs on PATH and after-update steps run one shared state machine on every pl
   whole group; `waitid` retries on `EINTR`).
 - Windows keeps `current`, `previous` and `active` as small pointer files written through a held folder handle. Each
   PATH entry is a `<name>.cmd` launcher that reads `current` every time it runs and calls
-  `<store>\<plugin>\<version>\<path>`, so an update moves only the pointer and never rewrites the launcher. A
-  launcher counts as Ardia's only when its whole text is exactly what Ardia writes for its marked target, so a
-  `<name>.cmd` someone else wrote is reported as taken. Program paths need an `.exe`, `.com`, `.cmd` or `.bat`
-  extension, and a name that would hide one in `%SYSTEMROOT%`'s `System32`, `Wbem`, `WindowsPowerShell\v1.0` or
-  `OpenSSH` folders isn't linked, and neither is a name the bin folder already holds with another `PATHEXT`
-  extension (a `<name>.exe` beside `<name>.cmd` would win). Each launcher clears `ARDIA_VERSION`, refuses a `current`
-  that isn't one plain version folder name, and reaches the store through an ASCII path from its own folder, so a
-  profile folder like `C:\Users\José` works under any code page. Bin and store folders must be owned by this user with
-  no access entry letting another account change them. Each after-update step starts suspended, joins its own Job
-  Object (killed when Ardia exits), and is resumed only while quit hasn't begun, so stopping it ends everything it
-  started. A Job Object has no polite stop, so at quit every Windows step counts toward `program_after_update_quit_kills`,
-  never `program_after_update_quit_exits`.
-- A lease or claim holds while its process is alive: on macOS and Windows a process that started after the lease was
-  written is a reused PID; on Linux any live, non-zombie process holds it, so a wall-clock step can't make a live
-  lease look stale.
+  `<store>\<plugin>\<version>\<path>`, so an update that keeps a program's path moves only the pointer and leaves its
+  launcher alone; an update that changes the path replaces the launcher. A launcher counts as Ardia's only when its
+  whole text is exactly what Ardia writes for its marked target, so a `<name>.cmd` someone else wrote is reported as
+  taken. Program paths need an `.exe`, `.com`, `.cmd` or `.bat` extension and only printable ASCII without `%`, `"`,
+  `^`, `&`, `|`, `<`, `>`, `!` or `:`, and an install whose program path breaks that is refused before anything
+  switches. A name that would hide one in `%SYSTEMROOT%`'s `System32`, `Wbem`, `WindowsPowerShell\v1.0` or `OpenSSH`
+  folders isn't linked, and neither is a name the bin folder already holds with another `PATHEXT` extension (a
+  `<name>.exe` beside `<name>.cmd` would win). Each launcher clears `ARDIA_VERSION`, refuses a `current` that isn't one
+  plain version folder name, and reaches the store through an ASCII path from its own folder, so a profile folder like
+  `C:\Users\José` works under any code page. Bin and store folders must be owned by this user with no access entry
+  letting another account change them. Each after-update step starts suspended, joins its own Job Object (killed when
+  Ardia exits), and is resumed only while quit hasn't begun, so stopping it ends everything it started. A Job Object has
+  no polite stop, so at quit every Windows step counts toward `program_after_update_quit_kills`, never
+  `program_after_update_quit_exits`.
+- A lease or claim records its process ID and that process's start (`pbi_start_tvsec.tvusec` on macOS, the creation
+  time from `GetProcessTimes` on Windows, the `/proc/<pid>/stat` start time on Linux). It holds while a live process
+  with that ID has exactly that start, so a reused PID never holds it and a wall-clock step can't make a live one look
+  stale. An older lease or claim without a recorded start holds while any live, non-zombie process has its PID.
 
 HTML `<WebView>` file pages (`page_view.rs`) still render only on macOS. Linux and Windows need an isolated engine page
 view with its own storage first; that is a separate engine follow-up.

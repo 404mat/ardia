@@ -676,3 +676,40 @@ fn a_pipe_in_the_archive_place_is_refused_without_waiting_for_a_writer() {
     assert_eq!(unsafe { libc::mkfifo(path.as_ptr(), 0o600) }, 0);
     assert_eq!(archive_stamp(&fifo), Err(CopyProblem::Gone));
 }
+
+#[test]
+fn an_archive_that_cant_be_read_stays_unreadable_and_a_missing_one_is_gone() {
+    let dir = tempfile::tempdir().unwrap();
+    let missing = dir.path().join("missing.tar.gz");
+    assert_eq!(archive_stamp(&missing), Err(CopyProblem::Gone));
+    let locked = dir.path().join("locked.tar.gz");
+    std::fs::write(&locked, b"archive").unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let readable_anyway = std::fs::File::open(&locked).is_ok();
+    if !readable_anyway {
+        assert_eq!(archive_stamp(&locked), Err(CopyProblem::Unreadable));
+    }
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(archive_stamp(&locked).is_ok());
+}
+
+#[test]
+fn a_stricter_store_never_reuses_a_looser_stores_verified_stamp() {
+    let dir = tempfile::tempdir().unwrap();
+    let archive = good_archive("kit");
+    let entry = pin_entry("kit", &archive);
+    fetch_from(dir.path(), &entry, &archive).unwrap();
+    let loose = Store::new(dir.path().join("OfficialPlugins"));
+    assert!(loose.verified_copy("kit", &entry.sha256, true).is_ok());
+    assert!(loose.verified_copy("kit", &entry.sha256, false).is_ok());
+    let mut strict = Store::new(dir.path().join("OfficialPlugins"));
+    strict.limits = Limits {
+        download: 16,
+        ..Limits::default()
+    };
+    assert!(
+        strict.verified_copy("kit", &entry.sha256, false).is_err(),
+        "a pin verified under looser limits never stands for a stricter store"
+    );
+    assert!(loose.verified_copy("kit", &entry.sha256, true).is_ok());
+}

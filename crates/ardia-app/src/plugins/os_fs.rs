@@ -82,6 +82,49 @@ pub fn process_live_since(pid: u32, written_secs: u64) -> bool {
     process::live_since(pid, written_secs)
 }
 
+pub fn process_start_token(pid: u32) -> Option<String> {
+    process::start_token(pid)
+}
+
+pub fn holder_still_running(pid: u32, token: Option<&str>) -> bool {
+    match (token, process_start_token(pid)) {
+        (Some(token), Some(started)) => token == started,
+        (None, started) => started.is_some(),
+        (Some(_), None) => false,
+    }
+}
+
+pub fn holder_text(pid: u32) -> String {
+    match process_start_token(pid) {
+        Some(token) => format!("{pid} {token}\n"),
+        None => format!("{pid}\n"),
+    }
+}
+
+pub fn holder_in(path: &Path, pid: u32) -> Option<Option<String>> {
+    let crate::opened_file::Opened::File(file, meta) =
+        crate::opened_file::open(path, crate::opened_file::Links::Refuse)
+    else {
+        return None;
+    };
+    if !meta.is_file() {
+        return None;
+    }
+    let text = String::from_utf8(crate::opened_file::read_limited(file, 128)?).ok()?;
+    if text.trim().is_empty() {
+        return Some(None);
+    }
+    let (named, token) = parse_holder(&text)?;
+    (named == pid).then(|| token.map(str::to_owned))
+}
+
+pub fn parse_holder(text: &str) -> Option<(u32, Option<&str>)> {
+    let mut fields = text.split_ascii_whitespace();
+    let pid = fields.next()?.parse::<u32>().ok().filter(|pid| *pid > 0)?;
+    let token = fields.next();
+    fields.next().is_none().then_some((pid, token))
+}
+
 pub mod pointer {
     use std::path::Path;
 
@@ -178,32 +221,60 @@ pub fn unique_tag() -> String {
 
 #[cfg(target_os = "macos")]
 mod process {
-    pub fn live_since(pid: u32, written_secs: u64) -> bool {
-        let Some(pid) = i32::try_from(pid).ok().filter(|pid| *pid > 0) else {
-            return false;
-        };
+    fn running(pid: u32) -> Option<libc::proc_bsdinfo> {
+        let pid = i32::try_from(pid).ok().filter(|pid| *pid > 0)?;
         let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
         let size = std::mem::size_of::<libc::proc_bsdinfo>() as libc::c_int;
         let read = unsafe {
             libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size)
         };
-        read == size
-            && info.pbi_status != libc::SZOMB
-            && info.pbi_start_tvsec <= written_secs.saturating_add(super::START_SLACK_SECS)
+        (read == size && info.pbi_status != libc::SZOMB).then_some(info)
+    }
+
+    pub fn live_since(pid: u32, written_secs: u64) -> bool {
+        running(pid).is_some_and(|info| {
+            info.pbi_start_tvsec <= written_secs.saturating_add(super::START_SLACK_SECS)
+        })
+    }
+
+    pub fn start_token(pid: u32) -> Option<String> {
+        running(pid).map(|info| format!("{}.{:06}", info.pbi_start_tvsec, info.pbi_start_tvusec))
     }
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
 mod process {
+    const START_FIELD_AFTER_COMM: usize = 19;
+
+    fn stat(pid: u32) -> Option<Vec<u8>> {
+        i32::try_from(pid).ok().filter(|pid| *pid > 0)?;
+        std::fs::read(format!("/proc/{pid}/stat")).ok()
+    }
+
     pub fn live_since(pid: u32, _written_secs: u64) -> bool {
-        i32::try_from(pid).is_ok_and(|pid| pid > 0)
-            && std::fs::read(format!("/proc/{pid}/stat")).is_ok_and(|stat| live_from_stat(&stat))
+        stat(pid).is_some_and(|stat| live_from_stat(&stat))
+    }
+
+    pub fn start_token(pid: u32) -> Option<String> {
+        start_from_stat(&stat(pid)?)
     }
 
     pub fn live_from_stat(stat: &[u8]) -> bool {
         super::stat_fields(stat)
             .and_then(|mut fields| fields.next())
             .is_some_and(super::is_live_state)
+    }
+
+    pub fn start_from_stat(stat: &[u8]) -> Option<String> {
+        if !live_from_stat(stat) {
+            return None;
+        }
+        let started = super::stat_fields(stat)?.nth(START_FIELD_AFTER_COMM)?;
+        let started = std::str::from_utf8(started).ok()?;
+        started
+            .bytes()
+            .all(|byte| byte.is_ascii_digit())
+            .then(|| started.to_owned())
     }
 }
 
@@ -230,11 +301,16 @@ mod process {
     const WINDOWS_EPOCH_DIFF_SECS: u64 = 11_644_473_600;
 
     pub fn live_since(pid: u32, written_secs: u64) -> bool {
-        started_secs(pid)
+        started_ticks(pid)
+            .and_then(|ticks| (ticks / 10_000_000).checked_sub(WINDOWS_EPOCH_DIFF_SECS))
             .is_some_and(|started| started <= written_secs.saturating_add(super::START_SLACK_SECS))
     }
 
-    fn started_secs(pid: u32) -> Option<u64> {
+    pub fn start_token(pid: u32) -> Option<String> {
+        started_ticks(pid).map(|ticks| ticks.to_string())
+    }
+
+    fn started_ticks(pid: u32) -> Option<u64> {
         if pid == 0 {
             return None;
         }
@@ -264,8 +340,7 @@ mod process {
         if !(running && still_active && timed) {
             return None;
         }
-        let ticks = (u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime);
-        (ticks / 10_000_000).checked_sub(WINDOWS_EPOCH_DIFF_SECS)
+        Some((u64::from(creation.dwHighDateTime) << 32) | u64::from(creation.dwLowDateTime))
     }
 }
 
@@ -274,6 +349,11 @@ mod process {
     pub fn live_since(pid: u32, written_secs: u64) -> bool {
         let _ = (pid, written_secs);
         false
+    }
+
+    pub fn start_token(pid: u32) -> Option<String> {
+        let _ = pid;
+        None
     }
 }
 
@@ -291,6 +371,35 @@ mod tests {
     #[test]
     fn this_process_is_live_since_now() {
         assert!(process_live_since(std::process::id(), now_secs()));
+    }
+
+    #[test]
+    fn a_holder_is_known_by_its_start_and_not_by_the_wall_clock() {
+        let me = std::process::id();
+        let token = process_start_token(me).expect("this process has a start token");
+        assert_eq!(
+            process_start_token(me),
+            Some(token.clone()),
+            "the token is stable"
+        );
+        assert!(holder_still_running(me, Some(&token)));
+        assert!(
+            holder_still_running(me, None),
+            "a file with no token trusts a live pid"
+        );
+        assert!(
+            !holder_still_running(me, Some("1.000000")),
+            "a reused pid with another start is not the holder"
+        );
+        assert!(!holder_still_running(u32::MAX - 7, None));
+        assert_eq!(
+            parse_holder(&holder_text(me)),
+            Some((me, Some(token.as_str())))
+        );
+        assert_eq!(parse_holder("42\n"), Some((42, None)));
+        assert_eq!(parse_holder("0 1"), None);
+        assert_eq!(parse_holder("42 1 2"), None);
+        assert_eq!(parse_holder(""), None);
     }
 
     #[cfg(any(target_os = "macos", windows))]
@@ -381,6 +490,12 @@ mod tests {
         assert!(!process::live_from_stat(zombie.as_bytes()));
         let dead = "42 (app) X 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 25000 0";
         assert!(!process::live_from_stat(dead.as_bytes()));
+        assert_eq!(
+            process::start_from_stat(live.as_bytes()),
+            Some("25000".to_owned())
+        );
+        assert_eq!(process::start_from_stat(zombie.as_bytes()), None);
+        assert_eq!(process::start_from_stat(b"42 (app) S 1 2"), None);
         assert!(!process::live_from_stat(b"42 (app"));
         assert!(process::live_from_stat(
             b"42 (\xff\xfe) caf\xc3) S 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 18 25000 0"

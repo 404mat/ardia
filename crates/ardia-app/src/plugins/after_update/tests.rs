@@ -660,10 +660,13 @@ fn a_windows_step_spawned_while_quit_begins_never_runs() {
 fn a_step_never_runs_without_a_lease_on_its_version() {
     let runs = Runs::default();
     let root = tempfile::tempdir().unwrap();
-    let root = std::fs::canonicalize(root.path()).unwrap();
+    let root = std::fs::canonicalize(root.path())
+        .unwrap()
+        .join("with spaces");
+    std::fs::create_dir_all(&root).unwrap();
     let places = places(&root);
     let folder = version(&places, "kit", "1.0.0-abc");
-    let ran = root.join("ran");
+    let ran = root.join("ran here");
     let program = if cfg!(windows) {
         "bin/kit.cmd"
     } else {
@@ -671,20 +674,96 @@ fn a_step_never_runs_without_a_lease_on_its_version() {
     };
     std::fs::create_dir_all(folder.join("bin")).unwrap();
     #[cfg(unix)]
-    script(&folder.join(program), &format!("touch {}", ran.display()));
+    script(&folder.join(program), "touch \"$1\"");
     #[cfg(windows)]
-    std::fs::write(
-        folder.join(program),
-        format!("@echo yes> \"{}\"\r\n", ran.display()),
-    )
-    .unwrap();
+    std::fs::write(folder.join(program), "@echo yes> \"%~1\"\r\n").unwrap();
+    let shown = ran.to_str().unwrap();
     std::fs::remove_dir(folder.join(LEASES)).unwrap();
     std::fs::write(folder.join(LEASES), b"not a folder").unwrap();
     assert_eq!(
-        run_steps(&runs, &run_of(&places, &[(program, &[])], true)),
+        run_steps(&runs, &run_of(&places, &[(program, &[shown])], true)),
         Outcome::Failed
     );
     assert!(!ran.exists(), "an unleased step could be swept mid-run");
     assert!(!folder.join(CLAIM).exists(), "the claim is let go");
     assert!(needs_run(&places, "kit", "1.0.0-abc"));
+    std::fs::remove_file(folder.join(LEASES)).unwrap();
+    std::fs::create_dir(folder.join(LEASES)).unwrap();
+    assert_eq!(
+        run_steps(&runs, &run_of(&places, &[(program, &[shown])], true)),
+        Outcome::Marked
+    );
+    assert!(
+        ran.exists(),
+        "the same step runs once its version is leased"
+    );
+}
+
+fn written_at_the_epoch(path: &Path, text: &str) {
+    std::fs::write(path, text).unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(path)
+        .unwrap()
+        .set_modified(SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1))
+        .unwrap();
+}
+
+#[test]
+fn a_claim_and_lease_hold_through_a_wall_clock_that_stepped_back() {
+    let root = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(root.path()).unwrap();
+    let places = places(&root);
+    let folder = version(&places, "kit", "1.0.0-abc");
+    let me = std::process::id();
+    let mine = crate::plugins::os_fs::holder_text(me);
+    written_at_the_epoch(&folder.join(CLAIM), &mine);
+    assert!(
+        !claim(&places, "kit", "1.0.0-abc"),
+        "a running holder keeps its claim whatever the clock says"
+    );
+    written_at_the_epoch(&folder.join(CLAIM), &format!("{me}\n"));
+    assert!(
+        !claim(&places, "kit", "1.0.0-abc"),
+        "an older claim trusts a live pid"
+    );
+    written_at_the_epoch(&folder.join(CLAIM), &format!("{me} 1.000000\n"));
+    assert!(
+        claim(&places, "kit", "1.0.0-abc"),
+        "a reused pid with another start is taken over"
+    );
+    release(&places, "kit", "1.0.0-abc");
+    let Leased::Held(lease_path) = lease(&places, "kit", "1.0.0-abc") else {
+        panic!("leased");
+    };
+    assert_eq!(std::fs::read_to_string(&lease_path).unwrap(), mine);
+    written_at_the_epoch(&lease_path, &mine);
+    assert!(programs::is_leased(&folder));
+    written_at_the_epoch(&lease_path, "");
+    assert!(
+        programs::is_leased(&folder),
+        "an empty lease trusts a live pid"
+    );
+    written_at_the_epoch(&lease_path, &format!("{me} 1.000000\n"));
+    assert!(!programs::is_leased(&folder));
+    assert!(!lease_path.exists(), "a lease from a reused pid is swept");
+}
+
+#[test]
+fn a_step_whose_helpers_outlive_every_stop_never_counts_as_done() {
+    let status = if cfg!(windows) {
+        std::process::Command::new("cmd")
+            .args(["/C", "exit 0"])
+            .status()
+    } else {
+        std::process::Command::new("/bin/sh")
+            .args(["-c", "exit 0"])
+            .status()
+    }
+    .unwrap();
+    assert_eq!(ended(Some((status, false)), true, true), Ended::Code(0));
+    assert_eq!(ended(Some((status, false)), true, false), Ended::Failed);
+    assert_eq!(ended(Some((status, false)), false, true), Ended::Failed);
+    assert_eq!(ended(Some((status, true)), true, false), Ended::Interrupted);
+    assert_eq!(ended(None, true, true), Ended::Failed);
 }

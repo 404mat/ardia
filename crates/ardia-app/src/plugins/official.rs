@@ -47,7 +47,7 @@ const INSTANCE_KEYS: [&str; 15] = [
     SOURCE_KEY,
 ];
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Limits {
     pub download: u64,
     pub expanded: u64,
@@ -1229,6 +1229,19 @@ type Stamp = Vec<(String, [u64; 9])>;
 struct Known {
     stamp: Option<Stamp>,
     pinned: Option<Arc<Pinned>>,
+    limits: Option<Limits>,
+}
+
+impl Known {
+    fn under(&mut self, limits: Limits) -> &mut Self {
+        if self.limits != Some(limits) {
+            *self = Known {
+                limits: Some(limits),
+                ..Known::default()
+            };
+        }
+        self
+    }
 }
 
 static VERIFIED_STAMPS: parking_lot::Mutex<BTreeMap<PathBuf, Known>> =
@@ -1354,12 +1367,29 @@ fn walk_copy(
     Ok(walked)
 }
 
+fn archive_gone(problem: &std::io::Error) -> bool {
+    #[cfg(unix)]
+    if problem.raw_os_error() == Some(libc::ELOOP) {
+        return true;
+    }
+    matches!(
+        problem.kind(),
+        std::io::ErrorKind::NotFound | std::io::ErrorKind::NotADirectory
+    )
+}
+
 fn archive_stamp(archive: &Path) -> Result<[u64; 9], CopyProblem> {
     let file = OpenOptions::new()
         .read(true)
         .open_flags(NO_FOLLOW | NO_WAIT)
         .open(archive)
-        .map_err(|_| CopyProblem::Gone)?;
+        .map_err(|problem| {
+            if archive_gone(&problem) {
+                CopyProblem::Gone
+            } else {
+                CopyProblem::Unreadable
+            }
+        })?;
     let stamp = file_stamp(&file).map_err(|_| CopyProblem::Unreadable)?;
     if stamp.kind != EntryKind::File {
         return Err(CopyProblem::Gone);
@@ -1457,6 +1487,7 @@ impl Store {
         let known = VERIFIED_STAMPS
             .lock()
             .get(&path)
+            .filter(|known| known.limits == Some(self.limits))
             .filter(|known| check == Check::Stamp && known.stamp.as_ref() == Some(&stamp))
             .and_then(|known| known.pinned.clone());
         let verified = match known {
@@ -1464,7 +1495,7 @@ impl Store {
             None => self.matches_archive(name, sha, &folder, check != Check::Tree),
         };
         let mut stamps = VERIFIED_STAMPS.lock();
-        let kept = stamps.entry(path.clone()).or_default();
+        let kept = stamps.entry(path.clone()).or_default().under(self.limits);
         match verified {
             Ok(pinned) => {
                 if check != Check::Tree {
@@ -1488,6 +1519,7 @@ impl Store {
         VERIFIED_STAMPS
             .lock()
             .get(&self.copy_path(name, sha))
+            .filter(|known| known.limits == Some(self.limits))
             .and_then(|known| known.pinned.clone())
     }
 
@@ -1513,6 +1545,7 @@ impl Store {
             .lock()
             .entry(self.copy_path(name, sha))
             .or_default()
+            .under(self.limits)
             .pinned = Some(Arc::clone(&pinned));
         Ok(pinned)
     }

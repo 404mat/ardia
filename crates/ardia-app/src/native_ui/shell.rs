@@ -351,12 +351,58 @@ pub(crate) mod freedesktop {
 }
 
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-fn reap_later(name: &str, mut child: std::process::Child) {
-    let reaped = crate::counted::thread_under(name, crate::counted::token(), move || {
-        let _ = child.wait();
+const ORPHAN_LIMIT: usize = 64;
+
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+static ORPHANS: std::sync::Mutex<Vec<std::process::Child>> = std::sync::Mutex::new(Vec::new());
+
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+fn reap_later(name: &str, child: std::process::Child) {
+    reap_with(name, child, |job| {
+        crate::counted::thread_under(name, crate::counted::token(), job)
     });
-    if let Err(problem) = reaped {
-        log::debug!("a {name} helper wasn't watched: {problem}");
+}
+
+#[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+fn reap_with(
+    name: &str,
+    child: std::process::Child,
+    watch: impl FnOnce(Box<dyn FnOnce() + Send>) -> std::io::Result<()>,
+) {
+    let mut orphans = ORPHANS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    orphans.retain_mut(|orphan| !matches!(orphan.try_wait(), Ok(Some(_)) | Err(_)));
+    drop(orphans);
+    let held = std::sync::Arc::new(std::sync::Mutex::new(Some(child)));
+    let watched = std::sync::Arc::clone(&held);
+    let reaped = watch(Box::new(move || {
+        let taken = watched
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
+        if let Some(mut child) = taken {
+            let _ = child.wait();
+        }
+    }));
+    let Err(problem) = reaped else {
+        return;
+    };
+    let left = held
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take();
+    let Some(child) = left else {
+        return;
+    };
+    let mut orphans = ORPHANS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if orphans.len() < ORPHAN_LIMIT {
+        orphans.push(child);
+        log::debug!("a {name} helper wasn't watched, so it waits to be reaped later: {problem}");
+    } else {
+        log::warn!("a {name} helper wasn't watched and too many already wait: {problem}");
     }
 }
 
@@ -585,7 +631,7 @@ mod os {
             },
             None => {
                 log::warn!("gio moved an item to the Trash where Ardia couldn't find it again");
-                Trashed::NotMoved
+                Trashed::Moved { landed: None }
             }
         }
     }
@@ -939,7 +985,9 @@ pub(crate) mod recycle {
     pub(super) struct Apartment;
 
     #[cfg(test)]
-    pub(super) static LEFT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    thread_local! {
+        pub(super) static LEFT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     impl Apartment {
         fn enter() -> Option<Apartment> {
@@ -960,7 +1008,7 @@ pub(crate) mod recycle {
     impl Drop for Apartment {
         fn drop(&mut self) {
             #[cfg(test)]
-            LEFT.fetch_add(1, Ordering::SeqCst);
+            LEFT.with(|left| left.set(left.get() + 1));
             unsafe { CoUninitialize() };
         }
     }
@@ -1254,11 +1302,53 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn a_failed_com_start_never_leaves_an_apartment_it_never_entered() {
-        use std::sync::atomic::Ordering;
-        let before = super::recycle::LEFT.load(Ordering::SeqCst);
+        let left = || super::recycle::LEFT.with(std::cell::Cell::get);
+        let before = left();
         let refused = windows_core::HRESULT(0x8001_0106_u32 as i32);
         assert!(super::recycle::Apartment::admit(refused).is_none());
-        assert_eq!(super::recycle::LEFT.load(Ordering::SeqCst), before);
+        assert_eq!(left(), before);
+    }
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    #[test]
+    fn a_helper_no_thread_could_watch_is_kept_and_reaped_later() {
+        let quick = || {
+            if cfg!(windows) {
+                std::process::Command::new("cmd")
+                    .args(["/C", "exit 0"])
+                    .spawn()
+            } else {
+                std::process::Command::new("/bin/sh")
+                    .args(["-c", "exit 0"])
+                    .spawn()
+            }
+            .expect("helper")
+        };
+        let child = quick();
+        let pid = child.id();
+        super::reap_with("test-helper", child, |_| {
+            Err(std::io::Error::other("no threads"))
+        });
+        let kept = |pid: u32| {
+            super::ORPHANS
+                .lock()
+                .expect("orphans")
+                .iter()
+                .any(|child| child.id() == pid)
+        };
+        assert!(
+            kept(pid),
+            "the helper waits to be reaped instead of being dropped"
+        );
+        let started = std::time::Instant::now();
+        while kept(pid) && started.elapsed() < std::time::Duration::from_secs(10) {
+            std::thread::sleep(std::time::Duration::from_millis(20));
+            super::reap_with("test-helper", quick(), |job| {
+                job();
+                Ok(())
+            });
+        }
+        assert!(!kept(pid), "a later helper reaps the one that exited");
     }
 
     #[cfg(all(unix, not(target_os = "macos")))]
@@ -1283,10 +1373,13 @@ mod tests {
 
     #[cfg(all(unix, not(target_os = "macos")))]
     #[test]
-    fn a_gio_trash_ardia_cant_find_again_is_not_reported_as_moved() {
+    fn a_gio_trash_ardia_cant_find_again_is_moved_to_an_unknown_place() {
         use std::ffi::OsString;
         use std::os::unix::ffi::OsStringExt;
-        assert_eq!(super::os::gio_landing(None), super::Trashed::NotMoved);
+        assert_eq!(
+            super::os::gio_landing(None),
+            super::Trashed::Moved { landed: None }
+        );
         let raw = std::path::PathBuf::from(OsString::from_vec(b"/t/files/\xff".to_vec()));
         assert_eq!(
             super::os::gio_landing(Some(raw.clone())),

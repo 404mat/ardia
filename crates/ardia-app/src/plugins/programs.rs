@@ -594,16 +594,19 @@ fn link_one(
     places: &Places,
     bin: &Result<Bin, Refusal>,
     adoptable: Option<Adoptable<'_>>,
-) -> Option<Refusal> {
-    let seen = match check_link(program, plugin, places, bin, adoptable) {
-        Ok(seen) => seen,
-        Err(problem) => return Some(problem),
-    };
+) -> Result<LinkedOne, Refusal> {
+    let seen = check_link(program, plugin, places, bin, adoptable)?;
     let Ok(bin) = bin else {
-        return None;
+        return Ok(LinkedOne::Kept);
     };
     let target = os::path_bytes(&link_target_path(program, plugin, places));
     commit_link(bin, &program.name, &places.bin_dir, &target, &seen)
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum LinkedOne {
+    Kept,
+    Written(Vec<u8>),
 }
 
 fn commit_link(
@@ -612,7 +615,7 @@ fn commit_link(
     shown_in: &Path,
     target: &[u8],
     seen: &Seen,
-) -> Option<Refusal> {
+) -> Result<LinkedOne, Refusal> {
     let shown = shown_in.join(name).display().to_string();
     let failed = refusal(format!("{shown} couldn't be linked"), Cause::Io);
     let changed = refusal(
@@ -620,23 +623,34 @@ fn commit_link(
         Cause::Taken,
     );
     let now = bin.target_bytes(name);
+    let written = || LinkedOne::Written(target.to_vec());
     match seen {
         Seen::Absent => {
             if bin.create(name, target) {
-                None
+                Ok(written())
             } else if bin.exists(name) == Some(true) {
-                Some(changed)
+                Err(changed)
             } else {
-                Some(failed)
+                Err(failed)
             }
         }
-        Seen::Present(_) if now.as_deref() == Some(target) => None,
-        Seen::Present(existing) if now.as_ref() != Some(existing) => Some(changed),
+        Seen::Present(_) if now.as_deref() == Some(target) => Ok(LinkedOne::Kept),
+        Seen::Present(existing) if now.as_ref() != Some(existing) => Err(changed),
         Seen::Present(existing) => match bin.swap(name, existing, target) {
-            Swapped::Done => None,
-            Swapped::Changed => Some(changed),
-            Swapped::Failed => Some(failed),
+            Swapped::Done => Ok(written()),
+            Swapped::Changed => Err(changed),
+            Swapped::Failed => Err(failed),
         },
+    }
+}
+
+fn put_back_launcher(bin: &Bin, name: &str, linked: &LinkedOne, before: Option<&[u8]>) -> bool {
+    let LinkedOne::Written(written) = linked else {
+        return true;
+    };
+    match before {
+        Some(before) => bin.swap(name, written, before) == Swapped::Done,
+        None => bin.target_bytes(name).as_deref() == Some(written.as_slice()) && bin.remove(name),
     }
 }
 
@@ -648,10 +662,7 @@ enum Swapped {
 }
 
 fn moved_without_replacing(from: &Path, to: &Path) -> bool {
-    match (from.to_str(), to.to_str()) {
-        (Some(from), Some(to)) => crate::library_actions::exclusive_rename_path(from, to),
-        _ => false,
-    }
+    crate::library_actions::exclusive_rename_path(from, to)
 }
 
 fn unlink_others(plugin: &str, keeping: &BTreeSet<String>, places: &Places, bin: &Bin) {
@@ -912,6 +923,20 @@ fn holds_approved(folder: &Path, folder_id: &str, approved: &str, programs: &[Pr
         && programs.iter().all(|p| local_program(folder, &p.path))
 }
 
+fn leases_ready(version_folder: &Path) -> bool {
+    let leases = version_folder.join(LEASES);
+    match std::fs::symlink_metadata(&leases) {
+        Ok(_) => is_real_folder(&leases),
+        Err(missing) if missing.kind() == std::io::ErrorKind::NotFound => {
+            std::fs::DirBuilder::new()
+                .unix_mode(0o700)
+                .create(&leases)
+                .is_ok()
+        }
+        Err(_) => false,
+    }
+}
+
 fn seal_keeping_root(root: &Path) -> bool {
     fn walk(path: &Path, is_root: bool) -> bool {
         let Ok(meta) = std::fs::symlink_metadata(path) else {
@@ -1010,7 +1035,7 @@ fn stage(
     Ok(staged)
 }
 
-fn is_leased(version_folder: &Path) -> bool {
+pub(super) fn is_leased(version_folder: &Path) -> bool {
     let Ok(entries) = std::fs::read_dir(version_folder.join(LEASES)) else {
         return false;
     };
@@ -1024,11 +1049,8 @@ fn is_leased(version_folder: &Path) -> bool {
         else {
             continue;
         };
-        let written = std::fs::symlink_metadata(entry.path())
-            .ok()
-            .filter(std::fs::Metadata::is_file)
-            .map(|meta| modified_secs(&meta));
-        if written.is_some_and(|written| super::os_fs::process_live_since(pid, written)) {
+        let holder = super::os_fs::holder_in(&entry.path(), pid);
+        if holder.is_some_and(|token| super::os_fs::holder_still_running(pid, token.as_deref())) {
             live = true;
         } else {
             let _ = std::fs::remove_file(entry.path());
@@ -1107,6 +1129,12 @@ pub fn install_adopting(
     let Some(_held) = plugin_lock(places, plugin) else {
         return Err("its program folder couldn't be locked".into());
     };
+    if let Some(program) = programs.iter().find(|p| !os::launchable_path(&p.path)) {
+        return Err(format!(
+            "its program {} can't be launched on Windows: use ASCII names without % \" ^ & | < > ! or : in its path",
+            program.path
+        ));
+    }
     let store_shown = places.plugin_store(plugin).display().to_string();
     let Some(plugin_store) = real_folder(&places.plugin_store(plugin)) else {
         return Err(format!(
@@ -1132,7 +1160,7 @@ pub fn install_adopting(
     let pinned = official_pinned(folder, folder_id)?;
     let name = match reusable.iter().find(|n| {
         let candidate = plugin_store.join(n);
-        if !holds_approved(&candidate, folder_id, approved, programs) {
+        if !holds_approved(&candidate, folder_id, approved, programs) || !leases_ready(&candidate) {
             return false;
         }
         let matches = pinned
@@ -1254,37 +1282,23 @@ pub fn install_adopting(
     let mut refused = BTreeMap::new();
     for program in programs {
         match link_one(program, plugin, places, &bin, adoptable(program)) {
-            Some(problem) => {
+            Err(problem) => {
                 refused.insert(program.name.clone(), problem);
             }
-            None => linked.push(program.name.clone()),
+            Ok(done) => linked.push((program.name.clone(), done)),
         }
     }
     if replacing && !refused.is_empty() {
         let before = before.unwrap_or_default();
         let mut restored = swap_link(&plugin_store, CURRENT, &before);
-        for program in &linked {
-            let Ok(bin) = &bin else {
-                restored = false;
-                continue;
+        for (program, done) in &linked {
+            let earlier = snapshot.get(program).cloned().flatten();
+            let put_back = match &bin {
+                Ok(bin) => put_back_launcher(bin, program, done, earlier.as_deref()),
+                Err(_) => *done == LinkedOne::Kept,
             };
-            match snapshot.get(program).cloned().flatten() {
-                Some(target) => {
-                    let now = bin.target_bytes(program);
-                    let put_back = match &now {
-                        Some(now) if *now == target => true,
-                        Some(now) => bin.swap(program, now, &target) == Swapped::Done,
-                        None => false,
-                    };
-                    if !put_back {
-                        restored = false;
-                    }
-                }
-                None => {
-                    if !bin.remove(program) {
-                        restored = false;
-                    }
-                }
+            if !put_back {
+                restored = false;
             }
         }
         if !restored {
@@ -1312,6 +1326,7 @@ pub fn install_adopting(
         unlink_others(plugin, &keeping, places, bin);
     }
     sweep_locked(plugin, places, true);
+    let linked: Vec<String> = linked.into_iter().map(|(name, _)| name).collect();
     let mut adopted = match &legacy {
         Some(l) if l.outcome == Adoption::Failed => Adoption::Failed,
         _ => Adoption::None,

@@ -8,7 +8,7 @@ use std::time::{Duration, Instant, SystemTime};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
-use super::os_fs::{modified_secs, process_live_since};
+use super::os_fs::{holder_still_running, holder_text, parse_holder};
 use super::programs::{self, LEASES, Places};
 use crate::fs_modes::{NO_FOLLOW, OpenFlags, UnixMode};
 
@@ -150,14 +150,14 @@ impl Runs {
         true
     }
 
-    fn end_group(&self, group: &Group, grace: Duration) {
-        if !self.stop_unless_stopped(group.id(), false) {
-            return;
-        }
-        if !until(grace, || group.members_left() == 0) {
+    fn end_group(&self, group: &Group, grace: Duration) -> bool {
+        if self.stop_unless_stopped(group.id(), false)
+            && !until(grace, || group.members_left() == 0)
+        {
             self.stop_unless_stopped(group.id(), true);
             until(grace, || group.members_left() == 0);
         }
+        group.members_left() == 0
     }
 
     fn reap(&self, mut child: Child, group: &Group) -> Option<(std::process::ExitStatus, bool)> {
@@ -199,12 +199,8 @@ impl Runs {
             self.reap(child, &group);
             return Ended::Interrupted;
         }
-        self.end_group(&group, grace);
-        match self.reap(child, &group) {
-            Some((_, true)) => Ended::Interrupted,
-            Some((status, false)) if exited => status.code().map_or(Ended::Failed, Ended::Code),
-            _ => Ended::Failed,
-        }
+        let drained = self.end_group(&group, grace);
+        ended(self.reap(child, &group), exited, drained)
     }
 
     pub fn begin_quit(&self) {
@@ -289,6 +285,16 @@ impl Runs {
     }
 }
 
+fn ended(reaped: Option<(std::process::ExitStatus, bool)>, exited: bool, drained: bool) -> Ended {
+    match reaped {
+        Some((_, true)) => Ended::Interrupted,
+        Some((status, false)) if exited && drained => {
+            status.code().map_or(Ended::Failed, Ended::Code)
+        }
+        _ => Ended::Failed,
+    }
+}
+
 fn version_folder(places: &Places, plugin: &str, version: &str) -> PathBuf {
     places.plugin_store(plugin).join(version)
 }
@@ -318,14 +324,12 @@ fn claim_is_live(claim: &Path) -> bool {
     if !meta.is_file() {
         return false;
     }
-    let Some(pid) = crate::opened_file::read_limited(file, 64)
-        .and_then(|bytes| String::from_utf8(bytes).ok())
-        .and_then(|text| text.trim().parse::<u32>().ok())
-        .filter(|pid| *pid > 0)
+    let Some(text) =
+        crate::opened_file::read_limited(file, 128).and_then(|bytes| String::from_utf8(bytes).ok())
     else {
         return false;
     };
-    process_live_since(pid, modified_secs(&meta))
+    parse_holder(&text).is_some_and(|(pid, token)| holder_still_running(pid, token))
 }
 
 fn unique_beside(path: &Path) -> PathBuf {
@@ -349,7 +353,7 @@ fn create_whole(path: &Path, text: &[u8]) -> bool {
 
 pub fn claim(places: &Places, plugin: &str, version: &str) -> bool {
     let claim = version_folder(places, plugin, version).join(CLAIM);
-    let text = format!("{}\n", std::process::id());
+    let text = holder_text(std::process::id());
     programs::with_plugin_lock(places, plugin, || {
         if create_whole(&claim, text.as_bytes()) {
             return true;
@@ -405,7 +409,11 @@ fn lease_touching(
         },
         Err(_) => return Leased::Unavailable,
     };
-    if touch(&file).is_err() {
+    let stamped = file
+        .set_len(0)
+        .and_then(|()| (&file).write_all(holder_text(std::process::id()).as_bytes()))
+        .and_then(|()| touch(&file));
+    if stamped.is_err() {
         drop(file);
         if created {
             let _ = std::fs::remove_file(&path);

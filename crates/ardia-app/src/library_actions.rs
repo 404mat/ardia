@@ -252,7 +252,10 @@ fn trash_by_path(
     ardia_telemetry::counts::count("download_trash_unrecorded_by_path");
     match move_to_trash(request.path()) {
         crate::native_ui::Trashed::NotMoved => false,
-        crate::native_ui::Trashed::Moved { landed: None } => true,
+        crate::native_ui::Trashed::Moved { landed: None } => {
+            ardia_telemetry::counts::count(TRASH_LANDING_UNKNOWN);
+            false
+        }
         crate::native_ui::Trashed::Moved {
             landed: Some(landed),
         } => {
@@ -1504,6 +1507,14 @@ mod tests {
             &unrecorded_request,
             vanished_landing
         ));
+        assert_eq!(taken(TRASH_LANDING_UNKNOWN), 1);
+        fn landed_somewhere(_: &str) -> crate::native_ui::Trashed {
+            crate::native_ui::Trashed::Moved { landed: None }
+        }
+        assert!(
+            !trash_the_downloaded_file(app.store(), &unrecorded_request, landed_somewhere),
+            "a move nothing can check never stands for an unrecorded download"
+        );
         assert_eq!(taken(TRASH_LANDING_UNKNOWN), 1);
     }
 }
