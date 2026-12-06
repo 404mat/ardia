@@ -1023,14 +1023,14 @@ export default function App(_props: {}, cx: any) {
           }
           await objGate.current;
           if (next === "old-obj") {
-            const payload = { text: "same" };
+            const payload: any = { items: Array.from({ length: 65 }, (_, i) => ({ v: i })), text: "same" };
             Object.defineProperty(payload, "boom", {
               enumerable: true,
               get() {
                 throw new Error("unused-getter-boom");
               },
             });
-            setObjDraft(payload as any);
+            setObjDraft(payload);
             return;
           }
           if (next === "new-obj-status") {
@@ -1325,6 +1325,59 @@ export default function App(_props: {}, cx: any) {
         fake = err.name;
       }
       seen.push(`fake:${fake}`);
+      let rejNext = "none";
+      async function* delegateRejNext() {
+        yield* ({
+          [Symbol.asyncIterator]() {
+            return {
+              next() {
+                return Promise.reject(new Error("orig-next-err"));
+              },
+            };
+          },
+        } as any);
+      }
+      try {
+        await delegateRejNext().next();
+      } catch (err: any) {
+        rejNext = err.message;
+      }
+      seen.push(`rejnext:${rejNext}`);
+      let awaitedReturn = false;
+      async function* delegateThrowNoThrow() {
+        yield* ({
+          [Symbol.asyncIterator]() {
+            return {
+              next() {
+                return Promise.resolve({ value: "v1", done: false });
+              },
+              async return() {
+                await Promise.resolve();
+                awaitedReturn = true;
+                return { value: undefined, done: true };
+              },
+            };
+          },
+        } as any);
+      }
+      const dnt = delegateThrowNoThrow();
+      await dnt.next();
+      let dntErr = "none";
+      try {
+        await dnt.throw(new Error("ignored"));
+      } catch (err: any) {
+        dntErr = err.name;
+      }
+      seen.push(`dnt:${awaitedReturn}:${dntErr}`);
+      let thenReads = 0;
+      const nonCallableThen = {
+        get then() {
+          thenReads += 1;
+          return 123;
+        },
+      };
+      await nonCallableThen;
+      seen.push(`thenreads:${thenReads}`);
       setOut(seen.join("|"));
     })();
   }
@@ -1349,7 +1402,7 @@ export default function App(_props: {}, cx: any) {
     wait_for_text(
         &view,
         &mut cx,
-        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom|deleg:promise|fake:TypeError",
+        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom|deleg:promise|fake:TypeError|rejnext:orig-next-err|dnt:true:TypeError|thenreads:1",
     );
     click_center(&mut cx);
     wait_for_text(&view, &mut cx, "thenable-ok");

@@ -9,6 +9,9 @@ pub const CHORD_TIMEOUT: Duration = Duration::from_millis(1200);
 pub const MAX_CHORD_LEN: usize = 4;
 pub const MAX_BINDINGS: usize = 4096;
 pub const MAX_BINDINGS_PER_KEY: usize = 64;
+pub const MAX_REPORTED_CONFLICTS: usize = 512;
+const MAX_CONFLICT_SAT_STEPS: usize = 16_384;
+const MAX_SAT_STEPS_PER_CHECK: usize = 4096;
 pub const MAX_WHEN_TERMS: usize = 32;
 pub const MAX_WHEN_LEN: usize = 1024;
 pub const MAX_BINDING_ID_LEN: usize = 256;
@@ -589,80 +592,128 @@ impl PluginKeymapRegistry {
     }
 
     pub fn conflicts(&self) -> Vec<KeyConflict> {
-        let mut found: Vec<FoundConflict> = Vec::new();
+        let mut by_keys: HashMap<&[Stroke], Vec<(u64, &PluginBinding)>> = HashMap::new();
+        let mut by_first: HashMap<Stroke, Vec<(u64, &PluginBinding)>> = HashMap::new();
         for (id, binding) in &self.bindings {
-            let keys = sequence_label(&binding.keys);
-            for (other_id, other) in self
-                .bindings
-                .iter()
-                .filter(|(other_id, other)| *other_id != *id && other.keys == binding.keys)
-            {
-                let Some(overlap) = intersect_when(binding.when.as_ref(), other.when.as_ref())
-                else {
-                    continue;
-                };
-                if !outranks((*other_id, other), (*id, binding)) {
-                    continue;
-                }
-                if !self.has_uncovered_point(&binding.keys, overlap.as_ref(), (*other_id, other)) {
-                    continue;
-                }
-                let context = overlap.as_ref().map(When::canonical);
-                note_conflict(
-                    &mut found,
-                    (*other_id, other),
-                    &keys,
-                    context,
-                    false,
-                    (*id, binding),
-                );
+            by_keys
+                .entry(binding.keys.as_slice())
+                .or_default()
+                .push((*id, binding));
+            if let Some(first) = binding.keys.first() {
+                by_first
+                    .entry(first.clone())
+                    .or_default()
+                    .push((*id, binding));
             }
-            for (longer_id, longer) in self.bindings.iter().filter(|(_, other)| {
-                other.keys.len() > binding.keys.len() && other.keys.starts_with(&binding.keys)
-            }) {
-                let Some(overlap) = intersect_when(binding.when.as_ref(), longer.when.as_ref())
-                else {
-                    continue;
-                };
-                if !self.has_uncovered_point(&binding.keys, overlap.as_ref(), (*id, binding)) {
-                    continue;
+        }
+        let mut found: Vec<FoundConflict> = Vec::new();
+        let mut by_group: HashMap<(u64, bool, String, Option<String>), usize> = HashMap::new();
+        let mut sat_budget = MAX_CONFLICT_SAT_STEPS;
+        'outer: for (id, binding) in &self.bindings {
+            let keys = sequence_label(&binding.keys);
+            if let Some(same_key) = by_keys.get(binding.keys.as_slice()) {
+                for &(other_id, other) in same_key {
+                    if other_id == *id {
+                        continue;
+                    }
+                    let Some(overlap) = intersect_when(binding.when.as_ref(), other.when.as_ref())
+                    else {
+                        continue;
+                    };
+                    if !outranks((other_id, other), (*id, binding)) {
+                        continue;
+                    }
+                    if !has_uncovered_point(
+                        same_key,
+                        overlap.as_ref(),
+                        (other_id, other),
+                        &mut sat_budget,
+                    ) {
+                        continue;
+                    }
+                    let context = overlap.as_ref().map(When::canonical);
+                    if !note_conflict(
+                        &mut found,
+                        &mut by_group,
+                        (other_id, other),
+                        &keys,
+                        context,
+                        false,
+                        (*id, binding),
+                    ) {
+                        break 'outer;
+                    }
+                    if sat_budget == 0 {
+                        break 'outer;
+                    }
                 }
-                let context = overlap.as_ref().map(When::canonical);
-                note_conflict(
-                    &mut found,
-                    (*id, binding),
-                    &keys,
-                    context,
-                    true,
-                    (*longer_id, longer),
-                );
+            }
+            if let Some(first) = binding.keys.first()
+                && let Some(candidates) = by_first.get(first)
+                && let Some(same_key) = by_keys.get(binding.keys.as_slice())
+            {
+                for &(longer_id, longer) in candidates {
+                    if longer.keys.len() <= binding.keys.len()
+                        || !longer.keys.starts_with(&binding.keys)
+                    {
+                        continue;
+                    }
+                    let Some(overlap) = intersect_when(binding.when.as_ref(), longer.when.as_ref())
+                    else {
+                        continue;
+                    };
+                    if !has_uncovered_point(
+                        same_key,
+                        overlap.as_ref(),
+                        (*id, binding),
+                        &mut sat_budget,
+                    ) {
+                        continue;
+                    }
+                    let context = overlap.as_ref().map(When::canonical);
+                    if !note_conflict(
+                        &mut found,
+                        &mut by_group,
+                        (*id, binding),
+                        &keys,
+                        context,
+                        true,
+                        (longer_id, longer),
+                    ) {
+                        break 'outer;
+                    }
+                    if sat_budget == 0 {
+                        break 'outer;
+                    }
+                }
             }
         }
         found.into_iter().map(|found| found.conflict).collect()
     }
-
-    fn has_uncovered_point(
-        &self,
-        keys: &[Stroke],
-        overlap: Option<&When>,
-        candidate: (u64, &PluginBinding),
-    ) -> bool {
-        let Some(blockers) = self
-            .bindings
-            .iter()
-            .filter(|(other_id, other)| {
-                other.keys == keys && outranks((*other_id, other), candidate)
-            })
-            .map(|(_, other)| other.when.as_ref())
-            .collect::<Option<Vec<&When>>>()
-        else {
-            return false;
-        };
-        uncovered_in(overlap.map_or(&[][..], |when| &when.terms), &blockers)
-    }
 }
 
-fn uncovered_in(region: &[(bool, String)], blockers: &[&When]) -> bool {
+fn has_uncovered_point(
+    same_key: &[(u64, &PluginBinding)],
+    overlap: Option<&When>,
+    candidate: (u64, &PluginBinding),
+    sat_budget: &mut usize,
+) -> bool {
+    let Some(blockers) = same_key
+        .iter()
+        .filter(|&&(other_id, other)| outranks((other_id, other), candidate))
+        .map(|(_, other)| other.when.as_ref())
+        .collect::<Option<Vec<&When>>>()
+    else {
+        return false;
+    };
+    uncovered_in(
+        overlap.map_or(&[][..], |when| &when.terms),
+        &blockers,
+        sat_budget,
+    )
+}
+
+fn uncovered_in(region: &[(bool, String)], blockers: &[&When], sat_budget: &mut usize) -> bool {
     let mut vars: HashMap<&str, usize> = HashMap::new();
     for (_, name) in region
         .iter()
@@ -689,19 +740,24 @@ fn uncovered_in(region: &[(bool, String)], blockers: &[&When]) -> bool {
                 .collect()
         })
         .collect();
-    satisfiable(&clauses, &mut assignment)
+    satisfiable(&clauses, &mut assignment, sat_budget)
 }
 
-fn satisfiable(clauses: &[Vec<(usize, bool)>], assignment: &mut [Option<bool>]) -> bool {
-    const MAX_STEPS: usize = 4096;
+fn satisfiable(
+    clauses: &[Vec<(usize, bool)>],
+    assignment: &mut [Option<bool>],
+    sat_budget: &mut usize,
+) -> bool {
     enum Next {
         Satisfied,
         Conflict,
         Imply(usize, bool),
         Decide(usize, bool),
     }
+    let steps = (*sat_budget).min(MAX_SAT_STEPS_PER_CHECK);
     let mut trail: Vec<(usize, bool)> = Vec::new();
-    for _ in 0..MAX_STEPS {
+    for _ in 0..steps {
+        *sat_budget = sat_budget.saturating_sub(1);
         let mut next = Next::Satisfied;
         let mut narrowest = usize::MAX;
         for clause in clauses {
@@ -756,8 +812,7 @@ fn backtrack(
 }
 
 struct FoundConflict {
-    winner: u64,
-    shadowed: Vec<u64>,
+    shadowed: std::collections::HashSet<u64>,
     conflict: KeyConflict,
 }
 
@@ -779,30 +834,32 @@ fn intersect_when(a: Option<&When>, b: Option<&When>) -> Option<Option<When>> {
 
 fn note_conflict(
     found: &mut Vec<FoundConflict>,
+    by_group: &mut HashMap<(u64, bool, String, Option<String>), usize>,
     (winner_id, winner): (u64, &PluginBinding),
     keys: &str,
     context: Option<String>,
     prefix: bool,
     (shadowed_id, shadowed): (u64, &PluginBinding),
-) {
-    if let Some(known) = found.iter_mut().find(|known| {
-        known.winner == winner_id
-            && known.conflict.prefix == prefix
-            && known.conflict.keys == keys
-            && known.conflict.context == context
-    }) {
-        if !known.shadowed.contains(&shadowed_id) {
-            known.shadowed.push(shadowed_id);
+) -> bool {
+    let key = (winner_id, prefix, keys.to_owned(), context.clone());
+    if let Some(&slot) = by_group.get(&key) {
+        let known = &mut found[slot];
+        if known.shadowed.insert(shadowed_id) {
             known
                 .conflict
                 .shadowed
                 .push((shadowed.owner.clone(), shadowed.command.clone()));
         }
-        return;
+        return true;
     }
+    if found.len() >= MAX_REPORTED_CONFLICTS {
+        return false;
+    }
+    let slot = found.len();
+    let mut shadowed_ids = std::collections::HashSet::new();
+    shadowed_ids.insert(shadowed_id);
     found.push(FoundConflict {
-        winner: winner_id,
-        shadowed: vec![shadowed_id],
+        shadowed: shadowed_ids,
         conflict: KeyConflict {
             keys: keys.to_owned(),
             context,
@@ -811,6 +868,8 @@ fn note_conflict(
             prefix,
         },
     });
+    by_group.insert(key, slot);
+    true
 }
 
 #[cfg(test)]
@@ -1308,5 +1367,31 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn conflicts_are_indexed_and_capped_on_dense_registrations() {
+        let mut registry = PluginKeymapRegistry::new();
+        for key_idx in 0..40 {
+            let key = format!("a b {}", (b'a' + (key_idx % 26)) as char);
+            let chord = if key_idx < 26 {
+                key
+            } else {
+                format!("c d {}", (b'a' + (key_idx - 26)) as char)
+            };
+            for slot in 0..20 {
+                let _ = registry
+                    .register(
+                        PluginBinding::new(format!("p{slot}"), format!("c{slot}"), &chord)
+                            .unwrap()
+                            .when(&format!("F{slot}"))
+                            .unwrap(),
+                    )
+                    .unwrap();
+            }
+        }
+        let conflicts = registry.conflicts();
+        assert!(!conflicts.is_empty());
+        assert!(conflicts.len() <= MAX_REPORTED_CONFLICTS);
     }
 }

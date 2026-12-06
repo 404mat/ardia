@@ -277,6 +277,11 @@ impl AppCoordinator {
         let Some(mut bridge) = self.bridge.try_lock() else {
             return false;
         };
+        if command == ardia_ui::keybindings::SAFE_MODE_COMMAND
+            && !bridge.chrome_recoverable.contains(&window)
+        {
+            return false;
+        }
         let hold = bridge.linux_page_holds.take(event.modifiers);
         drop(bridge);
         ardia_telemetry::counts::count("linux_page_shortcuts_taken");

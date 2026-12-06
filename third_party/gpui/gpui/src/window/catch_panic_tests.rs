@@ -671,3 +671,236 @@ fn outer_deferred_paint_panic_discards_nested_guarded_deferred_and_recomputes_hi
         );
     }
 }
+
+#[crate::test]
+fn guarded_deferred_depth_overflow_is_caught_without_panicking_window_draw(
+    cx: &mut TestAppContext,
+) {
+    struct DeepDeferred(usize);
+
+    impl IntoElement for DeepDeferred {
+        type Element = Self;
+        fn into_element(self) -> Self::Element {
+            self
+        }
+    }
+
+    impl Element for DeepDeferred {
+        type RequestLayoutState = ();
+        type PrepaintState = ();
+
+        fn id(&self) -> Option<ElementId> {
+            None
+        }
+
+        fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+            None
+        }
+
+        fn request_layout(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            window: &mut Window,
+            cx: &mut App,
+        ) -> (LayoutId, ()) {
+            (window.request_layout(Style::default(), [], cx), ())
+        }
+
+        fn prepaint(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            _: Bounds<Pixels>,
+            _: &mut (),
+            window: &mut Window,
+            _: &mut App,
+        ) {
+            if self.0 > 0 {
+                window.defer_draw(
+                    DeepDeferred(self.0 - 1).into_any_element(),
+                    Point::default(),
+                    1,
+                    None,
+                );
+            }
+        }
+
+        fn paint(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            _: Bounds<Pixels>,
+            _: &mut (),
+            _: &mut (),
+            _: &mut Window,
+            _: &mut App,
+        ) {
+        }
+    }
+
+    struct OverflowStage;
+
+    impl Render for OverflowStage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size(px(100.0)).child(Guarded::new(DeepDeferred(12)))
+        }
+    }
+
+    let window = cx.add_window(|_, _| OverflowStage);
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    let live_draws = window
+        .update(&mut visual, |_, window, _| {
+            window
+                .rendered_frame
+                .deferred_draws
+                .iter()
+                .filter(|draw| draw.element.is_some())
+                .count()
+        })
+        .unwrap();
+    assert_eq!(live_draws, 0);
+}
+
+#[crate::test]
+fn cached_guarded_deferred_replay_propagates_raised_priority_and_guard_to_grandchild(
+    cx: &mut TestAppContext,
+) {
+    struct CachedGrandchild;
+
+    impl Render for CachedGrandchild {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            deferred(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(0.0))
+                    .w(px(DEFERRED_QUAD))
+                    .h(px(DEFERRED_QUAD))
+                    .bg(blue()),
+            )
+            .with_priority(1)
+        }
+    }
+
+    struct CachedMiddle {
+        grandchild: Entity<CachedGrandchild>,
+    }
+
+    impl Render for CachedMiddle {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            deferred(div().size_full().child(self.grandchild.clone())).with_priority(1)
+        }
+    }
+
+    struct OuterBomb {
+        middle: AnyElement,
+        armed: bool,
+    }
+
+    impl IntoElement for OuterBomb {
+        type Element = Self;
+        fn into_element(self) -> Self::Element {
+            self
+        }
+    }
+
+    impl Element for OuterBomb {
+        type RequestLayoutState = ();
+        type PrepaintState = ();
+
+        fn id(&self) -> Option<ElementId> {
+            None
+        }
+
+        fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+            None
+        }
+
+        fn request_layout(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            window: &mut Window,
+            cx: &mut App,
+        ) -> (LayoutId, ()) {
+            let child = self.middle.request_layout(window, cx);
+            (window.request_layout(Style::default(), [child], cx), ())
+        }
+
+        fn prepaint(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            _: Bounds<Pixels>,
+            _: &mut (),
+            window: &mut Window,
+            cx: &mut App,
+        ) {
+            self.middle.prepaint(window, cx);
+        }
+
+        fn paint(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            _: Bounds<Pixels>,
+            _: &mut (),
+            _: &mut (),
+            window: &mut Window,
+            cx: &mut App,
+        ) {
+            if self.armed {
+                panic!("outer paint panicked with raised priority");
+            }
+            self.middle.paint(window, cx);
+        }
+    }
+
+    struct CachedReplayStage {
+        middle: Entity<CachedMiddle>,
+        outer_priority: usize,
+        armed: bool,
+    }
+
+    impl Render for CachedReplayStage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size(px(120.0)).child(Guarded::new(
+                deferred(OuterBomb {
+                    middle: self.middle.clone().into_any_element(),
+                    armed: self.armed,
+                })
+                .with_priority(self.outer_priority)
+                .into_any_element(),
+            ))
+        }
+    }
+
+    let grandchild = cx.new(|_| CachedGrandchild);
+    let middle = cx.new(|_| CachedMiddle { grandchild });
+    let window = cx.add_window(move |_, _| CachedReplayStage {
+        middle,
+        outer_priority: 1,
+        armed: false,
+    });
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    window
+        .update(&mut visual, |stage, _, cx| {
+            stage.outer_priority = 5;
+            stage.armed = true;
+            cx.notify();
+        })
+        .unwrap();
+    cx.run_until_parked();
+    let grandchild_quads = window
+        .update(&mut visual, |_, window, _| {
+            quads_sized(window, DEFERRED_QUAD)
+        })
+        .unwrap();
+    assert_eq!(
+        grandchild_quads, 0,
+        "cached grandchild deferred draw must inherit raised outer priority and guard"
+    );
+}
