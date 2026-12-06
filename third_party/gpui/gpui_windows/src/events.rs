@@ -38,6 +38,7 @@ pub(crate) const SIZE_MOVE_LOOP_TIMER_ID: usize = 1;
 /// because the coordination is inherently cross-window: while window A is
 /// drawing, a re-entrant paint request for window B must be deferred.
 pub(crate) struct DrawCoordinator {
+    pub(crate) fast_frame_wake: std::sync::Arc<crate::fast::frame_schedule::FrameWake>,
     /// Whether some window is currently inside `draw_window`. Win32 can
     /// re-enter the window procedure while a draw is in progress (e.g.
     /// cross-thread `SendMessage` dispatch during message pumping, or modal
@@ -50,6 +51,7 @@ pub(crate) struct DrawCoordinator {
 impl DrawCoordinator {
     pub(crate) fn new() -> Self {
         Self {
+            fast_frame_wake: Default::default(),
             drawing: Cell::new(false),
         }
     }
@@ -200,6 +202,7 @@ impl WindowsWindowInner {
                 )?);
             }
         }
+        crate::fast::popup_host::moved(self);
         if let Some(mut callback) = self.state.callbacks.moved.take() {
             callback();
             self.state.callbacks.moved.set(Some(callback));
@@ -264,13 +267,8 @@ impl WindowsWindowInner {
         let new_logical_size = device_size.to_pixels(scale_factor);
 
         self.state.logical_size.set(new_logical_size);
-        if should_resize_renderer
-            && let Err(e) = self.state.renderer.borrow_mut().resize(device_size)
-        {
-            log::error!("Failed to resize renderer, invalidating devices: {}", e);
-            self.state
-                .invalidate_devices
-                .store(true, std::sync::atomic::Ordering::Release);
+        if should_resize_renderer {
+            crate::fast::device_recovery::resize(self, device_size);
         }
         if let Some(mut callback) = self.state.callbacks.resize.take() {
             callback(new_logical_size, scale_factor);
@@ -337,7 +335,7 @@ impl WindowsWindowInner {
 
     fn handle_destroy_msg(&self, handle: HWND) -> Option<isize> {
         self.native_views.detach_all(handle);
-        unsafe { windows::Win32::System::Ole::RevokeDragDrop(handle).ok() };
+        crate::fast::teardown::on_destroy(&self.state.fast_teardown, handle);
         let callback = { self.state.callbacks.close.take() };
         // Re-enable parent window if this was a modal dialog
         if let Some(parent_hwnd) = self.parent_hwnd {
@@ -412,6 +410,7 @@ impl WindowsWindowInner {
     }
 
     fn handle_mouse_leave_msg(&self, handle: HWND) -> Option<isize> {
+        crate::fast::popup_host::mouse_left(self)?;
         self.state.hovered.set(false);
         let (cursor, under_cursor) = cursor_and_window_under();
         match leave_outcome(
@@ -448,7 +447,9 @@ impl WindowsWindowInner {
     fn send_exit_held_by_capture(&self, handle: HWND) {
         if self.state.exit_after_capture.take() && !self.state.exited.get() {
             let (cursor, under_cursor) = cursor_and_window_under();
-            if leave_exits_window(under_cursor, handle) {
+            let over_popup = cursor
+                .is_some_and(|cursor| crate::fast::popup_host::popup_at(handle, cursor).is_some());
+            if !over_popup && leave_exits_window(under_cursor, handle) {
                 self.send_mouse_exit(handle, cursor);
             }
         }
@@ -606,10 +607,12 @@ impl WindowsWindowInner {
         lparam: LPARAM,
     ) -> Option<isize> {
         self.state.releasing_capture_for_mouse_up.set(true);
-        unsafe { ReleaseCapture().log_err() };
+        crate::fast::pointer_exit::release_capture();
         self.state.releasing_capture_for_mouse_up.set(false);
         let result = self.send_mouse_up(button, lparam);
-        self.send_exit_held_by_capture(handle);
+        if !captured_by(handle) {
+            self.send_exit_held_by_capture(handle);
+        }
         result
     }
 
@@ -901,6 +904,7 @@ impl WindowsWindowInner {
 
     fn handle_activate_msg(self: &Rc<Self>, wparam: WPARAM) -> Option<isize> {
         let activated = wparam.loword() > 0;
+        crate::fast::popup_host::activated(self, activated);
 
         let events = self
             .state
@@ -985,6 +989,7 @@ impl WindowsWindowInner {
         let is_maximized = self.state.is_maximized();
         let new_scale_factor = new_dpi / USER_DEFAULT_SCREEN_DPI as f32;
         self.state.scale_factor.set(new_scale_factor);
+        crate::fast::layers::release_tiles(&mut self.state.renderer.borrow_mut());
         self.state.border_offset.update(handle).log_err();
 
         self.state
@@ -1452,19 +1457,16 @@ impl WindowsWindowInner {
         }
         let devices = lparam.0 as *const DirectXDevices;
         let devices = unsafe { &*devices };
-        if let Err(err) = self
-            .state
-            .renderer
-            .borrow_mut()
-            .handle_device_lost(&devices)
-        {
-            panic!("Device lost: {err}");
+        if !crate::fast::device_recovery::recover(self, devices) {
+            return Some(0);
         }
         // Make sure the first `draw_window` after recovery (whether it comes
         // from the forced WM_GPUI_FORCE_UPDATE_WINDOW or a stray WM_PAINT in
         // between) is treated as a forced render so it both clears
         // `skip_draws` and bypasses the view cache.
         self.state.force_render_pending.set(true);
+        #[cfg(test)]
+        crate::fast::native_tests::recovered();
         Some(0)
     }
 
@@ -1480,16 +1482,14 @@ impl WindowsWindowInner {
             if force_render {
                 self.state.force_render_pending.set(true);
             }
-            // Validate the region so a nested message pump doesn't keep
-            // re-dispatching WM_PAINT for the still-invalid region in a busy
-            // loop until the in-progress draw unwinds. The vsync thread
-            // re-invalidates every window on each vsync (see
-            // `begin_vsync_thread`), so the deferred frame still gets drawn,
-            // at most one vsync late.
-            unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+            crate::fast::frame_schedule::defer_draw(self, handle);
             return Some(0);
         };
         let mut request_frame = self.state.callbacks.request_frame.take()?;
+        crate::fast::frame_schedule::validate_current_paint(handle);
+        crate::fast::device_recovery::retry_resize(self);
+        #[cfg(test)]
+        crate::fast::native_tests::paint_started(handle);
 
         self.state.direct_manipulation.update();
 
@@ -1523,7 +1523,8 @@ impl WindowsWindowInner {
 
         self.state.callbacks.request_frame.set(Some(request_frame));
         self.update_ime_enabled(handle);
-        unsafe { ValidateRect(Some(handle), None).ok().log_err() };
+        #[cfg(test)]
+        crate::fast::native_tests::paint_done(handle);
 
         Some(0)
     }

@@ -292,6 +292,7 @@ impl Element for NativeViewElement {
             }
         }
         if shows_view {
+            crate::fast::composition::note_native_view_placement(window);
             state.shown_hitbox.set(Some(hitbox.id));
             state.holder_hitbox.set(holder);
         }
@@ -468,7 +469,13 @@ impl Window {
             } else {
                 rounded_bounds_contain(hitbox.bounds, radii, position)
             };
-            if contains {
+            if contains
+                && crate::fast::rounded_clip::within_rounded_clips(
+                    &self.rendered_frame.scene,
+                    hitbox.id,
+                    position.scale(self.scale_factor()),
+                )
+            {
                 return Some(native_view.id);
             }
             see_through = state.and_then(|state| state.holder_hitbox.get());

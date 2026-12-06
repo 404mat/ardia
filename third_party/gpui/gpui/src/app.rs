@@ -24,7 +24,7 @@ pub use bench_context::{
     BenchAppContext, BenchMeasurement, BenchReport, BenchWindowContext, CountingAllocator,
     MetricReport, bench_platform,
 };
-use collections::{FxHashMap, FxHashSet, HashMap, TypeIdHashMap, TypeIdHashSet, VecDeque};
+use collections::{FxHashMap, FxHashSet, HashMap, TypeIdHashMap, VecDeque};
 pub use context::*;
 pub use entity_map::*;
 use gpui_util::{ResultExt, debug_panic};
@@ -82,7 +82,7 @@ pub const SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(200);
 /// Strongly consider removing after stabilization.
 #[doc(hidden)]
 pub struct AppCell {
-    app: RefCell<App>,
+    pub(crate) app: RefCell<App>,
     borrow_origin: Cell<Option<(&'static std::panic::Location<'static>, &'static str)>>,
     work_after_borrow: RefCell<VecDeque<Box<dyn FnOnce(&mut App)>>>,
 }
@@ -178,10 +178,6 @@ impl AppCell {
                 .set(Some((std::panic::Location::caller(), "mutable")));
             app.update(work);
         }
-    }
-
-    pub(crate) fn is_borrowed(&self) -> bool {
-        self.app.try_borrow_mut().is_err()
     }
 
     #[doc(hidden)]
@@ -417,6 +413,7 @@ impl Application {
         let this = self.0.clone();
         let platform = self.0.borrow().platform.clone();
         platform.run(Box::new(move || {
+            crate::fast::app_borrow::track_app(&this);
             let cx = &mut *this.borrow_mut();
             // Some platforms only connect to their display server in `run`.
             cx.displays_changed();
@@ -445,6 +442,7 @@ impl Application {
         let this = self.0.clone();
         let platform = self.0.borrow().platform.clone();
         platform.run(Box::new(move || {
+            crate::fast::app_borrow::track_app(&this);
             let cx = &mut *this.borrow_mut();
             // Some platforms only connect to their display server in `run`.
             cx.displays_changed();
@@ -1011,7 +1009,7 @@ pub struct App {
         TypeIdHashMap<Vec<Rc<dyn Fn(&dyn Any, DispatchPhase, &mut Self)>>>,
     pending_effects: VecDeque<Effect>,
 
-    pub(crate) observers: SubscriberSet<EntityId, Handler>,
+    pub(crate) observers: SubscriberSet<EntityId, crate::fast::observers::Observer>,
     pub(crate) event_listeners: SubscriberSet<EntityId, (TypeId, Listener)>,
     pub(crate) keystroke_observers: SingleSubscriberSet<KeystrokeObserver>,
     pub(crate) keystroke_interceptors: SingleSubscriberSet<KeystrokeObserver>,
@@ -1028,7 +1026,7 @@ pub struct App {
     app_lifecycle_observers: SingleSubscriberSet<AppLifecycleHandler>,
     memory_warning_observers: SingleSubscriberSet<Handler>,
     pub(crate) release_listeners: SubscriberSet<EntityId, ReleaseListener>,
-    pub(crate) global_observers: SubscriberSet<TypeId, Handler>,
+    pub(crate) global_observers: SubscriberSet<TypeId, crate::fast::observers::Observer>,
     pub(crate) quit_observers: SingleSubscriberSet<QuitHandler>,
     pub(crate) restart_observers: SingleSubscriberSet<Handler>,
     pub(crate) window_closed_observers: SingleSubscriberSet<WindowClosedHandler>,
@@ -1058,8 +1056,9 @@ pub struct App {
     http_client: Arc<dyn HttpClient>,
 
     // below is plain data, the drop order is insignificant here
-    pub(crate) pending_notifications: FxHashSet<EntityId>,
-    pub(crate) pending_global_notifications: TypeIdHashSet,
+    pub(crate) pending_notifications: crate::fast::observers::EntityNotices,
+    pub(crate) pending_global_notifications: crate::fast::observers::GlobalNotices,
+    pub(crate) dependencies: crate::fast::dependencies::AppDependencies,
     pub(crate) restart_path: Option<PathBuf>,
     pub(crate) restart_arguments: Vec<OsString>,
     pub(crate) layout_id_buffer: Vec<LayoutId>, // We recycle this memory across layout requests.
@@ -1166,8 +1165,9 @@ impl App {
                 keyboard_mapper,
                 global_action_listeners: Default::default(),
                 pending_effects: VecDeque::new(),
-                pending_notifications: FxHashSet::default(),
-                pending_global_notifications: Default::default(),
+                pending_notifications: crate::fast::observers::EntityNotices::default(),
+                pending_global_notifications: crate::fast::observers::GlobalNotices::default(),
+                dependencies: crate::fast::dependencies::AppDependencies::default(),
                 observers: SubscriberSet::new(),
                 tracked_entities: FxHashMap::default(),
                 window_invalidators_by_entity: FxHashMap::default(),
@@ -1637,32 +1637,16 @@ impl App {
         invalidator: WindowInvalidator,
         entities: &FxHashSet<EntityId>,
     ) {
-        let mut tracked_entities =
-            std::mem::take(self.tracked_entities.entry(window_handle.id).or_default());
-        for entity in tracked_entities.iter() {
-            self.window_invalidators_by_entity
-                .entry(*entity)
-                .and_modify(|windows| {
-                    windows.remove(&window_handle.id);
-                });
-        }
-        for entity in entities.iter() {
-            self.window_invalidators_by_entity
-                .entry(*entity)
-                .or_default()
-                .insert(window_handle.id, invalidator.clone());
-            self.current_window_by_entity
-                .insert(*entity, window_handle.id);
-        }
-        tracked_entities.clear();
-        tracked_entities.extend(entities.iter().copied());
-        self.tracked_entities
-            .insert(window_handle.id, tracked_entities);
+        crate::fast::tracked_entities::record_entities_accessed(
+            self,
+            window_handle,
+            invalidator,
+            entities,
+        );
     }
 
     pub(crate) fn new_observer(&mut self, key: EntityId, value: Handler) -> Subscription {
-        let (subscription, activate) = self.observers.insert_pending(key, value);
-        self.defer(move |_| activate());
+        let subscription = crate::fast::observers::observe_entity(self, key, value);
         subscription
     }
 
@@ -2400,12 +2384,13 @@ impl App {
     pub(crate) fn push_effect(&mut self, effect: Effect) {
         match &effect {
             Effect::Notify { emitter } => {
-                if !self.pending_notifications.insert(*emitter) {
+                if !crate::fast::observers::note_entity_change(self, *emitter) {
                     return;
                 }
             }
             Effect::NotifyGlobalObservers { global_type } => {
-                if !self.pending_global_notifications.insert(*global_type) {
+                crate::fast::dependencies::global_changed(self, *global_type);
+                if !crate::fast::observers::note_global_change(self, *global_type) {
                     return;
                 }
             }
@@ -2468,6 +2453,8 @@ impl App {
                         self.update_window(window, |_, window, cx| window.draw(cx).clear(cx))
                             .unwrap();
                     }
+                    self.release_dropped_entities();
+                    self.release_dropped_focus_handles();
                 }
 
                 if self.pending_effects.is_empty() {
@@ -2544,11 +2531,11 @@ impl App {
     }
 
     fn apply_notify_effect(&mut self, emitter: EntityId) {
-        self.pending_notifications.remove(&emitter);
+        let fast_told = crate::fast::observers::take_entity_notice(self, emitter);
 
-        self.observers
-            .clone()
-            .retain(&emitter, |handler| handler(self));
+        self.observers.clone().retain(&emitter, |observer| {
+            crate::fast::observers::tell(observer, fast_told, self)
+        });
     }
 
     fn apply_emit_effect(&mut self, emitter: EntityId, event_type: TypeId, event: &dyn Any) {
@@ -2573,10 +2560,10 @@ impl App {
     }
 
     fn apply_notify_global_observers_effect(&mut self, type_id: TypeId) {
-        self.pending_global_notifications.remove(&type_id);
-        self.global_observers
-            .clone()
-            .retain(&type_id, |observer| observer(self));
+        let fast_told = crate::fast::observers::take_global_notice(self, type_id);
+        self.global_observers.clone().retain(&type_id, |observer| {
+            crate::fast::observers::tell(observer, fast_told, self)
+        });
     }
 
     fn apply_defer_effect(&mut self, callback: Box<dyn FnOnce(&mut Self) + 'static>) {
@@ -2818,12 +2805,14 @@ impl App {
 
     /// Check whether a global of the given type has been assigned.
     pub fn has_global<G: Global>(&self) -> bool {
+        crate::fast::dependencies::note_global_presence_read::<G>(self);
         self.globals_by_type.contains_key(&TypeId::of::<G>())
     }
 
     /// Access the global of the given type. Panics if a global for that type has not been assigned.
     #[track_caller]
     pub fn global<G: Global>(&self) -> &G {
+        crate::fast::dependencies::note_global_read(self, TypeId::of::<G>());
         self.globals_by_type
             .get(&TypeId::of::<G>())
             .map(|any_state| any_state.downcast_ref::<G>().unwrap())
@@ -2832,6 +2821,7 @@ impl App {
 
     /// Access the global of the given type if a value has been assigned.
     pub fn try_global<G: Global>(&self) -> Option<&G> {
+        crate::fast::dependencies::note_global_read(self, TypeId::of::<G>());
         self.globals_by_type
             .get(&TypeId::of::<G>())
             .map(|any_state| any_state.downcast_ref::<G>().unwrap())
@@ -2853,6 +2843,7 @@ impl App {
     pub fn default_global<G: Global + Default>(&mut self) -> &mut G {
         let global_type = TypeId::of::<G>();
         self.push_effect(Effect::NotifyGlobalObservers { global_type });
+        crate::fast::dependencies::note_global_inserted::<G>(self);
         self.globals_by_type
             .entry(global_type)
             .or_insert_with(|| Box::<G>::default())
@@ -2864,6 +2855,7 @@ impl App {
     pub fn set_global<G: Global>(&mut self, global: G) {
         let global_type = TypeId::of::<G>();
         self.push_effect(Effect::NotifyGlobalObservers { global_type });
+        crate::fast::dependencies::note_global_inserted::<G>(self);
         self.globals_by_type.insert(global_type, Box::new(global));
     }
 
@@ -2875,6 +2867,7 @@ impl App {
 
     /// Remove the global of the given type from the app context. Does not notify global observers.
     pub fn remove_global<G: Global>(&mut self) -> G {
+        crate::fast::dependencies::note_global_removed::<G>(self);
         let global_type = TypeId::of::<G>();
         self.push_effect(Effect::NotifyGlobalObservers { global_type });
         *self
@@ -2890,14 +2883,14 @@ impl App {
         &mut self,
         mut f: impl FnMut(&mut Self) + 'static,
     ) -> Subscription {
-        let (subscription, activate) = self.global_observers.insert_pending(
+        let subscription = crate::fast::observers::observe_global(
+            self,
             TypeId::of::<G>(),
             Box::new(move |cx| {
                 f(cx);
                 true
             }),
         );
-        self.defer(move |_| activate());
         subscription
     }
 
@@ -3461,6 +3454,7 @@ impl App {
 
     /// Tell GPUI that an entity has changed and observers of it should be notified.
     pub fn notify(&mut self, entity_id: EntityId) {
+        crate::fast::dependencies::note_notify(&mut self.entities, entity_id);
         let window_invalidators = mem::take(
             self.window_invalidators_by_entity
                 .entry(entity_id)
@@ -3482,7 +3476,7 @@ impl App {
             .collect();
 
         if live_invalidators.is_empty() {
-            if self.pending_notifications.insert(entity_id) {
+            if crate::fast::observers::note_entity_change(self, entity_id) {
                 self.pending_effects
                     .push_back(Effect::Notify { emitter: entity_id });
             }

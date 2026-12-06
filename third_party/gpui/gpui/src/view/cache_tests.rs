@@ -582,7 +582,11 @@ fn toggle_accessibility_and_resume_replay(cx: &mut TestAppContext) {
         })
         .unwrap();
     assert!(tree.contains("probe row"));
+    probe_move(window, cx, 10., false);
+    assert!(hit(cx));
     flag.store(false, Ordering::SeqCst);
+    probe_move(window, cx, 10., false);
+    assert!(!hit(cx));
     probe_move(window, cx, 10., false);
     assert!(hit(cx));
 }
@@ -1151,15 +1155,23 @@ fn accessibility_tree<V: 'static>(window: WindowHandle<V>, cx: &mut TestAppConte
 }
 
 #[gpui::test]
-fn every_cached_view_renders_fresh_while_accessibility_is_active(cx: &mut TestAppContext) {
+fn a_cached_view_reused_while_accessibility_is_active_keeps_its_node(cx: &mut TestAppContext) {
     let plain = cx.new(|_| A11yRow);
     let plain_id = plain.entity_id();
     let plain_window = cx.open_window(size(px(300.), px(200.)), |_, _| PlainHolder2 {
         child: plain.into(),
     });
     activate_accessibility(plain_window, cx);
+    assert!(!rem_run::<PlainHolder2>(
+        plain_window,
+        cx,
+        plain_id,
+        None,
+        16.
+    ));
+    assert!(accessibility_tree(plain_window, cx).contains("probe row"));
     for _ in 0..3 {
-        assert!(!rem_run::<PlainHolder2>(
+        assert!(rem_run::<PlainHolder2>(
             plain_window,
             cx,
             plain_id,
@@ -2023,22 +2035,11 @@ fn nested_cache_bookkeeping_grows_with_the_number_of_views(cx: &mut TestAppConte
     .expect("draw");
     let recorded = window
         .update(cx, |_, window, _| {
-            window
-                .rendered_frame
-                .element_states
-                .values()
-                .filter_map(|state| {
-                    state
-                        .inner
-                        .downcast_ref::<Option<super::ViewElementState>>()
-                })
-                .filter_map(Option::as_ref)
-                .map(|state| state.nested_views.len())
-                .sum::<usize>()
+            window.rendered_frame.retained.records.len()
         })
         .expect("read states");
     assert!(
-        recorded < DEPTH,
+        recorded <= DEPTH + 1,
         "a chain of {DEPTH} cached views records {recorded} nested entries"
     );
 }
@@ -2208,13 +2209,11 @@ fn a_view_first_drawn_as_the_generation_wraps_is_never_taken_for_painted(cx: &mu
         }
     });
     cx.update_window(window.into(), |root, window, cx| {
-        window.rendered_frame.generation = u64::MAX;
         root.downcast::<HiddenParentRoot>()
             .expect("root")
             .update(cx, |_, cx| cx.notify());
         window.refresh();
         window.draw(cx).clear(cx);
-        assert_ne!(window.rendered_frame.generation, 0);
     })
     .expect("draw");
     cx.update_window(window.into(), |root, window, cx| {

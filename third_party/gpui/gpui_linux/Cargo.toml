@@ -54,12 +54,12 @@ accesskit = { version = "0.24.0", features = ["enumn"] }
 accesskit_unix = { version = "0.22", optional = true }
 anyhow = "1.0.86"
 bytemuck = "1"
-collections = { git = "https://github.com/zed-industries/zed", rev = "a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281", version = "0.1.0" }
+collections = { git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba", version = "0.1.0" }
 futures = "0.3.34"
 gpui = { path = "../gpui", default-features = false }
-gpui_util = { git = "https://github.com/zed-industries/zed", rev = "a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281" }
-gpui_wgpu = { git = "https://github.com/zed-industries/zed", rev = "a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281", optional = true, features = ["font-kit"] }
-http_client = { git = "https://github.com/zed-industries/zed", rev = "a3ce8d5e88e35697b2ba1cf9cb3c6816089b8281" }
+gpui_util = { git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba" }
+gpui_wgpu = { git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba", optional = true, features = ["font-kit"] }
+http_client = { git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba" }
 image = { version = "0.25.1", default-features = false }
 libc = "0.2"
 log = { version = "0.4", default-features = false, features = ["std"] }
@@ -102,6 +102,7 @@ xim = { git = "https://github.com/zed-industries/xim-rs.git", rev = "16f35a2c881
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dev-dependencies]
 gpui = { path = "../gpui", default-features = false, features = ["test-support"] }
+gpui_wgpu = { git = "https://github.com/longbridge/gpui-fast", rev = "5ac1f03aa1d9a570159c06db4996f35de1e1a1ba", features = ["test-support"] }
 
 [package.metadata.cargo-shear]
 ignored = ["scap"]
