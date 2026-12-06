@@ -463,15 +463,6 @@ pub fn entry_height(state: &BrowserState, window: &str, entry: &Entry) -> f32 {
     }
 }
 
-pub fn grid_columns(count: usize, inner_width: f32) -> (usize, f32) {
-    const MIN_TILE: f32 = 50.0;
-    const GAP: f32 = ardia_theme::layout::sidebar::PINNED_TILE_GAP;
-    let fit = (((inner_width + GAP) / (MIN_TILE + GAP)).floor() as usize).max(1);
-    let columns = count.clamp(1, fit);
-    let width = ((inner_width - GAP * (columns as f32 - 1.0)) / columns as f32 * 2.0).floor() / 2.0;
-    (columns, width.max(0.0))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -720,13 +711,5 @@ mod tests {
         assert!(!ids.contains(&b));
         assert!(!ids.contains(&c));
         assert_eq!(ids.len(), 1);
-    }
-
-    #[test]
-    fn pinned_grid_columns_follow_the_sidebar_width() {
-        assert_eq!(grid_columns(5, 172.0), (3, 53.0));
-        assert_eq!(grid_columns(2, 172.0), (2, 83.0));
-        assert_eq!(grid_columns(8, 230.0), (4, 53.0));
-        assert_eq!(grid_columns(0, 172.0).0, 1);
     }
 }

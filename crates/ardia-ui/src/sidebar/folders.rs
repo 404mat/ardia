@@ -21,7 +21,6 @@ use crate::primitives::icons::{Icon, icon};
 use crate::primitives::scroll_bar::scroll_bar;
 use crate::scale::{points, px};
 use crate::sidebar::drag_motion::{ROOM_OMEGA, Slide};
-use crate::sidebar::model::grid_columns;
 use crate::sidebar::tab_row::row_id;
 use crate::window::chrome::Chrome;
 
@@ -467,8 +466,8 @@ fn panel_body(c: &Chrome, folder: &TileFolder, members: &[Arc<Tab>], width: f32)
         )
 }
 
-pub fn panel_top(index: usize, count: usize, inner: f32, grid_top: f32) -> f32 {
-    let (columns, _) = grid_columns(count, inner);
+pub fn panel_top(index: usize, count: usize, inner: f32, balanced: bool, grid_top: f32) -> f32 {
+    let (columns, _) = crate::sidebar::pinned_grid::pin_grid(count, inner, balanced);
     let row = index / columns.max(1);
     grid_top
         + (row + 1) as f32 * sidebar::pinned_tile_height()
@@ -511,7 +510,13 @@ pub fn folder_panel(c: &Chrome, tiles: &[Arc<Tab>], grid_top: f32) -> FolderPane
                 }
                 Some((
                     folder.id.clone(),
-                    panel_top(index, count, inner, grid_top),
+                    panel_top(
+                        index,
+                        count,
+                        inner,
+                        c.state.settings.balanced_top_apps,
+                        grid_top,
+                    ),
                     panel_body(c, folder, members, inner),
                 ))
             }
@@ -662,7 +667,7 @@ mod tests {
 
     #[test]
     fn a_tall_panel_ends_above_the_sidebar_bottom_with_its_top_gap() {
-        let top = panel_top(0, 5, 172.0, 100.0);
+        let top = panel_top(0, 5, 172.0, false, 100.0);
         assert_eq!(panel_fit(800.0, top), (top, 800.0 - top - PANEL_GAP));
         let (kept, cap) = panel_fit(500.0, top);
         assert_eq!((kept, cap + top + PANEL_GAP), (top, 500.0));
@@ -703,9 +708,19 @@ mod tests {
 
     #[test]
     fn the_panel_opens_under_its_tile_row() {
-        let first_row = panel_top(0, 5, 172.0, 100.0);
-        let second_row = panel_top(4, 5, 172.0, 100.0);
+        let first_row = panel_top(0, 5, 172.0, false, 100.0);
+        let second_row = panel_top(4, 5, 172.0, false, 100.0);
         assert_eq!(first_row, 100.0 + sidebar::pinned_tile_height() + PANEL_GAP);
         assert!(second_row > first_row);
+    }
+
+    #[test]
+    fn a_balanced_grid_opens_the_panel_under_the_row_its_folder_sits_in() {
+        let pitch = sidebar::pinned_tile_height() + sidebar::PINNED_TILE_GAP;
+        let spread = panel_top(3, 5, 400.0, false, 100.0);
+        let balanced = panel_top(3, 5, 400.0, true, 100.0);
+        assert_eq!(spread, 100.0 + sidebar::pinned_tile_height() + PANEL_GAP);
+        assert_eq!(balanced, spread + pitch);
+        assert_eq!(panel_top(2, 5, 400.0, true, 100.0), spread);
     }
 }

@@ -130,6 +130,7 @@ mod tile_over_folder;
 mod tool_tour;
 mod toolbar_peek;
 mod top_app_unload_menu;
+mod top_apps_scale;
 mod typed_redirects;
 mod ui_invariants;
 mod under_pinned_group;
