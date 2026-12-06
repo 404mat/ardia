@@ -806,7 +806,7 @@ impl Portal {
         Portal {
             frame: Some(PortalFrame::default()),
             child: child.into_any_element(),
-            failed: None,
+            failed: Some(Rc::new(Cell::new(false))),
             broken: false,
         }
     }

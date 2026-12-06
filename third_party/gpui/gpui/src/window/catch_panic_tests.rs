@@ -802,7 +802,11 @@ fn guarded_deferred_depth_overflow_is_caught_without_panicking_window_draw(
     impl Render for CachedChain {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             self.renders.set(self.renders.get() + 1);
-            let mut node = div().size(px(10.)).into_any_element();
+            let mut node = div()
+                .w(px(DEFERRED_QUAD))
+                .h(px(DEFERRED_QUAD))
+                .bg(green())
+                .into_any_element();
             for _ in 0..self.depth {
                 node = deferred(node).with_priority(1).into_any_element();
             }
@@ -845,6 +849,15 @@ fn guarded_deferred_depth_overflow_is_caught_without_panicking_window_draw(
     cx.run_until_parked();
     assert_eq!(chain_renders.get(), 1);
     let mut cached_visual = VisualTestContext::from_window(cached_window.into(), cx);
+    let before_quads = cached_window
+        .update(&mut cached_visual, |_, window, _| {
+            quads_sized(window, DEFERRED_QUAD)
+        })
+        .unwrap();
+    assert_eq!(
+        before_quads, 1,
+        "10-deep deferred subtree within the limit must paint its leaf quad"
+    );
     cached_window
         .update(&mut cached_visual, |stage, _, cx| {
             stage.wrap_outer = true;
@@ -856,6 +869,25 @@ fn guarded_deferred_depth_overflow_is_caught_without_panicking_window_draw(
         chain_renders.get(),
         1,
         "cached 10-deep deferred subtree must replay from cache when pushed past depth 10"
+    );
+    let (after_quads, after_live_draws) = cached_window
+        .update(&mut cached_visual, |_, window, _| {
+            let live = window
+                .rendered_frame
+                .deferred_draws
+                .iter()
+                .filter(|draw| draw.element.is_some())
+                .count();
+            (quads_sized(window, DEFERRED_QUAD), live)
+        })
+        .unwrap();
+    assert_eq!(
+        after_quads, 0,
+        "guard must trip and suppress the cached leaf quad when replay exceeds depth 10"
+    );
+    assert_eq!(
+        after_live_draws, 0,
+        "no deferred draw from the tripped guard remains active after cached depth overflow"
     );
 }
 

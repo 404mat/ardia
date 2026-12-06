@@ -226,7 +226,10 @@ pub fn rail(
     let edge = plan.edge;
     let resize_host = Arc::clone(host);
     let resize_window = window.clone();
-    let body = plan.panels.get(plan.active).map(|panel| panel.view.clone());
+    let body = plan
+        .panels
+        .get(plan.active)
+        .map(|panel| crate::chrome_slots::Portal::new(panel.view.clone()));
     div()
         .id(SharedString::from(format!("dock-rail-{}", edge.as_str())))
         .debug_selector(move || format!("dock-rail-{}", edge.as_str()))

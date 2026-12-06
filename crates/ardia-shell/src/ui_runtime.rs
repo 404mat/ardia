@@ -310,16 +310,51 @@ const withOrigin = (captured, run) => {
   origin = captured;
   try { return run(); } finally { origin = previous; }
 };
-const findStaticThen = (value) => {
+const hasAccessorThen = (value) => {
   let cur = value;
   while (cur != null) {
     const desc = Object.getOwnPropertyDescriptor(cur, "then");
-    if (desc) return "value" in desc && typeof desc.value === "function" ? desc.value : null;
+    if (desc) return !("value" in desc);
     cur = Object.getPrototypeOf(cur);
   }
-  return null;
+  return false;
 };
-const resolveThenable = (value, then, captured) => new NativePromise((resolve, reject) => {
+const resolveBoxed = (value, captured) => new NativePromise((resolve, reject) => {
+  const step = (val) => {
+    if (val instanceof NativePromise) {
+      nativeThen.call(val, (resolved) => resolve([resolved]), reject);
+      return;
+    }
+    if (!isObjectLike(val)) { resolve([val]); return; }
+    let then;
+    try { then = withOrigin(captured, () => val.then); } catch (error) { reject(error); return; }
+    if (typeof then !== "function") { resolve([val]); return; }
+    nativeThen.call(nativeResolve(), () => {
+      let settled = false;
+      const onReject = (error) => { if (!settled) { settled = true; reject(error); } };
+      const onResolve = (next) => { if (!settled) { settled = true; step(next); } };
+      try { withOrigin(captured, () => Reflect.apply(then, val, [onResolve, onReject])); } catch (error) { onReject(error); }
+    });
+  };
+  step(value);
+});
+const resolveReturn = (value, captured, resolve, reject) => {
+  if (captured === NO_ORIGIN || value instanceof NativePromise || !isObjectLike(value)) {
+    withOrigin(captured, () => resolve(value));
+    return;
+  }
+  let accessor = false;
+  try { accessor = hasAccessorThen(value); } catch {}
+  if (accessor) {
+    withOrigin(captured, () => resolve(value));
+    return;
+  }
+  let then;
+  try { then = withOrigin(captured, () => value.then); } catch (error) { reject(error); return; }
+  if (typeof then !== "function") {
+    withOrigin(captured, () => resolve(value));
+    return;
+  }
   nativeThen.call(nativeResolve(), () => {
     let settled = false;
     const onReject = (error) => { if (!settled) { settled = true; reject(error); } };
@@ -328,34 +363,18 @@ const resolveThenable = (value, then, captured) => new NativePromise((resolve, r
       settled = true;
       resolveReturn(next, captured, resolve, reject);
     };
-    try { withOrigin(captured, () => then.call(value, onResolve, onReject)); } catch (error) { onReject(error); }
+    try { withOrigin(captured, () => Reflect.apply(then, value, [onResolve, onReject])); } catch (error) { onReject(error); }
   });
-});
-const resolveReturn = (value, captured, resolve, reject) => {
-  if (captured === NO_ORIGIN || value instanceof NativePromise || !isObjectLike(value)) {
-    withOrigin(captured, () => resolve(value));
-    return;
-  }
-  let staticThen = null;
-  try { staticThen = findStaticThen(value); } catch {}
-  if (staticThen) {
-    nativeThen.call(resolveThenable(value, staticThen, captured), resolve, reject);
-    return;
-  }
-  withOrigin(captured, () => resolve(value));
 };
 const thenAssimilate = (value, captured, onFulfilled, onRejected) => {
   if (value instanceof NativePromise || !isObjectLike(value)) {
     return nativeThen.call(nativeResolve(value), onFulfilled, onRejected);
   }
-  let then;
-  try { then = withOrigin(captured, () => value.then); } catch (error) {
-    return nativeThen.call(nativeReject(error), onFulfilled, onRejected);
-  }
-  if (typeof then !== "function") {
-    return nativeThen.call(nativeResolve(), () => (onFulfilled ? onFulfilled(value) : undefined), onRejected);
-  }
-  return nativeThen.call(resolveThenable(value, then, captured), onFulfilled, onRejected);
+  return nativeThen.call(
+    resolveBoxed(value, captured),
+    onFulfilled ? ([resolved]) => onFulfilled(resolved) : undefined,
+    onRejected,
+  );
 };
 NativePromise.prototype.then = function then(onFulfilled, onRejected) {
   const captured = origin;
@@ -430,7 +449,7 @@ const asyncFromSyncIterator = (iterator) => {
   const nextMethod = iterator.next;
   const continueWith = (method, arg, closeOnRejection) => {
     try {
-      const result = method.call(iterator, arg);
+      const result = Reflect.apply(method, iterator, [arg]);
       if (!isObjectLike(result)) throw notAnIteratorResult();
       const done = Boolean(result.done);
       return thenAssimilate(
@@ -439,7 +458,7 @@ const asyncFromSyncIterator = (iterator) => {
         (value) => ({ value, done }),
         (error) => {
           if (closeOnRejection && !done) {
-            try { const close = iterator.return; if (close != null) close.call(iterator); } catch {}
+            try { const close = iterator.return; if (close != null) Reflect.apply(close, iterator, []); } catch {}
           }
           throw error;
         },
@@ -459,7 +478,7 @@ const asyncFromSyncIterator = (iterator) => {
       if (raise != null) return continueWith(raise, arg, true);
       try {
         const close = iterator.return;
-        if (close != null && !isObjectLike(close.call(iterator))) throw notAnIteratorResult();
+        if (close != null && !isObjectLike(Reflect.apply(close, iterator, []))) throw notAnIteratorResult();
       } catch (error) {
         return nativeReject(error);
       }
@@ -471,9 +490,9 @@ const asyncFromSyncIterator = (iterator) => {
 };
 const asyncIterator = (iterable) => {
   const asyncMethod = iterable[Symbol.asyncIterator];
-  if (asyncMethod != null) return asyncMethod.call(iterable);
+  if (asyncMethod != null) return Reflect.apply(asyncMethod, iterable, []);
   const syncMethod = iterable[Symbol.iterator];
-  if (syncMethod != null) return asyncFromSyncIterator(syncMethod.call(iterable));
+  if (syncMethod != null) return asyncFromSyncIterator(Reflect.apply(syncMethod, iterable, []));
   throw new TypeError("Object is not async iterable");
 };
 const asyncGeneratorDelegate = (inner) => {
@@ -481,7 +500,7 @@ const asyncGeneratorDelegate = (inner) => {
   const pump = (key, value) => {
     waiting = true;
     let next;
-    try { next = inner[key](value); } catch (error) { next = nativeReject(error); }
+    try { next = Reflect.apply(inner[key], inner, [value]); } catch (error) { next = nativeReject(error); }
     return { done: false, value: new OverloadYield(next, 1) };
   };
   const delegate = {
@@ -504,7 +523,7 @@ const asyncGeneratorDelegate = (inner) => {
       if (raise != null) {
         waiting = true;
         let next;
-        try { next = raise.call(inner, value); } catch (error) { next = nativeReject(error); }
+        try { next = Reflect.apply(raise, inner, [value]); } catch (error) { next = nativeReject(error); }
         return { done: false, value: new OverloadYield(next, 1) };
       }
       waiting = true;
@@ -514,7 +533,7 @@ const asyncGeneratorDelegate = (inner) => {
         if (close == null) {
           closing = nativeReject(new TypeError("The iterator does not provide a 'throw' method"));
         } else {
-          closing = thenAssimilate(close.call(inner), origin, (res) => {
+          closing = thenAssimilate(Reflect.apply(close, inner, []), origin, (res) => {
             if (!isObjectLike(res)) throw notAnIteratorResult();
             throw new TypeError("The iterator does not provide a 'throw' method");
           });
@@ -537,7 +556,7 @@ const asyncGeneratorDelegate = (inner) => {
       if (close == null) return { done: true, value };
       waiting = true;
       let next;
-      try { next = close.call(inner, value); } catch (error) { next = nativeReject(error); }
+      try { next = Reflect.apply(close, inner, [value]); } catch (error) { next = nativeReject(error); }
       return { done: false, value: new OverloadYield(next, 1) };
     },
   };
