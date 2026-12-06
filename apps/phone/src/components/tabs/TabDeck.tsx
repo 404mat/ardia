@@ -120,6 +120,7 @@ import { deckLivePreview, deckLivePreviewShrink, deckPull, expandLiveDeckPreview
 import { cardHitSeq, currentPhoneGeneration, DECK_HIT_LABELS, deckAwaitsEntrance, deckTurn, deckCardLift, deckChromeOwned, deckChromeTurn, deckCommandPending, deckLiftCurrent, settleDeckCommand, deckGeometryChanged, deckHitMark, deckLive, deckOwnsInput, deckRevisionOf, dropDeckHits, followDeckChromeOnUI, forgetPreparedDeck, markDeckEntranceCommitted, peekDeckHit, prepareDeck, takeDeckCardHit, takeDeckHit, useDeckHits, usePhoneTurn, type DeckCardLift, type DeckHitCommand } from "../../state/browse/deckTurn";
 import { UiFrameMark, uiFrameMarkStyle } from "../ui/UiFrameMark";
 import { DECK_PULL, DECK_PULL_SPRING, pullTarget, stackPullTarget } from "../../lib/deckPull";
+import { deckEnterPose, deckEnterReveal } from "../../lib/deckEnter";
 import { glassFadeMs } from "../ui/motion";
 import { barSpanCenter, deckHeaderSides, deckStripOf, incognitoInHeader } from "../../lib/bottomBarSpan";
 import { useBarGlyphFade, useDeckPulled } from "./deckPulled";
@@ -333,6 +334,7 @@ export const TabDeck = memo(function TabDeck() {
   const waking = pulled.waking;
   const pulledSlide = pulled.revealProgress;
   const cardsOpacity = useSharedValue(first.cardsOpacity);
+  const deckReveal = useSharedValue(shown && !first.phase.id ? 0 : 1);
   const backdropStyle = useAnimatedStyle(
     () => ({ opacity: pulls || deckPhase.value === DECK_PHASE.closing ? 1 : material ? cardsOpacity.value : Math.min(1, positionProgress.value * BACKDROP_LEAD) }),
     [pulls, material],
@@ -346,8 +348,10 @@ export const TabDeck = memo(function TabDeck() {
     if (!shown) handedOverAway.value = 0;
   }, [shown]);
   const cardsStyle = useAnimatedStyle(() => {
-    if (!redesigned) return { opacity: cardsOpacity.value };
-    return { opacity: waking.value ? 1 : cardsOpacity.value * sideFade.value };
+    const pose = deckEnterPose(deckEnterReveal({ pulling: pulling.value, warm: deckPull.warm.value, liveTurn: deckLive.value, reveal: deckReveal.value }));
+    const transform = pose ? [{ translateY: pose.translateY }, { scale: pose.scale }] : [];
+    if (!redesigned) return { opacity: cardsOpacity.value, transform };
+    return { opacity: waking.value ? 1 : cardsOpacity.value * sideFade.value, transform };
   }, [redesigned]);
   const chromeProgress = pulled.revealProgress;
   const chromeOpacity = useDerivedValue(() => deckChromeOpacity(chromeProgress.value));
@@ -460,6 +464,7 @@ export const TabDeck = memo(function TabDeck() {
     scaleProgress.value = restsPosed ? 1 : 0;
     positionProgress.value = restsPosed ? 1 : 0;
     cardsOpacity.value = 0;
+    deckReveal.value = 1;
     touching.value = false;
     runOnUI(releaseDeckOnHideOnUI)();
     dropDeckHits();
@@ -518,6 +523,7 @@ export const TabDeck = memo(function TabDeck() {
         positionProgress.value = 1;
       }
       cardsOpacity.value = 1;
+      deckReveal.value = 1;
       const queued = deckPull.openAfter.value;
       endDeckPull();
       if (ANDROID) markDeckEntranceCommitted(pulledEntrance.turn, true);
@@ -531,6 +537,12 @@ export const TabDeck = memo(function TabDeck() {
       expandedIndex.value = -1;
       scaleProgress.value = 1;
       positionProgress.value = 1;
+      if (!cuts && !reduceMotion) {
+        deckReveal.value = 0;
+        deckReveal.value = withSpring(1, tabsMotion.deckEnter);
+      } else {
+        deckReveal.value = 1;
+      }
       cardsOpacity.value = cuts ? 1 : withTiming(1, { duration: tabsMotion.fade });
       if (entrance && (grid || cuts)) deckMotionDone(entrance);
       markTiming("deck motion");
@@ -545,6 +557,7 @@ export const TabDeck = memo(function TabDeck() {
     markTiming("deck motion");
     if (pulls) deckEntered(entrance);
     cardsOpacity.value = 1;
+    deckReveal.value = 1;
     scaleProgress.value = moveTo(1, tabsMotion.openScale);
     positionProgress.value = moveTo(1, tabsMotion.openPosition, (finished) => {
       "worklet";
