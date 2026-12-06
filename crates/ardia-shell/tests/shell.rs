@@ -1258,6 +1258,13 @@ export default function App(_props: {}, cx: any) {
       }
       const passed = await passOn().next();
       seen.push(`deleg:${passed.value instanceof Promise ? "promise" : passed.value}`);
+      let fake = "none";
+      try {
+        await Object.create(Promise.prototype);
+      } catch (err: any) {
+        fake = err.name;
+      }
+      seen.push(`fake:${fake}`);
       setOut(seen.join("|"));
     })();
   }
@@ -1282,7 +1289,7 @@ export default function App(_props: {}, cx: any) {
     wait_for_text(
         &view,
         &mut cx,
-        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom|deleg:promise",
+        "row|1|2|3|caught:boom|done|p1|p2|ret:1:stop:true|prim:TypeError|clean:1:true|recret:recovered:ret-err:false|fn:fn-ok:throw:TypeError:1|getter:getter-boom|deleg:promise|fake:TypeError",
     );
     click_center(&mut cx);
     wait_for_text(&view, &mut cx, "thenable-ok");
