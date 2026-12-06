@@ -22,7 +22,7 @@ import { SearchStage, SearchStagePanel, searchStageIsNative, type SearchStageHan
 import { useScreenLayout } from "../../state/app/screenLayout";
 import { isOpenDuo } from "../../lib/bottomBarSpan";
 import { initialPresence, presenceSettled, presenceShown, presenceTarget } from "../../lib/sheetPresence";
-import { clampedProgress, keyboardIsUp, keyboardProgress, liveLift, TRAY_LIFT, trayArrivalPose, trayDragDismisses, trayDragOffset, trayDragReleasesKeyboard, trayDragTranslation, trayOffset, trayVelocity } from "../../lib/trayMotion";
+import { clampedProgress, keyboardIsUp, keyboardProgress, liveLift, TRAY_LIFT, trayArrivalOrigin, trayArrivalPose, trayDragDismisses, trayDragOffset, trayDragReleasesKeyboard, trayDragTranslation, trayOffset, trayVelocity } from "../../lib/trayMotion";
 import { useOnboarding } from "../../state/onboarding/store";
 import { useVoice } from "../../state/voice/store";
 import { idleScrub, SCRUB, scrubBegin, scrubEnd, scrubMove, type RowFrame, type ScrubState } from "../../lib/trayScrub";
@@ -716,7 +716,7 @@ function TrayLayer({ session, closing, standby = false, onClosed }: LayerProps) 
     const arriving = trayArrivalPose(arrival.value, reduceMotion);
     return {
       opacity: reduceMotion ? dim.value * arriving.opacity : arriving.opacity,
-      transformOrigin: ["50%", trayHeight / 2, 0],
+      transformOrigin: trayArrivalOrigin(trayHeight),
       transform: [{ translateY: trayOffset(lift, drag.value, rise, trayHeight, panelRadius) + back.value * trayBackTravel + arriving.rise }, { scale: arriving.scale }],
     };
   }, [trayHeight, safeBottom, reduceMotion, command !== null, panelRadius]);

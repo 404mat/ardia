@@ -34,3 +34,29 @@ private func state(keyboard: CGFloat = 0, anticipated: CGFloat? = nil, landed: B
   #expect(state(anticipated: 320, landed: false, reduceMotion: false).lift == 320)
   #expect(state(anticipated: 320, landed: false, closing: true, reduceMotion: false).lift == 0)
 }
+
+@Test func reduceMotionHoldsTheLiftWhenSearchClosesWithTheKeyboardUpSoTheKeyboardLeavingCannotSlideIt() {
+  let closingOverKeyboard = state(keyboard: 300, landed: true, reduceMotion: true)
+  #expect(closingOverKeyboard.holdsLiftOnClose)
+  #expect(closingOverKeyboard.lift == 300)
+  #expect(!state(keyboard: 300, landed: true, reduceMotion: false).holdsLiftOnClose)
+}
+
+@Test func anAnticipatedLiftIsHeldOnCloseWithOrWithoutReduceMotion() {
+  #expect(state(anticipated: 320, landed: false, reduceMotion: false).holdsLiftOnClose)
+  #expect(state(anticipated: 320, landed: false, reduceMotion: true).holdsLiftOnClose)
+}
+
+@Test func reduceMotionKeepsAnExpiredKeyboardAnticipationInPlaceInsteadOfSpringingDown() {
+  let anticipating = state(anticipated: 320, landed: false, reduceMotion: true)
+  #expect(!anticipating.settlesAnticipation)
+  #expect(anticipating.keepsAnticipation(whenKeyboardMovesTo: 0))
+  #expect(!anticipating.keepsAnticipation(whenKeyboardMovesTo: 300))
+  #expect(anticipating.lift == 320)
+}
+
+@Test func withMotionAnExpiredKeyboardAnticipationSettlesToTheSafeArea() {
+  let anticipating = state(anticipated: 320, landed: false, reduceMotion: false)
+  #expect(anticipating.settlesAnticipation)
+  #expect(!anticipating.keepsAnticipation(whenKeyboardMovesTo: 0))
+}

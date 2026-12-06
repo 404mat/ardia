@@ -6,6 +6,7 @@ import {
   keyboardProgress,
   liveLift,
   TRAY_ARRIVAL,
+  trayArrivalOrigin,
   trayArrivalPose,
   TRAY_DRAG,
   trayDismissDistance,
@@ -123,4 +124,14 @@ test("with Reduce Motion the tray arrives in place: it only fades, with no rise 
     assert.equal(pose.scale, 1);
     assert.equal(pose.opacity, arrival);
   }
+});
+
+test("the tray's arrival scale is anchored at its bottom edge like the iPhone stage, so the panel grows upward and its bottom never lifts off its resting line", () => {
+  const trayHeight = 420;
+  const [x, y] = trayArrivalOrigin(trayHeight);
+  assert.equal(x, "50%");
+  assert.equal(y, trayHeight);
+  const { scale } = trayArrivalPose(0, false);
+  const bottomShift = (trayHeight - y) * (1 - scale);
+  assert.equal(bottomShift, 0);
 });

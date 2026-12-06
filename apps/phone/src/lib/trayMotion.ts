@@ -106,6 +106,11 @@ export function trayArrivalPose(arrival: number, reduceMotion: boolean): TrayArr
   return { opacity: shown, rise: (1 - arrival) * TRAY_ARRIVAL.rise, scale: TRAY_ARRIVAL.scale + (1 - TRAY_ARRIVAL.scale) * arrival };
 }
 
+export function trayArrivalOrigin(trayHeight: number): ["50%", number, 0] {
+  "worklet";
+  return ["50%", trayHeight, 0];
+}
+
 export function trayOffset(lift: number, drag: number, rise: number, trayHeight: number, cornerRadius: number): number {
   "worklet";
   const clamped = Math.min(Math.max(rise, 0), 1);

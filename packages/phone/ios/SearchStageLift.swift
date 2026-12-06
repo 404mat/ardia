@@ -14,4 +14,16 @@ struct StageLiftState: Equatable {
     let rests = reduceMotion ? isShown : !isClosing && (hasLanded || (isShown && anticipated != nil))
     return rests ? max(anticipated ?? keyboardHeight, safeBottom) : keyboardHeight
   }
+
+  var holdsLiftOnClose: Bool {
+    reduceMotion || (anticipated != nil && keyboardHeight <= 0)
+  }
+
+  var settlesAnticipation: Bool {
+    anticipated != nil && !reduceMotion
+  }
+
+  func keepsAnticipation(whenKeyboardMovesTo height: CGFloat) -> Bool {
+    reduceMotion && anticipated != nil && height <= 0
+  }
 }

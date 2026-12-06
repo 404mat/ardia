@@ -186,9 +186,11 @@ final class SearchStageView: ExpoView {
   private var offscreenDrop: CGFloat { trayHeight + BrowseLayout.sheetTopRadius }
   private var safeBottom: CGFloat { window?.safeAreaInsets.bottom ?? 0 }
 
-  private var liveLift: CGFloat {
-    StageLiftState(keyboardHeight: keyboardHeight, safeBottom: safeBottom, anticipated: anticipatedLift, hasLanded: hasLanded, isShown: isShown, isClosing: isClosing, reduceMotion: reduceMotion).lift
+  private var liftState: StageLiftState {
+    StageLiftState(keyboardHeight: keyboardHeight, safeBottom: safeBottom, anticipated: anticipatedLift, hasLanded: hasLanded, isShown: isShown, isClosing: isClosing, reduceMotion: reduceMotion)
   }
+
+  private var liveLift: CGFloat { liftState.lift }
 
   private func stopAnticipating() {
     anticipationTask?.cancel()
@@ -323,7 +325,7 @@ final class SearchStageView: ExpoView {
   private func settleWithoutKeyboard() {
     anticipationTask?.cancel()
     anticipationTask = nil
-    guard anticipatedLift != nil else { return }
+    guard liftState.settlesAnticipation else { return }
     stopRise()
     move(.spring(Motion.smoothSpring, velocity: 0)) { [self] in self.anticipatedLift = nil }
   }
@@ -355,7 +357,7 @@ final class SearchStageView: ExpoView {
   func close(_ exit: Exit, velocity: CGFloat) {
     guard isShown, !isClosing else { return }
     settledReported = false
-    if anticipatedLift != nil, !keyboardUp { heldLift = heldLift ?? liveLift }
+    if liftState.holdsLiftOnClose { heldLift = heldLift ?? liveLift }
     stopAnticipating()
     landingTask?.cancel()
     releaseTask?.cancel()
@@ -430,7 +432,7 @@ final class SearchStageView: ExpoView {
     guard window != nil else { return }
     let height = move.height
     if height > 0, isShown, !isClosing, searchFieldFocused, let geometry = keyboardGeometry { Self.keyboardMemory = StageKeyboardMemory(height: height, geometry: geometry) }
-    stopAnticipating()
+    if !liftState.keepsAnticipation(whenKeyboardMovesTo: height) { stopAnticipating() }
     keyboardHeight = height
     if isShown, keyboardUp, !isClosing, !hasLanded {
       landingTask?.cancel()
