@@ -725,6 +725,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
             document = generation,
             isPrivate = opened.isPrivate,
             title = opened.state.value.title,
+            url = opened.state.value.url,
             provider = provider,
             writing = PageSummaryWriting.live(account),
             read = { opened.readableContent() },

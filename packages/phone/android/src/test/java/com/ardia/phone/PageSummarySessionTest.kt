@@ -81,6 +81,7 @@ class PageSummarySessionTest {
             document = 1L,
             isPrivate = isPrivate,
             title = "Story",
+            url = "https://example.com/story",
             provider = provider,
             writing = PageSummaryWriting(cloud, local),
             read = read,
@@ -228,5 +229,15 @@ class PageSummarySessionTest {
         assertEquals(1, cloud.asked)
         assertEquals("- Cloud summary", made.text)
         assertFalse(made.canUseChatGPTOnPrivate)
+    }
+
+    @Test
+    fun shareTextIncludesTitleCleanedSummaryAndSourceUrl() {
+        val local = Local(OnDeviceWriter.Availability.Available, reply = "- Point one [1]\n- Point two")
+        val made = session(PageSummaryProvider.OnDevice, Cloud(isConnected = false), local)
+        made.start()
+        idle()
+        assertEquals(PageSummarySession.Phase.Done, made.phase)
+        assertEquals("Story\n\n• Point one\n• Point two\n\nhttps://example.com/story", made.shareText())
     }
 }

@@ -114,9 +114,9 @@ export function toastFromCard(card: ToastCard, id: number): Toast {
   };
 }
 
-export function showToast(card: ToastCard): void;
-export function showToast(message: string, icon: ToastIcon, durationMs?: number, action?: ToastAction | null): void;
-export function showToast(messageOrCard: string | ToastCard, icon: ToastIcon = "checkmark", durationMs?: number, action: ToastAction | null = null) {
+export function showToast(card: ToastCard): number;
+export function showToast(message: string, icon: ToastIcon, durationMs?: number, action?: ToastAction | null): number;
+export function showToast(messageOrCard: string | ToastCard, icon: ToastIcon = "checkmark", durationMs?: number, action: ToastAction | null = null): number {
   const card: ToastCard = typeof messageOrCard === "string" ? { title: messageOrCard, icon, tile: { kind: "icon", icon }, durationMs, action } : messageOrCard;
   const showing = useToasts.getState().toast;
   const key = card.key ?? card.title;
@@ -124,7 +124,7 @@ export function showToast(messageOrCard: string | ToastCard, icon: ToastIcon = "
     const updated = toastFromCard(card, showing.id);
     useToasts.setState({ toast: updated });
     scheduleDismissal(showing.id, updated.durationMs);
-    return;
+    return showing.id;
   }
   next += 1;
   const id = next;
@@ -132,6 +132,16 @@ export function showToast(messageOrCard: string | ToastCard, icon: ToastIcon = "
   const made = toastFromCard(card, id);
   useToasts.setState({ toast: made });
   scheduleDismissal(id, made.durationMs);
+  return id;
+}
+
+export function updateToast(id: number, card: ToastCard): boolean {
+  const showing = useToasts.getState().toast;
+  if (!showing || showing.id !== id) return false;
+  const updated = toastFromCard(card, showing.id);
+  useToasts.setState({ toast: updated });
+  scheduleDismissal(showing.id, updated.durationMs);
+  return true;
 }
 
 export function holdToast(holding: boolean) {

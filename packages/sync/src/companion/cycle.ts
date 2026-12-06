@@ -328,6 +328,24 @@ export function companionSend(input: { profile: string; key: string; u: string; 
   return { saved: save(true) };
 }
 
+function recordPublished(state: ScopeState | undefined, key: string): boolean {
+  if (!state) return false;
+  const record = state.records[key];
+  if (!record) return false;
+  if (state.outbox.some((op) => op.k === key)) return false;
+  if ((state.journal ?? []).some((file) => file.ops.some((op) => op.k === key))) return false;
+  if (state.skippedOversized?.[key] === record.h) return false;
+  return true;
+}
+
+export function companionSendPublished(input: { key: string }): { published: boolean } {
+  const c = loaded();
+  const key = `send:${input.key}`;
+  const queued = c.sends.find((s) => s.key === key);
+  if (queued) return { published: recordPublished(c.scopes[queued.scope], key) };
+  return { published: Object.values(c.scopes).some((state) => recordPublished(state, key)) };
+}
+
 export function companionRemovalsDone(input: { items: { profile: string; urls: string[] }[] }) {
   const c = loaded();
   for (const { profile, urls } of input.items) {

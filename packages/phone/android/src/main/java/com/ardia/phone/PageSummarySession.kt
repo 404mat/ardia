@@ -20,6 +20,7 @@ internal class PageSummarySession(
     val document: Long,
     val isPrivate: Boolean,
     title: String,
+    val url: String = "",
     private val provider: PageSummaryProvider,
     private val writing: PageSummaryWriting,
     private val read: suspend () -> ReadableContent,
@@ -70,6 +71,24 @@ internal class PageSummarySession(
 
     val canUseChatGPTOnPrivate: Boolean
         get() = isPrivate && cloudConnected && content != null && writer !is PageSummaryWriting.Writer.ChatGPT
+
+    fun shareText(): String {
+        val cleaned = com.ardia.research.ResearchAnswer.blocks(text)
+            .mapNotNull { block ->
+                val line = when (block) {
+                    is com.ardia.research.ResearchAnswer.Block.Heading -> com.ardia.research.ResearchAnswer.withoutCitations(block.text)
+                    is com.ardia.research.ResearchAnswer.Block.Bullet -> "• ${com.ardia.research.ResearchAnswer.withoutCitations(block.text)}"
+                    is com.ardia.research.ResearchAnswer.Block.Paragraph -> com.ardia.research.ResearchAnswer.withoutCitations(block.text)
+                }.trim()
+                line.takeIf { it.isNotEmpty() }
+            }
+            .joinToString("\n")
+        return listOfNotNull(
+            title.takeIf { it.isNotBlank() },
+            cleaned.takeIf { it.isNotBlank() },
+            url.takeIf { it.isNotBlank() },
+        ).joinToString("\n\n")
+    }
 
     fun start() {
         if (task != null) return

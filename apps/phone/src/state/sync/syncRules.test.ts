@@ -7,6 +7,7 @@ import {
   chooseFolderTitle,
   couldNotSendDetail,
   createSendDedupe,
+  createSendKey,
   isSyncQueuedOffline,
   pinAnnouncement,
   queuedSendDetail,
@@ -380,13 +381,16 @@ test("send dedupe blocks rapid repeats, retries failures, separates profiles, an
   assert.equal(dedupe.size(), 1);
 });
 
-test("sendDisposition requires a newer sync timestamp before claiming Sent and flags skipped cycles honestly", () => {
+test("sendDisposition requires exact publication confirmation before claiming Sent", () => {
   assert.equal(sendingToast("MacBook"), "Sending to MacBook…");
-  assert.equal(sendDisposition("updated", false, 1000, 1000, false), "sending");
-  assert.equal(sendDisposition("updated", true, 1000, 1000, false), "sending");
-  assert.equal(sendDisposition("updated", false, 1000, null, false), "sent");
-  assert.equal(sendDisposition("offline", false, 1000, 1000, false), "queued");
-  assert.equal(sendDisposition("stalled", false, 1000, 1000, false), "queued");
-  assert.equal(sendDisposition("updated", false, 1500, 1000, false), "sent");
-  assert.equal(sendDisposition("updated", false, 1000, 1000, true), "sent");
+  assert.equal(sendDisposition("updated", false, false, false), "queued");
+  assert.equal(sendDisposition("updated", false, null, false), "queued");
+  assert.equal(sendDisposition("updated", true, false, false), "sending");
+  assert.equal(sendDisposition("offline", false, false, false), "queued");
+  assert.equal(sendDisposition("offline", false, true, false), "sent");
+  assert.equal(sendDisposition("stalled", false, false, false), "queued");
+  assert.equal(sendDisposition("updated", false, true, false), "sent");
+  assert.equal(sendDisposition("updated", false, false, true), "sent");
+  assert.equal(queuedSendDetail("updated"), "Will send when sync catches up.");
+  assert.match(createSendKey(), /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
 });

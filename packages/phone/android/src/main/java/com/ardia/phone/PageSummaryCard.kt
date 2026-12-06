@@ -272,20 +272,7 @@ private fun SummaryActions(session: PageSummarySession, showRetry: Boolean, show
                         .clip(RoundedCornerShape(50))
                         .background(SystemPalette.tertiaryFill.current)
                         .clickable(role = Role.Button) {
-                            val cleaned = ResearchAnswer.blocks(session.text)
-                                .mapNotNull { block ->
-                                    val line = when (block) {
-                                        is ResearchAnswer.Block.Heading -> ResearchAnswer.withoutCitations(block.text)
-                                        is ResearchAnswer.Block.Bullet -> "• ${ResearchAnswer.withoutCitations(block.text)}"
-                                        is ResearchAnswer.Block.Paragraph -> ResearchAnswer.withoutCitations(block.text)
-                                    }.trim()
-                                    line.takeIf { it.isNotEmpty() }
-                                }
-                                .joinToString("\n")
-                            val body = listOfNotNull(
-                                session.title.takeIf { it.isNotBlank() },
-                                cleaned.takeIf { it.isNotBlank() },
-                            ).joinToString("\n\n")
+                            val body = session.shareText()
                             val intent = Intent(Intent.ACTION_SEND).apply {
                                 type = "text/plain"
                                 putExtra(Intent.EXTRA_SUBJECT, session.title)

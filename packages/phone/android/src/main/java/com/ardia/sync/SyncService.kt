@@ -51,6 +51,8 @@ interface SyncDevice {
 
     fun send(url: String, title: String, to: SyncedDevice, profileSyncId: String?, key: String, fromPrivateTab: Boolean): Boolean
 
+    fun isSendPublished(key: String): Boolean = false
+
     fun addBookmark(url: String, title: String, profileSyncId: String?, fromPrivateTab: Boolean): Boolean
 
     fun takeReceived(): List<ReceivedTab>
@@ -458,6 +460,12 @@ class SyncService(
         } catch (error: Exception) {
             false
         }
+    }
+
+    @Synchronized
+    override fun isSendPublished(key: String): Boolean {
+        val current = engine ?: return false
+        return runCatching { current.isSendPublished(key) }.getOrDefault(false)
     }
 
     fun addBookmark(url: String, title: String, profileSyncId: String? = null): Boolean = addBookmark(url, title, profileSyncId, fromPrivateTab = false)

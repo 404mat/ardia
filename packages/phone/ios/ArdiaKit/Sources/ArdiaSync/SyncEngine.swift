@@ -221,6 +221,13 @@ public actor SyncEngine {
     try mutate("companionSend", SendInput(profile: profileSyncId, key: key.uuidString.lowercased(), u: url, t: title, to: device, at: now().millisecondsSince1970))
   }
 
+  public func isSendPublished(key: UUID) throws -> Bool {
+    try checkLive()
+    try load()
+    let json = try script().call(.sync, "companionSendPublished", json: [String(decoding: Self.encoder.encode(SendStatusInput(key: key.uuidString.lowercased())), as: UTF8.self)])
+    return (try? JSONDecoder().decode(SendPublished.self, from: Data(json.utf8)))?.published == true
+  }
+
   public func acknowledge(_ tabs: [ReceivedTab]) throws {
     try checkLive()
     guard !tabs.isEmpty else { return }
@@ -385,6 +392,14 @@ private struct Saved: Decodable {
   var saved: Bool
   var refused: Bool?
   var existing: Bool?
+}
+
+private struct SendStatusInput: Encodable {
+  var key: String
+}
+
+private struct SendPublished: Decodable {
+  var published: Bool
 }
 
 private struct CycleInput: Encodable {

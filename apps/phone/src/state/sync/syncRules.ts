@@ -200,21 +200,33 @@ export type SendDisposition = "sending" | "sent" | "queued";
 export function sendDisposition(
   phase: SyncPhase,
   isSyncing: boolean,
-  lastSynced: number | null,
-  beforeLastSynced: number | null,
+  published: boolean | null,
   isDemo: boolean,
 ): SendDisposition {
-  if (isDemo) return "sent";
+  if (isDemo || published === true) return "sent";
   if (isSyncQueuedOffline(phase)) return "queued";
   if (isSyncing) return "sending";
-  if (phase === "updated" && lastSynced !== null && lastSynced !== beforeLastSynced) return "sent";
-  return "sending";
+  return "queued";
+}
+
+export function createSendKey(): string {
+  const bytes = new Uint8Array(16);
+  const cryptoObj = globalThis.crypto;
+  if (cryptoObj?.getRandomValues) {
+    cryptoObj.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < 16; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40;
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80;
+  const hex = Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
 export function queuedSendDetail(phase: SyncPhase): string {
   if (phase === "needsFolderAccess") return "Choose your sync folder to send.";
-  if (phase === "stalled") return "Will send when sync catches up.";
-  return "Will send when online.";
+  if (phase === "offline") return "Will send when online.";
+  return "Will send when sync catches up.";
 }
 
 export const COULD_NOT_SEND_DETAIL = "Check your connection and try again.";

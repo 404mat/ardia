@@ -1689,6 +1689,7 @@ __define("packages/sync/src/companion/cycle.ts", function (exports, __require) {
   __export(exports, "runCompanionCycle", () => runCompanionCycle);
   __export(exports, "companionView", () => companionView);
   __export(exports, "companionSend", () => companionSend);
+  __export(exports, "companionSendPublished", () => companionSendPublished);
   __export(exports, "companionRemovalsDone", () => companionRemovalsDone);
   __export(exports, "companionAcknowledge", () => companionAcknowledge);
   __export(exports, "companionAddBookmark", () => companionAddBookmark);
@@ -2006,6 +2007,24 @@ function companionSend(input                                                    
     c.sends.push({ scope: profileScope(input.profile), key, value: { u: input.u, t: input.t, to: input.to, from: c.device, at: input.at } });
   }
   return { saved: save(true) };
+}
+
+function recordPublished(state                        , key        )          {
+  if (!state) return false;
+  const record = state.records[key];
+  if (!record) return false;
+  if (state.outbox.some((op) => op.k === key)) return false;
+  if ((state.journal ?? []).some((file) => file.ops.some((op) => op.k === key))) return false;
+  if (state.skippedOversized?.[key] === record.h) return false;
+  return true;
+}
+
+function companionSendPublished(input                 )                         {
+  const c = loaded();
+  const key = `send:${input.key}`;
+  const queued = c.sends.find((s) => s.key === key);
+  if (queued) return { published: recordPublished(c.scopes[queued.scope], key) };
+  return { published: Object.values(c.scopes).some((state) => recordPublished(state, key)) };
 }
 
 function companionRemovalsDone(input                                                  ) {

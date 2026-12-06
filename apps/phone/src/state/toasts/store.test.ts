@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mock, test } from "node:test";
-import { dismissToast, holdToast, showToast, TOAST_ACTION_DURATION_MS, TOAST_DURATION_MS, TOAST_RELEASE_MS, toastDuration, useToasts } from "./store.ts";
+import { dismissToast, holdToast, showToast, TOAST_ACTION_DURATION_MS, TOAST_DURATION_MS, TOAST_RELEASE_MS, toastDuration, updateToast, useToasts } from "./store.ts";
 
 test("the same message shown again keeps the toast and only extends its time, as Compose's ToastCenter does", () => {
   mock.timers.enable({ apis: ["setTimeout"] });
@@ -93,6 +93,23 @@ test("a card is spoken as its title and detail unless it names its own spoken wo
     assert.equal(useToasts.getState().toast!.spoken, "Cleared Browsing Data, History · Last Hour");
     showToast({ title: "3 Tabs from MacBook Pro", detail: "example.com, ardia.dev", spoken: "3 Tabs from MacBook Pro" });
     assert.equal(useToasts.getState().toast!.spoken, "3 Tabs from MacBook Pro");
+  } finally {
+    dismissToast();
+  }
+});
+
+test("updateToast updates only the matching toast identity and never replaces a newer toast", () => {
+  try {
+    const sendingId = showToast({ key: "send:1", title: "Sending to Mac…", icon: "sent" });
+    assert.equal(updateToast(sendingId, { key: "send:1", title: "Sent to Mac", icon: "sent" }), true);
+    assert.equal(useToasts.getState().toast?.id, sendingId);
+    assert.equal(useToasts.getState().toast?.title, "Sent to Mac");
+
+    const newerId = showToast({ key: "copy:1", title: "Copied Link", icon: "link" });
+    assert.notEqual(newerId, sendingId);
+    assert.equal(updateToast(sendingId, { key: "send:1", title: "Queued for Mac", icon: "sent" }), false);
+    assert.equal(useToasts.getState().toast?.id, newerId);
+    assert.equal(useToasts.getState().toast?.title, "Copied Link");
   } finally {
     dismissToast();
   }
