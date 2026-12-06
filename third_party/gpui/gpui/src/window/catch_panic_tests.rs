@@ -478,3 +478,146 @@ fn deferred_child_panics_inside_guarded_view_are_caught_in_prepaint_and_paint(
         cx.run_until_parked();
     }
 }
+
+#[crate::test]
+fn outer_deferred_paint_panic_discards_nested_guarded_deferred_and_recomputes_hit_test(
+    cx: &mut TestAppContext,
+) {
+    struct NestedDeferredBomb {
+        child: AnyElement,
+    }
+
+    impl Element for NestedDeferredBomb {
+        type RequestLayoutState = ();
+        type PrepaintState = ();
+
+        fn id(&self) -> Option<ElementId> {
+            None
+        }
+
+        fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+            None
+        }
+
+        fn request_layout(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            window: &mut Window,
+            cx: &mut App,
+        ) -> (LayoutId, ()) {
+            let child = self.child.request_layout(window, cx);
+            let mut style = Style::default();
+            style.size.width = relative(1.).into();
+            style.size.height = relative(1.).into();
+            (window.request_layout(style, [child], cx), ())
+        }
+
+        fn prepaint(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            bounds: Bounds<Pixels>,
+            _: &mut (),
+            window: &mut Window,
+            cx: &mut App,
+        ) {
+            window.insert_hitbox(bounds, HitboxBehavior::BlockMouse);
+            self.child.prepaint(window, cx);
+        }
+
+        fn paint(
+            &mut self,
+            _: Option<&GlobalElementId>,
+            _: Option<&InspectorElementId>,
+            _: Bounds<Pixels>,
+            _: &mut (),
+            _: &mut (),
+            window: &mut Window,
+            cx: &mut App,
+        ) {
+            self.child.paint(window, cx);
+            panic!("outer deferred paint panicked");
+        }
+    }
+
+    struct NestedDeferredStage {
+        clicks: Rc<Cell<usize>>,
+    }
+
+    impl Render for NestedDeferredStage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let clicks = self.clicks.clone();
+            let nested = Guarded::new(
+                deferred(
+                    div()
+                        .w(px(DEFERRED_QUAD))
+                        .h(px(DEFERRED_QUAD))
+                        .bg(green())
+                        .occlude(),
+                )
+                .with_priority(2)
+                .into_any_element(),
+            )
+            .into_any_element();
+            div()
+                .size(px(120.0))
+                .relative()
+                .child(div().id("underneath").absolute().size_full().on_mouse_down(
+                    MouseButton::Left,
+                    move |_, _, _| {
+                        clicks.set(clicks.get() + 1);
+                    },
+                ))
+                .child(
+                    div().absolute().size_full().child(Guarded::new(
+                        deferred(NestedDeferredBomb { child: nested })
+                            .with_priority(1)
+                            .into_any_element(),
+                    )),
+                )
+        }
+    }
+
+    let clicks = Rc::new(Cell::new(0));
+    let window = cx.add_window({
+        let clicks = clicks.clone();
+        move |_, _| NestedDeferredStage { clicks }
+    });
+    cx.run_until_parked();
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_mouse_move(point(px(10.0), px(10.0)), None, Modifiers::none());
+    cx.run_until_parked();
+    let (nested_quads, live_draws, hit_ids, expected_ids) = window
+        .update(&mut visual, |_, window, _| {
+            let live_draws = window
+                .rendered_frame
+                .deferred_draws
+                .iter()
+                .filter(|draw| draw.element.is_some())
+                .count();
+            let expected = window.rendered_frame.hit_test(point(px(10.0), px(10.0)));
+            (
+                quads_sized(window, DEFERRED_QUAD),
+                live_draws,
+                window.mouse_hit_test.ids.clone(),
+                expected.ids,
+            )
+        })
+        .unwrap();
+    assert_eq!(
+        nested_quads, 0,
+        "nested deferred draw under its own guard must not paint after outer deferred paint panics"
+    );
+    assert_eq!(live_draws, 0, "no deferred draws remain active after panic");
+    assert_eq!(
+        hit_ids, expected_ids,
+        "mouse_hit_test must be recomputed after deferred paint panic discards an occluding hitbox"
+    );
+    visual.simulate_click(point(px(10.0), px(10.0)), Modifiers::default());
+    assert_eq!(
+        clicks.get(),
+        1,
+        "underlying element receives clicks after both outer and nested deferred hitboxes are discarded"
+    );
+}

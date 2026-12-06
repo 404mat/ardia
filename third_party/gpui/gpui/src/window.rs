@@ -5136,7 +5136,6 @@ impl Window {
             } else {
                 self.discard_prepainted(prepared.prepaint);
                 self.tooltip_bounds = None;
-                self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
             }
         }
 
@@ -5431,34 +5430,51 @@ impl Window {
         }
 
         let traversal_order = self.deferred_draw_traversal_order();
-        let mut deferred_draws = mem::take(&mut self.next_frame.deferred_draws);
         for deferred_draw_ix in traversal_order {
-            let deferred_draw = &mut deferred_draws[deferred_draw_ix];
-            self.element_id_stack
-                .clone_from(&deferred_draw.element_id_stack);
-            self.next_frame
-                .dispatch_tree
-                .set_active_node(deferred_draw.parent_node);
+            let (parent_node, content_mask, paint_transform, guard) = {
+                let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
+                self.element_id_stack
+                    .clone_from(&deferred_draw.element_id_stack);
+                (
+                    deferred_draw.parent_node,
+                    deferred_draw.content_mask,
+                    deferred_draw.paint_transform,
+                    deferred_draw.guard.clone(),
+                )
+            };
+            self.next_frame.dispatch_tree.set_active_node(parent_node);
 
             let paint_start = self.paint_index();
-            let content_mask = deferred_draw.content_mask;
-            let paint_transform = deferred_draw.paint_transform;
-            let guard = deferred_draw.guard.clone();
             if guard.as_ref().is_some_and(|flag| flag.get()) {
-                deferred_draw.element = None;
-                let a11y_ids = mem::take(&mut deferred_draw.a11y_ids);
+                let (a11y_ids, token) = {
+                    let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
+                    deferred_draw.element = None;
+                    deferred_draw.paint_range = PaintIndex::default()..PaintIndex::default();
+                    (
+                        mem::take(&mut deferred_draw.a11y_ids),
+                        deferred_draw.caught_token.take(),
+                    )
+                };
                 self.a11y.discard_finished_ids(&a11y_ids);
-                if let Some(token) = deferred_draw.caught_token.take()
+                if let Some(token) = token
                     && let Some(caught) = self.take_caught_prepaint(token)
                 {
                     self.discard_prepainted(caught);
                 }
-                deferred_draw.paint_range = PaintIndex::default()..PaintIndex::default();
                 continue;
             }
-            if let Some(mut element) = deferred_draw.element.take() {
-                let current_view = deferred_draw.current_view;
-                let rem_size = deferred_draw.rem_size;
+            let (element, current_view, rem_size, token, paint_range, cached_views) = {
+                let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
+                (
+                    deferred_draw.element.take(),
+                    deferred_draw.current_view,
+                    deferred_draw.rem_size,
+                    deferred_draw.caught_token.take(),
+                    deferred_draw.paint_range.clone(),
+                    deferred_draw.cached_views.clone(),
+                )
+            };
+            if let Some(mut element) = element {
                 let mut run_paint = |window: &mut Window, cx: &mut App| {
                     let rems_outside = crate::geometry::take_rems_read();
                     let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
@@ -5477,42 +5493,47 @@ impl Window {
                     (rem_dependent, accessed_entities)
                 };
                 if let Some(flag) = guard {
-                    let token = deferred_draw.caught_token.take();
                     if let Some((rem_dependent, accessed_entities)) =
                         self.catch_paint(token, cx, run_paint)
                     {
+                        let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
                         deferred_draw.rem_dependent |= rem_dependent;
                         deferred_draw.accessed_entities.extend(accessed_entities);
                         deferred_draw.element = Some(element);
                     } else {
                         flag.set(true);
-                        let a11y_ids = mem::take(&mut deferred_draw.a11y_ids);
+                        let a11y_ids = {
+                            let deferred_draw =
+                                &mut self.next_frame.deferred_draws[deferred_draw_ix];
+                            deferred_draw.paint_range =
+                                PaintIndex::default()..PaintIndex::default();
+                            mem::take(&mut deferred_draw.a11y_ids)
+                        };
                         self.a11y.discard_finished_ids(&a11y_ids);
-                        deferred_draw.paint_range = PaintIndex::default()..PaintIndex::default();
                         continue;
                     }
                 } else {
                     let (rem_dependent, accessed_entities) = run_paint(self, cx);
+                    let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
                     deferred_draw.rem_dependent |= rem_dependent;
                     deferred_draw.accessed_entities.extend(accessed_entities);
                     deferred_draw.element = Some(element);
                 }
             } else {
-                self.reuse_paint(deferred_draw.paint_range.clone());
+                self.reuse_paint(paint_range.clone());
                 let reused = paint_start.clone()..self.paint_index();
                 let drift = mem::take(&mut self.scene_replay_drift);
                 crate::view::rebase_cached_views(
                     self,
-                    &deferred_draw.cached_views,
+                    &cached_views,
                     None,
-                    Some((&deferred_draw.paint_range, &reused, &drift)),
+                    Some((&paint_range, &reused, &drift)),
                 );
                 self.scene_replay_drift = drift;
             }
             let paint_end = self.paint_index();
-            deferred_draw.paint_range = paint_start..paint_end;
+            self.next_frame.deferred_draws[deferred_draw_ix].paint_range = paint_start..paint_end;
         }
-        self.next_frame.deferred_draws = deferred_draws;
         self.element_id_stack.clear();
     }
 
@@ -5818,6 +5839,7 @@ impl Window {
 
     fn discard_prepainted(&mut self, caught: CaughtPrepaint) {
         let mut a11y_ids = caught.a11y_ids;
+        let mut drop_tokens = Vec::new();
         let frame = &mut self.next_frame;
         let mut pending = vec![caught.range];
         let mut discarded_draws = FxHashSet::default();
@@ -5849,14 +5871,22 @@ impl Window {
                 }
                 let draw = &mut frame.deferred_draws[index];
                 draw.element = None;
-                draw.caught_token = None;
+                if let Some(token) = draw.caught_token.take() {
+                    drop_tokens.push(token);
+                }
                 draw.paint_range = PaintIndex::default()..PaintIndex::default();
                 draw.cached_views = Rc::from(Vec::new());
                 a11y_ids.extend(draw.a11y_ids.drain(..));
                 pending.push(draw.prepaint_range.clone());
             }
         }
+        for token in drop_tokens {
+            let _ = self.take_caught_prepaint(token);
+        }
         self.a11y.discard_finished_ids(&a11y_ids);
+        if self.invalidator.is_painting() {
+            self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
+        }
     }
 
     #[allow(missing_docs)]

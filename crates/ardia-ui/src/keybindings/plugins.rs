@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::time::{Duration, Instant};
 
@@ -608,45 +609,172 @@ impl PluginKeymapRegistry {
             .map(|(_, other)| other.when.as_ref())
             .collect();
         let start = overlap.cloned().unwrap_or_default();
-        uncovered_in(&start, &higher, 16)
+        uncovered_in(&start, &higher)
     }
 }
 
-fn uncovered_in(region: &When, higher: &[Option<&When>], depth: usize) -> bool {
-    let mut relevant: Vec<&When> = Vec::new();
+fn uncovered_in(region: &When, higher: &[Option<&When>]) -> bool {
+    let mut vars: HashMap<&str, usize> = HashMap::new();
+    for (_, name) in &region.terms {
+        let next = vars.len();
+        vars.entry(name.as_str()).or_insert(next);
+    }
     for blocker in higher {
         let Some(blocker) = blocker else {
             return false;
         };
-        if !region.can_overlap(blocker) {
-            continue;
+        for (_, name) in &blocker.terms {
+            let next = vars.len();
+            vars.entry(name.as_str()).or_insert(next);
         }
-        if when_covers(Some(region), Some(blocker)) {
+    }
+    let mut assignment = vec![None; vars.len()];
+    for (positive, name) in &region.terms {
+        let var = vars[name.as_str()];
+        if assignment[var] == Some(!*positive) {
             return false;
         }
-        relevant.push(blocker);
+        assignment[var] = Some(*positive);
     }
-    let Some(first) = relevant.first() else {
-        return true;
+    let mut clauses: Vec<Vec<(usize, bool)>> = Vec::with_capacity(higher.len());
+    for blocker in higher {
+        let Some(blocker) = blocker else {
+            return false;
+        };
+        let mut clause: Vec<(usize, bool)> = Vec::with_capacity(blocker.terms.len());
+        let mut tautology = false;
+        for (positive, name) in &blocker.terms {
+            let literal = (vars[name.as_str()], !*positive);
+            if clause.contains(&(literal.0, !literal.1)) {
+                tautology = true;
+                break;
+            }
+            if !clause.contains(&literal) {
+                clause.push(literal);
+            }
+        }
+        if tautology {
+            continue;
+        }
+        if clause.is_empty() {
+            return false;
+        }
+        clauses.push(clause);
+    }
+    dpll_satisfiable(&clauses, &mut assignment)
+}
+
+fn dpll_satisfiable(clauses: &[Vec<(usize, bool)>], assignment: &mut [Option<bool>]) -> bool {
+    let mut trail: Vec<usize> = Vec::new();
+    let result = loop {
+        let mut propagated = false;
+        let mut conflict = false;
+        for clause in clauses {
+            let mut satisfied = false;
+            let mut unassigned = 0usize;
+            let mut unit = None;
+            for &(var, positive) in clause {
+                match assignment[var] {
+                    Some(value) if value == positive => {
+                        satisfied = true;
+                        break;
+                    }
+                    Some(_) => {}
+                    None => {
+                        unassigned += 1;
+                        unit = Some((var, positive));
+                    }
+                }
+            }
+            if satisfied {
+                continue;
+            }
+            if unassigned == 0 {
+                conflict = true;
+                break;
+            }
+            if unassigned == 1
+                && let Some((var, positive)) = unit
+            {
+                assignment[var] = Some(positive);
+                trail.push(var);
+                propagated = true;
+            }
+        }
+        if conflict {
+            break false;
+        }
+        if propagated {
+            continue;
+        }
+        let mut seen_pos = vec![false; assignment.len()];
+        let mut seen_neg = vec![false; assignment.len()];
+        let mut best: Option<(usize, (usize, bool))> = None;
+        for clause in clauses {
+            let mut satisfied = false;
+            let mut unassigned = 0usize;
+            let mut first_open = None;
+            for &(var, positive) in clause {
+                match assignment[var] {
+                    Some(value) if value == positive => {
+                        satisfied = true;
+                        break;
+                    }
+                    Some(_) => {}
+                    None => {
+                        unassigned += 1;
+                        if first_open.is_none() {
+                            first_open = Some((var, positive));
+                        }
+                    }
+                }
+            }
+            if satisfied {
+                continue;
+            }
+            for &(var, positive) in clause {
+                if assignment[var].is_none() {
+                    if positive {
+                        seen_pos[var] = true;
+                    } else {
+                        seen_neg[var] = true;
+                    }
+                }
+            }
+            if let Some(pick) = first_open
+                && best.is_none_or(|(len, _)| unassigned < len)
+            {
+                best = Some((unassigned, pick));
+            }
+        }
+        let Some((_, (branch_var, branch_pol))) = best else {
+            break true;
+        };
+        let mut pure_assigned = false;
+        for var in 0..assignment.len() {
+            if assignment[var].is_none() && seen_pos[var] != seen_neg[var] {
+                assignment[var] = Some(seen_pos[var]);
+                trail.push(var);
+                pure_assigned = true;
+            }
+        }
+        if pure_assigned {
+            continue;
+        }
+        assignment[branch_var] = Some(branch_pol);
+        if dpll_satisfiable(clauses, assignment) {
+            assignment[branch_var] = None;
+            break true;
+        }
+        assignment[branch_var] = Some(!branch_pol);
+        let sat = dpll_satisfiable(clauses, assignment);
+        assignment[branch_var] = None;
+        break sat;
     };
-    if depth == 0 {
-        return true;
+    for var in trail {
+        assignment[var] = None;
     }
-    let Some((positive, name)) = first
-        .terms
-        .iter()
-        .find(|term| !region.terms.iter().any(|known| known.1 == term.1))
-    else {
-        return false;
-    };
-    let mut outside = region.clone();
-    outside.terms.push((!positive, name.clone()));
-    if uncovered_in(&outside, higher, depth - 1) {
-        return true;
-    }
-    let mut inside = region.clone();
-    inside.terms.push((*positive, name.clone()));
-    uncovered_in(&inside, higher, depth - 1)
+    result
 }
 
 struct FoundConflict {
@@ -669,19 +797,6 @@ fn intersect_when(a: Option<&When>, b: Option<&When>) -> Option<Option<When>> {
             })
         }),
     }
-}
-
-fn when_covers(narrow: Option<&When>, broad: Option<&When>) -> bool {
-    let Some(broad) = broad else {
-        return true;
-    };
-    let Some(narrow) = narrow else {
-        return broad.terms.is_empty();
-    };
-    broad
-        .terms
-        .iter()
-        .all(|term| narrow.terms.iter().any(|known| known == term))
 }
 
 fn note_conflict(
@@ -1074,5 +1189,59 @@ mod tests {
         );
         assert!(prefix_winners.contains(&("ed", "editor-g")));
         assert!(prefix_winners.contains(&("pg", "page-g")));
+    }
+
+    #[test]
+    fn deep_partition_of_seventeen_flags_still_fully_covers_a_global_binding() {
+        let mut registry = PluginKeymapRegistry::new();
+        let _ = registry
+            .register(PluginBinding::new("base", "global-g", "g").unwrap())
+            .unwrap();
+        let _ = registry
+            .register(PluginBinding::new("chord", "goto-tab", "g t").unwrap())
+            .unwrap();
+        let flags: Vec<String> = (0..17).map(|i| format!("Flag{i}")).collect();
+        for i in 0..flags.len() {
+            let mut clauses: Vec<String> = flags[..i].iter().map(|f| format!("!{f}")).collect();
+            clauses.push(flags[i].clone());
+            let expr = clauses.join(" && ");
+            let _ = registry
+                .register(
+                    PluginBinding::new("cover", format!("branch-{i}"), "g")
+                        .unwrap()
+                        .when(&expr)
+                        .unwrap()
+                        .layer(KeyLayer::User),
+                )
+                .unwrap();
+        }
+        let partial = registry.conflicts();
+        assert!(
+            partial
+                .iter()
+                .any(|c| c.prefix && c.keys == "g" && c.winner.1 == "global-g"),
+            "with all-false uncovered, global-g is still a prefix winner: {partial:?}"
+        );
+        let all_false = flags
+            .iter()
+            .map(|f| format!("!{f}"))
+            .collect::<Vec<_>>()
+            .join(" && ");
+        let _ = registry
+            .register(
+                PluginBinding::new("cover", "branch-none", "g")
+                    .unwrap()
+                    .when(&all_false)
+                    .unwrap()
+                    .layer(KeyLayer::User),
+            )
+            .unwrap();
+        let full = registry.conflicts();
+        assert!(
+            !full
+                .iter()
+                .any(|c| c.prefix && c.keys == "g" && c.winner.1 == "global-g"),
+            "with all 18 partition branches present, global-g is completely covered: {full:?}"
+        );
     }
 }

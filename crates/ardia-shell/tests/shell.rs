@@ -635,9 +635,11 @@ fn widget_state_taken_while_materializing_follows_its_keyed_row(app: &mut TestAp
 
 #[gpui::test]
 fn native_await_and_unrelated_updates_preserve_per_input_value_origin(app: &mut TestAppContext) {
-    let pending: Arc<Mutex<Vec<(String, ardia_shell::Responder)>>> =
+    let pending_echo: Arc<Mutex<Vec<(String, ardia_shell::Responder)>>> =
         Arc::new(Mutex::new(Vec::new()));
-    let module_pending = pending.clone();
+    let pending_gate: Arc<Mutex<Vec<ardia_shell::Responder>>> = Arc::new(Mutex::new(Vec::new()));
+    let module_echo = pending_echo.clone();
+    let module_gate = pending_gate.clone();
     let host_module = HostModule::new("ardia/async_test")
         .async_fn(
             "echo",
@@ -648,7 +650,14 @@ fn native_await_and_unrelated_updates_preserve_per_input_value_origin(app: &mut 
                     .and_then(serde_json::Value::as_str)
                     .unwrap_or("")
                     .to_owned();
-                module_pending.lock().push((value, responder));
+                module_echo.lock().push((value, responder));
+            },
+        )
+        .async_fn(
+            "gate",
+            Signature::new().returns("string"),
+            move |_args, responder| {
+                module_gate.lock().push(responder);
             },
         )
         .event("status", "string");
@@ -661,7 +670,7 @@ fn native_await_and_unrelated_updates_preserve_per_input_value_origin(app: &mut 
             "{ value?: string }"
         }
         fn events(&self) -> &[(&'static str, &'static str)] {
-            &[("change", "string")]
+            &[("change", "string"), ("submit", "string")]
         }
         fn render(
             &self,
@@ -687,22 +696,37 @@ fn native_await_and_unrelated_updates_preserve_per_input_value_origin(app: &mut 
 
     let source = r#"
 import { ProbeInput } from "ardia/widgets";
-import { echo, status } from "ardia/async_test";
+import { echo, gate, status } from "ardia/async_test";
 export default function App(_props: {}, cx: any) {
-  const [draft, setDraft] = cx.useState("");
+  const [draft, setDraft] = cx.useState({ text: "" });
   const [label, setLabel] = cx.useState("idle");
-  const bound = cx.useRef(false);
-  if (!bound.current) {
-    bound.current = true;
+  const shared = cx.useRef(null);
+  if (!shared.current) {
+    const p = gate();
+    p.then(() => setLabel("ready"));
+    shared.current = p;
     status.on((next: string) => setLabel(next));
   }
   return (
     <div class="flex flex-col size-full">
       <ProbeInput
-        value={draft}
+        value={draft.text}
         onChange={async (next: string) => {
+          if (next === "a") {
+            await shared.current;
+            setDraft({ text: next });
+            return;
+          }
           const answered = await echo(next);
-          setDraft(answered);
+          setDraft({ text: answered });
+        }}
+        onSubmit={(mode: string) => {
+          if (mode === "bounce") {
+            setDraft({ text: "x" });
+            setDraft({ text: "" });
+          } else {
+            setDraft({ text: "" });
+          }
         }}
       />
       <div>{label}</div>
@@ -721,6 +745,16 @@ export default function App(_props: {}, cx: any) {
     let (view, mut cx) = open(app, &runtime, MountSpec::new("async_input.tsx"));
     cx.run_until_parked();
 
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while pending_gate.lock().is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "render-started gate call started"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let respond_gate = pending_gate.lock().remove(0);
+
     let captured = emitter.lock().clone().expect("widget captured emitter");
     let seq_a = captured
         .emit_seq("change", &json!("a"))
@@ -731,18 +765,15 @@ export default function App(_props: {}, cx: any) {
     assert!(seq_ab > seq_a);
 
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while pending.lock().len() < 2 {
+    while pending_echo.lock().is_empty() {
         assert!(
             std::time::Instant::now() < deadline,
-            "both async calls started"
+            "echo call for ab started"
         );
         std::thread::sleep(Duration::from_millis(5));
     }
-    let mut calls: Vec<_> = pending.lock().drain(..).collect();
-    assert_eq!(calls[0].0, "a");
-    assert_eq!(calls[1].0, "ab");
-    let (_, respond_ab) = calls.pop().unwrap();
-    let (_, respond_a) = calls.pop().unwrap();
+    let (arg_ab, respond_ab) = pending_echo.lock().remove(0);
+    assert_eq!(arg_ab, "ab");
 
     respond_ab.resolve(json!("ab"));
     wait_for(&view, &mut cx, "ab settles first", |view| {
@@ -753,57 +784,85 @@ export default function App(_props: {}, cx: any) {
             })
         })
     });
+    let origin_of = |snap: &ardia_shell::Snapshot| {
+        snap.nodes
+            .iter()
+            .find_map(|node| match &node.kind {
+                NodeKind::Widget(w) => Some(w.value_origin),
+                _ => None,
+            })
+            .unwrap()
+    };
     let snap_ab = snapshot(&view, &mut cx).unwrap();
-    let origin_ab = snap_ab
-        .nodes
-        .iter()
-        .find_map(|node| match &node.kind {
-            NodeKind::Widget(w) => Some(w.value_origin),
-            _ => None,
-        })
-        .unwrap();
     assert_eq!(
-        origin_ab, seq_ab,
+        origin_of(&snap_ab),
+        seq_ab,
         "native await resumption preserves seq_ab"
     );
 
-    respond_a.resolve(json!("a"));
-    assert!(status_emitter.emit(&json!("ready")));
-    wait_for(&view, &mut cx, "stale a and status settle", |view| {
-        view.snapshot().is_some_and(|snap| {
-            snap.nodes.iter().any(|node| match &node.kind {
-                NodeKind::Widget(w) => w.props.get("value") == Some(&json!("a")),
-                _ => false,
-            }) && texts(snap).iter().any(|item| item == "ready")
-        })
-    });
+    respond_gate.resolve(json!("go"));
+    wait_for(
+        &view,
+        &mut cx,
+        "render-started promise settles stale a and label in one turn",
+        |view| {
+            view.snapshot().is_some_and(|snap| {
+                snap.nodes.iter().any(|node| match &node.kind {
+                    NodeKind::Widget(w) => w.props.get("value") == Some(&json!("a")),
+                    _ => false,
+                }) && texts(snap).iter().any(|item| item == "ready")
+            })
+        },
+    );
     let snap_a = snapshot(&view, &mut cx).unwrap();
-    let origin_a = snap_a
-        .nodes
-        .iter()
-        .find_map(|node| match &node.kind {
-            NodeKind::Widget(w) => Some(w.value_origin),
-            _ => None,
-        })
-        .unwrap();
     assert_eq!(
-        origin_a, seq_a,
-        "stale native await keeps seq_a even when an unrelated host event updates in the same batch"
+        origin_of(&snap_a),
+        seq_a,
+        "awaiting a render-started promise keeps seq_a on object state even when a render-time callback updates another hook in the same turn"
     );
 
     assert!(status_emitter.emit(&json!("synced")));
     wait_for_text(&view, &mut cx, "synced");
     let snap_after = snapshot(&view, &mut cx).unwrap();
-    let origin_after = snap_after
-        .nodes
-        .iter()
-        .find_map(|node| match &node.kind {
-            NodeKind::Widget(w) => Some(w.value_origin),
-            _ => None,
-        })
-        .unwrap();
     assert_eq!(
-        origin_after, seq_a,
+        origin_of(&snap_after),
+        seq_a,
         "an unrelated subsequent render preserves the widget's value_origin"
+    );
+
+    let captured = emitter.lock().clone().expect("widget captured emitter");
+    let seq_sub1 = captured
+        .emit_seq("submit", &json!("clear"))
+        .expect("first submit queued");
+    wait_for(&view, &mut cx, "first submit clears draft", |view| {
+        view.snapshot().is_some_and(|snap| {
+            snap.nodes.iter().any(|node| match &node.kind {
+                NodeKind::Widget(w) => {
+                    w.props.get("value") == Some(&json!("")) && w.value_origin == seq_sub1
+                }
+                _ => false,
+            })
+        })
+    });
+
+    let captured = emitter.lock().clone().expect("widget captured emitter");
+    let seq_sub2 = captured
+        .emit_seq("submit", &json!("bounce"))
+        .expect("second submit queued");
+    assert!(seq_sub2 > seq_sub1);
+    wait_for(
+        &view,
+        &mut cx,
+        "second submit updates value_origin even when rendered value stays empty",
+        |view| {
+            view.snapshot().is_some_and(|snap| {
+                snap.nodes.iter().any(|node| match &node.kind {
+                    NodeKind::Widget(w) => {
+                        w.props.get("value") == Some(&json!("")) && w.value_origin == seq_sub2
+                    }
+                    _ => false,
+                })
+            })
+        },
     );
 }

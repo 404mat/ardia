@@ -202,7 +202,7 @@ impl EchoGuard {
         if seen < self.sent {
             return None;
         }
-        if focused && origin != 0 && origin < self.latest_edit {
+        if origin != 0 && origin < self.latest_edit {
             self.last_value = Some(value.to_owned());
             return None;
         }
@@ -210,7 +210,7 @@ impl EchoGuard {
         self.last_value = Some(value.to_owned());
         let accepted_submit = self
             .submit
-            .filter(|submit| !focused || origin == 0 || origin >= *submit);
+            .filter(|submit| origin == 0 || origin >= *submit);
         if let Some(submit) = accepted_submit {
             self.submit = None;
             self.latest_edit = self.latest_edit.max(submit);
@@ -723,6 +723,11 @@ mod tests {
         assert_eq!(
             field, "",
             "a late edit echo arriving after a submit reset never restores the old text"
+        );
+        assert_eq!(
+            guard.resolve(Some("a"), 3, 1, &field, false),
+            None,
+            "a late edit echo never restores submitted text even after the field loses focus"
         );
         show(&mut guard, "external", 3, 0, &mut field);
         assert_eq!(

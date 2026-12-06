@@ -5,7 +5,7 @@ use oxc::codegen::Codegen;
 use oxc::parser::Parser;
 use oxc::semantic::SemanticBuilder;
 use oxc::span::SourceType;
-use oxc::transformer::{JsxRuntime, TransformOptions, Transformer};
+use oxc::transformer::{HelperLoaderMode, JsxRuntime, TransformOptions, Transformer};
 
 pub const JSX_IMPORT_SOURCE: &str = "ardia/ui";
 pub const ES_TARGET: &str = "es2023";
@@ -68,7 +68,7 @@ pub fn transpile_as(path: &str, source: &str, kind: SourceKind) -> Result<String
             source.len()
         )));
     }
-    if !kind.needs_transform() {
+    if !kind.needs_transform() && !source.contains("async") && !source.contains("await") {
         return Ok(source.to_owned());
     }
     let allocator = Allocator::default();
@@ -93,6 +93,9 @@ pub fn transpile_as(path: &str, source: &str, kind: SourceKind) -> Result<String
     options.jsx.runtime = JsxRuntime::Automatic;
     options.jsx.development = false;
     options.jsx.import_source = Some(JSX_IMPORT_SOURCE.to_owned());
+    options.env.es2017.async_to_generator = true;
+    options.env.es2018.async_generator_functions = true;
+    options.helper_loader.mode = HelperLoaderMode::External;
     let transformed = Transformer::new(&allocator, Path::new(path), &options)
         .build_with_scoping(scoping, &mut program);
     if transformed.diagnostics.has_errors() {
