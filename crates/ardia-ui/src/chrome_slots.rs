@@ -1344,8 +1344,8 @@ mod tests {
                 0,
                 "re-registering a known id is not a new panel"
             );
-            let mut foreign = panel("other-owner", cx);
-            foreign.id = "panel-0".into();
+            let mut foreign = panel("panel-0", cx);
+            foreign.owner = "other-owner".into();
             let refused = register_dock_panel(DockEdge::Left, foreign, cx);
             assert_eq!(
                 refused.id(),
