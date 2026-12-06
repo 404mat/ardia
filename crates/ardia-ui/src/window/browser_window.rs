@@ -5010,6 +5010,13 @@ impl BrowserWindowView {
         } else {
             Vec::new()
         };
+        let corner_captions = crate::window::caption_buttons::corner_captions(
+            &chrome,
+            control_platform,
+            maximized,
+            full_screen,
+            strip_peek && tab_strip::peek_shown(&self.window_id),
+        );
         let strip_peek_controls = if strip_peek {
             crate::window::caption_buttons::window_controls_at(
                 &chrome,
@@ -5254,6 +5261,7 @@ impl BrowserWindowView {
                 ))
             })
             .children(window_controls)
+            .children(corner_captions)
             .children(floating_resize.map(&resize_handle))
             .when(strip_peek, |this| {
                 this.child(tab_strip::strip_peek(

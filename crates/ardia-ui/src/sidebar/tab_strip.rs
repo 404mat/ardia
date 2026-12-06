@@ -3931,6 +3931,11 @@ fn reveal_peek(window: &WindowId) -> (bool, bool) {
     })
 }
 
+pub fn peek_shown(window: &WindowId) -> bool {
+    let now = crate::sidebar::motion_clock::now();
+    with_peek(window, |p| p.value(now) > 0.0)
+}
+
 pub fn peek_controls_first() -> [f32; 2] {
     use crate::window::caption_buttons::{BUTTON, LEAD};
     [PEEK_CONTROLS_LEFT + LEAD + BUTTON / 2.0, PEEK_HEIGHT / 2.0]

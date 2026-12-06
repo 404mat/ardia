@@ -1460,9 +1460,15 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
     let actions = feed.actions_of(&c.window.profile_id);
     let casting = !pane.in_split && tab.is_some_and(|tab| feed.casting.contains(&tab.id));
     let shown_actions = if pane.in_split { 0 } else { actions.len() };
+    let corner_room = crate::window::caption_buttons::toolbar_corner_room(
+        c.layout,
+        ardia_state::shortcuts::Platform::current(),
+        pane.left + pane.width,
+    );
+    let width = (pane.width - corner_room).max(0.0);
     let mut plan = plan(
         row,
-        pane.width,
+        width,
         c.layout.frame.radius,
         sidebar_toggle,
         casting,
@@ -1486,7 +1492,7 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
                     } else {
                         0.0
                     },
-                pane.left + pane.width,
+                pane.left + width,
             )
         })
         .flatten();
@@ -1515,7 +1521,7 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
             .map(|t| Msg::Store(ardia_state::Action::ActivateTab { tab: t.id.clone() }))
     });
     let focus = focus.flatten();
-    let mut controls = div().absolute().inset_0();
+    let mut controls = div().absolute().left_0().top_0().bottom_0().w(px(width));
     if sidebar_toggle {
         let tip = crate::content::find_bar::with_shortcut(
             if tabs_shown { "Hide Tabs" } else { "Show Tabs" },

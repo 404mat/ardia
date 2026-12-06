@@ -73,6 +73,7 @@ pub struct ChromeLayout {
     pub strip: Option<Rect>,
     pub lights: Option<[f32; 2]>,
     pub controls: Option<[f32; 2]>,
+    pub caption_corner: Option<[f32; 2]>,
     pub peek: Option<Rect>,
     pub edge_band: f32,
     pub resize: Option<Rect>,
@@ -176,6 +177,10 @@ pub fn window_corner_in(measured: Option<crate::host::WindowCorner>) -> crate::h
     }
 }
 
+fn caption_corner(card: Rect, row: &toolbar::ToolbarRow, full_screen: bool) -> Option<[f32; 2]> {
+    (!full_screen).then(|| [card.right(), card.y + row.center])
+}
+
 fn ease(value: f32) -> f32 {
     value.clamp(0.0, 1.0)
 }
@@ -196,6 +201,7 @@ pub fn chrome_layout(input: LayoutInput) -> ChromeLayout {
     out.sidebar = None;
     out.lights = None;
     out.controls = None;
+    out.caption_corner = None;
     out
 }
 
@@ -254,6 +260,10 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
                 .filter(|_| !input.full_screen)
                 .map(|_| lights::TOP_STRIP_CENTER),
             controls: strip.map(|_| lights::TOP_STRIP_CENTER),
+            caption_corner: strip
+                .is_none()
+                .then(|| caption_corner(card, row, input.full_screen))
+                .flatten(),
             peek: None,
             edge_band: frame.edge_watch_band(),
             resize: None,
@@ -338,6 +348,10 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
         strip: None,
         lights: visible_lights,
         controls: reachable_spot,
+        caption_corner: reachable_spot
+            .is_none()
+            .then(|| caption_corner(card, row, input.full_screen))
+            .flatten(),
         peek: peek_rect,
         edge_band: frame.edge_watch_band(),
         resize,
