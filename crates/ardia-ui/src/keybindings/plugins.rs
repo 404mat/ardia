@@ -157,6 +157,38 @@ pub fn reserved(stroke: &Stroke) -> Option<ReservedKey> {
     (*stroke == safe_mode_stroke()).then_some(ReservedKey::SafeMode)
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct RecoveryWatch {
+    escapes: usize,
+    last_escape: Option<Instant>,
+}
+
+impl RecoveryWatch {
+    pub fn note(&mut self, stroke: &Stroke, now: Instant, window: Duration) -> Option<ReservedKey> {
+        if let Some(key) = reserved(stroke) {
+            self.escapes = 0;
+            self.last_escape = None;
+            return Some(key);
+        }
+        if stroke.key != "escape" || stroke.mods != Mods::default() {
+            self.escapes = 0;
+            self.last_escape = None;
+            return None;
+        }
+        let streak = self
+            .last_escape
+            .is_some_and(|at| now.saturating_duration_since(at) <= window);
+        self.escapes = if streak { self.escapes + 1 } else { 1 };
+        self.last_escape = Some(now);
+        if self.escapes >= RECOVERY_ESCAPES {
+            self.escapes = 0;
+            self.last_escape = None;
+            return Some(ReservedKey::EscapeRecovery);
+        }
+        None
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum KeyLayer {
     #[default]
@@ -311,8 +343,7 @@ pub struct PluginKeymapRegistry {
     pending: Vec<Stroke>,
     pending_since: Option<Instant>,
     pending_contexts: Vec<String>,
-    escapes: usize,
-    last_escape: Option<Instant>,
+    recovery: RecoveryWatch,
     timeout: Option<Duration>,
 }
 
@@ -406,25 +437,6 @@ impl PluginKeymapRegistry {
         }
     }
 
-    fn count_escape(&mut self, stroke: &Stroke, now: Instant) -> bool {
-        if stroke.key != "escape" || stroke.mods != Mods::default() {
-            self.escapes = 0;
-            self.last_escape = None;
-            return false;
-        }
-        let streak = self
-            .last_escape
-            .is_some_and(|at| now.saturating_duration_since(at) <= self.timeout());
-        self.escapes = if streak { self.escapes + 1 } else { 1 };
-        self.last_escape = Some(now);
-        if self.escapes >= RECOVERY_ESCAPES {
-            self.escapes = 0;
-            self.last_escape = None;
-            return true;
-        }
-        false
-    }
-
     pub fn tick(&mut self, now: Instant) -> Option<KeyOutcome> {
         let since = self.pending_since?;
         if now.saturating_duration_since(since) < self.timeout() {
@@ -441,11 +453,8 @@ impl PluginKeymapRegistry {
     }
 
     pub fn feed(&mut self, stroke: Stroke, contexts: &[&str], now: Instant) -> Vec<KeyOutcome> {
-        if self.count_escape(&stroke, now) {
-            self.cancel();
-            return vec![KeyOutcome::Reserved(ReservedKey::EscapeRecovery)];
-        }
-        if let Some(key) = reserved(&stroke) {
+        let timeout = self.timeout();
+        if let Some(key) = self.recovery.note(&stroke, now, timeout) {
             self.cancel();
             return vec![KeyOutcome::Reserved(key)];
         }

@@ -16,6 +16,7 @@ use serde_json::json;
 use crate::chrome_slots::{SlotId, native_slot};
 use crate::plugins::markdown::{Block, Span, parse_markdown};
 use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
+use crate::primitives::virtual_list::{self, VirtualItem};
 use crate::window::viewports::tab_viewport;
 
 pub const MAX_MARKDOWN_BYTES: usize = 256 * 1024;
@@ -36,7 +37,7 @@ fn color(cx: &WidgetContext<'_>, name: &str, fallback: Hsla) -> Hsla {
     cx.palette.get(name).unwrap_or(fallback)
 }
 
-fn styled(mut element: gpui::Div, style: Option<&CompiledStyle>) -> gpui::Div {
+fn styled<E: Styled>(mut element: E, style: Option<&CompiledStyle>) -> E {
     if let Some(style) = style {
         element.style().refine(&style.base);
     }
@@ -177,33 +178,31 @@ impl NativeWidget for LiquidGlassWidget {
 struct ShellInput {
     input: Entity<TextInput>,
     placeholder: SharedString,
-    emitter: Rc<RefCell<Option<WidgetEmitter>>>,
+    emitter: Option<WidgetEmitter>,
     _events: Subscription,
 }
 
 impl ShellInput {
     fn new(placeholder: SharedString, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextInput::new(placeholder.clone(), cx));
-        let emitter: Rc<RefCell<Option<WidgetEmitter>>> = Rc::new(RefCell::new(None));
-        let events = {
-            let emitter = Rc::clone(&emitter);
-            cx.subscribe(&input, move |_, input, event: &InputEvent, cx| {
+        let events = cx.subscribe(
+            &input,
+            |shell: &mut ShellInput, input, event: &InputEvent, cx| {
                 let name = match event {
                     InputEvent::Changed { .. } => "change",
                     InputEvent::Submit(_) => "submit",
                     _ => return,
                 };
                 let text = input.read(cx).text();
-                let clipped = clip(text, MAX_INPUT_BYTES);
-                if let Some(emitter) = emitter.borrow().as_ref() {
-                    emitter.emit(name, &json!(clipped));
+                if let Some(emitter) = shell.emitter.as_ref() {
+                    emitter.emit(name, &json!(clip(text, MAX_INPUT_BYTES)));
                 }
-            })
-        };
+            },
+        );
         ShellInput {
             input,
             placeholder,
-            emitter,
+            emitter: None,
             _events: events,
         }
     }
@@ -253,7 +252,7 @@ impl NativeWidget for TextInputWidget {
         };
         let emitter = cx.emitter.clone();
         let (input, stale) = state.update(app, |shell, _| {
-            *shell.emitter.borrow_mut() = Some(emitter);
+            shell.emitter = Some(emitter);
             let stale = shell.placeholder != placeholder;
             shell.placeholder = placeholder.clone();
             (shell.input.clone(), stale)
@@ -340,31 +339,42 @@ impl NativeWidget for VirtualListWidget {
         let hover = color(&cx, "surface-hover", text.opacity(0.08));
         let chosen = color(&cx, "accent", gpui::blue()).opacity(0.25);
         let emitter = cx.emitter.clone();
-        let count = items.len();
-        let list = gpui::uniform_list(cx.id.clone(), count, move |range, _, _| {
-            range
-                .map(|index| {
-                    let emitter = emitter.clone();
-                    div()
-                        .id(index)
-                        .h(px(row))
-                        .px(px(8.0))
-                        .flex()
-                        .items_center()
-                        .text_color(text)
-                        .when(selected == Some(index), |row| row.bg(chosen))
-                        .hover(move |style| style.bg(hover))
-                        .child(items[index].clone())
-                        .on_click(move |_, _, _| {
-                            emitter.emit("select", &json!(index));
-                        })
-                        .into_any_element()
-                })
-                .collect()
-        })
-        .size_full();
+        let revision = {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            items.hash(&mut hasher);
+            row.to_bits().hash(&mut hasher);
+            hasher.finish()
+        };
+        let key = SharedString::from(format!("shell-list:{}:{:?}", cx.view, cx.id));
+        let handle = virtual_list::scroll_handle(key.clone());
+        let list = virtual_list::virtual_list(key.clone(), &handle)
+            .items_with(revision, items.len(), |index| {
+                VirtualItem::new(SharedString::from(index.to_string()), row)
+            })
+            .render(|index, _| {
+                let emitter = emitter.clone();
+                div()
+                    .id(index)
+                    .h(px(row))
+                    .px(px(8.0))
+                    .flex()
+                    .items_center()
+                    .text_color(text)
+                    .when(selected == Some(index), |row| row.bg(chosen))
+                    .hover(move |style| style.bg(hover))
+                    .child(items[index].clone())
+                    .on_click(move |_, _, _| {
+                        emitter.emit("select", &json!(index));
+                    })
+                    .into_any_element()
+            });
         styled(
-            div().debug_selector(|| "shell-virtual-list".to_owned()),
+            div()
+                .id(key)
+                .debug_selector(|| "shell-virtual-list".to_owned())
+                .overflow_y_scroll()
+                .track_scroll(&handle),
             cx.style,
         )
         .child(list)

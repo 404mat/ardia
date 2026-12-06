@@ -373,6 +373,28 @@ pub fn set_muted(slot: SlotId, muted: bool, cx: &mut App) -> bool {
     })
 }
 
+pub fn recover(cx: &mut App) -> bool {
+    let busy: Vec<SlotId> = match cx.try_global::<Registry>() {
+        Some(registry) => SlotId::ALL
+            .iter()
+            .copied()
+            .filter(|slot| registry.table.active(*slot))
+            .collect(),
+        None => return false,
+    };
+    if busy.is_empty() {
+        return false;
+    }
+    edit(cx, |table| {
+        for slot in &busy {
+            table.muted[slot.index()] = true;
+            table.revisions[slot.index()] += 1;
+        }
+    });
+    ardia_telemetry::counts::count("chrome_slots_recovered");
+    true
+}
+
 pub fn is_muted(slot: SlotId, cx: &App) -> bool {
     cx.try_global::<Registry>()
         .is_some_and(|registry| registry.table.muted[slot.index()])

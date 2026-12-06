@@ -183,6 +183,26 @@ impl Focusable for BrowserWindowView {
     }
 }
 
+fn recovery_interceptor(window: &Window, cx: &mut Context<BrowserWindowView>) -> Subscription {
+    let me = window.window_handle().window_id();
+    let mut watch = crate::keybindings::plugins::RecoveryWatch::default();
+    cx.intercept_keystrokes(move |event, window, cx| {
+        if window.window_handle().window_id() != me || !crate::chrome_slots::any() {
+            return;
+        }
+        let stroke = crate::keybindings::plugins::Stroke::from_keystroke(&event.keystroke);
+        let reserved = watch.note(
+            &stroke,
+            crate::sidebar::motion_clock::now(),
+            crate::keybindings::plugins::CHORD_TIMEOUT,
+        );
+        if reserved.is_some() && crate::chrome_slots::recover(cx) {
+            cx.stop_propagation();
+            window.refresh();
+        }
+    })
+}
+
 fn input_style(look: &Look, surface: FieldSurface, font_size: f32) -> InputStyle {
     let p = &look.p;
     InputStyle {
@@ -338,6 +358,7 @@ impl BrowserWindowView {
                 this.restore_focus_on_activation(window, cx);
             }),
         ];
+        subscriptions.push(recovery_interceptor(window, cx));
         for handle in &toast_focus {
             subscriptions.push(cx.on_focus_in(handle, window, |this, window, cx| {
                 this.toast_focus_changed(window, cx)

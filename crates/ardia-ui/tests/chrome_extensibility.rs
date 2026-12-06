@@ -292,6 +292,27 @@ fn window_root_replacement_mounts_two_live_viewports_and_restores_stock_chrome(
         "a replaced root leaves the stock layout untouched"
     );
 
+    opened
+        .visual(cx)
+        .simulate_keystrokes("escape escape escape");
+    opened.settle(cx);
+    assert!(
+        opened.bounds(cx, "window-root-layer").is_none(),
+        "three escapes mute a replaced root and bring stock chrome back"
+    );
+    assert!(cx.read(|cx| chrome_slots::is_muted(SlotId::WindowRoot, cx)));
+    assert_eq!(owner_of(cx, PAGE_B), None);
+    cx.update(|cx| assert!(chrome_slots::set_muted(SlotId::WindowRoot, false, cx)));
+    opened.settle(cx);
+    assert!(opened.bounds(cx, "window-root-layer").is_some());
+    opened.visual(cx).simulate_keystrokes("ctrl-alt-shift-s");
+    opened.settle(cx);
+    assert!(
+        opened.bounds(cx, "window-root-layer").is_none(),
+        "the Safe Mode chord also restores stock chrome"
+    );
+    cx.update(|cx| assert!(chrome_slots::set_muted(SlotId::WindowRoot, false, cx)));
+
     cx.update(|cx| assert!(root.dispose(cx)));
     opened.settle(cx);
     assert!(opened.bounds(cx, "window-root-layer").is_none());
