@@ -582,3 +582,87 @@ fn a_loading_page_gets_its_picture_once_it_has_loaded(cx: &mut TestAppContext) {
     cx.run_until_parked();
     assert!(browser.host.remembered_pictures().contains(&tab));
 }
+
+fn ctrl_tab_once(browser: &Browser, cx: &mut TestAppContext) -> Option<Vec<ardia_state::TabId>> {
+    browser.keys(cx, "ctrl-tab");
+    let listed = open_now(browser).map(|open| open.ids);
+    if listed.is_some() {
+        browser.keys(cx, "enter");
+    }
+    browser.redraw(cx);
+    assert!(open_now(browser).is_none(), "the switch lands");
+    listed
+}
+
+fn focus(browser: &Browser, cx: &mut TestAppContext, tab: &ardia_state::TabId) {
+    std::thread::sleep(Duration::from_millis(3));
+    browser.act(cx, ardia_state::Action::ActivateTab { tab: tab.clone() });
+    browser.redraw(cx);
+}
+
+#[gpui::test]
+fn ctrl_tab_leaves_a_split_instead_of_flipping_to_its_other_pane(cx: &mut TestAppContext) {
+    for (order, view) in [
+        ("recent", "thumbnails"),
+        ("recent", "compactList"),
+        ("recent", "none"),
+        ("inOrder", "thumbnails"),
+        ("inOrder", "none"),
+    ] {
+        let browser = Browser::open(cx);
+        setting(&browser, cx, "tabSwitcherOrder", order);
+        setting(&browser, cx, "tabSwitcherView", view);
+        let outside = browser.active();
+        let left = browser.new_tab(cx, "https://left.example/");
+        let right = browser.new_tab(cx, "https://right.example/");
+        browser.act(
+            cx,
+            ardia_state::Action::SplitTabs {
+                tabs: vec![left.clone(), right.clone()],
+                orientation: ardia_state::model::Orientation::Horizontal,
+            },
+        );
+        browser.redraw(cx);
+        let mode = format!("{order}/{view}");
+        for (pane, other) in [(&left, &right), (&right, &left)] {
+            focus(&browser, cx, &outside);
+            focus(&browser, cx, other);
+            focus(&browser, cx, pane);
+            let listed = ctrl_tab_once(&browser, cx);
+            assert_eq!(
+                browser.active(),
+                outside,
+                "{mode}: ⌃Tab from a pane leaves the split rather than flipping to its sibling"
+            );
+            if let Some(listed) = listed {
+                assert_eq!(listed.len(), 2, "{mode}: the split is one entry");
+                assert!(listed.contains(pane) && !listed.contains(other), "{mode}");
+            }
+            ctrl_tab_once(&browser, cx);
+            assert_eq!(
+                &browser.active(),
+                pane,
+                "{mode}: going back to the split focuses the pane it had"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn ctrl_tab_still_steps_through_tabs_that_are_not_split(cx: &mut TestAppContext) {
+    for order in ["recent", "inOrder"] {
+        let browser = Browser::open(cx);
+        setting(&browser, cx, "tabSwitcherOrder", order);
+        setting(&browser, cx, "tabSwitcherView", "thumbnails");
+        let first = browser.active();
+        let second = browser.new_tab(cx, "https://second.example/");
+        let third = browser.new_tab(cx, "https://third.example/");
+        focus(&browser, cx, &first);
+        focus(&browser, cx, &second);
+        focus(&browser, cx, &third);
+        let listed = ctrl_tab_once(&browser, cx).expect("the switcher opens");
+        assert_eq!(listed.len(), 3, "{order}");
+        let expected = if order == "recent" { &second } else { &first };
+        assert_eq!(&browser.active(), expected, "{order}");
+    }
+}

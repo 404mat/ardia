@@ -273,12 +273,54 @@ pub fn recent_tab_ids(state: &BrowserState, window: &str, now: Millis) -> Vec<Ta
     for t in all {
         append(t, &available, &children, &mut ordered, &mut seen);
     }
-    ordered
+    let ids: Vec<TabId> = ordered.iter().map(|t| t.id.clone()).collect();
+    one_entry_per_split(state, ids, current.as_ref())
         .into_iter()
         .enumerate()
-        .filter(|(i, t)| *i < 2 || now - t.last_active_at < STALE_AFTER_MS)
-        .map(|(_, t)| t.id.clone())
+        .filter(|(i, id)| {
+            *i < 2
+                || available
+                    .get(id)
+                    .is_some_and(|t| now - t.last_active_at < STALE_AFTER_MS)
+        })
+        .map(|(_, id)| id)
         .collect()
+}
+
+pub fn one_entry_per_split(
+    state: &BrowserState,
+    ids: Vec<TabId>,
+    focused: Option<&TabId>,
+) -> Vec<TabId> {
+    if state.splits.is_empty() {
+        return ids;
+    }
+    let listed: HashSet<&TabId> = ids.iter().collect();
+    let mut splits_seen = HashSet::new();
+    let mut entries = Vec::with_capacity(ids.len());
+    for id in &ids {
+        let Some(split) = state.split_of(id.as_str()) else {
+            entries.push(id.clone());
+            continue;
+        };
+        if !splits_seen.insert(split.id.clone()) {
+            continue;
+        }
+        let panes = split.tab_ids();
+        let shown = focused
+            .filter(|f| panes.contains(f) && listed.contains(f))
+            .cloned()
+            .or_else(|| {
+                panes
+                    .iter()
+                    .filter(|pane| listed.contains(pane))
+                    .filter_map(|pane| state.tab(pane.as_str()))
+                    .max_by_key(|tab| tab.last_active_at)
+                    .map(|tab| tab.id.clone())
+            });
+        entries.extend(shown);
+    }
+    entries
 }
 
 pub fn session_tab_ids(
@@ -385,7 +427,7 @@ pub fn in_order_tab_ids(state: &BrowserState, window: &str) -> Vec<TabId> {
             stops.push(stop);
         }
     }
-    stops
+    one_entry_per_split(state, stops, active.as_ref())
 }
 
 pub fn step_from(ids: &[TabId], from: Option<&TabId>, delta: i32) -> usize {
@@ -1712,10 +1754,37 @@ mod tests {
                 .expect("the tab closes");
         }
 
+        fn split(&mut self, panes: &[&TabId]) {
+            let now = self.tick();
+            self.store
+                .dispatch_at(
+                    Action::SplitTabs {
+                        tabs: panes.iter().map(|pane| (*pane).clone()).collect(),
+                        orientation: ardia_state::model::Orientation::Horizontal,
+                    },
+                    now,
+                )
+                .expect("the tabs split");
+        }
+
         fn order(&self) -> Vec<String> {
             let state = self.store.snapshot();
-            recent_tab_ids(&state, self.window.as_str(), self.now)
-                .iter()
+            self.names(recent_tab_ids(&state, self.window.as_str(), self.now))
+        }
+
+        fn in_order(&self) -> Vec<String> {
+            let state = self.store.snapshot();
+            self.names(in_order_tab_ids(&state, self.window.as_str()))
+        }
+
+        fn session_order(&self) -> Vec<String> {
+            let state = self.store.snapshot();
+            self.names(session_tab_ids(&state, self.window.as_str(), 0, self.now))
+        }
+
+        fn names(&self, ids: Vec<TabId>) -> Vec<String> {
+            let state = self.store.snapshot();
+            ids.iter()
                 .map(|id| {
                     let url = &state.tab(id.as_str()).expect("an open tab").url;
                     url.trim_start_matches("https://")
@@ -1774,5 +1843,55 @@ mod tests {
         session.show(&b);
         session.close(&a);
         assert_eq!(session.order(), ["b", "x", "link"]);
+    }
+
+    fn x_then_a_beside_b(session: &mut Session) -> (TabId, TabId, TabId) {
+        let x = session.first_tab();
+        let a = session.open("a", None, false);
+        let b = session.open("b", None, false);
+        session.split(&[&a, &b]);
+        session.show(&x);
+        session.show(&a);
+        session.show(&b);
+        (x, a, b)
+    }
+
+    #[test]
+    fn a_split_is_one_recent_entry_shown_as_its_focused_pane() {
+        let mut session = Session::new();
+        let (x, a, b) = x_then_a_beside_b(&mut session);
+        assert_eq!(session.order(), ["b", "x"]);
+        assert_eq!(session.session_order(), ["b", "x"]);
+        session.show(&a);
+        assert_eq!(session.order(), ["a", "x"]);
+        session.show(&x);
+        assert_eq!(session.order(), ["x", "a"]);
+        session.show(&b);
+        session.show(&x);
+        assert_eq!(session.order(), ["x", "b"]);
+    }
+
+    #[test]
+    fn a_split_is_one_in_order_stop_shown_as_its_focused_pane() {
+        let mut session = Session::new();
+        let (x, a, _b) = x_then_a_beside_b(&mut session);
+        assert_eq!(session.in_order(), ["x", "b"]);
+        session.show(&a);
+        assert_eq!(session.in_order(), ["x", "a"]);
+        session.show(&x);
+        assert_eq!(session.in_order(), ["x", "a"]);
+    }
+
+    #[test]
+    fn tabs_outside_a_split_keep_their_own_entries() {
+        let mut session = Session::new();
+        let x = session.first_tab();
+        let a = session.open("a", None, false);
+        let b = session.open("b", None, false);
+        session.show(&x);
+        session.show(&a);
+        session.show(&b);
+        assert_eq!(session.order(), ["b", "a", "x"]);
+        assert_eq!(session.in_order(), ["x", "a", "b"]);
     }
 }
