@@ -29,7 +29,7 @@ import { drawnPages } from "./drawnPages";
 import { pageReportsHosted, type VisitKind } from "../../platform/pages";
 import { showOnboarding, useOnboarding } from "../onboarding/store";
 import { pageUi } from "../page/store";
-import { settingsNav } from "../settings/nav";
+import { closeSettings, settingsNav } from "../settings/nav";
 import { refreshDefaultBrowser } from "../settings/defaultBrowser";
 import { forgetPosition, frontScrollCameToRest, saveTabPosition, watchFrontScroll } from "./positions";
 import { runPageStateSaves } from "./resignSave";
@@ -105,7 +105,7 @@ const STATE_SAVE_DELAY_MS = 1500;
 
 let started = false;
 
-export function startBrowser(beforeOpening: () => void = () => undefined) {
+export function startBrowser(beforeOpening: () => void = () => undefined, afterTabsLoaded: () => void = () => undefined) {
   if (started) return;
   started = true;
   loadPreferences();
@@ -113,6 +113,7 @@ export function startBrowser(beforeOpening: () => void = () => undefined) {
   beforeOpening();
   applySearchEngine();
   loadTabs();
+  afterTabsLoaded();
   restorePageTones(new Set(currentTabs().open.map((tab) => tab.id)));
   rememberPageTones(() => new Set(currentTabs().open.map((tab) => tab.id)));
   history().pruneBefore(Date.now() - HISTORY_RETENTION_MS);
@@ -1530,6 +1531,14 @@ useTabs.subscribe((tabs) => {
   const shown = tabs.selectedId;
   if (shown && loading.get(shown) === false && !pageNavigation(shown)?.failure && useBrowse.getState().surface === "browsing") warmNeighboursSoon(shown);
 });
+
+export function showStartAfterClearing() {
+  if (settingsNav().open) closeSettings();
+  if (searchState().open) dismissSearch();
+  if (useLibrary.getState().open) useLibrary.setState({ open: false });
+  show("start");
+  useBrowse.setState({ sheet: null, frozenOrder: null });
+}
 
 export function goBackToStartIfEmpty() {
   if (useBrowse.getState().surface === "browsing" && !selectedTab(currentTabs())) show("start");

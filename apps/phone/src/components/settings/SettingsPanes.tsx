@@ -11,6 +11,8 @@ import { PICTURE_IN_PICTURE_COPY } from "../../state/media/copy";
 import { isSplit } from "../../state/tabs/spaces";
 import { useTabs } from "../../state/tabs/store";
 import { usePreferences } from "../../state/settings/hooks";
+import { setClearsDataOnExit } from "../../state/privacy/store";
+import { CLEAR_ON_EXIT_COPY } from "../../state/privacy/copy";
 import { popSettings, pushSettings, settingsRouteOffered, type SettingsRoute } from "../../state/settings/nav";
 import { AUTO_ARCHIVE_INTERVALS, autoArchiveTitle, type AutoArchiveInterval } from "../../state/tabs/tabModels";
 import { PHONE_SHARING_COPY } from "../../lib/telemetryCopy";
@@ -80,6 +82,7 @@ export function GeneralPane() {
   const updateDot = useUpdateDot();
   const appLinks = useEngines((s) => s.appLinks);
   const sharing = useUsageSharing((s) => s.sharing);
+  const clearsOnExit = usePreferences((p) => p.clearsDataOnExit);
   const offersDefault = offersDefaultBrowser(useDefaultBrowser((s) => s.status));
   useEffect(() => {
     void refreshDefaultBrowser();
@@ -96,6 +99,7 @@ export function GeneralPane() {
       </Group>
       <Group header="Privacy">
         <NavRow title="Clear browsing data" detail="History, cookies and cached files." divider onPress={() => pushSettings({ page: "clearData" })} />
+        <ToggleRow title={CLEAR_ON_EXIT_COPY.title} detail={CLEAR_ON_EXIT_COPY.detail} value={clearsOnExit} divider onChange={setClearsDataOnExit} />
         <ToggleRow title={PHONE_SHARING_COPY.toggle} value={sharing} divider onChange={(on) => setUsageSharing(on, "settings")} />
         <NavRow title={PHONE_SHARING_COPY.whatsSent} onPress={() => pushSettings({ page: "whatsSent" })} />
       </Group>
