@@ -78,7 +78,7 @@ class InstallTestScriptTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
                 self.assertEqual(sorted(seen), sorted(expected), result.stdout + result.stderr)
 
-    def test_a_stray_brace_in_a_container_script_fails_before_any_container_runs(self):
+    def test_the_stub_engine_rejects_a_stray_brace_in_a_container_script(self):
         for name, (package, _) in SCRIPTS.items():
             with self.subTest(name), tempfile.TemporaryDirectory() as scratch:
                 root = pathlib.Path(scratch)

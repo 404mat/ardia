@@ -1413,7 +1413,7 @@ mod tests {
         let shell = include_str!("../../../apps/browser/src/state/telemetry/sanitize.ts");
         let shell_images = shell
             .split_once("const OUR_IMAGES = /")
-            .and_then(|(_, rest)| rest.split_once("/;\n"))
+            .and_then(|(_, rest)| rest.split_once("/;"))
             .map(|(pattern, _)| pattern)
             .expect("sanitize.ts declares OUR_IMAGES as a regex literal");
         assert_eq!(shell_images, our_images().as_str());
