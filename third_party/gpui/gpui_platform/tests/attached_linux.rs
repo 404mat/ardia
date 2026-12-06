@@ -930,9 +930,10 @@ mod linux_host {
             scale,
             [PAGE[0] + clip, 0., 800., 600.],
         ));
-        let clipped = device([clip, 0., 0., 0.], scale)[0];
+        let clip_left = device([PAGE[0] + clip, 0., 0., 0.], scale)[0];
+        let clipped = clip_left - left;
         host.pump_until(
-            || rect_in(engine, container, xid)[0] == left + clipped,
+            || rect_in(engine, container, xid)[0] == clip_left,
             "the page's host to start where the mask clips the page",
         );
         shape_page(
