@@ -112,6 +112,20 @@ impl PageKeys {
         }
     }
 
+    fn pressed_again(&mut self, target: isize, key: usize, repeat: bool) -> Option<Route> {
+        let at = self.claims.iter().position(|claim| claim.key == key)?;
+        if !repeat {
+            self.claims.remove(at);
+            return None;
+        }
+        let owner = self.claims[at].owner;
+        Some(if target == owner {
+            Route::Leave
+        } else {
+            Route::Redirect(owner)
+        })
+    }
+
     fn release(&mut self, target: isize, key: usize) -> Route {
         if let Some(at) = self.claims.iter().position(|claim| claim.key == key) {
             let claim = self.claims.remove(at);
@@ -329,6 +343,13 @@ fn taken_for(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Opti
 fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
     match message {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
+            let repeat = lparam & (1 << 30) != 0;
+            let again = PAGE_KEYS.with_borrow_mut(|keys| {
+                keys.pressed_again(target as isize, wparam & 0xFFFF, repeat)
+            });
+            if let Some(route) = again {
+                return route;
+            }
             let Some(taken) = taken_for(message, target, wparam, lparam) else {
                 return Route::Leave;
             };
@@ -500,6 +521,16 @@ mod tests {
         sent_from(target, message, usize::from(key), scan_for(key), removed)
     }
 
+    fn repeated(target: HWND, key: u16) -> HWND {
+        sent_from(
+            target,
+            WM_KEYDOWN,
+            usize::from(key),
+            scan_for(key) | (1 << 14),
+            true,
+        )
+    }
+
     fn typed(target: HWND, character: char, key: u16) -> HWND {
         sent_from(target, WM_CHAR, character as usize, scan_for(key), true)
     }
@@ -623,6 +654,7 @@ mod tests {
         );
 
         let _held = Held::keys(&[VK_CONTROL, VK_LCONTROL]);
+        FAKE_FOCUS.set(ardia.page as isize);
         keyboard_moves(false);
         assert_eq!(
             sent(ardia.page, WM_KEYDOWN, T, true),
@@ -690,6 +722,43 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_held_claimed_key_repeats_to_ardia_and_a_release_missed_elsewhere_expires(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let handle = browser(cx);
+        let ardia = hosted();
+        watch(ardia.owner as isize, handle, cx.to_async());
+        keyboard_moves(true);
+
+        let held = Held::keys(&[VK_CONTROL, VK_LCONTROL]);
+        assert_eq!(sent(ardia.page, WM_KEYDOWN, T, true), ardia.owner);
+        drop(held);
+        assert_eq!(
+            repeated(ardia.page, T),
+            ardia.owner,
+            "T held down after Control came up keeps repeating where it went"
+        );
+        assert_eq!(
+            repeated(ardia.owner, T),
+            ardia.owner,
+            "a repeat that already reaches Ardia's window is left alone"
+        );
+
+        assert_eq!(
+            sent(ardia.page, WM_KEYDOWN, T, true),
+            ardia.page,
+            "T came up in another app, so this fresh press is typing in the page"
+        );
+        assert_eq!(
+            typed(ardia.page, 't', T),
+            ardia.page,
+            "and the t it types reaches the page"
+        );
+        assert_eq!(sent(ardia.page, WM_KEYUP, T, true), ardia.page);
+        forget(handle);
+    }
+
+    #[gpui::test]
     fn typing_another_key_while_a_claimed_key_is_held_still_reaches_the_page(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -739,6 +808,17 @@ mod tests {
             "a command that took nothing for itself (Copy URL) leaves the page typing"
         );
 
+        unsafe { ShowWindow(ardia.page_window, SW_HIDE) };
+        assert_eq!(sent(ardia.page, WM_KEYDOWN, T, true), ardia.owner);
+        cx.run_until_parked();
+        assert_eq!(
+            FAKE_FOCUS.get(),
+            ardia.owner as isize,
+            "a page hidden meanwhile (Close Tab) doesn't take the keyboard back"
+        );
+
+        unsafe { ShowWindow(ardia.page_window, SW_SHOWNOACTIVATE) };
+        FAKE_FOCUS.set(ardia.page as isize);
         assert_eq!(sent(ardia.page, WM_KEYDOWN, T, true), ardia.owner);
         cx.update_window(handle, |_, window, cx| {
             let field = cx.focus_handle();
@@ -750,15 +830,6 @@ mod tests {
             FAKE_FOCUS.get(),
             ardia.owner as isize,
             "a command that focused a field (the command bar) keeps the keyboard"
-        );
-
-        unsafe { ShowWindow(ardia.page_window, SW_HIDE) };
-        assert_eq!(sent(ardia.page, WM_KEYDOWN, T, true), ardia.owner);
-        cx.run_until_parked();
-        assert_eq!(
-            FAKE_FOCUS.get(),
-            ardia.owner as isize,
-            "a page hidden meanwhile (Close Tab) doesn't take the keyboard back"
         );
         drop(held);
         forget(handle);
