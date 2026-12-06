@@ -2296,11 +2296,12 @@ prerequisite for naming the Linux executable `ardia`.
   beside another Flatpak sandbox, has no `/proc` entry here: `SingletonLock` naming the pid the holder wrote into the
   lock file ends the wait whatever this launch can resolve, as long as the link is no older than that write (a stale
   link from an earlier run that reused the pid, common for the low pids in a sandbox, doesn't count, even when this
-  launch sees a browser at that pid; a launch that takes the profile lock only after the singleton, in the restart
-  grace, linked `SingletonLock` before writing its claim, so it touches its own link once the lock is its,
-  `RestampOwnSingletonLock`), and the holder's age is the time since that write (`LockFileAge`, by `CLOCK_REALTIME`; a
-  write time in the future keeps the full wait). A settled holder (an Ardia restarting, or one that lost its singleton
-  links) gets no wait, so those paths are unchanged.
+  launch sees a browser at that pid). So once a launch holds both the singleton and the profile lock, it rewrites its
+  claim and then touches its own link (`RestampOwnSingletonLock`): a clock stepped back between the claim and the link
+  would otherwise leave its live link older than its claim, and a launch that takes the profile lock only after the
+  singleton, in the restart grace, linked `SingletonLock` before writing its claim. The holder's age is the time since
+  that write (`LockFileAge`, by `CLOCK_REALTIME`; a write time in the future keeps the full wait). A settled holder
+  (an Ardia restarting, or one that lost its singleton links) gets no wait, so those paths are unchanged.
 - **The profile guard** (`GuardProfile`, advisory, in every mode). Right after the locks, `ClaimArdiaEngine` reads
   `<user data dir>/SingletonLock` as Chromium's `ParseLockPath` does (`host-pid`, split at the last `-`), and when that
   names no such owner, the `ardia-profile-owner` record described below. When it names this host and a live process

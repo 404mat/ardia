@@ -1130,6 +1130,32 @@ void SettledClaimRestampsLink(const std::string& directory) {
   }
 }
 
+void ClockStepBehindClaimRestampsLink(const std::string& directory) {
+  const std::string profile = Made(directory + "/clock-step");
+  hand_off::EngineLock holder;
+  assert(hand_off::ClaimLocks(profile, "", &holder).verdict == hand_off::Verdict::kContinue);
+  assert(holder.profile.ours);
+  timespec now = {};
+  assert(clock_gettime(CLOCK_REALTIME, &now) == 0);
+  const timespec ahead[2] = {{now.tv_sec + 3600, 0}, {now.tv_sec + 3600, 0}};
+  assert(futimens(holder.profile.fd.get(), ahead) == 0);
+  const std::string link = profile + "/SingletonLock";
+  assert(symlink(("box-" + std::to_string(getpid())).c_str(), link.c_str()) == 0);
+  hand_off::ProfileProbe other_namespace;
+  other_namespace.host = "box";
+  other_namespace.self = getpid() + 7;
+  other_namespace.executable_of = [](pid_t) { return std::optional<std::string>(); };
+  assert(hand_off::LiveSingletonOwner(profile, other_namespace, hand_off::ProfileLockHolder(holder.profile.fd.get())) ==
+         std::nullopt);
+  ScriptedPacer pacer;
+  int releases = 0;
+  const hand_off::Outcome outcome =
+      hand_off::HandOffAfterSingleton(LaunchFor("", {"https://a/"}), pacer, &holder, [&] { ++releases; });
+  assert(outcome.verdict == hand_off::Verdict::kContinue && releases == 0);
+  assert(hand_off::LiveSingletonOwner(profile, other_namespace, hand_off::ProfileLockHolder(holder.profile.fd.get())) ==
+         std::optional<pid_t>(getpid()));
+}
+
 void OwnerAge() {
   const std::string stat = "4242 (a) b) S 1 4242 4242 0 -1 4194560 100 0 0 0 5 6 0 0 20 0 9 0 123456 999 88 18446744073709551615\n";
   assert(hand_off::StartTicks(stat) == std::optional<uint64_t>(123456));
@@ -2122,6 +2148,7 @@ int main(int argc, char** argv) {
   } else if (scenario == "starting-holder") {
     StartingHolder(directory);
     SettledClaimRestampsLink(directory);
+    ClockStepBehindClaimRestampsLink(directory);
   } else if (scenario == "owner-age") {
     OwnerAge();
   } else if (scenario == "printable") {

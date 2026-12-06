@@ -1260,6 +1260,10 @@ Outcome HandOffAfterSingleton(const Launch& launch,
                               const std::function<void()>& release_singleton,
                               const OwnerCheck& owner) {
   ProfileLock& profile = lock->profile;
+  if (profile.ours) {
+    WriteHolder(profile.fd.get());
+    RestampOwnSingletonLock(profile.dir);
+  }
   const int64_t began = pacer.Now();
   std::optional<SeenOwner> legacy;
   if (lock->seen_owner && owner.still_misjudged && owner.still_misjudged(lock->seen_owner->pid)) {
