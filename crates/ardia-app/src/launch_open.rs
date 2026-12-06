@@ -145,6 +145,19 @@ impl AppCoordinator {
         }
         Ok(json!({ "opened": true, "links": links }))
     }
+
+    pub(crate) fn open_relaunch_window(&self) {
+        if self.is_shutting_down() {
+            log::info!("another launch asked for a window while Ardia quits");
+            return;
+        }
+        ardia_telemetry::counts::count(WINDOWS_OPENED);
+        if self.store().snapshot().main_window_for(None).is_none() {
+            self.open_last_window_or_new(crate::last_window::LastWindowSource::Launch);
+        } else {
+            self.open_home_window_now(None);
+        }
+    }
 }
 
 #[cfg(test)]
@@ -363,6 +376,55 @@ mod tests {
         assert_eq!(*count, 2);
         assert_eq!(urls[0], "https://a.test/");
         assert!(urls[1].contains("launch%20words"), "{urls:?}");
+    }
+
+    #[test]
+    fn a_relaunch_into_an_ardia_without_windows_brings_its_last_window_back_then_opens_new_ones() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let mock = Arc::new(MockBrowserEngine::started());
+        let store = Arc::new(BrowserStore::in_memory(
+            ardia_state::BrowserState::from_session(
+                ardia_state::persistence::session::SessionData::fresh(
+                    ardia_state::persistence::session::LoadOptions::default(),
+                ),
+                1_795_000_000_000,
+            ),
+            ardia_state::ids::IdGen::with_launch("relaunch-window"),
+        ));
+        let engine: Arc<dyn BrowserEngine> = mock.clone();
+        let app = AppCoordinator::new(store, engine, CoordinatorConfig::default());
+        app.start();
+        settle(&app);
+        let window = app.store().snapshot().window_order[0].clone();
+        let tab = app
+            .store()
+            .snapshot()
+            .active_tab(window.as_str())
+            .map(|tab| tab.id.clone())
+            .expect("a tab");
+        app.dispatch_action(ardia_state::actions::Action::Navigate {
+            tab,
+            input: "https://kept.test/".into(),
+        })
+        .unwrap();
+        settle(&app);
+        app.dispatch_action(ardia_state::actions::Action::CloseWindow { window })
+            .unwrap();
+        settle(&app);
+        assert!(app.store().snapshot().windows.is_empty());
+
+        mock.emit(ardia_engine::EngineEvent::WindowRequested);
+        settle(&app);
+        assert_eq!(
+            windows(&app, WindowKind::Main),
+            [(1, vec!["https://kept.test/".to_owned()])],
+            "the kept last window comes back instead of going to Recently Closed"
+        );
+        assert!(app.store().snapshot().closed.windows.is_empty());
+
+        mock.emit(ardia_engine::EngineEvent::WindowRequested);
+        settle(&app);
+        assert_eq!(windows(&app, WindowKind::Main).len(), 2);
     }
 
     #[test]

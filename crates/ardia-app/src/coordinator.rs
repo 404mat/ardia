@@ -158,6 +158,7 @@ pub enum ShellEffect {
     InstallMenu,
     Copy(String),
     Quit,
+    WindowsRanOut,
     SyntheticInput {
         window: WindowId,
         steps: Vec<crate::synthetic_input::Step>,

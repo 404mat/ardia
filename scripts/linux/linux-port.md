@@ -2599,6 +2599,17 @@ prerequisite for naming the Linux executable `ardia`.
   belongs to another user or another process, it refused, it sent an invalid reply, it didn't answer or open in time, it
   quit, a switch needs a launch of its own, or the links were more than 64 or not ones it takes from another app) and
   exits `PROFILE_IN_USE` (21); it never opens the profile.
+- **A bare launch through Chromium's singleton.** The app library adds `--no-startup-window` to every launch, and the
+  singleton hands that command line to the running browser, so stock Chromium would open nothing. A launch with no
+  links and no switch that keeps Chromium's own path (`ShellOpensWindowFor` in `ac_linux_open_urls.cc`) instead becomes
+  a window request: the app host emits the `openWindow` bridge event, and the app brings back the last window it kept
+  when no main window is open, or opens a new one when one is. A hidden (`ARDIA_BACKGROUND`) instance keeps Chromium's
+  path.
+- **The last window.** Linux has no Dock to bring a windowless Ardia back from, so when the last GPUI window closes
+  (browser windows and Settings or Import alike) and the session holds no window, Ardia quits through its own quit,
+  keeping the closed window to reopen at the next launch. The shell checks GPUI's windows when it handles the check,
+  so a window that opened in between keeps Ardia running. A download in progress keeps it running too, until the
+  download ends, and a hidden instance never quits this way. macOS keeps its Dock behaviour.
 
 ### Full screen and page editing commands
 
