@@ -4275,6 +4275,7 @@ pub(crate) mod tests {
 
     #[test]
     fn audio_that_starts_and_stops_between_ticks_keeps_the_tab_awake_for_a_minute() {
+        let _scope = crate::control_scope::ControlScope::isolated();
         let world = World::new(1);
         let wake = private_wake(&world);
         let _store_watch = world
