@@ -1734,8 +1734,8 @@ test("companionSendPublished keeps a send queued while app files are still downl
   nextMac.put("app", `dev:${MAC}`, { n: "Mac", k: "mac", f: ["send"] });
   await nextMac.sync(["app"]);
 
-  phone.folder = nextFolder;
-  companionChangeFolder();
+  Object.assign(phone, { folder: nextFolder });
+  companionChangeFolder({ folder: "next-folder" });
   const baseHost = phone.host();
   (globalThis as { __host?: Host }).__host = {
     ...baseHost,
