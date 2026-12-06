@@ -152,12 +152,9 @@ impl BrowserWindowView {
         if matches!(event, InputEvent::Cancel)
             && self.panel.is_hero()
             && self.panel.is_clean(cx)
-            && self
-                .host
-                .plugins()
-                .is_none_or(|p| p.popover(&self.window_id).is_none())
-            && self.cancel_fresh_tab(window, cx)
+            && self.fresh_tab_returns_to().is_some()
         {
+            self.dismiss_by_key(window, cx);
             cx.notify();
             return;
         }

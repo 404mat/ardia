@@ -271,3 +271,42 @@ fn escape_back_to_a_kept_running_top_app_opens_no_replacement_tab(cx: &mut TestA
         );
     }
 }
+
+#[gpui::test]
+fn escape_closes_downloads_opened_over_a_new_tab_before_cancelling_it(cx: &mut TestAppContext) {
+    for layout in LAYOUTS {
+        let browser = open_in(cx, layout);
+        let previous = browser.active();
+        let opened = press_new_tab(&browser, cx);
+        browser.keys(cx, "shift-cmd-j");
+        browser.redraw(cx);
+        let popover = |browser: &Browser| {
+            browser
+                .state()
+                .window(browser.window.as_str())
+                .and_then(|w| w.chrome.popover.clone())
+        };
+        assert_eq!(
+            popover(&browser),
+            Some(ardia_state::windows::Popover::Downloads),
+            "{layout:?}: ⇧⌘J opens Downloads over the new tab"
+        );
+        browser.keys(cx, "escape");
+        assert_eq!(
+            popover(&browser),
+            None,
+            "{layout:?}: the first Esc closes Downloads"
+        );
+        assert!(
+            exists(&browser, &opened),
+            "{layout:?}: the first Esc keeps the new tab"
+        );
+        assert_eq!(browser.active(), opened, "{layout:?}");
+        browser.keys(cx, "escape");
+        assert!(
+            !exists(&browser, &opened),
+            "{layout:?}: the next Esc cancels the new tab"
+        );
+        assert_eq!(browser.active(), previous, "{layout:?}");
+    }
+}

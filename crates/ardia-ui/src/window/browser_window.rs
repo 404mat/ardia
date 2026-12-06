@@ -3339,6 +3339,10 @@ impl BrowserWindowView {
             window.refresh();
             return;
         }
+        self.dismiss_by_key(window, cx);
+    }
+
+    pub(crate) fn dismiss_by_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         DISMISSING_BY_KEY.with(|key| key.set(true));
         self.dismiss(window, cx);
         DISMISSING_BY_KEY.with(|key| key.set(false));
