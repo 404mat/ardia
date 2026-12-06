@@ -39,99 +39,37 @@ shared document names). The GPUI app keeps its documents in `${XDG_DATA_HOME:-~/
   Logins, cookies, extensions, history and site settings carry over with nothing copied, and the web UI can still open the folder. `ardia-launch`
   passes that folder as `--user-data-dir`, and the app reaches the same answer (`cli::kept_engine_dir_for`), since the
   app refuses an engine folder it doesn't expect; both compare folders the way `readlink -m` does
-  (`cli::resolved_folder`, component by component, following links as they resolve), so a missing `ardia-gpui` behind
-  a linked parent matches on both sides. A `--user-data-dir` naming that same folder (a relaunch carries it) keeps it;
+  (`cli::resolved_folder` canonicalizes the longest part that exists and resolves the rest one component at a time),
+  so a missing `ardia-gpui` behind a linked parent matches on both sides. A `--user-data-dir` naming that same folder (a relaunch carries it) keeps it;
   one naming any other folder turns the rule off on both sides. Launches the engine doesn't host the GPUI app in
   (`--headless`, `--type` and a last `--ardia-shell` of `webui`, matching `ShouldLoadAppLibrary`, each matched after
   trimming ASCII whitespace as Chromium does, a bare `--ardia-shell` clearing an earlier value) never get it, so
   headless keeps Chromium's throwaway profile. `--dump-dom`, `--print-to-pdf` and `--screenshot` without
   `--headless` still host the GPUI app, so they keep the earlier profile like any other launch. Without that profile,
   Chromium lives in `ardia-gpui/Chromium`.
-- **The documents are imported once** (`crates/ardia-app/src/webui_import.rs`), before the store opens. The start
-  first finishes or rolls back any interrupted import (`recover_for_start`), then decides and takes any backup of an
-  earlier GPUI or React Native folder, then imports (`hosted_desktop::adopt_before_import`), so the backup sees the
-  folder as it was before any import. A valid `linux-webui-imported.json` counts as adopted (`has_valid_marker`), so
-  a folder only the import filled is never backed up, on that start or a later one.
+- **The documents are imported once** (`crates/ardia-app/src/webui_import.rs`), before the store opens and after
+  any backup of an earlier GPUI or React Native folder is decided and taken. A valid `linux-webui-imported.json`
+  counts as adopted (`has_valid_marker`), so a folder only the import filled is never backed up, on that start or a
+  later one.
   - Only listed document names are read (`importable`): the session, the shared documents the GPUI app reads and
-    `pins-backup-<ms>[-<n>].json`, never `ardia.lock`, the marker, the journal or `Backups`. The data folder is opened
-    once with `O_NOFOLLOW` (`DataFolder::open`); its real path comes from that descriptor and must not overlap
-    `$XDG_CONFIG_HOME/ardia`, itself opened the same way, checked before the instance lock is claimed or any journal
-    replayed, both by path prefix and by device and inode: the data folder's identity must not match
-    `$XDG_CONFIG_HOME/ardia`, `Default` or `Default/Ardia` or any of their parents, and none of those three may match the
-    data folder or any of its parents, so a bind mount of either folder onto the other or one of those is refused too.
-    The lock is opened with `openat` on that descriptor, and recovery and the import work only through the pinned
-    descriptors; every folder below is opened with `openat` and nothing is opened through a link.
-  - The files are copied into a staging folder in `ardia-gpui`, `linux-session.json` becoming `session.json` (same
-    schema; a session without `version` is stamped 9, as the web UI read it). Its bytes, read through the staging
-    descriptor, must pass the loader's own primary-session check (`usable_session`), or nothing moves.
-  - `linux-webui-import.journal` is written atomically before the first rename. Files the GPUI app already had
-    under those names (a 0.2.50-nightly.5 start, which opened onboarding) move to
-    `Backups/before-linux-webui-import-<ms>/`, the staged files move in, `linux-webui-imported.json` records it, and
-    the journal goes. The web UI's folder is only read. When the GPUI app already has a telemetry choice
-    (`telemetry.json`), none of the earlier app's telemetry documents (the choice, its queue, its daily state) is
-    carried over, so a choice made in the new app, an opt-out included, always stands.
-  - A failure rolls back from the journal at once. A crash leaves the journal, which the next start replays before
-    it opens the store: rolled back exactly, or finished if the marker is already in place. If that fails, or the
-    journal names anything its own stamp and the allowlist don't account for (`journal_problem`), the start stops
-    rather than open a half-imported store. The journal records each file's SHA-256 and must list the session and
-    at most 512 files; rollback does every lookup first, keeps the journal on any error but a missing file that is already back at its live name, removes
-    only files whose content matches their digest, and never restores a set-aside file over one it didn't put there.
-    Every move into, out of and back to a live name is an exclusive rename (`renameat2` with `RENAME_NOREPLACE`,
-    `renameatx_np` with `RENAME_EXCL` on macOS) and nothing else: where the filesystem has neither, nothing is
-    linked and unlinked in its place. Before it creates anything, the import moves a file it made inside a fresh
-    private `.linux-webui-import-probe-` folder; if that move isn't available it stops there, and cleanup elsewhere
-    leaves files where they are. A file is only checked and dropped after it has been moved into a private (0700)
-    folder made for that call inside the staging folder: `.holding-<pid>-<ns>-<n>` for what rollback takes out of
-    the profile, `.checking-<pid>-<ns>-<n>` for staged files being cleared. Replay reads only the holding folders: a
-    held entry that is the same file (device and inode) as the live name is dropped when it is the imported copy (a
-    take-out cut short, so the live copy is taken out again) and kept otherwise; a held imported copy is dropped; a
-    held file that can't be read stops replay with the journal kept, so a later start checks it; anything else (a
-    folder, a changed file) goes back to its name. Before such a file goes back, the journal is rewritten to list it
-    as kept, so however often replay is interrupted that name and the original set aside for it are left alone. A
-    checking folder only ever returns files to the staging folder; if one can't be made (a full disk) or a staged
-    file whose inode matches can't be read, clearing stops with an error, and once the journal has been written it
-    stays so the next start clears them. Files staged by a failed import are removed only if they are still the
-    files it created, by device, inode and the SHA-256 of what it wrote. Recovery opens the staging folder once and
-    hands that descriptor to rollback and commit. A folder (a holding or checking folder, the staging folder, the
-    set-aside folder or a `Backups` folder the import made) is removed by moving it (exclusively where the
-    filesystem can, otherwise with a plain rename, since nothing can be at that name yet) into a fresh private
-    `.retiring-` folder, checking it is the one opened and empty, and removing it there; otherwise it is moved back
-    or left. A folder with anything in it is never moved, and when a set-aside file can't go back to its name the
-    set-aside folder and `Backups` stay where the journal names them. `Backups` counts as the import's only when its
-    own `mkdir` made it; the journal is rewritten with that folder's device and inode before anything is set aside,
-    and rollback removes it only if it is still that folder. A copy stops at the 64 MiB cap without writing past it,
-    so cleanup can check and remove it, and a held file over the cap can't be the imported copy, so replay puts it
-    back rather than stopping. The journal records each staged file's device and inode, and rollback takes a live
-    file out only when it is that very file with the recorded SHA-256, so a file another writer put at a target
-    before the install is never removed. The set-aside folder counts as the import's only once its own `mkdir` made
-    it and, opened right after, it is empty and owned by this user; only then is its identity journaled. Once
-    journaled, rollback requires that very folder: if it is gone or replaced, the journal stays. The journal also
-    records a phase: until right before the first install it is `staging`, and replay in that phase never takes a
-    live file out; in-process rollback takes out only targets this run installed. A committed import is finished
-    without opening `Backups`, even when it has a recorded removal to settle, and rollback opens `Backups` only when
-    the journal records the set-aside folder or a `Backups` the import made. A marker that exists but can't be read
-    or parsed, or isn't a regular file, stops the start with the journal and the folder untouched rather than
-    counting as uncommitted. The journal records the staging folder's identity too. Replay looks at the staging name
-    without following links before opening anything and opens it only when it is a folder with that identity,
-    checking the identity again on the opened folder; anything else there (a file, a link, an unreadable or
-    different folder) is left untouched, so a committed import finishes without it and a rollback stops. When
-    rollback has to make the staging folder again, the journal first marks it pending, and rollback itself uses the
-    folder it made only if it is empty and owned by this user, and the next start adopts a pending folder only on
-    the same terms. A directory listing that fails partway is an error, never a shorter list. Emptiness is judged by
-    raw directory entries, so a name that isn't UTF-8 still counts. A folder being removed is moved into a
-    `.retiring-` folder under its own name, and the journal records that holder, the name and the folder's identity
-    first; replay finishes only that recorded removal (an empty folder that is still the recorded one is removed,
-    anything else goes back, and if it can't go back the journal stays) and never looks at other `.retiring-`
-    folders. The journal write that ends a removal also drops the identity of the set-aside folder or `Backups` it
-    removed, so no crash can leave a journal that requires a folder already gone; a new removal never starts while
-    one is recorded or after an earlier step of the rollback failed. A new set-aside folder, `Backups` and the
-    staging folder are synced, with their parents, before the journal names them. A versionless session that
-    stamping would push over the cap is refused before it is written, the stamped copy is recorded for cleanup from
-    the moment it is created and its record moves to `session.json` as it is renamed there, and every byte a copy
-    writes is hashed as it lands, so a partial copy still matches its digest. Staging folders no journal owns are
-    never swept. A marker that isn't yet synced to disk, or a journal that can't be cleared, stops the start; the
-    next start finishes the import.
-  - Counts: `linux_webui_imports`, `linux_webui_import_failures`, `linux_webui_import_recoveries`.
+    `pins-backup-<ms>[-<n>].json`, never `ardia.lock`, the marker or `Backups`. `Default` and `Default/Ardia` must be
+    real folders and each document a regular file opened with `O_NOFOLLOW`, so nothing is read through a link. Each
+    file is capped at 64 MiB and the import at 512 MiB and 512 files. A data folder that overlaps
+    `$XDG_CONFIG_HOME/ardia` (after resolving links) imports nothing.
+  - The files are copied into `ardia-gpui/.linux-webui-import/`, `linux-session.json` becoming `session.json` (same
+    schema; a session without `version` is stamped 9, as the web UI read it). It must pass the loader's own
+    primary-session check (`usable_session`), or nothing moves and the next start tries again. When the GPUI app
+    already has a telemetry choice (`telemetry.json`), none of the earlier app's telemetry documents (the choice, its
+    queue, its daily state) is carried over, so a choice made in the new app, an opt-out included, always stands.
+  - Files the GPUI app already had under those names (a 0.2.50-nightly.5 start, which opened onboarding) move to
+    `Backups/before-linux-webui-import-<ms>/`, the staged files move in, and `linux-webui-imported.json` is written
+    atomically last. `linux-webui-import.moving` is made durable before the first move and removed after the
+    marker. The web UI's folder is only read, so nothing is ever lost: a failure before anything moves leaves the
+    folder as it was and the start goes on; a crash or failure after that stops the start, and the next start clears
+    the staging folder and imports again, setting what is in the way aside once more. While the flag is there, a
+    retry that can't stage stops the start too, so a half import is never opened, and the marker lands only once
+    every document is in place, so a half import is never taken as done.
+  - Counts: `linux_webui_imports`, `linux_webui_import_failures`.
 
 ## Architecture
 

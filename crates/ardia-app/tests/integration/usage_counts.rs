@@ -111,7 +111,6 @@ fn sharing_on(epoch: &str) -> Sharing {
         poster: None,
         continuing: true,
         launch_props: serde_json::Map::new(),
-        io_dir: None,
     });
     let on = ardia_telemetry::consent_now();
     assert!(on.is_some(), "sharing is on for this test");

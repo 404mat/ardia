@@ -44,7 +44,6 @@ pub const PENDING_FIELDS: &[&str] = &[
     FOREIGN_REFUSALS,
     crate::webui_import::IMPORTS,
     crate::webui_import::IMPORT_FAILURES,
-    crate::webui_import::RECOVERIES,
 ];
 pub const MAX_PENDING: u64 = 10_000;
 pub const MAX_ASKS: usize = 32;
@@ -516,7 +515,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn real_dir(path: &Path) -> std::io::Result<bool> {
+pub(crate) fn real_dir(path: &Path) -> std::io::Result<bool> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) => Ok(meta.file_type().is_dir()),
         Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -524,7 +523,7 @@ fn real_dir(path: &Path) -> std::io::Result<bool> {
     }
 }
 
-fn regular_file(path: &Path) -> std::io::Result<bool> {
+pub(crate) fn regular_file(path: &Path) -> std::io::Result<bool> {
     match std::fs::symlink_metadata(path) {
         Ok(meta) => Ok(meta.file_type().is_file()),
         Err(problem) if problem.kind() == std::io::ErrorKind::NotFound => Ok(false),
@@ -539,7 +538,7 @@ fn not_regular(path: &Path) -> std::io::Error {
     )
 }
 
-fn open_regular(root: &Path, relative: &str) -> std::io::Result<(std::fs::File, u64)> {
+pub(crate) fn open_regular(root: &Path, relative: &str) -> std::io::Result<(std::fs::File, u64)> {
     let parts: Vec<&str> = relative.split('/').collect();
     let mut at = root.to_path_buf();
     for part in &parts[..parts.len() - 1] {
@@ -571,7 +570,7 @@ fn open_regular(root: &Path, relative: &str) -> std::io::Result<(std::fs::File, 
     Ok((file, meta.len()))
 }
 
-fn read_regular(root: &Path, relative: &str) -> std::io::Result<Vec<u8>> {
+pub(crate) fn read_regular(root: &Path, relative: &str) -> std::io::Result<Vec<u8>> {
     use std::io::Read;
     let (file, declared) = open_regular(root, relative)?;
     let mut bytes = Vec::new();
@@ -758,13 +757,13 @@ fn source_listing(
         .collect()
 }
 
-fn create_new(path: &Path) -> std::io::Result<std::fs::File> {
+pub(crate) fn create_new(path: &Path) -> std::io::Result<std::fs::File> {
     let mut options = std::fs::OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW);
+        options.custom_flags(libc::O_NOFOLLOW).mode(0o600);
     }
     options.open(path)
 }
@@ -820,7 +819,7 @@ fn copy_into(
     Ok((listed, manifest_sha))
 }
 
-fn backups_folder(data_dir: &Path) -> std::io::Result<(PathBuf, bool)> {
+pub(crate) fn backups_folder(data_dir: &Path) -> std::io::Result<(PathBuf, bool)> {
     let backups = data_dir.join(BACKUPS_DIR);
     match std::fs::symlink_metadata(&backups) {
         Ok(meta) if meta.file_type().is_dir() => Ok((backups, false)),
@@ -1036,7 +1035,7 @@ fn write_marker(
     fs.fsync_dir(data_dir)
 }
 
-fn now_ms() -> u128 {
+pub(crate) fn now_ms() -> u128 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis())

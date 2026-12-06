@@ -297,7 +297,6 @@ fn copying_a_download_link_from_its_menu_is_counted_as_uncleaned(cx: &mut TestAp
         poster: None,
         continuing: true,
         launch_props: serde_json::Map::new(),
-        io_dir: None,
     });
     let on = ardia_telemetry::consent_now();
     assert!(on.is_some(), "sharing is on for this test");
