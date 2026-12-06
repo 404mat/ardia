@@ -580,7 +580,7 @@ mod tests {
         );
         assert_eq!(
             awake(window, &[clipped.clone(), peeking.clone()], screen),
-            vec![peeking.clone()],
+            vec![peeking],
             "only a viewport some of whose pixels the clip shows stays awake"
         );
         assert_eq!(
@@ -591,6 +591,47 @@ mod tests {
         let shown = shown_part(half, scroller);
         assert_eq!(f32::from(shown.size.height), 50.);
         assert!(!on_screen(Some(shown_part(below, scroller)), screen));
+        forget(window);
+    }
+
+    #[test]
+    fn place_caps_live_mounts_per_window() {
+        let window = gpui::WindowId::from(9101u64);
+        let tabs: Vec<TabId> = (0..(MAX_VIEWPORTS_PER_WINDOW + 4))
+            .map(|ix| TabId::new(format!("tab-{ix}")))
+            .collect();
+        open(window);
+        let _ = begin_frame(
+            window,
+            tabs.iter().cloned(),
+            Vec::new(),
+            gpui::hsla(0.0, 0.0, 0.0, 1.0),
+            false,
+        );
+        let mut live = 0;
+        let mut capped = 0;
+        for tab in &tabs {
+            match place(window, tab, 0.0) {
+                Placement::Live { .. } => live += 1,
+                Placement::Capped => capped += 1,
+                Placement::Duplicate | Placement::Foreign => {
+                    panic!("distinct allowed tabs should be live or capped")
+                }
+            }
+        }
+        assert_eq!(live, MAX_VIEWPORTS_PER_WINDOW);
+        assert_eq!(capped, 4);
+        let extra = TabId::new(format!("tab-{}", MAX_VIEWPORTS_PER_WINDOW + 1));
+        redeclare(window, &extra, 0.0);
+        let frame = begin_frame(
+            window,
+            tabs.iter().cloned(),
+            Vec::new(),
+            gpui::hsla(0.0, 0.0, 0.0, 1.0),
+            false,
+        );
+        assert_eq!(frame.mounted.len(), MAX_VIEWPORTS_PER_WINDOW);
+        assert_eq!(report(window).capped, 4);
         forget(window);
     }
 }

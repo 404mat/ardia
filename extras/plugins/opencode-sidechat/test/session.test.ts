@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { Turns, launch } from "../src/session.ts";
+import { Turns, acceptsOutput, launch } from "../src/session.ts";
 import type { Started } from "../src/session.ts";
 import { withoutPendingReply } from "../src/runner.ts";
 
@@ -116,4 +116,11 @@ test("stopping drops the empty reply bubble but keeps real answers", () => {
   ];
   assert.deepEqual(withoutPendingReply(answered), answered);
   assert.deepEqual(withoutPendingReply([]), []);
+});
+
+test("stopped or cleared runs ignore buffered output from the dying process", () => {
+  assert.equal(acceptsOutput({ id: 9, stopped: false }, 9), true);
+  assert.equal(acceptsOutput({ id: 9, stopped: true }, 9), false);
+  assert.equal(acceptsOutput({ id: 0, stopped: false }, 9), false);
+  assert.equal(acceptsOutput({ id: 10, stopped: false }, 9), false);
 });

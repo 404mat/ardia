@@ -17,7 +17,7 @@ import {
   promptWithContext,
   withoutPendingReply,
 } from "./runner";
-import { Turns, launch } from "./session";
+import { Turns, acceptsOutput, launch } from "./session";
 import type { Exit, Message, TabContext } from "./runner";
 
 type Output = { id: number; stream: "stdout" | "stderr"; data: string };
@@ -98,12 +98,15 @@ export default function SideChat(_props: {}, cx: ViewContext<{}>) {
     else if (event.kind === "tool") setLog((all) => appendLog(all, event.text));
   };
   const hear = (event: Output) => {
+    if (run.current.stopped) return;
     if (event.stream === "stderr") run.current.stderr = appendBounded(run.current.stderr, event.data);
     else for (const line of run.current.splitter.push(event.data)) take(line);
   };
   const finish = (event: Exited) => {
-    for (const line of run.current.splitter.finish()) take(line);
     const ended = run.current;
+    if (!ended.stopped) {
+      for (const line of ended.splitter.finish()) take(line);
+    }
     const problem = ended.stopped ? null : exitProblem(event, ended.answered, ended.stderr);
     if (problem) setMessages((all) => appendAssistant(all, problem, true));
     run.current = idle();
@@ -130,7 +133,7 @@ export default function SideChat(_props: {}, cx: ViewContext<{}>) {
       setTab((current) => (current && next && current.id === next.id ? next : current)),
     );
     output.on((event: Output) => {
-      if (event.id === run.current.id) hear(event);
+      if (acceptsOutput(run.current, event.id)) hear(event);
       else if (run.current.waiting) run.current.early.push({ kind: "output", event });
     });
     exit.on((event: Exited) => {
@@ -140,6 +143,8 @@ export default function SideChat(_props: {}, cx: ViewContext<{}>) {
     fired.on((event: { command: string }) => {
       if (event.command === "opencode-sidechat.new") {
         stop();
+        run.current = idle();
+        setBusy(false);
         setMessages([]);
         setLog([]);
       } else if (event.command === "opencode-sidechat.stop") {

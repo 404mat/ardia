@@ -23,6 +23,12 @@ export class Turns {
   }
 }
 
+export type ActiveRun = { id: number; stopped: boolean };
+
+export function acceptsOutput(run: ActiveRun, eventId: number): boolean {
+  return run.id !== 0 && !run.stopped && eventId === run.id;
+}
+
 export async function launch(turns: Turns, token: number, steps: Launch): Promise<Started | null> {
   const stored = await steps.read();
   if (!turns.live(token)) return null;

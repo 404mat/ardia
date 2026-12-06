@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
@@ -25,6 +25,7 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const READ_CHUNK: usize = 64 * 1024;
+pub const MAX_WS_SEND_QUEUE_BYTES: usize = 4 * 1024 * 1024;
 
 type StreamParts = (
     Box<dyn Read + Send>,
@@ -44,6 +45,7 @@ enum Handle {
     Fetch(futures::channel::oneshot::Sender<()>),
     Socket {
         outgoing: Sender<Outgoing>,
+        queued: Arc<AtomicUsize>,
         control: Control,
         ready: Arc<AtomicBool>,
     },
@@ -121,6 +123,7 @@ fn close(handle: Handle, now: bool) {
             outgoing,
             control,
             ready,
+            ..
         } => {
             let _ = outgoing.send(Outgoing::Close);
             if now || !ready.load(Ordering::Acquire) {
@@ -446,6 +449,7 @@ fn pump_socket(
     id: u64,
     mut socket: tungstenite::WebSocket<Box<dyn Duplex>>,
     outgoing: &Receiver<Outgoing>,
+    queued: &AtomicUsize,
     still_open: &dyn Fn() -> bool,
 ) -> Value {
     use tungstenite::Message;
@@ -457,10 +461,14 @@ fn pump_socket(
         loop {
             match outgoing.try_recv() {
                 Ok(Outgoing::Text(text)) => {
+                    let len = text.len();
                     let _ = socket.send(Message::text(text));
+                    queued.fetch_sub(len, Ordering::AcqRel);
                 }
                 Ok(Outgoing::Binary(bytes)) => {
+                    let len = bytes.len();
                     let _ = socket.send(Message::binary(bytes));
+                    queued.fetch_sub(len, Ordering::AcqRel);
                 }
                 Ok(Outgoing::Close) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     let _ = socket.close(None);
@@ -523,10 +531,12 @@ fn open_socket(ctx: &Arc<PluginCtx>, open: &Arc<Open>, args: &[Value], responder
     };
     let (tx, rx) = channel();
     let id = open.reserve();
+    let queued = Arc::new(AtomicUsize::new(0));
     let control: Control = Arc::default();
     let ready = Arc::new(AtomicBool::new(false));
     let handle = Handle::Socket {
         outgoing: tx,
+        queued: Arc::clone(&queued),
         control: Arc::clone(&control),
         ready: Arc::clone(&ready),
     };
@@ -545,7 +555,7 @@ fn open_socket(ctx: &Arc<PluginCtx>, open: &Arc<Open>, args: &[Value], responder
         };
         ready.store(true, Ordering::Release);
         responder.resolve(json!({ "id": id }));
-        let closed = pump_socket(&ctx, id, socket, &rx, &still_open);
+        let closed = pump_socket(&ctx, id, socket, &rx, &queued, &still_open);
         kept.remove(id);
         cut(&control);
         ctx.emit_waiting(MODULE, "close", &closed, &|| true);
@@ -664,7 +674,9 @@ fn send_on(open: &Open, args: &[Value]) -> Result<Value, String> {
     let binary = options_arg(args, 2).get("binary").and_then(Value::as_bool) == Some(true);
     let live = open.live.lock();
     match live.get(&id) {
-        Some(Handle::Socket { outgoing, .. }) => {
+        Some(Handle::Socket {
+            outgoing, queued, ..
+        }) => {
             let message = if binary {
                 Outgoing::Binary(
                     base64::engine::general_purpose::STANDARD
@@ -674,10 +686,22 @@ fn send_on(open: &Open, args: &[Value]) -> Result<Value, String> {
             } else {
                 Outgoing::Text(data)
             };
-            outgoing
-                .send(message)
-                .map(|()| Value::Null)
-                .map_err(|_| "the WebSocket is closed".to_owned())
+            let len = match &message {
+                Outgoing::Text(text) => text.len(),
+                Outgoing::Binary(bytes) => bytes.len(),
+                Outgoing::Close => 0,
+            };
+            queued
+                .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+                    let next = current.checked_add(len)?;
+                    (next <= MAX_WS_SEND_QUEUE_BYTES).then_some(next)
+                })
+                .map_err(|_| "the WebSocket send buffer is full".to_owned())?;
+            if outgoing.send(message).is_err() {
+                queued.fetch_sub(len, Ordering::AcqRel);
+                return Err("the WebSocket is closed".to_owned());
+            }
+            Ok(Value::Null)
         }
         Some(Handle::Stream { writer, .. }) => {
             let bytes = if binary {
@@ -870,6 +894,7 @@ mod tests {
         let id = open
             .add(Handle::Socket {
                 outgoing,
+                queued: Arc::new(AtomicUsize::new(0)),
                 control: Arc::clone(&control),
                 ready: Arc::new(AtomicBool::new(false)),
             })
@@ -915,5 +940,32 @@ mod tests {
         assert_eq!(outcome.err().as_deref(), Some("the WebSocket was closed"));
         assert!(started.elapsed() < Duration::from_secs(5));
         drop(listener);
+    }
+
+    #[test]
+    fn a_websocket_send_buffer_caps_queued_bytes() {
+        let open = Open::default();
+        let (outgoing, incoming) = channel();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let id = open
+            .add(Handle::Socket {
+                outgoing,
+                queued: Arc::clone(&queued),
+                control: Arc::default(),
+                ready: Arc::new(AtomicBool::new(true)),
+            })
+            .unwrap();
+        let chunk = "x".repeat(MAX_WS_SEND_QUEUE_BYTES / 2);
+        send_on(&open, &[json!(id), json!(chunk)]).unwrap();
+        send_on(&open, &[json!(id), json!(chunk)]).unwrap();
+        assert_eq!(queued.load(Ordering::Acquire), MAX_WS_SEND_QUEUE_BYTES);
+        let overflow = send_on(&open, &[json!(id), json!("y")]);
+        assert!(overflow.is_err(), "exceeding send queue cap must reject");
+        assert_eq!(queued.load(Ordering::Acquire), MAX_WS_SEND_QUEUE_BYTES);
+        let first = incoming.recv().unwrap();
+        if let Outgoing::Text(text) = first {
+            queued.fetch_sub(text.len(), Ordering::AcqRel);
+        }
+        send_on(&open, &[json!(id), json!("y")]).unwrap();
     }
 }

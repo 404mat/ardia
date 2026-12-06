@@ -55,6 +55,7 @@ pub struct Manager {
     plugins: Mutex<BTreeMap<String, Entry>>,
     lifecycle: Mutex<()>,
     stopped: AtomicBool,
+    folder_watch: Mutex<Option<Arc<crate::folder_watch::FolderWatcher>>>,
     cdp_routes: Arc<host::cdp::Routes>,
 }
 
@@ -100,12 +101,77 @@ impl Manager {
             plugins: Mutex::new(BTreeMap::new()),
             lifecycle: Mutex::new(()),
             stopped: AtomicBool::new(false),
+            folder_watch: Mutex::new(None),
             cdp_routes: Arc::default(),
         })
     }
 
     pub fn roots(&self) -> [(PathBuf, Source); 2] {
         discovery::roots(&self.config.data_dir, &self.config.config_dir)
+    }
+
+    fn watched_paths(&self) -> Vec<String> {
+        let mut all = Vec::new();
+        for (root, _) in self.roots() {
+            let shown = root.to_string_lossy().into_owned();
+            if !all.contains(&shown) {
+                all.push(shown);
+            }
+            if let Ok(entries) = std::fs::read_dir(&root) {
+                for entry in entries.flatten() {
+                    let path = entry.path();
+                    let linked = std::fs::symlink_metadata(&path)
+                        .is_ok_and(|meta| meta.file_type().is_symlink());
+                    if let Some(target) =
+                        linked.then(|| std::fs::canonicalize(&path).ok()).flatten()
+                    {
+                        let target = target.to_string_lossy().into_owned();
+                        if !all.contains(&target) {
+                            all.push(target);
+                        }
+                    }
+                }
+            }
+        }
+        all.sort();
+        all
+    }
+
+    pub fn watch_folders(self: &Arc<Self>) {
+        if self.closing() {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        let telemetry = ardia_telemetry::scope::Carried::here();
+        let watcher = Arc::new(crate::folder_watch::FolderWatcher::new(Box::new(
+            move |_changed| {
+                if let Some(manager) = weak.upgrade()
+                    && !manager.closing()
+                {
+                    telemetry.run(|| {
+                        manager.discover();
+                        manager.env.changed();
+                        let current = manager.folder_watch.lock().clone();
+                        if let Some(watcher) = current {
+                            watcher.watch(manager.watched_paths());
+                        }
+                    });
+                }
+            },
+        )));
+        watcher.watch(self.watched_paths());
+        let previous = {
+            let mut slot = self.folder_watch.lock();
+            if self.closing() {
+                drop(slot);
+                watcher.stop();
+                return;
+            }
+            slot.replace(watcher)
+        };
+        if let Some(previous) = previous {
+            previous.stop();
+        }
     }
 
     pub fn start(self: &Arc<Self>) {
@@ -121,6 +187,7 @@ impl Manager {
                 log::warn!(target: "ardia_app::plugins::v3", "{id} didn't start: {problem}");
             }
         }
+        self.watch_folders();
         self.env.changed();
     }
 
@@ -569,6 +636,9 @@ impl Manager {
 
     pub fn shutdown(&self) -> usize {
         self.stopped.store(true, Ordering::Release);
+        if let Some(watcher) = self.folder_watch.lock().take() {
+            watcher.stop();
+        }
         let deadline = Instant::now() + SHUTDOWN_BUDGET;
         let serial = self.lifecycle.try_lock_until(deadline);
         if serial.is_none() {

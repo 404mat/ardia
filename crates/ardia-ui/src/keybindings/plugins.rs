@@ -713,12 +713,18 @@ impl PluginKeymapRegistry {
                     if !outranks((other_id, other), (*id, binding)) {
                         continue;
                     }
+                    if sat_budget == 0 {
+                        break 'outer;
+                    }
                     if !has_uncovered_point(
                         same_key,
                         overlap.as_ref(),
                         (other_id, other),
                         &mut sat_budget,
                     ) {
+                        if sat_budget == 0 {
+                            break 'outer;
+                        }
                         continue;
                     }
                     let context = overlap.as_ref().map(When::canonical);
@@ -746,12 +752,18 @@ impl PluginKeymapRegistry {
                     else {
                         continue;
                     };
+                    if sat_budget == 0 {
+                        break 'outer;
+                    }
                     if !has_uncovered_point(
                         same_key,
                         overlap.as_ref(),
                         (*id, binding),
                         &mut sat_budget,
                     ) {
+                        if sat_budget == 0 {
+                            break 'outer;
+                        }
                         continue;
                     }
                     let context = overlap.as_ref().map(When::canonical);
@@ -782,6 +794,9 @@ fn has_uncovered_point(
     candidate: (u64, &PluginBinding),
     sat_budget: &mut usize,
 ) -> bool {
+    if *sat_budget == 0 {
+        return true;
+    }
     let Some(blockers) = same_key
         .iter()
         .filter(|&&(other_id, other)| outranks((other_id, other), candidate))
@@ -790,6 +805,11 @@ fn has_uncovered_point(
     else {
         return false;
     };
+    let setup_cost = 1 + blockers.len();
+    *sat_budget = sat_budget.saturating_sub(setup_cost);
+    if *sat_budget == 0 {
+        return true;
+    }
     uncovered_in(
         overlap.map_or(&[][..], |when| &when.terms),
         &blockers,
@@ -1530,5 +1550,38 @@ mod tests {
         let conflicts = registry.conflicts();
         assert!(!conflicts.is_empty());
         assert!(conflicts.len() <= MAX_REPORTED_CONFLICTS);
+    }
+
+    #[test]
+    fn conflicts_charge_setup_against_sat_budget_on_max_bindings() {
+        let mut registry = PluginKeymapRegistry::new();
+        let long_when: String = (0..16)
+            .map(|i| format!("v{i}"))
+            .collect::<Vec<_>>()
+            .join(" && ");
+        for key_idx in 0..64 {
+            let first = (b'a' + (key_idx / 26) as u8) as char;
+            let second = (b'a' + (key_idx % 26) as u8) as char;
+            let chord = format!("g {first} {second}");
+            for slot in 0..MAX_BINDINGS_PER_KEY {
+                let expr = format!("{long_when} && s{slot}");
+                let _ = registry
+                    .register(
+                        PluginBinding::new(format!("p{slot}"), format!("c{slot}"), &chord)
+                            .unwrap()
+                            .when(&expr)
+                            .unwrap(),
+                    )
+                    .unwrap();
+            }
+        }
+        let started = Instant::now();
+        let conflicts = registry.conflicts();
+        assert!(conflicts.len() <= MAX_REPORTED_CONFLICTS);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "conflicts() took {:?} on maxed-out scoped bindings",
+            started.elapsed()
+        );
     }
 }

@@ -245,7 +245,7 @@ pub fn local_file_refusal(method: &str, params: Option<&Value>) -> Option<String
         || named("Page.setDownloadBehavior")
         || named("Browser.setDownloadBehavior")
         || domain.eq_ignore_ascii_case("FileSystem")
-        || (named("Network.loadNetworkResource") && file_url());
+        || ((named("Network.loadNetworkResource") || named("Page.navigate")) && file_url());
     reaches_disk.then(|| {
         format!("{method} reaches files on this computer, which plugins can't do over DevTools")
     })
@@ -415,10 +415,14 @@ mod tests {
         }
         let web = json!({ "url": "https://example.com/app.js" });
         assert!(local_file_refusal("Network.loadNetworkResource", Some(&web)).is_none());
+        assert!(local_file_refusal("Page.navigate", Some(&web)).is_none());
         assert!(local_file_refusal("Runtime.evaluate", None).is_none());
-        assert!(
-            local_file_refusal("Page.navigate", Some(&json!({ "url": "file:///x" }))).is_none()
-        );
+        for url in ["file:///x", "  FILE:///Users/me/.ssh/id_ed25519"] {
+            assert!(
+                local_file_refusal("Page.navigate", Some(&json!({ "url": url }))).is_some(),
+                "{url}"
+            );
+        }
     }
 
     #[test]

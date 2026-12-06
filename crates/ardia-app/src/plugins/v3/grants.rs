@@ -233,13 +233,13 @@ fn detail_items(blast: Blast, details: Option<&Vec<String>>, fallback: &str) -> 
             blast,
             detail: fallback.to_owned(),
         }],
-        Some(list) => list
-            .iter()
-            .map(|detail| AccessItem {
-                blast,
-                detail: detail.clone(),
-            })
-            .collect(),
+        Some(list) => vec![AccessItem {
+            blast,
+            detail: format!(
+                "Plugin says it uses: {} (granting allows {fallback})",
+                list.join(", ")
+            ),
+        }],
     }
 }
 
