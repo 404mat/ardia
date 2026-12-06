@@ -9,7 +9,7 @@ const XHTML_NS = "http://www.w3.org/1999/xhtml";
 const XLINK_NS = "http://www.w3.org/1999/xlink";
 const defaultScriptPath = new NativeURL("../src/page_script.js", import.meta.url);
 
-function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultScriptPath, top = true, idle = false } = {}) {
+function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultScriptPath, top = true, idle = false, viewport = { width: 1280, height: 800 } } = {}) {
   const source = readFileSync(scriptPath, "utf8");
   const messages = [];
   const frames = [];
@@ -24,6 +24,9 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   let userActive = true;
   const openCalls = [];
   let drmReject = null;
+  let keysReject = null;
+  let pageMedia = [];
+  let pageHosts = [];
 
   const targetOf = (receiver) => (receiver && typeof receiver === "object" ? receiver : sandbox);
   const bucketFor = (receiver) => {
@@ -316,8 +319,9 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     querySelector() {
       return null;
     }
-    querySelectorAll() {
-      return [];
+    querySelectorAll(selector) {
+      if (selector === "*") return pageHosts;
+      return selector === "video, audio" || selector === "video" ? pageMedia : [];
     }
     getSelection() {
       return new Selection();
@@ -367,6 +371,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
       return this._keySystem;
     }
     createMediaKeys() {
+      if (keysReject) return Promise.reject(keysReject);
       return Promise.resolve(new MediaKeys());
     }
   }
@@ -461,14 +466,14 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     },
     requestAnimationFrame: (fn) => frames.push(fn),
     queueMicrotask: (fn) => Promise.resolve().then(fn),
-    getComputedStyle: () => ({ backgroundColor: pageColor }),
+    getComputedStyle: (el) => (el && el._style ? el._style : { backgroundColor: pageColor }),
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
   };
 
   Object.defineProperties(sandbox, {
     devicePixelRatio: { get: () => 2, configurable: true },
-    innerWidth: { get: () => 1280, configurable: true },
-    innerHeight: { get: () => 800, configurable: true },
+    innerWidth: { get: () => viewport.width, configurable: true },
+    innerHeight: { get: () => viewport.height, configurable: true },
     open: {
       value: (...args) => {
         openCalls.push(args);
@@ -483,6 +488,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
   if (idle) sandbox.requestIdleCallback = (fn, options) => idles.push({ fn, options });
 
   sandbox.window = sandbox;
+  sandbox.navigation = new EventTarget();
   sandbox.top = top ? sandbox : { document: {} };
   sandbox.parent = sandbox.top;
   sandbox.self = sandbox;
@@ -500,6 +506,18 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     for (const { fn } of idles.splice(0)) fn({ didTimeout: timedOut, timeRemaining: () => (timedOut ? 0 : 50) });
   };
   const pendingDelays = () => [...timers.values()].map((entry) => entry.ms);
+  const dispatchAlong = (path, event) => {
+    const target = path[path.length - 1];
+    const fire = (node, capture) => {
+      for (const entry of [...(listeners.get(targetOf(node)) ?? [])]) {
+        if (entry.type === event.type && (node === target || entry.capture === capture)) entry.fn.call(node, event);
+      }
+    };
+    const ancestors = path.slice(0, -1);
+    for (const node of ancestors) fire(node, true);
+    fire(target, null);
+    if (event.bubbles) for (const node of [...ancestors].reverse()) fire(node, false);
+  };
   const listenerTypes = (target) => (listeners.get(target) ?? []).map((entry) => entry.type);
 
   const flushTimers = () => {
@@ -532,6 +550,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     observed,
     pendingDelays,
     listenerTypes,
+    dispatchAlong,
     layoutReads: () => layoutReads,
     setPageColor: (css) => {
       pageColor = css;
@@ -542,6 +561,15 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     },
     setDrmReject: (error) => {
       drmReject = error;
+    },
+    setKeysReject: (error) => {
+      keysReject = error;
+    },
+    setPageMedia: (media) => {
+      pageMedia = media;
+    },
+    setPageHosts: (hosts) => {
+      pageHosts = hosts;
     },
     createSvgLink: ({ href, xlinkHref, baseURI = "https://site.example/dir/page" } = {}) => {
       const attrs = href !== undefined ? { href } : {};
@@ -741,6 +769,213 @@ test("DRM key system check resists RegExp.prototype.exec overrides", async () =>
       [{ keySystem: "com.widevine.alpha", stage: "access" }],
     );
   }
+});
+
+const shownVideo = (env, { width = 640, height = 360, style } = {}) => {
+  const video = new env.sandbox.HTMLMediaElement();
+  video.readyState = 0;
+  video.currentTime = 0;
+  video.getBoundingClientRect = () => ({ width, height });
+  if (style) video._style = style;
+  return video;
+};
+
+const shadowHostOf = (media) => ({
+  shadowRoot: { querySelectorAll: (selector) => (selector === "video, audio" ? media : []) },
+});
+
+const refuseWidevineKeys = (env, times = 1) => refuseKeys(env, "com.widevine.alpha", times);
+
+const refuseKeys = async (env, keySystem, times = 1, { clicked = false } = {}) => {
+  env.setUserActive(clicked);
+  env.setKeysReject(new Error("CDM Factory creation failed."));
+  const access = await env.navigator.requestMediaKeySystemAccess(keySystem, [{}]);
+  for (let i = 0; i < times; i++) await assert.rejects(() => access.createMediaKeys(), /CDM Factory creation failed/);
+  await Promise.resolve();
+};
+
+const drmReports = (env) => env.messages.filter((m) => m.kind === "drm").map((m) => m.data);
+const graceTimers = (env) => env.pendingDelays().filter((ms) => ms === 5000).length;
+const mediaEvent = (type, target) => ({ type, target, bubbles: false, isTrusted: true });
+
+test("Widevine keys refused for a player set up without a click offer WebKit once nothing plays", async () => {
+  const env = loadPageScript();
+  env.setPageMedia([shownVideo(env)]);
+  await refuseWidevineKeys(env);
+  assert.equal(graceTimers(env), 1);
+  assert.deepEqual(drmReports(env), []);
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), [{ keySystem: "com.widevine.alpha", stage: "createMediaKeys" }]);
+});
+
+test("Widevine keys refused without a click stay quiet when the page's video plays anyway", async () => {
+  const env = loadPageScript();
+  const video = shownVideo(env);
+  env.setPageMedia([video]);
+  await refuseWidevineKeys(env);
+  video.readyState = 4;
+  video.currentTime = 3;
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), []);
+});
+
+test("Widevine keys refused without a click in a capability check with no video stay quiet", async () => {
+  const env = loadPageScript();
+  await refuseWidevineKeys(env);
+  assert.equal(graceTimers(env), 0);
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), []);
+});
+
+test("Widevine keys refused without a click in a zero-size background frame stay quiet", async () => {
+  const env = loadPageScript({ top: false, viewport: { width: 0, height: 0 } });
+  env.setPageMedia([shownVideo(env)]);
+  await refuseWidevineKeys(env);
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), []);
+});
+
+test("Widevine keys refused without a click in a subframe with a shown video stay quiet, but a click there still offers", async () => {
+  const quiet = loadPageScript({ top: false });
+  quiet.setPageMedia([shownVideo(quiet)]);
+  await refuseWidevineKeys(quiet);
+  assert.equal(graceTimers(quiet), 0);
+  quiet.flushTimers();
+  assert.deepEqual(drmReports(quiet), []);
+
+  const clicked = loadPageScript({ top: false });
+  clicked.setPageMedia([shownVideo(clicked)]);
+  clicked.setKeysReject(new Error("CDM Factory creation failed."));
+  clicked.setUserActive(true);
+  const access = await clicked.navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{}]);
+  await assert.rejects(() => access.createMediaKeys(), /CDM Factory creation failed/);
+  await Promise.resolve();
+  clicked.flushTimers();
+  assert.deepEqual(drmReports(clicked), [{ keySystem: "com.widevine.alpha", stage: "createMediaKeys" }]);
+});
+
+test("Widevine keys refused without a click beside a CSS-hidden video stay quiet", async () => {
+  for (const style of [{ visibility: "hidden" }, { visibility: "collapse" }, { display: "none" }, { opacity: "0" }]) {
+    const env = loadPageScript();
+    env.setPageMedia([shownVideo(env, { style })]);
+    await refuseWidevineKeys(env);
+    assert.equal(graceTimers(env), 0, JSON.stringify(style));
+    env.flushTimers();
+    assert.deepEqual(drmReports(env), [], JSON.stringify(style));
+  }
+});
+
+test("a shown video inside an open shadow root counts as the player, and its playing cancels the offer", async () => {
+  const shown = loadPageScript();
+  shown.setPageHosts([shadowHostOf([shownVideo(shown)])]);
+  await refuseWidevineKeys(shown);
+  shown.flushTimers();
+  assert.deepEqual(drmReports(shown), [{ keySystem: "com.widevine.alpha", stage: "createMediaKeys" }]);
+
+  const played = loadPageScript();
+  const video = shownVideo(played);
+  const host = shadowHostOf([video]);
+  played.setPageHosts([host]);
+  await refuseWidevineKeys(played);
+  assert.equal(graceTimers(played), 1);
+  played.dispatchAlong([host.shadowRoot, video], mediaEvent("playing", video));
+  assert.equal(graceTimers(played), 0);
+  played.flushTimers();
+  assert.deepEqual(drmReports(played), []);
+});
+
+test("repeated key refusals arm one offer, and a non-bubbling playing on the video cancels it", async () => {
+  const env = loadPageScript();
+  const video = shownVideo(env);
+  env.setPageMedia([video]);
+  await refuseWidevineKeys(env, 4);
+  assert.equal(graceTimers(env), 1);
+  video.readyState = 4;
+  video.currentTime = 1;
+  env.dispatchAlong([env.sandbox, env.document, video], mediaEvent("playing", video));
+  assert.equal(graceTimers(env), 0);
+  video.readyState = 0;
+  video.currentTime = 0;
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), []);
+});
+
+test("a pending key refusal offer is dropped when the page leaves or its address changes", async () => {
+  const left = loadPageScript();
+  left.setPageMedia([shownVideo(left)]);
+  await refuseWidevineKeys(left);
+  left.sandbox.dispatchEvent({ type: "pagehide", isTrusted: true });
+  assert.equal(graceTimers(left), 0);
+  left.flushTimers();
+  assert.deepEqual(drmReports(left), []);
+
+  const moved = loadPageScript();
+  moved.setPageMedia([shownVideo(moved)]);
+  await refuseWidevineKeys(moved);
+  moved.sandbox.location.href = "https://site.example/dir/other";
+  moved.flushTimers();
+  assert.deepEqual(drmReports(moved), []);
+});
+
+test("a refusal on the page navigated to replaces the offer pending from the page before", async () => {
+  const env = loadPageScript();
+  env.setPageMedia([shownVideo(env)]);
+  await refuseWidevineKeys(env);
+  env.sandbox.location.href = "https://site.example/watch/b";
+  await refuseWidevineKeys(env);
+  assert.equal(graceTimers(env), 1);
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), [{ keySystem: "com.widevine.alpha", stage: "createMediaKeys" }]);
+});
+
+test("an offer pending from a page left and returned to within the grace period never fires", async () => {
+  for (const [target, type] of [["navigation", "currententrychange"], ["window", "popstate"]]) {
+    const env = loadPageScript();
+    env.setPageMedia([shownVideo(env)]);
+    const start = env.sandbox.location.href;
+    await refuseWidevineKeys(env);
+    const fireOn = target === "navigation" ? env.sandbox.navigation : env.sandbox;
+    env.sandbox.location.href = "https://site.example/watch/b";
+    fireOn.dispatchEvent({ type, isTrusted: true });
+    env.sandbox.location.href = start;
+    fireOn.dispatchEvent({ type, isTrusted: true });
+    assert.equal(graceTimers(env), 0, type);
+    env.flushTimers();
+    assert.deepEqual(drmReports(env), [], type);
+  }
+});
+
+test("an offer replaced after a same-document move reports the new page's key system", async () => {
+  const env = loadPageScript();
+  env.setPageMedia([shownVideo(env)]);
+  await refuseKeys(env, "com.widevine.alpha");
+  env.sandbox.location.href = "https://site.example/watch/b";
+  await refuseKeys(env, "com.microsoft.playready");
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), [{ keySystem: "com.microsoft.playready", stage: "createMediaKeys" }]);
+});
+
+test("a shadow-root video playing cancels the offer a click armed in a subframe", async () => {
+  const env = loadPageScript({ top: false });
+  const video = shownVideo(env);
+  const host = shadowHostOf([video]);
+  env.setPageHosts([host]);
+  await refuseKeys(env, "com.widevine.alpha", 1, { clicked: true });
+  assert.equal(graceTimers(env), 1);
+  env.dispatchAlong([host.shadowRoot, video], mediaEvent("playing", video));
+  assert.equal(graceTimers(env), 0);
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), []);
+});
+
+test("a Widevine probe refused without a click stays quiet", async () => {
+  const env = loadPageScript();
+  env.setUserActive(false);
+  env.setDrmReject(new Error("not supported"));
+  await assert.rejects(() => env.navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{}]), /not supported/);
+  await Promise.resolve();
+  env.flushTimers();
+  assert.deepEqual(drmReports(env), []);
 });
 
 const TOP_FRAME_ONLY_MESSAGES = ["theme", "scroll", "selection", "pinch"];

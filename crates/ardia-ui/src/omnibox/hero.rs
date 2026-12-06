@@ -328,20 +328,27 @@ impl BrowserWindowView {
     }
 
     fn request_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((profile, url, key)) = self.panel.remote_request(&self.state, &self.window_id)
-        else {
+        let state = std::sync::Arc::clone(&self.state);
+        let Some(ask) = self.panel.begin_remote(&state, &self.window_id) else {
             return;
         };
-        let reply = self.host.search_suggestions(profile, url);
+        let reply = self
+            .host
+            .search_suggestions(ask.profile.clone(), ask.url.clone());
         cx.spawn_in(window, async move |view, cx| {
-            if let Ok(Some(body)) = reply.await {
-                let _ = view.update_in(cx, |this, _, cx| {
-                    let state = std::sync::Arc::clone(&this.state);
-                    this.panel
-                        .take_remote(&key, &body, &state, &this.window_id, Self::now(), cx);
-                    cx.notify();
-                });
-            }
+            let body = reply.await.ok().flatten();
+            let _ = view.update_in(cx, |this, _, cx| {
+                let state = std::sync::Arc::clone(&this.state);
+                this.panel.take_remote(
+                    &ask,
+                    body.as_deref(),
+                    &state,
+                    &this.window_id,
+                    Self::now(),
+                    cx,
+                );
+                cx.notify();
+            });
         })
         .detach();
     }

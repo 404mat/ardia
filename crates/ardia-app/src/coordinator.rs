@@ -184,6 +184,8 @@ pub enum ShellEffect {
     Confirm(crate::webkit::tabs::ConfirmRequest),
     SystemContrast(bool),
     SystemReduceMotion(bool),
+    #[cfg(not(target_os = "macos"))]
+    ApplyAppIcon,
     ScreenLocked,
     ToggleKeepOnTop {
         window: WindowId,
@@ -1341,6 +1343,18 @@ impl AppCoordinator {
         self.recover_download_moves_at_launch();
         self.reclaim_dropped_crx_at_launch();
         crate::app_icon_choice::note_instance(self.config.scratch);
+        #[cfg(not(target_os = "macos"))]
+        {
+            let me = self.weak();
+            crate::app_icon_choice::load(self.config.data_dir.clone(), move || {
+                if let Some(coordinator) = me.upgrade() {
+                    coordinator.effect(ShellEffect::ApplyAppIcon);
+                    coordinator
+                        .signal
+                        .emit(ardia_ui::host_data::HostTopics::SYNC);
+                }
+            });
+        }
         self.after_first_windows(|_| crate::app_icon_choice::restore());
         crate::system_probe::prewarm_login_item();
         let launch_consent = crate::counted::token();
@@ -4953,7 +4967,13 @@ impl UiHost for AppCoordinator {
 
     fn set_app_icon(&self, id: String) {
         crate::app_icon_choice::set(&id, true);
+        #[cfg(not(target_os = "macos"))]
+        self.effect(ShellEffect::ApplyAppIcon);
         self.signal.emit(ardia_ui::host_data::HostTopics::SYNC);
+    }
+
+    fn app_icon_note(&self) -> Option<&'static str> {
+        crate::app_icon_choice::note()
     }
 
     fn about(&self) -> Option<ardia_ui::AboutInfo> {

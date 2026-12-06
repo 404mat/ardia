@@ -755,11 +755,8 @@ fn chrome_surfaces_and_narrow_sidebar_never_overflow_or_clip(cx: &mut TestAppCon
                     }
                     header_items.push(("arc-sidebar-toggle", toggle));
 
-                    let (fitting, _) = crate::sidebar::header::nav_buttons_fitting(
-                        sidebar_w,
-                        true,
-                        crate::sidebar::header::TOOLS_TOGGLE_X,
-                    );
+                    let (fitting, _) =
+                        crate::sidebar::header::nav_buttons_fitting(sidebar_w, true, false);
                     assert!(
                         !fitting.is_empty(),
                         "expected at least one Arc nav button at {sidebar_w}pt"
@@ -1162,6 +1159,41 @@ fn wcag_contrast_holds_across_light_dark_and_saturated_themes(cx: &mut TestAppCo
         "WCAG contrast violations:\n{}",
         violations.join("\n")
     );
+}
+
+#[gpui::test]
+fn the_app_icon_picker_says_so_when_the_desktop_keeps_its_own_window_icon(cx: &mut TestAppContext) {
+    let (host, handle) = open_settings_at(cx, 820.0, 640.0, "light", None);
+    let note_shown = |cx: &mut TestAppContext| {
+        handle
+            .update(cx, |view, window, cx| {
+                view.select(Pane::Appearance, cx);
+                window.refresh();
+                cx.notify();
+            })
+            .expect("open");
+        cx.run_until_parked();
+        let _ = draw_and_measure_primitives(cx, handle.into());
+        let mut visual = VisualTestContext::from_window(handle.into(), cx);
+        let drawn = (
+            visual.debug_bounds("app-icon:icon-0").is_some(),
+            visual.debug_bounds("app-icon-note").is_some(),
+        );
+        let tree = handle
+            .update(cx, |_, window, _| window.a11y_tree_for_tests())
+            .expect("open")
+            .expect("a11y tree");
+        let read_out = tree.nodes.iter().any(|(_, node)| {
+            node.role() == Role::Label
+                && node.label() == Some("Ardia can't change its window icon on this desktop yet.")
+        });
+        (drawn.0, drawn.1, read_out)
+    };
+    assert_eq!(note_shown(cx), (true, false, false));
+    host.stage(|staged| {
+        staged.app_icon_note = Some("Ardia can't change its window icon on this desktop yet.");
+    });
+    assert_eq!(note_shown(cx), (true, true, true));
 }
 
 #[gpui::test]

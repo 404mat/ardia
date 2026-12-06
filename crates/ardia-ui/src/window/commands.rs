@@ -1672,10 +1672,7 @@ impl BrowserWindowView {
 
 impl BrowserWindowView {
     fn close_switcher_row(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(tab) = crate::sidebar::tab_switcher::row_to_close(
-            self.window_id.as_str(),
-            std::time::Instant::now(),
-        ) else {
+        let Some(tab) = crate::sidebar::tab_switcher::row_to_close(self.window_id.as_str()) else {
             return;
         };
         if self.state.split_of(tab.as_str()).is_some() {
