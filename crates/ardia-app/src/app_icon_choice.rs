@@ -1152,23 +1152,26 @@ mod tests {
             .collect();
 
         let sequence = ["midnight", "daylight", "plum", "default", "ocean", "noir"];
-        std::thread::scope(|scope| {
-            for writer in &writers {
-                scope.spawn(move || {
-                    for id in sequence {
-                        let ticket_writer = Arc::clone(writer);
-                        ticket_writer.sync(id, true);
-                    }
-                });
+        let workers: Vec<std::thread::JoinHandle<()>> = std::thread::scope(|scope| {
+            let issuers: Vec<_> = writers
+                .iter()
+                .map(|writer| {
+                    scope.spawn(move || {
+                        sequence
+                            .iter()
+                            .map(|id| Arc::clone(writer).sync(id, true).expect("sync starts"))
+                            .collect::<Vec<_>>()
+                    })
+                })
+                .collect();
+            let mut workers = Vec::new();
+            for issuer in issuers {
+                workers.extend(issuer.join().unwrap());
             }
+            workers
         });
-
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
-        while std::time::Instant::now() < deadline {
-            if writers.iter().all(|w| w.state_now("noir") == "picked") {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(20));
+        for worker in workers {
+            worker.join().unwrap();
         }
 
         for (writer, path) in writers.iter().zip(paths.iter()) {
@@ -1203,15 +1206,12 @@ mod tests {
             let damaged_key = format!("ACAppIconWritten.TestDamaged.{pid}.{shown}");
             let damaged_writer = platform::test_writer(damaged.clone(), damaged_key.clone());
             damaged_keys.push(damaged_key);
-            damaged_writer.sync(shown, chosen);
+            damaged_writer
+                .sync(shown, chosen)
+                .expect("sync starts")
+                .join()
+                .unwrap();
             let settled = if chosen { "picked" } else { "default" };
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
-            while std::time::Instant::now() < deadline {
-                if damaged_writer.state_now(shown) == settled {
-                    break;
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
-            }
             assert_eq!(damaged_writer.state_now(shown), settled);
             let probed = platform::probe(&damaged);
             if chosen {

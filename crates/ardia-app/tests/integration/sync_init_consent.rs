@@ -89,6 +89,7 @@ fn pump_until(app: &AppCoordinator, done: impl Fn(&AppCoordinator) -> bool) {
 
 #[test]
 fn a_cold_sync_start_begun_with_sharing_off_counts_nothing_after_sharing_turns_on() {
+    let _scope = ardia_telemetry::scope::isolated();
     let telemetry_dir = tempfile::tempdir().unwrap();
     std::fs::write(
         telemetry_dir.path().join("telemetry.json"),

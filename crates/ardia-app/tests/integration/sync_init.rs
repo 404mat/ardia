@@ -223,20 +223,31 @@ fn a_cold_start_that_ends_after_held_choices_are_saved_still_finishes_the_drain(
     app.set_sync_type("history".into(), false);
     app.hold_for_quit();
     let watched = dir.path().to_path_buf();
-    let watcher = std::thread::spawn(move || {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut saved_first = false;
-        while Instant::now() < deadline {
-            if saved_doc(&watched).is_some_and(|saved| saved["types"]["history"] == json!(false)) {
-                saved_first = true;
-                break;
-            }
-            std::thread::sleep(Duration::from_millis(5));
+    let drained = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let watcher = std::thread::spawn({
+        let drained = Arc::clone(&drained);
+        move || {
+            let saved_first = loop {
+                if saved_doc(&watched)
+                    .is_some_and(|saved| saved["types"]["history"] == json!(false))
+                {
+                    break true;
+                }
+                if drained.load(std::sync::atomic::Ordering::Acquire) {
+                    break false;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            };
+            drop(release);
+            saved_first
         }
-        drop(release);
-        saved_first
     });
-    let done = ui_bridge::shutdown_by(&app, Instant::now() + Duration::from_secs(4));
+    let done = ui_bridge::shutdown_saving_choices_by(
+        &app,
+        Instant::now(),
+        Instant::now() + Duration::from_secs(10),
+    );
+    drained.store(true, std::sync::atomic::Ordering::Release);
     assert!(
         watcher.join().unwrap(),
         "the held choice was saved while the cold start still waited on its key"
