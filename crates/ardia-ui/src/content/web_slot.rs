@@ -176,13 +176,56 @@ const MAX_EXACT_COVER_PIECES: usize = 24;
 type Surface = (Bounds<Pixels>, Pixels);
 
 fn merged_surfaces(surfaces: Vec<Surface>) -> Vec<Surface> {
-    let mut kept = without_contained(surfaces);
+    let candidates = bounded_candidates(surfaces);
+    let mut kept = without_contained(candidates);
     if kept.len() <= MAX_MERGE_CANDIDATES {
         while let Some(fewer) = join_gapless(&kept) {
             kept = without_contained(fewer);
         }
     }
     within_budget(kept)
+}
+
+fn bounded_candidates(surfaces: Vec<Surface>) -> Vec<Surface> {
+    let mut unique: std::collections::HashMap<(u32, u32, u32, u32), Surface> =
+        std::collections::HashMap::with_capacity(surfaces.len().min(MAX_MERGE_CANDIDATES * 4));
+    let mut order: Vec<(u32, u32, u32, u32)> = Vec::new();
+    for (bounds, radius) in surfaces {
+        if !has_area(bounds) {
+            continue;
+        }
+        let key = (
+            f32::from(bounds.origin.x).to_bits(),
+            f32::from(bounds.origin.y).to_bits(),
+            f32::from(bounds.size.width).to_bits(),
+            f32::from(bounds.size.height).to_bits(),
+        );
+        match unique.entry(key) {
+            std::collections::hash_map::Entry::Occupied(mut slot) => {
+                if radius > slot.get().1 {
+                    slot.get_mut().1 = radius;
+                }
+            }
+            std::collections::hash_map::Entry::Vacant(slot) => {
+                slot.insert((bounds, radius));
+                order.push(key);
+            }
+        }
+    }
+    let mut out: Vec<Surface> = order
+        .into_iter()
+        .filter_map(|key| unique.remove(&key))
+        .collect();
+    if out.len() > MAX_MERGE_CANDIDATES {
+        let mut indices: Vec<usize> = (0..out.len()).collect();
+        let cmp =
+            |a: &usize, b: &usize| surface_area(&out[*b].0).total_cmp(&surface_area(&out[*a].0));
+        indices.select_nth_unstable_by(MAX_MERGE_CANDIDATES - 1, cmp);
+        indices.truncate(MAX_MERGE_CANDIDATES);
+        indices.sort_unstable();
+        out = indices.into_iter().map(|at| out[at]).collect();
+    }
+    out
 }
 
 fn without_contained(surfaces: Vec<Surface>) -> Vec<Surface> {
@@ -285,9 +328,9 @@ fn surface_area(bounds: &Bounds<Pixels>) -> f32 {
     f32::from(bounds.size.width).max(0.0) * f32::from(bounds.size.height).max(0.0)
 }
 
-fn covered_area(pieces: &[Bounds<Pixels>]) -> Option<f32> {
-    if pieces.len() > MAX_EXACT_COVER_PIECES {
-        return None;
+fn covers_without_gaps(pieces: &[Bounds<Pixels>]) -> bool {
+    if pieces.is_empty() || pieces.len() > MAX_EXACT_COVER_PIECES {
+        return false;
     }
     let mut xs: Vec<f32> = pieces
         .iter()
@@ -301,10 +344,15 @@ fn covered_area(pieces: &[Bounds<Pixels>]) -> Option<f32> {
     xs.dedup();
     ys.sort_by(f32::total_cmp);
     ys.dedup();
-    let mut total = 0.0;
     for column in xs.windows(2) {
+        if column[1] - column[0] <= 0.0 {
+            continue;
+        }
         let x = (column[0] + column[1]) * 0.5;
         for row in ys.windows(2) {
+            if row[1] - row[0] <= 0.0 {
+                continue;
+            }
             let y = (row[0] + row[1]) * 0.5;
             let inside = pieces.iter().any(|piece| {
                 f32::from(piece.left()) <= x
@@ -312,24 +360,12 @@ fn covered_area(pieces: &[Bounds<Pixels>]) -> Option<f32> {
                     && f32::from(piece.top()) <= y
                     && y <= f32::from(piece.bottom())
             });
-            if inside {
-                total += (column[1] - column[0]) * (row[1] - row[0]);
+            if !inside {
+                return false;
             }
         }
     }
-    Some(total)
-}
-
-fn covers_without_gaps(pieces: &[Bounds<Pixels>]) -> bool {
-    let Some((first, rest)) = pieces.split_first() else {
-        return false;
-    };
-    let outline = rest.iter().fold(*first, |total, next| total.union(next));
-    let Some(covered) = covered_area(pieces) else {
-        return false;
-    };
-    let slack = (f32::from(outline.size.width) + f32::from(outline.size.height)).max(0.0) * 0.5;
-    surface_area(&outline) - covered <= slack
+    true
 }
 
 fn within_budget(surfaces: Vec<Surface>) -> Vec<Surface> {
@@ -1611,5 +1647,47 @@ mod tests {
             "closing overlays cancels the tab switcher"
         );
         assert_eq!(browser.active(), first, "a cancelled switch stays put");
+    }
+
+    #[test]
+    fn notch_rectangles_do_not_merge_and_dense_overlays_stay_bounded() {
+        let top = Bounds::new(
+            gpui::point(px(0.0), px(0.0)),
+            gpui::size(px(20.0), px(19.0)),
+        );
+        let strip = Bounds::new(
+            gpui::point(px(0.0), px(19.0)),
+            gpui::size(px(19.0), px(1.0)),
+        );
+        let kept = merged_surfaces(vec![(top, px(0.0)), (strip, px(0.0))]);
+        assert_eq!(
+            kept.len(),
+            2,
+            "a 1x1 notch must not merge into a 20x20 hole"
+        );
+
+        let exact_bottom = Bounds::new(
+            gpui::point(px(0.0), px(19.0)),
+            gpui::size(px(20.0), px(1.0)),
+        );
+        let joined = merged_surfaces(vec![(top, px(0.0)), (exact_bottom, px(0.0))]);
+        assert_eq!(joined.len(), 1);
+        assert_eq!(joined[0].0.size, gpui::size(px(20.0), px(20.0)));
+
+        let dense: Vec<Surface> = (0..20_000)
+            .map(|index| {
+                let col = (index % 200) as f32;
+                let row = (index / 200) as f32;
+                (
+                    Bounds::new(
+                        gpui::point(px(col * 10.0), px(row * 10.0)),
+                        gpui::size(px(4.0), px(4.0)),
+                    ),
+                    px(0.0),
+                )
+            })
+            .collect();
+        let budgeted = merged_surfaces(dense);
+        assert_eq!(budgeted.len(), MAX_SURFACE_HOLES);
     }
 }

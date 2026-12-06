@@ -776,7 +776,7 @@ impl Worker {
                     .get(&view)
                     .is_some_and(|record| record.mounted && !record.failed);
                 if live && let Some(engine) = self.engine.as_mut() {
-                    let outcome = engine.dispatch(view, generation, handler, &payload);
+                    let outcome = engine.dispatch(view, generation, handler, &payload, seq);
                     if let Err(error) = outcome {
                         self.fail_view(view, error);
                     }

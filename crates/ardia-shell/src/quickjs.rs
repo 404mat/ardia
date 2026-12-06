@@ -618,12 +618,14 @@ impl ScriptEngine for QuickJsEngine {
         generation: u64,
         handler: HandlerId,
         payload_json: &str,
+        seq: u64,
     ) -> Result<bool, ScriptError> {
         let arguments = (
             view as f64,
             generation as f64,
             handler as f64,
             payload_json.to_owned(),
+            seq as f64,
         );
         self.turn(move |ctx| {
             let dispatch: Function = ui(ctx)?.get("dispatch")?;

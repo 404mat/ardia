@@ -5722,11 +5722,11 @@ impl BrowserWindowView {
             )
             .children(
                 self.viewport_prompts(&chrome, active.as_ref(), &layout, |tab| {
-                    !root_replaced && (natives.contains_key(tab) || active_id.as_ref() == Some(tab))
+                    stock_shown && (natives.contains_key(tab) || active_id.as_ref() == Some(tab))
                 }),
             )
             .when_some(
-                active.as_ref().filter(|_| !root_replaced).and_then(|tab| {
+                active.as_ref().filter(|_| stock_shown).and_then(|tab| {
                     crate::site::render::page_layer(
                         &chrome,
                         &self.site,

@@ -288,8 +288,16 @@ impl A11y {
         self.nodes.all_nodes.len()
     }
 
-    pub(crate) fn discard_finished(&mut self, range: std::ops::Range<usize>) {
-        let removed = self.nodes.discard_finished(range);
+    pub(crate) fn finished_ids_since(&self, start: usize) -> Vec<NodeId> {
+        let start = start.min(self.nodes.all_nodes.len());
+        self.nodes.all_nodes[start..]
+            .iter()
+            .map(|(id, _)| *id)
+            .collect()
+    }
+
+    pub(crate) fn discard_finished_ids(&mut self, ids: &[NodeId]) {
+        let removed = self.nodes.discard_finished_ids(ids);
         self.forget(&removed);
     }
 
@@ -517,17 +525,12 @@ impl A11yNodeBuilder {
         removed
     }
 
-    fn discard_finished(&mut self, range: std::ops::Range<usize>) -> FxHashSet<NodeId> {
-        let end = range.end.min(self.all_nodes.len());
-        let start = range.start.min(end);
-        let removed = self
-            .all_nodes
-            .drain(start..end)
-            .map(|(id, _)| id)
-            .collect::<FxHashSet<_>>();
+    fn discard_finished_ids(&mut self, ids: &[NodeId]) -> FxHashSet<NodeId> {
+        let removed: FxHashSet<NodeId> = ids.iter().copied().collect();
         if removed.is_empty() {
             return removed;
         }
+        self.all_nodes.retain(|(id, _)| !removed.contains(id));
         for (_, node) in self.all_nodes.iter_mut() {
             drop_children(node, &removed);
         }

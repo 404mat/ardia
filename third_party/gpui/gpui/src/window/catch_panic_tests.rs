@@ -110,7 +110,7 @@ impl Guarded {
 
 impl Element for Guarded {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = Option<crate::CaughtPrepaintToken>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -144,13 +144,14 @@ impl Element for Guarded {
         _: &mut (),
         window: &mut Window,
         cx: &mut App,
-    ) {
+    ) -> Self::PrepaintState {
         let child = &mut self.child;
-        if window
-            .catch_panic(cx, |window, cx| child.prepaint(window, cx))
-            .is_none()
-        {
-            self.broken = true;
+        match window.catch_prepaint(cx, |window, cx| child.prepaint(window, cx)) {
+            Some((_, token)) => token,
+            None => {
+                self.broken = true;
+                None
+            }
         }
     }
 
@@ -160,7 +161,7 @@ impl Element for Guarded {
         _: Option<&InspectorElementId>,
         _: Bounds<Pixels>,
         _: &mut (),
-        _: &mut (),
+        prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -168,8 +169,9 @@ impl Element for Guarded {
             return;
         }
         let child = &mut self.child;
+        let token = prepaint.take();
         if window
-            .catch_panic(cx, |window, cx| child.paint(window, cx))
+            .catch_paint(token, cx, |window, cx| child.paint(window, cx))
             .is_none()
         {
             self.broken = true;
@@ -364,5 +366,92 @@ fn a_view_that_panics_in_render_is_returned_and_later_updates_still_flush(cx: &m
     assert!(
         rendered_again > renders,
         "the view that panicked renders again once it is fixed"
+    );
+}
+
+struct SiblingStage {
+    first_clicks: Rc<Cell<usize>>,
+    second_clicks: Rc<Cell<usize>>,
+}
+
+impl Render for SiblingStage {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let first_clicks = self.first_clicks.clone();
+        let second_clicks = self.second_clicks.clone();
+        div()
+            .relative()
+            .size(px(200.0))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(0.0))
+                    .size(px(80.0))
+                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                        first_clicks.set(first_clicks.get() + 1);
+                    }),
+            )
+            .child(Guarded::new(
+                div()
+                    .absolute()
+                    .left(px(0.0))
+                    .top(px(0.0))
+                    .size(px(80.0))
+                    .child(Bomb::new(Fuse::Paint))
+                    .into_any_element(),
+            ))
+            .child(Guarded::new(
+                div()
+                    .absolute()
+                    .left(px(100.0))
+                    .top(px(0.0))
+                    .size(px(80.0))
+                    .on_mouse_down(MouseButton::Left, move |_, _, _| {
+                        second_clicks.set(second_clicks.get() + 1);
+                    })
+                    .into_any_element(),
+            ))
+    }
+}
+
+#[crate::test]
+fn paint_panic_in_first_guarded_sibling_keeps_second_sibling_hitbox(cx: &mut TestAppContext) {
+    let first_clicks = Rc::new(Cell::new(0));
+    let second_clicks = Rc::new(Cell::new(0));
+    let window = cx.add_window(|_, _| SiblingStage {
+        first_clicks: first_clicks.clone(),
+        second_clicks: second_clicks.clone(),
+    });
+    cx.run_until_parked();
+    let visual = VisualTestContext::from_window(window.into(), cx);
+    visual.simulate_mouse_down(
+        point(px(40.0), px(40.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    visual.simulate_mouse_up(
+        point(px(40.0), px(40.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    visual.simulate_mouse_down(
+        point(px(140.0), px(40.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    visual.simulate_mouse_up(
+        point(px(140.0), px(40.0)),
+        MouseButton::Left,
+        Modifiers::none(),
+    );
+    assert_eq!(
+        first_clicks.get(),
+        1,
+        "failed first sibling no longer blocks clicks underneath"
+    );
+    assert_eq!(
+        second_clicks.get(),
+        1,
+        "healthy second sibling keeps its hitbox"
     );
 }

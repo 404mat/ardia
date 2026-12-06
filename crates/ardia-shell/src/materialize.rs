@@ -86,6 +86,7 @@ impl Materializer<'_> {
                     self.sink.clone(),
                     self.snapshot.generation,
                     self.snapshot.event_seq,
+                    self.snapshot.origin_seq,
                     &widget.events,
                 );
                 match self.widgets.get(&widget.name) {
@@ -113,6 +114,7 @@ impl Materializer<'_> {
                         self.sink.clone(),
                         self.snapshot.generation,
                         self.snapshot.event_seq,
+                        self.snapshot.origin_seq,
                         &[],
                     );
                     self.guarded(name, || {

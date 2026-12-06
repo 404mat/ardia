@@ -543,26 +543,46 @@ impl PluginKeymapRegistry {
     pub fn conflicts(&self) -> Vec<KeyConflict> {
         let mut found: Vec<FoundConflict> = Vec::new();
         for (id, binding) in &self.bindings {
-            let (winner_id, winner) = self.exact_winner(*id, binding);
             let keys = sequence_label(&binding.keys);
-            if winner_id != *id {
+            for (other_id, other) in self
+                .bindings
+                .iter()
+                .filter(|(other_id, other)| *other_id != *id && other.keys == binding.keys)
+            {
+                let Some(overlap) = intersect_when(binding.when.as_ref(), other.when.as_ref())
+                else {
+                    continue;
+                };
+                if !outranks((*other_id, other), (*id, binding)) {
+                    continue;
+                }
+                let (winner_id, winner) =
+                    self.best_covering(&binding.keys, overlap.as_ref(), (*other_id, other));
+                let context = overlap.as_ref().map(When::canonical);
                 note_conflict(
                     &mut found,
                     (winner_id, winner),
                     &keys,
+                    context,
                     false,
                     (*id, binding),
                 );
             }
             for (longer_id, longer) in self.bindings.iter().filter(|(_, other)| {
-                other.keys.len() > winner.keys.len()
-                    && other.keys.starts_with(&winner.keys)
-                    && bindings_overlap(winner, other)
+                other.keys.len() > binding.keys.len() && other.keys.starts_with(&binding.keys)
             }) {
+                let Some(overlap) = intersect_when(binding.when.as_ref(), longer.when.as_ref())
+                else {
+                    continue;
+                };
+                let (winner_id, winner) =
+                    self.best_covering(&binding.keys, overlap.as_ref(), (*id, binding));
+                let context = overlap.as_ref().map(When::canonical);
                 note_conflict(
                     &mut found,
                     (winner_id, winner),
                     &keys,
+                    context,
                     true,
                     (*longer_id, longer),
                 );
@@ -571,14 +591,17 @@ impl PluginKeymapRegistry {
         found.into_iter().map(|found| found.conflict).collect()
     }
 
-    fn exact_winner<'a>(&'a self, id: u64, binding: &'a PluginBinding) -> (u64, &'a PluginBinding) {
+    fn best_covering<'a>(
+        &'a self,
+        keys: &[Stroke],
+        overlap: Option<&When>,
+        fallback: (u64, &'a PluginBinding),
+    ) -> (u64, &'a PluginBinding) {
         self.bindings
             .iter()
-            .filter(|(other_id, other)| {
-                *other_id == id || (other.keys == binding.keys && bindings_overlap(binding, other))
-            })
+            .filter(|(_, other)| other.keys == keys && when_covers(overlap, other.when.as_ref()))
             .max_by(|(a_id, a), (b_id, b)| a.rank().cmp(&b.rank()).then(b_id.cmp(a_id)))
-            .map_or((id, binding), |(other_id, other)| (*other_id, other))
+            .map_or(fallback, |(id, binding)| (*id, binding))
     }
 }
 
@@ -588,34 +611,43 @@ struct FoundConflict {
     conflict: KeyConflict,
 }
 
-fn bindings_overlap(a: &PluginBinding, b: &PluginBinding) -> bool {
-    match (&a.when, &b.when) {
-        (Some(a), Some(b)) => a.can_overlap(b),
-        _ => true,
+fn outranks(a: (u64, &PluginBinding), b: (u64, &PluginBinding)) -> bool {
+    a.1.rank().cmp(&b.1.rank()).then(b.0.cmp(&a.0)).is_gt()
+}
+
+fn intersect_when(a: Option<&When>, b: Option<&When>) -> Option<Option<When>> {
+    match (a, b) {
+        (None, None) => Some(None),
+        (Some(only), None) | (None, Some(only)) => Some(Some(only.clone())),
+        (Some(a), Some(b)) => a.can_overlap(b).then(|| {
+            Some(When {
+                terms: a.terms.iter().chain(&b.terms).cloned().collect(),
+            })
+        }),
     }
 }
 
-fn overlap_context(a: Option<&When>, b: Option<&When>) -> Option<String> {
-    match (a, b) {
-        (None, None) => None,
-        (Some(only), None) | (None, Some(only)) => Some(only.canonical()),
-        (Some(a), Some(b)) => Some(
-            When {
-                terms: a.terms.iter().chain(&b.terms).cloned().collect(),
-            }
-            .canonical(),
-        ),
-    }
+fn when_covers(narrow: Option<&When>, broad: Option<&When>) -> bool {
+    let Some(broad) = broad else {
+        return true;
+    };
+    let Some(narrow) = narrow else {
+        return broad.terms.is_empty();
+    };
+    broad
+        .terms
+        .iter()
+        .all(|term| narrow.terms.iter().any(|known| known == term))
 }
 
 fn note_conflict(
     found: &mut Vec<FoundConflict>,
     (winner_id, winner): (u64, &PluginBinding),
     keys: &str,
+    context: Option<String>,
     prefix: bool,
     (shadowed_id, shadowed): (u64, &PluginBinding),
 ) {
-    let context = overlap_context(winner.when.as_ref(), shadowed.when.as_ref());
     if let Some(known) = found.iter_mut().find(|known| {
         known.winner == winner_id
             && known.conflict.prefix == prefix
@@ -915,5 +947,47 @@ mod tests {
                 "{order:?}: {conflicts:?}"
             );
         }
+    }
+
+    #[test]
+    fn scoped_higher_priority_overrides_both_report_over_a_global_binding() {
+        let mut registry = PluginKeymapRegistry::new();
+        let _ = registry
+            .register(
+                PluginBinding::new("base", "global-x", "x")
+                    .unwrap()
+                    .priority(0),
+            )
+            .unwrap();
+        let _ = registry
+            .register(
+                PluginBinding::new("ed", "editor-x", "x")
+                    .unwrap()
+                    .when("Editor")
+                    .unwrap()
+                    .priority(2),
+            )
+            .unwrap();
+        let _ = registry
+            .register(
+                PluginBinding::new("pg", "page-x", "x")
+                    .unwrap()
+                    .when("!Editor")
+                    .unwrap()
+                    .priority(1),
+            )
+            .unwrap();
+        let conflicts = registry.conflicts();
+        let global = [("base".to_owned(), "global-x".to_owned())];
+        let ed = ("ed".to_owned(), "editor-x".to_owned());
+        let pg = ("pg".to_owned(), "page-x".to_owned());
+        assert_eq!(
+            summary(&conflicts, "x"),
+            vec![
+                (false, Some("!Editor"), &pg, &global[..]),
+                (false, Some("Editor"), &ed, &global[..]),
+            ],
+            "{conflicts:?}"
+        );
     }
 }

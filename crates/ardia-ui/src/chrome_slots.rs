@@ -831,7 +831,7 @@ impl Portal {
 
 impl Element for Portal {
     type RequestLayoutState = ();
-    type PrepaintState = ();
+    type PrepaintState = Option<gpui::CaughtPrepaintToken>;
 
     fn id(&self) -> Option<ElementId> {
         None
@@ -872,12 +872,13 @@ impl Element for Portal {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let child = &mut self.child;
-        if window
-            .catch_panic(cx, |window, cx| child.prepaint(window, cx))
-            .is_none()
-        {
-            self.broken = true;
-            self.note_panic("prepaint");
+        match window.catch_prepaint(cx, |window, cx| child.prepaint(window, cx)) {
+            Some((_, token)) => token,
+            None => {
+                self.broken = true;
+                self.note_panic("prepaint");
+                None
+            }
         }
     }
 
@@ -887,7 +888,7 @@ impl Element for Portal {
         _inspector_id: Option<&InspectorElementId>,
         _bounds: Bounds<Pixels>,
         _request_layout: &mut Self::RequestLayoutState,
-        _prepaint: &mut Self::PrepaintState,
+        prepaint: &mut Self::PrepaintState,
         window: &mut Window,
         cx: &mut App,
     ) {
@@ -895,8 +896,9 @@ impl Element for Portal {
             return;
         }
         let child = &mut self.child;
+        let token = prepaint.take();
         if window
-            .catch_panic(cx, |window, cx| child.paint(window, cx))
+            .catch_paint(token, cx, |window, cx| child.paint(window, cx))
             .is_none()
         {
             self.broken = true;
