@@ -8090,4 +8090,52 @@ mod tests {
             "structural engine events must still trigger reconcile"
         );
     }
+
+    #[test]
+    fn a_peek_that_learns_its_first_url_still_closes_on_back_once_expanded() {
+        use ardia_engine::EngineEvent;
+
+        let _scope = crate::control_scope::ControlScope::isolated();
+        let (app, mock) = plain_app();
+        let source = app.active_tab().expect("active tab");
+        let window = app
+            .store()
+            .snapshot()
+            .tab(source.as_str())
+            .expect("source")
+            .window_id
+            .clone();
+        let peek = app
+            .dispatch_action(Action::OpenPeek {
+                window: window.clone(),
+                url: "https://peek.example/article".into(),
+                source: Some(source),
+            })
+            .unwrap()
+            .tab
+            .expect("peek tab");
+        app.pump();
+        app.dispatch_action(Action::UpdatePage {
+            tab: peek.clone(),
+            update: PageUpdate {
+                url: Some(String::new()),
+                ..PageUpdate::default()
+            },
+        })
+        .unwrap();
+        let engine_peek = app.engine_tab(&peek).expect("bound peek");
+        mock.emit(EngineEvent::UrlChanged {
+            tab: engine_peek,
+            url: "https://peek.example/article".into(),
+        });
+        app.pump();
+        assert!(!UiHost::back_to_new_tab(&*app, &peek));
+        app.dispatch_action(Action::PromotePeek { window }).unwrap();
+        app.pump();
+        let state = app.store().snapshot();
+        let expanded = state.tab(peek.as_str()).expect("expanded peek");
+        assert!(!expanded.live.peek);
+        let history = ardia_ui::content::nav_buttons::history_of(&state, expanded, &*app);
+        assert!(history.back && history.back_closes);
+    }
 }

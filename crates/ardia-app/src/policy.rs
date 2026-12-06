@@ -670,7 +670,7 @@ mod tests {
             .dispatch_action(ardia_state::Action::OpenPeek {
                 window: window.clone(),
                 url: "https://peek.example/article".into(),
-                source: Some(source.clone()),
+                source: Some(source),
             })
             .unwrap()
             .tab
