@@ -720,6 +720,24 @@ pub fn site_controls_panel(
                 Some(engine_menu(c, &tab.id)),
             ));
         }
+        let auto_pip =
+            model::SiteAutoPip::of(settings.auto_picture_in_picture, data.settings.as_ref());
+        if !webkit_page
+            && !tab.profile_id.is_incognito()
+            && model::SiteAutoPip::offered_by(data.settings.as_ref())
+            && (video || auto_pip.site_off)
+        {
+            let current = auto_pip.current();
+            body.push(setting_row(
+                c,
+                "site-auto-pip",
+                "pip.fill",
+                "Automatic Picture in Picture",
+                current.label(),
+                current == model::AutoPip::On,
+                Some(site_menu_click(c, SiteMenu::AutoPip(tab.id.clone()))),
+            ));
+        }
         for permission in
             model::site_permissions_for(webkit_page).filter(|p| featured.contains(&p.kind))
         {
@@ -960,6 +978,17 @@ fn engine_menu(c: &Chrome, tab: &TabId) -> Click {
                 MenuTarget::Site(SiteMenu::Engine(tab.clone())),
                 event.position(),
             ))),
+            window,
+            cx,
+        )
+    })
+}
+
+fn site_menu_click(c: &Chrome, menu: SiteMenu) -> Click {
+    let emit = c.emit.clone();
+    Rc::new(move |event, window, cx| {
+        emit.send(
+            Msg::Menu(Some((MenuTarget::Site(menu.clone()), event.position()))),
             window,
             cx,
         )

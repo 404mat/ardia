@@ -1108,12 +1108,151 @@ mod mac {
         }
     }
 
+    fn save_around(shot: &mut Shot, name: &str, selectors: &[&str]) {
+        for _ in 0..10 {
+            shot.cx.advance_clock(std::time::Duration::from_millis(100));
+            shot.settle();
+        }
+        let image = shot
+            .cx
+            .capture_screenshot(shot.handle)
+            .expect("an offscreen render");
+        let (viewport, found) = shot
+            .cx
+            .update_window(shot.handle, |_, window, _| {
+                (
+                    f32::from(window.viewport_size().width),
+                    selectors
+                        .iter()
+                        .filter_map(|selector| window.debug_bounds(selector))
+                        .collect::<Vec<_>>(),
+                )
+            })
+            .expect("the window is open");
+        let scale = image.width() as f32 / viewport;
+        let margin = 16.0;
+        let left = found
+            .iter()
+            .map(|b| f32::from(b.origin.x))
+            .fold(f32::MAX, f32::min)
+            - margin;
+        let top = found
+            .iter()
+            .map(|b| f32::from(b.origin.y))
+            .fold(f32::MAX, f32::min)
+            - margin;
+        let right = found
+            .iter()
+            .map(|b| f32::from(b.origin.x + b.size.width))
+            .fold(0.0, f32::max)
+            + margin;
+        let bottom = found
+            .iter()
+            .map(|b| f32::from(b.origin.y + b.size.height))
+            .fold(0.0, f32::max)
+            + margin;
+        let x = (left.max(0.0) * scale) as u32;
+        let y = (top.max(0.0) * scale) as u32;
+        let w = (((right - left.max(0.0)) * scale) as u32).min(image.width() - x);
+        let h = (((bottom - top.max(0.0)) * scale) as u32).min(image.height() - y);
+        let crop = image::imageops::crop_imm(&image, x, y, w, h).to_image();
+        let dir = PathBuf::from(
+            std::env::var("ARDIA_SHOTS").unwrap_or_else(|_| "/tmp/ardia-shots".into()),
+        );
+        std::fs::create_dir_all(&dir).expect("the shots folder");
+        let label = std::env::var("ARDIA_SHOT_LABEL").unwrap_or_else(|_| "now".into());
+        let path = dir.join(format!("{name}-{label}.png"));
+        crop.save(&path).expect("the png is written");
+        eprintln!("wrote {}", path.display());
+    }
+
+    fn shoot_automatic_picture_in_picture_in_site_controls() {
+        use ardia_ui::site::SitePanel;
+        use ardia_ui::site::model::{AUTO_PIP, SiteBlocker, SiteSettings};
+        for look in ["light", "dark"] {
+            for (state, everywhere, site_off) in [
+                ("on", true, false),
+                ("off-for-site", true, true),
+                ("off-everywhere", false, false),
+            ] {
+                let mut tab = None;
+                let mut shot = Shot::open(|host, window| {
+                    host.dispatch(Action::UpdateSettings {
+                        patch: SettingsPatch::new()
+                            .set("appearance", look)
+                            .set("autoPictureInPicture", everywhere),
+                        from_sync: false,
+                    });
+                    tab = host
+                        .store()
+                        .dispatch(Action::NewTab {
+                            window: window.clone(),
+                            tab: NewTab {
+                                url: Some("https://www.youtube.com/watch?v=w63".into()),
+                                ..NewTab::default()
+                            },
+                        })
+                        .expect("a new tab")
+                        .tab;
+                });
+                let tab = tab.expect("the video tab");
+                shot.act(Action::UpdatePage {
+                    tab: tab.clone(),
+                    update: ardia_state::actions::PageUpdate {
+                        title: Some("A video".into()),
+                        ..Default::default()
+                    },
+                });
+                shot.host.set_site_panel(
+                    tab,
+                    SitePanel {
+                        video: true,
+                        blocker: Some(SiteBlocker {
+                            enabled: true,
+                            allowed: false,
+                        }),
+                        settings: Some(SiteSettings::from_json(&serde_json::json!({
+                            AUTO_PIP: {
+                                "value": if site_off || !everywhere { "block" } else { "allow" },
+                                "isDefault": !site_off
+                            },
+                            "sound": {"value": "allow", "isDefault": false}
+                        }))),
+                        ..SitePanel::default()
+                    },
+                );
+                shot.act(Action::SetPopover {
+                    window: shot.window.clone(),
+                    popover: Some(ardia_state::windows::Popover::SiteControls),
+                });
+                save_around(
+                    &mut shot,
+                    &format!("site-auto-pip-{state}-{look}"),
+                    &["site-controls"],
+                );
+                if state == "on" {
+                    let row = bounds_of(&mut shot, "site-auto-pip").center();
+                    press(&mut shot, row);
+                    save_around(
+                        &mut shot,
+                        &format!("site-auto-pip-menu-{look}"),
+                        &["site-controls", "context-menu"],
+                    );
+                }
+            }
+        }
+    }
+
     pub fn main() {
         if std::env::var_os("ARDIA_SHOTS").is_none() {
             eprintln!("shots: set ARDIA_SHOTS=<dir> and ARDIA_SHOT_LABEL=<label> to render them");
             return;
         }
         let films: &[(&str, fn())] = &[
+            (
+                "site-auto-pip",
+                shoot_automatic_picture_in_picture_in_site_controls,
+            ),
             ("sleeping-tabs", shoot_sleeping_and_live_tabs_side_by_side),
             ("tab-speakers", shoot_tab_speakers),
             (
