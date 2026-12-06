@@ -20,6 +20,7 @@ pub enum IconProbe {
     Damaged,
     Foreign,
     Unreadable,
+    BareFlag,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -229,7 +230,11 @@ pub fn clear_bare_custom_icon_flag(bundle: &Path) -> bool {
             libc::XATTR_NOFOLLOW,
         )
     };
-    if read <= 0 || !finder_info_has_custom_icon(&info[..read as usize]) {
+    if read < 0 {
+        let absent = std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOATTR);
+        return absent && !has_custom_icon(bundle);
+    }
+    if !finder_info_has_custom_icon(&info[..read as usize]) {
         return !has_custom_icon(bundle);
     }
     if has_custom_icon(bundle) {
@@ -278,7 +283,7 @@ pub fn probe_icon(bundle: &Path, decodes: impl Fn(&[u8]) -> bool) -> IconProbe {
         Ok(meta) => meta,
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return if has_custom_icon_flag(bundle) {
-                IconProbe::Damaged
+                IconProbe::BareFlag
             } else {
                 IconProbe::None
             };
@@ -312,7 +317,7 @@ pub fn probe_icon(bundle: &Path, decodes: impl Fn(&[u8]) -> bool) -> IconProbe {
 pub fn disk_of_probe(probe: &IconProbe, written: &[(String, String)]) -> Disk {
     match probe {
         IconProbe::None => Disk::None,
-        IconProbe::Damaged => Disk::Damaged,
+        IconProbe::Damaged | IconProbe::BareFlag => Disk::Damaged,
         IconProbe::Foreign | IconProbe::Unreadable => Disk::Foreign,
         IconProbe::Valid(current) => disk_of(Some(current.as_str()), written),
     }
@@ -445,13 +450,19 @@ pub fn pick_after(
     pick.filter(|pick| !pick_outlived(pick, seen) && !(pick.id == shown && landed))
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Planned {
+    pub probe: IconProbe,
+    pub identity: IconIdentity,
+}
+
 pub trait IconDisk: Send + Sync {
     fn written(&self) -> Vec<(String, String)>;
     fn remember(&self, written: Vec<(String, String)>);
     fn probe(&self) -> IconProbe;
     fn writable(&self) -> bool;
     fn identity(&self) -> IconIdentity;
-    fn set_icon(&self, id: Option<&str>, expected: &IconProbe) -> bool;
+    fn set_icon(&self, id: Option<&str>, planned: &Planned) -> bool;
     fn reregister(&self) -> Registration {
         Registration::Registered
     }
@@ -536,7 +547,12 @@ impl BundleIconWriter {
         }
         let probe = self.disk.probe();
         let disk = disk_of_probe(&probe, &self.disk.written());
-        let seen = foreign_seen(&probe, &disk, self.disk.identity());
+        let planned = Planned {
+            probe,
+            identity: self.disk.identity(),
+        };
+        let probe = &planned.probe;
+        let seen = foreign_seen(probe, &disk, planned.identity.clone());
         let pick = self.waiting_pick();
         let chosen = pick
             .as_ref()
@@ -546,16 +562,18 @@ impl BundleIconWriter {
         let ok = match step {
             Step::Keep => true,
             Step::Write => {
-                let ok = can_write && self.disk.set_icon(Some(shown), &probe);
+                let ok = can_write && self.disk.set_icon(Some(shown), &planned);
                 if ok && let IconProbe::Valid(written) = self.disk.probe() {
                     self.disk
                         .remember(remembered(&self.disk.written(), &written, shown));
                 }
                 ok
             }
-            Step::Clear => can_write && self.disk.set_icon(None, &probe),
+            Step::Clear => can_write && self.disk.set_icon(None, &planned),
         };
-        let moved = !ok && can_write && self.disk.probe() != probe;
+        let moved = !ok
+            && can_write
+            && (self.disk.probe() != *probe || self.disk.identity() != planned.identity);
         let mut waiting = self.pick.lock().unwrap_or_else(|p| p.into_inner());
         if self.claim(ticket) && *waiting == pick && !moved {
             let landed = pick_landed(step, ok, shown, seen.as_deref());
@@ -701,6 +719,8 @@ mod tests {
         finder_races: Mutex<Option<String>>,
         fork_unreadable: std::sync::atomic::AtomicBool,
         on_identity: Mutex<Option<Box<dyn FnOnce() + Send>>>,
+        finder_touches: Mutex<Option<String>>,
+        touched: Mutex<Option<String>>,
     }
 
     impl IconDisk for FakeDisk {
@@ -724,7 +744,10 @@ mod tests {
             self.writable
         }
         fn identity(&self) -> IconIdentity {
-            let identity = if self.unreadable.load(Ordering::SeqCst) {
+            let touched = self.touched.lock().unwrap().clone();
+            let identity = if let Some(touched) = touched {
+                IconIdentity::Known(touched)
+            } else if self.unreadable.load(Ordering::SeqCst) {
                 IconIdentity::Unknown
             } else {
                 match self.icon.lock().unwrap().as_ref() {
@@ -738,14 +761,21 @@ mod tests {
             }
             identity
         }
-        fn set_icon(&self, id: Option<&str>, expected: &IconProbe) -> bool {
+        fn set_icon(&self, id: Option<&str>, planned: &Planned) -> bool {
             if let Some(users) = self.finder_races.lock().unwrap().take() {
                 self.damaged.store(false, Ordering::SeqCst);
                 *self.icon.lock().unwrap() = Some(users);
             }
-            if self.fails_writes.load(Ordering::SeqCst) || self.probe() != *expected {
+            if let Some(touched) = self.finder_touches.lock().unwrap().take() {
+                *self.touched.lock().unwrap() = Some(touched);
+            }
+            if self.fails_writes.load(Ordering::SeqCst)
+                || self.probe() != planned.probe
+                || self.identity() != planned.identity
+            {
                 return false;
             }
+            *self.touched.lock().unwrap() = None;
             self.damaged.store(false, Ordering::SeqCst);
             *self.icon.lock().unwrap() = id.map(str::to_owned);
             true
@@ -794,6 +824,8 @@ mod tests {
             finder_races: Mutex::new(None),
             fork_unreadable: std::sync::atomic::AtomicBool::new(false),
             on_identity: Mutex::new(None),
+            finder_touches: Mutex::new(None),
+            touched: Mutex::new(None),
         })
     }
 
@@ -1554,6 +1586,41 @@ mod tests {
         assert!(clear_bare_custom_icon_flag(&bundle));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_bare_flag_that_cant_be_read_is_never_reported_cleared() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let sealed = dir.path().join("Sealed");
+        let bundle = sealed.join("Bare.app");
+        std::fs::create_dir_all(&bundle).unwrap();
+        set_custom_icon_flag(&bundle);
+        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let cleared = clear_bare_custom_icon_flag(&bundle);
+        std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(!cleared);
+        assert!(has_custom_icon_flag(&bundle));
+    }
+
+    #[test]
+    fn a_write_skips_an_icon_finder_touched_after_the_probe() {
+        let disk = fake(Some("mine"), true);
+        let writer = picked_under_tinted(&disk);
+        *disk.finder_touches.lock().unwrap() = Some("touched".into());
+        assert_eq!(
+            writer.sync_now(writer.ticket(None), "plum"),
+            Some(Synced {
+                step: Step::Write,
+                ok: false
+            })
+        );
+        assert_eq!(disk.icon.lock().unwrap().as_deref(), Some("mine"));
+        assert!(writer.waiting_pick().is_some());
+        assert_eq!(sync(&writer, "plum", false), Some(Step::Keep));
+        assert_eq!(disk.icon.lock().unwrap().as_deref(), Some("mine"));
+        assert_eq!(writer.waiting_pick(), None);
+    }
+
     #[test]
     fn picks_follow_the_icon_they_were_made_over() {
         let plum = |replaces: Option<&str>| Pick {
@@ -1647,6 +1714,9 @@ mod tests {
         set_custom_icon_flag(&bundle);
         assert!(has_custom_icon_flag(&bundle));
         assert!(launched_with_custom_icon(&bundle));
+        assert_eq!(probe_icon(&bundle, decodes), IconProbe::BareFlag);
+        assert_eq!(disk_of_probe(&IconProbe::BareFlag, &[]), Disk::Damaged);
+        std::fs::write(custom_icon_path(&bundle), []).unwrap();
         assert_eq!(probe_icon(&bundle, decodes), IconProbe::Damaged);
     }
 

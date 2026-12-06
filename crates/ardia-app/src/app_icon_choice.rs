@@ -357,8 +357,8 @@ mod platform {
 
     use super::{DEFAULTS_KEY, PREVIEW_PIXELS, VARIANTS};
     use crate::bundle_icon::{
-        BundleIconWriter, BundleIdentity, IconDisk, IconIdentity, IconProbe, Pick, Registration,
-        WRITTEN_KEY,
+        BundleIconWriter, BundleIdentity, IconDisk, IconIdentity, IconProbe, Pick, Planned,
+        Registration, WRITTEN_KEY,
     };
 
     fn defaults() -> Option<Retained<AnyObject>> {
@@ -668,7 +668,7 @@ mod platform {
             crate::bundle_icon::icon_identity(&self.path)
         }
 
-        fn set_icon(&self, id: Option<&str>, expected: &IconProbe) -> bool {
+        fn set_icon(&self, id: Option<&str>, planned: &Planned) -> bool {
             let _serial = WORKSPACE_ICON_LOCK
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -678,13 +678,12 @@ mod platform {
                 {
                     return false;
                 }
-                if probe(&self.path) != *expected {
+                if probe(&self.path) != planned.probe
+                    || crate::bundle_icon::icon_identity(&self.path) != planned.identity
+                {
                     return false;
                 }
-                if id.is_none()
-                    && *expected == IconProbe::Damaged
-                    && !crate::bundle_icon::has_custom_icon(&self.path)
-                {
+                if id.is_none() && planned.probe == IconProbe::BareFlag {
                     return crate::bundle_icon::clear_bare_custom_icon_flag(&self.path);
                 }
                 let image = match id {
@@ -1302,13 +1301,16 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn a_repair_never_clears_a_finder_icon_set_after_the_probe() {
-        use crate::bundle_icon::{IconProbe, set_custom_icon_flag};
+        use crate::bundle_icon::{IconProbe, Planned, set_custom_icon_flag};
         let dir = tempfile::tempdir().unwrap();
         let bundle = dir.path().join("Raced.app");
         std::fs::create_dir_all(&bundle).unwrap();
         set_custom_icon_flag(&bundle);
-        let probed = platform::probe(&bundle);
-        assert_eq!(probed, IconProbe::Damaged);
+        let planned = Planned {
+            probe: platform::probe(&bundle),
+            identity: crate::bundle_icon::icon_identity(&bundle),
+        };
+        assert_eq!(planned.probe, IconProbe::BareFlag);
         let pid = std::process::id();
         let users_key = format!("ACAppIconWritten.TestRacedUsers.{pid}");
         let ours_key = format!("ACAppIconWritten.TestRacedOurs.{pid}");
@@ -1319,11 +1321,33 @@ mod tests {
             .join()
             .unwrap();
         let users_icon = platform::probe(&bundle);
-        let refused = platform::test_disk(bundle.clone(), ours_key.clone()).set_icon(None, &probed);
+        let refused =
+            platform::test_disk(bundle.clone(), ours_key.clone()).set_icon(None, &planned);
         forget_defaults(&[users_key, ours_key, crate::bundle_icon::pick_key(&bundle)]);
         assert!(matches!(users_icon, IconProbe::Valid(_)));
         assert!(!refused);
         assert_eq!(platform::probe(&bundle), users_icon);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_bare_flag_repair_refuses_once_finder_starts_an_icon_file() {
+        use crate::bundle_icon::{IconProbe, Planned, custom_icon_path, set_custom_icon_flag};
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = dir.path().join("Installing.app");
+        std::fs::create_dir_all(&bundle).unwrap();
+        set_custom_icon_flag(&bundle);
+        let planned = Planned {
+            probe: platform::probe(&bundle),
+            identity: crate::bundle_icon::icon_identity(&bundle),
+        };
+        assert_eq!(planned.probe, IconProbe::BareFlag);
+        std::fs::write(custom_icon_path(&bundle), []).unwrap();
+        let key = format!("ACAppIconWritten.TestInstalling.{}", std::process::id());
+        let cleared = platform::test_disk(bundle.clone(), key).set_icon(None, &planned);
+        assert!(!cleared);
+        assert!(custom_icon_path(&bundle).exists());
+        assert!(crate::bundle_icon::has_custom_icon_flag(&bundle));
     }
 
     #[cfg(target_os = "macos")]
@@ -1334,7 +1358,7 @@ mod tests {
         let bundle = dir.path().join("Flagged.app");
         std::fs::create_dir_all(&bundle).unwrap();
         set_custom_icon_flag(&bundle);
-        assert_eq!(platform::probe(&bundle), IconProbe::Damaged);
+        assert_eq!(platform::probe(&bundle), IconProbe::BareFlag);
         let key = format!("ACAppIconWritten.TestFlagOnly.{}", std::process::id());
         let writer = platform::test_writer(bundle.clone(), key.clone());
         writer
