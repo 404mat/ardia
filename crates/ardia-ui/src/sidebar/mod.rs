@@ -1022,13 +1022,8 @@ pub fn new_tab_at_top(c: &Chrome) -> bool {
 
 pub const GLOW_ROOM: f32 = 24.0;
 
-pub fn list_glow_room(scrolled: bool, lift: f32, under_fixed_tiles: bool) -> f32 {
-    let room = if scrolled { lift.max(0.0) } else { GLOW_ROOM };
-    if under_fixed_tiles {
-        room.min(TILES_TO_LIST)
-    } else {
-        room
-    }
+pub fn list_glow_room(scrolled: bool, lift: f32) -> f32 {
+    if scrolled { lift.max(0.0) } else { GLOW_ROOM }
 }
 
 pub fn list_side_room(paging: bool) -> f32 {
@@ -1102,7 +1097,7 @@ fn page(
     } else {
         toolbar_edge_lift(c.layout.header, c.layout.card.y, c.layout.toolbar)
     };
-    let glow_room = list_glow_room(scrolled_past_top(span.offset), lift, has_tiles && fixed);
+    let glow_room = list_glow_room(scrolled_past_top(span.offset), lift);
     let side_room = list_side_room(paging_index(c).is_some());
     let scrolling = list_scrolling(
         c.window.id.as_str(),
@@ -2137,11 +2132,10 @@ mod tests {
         assert_eq!(grid_height(5, 222.0, false), 2.0 * 41.0 + 6.0);
         assert_eq!(grid_height(5, 300.0, false), 41.0);
         assert_eq!(grid_height(5, 300.0, true), 2.0 * 41.0 + 6.0);
-        assert_eq!(list_glow_room(false, 3.0, false), GLOW_ROOM);
-        assert_eq!(list_glow_room(true, 3.0, false), 3.0);
-        assert_eq!(list_glow_room(true, -2.0, false), 0.0);
-        assert_eq!(list_glow_room(false, 0.0, true), TILES_TO_LIST);
-        assert_eq!(list_glow_room(true, 0.0, true), 0.0);
+        assert_eq!(list_glow_room(false, 3.0), GLOW_ROOM);
+        assert_eq!(list_glow_room(true, 3.0), 3.0);
+        assert_eq!(list_glow_room(true, -2.0), 0.0);
+        assert_eq!(list_glow_room(true, 0.0), 0.0);
         assert_eq!(
             (list_side_room(true), list_side_room(false)),
             (GLOW_ROOM, 0.0)
