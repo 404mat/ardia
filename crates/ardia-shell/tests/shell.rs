@@ -632,3 +632,178 @@ fn widget_state_taken_while_materializing_follows_its_keyed_row(app: &mut TestAp
         "state a widget takes before layout stays with its row key: {a:?} {b:?}"
     );
 }
+
+#[gpui::test]
+fn native_await_and_unrelated_updates_preserve_per_input_value_origin(app: &mut TestAppContext) {
+    let pending: Arc<Mutex<Vec<(String, ardia_shell::Responder)>>> =
+        Arc::new(Mutex::new(Vec::new()));
+    let module_pending = pending.clone();
+    let host_module = HostModule::new("ardia/async_test")
+        .async_fn(
+            "echo",
+            Signature::new().param("value", "string").returns("string"),
+            move |args, responder| {
+                let value = args
+                    .first()
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_owned();
+                module_pending.lock().push((value, responder));
+            },
+        )
+        .event("status", "string");
+
+    struct ProbeWidget {
+        emitter: Arc<Mutex<Option<WidgetEmitter>>>,
+    }
+    impl NativeWidget for ProbeWidget {
+        fn props_type(&self) -> &str {
+            "{ value?: string }"
+        }
+        fn events(&self) -> &[(&'static str, &'static str)] {
+            &[("change", "string")]
+        }
+        fn render(
+            &self,
+            cx: WidgetContext<'_>,
+            _: &mut gpui::Window,
+            _: &mut gpui::App,
+        ) -> gpui::AnyElement {
+            *self.emitter.lock() = Some(cx.emitter);
+            div().into_any_element()
+        }
+    }
+
+    let emitter: Arc<Mutex<Option<WidgetEmitter>>> = Arc::new(Mutex::new(None));
+    let mut widgets = NativeWidgetRegistry::new();
+    widgets
+        .register(
+            "ProbeInput",
+            Arc::new(ProbeWidget {
+                emitter: emitter.clone(),
+            }),
+        )
+        .unwrap();
+
+    let source = r#"
+import { ProbeInput } from "ardia/widgets";
+import { echo, status } from "ardia/async_test";
+export default function App(_props: {}, cx: any) {
+  const [draft, setDraft] = cx.useState("");
+  const [label, setLabel] = cx.useState("idle");
+  const bound = cx.useRef(false);
+  if (!bound.current) {
+    bound.current = true;
+    status.on((next: string) => setLabel(next));
+  }
+  return (
+    <div class="flex flex-col size-full">
+      <ProbeInput
+        value={draft}
+        onChange={async (next: string) => {
+          const answered = await echo(next);
+          setDraft(answered);
+        }}
+      />
+      <div>{label}</div>
+    </div>
+  );
+}
+"#;
+    let runtime = spawn(
+        config(&[("async_input.tsx", source)])
+            .host_module(host_module)
+            .widgets(Arc::new(widgets)),
+    );
+    let status_emitter = runtime
+        .emitter("ardia/async_test", "status")
+        .expect("status event registered");
+    let (view, mut cx) = open(app, &runtime, MountSpec::new("async_input.tsx"));
+    cx.run_until_parked();
+
+    let captured = emitter.lock().clone().expect("widget captured emitter");
+    let seq_a = captured
+        .emit_seq("change", &json!("a"))
+        .expect("change a queued");
+    let seq_ab = captured
+        .emit_seq("change", &json!("ab"))
+        .expect("change ab queued");
+    assert!(seq_ab > seq_a);
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while pending.lock().len() < 2 {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "both async calls started"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut calls: Vec<_> = pending.lock().drain(..).collect();
+    assert_eq!(calls[0].0, "a");
+    assert_eq!(calls[1].0, "ab");
+    let (_, respond_ab) = calls.pop().unwrap();
+    let (_, respond_a) = calls.pop().unwrap();
+
+    respond_ab.resolve(json!("ab"));
+    wait_for(&view, &mut cx, "ab settles first", |view| {
+        view.snapshot().is_some_and(|snap| {
+            snap.nodes.iter().any(|node| match &node.kind {
+                NodeKind::Widget(w) => w.props.get("value") == Some(&json!("ab")),
+                _ => false,
+            })
+        })
+    });
+    let snap_ab = snapshot(&view, &mut cx).unwrap();
+    let origin_ab = snap_ab
+        .nodes
+        .iter()
+        .find_map(|node| match &node.kind {
+            NodeKind::Widget(w) => Some(w.value_origin),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        origin_ab, seq_ab,
+        "native await resumption preserves seq_ab"
+    );
+
+    respond_a.resolve(json!("a"));
+    assert!(status_emitter.emit(&json!("ready")));
+    wait_for(&view, &mut cx, "stale a and status settle", |view| {
+        view.snapshot().is_some_and(|snap| {
+            snap.nodes.iter().any(|node| match &node.kind {
+                NodeKind::Widget(w) => w.props.get("value") == Some(&json!("a")),
+                _ => false,
+            }) && texts(snap).iter().any(|item| item == "ready")
+        })
+    });
+    let snap_a = snapshot(&view, &mut cx).unwrap();
+    let origin_a = snap_a
+        .nodes
+        .iter()
+        .find_map(|node| match &node.kind {
+            NodeKind::Widget(w) => Some(w.value_origin),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        origin_a, seq_a,
+        "stale native await keeps seq_a even when an unrelated host event updates in the same batch"
+    );
+
+    assert!(status_emitter.emit(&json!("synced")));
+    wait_for_text(&view, &mut cx, "synced");
+    let snap_after = snapshot(&view, &mut cx).unwrap();
+    let origin_after = snap_after
+        .nodes
+        .iter()
+        .find_map(|node| match &node.kind {
+            NodeKind::Widget(w) => Some(w.value_origin),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        origin_after, seq_a,
+        "an unrelated subsequent render preserves the widget's value_origin"
+    );
+}

@@ -872,7 +872,12 @@ impl Element for Portal {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let child = &mut self.child;
-        match window.catch_prepaint(cx, |window, cx| child.prepaint(window, cx)) {
+        let guard = Some(
+            self.failed
+                .clone()
+                .unwrap_or_else(|| Rc::new(Cell::new(false))),
+        );
+        match window.catch_prepaint_guarded(guard, cx, |window, cx| child.prepaint(window, cx)) {
             Some((_, token)) => token,
             None => {
                 self.broken = true;

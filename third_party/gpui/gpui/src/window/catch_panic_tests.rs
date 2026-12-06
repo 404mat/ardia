@@ -146,7 +146,8 @@ impl Element for Guarded {
         cx: &mut App,
     ) -> Self::PrepaintState {
         let child = &mut self.child;
-        match window.catch_prepaint(cx, |window, cx| child.prepaint(window, cx)) {
+        let guard = Some(Rc::new(Cell::new(false)));
+        match window.catch_prepaint_guarded(guard, cx, |window, cx| child.prepaint(window, cx)) {
             Some((_, token)) => token,
             None => {
                 self.broken = true;
@@ -423,7 +424,7 @@ fn paint_panic_in_first_guarded_sibling_keeps_second_sibling_hitbox(cx: &mut Tes
         second_clicks: second_clicks.clone(),
     });
     cx.run_until_parked();
-    let visual = VisualTestContext::from_window(window.into(), cx);
+    let mut visual = VisualTestContext::from_window(window.into(), cx);
     visual.simulate_mouse_down(
         point(px(40.0), px(40.0)),
         MouseButton::Left,
@@ -454,4 +455,26 @@ fn paint_panic_in_first_guarded_sibling_keeps_second_sibling_hitbox(cx: &mut Tes
         1,
         "healthy second sibling keeps its hitbox"
     );
+}
+
+#[crate::test]
+fn deferred_child_panics_inside_guarded_view_are_caught_in_prepaint_and_paint(
+    cx: &mut TestAppContext,
+) {
+    struct DeferredStage {
+        fuse: Fuse,
+    }
+
+    impl Render for DeferredStage {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size(px(100.0)).child(Guarded::new(
+                deferred(div().size(px(80.0)).child(Bomb::new(self.fuse))).into_any_element(),
+            ))
+        }
+    }
+
+    for fuse in [Fuse::Prepaint, Fuse::Paint] {
+        let _window = cx.add_window(|_, _| DeferredStage { fuse });
+        cx.run_until_parked();
+    }
 }

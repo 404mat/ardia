@@ -208,13 +208,14 @@ impl EchoGuard {
         }
         let changed = self.last_value.as_deref() != Some(value);
         self.last_value = Some(value.to_owned());
-        let submitted = self
+        let accepted_submit = self
             .submit
-            .is_some_and(|submit| !focused || origin == 0 || origin >= submit);
-        if submitted {
+            .filter(|submit| !focused || origin == 0 || origin >= *submit);
+        if let Some(submit) = accepted_submit {
             self.submit = None;
+            self.latest_edit = self.latest_edit.max(submit);
         }
-        if submitted || !focused {
+        if accepted_submit.is_some() || !focused {
             return (value != text).then(|| value.to_owned());
         }
         if value == text {
@@ -717,6 +718,16 @@ mod tests {
         assert_eq!(
             field, "",
             "the reset applies once the worker handled the submit"
+        );
+        show(&mut guard, "a", 3, 1, &mut field);
+        assert_eq!(
+            field, "",
+            "a late edit echo arriving after a submit reset never restores the old text"
+        );
+        show(&mut guard, "external", 3, 0, &mut field);
+        assert_eq!(
+            field, "external",
+            "an external update still applies after a submit reset"
         );
     }
 

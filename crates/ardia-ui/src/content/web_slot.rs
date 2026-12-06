@@ -348,17 +348,15 @@ fn covers_without_gaps(pieces: &[Bounds<Pixels>]) -> bool {
         if column[1] - column[0] <= 0.0 {
             continue;
         }
-        let x = (column[0] + column[1]) * 0.5;
         for row in ys.windows(2) {
             if row[1] - row[0] <= 0.0 {
                 continue;
             }
-            let y = (row[0] + row[1]) * 0.5;
             let inside = pieces.iter().any(|piece| {
-                f32::from(piece.left()) <= x
-                    && x <= f32::from(piece.right())
-                    && f32::from(piece.top()) <= y
-                    && y <= f32::from(piece.bottom())
+                f32::from(piece.left()) <= column[0]
+                    && column[1] <= f32::from(piece.right())
+                    && f32::from(piece.top()) <= row[0]
+                    && row[1] <= f32::from(piece.bottom())
             });
             if !inside {
                 return false;
@@ -1689,5 +1687,16 @@ mod tests {
             .collect();
         let budgeted = merged_surfaces(dense);
         assert_eq!(budgeted.len(), MAX_SURFACE_HOLES);
+
+        let next = f32::from_bits(1.0_f32.to_bits() + 1);
+        let left_piece = Bounds::new(gpui::point(px(0.0), px(0.0)), gpui::size(px(1.0), px(10.0)));
+        let right_piece = Bounds::new(
+            gpui::point(px(next), px(0.0)),
+            gpui::size(px(10.0), px(10.0)),
+        );
+        assert!(
+            !covers_without_gaps(&[left_piece, right_piece]),
+            "a one-ulp positive gap must not pass midpoint coverage"
+        );
     }
 }

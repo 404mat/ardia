@@ -556,12 +556,13 @@ impl PluginKeymapRegistry {
                 if !outranks((*other_id, other), (*id, binding)) {
                     continue;
                 }
-                let (winner_id, winner) =
-                    self.best_covering(&binding.keys, overlap.as_ref(), (*other_id, other));
+                if !self.has_uncovered_point(&binding.keys, overlap.as_ref(), (*other_id, other)) {
+                    continue;
+                }
                 let context = overlap.as_ref().map(When::canonical);
                 note_conflict(
                     &mut found,
-                    (winner_id, winner),
+                    (*other_id, other),
                     &keys,
                     context,
                     false,
@@ -575,12 +576,13 @@ impl PluginKeymapRegistry {
                 else {
                     continue;
                 };
-                let (winner_id, winner) =
-                    self.best_covering(&binding.keys, overlap.as_ref(), (*id, binding));
+                if !self.has_uncovered_point(&binding.keys, overlap.as_ref(), (*id, binding)) {
+                    continue;
+                }
                 let context = overlap.as_ref().map(When::canonical);
                 note_conflict(
                     &mut found,
-                    (winner_id, winner),
+                    (*id, binding),
                     &keys,
                     context,
                     true,
@@ -591,18 +593,60 @@ impl PluginKeymapRegistry {
         found.into_iter().map(|found| found.conflict).collect()
     }
 
-    fn best_covering<'a>(
-        &'a self,
+    fn has_uncovered_point(
+        &self,
         keys: &[Stroke],
         overlap: Option<&When>,
-        fallback: (u64, &'a PluginBinding),
-    ) -> (u64, &'a PluginBinding) {
-        self.bindings
+        candidate: (u64, &PluginBinding),
+    ) -> bool {
+        let higher: Vec<Option<&When>> = self
+            .bindings
             .iter()
-            .filter(|(_, other)| other.keys == keys && when_covers(overlap, other.when.as_ref()))
-            .max_by(|(a_id, a), (b_id, b)| a.rank().cmp(&b.rank()).then(b_id.cmp(a_id)))
-            .map_or(fallback, |(id, binding)| (*id, binding))
+            .filter(|(other_id, other)| {
+                other.keys == keys && outranks((*other_id, other), candidate)
+            })
+            .map(|(_, other)| other.when.as_ref())
+            .collect();
+        let start = overlap.cloned().unwrap_or_default();
+        uncovered_in(&start, &higher, 16)
     }
+}
+
+fn uncovered_in(region: &When, higher: &[Option<&When>], depth: usize) -> bool {
+    let mut relevant: Vec<&When> = Vec::new();
+    for blocker in higher {
+        let Some(blocker) = blocker else {
+            return false;
+        };
+        if !region.can_overlap(blocker) {
+            continue;
+        }
+        if when_covers(Some(region), Some(blocker)) {
+            return false;
+        }
+        relevant.push(blocker);
+    }
+    let Some(first) = relevant.first() else {
+        return true;
+    };
+    if depth == 0 {
+        return true;
+    }
+    let Some((positive, name)) = first
+        .terms
+        .iter()
+        .find(|term| !region.terms.iter().any(|known| known.1 == term.1))
+    else {
+        return false;
+    };
+    let mut outside = region.clone();
+    outside.terms.push((!positive, name.clone()));
+    if uncovered_in(&outside, higher, depth - 1) {
+        return true;
+    }
+    let mut inside = region.clone();
+    inside.terms.push((*positive, name.clone()));
+    uncovered_in(&inside, higher, depth - 1)
 }
 
 struct FoundConflict {
@@ -989,5 +1033,46 @@ mod tests {
             ],
             "{conflicts:?}"
         );
+    }
+
+    #[test]
+    fn completely_covered_global_binding_is_not_reported_as_prefix_winner() {
+        let mut registry = PluginKeymapRegistry::new();
+        let _ = registry
+            .register(PluginBinding::new("base", "global-g", "g").unwrap())
+            .unwrap();
+        let _ = registry
+            .register(
+                PluginBinding::new("ed", "editor-g", "g")
+                    .unwrap()
+                    .when("Editor")
+                    .unwrap()
+                    .layer(KeyLayer::User),
+            )
+            .unwrap();
+        let _ = registry
+            .register(
+                PluginBinding::new("pg", "page-g", "g")
+                    .unwrap()
+                    .when("!Editor")
+                    .unwrap()
+                    .layer(KeyLayer::User),
+            )
+            .unwrap();
+        let _ = registry
+            .register(PluginBinding::new("chord", "goto-tab", "g t").unwrap())
+            .unwrap();
+        let conflicts = registry.conflicts();
+        let prefix_winners: Vec<(&str, &str)> = conflicts
+            .iter()
+            .filter(|conflict| conflict.prefix && conflict.keys == "g")
+            .map(|conflict| (conflict.winner.0.as_str(), conflict.winner.1.as_str()))
+            .collect();
+        assert!(
+            !prefix_winners.contains(&("base", "global-g")),
+            "covered global binding must not appear as prefix winner: {conflicts:?}"
+        );
+        assert!(prefix_winners.contains(&("ed", "editor-g")));
+        assert!(prefix_winners.contains(&("pg", "page-g")));
     }
 }

@@ -464,6 +464,11 @@ impl QuickJsEngine {
                 Ok(value) => describe_value(value),
                 Err(error) => describe(&ctx, error),
             });
+            if let Ok(h) = host(&ctx)
+                && let Ok(end) = h.get::<_, Function>("endTurn")
+            {
+                let _ = end.call::<_, ()>(());
+            }
             match (result, drained) {
                 (Err(thrown), _) | (Ok(_), Err(thrown)) => Err(thrown),
                 (Ok(value), Ok(())) => Ok(value),

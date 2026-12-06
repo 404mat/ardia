@@ -448,10 +448,19 @@ const makeCx = (view) => ({
   notify() { view.originSeq = activeEventSeq; dirty.add(view.id); },
   useState(initial) {
     const index = view.hook++;
-    if (index >= view.hooks.length) view.hooks.push(typeof initial === "function" ? initial() : initial);
+    if (index >= view.hooks.length) {
+      view.hooks.push(typeof initial === "function" ? initial() : initial);
+      view.hookOrigins.push(0);
+    }
     const set = (next) => {
       const value = typeof next === "function" ? next(view.hooks[index]) : next;
-      if (!Object.is(value, view.hooks[index])) { view.hooks[index] = value; view.originSeq = activeEventSeq; dirty.add(view.id); }
+      if (!Object.is(value, view.hooks[index])) {
+        view.hooks[index] = value;
+        view.hookOrigins[index] = activeEventSeq;
+        view.changedHooks.add(index);
+        view.originSeq = activeEventSeq;
+        dirty.add(view.id);
+      }
     };
     return [view.hooks[index], set];
   },
@@ -461,12 +470,36 @@ const makeCx = (view) => ({
     return view.hooks[index];
   },
 });
+const resolveValueOrigin = (view, path, value) => {
+  const prev = view.widgetOrigins.get(path);
+  if (prev && prev.value === value) return prev.origin;
+  let matched = null;
+  for (const index of view.changedHooks) {
+    if (Object.is(view.hooks[index], value)) {
+      matched = view.hookOrigins[index];
+      break;
+    }
+  }
+  if (matched !== null) return matched;
+  if (view.changedHooks.size > 0) {
+    let shared = null;
+    for (const index of view.changedHooks) {
+      const seq = view.hookOrigins[index];
+      if (shared === null) shared = seq;
+      else if (shared !== seq) { shared = 0; break; }
+    }
+    return shared ?? 0;
+  }
+  return 0;
+};
 const flatten = (root, view) => {
   const out = [];
-  const stack = [root];
+  const vo = [];
+  const nextWidgetOrigins = new Map();
+  const stack = [[root, "0"]];
   while (stack.length) {
     if (out.length >= MAX_NODES) throw new RangeError("ardia/ui: the view has more than " + MAX_NODES + " nodes");
-    const node = stack.pop();
+    const [node, path] = stack.pop();
     if (!(node instanceof El)) { out.push([1, null, String(node), null, 0, null, null]); continue; }
     let handlers = null;
     if (node.$h) {
@@ -474,10 +507,22 @@ const flatten = (root, view) => {
       for (const name of Object.keys(node.$h)) { handlers[name] = view.handlers.length; view.handlers.push(node.$h[name]); }
     }
     const children = node.$c;
+    const nodeIndex = out.length;
+    if (node.$k === "widget" && node.$p && typeof node.$p.value === "string") {
+      const origin = resolveValueOrigin(view, path, node.$p.value);
+      nextWidgetOrigins.set(path, { value: node.$p.value, origin });
+      if (origin > 0) vo.push([nodeIndex, origin]);
+    }
     out.push([KIND[node.$k] ?? 0, node.$s || null, node.$x, handlers, children.length, node.$p, node.$kv]);
-    for (let index = children.length - 1; index >= 0; index--) stack.push(children[index]);
+    for (let index = children.length - 1; index >= 0; index--) {
+      const child = children[index];
+      const seg = child instanceof El && child.$kv != null ? "k:" + child.$kv.length + ":" + child.$kv : "i:" + index;
+      stack.push([child, path + "/" + seg]);
+    }
   }
-  return jsonStringify({ g: view.gen, o: view.originSeq, n: out });
+  view.widgetOrigins = nextWidgetOrigins;
+  view.changedHooks.clear();
+  return jsonStringify({ g: view.gen, o: view.originSeq, vo, n: out });
 };
 const releaseView = (view) => {
   for (const off of [...view.subs]) off();
@@ -507,7 +552,7 @@ const ui = Object.freeze({
     if (typeof target !== "function") throw new TypeError("ardia/ui: " + spec + " has no view export named " + exportName);
     const props = jsonParse(propsJson);
     const gen = Number.isFinite(generationBase) && generationBase > 0 ? generationBase : 0;
-    const view = { id, hooks: [], hook: 0, handlers: [], gen, originSeq: 0, props, cx: null, render: null, hasAsyncError: false, asyncError: null, subs: new Set() };
+    const view = { id, hooks: [], hookOrigins: [], changedHooks: new Set(), widgetOrigins: new Map(), hook: 0, handlers: [], gen, originSeq: 0, props, cx: null, render: null, hasAsyncError: false, asyncError: null, subs: new Set() };
     view.cx = makeCx(view);
     views.set(id, view);
     if (target.prototype && typeof target.prototype.render === "function") {
@@ -551,7 +596,6 @@ const ui = Object.freeze({
     const fn = view.handlers[handler];
     if (typeof fn !== "function") return false;
     const previous = current;
-    const prevSeq = activeEventSeq;
     current = view;
     activeEventSeq = Number.isFinite(seq) && seq > 0 ? seq : 0;
     try {
@@ -560,7 +604,6 @@ const ui = Object.freeze({
         result.then(undefined, (error) => { view.hasAsyncError = true; view.asyncError = error === undefined ? new Error("async handler rejected") : error; dirty.add(view.id); });
       }
     } finally {
-      activeEventSeq = prevSeq;
       current = previous;
     }
     return true;
@@ -588,13 +631,11 @@ const host = Object.freeze({
     const entry = pending.get(id);
     if (!entry) return;
     pending.delete(id);
-    const prevSeq = activeEventSeq;
     activeEventSeq = entry[2];
-    try {
-      if (ok) entry[0](jsonParse(payload)); else entry[1](new Error(payload));
-    } finally {
-      activeEventSeq = prevSeq;
-    }
+    if (ok) entry[0](jsonParse(payload)); else entry[1](new Error(payload));
+  },
+  endTurn() {
+    activeEventSeq = 0;
   },
   event(module, name) {
     const key = module + "\u0000" + name;
@@ -626,6 +667,7 @@ const host = Object.freeze({
     });
   },
   emit(module, name, payload) {
+    activeEventSeq = 0;
     const bucket = listeners.get(module + "\u0000" + name);
     if (!bucket) return "[]";
     const records = [...bucket.order];

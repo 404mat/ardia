@@ -259,6 +259,7 @@ fn malformed_snapshots_and_panicking_widgets_materialize_totally(app: &mut TestA
                     name: "Exploding".into(),
                     props: json!({ "deep": [[[[]]]] }),
                     events: Vec::new(),
+                    value_origin: 0,
                 })),
                 &[],
             ),

@@ -86,7 +86,7 @@ impl Materializer<'_> {
                     self.sink.clone(),
                     self.snapshot.generation,
                     self.snapshot.event_seq,
-                    self.snapshot.origin_seq,
+                    widget.value_origin,
                     &widget.events,
                 );
                 match self.widgets.get(&widget.name) {
