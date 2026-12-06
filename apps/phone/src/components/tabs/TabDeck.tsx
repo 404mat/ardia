@@ -590,6 +590,7 @@ export const TabDeck = memo(function TabDeck() {
           flyClock.value = withTiming(FLY_CLOCK_SPAN_MS, { duration: FLY_CLOCK_SPAN_MS, easing: Easing.linear });
         }
         still[joining.id] = { ...joining.spec, t0: flyClock.value };
+        cancelAnimation(dragLift);
         dragIndex.value = -1;
         dragLift.value = 0;
       }
@@ -1198,12 +1199,12 @@ export const TabDeck = memo(function TabDeck() {
       () => latestActions.current.order.includes(id),
     );
   };
-  const closeFromX = (index: number) => {
+  const closeFromX = (index: number, startLift = 0) => {
     const id = order[index];
     if (!id || phase.kind !== "settled" || leavingIds.current.has(id)) return;
     haptics.barPress();
     if (!tabs.get(id)?.isPrivate) countUsage("card_close_tapped");
-    close(index, 0);
+    close(index, startLift);
   };
   const settleAnchor = (target: number) => {
     if (deckWindow(target, count) !== deckWindow(anchor, count)) setAnchor(target);
@@ -1256,7 +1257,7 @@ export const TabDeck = memo(function TabDeck() {
     };
     const openCard = (id: string) => withCard(id, (at) => gestureActions.current.open(at));
     const flyOff = (id: string, at: number, spec: DeckLeave, next: readonly string[], after: number) => gestureActions.current.flownOff(id, at, spec, next, after);
-    const closeCardFromX = (id: string) => withCard(id, (at) => gestureActions.current.closeFromX(at));
+    const closeCardFromX = (id: string, lift = 0) => withCard(id, (at) => gestureActions.current.closeFromX(at, lift));
     const holdCardMenu = (id: string, x: number, y: number) => withCard(id, (at) => gestureActions.current.showHeldCardMenu(at, x, y));
     const anchorAt = (target: number) => gestureActions.current.settleAnchor(target);
     const pan = Gesture.Pan()
@@ -1274,7 +1275,7 @@ export const TabDeck = memo(function TabDeck() {
         panActive.value = true;
         releaseLiveDeckPreview(deckTurn.live.value);
         const down = touchDown.value;
-        const card = deckCardAt(g, count, scroll.value, down.x, down.y, anchor, DECK_MOUNT_REACH, dragIndex.value, dragLift.value);
+        const card = deckCardAt(g, count, scroll.value, down.x, down.y, anchor, DECK_MOUNT_REACH, dragIndex.value, dragLift.value, orderIds.value, fromSlots.value, shiftBy.value, gap.value);
         if (measuresInteractions) runOnJS(beginInteraction)("deck scroll", INTERACTION_WINDOW_MS.deckScroll);
         startScroll.value = scroll.value;
         scrollFrom.value = e.absoluteX;
@@ -1404,7 +1405,7 @@ export const TabDeck = memo(function TabDeck() {
         if (!deckOwnsInput() || deckPhase.value === DECK_PHASE.closing) manager.fail();
       })
       .onStart((e) => {
-        const card = deckCardAt(g, count, scroll.value, e.x, e.y, anchor, DECK_MOUNT_REACH, dragIndex.value, dragLift.value);
+        const card = deckCardAt(g, count, scroll.value, e.x, e.y, anchor, DECK_MOUNT_REACH, dragIndex.value, dragLift.value, orderIds.value, fromSlots.value, shiftBy.value, gap.value);
         const id = card >= 0 ? orderIds.value[card] : undefined;
         if (id !== undefined) {
           releaseLiveDeckPreview(deckTurn.live.value);
@@ -1419,7 +1420,7 @@ export const TabDeck = memo(function TabDeck() {
         if (!touch) return;
         tapFrom.value = { x: touch.x, y: touch.y };
         if (!handsPageBar || grid || deckCommandPending() || deckPhase.value === DECK_PHASE.closing) return;
-        const pressed = deckCardAt(g, count, scroll.value, touch.x, touch.y, anchor, DECK_MOUNT_REACH, dragIndex.value, dragLift.value);
+        const pressed = deckCardAt(g, count, scroll.value, touch.x, touch.y, anchor, DECK_MOUNT_REACH, dragIndex.value, dragLift.value, orderIds.value, fromSlots.value, shiftBy.value, gap.value);
         const pressedId = pressed >= 0 ? orderIds.value[pressed] : undefined;
         if (pressedId !== undefined) runOnJS(pressDestination)(pressedId);
       })
@@ -1427,15 +1428,16 @@ export const TabDeck = memo(function TabDeck() {
         const touch = e.changedTouches[0];
         if (touch && deckIsTap(touch.x - tapFrom.value.x, touch.y - tapFrom.value.y)) {
           const closing = material
-            ? materialCloseAt(g, count, scroll.value, touch.x, touch.y, dragIndex.value, dragLift.value)
+            ? materialCloseAt(g, count, scroll.value, touch.x, touch.y, dragIndex.value, dragLift.value, orderIds.value, fromSlots.value, shiftBy.value, gap.value)
             : deckCloseAt(g, count, orderIds.value, fromSlots.value, shiftBy.value, gap.value, scroll.value, tabsLayout.headerGap, tabsLayout.headerHeight, touch.x, touch.y, dragIndex.value, dragLift.value);
-          const card = deckCardAt(g, count, scroll.value, touch.x, touch.y, anchor, DECK_MOUNT_REACH, dragIndex.value, dragLift.value);
+          const card = deckCardAt(g, count, scroll.value, touch.x, touch.y, anchor, DECK_MOUNT_REACH, dragIndex.value, dragLift.value, orderIds.value, fromSlots.value, shiftBy.value, gap.value);
           const closingId = closing >= 0 ? orderIds.value[closing] : undefined;
           const cardId = card >= 0 ? orderIds.value[card] : undefined;
           if (closing >= 0 && closing >= card) {
             if (closingId !== undefined) {
+              const currentLift = closing === dragIndex.value ? dragLift.value : 0;
               releaseLiveDeckPreview(deckTurn.live.value, true);
-              runOnJS(closeCardFromX)(closingId);
+              runOnJS(closeCardFromX)(closingId, currentLift);
             }
           } else if (card >= 0) {
             if (cardId !== undefined && cutsAway && !grid && deckPhase.value === DECK_PHASE.settled && dragIndex.value !== card && takeDeckCardHit()) {

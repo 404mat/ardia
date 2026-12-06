@@ -3,7 +3,7 @@ import { countRender } from "../../state/app/interactionPerf";
 import { PixelRatio, Platform, StyleSheet, Text, View, type StyleProp, type ViewInstance, type ViewStyle } from "react-native";
 import Animated, { useAnimatedStyle, useDerivedValue, useSharedValue, type SharedValue } from "react-native-reanimated";
 import { isUnseenReceived } from "../../lib/tabFace";
-import { DECK, DECK_HEADER, deckArcHeaderPlacement, deckArcTitleReveal, deckBarBand, deckCloseReserve, deckCloseReveal, deckPileScale, deckFlyLift, deckHeaderIconReveal, deckHeaderReveal, deckLeaveFade, deckStatusStrip, deckHeaderLeading, deckHeaderPlacement, deckLeading, deckSlot, deckVisibleWidth, lerp, titleReveal, type DeckGeometry, type DeckLeaving, type DeckSlots } from "../../lib/deckGeometry";
+import { DECK, DECK_HEADER, DECK_LIFT_FADE, deckArcHeaderPlacement, deckArcTitleReveal, deckBarBand, deckCloseReserve, deckCloseReveal, deckPileScale, deckFlyLift, deckHeaderIconReveal, deckHeaderReveal, deckLeaveFade, deckStatusStrip, deckHeaderLeading, deckHeaderPlacement, deckLeading, deckSlot, deckVisibleWidth, lerp, titleReveal, type DeckGeometry, type DeckLeaving, type DeckSlots } from "../../lib/deckGeometry";
 import { pullTuck } from "../../lib/deckPull";
 import { CARD_MOVE_RESPONSE } from "../../lib/sharedMotion";
 import { useHeldDeckPicture, useHeldPageTone } from "../../state/browse/deckHold";
@@ -198,7 +198,7 @@ export function cardPose(g: DeckGeometry, role: DeckRole, relative: number, sp: 
   y += lift;
   opacity *= shown;
   const settle = role === "stay" ? 1 : Math.max(0, (pp - 0.7) / 0.3);
-  const liftFade = Math.max(0, 1 + lift / 120);
+  const liftFade = Math.max(0, 1 + lift / DECK_LIFT_FADE);
   return { x, y, scale, corner, opacity, header: Math.min(1, settle) * Math.min(1, liftFade) * shown, visible: deckVisibleWidth(g, relative, isLast), lift, fade: 1 - shown };
 }
 

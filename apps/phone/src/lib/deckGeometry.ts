@@ -215,6 +215,10 @@ export function deckCardAt(
   mountedReach: number = Infinity,
   liftedIndex: number = -1,
   liftedOffset: number = 0,
+  ids?: readonly string[],
+  from?: DeckSlots,
+  shift: number = 0,
+  gap: number = 1,
 ): number {
   "worklet";
   if (count <= 0 || ((g.cardsLeft > 0 || g.cardsRight < g.width) && (x < g.cardsLeft || x > g.cardsRight))) return -1;
@@ -224,7 +228,9 @@ export function deckCardAt(
   if (y < minY || y > maxY) return -1;
   for (let index = count - 1; index >= 0; index--) {
     if (Math.abs(index - mountedAround) > mountedReach) continue;
-    const relative = index - scroll;
+    const id = ids?.[index];
+    const slot = id !== undefined && from ? deckSlot(id, index, from, shift, gap) : index;
+    const relative = slot - scroll;
     const scale = deckPileScale(g, relative);
     const centerX = deckLeading(g, relative) + g.cardWidth / 2;
     const centerY = g.cardCenterY + (index === liftedIndex ? liftedOffset : 0);
@@ -339,6 +345,8 @@ export const lerp = (from: number, to: number, t: number) => {
   return from + (to - from) * t;
 };
 
+export const DECK_LIFT_FADE = 120;
+
 export const DECK_HEADER = {
   titleHidden: 52,
   titleShown: 84,
@@ -381,7 +389,7 @@ export function deckCloseCenter(g: DeckGeometry, relative: number, isLast: boole
 
 export function deckCloseHit(g: DeckGeometry, relative: number, isLast: boolean, headerGap: number, headerHeight: number, x: number, y: number, lift = 0): boolean {
   "worklet";
-  if (1 + lift / 120 <= 0) return false;
+  if (1 + lift / DECK_LIFT_FADE <= 0) return false;
   const close = deckCloseCenter(g, relative, isLast, headerGap, headerHeight, lift);
   const half = DECK_HEADER.closeHit / 2;
   return deckCloseReveal(close.available) > 0 && Math.abs(x - close.x) <= half && Math.abs(y - close.y) <= half;

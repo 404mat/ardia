@@ -570,3 +570,19 @@ test("deckCloseAt follows the lifted header and disables close hits once the hea
   const faded = deckCloseCenter(g, 0, true, 8, 20, -120);
   assert.equal(deckCloseAt(g, 2, ids, {}, 0, 1, 1, 8, 20, faded.x, faded.y, 1, -120), -1);
 });
+
+test("deckCardAt uses the same animated gap slots as deckCloseAt so a visible close button is not occluded during rearrange", () => {
+  const g = deckGeometry(402, 874, 62, 34, 0, "ios", "redesigned", 48, 55, "arc");
+  const remaining = ["b", "c"];
+  const from = { a: 0, b: 1, c: 2 };
+  const scroll = 0;
+  const shift = -1;
+  const gap = 0;
+  const bSlot = deckSlot("b", 0, from, shift, gap);
+  const bClose = deckCloseCenter(g, bSlot - scroll, false, 8, 20, 0);
+  const cLift = -56;
+  const closing = deckCloseAt(g, 2, remaining, from, shift, gap, scroll, 8, 20, bClose.x, bClose.y, 1, cLift);
+  const card = deckCardAt(g, 2, scroll, bClose.x, bClose.y, 0, Infinity, 1, cLift, remaining, from, shift, gap);
+  assert.equal(closing, 0);
+  assert.ok(closing >= card, `expected closing ${closing} >= card ${card}`);
+});
