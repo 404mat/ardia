@@ -126,7 +126,7 @@ pub fn import_with(
     hook: Hook<'_>,
 ) -> Result<Imported, Failure> {
     let moving = data_dir.join(MOVING_FILE);
-    if std::fs::symlink_metadata(data_dir.join(MARKER_FILE)).is_ok() {
+    if has_valid_marker(data_dir) {
         let _ = std::fs::remove_file(&moving);
         return Ok(Imported::AlreadyImported);
     }
@@ -147,6 +147,12 @@ pub fn import_with(
         )
     })()
     .map_err(failed)?;
+    if !found && interrupted {
+        return Err(Failure::Unfinished(invalid(format!(
+            "{} is gone",
+            source.display()
+        ))));
+    }
     if !found {
         return Ok(Imported::NothingToImport);
     }
@@ -339,7 +345,21 @@ fn count_for_start(config: &crate::cli::LaunchConfig, field: &'static str) {
 }
 
 pub fn import_for_start(config: &crate::cli::LaunchConfig) -> Result<(), String> {
+    let stopped = |problem: Failure| {
+        count_for_start(config, IMPORT_FAILURES);
+        Err(format!(
+            "Ardia didn't start because an import of the earlier Linux app's documents into {} stopped halfway: {problem}",
+            config.data_dir.display()
+        ))
+    };
     let Some(engine_dir) = config.kept_engine_dir.as_deref() else {
+        if std::fs::symlink_metadata(config.data_dir.join(MOVING_FILE)).is_ok()
+            && !has_valid_marker(&config.data_dir)
+        {
+            return stopped(Failure::Unfinished(invalid(
+                "the earlier Linux app's profile is gone".into(),
+            )));
+        }
         return Ok(());
     };
     let source = documents_of(engine_dir);
@@ -364,13 +384,7 @@ pub fn import_for_start(config: &crate::cli::LaunchConfig) -> Result<(), String>
             count_for_start(config, IMPORT_FAILURES);
             Ok(())
         }
-        Err(problem) => {
-            count_for_start(config, IMPORT_FAILURES);
-            Err(format!(
-                "Ardia didn't start because an import of the earlier Linux app's documents into {} stopped halfway: {problem}",
-                config.data_dir.display()
-            ))
-        }
+        Err(problem) => stopped(problem),
     }
 }
 

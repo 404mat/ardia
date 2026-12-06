@@ -97,6 +97,10 @@ fn only_listed_documents_are_carried_and_the_session_is_renamed() {
     assert_eq!(read(data.path(), "onboarding.json"), r#"{"done":true}"#);
     assert_eq!(read(data.path(), "sync-state.nns"), "state");
     assert_eq!(read(data.path(), "pins-backup-1795660000000.json"), "{}");
+    for private in [SESSION, "onboarding.json", "sync-state.nns"] {
+        let mode = std::fs::metadata(data.path().join(private)).unwrap().mode();
+        assert_eq!(mode & 0o777, 0o600, "{private} is readable by others");
+    }
     for left in [
         WEBUI_SESSION,
         "shell-recovery.json",
@@ -440,7 +444,7 @@ fn a_crash_or_failure_at_any_step_loses_nothing_and_the_next_start_finishes_the_
                     assert!(!data.path().join(MOVING_FILE).exists(), "{case}");
                 }
                 Ok(result) => assert!(
-                    !crashes && matches!(result, Err(Failure::Unfinished(_))),
+                    !crashes && step > 1 && matches!(result, Err(Failure::Unfinished(_))),
                     "{case}: {result:?}"
                 ),
                 Err(_) => assert!(crashes, "{case}"),
@@ -501,6 +505,22 @@ fn a_retry_that_cant_stage_after_documents_moved_stops_the_start_until_it_finish
     if let Some(unchecked) = unchecked {
         assert!(matches!(unchecked, Err(Failure::Unfinished(_))));
     }
+    let documents = documents_of(engine.path());
+    let moved_away = engine.path().join("moved away");
+    std::fs::rename(&documents, &moved_away).unwrap();
+    assert!(matches!(
+        import(engine.path(), data.path(), 32),
+        Err(Failure::Unfinished(_))
+    ));
+    let crate::cli::CliOutcome::Run(without_profile) = crate::cli::parse(
+        ["ardia".into(), "--data-dir".into(), data.path().into()],
+        &|_| None,
+    ) else {
+        panic!("a data folder launch runs");
+    };
+    assert_eq!(without_profile.kept_engine_dir, None);
+    assert!(import_for_start(&without_profile).is_err());
+    std::fs::rename(&moved_away, &documents).unwrap();
     let session = documents_of(engine.path()).join(WEBUI_SESSION);
     std::fs::write(&session, "not json").unwrap();
     assert!(matches!(
@@ -541,7 +561,7 @@ fn only_a_valid_import_marker_counts_as_adopted_on_the_next_start() {
         crate::adopt::Prepared::AlreadyAdopted
     );
     let marker = data.path().join(MARKER_FILE);
-    for unreadable in ["not json", r#"{"version":1}"#] {
+    for (stamp, unreadable) in [(145, "not json"), (146, r#"{"version":1}"#)] {
         std::fs::write(&marker, unreadable).unwrap();
         assert!(
             matches!(
@@ -550,6 +570,16 @@ fn only_a_valid_import_marker_counts_as_adopted_on_the_next_start() {
             ),
             "{unreadable}"
         );
+        std::fs::write(data.path().join(MOVING_FILE), "").unwrap();
+        assert!(
+            matches!(
+                import(engine.path(), data.path(), stamp),
+                Ok(Imported::Done { files: 3, .. })
+            ),
+            "{unreadable}"
+        );
+        assert!(has_valid_marker(data.path()));
+        assert!(!data.path().join(MOVING_FILE).exists());
     }
     std::fs::remove_file(&marker).unwrap();
     std::fs::create_dir(&marker).unwrap();
