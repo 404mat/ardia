@@ -1399,6 +1399,7 @@ impl AppCoordinator {
             Ok(result) if result == "popup" => {
                 self.open_extension_popup(&window, tab, extension_id)
             }
+            Ok(result) if result == "sidePanel" => self.flip_side_panel(&window, extension_id),
             Ok(result) if result == "none" => {}
             Ok(result) => log::debug!("{extension_id} answered its click with {result}"),
             Err(problem) => log::warn!("{tab} couldn't run {extension_id}: {problem}"),

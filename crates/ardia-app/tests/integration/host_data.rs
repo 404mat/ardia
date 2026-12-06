@@ -541,6 +541,47 @@ fn incognito_popup_reorder_and_side_panel_extensions() {
 }
 
 #[test]
+fn a_toolbar_click_toggles_the_side_panel_of_an_extension_that_opens_it_on_action_click() {
+    let h = Harness::new(CoordinatorConfig::default(), |engine| {
+        extensions_engine(engine);
+        engine.set_side_panel_on_action_click("alpha", true);
+    });
+    let window = h.window();
+    let tab = h.active();
+    h.loaded_extensions(&window);
+
+    h.app.execute_extension_action(tab.clone(), "alpha".into());
+    h.app.pump();
+    let panel = h
+        .app
+        .side_panel(&window)
+        .expect("the click opens the extension's side panel");
+    assert_eq!(
+        (panel.extension_id.as_str(), panel.title.as_str()),
+        ("alpha", "Alpha")
+    );
+    assert!(h.app.extension_popup(&window).is_none());
+
+    h.app.execute_extension_action(tab.clone(), "alpha".into());
+    h.app.pump();
+    assert!(
+        h.app.side_panel(&window).is_none(),
+        "a second click closes it"
+    );
+
+    h.engine.emit(EngineEvent::ExtensionActionShortcut {
+        tab: h.app.engine_tab(&tab),
+        shortcut: json!({ "extensionId": "alpha" }),
+    });
+    h.app.pump();
+    assert_eq!(
+        h.app.side_panel(&window).map(|panel| panel.extension_id),
+        Some("alpha".to_owned()),
+        "the extension's _execute_action key opens it like a click"
+    );
+}
+
+#[test]
 fn extension_registry_events_settings_pinning_and_inflight_refetch() {
     let pinned = Arc::new(Mutex::new(false));
     let p = Arc::clone(&pinned);
