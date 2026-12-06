@@ -13,76 +13,153 @@ const rawString = (name) => {
 };
 
 const CHANGED = /pub const USER_FILTERS_CHANGED: &str = "([^"]+)";/.exec(data)?.[1];
-const LIMIT = 1 << 20;
+const LIMIT = 1 << 18;
+const PATH = "user-filters";
 
-function blocker(stored, { selected = true, saveError } = {}) {
-  const calls = [];
-  const µBlock = {
-    userFiltersPath: "user-filters",
-    selectedFilterLists: selected ? ["easylist", "user-filters"] : ["easylist"],
-    loadUserFilters: async () => ({ content: stored.content }),
-    applyFilterListSelection: (details) => calls.push(["select", details]),
-    saveUserFilters: async (text) => {
-      calls.push(["save", text]);
-      if (saveError) return { error: saveError };
-      stored.content = text.trim();
-      return { content: stored.content };
-    },
-    loadFilterLists: async () => calls.push(["reload"]),
-  };
-  return { calls, chrome: { extension: { getBackgroundPage: () => ({ µBlock }) } } };
+function preludeHelpers(reloadMs) {
+  const prelude = rawString("PRELUDE");
+  const body = prelude.slice(0, prelude.indexOf("Promise.resolve().then(() => { if (location.origin"));
+  return body
+    .replace("%FAILING%", "false")
+    .replace("%OFF%", '""')
+    .replace("%ORIGIN%", '""')
+    .replace("%LEFT%", "20000")
+    .replace("%RELOAD%", String(reloadMs));
 }
 
-function save(stored, expected, text, options) {
-  const { calls, chrome } = blocker(stored, options);
-  const body = rawString("SAVE_USER_FILTERS");
-  const args = [expected, text, CHANGED, LIMIT].map((arg) => JSON.stringify(arg));
-  let at = 0;
-  const filled = body.replace(/%@/g, () => args[at++]);
-  assert.equal(at, 4);
-  const code = `(() => { ${rawString("HIDING_RULES")} return ${filled}; })()`;
-  const ran = vm.runInContext(code, vm.createContext({ chrome, Promise, Error, console }), { timeout: 5000 });
-  return ran.then(
-    (value) => ({ value, calls }),
-    (error) => ({ error: error.message, calls }),
+function extension({ content = "", selected = true, failReads = false, failWrites = false, reloads = "quick" } = {}) {
+  const storage = new Map(content === undefined ? [] : [[PATH, content]]);
+  const calls = [];
+  const runtime = { lastError: undefined };
+  const answer = (callback, value, failed) => {
+    runtime.lastError = failed ? { message: "IO error: database is locked" } : undefined;
+    callback(failed ? undefined : value);
+    runtime.lastError = undefined;
+  };
+  const local = {
+    get: (key, callback) => answer(callback, storage.has(key) ? { [key]: storage.get(key) } : {}, failReads),
+    set: (values, callback) => {
+      if (!failWrites) for (const [key, value] of Object.entries(values)) storage.set(key, value);
+      answer(callback, undefined, failWrites && PATH in values);
+    },
+    remove: (key, callback) => {
+      storage.delete(key);
+      answer(callback, undefined, false);
+    },
+  };
+  const swallowing = {
+    get: (key) => new Promise((resolve) => local.get(key, (bin) => resolve(bin))),
+    set: (values) => new Promise((resolve) => local.set(values, () => resolve())),
+  };
+  const µBlock = {
+    userFiltersPath: PATH,
+    selectedFilterLists: selected ? ["easylist", PATH] : ["easylist"],
+    loadUserFilters: async () => {
+      const bin = await swallowing.get(PATH);
+      return { assetKey: PATH, content: bin instanceof Object && typeof bin[PATH] === "string" ? bin[PATH] : "" };
+    },
+    applyFilterListSelection: (details) => calls.push(["select", JSON.stringify(details)]),
+    saveUserFilters: async (text) => {
+      calls.push(["save", text]);
+      await swallowing.set({ [PATH]: text.trim() });
+      return { assetKey: PATH, content: text.trim() };
+    },
+  };
+  const messaging = {
+    send: (channel, message) => {
+      calls.push([message.what]);
+      if (message.what !== "reloadAllFilters") return Promise.resolve({});
+      return reloads === "never" ? new Promise(() => {}) : Promise.resolve({});
+    },
+  };
+  const chrome = { storage: { local }, runtime, extension: { getBackgroundPage: () => ({ µBlock }) } };
+  return { storage, calls, context: vm.createContext({ chrome, vAPI: { messaging }, self: { vAPI: { messaging } }, setTimeout, clearTimeout, Promise, Error, Date, Math, JSON, console }) };
+}
+
+function run(blocker, expression, reloadMs = 4000) {
+  const code = `{\n${preludeHelpers(reloadMs)}\nresumePendingReload();\n(() => { ${rawString("HIDING_RULES")} return ${expression}; })()\n}`;
+  return vm.runInContext(code, blocker.context, { timeout: 5000 }).then(
+    (value) => ({ value }),
+    (error) => ({ error: error.message }),
   );
 }
 
-test("My filters save over exactly what Settings read and reload the engines", async () => {
+const fill = (body, args) => {
+  let at = 0;
+  const filled = body.replace(/%@/g, () => JSON.stringify(args[at++]));
+  assert.equal(at, args.length);
+  return filled;
+};
+
+const save = (blocker, expected, text, reloadMs) => run(blocker, fill(rawString("SAVE_USER_FILTERS"), [expected, text, CHANGED, LIMIT]), reloadMs);
+const read = (blocker) => run(blocker, /pub const READ_USER_FILTERS: &str = "([^"]+)";/.exec(scripts)[1]);
+
+test("Settings reads My filters, and a storage failure is an error, never an empty list", async () => {
+  assert.deepEqual(await read(extension({ content: "news.com##div.ad" })), { value: "news.com##div.ad" });
+  assert.deepEqual(await read(extension({ content: undefined })), { value: "" });
+  assert.deepEqual(await read(extension({ content: "news.com##div.ad", failReads: true })), { error: "IO error: database is locked" });
+});
+
+test("My filters save over exactly what Settings read and ask the engines to reload", async () => {
   assert.ok(CHANGED, "data.rs names the changed message");
-  const stored = { content: "news.com##div.ad\n||ads.example^" };
+  const blocker = extension({ content: "news.com##div.ad\n||ads.example^" });
   const edited = "news.com##div.ad\n||ads.example^\ngumtree.com##+js(nostif, /isConnected.*offsetHeight/)";
-  const { value, error, calls } = await save(stored, "news.com##div.ad\n||ads.example^\n", edited);
-  assert.equal(error, undefined);
-  assert.equal(value, null);
-  assert.deepEqual(calls.map(([kind]) => kind), ["save", "reload"]);
-  assert.equal(stored.content, edited);
+  assert.deepEqual(await save(blocker, "news.com##div.ad\n||ads.example^\n", edited), { value: null });
+  assert.equal(blocker.storage.get(PATH), edited);
+  assert.deepEqual(blocker.calls.map(([kind]) => kind), ["save", "reloadAllFilters"]);
+  assert.equal(blocker.storage.has("ardiaReloadPending"), false);
+});
+
+test("a storage read that fails never lets a save replace the filters", async () => {
+  const blocker = extension({ content: "news.com##div.ad", failReads: true });
+  const { error } = await save(blocker, "", "example.com##.banner");
+  assert.equal(error, "IO error: database is locked");
+  assert.equal(blocker.storage.get(PATH), "news.com##div.ad");
+  assert.deepEqual(blocker.calls, []);
+});
+
+test("a storage write uBlock Origin swallows is reported, not claimed as saved", async () => {
+  const blocker = extension({ content: "news.com##div.ad", failWrites: true });
+  const { error } = await save(blocker, "news.com##div.ad", "news.com##div.ad\nexample.com##.banner");
+  assert.equal(error, "user filters: not saved");
+  assert.equal(blocker.storage.get(PATH), "news.com##div.ad");
+  assert.ok(!blocker.calls.some(([kind]) => kind === "reloadAllFilters"));
+});
+
+test("a slow engine reload doesn't turn a stored save into a failure, and stays pending for the next call", async () => {
+  const blocker = extension({ content: "news.com##div.ad", reloads: "never" });
+  const started = Date.now();
+  assert.deepEqual(await save(blocker, "news.com##div.ad", "news.com##div.ad\nexample.com##.banner", 50), { value: null });
+  assert.ok(Date.now() - started < 2000, "the reply waits only for the bounded reload");
+  assert.equal(blocker.storage.get(PATH), "news.com##div.ad\nexample.com##.banner");
+  assert.ok(blocker.storage.has("ardiaReloadPending"), "resumePendingReload finishes it on the next call");
+  const again = await save(blocker, "news.com##div.ad\nexample.com##.banner\n", "news.com##div.ad", 50);
+  assert.deepEqual(again, { value: null }, "a retry after a slow reload is not a conflict");
 });
 
 test("My filters changed since Settings read them are left alone", async () => {
-  const stored = { content: "news.com##div.ad\nexample.com##.hidden-meanwhile" };
-  const { error, calls } = await save(stored, "news.com##div.ad", "news.com##div.ad\nexample.org##.banner");
+  const blocker = extension({ content: "news.com##div.ad\nexample.com##.hidden-meanwhile" });
+  const { error } = await save(blocker, "news.com##div.ad", "news.com##div.ad\nexample.org##.banner");
   assert.equal(error, CHANGED);
-  assert.deepEqual(calls, []);
-  assert.equal(stored.content, "news.com##div.ad\nexample.com##.hidden-meanwhile");
+  assert.deepEqual(blocker.calls, []);
+  assert.equal(blocker.storage.get(PATH), "news.com##div.ad\nexample.com##.hidden-meanwhile");
 });
 
-test("a save turns My filters on when they were off, and reports what uBlock Origin refused", async () => {
-  const off = await save({ content: "" }, "", "example.com##.banner", { selected: false });
-  assert.equal(JSON.stringify(off.calls[0]), JSON.stringify(["select", { toSelect: ["user-filters"], merge: true }]));
-  const refused = await save({ content: "" }, "", "example.com##.banner", { saveError: "disk full" });
-  assert.equal(refused.error, "user filters: disk full");
-  assert.ok(!refused.calls.some(([kind]) => kind === "reload"));
+test("a save turns My filters on when they were off", async () => {
+  const blocker = extension({ selected: false });
+  assert.deepEqual(await save(blocker, "", "example.com##.banner"), { value: null });
+  assert.deepEqual(blocker.calls[0], ["select", JSON.stringify({ toSelect: [PATH], merge: true })]);
 });
 
 test("text that isn't a string or is too long never reaches uBlock Origin", async () => {
   for (const text of [null, 3, "a".repeat(LIMIT + 1)]) {
-    const { error, calls } = await save({ content: "" }, "", text);
+    const blocker = extension();
+    const { error } = await save(blocker, "", text);
     assert.equal(error, "not filter text");
-    assert.deepEqual(calls, []);
+    assert.deepEqual(blocker.calls, []);
   }
 });
 
-test("the editor's limit matches the one the save script enforces", () => {
-  assert.match(data, /pub const USER_FILTERS_LIMIT: usize = 1 << 20;/);
+test("the editor's limit matches the one the save script is given", () => {
+  assert.match(data, /pub const USER_FILTERS_LIMIT: usize = 1 << 18;/);
 });

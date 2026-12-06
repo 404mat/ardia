@@ -765,7 +765,7 @@ pub const MY_FILTERS_SAVED: &str = "Saved. Pages use them from their next load."
 pub const MY_FILTERS_UNREAD: &str =
     "Ardia couldn't read your filters, so they can't be changed right now. Revert tries again.";
 pub const MY_FILTERS_CHANGED: &str = "Your filters changed since they were loaded, maybe from Hide Element. Revert loads them again; then make your change.";
-pub const MY_FILTERS_TOO_LONG: &str = "That's more than uBlock Origin keeps in My filters.";
+pub const MY_FILTERS_LOADING: &str = "Loading your filters…";
 pub const MY_FILTERS_HEIGHT: f32 = 180.;
 
 pub fn user_filters_text(reply: Result<Value, String>) -> Option<String> {
@@ -781,6 +781,21 @@ pub fn filters_edited(loaded: Option<&str>, typed: &str) -> bool {
 
 pub fn filters_savable(loaded: Option<&str>, typed: &str, busy: bool) -> bool {
     !busy && typed.len() <= data::USER_FILTERS_LIMIT && filters_edited(loaded, typed)
+}
+
+pub fn my_filters_too_long() -> String {
+    format!(
+        "My filters in Settings hold up to {} KB, so that wasn't added.",
+        data::USER_FILTERS_LIMIT / 1024
+    )
+}
+
+pub fn my_filters_oversized(len: usize) -> String {
+    format!(
+        "Your filters are {} KB, more than the {} KB Settings edits, so they're left as they are and keep working.",
+        len.div_ceil(1024),
+        data::USER_FILTERS_LIMIT / 1024
+    )
 }
 
 pub fn filters_save_problem(problem: &str) -> String {
@@ -805,6 +820,7 @@ pub fn prepare_filters_input(
                 TextInput::new("example.com##.banner", cx)
                     .labelled("My filters")
                     .multiline()
+                    .max_len(data::USER_FILTERS_LIMIT)
             })
         })
         .clone();
@@ -829,7 +845,9 @@ pub fn prepare_filters_input(
             cx.subscribe_in(&input, window, |view, input, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Changed { .. }) {
                     view.sub.filters_typed = input.read(cx).text().to_owned();
-                    if !view.sub.filters_busy {
+                    if input.read(cx).refused_long() {
+                        view.sub.filters_note = Some((my_filters_too_long(), true));
+                    } else if !view.sub.filters_busy {
                         view.sub.filters_note = None;
                     }
                     cx.notify();
@@ -843,6 +861,7 @@ pub fn load_user_filters(view: &mut SettingsWindowView, cx: &mut Context<Setting
     let profile = hidden_profile(view);
     view.sub.filters_ticket += 1;
     let ticket = view.sub.filters_ticket;
+    view.sub.filters_profile = Some(profile.clone());
     view.sub.filters_loaded = None;
     view.sub.filters_busy = true;
     view.sub.filters_note = None;
@@ -857,6 +876,9 @@ pub fn load_user_filters(view: &mut SettingsWindowView, cx: &mut Context<Setting
             }
             view.sub.filters_busy = false;
             match text {
+                Some(text) if text.len() > data::USER_FILTERS_LIMIT => {
+                    view.sub.filters_note = Some((my_filters_oversized(text.len()), true));
+                }
                 Some(text) => {
                     view.sub.filters_loaded = Some((profile, text.clone()));
                     view.sub.filters_typed = text.clone();
@@ -879,6 +901,10 @@ fn save_user_filters(view: &mut SettingsWindowView, cx: &mut Context<SettingsWin
     let Some((profile, loaded)) = view.sub.filters_loaded.clone() else {
         return;
     };
+    if profile != hidden_profile(view) {
+        load_user_filters(view, cx);
+        return;
+    }
     if let Some(input) = &view.sub.filters_input {
         view.sub.filters_typed = input.read(cx).text().to_owned();
     }
@@ -914,6 +940,16 @@ fn save_user_filters(view: &mut SettingsWindowView, cx: &mut Context<SettingsWin
     .detach();
 }
 
+pub fn follow_filters_profile(view: &mut SettingsWindowView, cx: &mut Context<SettingsWindowView>) {
+    let shown = view.sub.detail == Some(crate::settings::subpages::Detail::FilterLists);
+    if shown
+        && view.sub.filters_input.is_some()
+        && view.sub.filters_profile.as_ref() != Some(&hidden_profile(view))
+    {
+        load_user_filters(view, cx);
+    }
+}
+
 fn my_filters_section(view: &SettingsWindowView) -> Vec<AnyElement> {
     let Some(input) = view.sub.filters_input.clone() else {
         return Vec::new();
@@ -926,11 +962,10 @@ fn my_filters_section(view: &SettingsWindowView) -> Vec<AnyElement> {
         .map(|(_, text)| text.as_str());
     let typed = view.sub.filters_typed.as_str();
     let busy = view.sub.filters_busy;
-    let too_long = typed.len() > data::USER_FILTERS_LIMIT;
-    let note = if too_long {
-        Some((MY_FILTERS_TOO_LONG.to_owned(), true))
-    } else {
-        view.sub.filters_note.clone()
+    let note = match (&view.sub.filters_note, loaded, busy) {
+        (Some(note), _, _) => Some(note.clone()),
+        (None, None, true) => Some((MY_FILTERS_LOADING.to_owned(), false)),
+        _ => None,
     };
     let detail = if view.state.profile_order.len() > 1 {
         let name = view
@@ -943,12 +978,16 @@ fn my_filters_section(view: &SettingsWindowView) -> Vec<AnyElement> {
         SharedString::new_static(MY_FILTERS_NOTE)
     };
     let can_revert = !busy && (loaded.is_none() || filters_edited(loaded, typed));
-    vec![
-        header(&p, "My filters", Some(detail), None),
-        div()
-            .debug_selector(|| "my-filters-field".into())
-            .child(multiline_text_field(&input, &p, too_long).h(px(MY_FILTERS_HEIGHT)))
-            .into_any_element(),
+    let mut out = vec![header(&p, "My filters", Some(detail), None)];
+    if loaded.is_some() {
+        out.push(
+            div()
+                .debug_selector(|| "my-filters-field".into())
+                .child(multiline_text_field(&input, &p, false).h(px(MY_FILTERS_HEIGHT)))
+                .into_any_element(),
+        );
+    }
+    out.push(
         div()
             .mt(px(8.))
             .flex()
@@ -986,7 +1025,8 @@ fn my_filters_section(view: &SettingsWindowView) -> Vec<AnyElement> {
                 .disabled(!filters_savable(loaded, typed, busy)),
             ))
             .into_any_element(),
-    ]
+    );
+    out
 }
 
 pub(crate) struct HiddenHost {

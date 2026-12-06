@@ -168,6 +168,7 @@ pub struct SubState {
     pub list_note: Option<(String, bool)>,
     pub filters_input: Option<Entity<TextInput>>,
     pub filters_loaded: Option<(ProfileId, String)>,
+    pub filters_profile: Option<ProfileId>,
     pub filters_typed: String,
     pub filters_busy: bool,
     pub filters_note: Option<(String, bool)>,

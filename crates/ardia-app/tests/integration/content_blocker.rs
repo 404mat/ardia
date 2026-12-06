@@ -161,7 +161,7 @@ fn settings_reads_my_filters_and_saves_them_only_over_what_it_read() {
         if !code.contains("chrome-extension://") {
             return Ok(None);
         }
-        if code.contains("return userFilters(); })()") {
+        if code.contains("return storedUserFilters(); })()") {
             return Ok(Some(
                 json!({"value": "news.com##div.ad\ngumtree.com##+js(nostif, /x/)"}),
             ));

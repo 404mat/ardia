@@ -204,7 +204,16 @@ const savedHidingRule = /^[a-z0-9.-]+##(?![+^\s])(?!.*\/\*)[^\0-\x1f\x7f\x85\u20
 const userFilters = () => chrome.extension.getBackgroundPage().µBlock.loadUserFilters().then((d) => {
   if (!d || d.error || typeof d.content !== 'string') throw new Error(`user filters: ${d && d.error || 'unreadable'}`);
   return d.content;
-});"#;
+});
+const storedUserFilters = () => {
+  const ublock = chrome.extension.getBackgroundPage().µBlock;
+  const path = ublock.userFiltersPath;
+  return Promise.resolve(ublock.loadUserFilters()).then(() => local.get(path)).then((bin) => {
+    const content = bin[path];
+    if (content !== undefined && typeof content !== 'string') throw new Error('user filters: unreadable');
+    return content || '';
+  });
+};"#;
 
 pub const READ_HIDDEN: &str = "userFilters().then((content) => content.split('\\n').map((l) => l.trim()).filter((l) => hidingRule.test(l)))";
 
@@ -231,19 +240,19 @@ pub const RESTORE: &str = r#"Promise.resolve(new Set(%@)).then((drop) => userFil
   return ublock.saveUserFilters(kept.join('\n')).then(() => ublock.loadFilterLists());
 })).then(() => null)"#;
 
-pub const READ_USER_FILTERS: &str = "userFilters()";
+pub const READ_USER_FILTERS: &str = "storedUserFilters()";
 
 pub const SAVE_USER_FILTERS: &str = r#"Promise.resolve([%@, %@, %@, %@]).then(([expected, text, changed, limit]) => {
   if (typeof expected !== 'string' || typeof text !== 'string' || text.length > limit) throw new Error('not filter text');
-  return userFilters().then((current) => {
+  const ublock = chrome.extension.getBackgroundPage().µBlock;
+  return storedUserFilters().then((current) => {
     if (current.trim() !== expected.trim()) throw new Error(changed);
-    const ublock = chrome.extension.getBackgroundPage().µBlock;
     if (!ublock.selectedFilterLists.includes(ublock.userFiltersPath))
       ublock.applyFilterListSelection({toSelect: [ublock.userFiltersPath], merge: true});
-    return ublock.saveUserFilters(text).then((saved) => {
-      if (saved && saved.error) throw new Error(`user filters: ${saved.error}`);
-      return ublock.loadFilterLists();
-    });
+    return ublock.saveUserFilters(text);
+  }).then(storedUserFilters).then((stored) => {
+    if (stored !== text.trim()) throw new Error('user filters: not saved');
+    return askReload().then(() => Promise.race([reloadLists(), reloadWait()]));
   });
 }).then(() => null)"#;
 

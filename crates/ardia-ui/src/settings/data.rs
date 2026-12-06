@@ -148,7 +148,7 @@ pub enum SettingsCall {
 }
 
 pub const USER_FILTERS_CHANGED: &str = "user filters changed since they were read";
-pub const USER_FILTERS_LIMIT: usize = 1 << 20;
+pub const USER_FILTERS_LIMIT: usize = 1 << 18;
 
 impl SettingsCall {
     pub fn profile(&self) -> Option<&ProfileId> {

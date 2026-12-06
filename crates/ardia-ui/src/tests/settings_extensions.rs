@@ -471,6 +471,7 @@ fn my_filters_that_could_not_be_read_are_never_overwritten(cx: &mut TestAppConte
     );
     let (loaded, _, note) = my_filters(cx, handle);
     assert_eq!(loaded, None);
+    assert!(!shown(cx, handle.into(), "my-filters-field"));
     assert_eq!(
         note,
         Some((
@@ -534,4 +535,87 @@ fn my_filters_save_only_a_real_change_that_fits() {
     assert!(!filters_savable(Some(""), &huge, false));
     assert!(filters_edited(Some(""), "a.com##.x"));
     assert!(!filters_edited(None, "a.com##.x"));
+}
+
+#[gpui::test]
+fn my_filters_follow_the_default_profile_and_never_save_into_the_old_one(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    let first = profile(&host);
+    host.dispatch(ardia_state::Action::CreateProfile {
+        name: "Work".into(),
+        color: None,
+        icon: None,
+    });
+    let second = host
+        .store()
+        .snapshot()
+        .profile_order
+        .iter()
+        .find(|id| **id != first)
+        .cloned()
+        .expect("a second profile");
+    host.reply_to_settings("ReadUserFilters", json!("first.com##.ad"));
+    send(
+        cx,
+        handle,
+        crate::settings::general_subpages::OPEN_FILTER_LISTS,
+    );
+    assert_eq!(my_filters(cx, handle).0.as_deref(), Some("first.com##.ad"));
+
+    host.reply_to_settings("ReadUserFilters", json!("second.com##.ad"));
+    host.dispatch(ardia_state::Action::UpdateSettings {
+        patch: ardia_state::settings::SettingsPatch::new().set("defaultProfileId", second.as_str()),
+        from_sync: false,
+    });
+    cx.run_until_parked();
+    assert!(
+        host.settings_calls()
+            .contains(&SettingsCall::ReadUserFilters(second.clone()))
+    );
+    assert_eq!(my_filters(cx, handle).0.as_deref(), Some("second.com##.ad"));
+    type_my_filters(cx, handle, "second.com##.ad\nsecond.com##.banner");
+    send(cx, handle, "settings:sub:blocker:saveFilters");
+    assert_eq!(
+        saves(&host),
+        vec![SettingsCall::SaveUserFilters {
+            profile: second,
+            expected: "second.com##.ad".into(),
+            text: "second.com##.ad\nsecond.com##.banner".into(),
+        }]
+    );
+}
+
+#[gpui::test]
+fn my_filters_too_big_to_edit_are_left_alone_and_never_put_in_the_field(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    let huge = "a.com##.x\n".repeat(crate::settings::data::USER_FILTERS_LIMIT / 10 + 1);
+    host.reply_to_settings("ReadUserFilters", json!(huge));
+    send(
+        cx,
+        handle,
+        crate::settings::general_subpages::OPEN_FILTER_LISTS,
+    );
+    assert!(!shown(cx, handle.into(), "my-filters-field"));
+    let (loaded, typed, note) = my_filters(cx, handle);
+    assert_eq!(loaded, None);
+    assert!(typed.is_empty());
+    assert_eq!(
+        note,
+        Some((
+            crate::settings::general_subpages::my_filters_oversized(huge.len()),
+            true
+        ))
+    );
+    send(cx, handle, "settings:sub:blocker:saveFilters");
+    assert!(saves(&host).is_empty());
+}
+
+#[test]
+fn my_filters_size_notes_name_the_limit() {
+    use crate::settings::general_subpages::{my_filters_oversized, my_filters_too_long};
+    assert!(my_filters_too_long().contains("256 KB"));
+    assert!(
+        my_filters_oversized(300 * 1024)
+            .starts_with("Your filters are 300 KB, more than the 256 KB")
+    );
 }

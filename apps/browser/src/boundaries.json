@@ -532,6 +532,17 @@
       "detected": false
     },
     {
+      "id": "content-blocker-write:userFilters",
+      "source": "native",
+      "guard": "Settings' My filters editor: at most USER_FILTERS_LIMIT bytes (the field refuses longer edits and the extension page refuses longer text), passed to uBlock Origin's extension page as JSON arguments, saved only over the text it read, and read and checked back through chrome.storage.local so a storage failure is an error instead of an empty list or a silent no-op",
+      "checks": [
+        "crates/ardia-app/src/content_blocker/scripts.rs#SAVE_USER_FILTERS",
+        "crates/ardia-app/src/content_blocker/scripts.rs#storedUserFilters",
+        "packages/ardiacore/tests/ubo-my-filters.test.mjs#a storage write uBlock Origin swallows is reported"
+      ],
+      "detected": false
+    },
+    {
       "id": "content-blocker-cleanup:ubo.sh",
       "source": "native",
       "guard": "Startup cleanup of saved lines the picker couldn't have written, with a deadline",
