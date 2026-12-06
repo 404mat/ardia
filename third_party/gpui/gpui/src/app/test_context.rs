@@ -1104,6 +1104,11 @@ impl VisualTestContext {
         self.background_executor.run_until_parked();
     }
 
+    #[allow(missing_docs)]
+    pub fn titlebar_double_clicks(&self) -> usize {
+        self.cx.test_window(self.window).titlebar_double_clicks()
+    }
+
     /// Returns the bounds of the element with the given debug selector.
     ///
     /// Returns `None` in builds without `debug_assertions`, which don't record

@@ -275,6 +275,34 @@ fn frame(
         })
 }
 
+fn disabled_press_passes(event: &gpui::MouseDownEvent, disabled_sequence: &mut bool) -> bool {
+    if event.click_count <= 1 {
+        *disabled_sequence = true;
+        false
+    } else if event.click_count == 2 && *disabled_sequence {
+        *disabled_sequence = false;
+        true
+    } else {
+        *disabled_sequence = false;
+        false
+    }
+}
+
+fn inert_press<T: 'static>(
+    this: gpui::Stateful<gpui::Div>,
+    state: gpui::Entity<T>,
+    flag: fn(&mut T) -> &mut bool,
+) -> gpui::Stateful<gpui::Div> {
+    this.on_mouse_down(MouseButton::Left, move |event, _, cx| {
+        let passes = state.update(cx, |s, _| disabled_press_passes(event, flag(s)));
+        if !passes {
+            cx.stop_propagation();
+        }
+    })
+    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+}
+
 type PressHandler = Rc<dyn Fn(OpenMode, &mut Window, &mut App)>;
 type MenuHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -283,6 +311,7 @@ struct HistoryButtonState {
     handoff: Option<Instant>,
     pressed: u64,
     long_fired: bool,
+    disabled_sequence: bool,
 }
 
 #[derive(IntoElement)]
@@ -389,9 +418,7 @@ impl RenderOnce for HistoryButton {
             .debug_selector(move || self.id.into())
             .when(enabled, |this| gesture.attach(this, state.clone(), reduce))
             .when(!enabled, |this| {
-                this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                inert_press(this, state.clone(), |s| &mut s.disabled_sequence)
             })
             .tooltip(tooltip(tip, &self.p))
             .children(face)
@@ -465,70 +492,74 @@ impl HistoryGesture {
                 window.refresh();
             })
         };
+        let enabled_down = state.clone();
         let press_down = state.clone();
         let long_menu = Rc::clone(&menu);
         let click_state = state.clone();
         let click = Rc::clone(&press);
         let middle = Rc::clone(&press);
         let right_menu = Rc::clone(&menu);
-        this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .capture_any_mouse_down(move |event, window, cx| {
-                if event.button != MouseButton::Left {
-                    return;
-                }
-                let token = press_down.update(cx, |s, _| {
-                    s.pressed += 1;
-                    s.long_fired = false;
-                    s.pressed
-                });
-                let watch = press_down.clone();
-                let fire = Rc::clone(&long_menu);
-                window
-                    .spawn(cx, async move |cx| {
-                        cx.background_executor().timer(LONG_PRESS).await;
-                        let _ = cx.update(|window, cx| {
-                            let still = watch.read(cx).pressed == token;
-                            if still {
-                                watch.update(cx, |s, _| s.long_fired = true);
-                                fire(window, cx);
-                            }
-                        });
-                    })
-                    .detach();
-            })
-            .on_mouse_up(MouseButton::Left, {
-                let up = state.clone();
-                move |_, _, cx| {
-                    up.update(cx, |s, _| s.pressed += 1);
-                }
-            })
-            .on_mouse_up_out(MouseButton::Left, {
-                let up = state;
-                move |_, _, cx| {
-                    up.update(cx, |s, _| s.pressed += 1);
-                }
-            })
-            .on_click(move |event: &ClickEvent, window, cx| {
-                cx.stop_propagation();
-                let held = click_state.update(cx, |state, _| {
-                    state.pressed += 1;
-                    std::mem::take(&mut state.long_fired)
-                });
-                if held {
-                    return;
-                }
-                let m = event.modifiers();
-                click(open_mode_for(m.platform, m.shift, m.alt, false), window, cx);
-            })
-            .on_mouse_down(MouseButton::Middle, move |event, window, cx| {
-                cx.stop_propagation();
-                let m = event.modifiers;
-                middle(open_mode_for(m.platform, m.shift, m.alt, true), window, cx);
-            })
-            .on_mouse_down(MouseButton::Right, move |_, window, cx| {
-                cx.stop_propagation();
-                right_menu(window, cx);
-            })
+        this.on_mouse_down(MouseButton::Left, move |_, _, cx| {
+            enabled_down.update(cx, |s, _| s.disabled_sequence = false);
+            cx.stop_propagation();
+        })
+        .capture_any_mouse_down(move |event, window, cx| {
+            if event.button != MouseButton::Left {
+                return;
+            }
+            let token = press_down.update(cx, |s, _| {
+                s.pressed += 1;
+                s.long_fired = false;
+                s.pressed
+            });
+            let watch = press_down.clone();
+            let fire = Rc::clone(&long_menu);
+            window
+                .spawn(cx, async move |cx| {
+                    cx.background_executor().timer(LONG_PRESS).await;
+                    let _ = cx.update(|window, cx| {
+                        let still = watch.read(cx).pressed == token;
+                        if still {
+                            watch.update(cx, |s, _| s.long_fired = true);
+                            fire(window, cx);
+                        }
+                    });
+                })
+                .detach();
+        })
+        .on_mouse_up(MouseButton::Left, {
+            let up = state.clone();
+            move |_, _, cx| {
+                up.update(cx, |s, _| s.pressed += 1);
+            }
+        })
+        .on_mouse_up_out(MouseButton::Left, {
+            let up = state;
+            move |_, _, cx| {
+                up.update(cx, |s, _| s.pressed += 1);
+            }
+        })
+        .on_click(move |event: &ClickEvent, window, cx| {
+            cx.stop_propagation();
+            let held = click_state.update(cx, |state, _| {
+                state.pressed += 1;
+                std::mem::take(&mut state.long_fired)
+            });
+            if held {
+                return;
+            }
+            let m = event.modifiers();
+            click(open_mode_for(m.platform, m.shift, m.alt, false), window, cx);
+        })
+        .on_mouse_down(MouseButton::Middle, move |event, window, cx| {
+            cx.stop_propagation();
+            let m = event.modifiers;
+            middle(open_mode_for(m.platform, m.shift, m.alt, true), window, cx);
+        })
+        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+            cx.stop_propagation();
+            right_menu(window, cx);
+        })
     }
 }
 
@@ -536,6 +567,7 @@ impl HistoryGesture {
 struct ReloadState {
     loading: bool,
     changed: Option<Instant>,
+    disabled_sequence: bool,
 }
 
 #[derive(IntoElement)]
@@ -607,6 +639,7 @@ impl RenderOnce for ReloadButton {
             |_, _| ReloadState {
                 loading,
                 changed: None,
+                disabled_sequence: false,
             },
         );
         let since = state.update(cx, |s, _| {
@@ -641,10 +674,17 @@ impl RenderOnce for ReloadButton {
         let tip = reload_tip(loading, self.hint.clone());
         frame(self.id, &self.place, &self.ink, enabled, tip.clone())
             .debug_selector(move || self.id.into())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .when(enabled, {
+                let enabled_down = state.clone();
+                move |this| {
+                    this.on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        enabled_down.update(cx, |s, _| s.disabled_sequence = false);
+                        cx.stop_propagation();
+                    })
+                }
+            })
             .when(!enabled, |this| {
-                this.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+                inert_press(this, state.clone(), |s| &mut s.disabled_sequence)
             })
             .when_some(self.tab.clone().filter(|_| enabled), |this, tab| {
                 let emit = self.emit.clone();
