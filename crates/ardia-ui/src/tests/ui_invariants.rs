@@ -1433,3 +1433,110 @@ fn omnibox_tab_to_search_hint_stays_visible_beside_remove_button(cx: &mut TestAp
         "selected row AX label should announce Press Tab"
     );
 }
+
+#[gpui::test]
+fn reload_stays_in_a_180pt_sidebar_with_the_sidebar_button_hidden(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("tabLayout", "sidebar")
+                .set("addressBar", "sidebar")
+                .set("sidebarWidth", 180)
+                .set("showSidebarButton", false),
+            from_sync: false,
+        },
+    );
+    assert!(browser.bounds(cx, "arc-sidebar-toggle").is_none());
+    for selector in ["arc-back", "arc-forward", "arc-reload"] {
+        assert!(
+            browser.bounds(cx, selector).is_some(),
+            "{selector} must stay in a 180pt sidebar without the sidebar button"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_sidebar_button_keeps_a_full_plate_clear_of_back_at_190pt(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("tabLayout", "sidebar")
+                .set("addressBar", "sidebar")
+                .set("sidebarWidth", 190),
+            from_sync: false,
+        },
+    );
+    let toggle = browser
+        .bounds(cx, "arc-sidebar-toggle")
+        .expect("the sidebar button renders");
+    let back = browser.bounds(cx, "arc-back").expect("back renders");
+    assert_eq!(
+        toggle.size.width,
+        px(crate::sidebar::header::TOOLS_PLATE),
+        "{toggle:?}"
+    );
+    assert!(
+        back.left() >= toggle.right() - px(0.01),
+        "back {back:?} overlaps the sidebar button {toggle:?}"
+    );
+}
+
+#[gpui::test]
+fn the_incognito_icon_stays_in_a_160pt_sidebar_when_a_theme_hides_the_address_field(
+    cx: &mut TestAppContext,
+) {
+    struct LookGuard;
+    impl Drop for LookGuard {
+        fn drop(&mut self) {
+            ardia_theme::theme_look::set_thread_look(None);
+        }
+    }
+    let mut problems = Vec::new();
+    let look = ardia_theme::theme_look::parse_look(
+        "incognito-narrow.json",
+        serde_json::json!({"layout": {"hide": ["addressField"]}})
+            .as_object()
+            .expect("json object"),
+        &mut problems,
+    );
+    assert!(problems.is_empty(), "{problems:?}");
+    ardia_theme::theme_look::set_thread_look(Some(look));
+    let _look = LookGuard;
+
+    let browser = Browser::open_kind(cx, WindowKind::Incognito, |_| {});
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("tabLayout", "sidebar")
+                .set("addressBar", "sidebar")
+                .set("minimalismMode", false)
+                .set(
+                    "sidebarWidth",
+                    f64::from(ardia_theme::layout::SIDEBAR_MIN_WIDTH),
+                ),
+            from_sync: false,
+        },
+    );
+    browser.redraw(cx);
+    let toggle = browser
+        .bounds(cx, "arc-sidebar-toggle")
+        .expect("the sidebar button renders");
+    let sidebar = browser.bounds(cx, "sidebar").expect("the sidebar renders");
+    let indicator = browser
+        .bounds(cx, "profile-indicator-icon")
+        .or_else(|| browser.bounds(cx, "profile-indicator"))
+        .expect("the Incognito marker stays in a 160pt sidebar");
+    assert!(
+        indicator.left() >= toggle.right(),
+        "Incognito {indicator:?} overlaps the sidebar button {toggle:?}"
+    );
+    assert!(
+        indicator.right() <= sidebar.right() - px(crate::sidebar::header::HEADER_RIGHT) + px(0.01),
+        "Incognito {indicator:?} crowds the sidebar edge {sidebar:?}"
+    );
+}

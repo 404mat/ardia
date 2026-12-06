@@ -5,7 +5,9 @@ use ardia_ui::content::toolbar::{
 };
 use ardia_ui::keybindings::{default_shift_layer, keystroke_on, typed_keystroke_on};
 use ardia_ui::sidebar::dock_drag::{dock_drop_index, drag_range, shift_of};
-use ardia_ui::sidebar::header::{INDICATOR_ICON_WIDTH, IndicatorShape, indicator_shape, toggle_x};
+use ardia_ui::sidebar::header::{
+    INDICATOR_ICON_MIN_WIDTH, IndicatorShape, indicator_shape, toggle_x,
+};
 use ardia_ui::sidebar::update_button::{Fit, appear_level, fit_for};
 use proptest::prelude::*;
 
@@ -19,12 +21,12 @@ proptest! {
         wanted in any::<bool>(),
     ) {
         let shape = indicator_shape(room, text_width, wanted);
-        if !wanted || room < INDICATOR_ICON_WIDTH {
+        if !wanted || room < INDICATOR_ICON_MIN_WIDTH {
             prop_assert_eq!(shape, IndicatorShape::Hidden);
         } else {
             match shape {
                 IndicatorShape::Hidden => prop_assert!(false, "unexpected Hidden for room={}", room),
-                IndicatorShape::Icon => prop_assert!(room >= INDICATOR_ICON_WIDTH),
+                IndicatorShape::Icon => prop_assert!(room >= INDICATOR_ICON_MIN_WIDTH),
                 IndicatorShape::Name(w) => {
                     prop_assert!(w.is_finite() && w > 0.0);
                     prop_assert!(w <= room + 1e-4, "Name width {} exceeded room {}", w, room);
