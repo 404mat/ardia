@@ -609,6 +609,42 @@ mod mac {
         (shot, tabs, split)
     }
 
+    fn shoot_the_tab_switcher_over_a_split() {
+        let mut tabs: Vec<TabId> = Vec::new();
+        let mut shot = Shot::open(|host, window| tabs = titled_tabs(host, window, 4));
+        shot.act(Action::UpdateSettings {
+            patch: SettingsPatch::new()
+                .set("tabSwitcherOrder", "recent")
+                .set("tabSwitcherView", "thumbnails"),
+            from_sync: false,
+        });
+        shot.act(Action::SplitTabs {
+            tabs: vec![tabs[1].clone(), tabs[2].clone()],
+            orientation: ardia_state::model::Orientation::Horizontal,
+        });
+        for tab in [&tabs[3], &tabs[0], &tabs[1], &tabs[2]] {
+            shot.act(Action::ActivateTab { tab: tab.clone() });
+        }
+        shot.cx
+            .update_window(shot.handle, |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::KeyDown(gpui::KeyDownEvent {
+                        keystroke: gpui::Keystroke::parse("ctrl-tab").expect("a keystroke"),
+                        is_held: false,
+                        prefer_character_input: false,
+                    }),
+                    cx,
+                );
+            })
+            .expect("the window is open");
+        shot.settle();
+        assert!(
+            ardia_ui::sidebar::tab_switcher::is_open(shot.window.as_str()),
+            "the switcher stays open while its keys are held"
+        );
+        shot.save("tab-switcher-split", 0, 2000);
+    }
+
     fn film_a_split_pane_reordered() {
         let (mut shot, _, split) = split_film_stage();
         let a = chip_centre(&mut shot, &split, 0, 2);
@@ -836,7 +872,7 @@ mod mac {
             eprintln!("shots: set ARDIA_SHOTS=<dir> and ARDIA_SHOT_LABEL=<label> to render them");
             return;
         }
-        let films: [(&str, fn()); 15] = [
+        let films: [(&str, fn()); 16] = [
             ("sleeping-tabs", shoot_sleeping_and_live_tabs_side_by_side),
             (
                 "settings-auto-hide",
@@ -870,6 +906,7 @@ mod mac {
             ),
             ("split-pane-reorder", film_a_split_pane_reordered),
             ("split-pane-drag-out", film_a_split_pane_dragged_out),
+            ("tab-switcher-split", shoot_the_tab_switcher_over_a_split),
             ("pinned-folder-open", film_a_pinned_folder_opening),
             ("nested-group", shoot_grouping_across_a_nested_group),
             (
