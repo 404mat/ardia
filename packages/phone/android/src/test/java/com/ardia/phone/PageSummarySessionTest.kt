@@ -36,6 +36,7 @@ class PageSummarySessionTest {
     private class Local(
         val availability: OnDeviceWriter.Availability,
         val gate: CompletableDeferred<Unit>? = null,
+        val reply: String = "- Half a summary, then all of it",
     ) : PageSummaryLocal {
         var asked = 0
 
@@ -47,7 +48,7 @@ class PageSummarySessionTest {
             asked++
             onText("- Half")
             gate?.await()
-            onText("- Half a summary, then all of it")
+            onText(reply)
         }
     }
 
@@ -238,6 +239,6 @@ class PageSummarySessionTest {
         made.start()
         idle()
         assertEquals(PageSummarySession.Phase.Done, made.phase)
-        assertEquals("Story\n\n• Point one\n• Point two\n\nhttps://example.com/story", made.shareText())
+        assertEquals("The quiet harbour\n\n• Point one\n• Point two\n\nhttps://example.com/story", made.shareText())
     }
 }
