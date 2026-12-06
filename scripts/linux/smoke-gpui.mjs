@@ -28,7 +28,8 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on
      - quit (quitting=true, clean exit code 0)
   4. Checks scratch-data/logs/launch.log for app start failures.
   When Ardia dies from a signal before opening its socket, it runs once more under gdb
-  and writes the backtrace to crash-backtrace.log beside smoke-gpui.md.
+  and writes the backtrace to crash-backtrace.log beside smoke-gpui.md. When Ardia is still running 30 s
+  after quit, gdb attaches to each process it left and writes every thread's stack to hang-backtrace.log.
 
 Options:
   --app DIR              an extracted package root or runtime directory
@@ -1267,6 +1268,72 @@ export function captureBacktrace(launch, debuggerPath, outRoot, deadline = 180_0
   });
 }
 
+export function hangDebuggerCommand(debuggerPath, pid, { sudo = false } = {}) {
+  const args = [
+    "-q", "-batch", "-nx",
+    "-ex", "set pagination off",
+    "-ex", "set confirm off",
+    "-ex", "thread apply all bt 40",
+    "-ex", "info proc mappings",
+    "-ex", "thread apply all x/512gx $sp",
+    "-p", String(pid),
+  ];
+  return sudo ? ["sudo", ["-n", debuggerPath, ...args]] : [debuggerPath, args];
+}
+
+function readProcText(pid, name) {
+  try {
+    return readFileSync(`/proc/${pid}/${name}`, "latin1");
+  } catch {
+    return null;
+  }
+}
+
+export function describeStuckProcess(pid, read = readProcText) {
+  const command = (read(pid, "cmdline") ?? "").split(/[\0 ]/).filter(Boolean);
+  const state = /^State:\s*(.+)$/m.exec(read(pid, "status") ?? "")?.[1]?.trim() ?? "gone";
+  const wchan = (read(pid, "wchan") ?? "").trim() || "-";
+  const program = command.length ? basename(command[0]) : (read(pid, "comm") ?? "?").trim();
+  const type = command.find((arg) => arg.startsWith("--type="))?.slice("--type=".length) ?? "browser";
+  return { pid, program, type, state, wchan };
+}
+
+export function mainThreadFrames(text, count = 12) {
+  const sections = text.split(/\n(?=Thread \d+ )/);
+  const main = sections.find((section) => /^Thread 1 /.test(section)) ?? sections.find((section) => /^Thread \d+ /.test(section));
+  if (!main) return [];
+  return main.split(/\r?\n/).filter((line) => /^#\d+\s/.test(line)).slice(0, count).map((line) => line.trim());
+}
+
+export function captureHang(pids, debuggerPath, outRoot, { describe = describeStuckProcess, run = spawnSync, sudo = process.getuid?.() !== 0 } = {}) {
+  const lines = [];
+  let text = "";
+  let browserFrames = [];
+  for (const pid of pids) {
+    const stuck = describe(pid);
+    lines.push(`INFO  still running after quit: ${stuck.program} ${stuck.type} ${pid} (${stuck.state}, waiting in ${stuck.wchan})`);
+    text += `===== ${stuck.program} ${stuck.type} ${pid} (${stuck.state}, wchan ${stuck.wchan})\n`;
+    const attempts = sudo ? [{ sudo: false }, { sudo: true }] : [{ sudo: false }];
+    let attached = "";
+    for (const attempt of attempts) {
+      const [command, args] = hangDebuggerCommand(debuggerPath, pid, attempt);
+      const result = run(command, args, { encoding: "utf8", timeout: 60_000, maxBuffer: 64 * 1024 * 1024 });
+      attached = `${result.stdout ?? ""}${result.stderr ?? ""}${result.error ? `${command}: ${result.error.message}\n` : ""}`;
+      text += `${attached}\n`;
+      if (/^#\d+\s/m.test(attached)) break;
+    }
+    if (stuck.type === "browser" && !browserFrames.length) browserFrames = mainThreadFrames(attached);
+  }
+  try {
+    writeFileSync(join(outRoot, "hang-backtrace.log"), text, "utf8");
+  } catch (error) {
+    lines.push(`INFO  could not write hang-backtrace.log: ${error.message}`);
+  }
+  if (!pids.length) return [...lines, "INFO  no Ardia process was left to inspect"];
+  if (!browserFrames.length) return [...lines, `INFO  ${debuggerPath} caught no frames of the browser's main thread; its output is in hang-backtrace.log`];
+  return [...lines, "INFO  the browser's main thread after quit (hang-backtrace.log):", ...browserFrames.map((frame) => `INFO    ${frame}`)];
+}
+
 export function statusReady(status) {
   return Boolean(status && status.started === true && typeof status.windows === "number" && status.windows >= 1);
 }
@@ -1580,7 +1647,10 @@ export async function runSmoke(options) {
     while (!exitInfo && Date.now() < exitDeadline) {
       await waitTick(200);
     }
-    if (!exitInfo) throw new Error("Ardia did not exit within 30 s after quit");
+    if (!exitInfo) {
+      if (HAS_PROC && family) results.push(...captureHang(family.pids(), options.debugger ?? "gdb", outRoot));
+      throw new Error("Ardia did not exit within 30 s after quit");
+    }
     if (exitInfo.code !== 0) throw new Error(`Ardia exited with code ${exitInfo.code} (signal=${exitInfo.signal}) after quit`);
     results.push("PASS  quit -> exited cleanly with code 0");
 
