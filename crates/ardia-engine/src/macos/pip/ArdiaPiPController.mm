@@ -289,10 +289,17 @@ NSString *CornerName(int corner) {
 
 - (void)backToTabFromMenu:(id)sender { [self backToTab]; }
 
-- (void)backToTab {
+- (void)backToTab { [self backToTabBecause:@"Back to Tab (menu)"]; }
+
+- (void)backToTabFromDoubleClick {
+  [self.view emit:@"pictureInPictureDoubleClickedBack" payload:[(_dragStamp ?: ACPiPStamp.begin) onto:@{}]];
+  [self backToTabBecause:@"Back to Tab (double click)"];
+}
+
+- (void)backToTabBecause:(NSString *)why {
   ACPiPSource *view = self.view;
   if (!view) return;
-  const BOOL fromOtherApp = ActivateApp(@"Back to Tab (menu)");
+  const BOOL fromOtherApp = ActivateApp(why);
   [view emit:@"activateRequest" payload:@{@"reason" : @"pictureInPicture", @"fromOtherApp" : @(fromOtherApp)}];
   [view exitPictureInPicture];
 }
