@@ -47,6 +47,7 @@ ardia-engine = { path = "crates/ardia-engine" }
 ardia-ui = { path = "crates/ardia-ui" }
 ardia-telemetry = { path = "crates/ardia-telemetry" }
 ardia-profile = { path = "crates/ardia-profile" }
+ardia-shell = { path = "crates/ardia-shell" }
 ardia-sync-core = { path = "packages/core-rs/crates/ardia-sync-core", default-features = false }
 ardia-import-core = { path = "packages/core-rs/crates/ardia-import-core" }
 ardia-update-core = { path = "packages/core-rs/crates/ardia-update-core", default-features = false }

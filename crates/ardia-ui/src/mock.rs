@@ -407,13 +407,11 @@ pub fn fresh_state() -> BrowserState {
 }
 
 impl MockUiHost {
-    #[cfg(test)]
-    pub(crate) fn enable_page_slots(&self) {
+    pub fn enable_page_slots(&self) {
         self.recorded.lock().tracks_page_slots = true;
     }
 
-    #[cfg(test)]
-    pub(crate) fn measured_page_slots(&self) -> Vec<(TabId, ardia_engine::Rect)> {
+    pub fn measured_page_slots(&self) -> Vec<(TabId, ardia_engine::Rect)> {
         self.recorded.lock().page_slots.clone()
     }
 
@@ -427,8 +425,7 @@ impl MockUiHost {
             .collect()
     }
 
-    #[cfg(test)]
-    pub(crate) fn measured_page_holes_for(&self, tab: &TabId) -> Vec<ardia_engine::PageHole> {
+    pub fn measured_page_holes_for(&self, tab: &TabId) -> Vec<ardia_engine::PageHole> {
         self.recorded
             .lock()
             .page_holes

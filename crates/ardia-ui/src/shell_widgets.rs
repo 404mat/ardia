@@ -1,0 +1,555 @@
+use std::cell::RefCell;
+use std::rc::Rc;
+use std::sync::Arc;
+
+use ardia_shell::{
+    CompiledStyle, NativeWidget, NativeWidgetRegistry, WidgetContext, WidgetEmitter,
+};
+use ardia_state::TabId;
+use ardia_state::docks::DockEdge;
+use gpui::{
+    AnyElement, App, Context, Entity, FontWeight, Hsla, InteractiveElement, IntoElement,
+    ParentElement, SharedString, Styled, Subscription, Window, div, prelude::*, px,
+};
+use serde_json::json;
+
+use crate::chrome_slots::{SlotId, native_slot};
+use crate::plugins::markdown::{Block, Span, parse_markdown};
+use crate::primitives::text_input::{InputEvent, InputStyle, TextInput};
+use crate::window::viewports::tab_viewport;
+
+pub const MAX_MARKDOWN_BYTES: usize = 256 * 1024;
+pub const MAX_LIST_ITEMS: usize = 100_000;
+pub const MAX_INPUT_BYTES: usize = 64 * 1024;
+
+type WebViewProvider = Rc<dyn Fn(&str, Option<&str>, &mut Window, &mut App) -> Option<AnyElement>>;
+
+thread_local! {
+    static WEBVIEWS: RefCell<Option<WebViewProvider>> = const { RefCell::new(None) };
+}
+
+pub fn set_webview_provider(provider: Option<WebViewProvider>) {
+    WEBVIEWS.with_borrow_mut(|slot| *slot = provider);
+}
+
+fn color(cx: &WidgetContext<'_>, name: &str, fallback: Hsla) -> Hsla {
+    cx.palette.get(name).unwrap_or(fallback)
+}
+
+fn styled(mut element: gpui::Div, style: Option<&CompiledStyle>) -> gpui::Div {
+    if let Some(style) = style {
+        element.style().refine(&style.base);
+    }
+    element
+}
+
+fn slot_style(style: Option<&CompiledStyle>) -> gpui::StyleRefinement {
+    let mut base = gpui::StyleRefinement::default();
+    base.size.width = Some(gpui::relative(1.0).into());
+    base.size.height = Some(gpui::relative(1.0).into());
+    if let Some(style) = style {
+        base.refine(&style.base);
+    }
+    base
+}
+
+fn finite(value: Option<f64>, low: f32, high: f32, fallback: f32) -> f32 {
+    value.map_or(fallback, |value| (value as f32).clamp(low, high))
+}
+
+pub struct NativeSlotWidget;
+
+impl NativeWidget for NativeSlotWidget {
+    fn props_type(&self) -> &str {
+        "{ name?: string }"
+    }
+
+    fn doc(&self) -> Option<&str> {
+        Some(
+            "Embeds an Ardia chrome slot by name, or with no name the default element a wrap or replace contribution received.",
+        )
+    }
+
+    fn render(&self, cx: WidgetContext<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+        let name = cx
+            .prop_str("name")
+            .filter(|name| !name.is_empty() && name.len() <= 128)
+            .map(|name| SharedString::from(name.to_owned()));
+        native_slot(name)
+            .styled(slot_style(cx.style))
+            .into_any_element()
+    }
+}
+
+struct SlotContent(SlotId);
+
+impl NativeWidget for SlotContent {
+    fn render(&self, cx: WidgetContext<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+        native_slot(Some(self.0.as_str().into()))
+            .styled(slot_style(cx.style))
+            .into_any_element()
+    }
+}
+
+pub struct TabViewportWidget;
+
+impl NativeWidget for TabViewportWidget {
+    fn props_type(&self) -> &str {
+        "{ tabId: string; radius?: number }"
+    }
+
+    fn doc(&self) -> Option<&str> {
+        Some(
+            "Shows a live browser tab. The first viewport of a tab in a frame gets its page; later ones show a placeholder.",
+        )
+    }
+
+    fn render(&self, cx: WidgetContext<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+        let Some(tab) = cx
+            .prop_str("tabId")
+            .filter(|tab| !tab.is_empty() && tab.len() <= 256)
+        else {
+            return styled(div(), cx.style).into_any_element();
+        };
+        let radius = finite(cx.prop_f64("radius"), 0.0, 64.0, 0.0);
+        styled(div().relative(), cx.style)
+            .child(tab_viewport(TabId::new(tab)).radius(radius))
+            .into_any_element()
+    }
+}
+
+pub struct DockAreaWidget;
+
+impl NativeWidget for DockAreaWidget {
+    fn props_type(&self) -> &str {
+        "{ edge: \"left\" | \"right\" | \"top\" | \"bottom\" }"
+    }
+
+    fn doc(&self) -> Option<&str> {
+        Some(
+            "Places one of the window's dock rails, with its panel tabs and splitter, inside a replaced window.root.",
+        )
+    }
+
+    fn render(&self, cx: WidgetContext<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+        match cx.prop_str("edge").and_then(DockEdge::parse) {
+            Some(edge) => native_slot(Some(SlotId::dock(edge).as_str().into()))
+                .styled(slot_style(cx.style))
+                .into_any_element(),
+            None => styled(div(), cx.style).into_any_element(),
+        }
+    }
+}
+
+pub struct LiquidGlassWidget;
+
+impl NativeWidget for LiquidGlassWidget {
+    fn props_type(&self) -> &str {
+        "{ radius?: number; tint?: number }"
+    }
+
+    fn doc(&self) -> Option<&str> {
+        Some(
+            "A translucent glass surface that fills its parent; put it first so content draws above it.",
+        )
+    }
+
+    fn render(&self, cx: WidgetContext<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+        let radius = finite(cx.prop_f64("radius"), 0.0, 64.0, 12.0);
+        let tint = finite(cx.prop_f64("tint"), 0.0, 1.0, 0.55);
+        let surface = color(&cx, "surface", gpui::black());
+        let rim = color(&cx, "border", gpui::white().opacity(0.2));
+        styled(
+            div()
+                .debug_selector(|| "liquid-glass".to_owned())
+                .absolute()
+                .inset_0()
+                .rounded(px(radius))
+                .bg(surface.opacity(tint))
+                .border_1()
+                .border_color(rim),
+            cx.style,
+        )
+        .into_any_element()
+    }
+}
+
+struct ShellInput {
+    input: Entity<TextInput>,
+    placeholder: SharedString,
+    emitter: Rc<RefCell<Option<WidgetEmitter>>>,
+    _events: Subscription,
+}
+
+impl ShellInput {
+    fn new(placeholder: SharedString, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| TextInput::new(placeholder.clone(), cx));
+        let emitter: Rc<RefCell<Option<WidgetEmitter>>> = Rc::new(RefCell::new(None));
+        let events = {
+            let emitter = Rc::clone(&emitter);
+            cx.subscribe(&input, move |_, input, event: &InputEvent, cx| {
+                let name = match event {
+                    InputEvent::Changed { .. } => "change",
+                    InputEvent::Submit(_) => "submit",
+                    _ => return,
+                };
+                let text = input.read(cx).text();
+                let clipped = clip(text, MAX_INPUT_BYTES);
+                if let Some(emitter) = emitter.borrow().as_ref() {
+                    emitter.emit(name, &json!(clipped));
+                }
+            })
+        };
+        ShellInput {
+            input,
+            placeholder,
+            emitter,
+            _events: events,
+        }
+    }
+}
+
+fn clip(text: &str, most: usize) -> &str {
+    if text.len() <= most {
+        return text;
+    }
+    let mut end = most;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+pub struct TextInputWidget;
+
+impl NativeWidget for TextInputWidget {
+    fn props_type(&self) -> &str {
+        "{ value?: string; placeholder?: string }"
+    }
+
+    fn events(&self) -> &[(&'static str, &'static str)] {
+        &[("change", "string"), ("submit", "string")]
+    }
+
+    fn doc(&self) -> Option<&str> {
+        Some("Ardia's native single-line text field with IME, undo and selection.")
+    }
+
+    fn render(&self, cx: WidgetContext<'_>, window: &mut Window, app: &mut App) -> AnyElement {
+        let placeholder =
+            SharedString::from(clip(cx.prop_str("placeholder").unwrap_or(""), 512).to_owned());
+        let value = cx
+            .prop_str("value")
+            .map(|value| clip(value, MAX_INPUT_BYTES).to_owned());
+        let text = color(&cx, "foreground", gpui::white());
+        let muted = color(&cx, "muted", text.opacity(0.55));
+        let accent = color(&cx, "accent", gpui::blue());
+        let border = color(&cx, "border", text.opacity(0.2));
+        let state = {
+            let placeholder = placeholder.clone();
+            window.use_keyed_state(cx.id.clone(), app, move |_, cx| {
+                ShellInput::new(placeholder, cx)
+            })
+        };
+        let emitter = cx.emitter.clone();
+        let (input, stale) = state.update(app, |shell, _| {
+            *shell.emitter.borrow_mut() = Some(emitter);
+            let stale = shell.placeholder != placeholder;
+            shell.placeholder = placeholder.clone();
+            (shell.input.clone(), stale)
+        });
+        let focused = input.read(app).is_focused(window);
+        input.update(app, |input, icx| {
+            if stale {
+                input.set_placeholder(placeholder.clone(), icx);
+            }
+            input.set_style(
+                InputStyle {
+                    text,
+                    placeholder: muted,
+                    caret: accent,
+                    selection: accent.opacity(0.35),
+                    ..InputStyle::default()
+                },
+                icx,
+            );
+            if let Some(value) = value.as_deref()
+                && !focused
+                && input.text() != value
+            {
+                input.set_text(value.to_owned(), false, icx);
+            }
+        });
+        styled(
+            div()
+                .debug_selector(|| "shell-text-input".to_owned())
+                .flex()
+                .items_center()
+                .h(px(28.0))
+                .px(px(8.0))
+                .rounded(px(6.0))
+                .border_1()
+                .border_color(border),
+            cx.style,
+        )
+        .child(input)
+        .into_any_element()
+    }
+}
+
+pub struct VirtualListWidget;
+
+impl NativeWidget for VirtualListWidget {
+    fn props_type(&self) -> &str {
+        "{ items: string[]; rowHeight?: number; selected?: number }"
+    }
+
+    fn events(&self) -> &[(&'static str, &'static str)] {
+        &[("select", "number")]
+    }
+
+    fn doc(&self) -> Option<&str> {
+        Some("A virtualised list that only lays out the rows in view, for up to 100,000 items.")
+    }
+
+    fn render(&self, cx: WidgetContext<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+        let items: Arc<Vec<SharedString>> = Arc::new(
+            cx.props
+                .get("items")
+                .and_then(|items| items.as_array())
+                .map(|items| {
+                    items
+                        .iter()
+                        .take(MAX_LIST_ITEMS)
+                        .map(|item| match item {
+                            serde_json::Value::String(text) => {
+                                SharedString::from(clip(text, 1024).to_owned())
+                            }
+                            other => SharedString::from(clip(&other.to_string(), 1024).to_owned()),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
+        );
+        let row = finite(cx.prop_f64("rowHeight"), 12.0, 400.0, 28.0);
+        let selected = cx
+            .prop_f64("selected")
+            .filter(|value| *value >= 0.0)
+            .map(|value| value as usize);
+        let text = color(&cx, "foreground", gpui::white());
+        let hover = color(&cx, "surface-hover", text.opacity(0.08));
+        let chosen = color(&cx, "accent", gpui::blue()).opacity(0.25);
+        let emitter = cx.emitter.clone();
+        let count = items.len();
+        let list = gpui::uniform_list(cx.id.clone(), count, move |range, _, _| {
+            range
+                .map(|index| {
+                    let emitter = emitter.clone();
+                    div()
+                        .id(index)
+                        .h(px(row))
+                        .px(px(8.0))
+                        .flex()
+                        .items_center()
+                        .text_color(text)
+                        .when(selected == Some(index), |row| row.bg(chosen))
+                        .hover(move |style| style.bg(hover))
+                        .child(items[index].clone())
+                        .on_click(move |_, _, _| {
+                            emitter.emit("select", &json!(index));
+                        })
+                        .into_any_element()
+                })
+                .collect()
+        })
+        .size_full();
+        styled(
+            div().debug_selector(|| "shell-virtual-list".to_owned()),
+            cx.style,
+        )
+        .child(list)
+        .into_any_element()
+    }
+}
+
+pub struct MarkdownWidget;
+
+fn spans_text(spans: &[Span]) -> SharedString {
+    let mut out = String::new();
+    for span in spans {
+        out.push_str(&span.text);
+    }
+    SharedString::from(out)
+}
+
+fn block(block: &Block, text: Hsla, muted: Hsla, code: Hsla, depth: usize) -> AnyElement {
+    match block {
+        Block::Heading { level, spans } => div()
+            .text_size(px(match level {
+                1 => 20.0,
+                2 => 17.0,
+                3 => 15.0,
+                _ => 13.0,
+            }))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(text)
+            .child(spans_text(spans))
+            .into_any_element(),
+        Block::Paragraph(spans) => div()
+            .text_size(px(13.0))
+            .text_color(text)
+            .child(spans_text(spans))
+            .into_any_element(),
+        Block::Code { text: body, .. } => div()
+            .p(px(8.0))
+            .rounded(px(6.0))
+            .bg(code)
+            .text_size(px(12.0))
+            .font_family("Menlo")
+            .text_color(text)
+            .child(SharedString::from(body.clone()))
+            .into_any_element(),
+        Block::List { ordered, items } => div()
+            .flex()
+            .flex_col()
+            .gap(px(2.0))
+            .children(items.iter().enumerate().map(|(index, item)| {
+                let marker = if *ordered {
+                    format!("{}.", index + 1)
+                } else {
+                    item.marker.clone()
+                };
+                div()
+                    .flex()
+                    .gap(px(6.0))
+                    .pl(px(12.0 * item.depth as f32))
+                    .text_size(px(13.0))
+                    .text_color(text)
+                    .child(div().text_color(muted).child(SharedString::from(marker)))
+                    .child(spans_text(&item.spans))
+            }))
+            .into_any_element(),
+        Block::Quote(blocks) if depth < 4 => div()
+            .pl(px(10.0))
+            .border_l_2()
+            .border_color(muted)
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .children(
+                blocks
+                    .iter()
+                    .map(|inner| self::block(inner, text, muted, code, depth + 1)),
+            )
+            .into_any_element(),
+        Block::Quote(_) => div().into_any_element(),
+        Block::Rule => div().h(px(1.0)).bg(muted).into_any_element(),
+    }
+}
+
+impl NativeWidget for MarkdownWidget {
+    fn props_type(&self) -> &str {
+        "{ source: string }"
+    }
+
+    fn doc(&self) -> Option<&str> {
+        Some("Renders markdown with Ardia's markdown parser.")
+    }
+
+    fn render(&self, cx: WidgetContext<'_>, _: &mut Window, _: &mut App) -> AnyElement {
+        let source = clip(cx.prop_str("source").unwrap_or(""), MAX_MARKDOWN_BYTES);
+        let text = color(&cx, "foreground", gpui::white());
+        let muted = color(&cx, "muted", text.opacity(0.55));
+        let code = color(&cx, "surface-hover", text.opacity(0.08));
+        let blocks = parse_markdown(source);
+        styled(
+            div()
+                .debug_selector(|| "shell-markdown".to_owned())
+                .flex()
+                .flex_col()
+                .gap(px(8.0)),
+            cx.style,
+        )
+        .children(blocks.iter().map(|item| block(item, text, muted, code, 0)))
+        .into_any_element()
+    }
+}
+
+pub struct WebViewWidget;
+
+impl NativeWidget for WebViewWidget {
+    fn props_type(&self) -> &str {
+        "{ id: string; url?: string }"
+    }
+
+    fn doc(&self) -> Option<&str> {
+        Some(
+            "Hosts a plugin web view supplied by the plugin runtime; it stays empty until one is attached.",
+        )
+    }
+
+    fn render(&self, cx: WidgetContext<'_>, window: &mut Window, app: &mut App) -> AnyElement {
+        let id = cx
+            .prop_str("id")
+            .filter(|id| !id.is_empty() && id.len() <= 128);
+        let url = cx.prop_str("url");
+        let provided = id.and_then(|id| {
+            let provider = WEBVIEWS.with_borrow(Clone::clone)?;
+            provider(id, url, window, app)
+        });
+        styled(
+            div()
+                .debug_selector(|| "shell-webview".to_owned())
+                .relative(),
+            cx.style,
+        )
+        .children(provided)
+        .into_any_element()
+    }
+}
+
+pub fn register_ardia_widgets(registry: &mut NativeWidgetRegistry) -> Result<(), String> {
+    registry.register("NativeSlot", Arc::new(NativeSlotWidget))?;
+    registry.register("TabViewport", Arc::new(TabViewportWidget))?;
+    registry.register("DockArea", Arc::new(DockAreaWidget))?;
+    registry.register("LiquidGlass", Arc::new(LiquidGlassWidget))?;
+    registry.register("TextInput", Arc::new(TextInputWidget))?;
+    registry.register("VirtualList", Arc::new(VirtualListWidget))?;
+    registry.register("Markdown", Arc::new(MarkdownWidget))?;
+    registry.register("WebView", Arc::new(WebViewWidget))?;
+    for slot in SlotId::ALL {
+        registry.register_slot(slot.as_str(), Arc::new(SlotContent(*slot)))?;
+    }
+    Ok(())
+}
+
+pub fn ardia_widgets() -> NativeWidgetRegistry {
+    let mut registry = NativeWidgetRegistry::new();
+    if let Err(error) = register_ardia_widgets(&mut registry) {
+        log::error!(target: "ardia_ui::shell_widgets", "could not register Ardia widgets: {error}");
+    }
+    registry
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_standard_widget_is_registered_once_and_typed() {
+        let registry = ardia_widgets();
+        let names: Vec<&str> = registry.names().collect();
+        for widget in ardia_shell::STANDARD_WIDGETS {
+            assert!(names.contains(widget), "{widget} is missing");
+        }
+        assert_eq!(registry.slot_names().count(), SlotId::ALL.len());
+        let mut again = registry.clone();
+        assert!(register_ardia_widgets(&mut again).is_err());
+    }
+
+    #[test]
+    fn clipping_keeps_characters_whole() {
+        assert_eq!(clip("héllo", 2), "h");
+        assert_eq!(clip("abc", 8), "abc");
+    }
+}

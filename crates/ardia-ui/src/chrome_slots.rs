@@ -1,0 +1,860 @@
+use std::cell::RefCell;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::rc::Rc;
+
+use ardia_state::docks::DockEdge;
+use gpui::{
+    AnyElement, AnyView, App, Bounds, Element, ElementId, Global, GlobalElementId,
+    InspectorElementId, IntoElement, LayoutId, ParentElement, Pixels, SharedString, Styled, Window,
+    div,
+};
+
+macro_rules! slots {
+    ($($variant:ident = $name:literal),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        pub enum SlotId {
+            $($variant),+
+        }
+
+        impl SlotId {
+            pub const ALL: &'static [SlotId] = &[$(SlotId::$variant),+];
+
+            pub const fn as_str(self) -> &'static str {
+                match self {
+                    $(SlotId::$variant => $name),+
+                }
+            }
+        }
+    };
+}
+
+slots! {
+    WindowRoot = "window.root",
+    SidebarRoot = "sidebar.root",
+    SidebarHeader = "sidebar.header",
+    SidebarPinned = "sidebar.pinned",
+    SidebarTabs = "sidebar.tabs",
+    SidebarTabRow = "sidebar.tabRow",
+    SidebarGroupRow = "sidebar.groupRow",
+    SidebarFooter = "sidebar.footer",
+    TabStripRoot = "tabStrip.root",
+    TabStripTab = "tabStrip.tab",
+    TabStripLeading = "tabStrip.leading",
+    TabStripTrailing = "tabStrip.trailing",
+    ToolbarRoot = "toolbar.root",
+    ToolbarLeading = "toolbar.leading",
+    ToolbarOmnibox = "toolbar.omnibox",
+    ToolbarTrailing = "toolbar.trailing",
+    ToolbarExtensions = "toolbar.extensions",
+    OmniboxPopup = "omnibox.popup",
+    OmniboxResultRow = "omnibox.resultRow",
+    OmniboxInput = "omnibox.input",
+    ContentRoot = "content.root",
+    ContentTopBar = "content.topBar",
+    ContentBottomBar = "content.bottomBar",
+    ContentStatusBar = "content.statusBar",
+    ContentSplitDivider = "content.splitDivider",
+    ContentOverlay = "content.overlay",
+    DockLeft = "dock.left",
+    DockRight = "dock.right",
+    DockTop = "dock.top",
+    DockBottom = "dock.bottom",
+    NewTabRoot = "newTab.root",
+    MenusTab = "menus.tab",
+    MenusGroup = "menus.group",
+    MenusPage = "menus.page",
+    MenusToolbar = "menus.toolbar",
+}
+
+const SLOT_COUNT: usize = SlotId::ALL.len();
+
+impl SlotId {
+    pub fn parse(name: &str) -> Option<SlotId> {
+        SlotId::ALL
+            .iter()
+            .copied()
+            .find(|slot| slot.as_str() == name)
+    }
+
+    pub const fn index(self) -> usize {
+        self as usize
+    }
+
+    pub const fn horizontal(self) -> bool {
+        matches!(
+            self,
+            SlotId::TabStripRoot
+                | SlotId::TabStripLeading
+                | SlotId::TabStripTrailing
+                | SlotId::ToolbarRoot
+                | SlotId::ToolbarLeading
+                | SlotId::ToolbarOmnibox
+                | SlotId::ToolbarTrailing
+                | SlotId::ToolbarExtensions
+                | SlotId::DockTop
+                | SlotId::DockBottom
+        )
+    }
+
+    pub const fn dock(edge: DockEdge) -> SlotId {
+        match edge {
+            DockEdge::Left => SlotId::DockLeft,
+            DockEdge::Right => SlotId::DockRight,
+            DockEdge::Top => SlotId::DockTop,
+            DockEdge::Bottom => SlotId::DockBottom,
+        }
+    }
+
+    pub const fn dock_edge(self) -> Option<DockEdge> {
+        match self {
+            SlotId::DockLeft => Some(DockEdge::Left),
+            SlotId::DockRight => Some(DockEdge::Right),
+            SlotId::DockTop => Some(DockEdge::Top),
+            SlotId::DockBottom => Some(DockEdge::Bottom),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Composition {
+    Prepend,
+    Append,
+    Wrap,
+    Replace,
+}
+
+impl Composition {
+    pub fn parse(name: &str) -> Option<Composition> {
+        match name {
+            "prepend" => Some(Composition::Prepend),
+            "append" => Some(Composition::Append),
+            "wrap" => Some(Composition::Wrap),
+            "replace" => Some(Composition::Replace),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct SlotContext<'a> {
+    pub slot: SlotId,
+    pub window: &'a str,
+    pub key: Option<&'a str>,
+}
+
+pub type SlotRender = Rc<dyn Fn(&SlotContext<'_>, Option<AnyElement>) -> AnyElement>;
+
+#[derive(Clone)]
+pub struct Contribution {
+    pub owner: SharedString,
+    pub slot: SlotId,
+    pub mode: Composition,
+    pub priority: i32,
+    pub render: SlotRender,
+}
+
+impl Contribution {
+    pub fn new(
+        owner: impl Into<SharedString>,
+        slot: SlotId,
+        mode: Composition,
+        render: impl Fn(&SlotContext<'_>, Option<AnyElement>) -> AnyElement + 'static,
+    ) -> Self {
+        Contribution {
+            owner: owner.into(),
+            slot,
+            mode,
+            priority: 0,
+            render: Rc::new(render),
+        }
+    }
+
+    pub fn priority(mut self, priority: i32) -> Self {
+        self.priority = priority;
+        self
+    }
+}
+
+#[derive(Clone)]
+pub struct DockPanel {
+    pub id: SharedString,
+    pub title: SharedString,
+    pub owner: SharedString,
+    pub view: AnyView,
+}
+
+#[derive(Clone)]
+struct Entry {
+    id: u64,
+    contribution: Contribution,
+}
+
+#[derive(Clone)]
+struct PanelEntry {
+    id: u64,
+    panel: DockPanel,
+}
+
+#[derive(Clone)]
+pub struct SlotTable {
+    entries: [Vec<Entry>; SLOT_COUNT],
+    revisions: [u64; SLOT_COUNT],
+    muted: [bool; SLOT_COUNT],
+    panels: [Vec<PanelEntry>; 4],
+    panel_revision: u64,
+}
+
+impl Default for SlotTable {
+    fn default() -> Self {
+        SlotTable {
+            entries: std::array::from_fn(|_| Vec::new()),
+            revisions: [0; SLOT_COUNT],
+            muted: [false; SLOT_COUNT],
+            panels: std::array::from_fn(|_| Vec::new()),
+            panel_revision: 0,
+        }
+    }
+}
+
+fn edge_index(edge: DockEdge) -> usize {
+    match edge {
+        DockEdge::Left => 0,
+        DockEdge::Right => 1,
+        DockEdge::Top => 2,
+        DockEdge::Bottom => 3,
+    }
+}
+
+fn ranks_before(a: &Entry, b: &Entry) -> std::cmp::Ordering {
+    b.contribution
+        .priority
+        .cmp(&a.contribution.priority)
+        .then(a.id.cmp(&b.id))
+}
+
+impl SlotTable {
+    fn active(&self, slot: SlotId) -> bool {
+        !self.muted[slot.index()] && !self.entries[slot.index()].is_empty()
+    }
+
+    fn replacer(&self, slot: SlotId) -> Option<&Entry> {
+        if self.muted[slot.index()] {
+            return None;
+        }
+        self.entries[slot.index()]
+            .iter()
+            .find(|entry| entry.contribution.mode == Composition::Replace)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ContributionInfo {
+    pub id: u64,
+    pub owner: SharedString,
+    pub slot: SlotId,
+    pub mode: Composition,
+    pub priority: i32,
+    pub shadowed: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SlotConflict {
+    pub slot: SlotId,
+    pub winner: ContributionInfo,
+    pub shadowed: Vec<ContributionInfo>,
+}
+
+#[derive(Default)]
+struct Registry {
+    table: Rc<SlotTable>,
+    next_id: u64,
+}
+
+impl Global for Registry {}
+
+#[derive(Default)]
+pub struct SlotsChanged(pub u64);
+
+impl Global for SlotsChanged {}
+
+thread_local! {
+    static THREAD_TABLE: RefCell<Option<Rc<SlotTable>>> = const { RefCell::new(None) };
+    static PORTALS: RefCell<Vec<PortalFrame>> = const { RefCell::new(Vec::new()) };
+}
+
+#[must_use = "a slot handle removes its contribution only when disposed"]
+#[derive(Debug, PartialEq, Eq, Hash)]
+pub struct SlotHandle {
+    id: u64,
+}
+
+impl SlotHandle {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
+    pub fn dispose(self, cx: &mut App) -> bool {
+        edit(cx, |table| {
+            let mut removed = false;
+            for (index, entries) in table.entries.iter_mut().enumerate() {
+                let before = entries.len();
+                entries.retain(|entry| entry.id != self.id);
+                if entries.len() != before {
+                    table.revisions[index] += 1;
+                    removed = true;
+                }
+            }
+            for panels in &mut table.panels {
+                let before = panels.len();
+                panels.retain(|entry| entry.id != self.id);
+                if panels.len() != before {
+                    table.panel_revision += 1;
+                    removed = true;
+                }
+            }
+            removed
+        })
+    }
+}
+
+fn edit<R>(cx: &mut App, change: impl FnOnce(&mut SlotTable) -> R) -> R {
+    let registry = cx.default_global::<Registry>();
+    let result = change(Rc::make_mut(&mut registry.table));
+    let table = Rc::clone(&registry.table);
+    THREAD_TABLE.with_borrow_mut(|thread| *thread = Some(table));
+    let revision = cx
+        .try_global::<SlotsChanged>()
+        .map_or(0, |changed| changed.0)
+        + 1;
+    cx.set_global(SlotsChanged(revision));
+    cx.refresh_windows();
+    result
+}
+
+fn next_id(cx: &mut App) -> u64 {
+    let registry = cx.default_global::<Registry>();
+    registry.next_id += 1;
+    registry.next_id
+}
+
+pub fn register(contribution: Contribution, cx: &mut App) -> SlotHandle {
+    let id = next_id(cx);
+    edit(cx, |table| {
+        let index = contribution.slot.index();
+        let entries = &mut table.entries[index];
+        entries.push(Entry { id, contribution });
+        entries.sort_by(ranks_before);
+        table.revisions[index] += 1;
+    });
+    SlotHandle { id }
+}
+
+pub fn register_dock_panel(edge: DockEdge, panel: DockPanel, cx: &mut App) -> SlotHandle {
+    let id = next_id(cx);
+    edit(cx, |table| {
+        let panels = &mut table.panels[edge_index(edge)];
+        panels.retain(|entry| entry.panel.id != panel.id);
+        panels.push(PanelEntry { id, panel });
+        table.panel_revision += 1;
+    });
+    SlotHandle { id }
+}
+
+pub fn set_muted(slot: SlotId, muted: bool, cx: &mut App) -> bool {
+    edit(cx, |table| {
+        let index = slot.index();
+        let changed = table.muted[index] != muted;
+        table.muted[index] = muted;
+        if changed {
+            table.revisions[index] += 1;
+        }
+        changed
+    })
+}
+
+pub fn is_muted(slot: SlotId, cx: &App) -> bool {
+    cx.try_global::<Registry>()
+        .is_some_and(|registry| registry.table.muted[slot.index()])
+}
+
+fn info(entry: &Entry, shadowed: bool) -> ContributionInfo {
+    ContributionInfo {
+        id: entry.id,
+        owner: entry.contribution.owner.clone(),
+        slot: entry.contribution.slot,
+        mode: entry.contribution.mode,
+        priority: entry.contribution.priority,
+        shadowed,
+    }
+}
+
+pub fn contributions(slot: SlotId, cx: &App) -> Vec<ContributionInfo> {
+    let Some(registry) = cx.try_global::<Registry>() else {
+        return Vec::new();
+    };
+    let table = &registry.table;
+    let winner = table.replacer(slot).map(|entry| entry.id);
+    table.entries[slot.index()]
+        .iter()
+        .map(|entry| {
+            let shadowed = entry.contribution.mode == Composition::Replace
+                && winner.is_some_and(|winner| winner != entry.id);
+            info(entry, shadowed || table.muted[slot.index()])
+        })
+        .collect()
+}
+
+pub fn conflicts(cx: &App) -> Vec<SlotConflict> {
+    let Some(registry) = cx.try_global::<Registry>() else {
+        return Vec::new();
+    };
+    let table = &registry.table;
+    SlotId::ALL
+        .iter()
+        .filter_map(|slot| {
+            let mut replacers = table.entries[slot.index()]
+                .iter()
+                .filter(|entry| entry.contribution.mode == Composition::Replace);
+            let winner = replacers.next()?;
+            let shadowed: Vec<ContributionInfo> =
+                replacers.map(|entry| info(entry, true)).collect();
+            (!shadowed.is_empty()).then(|| SlotConflict {
+                slot: *slot,
+                winner: info(winner, false),
+                shadowed,
+            })
+        })
+        .collect()
+}
+
+pub fn sync_thread(cx: &App) {
+    let current = cx
+        .try_global::<Registry>()
+        .map(|registry| Rc::clone(&registry.table));
+    THREAD_TABLE.with_borrow_mut(|thread| {
+        let same = match (&*thread, &current) {
+            (Some(a), Some(b)) => Rc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        if !same {
+            *thread = current;
+        }
+    });
+}
+
+fn with_table<R>(read: impl FnOnce(&SlotTable) -> R) -> Option<R> {
+    THREAD_TABLE.with_borrow(|thread| thread.as_deref().map(read))
+}
+
+pub fn any() -> bool {
+    with_table(|table| {
+        table.entries.iter().any(|entries| !entries.is_empty())
+            || table.panels.iter().any(|panels| !panels.is_empty())
+    })
+    .unwrap_or(false)
+}
+
+pub fn active(slot: SlotId) -> bool {
+    with_table(|table| table.active(slot)).unwrap_or(false)
+}
+
+pub fn replaced(slot: SlotId) -> bool {
+    with_table(|table| table.replacer(slot).is_some()).unwrap_or(false)
+}
+
+pub fn revision(slot: SlotId) -> u64 {
+    with_table(|table| table.revisions[slot.index()]).unwrap_or(0)
+}
+
+pub fn dock_panels(edge: DockEdge) -> Vec<DockPanel> {
+    with_table(|table| {
+        table.panels[edge_index(edge)]
+            .iter()
+            .map(|entry| entry.panel.clone())
+            .collect()
+    })
+    .unwrap_or_default()
+}
+
+pub fn has_dock_panels() -> bool {
+    with_table(|table| table.panels.iter().any(|panels| !panels.is_empty())).unwrap_or(false)
+}
+
+fn guarded(owner: &SharedString, render: impl FnOnce() -> AnyElement) -> AnyElement {
+    match catch_unwind(AssertUnwindSafe(render)) {
+        Ok(element) => element,
+        Err(_) => {
+            log::error!(target: "ardia_ui::chrome_slots", "a {owner} slot contribution panicked while rendering");
+            ardia_telemetry::counts::count("chrome_slot_contribution_panics");
+            div().into_any_element()
+        }
+    }
+}
+
+pub fn compose(
+    slot: SlotId,
+    window: &str,
+    key: Option<&str>,
+    default: impl FnOnce() -> AnyElement,
+) -> AnyElement {
+    let table = THREAD_TABLE.with_borrow(|thread| {
+        thread
+            .as_ref()
+            .filter(|table| table.active(slot))
+            .map(Rc::clone)
+    });
+    let Some(table) = table else {
+        return default();
+    };
+    let context = SlotContext { slot, window, key };
+    let entries = &table.entries[slot.index()];
+    let mut base = match table.replacer(slot) {
+        Some(entry) => {
+            let inner = default();
+            guarded(&entry.contribution.owner, || {
+                (entry.contribution.render)(&context, Some(inner))
+            })
+        }
+        None => default(),
+    };
+    for entry in entries
+        .iter()
+        .rev()
+        .filter(|entry| entry.contribution.mode == Composition::Wrap)
+    {
+        base = guarded(&entry.contribution.owner, || {
+            (entry.contribution.render)(&context, Some(base))
+        });
+    }
+    let mut before = entries
+        .iter()
+        .filter(|entry| entry.contribution.mode == Composition::Prepend)
+        .peekable();
+    let mut after = entries
+        .iter()
+        .filter(|entry| entry.contribution.mode == Composition::Append)
+        .peekable();
+    if before.peek().is_none() && after.peek().is_none() {
+        return base;
+    }
+    let render = |entry: &Entry| {
+        guarded(&entry.contribution.owner, || {
+            (entry.contribution.render)(&context, None)
+        })
+    };
+    let row = div().flex().when_horizontal(slot.horizontal());
+    row.children(before.map(render))
+        .child(base)
+        .children(after.map(render))
+        .into_any_element()
+}
+
+trait Axis {
+    fn when_horizontal(self, horizontal: bool) -> Self;
+}
+
+impl Axis for gpui::Div {
+    fn when_horizontal(self, horizontal: bool) -> Self {
+        if horizontal {
+            self.flex_row().items_center()
+        } else {
+            self.flex_col()
+        }
+    }
+}
+
+#[derive(Default)]
+struct PortalFrame {
+    inner: Option<AnyElement>,
+    named: Vec<(SharedString, AnyElement)>,
+}
+
+pub struct Portal {
+    frame: Option<PortalFrame>,
+    child: AnyElement,
+}
+
+impl Portal {
+    pub fn new(child: impl IntoElement) -> Self {
+        Portal {
+            frame: Some(PortalFrame::default()),
+            child: child.into_any_element(),
+        }
+    }
+
+    pub fn inner(mut self, inner: Option<AnyElement>) -> Self {
+        if let Some(frame) = self.frame.as_mut() {
+            frame.inner = inner;
+        }
+        self
+    }
+
+    pub fn named(mut self, name: impl Into<SharedString>, element: impl IntoElement) -> Self {
+        if let Some(frame) = self.frame.as_mut() {
+            frame.named.push((name.into(), element.into_any_element()));
+        }
+        self
+    }
+}
+
+impl Element for Portal {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let frame = self.frame.take().unwrap_or_default();
+        PORTALS.with_borrow_mut(|portals| portals.push(frame));
+        let layout = self.child.request_layout(window, cx);
+        let left = PORTALS.with_borrow_mut(|portals| portals.pop());
+        drop(left);
+        (layout, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        self.child.prepaint(window, cx);
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.child.paint(window, cx);
+    }
+}
+
+fn take_from_portal(name: Option<&str>) -> Option<AnyElement> {
+    PORTALS.with_borrow_mut(|portals| match name {
+        None => portals.last_mut().and_then(|frame| frame.inner.take()),
+        Some(name) => portals.iter_mut().rev().find_map(|frame| {
+            let at = frame
+                .named
+                .iter()
+                .position(|(slot, _)| slot.as_ref() == name)?;
+            Some(frame.named.swap_remove(at).1)
+        }),
+    })
+}
+
+pub struct NativeSlot {
+    name: Option<SharedString>,
+    child: Option<AnyElement>,
+    style: Option<gpui::StyleRefinement>,
+}
+
+pub fn native_slot(name: Option<SharedString>) -> NativeSlot {
+    NativeSlot {
+        name,
+        child: None,
+        style: None,
+    }
+}
+
+impl NativeSlot {
+    pub fn styled(mut self, style: gpui::StyleRefinement) -> Self {
+        self.style = Some(style);
+        self
+    }
+}
+
+impl Element for NativeSlot {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let found = take_from_portal(self.name.as_deref());
+        if found.is_none() {
+            ardia_telemetry::counts::count("chrome_native_slots_left_empty");
+        }
+        let mut container = div().relative().flex().flex_col();
+        if let Some(style) = self.style.take() {
+            *container.style() = style;
+        } else {
+            container = container.size_full();
+        }
+        let mut element = container.children(found).into_any_element();
+        let layout = element.request_layout(window, cx);
+        self.child = Some(element);
+        (layout, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        if let Some(child) = self.child.as_mut() {
+            child.prepaint(window, cx);
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(child) = self.child.as_mut() {
+            child.paint(window, cx);
+        }
+    }
+}
+
+pub fn view_contribution(
+    owner: impl Into<SharedString>,
+    slot: SlotId,
+    mode: Composition,
+    view: AnyView,
+) -> Contribution {
+    Contribution::new(owner, slot, mode, move |_, inner| {
+        Portal::new(view.clone()).inner(inner).into_any_element()
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{InteractiveElement, TestAppContext};
+
+    fn label(text: &'static str) -> impl Fn(&SlotContext<'_>, Option<AnyElement>) -> AnyElement {
+        move |_, inner| {
+            div()
+                .debug_selector(move || text.to_owned())
+                .children(inner)
+                .into_any_element()
+        }
+    }
+
+    #[test]
+    fn every_slot_name_round_trips_and_is_unique() {
+        let mut names: Vec<&str> = SlotId::ALL.iter().map(|slot| slot.as_str()).collect();
+        for slot in SlotId::ALL {
+            assert_eq!(SlotId::parse(slot.as_str()), Some(*slot));
+            assert_eq!(SlotId::ALL[slot.index()], *slot);
+        }
+        names.sort_unstable();
+        names.dedup();
+        assert_eq!(names.len(), SlotId::ALL.len());
+        assert_eq!(SlotId::parse("sidebar.nope"), None);
+    }
+
+    #[gpui::test]
+    fn an_untouched_slot_returns_the_default_without_reading_contributions(
+        cx: &mut TestAppContext,
+    ) {
+        cx.update(|cx| {
+            sync_thread(cx);
+            assert!(!active(SlotId::SidebarTabRow));
+            assert_eq!(revision(SlotId::SidebarTabRow), 0);
+            let mut built = false;
+            let _ = compose(SlotId::SidebarTabRow, "w", None, || {
+                built = true;
+                div().into_any_element()
+            });
+            assert!(built);
+        });
+    }
+
+    #[gpui::test]
+    fn replace_conflicts_pick_the_highest_priority_then_the_earliest(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let first = register(
+                Contribution::new("a", SlotId::ToolbarRoot, Composition::Replace, label("a")),
+                cx,
+            );
+            let second = register(
+                Contribution::new("b", SlotId::ToolbarRoot, Composition::Replace, label("b")),
+                cx,
+            );
+            let third = register(
+                Contribution::new("c", SlotId::ToolbarRoot, Composition::Replace, label("c"))
+                    .priority(5),
+                cx,
+            );
+            let found = conflicts(cx);
+            assert_eq!(found.len(), 1);
+            assert_eq!(found[0].winner.owner.as_ref(), "c");
+            let shadowed: Vec<&str> = found[0].shadowed.iter().map(|c| c.owner.as_ref()).collect();
+            assert_eq!(shadowed, vec!["a", "b"]);
+            assert!(third.dispose(cx));
+            assert_eq!(conflicts(cx)[0].winner.owner.as_ref(), "a");
+            assert!(first.dispose(cx));
+            assert!(conflicts(cx).is_empty());
+            assert!(replaced(SlotId::ToolbarRoot));
+            assert!(set_muted(SlotId::ToolbarRoot, true, cx));
+            assert!(!replaced(SlotId::ToolbarRoot));
+            assert!(contributions(SlotId::ToolbarRoot, cx)[0].shadowed);
+            assert!(set_muted(SlotId::ToolbarRoot, false, cx));
+            assert!(second.dispose(cx));
+            assert!(!active(SlotId::ToolbarRoot));
+            assert!(revision(SlotId::ToolbarRoot) > 0);
+        });
+    }
+
+    #[gpui::test]
+    fn a_panicking_contribution_renders_empty_instead_of_unwinding(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            let handle = register(
+                Contribution::new("bad", SlotId::SidebarFooter, Composition::Append, |_, _| {
+                    panic!("plugin bug")
+                }),
+                cx,
+            );
+            let _ = compose(SlotId::SidebarFooter, "w", None, || {
+                div().into_any_element()
+            });
+            assert!(handle.dispose(cx));
+        });
+    }
+}

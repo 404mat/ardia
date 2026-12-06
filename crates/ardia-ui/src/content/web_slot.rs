@@ -65,6 +65,11 @@ impl PageSlots {
         Some(slots)
     }
 
+    pub(crate) fn current(window: &Window) -> Option<Self> {
+        let window_id = window.window_handle().window_id();
+        OPEN_SLOTS.with_borrow(|open| open.get(&window_id).cloned().map(PageSlots))
+    }
+
     pub(crate) fn measure(&self, tab: &TabId) -> impl IntoElement {
         let measured = Rc::clone(&self.0);
         let tab = tab.clone();

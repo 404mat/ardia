@@ -77,7 +77,10 @@ pub struct ChromeLayout {
     pub peek: Option<Rect>,
     pub edge_band: f32,
     pub resize: Option<Rect>,
+    pub(crate) dock_left_room: f32,
 }
+
+pub const DOCK_ROOM_SHARE: f32 = 0.6;
 
 impl ChromeLayout {
     pub fn page(&self) -> Rect {
@@ -99,11 +102,60 @@ impl ChromeLayout {
         self.undocked_card_width = (self.undocked_card_width - room).max(0.0);
     }
 
+    pub fn reserve_dock_room(&mut self, sizes: [f32; 4]) -> [Option<Rect>; 4] {
+        let gap = self.frame.split_gap.max(0.0);
+        let room = |size: f32| {
+            if size.is_finite() && size > 0.0 {
+                size + gap
+            } else {
+                0.0
+            }
+        };
+        let fit = |rooms: [f32; 2], span: f32| {
+            let total = rooms[0] + rooms[1];
+            let most = (span * DOCK_ROOM_SHARE).max(0.0);
+            if total > most && total > 0.0 {
+                let scale = most / total;
+                [rooms[0] * scale, rooms[1] * scale]
+            } else {
+                rooms
+            }
+        };
+        let card = self.card;
+        let [left, right] = fit([room(sizes[0]), room(sizes[1])], card.w);
+        let [top, bottom] = fit([room(sizes[2]), room(sizes[3])], card.h);
+        let inner_x = card.x + left;
+        let inner_w = (card.w - left - right).max(0.0);
+        let rail = |extent: f32| (extent - gap).max(0.0);
+        let rects = [
+            (left > 0.0).then(|| Rect::new(card.x, card.y, rail(left), card.h)),
+            (right > 0.0)
+                .then(|| Rect::new(card.right() - rail(right), card.y, rail(right), card.h)),
+            (top > 0.0).then(|| Rect::new(inner_x, card.y, inner_w, rail(top))),
+            (bottom > 0.0)
+                .then(|| Rect::new(inner_x, card.bottom() - rail(bottom), inner_w, rail(bottom))),
+        ];
+        self.card = Rect::new(
+            inner_x,
+            card.y + top,
+            inner_w,
+            (card.h - top - bottom).max(0.0),
+        );
+        self.undocked_card_width = (self.undocked_card_width - left - right).max(0.0);
+        self.dock_left_room += left;
+        rects
+    }
+
     pub(crate) fn native_page(&self, dock_sliding: bool) -> Rect {
         let page = self.page();
         let width = self.undocked_card_width;
         if dock_sliding && self.layout != EffectiveLayout::TopStrip && width > page.w {
-            Rect::new(self.frame.inset, page.y, width, page.h)
+            Rect::new(
+                self.frame.inset + self.dock_left_room,
+                page.y,
+                width,
+                page.h,
+            )
         } else {
             page
         }
@@ -272,6 +324,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
             peek: None,
             edge_band: frame.edge_watch_band(),
             resize: None,
+            dock_left_room: 0.0,
         };
     }
     let dock = ease(input.dock);
@@ -362,6 +415,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
         peek: peek_rect,
         edge_band: frame.edge_watch_band(),
         resize,
+        dock_left_room: 0.0,
     }
 }
 

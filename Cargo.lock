@@ -530,6 +530,7 @@ dependencies = [
  "anyhow",
  "ardia-engine",
  "ardia-profile",
+ "ardia-shell",
  "ardia-state",
  "ardia-telemetry",
  "ardia-theme",

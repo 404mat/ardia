@@ -1,3 +1,5 @@
+pub mod plugins;
+
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 

@@ -491,6 +491,11 @@ impl<'a> Tx<'a> {
                 self.update_settings(&SettingsPatch::new().set("tabLayout", layout), false);
                 Ok(())
             }
+            Action::Dock { window, op } => self
+                .edit_window(&window, Topics::WINDOWS, |w| {
+                    w.docks.apply(op);
+                })
+                .map(|_| ()),
             Action::SwitchProfile { window, profile } => self.switch_profile(&window, &profile),
             Action::PromoteLittleArdia { window } => self.promote_little(&window),
             Action::NewTab { window, tab } => self.new_tab(&window, tab).map(|_| ()),

@@ -1,0 +1,382 @@
+use serde::{Deserialize, Serialize};
+
+use crate::json;
+
+pub const MIN_DOCK_SIZE: u32 = 120;
+pub const MAX_DOCK_SIZE: u32 = 1600;
+pub const MAX_DOCK_PANELS: usize = 64;
+pub const MAX_PANEL_ID_LEN: usize = 128;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum DockEdge {
+    Left,
+    Right,
+    Top,
+    Bottom,
+}
+
+impl DockEdge {
+    pub const ALL: [DockEdge; 4] = [
+        DockEdge::Left,
+        DockEdge::Right,
+        DockEdge::Top,
+        DockEdge::Bottom,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            DockEdge::Left => "left",
+            DockEdge::Right => "right",
+            DockEdge::Top => "top",
+            DockEdge::Bottom => "bottom",
+        }
+    }
+
+    pub fn parse(value: &str) -> Option<DockEdge> {
+        DockEdge::ALL
+            .into_iter()
+            .find(|edge| edge.as_str() == value)
+    }
+
+    pub const fn sizes_width(self) -> bool {
+        matches!(self, DockEdge::Left | DockEdge::Right)
+    }
+
+    pub const fn default_size(self) -> u32 {
+        if self.sizes_width() { 320 } else { 220 }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DockRail {
+    #[serde(default, skip_serializing_if = "json::is_false")]
+    pub collapsed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panels: Vec<String>,
+}
+
+impl DockRail {
+    pub fn is_default(&self) -> bool {
+        *self == DockRail::default()
+    }
+
+    pub fn size_or(&self, edge: DockEdge) -> u32 {
+        self.size
+            .unwrap_or(edge.default_size())
+            .clamp(MIN_DOCK_SIZE, MAX_DOCK_SIZE)
+    }
+
+    pub fn ordered<'a>(&'a self, registered: &[&'a str]) -> Vec<&'a str> {
+        let mut out: Vec<&str> = self
+            .panels
+            .iter()
+            .map(String::as_str)
+            .filter(|panel| registered.contains(panel))
+            .collect();
+        for panel in registered {
+            if !out.contains(panel) {
+                out.push(panel);
+            }
+        }
+        out
+    }
+
+    pub fn active_of<'a>(&'a self, registered: &[&'a str]) -> Option<&'a str> {
+        self.active
+            .as_deref()
+            .filter(|active| registered.contains(active))
+            .or_else(|| self.ordered(registered).first().copied())
+    }
+
+    fn list(&mut self, panel: &str) -> bool {
+        if self.panels.iter().any(|known| known == panel) {
+            return true;
+        }
+        if self.panels.len() >= MAX_DOCK_PANELS {
+            return false;
+        }
+        self.panels.push(panel.to_owned());
+        true
+    }
+
+    fn unlist(&mut self, panel: &str) {
+        self.panels.retain(|known| known != panel);
+        if self.active.as_deref() == Some(panel) {
+            self.active = self.panels.first().cloned();
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum DockOp {
+    Open {
+        edge: DockEdge,
+    },
+    Collapse {
+        edge: DockEdge,
+    },
+    Toggle {
+        edge: DockEdge,
+    },
+    Resize {
+        edge: DockEdge,
+        size: f32,
+    },
+    Activate {
+        edge: DockEdge,
+        panel: String,
+    },
+    AddPanel {
+        edge: DockEdge,
+        panel: String,
+    },
+    RemovePanel {
+        edge: DockEdge,
+        panel: String,
+    },
+    MovePanel {
+        panel: String,
+        edge: DockEdge,
+        index: usize,
+    },
+}
+
+pub fn valid_panel_id(panel: &str) -> bool {
+    !panel.is_empty()
+        && panel.len() <= MAX_PANEL_ID_LEN
+        && !panel.chars().any(|c| c.is_control() || c.is_whitespace())
+}
+
+pub fn clamp_size(size: f32) -> Option<u32> {
+    size.is_finite().then(|| {
+        size.round()
+            .clamp(MIN_DOCK_SIZE as f32, MAX_DOCK_SIZE as f32) as u32
+    })
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Docks {
+    #[serde(
+        default,
+        skip_serializing_if = "DockRail::is_default",
+        deserialize_with = "json::lenient"
+    )]
+    pub left: DockRail,
+    #[serde(
+        default,
+        skip_serializing_if = "DockRail::is_default",
+        deserialize_with = "json::lenient"
+    )]
+    pub right: DockRail,
+    #[serde(
+        default,
+        skip_serializing_if = "DockRail::is_default",
+        deserialize_with = "json::lenient"
+    )]
+    pub top: DockRail,
+    #[serde(
+        default,
+        skip_serializing_if = "DockRail::is_default",
+        deserialize_with = "json::lenient"
+    )]
+    pub bottom: DockRail,
+}
+
+impl Docks {
+    pub fn is_empty(&self) -> bool {
+        DockEdge::ALL
+            .iter()
+            .all(|edge| self.rail(*edge).is_default())
+    }
+
+    pub fn rail(&self, edge: DockEdge) -> &DockRail {
+        match edge {
+            DockEdge::Left => &self.left,
+            DockEdge::Right => &self.right,
+            DockEdge::Top => &self.top,
+            DockEdge::Bottom => &self.bottom,
+        }
+    }
+
+    pub fn rail_mut(&mut self, edge: DockEdge) -> &mut DockRail {
+        match edge {
+            DockEdge::Left => &mut self.left,
+            DockEdge::Right => &mut self.right,
+            DockEdge::Top => &mut self.top,
+            DockEdge::Bottom => &mut self.bottom,
+        }
+    }
+
+    pub fn edge_of(&self, panel: &str) -> Option<DockEdge> {
+        DockEdge::ALL
+            .into_iter()
+            .find(|edge| self.rail(*edge).panels.iter().any(|known| known == panel))
+    }
+
+    pub fn apply(&mut self, op: DockOp) -> bool {
+        let before = self.clone();
+        match op {
+            DockOp::Open { edge } => self.rail_mut(edge).collapsed = false,
+            DockOp::Collapse { edge } => self.rail_mut(edge).collapsed = true,
+            DockOp::Toggle { edge } => {
+                let rail = self.rail_mut(edge);
+                rail.collapsed = !rail.collapsed;
+            }
+            DockOp::Resize { edge, size } => {
+                if let Some(size) = clamp_size(size) {
+                    self.rail_mut(edge).size = Some(size);
+                }
+            }
+            DockOp::Activate { edge, panel } => {
+                if valid_panel_id(&panel) {
+                    self.take_from_other_edges(edge, &panel);
+                    let rail = self.rail_mut(edge);
+                    if rail.list(&panel) {
+                        rail.active = Some(panel);
+                        rail.collapsed = false;
+                    }
+                }
+            }
+            DockOp::AddPanel { edge, panel } => {
+                if valid_panel_id(&panel) && self.edge_of(&panel).is_none() {
+                    self.rail_mut(edge).list(&panel);
+                }
+            }
+            DockOp::RemovePanel { edge, panel } => self.rail_mut(edge).unlist(&panel),
+            DockOp::MovePanel { panel, edge, index } => {
+                if valid_panel_id(&panel) {
+                    let was_active = self
+                        .edge_of(&panel)
+                        .is_some_and(|from| self.rail(from).active.as_deref() == Some(&panel));
+                    self.take_from_other_edges(edge, &panel);
+                    let rail = self.rail_mut(edge);
+                    rail.panels.retain(|known| known != &panel);
+                    if rail.panels.len() < MAX_DOCK_PANELS {
+                        let at = index.min(rail.panels.len());
+                        rail.panels.insert(at, panel.clone());
+                        if was_active || rail.active.is_none() {
+                            rail.active = Some(panel);
+                        }
+                    }
+                }
+            }
+        }
+        *self != before
+    }
+
+    fn take_from_other_edges(&mut self, keep: DockEdge, panel: &str) {
+        for edge in DockEdge::ALL {
+            if edge != keep {
+                self.rail_mut(edge).unlist(panel);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn add(docks: &mut Docks, edge: DockEdge, panel: &str) {
+        docks.apply(DockOp::AddPanel {
+            edge,
+            panel: panel.into(),
+        });
+    }
+
+    #[test]
+    fn a_fresh_window_has_no_dock_state_and_serialises_nothing() {
+        let docks = Docks::default();
+        assert!(docks.is_empty());
+        assert_eq!(serde_json::to_value(&docks).unwrap(), serde_json::json!({}));
+    }
+
+    #[test]
+    fn resizes_clamp_and_refuse_non_finite_sizes() {
+        let mut docks = Docks::default();
+        assert!(docks.apply(DockOp::Resize {
+            edge: DockEdge::Left,
+            size: 10.0,
+        }));
+        assert_eq!(docks.left.size, Some(MIN_DOCK_SIZE));
+        assert!(docks.apply(DockOp::Resize {
+            edge: DockEdge::Bottom,
+            size: 1.0e9,
+        }));
+        assert_eq!(docks.bottom.size, Some(MAX_DOCK_SIZE));
+        assert!(!docks.apply(DockOp::Resize {
+            edge: DockEdge::Top,
+            size: f32::NAN,
+        }));
+        assert_eq!(docks.top.size_or(DockEdge::Top), 220);
+    }
+
+    #[test]
+    fn a_panel_lives_on_one_edge_and_moving_it_keeps_it_active() {
+        let mut docks = Docks::default();
+        add(&mut docks, DockEdge::Right, "chat");
+        add(&mut docks, DockEdge::Right, "notes");
+        add(&mut docks, DockEdge::Left, "chat");
+        assert_eq!(docks.right.panels, vec!["chat", "notes"]);
+        assert!(docks.left.panels.is_empty());
+        docks.apply(DockOp::Activate {
+            edge: DockEdge::Right,
+            panel: "chat".into(),
+        });
+        docks.apply(DockOp::MovePanel {
+            panel: "chat".into(),
+            edge: DockEdge::Bottom,
+            index: 9,
+        });
+        assert_eq!(docks.right.panels, vec!["notes"]);
+        assert_eq!(docks.right.active.as_deref(), Some("notes"));
+        assert_eq!(docks.bottom.panels, vec!["chat"]);
+        assert_eq!(docks.bottom.active.as_deref(), Some("chat"));
+    }
+
+    #[test]
+    fn order_follows_saved_panels_then_new_registrations() {
+        let mut docks = Docks::default();
+        add(&mut docks, DockEdge::Left, "b");
+        add(&mut docks, DockEdge::Left, "a");
+        let rail = &docks.left;
+        assert_eq!(rail.ordered(&["a", "c", "b"]), vec!["b", "a", "c"]);
+        assert_eq!(rail.active_of(&["c"]), Some("c"));
+    }
+
+    #[test]
+    fn hostile_panel_ids_and_malformed_rails_are_refused() {
+        let mut docks = Docks::default();
+        assert!(!docks.apply(DockOp::AddPanel {
+            edge: DockEdge::Left,
+            panel: String::new(),
+        }));
+        assert!(!docks.apply(DockOp::AddPanel {
+            edge: DockEdge::Left,
+            panel: "a b".into(),
+        }));
+        assert!(!docks.apply(DockOp::AddPanel {
+            edge: DockEdge::Left,
+            panel: "x".repeat(MAX_PANEL_ID_LEN + 1),
+        }));
+        for index in 0..MAX_DOCK_PANELS + 4 {
+            add(&mut docks, DockEdge::Top, &format!("p{index}"));
+        }
+        assert_eq!(docks.top.panels.len(), MAX_DOCK_PANELS);
+        let parsed: Docks = serde_json::from_value(serde_json::json!({
+            "left": {"size": "wide", "panels": 4},
+            "right": {"collapsed": true, "size": 400, "active": "chat", "panels": ["chat"]}
+        }))
+        .unwrap();
+        assert!(parsed.left.is_default());
+        assert!(parsed.right.collapsed);
+        assert_eq!(parsed.right.size_or(DockEdge::Right), 400);
+    }
+}

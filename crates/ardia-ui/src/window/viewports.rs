@@ -1,0 +1,264 @@
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet};
+
+use ardia_state::TabId;
+use gpui::{
+    AnyElement, App, Bounds, Element, ElementId, GlobalElementId, Hsla, InspectorElementId,
+    IntoElement, LayoutId, NativeView, ParentElement, Pixels, SharedString, Styled, Window, div,
+    prelude::*,
+};
+
+use crate::content::web_slot::PageSlots;
+
+#[derive(Default)]
+struct Mounts {
+    declared: Vec<(TabId, f32)>,
+    previous: Vec<(TabId, f32)>,
+    views: HashMap<TabId, NativeView>,
+    allowed: HashSet<TabId>,
+    taken: Vec<TabId>,
+    background: Option<Hsla>,
+    duplicates: u64,
+    foreign: u64,
+}
+
+thread_local! {
+    static MOUNTS: RefCell<HashMap<gpui::WindowId, Mounts>> = RefCell::new(HashMap::new());
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ViewportReport {
+    pub mounted: Vec<TabId>,
+    pub live: Vec<TabId>,
+    pub duplicates: u64,
+    pub foreign: u64,
+}
+
+pub(crate) struct Frame {
+    pub mounted: Vec<(TabId, f32)>,
+    pub unmounted: Vec<TabId>,
+}
+
+pub(crate) fn begin_frame(
+    window: gpui::WindowId,
+    allowed: impl IntoIterator<Item = TabId>,
+    taken: Vec<TabId>,
+    background: Hsla,
+) -> Frame {
+    MOUNTS.with_borrow_mut(|all| {
+        let Some(mounts) = all.get_mut(&window) else {
+            return Frame {
+                mounted: Vec::new(),
+                unmounted: Vec::new(),
+            };
+        };
+        let declared = std::mem::take(&mut mounts.declared);
+        let unmounted = mounts
+            .previous
+            .iter()
+            .filter(|(tab, _)| !declared.iter().any(|(kept, _)| kept == tab))
+            .map(|(tab, _)| tab.clone())
+            .collect();
+        mounts.previous = declared;
+        mounts.allowed = allowed.into_iter().collect();
+        mounts.taken = taken;
+        mounts.background = Some(background);
+        Frame {
+            mounted: mounts.previous.clone(),
+            unmounted,
+        }
+    })
+}
+
+pub(crate) fn idle(window: gpui::WindowId) -> bool {
+    MOUNTS.with_borrow(|all| {
+        all.get(&window)
+            .is_none_or(|mounts| mounts.declared.is_empty() && mounts.previous.is_empty())
+    })
+}
+
+pub(crate) fn open(window: gpui::WindowId) {
+    MOUNTS.with_borrow_mut(|all| {
+        all.entry(window).or_default();
+    });
+}
+
+pub(crate) fn publish(window: gpui::WindowId, views: HashMap<TabId, NativeView>) {
+    MOUNTS.with_borrow_mut(|all| {
+        if let Some(mounts) = all.get_mut(&window) {
+            mounts.views = views;
+        }
+    });
+}
+
+pub(crate) fn forget(window: gpui::WindowId) {
+    MOUNTS.with_borrow_mut(|all| all.remove(&window));
+}
+
+pub fn report(window: gpui::WindowId) -> ViewportReport {
+    MOUNTS.with_borrow(|all| {
+        all.get(&window)
+            .map(|mounts| ViewportReport {
+                mounted: mounts.previous.iter().map(|(tab, _)| tab.clone()).collect(),
+                live: mounts
+                    .previous
+                    .iter()
+                    .filter(|(tab, _)| mounts.views.contains_key(tab))
+                    .map(|(tab, _)| tab.clone())
+                    .collect(),
+                duplicates: mounts.duplicates,
+                foreign: mounts.foreign,
+            })
+            .unwrap_or_default()
+    })
+}
+
+enum Placement {
+    Live {
+        view: Option<NativeView>,
+        fresh: bool,
+        background: Option<Hsla>,
+    },
+    Duplicate,
+    Foreign,
+}
+
+fn place(window: gpui::WindowId, tab: &TabId, radius: f32) -> Placement {
+    MOUNTS.with_borrow_mut(|all| {
+        let Some(mounts) = all.get_mut(&window) else {
+            return Placement::Foreign;
+        };
+        if !mounts.allowed.contains(tab) {
+            mounts.foreign += 1;
+            return Placement::Foreign;
+        }
+        if mounts.taken.contains(tab) || mounts.declared.iter().any(|(mounted, _)| mounted == tab) {
+            mounts.duplicates += 1;
+            return Placement::Duplicate;
+        }
+        mounts.declared.push((tab.clone(), radius));
+        Placement::Live {
+            view: mounts.views.get(tab).cloned(),
+            fresh: !mounts.previous.iter().any(|(mounted, _)| mounted == tab),
+            background: mounts.background,
+        }
+    })
+}
+
+pub struct TabViewport {
+    tab: TabId,
+    radius: f32,
+    child: Option<AnyElement>,
+}
+
+pub fn tab_viewport(tab: TabId) -> TabViewport {
+    TabViewport {
+        tab,
+        radius: 0.0,
+        child: None,
+    }
+}
+
+impl TabViewport {
+    pub fn radius(mut self, radius: f32) -> Self {
+        self.radius = if radius.is_finite() {
+            radius.clamp(0.0, 64.0)
+        } else {
+            0.0
+        };
+        self
+    }
+
+    fn build(&self, window: &mut Window) -> AnyElement {
+        let id = window.window_handle().window_id();
+        let placement = place(id, &self.tab, self.radius);
+        let kind = match placement {
+            Placement::Live { .. } => "tab-viewport",
+            Placement::Duplicate => "tab-viewport-duplicate",
+            Placement::Foreign => "tab-viewport-unavailable",
+        };
+        let selector = format!("{kind}:{}", self.tab);
+        let shell = div()
+            .id(SharedString::from(selector.clone()))
+            .debug_selector(move || selector.clone())
+            .size_full()
+            .relative()
+            .overflow_hidden()
+            .rounded(crate::scale::px(self.radius));
+        match placement {
+            Placement::Live {
+                view,
+                fresh,
+                background,
+            } => {
+                if fresh {
+                    window.request_animation_frame();
+                }
+                let slots = PageSlots::current(window);
+                shell
+                    .when_some(background, |shell, fill| shell.bg(fill))
+                    .when_some(slots, |shell, slots| shell.child(slots.measure(&self.tab)))
+                    .when_some(view, |shell, view| {
+                        shell.child(div().size_full().child(view))
+                    })
+                    .into_any_element()
+            }
+            Placement::Duplicate | Placement::Foreign => shell.into_any_element(),
+        }
+    }
+}
+
+impl Element for TabViewport {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static core::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, Self::RequestLayoutState) {
+        let mut element = self.build(window);
+        let layout = element.request_layout(window, cx);
+        self.child = Some(element);
+        (layout, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> Self::PrepaintState {
+        if let Some(child) = self.child.as_mut() {
+            child.prepaint(window, cx);
+        }
+    }
+
+    fn paint(
+        &mut self,
+        _id: Option<&GlobalElementId>,
+        _inspector_id: Option<&InspectorElementId>,
+        _bounds: Bounds<Pixels>,
+        _request_layout: &mut Self::RequestLayoutState,
+        _prepaint: &mut Self::PrepaintState,
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        if let Some(child) = self.child.as_mut() {
+            child.paint(window, cx);
+        }
+    }
+}

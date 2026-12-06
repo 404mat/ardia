@@ -12,6 +12,7 @@ pub mod clean_up;
 pub mod closed;
 pub mod commands;
 pub mod ctrl_tab_keys;
+pub mod docks;
 pub mod downloads;
 pub mod duplicate_tabs;
 pub mod engines;

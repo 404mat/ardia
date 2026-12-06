@@ -1,5 +1,6 @@
 pub mod alert;
 pub mod bookmarks_bar;
+pub mod chrome_slots;
 pub mod content;
 pub mod host;
 pub mod host_data;
@@ -26,6 +27,7 @@ pub mod profiles;
 pub mod report;
 pub mod scale;
 pub mod settings;
+pub mod shell_widgets;
 pub mod sidebar;
 pub mod site;
 pub mod store_link;
