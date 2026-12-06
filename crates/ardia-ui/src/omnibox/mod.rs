@@ -513,6 +513,14 @@ impl CommandPanel {
         self.selected_index() > 0 && !self.idle()
     }
 
+    pub fn is_clean(&self, cx: &gpui::App) -> bool {
+        self.add_menu.is_none()
+            && !self.previewing()
+            && self.scope.is_none()
+            && self.completion.is_empty()
+            && self.input.read(cx).text().is_empty()
+    }
+
     pub fn idle(&self) -> bool {
         self.new_tab.is_some() && self.scope.is_none() && self.typed.trim().is_empty()
     }

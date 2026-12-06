@@ -150,6 +150,7 @@ pub struct BrowserWindowView {
     switch_hold: Option<crate::window::switch_hold::SwitchHold>,
     warmed_pages: HashMap<TabId, u64>,
     last_bar: Option<CommandBarState>,
+    fresh_tab: Option<crate::window::fresh_tab::FreshTab>,
     find_tab: Option<TabId>,
     replace_drafts: crate::content::find_bar::ReplaceDrafts,
     synced: Option<(
@@ -439,6 +440,7 @@ impl BrowserWindowView {
             switch_hold: None,
             warmed_pages: HashMap::new(),
             last_bar: None,
+            fresh_tab: None,
             find_tab: None,
             replace_drafts: Default::default(),
             page_full_screen: Default::default(),
@@ -789,6 +791,12 @@ impl BrowserWindowView {
         let shown_before = changed.then(|| self.shown_page_ids());
         self.state = next;
         self.applied_revision = self.applied_revision.max(revision);
+        if changed {
+            self.fresh_tab = self
+                .fresh_tab
+                .take()
+                .filter(|fresh| fresh.untouched(&self.state, &self.window_id));
+        }
         if let Some(before) = shown_before {
             let shown_now = self.shown_page_ids();
             if before != shown_now {
@@ -2791,8 +2799,52 @@ impl BrowserWindowView {
             return;
         }
         if DISMISSING_BY_KEY.with(std::cell::Cell::get) {
+            if (!self.panel.is_hero() || self.panel.is_clean(cx))
+                && self.cancel_fresh_tab(window, cx)
+            {
+                return;
+            }
             self.return_focus_to_page(window, cx);
         }
+    }
+
+    pub(crate) fn note_fresh_tab(&mut self, previous: Option<TabId>) {
+        self.fresh_tab = crate::window::fresh_tab::FreshTab::opened(
+            &self.host.store().snapshot(),
+            &self.window_id,
+            previous,
+        );
+    }
+
+    pub(crate) fn fresh_tab_returns_to(&self) -> Option<TabId> {
+        self.fresh_tab
+            .as_ref()
+            .and_then(|fresh| fresh.returns_to(&self.state, &self.window_id))
+    }
+
+    pub(crate) fn cancel_fresh_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(previous) = self.fresh_tab_returns_to() else {
+            return false;
+        };
+        let Some(fresh) = self.fresh_tab.take() else {
+            return false;
+        };
+        self.dispatch(
+            Action::CancelFreshTab {
+                tab: fresh.tab.clone(),
+                previous,
+            },
+            window,
+            cx,
+        );
+        let cancelled = fresh.cancel_landed(&self.state, &self.window_id);
+        if !cancelled {
+            ardia_telemetry::counts::count("fresh_new_tab_escape_cancels_refused");
+            return false;
+        }
+        ardia_telemetry::counts::count("fresh_new_tab_escape_cancels");
+        self.refocus_page(window, cx);
+        true
     }
 
     pub(crate) fn has_sidebar(&self) -> bool {
@@ -3287,6 +3339,10 @@ impl BrowserWindowView {
             window.refresh();
             return;
         }
+        self.dismiss_by_key(window, cx);
+    }
+
+    pub(crate) fn dismiss_by_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         DISMISSING_BY_KEY.with(|key| key.set(true));
         self.dismiss(window, cx);
         DISMISSING_BY_KEY.with(|key| key.set(false));

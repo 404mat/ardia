@@ -1,0 +1,1 @@
+Times Escape right after ⌘T left the blank tab open because it had navigated, or the tab to go back to had moved or closed, before the Escape was handled

@@ -153,6 +153,7 @@ impl BrowserWindowView {
             window,
             cx,
         );
+        self.note_fresh_tab(before.clone());
         let opened = self
             .host
             .store()

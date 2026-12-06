@@ -565,6 +565,35 @@ impl BrowserState {
         groups::innermost_group_of(&self.groups, tab).and_then(|g| self.groups.get(&g))
     }
 
+    pub fn fresh_tab_untouched(&self, tab: &str) -> bool {
+        let Some(found) = self.tabs.get(tab) else {
+            return false;
+        };
+        self.active_tab(found.window_id.as_str())
+            .is_some_and(|active| active.id == found.id)
+            && found.url.is_empty()
+            && found.pin.is_none()
+            && found.live.navigation.is_none()
+            && !found.live.loading
+            && !found.live.can_go_back
+            && !found.live.can_go_forward
+            && !found.live.peek
+            && self.split_of(tab).is_none()
+            && self.group_of(tab).is_none()
+    }
+
+    pub fn fresh_tab_returns_to(&self, tab: &str, previous: &str) -> bool {
+        let (Some(found), Some(back)) = (self.tabs.get(tab), self.tabs.get(previous)) else {
+            return false;
+        };
+        found.id != back.id
+            && back.window_id == found.window_id
+            && back.profile_id == found.profile_id
+            && !back.live.peek
+            && (back.page.has_page() || crate::pin_share::holder_of(self, &back.id).is_none())
+            && self.fresh_tab_untouched(tab)
+    }
+
     pub fn cleaned_tabs_for(&self, window: &str) -> &[crate::closed::ClosedTab] {
         let private = self
             .windows

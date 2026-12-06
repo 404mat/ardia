@@ -149,6 +149,15 @@ impl BrowserWindowView {
         {
             self.host.cancel_late_new_tab_home(&tab);
         }
+        if matches!(event, InputEvent::Cancel)
+            && self.panel.is_hero()
+            && self.panel.is_clean(cx)
+            && self.fresh_tab_returns_to().is_some()
+        {
+            self.dismiss_by_key(window, cx);
+            cx.notify();
+            return;
+        }
         let outcome = match event {
             InputEvent::Changed { deleting } => {
                 self.panel.extensions =

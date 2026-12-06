@@ -159,6 +159,10 @@ pub enum Action {
     ForgetTabs {
         tabs: Vec<TabId>,
     },
+    CancelFreshTab {
+        tab: TabId,
+        previous: TabId,
+    },
     ReopenClosed {
         window: Option<WindowId>,
     },

@@ -672,6 +672,31 @@ impl Tx<'_> {
         }
     }
 
+    pub(super) fn cancel_fresh_tab(
+        &mut self,
+        tab: &TabId,
+        previous: &TabId,
+    ) -> Result<(), ActionError> {
+        if !self.s.fresh_tab_returns_to(tab.as_str(), previous.as_str()) {
+            return Err(ActionError::Invalid(
+                "the new tab is no longer blank or has nowhere to go back to",
+            ));
+        }
+        self.switch_to(previous);
+        let window = self.s.tabs.get(previous).map(|t| t.window_id.clone());
+        let landed = window
+            .and_then(|window| self.s.active_tab(window.as_str()))
+            .is_some_and(|active| active.id == *previous);
+        if !landed {
+            return Err(ActionError::Invalid(
+                "the tab to go back to could not be brought forward",
+            ));
+        }
+        self.remove_tabs(std::slice::from_ref(tab), false);
+        self.out.tab = Some(previous.clone());
+        Ok(())
+    }
+
     pub(super) fn close_tabs_closed_elsewhere(&mut self, ids: &[TabId]) {
         let regular: Vec<TabId> = ids
             .iter()
