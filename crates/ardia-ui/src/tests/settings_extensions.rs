@@ -372,3 +372,166 @@ fn install_sheets_come_from_the_inspect_answer() {
         "fallback"
     );
 }
+
+fn my_filters(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<SettingsWindowView>,
+) -> (Option<String>, String, Option<(String, bool)>) {
+    handle
+        .read_with(cx, |view, _| {
+            (
+                view.sub
+                    .filters_loaded
+                    .as_ref()
+                    .map(|(_, text)| text.clone()),
+                view.sub.filters_typed.clone(),
+                view.sub.filters_note.clone(),
+            )
+        })
+        .expect("open")
+}
+
+fn type_my_filters(cx: &mut TestAppContext, handle: WindowHandle<SettingsWindowView>, text: &str) {
+    let input = handle
+        .read_with(cx, |view, _| view.sub.filters_input.clone())
+        .expect("open")
+        .expect("the My filters editor");
+    let text = text.to_owned();
+    cx.update(|cx| input.update(cx, |input, cx| input.set_text(text, false, cx)));
+    cx.run_until_parked();
+}
+
+fn saves(host: &MockUiHost) -> Vec<SettingsCall> {
+    host.settings_calls()
+        .into_iter()
+        .filter(|call| matches!(call, SettingsCall::SaveUserFilters { .. }))
+        .collect()
+}
+
+#[gpui::test]
+fn my_filters_open_in_settings_and_save_over_what_was_read(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    let profile = profile(&host);
+    let stored = "news.com##div.ad\n||ads.example^";
+    host.reply_to_settings("ReadUserFilters", json!(stored));
+    send(
+        cx,
+        handle,
+        crate::settings::general_subpages::OPEN_FILTER_LISTS,
+    );
+    assert!(shown(cx, handle.into(), "my-filters-field"));
+    assert!(
+        host.settings_calls()
+            .contains(&SettingsCall::ReadUserFilters(profile.clone()))
+    );
+    assert_eq!(
+        my_filters(cx, handle),
+        (Some(stored.to_owned()), stored.to_owned(), None)
+    );
+    send(cx, handle, "settings:sub:blocker:saveFilters");
+    assert!(
+        saves(&host).is_empty(),
+        "nothing changed, so nothing is saved"
+    );
+
+    let edited = format!(
+        "{stored}\ngumtree.com##html > ins[style*=\"left:-9999px\"]:style(display: block !important;)"
+    );
+    type_my_filters(cx, handle, &edited);
+    send(cx, handle, "settings:sub:blocker:saveFilters");
+    assert_eq!(
+        saves(&host),
+        vec![SettingsCall::SaveUserFilters {
+            profile,
+            expected: stored.to_owned(),
+            text: edited.clone(),
+        }]
+    );
+    assert_eq!(
+        my_filters(cx, handle),
+        (
+            Some(edited.clone()),
+            edited,
+            Some((
+                crate::settings::general_subpages::MY_FILTERS_SAVED.to_owned(),
+                false
+            ))
+        )
+    );
+}
+
+#[gpui::test]
+fn my_filters_that_could_not_be_read_are_never_overwritten(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    host.refuse_settings("ReadUserFilters", "uBlock Origin isn't answering");
+    send(
+        cx,
+        handle,
+        crate::settings::general_subpages::OPEN_FILTER_LISTS,
+    );
+    let (loaded, _, note) = my_filters(cx, handle);
+    assert_eq!(loaded, None);
+    assert_eq!(
+        note,
+        Some((
+            crate::settings::general_subpages::MY_FILTERS_UNREAD.to_owned(),
+            true
+        ))
+    );
+    type_my_filters(cx, handle, "example.com##.banner");
+    send(cx, handle, "settings:sub:blocker:saveFilters");
+    assert!(saves(&host).is_empty());
+
+    host.reply_to_settings("ReadUserFilters", json!("example.org##.promo"));
+    send(cx, handle, "settings:sub:blocker:revertFilters");
+    assert_eq!(
+        my_filters(cx, handle),
+        (
+            Some("example.org##.promo".to_owned()),
+            "example.org##.promo".to_owned(),
+            None
+        )
+    );
+}
+
+#[gpui::test]
+fn my_filters_changed_elsewhere_are_not_saved_over(cx: &mut TestAppContext) {
+    let (host, handle) = settings(cx);
+    host.reply_to_settings("ReadUserFilters", json!("news.com##div.ad"));
+    send(
+        cx,
+        handle,
+        crate::settings::general_subpages::OPEN_FILTER_LISTS,
+    );
+    type_my_filters(cx, handle, "news.com##div.ad\nexample.com##.banner");
+    host.refuse_settings(
+        "SaveUserFilters",
+        crate::settings::data::USER_FILTERS_CHANGED,
+    );
+    send(cx, handle, "settings:sub:blocker:saveFilters");
+    assert_eq!(saves(&host).len(), 1);
+    assert_eq!(
+        my_filters(cx, handle),
+        (
+            Some("news.com##div.ad".to_owned()),
+            "news.com##div.ad\nexample.com##.banner".to_owned(),
+            Some((
+                crate::settings::general_subpages::MY_FILTERS_CHANGED.to_owned(),
+                true
+            ))
+        )
+    );
+}
+
+#[test]
+fn my_filters_save_only_a_real_change_that_fits() {
+    use crate::settings::general_subpages::{filters_edited, filters_savable};
+    assert!(!filters_savable(None, "a.com##.x", false));
+    assert!(!filters_savable(Some("a.com##.x\n"), " a.com##.x", false));
+    assert!(filters_savable(Some("a.com##.x"), "a.com##.y", false));
+    assert!(!filters_savable(Some("a.com##.x"), "a.com##.y", true));
+    let huge = "a".repeat(crate::settings::data::USER_FILTERS_LIMIT + 1);
+    assert!(!filters_savable(Some(""), &huge, false));
+    assert!(filters_edited(Some(""), "a.com##.x"));
+    assert!(!filters_edited(None, "a.com##.x"));
+}

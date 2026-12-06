@@ -166,6 +166,11 @@ pub struct SubState {
     pub list_typed: String,
     pub list_tried: bool,
     pub list_note: Option<(String, bool)>,
+    pub filters_input: Option<Entity<TextInput>>,
+    pub filters_loaded: Option<(ProfileId, String)>,
+    pub filters_typed: String,
+    pub filters_busy: bool,
+    pub filters_note: Option<(String, bool)>,
     pub data_status: Option<String>,
     pub data_busy: bool,
     pub blocker_asked: std::cell::Cell<bool>,
@@ -174,6 +179,8 @@ pub struct SubState {
     pub engine_pending: Option<ardia_state::settings::EngineMode>,
     pub(crate) reveal_ticket: u64,
     pub(crate) list_watch: Option<Subscription>,
+    pub(crate) filters_ticket: u64,
+    pub(crate) filters_watch: Option<Subscription>,
     pub(crate) memo: crate::settings::memo::Memos,
     subscriptions: Vec<Subscription>,
     search_watch: Option<Subscription>,
@@ -194,6 +201,9 @@ impl SubState {
         }
         if let Some(list_input) = &self.list_input {
             list_input.update(cx, |input, cx| input.set_style(style, cx));
+        }
+        if let Some(filters_input) = &self.filters_input {
+            filters_input.update(cx, |input, cx| input.set_style(style, cx));
         }
         for field in &self.fields {
             field.update(cx, |input, cx| input.set_style(style, cx));
@@ -250,6 +260,7 @@ pub fn prepare_detail(
     }
     if detail == Some(&Detail::FilterLists) {
         crate::settings::general_subpages::prepare_list_input(view, window, cx);
+        crate::settings::general_subpages::prepare_filters_input(view, window, cx);
         view.host
             .content_blocker_command(crate::site::model::ContentBlockerCommand::Refresh);
     }

@@ -231,6 +231,34 @@ pub const RESTORE: &str = r#"Promise.resolve(new Set(%@)).then((drop) => userFil
   return ublock.saveUserFilters(kept.join('\n')).then(() => ublock.loadFilterLists());
 })).then(() => null)"#;
 
+pub const READ_USER_FILTERS: &str = "userFilters()";
+
+pub const SAVE_USER_FILTERS: &str = r#"Promise.resolve([%@, %@, %@, %@]).then(([expected, text, changed, limit]) => {
+  if (typeof expected !== 'string' || typeof text !== 'string' || text.length > limit) throw new Error('not filter text');
+  return userFilters().then((current) => {
+    if (current.trim() !== expected.trim()) throw new Error(changed);
+    const ublock = chrome.extension.getBackgroundPage().µBlock;
+    if (!ublock.selectedFilterLists.includes(ublock.userFiltersPath))
+      ublock.applyFilterListSelection({toSelect: [ublock.userFiltersPath], merge: true});
+    return ublock.saveUserFilters(text).then((saved) => {
+      if (saved && saved.error) throw new Error(`user filters: ${saved.error}`);
+      return ublock.loadFilterLists();
+    });
+  });
+}).then(() => null)"#;
+
+pub fn save_user_filters(expected: &str, text: &str) -> String {
+    with_hiding_rules(&script_with(
+        SAVE_USER_FILTERS,
+        &[
+            Value::from(expected),
+            Value::from(text),
+            Value::from(ardia_ui::settings::data::USER_FILTERS_CHANGED),
+            Value::from(ardia_ui::settings::data::USER_FILTERS_LIMIT),
+        ],
+    ))
+}
+
 pub fn with_hiding_rules(body: &str) -> String {
     format!("(() => {{ {HIDING_RULES} return {body}; }})()")
 }
