@@ -805,9 +805,7 @@ impl AppCoordinator {
         let hold = !is_default && !launching;
         match self.blocker_load(id) {
             BlockerLoad::Done(loaded) => {
-                self.content_blocker_extension_loaded(
-                    profile, id, is_default, launching, hold, loaded,
-                );
+                self.content_blocker_extension_loaded(profile, id, is_default, hold, loaded);
             }
             BlockerLoad::Asked(reply) => {
                 let me = self.weak();
@@ -816,9 +814,7 @@ impl AppCoordinator {
                     let answer = reply.await;
                     if let Some(me) = me.upgrade() {
                         let loaded = me.blocker_loaded(id, answer);
-                        me.content_blocker_extension_loaded(
-                            &profile, id, is_default, launching, hold, loaded,
-                        );
+                        me.content_blocker_extension_loaded(&profile, id, is_default, hold, loaded);
                     }
                 });
             }
@@ -830,7 +826,6 @@ impl AppCoordinator {
         profile: &ProfileId,
         id: EngineProfileId,
         is_default: bool,
-        launching: bool,
         hold: bool,
         loaded: Result<String, String>,
     ) {
@@ -854,9 +849,14 @@ impl AppCoordinator {
             );
         }
         if !is_default {
-            if launching {
-                self.bridge.lock().blocker.waiting.push(id);
-            } else {
+            let settled = {
+                let mut bridge = self.bridge.lock();
+                if !bridge.blocker.default_settled {
+                    bridge.blocker.waiting.push(id);
+                }
+                bridge.blocker.default_settled
+            };
+            if settled {
                 self.inherit_default(id, 0, hold);
             }
             return;
@@ -1712,6 +1712,72 @@ mod tests {
             );
             std::thread::sleep(Duration::from_millis(2));
         }
+    }
+
+    #[test]
+    fn a_profile_whose_load_ends_after_the_default_settled_still_inherits_its_settings() {
+        use ardia_engine::{BrowserEngine, MockBrowserEngine};
+        use ardia_state::{BrowserState, BrowserStore, ids::IdGen};
+        use std::sync::atomic::AtomicUsize;
+
+        let engine = Arc::new(MockBrowserEngine::started());
+        let reads = Arc::new(AtomicUsize::new(0));
+        engine.set_evaluator({
+            let reads = Arc::clone(&reads);
+            move |_, code| {
+                let value = if code.contains("whitelist: [...t.whitelist].sort()") {
+                    reads.fetch_add(1, Ordering::SeqCst);
+                    json!({"lists": ["easylist"], "whitelist": []})
+                } else {
+                    Value::Null
+                };
+                Ok(Some(json!({"value": value})))
+            }
+        });
+        let store = Arc::new(BrowserStore::in_memory(
+            BrowserState::default(),
+            IdGen::new(1),
+        ));
+        let app = AppCoordinator::new(store, engine.clone(), crate::CoordinatorConfig::default());
+        app.set_content_blocker_extension(Some("blocker-fixture".into()));
+        app.start();
+        app.pump();
+        let default = futures::executor::block_on(engine.load_profile("Profile 1")).unwrap();
+        let other = futures::executor::block_on(engine.load_profile("Profile 2")).unwrap();
+        app.bridge.lock().blocker.default_profile = Some(default);
+        app.bridge
+            .lock()
+            .blocker
+            .loaded
+            .insert(default, "blocker-id".into());
+
+        engine.defer_component_loads(true);
+        app.content_blocker_profile_loaded(&ProfileId::from("work"), other);
+        assert!(
+            !app.bridge.lock().blocker.default_settled,
+            "still launching"
+        );
+        app.blocker_default_settled();
+        engine.defer_component_loads(false);
+        engine.finish_component_loads();
+
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            app.pump();
+            app.poll_parked();
+            if reads.load(Ordering::SeqCst) > 0 {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the profile whose load ended late never read the default's settings"
+            );
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        assert!(
+            app.bridge.lock().blocker.waiting.is_empty(),
+            "nothing is left waiting for a launch that already settled"
+        );
     }
 
     #[test]
