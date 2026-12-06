@@ -1229,7 +1229,10 @@ fn page(
 fn tile_grid(c: &Chrome, profile: &ProfileId, inner: f32, floor: f32) -> AnyElement {
     let profile = profile.clone();
     let group = crate::primitives::glass::pinned_grid_glass_group(profile.as_str());
-    let deps = ((u64::from(inner.to_bits()) << 32) | u64::from(floor.to_bits())) ^ group;
+    let device = pinned_grid::grid_device(c);
+    let deps = ((u64::from(inner.to_bits()) << 32) | u64::from(floor.to_bits()))
+        ^ group
+        ^ u64::from(device.to_bits()).rotate_left(16);
     crate::window::parts::sidebar_part(
         c,
         "pinned-grid",

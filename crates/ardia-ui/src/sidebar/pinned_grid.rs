@@ -4,7 +4,7 @@ use ardia_state::model::TileFolder;
 use ardia_state::{ProfileId, TabId};
 
 use crate::primitives::a11y::Accessible;
-use crate::scale::px;
+use crate::scale::{px, snap_to_device};
 use ardia_state::tabs::Tab;
 use ardia_theme::layout::sidebar;
 use ardia_theme::{
@@ -110,6 +110,22 @@ pub fn pin_grid(count: usize, inner_width: f32, balanced: bool) -> (usize, f32) 
     };
     let width = ((inner_width - gap * (columns as f32 - 1.0)) / columns as f32 * 2.0).floor() / 2.0;
     (columns, width.max(0.0))
+}
+
+pub fn device_fit_width(columns: usize, inner_width: f32, width: f32, device: f32) -> f32 {
+    if columns == 0 || !(device.is_finite() && device > 0.0) {
+        return width;
+    }
+    let gaps = snap_to_device(sidebar::PINNED_TILE_GAP, device) * (columns - 1) as f32;
+    let room = (snap_to_device(inner_width, device) - gaps).max(0.0);
+    let fitting = (room * device / columns as f32 + DEVICE_SLACK).floor() / device;
+    width.min(fitting).max(0.0)
+}
+
+const DEVICE_SLACK: f32 = 1e-3;
+
+pub fn grid_device(c: &Chrome) -> f32 {
+    crate::scale::current() * f32::from_bits(c.ui.scale_bits)
 }
 
 pub(crate) fn top_app_look(
@@ -699,6 +715,22 @@ fn retired_backdrop_sweep(c: &Chrome) -> impl IntoElement {
     .size_0()
 }
 
+fn grid_rows(cells: Vec<AnyElement>, columns: usize) -> Vec<AnyElement> {
+    let mut cells = cells.into_iter().peekable();
+    let mut rows = Vec::new();
+    while cells.peek().is_some() {
+        rows.push(
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(sidebar::PINNED_TILE_GAP))
+                .children(cells.by_ref().take(columns.max(1)))
+                .into_any_element(),
+        );
+    }
+    rows
+}
+
 fn gap_tile(width: f32) -> AnyElement {
     div()
         .flex_none()
@@ -1013,7 +1045,8 @@ pub fn pinned_grid(
         .or_else(|| home.filter(|_| dragging.spot.is_none()))
         .map(|i| i.min(cells.len()));
     let total = cells.len() + usize::from(gap_at.is_some());
-    let (_, width) = pin_grid(total, inner_width, balanced);
+    let (columns, width) = pin_grid(total, inner_width, balanced);
+    let width = device_fit_width(columns, inner_width, width, grid_device(c));
     let drops = DropContext::new(c);
     let heads: Vec<(TabId, bool)> = cells
         .iter()
@@ -1084,16 +1117,17 @@ pub fn pinned_grid(
     let resting = target.clone().aim_resting();
     div()
         .id("pinned-grid")
+        .debug_selector(|| "pinned-grid".into())
         .relative()
         .flex()
-        .flex_wrap()
+        .flex_col()
         .gap(px(sidebar::PINNED_TILE_GAP))
         .w(px(inner_width))
         .on_drag_move::<TabDrag>(move |event, window, cx| target.moved(event, window, cx))
         .child(resting)
         .child(retired_backdrop_sweep(c))
         .on_drop(move |drag: &TabDrag, window, cx| drop_ctx.drop(drag, window, cx))
-        .children(children)
+        .children(grid_rows(children, columns))
         .when(rings_moving, |this| {
             this.child(crate::sidebar::tab_row::frame_pump())
         })
@@ -1183,6 +1217,41 @@ mod tests {
         assert_eq!(pin_grid(5, 400., true).0, 3);
         assert_eq!(pin_grid(8, 400., true).0, 4);
         assert_eq!(pin_grid(3, 178., false).1, 55.0);
+    }
+
+    #[test]
+    fn a_grid_row_fits_its_width_once_every_length_is_rounded_to_device_pixels() {
+        let gap = sidebar::PINNED_TILE_GAP;
+        let mut overflows = Vec::new();
+        for backing in [1.0_f32, 2.0, 3.0] {
+            for percent in (80..=150).step_by(5) {
+                let device = percent as f32 / 100.0 * backing;
+                for quarter in 400..=1600 {
+                    let inner = quarter as f32 / 4.0;
+                    for count in 1..=8 {
+                        for balanced in [false, true] {
+                            let (columns, width) = pin_grid(count, inner, balanced);
+                            let fitted = device_fit_width(columns, inner, width, device);
+                            let row = columns as f32 * snap_to_device(fitted, device)
+                                + (columns - 1) as f32 * snap_to_device(gap, device);
+                            if row > snap_to_device(inner, device) + 1e-4
+                                || (width - fitted) * device > 1.5 + 1e-3
+                            {
+                                overflows.push((backing, percent, inner, count, balanced));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            overflows.is_empty(),
+            "{} grids overflow or shrink past a device pixel, first {:?}",
+            overflows.len(),
+            overflows.first()
+        );
+        assert_eq!(device_fit_width(3, 178.0, 55.0, 2.0), 55.0);
+        assert_eq!(device_fit_width(3, 178.0, 55.0, 0.0), 55.0);
     }
 
     #[test]
