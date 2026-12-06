@@ -703,9 +703,10 @@ and again only when that status changes.
 7. **Once only:** after a link, go to Recents and back to Ardia, and rotate if the screen allows: no new line.
 8. **Cold start:** force-stop the app, then run step 1 with `--ez com.ardia.phone.PAGE_LAB true` added: open
    System; the initial link line shows the link.
-   Expected on every cold start, and not a failure: the app opens on the start page with no tray and no keyboard,
-   never over the last page or the deck, whatever Auto-Open Keyboard was set to before (#7179). Tapping `+` raises
-   the tray. Report a tray or keyboard that comes up by itself, or a white or empty frame behind the start page.
+   Expected on a normal cold start without an incoming link, held link, or Search shortcut, and not a failure: the app
+   opens on the start page with no tray and no keyboard, never over the last page or the deck, whatever Auto-Open
+   Keyboard was set to before (#7179). Tapping `+` raises the tray. Report a tray or keyboard that comes up by itself,
+   or a white or empty frame behind the start page.
 9. **Default browser:** the status line shows isDefault and canAsk; Request role shows the system dialog and
    the line follows the answer; Default apps settings opens the settings page.
    `adb shell cmd role get-role-holders android.app.role.BROWSER` agrees. With Ardia as the default, step 1
@@ -1436,8 +1437,9 @@ Pass A
    - The Archive has both entries with their thumbnails, and restoring the one that went three pages deep goes Back
      through them.
    - All the visits are there (History in the app, and search finds old ones), with no visit twice.
-   - Auto-open keyboard is no longer in Settings, and the app never raises the tray on launch whatever its imported
-     value (#7179): the cold start lands on the start page with no tray and no keyboard.
+   - Auto-open keyboard is no longer in Settings, and the app never raises the tray on a normal launch whatever its
+     imported value (#7179): on step 7 the held link `example.com/held-a` opens as expected, and a subsequent cold
+     launch with no incoming or held action lands on the start page with no tray and no keyboard.
    - Every other setting you changed holds: the color, search engine and suggestions, auto-archive,
      Open App Links In, Night Shade, swipe, bottom bar, the Reader's size, serif and theme, each site's zoom and
      Night Shade, cookie banners, the trusted site, My Filters and the list you turned off.

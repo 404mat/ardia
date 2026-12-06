@@ -439,7 +439,7 @@ final class SearchStageView: ExpoView {
       hasLanded = true
     }
     stopRise()
-    if !isHoldingLift, let held = heldLift, abs(liveLift - held) < 2 {
+    if !isHoldingLift, liftState.releasesHeldLiftOnKeyboardMatch, let held = heldLift, abs(liveLift - held) < 2 {
       heldLift = nil
     }
     if move.duration > 0 {

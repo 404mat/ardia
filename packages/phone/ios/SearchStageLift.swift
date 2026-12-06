@@ -26,4 +26,8 @@ struct StageLiftState: Equatable {
   func keepsAnticipation(whenKeyboardMovesTo height: CGFloat) -> Bool {
     reduceMotion && anticipated != nil && height <= 0
   }
+
+  var releasesHeldLiftOnKeyboardMatch: Bool {
+    !(isClosing && reduceMotion)
+  }
 }

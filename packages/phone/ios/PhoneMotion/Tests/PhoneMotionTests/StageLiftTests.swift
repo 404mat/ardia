@@ -60,3 +60,9 @@ private func state(keyboard: CGFloat = 0, anticipated: CGFloat? = nil, landed: B
   #expect(anticipating.settlesAnticipation)
   #expect(!anticipating.keepsAnticipation(whenKeyboardMovesTo: 0))
 }
+
+@Test func reduceMotionKeepsHeldLiftThroughKeyboardFramesWhileClosing() {
+  #expect(!state(keyboard: 300, landed: true, closing: true, reduceMotion: true).releasesHeldLiftOnKeyboardMatch)
+  #expect(state(keyboard: 300, landed: true, closing: false, reduceMotion: true).releasesHeldLiftOnKeyboardMatch)
+  #expect(state(keyboard: 300, landed: true, closing: true, reduceMotion: false).releasesHeldLiftOnKeyboardMatch)
+}
