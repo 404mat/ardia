@@ -2178,6 +2178,10 @@ impl PlatformWindow for WaylandWindow {
         self.0.set_focused_native_view(id);
     }
 
+    fn native_view_placements_shown(&self) -> bool {
+        self.0.native_views.placements_shown()
+    }
+
     fn on_key_down_before_native_view(&self, callback: Box<dyn FnMut(gpui::KeyDownEvent) -> bool>) {
         self.0.callbacks.borrow_mut().key_down_before_native_view = Some(callback);
     }

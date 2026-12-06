@@ -3727,6 +3727,11 @@ impl Window {
     }
 
     #[allow(missing_docs)]
+    pub fn native_view_placements_shown(&self) -> bool {
+        self.platform_window.native_view_placements_shown()
+    }
+
+    #[allow(missing_docs)]
     pub fn wake_native_view_behind(&self, view: &NativeView, behind: &NativeView) -> bool {
         self.platform_window
             .wake_native_view_behind(view.id(), behind.id())
@@ -6265,6 +6270,19 @@ impl Window {
         let result = f(self);
         self.next_frame.scene.pop_fade_ramp();
         result
+    }
+
+    #[allow(missing_docs)]
+    pub fn local_content_mask_from_window_bounds(
+        &self,
+        bounds: Bounds<Pixels>,
+    ) -> ContentMask<Pixels> {
+        match self.next_frame.scene.paint_transform() {
+            Some(transform) => ContentMask {
+                bounds: transform.inverse_logical_bounds(bounds, self.scale_factor()),
+            },
+            None => ContentMask { bounds },
+        }
     }
 
     fn window_content_mask(&self) -> ContentMask<Pixels> {

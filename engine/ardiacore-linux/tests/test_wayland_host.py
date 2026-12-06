@@ -130,6 +130,22 @@ class WaylandHostTests(unittest.TestCase):
         self.assertIn('ui/gfx/native_ui_types.h', header)
 
 
+    def test_drags_over_a_page_cut_at_its_left_or_top_land_where_the_page_draws(self):
+        text = PATCH.read_text()
+        cc = 'ui/ozone/platform/wayland/host/wayland_hosted_window.cc'
+        header = added_lines(text, 'ui/ozone/platform/wayland/host/wayland_hosted_window.h')
+        self.assertIn('void OnDragEnter(const gfx::PointF& point, int operations) override;', header)
+        self.assertIn('int OnDragMotion(const gfx::PointF& point, int operations) override;', header)
+        enter = patched_function(text, cc, 'void WaylandHostedWindow::OnDragEnter(')
+        self.assertIn('WaylandWindow::OnDragEnter(PointInPage(point), operations);', enter)
+        motion = patched_function(text, cc, 'int WaylandHostedWindow::OnDragMotion(')
+        self.assertIn('return WaylandWindow::OnDragMotion(PointInPage(point), operations);', motion)
+        shift = patched_function(text, cc, 'gfx::PointF WaylandHostedWindow::PointInPage(')
+        self.assertIn('gfx::Vector2dF(clip_dip_.x(), clip_dip_.y())', shift)
+        self.assertIn('applied_state().ui_scale', shift)
+        pointer = patched_function(text, cc, 'uint32_t WaylandHostedWindow::DispatchEvent(')
+        self.assertIn('gfx::Vector2dF shift(clip_dip_.x(), clip_dip_.y());', pointer)
+
     def test_chrome_links_one_wayland_util_through_the_shared_library(self):
         gn = added_lines(PATCH.read_text(), 'third_party/wayland/BUILD.gn')
         group = gn[gn.index('group("wayland_util")'):]

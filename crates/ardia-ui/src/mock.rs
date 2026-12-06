@@ -304,6 +304,7 @@ pub struct Staged {
 #[derive(Default)]
 struct Recorded {
     tracks_page_slots: bool,
+    pages_cover_overlays: bool,
     window_corner: Option<crate::host::WindowCorner>,
     editing_pages: HashMap<TabId, Option<bool>>,
     page_slots: Vec<(TabId, ardia_engine::Rect)>,
@@ -337,6 +338,7 @@ struct Recorded {
     hook_asks: Vec<HookAsk>,
     content_blocker: Option<crate::site::model::ContentBlockerView>,
     views: HashMap<TabId, (usize, usize)>,
+    retiring_pages: HashMap<TabId, (usize, bool)>,
     devtools_layouts: HashMap<TabId, ardia_engine::DevToolsLayout>,
     page_focus_refused: std::collections::HashSet<TabId>,
     page_frames: HashMap<TabId, ardia_engine::PageFrame>,
@@ -423,6 +425,11 @@ impl MockUiHost {
             .get(window)
             .cloned()
             .unwrap_or_default()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn stack_pages_above_overlays(&self) {
+        self.recorded.lock().pages_cover_overlays = true;
     }
 
     pub fn measured_page_slots(&self) -> Vec<(TabId, ardia_engine::Rect)> {
@@ -814,6 +821,14 @@ impl MockUiHost {
         let page = page.map_or(0, |view| view.as_ptr() as usize);
         let devtools = devtools.map_or(0, |view| view.as_ptr() as usize);
         self.recorded.lock().views.insert(tab, (page, devtools));
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_retiring_page(&self, tab: TabId, view: NativeViewHandle, above: bool) {
+        self.recorded
+            .lock()
+            .retiring_pages
+            .insert(tab, (view.as_ptr() as usize, above));
     }
 
     pub fn set_devtools_layout(&self, tab: TabId, layout: Option<ardia_engine::DevToolsLayout>) {
@@ -1692,6 +1707,14 @@ impl UiHost for MockUiHost {
         }
     }
 
+    fn retiring_page(&self, tab_id: TabId) -> Option<crate::host::RetiringPage> {
+        let (view, above) = *self.recorded.lock().retiring_pages.get(&tab_id)?;
+        Some(crate::host::RetiringPage {
+            view: NativeViewHandle(view as *mut c_void),
+            above,
+        })
+    }
+
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView> {
         let (page, devtools) = *self.recorded.lock().views.get(&tab_id)?;
         let handle = |raw: usize| (raw != 0).then_some(NativeViewHandle(raw as *mut c_void));
@@ -1713,6 +1736,10 @@ impl UiHost for MockUiHost {
         } else {
             recorded.mounted_viewports.insert(window, tabs);
         }
+    }
+
+    fn pages_cover_overlays(&self) -> bool {
+        self.recorded.lock().pages_cover_overlays
     }
 
     fn take_page_press(&self, window: &WindowId) -> bool {
