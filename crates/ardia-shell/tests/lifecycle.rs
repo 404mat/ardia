@@ -3,7 +3,7 @@ mod common;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ardia_shell::{
     Coalesce, EngineLimits, ErrorKind, HostModule, MemorySource, MountSpec, Responder,
@@ -399,11 +399,11 @@ fn jsx_keys_survive_function_components(app: &mut TestAppContext) {
             "row-a",
             "row-b",
             "7",
-            r#"["pair","i",0]"#,
-            r#"["pair","k","second"]"#,
+            "pair/i:0",
+            "pair/k:second",
             "label",
-            r#"["frag","i",0]"#,
-            r#"["frag","i",1]"#,
+            "frag/i:0",
+            "frag/i:1",
         ]
     );
     let texts = view_texts(&view, &mut cx);
@@ -781,4 +781,129 @@ export default () => div().rounded("full").child("pill");"#,
         "unexpected unknown tokens: {:?}",
         root_style.unknown
     );
+}
+
+#[gpui::test]
+fn subscriber_error_with_emojis_and_lone_surrogates_does_not_fail_other_views(
+    app: &mut TestAppContext,
+) {
+    let module = HostModule::new("ardia/bus").event("ping", "number");
+    let runtime = spawn(
+        config(&[
+            (
+                "bad.js",
+                r#"import { ping } from "ardia/bus";
+import { text } from "ardia/ui";
+export default function Bad(_props, cx) {
+  const sub = cx.useRef(false);
+  if (!sub.current) {
+    sub.current = true;
+    ping.on(() => {
+      throw new Error("😀".repeat(3000) + "\uD800");
+    });
+  }
+  return text("bad");
+}"#,
+            ),
+            (
+                "good.js",
+                r#"import { ping } from "ardia/bus";
+import { text } from "ardia/ui";
+export default function Good(_props, cx) {
+  const [n, setN] = cx.useState(0);
+  const sub = cx.useRef(false);
+  if (!sub.current) {
+    sub.current = true;
+    ping.on((v) => setN(v));
+  }
+  return text(`good ${n}`);
+}"#,
+            ),
+        ])
+        .host_module(module),
+    );
+    let emitter = runtime.emitter("ardia/bus", "ping").unwrap();
+    let (bad, mut bad_cx) = open(app, &runtime, MountSpec::new("bad.js"));
+    let (good, mut good_cx) = open(app, &runtime, MountSpec::new("good.js"));
+    wait_for_text(&bad, &mut bad_cx, "bad");
+    wait_for_text(&good, &mut good_cx, "good 0");
+    assert!(emitter.emit(&json!(7)));
+    wait_for_text(&good, &mut good_cx, "good 7");
+    settle(&bad, &mut bad_cx);
+    assert!(failure(&bad, &mut bad_cx).is_some());
+    assert!(failure(&good, &mut good_cx).is_none());
+}
+
+#[gpui::test]
+fn deeply_nested_keyed_fragments_grow_keys_linearly(app: &mut TestAppContext) {
+    let runtime = spawn(config(&[(
+        "nested.tsx",
+        r#"function Nest(props: { depth: number; children?: any }) {
+  if (props.depth <= 0) return <><div key="leaf">done</div></>;
+  return <><Nest key={`d${props.depth}/x`} depth={props.depth - 1} /></>;
+}
+export default function App() {
+  return <div><Nest key="root" depth={24} /></div>;
+}"#,
+    )]));
+    let (view, mut cx) = open(app, &runtime, MountSpec::new("nested.tsx"));
+    wait_for_text(&view, &mut cx, "done");
+    let current = snapshot(&view, &mut cx).unwrap();
+    let leaf_key = current
+        .nodes
+        .iter()
+        .find_map(|node| node.key.as_deref())
+        .expect("leaf key present");
+    assert!(leaf_key.len() < 512, "key grew unexpectedly: {leaf_key}");
+    assert!(leaf_key.ends_with("/k:leaf"), "{leaf_key}");
+}
+
+#[gpui::test]
+fn pending_event_queue_enforces_hard_cap(app: &mut TestAppContext) {
+    let release = Arc::new(Mutex::new(None::<std::sync::mpsc::SyncSender<()>>));
+    let gate = release.clone();
+    let module = HostModule::new("ardia/block").sync_fn("hold", Signature::new(), move |_| {
+        let (tx, rx) = std::sync::mpsc::sync_channel(1);
+        *gate.lock() = Some(tx);
+        let _ = rx.recv_timeout(Duration::from_secs(5));
+        Ok(json!(null))
+    });
+    let runtime = spawn(
+        config(&[(
+            "app.js",
+            r#"import { hold } from "ardia/block";
+import { div } from "ardia/ui";
+export default () => div().onClick(() => hold()).onMouseMove(() => {}).child("box");"#,
+        )])
+        .host_module(module),
+    );
+    let (view, mut cx) = open(app, &runtime, MountSpec::new("app.js"));
+    wait_for_text(&view, &mut cx, "box");
+    let current = snapshot(&view, &mut cx).unwrap();
+    let click = click_handler(&current).unwrap();
+    let sink = runtime.event_sink(view_id(&view, &mut cx));
+    assert!(sink.send(current.generation, click, &json!({})));
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while release.lock().is_none() && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut accepted = 0usize;
+    let mut rejected = 0usize;
+    for index in 0..(ardia_shell::runtime::MAX_PENDING_EVENTS + 128) {
+        if sink.send_coalesced(
+            current.generation,
+            click,
+            &json!({ "i": index }),
+            Coalesce::Latest,
+        ) {
+            accepted += 1;
+        } else {
+            rejected += 1;
+        }
+    }
+    if let Some(tx) = release.lock().take() {
+        let _ = tx.send(());
+    }
+    assert!(accepted <= ardia_shell::runtime::MAX_PENDING_EVENTS);
+    assert!(rejected >= 128);
 }

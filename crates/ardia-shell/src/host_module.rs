@@ -342,7 +342,14 @@ impl HostRegistry {
     }
 }
 
+pub const MAX_HOST_ARGS_BYTES: usize = 4 * 1024 * 1024;
+
 fn parse_args(args_json: &str) -> Result<Vec<JsonValue>, String> {
+    if args_json.len() > MAX_HOST_ARGS_BYTES {
+        return Err(format!(
+            "arguments exceed the {MAX_HOST_ARGS_BYTES}-byte limit"
+        ));
+    }
     serde_json::from_str::<Vec<JsonValue>>(args_json)
         .map_err(|error| format!("arguments are not JSON-serialisable: {error}"))
 }

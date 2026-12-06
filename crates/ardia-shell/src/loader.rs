@@ -64,10 +64,12 @@ pub fn with_revision(path: &str, revision: u64) -> String {
 }
 
 pub struct DirectorySource {
-    #[cfg(not(unix))]
-    root: PathBuf,
+    #[cfg(windows)]
+    root_handle: Option<File>,
     #[cfg(unix)]
     root_fd: Option<std::os::fd::OwnedFd>,
+    #[cfg(not(any(unix, windows)))]
+    root: PathBuf,
 }
 
 impl DirectorySource {
@@ -79,7 +81,13 @@ impl DirectorySource {
                 root_fd: open_root_dir(&root),
             }
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
+        {
+            Self {
+                root_handle: open_root_dir(&root),
+            }
+        }
+        #[cfg(not(any(unix, windows)))]
         {
             Self { root }
         }
@@ -101,10 +109,15 @@ impl DirectorySource {
             let root_fd = self.root_fd.as_ref()?;
             open_beneath_fd(root_fd.as_raw_fd(), &parts)
         }
-        #[cfg(not(unix))]
+        #[cfg(windows)]
         {
-            let root = std::fs::canonicalize(&self.root).ok()?;
-            open_beneath(&root, &parts)
+            let root_handle = self.root_handle.as_ref()?;
+            open_beneath(root_handle, &parts)
+        }
+        #[cfg(not(any(unix, windows)))]
+        {
+            let _ = (&self.root, parts);
+            None
         }
     }
 }
@@ -115,8 +128,7 @@ fn open_root_dir(root: &Path) -> Option<std::os::fd::OwnedFd> {
     use std::os::fd::FromRawFd;
     use std::os::unix::ffi::OsStrExt;
 
-    let canonical = std::fs::canonicalize(root).ok()?;
-    let root_name = CString::new(canonical.as_os_str().as_bytes()).ok()?;
+    let root_name = CString::new(root.as_os_str().as_bytes()).ok()?;
     let descriptor = unsafe {
         libc::open(
             root_name.as_ptr(),
@@ -158,7 +170,20 @@ fn open_beneath_fd(root_fd: std::os::fd::RawFd, parts: &[&str]) -> Option<File> 
 }
 
 #[cfg(windows)]
-fn open_beneath(root: &Path, parts: &[&str]) -> Option<File> {
+fn open_root_dir(root: &Path) -> Option<File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_BACKUP_SEMANTICS;
+
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(root)
+        .ok()?;
+    file.metadata().ok()?.is_dir().then_some(file)
+}
+
+#[cfg(windows)]
+fn open_beneath(root_handle: &File, parts: &[&str]) -> Option<File> {
     use std::os::windows::ffi::OsStringExt;
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     use std::os::windows::io::AsRawHandle;
@@ -212,8 +237,9 @@ fn open_beneath(root: &Path, parts: &[&str]) -> Option<File> {
             .then_some(file)
     };
 
+    let root = final_path(root_handle)?;
     let (last, walk) = parts.split_last()?;
-    let mut located = root.to_path_buf();
+    let mut located = root.clone();
     for part in walk {
         located.push(part);
         opens_cleanly(&located, true)?;
@@ -221,7 +247,7 @@ fn open_beneath(root: &Path, parts: &[&str]) -> Option<File> {
     located.push(last);
     let file = opens_cleanly(&located, false)?;
     let resolved = final_path(&file)?;
-    (resolved != root && resolved.starts_with(root)).then_some(file)
+    (resolved != root && resolved.starts_with(&root)).then_some(file)
 }
 
 impl ModuleSource for DirectorySource {

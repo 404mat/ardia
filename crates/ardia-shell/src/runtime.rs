@@ -1,6 +1,6 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, SyncSender, channel, sync_channel};
 use std::time::{Duration, Instant};
 
@@ -23,6 +23,7 @@ pub const WORKER_STACK_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_BATCH: usize = 64;
 pub const MAX_CASCADE_RENDERS: usize = 8;
 pub const MAX_RETIRED_REVISIONS: usize = 8;
+pub const MAX_PENDING_EVENTS: usize = 1024;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Coalesce {
@@ -204,6 +205,7 @@ impl HostLink {
 #[derive(Clone)]
 pub struct EventSink {
     tx: Sender<WorkerMsg>,
+    pending_events: Arc<AtomicUsize>,
     view: ViewId,
 }
 
@@ -223,8 +225,18 @@ impl EventSink {
         payload: &JsonValue,
         coalesce: Coalesce,
     ) -> bool {
+        if self
+            .pending_events
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
+                (count < MAX_PENDING_EVENTS).then_some(count + 1)
+            })
+            .is_err()
+        {
+            return false;
+        }
         let payload = serde_json::to_string(payload).unwrap_or_else(|_| "null".to_owned());
-        self.tx
+        if self
+            .tx
             .send(WorkerMsg::Event {
                 view: self.view,
                 generation,
@@ -233,6 +245,12 @@ impl EventSink {
                 coalesce,
             })
             .is_ok()
+        {
+            true
+        } else {
+            self.pending_events.fetch_sub(1, Ordering::AcqRel);
+            false
+        }
     }
 }
 
@@ -284,6 +302,7 @@ impl RuntimeConfig {
 
 struct Inner {
     tx: Sender<WorkerMsg>,
+    pending_events: Arc<AtomicUsize>,
     stats: Arc<RuntimeStats>,
     widgets: Arc<NativeWidgetRegistry>,
     host: Arc<HostRegistry>,
@@ -328,8 +347,10 @@ impl ShellRuntime {
             epoch: 0,
         };
         let stats = Arc::new(RuntimeStats::default());
+        let pending_events = Arc::new(AtomicUsize::new(0));
         let palette = config.palette.clone();
         let worker_stats = stats.clone();
+        let worker_pending = pending_events.clone();
         let thread = std::thread::Builder::new()
             .name(config.thread_name)
             .stack_size(WORKER_STACK_BYTES)
@@ -342,6 +363,7 @@ impl ShellRuntime {
                     views: HashMap::new(),
                     cache: StyleCache::new(palette),
                     stats: worker_stats,
+                    pending_events: worker_pending,
                     pending_render: BTreeSet::new(),
                     barriers: Vec::new(),
                     epoch: 0,
@@ -357,6 +379,7 @@ impl ShellRuntime {
         Ok(Self {
             inner: Arc::new(Inner {
                 tx,
+                pending_events,
                 stats,
                 widgets: config.widgets,
                 host,
@@ -439,6 +462,7 @@ impl ShellRuntime {
     pub fn event_sink(&self, view: ViewId) -> EventSink {
         EventSink {
             tx: self.inner.tx.clone(),
+            pending_events: self.inner.pending_events.clone(),
             view,
         }
     }
@@ -499,6 +523,7 @@ struct Worker {
     views: HashMap<ViewId, ViewRecord>,
     cache: StyleCache,
     stats: Arc<RuntimeStats>,
+    pending_events: Arc<AtomicUsize>,
     pending_render: BTreeSet<ViewId>,
     barriers: Vec<SyncSender<()>>,
     epoch: Epoch,
@@ -593,10 +618,16 @@ impl Worker {
     fn run(mut self, rx: Receiver<WorkerMsg>) {
         let mut batch = Vec::with_capacity(MAX_BATCH);
         while let Ok(first) = rx.recv() {
+            if matches!(first, WorkerMsg::Event { .. }) {
+                self.pending_events.fetch_sub(1, Ordering::AcqRel);
+            }
             batch.push(first);
             while batch.len() < MAX_BATCH
                 && let Ok(next) = rx.try_recv()
             {
+                if matches!(next, WorkerMsg::Event { .. }) {
+                    self.pending_events.fetch_sub(1, Ordering::AcqRel);
+                }
                 batch.push(next);
             }
             let mut running = true;
@@ -699,15 +730,10 @@ impl Worker {
                 } else {
                     false
                 };
-                self.mount_view(view);
-                if !recycled
-                    && self
-                        .engine
-                        .as_ref()
-                        .is_some_and(|engine| engine.is_poisoned())
-                {
+                let failed = self.mount_view(view);
+                if !recycled && failed == Some(ErrorKind::OutOfMemory) {
                     self.recycle_engine(view);
-                    self.mount_view(view);
+                    let _ = self.mount_view(view);
                 }
             }
             WorkerMsg::Event {
@@ -776,10 +802,8 @@ impl Worker {
         true
     }
 
-    fn mount_view(&mut self, view: ViewId) {
-        let Some(record) = self.views.get_mut(&view) else {
-            return;
-        };
+    fn mount_view(&mut self, view: ViewId) -> Option<ErrorKind> {
+        let record = self.views.get_mut(&view)?;
         let spec = record.spec.clone();
         let specifier = with_revision(&spec.specifier, record.revision);
         if std::mem::take(&mut record.mounted)
@@ -802,8 +826,13 @@ impl Worker {
                     record.failed = false;
                 }
                 self.pending_render.insert(view);
+                None
             }
-            Err(error) => self.fail_view(view, error),
+            Err(error) => {
+                let kind = error.kind;
+                self.fail_view(view, error);
+                Some(kind)
+            }
         }
     }
 

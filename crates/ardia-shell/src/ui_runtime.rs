@@ -312,7 +312,7 @@ const pushChild = (list, node) => {
   }
 };
 class El {
-  constructor(kind) { this.$k = kind; this.$s = ""; this.$c = []; this.$h = null; this.$x = null; this.$p = null; this.$kv = null; }
+  constructor(kind) { this.$k = kind; this.$s = ""; this.$c = []; this.$h = null; this.$x = null; this.$p = null; this.$kv = null; this.$kp = false; }
   class(names) { if (names) { const text = String(names); this.$s = this.$s ? this.$s + " " + text : text; } return this; }
   child(node) { pushChild(this.$c, node); return this; }
   children(...nodes) { pushChild(this.$c, nodes); return this; }
@@ -355,7 +355,8 @@ const applyProps = (node, props, widgetProps) => {
 };
 const widget = (name, props) => { const node = new El("widget"); node.$x = String(name ?? ""); applyProps(node, props ?? {}, true); return node; };
 function Fragment(props) { const out = []; pushChild(out, props == null ? null : props.children); return out; }
-const cloneWithKey = (node, key) => {
+const escKey = (value) => String(value).replace(/%/g, "%25").replace(/\//g, "%2F");
+const cloneWithKey = (node, key, composed) => {
   const copy = new El(node.$k);
   copy.$s = node.$s;
   copy.$c = node.$c;
@@ -363,26 +364,33 @@ const cloneWithKey = (node, key) => {
   copy.$x = node.$x;
   copy.$p = node.$p;
   copy.$kv = key == null ? null : String(key);
+  copy.$kp = composed;
   return copy;
 };
-const keyedText = (value, key) => { const node = new El("text"); node.$x = String(value); return node.key(key); };
+const keyedText = (value, key, composed) => {
+  const node = new El("text");
+  node.$x = String(value);
+  node.key(key);
+  node.$kp = composed;
+  return node;
+};
 const keyed = (out, key) => {
   if (key == null) return out;
-  if (out instanceof El) return cloneWithKey(out, key);
+  if (out instanceof El) return cloneWithKey(out, key, false);
   if (Array.isArray(out)) {
     const items = [];
     pushChild(items, out);
-    const prefix = String(key);
+    const prefix = escKey(key);
     return items.map((item, index) => {
       if (item instanceof El) {
-        const suffix = item.$kv != null ? jsonStringify([prefix, "k", item.$kv]) : jsonStringify([prefix, "i", index]);
-        return cloneWithKey(item, suffix);
+        const child = item.$kp ? item.$kv : item.$kv != null ? "k:" + escKey(item.$kv) : "i:" + index;
+        return cloneWithKey(item, prefix + "/" + child, true);
       }
-      return keyedText(item, jsonStringify([prefix, "i", index]));
+      return keyedText(item, prefix + "/i:" + index, true);
     });
   }
   if (out == null || out === false || out === true) return out;
-  return keyedText(out, key);
+  return keyedText(out, key, false);
 };
 class View {
   constructor(props) { this.props = props ?? {}; }
@@ -599,19 +607,31 @@ const host = Object.freeze({
       try {
         callback(value);
       } catch (error) {
+        const safeClip = (raw, limit) => {
+          let out = "";
+          let count = 0;
+          for (const ch of raw) {
+            if (count >= limit) break;
+            const code = ch.codePointAt(0);
+            out += code >= 0xd800 && code <= 0xdfff ? "\uFFFD" : ch;
+            count++;
+          }
+          return out;
+        };
         let message = "host event subscriber threw";
         let stack = null;
         try {
-          if (error && typeof error.message === "string") message = error.message;
-          else message = String(error);
+          const raw = error && typeof error === "object" ? error.message : undefined;
+          message = safeClip(typeof raw === "string" ? raw : String(error), 4096);
         } catch {}
         try {
-          if (error && typeof error.stack === "string") stack = error.stack;
+          const raw = error && typeof error === "object" ? error.stack : undefined;
+          if (typeof raw === "string") stack = safeClip(raw, 16384);
         } catch {}
         failures.push({
           view: record.owner ? record.owner.id : null,
-          message: message.slice(0, 4096),
-          stack: stack ? stack.slice(0, 16384) : null,
+          message,
+          stack,
         });
       } finally {
         current = previous;
