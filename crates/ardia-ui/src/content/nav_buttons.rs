@@ -275,6 +275,16 @@ fn frame(
         })
 }
 
+fn inert_press(this: gpui::Stateful<gpui::Div>) -> gpui::Stateful<gpui::Div> {
+    this.on_mouse_down(MouseButton::Left, |event, _, cx| {
+        if event.click_count < 2 {
+            cx.stop_propagation();
+        }
+    })
+    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
+    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+}
+
 type PressHandler = Rc<dyn Fn(OpenMode, &mut Window, &mut App)>;
 type MenuHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
@@ -388,11 +398,7 @@ impl RenderOnce for HistoryButton {
         frame(self.id, &self.place, &self.ink, enabled, tip.clone())
             .debug_selector(move || self.id.into())
             .when(enabled, |this| gesture.attach(this, state.clone(), reduce))
-            .when(!enabled, |this| {
-                this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
-            })
+            .when(!enabled, inert_press)
             .tooltip(tooltip(tip, &self.p))
             .children(face)
     }
@@ -641,11 +647,10 @@ impl RenderOnce for ReloadButton {
         let tip = reload_tip(loading, self.hint.clone());
         frame(self.id, &self.place, &self.ink, enabled, tip.clone())
             .debug_selector(move || self.id.into())
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .when(!enabled, |this| {
-                this.on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-                    .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.stop_propagation())
+            .when(enabled, |this| {
+                this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             })
+            .when(!enabled, inert_press)
             .when_some(self.tab.clone().filter(|_| enabled), |this, tab| {
                 let emit = self.emit.clone();
                 let focus = self.focus.clone();

@@ -254,3 +254,134 @@ fn disabled_sidebar_history_buttons_do_not_open_the_header_menu(cx: &mut TestApp
         assert!(browser.bounds(cx, "history-menu").is_none());
     }
 }
+
+fn double_click_zooms(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) -> usize {
+    let at = browser
+        .bounds(cx, selector)
+        .unwrap_or_else(|| panic!("{selector} is on screen"))
+        .center();
+    cx.executor().advance_clock(super::support::CLICK_REACH);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let before = visual.titlebar_double_clicks();
+    for click_count in [1, 2] {
+        visual.simulate_event(gpui::MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count,
+            first_mouse: false,
+        });
+        visual.simulate_event(gpui::MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::none(),
+            click_count,
+        });
+        visual.run_until_parked();
+    }
+    let zooms = visual.titlebar_double_clicks() - before;
+    browser.redraw(cx);
+    zooms
+}
+
+fn single_click_zooms(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) -> usize {
+    let at = browser
+        .bounds(cx, selector)
+        .unwrap_or_else(|| panic!("{selector} is on screen"))
+        .center();
+    cx.executor().advance_clock(super::support::CLICK_REACH);
+    let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+    let before = visual.titlebar_double_clicks();
+    visual.simulate_click(at, Modifiers::none());
+    visual.run_until_parked();
+    let zooms = visual.titlebar_double_clicks() - before;
+    browser.redraw(cx);
+    zooms
+}
+
+type HistoryPair = (
+    &'static str,
+    &'static [(&'static str, &'static str)],
+    &'static str,
+    &'static str,
+);
+
+const HISTORY_PAIRS: &[HistoryPair] = &[
+    ("toolbar", &[], "toolbar-back", "toolbar-forward"),
+    (
+        "address in the sidebar",
+        &[("addressBar", "sidebar")],
+        "arc-back",
+        "arc-forward",
+    ),
+];
+
+#[gpui::test]
+fn double_clicking_disabled_history_buttons_zooms_the_window_in_every_layout(
+    cx: &mut TestAppContext,
+) {
+    for (name, layout, back, forward) in HISTORY_PAIRS {
+        let browser = with_history(cx, layout);
+        browser.act(
+            cx,
+            Action::UpdatePage {
+                tab: browser.active(),
+                update: PageUpdate {
+                    can_go_back: Some(false),
+                    can_go_forward: Some(false),
+                    ..PageUpdate::default()
+                },
+            },
+        );
+        browser.redraw(cx);
+        browser.host.take_calls();
+        for button in [*back, *forward] {
+            assert_eq!(
+                single_click_zooms(&browser, cx, button),
+                0,
+                "{name}: a single click on disabled {button} does nothing"
+            );
+            assert_eq!(
+                double_click_zooms(&browser, cx, button),
+                1,
+                "{name}: double-clicking disabled {button} zooms the window like the titlebar"
+            );
+        }
+        assert!(
+            !browser.host.take_calls().iter().any(|call| matches!(
+                call,
+                crate::mock::HostCall::Back(_) | crate::mock::HostCall::Forward(_)
+            )),
+            "{name}: disabled buttons never navigate"
+        );
+        assert!(browser.bounds(cx, "history-menu").is_none(), "{name}");
+    }
+}
+
+#[gpui::test]
+fn double_clicking_an_enabled_back_button_navigates_without_zooming(cx: &mut TestAppContext) {
+    for (name, layout, back, forward) in HISTORY_PAIRS {
+        let browser = with_history(cx, layout);
+        browser.host.take_calls();
+        assert_eq!(
+            double_click_zooms(&browser, cx, back),
+            0,
+            "{name}: enabled {back} keeps its double-click"
+        );
+        let backs = browser
+            .host
+            .take_calls()
+            .iter()
+            .filter(|call| matches!(call, crate::mock::HostCall::Back(_)))
+            .count();
+        assert!(
+            backs >= 1,
+            "{name}: double-clicking enabled {back} goes back"
+        );
+        assert_eq!(
+            double_click_zooms(&browser, cx, forward),
+            1,
+            "{name}: Forward beside an enabled Back still zooms while disabled"
+        );
+    }
+}
