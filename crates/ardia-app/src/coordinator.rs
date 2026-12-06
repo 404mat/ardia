@@ -1560,6 +1560,7 @@ impl AppCoordinator {
         };
         match self.store.dispatch(action) {
             Ok(outcome) => {
+                self.settle_undone_closes();
                 self.prune_hard_reloads();
                 self.cancel_ended_downloads(&outcome);
                 self.retire_unloaded(&closing.unloaded);
@@ -1675,6 +1676,7 @@ impl AppCoordinator {
             _ => None,
         };
         let outcome = self.store.dispatch(action)?;
+        self.settle_undone_closes();
         if let Some(window) = promoting.as_ref() {
             crate::little_handoff::promoted(window);
         }
