@@ -4,8 +4,8 @@ use ardia_state::downloads::{Download, DownloadState};
 use ardia_state::windows::Popover;
 use ardia_state::{Action, DownloadId};
 use gpui::{
-    InputEvent as _, Modifiers, MouseButton, MouseMoveEvent, MouseUpEvent, TestAppContext,
-    VisualTestContext,
+    AppContext as _, InputEvent as _, Modifiers, MouseButton, MouseMoveEvent, MouseUpEvent,
+    TestAppContext, VisualTestContext,
 };
 
 use crate::tests::support::Browser;
@@ -190,8 +190,8 @@ fn the_downloads_button_does_not_drag_a_deleted_file(cx: &mut TestAppContext) {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-#[gpui::test]
-fn a_file_deleted_mid_drag_never_leaves_the_window(cx: &mut TestAppContext) {
+#[test]
+fn a_file_deleted_mid_drag_never_leaves_the_window() {
     let dir = scratch("button-drag-vanish");
     let file = dir.join("vanish.png");
     std::fs::write(&file, b"png").expect("file");
