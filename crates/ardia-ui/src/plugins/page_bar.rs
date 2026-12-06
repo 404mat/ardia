@@ -343,6 +343,11 @@ pub fn page_bar(c: &Chrome, tab: &Tab, bar: &PageBarMatch, width: f32) -> AnyEle
                     this.child(buttons_row(c, tab, &leading, ink, None))
                 })
                 .child(label)
+                .when(
+                    crate::content::toolbar::incognito_cue_placement(c)
+                        == crate::content::toolbar::IncognitoCuePlacement::CustomBar,
+                    |this| this.child(crate::content::toolbar::inline_incognito_pill(c, ink)),
+                )
                 .child(
                     div()
                         .debug_selector(|| "plugin-page-bar-trailing".into())

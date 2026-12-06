@@ -5876,6 +5876,16 @@ impl Window {
         self.rendered_frame.debug_bounds.get(selector).copied()
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn debug_bounds_count(&self, selector: &str) -> usize {
+        self.rendered_frame
+            .debug_bounds_records
+            .iter()
+            .filter(|(name, _)| name == selector)
+            .count()
+    }
+
     #[allow(missing_docs)]
     pub fn capture_debug_bounds<R>(
         &mut self,

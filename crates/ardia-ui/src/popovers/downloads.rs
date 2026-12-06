@@ -370,6 +370,7 @@ fn row(c: &Chrome, download: &Download) -> AnyElement {
                     div()
                         .text_size(px(crate::primitives::tokens::type_size::caption()))
                         .line_height(px(crate::primitives::tokens::line_height::caption()))
+                        .font_features(crate::primitives::fade_label::tabular_digits())
                         .text_color(if blocked {
                             p.destructive
                         } else {

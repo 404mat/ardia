@@ -70,6 +70,9 @@ pub struct ChromeLayout {
     pub card: Rect,
     pub(crate) undocked_card_width: f32,
     pub toolbar: f32,
+    pub toolbar_row: f32,
+    pub custom_bar: bool,
+    pub page_full_screen: bool,
     pub strip: Option<Rect>,
     pub lights: Option<[f32; 2]>,
     pub controls: Option<[f32; 2]>,
@@ -202,6 +205,9 @@ pub fn chrome_layout(input: LayoutInput) -> ChromeLayout {
     });
     out.card = Rect::new(0.0, 0.0, out.width, out.height);
     out.toolbar = 0.0;
+    out.toolbar_row = 0.0;
+    out.custom_bar = false;
+    out.page_full_screen = true;
     out.strip = None;
     out.sidebar = None;
     out.lights = None;
@@ -260,6 +266,9 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
             card,
             undocked_card_width: card.w,
             toolbar: row.height,
+            toolbar_row: row.height,
+            custom_bar: false,
+            page_full_screen: false,
             strip,
             lights: strip
                 .filter(|_| !input.full_screen)
@@ -352,6 +361,9 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
         card,
         undocked_card_width: (width - 2.0 * inset).max(0.0),
         toolbar: if arc { 0.0 } else { row.height },
+        toolbar_row: if arc { 0.0 } else { row.height },
+        custom_bar: false,
+        page_full_screen: false,
         strip: None,
         lights: visible_lights,
         controls: on_screen_spot,

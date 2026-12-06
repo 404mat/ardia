@@ -80,6 +80,7 @@ fn counter(find: &FindState, c: &Chrome) -> Option<AnyElement> {
                 .items_center()
                 .gap(px(6.))
                 .text_size(px(crate::primitives::tokens::type_size::small()))
+                .font_features(crate::primitives::fade_label::tabular_digits())
                 .child(div().text_color(p.text).child(active.to_string()))
                 .child(divider(12., p.divider))
                 .child(div().text_color(p.text_secondary).child(count.to_string()))
