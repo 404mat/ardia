@@ -207,7 +207,7 @@ except Exception as error:
 PY
 flatpak run --env=ARDIA_BACKGROUND=1 --env=ARDIA_DATA_DIR="$data" --command=sh "$app" -c "ardia --ozone-platform=x11 --use-angle=swiftshader >\"\$0/run.log\" 2>&1 & ardia=\$!; python3 \"\$0/control.py\" \"\$0\" \"\$1\" >\"\$0/control.log\" 2>&1; wait \$ardia; echo \$? >\"\$0/exited\"" "$box" "$socket" >/tmp/run.log 2>&1 &
 for _ in $(seq 1 240); do { [ -e "$box/loaded" ] || [ -e "$box/failed" ]; } && break; sleep 1; done
-[ -e "$box/loaded" ] || { cat "$box/failed" "$box/control.log" 2>/dev/null || true; tail -40 "$box/run.log" /tmp/run.log 2>/dev/null || true; fail "Ardia did not load a page over its control socket on Xvfb in the Flatpak"; }
+[ -e "$box/loaded" ] || { cat "$box/failed" "$box/control.log" 2>/dev/null || true; tail -n 40 "$box/run.log" /tmp/run.log 2>/dev/null || true; fail "Ardia did not load a page over its control socket on Xvfb in the Flatpak"; }
 loaded=$(cat "$box/loaded")
 processes=$(ps -eo args)
 renderers=$(grep -c "^/app/lib/ardia/ardia --type=renderer" <<<"$processes" || true)
@@ -238,7 +238,7 @@ exited=$(cat "$box/exited" 2>/dev/null || echo unknown)
 echo "ok   quits over its control socket and exits 0"
 if [ "${DRM:-0}" = 1 ]; then
   drm=$HOME/.var/app/$app/drm
-  mkdir -p -m 700 "$drm/data"
+  mkdir -p -m 700 "$drm" "$drm/data"
   cp "$data/session.json" "$drm/data/session.json"
   cp /pkg/widevine-check.html "$drm/widevine-check.html"
   cat >"$drm/drm.py" <<"PY"
@@ -353,7 +353,7 @@ PY
     [ "$phase" != fetch ] || extra=--component-updater=fast-update
     timeout -k 30 900 flatpak run --env=ARDIA_BACKGROUND=1 --env=ARDIA_DATA_DIR="$drm/data" --command=sh "$app" -c "ardia --ozone-platform=x11 --use-angle=swiftshader $extra >\"\$0/$phase-run.log\" 2>&1 & ardia=\$!; python3 \"\$0/drm.py\" $phase \"\$0\" >\"\$0/$phase.log\" 2>&1; driver=\$?; [ \$driver = 0 ] || kill \$ardia 2>/dev/null; wait \$ardia; echo \$? >\"\$0/$phase.exited\"" "$drm" >"/tmp/drm-$phase.log" 2>&1 || true
     for _ in $(seq 1 30); do flatpak ps --columns=application | grep "$app" >/dev/null || break; sleep 1; done
-    [ -e "$drm/$phase.ok" ] || { cat "$drm/failed" "$drm/$phase.log" 2>/dev/null || true; tail -40 "$drm/$phase-run.log" "/tmp/drm-$phase.log" 2>/dev/null || true; fail "Widevine $phase in the Flatpak"; }
+    [ -e "$drm/$phase.ok" ] || { cat "$drm/failed" "$drm/$phase.log" 2>/dev/null || true; tail -n 40 "$drm/$phase-run.log" "/tmp/drm-$phase.log" 2>/dev/null || true; fail "Widevine $phase in the Flatpak"; }
     exited=$(cat "$drm/$phase.exited" 2>/dev/null || echo unknown)
     [ "$exited" = 0 ] || { tail -40 "$drm/$phase-run.log" || true; fail "Ardia exited with $exited after the Widevine $phase run"; }
     echo "ok   $(cat "$drm/$phase.ok")"
