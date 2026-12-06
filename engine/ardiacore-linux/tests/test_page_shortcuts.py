@@ -80,6 +80,12 @@ class PageShortcutsTests(unittest.TestCase):
         self.assertIn('return AskKeyQuestion("handleKey", hosted->second.parent, contents,\n                          KeyEventDict(event, kind));', unhandled)
         self.assertEqual(host.count('key_event.Set("charactersIgnoringModifiers"'), 1)
 
+    def test_a_key_the_page_left_alone_with_altgr_never_reaches_ardia(self):
+        host = (LINUX / 'ac_linux_app_host.cc').read_text()
+        unhandled = host[host.index('bool HandleUnhandledKey('):host.index('bool AskKeyQuestion(')]
+        guard = unhandled.index('if (event.GetModifiers() & blink::WebInputEvent::kAltGrKey) {\n      return false;')
+        self.assertLess(guard, unhandled.index('AskKeyQuestion("handleKey"'))
+
 
 if __name__ == '__main__':
     unittest.main()

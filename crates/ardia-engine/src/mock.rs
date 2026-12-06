@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use crate::BrowserEngine;
 use crate::commands::*;
 use crate::error::{EngineError, EngineResult};
-use crate::events::{EngineEvent, EventBus};
+use crate::events::{EngineEvent, EventBus, PromptKey};
 use crate::policy::{
     ArmedPanel, DefaultPolicy, FileChooserAsk, FilePanelAsk, HostPolicy, NewBrowserWindow,
 };
@@ -43,6 +43,8 @@ pub enum MockCall {
     ExtensionActionStates(EngineTabId),
     SleepIfUnused(EngineTabId, f64),
     WakeIfSleeping(EngineTabId),
+    AdoptOffer(EngineWindowId, String),
+    RefuseOffer(String),
 }
 
 enum LeaveAsker {
@@ -125,6 +127,7 @@ struct MockState {
     opening_tabs: HashMap<EngineTabId, (i32, Vec<EngineEvent>)>,
     defer_component_loads: bool,
     component_loads: Vec<HeldComponentLoad>,
+    offers: HashMap<String, (TabOffer, EngineProfileId)>,
 }
 
 impl MockState {
@@ -801,6 +804,14 @@ impl MockBrowserEngine {
 
     pub fn emit(&self, event: EngineEvent) {
         self.bus.publish(event);
+    }
+
+    pub fn offer_tab(&self, offer: TabOffer, profile: EngineProfileId) {
+        self.state
+            .lock()
+            .offers
+            .insert(offer.id.clone(), (offer.clone(), profile));
+        self.bus.publish(EngineEvent::TabOffered { offer });
     }
 
     pub fn simulate_link_tab(
@@ -2034,6 +2045,56 @@ impl BrowserEngine for MockBrowserEngine {
                 username: username.map(str::to_owned),
             },
         )
+    }
+
+    fn adopt_offer(&self, window: EngineWindowId, offer: &str) -> EngineResult<EngineTabId> {
+        self.record(MockCall::AdoptOffer(window, offer.to_owned()));
+        let mut events = Vec::new();
+        let tab = {
+            let mut state = self.state.lock();
+            state.window(window)?;
+            let (offered, profile) = state
+                .offers
+                .remove(offer)
+                .ok_or_else(|| EngineError::bad_argument("no such tab offer"))?;
+            self.bus
+                .settle_prompt(&PromptKey::TabOffer(offer.to_owned()));
+            let tab = state.add_tab(
+                window,
+                &offered.url,
+                profile,
+                offered.foreground,
+                &mut events,
+            );
+            for event in &mut events {
+                if let EngineEvent::TabInserted {
+                    tab: inserted,
+                    opener,
+                    disposition,
+                    ..
+                } = event
+                    && *inserted == tab
+                {
+                    *opener = offered.opener;
+                    *disposition = crate::desktop::adopted_disposition(&offered).into();
+                }
+            }
+            tab
+        };
+        self.publish_all(events);
+        Ok(tab)
+    }
+
+    fn refuse_offer(&self, offer: &str) -> EngineResult<()> {
+        self.record(MockCall::RefuseOffer(offer.to_owned()));
+        self.state
+            .lock()
+            .offers
+            .remove(offer)
+            .ok_or_else(|| EngineError::bad_argument("no such tab offer"))?;
+        self.bus
+            .settle_prompt(&PromptKey::TabOffer(offer.to_owned()));
+        Ok(())
     }
 
     fn tab_action(&self, tab: EngineTabId, action: TabAction) -> EngineResult<bool> {

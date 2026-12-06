@@ -749,18 +749,25 @@ pub fn reserved_command_for(
         .map(|run| run.id.clone())
 }
 
-pub fn reserved_command_for_keys_on(
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageKeyReach {
+    Reserved,
+    Unhandled,
+}
+
+pub fn page_command_for_keys_on(
     platform: Platform,
     state: &BrowserState,
     keys: &[String],
     little_ardia: bool,
+    reach: PageKeyReach,
 ) -> Option<String> {
     if keys.is_empty() {
         return None;
     }
     let sources = default_sources(platform, &state.profile_order);
     let map = resolve_bindings_on(&sources, &state.settings.shortcuts, &hint_layer(platform));
-    reserved_command_on(platform, &sources, &map, keys, little_ardia)
+    page_command_on(platform, &sources, &map, keys, little_ardia, reach)
 }
 
 fn bound_in_window(id: &str, little_ardia: bool) -> bool {
@@ -806,19 +813,20 @@ fn with_shifted_symbols(keys: &[String], layer: &ShiftLayer) -> Vec<String> {
     out
 }
 
-fn reserved_command_on(
+fn page_command_on(
     platform: Platform,
     sources: &[ShortcutSource],
     map: &ShortcutMap,
     keys: &[String],
     little_ardia: bool,
+    reach: PageKeyReach,
 ) -> Option<String> {
     let owners = shifted_press_owners(platform, sources, map);
     let reserved: Vec<&ShortcutSource> = sources
         .iter()
         .filter(|source| {
             !handled_by_platform_on(platform, &source.id)
-                && is_reserved_on(platform, &source.id)
+                && (reach == PageKeyReach::Unhandled || is_reserved_on(platform, &source.id))
                 && bound_in_window(&source.id, little_ardia)
         })
         .collect();
@@ -946,6 +954,60 @@ fn hint_key(state: &BrowserState, platform: Platform) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn reserved_command_on(
+        platform: Platform,
+        sources: &[ShortcutSource],
+        map: &ShortcutMap,
+        keys: &[String],
+        little_ardia: bool,
+    ) -> Option<String> {
+        page_command_on(
+            platform,
+            sources,
+            map,
+            keys,
+            little_ardia,
+            PageKeyReach::Reserved,
+        )
+    }
+
+    #[test]
+    fn a_key_a_linux_page_left_alone_reaches_any_ardia_command_but_editing_keys() {
+        let us = ShiftLayer::from_keys([('=', '+'), (',', '<'), ('[', '{'), (']', '}')]);
+        let sources = default_sources(Platform::Linux, &[]);
+        let map = resolve_bindings_on(&sources, std::iter::empty(), &us);
+        let command = |keys: &str, reach| {
+            page_command_on(
+                Platform::Linux,
+                &sources,
+                &map,
+                &[keys.to_owned()],
+                false,
+                reach,
+            )
+        };
+        for (keys, id) in [
+            ("ctrl-j", "downloads"),
+            ("f6", "focusCommandBar"),
+            ("ctrl-f", "findInPage"),
+            ("ctrl-t", "newTab"),
+        ] {
+            assert_eq!(
+                command(keys, PageKeyReach::Unhandled).as_deref(),
+                Some(id),
+                "{keys}"
+            );
+        }
+        assert_eq!(command("ctrl-j", PageKeyReach::Reserved), None);
+        for keys in ["ctrl-c", "ctrl-v", "ctrl-a", "ctrl-z"] {
+            assert_eq!(
+                command(keys, PageKeyReach::Unhandled),
+                None,
+                "{keys} stays with the platform"
+            );
+        }
+    }
 
     #[gpui::test]
     fn hints_resolve_with_the_active_layout(cx: &mut gpui::TestAppContext) {
