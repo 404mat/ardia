@@ -78,6 +78,7 @@ mod popover_motion;
 mod profile_swipe;
 mod profile_wheel;
 mod reduced_motion;
+mod report_sheet;
 mod selected_glow;
 mod settings_destinations;
 mod settings_engines;
