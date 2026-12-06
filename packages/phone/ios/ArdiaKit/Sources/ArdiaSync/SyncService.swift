@@ -110,6 +110,7 @@ public final class SyncService {
   var hasPendingRetirement: Bool { meta.retiringDeviceId != nil }
   var awaitsFolderRead: Bool { meta.loginsAwaitFolderRead == true }
   var deviceIdNow: String? { meta.deviceId }
+  var hasForegroundLoop: Bool { foregroundLoop != nil }
   public private(set) var loginsRevokeFailed = false
   public private(set) var loginsConnection = LoginsConnection(id: nil, serial: 0)
   private var snapshotContent: String?
@@ -547,7 +548,7 @@ public final class SyncService {
     set(\.isEnabled, true)
     set(\.phase, .starting)
     visitsDue = true
-    startForegroundLoop()
+    if foreground { startForegroundLoop() }
     if reuse != nil {
       adopt(engine)
     } else {

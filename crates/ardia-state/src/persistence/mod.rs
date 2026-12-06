@@ -352,7 +352,7 @@ impl DataDir {
                 Ok(true)
             }
             Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-            Err(link_err) => match rename_excl(temp, target) {
+            Err(_) => match rename_excl(temp, target) {
                 Ok(()) => {
                     if let Err(e) = sync_dir(&self.root) {
                         let _ = fs::remove_file(target);
@@ -361,19 +361,7 @@ impl DataDir {
                     Ok(true)
                 }
                 Err(e) if e.kind() == io::ErrorKind::AlreadyExists => Ok(false),
-                Err(rename_err)
-                    if matches!(
-                        rename_err.kind(),
-                        io::ErrorKind::Unsupported | io::ErrorKind::InvalidInput
-                    ) =>
-                {
-                    let _ = link_err;
-                    Err(rename_err)
-                }
-                Err(rename_err) => {
-                    let _ = link_err;
-                    Err(rename_err)
-                }
+                Err(rename_err) => Err(rename_err),
             },
         })
     }

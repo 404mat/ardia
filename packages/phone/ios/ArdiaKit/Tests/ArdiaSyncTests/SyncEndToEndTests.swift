@@ -274,6 +274,7 @@ import Testing
     let svc = service(sandbox, source: source)
     svc.appWillResignActive()
     #expect(await svc.connect(phrase: RecoveryPhrase.words(for: entropy).joined(separator: " "), folder: sandbox.root) == .connected)
+    #expect(!svc.hasForegroundLoop)
     await svc.syncNow()
     let me = try #require(svc.snapshot.devices.first { $0.isCurrent }).id
 
@@ -284,6 +285,8 @@ import Testing
       try await Task.sleep(for: .milliseconds(25))
     }
     #expect(mac.logs(Self.scope, device: me).contains { $0.json.contains("post-connect-resign.example") })
+    svc.appBecameActive()
+    #expect(svc.hasForegroundLoop)
     await svc.stopSyncing()
   }
 }

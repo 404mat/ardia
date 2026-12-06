@@ -522,6 +522,11 @@ pub fn load<T>(
     hydrate: impl Fn(SessionData) -> (T, usize),
 ) -> Loaded<T> {
     let mut files = SessionFiles::new(dir.clone(), SESSION.to_owned());
+    files.recovery_present = dir
+        .read(RECOVERY_SESSION, Limits::SESSION.max_bytes)
+        .ok()
+        .flatten()
+        .is_some();
     let mut report = LoadReport {
         source: SessionSource::Fresh,
         from_version: None,
@@ -587,9 +592,9 @@ pub fn load<T>(
             files,
         };
     }
-    if report.problem.is_some() || report.newer_build {
+    if report.problem.is_some() || report.newer_build || files.recovery_present {
         let mut partial = None;
-        if files.target_unusable
+        if (files.target_unusable || (!report.newer_build && report.problem.is_none()))
             && let Found::Usable(doc, _, _) = find(dir, RECOVERY_SESSION)
         {
             let (value, lost, realigned) = prepared(doc);
@@ -611,18 +616,20 @@ pub fn load<T>(
             }
             partial = Some((value, source, lost, realigned));
         }
-        for backup in backups(dir, &[DAILY_BACKUP, MIGRATION_BACKUP], now) {
-            let (value, lost, realigned) = prepared(backup.doc);
-            let source = SessionSource::Backup {
-                name: backup.name,
-                age_days: ((now - backup.at) / BACKUP_EVERY_MS).max(0),
-            };
-            if lost == 0 {
-                partial = Some((value, source, lost, realigned));
-                break;
-            }
-            if partial.is_none() {
-                partial = Some((value, source, lost, realigned));
+        if report.problem.is_some() || report.newer_build {
+            for backup in backups(dir, &[DAILY_BACKUP, MIGRATION_BACKUP], now) {
+                let (value, lost, realigned) = prepared(backup.doc);
+                let source = SessionSource::Backup {
+                    name: backup.name,
+                    age_days: ((now - backup.at) / BACKUP_EVERY_MS).max(0),
+                };
+                if lost == 0 {
+                    partial = Some((value, source, lost, realigned));
+                    break;
+                }
+                if partial.is_none() {
+                    partial = Some((value, source, lost, realigned));
+                }
             }
         }
         if let Some((value, source, lost, realigned)) = partial {
@@ -653,6 +660,7 @@ pub struct SessionFiles {
     pub(crate) downloads_aside: bool,
     keep_aside: bool,
     target_unusable: bool,
+    recovery_present: bool,
     recovering: bool,
     premigration: Option<String>,
     next_daily_check: Millis,
@@ -666,6 +674,7 @@ impl SessionFiles {
             downloads_aside: false,
             keep_aside: false,
             target_unusable: false,
+            recovery_present: false,
             recovering: false,
             premigration: None,
             next_daily_check: 0,
@@ -753,23 +762,28 @@ impl SessionFiles {
     }
 
     pub fn write_session(&mut self, json: &str, now: Millis) -> Result<(), PersistError> {
-        self.write_session_with(json, now, |dir, target, at| dir.keep_aside(target, at))
+        self.write_session_with(
+            json,
+            now,
+            |dir, target, at| dir.keep_aside(target, at),
+            |dir, target, bytes| dir.write_atomic(target, bytes),
+        )
     }
 
-    fn write_session_with<F>(
+    fn write_session_with<F, W>(
         &mut self,
         json: &str,
         now: Millis,
         keep_aside: F,
+        write_primary: W,
     ) -> Result<(), PersistError>
     where
         F: FnOnce(&DataDir, &str, Millis) -> Result<Option<String>, PersistError>,
+        W: FnOnce(&DataDir, &str, &[u8]) -> Result<(), PersistError>,
     {
-        let mut cleared_unusable = false;
         if self.keep_aside {
             match keep_aside(&self.dir, &self.target, now) {
                 Ok(_) => {
-                    cleared_unusable = self.target_unusable && self.target == SESSION;
                     self.keep_aside = false;
                     self.target_unusable = false;
                 }
@@ -782,6 +796,7 @@ impl SessionFiles {
                         ) =>
                 {
                     self.dir.write_atomic(RECOVERY_SESSION, json.as_bytes())?;
+                    self.recovery_present = true;
                     return Ok(());
                 }
                 Err(e) => return Err(e),
@@ -792,9 +807,12 @@ impl SessionFiles {
             self.premigration = None;
             self.prune(MIGRATION_BACKUP, MIGRATION_BACKUPS_KEPT, &name, now);
         }
-        self.dir.write_atomic(&self.target, json.as_bytes())?;
-        if cleared_unusable {
-            let _ = self.dir.remove(RECOVERY_SESSION);
+        write_primary(&self.dir, &self.target, json.as_bytes())?;
+        if self.target == SESSION
+            && self.recovery_present
+            && self.dir.remove(RECOVERY_SESSION).is_ok()
+        {
+            self.recovery_present = false;
         }
         Ok(())
     }
@@ -1587,9 +1605,11 @@ mod tests {
                 "atomic publish unsupported",
             )))
         };
+        let real_write =
+            |dir: &DataDir, target: &str, bytes: &[u8]| dir.write_atomic(target, bytes);
         let first_update = whole(&["https://recovered-1.test"]).to_string();
         files
-            .write_session_with(&first_update, NOW, unsupported)
+            .write_session_with(&first_update, NOW, unsupported, real_write)
             .unwrap();
         files.write_daily_backup(&first_update, NOW).unwrap();
         assert!(files.recovering);
@@ -1603,7 +1623,12 @@ mod tests {
         let second_update = whole(&["https://recovered-2.test"]).to_string();
         for step in 1..=10 {
             files
-                .write_session_with(&second_update, rolled_back_now + step, unsupported)
+                .write_session_with(
+                    &second_update,
+                    rolled_back_now + step,
+                    unsupported,
+                    real_write,
+                )
                 .unwrap();
             files
                 .write_daily_backup(&second_update, rolled_back_now + step)
@@ -1641,6 +1666,7 @@ mod tests {
                 &third_update,
                 rolled_back_now - BACKUP_EVERY_MS,
                 unsupported,
+                real_write,
             )
             .unwrap();
         second_files
@@ -1657,10 +1683,62 @@ mod tests {
             "subsequent relaunch restores latest recovery save"
         );
         let mut third_files = third_launch.files;
+        let transient_fail = |_: &DataDir, _: &str, _: &[u8]| {
+            Err(PersistError::Io(std::io::Error::new(
+                std::io::ErrorKind::StorageFull,
+                "disk full",
+            )))
+        };
+        assert!(
+            third_files
+                .write_session_with(
+                    &third_update,
+                    NOW,
+                    |dir, target, at| dir.keep_aside(target, at),
+                    transient_fail,
+                )
+                .is_err()
+        );
+        assert!(
+            data_dir
+                .read(RECOVERY_SESSION, Limits::SESSION.max_bytes)
+                .unwrap()
+                .is_some(),
+            "recovery file stays on disk while primary rewrite has not succeeded"
+        );
         third_files.save(&third_update, NOW).unwrap();
         assert!(
             data_dir.read(RECOVERY_SESSION, 64).unwrap().is_none(),
-            "recovery file is removed once primary session is kept aside and rewritten"
+            "recovery file is removed once a retry primary write succeeds"
+        );
+
+        let missing_primary_dir = tempfile::tempdir().unwrap();
+        let missing_primary_data = DataDir::new(missing_primary_dir.path());
+        missing_primary_data
+            .write_atomic(RECOVERY_SESSION, third_update.as_bytes())
+            .unwrap();
+        let recovered_missing = load(&missing_primary_data, LoadOptions::default(), NOW, |d| {
+            (d, 0)
+        });
+        assert_eq!(
+            recovered_missing.report.source,
+            SessionSource::Backup {
+                name: RECOVERY_SESSION.to_owned(),
+                age_days: 0,
+            }
+        );
+        assert!(
+            format!("{:?}", recovered_missing.value).contains("https://recovered-3.test"),
+            "removing a corrupt primary before relaunch still restores session-recovery.json"
+        );
+        let mut recovered_missing_files = recovered_missing.files;
+        recovered_missing_files.save(&third_update, NOW).unwrap();
+        assert!(
+            missing_primary_data
+                .read(RECOVERY_SESSION, 64)
+                .unwrap()
+                .is_none(),
+            "saving primary cleans up session-recovery.json after missing-primary recovery"
         );
 
         let usable_dir = tempfile::tempdir().unwrap();
@@ -1677,7 +1755,7 @@ mod tests {
         let mut usable_files = loaded.files;
         assert!(
             usable_files
-                .write_session_with(&second_update, NOW, unsupported)
+                .write_session_with(&second_update, NOW, unsupported, real_write)
                 .is_err(),
             "usable primary with dropped rows must not silently succeed into a shadowed backup"
         );
@@ -1696,7 +1774,7 @@ mod tests {
         assert!(!older_files.target_unusable);
         assert!(
             older_files
-                .write_session_with(&second_update, NOW, unsupported)
+                .write_session_with(&second_update, NOW, unsupported, real_write)
                 .is_err(),
             "older-build sidecar must not write into or prune newer build daily backups"
         );
