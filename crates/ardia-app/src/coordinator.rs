@@ -5123,7 +5123,7 @@ impl UiHost for AppCoordinator {
 
     fn arc_themes(&self) -> futures::channel::oneshot::Receiver<Vec<ardia_ui::ArcThemeChoice>> {
         let (answer, reply) = futures::channel::oneshot::channel();
-        let home = std::env::var_os("HOME").map(std::path::PathBuf::from);
+        let home = crate::import::user_home();
         let spawned = std::thread::Builder::new()
             .name("arc-themes".into())
             .spawn(move || {
