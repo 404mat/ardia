@@ -85,6 +85,7 @@ mod settings_engines;
 mod settings_extensions;
 mod settings_extras;
 mod settings_profiles;
+mod settings_reopen;
 mod settings_subpages;
 pub(crate) mod sharing;
 mod sheet_keys;
