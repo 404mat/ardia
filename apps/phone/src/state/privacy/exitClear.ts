@@ -76,6 +76,7 @@ export function exitClear(steps: ExitClearSteps): ExitClear {
     },
     launchTimedOut() {
       launching = null;
+      attempts += 1;
     },
     becameActive() {
       sessions += 1;
@@ -118,8 +119,10 @@ export type MediaOnLeaving = Pick<PlayingMedia, "state" | "hasVideo" | "canPictu
 
 const floatsOnLeaving = (media: MediaOnLeaving, autoPictureInPicture: boolean) => autoPictureInPicture && media.state === "playing" && media.hasVideo && media.fullscreen && media.canPictureInPicture;
 
-export function pictureInPictureHoldsClear(media: readonly MediaOnLeaving[], autoPictureInPicture: boolean): boolean {
-  return media.some((item) => item.inPictureInPicture || floatsOnLeaving(item, autoPictureInPicture));
+export const pictureInPictureReportIsNative = (platform: string) => platform === "android";
+
+export function pictureInPictureHoldsClear(media: readonly MediaOnLeaving[], autoPictureInPicture: boolean, reportIsNative: boolean): boolean {
+  return media.some((item) => (reportIsNative && item.inPictureInPicture) || floatsOnLeaving(item, autoPictureInPicture));
 }
 
 const PICKER_ANSWERS: ReadonlySet<RequestAnswer["type"]> = new Set(["pickFiles", "takePhoto", "recordVideo"]);

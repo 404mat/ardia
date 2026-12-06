@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Request, RequestAnswer } from "../page/pagePrompts.ts";
 import { launchClearWarning, LAUNCH_CLEAR_UNFINISHED, LAUNCH_TABS_KEPT } from "./copy.ts";
-import { answerLeavesForPage, exitClear, LAUNCH_CLEAR_LONGEST_MS, leavingSignal, pageTrips, pictureInPictureHoldsClear, settledOrLongest, type ClearResult, type ExitClearMoment, type MediaOnLeaving } from "./exitClear.ts";
+import { answerLeavesForPage, exitClear, LAUNCH_CLEAR_LONGEST_MS, leavingSignal, pageTrips, pictureInPictureHoldsClear, pictureInPictureReportIsNative, settledOrLongest, type ClearResult, type ExitClearMoment, type MediaOnLeaving } from "./exitClear.ts";
 
 type Phone = {
   enabled: boolean;
@@ -142,21 +142,21 @@ test("turning the setting on marks the session and turning it off unmarks it", (
 const playing = (extra: Partial<MediaOnLeaving> = {}): MediaOnLeaving => ({ state: "playing", hasVideo: true, canPictureInPicture: true, inPictureInPicture: false, fullscreen: false, ...extra });
 
 test("only Picture in Picture holds off the clear: a window already open, or a full-screen video that will float", () => {
-  assert.equal(pictureInPictureHoldsClear([], true), false);
-  assert.equal(pictureInPictureHoldsClear([playing({ inPictureInPicture: true })], false), true);
-  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true })], true), true);
-  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true })], false), false);
-  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true, canPictureInPicture: false })], true), false);
-  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true, hasVideo: false })], true), false);
-  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true, state: "paused" })], true), false);
+  assert.equal(pictureInPictureHoldsClear([], true, true), false);
+  assert.equal(pictureInPictureHoldsClear([playing({ inPictureInPicture: true })], false, true), true);
+  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true })], true, true), true);
+  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true })], false, true), false);
+  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true, canPictureInPicture: false })], true, true), false);
+  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true, hasVideo: false })], true, true), false);
+  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true, state: "paused" })], true, true), false);
 });
 
 test("a page playing audio or inline video never holds off the clear, so a silent looping track can't keep a session", () => {
   const silentLoop = playing({ hasVideo: false, canPictureInPicture: false });
   for (const autoPictureInPicture of [false, true]) {
-    assert.equal(pictureInPictureHoldsClear([silentLoop], autoPictureInPicture), false);
-    assert.equal(pictureInPictureHoldsClear([playing()], autoPictureInPicture), false);
-    assert.equal(pictureInPictureHoldsClear([silentLoop, playing()], autoPictureInPicture), false);
+    assert.equal(pictureInPictureHoldsClear([silentLoop], autoPictureInPicture, true), false);
+    assert.equal(pictureInPictureHoldsClear([playing()], autoPictureInPicture, true), false);
+    assert.equal(pictureInPictureHoldsClear([silentLoop, playing()], autoPictureInPicture, true), false);
   }
 });
 
@@ -284,7 +284,7 @@ test("a launch clear that failed or ran out of time warns that sign-ins may rema
 
 test("an open Picture in Picture window holds off the clear even while paused", () => {
   for (const autoPictureInPicture of [false, true]) {
-    assert.equal(pictureInPictureHoldsClear([playing({ state: "paused", inPictureInPicture: true })], autoPictureInPicture), true);
+    assert.equal(pictureInPictureHoldsClear([playing({ state: "paused", inPictureInPicture: true })], autoPictureInPicture, true), true);
   }
 });
 
@@ -371,4 +371,28 @@ test("the timeout hook is not called when the launch clear finishes first", asyn
   await Promise.resolve();
   assert.equal(outcome, "cleared");
   assert.equal(timedOut, 0);
+});
+
+test("a Picture in Picture state the page reported itself can't hold off the clear on iPhone, only Android's native one can", () => {
+  assert.equal(pictureInPictureReportIsNative("android"), true);
+  assert.equal(pictureInPictureReportIsNative("ios"), false);
+  const claimed = playing({ hasVideo: false, canPictureInPicture: false, inPictureInPicture: true });
+  for (const autoPictureInPicture of [false, true]) {
+    assert.equal(pictureInPictureHoldsClear([claimed], autoPictureInPicture, pictureInPictureReportIsNative("ios")), false);
+    assert.equal(pictureInPictureHoldsClear([playing({ state: "paused", inPictureInPicture: true })], autoPictureInPicture, false), false);
+  }
+  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true })], true, false), true);
+});
+
+test("a timed-out launch clear that ends before the next exit records nothing", async () => {
+  const { state, clear } = phone({ marked: true, holdsWebsite: true });
+  const hung = clear.launched()!;
+  let longest: () => void = () => undefined;
+  const going = settledOrLongest(hung, () => new Promise<void>((resolve) => (longest = resolve)), clear.launchTimedOut);
+  longest();
+  assert.equal(await going, "timedOut");
+  state.finishWebsite?.();
+  assert.equal(await hung, "cleared");
+  assert.deepEqual(state.cleared, []);
+  assert.equal(state.marked, true);
 });

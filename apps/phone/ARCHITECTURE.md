@@ -107,10 +107,12 @@ The code is shared in `src/state/privacy`.
   that never answers can't keep Ardia from opening. A launch clear that didn't finish keeps the mark and says what
   is left: "Website Data Not Cleared" when site data failed or the 15 s ran out, "Tabs Not Cleared" when only the tab
   write failed. Leaving while the launch clear runs starts no second clear; once the 15 s run out, leaving clears
-  again, and the hung clear, if it ever ends, neither counts nor touches the newer session's mark.
+  again, and the hung clear, if it ever ends, neither counts nor touches the mark.
 - **What holds it off.** Leaving does not clear while a page's picker, camera, recorder or permission request is out
   (from the answer until the native call settles), or while Picture in Picture is on screen: a window already open,
-  playing or paused, or, with automatic Picture in Picture on, a playing full-screen video that will float. The person
+  playing or paused, as Android's own Picture in Picture reports it (`PictureInPicture.marked`; iPhone's
+  `inPictureInPicture` comes from the page script, so a page could claim it, and it is not trusted), or, with
+  automatic Picture in Picture on, a playing video in the page's native full screen that will float. The person
   can see and close that window. Background audio and inline video never hold it off, even with Keep playing in the
   background on: a page could loop a silent track to keep its session, so the clear runs and the playing page ends with
   it. The mark stays while the clear is held off, so the next leaving or launch clears.
