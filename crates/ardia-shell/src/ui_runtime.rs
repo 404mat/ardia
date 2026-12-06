@@ -679,19 +679,23 @@ const containsValue = (root, target) => {
     const [item, depth] = stack.pop();
     if (!item || typeof item !== "object" || seen.has(item)) continue;
     seen.add(item);
-    for (const child of Array.isArray(item) ? item : Object.values(item)) {
-      if (Object.is(child, target)) return true;
-      if (depth < MAX_CONTAINS_DEPTH && child && typeof child === "object") stack.push([child, depth + 1]);
-    }
+    try {
+      for (const key of Object.keys(item)) {
+        const desc = Object.getOwnPropertyDescriptor(item, key);
+        if (!desc || !("value" in desc)) continue;
+        const child = desc.value;
+        if (Object.is(child, target)) return true;
+        if (depth < MAX_CONTAINS_DEPTH && child && typeof child === "object") stack.push([child, depth + 1]);
+      }
+    } catch {}
   }
   return false;
 };
 const resolveValueOrigin = (view, path, value) => {
   const bound = [...(view.pathHooks.get(path) ?? [])].filter((index) => view.changedHooks.has(index));
   if (bound.length > 0) {
-    const exact = bound.filter((index) => Object.is(view.hooks[index], value));
-    const nested = exact.length > 0 ? exact : bound.filter((index) => containsValue(view.hooks[index], value));
-    const writers = nested.length > 0 ? nested : bound;
+    const matching = bound.filter((index) => containsValue(view.hooks[index], value));
+    const writers = matching.length > 0 ? matching : bound;
     return oldestOrigin(writers.map((index) => view.hookOrigins[index]));
   }
   const notified = view.notifiedByPath.get(path);

@@ -954,11 +954,15 @@ export default function App(_props: {}, cx: any) {
   const [draft, setDraft] = cx.useState("");
   const [statusNote, setStatusNote] = cx.useState("");
   const [thenDraft, setThenDraft] = cx.useState("");
+  const [objDraft, setObjDraft] = cx.useState({ text: "" });
+  const [objStatus, setObjStatus] = cx.useState("");
   const shared = cx.useRef(null);
+  const objGate = cx.useRef(null);
   const bound = cx.useRef(false);
   if (!bound.current) {
     bound.current = true;
     shared.current = gate();
+    objGate.current = gate();
     reset.on((next: string) => setDraft(next));
   }
   return (
@@ -1008,7 +1012,34 @@ export default function App(_props: {}, cx: any) {
           },
         })}
       />
+      <ProbeInput
+        name="objectDraft"
+        value={objDraft.text}
+        onChange={async (next: string) => {
+          if (next === "prime-obj") {
+            setObjDraft({ text: "seed-obj" });
+            setObjStatus("seed-obj-status");
+            return;
+          }
+          await objGate.current;
+          if (next === "old-obj") {
+            const payload = { text: "same" };
+            Object.defineProperty(payload, "boom", {
+              enumerable: true,
+              get() {
+                throw new Error("unused-getter-boom");
+              },
+            });
+            setObjDraft(payload as any);
+            return;
+          }
+          if (next === "new-obj-status") {
+            setObjStatus("same");
+          }
+        }}
+      />
       <div>{statusNote}</div>
+      <div>{objStatus}</div>
     </div>
   );
 }
@@ -1025,11 +1056,12 @@ export default function App(_props: {}, cx: any) {
     cx.run_until_parked();
 
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
-    while pending_gate.lock().is_empty() {
-        assert!(std::time::Instant::now() < deadline, "gate call started");
+    while pending_gate.lock().len() < 2 {
+        assert!(std::time::Instant::now() < deadline, "gate calls started");
         std::thread::sleep(Duration::from_millis(5));
     }
     let respond_gate = pending_gate.lock().remove(0);
+    let respond_obj_gate = pending_gate.lock().remove(0);
 
     let origin_named = |snap: &ardia_shell::Snapshot, name: &str| {
         snap.nodes
@@ -1111,6 +1143,34 @@ export default function App(_props: {}, cx: any) {
             view.snapshot().is_some_and(|snap| {
                 origin_named(snap, "primary") == (Some(json!("fresh-draft")), seq_fresh_draft)
                     && texts(snap).iter().any(|t| t == "checked-old")
+            })
+        },
+    );
+
+    let obj_emitter = emitters.lock().get("objectDraft").cloned().unwrap();
+    let _ = obj_emitter.emit_seq("change", &json!("prime-obj")).unwrap();
+    wait_for(&view, &mut cx, "objectDraft primed", |view| {
+        view.snapshot()
+            .is_some_and(|snap| origin_named(snap, "objectDraft").0 == Some(json!("seed-obj")))
+    });
+
+    let obj_emitter = emitters.lock().get("objectDraft").cloned().unwrap();
+    let seq_old_obj = obj_emitter.emit_seq("change", &json!("old-obj")).unwrap();
+    let seq_new_obj_status = obj_emitter
+        .emit_seq("change", &json!("new-obj-status"))
+        .unwrap();
+    assert!(seq_new_obj_status > seq_old_obj);
+    let _ = runtime.barrier(Duration::from_secs(5));
+
+    respond_obj_gate.resolve(json!("go"));
+    wait_for(
+        &view,
+        &mut cx,
+        "object draft keeps older seq despite matching status string and ignores throwing getter",
+        |view| {
+            view.snapshot().is_some_and(|snap| {
+                origin_named(snap, "objectDraft") == (Some(json!("same")), seq_old_obj)
+                    && texts(snap).iter().any(|t| t == "same")
             })
         },
     );
