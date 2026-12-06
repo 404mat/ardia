@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { Request, RequestAnswer } from "../page/pagePrompts.ts";
 import { launchClearWarning, LAUNCH_CLEAR_UNFINISHED, LAUNCH_TABS_KEPT } from "./copy.ts";
-import { answerLeavesForPage, exitClear, LAUNCH_CLEAR_LONGEST_MS, leavingSignal, mediaKeepsPageAlive, pageTrips, settledOrLongest, type ClearResult, type ExitClearMoment, type MediaOnLeaving } from "./exitClear.ts";
+import { answerLeavesForPage, exitClear, LAUNCH_CLEAR_LONGEST_MS, leavingSignal, pageTrips, pictureInPictureHoldsClear, settledOrLongest, type ClearResult, type ExitClearMoment, type MediaOnLeaving } from "./exitClear.ts";
 
 type Phone = {
   enabled: boolean;
@@ -141,22 +141,23 @@ test("turning the setting on marks the session and turning it off unmarks it", (
 
 const playing = (extra: Partial<MediaOnLeaving> = {}): MediaOnLeaving => ({ state: "playing", hasVideo: true, canPictureInPicture: true, inPictureInPicture: false, fullscreen: false, ...extra });
 
-test("media keeps its page only while it plays and would keep playing once Ardia leaves", () => {
-  const music = playing({ hasVideo: false, canPictureInPicture: false });
-  assert.equal(mediaKeepsPageAlive([], { keepsPlaying: true, autoPictureInPicture: true }), false);
-  assert.equal(mediaKeepsPageAlive([playing({ state: "paused" })], { keepsPlaying: true, autoPictureInPicture: true }), false);
-  assert.equal(mediaKeepsPageAlive([music], { keepsPlaying: true, autoPictureInPicture: false }), true);
-  assert.equal(mediaKeepsPageAlive([music], { keepsPlaying: false, autoPictureInPicture: true }), false);
-  assert.equal(mediaKeepsPageAlive([playing({ inPictureInPicture: true })], { keepsPlaying: false, autoPictureInPicture: false }), true);
-  assert.equal(mediaKeepsPageAlive([playing({ fullscreen: true })], { keepsPlaying: false, autoPictureInPicture: true }), true);
+test("only Picture in Picture holds off the clear: a window already open, or a full-screen video that will float", () => {
+  assert.equal(pictureInPictureHoldsClear([], true), false);
+  assert.equal(pictureInPictureHoldsClear([playing({ inPictureInPicture: true })], false), true);
+  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true })], true), true);
+  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true })], false), false);
+  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true, canPictureInPicture: false })], true), false);
+  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true, hasVideo: false })], true), false);
+  assert.equal(pictureInPictureHoldsClear([playing({ fullscreen: true, state: "paused" })], true), false);
 });
 
-test("an inline video with background playback off never holds off the clear, even with automatic Picture in Picture on", () => {
-  const settings = { keepsPlaying: false, autoPictureInPicture: true };
-  assert.equal(mediaKeepsPageAlive([playing()], settings), false);
-  assert.equal(mediaKeepsPageAlive([playing({ fullscreen: true, canPictureInPicture: false })], settings), false);
-  assert.equal(mediaKeepsPageAlive([playing({ fullscreen: true, hasVideo: false })], settings), false);
-  assert.equal(mediaKeepsPageAlive([playing({ fullscreen: true })], { keepsPlaying: false, autoPictureInPicture: false }), false);
+test("a page playing audio or inline video never holds off the clear, so a silent looping track can't keep a session", () => {
+  const silentLoop = playing({ hasVideo: false, canPictureInPicture: false });
+  for (const autoPictureInPicture of [false, true]) {
+    assert.equal(pictureInPictureHoldsClear([silentLoop], autoPictureInPicture), false);
+    assert.equal(pictureInPictureHoldsClear([playing()], autoPictureInPicture), false);
+    assert.equal(pictureInPictureHoldsClear([silentLoop, playing()], autoPictureInPicture), false);
+  }
 });
 
 test("only a picker, photo, video or an allowed site permission sends Ardia away for the page", () => {
@@ -282,10 +283,9 @@ test("a launch clear that failed or ran out of time warns that sign-ins may rema
 });
 
 test("an open Picture in Picture window holds off the clear even while paused", () => {
-  for (const settings of [{ keepsPlaying: false, autoPictureInPicture: false }, { keepsPlaying: true, autoPictureInPicture: true }]) {
-    assert.equal(mediaKeepsPageAlive([playing({ state: "paused", inPictureInPicture: true })], settings), true);
+  for (const autoPictureInPicture of [false, true]) {
+    assert.equal(pictureInPictureHoldsClear([playing({ state: "paused", inPictureInPicture: true })], autoPictureInPicture), true);
   }
-  assert.equal(mediaKeepsPageAlive([playing({ state: "paused", fullscreen: true })], { keepsPlaying: true, autoPictureInPicture: true }), false);
 });
 
 test("a page trip holds off the clear only while the native request is out", async () => {

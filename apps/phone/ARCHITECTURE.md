@@ -109,11 +109,11 @@ The code is shared in `src/state/privacy`.
   write failed. Leaving while the launch clear runs starts no second clear; once the 15 s run out, leaving clears
   again, and the hung clear, if it ever ends, neither counts nor touches the newer session's mark.
 - **What holds it off.** Leaving does not clear while a page's picker, camera, recorder or permission request is out
-  (from the answer until the native call settles), while a Picture in Picture window is open, playing or paused, or
-  while media will keep playing: Keep playing in the background, or, with automatic Picture in Picture on, a
-  full-screen video that can float.
-  An inline video with background playback off is paused on leaving and doesn't hold it off. The mark stays, so the
-  next leaving or launch clears.
+  (from the answer until the native call settles), or while Picture in Picture is on screen: a window already open,
+  playing or paused, or, with automatic Picture in Picture on, a playing full-screen video that will float. The person
+  can see and close that window. Background audio and inline video never hold it off, even with Keep playing in the
+  background on: a page could loop a silent track to keep its session, so the clear runs and the playing page ends with
+  it. The mark stays while the clear is held off, so the next leaving or launch clears.
 - **Tests.** `exitClear.test.ts`, `launchRules.test.ts`, `appStateChange.test.ts`, `tabsState.test.ts`,
   `preferences.test.ts`, the JVM `HostVisibilityTest` and the device test
   `PrivatePagesTest.clearingSiteDataEmptiesCacheStorageBeforeItReturns`.

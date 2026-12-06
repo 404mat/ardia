@@ -116,12 +116,10 @@ export function settledOrLongest(clearing: Promise<ClearResult>, wait: (ms: numb
 
 export type MediaOnLeaving = Pick<PlayingMedia, "state" | "hasVideo" | "canPictureInPicture" | "inPictureInPicture"> & { fullscreen: boolean };
 
-export type MediaSettingsOnLeaving = { keepsPlaying: boolean; autoPictureInPicture: boolean };
+const floatsOnLeaving = (media: MediaOnLeaving, autoPictureInPicture: boolean) => autoPictureInPicture && media.state === "playing" && media.hasVideo && media.fullscreen && media.canPictureInPicture;
 
-const floatsOnLeaving = (media: MediaOnLeaving, settings: MediaSettingsOnLeaving) => settings.autoPictureInPicture && media.hasVideo && media.fullscreen && media.canPictureInPicture;
-
-export function mediaKeepsPageAlive(media: readonly MediaOnLeaving[], settings: MediaSettingsOnLeaving): boolean {
-  return media.some((item) => item.inPictureInPicture || (item.state === "playing" && (settings.keepsPlaying || floatsOnLeaving(item, settings))));
+export function pictureInPictureHoldsClear(media: readonly MediaOnLeaving[], autoPictureInPicture: boolean): boolean {
+  return media.some((item) => item.inPictureInPicture || floatsOnLeaving(item, autoPictureInPicture));
 }
 
 const PICKER_ANSWERS: ReadonlySet<RequestAnswer["type"]> = new Set(["pickFiles", "takePhoto", "recordVideo"]);

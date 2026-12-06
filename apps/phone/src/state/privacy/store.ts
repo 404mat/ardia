@@ -12,7 +12,7 @@ import { forgetEveryTab } from "../tabs/store";
 import { countUsage } from "../telemetry/telemetry";
 import { showToast } from "../toasts/store";
 import { launchClearWarning } from "./copy";
-import { exitClear, leavingSignal, mediaKeepsPageAlive, settledOrLongest, type ClearResult } from "./exitClear";
+import { exitClear, leavingSignal, pictureInPictureHoldsClear, settledOrLongest, type ClearResult } from "./exitClear";
 import { awayForPage } from "./pageTrips";
 
 export const EXIT_CLEAR_SESSION_KEY = "privacy.clearDataOnExitPending";
@@ -26,17 +26,16 @@ function markSession(next: boolean) {
   marked = next;
 }
 
-function mediaStaysOn() {
-  const { keepsPlaying, autoPictureInPicture } = currentPreferences();
+function pictureInPictureOpen() {
   const media = Object.values(useMedia.getState().shelf).map((item) => ({ ...item, fullscreen: pageIsFullscreen(item.pageId) }));
-  return mediaKeepsPageAlive(media, { keepsPlaying, autoPictureInPicture });
+  return pictureInPictureHoldsClear(media, currentPreferences().autoPictureInPicture);
 }
 
 const clearer = exitClear({
   enabled: () => currentPreferences().clearsDataOnExit,
   sessionMarked,
   markSession,
-  mustWait: () => awayForPage() || mediaStaysOn(),
+  mustWait: () => awayForPage() || pictureInPictureOpen(),
   clearTabsAndHistory: () => {
     const tabsForgotten = forgetEveryTab();
     history().clear(null);
