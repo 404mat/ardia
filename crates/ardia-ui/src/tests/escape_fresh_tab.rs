@@ -278,7 +278,7 @@ fn escape_closes_downloads_opened_over_a_new_tab_before_cancelling_it(cx: &mut T
         let browser = open_in(cx, layout);
         let previous = browser.active();
         let opened = press_new_tab(&browser, cx);
-        browser.keys(cx, "shift-cmd-j");
+        browser.keys(cx, "alt-cmd-l");
         browser.redraw(cx);
         let popover = |browser: &Browser| {
             browser
@@ -289,7 +289,7 @@ fn escape_closes_downloads_opened_over_a_new_tab_before_cancelling_it(cx: &mut T
         assert_eq!(
             popover(&browser),
             Some(ardia_state::windows::Popover::Downloads),
-            "{layout:?}: ⇧⌘J opens Downloads over the new tab"
+            "{layout:?}: ⌥⌘L opens Downloads over the new tab"
         );
         browser.keys(cx, "escape");
         assert_eq!(
