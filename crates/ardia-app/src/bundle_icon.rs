@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use sha2::{Digest, Sha256};
 
@@ -351,7 +352,7 @@ impl BundleIconWriter {
         Some(Synced { step, ok })
     }
 
-    pub fn sync(self: &Arc<Self>, shown: &str, chosen: bool) {
+    pub fn sync(self: &Arc<Self>, shown: &str, chosen: bool) -> Option<JoinHandle<()>> {
         let ticket = self.ticket(chosen);
         let me = Arc::clone(self);
         let shown = shown.to_owned();
@@ -362,9 +363,9 @@ impl BundleIconWriter {
                 let _counting = carried.enter();
                 me.sync_now(ticket, &shown);
             });
-        if let Err(problem) = spawned {
-            log::warn!("the bundle icon sync didn't start: {problem}");
-        }
+        spawned
+            .inspect_err(|problem| log::warn!("the bundle icon sync didn't start: {problem}"))
+            .ok()
     }
 }
 
