@@ -163,7 +163,7 @@ const WAYLAND_SESSION = { WAYLAND_DISPLAY: "wayland-0", XDG_SESSION_TYPE: "wayla
 test("with the GPUI app library and no Wayland session the browser runs on X11 unless a platform was chosen", (t) => {
   assert.deepEqual(launch(t, ["https://example.com"], { appLibrary: true }), ["browser --ozone-platform=x11", "browser https://example.com"]);
   assert.deepEqual(launch(t, ["https://example.com"], { appLibrary: true, sharedWayland: true }), ["browser --ozone-platform=x11", "browser https://example.com"]);
-  assert.deepEqual(launch(t, ["--ozone-platform=wayland"], { appLibrary: true }), SHARED);
+  assert.deepEqual(launch(t, ["--ozone-platform=wayland"], { appLibrary: true, sharedWayland: true }), SHARED);
   assert.deepEqual(launch(t, ["--ozone-platform=x11"], { appLibrary: true, sharedWayland: true, env: WAYLAND_SESSION }), ["browser --ozone-platform=x11"]);
   assert.deepEqual(launch(t, ["https://example.com"], { appLibrary: true, flatpak: true, env: { FLATPAK_ID: "dev.ardia.Ardia" } }), ["cobalt --ozone-platform=x11", "cobalt https://example.com"]);
   assert.deepEqual(launch(t, ["https://example.com"]), ["browser https://example.com"]);
@@ -194,9 +194,18 @@ test("ARDIA_OZONE_PLATFORM chooses the platform when no switch does, and anythin
   assert.deepEqual(launch(t, [], { ...app, env: { ARDIA_OZONE_PLATFORM: "Wayland" } }), ["browser --ozone-platform=x11"]);
 });
 
+test("a Wayland platform chosen by switch or ARDIA_OZONE_PLATFORM shares the display only when the engine ships its libwayland", (t) => {
+  const unshared = ["browser --ozone-platform=wayland"];
+  for (const sharedWayland of [false, true]) {
+    const expected = sharedWayland ? SHARED : unshared;
+    assert.deepEqual(launch(t, ["--ozone-platform=wayland"], { appLibrary: true, sharedWayland, env: WAYLAND_SESSION }), expected, `switch, shared ${sharedWayland}`);
+    assert.deepEqual(launch(t, [], { appLibrary: true, sharedWayland, env: { ...WAYLAND_SESSION, ARDIA_OZONE_PLATFORM: "wayland" } }), expected, `variable, shared ${sharedWayland}`);
+  }
+});
+
 test("switches after -- are positional, so they choose no platform and don't count as --no-sandbox", (t) => {
   assert.deepEqual(launch(t, ["--", "--ozone-platform=wayland"], { appLibrary: true }), ["browser --ozone-platform=x11", "browser --", "browser --ozone-platform=wayland"]);
-  assert.deepEqual(launch(t, ["--ozone-platform=wayland", "--", "page"], { appLibrary: true }), [...SHARED, "browser --", "browser page"]);
+  assert.deepEqual(launch(t, ["--ozone-platform=wayland", "--", "page"], { appLibrary: true, sharedWayland: true }), [...SHARED, "browser --", "browser page"]);
   assert.deepEqual(launch(t, ["--", "--no-sandbox"], { command: null }), ["browser --", "browser --no-sandbox"]);
 });
 

@@ -224,7 +224,7 @@ if [[ -f "$here/libardia_app.so" ]]; then
     esac
     set -- "--ozone-platform=$platform_chosen" "$@"
   fi
-  [[ "$platform_chosen" == wayland ]] && set -- --ardia-shared-wayland-display "$@"
+  [[ "$platform_chosen" == wayland && -f "$here/libwayland-client.so.0" ]] && set -- --ardia-shared-wayland-display "$@"
 fi
 for argument in "$@"; do
   [[ "$argument" == -- ]] && break
