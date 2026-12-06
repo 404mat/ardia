@@ -18,7 +18,6 @@ use crate::primitives::controls::panel_shadows;
 use crate::primitives::fade_label::fade_label;
 use crate::primitives::favicon::render_favicon;
 use crate::primitives::icons::{Icon, icon};
-use crate::primitives::scroll_bar::scroll_bar;
 use crate::scale::{points, px};
 use crate::sidebar::drag_motion::{ROOM_OMEGA, Slide};
 use crate::sidebar::tab_row::row_id;
@@ -400,8 +399,7 @@ fn panel_body(c: &Chrome, folder: &TileFolder, members: &[Arc<Tab>], width: f32)
     let p = *c.p;
     let menu_emit = c.emit.clone();
     let menu_folder = folder.id.clone();
-    let scroll_key = panel_scroll_key(&c.window.id);
-    let handle = crate::sidebar::scroll_edge::handle(&scroll_key);
+    let handle = crate::sidebar::scroll_edge::handle(&panel_scroll_key(&c.window.id));
     div()
         .w(px(width))
         .p(px(PANEL_PAD))
@@ -442,27 +440,15 @@ fn panel_body(c: &Chrome, folder: &TileFolder, members: &[Arc<Tab>], width: f32)
         )
         .child(
             div()
+                .id("folder-panel-members")
+                .debug_selector(|| "folder-panel-members".into())
                 .min_h_0()
-                .relative()
                 .flex()
                 .flex_col()
-                .child(
-                    div()
-                        .id("folder-panel-members")
-                        .debug_selector(|| "folder-panel-members".into())
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(sidebar::row_gap()))
-                        .overflow_y_scroll()
-                        .track_scroll(&handle)
-                        .children(members.iter().map(|tab| member_row(c, tab))),
-                )
-                .child(
-                    scroll_bar(format!("folder-panel-scroller:{scroll_key}"), &handle, &p)
-                        .trailing(-PANEL_PAD)
-                        .counts("sidebar_scroller_drags"),
-                ),
+                .gap(px(sidebar::row_gap()))
+                .overflow_y_scroll()
+                .track_scroll(&handle)
+                .children(members.iter().map(|tab| member_row(c, tab))),
         )
 }
 

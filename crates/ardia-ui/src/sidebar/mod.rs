@@ -62,7 +62,6 @@ use gpui::{
 
 use crate::msg::{MenuTarget, Msg};
 use crate::primitives::icons::Icon;
-use crate::primitives::scroll_bar::{TRACK_END, scroll_bar};
 use crate::sidebar::footer::{footer, footer_height, footer_moving};
 use crate::sidebar::header::header;
 use crate::sidebar::pager::{Phase, with_pager};
@@ -991,7 +990,6 @@ pub fn new_tab_at_top(c: &Chrome) -> bool {
 }
 
 pub const GLOW_ROOM: f32 = 24.0;
-pub const SCROLLER_CLEARANCE: f32 = crate::window::layout::RESIZE_HANDLE / 2.0 + 1.0;
 
 pub fn list_glow_room(scrolled: bool, lift: f32, under_fixed_tiles: bool) -> f32 {
     let room = if scrolled { lift.max(0.0) } else { GLOW_ROOM };
@@ -1150,66 +1148,51 @@ fn page(
         ))
         .child(
             div()
+                .id(SharedString::from(format!("sidebar-list:{key}")))
+                .debug_selector(|| "sidebar-list".into())
                 .flex_1()
                 .min_h_0()
                 .mx(px(-sidebar::INSET - side_room))
+                .px(px(sidebar::INSET + side_room))
                 .mt(px(-glow_room))
-                .relative()
+                .pt(px(glow_room))
                 .flex()
                 .flex_col()
+                .overflow_y_scroll()
+                .restrict_scroll_to_axis()
+                .track_scroll(&handle)
                 .child(
                     div()
-                        .id(SharedString::from(format!("sidebar-list:{key}")))
-                        .debug_selector(|| "sidebar-list".into())
-                        .flex_1()
-                        .min_h_0()
-                        .px(px(sidebar::INSET + side_room))
-                        .pt(px(glow_room))
+                        .flex_none()
                         .flex()
                         .flex_col()
-                        .overflow_y_scroll()
-                        .restrict_scroll_to_axis()
-                        .track_scroll(&handle)
-                        .child(
-                            div()
-                                .flex_none()
-                                .flex()
-                                .flex_col()
-                                .children(drag::pin_slot_gap(c))
-                                .when(has_tiles && !fixed, |this| {
-                                    this.child(crate::window::parts::inline_while(
-                                        scrolling,
-                                        || tile_grid(c, profile, inner, 0.0),
-                                    ))
-                                })
-                                .child(crate::window::parts::inline_while(scrolling, || {
-                                    rows(
-                                        c,
-                                        sections,
-                                        profile,
-                                        !docked,
-                                        has_tiles.then_some(fixed),
-                                        (&key, &handle),
-                                        (page_height - player_height).max(0.0),
-                                    )
-                                }))
-                                .children(
-                                    (*profile == c.window.profile_id)
-                                        .then(|| clean_up_upsell::upsell(c))
-                                        .flatten(),
-                                ),
-                        )
-                        .child(empty_area(c, &key, docked))
-                        .when(docked, |this| {
-                            this.child(div().flex_none().h(px(DOCKED_LIST_PAD)))
-                        }),
+                        .children(drag::pin_slot_gap(c))
+                        .when(has_tiles && !fixed, |this| {
+                            this.child(crate::window::parts::inline_while(scrolling, || {
+                                tile_grid(c, profile, inner, 0.0)
+                            }))
+                        })
+                        .child(crate::window::parts::inline_while(scrolling, || {
+                            rows(
+                                c,
+                                sections,
+                                profile,
+                                !docked,
+                                has_tiles.then_some(fixed),
+                                (&key, &handle),
+                                (page_height - player_height).max(0.0),
+                            )
+                        }))
+                        .children(
+                            (*profile == c.window.profile_id)
+                                .then(|| clean_up_upsell::upsell(c))
+                                .flatten(),
+                        ),
                 )
-                .child(
-                    scroll_bar(format!("sidebar-scroller:{key}"), &handle, c.p)
-                        .insets(glow_room + TRACK_END, TRACK_END)
-                        .trailing(side_room + SCROLLER_CLEARANCE)
-                        .counts("sidebar_scroller_drags"),
-                ),
+                .child(empty_area(c, &key, docked))
+                .when(docked, |this| {
+                    this.child(div().flex_none().h(px(DOCKED_LIST_PAD)))
+                }),
         )
         .child(edge_slot(bottom_line, -sidebar::SCROLL_EDGE_LINE))
         .children(crate::media::sidebar_player::sidebar_player(
