@@ -9,6 +9,7 @@ use ardia_state::{Action, NewTab, ProfileId, ProfilePatch, TabId};
 use gpui::{Context, Window};
 use std::sync::Arc;
 
+use crate::content::nav_buttons::back_msgs;
 use crate::host::{DevToolsPanel, PageCommand, UtilityWindowKind};
 use crate::msg::{FindMsg, Msg, RenameTarget};
 use crate::pages::{OpenPlan, PageKind, plan_open};
@@ -988,8 +989,11 @@ impl BrowserWindowView {
                 }
             }
             Command::Back => {
-                if let Some(tab) = tab {
-                    send(self, Msg::Back(tab), window, cx);
+                if let Some(page) = active.as_ref() {
+                    let back_to_new_tab = self.host.back_to_new_tab(&page.id);
+                    for msg in back_msgs(&self.state, page, back_to_new_tab) {
+                        send(self, msg, window, cx);
+                    }
                 }
             }
             Command::Forward => {
