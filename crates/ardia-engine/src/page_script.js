@@ -2213,6 +2213,10 @@
   const NativeMutationObserver = window.MutationObserver;
   const after = (fn, ms) => apply(setTimer, window, [fn, ms]);
   const nextFrame = (fn) => apply(raf, window, [fn]);
+  const idleCallback = window.requestIdleCallback;
+  const THEME_IDLE_WAIT_MS = 1000;
+  const whenIdle = (fn) =>
+    typeof idleCallback === "function" ? apply(idleCallback, window, [fn, { timeout: THEME_IDLE_WAIT_MS }]) : fn();
   let metaMedia = [];
   let metaMediaKey = "";
   const watchMetaMedia = (queries, onChange) => {
@@ -2350,7 +2354,7 @@
     });
     for (const el of [document.documentElement, document.body])
       if (el) observer.observe(el, { attributes: true, attributeOldValue: true, attributeFilter: ["class", "style", "data-theme"] });
-    for (const ms of [300, 1000, 3000]) after(scheduleTheme, ms);
+    for (const ms of [300, 1000, 3000]) after(() => whenIdle(scheduleTheme), ms);
   };
   onReady(startTheme);
   const resendTheme = () => {
