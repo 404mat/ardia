@@ -2837,7 +2837,7 @@ impl BrowserWindowView {
             window,
             cx,
         );
-        let cancelled = self.state.tab(fresh.tab.as_str()).is_none();
+        let cancelled = fresh.cancel_landed(&self.state, &self.window_id);
         if !cancelled {
             ardia_telemetry::counts::count("fresh_new_tab_escape_cancels_refused");
             return false;

@@ -574,6 +574,7 @@ impl BrowserState {
             && found.url.is_empty()
             && found.pin.is_none()
             && found.live.navigation.is_none()
+            && !found.live.loading
             && !found.live.can_go_back
             && !found.live.can_go_forward
             && !found.live.peek
@@ -588,6 +589,7 @@ impl BrowserState {
         found.id != back.id
             && back.window_id == found.window_id
             && back.profile_id == found.profile_id
+            && !back.live.peek
             && (back.page.has_page() || crate::pin_share::holder_of(self, &back.id).is_none())
             && self.fresh_tab_untouched(tab)
     }

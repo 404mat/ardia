@@ -193,3 +193,36 @@ fn cancelling_back_to_a_kept_running_top_app_opens_no_replacement_tab() {
         check_invariants(&w.state);
     }
 }
+
+#[test]
+fn a_blank_tab_that_started_loading_is_kept() {
+    let (mut w, window, page, blank) = page_then_blank();
+    w.act(Action::UpdatePage {
+        tab: blank.clone(),
+        update: PageUpdate {
+            loading: Some(true),
+            ..PageUpdate::default()
+        },
+    });
+    assert!(!cancel(&mut w, &blank, &page));
+    assert!(w.state.tab(blank.as_str()).is_some());
+    assert_eq!(w.active(&window), blank);
+}
+
+#[test]
+fn a_peek_is_never_the_tab_to_go_back_to() {
+    let (mut w, window, _, blank) = page_then_blank();
+    let peek = w
+        .act(Action::OpenPeek {
+            window,
+            url: "https://peek.test/".into(),
+            source: Some(blank.clone()),
+        })
+        .tab
+        .expect("a peek tab");
+    assert!(w.state.tab(peek.as_str()).is_some_and(|t| t.live.peek));
+    assert!(!cancel(&mut w, &blank, &peek));
+    assert!(w.state.tab(blank.as_str()).is_some());
+    assert!(w.state.tab(peek.as_str()).is_some());
+    check_invariants(&w.state);
+}

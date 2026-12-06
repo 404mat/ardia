@@ -29,6 +29,13 @@ impl FreshTab {
             && state.fresh_tab_returns_to(self.tab.as_str(), self.previous.as_str()))
         .then(|| self.previous.clone())
     }
+
+    pub fn cancel_landed(&self, state: &BrowserState, window: &WindowId) -> bool {
+        state.tab(self.tab.as_str()).is_none()
+            && state
+                .active_tab(window.as_str())
+                .is_some_and(|active| active.id == self.previous)
+    }
 }
 
 #[cfg(test)]
@@ -103,5 +110,39 @@ mod tests {
             .dispatch(Action::ForgetTabs { tabs: vec![page] })
             .expect("close the page");
         assert_eq!(fresh.returns_to(&store.snapshot(), &window), None);
+    }
+
+    #[test]
+    fn a_cancel_lands_only_when_the_blank_tab_is_gone_and_the_previous_one_is_in_front() {
+        let (store, window, page) = store_with_page();
+        let other = store
+            .dispatch(Action::NewTab {
+                window: window.clone(),
+                tab: NewTab {
+                    url: Some("https://other.example".to_owned()),
+                    ..NewTab::default()
+                },
+            })
+            .expect("another page")
+            .tab
+            .expect("a tab id");
+        store
+            .dispatch(Action::ActivateTab { tab: page.clone() })
+            .expect("back to the page");
+        let blank = open_blank(&store, &window);
+        let fresh = FreshTab::opened(&store.snapshot(), &window, Some(page.clone()))
+            .expect("the blank tab is fresh");
+        assert!(!fresh.cancel_landed(&store.snapshot(), &window));
+        store
+            .dispatch(Action::ForgetTabs { tabs: vec![blank] })
+            .expect("the blank tab goes");
+        store
+            .dispatch(Action::ActivateTab { tab: other })
+            .expect("another tab in front");
+        assert!(!fresh.cancel_landed(&store.snapshot(), &window));
+        store
+            .dispatch(Action::ActivateTab { tab: page })
+            .expect("the previous tab in front");
+        assert!(fresh.cancel_landed(&store.snapshot(), &window));
     }
 }
