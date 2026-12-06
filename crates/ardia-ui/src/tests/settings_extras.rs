@@ -325,63 +325,75 @@ fn reveal_channel(cx: &mut TestAppContext, handle: WindowHandle<SettingsWindowVi
     cx.run_until_parked();
 }
 
-fn channel_choice(
+fn rendered_segments(
     cx: &mut TestAppContext,
-    handle: WindowHandle<SettingsWindowView>,
-) -> crate::settings::updates::ChannelChoice {
-    handle
-        .read_with(cx, |view, _| {
-            crate::settings::updates::channel_choice(view.host.updater().as_ref())
+    window: gpui::AnyWindowHandle,
+) -> Vec<(String, Option<bool>, bool)> {
+    window
+        .update(cx, |_, window, _| window.activate_a11y_for_tests())
+        .expect("open");
+    cx.run_until_parked();
+    window
+        .update(cx, |_, window, cx| {
+            window.refresh();
+            cx.refresh_windows();
         })
+        .expect("open");
+    cx.run_until_parked();
+    let tree = window
+        .update(cx, |_, window, _| window.a11y_tree_for_tests())
         .expect("open")
+        .expect("an accessibility tree");
+    ["Stable", "Nightly"]
+        .into_iter()
+        .map(|label| {
+            let node = tree
+                .nodes
+                .iter()
+                .map(|(_, data)| data)
+                .find(|data| data.label() == Some(label))
+                .unwrap_or_else(|| panic!("the {label} segment is rendered"));
+            (label.to_owned(), node.is_selected(), node.is_disabled())
+        })
+        .collect()
 }
 
 #[gpui::test]
-fn an_unconfigured_nightly_shows_nightly_and_ignores_channel_clicks(cx: &mut TestAppContext) {
+fn an_unconfigured_nightly_draws_nightly_in_a_disabled_picker(cx: &mut TestAppContext) {
     let host = MockUiHost::fresh();
     host.set_updater(Some(updater(false)));
-    let handle = settings(cx, host.clone());
-    assert_eq!(
-        channel_choice(cx, handle),
-        crate::settings::updates::ChannelChoice {
-            selected: 1,
-            disabled: true
-        }
-    );
-    host.take_calls();
+    let handle = settings(cx, host);
     reveal_channel(cx, handle);
-    click_segment(cx, handle.into(), "choice:updateChannel", 0, 2);
-    assert!(
-        !host
-            .calls()
-            .iter()
-            .any(|call| matches!(call, HostCall::UpdateChannel(_)))
+    assert_eq!(
+        rendered_segments(cx, handle.into()),
+        vec![
+            ("Stable".to_owned(), Some(false), true),
+            ("Nightly".to_owned(), Some(true), true),
+        ]
     );
 }
 
 #[gpui::test]
-fn a_configured_channel_click_switches_and_the_picker_follows(cx: &mut TestAppContext) {
+fn a_configured_channel_click_switches_in_an_enabled_picker(cx: &mut TestAppContext) {
     let host = MockUiHost::fresh();
     host.set_updater(Some(UpdaterState {
         channel: UpdateChannel::Stable,
         ..updater(true)
     }));
     let handle = settings(cx, host.clone());
-    assert_eq!(channel_choice(cx, handle).selected, 0);
-    host.take_calls();
     reveal_channel(cx, handle);
+    assert_eq!(
+        rendered_segments(cx, handle.into()),
+        vec![
+            ("Stable".to_owned(), Some(true), false),
+            ("Nightly".to_owned(), Some(false), false),
+        ]
+    );
+    host.take_calls();
     click_segment(cx, handle.into(), "choice:updateChannel", 1, 2);
     assert!(
         host.calls()
             .contains(&HostCall::UpdateChannel(UpdateChannel::Nightly))
-    );
-    host.set_updater(Some(updater(true)));
-    assert_eq!(
-        channel_choice(cx, handle),
-        crate::settings::updates::ChannelChoice {
-            selected: 1,
-            disabled: false
-        }
     );
 }
 

@@ -1089,9 +1089,9 @@ caller: sync keys, sealing and opening files and passwords, and the recovery phr
 ### Updates and kill switches
 
 The GPUI app doesn't call `ArdiaUpdates` yet (#7143): only the retired web shell did. Its Settings › Updates shows the
-running build's version (`ARDIA_RELEASE_VERSION`, built into `libardia_app.so`) and channel, with the update toggle and
-channel picker disabled under "Updates aren't set up for this build." What follows describes the engine API and the web
-shell that used it.
+running build's version (`ARDIA_RELEASE_VERSION`, built into `libardia_app.so`) and channel, with the update toggle,
+channel picker and Check Now disabled under "Updates aren't set up for this build." What follows describes the engine
+API and the web shell that used it.
 
 - **Check.** With an engine that serves `ArdiaUpdates.releases`, Settings › General shows Updates. The host reads
   GitHub's release list for ardia-browser/ardia (`ac_linux_updates.cc`: a cookieless GET of a fixed URL, at most

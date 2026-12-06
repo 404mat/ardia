@@ -198,8 +198,8 @@ pub fn channel_of_version(version: &str) -> UpdateChannel {
     }
 }
 
-pub fn chosen_channel(saved: Option<&str>, build: UpdateChannel) -> UpdateChannel {
-    saved.and_then(channel_named).unwrap_or(build)
+pub fn chosen_channel(saved: Option<&str>, build: impl FnOnce() -> UpdateChannel) -> UpdateChannel {
+    saved.and_then(channel_named).unwrap_or_else(build)
 }
 
 pub fn channel_named(name: &str) -> Option<UpdateChannel> {
@@ -1474,7 +1474,7 @@ impl Updater {
     pub fn channel(&self) -> UpdateChannel {
         chosen_channel(
             platform::default_string(CHANNEL_DEFAULTS_KEY).as_deref(),
-            Self::build_channel(),
+            Self::build_channel,
         )
     }
 
@@ -2682,10 +2682,11 @@ mod tests {
 
     #[test]
     fn a_saved_channel_wins_over_the_build_channel() {
-        assert_eq!(chosen_channel(Some("stable"), NIGHTLY), STABLE);
-        assert_eq!(chosen_channel(Some("nightly"), STABLE), NIGHTLY);
-        assert_eq!(chosen_channel(None, NIGHTLY), NIGHTLY);
-        assert_eq!(chosen_channel(Some("beta"), NIGHTLY), NIGHTLY);
+        let unused = || -> UpdateChannel { panic!("a saved channel skips the build channel") };
+        assert_eq!(chosen_channel(Some("stable"), unused), STABLE);
+        assert_eq!(chosen_channel(Some("nightly"), unused), NIGHTLY);
+        assert_eq!(chosen_channel(None, || NIGHTLY), NIGHTLY);
+        assert_eq!(chosen_channel(Some("beta"), || NIGHTLY), NIGHTLY);
     }
 
     #[cfg(not(target_os = "macos"))]
