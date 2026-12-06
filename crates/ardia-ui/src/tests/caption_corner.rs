@@ -1,0 +1,146 @@
+use std::sync::Arc;
+use std::time::Duration;
+
+use ardia_state::shortcuts::Platform;
+use ardia_state::{Action, TabId, WindowId};
+use gpui::{TestAppContext, px};
+
+use super::support::Browser;
+use crate::msg::Msg;
+use crate::plugins::model::{
+    HostAction, PageBarButton, PageBarMatch, PluginHost, PluginNode, SurfaceMount,
+};
+use crate::sidebar::motion_clock;
+use crate::window::caption_buttons::draw_as;
+
+struct DrawnAsWindows;
+
+impl DrawnAsWindows {
+    fn on() -> DrawnAsWindows {
+        draw_as(Some(Platform::Windows));
+        DrawnAsWindows
+    }
+}
+
+impl Drop for DrawnAsWindows {
+    fn drop(&mut self) {
+        draw_as(None);
+        motion_clock::run_freely();
+    }
+}
+
+fn set(browser: &Browser, cx: &mut TestAppContext, key: &str, value: &str) {
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: ardia_state::settings::SettingsPatch::new().set(key, value),
+            from_sync: false,
+        },
+    );
+}
+
+fn hide_tabs(browser: &Browser, cx: &mut TestAppContext) {
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            view.handle(Msg::command("toggleSidebar"), window, cx);
+            view.dock.snap(0.0);
+        })
+        .expect("the window is open");
+    browser.redraw(cx);
+}
+
+struct TrailingActions;
+
+impl PluginHost for TrailingActions {
+    fn window_eligible(&self, _: &WindowId) -> bool {
+        true
+    }
+
+    fn surface_tree(&self, _: &str, _: &str) -> Option<PluginNode> {
+        None
+    }
+
+    fn mount_surface(&self, _: SurfaceMount) {}
+
+    fn unmount_surface(&self, _: &str, _: &str, _: &WindowId) {}
+
+    fn fire(
+        &self,
+        _: &str,
+        _: &str,
+        _: &WindowId,
+        _: &str,
+        _: Vec<serde_json::Value>,
+        _: bool,
+    ) -> bool {
+        false
+    }
+
+    fn open_url(&self, _: &WindowId, _: &str) {}
+
+    fn page_bar(&self, _: &WindowId, _: &TabId) -> Option<PageBarMatch> {
+        Some(PageBarMatch {
+            plugin: "Docs".into(),
+            url: "https://example.com/docs".into(),
+            at: 0,
+            buttons: vec![
+                PageBarButton::Action(HostAction::Address),
+                PageBarButton::Action(HostAction::CopyLink),
+                PageBarButton::Action(HostAction::Extensions),
+                PageBarButton::Action(HostAction::Split),
+            ],
+        })
+    }
+}
+
+#[gpui::test]
+fn a_plugin_page_bar_stops_short_of_the_corner_caption_buttons(cx: &mut TestAppContext) {
+    let _windows = DrawnAsWindows::on();
+    let browser = Browser::open(cx);
+    set(&browser, cx, "addressBar", "sidebar");
+    let plugins: Arc<dyn PluginHost> = Arc::new(TrailingActions);
+    browser.host.set_plugins(Some(plugins));
+    hide_tabs(&browser, cx);
+    let corner = browser
+        .bounds(cx, "caption-corner")
+        .expect("a hidden sidebar puts the caption buttons in the corner");
+    let trailing = browser
+        .bounds(cx, "plugin-page-bar-trailing")
+        .expect("the page bar draws its trailing actions");
+    assert!(
+        trailing.right() <= corner.left(),
+        "the page bar's actions {trailing:?} end left of the caption buttons {corner:?}"
+    );
+}
+
+#[gpui::test]
+fn the_corner_caption_buttons_stay_until_the_strip_peek_brings_its_own(cx: &mut TestAppContext) {
+    let _windows = DrawnAsWindows::on();
+    let browser = Browser::open(cx);
+    set(&browser, cx, "tabLayout", "top");
+    hide_tabs(&browser, cx);
+    assert!(
+        browser.bounds(cx, "caption-corner").is_some(),
+        "hidden horizontal tabs leave the caption buttons in the corner"
+    );
+    motion_clock::step_by_hand();
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        peek.out = true;
+        peek.from = 0.0;
+        peek.leave_at = None;
+        peek.moved_at = Some(motion_clock::now());
+    });
+    motion_clock::advance(Duration::from_millis(10));
+    browser.redraw(cx);
+    let corner = browser
+        .bounds(cx, "caption-corner")
+        .expect("the corner keeps its buttons while the peek's are still above the window");
+    assert!(corner.top() >= px(0.0), "{corner:?}");
+    motion_clock::advance(Duration::from_millis(400));
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "caption-corner").is_none(),
+        "the fully shown peek draws the only set"
+    );
+}

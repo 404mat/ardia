@@ -1462,7 +1462,7 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
     let shown_actions = if pane.in_split { 0 } else { actions.len() };
     let corner_room = crate::window::caption_buttons::toolbar_corner_room(
         c.layout,
-        ardia_state::shortcuts::Platform::current(),
+        crate::window::caption_buttons::platform(),
         pane.left + pane.width,
     );
     let width = (pane.width - corner_room).max(0.0);

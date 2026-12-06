@@ -4981,7 +4981,7 @@ impl BrowserWindowView {
             },
             cx,
         );
-        let control_platform = ardia_state::shortcuts::Platform::current();
+        let control_platform = crate::window::caption_buttons::platform();
         let (maximized, full_screen) = (window.is_maximized(), window.is_fullscreen());
         let peek_controls = layout
             .peek
@@ -5015,7 +5015,7 @@ impl BrowserWindowView {
             control_platform,
             maximized,
             full_screen,
-            strip_peek && tab_strip::peek_shown(&self.window_id),
+            strip_peek && tab_strip::peek_controls_shown(&self.window_id),
         );
         let strip_peek_controls = if strip_peek {
             crate::window::caption_buttons::window_controls_at(

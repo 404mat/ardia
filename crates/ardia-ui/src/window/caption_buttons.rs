@@ -252,6 +252,42 @@ pub fn toolbar_corner_room(
     corner_room(captions(platform, false, false).len())
 }
 
+pub fn bar_trailing_edge(
+    layout: &crate::window::layout::ChromeLayout,
+    platform: Platform,
+    bar_width: f32,
+    edge: f32,
+) -> f32 {
+    edge + toolbar_corner_room(layout, platform, bar_width)
+}
+
+pub const MOST_CONTROLS: usize = 4;
+
+pub fn controls_on_screen(first_light: [f32; 2], window_width: f32) -> bool {
+    let first = control_center(first_light, 0);
+    let last = control_center(first_light, MOST_CONTROLS - 1);
+    first[0] - BUTTON / 2.0 >= 0.0 && last[0] + BUTTON / 2.0 <= window_width
+}
+
+#[cfg(test)]
+thread_local! {
+    static PLATFORM_FOR_TESTS: std::cell::Cell<Option<Platform>> =
+        const { std::cell::Cell::new(None) };
+}
+
+#[cfg(test)]
+pub fn draw_as(platform: Option<Platform>) {
+    PLATFORM_FOR_TESTS.with(|cell| cell.set(platform));
+}
+
+pub fn platform() -> Platform {
+    #[cfg(test)]
+    if let Some(platform) = PLATFORM_FOR_TESTS.with(std::cell::Cell::get) {
+        return platform;
+    }
+    Platform::current()
+}
+
 pub fn corner_plate(
     layout: &crate::window::layout::ChromeLayout,
     count: usize,
@@ -304,17 +340,28 @@ pub fn corner_captions(
             .child(crate::content::web_slot::page_hole(radius))
             .into_any_element()
     });
-    plate
-        .into_iter()
-        .chain(shown.into_iter().enumerate().map(|(index, control)| {
+    if shown.is_empty() {
+        return Vec::new();
+    }
+    let left = first[0] - BUTTON / 2.0;
+    let top = first[1] - BUTTON / 2.0;
+    let group = div()
+        .debug_selector(|| "caption-corner".into())
+        .absolute()
+        .left(px(left))
+        .top(px(top))
+        .w(px(corner[0] - CORNER_INSET - left))
+        .h(px(BUTTON))
+        .children(shown.into_iter().enumerate().map(|(index, control)| {
             caption_button(
                 control,
-                [first[0] + index as f32 * PITCH, first[1]],
+                [BUTTON / 2.0 + index as f32 * PITCH, BUTTON / 2.0],
                 c.p,
                 closes_the_browser_window(c),
             )
         }))
-        .collect()
+        .into_any_element();
+    plate.into_iter().chain([group]).collect()
 }
 
 pub fn menu_anchor(center: [f32; 2], origin: [f32; 2]) -> gpui::Point<gpui::Pixels> {
@@ -494,19 +541,10 @@ mod tests {
         has_sidebar: bool,
     ) -> crate::window::layout::ChromeLayout {
         crate::window::layout::chrome_layout(crate::window::layout::LayoutInput {
-            width: 1200.0,
-            height: 800.0,
-            layout: kind,
-            inset: 9.0,
-            sidebar_width: 236.0,
-            trailing: false,
             dock,
             peek,
-            compact: false,
-            full_screen: false,
-            page_full_screen: false,
             has_sidebar,
-            field_hidden: false,
+            ..input_of(kind)
         })
     }
 
@@ -610,6 +648,8 @@ mod tests {
             page_full_screen: false,
             has_sidebar: true,
             field_hidden: false,
+            window_radius: crate::window::layout::WINDOW_CORNER_RADIUS,
+            window_edge_radius: crate::window::layout::WINDOW_CORNER_RADIUS,
         }
     }
 
@@ -635,6 +675,109 @@ mod tests {
         );
         assert_eq!(corner_plate(&arc, 0), None, "no captions, no plate");
         assert_eq!(corner_room(0), 0.0);
+    }
+
+    #[test]
+    fn a_sliding_sidebar_takes_the_controls_only_once_they_are_all_on_screen() {
+        use ardia_state::model::EffectiveLayout;
+        for kind in [EffectiveLayout::Sidebar, EffectiveLayout::ArcSidebar] {
+            for trailing in [false, true] {
+                for step in 0..=100 {
+                    let t = step as f32 / 100.0;
+                    for (dock, peek) in [(t, 0.0), (0.0, t)] {
+                        let layout = crate::window::layout::chrome_layout(
+                            crate::window::layout::LayoutInput {
+                                dock,
+                                peek,
+                                trailing,
+                                ..input_of(kind)
+                            },
+                        );
+                        let case = format!("{kind:?} trailing {trailing} dock {dock} peek {peek}");
+                        assert!(
+                            layout.controls.is_some() != layout.caption_corner.is_some(),
+                            "{case}: exactly one set of window controls"
+                        );
+                        if let Some(spot) = layout.controls {
+                            let first = control_center(spot, 0);
+                            let last = control_center(spot, MOST_CONTROLS - 1);
+                            assert!(
+                                first[0] - BUTTON / 2.0 >= 0.0
+                                    && last[0] + BUTTON / 2.0 <= layout.width,
+                                "{case}: the sidebar's controls are on screen: {first:?}..{last:?}"
+                            );
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_open_side_panel_moves_the_corner_caption_buttons_off_its_header() {
+        use ardia_state::model::EffectiveLayout;
+        for kind in [EffectiveLayout::Sidebar, EffectiveLayout::ArcSidebar] {
+            let mut layout = hidden_layout(kind, 0.0, 0.0, true);
+            let panel_room = 320.0;
+            layout.reserve_side_panel_room(panel_room);
+            let corner = layout.caption_corner.expect("a corner");
+            assert_eq!(corner[0], layout.card.right(), "{kind:?}");
+            let count = captions(Platform::Windows, false, false).len();
+            let first = corner_first(corner, count);
+            let close_right = first[0] + (count - 1) as f32 * PITCH + BUTTON / 2.0;
+            assert!(
+                close_right <= layout.card.right(),
+                "{kind:?}: close stays left of the side panel at {}: {close_right}",
+                layout.card.right()
+            );
+            assert!(
+                toolbar_corner_room(&layout, Platform::Windows, layout.card.w) > 0.0,
+                "{kind:?}: the narrowed toolbar still makes room"
+            );
+            if let Some(plate) = corner_plate(&layout, count) {
+                assert!(plate.right() <= layout.card.right(), "{kind:?}: {plate:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_strip_peek_takes_the_controls_only_once_its_own_clear_the_top_edge() {
+        use crate::sidebar::tab_strip::{peek_controls_first, peek_controls_on_screen, peek_top};
+        assert!(!peek_controls_on_screen(0.0));
+        assert!(!peek_controls_on_screen(0.05), "still above the window");
+        assert!(peek_controls_on_screen(1.0));
+        for step in 0..=100 {
+            let slide = step as f32 / 100.0;
+            let top = peek_top(slide) + peek_controls_first()[1] - BUTTON / 2.0;
+            assert_eq!(
+                peek_controls_on_screen(slide),
+                slide > 0.0 && top >= 0.0,
+                "slide {slide}"
+            );
+        }
+    }
+
+    #[test]
+    fn replacement_toolbars_stop_short_of_the_corner_caption_buttons() {
+        use ardia_state::model::EffectiveLayout;
+        let layout = hidden_layout(EffectiveLayout::ArcSidebar, 0.0, 0.0, true);
+        let corner = layout.caption_corner.expect("a corner");
+        let count = captions(Platform::Windows, false, false).len();
+        let minimize_left = corner_first(corner, count)[0] - BUTTON / 2.0;
+        for edge in [
+            crate::content::developer_bar::TRAILING_EDGE,
+            crate::plugins::page_bar::TRAILING_EDGE,
+        ] {
+            let padded = bar_trailing_edge(&layout, Platform::Windows, layout.card.w, edge);
+            assert!(
+                layout.card.right() - padded <= minimize_left - CORNER_GAP + 0.01,
+                "a bar's trailing items end left of minimize"
+            );
+            assert_eq!(
+                bar_trailing_edge(&layout, Platform::Mac, layout.card.w, edge),
+                edge
+            );
+        }
     }
 
     #[test]

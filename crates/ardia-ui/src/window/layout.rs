@@ -90,7 +90,11 @@ impl ChromeLayout {
     }
 
     pub(crate) fn reserve_side_panel_room(&mut self, room: f32) {
-        self.card.w = (self.card.w - room).max(0.0);
+        let narrowed = (self.card.w - room).max(0.0);
+        if let Some(corner) = self.caption_corner.as_mut() {
+            corner[0] -= self.card.w - narrowed;
+        }
+        self.card.w = narrowed;
         self.undocked_card_width = (self.undocked_card_width - room).max(0.0);
     }
 
@@ -329,6 +333,8 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
     let reachable_spot =
         light_spot.filter(|spot| spot[0] > -lights::REACH && spot[0] < width + lights::REACH);
     let visible_lights = reachable_spot.filter(|_| !input.full_screen);
+    let on_screen_spot = reachable_spot
+        .filter(|spot| crate::window::caption_buttons::controls_on_screen(*spot, width));
     ChromeLayout {
         layout: input.layout,
         width,
@@ -347,8 +353,8 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
         toolbar: if arc { 0.0 } else { row.height },
         strip: None,
         lights: visible_lights,
-        controls: reachable_spot,
-        caption_corner: reachable_spot
+        controls: on_screen_spot,
+        caption_corner: on_screen_spot
             .is_none()
             .then(|| caption_corner(card, row, input.full_screen))
             .flatten(),

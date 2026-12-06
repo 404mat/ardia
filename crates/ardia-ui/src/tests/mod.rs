@@ -10,6 +10,7 @@ mod bar_key_loss;
 mod bookmarks_bar;
 mod bookmarks_page;
 mod browser;
+mod caption_corner;
 mod capture;
 mod capture_blocks;
 mod close_tab_entry;
