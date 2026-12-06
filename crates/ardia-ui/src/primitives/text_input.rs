@@ -1727,11 +1727,15 @@ impl TextInput {
     }
 
     fn undo_action(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
-        self.undo(cx);
+        if !self.undo(cx) && self.text.is_empty() {
+            cx.propagate();
+        }
     }
 
     fn redo_action(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
-        self.redo(cx);
+        if !self.redo(cx) && self.text.is_empty() {
+            cx.propagate();
+        }
     }
 
     fn transform_range(&self) -> Range<usize> {
@@ -4098,6 +4102,28 @@ mod tests {
         cx.simulate_keystrokes("cmd-shift-z cmd-shift-z");
         assert_eq!(text_of(&input, cx), "hellXo");
         assert!(input.read_with(cx, |i, _| i.can_redo()));
+    }
+
+    #[gpui::test]
+    #[cfg(target_os = "macos")]
+    fn an_empty_field_passes_on_only_the_history_keys_it_cannot_use(cx: &mut TestAppContext) {
+        let (input, cx) = field(cx, false);
+        let passed = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
+        cx.update(|_, cx| {
+            let undos = passed.clone();
+            cx.on_action(move |_: &Undo, _| undos.set((undos.get().0 + 1, undos.get().1)));
+            let redos = passed.clone();
+            cx.on_action(move |_: &Redo, _| redos.set((redos.get().0, redos.get().1 + 1)));
+        });
+        cx.simulate_keystrokes("cmd-z cmd-shift-z");
+        assert_eq!(passed.get(), (1, 1));
+        cx.simulate_input("a");
+        cx.simulate_keystrokes("cmd-z");
+        assert_eq!(text_of(&input, cx), "");
+        cx.simulate_keystrokes("cmd-shift-z");
+        assert_eq!(text_of(&input, cx), "a");
+        cx.simulate_keystrokes("cmd-shift-z");
+        assert_eq!(passed.get(), (1, 1));
     }
 
     #[gpui::test]

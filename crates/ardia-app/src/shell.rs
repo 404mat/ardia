@@ -1002,6 +1002,7 @@ impl Shell {
         let routes_undo = state.settings.undo_reopens_closed_tab;
         if routes_undo {
             titles.push(("undo", "Undo"));
+            titles.push(("redo", "Redo"));
         }
         let layer = crate::global_hotkey::live_shift_layer();
         if ardia_ui::keybindings::set_shift_layer(layer.clone(), cx) {

@@ -87,6 +87,14 @@ pub struct Outcome {
     pub bookmark: Option<BookmarkId>,
     pub ended_downloads: Vec<Download>,
     pub counts: Vec<(&'static str, u64)>,
+    pub reopened: Option<Reopened>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reopened {
+    Tab(TabId),
+    Window(WindowId),
+    Group(GroupId),
 }
 
 pub struct Tx<'a> {
