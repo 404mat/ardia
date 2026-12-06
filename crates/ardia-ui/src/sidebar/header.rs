@@ -27,6 +27,7 @@ pub const INDICATOR_HEIGHT: f32 = 34.0;
 pub const NAME_LIFT: f32 = 1.5;
 pub const INDICATOR_PAD: f32 = 9.0;
 pub const INDICATOR_ICON_WIDTH: f32 = 32.0;
+pub const INDICATOR_ICON_MIN_WIDTH: f32 = 26.0;
 pub const INDICATOR_RADIUS: f32 = 10.0;
 pub fn indicator_font() -> f32 {
     crate::primitives::tokens::type_size::body()
@@ -67,8 +68,11 @@ pub enum IndicatorShape {
 }
 
 pub fn indicator_shape(room: f32, text_width: f32, wanted: bool) -> IndicatorShape {
-    if !wanted || room < INDICATOR_ICON_WIDTH {
+    if !wanted || room < INDICATOR_ICON_MIN_WIDTH {
         return IndicatorShape::Hidden;
+    }
+    if room < INDICATOR_ICON_WIDTH {
+        return IndicatorShape::Icon;
     }
     let name_room = room - 2.0 * INDICATOR_PAD;
     if text_width <= name_room || name_room >= sidebar::PROFILE_NAME_MIN_TRUNCATED {
@@ -336,7 +340,7 @@ pub fn profile_indicator(c: &Chrome, room: f32) -> AnyElement {
         .into_any_element();
     let glyph = indicator_plate(c, "profile-indicator-icon", incognito)
         .debug_selector(|| "profile-indicator-icon".into())
-        .w(px(INDICATOR_ICON_WIDTH))
+        .w(px(INDICATOR_ICON_WIDTH.min(room)))
         .child(icon(
             if incognito {
                 Icon::Incognito
@@ -787,8 +791,24 @@ mod tests {
 
     #[test]
     fn the_indicator_hides_without_room_or_a_second_profile() {
-        assert_eq!(indicator_shape(31.0, 10.0, true), IndicatorShape::Hidden);
+        assert_eq!(indicator_shape(25.0, 10.0, true), IndicatorShape::Hidden);
         assert_eq!(indicator_shape(300.0, 10.0, false), IndicatorShape::Hidden);
+    }
+
+    #[test]
+    fn the_icon_narrows_to_fit_before_the_indicator_hides() {
+        assert_eq!(indicator_shape(31.0, 10.0, true), IndicatorShape::Icon);
+        assert_eq!(indicator_shape(26.0, 60.0, true), IndicatorShape::Icon);
+    }
+
+    #[test]
+    fn the_incognito_icon_fits_beside_the_sidebar_button_in_the_narrowest_sidebar() {
+        let width = ardia_theme::layout::SIDEBAR_MIN_WIDTH;
+        let left = arc_incognito_left(true, TOOLS_TOGGLE_X);
+        let (buttons, _) = nav_buttons_fitting_from(width, left + INDICATOR_ICON_WIDTH + 6.0);
+        assert!(buttons.is_empty());
+        let room = width - HEADER_RIGHT - left;
+        assert_eq!(indicator_shape(room, 60.0, true), IndicatorShape::Icon);
     }
 
     #[test]
