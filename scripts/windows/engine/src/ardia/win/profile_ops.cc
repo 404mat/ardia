@@ -14,6 +14,7 @@
 #include "base/functional/bind.h"
 #include "base/json/json_reader.h"
 #include "base/path_service.h"
+#include "base/task/thread_pool.h"
 #include "base/strings/utf_string_conversions.h"
 #include "base/win/scoped_handle.h"
 #include "chrome/browser/extensions/component_loader.h"
@@ -88,7 +89,7 @@ bool HasUsableKey(const base::FilePath& manifest) {
       crx_file::id_util::GenerateId(raw_key));
 }
 
-std::optional<base::FilePath> BundledExtension(const std::string& requested) {
+std::optional<base::FilePath> BundledExtension(std::string requested) {
   const base::FilePath path(base::UTF8ToWide(requested));
   if (!path.IsAbsolute() || path.ReferencesParent()) {
     return std::nullopt;
@@ -136,6 +137,17 @@ void LoadComponentExtension(base::FilePath root,
   std::move(reply).Run(base::DictValue().Set("id", id));
 }
 
+void LoadIntoProfile(std::string profile,
+                     Reply reply,
+                     std::optional<base::FilePath> root) {
+  if (!root) {
+    std::move(reply).Run(Error("not a bundled extension"));
+    return;
+  }
+  WithProfile(profile, base::BindOnce(&LoadComponentExtension,
+                                      std::move(*root), std::move(reply)));
+}
+
 }
 
 void RunProfileOp(base::DictValue args, Reply reply) {
@@ -144,14 +156,11 @@ void RunProfileOp(base::DictValue args, Reply reply) {
     std::move(reply).Run(Error("unsupported"));
     return;
   }
-  std::optional<base::FilePath> root = BundledExtension(Text(args, "path"));
-  if (!root) {
-    std::move(reply).Run(Error("not a bundled extension"));
-    return;
-  }
-  WithProfile(Text(args, "profile"),
-              base::BindOnce(&LoadComponentExtension, std::move(*root),
-                             std::move(reply)));
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(&BundledExtension, Text(args, "path")),
+      base::BindOnce(&LoadIntoProfile, Text(args, "profile"),
+                     std::move(reply)));
 }
 
 }
