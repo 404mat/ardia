@@ -2011,7 +2011,7 @@
           refusedStage = stage;
         }
         for (const m of attempted) if (stalled(m)) judgeAttempt(m);
-        if (activated || (stage === "createMediaKeys" && showsPlayer())) armOffer(keySystem, stage);
+        if (activated || (stage === "createMediaKeys" && isTop && showsPlayer())) armOffer(keySystem, stage);
       };
       const wrapped = asNative(requestAccess, (target, self, args) => {
         const result = apply(target, self, args);

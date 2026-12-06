@@ -833,6 +833,25 @@ test("Widevine keys refused without a click in a zero-size background frame stay
   assert.deepEqual(drmReports(env), []);
 });
 
+test("Widevine keys refused without a click in a subframe with a shown video stay quiet, but a click there still offers", async () => {
+  const quiet = loadPageScript({ top: false });
+  quiet.setPageMedia([shownVideo(quiet)]);
+  await refuseWidevineKeys(quiet);
+  assert.equal(graceTimers(quiet), 0);
+  quiet.flushTimers();
+  assert.deepEqual(drmReports(quiet), []);
+
+  const clicked = loadPageScript({ top: false });
+  clicked.setPageMedia([shownVideo(clicked)]);
+  clicked.setKeysReject(new Error("CDM Factory creation failed."));
+  clicked.setUserActive(true);
+  const access = await clicked.navigator.requestMediaKeySystemAccess("com.widevine.alpha", [{}]);
+  await assert.rejects(() => access.createMediaKeys(), /CDM Factory creation failed/);
+  await Promise.resolve();
+  clicked.flushTimers();
+  assert.deepEqual(drmReports(clicked), [{ keySystem: "com.widevine.alpha", stage: "createMediaKeys" }]);
+});
+
 test("Widevine keys refused without a click beside a CSS-hidden video stay quiet", async () => {
   for (const style of [{ visibility: "hidden" }, { visibility: "collapse" }, { display: "none" }, { opacity: "0" }]) {
     const env = loadPageScript();
