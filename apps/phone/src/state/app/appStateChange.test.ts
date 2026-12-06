@@ -9,6 +9,7 @@ const recorder = () => {
     resignActive: () => void calls.push("resignActive"),
     reportShownPage: () => void calls.push("reportShownPage"),
     rememberLaunchLook: () => void calls.push("rememberLaunchLook"),
+    wentToBackground: () => void calls.push("wentToBackground"),
   };
   return { calls, steps };
 };
@@ -16,6 +17,12 @@ const recorder = () => {
 test("leaving reports the shown page before saving the launch look", () => {
   const { calls, steps } = recorder();
   appStateChanged("background", steps);
+  assert.deepEqual(calls, ["resignActive", "reportShownPage", "rememberLaunchLook", "wentToBackground"]);
+});
+
+test("an inactive moment, such as Control Center or the app switcher, resigns without going to the background", () => {
+  const { calls, steps } = recorder();
+  appStateChanged("inactive", steps);
   assert.deepEqual(calls, ["resignActive", "reportShownPage", "rememberLaunchLook"]);
 });
 

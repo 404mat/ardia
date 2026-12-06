@@ -345,6 +345,10 @@ export const PHONE_WHATS_SENT: { title: string; items: SentItem[] }[] = [
         fields: ["pages_added_to_home_screen"],
       },
       {
+        text: "In the same daily counts: how often Clear Data on Exit cleared your tabs, history and website data, as you left Ardia or when it opened after closing without clearing. A count only, never what was cleared",
+        fields: ["data_cleared_on_leaving", "data_cleared_at_launch"],
+      },
+      {
         text: "In the same daily counts: how often you moved the Glass Clarity slider in Appearance to a new setting, counted once when you let go. A count only",
         fields: ["glass_clarity_changed"],
       },

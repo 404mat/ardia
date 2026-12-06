@@ -81,6 +81,7 @@ import type { Design } from "./lib/design";
 import { onMaterialBackSwiped } from "./components/ui/MaterialSurfaces";
 import { useTabs } from "./state/tabs/store";
 import { startUpdateChecks } from "./state/appUpdate/store";
+import { clearDataLeftFromLastSession, clearDataOnLeaving, exitClearBecameActive, listenForLeaving } from "./state/privacy/store";
 
 export default function App() {
   useState(() =>
@@ -92,7 +93,8 @@ export default function App() {
       offerPasswordsPage(() => passwordsOffered(passwordsState(), syncData().status.isEnabled));
       followDesign(applyDesign);
       startTelemetry();
-      startBrowser(applyLaunchSettings);
+      startBrowser(applyLaunchSettings, clearDataLeftFromLastSession);
+      listenForLeaving();
       startShownPage();
       startPageUi();
       startFullPageCapture();
@@ -130,7 +132,16 @@ export default function App() {
     const back = BackHandler.addEventListener("hardwareBackPress", () => useBoot.getState().ready && handleSystemBack());
     const state = AppState.addEventListener("change", (next) => {
       if (!useBoot.getState().ready) return;
-      appStateChanged(next, { becameActive: appBecameActive, resignActive: appWillResignActive, reportShownPage, rememberLaunchLook: rememberLaunchLookOnLeaving });
+      appStateChanged(next, {
+        becameActive: () => {
+          appBecameActive();
+          exitClearBecameActive();
+        },
+        resignActive: appWillResignActive,
+        reportShownPage,
+        rememberLaunchLook: rememberLaunchLookOnLeaving,
+        wentToBackground: clearDataOnLeaving,
+      });
     });
     return () => {
       back.remove();

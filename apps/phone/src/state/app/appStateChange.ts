@@ -3,6 +3,7 @@ export type AppStateSteps = {
   resignActive: () => void;
   reportShownPage: () => void;
   rememberLaunchLook: () => void;
+  wentToBackground: () => void;
 };
 
 export function appStateChanged(next: string, steps: AppStateSteps) {
@@ -14,4 +15,5 @@ export function appStateChanged(next: string, steps: AppStateSteps) {
   steps.resignActive();
   steps.reportShownPage();
   steps.rememberLaunchLook();
+  if (next === "background") steps.wentToBackground();
 }
