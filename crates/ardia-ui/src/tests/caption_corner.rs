@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use ardia_state::shortcuts::Platform;
 use ardia_state::{Action, TabId, WindowId};
-use gpui::{TestAppContext, px};
+use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext, px};
 
 use super::support::{Browser, chord};
 use crate::msg::Msg;
@@ -114,35 +114,60 @@ fn a_plugin_page_bar_stops_short_of_the_corner_caption_buttons(cx: &mut TestAppC
     );
 }
 
+fn strip_peek_at(browser: &Browser, cx: &mut TestAppContext, out: bool, from: f32, ms: u64) {
+    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+        peek.out = out;
+        peek.from = from;
+        peek.leave_at = None;
+        peek.moved_at = Some(motion_clock::now());
+    });
+    motion_clock::advance(Duration::from_millis(ms));
+    browser.redraw(cx);
+}
+
 #[gpui::test]
-fn the_corner_caption_buttons_stay_until_the_strip_peek_brings_its_own(cx: &mut TestAppContext) {
+fn the_strip_peek_never_doubles_or_covers_the_corner_caption_buttons(cx: &mut TestAppContext) {
     let _windows = DrawnAsWindows::on();
     let browser = Browser::open(cx);
     set(&browser, cx, "tabLayout", "top");
     hide_tabs(&browser, cx);
-    assert!(
-        browser.bounds(cx, "caption-corner").is_some(),
-        "hidden horizontal tabs leave the caption buttons in the corner"
-    );
     motion_clock::step_by_hand();
-    crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
-        peek.out = true;
-        peek.from = 0.0;
-        peek.leave_at = None;
-        peek.moved_at = Some(motion_clock::now());
-    });
-    motion_clock::advance(Duration::from_millis(10));
-    browser.redraw(cx);
-    let corner = browser
-        .bounds(cx, "caption-corner")
-        .expect("the corner keeps its buttons while the peek's are still above the window");
-    assert!(corner.top() >= px(0.0), "{corner:?}");
-    motion_clock::advance(Duration::from_millis(400));
-    browser.redraw(cx);
-    assert!(
-        browser.bounds(cx, "caption-corner").is_none(),
-        "the fully shown peek draws the only set"
-    );
+    for (out, from, ms) in [
+        (true, 0.0, 20),
+        (true, 0.0, 75),
+        (true, 0.0, 400),
+        (false, 1.0, 75),
+    ] {
+        strip_peek_at(&browser, cx, out, from, ms);
+        let case = format!("peek {} after {ms} ms", if out { "in" } else { "out" });
+        let corner = browser
+            .bounds(cx, "caption-corner")
+            .unwrap_or_else(|| panic!("{case}: the corner keeps the caption buttons"));
+        assert!(corner.top() >= px(0.0), "{case}: {corner:?}");
+        for control in ["caption-minimize", "caption-maximize", "caption-close"] {
+            let drawn = browser
+                .bounds(cx, control)
+                .unwrap_or_else(|| panic!("{case}: {control} is drawn"));
+            assert!(
+                corner.contains(&drawn.center()),
+                "{case}: the only {control} is the corner's: {drawn:?} in {corner:?}"
+            );
+        }
+        let sentinel = motion_clock::now();
+        crate::sidebar::tab_strip::with_peek(&browser.window, |peek| {
+            peek.leave_at = Some(sentinel)
+        });
+        let close = browser.bounds(cx, "caption-close").expect("close");
+        let mut visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_mouse_down(close.center(), MouseButton::Left, Modifiers::none());
+        let kept = crate::sidebar::tab_strip::with_peek(&browser.window, |peek| peek.leave_at);
+        visual.simulate_mouse_up(close.center(), MouseButton::Left, Modifiers::none());
+        assert_eq!(
+            kept,
+            Some(sentinel),
+            "{case}: a press on close reaches the corner button, not the strip under it"
+        );
+    }
 }
 
 #[gpui::test]

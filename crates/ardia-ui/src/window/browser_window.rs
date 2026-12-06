@@ -5015,10 +5015,9 @@ impl BrowserWindowView {
             control_platform,
             maximized,
             full_screen,
-            strip_peek && tab_strip::peek_controls_shown(&self.window_id),
         );
         let strip_peek_controls = if strip_peek {
-            crate::window::caption_buttons::window_controls_at(
+            crate::window::caption_buttons::strip_peek_window_controls(
                 &chrome,
                 tab_strip::peek_controls_first(),
                 control_platform,
@@ -5261,7 +5260,6 @@ impl BrowserWindowView {
                 ))
             })
             .children(window_controls)
-            .children(corner_captions)
             .children(floating_resize.map(&resize_handle))
             .when(strip_peek, |this| {
                 this.child(tab_strip::strip_peek(
@@ -5270,6 +5268,7 @@ impl BrowserWindowView {
                     strip_peek_controls,
                 ))
             })
+            .children(corner_captions)
             .when(downloads_open || downloads_appear > 0.0, |this| {
                 this.child(
                     deferred(downloads(&chrome, downloads_appear, downloads_press_away))

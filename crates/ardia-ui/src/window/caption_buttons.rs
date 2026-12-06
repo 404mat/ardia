@@ -288,6 +288,21 @@ pub fn platform() -> Platform {
     Platform::current()
 }
 
+pub fn corner_left(
+    layout: &crate::window::layout::ChromeLayout,
+    platform: Platform,
+) -> Option<f32> {
+    let corner = layout.caption_corner?;
+    let count = captions(platform, false, false).len();
+    (count > 0).then(|| corner_first(corner, count)[0] - BUTTON / 2.0)
+}
+
+pub const CAPTION_COUNT: usize = 3;
+
+pub fn corner_floor() -> f32 {
+    CORNER_INSET + BUTTON + (CAPTION_COUNT - 1) as f32 * PITCH
+}
+
 pub fn corner_plate(
     layout: &crate::window::layout::ChromeLayout,
     count: usize,
@@ -317,9 +332,8 @@ pub fn corner_captions(
     platform: Platform,
     maximized: bool,
     full_screen: bool,
-    hidden_by_strip_peek: bool,
 ) -> Vec<AnyElement> {
-    let Some(corner) = c.layout.caption_corner.filter(|_| !hidden_by_strip_peek) else {
+    let Some(corner) = c.layout.caption_corner else {
         return Vec::new();
     };
     let shown = captions(platform, maximized, full_screen);
@@ -438,7 +452,72 @@ pub fn window_controls_at(
     window: &mut Window,
     cx: &mut App,
 ) -> Vec<AnyElement> {
+    draw_controls(
+        c,
+        first,
+        controls(platform, maximized, full_screen),
+        origin,
+        window,
+        cx,
+    )
+}
+
+pub fn strip_peek_controls(
+    platform: Platform,
+    maximized: bool,
+    full_screen: bool,
+    corner_holds_captions: bool,
+) -> Vec<Control> {
     controls(platform, maximized, full_screen)
+        .into_iter()
+        .filter(|control| !corner_holds_captions || *control == Control::Menu)
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn strip_peek_window_controls(
+    c: &Chrome,
+    first: [f32; 2],
+    platform: Platform,
+    maximized: bool,
+    full_screen: bool,
+    origin: [f32; 2],
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    draw_controls(
+        c,
+        first,
+        strip_peek_controls(
+            platform,
+            maximized,
+            full_screen,
+            c.layout.caption_corner.is_some(),
+        ),
+        origin,
+        window,
+        cx,
+    )
+}
+
+pub fn strip_body_right(
+    layout: &crate::window::layout::ChromeLayout,
+    platform: Platform,
+    body_right: f32,
+    pad: f32,
+) -> f32 {
+    corner_left(layout, platform).map_or(pad, |left| pad.max(body_right - left + CORNER_GAP))
+}
+
+fn draw_controls(
+    c: &Chrome,
+    first: [f32; 2],
+    shown: Vec<Control>,
+    origin: [f32; 2],
+    window: &mut Window,
+    cx: &mut App,
+) -> Vec<AnyElement> {
+    shown
         .into_iter()
         .enumerate()
         .map(|(index, control)| {
@@ -741,18 +820,60 @@ mod tests {
     }
 
     #[test]
-    fn the_strip_peek_takes_the_controls_only_once_its_own_clear_the_top_edge() {
-        use crate::sidebar::tab_strip::{peek_controls_first, peek_controls_on_screen, peek_top};
-        assert!(!peek_controls_on_screen(0.0));
-        assert!(!peek_controls_on_screen(0.05), "still above the window");
-        assert!(peek_controls_on_screen(1.0));
-        for step in 0..=100 {
-            let slide = step as f32 / 100.0;
-            let top = peek_top(slide) + peek_controls_first()[1] - BUTTON / 2.0;
-            assert_eq!(
-                peek_controls_on_screen(slide),
-                slide > 0.0 && top >= 0.0,
-                "slide {slide}"
+    fn the_strip_peek_keeps_only_the_menu_while_the_corner_holds_the_captions() {
+        assert_eq!(
+            strip_peek_controls(Platform::Windows, false, false, true),
+            vec![Control::Menu]
+        );
+        assert_eq!(
+            strip_peek_controls(Platform::Windows, false, false, false),
+            controls(Platform::Windows, false, false)
+        );
+        assert_eq!(
+            strip_peek_controls(Platform::Linux, false, false, true),
+            vec![Control::Menu]
+        );
+        assert_eq!(
+            captions(Platform::Windows, false, false).len(),
+            CAPTION_COUNT
+        );
+    }
+
+    #[test]
+    fn the_strip_peek_items_stop_short_of_the_corner_caption_buttons() {
+        use ardia_state::model::EffectiveLayout;
+        let layout = hidden_layout(EffectiveLayout::TopStrip, 0.0, 0.0, false);
+        let left = corner_left(&layout, Platform::Windows).expect("a corner");
+        let body_right = layout.width - 6.0;
+        let pad = strip_body_right(&layout, Platform::Windows, body_right, 8.0);
+        assert!(
+            body_right - pad <= left - CORNER_GAP + 0.01,
+            "the strip's items end left of minimize at {left}: {}",
+            body_right - pad
+        );
+        assert_eq!(
+            strip_body_right(&layout, Platform::Mac, body_right, 8.0),
+            8.0
+        );
+    }
+
+    #[test]
+    fn a_side_panel_wider_than_a_narrow_window_keeps_the_caption_buttons_on_screen() {
+        use ardia_state::model::EffectiveLayout;
+        for kind in [EffectiveLayout::Sidebar, EffectiveLayout::ArcSidebar] {
+            let mut layout =
+                crate::window::layout::chrome_layout(crate::window::layout::LayoutInput {
+                    width: 500.0,
+                    ..input_of(kind)
+                });
+            layout.reserve_side_panel_room(600.0);
+            let corner = layout.caption_corner.expect("a corner");
+            let first = corner_first(corner, CAPTION_COUNT);
+            let close_right = first[0] + (CAPTION_COUNT - 1) as f32 * PITCH + BUTTON / 2.0;
+            assert!(
+                first[0] - BUTTON / 2.0 >= 0.0 && close_right <= layout.width,
+                "{kind:?}: {first:?}..{close_right} inside 0..{}",
+                layout.width
             );
         }
     }
