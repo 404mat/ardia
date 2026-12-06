@@ -5,7 +5,9 @@ use gpui::{Modifiers, MouseButton, TestAppContext, VisualTestContext};
 use super::sharing::on as sharing_on;
 use super::support::Browser;
 use crate::content::nav_buttons::{HANDOFF, LONG_PRESS, STATE_IN, STATE_OUT};
-use crate::window::page_overlays::NavigationStep;
+use crate::window::page_overlays::{HISTORY_MENU_WIDTH, NavigationStep, fit_left, under_button};
+use ardia_theme::layout::panel;
+use ardia_theme::tokens::space;
 
 fn with_history(cx: &mut TestAppContext, layout: &[(&str, &str)]) -> Browser {
     let browser = Browser::open(cx);
@@ -493,27 +495,52 @@ fn float_the_sidebar(browser: &Browser, cx: &mut TestAppContext) {
     browser.redraw(cx);
 }
 
+const MENU_SETTLES: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn window_width(browser: &Browser, cx: &mut TestAppContext) -> f32 {
+    browser
+        .handle
+        .update(cx, |_, window, _| {
+            crate::scale::points(window.viewport_size().width)
+        })
+        .expect("open")
+}
+
+fn expected_menu_left(button_center: f32, width: f32) -> f32 {
+    fit_left(under_button(button_center), width, HISTORY_MENU_WIDTH)
+}
+
 fn assert_menu_hangs_under(
     browser: &Browser,
     cx: &mut TestAppContext,
     name: &str,
     button: &'static str,
 ) {
+    cx.executor().advance_clock(MENU_SETTLES);
+    browser.redraw(cx);
     let anchor = browser
         .bounds(cx, button)
         .unwrap_or_else(|| panic!("{name}: {button} is on screen"));
     let menu = browser
         .bounds(cx, "history-menu")
         .unwrap_or_else(|| panic!("{name}: {button} opens the history menu"));
-    let under = anchor.origin.y + anchor.size.height;
+    let points = crate::scale::points;
+    let under = points(anchor.origin.y + anchor.size.height);
+    let top = points(menu.origin.y);
     assert!(
-        menu.origin.y >= under && menu.origin.y <= under + gpui::px(24.0),
+        (top - (under + panel::POPOVER_MARGIN)).abs() < 0.5,
         "{name}: the menu opened by {button} starts just below it, button {anchor:?}, menu {menu:?}"
     );
-    let center = anchor.center().x;
+    let width = window_width(browser, cx);
+    let left = points(menu.origin.x);
+    let expected = expected_menu_left(points(anchor.center().x), width);
     assert!(
-        menu.origin.x <= center && center <= menu.origin.x + menu.size.width,
-        "{name}: the menu opened by {button} sits under it, button {anchor:?}, menu {menu:?}"
+        (left - expected).abs() < 0.5,
+        "{name}: the menu opened by {button} lines up under it at {expected}, button {anchor:?}, menu {menu:?}"
+    );
+    assert!(
+        left + points(menu.size.width) <= width - space::M + 0.5,
+        "{name}: the menu opened by {button} stays inside the window, menu {menu:?}"
     );
 }
 
@@ -544,6 +571,18 @@ const ANCHOR_LAYOUTS: &[AnchorLayout] = &[
         true,
         ["arc-back", "arc-forward"],
     ),
+    (
+        "address in a sidebar with the bookmarks bar",
+        &[("addressBar", "sidebar"), ("bookmarksBar", "always")],
+        false,
+        ["arc-back", "arc-forward"],
+    ),
+    (
+        "toolbar with the bookmarks bar",
+        &[("bookmarksBar", "always")],
+        false,
+        ["toolbar-back", "toolbar-forward"],
+    ),
 ];
 
 #[gpui::test]
@@ -554,10 +593,67 @@ fn the_history_menu_hangs_under_the_button_that_opened_it_in_every_layout(cx: &m
             if *floating {
                 float_the_sidebar(&browser, cx);
             }
+            if layout.contains(&("bookmarksBar", "always")) {
+                let toolbar = browser.view(cx, |view| view.layout.map(|layout| layout.toolbar));
+                assert!(
+                    toolbar.is_some_and(|toolbar| toolbar > 0.0),
+                    "{name}: the bookmarks bar gives the window a toolbar row, toolbar {toolbar:?}"
+                );
+            }
             right_click(&browser, cx, button);
             assert_menu_hangs_under(&browser, cx, name, button);
         }
     }
+}
+
+#[gpui::test]
+fn the_history_menu_moves_in_to_stay_inside_the_window(cx: &mut TestAppContext) {
+    for button in ["arc-back", "arc-forward"] {
+        let browser =
+            with_history_both_ways(cx, &[("addressBar", "sidebar"), ("sidebarSide", "right")]);
+        let visual = VisualTestContext::from_window(browser.handle.into(), cx);
+        visual.simulate_resize(gpui::size(gpui::px(900.0), gpui::px(600.0)));
+        visual.run_until_parked();
+        browser.redraw(cx);
+        let width = window_width(&browser, cx);
+        let at = browser.bounds(cx, button).expect("the button is on screen");
+        let want = under_button(crate::scale::points(at.center().x));
+        assert!(
+            want > width - HISTORY_MENU_WIDTH - space::M,
+            "{button} sits close enough to the edge that its menu has to move in, want {want}, width {width}"
+        );
+        right_click(&browser, cx, button);
+        assert_menu_hangs_under(&browser, cx, "near the window's edge", button);
+        let menu = browser.bounds(cx, "history-menu").expect("the menu");
+        let right = crate::scale::points(menu.origin.x + menu.size.width);
+        assert!(
+            (right - (width - space::M)).abs() < 0.5,
+            "{button}: the menu's right edge sits a margin inside the window, menu {menu:?}, width {width}"
+        );
+    }
+}
+
+#[gpui::test]
+fn the_history_menu_holds_a_floating_sidebar_and_closes_when_it_moves(cx: &mut TestAppContext) {
+    let browser = with_history_both_ways(cx, &[("addressBar", "sidebar")]);
+    float_the_sidebar(&browser, cx);
+    right_click(&browser, cx, "arc-back");
+    assert!(browser.bounds(cx, "history-menu").is_some());
+    assert!(
+        browser.view(cx, |view| view.peek_holders().history_menu),
+        "the open menu holds the floating sidebar out"
+    );
+    browser.keys(cx, "cmd-s");
+    browser
+        .handle
+        .update(cx, |view, _, _| view.dock.snap(1.0))
+        .expect("open");
+    browser.redraw(cx);
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "history-menu").is_none(),
+        "docking the sidebar moves Back, so its menu closes"
+    );
 }
 
 #[gpui::test]

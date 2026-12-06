@@ -111,6 +111,13 @@ pub struct HistoryMenu {
     pub direction: HistoryDirection,
     pub items: Vec<HistoryItem>,
     pub anchor: Option<Rect>,
+    pub placed_in: Option<HistoryPlacement>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HistoryPlacement {
+    pub sidebar: Option<Rect>,
+    pub width: f32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -862,6 +869,23 @@ impl PaneOverlays {
         self.history.take().is_some()
     }
 
+    pub fn close_history_moved_from(&mut self, placement: HistoryPlacement) -> bool {
+        let Some(menu) = self.history.as_mut().filter(|menu| menu.anchor.is_some()) else {
+            return false;
+        };
+        match menu.placed_in {
+            None => {
+                menu.placed_in = Some(placement);
+                false
+            }
+            Some(placed) if placed == placement => false,
+            Some(_) => {
+                self.history = None;
+                true
+            }
+        }
+    }
+
     pub fn close_history_of(&mut self, tab: Option<&TabId>) -> bool {
         if self
             .history
@@ -905,6 +929,7 @@ impl PaneOverlays {
                         direction,
                         items,
                         anchor,
+                        placed_in: None,
                     });
                 }
             }
@@ -1050,12 +1075,12 @@ impl PaneOverlays {
         back: f32,
         forward: f32,
     ) -> Option<AnyElement> {
-        if c.layout.toolbar > 0.0 {
-            return self.render_history_under(c, page, back, forward);
-        }
         let menu = self.history.as_ref()?;
         if let Some(anchor) = menu.anchor {
             return Some(history_popover_below(c, menu, anchor));
+        }
+        if c.layout.toolbar > 0.0 {
+            return self.render_history_under(c, page, back, forward);
         }
         let want = if c.layout.trailing {
             f32::INFINITY

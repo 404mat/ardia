@@ -4513,6 +4513,11 @@ impl BrowserWindowView {
             .active_tab(self.window_id.as_str())
             .map(|tab| tab.id.clone());
         self.overlays.close_history_of(active_id.as_ref());
+        self.overlays
+            .close_history_moved_from(crate::window::page_overlays::HistoryPlacement {
+                sidebar: layout.shown_sidebar(),
+                width: layout.width,
+            });
         let pane_overlay = active_id
             .as_ref()
             .map(|tab| self.host.page_overlay(tab))
