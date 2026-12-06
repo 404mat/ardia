@@ -68,7 +68,7 @@ pub fn transpile_as(path: &str, source: &str, kind: SourceKind) -> Result<String
             source.len()
         )));
     }
-    if !kind.needs_transform() && !source.contains("async") && !source.contains("await") {
+    if !kind.needs_transform() && !source.contains("async") {
         return Ok(source.to_owned());
     }
     let allocator = Allocator::default();
@@ -142,6 +142,23 @@ mod tests {
     fn plain_javascript_passes_through_untouched() {
         let source = "export const a = 1;";
         assert_eq!(transpile("a.js", source).unwrap(), source);
+    }
+
+    #[test]
+    fn async_functions_lower_onto_the_runtime_helpers_in_every_source_kind() {
+        let source = "export const f = async () => { for await (const x of []) await x; };\nexport async function* g() { yield* g(); }";
+        for path in ["a.js", "a.ts", "a.tsx"] {
+            let out = transpile(path, source).unwrap();
+            for helper in [
+                "babelHelpers.asyncToGenerator",
+                "babelHelpers.wrapAsyncGenerator",
+                "babelHelpers.asyncIterator",
+                "babelHelpers.asyncGeneratorDelegate",
+            ] {
+                assert!(out.contains(helper), "{path} misses {helper}: {out}");
+            }
+            assert!(!out.contains("async "), "{path} kept a native async: {out}");
+        }
     }
 
     #[test]
