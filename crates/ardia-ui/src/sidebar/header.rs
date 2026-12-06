@@ -469,19 +469,62 @@ pub fn nav_buttons_fitting(width: f32, toggle: bool, toggle_x: f32) -> (Vec<Head
     (all[..count].to_vec(), step)
 }
 
-fn header_tools(c: &Chrome) -> Vec<AnyElement> {
+fn shows_arc_toggle(c: &Chrome) -> bool {
+    c.state.settings.show_sidebar_button
+        && !minimal_parts_hidden(c)
+        && !ardia_theme::theme_look::hides("sidebarButton")
+}
+
+fn arc_toggle_at(c: &Chrome) -> f32 {
+    toggle_x(
+        c.window.is_full_screen()
+            && !crate::sidebar::app_menu::shown_on(ardia_state::shortcuts::Platform::current()),
+    )
+}
+
+fn arc_incognito_left(toggle: bool, at: f32) -> f32 {
+    if toggle {
+        (at + TOOLS_PLATE / 2.0 + 6.0).max(INDICATOR_X)
+    } else {
+        INDICATOR_X
+    }
+}
+
+fn nav_buttons_fitting_from(width: f32, left_bound: f32) -> (Vec<HeaderButton>, f32) {
+    let span = (width - TOOLS_EDGE - left_bound).max(0.0);
+    let count = (span / TOOLS_PLATE).floor().clamp(0.0, 3.0) as usize;
+    let all = [
+        HeaderButton::Back,
+        HeaderButton::Forward,
+        HeaderButton::Reload,
+    ];
+    let step = if count > 1 {
+        TOOLS_PITCH.min((span - TOOLS_PLATE) / (count - 1) as f32)
+    } else {
+        TOOLS_PITCH
+    };
+    (all[..count].to_vec(), step)
+}
+
+fn arc_nav_layout(c: &Chrome, show_incognito: bool) -> (bool, f32, Vec<HeaderButton>, f32) {
+    let width = c.layout.sidebar_width;
+    let toggle = shows_arc_toggle(c);
+    let at = arc_toggle_at(c);
+    let (buttons, step) = if show_incognito {
+        let left = arc_incognito_left(toggle, at);
+        nav_buttons_fitting_from(width, left + INDICATOR_ICON_WIDTH + 6.0)
+    } else {
+        nav_buttons_fitting(width, toggle, at)
+    };
+    (toggle, at, buttons, step)
+}
+
+fn header_tools(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
     let p = c.p;
     let width = c.layout.sidebar_width;
     let minimal = minimal_parts_hidden(c);
-    let toggle = c.state.settings.show_sidebar_button
-        && !minimal
-        && !ardia_theme::theme_look::hides("sidebarButton");
+    let (toggle, at, buttons, step) = arc_nav_layout(c, show_incognito);
     let right = c.layout.trailing;
-    let at = toggle_x(
-        c.window.is_full_screen()
-            && !crate::sidebar::app_menu::shown_on(ardia_state::shortcuts::Platform::current()),
-    );
-    let (buttons, step) = nav_buttons_fitting(width, toggle, at);
     let last = width - TOOLS_EDGE - TOOLS_BUTTON / 2.0;
     let plate = TOOLS_PLATE.min(step);
     let y = lights::ARC_CENTER[1];
@@ -599,25 +642,22 @@ pub fn header(c: &Chrome) -> AnyElement {
     if arc {
         let show_incognito = crate::content::toolbar::incognito_cue_placement(c)
             == crate::content::toolbar::IncognitoCuePlacement::SidebarHeader;
-        let minimal = c.state.minimalism_in(c.window.id.as_str());
-        let has_toggle = !minimal
-            && !c.layout.trailing
-            && c.state.settings.show_sidebar_button
-            && !ardia_theme::theme_look::hides("sidebarToggle");
-        let left = if has_toggle {
-            let at = toggle_x(
-                c.window.is_full_screen()
-                    && !crate::sidebar::app_menu::shown_on(
-                        ardia_state::shortcuts::Platform::current(),
-                    ),
-            );
-            (at + TOOLS_PLATE / 2.0 + 6.0).max(INDICATOR_X)
+        let (has_toggle, at, buttons, step) = arc_nav_layout(c, show_incognito);
+        let left = arc_incognito_left(has_toggle, at);
+        let has_nav = c.active.is_some()
+            && !minimal_parts_hidden(c)
+            && !ardia_theme::theme_look::hides("navButtons")
+            && !buttons.is_empty();
+        let right_bound = if has_nav {
+            let last = c.layout.sidebar_width - TOOLS_EDGE - TOOLS_BUTTON / 2.0;
+            let plate = TOOLS_PLATE.min(step);
+            last - (buttons.len() - 1) as f32 * step - plate / 2.0 - 6.0
         } else {
-            INDICATOR_X
+            c.layout.sidebar_width - HEADER_RIGHT
         };
-        let room = (c.layout.sidebar_width - left - HEADER_RIGHT).max(0.0);
+        let room = (right_bound - left).max(0.0);
         return base
-            .children(header_tools(c))
+            .children(header_tools(c, show_incognito))
             .when(show_incognito, |this| {
                 this.child(
                     div()

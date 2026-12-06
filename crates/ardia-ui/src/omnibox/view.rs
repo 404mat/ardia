@@ -617,7 +617,14 @@ fn suggestion_row(
                     .max_w(px(180.))
                     .text_size(px(font_small()))
                     .text_color(c.p.text_tertiary)
-                    .child(div().min_w_0().truncate().child(SharedString::from(label)))
+                    .child(
+                        crate::primitives::fade_label::fade_label(
+                            label,
+                            c.p.text_tertiary,
+                            font_small(),
+                        )
+                        .hug(),
+                    )
                     .when(has_tab, |this| {
                         this.child(
                             div()

@@ -40,27 +40,113 @@ pub enum IncognitoCuePlacement {
     SidebarAddressField,
     TabStrip,
     ToolbarLeadingPane,
-    FloatingCardBadge,
+    CustomBar,
+    FloatingOverlay,
+}
+
+fn peek_cue_visible(c: &Chrome) -> bool {
+    let Some(rect) = c.layout.peek else {
+        return false;
+    };
+    let visible_left = rect.x.max(0.0);
+    let visible_right = rect.right().min(c.layout.width);
+    let visible_width = (visible_right - visible_left).max(0.0);
+    visible_width >= c.layout.sidebar_width * 0.75
 }
 
 pub fn incognito_cue_placement(c: &Chrome) -> IncognitoCuePlacement {
-    if c.window.kind != ardia_state::windows::WindowKind::Incognito {
+    if c.window.kind != ardia_state::windows::WindowKind::Incognito || c.layout.page_full_screen {
         return IncognitoCuePlacement::None;
     }
     if c.layout.strip.is_some() {
         return IncognitoCuePlacement::TabStrip;
     }
-    let sidebar_mounted = c.layout.sidebar.is_some() || c.layout.peek.is_some();
-    if sidebar_mounted && (c.layout.sidebar_field || crate::sidebar::footer::bottom_field(c)) {
+    let has_toolbar_row = c.layout.toolbar_row > 0.0;
+    let docked_sidebar = c.layout.sidebar.is_some();
+    let sidebar_shows_field = c.layout.sidebar_field || crate::sidebar::footer::bottom_field(c);
+    let sidebar_header_can_show =
+        c.layout.sidebar_shows_address() || !ardia_theme::theme_look::hides("profile");
+    let sidebar_can_show = sidebar_shows_field || sidebar_header_can_show;
+    let use_sidebar = sidebar_can_show
+        && (docked_sidebar
+            || (peek_cue_visible(c) && (!has_toolbar_row || c.layout.sidebar_shows_address())));
+    if use_sidebar && sidebar_shows_field {
         return IncognitoCuePlacement::SidebarAddressField;
     }
-    if sidebar_mounted {
+    if use_sidebar {
         return IncognitoCuePlacement::SidebarHeader;
     }
-    if c.layout.toolbar > 0.0 {
+    if c.layout.custom_bar {
+        return IncognitoCuePlacement::CustomBar;
+    }
+    if has_toolbar_row {
         return IncognitoCuePlacement::ToolbarLeadingPane;
     }
-    IncognitoCuePlacement::FloatingCardBadge
+    IncognitoCuePlacement::FloatingOverlay
+}
+
+pub fn inline_incognito_pill(c: &Chrome, ink: ToolbarInk) -> AnyElement {
+    div()
+        .id("url-incognito")
+        .a11y(crate::primitives::a11y::Role::Group, "Incognito")
+        .debug_selector(|| "url-incognito".into())
+        .flex_none()
+        .h(px(20.))
+        .px(px(7.))
+        .mr(px(4.))
+        .rounded_full()
+        .bg(c.p.toolbar_hover)
+        .flex()
+        .items_center()
+        .gap(px(4.))
+        .text_size(px(crate::primitives::tokens::type_size::small()))
+        .text_color(ink.secondary)
+        .tooltip(crate::primitives::controls::tooltip(
+            "Incognito".into(),
+            c.p,
+        ))
+        .child(icon(Icon::Incognito, 12., ink.secondary))
+        .child(SharedString::new_static("Incognito"))
+        .into_any_element()
+}
+
+pub fn floating_incognito_overlay(c: &Chrome, card: Rect) -> Option<AnyElement> {
+    if incognito_cue_placement(c) != IncognitoCuePlacement::FloatingOverlay {
+        return None;
+    }
+    let trailing_edge = crate::window::caption_buttons::bar_trailing_edge(
+        c.layout,
+        crate::window::caption_buttons::platform(),
+        card.w,
+        10.0,
+    );
+    let right_inset = (c.layout.width - card.right()).max(0.0) + trailing_edge;
+    Some(
+        div()
+            .id("arc-hidden-incognito")
+            .a11y(crate::primitives::a11y::Role::Group, "Incognito")
+            .debug_selector(|| "arc-hidden-incognito".into())
+            .absolute()
+            .top(px(card.y + c.layout.toolbar + 8.0))
+            .right(px(right_inset))
+            .h(px(22.))
+            .px(px(8.))
+            .rounded_full()
+            .bg(c.p.toolbar_hover)
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .text_size(px(crate::primitives::tokens::type_size::small()))
+            .text_color(c.p.text_secondary)
+            .tooltip(crate::primitives::controls::tooltip(
+                "Incognito".into(),
+                c.p,
+            ))
+            .child(crate::content::web_slot::page_hole(11.))
+            .child(icon(Icon::Incognito, 12., c.p.text_secondary))
+            .child(SharedString::new_static("Incognito"))
+            .into_any_element(),
+    )
 }
 
 pub fn toolbar_incognito_owner(c: &Chrome) -> Option<TabId> {
@@ -1730,6 +1816,8 @@ fn pane_bar(c: &Chrome, pane: PaneBar, feed: &ToolbarFeed) -> AnyElement {
                 .absolute()
                 .left(px(plan.field_left))
                 .top(px(toolbar::url_field_top(row)))
+                .max_w(px(plan.field_width.max(0.0)))
+                .overflow_hidden()
                 .h(px(row.field))
                 .px(px(8.))
                 .rounded(px(row.field_radius))

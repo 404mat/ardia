@@ -780,7 +780,9 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
     motion_clock::step_by_hand();
     let _clock = ClockGuard;
 
-    let browser = Browser::open_kind(cx, WindowKind::Incognito, |_| {});
+    let browser = Browser::open_kind(cx, WindowKind::Incognito, |host| {
+        host.enable_page_slots();
+    });
     cx.update(|cx| cx.set_reduce_motion(true));
     let first = browser.new_tab(cx, "https://one.example/");
     let second = browser.new_tab(cx, "https://two.example/");
@@ -1014,26 +1016,78 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
 
     {
         let _look = wear(serde_json::json!({"layout": {"hide": ["addressField"]}}));
-        let (selectors, ax_count) = cues(cx);
-        assert_eq!(
-            selectors.len(),
-            1,
-            "arc hidden address field: {selectors:?}"
-        );
-        assert!(
-            matches!(selectors[0], "profile-indicator" | "profile-indicator-icon"),
-            "arc hidden address field falls back to header indicator: {selectors:?}"
-        );
-        assert_eq!(ax_count, 1, "arc hidden address field AX count");
-        if let (Some(toggle), Some(indicator)) = (
-            browser.bounds(cx, "arc-sidebar-toggle"),
-            browser.bounds(cx, selectors[0]),
-        ) {
+        for side in ["left", "right"] {
+            browser.act(
+                cx,
+                Action::UpdateSettings {
+                    patch: SettingsPatch::new().set("sidebarSide", side),
+                    from_sync: false,
+                },
+            );
+            let (selectors, ax_count) = cues(cx);
+            assert_eq!(
+                selectors.len(),
+                1,
+                "arc hidden address field ({side}): {selectors:?}"
+            );
+            assert!(
+                matches!(selectors[0], "profile-indicator" | "profile-indicator-icon"),
+                "arc hidden address field ({side}) falls back to header indicator: {selectors:?}"
+            );
+            assert_eq!(ax_count, 1, "arc hidden address field ({side}) AX count");
+            let toggle = browser
+                .bounds(cx, "arc-sidebar-toggle")
+                .expect("arc-sidebar-toggle should render");
+            let indicator = browser
+                .bounds(cx, selectors[0])
+                .expect("header indicator should render");
             assert!(
                 indicator.left() >= toggle.right(),
-                "header indicator {indicator:?} must not overlap sidebar toggle {toggle:?}"
+                "header indicator ({side}) {indicator:?} must not overlap sidebar toggle {toggle:?}"
             );
+            for nav in ["arc-back", "arc-forward", "arc-reload"] {
+                if let Some(button) = browser.bounds(cx, nav) {
+                    assert!(
+                        indicator.right() <= button.left(),
+                        "header indicator ({side}) {indicator:?} must not overlap {nav} {button:?}"
+                    );
+                }
+            }
         }
+        browser.act(
+            cx,
+            Action::UpdateSettings {
+                patch: SettingsPatch::new().set("sidebarSide", "left"),
+                from_sync: false,
+            },
+        );
+    }
+
+    {
+        browser.act(
+            cx,
+            Action::UpdateSettings {
+                patch: SettingsPatch::new()
+                    .set("addressBar", "toolbar")
+                    .set("minimalismMode", false),
+                from_sync: false,
+            },
+        );
+        let _look = wear(serde_json::json!({"layout": {"hide": ["profile"]}}));
+        let (selectors, ax_count) = cues(cx);
+        assert_eq!(
+            selectors,
+            vec!["url-incognito"],
+            "docked sidebar with profile hidden by theme must fall back to toolbar cue"
+        );
+        assert_eq!(ax_count, 1, "hidden profile fallback AX count");
+        browser.act(
+            cx,
+            Action::UpdateSettings {
+                patch: SettingsPatch::new().set("addressBar", "sidebar"),
+                from_sync: false,
+            },
+        );
     }
 
     browser.act(
@@ -1071,6 +1125,141 @@ fn incognito_cue_renders_once_across_all_layouts_and_modes(cx: &mut TestAppConte
         "hidden arc sidebar with peek closed must still show incognito cue"
     );
     assert_eq!(ax_count, 1, "hidden arc sidebar AX count");
+    cx.run_until_parked();
+    assert!(
+        !browser.host.measured_page_holes().is_empty(),
+        "floating incognito overlay must cut a page hole for native webviews"
+    );
+
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set("bookmarksBar", "always"),
+            from_sync: false,
+        },
+    );
+    let (selectors, ax_count) = cues(cx);
+    assert_eq!(
+        selectors,
+        vec!["arc-hidden-incognito"],
+        "hidden arc sidebar with bookmarks bar must still show incognito cue"
+    );
+    assert_eq!(ax_count, 1, "hidden arc sidebar + bookmarks bar AX count");
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set("bookmarksBar", "never"),
+            from_sync: false,
+        },
+    );
+
+    struct PageBarStub;
+    impl crate::plugins::model::PluginHost for PageBarStub {
+        fn window_eligible(&self, _: &ardia_state::WindowId) -> bool {
+            true
+        }
+
+        fn surface_tree(&self, _: &str, _: &str) -> Option<crate::plugins::model::PluginNode> {
+            None
+        }
+
+        fn mount_surface(&self, _: crate::plugins::model::SurfaceMount) {}
+
+        fn unmount_surface(&self, _: &str, _: &str, _: &ardia_state::WindowId) {}
+
+        fn fire(
+            &self,
+            _: &str,
+            _: &str,
+            _: &ardia_state::WindowId,
+            _: &str,
+            _: Vec<serde_json::Value>,
+            _: bool,
+        ) -> bool {
+            false
+        }
+
+        fn open_url(&self, _: &ardia_state::WindowId, _: &str) {}
+
+        fn page_bar(
+            &self,
+            _: &ardia_state::WindowId,
+            _: &ardia_state::TabId,
+        ) -> Option<crate::plugins::model::PageBarMatch> {
+            Some(crate::plugins::model::PageBarMatch {
+                plugin: "Notes".into(),
+                url: "https://one.example/".into(),
+                at: 0,
+                buttons: vec![crate::plugins::model::PageBarButton::Action(
+                    crate::plugins::model::HostAction::Address,
+                )],
+            })
+        }
+    }
+
+    let custom_tab = browser.new_tab(cx, "https://one.example/");
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: custom_tab.clone(),
+        },
+    );
+    browser
+        .host
+        .set_plugins(Some(std::sync::Arc::new(PageBarStub)));
+    let (selectors, ax_count) = cues(cx);
+    assert_eq!(
+        selectors,
+        vec!["url-incognito"],
+        "custom page bar must show inline incognito cue"
+    );
+    assert_eq!(ax_count, 1, "custom page bar AX count");
+
+    let empty_top = browser.new_tab(cx, "");
+    browser.act(
+        cx,
+        Action::SplitTabs {
+            tabs: vec![empty_top, custom_tab.clone()],
+            orientation: ardia_state::model::Orientation::Vertical,
+        },
+    );
+    browser.act(
+        cx,
+        Action::ActivateTab {
+            tab: custom_tab.clone(),
+        },
+    );
+    let (selectors, ax_count) = cues(cx);
+    assert_eq!(
+        selectors,
+        vec!["url-incognito"],
+        "vertical split with custom page bar must still show one incognito cue"
+    );
+    assert_eq!(ax_count, 1, "vertical split + custom page bar AX count");
+    browser.host.set_plugins(None);
+
+    browser.act(
+        cx,
+        Action::UpdatePage {
+            tab: custom_tab,
+            update: ardia_state::PageUpdate {
+                fullscreen: Some(true),
+                ..ardia_state::PageUpdate::default()
+            },
+        },
+    );
+    for _ in 0..3 {
+        browser.redraw(cx);
+        cx.executor()
+            .advance_clock(crate::window::page_full_screen::DRAW_WAIT);
+    }
+    cx.run_until_parked();
+    let (selectors, ax_count) = cues(cx);
+    assert!(
+        selectors.is_empty(),
+        "page fullscreen must suppress floating incognito cue: {selectors:?}"
+    );
+    assert_eq!(ax_count, 0, "page fullscreen AX count");
 }
 
 #[gpui::test]
@@ -1115,6 +1304,33 @@ fn omnibox_tab_to_search_hint_stays_visible_beside_remove_button(cx: &mut TestAp
     assert!(
         hint.right() <= remove.left(),
         "hint {hint:?} must sit beside remove {remove:?} without overlapping"
+    );
+    let hint_painted = |cx: &mut TestAppContext| {
+        let _ = crate::primitives::fade_label::take_painted_labels();
+        cx.update_window(window, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .expect("open");
+        crate::primitives::fade_label::take_painted_labels()
+            .into_iter()
+            .any(|(bounds, color)| hint.contains(&bounds.center()) && color.a > 0.0)
+    };
+    assert!(
+        hint_painted(cx),
+        "selected row Tab-to-Search hint glyphs must paint with non-zero opacity"
+    );
+    let hover_at = gpui::point(
+        remove.origin.x + remove.size.width * 0.5,
+        remove.origin.y + remove.size.height * 0.5,
+    );
+    let mut visual = gpui::VisualTestContext::from_window(window, cx);
+    visual.simulate_mouse_move(hover_at, None, gpui::Modifiers::none());
+    visual.run_until_parked();
+    browser.redraw(cx);
+    assert!(
+        hint_painted(cx),
+        "hovered row Tab-to-Search hint glyphs must remain painted with non-zero opacity"
     );
     let has_press_tab = window
         .update(cx, |_, window, _| {
