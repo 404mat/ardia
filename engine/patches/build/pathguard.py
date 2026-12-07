@@ -139,7 +139,7 @@ def require_writable(paths, what):
                      f'(scripts/agent/locked chromium --as <you> -- ...) and leave AC_LOCK_ROOT unset')
 
 
-def aliases_under(root, rels=None):
+def aliases_under(root, rels=None, protected_root=False):
     root_real = os.path.realpath(root)
     problems = []
 
@@ -152,9 +152,9 @@ def aliases_under(root, rels=None):
             target = os.path.realpath(path)
             if not (target == root_real or target.startswith(root_real + os.sep)):
                 problems.append(f'{path} is a symlink out of {root_real} (to {target})')
-            elif reaches(target):
+            elif not protected_root and reaches(target):
                 problems.append(f'{path} reaches the real ~/chromium-build')
-        elif stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
+        elif not protected_root and stat.S_ISREG(st.st_mode) and st.st_nlink > 1:
             problems.append(f'{path} is hard-linked ({st.st_nlink} links)')
         return True
 
@@ -184,10 +184,12 @@ def require_scratch_destination(root, what, rels=None):
 
 
 def require_tree_writable(root, rels, what):
-    if reaches(root):
+    protected_root = bool(reaches(root))
+    if protected_root:
         require_writable([root], what)
-        return
-    problems = aliases_under(root, rels)
+        if rels is None:
+            return
+    problems = aliases_under(root, rels, protected_root)
     if problems:
         sys.exit(f'{what}: {root} has aliases: ' + '; '.join(problems[:10]))
 
