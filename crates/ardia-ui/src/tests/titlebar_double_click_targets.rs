@@ -11,18 +11,26 @@ use crate::host_data::ExtensionItem;
 
 const EXTENSIONS: [&str; 3] = ["Alpha", "Bravo", "Charlie"];
 const EDGE: f32 = 1.0;
-const TOOLBAR_CONTROLS: &[&str] = &[
-    "Hide Tabs",
-    "Go Back",
-    "Go Forward",
-    "Refresh",
-    "Edit Address",
-    "Bookmark This Page",
-    "Open Split View",
-    "Site Controls",
-    "Alpha",
-    "Bravo",
-    "Charlie",
+type Control = (&'static str, Option<&'static str>);
+
+const TOOLBAR_CONTROLS: &[Control] = &[
+    ("Hide Tabs", Some("toggleSidebar")),
+    ("Go Back", Some("back")),
+    ("Go Forward", Some("forward")),
+    ("Refresh", Some("reload")),
+    ("Edit Address", None),
+    ("Bookmark This Page", Some("bookmarkPage")),
+    ("Open Split View", Some("openSplitPane")),
+    ("Site Controls", None),
+    ("Alpha", None),
+    ("Bravo", None),
+    ("Charlie", None),
+];
+const DRAWN_OFF_MAC: &[Control] = &[
+    ("Menu", None),
+    ("Minimize", None),
+    ("Maximize", None),
+    ("Close", None),
 ];
 
 struct Layout {
@@ -30,7 +38,7 @@ struct Layout {
     settings: &'static [(&'static str, &'static str)],
     compact: bool,
     bars: &'static [&'static str],
-    controls: &'static [&'static str],
+    controls: &'static [Control],
     unlabelled: &'static [&'static str],
     page_below: &'static str,
 }
@@ -60,14 +68,14 @@ const LAYOUTS: &[Layout] = &[
         compact: false,
         bars: &["sidebar-header", "arc-address", "sidebar-field-extensions"],
         controls: &[
-            "Hide Tabs",
-            "Go Back",
-            "Go Forward",
-            "Site Controls",
-            "Bookmark This Page",
-            "Alpha",
-            "Bravo",
-            "Charlie",
+            ("Hide Tabs", Some("toggleSidebar")),
+            ("Go Back", Some("back")),
+            ("Go Forward", Some("forward")),
+            ("Site Controls", None),
+            ("Bookmark This Page", Some("bookmarkPage")),
+            ("Alpha", None),
+            ("Bravo", None),
+            ("Charlie", None),
         ],
         unlabelled: &[],
         page_below: "content-card",
@@ -78,16 +86,16 @@ const LAYOUTS: &[Layout] = &[
         compact: false,
         bars: &["tab-strip", "toolbar"],
         controls: &[
-            "Go Back",
-            "Go Forward",
-            "Refresh",
-            "Edit Address",
-            "Bookmark This Page",
-            "Open Split View",
-            "Site Controls",
-            "Alpha",
-            "Bravo",
-            "Charlie",
+            ("Go Back", Some("back")),
+            ("Go Forward", Some("forward")),
+            ("Refresh", Some("reload")),
+            ("Edit Address", None),
+            ("Bookmark This Page", Some("bookmarkPage")),
+            ("Open Split View", Some("openSplitPane")),
+            ("Site Controls", None),
+            ("Alpha", None),
+            ("Bravo", None),
+            ("Charlie", None),
         ],
         unlabelled: &["downloads-button"],
         page_below: "toolbar",
@@ -142,6 +150,7 @@ fn open_with_history(cx: &mut TestAppContext, layout: &Layout, history: bool) ->
         host.set_extensions((0..EXTENSIONS.len()).map(extension).collect());
     });
     let mut patch = SettingsPatch::new()
+        .set("windowButtons", "native")
         .set("addressBarButtons", "always")
         .set("compactToolbar", layout.compact);
     for (key, value) in layout.settings {
@@ -293,8 +302,12 @@ fn double_click_zooms(browser: &Browser, cx: &mut TestAppContext, at: Point<Pixe
 
 const CLOSES_THE_WINDOW: &str = "Close";
 
-fn plain_label(label: &str) -> &str {
-    label.split(" (").next().unwrap_or(label).trim()
+fn spoken_as(browser: &Browser, (title, shortcut): Control) -> Vec<String> {
+    let state = browser.state();
+    let hint = shortcut.and_then(|id| crate::keybindings::hint(&state, id));
+    std::iter::once(title.to_owned())
+        .chain(hint.map(|hint| format!("{title} ({hint})")))
+        .collect()
 }
 
 fn probes(target: &Target) -> [(&'static str, Point<Pixels>); 2] {
@@ -321,15 +334,11 @@ fn empty_band(browser: &Browser, cx: &mut TestAppContext, layout: &Layout) -> Po
 
 #[gpui::test]
 fn double_clicking_any_top_bar_control_high_or_centred_never_zooms(cx: &mut TestAppContext) {
-    let menu = (!ardia_state::shortcuts::Platform::current().is_mac()).then_some("Menu");
-    let window_buttons: Vec<&str> = crate::window::caption_buttons::captions(
-        crate::window::caption_buttons::platform(),
-        false,
-        false,
-    )
-    .into_iter()
-    .map(crate::window::caption_buttons::Control::label)
-    .collect();
+    let off_mac: &[Control] = if ardia_state::shortcuts::Platform::current().is_mac() {
+        &[]
+    } else {
+        DRAWN_OFF_MAC
+    };
     for layout in LAYOUTS {
         let browser = open(cx, layout);
         let area = top_bar_area(&browser, cx, layout);
@@ -347,16 +356,13 @@ fn double_clicking_any_top_bar_control_high_or_centred_never_zooms(cx: &mut Test
             });
         }
         let labels: Vec<&str> = targets.iter().map(|t| t.label.as_str()).collect();
-        for expected in layout
-            .controls
-            .iter()
-            .copied()
-            .chain(menu)
-            .chain(window_buttons.iter().copied())
-        {
+        for control in layout.controls.iter().chain(off_mac).copied() {
+            let accepted = spoken_as(&browser, control);
             assert!(
-                labels.iter().any(|label| plain_label(label) == expected),
-                "{}: {expected:?} is swept, found {labels:?}",
+                labels
+                    .iter()
+                    .any(|label| accepted.iter().any(|spoken| spoken == label)),
+                "{}: one of {accepted:?} is swept, found {labels:?}",
                 layout.name
             );
         }
@@ -370,7 +376,7 @@ fn double_clicking_any_top_bar_control_high_or_centred_never_zooms(cx: &mut Test
                     layout.name, target.label
                 );
                 assert!(
-                    !outcome.closed || plain_label(&target.label) == CLOSES_THE_WINDOW,
+                    !outcome.closed || target.label == CLOSES_THE_WINDOW,
                     "{}: double-clicking the {spot} of {:?} closed the window",
                     layout.name,
                     target.label
