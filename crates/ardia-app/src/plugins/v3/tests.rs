@@ -1421,7 +1421,7 @@ fn bundled_extension_permissions_are_reviewed_and_page_access_is_revocable() {
             "capabilities": { "extensions": true, "scripts": true, "uiOverrides": true, "chrome": true, "storage": true },
             "contributes": { "extensions": [{ "name": "companion", "path": "extension" }], "docks": [{"id":"page-panel", "title":"Page Panel", "edge":"right", "view":"panel.tsx"}] }
         }),
-        &[("main.ts", "import { list as extensions } from 'ardia/extensions'; import { list as scripts, registerStyle } from 'ardia/scripts'; import { set } from 'ardia/storage'; extensions(); scripts(); let allowed = true; try { registerStyle({matches:['https://example.com/*'],css:'body{}'}); } catch { allowed = false; } set('allowed', allowed);"), ("extension/manifest.json", r#"{"manifest_version":3,"name":"Companion","version":"1","permissions":["tabs"],"host_permissions":["https://example.com/*"],"content_scripts":[{"matches":["https://example.org/*"],"js":["content.js"]}]}"#), ("extension/content.js", ""), ("panel.tsx", "export default () => null;")],
+        &[("main.ts", "import { list as extensions } from 'ardia/extensions'; import { list as scripts, registerStyle } from 'ardia/scripts'; import { set } from 'ardia/storage'; extensions(); scripts(); let allowed = true; try { registerStyle({matches:['https://example.com/*'],css:'body{}'}); } catch { allowed = false; } if (!allowed) set('denied', true);"), ("extension/manifest.json", r#"{"manifest_version":3,"name":"Companion","version":"1","permissions":["tabs"],"host_permissions":["https://example.com/*"],"content_scripts":[{"matches":["https://example.org/*"],"js":["content.js"]}]}"#), ("extension/content.js", ""), ("panel.tsx", "export default () => null;")],
     );
     let reviewed = world.shown("page-access");
     let card = world.manager.disclosures().remove(0);
@@ -1441,7 +1441,7 @@ fn bundled_extension_permissions_are_reviewed_and_page_access_is_revocable() {
     }
     world.sink.take();
     world.manager.reconcile("page-access").unwrap();
-    assert_eq!(world.storage("page-access")["allowed"], json!(false));
+    assert_eq!(world.wait_for_storage("page-access", "denied"), json!(true));
     assert!(
         world
             .sink
