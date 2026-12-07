@@ -698,10 +698,12 @@ fn engine_slots(browser: &Browser) -> PageSlotFrames {
 struct Drawn {
     page: gpui::Bounds<gpui::ScaledPixels>,
     sidebar: Option<gpui::Bounds<gpui::ScaledPixels>>,
+    rendered_sidebar: Option<gpui::Bounds<gpui::Pixels>>,
 }
 
 fn drawn(browser: &Browser, cx: &mut TestAppContext) -> Drawn {
     browser.redraw(cx);
+    let rendered_sidebar = browser.bounds(cx, "peek-sidebar");
     let sidebar = browser
         .handle
         .update(cx, |view, _, _| {
@@ -724,6 +726,7 @@ fn drawn(browser: &Browser, cx: &mut TestAppContext) -> Drawn {
                 )
                 .scale(scale)
             }),
+            rendered_sidebar,
         }
     })
     .expect("the window is open")
@@ -791,10 +794,15 @@ fn peeking_the_floating_sidebar_never_moves_or_crops_the_page(cx: &mut TestAppCo
                 "{side}: frame {frame_index} of the slide in never resizes, moves or crops the page's slot"
             );
             assert_eq!(frame.page, whole.page, "{side}: the page is never cropped");
-            if let Some(sidebar) = frame.sidebar {
+            if let Some(sidebar) = frame.rendered_sidebar {
                 first_shown.get_or_insert(frame_index);
                 slid.push(sidebar.origin.x);
             }
+            assert_eq!(
+                frame.rendered_sidebar.is_some(),
+                frame.sidebar.is_some(),
+                "{side}: frame {frame_index} draws the floating sidebar wherever its layout places it"
+            );
         }
         assert_eq!(
             first_shown,
@@ -807,6 +815,7 @@ fn peeking_the_floating_sidebar_never_moves_or_crops_the_page(cx: &mut TestAppCo
         );
         hover_edge(&browser, cx, false);
         let mut gone = false;
+        let mut leaving = Vec::new();
         for frame_index in 0..60 {
             let frame = tick(&browser, cx);
             assert_eq!(
@@ -820,8 +829,23 @@ fn peeking_the_floating_sidebar_never_moves_or_crops_the_page(cx: &mut TestAppCo
                 "{side}: frame {frame_index} of the slide out never resizes, moves or crops the page's slot"
             );
             assert_eq!(frame.page, whole.page, "{side}: the page is never cropped");
-            gone |= frame.sidebar.is_none();
+            match frame.rendered_sidebar {
+                Some(sidebar) if !gone => leaving.push(sidebar.origin.x),
+                Some(_) => panic!("{side}: the sidebar never comes back after it left"),
+                None => gone = true,
+            }
         }
         assert!(gone, "{side}: the sidebar slid away");
+        let toward_edge = |pair: &[gpui::Pixels]| {
+            if side == "left" {
+                pair[1] < pair[0]
+            } else {
+                pair[1] > pair[0]
+            }
+        };
+        assert!(
+            leaving.windows(2).any(toward_edge),
+            "{side}: the sidebar is drawn moving toward its edge before it is gone, never snapped away: {leaving:?}"
+        );
     }
 }
