@@ -192,13 +192,20 @@ public enum PagePasswordFields {
         report({ kind: "blur" });
       }
     };
-    document.addEventListener("focusin", event => {
-      if (!event.isTrusted) return;
-      focused = field(event.target) ? event.target : null;
+    const focusField = node => {
+      focused = field(node) ? node : null;
       if (!focused || location.protocol !== "https:") return reportFocus(null);
       const fields = targetFields(focused);
       if (!fields || destination(fields.form, location.origin) === null) return reportFocus(null);
       reportFocus(fields);
+    };
+    document.addEventListener("focusin", event => {
+      if (!event.isTrusted) return;
+      focusField(event.target);
+    }, true);
+    document.addEventListener("pointerdown", event => {
+      if (!event.isTrusted || !(event.target instanceof HTMLInputElement) || event.target !== document.activeElement) return;
+      focusField(event.target);
     }, true);
     document.addEventListener("focusout", event => {
       if (!event.isTrusted || !offered) return;

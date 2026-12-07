@@ -681,3 +681,16 @@ test("ios tracker supports 2-step username-only and password-only forms while ig
   assert.equal(step2.api.commit("https://shop.example", nonce, "ada@shop.example", "hunter2"), true);
   assert.equal(step2.password.value, "hunter2");
 });
+
+test("ios tracker re-offers on trusted pointerdown for an already-focused autofocused login field", () => {
+  const env = iosTrackerEnv({ mode: "username", autocomplete: "username" });
+  env.document.activeElement = env.username;
+  env.fireDoc("pointerdown", { target: env.username, isTrusted: false });
+  assert.deepEqual(env.reports, []);
+
+  env.fireDoc("pointerdown", { target: env.search, isTrusted: true });
+  assert.deepEqual(env.reports, []);
+
+  env.fireDoc("pointerdown", { target: env.username, isTrusted: true });
+  assert.deepEqual(env.reports, [{ kind: "focus" }]);
+});
