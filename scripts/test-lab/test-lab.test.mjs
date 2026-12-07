@@ -133,7 +133,7 @@ test("launch() refuses a symlink that resolves into /Applications before it crea
   const link = join(dir, "Ardia.app");
   symlinkSync(join("/Applications", installed), link);
   const data = join(dir, "data");
-  await assert.rejects(launch(link, { data }), /never an installed app/);
+  await assert.rejects(launch(link, { data, beforeOpen: () => { throw new Error("installed app reached beforeOpen"); } }), /never an installed app/);
   assert.ok(!existsSync(data), "no scratch state was created");
   assert.throws(() => checkAppPath(link), /never an installed app/);
 });
@@ -144,7 +144,7 @@ test("the release download lock serializes runs and frees itself when its holder
   const output = (child, stream, pattern) => new Promise((resolve, reject) => {
     let text = "";
     child[stream].on("data", (chunk) => { text += chunk; if (pattern.test(text)) resolve(text); });
-    child.on("exit", () => (pattern.test(text) ? resolve(text) : reject(new Error(`${stream} never matched ${pattern}: ${text}`))));
+    child.on("close", () => (pattern.test(text) ? resolve(text) : reject(new Error(`${stream} never matched ${pattern}: ${text}`))));
   });
   const exited = (child) => new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
   const first = locked("echo held; read -r line");
@@ -288,5 +288,57 @@ test("lab host aliases come from the caller, never from the repo", () => {
     if (file.endsWith(".test.mjs") || !statSync(file).isFile()) continue;
     const text = readFileSync(file, "utf8");
     assert.doesNotMatch(text, /\b100\.\d+\.\d+\.\d+\b|\b192\.168\.1\.\d+\b|\.ts\.net\b|(?<![\w-])mini2?(?![\w-])|\/Users\/(?!someone)\w+/i, `${file} names a personal host or home`);
+  }
+});
+
+
+test("Linux VM pins regenerated clone keys, quotes spaced paths, and keeps status read-only", () => {
+  const root = mkdtempSync(join(scratch, "vm space-"));
+  const bin = join(root, "bin");
+  const home = join(root, "home");
+  const pins = join(root, "known_hosts");
+  const calls = join(root, "calls");
+  mkdirSync(bin);
+  mkdirSync(join(home, ".ssh"), { recursive: true });
+  mkdirSync(pins);
+  const env = { HOME: home, PATH: `${bin}:${process.env.PATH}`, ARDIA_LAB_ROOT: root, ARDIA_LAB_VM_KEY: join(root, "key space"), ARDIA_LAB_LINUX_VM: "lab" };
+  writeFileSync(join(bin, "tart"), `#!/bin/bash
+printf '%s\\n' "$*" >>"${calls}"
+case "$1" in
+  list) echo '[{"Name":"lab","State":"running"}]' ;;
+  ip) echo 127.0.0.1 ;;
+  exec) if [ "$3" = cat ]; then echo 'ssh-ed25519 AAAA guest'; else exit 0; fi ;;
+esac
+`);
+  chmodSync(join(bin, "tart"), 0o755);
+  writeFileSync(join(bin, "ssh"), `#!/bin/bash
+printf '%s\\n' "$@" >>"${calls}"
+`);
+  chmodSync(join(bin, "ssh"), 0o755);
+  const status = run("linux-vm.sh", ["status"], env);
+  assert.equal(status.status, 0, status.stderr);
+  assert.equal(JSON.parse(status.stdout).ssh, false);
+  assert.doesNotMatch(readFileSync(calls, "utf8"), /exec/);
+  writeFileSync(join(pins, "lab.regenerate"), "");
+  const connect = run("linux-vm.sh", ["ssh", "true"], env);
+  assert.equal(connect.status, 0, connect.stderr);
+  const log = readFileSync(calls, "utf8");
+  assert.ok(log.indexOf("ssh-keygen -A") < log.indexOf("cat /etc/ssh/ssh_host_ed25519_key.pub"));
+  assert.match(log, /UserKnownHostsFile="/);
+  assert.equal(readFileSync(join(pins, "lab"), "utf8"), "lab ssh-ed25519 AAAA\n");
+  assert.ok(!existsSync(join(pins, "lab.regenerate")));
+  const config = join(home, ".ssh/config");
+  writeFileSync(config, "ServerAliveInterval 17\nHost *\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = run("linux-vm.sh", ["ssh-config"], env);
+    assert.equal(result.status, 0, result.stderr);
+    const effective = spawnSync("/usr/bin/ssh", ["-G", "-F", config, "linux-vm"], { encoding: "utf8" });
+    assert.equal(effective.status, 0, effective.stderr);
+    assert.match(effective.stdout, /stricthostkeychecking true/);
+    const other = spawnSync("/usr/bin/ssh", ["-G", "-F", config, "other"], { encoding: "utf8" });
+    assert.match(other.stdout, /serveraliveinterval 17/);
+    assert.ok(effective.stdout.includes(`userknownhostsfile ${join(pins, "lab")}`), effective.stdout);
+    assert.ok(effective.stdout.includes(`identityfile ${env.ARDIA_LAB_VM_KEY}`));
+    assert.equal((readFileSync(config, "utf8").match(/Host linux-vm/g) ?? []).length, 1);
   }
 });
