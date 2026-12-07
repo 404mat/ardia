@@ -720,6 +720,48 @@ class RunnerTest(unittest.TestCase):
         result = json.loads((self.scratch / "macos.json").read_text())
         self.assertEqual(set(result["passed"]), set(result["expected"]))
 
+    def test_macos_follow_up_scheduling_and_timeout(self):
+        pair = ("ardia-ui", "scale")
+        for session in ("", "/tmp/scale-session"):
+            with patch.dict(gpui.os.environ, {"ARDIA_SCALE_SESSION_DIR": session}):
+                with patch.object(gpui, "harness_job", return_value="job") as job:
+                    self.assertEqual(gpui.headless_lanes({}, [pair]), [["job"]])
+                    job.assert_called_once_with({}, pair)
+        process = unittest.mock.Mock(pid=123)
+        process.wait.side_effect = [gpui.subprocess.TimeoutExpired("clippy", 2400), 0]
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+            popen = stack.enter_context(patch.object(gpui.subprocess, "Popen", return_value=process))
+            kill = stack.enter_context(patch.object(gpui.os, "killpg"))
+            with self.assertRaises(gpui.subprocess.TimeoutExpired):
+                gpui.finish_clippy(gpui.start_clippy(["ardia-ui"], self.scratch))
+            self.assertTrue(popen.call_args.kwargs["start_new_session"])
+            kill.assert_called_once_with(123, gpui.signal.SIGKILL)
+            self.assertEqual(process.wait.call_count, 2)
+        serial = ("ardia-app", "native_windows")
+        for fails in (False, True):
+            events = []
+
+            def lanes(lanes, beside):
+                result = beside()
+                events.append("lanes finished")
+                if fails:
+                    raise ValueError("lane failed")
+                return result
+
+            with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+                stack.enter_context(patch.object(gpui, "expected_macos_harnesses", return_value=[serial]))
+                stack.enter_context(patch.object(gpui, "build_all_tests", return_value=({serial: ("exe", "manifest")}, [])))
+                stack.enter_context(patch.object(gpui, "list_nextest", return_value=({"rust-suites": {}}, set(), set(), {}, [])))
+                stack.enter_context(patch.object(gpui, "discover_macos_selectors", return_value={}))
+                stack.enter_context(patch.object(gpui, "run_lanes", side_effect=lanes))
+                stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=lambda *a: events.append("serial")))
+                if fails:
+                    with self.assertRaisesRegex(ValueError, "lane failed"):
+                        gpui.run_macos(["ardia-app"], self.scratch / "failed.json")
+                else:
+                    gpui.run_macos(["ardia-app"], self.scratch / "success.json")
+            self.assertEqual(events, ["lanes finished"] if fails else ["lanes finished", "serial"])
+
     def test_macos_scale_parts_match_the_parts_the_harness_knows(self):
         source = (gpui.REPO / "crates" / "ardia-ui" / "tests" / "scale.rs").read_text(encoding="utf-8")
         declared = re.search(r"const SCALE_PARTS: &\[&str\] = &\[([^\]]*)\];", source)

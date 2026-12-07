@@ -863,7 +863,7 @@ def split_macos_harnesses(harnesses):
 def headless_lanes(executables, headless):
     lanes = []
     for pair in headless:
-        if pair == ("ardia-ui", "scale") and not os.environ.get("ARDIA_SCALE_SESSION_DIR"):
+        if pair == ("ardia-ui", "scale") and "ARDIA_SCALE_SESSION_DIR" not in os.environ:
             lanes += [
                 [harness_job(executables, pair, env_extra={"ARDIA_SCALE_PART": part})]
                 for part in MACOS_SCALE_PARTS
