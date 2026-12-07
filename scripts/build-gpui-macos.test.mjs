@@ -211,3 +211,32 @@ test("real Intel packaging bundles x86_64 binaries and refuses arm64 ones", onMa
   assert.notEqual(wrong.status, 0);
   assert.match(wrong.stderr, /ardia has no x86_64 slice \(arm64\)/);
 });
+
+test("an Apple Silicon build on an Intel Mac targets aarch64-apple-darwin, and a build without --arch stays the host's", onMac, (t) => {
+  const arm = planBuild(t, { ARDIA_HOST_ARCH: "x86_64" }, "--arch", "arm64");
+  assert.equal(arm.status, 0, arm.stderr);
+  for (const line of arm.stdout.split("\n").filter((line) => / cargo build /.test(line))) assert.match(line, /--target aarch64-apple-darwin/);
+  assert.match(arm.stdout, /\+ cp \S*\/target\/aarch64-apple-darwin\/release\/ardia \S*\/Contents\/MacOS\/ardia/);
+  const host = planBuild(t, { ARDIA_HOST_ARCH: "x86_64" });
+  assert.equal(host.status, 0, host.stderr);
+  assert.doesNotMatch(host.stdout, /--target/);
+  const names = spawnSync("bash", ["-c", ". scripts/lib/releases.sh; ARDIA_HOST_ARCH=arm64 mac_rust_target arm64; echo -; ARDIA_HOST_ARCH=x86_64 mac_rust_target arm64; ARDIA_HOST_ARCH=arm64 mac_rust_target x86_64"], { cwd: root, encoding: "utf8" });
+  assert.deepEqual(names.stdout.trim().split("\n"), ["-", "aarch64-apple-darwin", "x86_64-apple-darwin"]);
+});
+
+test("ARDIACORE_ENGINE_TABLE names the table the Intel engine's row is read from first", onMac, (t) => {
+  const work = mkdtempSync(join(tmpdir(), "gpui-engine-table-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const key = spawnSync(join(root, "engine/engine-key.sh"), ["--platform", "macos"], { cwd: root, encoding: "utf8" }).stdout.trim();
+  assert.match(key, /^[0-9a-f]{40}$/);
+  const table = join(work, "prebuilt-engines-mac-x64.tsv");
+  writeFileSync(table, `${key}\tengine-from-release-checkout\t${"0".repeat(64)}\n`);
+  const result = spawnSync("bash", [bundler, "--dry-run", "--arch", "x86_64", "--print-framework"], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, ARDIA_ARCH: "", ARDIACORE_ENGINE_TABLE: table, ARDIA_ENGINE_CACHE: join(work, "cache") },
+  });
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, new RegExp(`\\+ download engine ${key.slice(0, 12)} \\(engine-from-release-checkout, ArdiaCore-${key.slice(0, 12)}-mac-x64\\.tar\\.xz\\)`));
+  assert.equal(result.stdout.trim(), join(work, "cache", `${key.slice(0, 12)}-mac-x64`, "Chromium Framework.framework"));
+});

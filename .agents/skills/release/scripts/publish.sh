@@ -144,7 +144,11 @@ if [ "$channel" = stable ] && [ "$arch" = arm64 ]; then
     [ -n "$asset" ] && assets+=("$asset")
   done <<<"$previous_repodata"
   intel_feed_name="$(mac_feed_name x86_64)"
-  if download_live_feed "$stable_tag" "$work/intel-feed" "$intel_feed_name"; then
+  intel_status=0
+  download_live_feed "$stable_tag" "$work/intel-feed" "$intel_feed_name" soft || intel_status=$?
+  if [ "$intel_status" = 2 ]; then
+    echo "warning: $stable_tag lists $intel_feed_name but it couldn't be read, so it doesn't carry over to v$version: once v$version is latest, put it back by hand (.agents/guides/releasing-reference.md › Intel Macs)" >&2
+  elif [ "$intel_status" = 0 ]; then
     if node "$root/scripts/release/feed-check.mjs" "$work/intel-feed/$intel_feed_name" "$version" >/dev/null; then
       assets+=("$work/intel-feed/$intel_feed_name")
       echo "PASS  $stable_tag's $intel_feed_name carries over to v$version, so Intel copies keep their feed when it becomes latest"
@@ -158,7 +162,24 @@ merged="$feed"
 [ "$dry" = 1 ] && merged="$work/$feed_name"
 feed_tag="$stable_tag"
 if [ "$arch" != arm64 ]; then
-  feed_tag="$(latest_stable_tag_with "$feed_name")" || die "couldn't find which stable release carries $feed_name (above)"
+  search_status=0
+  feed_tag="$(latest_stable_tag_with "$feed_name")" || search_status=$?
+  case "$search_status" in
+    0) ;;
+    2)
+      searched="none of the newest ${FEED_SEARCH_LIMIT:-40} stable releases carries $feed_name, and older ones weren't searched"
+      if [ "${PUBLISH_NEW_FEED:-0}" = 1 ] || [ "$dry" = 1 ]; then
+        echo "note: $searched: $version starts the $arch feed"
+      else
+        die "$searched, so publishing could start a feed without every earlier $arch release: raise FEED_SEARCH_LIMIT, or set PUBLISH_NEW_FEED=1 if $version really starts the feed"
+      fi
+      ;;
+    *) die "couldn't find which stable release carries $feed_name (above)" ;;
+  esac
+  if [ -n "$feed_tag" ] && [ "$feed_tag" != "$stable_tag" ] && [ "${PUBLISH_FEED_FROM:-}" != "$feed_tag" ]; then
+    lost="the latest release $stable_tag has no $feed_name but the older $feed_tag does, so merging onto $feed_tag's would drop every $arch update published since: put the feed back on $stable_tag (.agents/guides/releasing-reference.md › Intel Macs), or set PUBLISH_FEED_FROM=$feed_tag if its feed really is the newest"
+    [ "$dry" = 1 ] && echo "note: $lost" || die "$lost"
+  fi
 fi
 if [ -z "$feed_tag" ]; then
   echo "note: no stable release carries $feed_name yet: $version starts the $arch feed"

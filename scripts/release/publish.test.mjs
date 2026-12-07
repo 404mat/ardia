@@ -29,6 +29,7 @@ case "$1 $2" in
       case "$1" in -p) name="$2"; shift ;; -D) dir="$2"; shift ;; esac
       shift
     done
+    [ ! -e "$STUB_STATE/fail-download/$name" ] || exit 1
     cp "$STUB_STATE/releases/$tag/$name" "$dir/$name"
     ;;
   *) echo "unexpected: gh $*" >&2; exit 2 ;;
@@ -133,7 +134,7 @@ function setup(t, { arch, version = nightlyVersion, releasesWith = {}, latest = 
       gh: readFileSync(join(state, "gh.log"), "utf8"),
     };
   };
-  return { run, dist, version };
+  return { run, dist, version, state };
 }
 
 const armFeed = feed([item("0.2.51-nightly.4", 29, "nightly", "Ardia-0.2.51-nightly.4.zip"), item("0.2.50", 28, null, "Ardia-0.2.50.zip")]);
@@ -170,14 +171,58 @@ test("the first Intel nightly starts appcast-x86_64.xml and joins the Apple Sili
   assert.match(result.out, /PASS {2}https:\/\/ardia\.dev\/nightly-intel redirects to https:\/\/github\.com\/ardia-browser\/ardia\/releases\/download\/nightly\/Ardia-Nightly-x86_64\.dmg/);
 });
 
-test("an Intel nightly merges onto the newest stable release that carries appcast-x86_64.xml and moves it to the latest", (t) => {
+test("an Intel nightly merges onto the latest release's appcast-x86_64.xml and puts it back there", (t) => {
   const intelFeed = feed([item("0.2.51-nightly.4", 29, "nightly", "Ardia-0.2.51-nightly.4-x86_64.zip")]);
-  const { run } = setup(t, { arch: "x86_64", releasesWith: { "v0.2.50": { "appcast.xml": armFeed }, "v0.2.49": { "appcast.xml": armFeed, "appcast-x86_64.xml": intelFeed }, [`v${version}`]: {}, nightly: {} } });
+  const { run } = setup(t, { arch: "x86_64", releasesWith: { "v0.2.50": { "appcast.xml": armFeed, "appcast-x86_64.xml": intelFeed }, [`v${version}`]: {}, nightly: {} } });
   const result = run(["--dry-run"]);
   assert.equal(result.status, 0, result.err + result.out);
-  assert.match(result.gh, /gh release download v0\.2\.49 -R ardia-browser\/ardia -p appcast-x86_64\.xml/);
+  assert.match(result.gh, /gh release download v0\.2\.50 -R ardia-browser\/ardia -p appcast-x86_64\.xml/);
   assert.match(result.out, /merged onto the published feed \(2 nightly\)/);
+  assert.doesNotMatch(result.out, /note: the latest release/);
   assert.equal(result.commands.at(-1), "+ gh release upload v0.2.50 -R ardia-browser/ardia --clobber <work>/appcast-x86_64.xml");
+});
+
+test("an Intel publish never falls back to an older stable's feed when the latest release lost appcast-x86_64.xml, unless PUBLISH_FEED_FROM names it", (t) => {
+  const intelFeed = feed([item("0.2.51-nightly.4", 29, "nightly", "Ardia-0.2.51-nightly.4-x86_64.zip")]);
+  const releasesWith = { "v0.2.50": { "appcast.xml": armFeed, "Ardia-0.2.50-x86_64.dmg": "x" }, "v0.2.49": { "appcast.xml": armFeed, "appcast-x86_64.xml": intelFeed }, [`v${version}`]: {}, nightly: {} };
+  const real = setup(t, { arch: "x86_64", releasesWith }).run([], realIntel);
+  assert.notEqual(real.status, 0);
+  assert.match(real.err, /the latest release v0\.2\.50 has no appcast-x86_64\.xml but the older v0\.2\.49 does, so merging onto v0\.2\.49's would drop every x86_64 update published since/);
+  assert.deepEqual(real.commands, []);
+  assert.doesNotMatch(real.gh, /release upload/);
+  const dry = setup(t, { arch: "x86_64", releasesWith }).run(["--dry-run"]);
+  assert.equal(dry.status, 0, dry.err + dry.out);
+  assert.match(dry.out, /note: the latest release v0\.2\.50 has no appcast-x86_64\.xml but the older v0\.2\.49 does/);
+  const named = setup(t, { arch: "x86_64", releasesWith }).run(["--dry-run"], { PUBLISH_FEED_FROM: "v0.2.49" });
+  assert.equal(named.status, 0, named.err + named.out);
+  assert.doesNotMatch(named.out, /note: the latest release/);
+  assert.match(named.gh, /gh release download v0\.2\.49 -R ardia-browser\/ardia -p appcast-x86_64\.xml/);
+});
+
+test("an Intel publish that searched a full window of stable releases without the feed stops unless PUBLISH_NEW_FEED=1", (t) => {
+  const releasesWith = { "v0.2.50": {}, "v0.2.49": {}, [`v${version}`]: {}, nightly: {} };
+  const full = setup(t, { arch: "x86_64", releasesWith }).run([], { ...realIntel, FEED_SEARCH_LIMIT: "2" });
+  assert.notEqual(full.status, 0);
+  assert.match(full.err, /none of the newest 2 stable releases carries appcast-x86_64\.xml, and older ones weren't searched/);
+  assert.deepEqual(full.commands, []);
+  const started = setup(t, { arch: "x86_64", releasesWith }).run([], { ...realIntel, FEED_SEARCH_LIMIT: "2", PUBLISH_NEW_FEED: "1" });
+  assert.match(started.out, /note: none of the newest 2 stable releases carries appcast-x86_64\.xml, and older ones weren't searched: 0\.2\.52-nightly\.1 starts the x86_64 feed/);
+  assert.equal(started.commands[0], `+ gh release upload v${version} -R ardia-browser/ardia <dist>/Ardia-${version}-x86_64.dmg <dist>/Ardia-${version}-x86_64.zip <dist>/Ardia-${version}-x86_64-symbols.tar.xz <dist>/Ardia-${version}-x86_64-uuids.txt`);
+  const room = setup(t, { arch: "x86_64", releasesWith }).run(["--dry-run"], { FEED_SEARCH_LIMIT: "3" });
+  assert.match(room.out, /note: no stable release carries appcast-x86_64\.xml yet/);
+});
+
+test("an Apple Silicon stable goes on when the latest release's appcast-x86_64.xml won't download", (t) => {
+  const stable = "0.2.52";
+  const { run, state } = setup(t, { arch: "arm64", version: stable, releasesWith: { "v0.2.50": { "appcast.xml": armFeed, "appcast-x86_64.xml": armFeed } } });
+  mkdirSync(join(state, "fail-download"), { recursive: true });
+  writeFileSync(join(state, "fail-download/appcast-x86_64.xml"), "");
+  const result = run(["--dry-run"]);
+  assert.equal(result.status, 0, result.err + result.out);
+  assert.match(result.err, /warning: v0\.2\.50 lists appcast-x86_64\.xml but it couldn't be read, so it doesn't carry over to v0\.2\.52/);
+  const create = result.commands.find((line) => line.startsWith(`+ gh release create v${stable} `));
+  assert.ok(create && !create.includes("appcast-x86_64.xml"), create);
+  assert.match(result.out, /merged onto the published feed/);
 });
 
 test("a real Intel publish refuses to run before the Apple Silicon release exists", (t) => {

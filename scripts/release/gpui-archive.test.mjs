@@ -87,11 +87,13 @@ test("release archives strip Ardia and ArdiaPluginHost after capturing dSYM and 
     releaseDir,
     "ardia",
     `static int helper_symbol_for_strip_test(int x) { return x * 3 + 7; }\nint main(void) { return helper_symbol_for_strip_test(0) - 7; }\n`,
+    ["-arch", "arm64"],
   );
   const hostBin = compileMachO(
     releaseDir,
     "ardia-plugin-host",
     `static int host_helper_symbol_for_strip_test(int x) { return x + 1; }\nint main(void) { return host_helper_symbol_for_strip_test(-1); }\n`,
+    ["-arch", "arm64"],
   );
   runTool("dsymutil", [ardiaBin, "-o", join(releaseDir, "ardia.dSYM")]);
   const unstrippedArdiaSize = statSync(ardiaBin).size;
@@ -178,6 +180,8 @@ codesign --force --sign - "$app/MacOS/ardia"
         GPUI_TREE: tree,
         SPARKLE_TARBALL: sparkleTar,
         PATH: `${fakeBin}:${process.env.PATH}`,
+        ARDIA_ARCH: "arm64",
+        ARDIA_HOST_ARCH: "arm64",
       },
     },
   );
@@ -295,7 +299,7 @@ function archiveFor(t, { arch, binaryArch }) {
   const result = spawnSync("bash", [archive, dist, "/nonexistent/Chromium Framework.framework", target, "0.2.52-nightly.1", "150", "nightly", "14.0"], {
     cwd: root,
     encoding: "utf8",
-    env: { ...process.env, GPUI_TREE: tree, SPARKLE_TARBALL: tarball, PATH: `${fakeBin}:${process.env.PATH}`, ARDIA_ARCH: arch },
+    env: { ...process.env, GPUI_TREE: tree, SPARKLE_TARBALL: tarball, PATH: `${fakeBin}:${process.env.PATH}`, ARDIA_ARCH: arch, ARDIA_HOST_ARCH: "arm64" },
   });
   return { result, dist, args: readFileSync(join(tree, "built-with"), "utf8").trim().split("\n") };
 }

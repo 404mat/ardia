@@ -53,7 +53,12 @@ mac_arch() {
   esac
 }
 mac_arch_suffix() { case "$(mac_arch "${1:-}")" in x86_64) echo "-x86_64" ;; esac; }
-mac_rust_target() { case "$(mac_arch "${1:-}")" in x86_64) echo "x86_64-apple-darwin" ;; esac; }
+mac_rust_target() {
+  case "$(mac_arch "${1:-}")" in
+    x86_64) echo "x86_64-apple-darwin" ;;
+    arm64) [ "${ARDIA_HOST_ARCH:-$(uname -m)}" = arm64 ] || echo "aarch64-apple-darwin" ;;
+  esac
+}
 mac_engine_cpu() { case "$(mac_arch "${1:-}")" in x86_64) echo x64 ;; *) echo arm64 ;; esac; }
 mac_engine_table() { case "$(mac_arch "${1:-}")" in x86_64) echo "prebuilt-engines-mac-x64.tsv" ;; *) echo "prebuilt-engines.tsv" ;; esac; }
 mac_engine_asset() { echo "ArdiaCore-${1:0:12}$(engine_cpu_suffix "$(mac_engine_cpu "${2:-}")")${3:-}.tar.xz"; }
@@ -79,12 +84,15 @@ latest_stable_tag() {
 live_feed_listed_tag=""
 live_feed_listed_names=""
 download_live_feed() {
-  local tag="$1" dir="$2" name="${3:-appcast.xml}" names
+  local tag="$1" dir="$2" name="${3:-appcast.xml}" mode="${4:-}" names
   if [ "$tag" = "$live_feed_listed_tag" ]; then
     names="$live_feed_listed_names"
   else
-    names="$(gh release view "$tag" -R "$REPO" --json assets -q '.assets[].name')" \
-      || { echo "error: couldn't list $tag's assets" >&2; exit 1; }
+    if ! names="$(gh release view "$tag" -R "$REPO" --json assets -q '.assets[].name')"; then
+      echo "error: couldn't list $tag's assets" >&2
+      [ "$mode" = soft ] && return 2
+      exit 1
+    fi
     live_feed_listed_tag="$tag" live_feed_listed_names="$names"
   fi
   grep -qx "$name" <<<"$names" || return 1
@@ -95,12 +103,13 @@ download_live_feed() {
     [ "$attempt" = 3 ] || sleep 5
   done
   echo "error: $tag lists $name but it wouldn't download: merging onto an older feed would drop what shipped since" >&2
+  [ "$mode" = soft ] && return 2
   exit 1
 }
 
 latest_stable_tag_with() {
-  local name="$1" tags tag names
-  tags="$(gh release list -R "$REPO" --exclude-drafts --exclude-pre-releases --limit "${FEED_SEARCH_LIMIT:-40}" --json tagName -q '.[].tagName')" \
+  local name="$1" limit="${FEED_SEARCH_LIMIT:-40}" tags tag names
+  tags="$(gh release list -R "$REPO" --exclude-drafts --exclude-pre-releases --limit "$limit" --json tagName -q '.[].tagName')" \
     || { echo "error: couldn't list $REPO's releases" >&2; return 1; }
   while IFS= read -r tag; do
     [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || continue
@@ -111,4 +120,5 @@ latest_stable_tag_with() {
       return 0
     fi
   done <<<"$tags"
+  [ "$(grep -c . <<<"$tags" || true)" -lt "$limit" ] || return 2
 }

@@ -61,7 +61,11 @@ Environment:
   ARDIACORE_FRAMEWORK  Framework to bundle when --framework isn't given
   ARDIACORE_ENGINE_COMMIT
                        Commit whose engine key picks the prebuilt (default HEAD)
-  ARDIA_ARCH           The Mac CPU when --arch isn't given (arm64 or x86_64)
+  ARDIA_ARCH           The Mac CPU when --arch isn't given (arm64 or x86_64); arm64 on an Intel Mac builds
+                       --target aarch64-apple-darwin
+  ARDIACORE_ENGINE_TABLE
+                       A prebuilt-engines table to read the engine key's row from first (the Release
+                       workflow passes the table it found the Intel engine in)
   ARDIA_ENGINE_CACHE   Where prebuilt engines are kept, one folder per key (<key:12>-mac-x64 for Intel)
                        (default: ~/Library/Caches/ardia-engines)
 
@@ -153,7 +157,8 @@ repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 if [[ -n "$arch" ]]; then
   mac_arch "$arch" >/dev/null 2>&1 || fail "--arch (or ARDIA_ARCH) is arm64 or x86_64, got '$arch'"
 fi
-rust_target="$(mac_rust_target "${arch:-arm64}")"
+rust_target=""
+[[ -z "$arch" ]] || rust_target="$(mac_rust_target "$arch")"
 crate="$repo/crates/ardia-app"
 target_dir="${CARGO_TARGET_DIR:-$repo/target}"
 [[ "$target_dir" == /* ]] || target_dir="$repo/$target_dir"
@@ -192,6 +197,10 @@ prebuilt_table="packages/ardiacore/$(mac_engine_table "${arch:-arm64}")"
 
 prebuilt_row() {
   local key="$1" row=""
+  if [[ -n "${ARDIACORE_ENGINE_TABLE:-}" ]]; then
+    row="$(awk -v k="$key" '$1 == k && !found { print; found = 1 }' "$ARDIACORE_ENGINE_TABLE" 2>/dev/null || true)"
+    [[ -n "$row" ]] && { printf '%s' "$row"; return; }
+  fi
   row="$(git -C "$repo" show "$engine_commit:$prebuilt_table" 2>/dev/null | awk -v k="$key" '$1 == k && !found { print; found = 1 }')"
   [[ -n "$row" ]] || row="$(awk -v k="$key" '$1 == k && !found { print; found = 1 }' "$repo/$prebuilt_table" 2>/dev/null || true)"
   [[ -n "$row" ]] || row="$(git -C "$repo" show "origin/main:$prebuilt_table" 2>/dev/null | awk -v k="$key" '$1 == k && !found { print; found = 1 }')"

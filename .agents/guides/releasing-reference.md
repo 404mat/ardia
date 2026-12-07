@@ -81,8 +81,17 @@ every copy on Stable sees only stable items. A copy on Nightly allows `nightly` 
   `Ardia-Nightly-x86_64.dmg` behind `https://ardia.dev/nightly-intel`. It never touches the Apple Silicon assets, the
   tap, Linux or Windows. Before it uploads anything it checks that `ardia.dev/appcast-x86_64.xml` (and
   `/nightly-intel` for a nightly) redirect to GitHub, and a retry skips assets `v<version>` already has with the same
-  SHA-256 (a different one stops it). An Apple Silicon stable carries the latest release's `appcast-x86_64.xml` into
-  its own assets, so Intel copies never meet a 404 while it becomes latest. `symbolicate-crash.sh` searches both
+  SHA-256 (a different one stops it). An Intel stable whose `v<version>` is no longer the latest release stops before
+  uploading. An Apple Silicon stable carries the latest release's `appcast-x86_64.xml` into its own assets, so Intel
+  copies keep their feed as it becomes latest, as long as that feed downloads and reads as a whole appcast. When it
+  doesn't, `publish.sh` warns ("doesn't carry over") and still publishes Apple Silicon, and
+  `https://ardia.dev/appcast-x86_64.xml` 404s until the feed is back. To restore it, upload the last good
+  `appcast-x86_64.xml` (the previous stable's, or the last `intel-publish` run's `intel-release` artifact) to the
+  new latest release with `gh release upload v<version> -R ardia-browser/ardia --clobber appcast-x86_64.xml`. An
+  Intel publish never falls back to an older stable's feed on its own: when the latest release has no
+  `appcast-x86_64.xml` but an older stable does, it stops until the feed is restored there, or until
+  `PUBLISH_FEED_FROM=<that tag>` says the older feed really is the newest. When none of the newest
+  `FEED_SEARCH_LIMIT` (40) stables carries it, it stops unless `PUBLISH_NEW_FEED=1`. `symbolicate-crash.sh` searches both
   architectures' UUID sidecars. In the Release workflow `intel-build`/`intel-sign` run beside `build`/`sign` and
   `intel-publish` after `publish`; a commit without a `mac-x64` engine ships for Apple Silicon only, and an Intel
   failure never blocks it. The launch check runs the Intel app under Rosetta 2 on the Apple Silicon runner, or, without
@@ -275,7 +284,10 @@ stays up. That's GPL-3.0 §6(d) for the GPL parts (uBlock Origin today), and it'
 5. Deploy the site so `/release-notes` shows the new version (for a nightly too: the updated app opens its entry on its first launch):
    `pnpm -C apps/site run deploy` builds `apps/site` with `SITE_URL=https://ardia.dev` and ships it
    (`infra/site/hexclave.deploy.ts`). For a stable, run `.claude/skills/release/scripts/site-version.mjs <version>`
-   first so the download buttons and the README point at the new DMG. The owner has authorized releases to go all the way
+   first so the download buttons and the README point at the new DMG. A stable with an Intel build gets its
+   `Ardia-<version>-x86_64.dmg` from the Release workflow's `intel-publish` job, after `publish`: run
+   `site-version.mjs` once that job has finished, or again if it ran earlier, or the Intel download stays on the
+   previous version. The owner has authorized releases to go all the way
    through, so an agent cutting a release deploys too; a site deploy outside a release needs the owner's OK.
 
 Before publishing, run the smoke test: `.claude/skills/release/scripts/smoke.sh <version> <previous> [--rc]` (the

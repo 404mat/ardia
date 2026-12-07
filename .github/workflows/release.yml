@@ -577,12 +577,17 @@ jobs:
           echo "GPUI_TREE=$tree" >> "$GITHUB_ENV"
           key=$("$tree/engine/engine-key.sh" --platform macos)
           listed() { [ -f "$1" ] && awk -v k="$key" '$1 == k { found = 1 } END { exit !found }' "$1"; }
-          if ! listed "$tree/packages/ardiacore/prebuilt-engines-mac-x64.tsv" && ! listed packages/ardiacore/prebuilt-engines-mac-x64.tsv; then
+          table=""
+          for candidate in "$tree/packages/ardiacore/prebuilt-engines-mac-x64.tsv" "$GITHUB_WORKSPACE/packages/ardiacore/prebuilt-engines-mac-x64.tsv"; do
+            if listed "$candidate"; then table="$candidate"; break; fi
+          done
+          if [ -z "$table" ]; then
             echo "available=false" >> "$GITHUB_OUTPUT"
             echo "::warning::no Intel (mac-x64) engine is published for engine key ${key:0:12}, so v$VERSION ships for Apple Silicon only"
             echo "- Intel Mac: skipped, packages/ardiacore/prebuilt-engines-mac-x64.tsv has no engine for \`${key:0:12}\` (Engine CI's main leg publishes it)" >> "$GITHUB_STEP_SUMMARY"
             exit 0
           fi
+          echo "ARDIACORE_ENGINE_TABLE=$table" >> "$GITHUB_ENV"
           echo "available=true" >> "$GITHUB_OUTPUT"
       - name: The GPUI port and its toolchain
         if: steps.engine.outputs.available == 'true'
