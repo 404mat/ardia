@@ -51,6 +51,17 @@ impl TextStyleStack {
         self.resolved.get_mut().push(None);
     }
 
+    pub(crate) fn len(&self) -> usize {
+        self.refinements.len()
+    }
+
+    pub(crate) fn truncate(&mut self, depth: usize) {
+        if self.refinements.len() > depth {
+            self.refinements.truncate(depth);
+            self.resolved.get_mut().truncate(depth + 1);
+        }
+    }
+
     /// Pops the refinement pushed last, dropping it where it lies rather
     /// than handing it back: nothing wants it, and it is 200-odd bytes.
     pub(crate) fn pop(&mut self) {

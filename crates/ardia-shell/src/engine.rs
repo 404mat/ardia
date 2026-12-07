@@ -114,6 +114,7 @@ pub trait ScriptEngine {
         generation: u64,
         handler: HandlerId,
         payload_json: &str,
+        seq: u64,
     ) -> Result<bool, ScriptError>;
     fn settle(&mut self, call: CallId, outcome: Result<String, String>) -> Result<(), ScriptError>;
     fn emit(

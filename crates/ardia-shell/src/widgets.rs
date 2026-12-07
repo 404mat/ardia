@@ -6,7 +6,7 @@ use serde_json::Value as JsonValue;
 
 use crate::engine::{HandlerId, ViewId};
 use crate::host_module::is_identifier;
-use crate::runtime::EventSink;
+use crate::runtime::{Coalesce, EventSink};
 use crate::style::{CompiledStyle, ThemePalette};
 
 pub const STANDARD_WIDGETS: &[&str] = &[
@@ -24,6 +24,8 @@ pub const STANDARD_WIDGETS: &[&str] = &[
 pub struct WidgetEmitter {
     sink: EventSink,
     generation: u64,
+    event_seq: u64,
+    origin_seq: u64,
     events: Arc<[(SharedString, HandlerId)]>,
 }
 
@@ -31,13 +33,29 @@ impl WidgetEmitter {
     pub(crate) fn new(
         sink: EventSink,
         generation: u64,
+        event_seq: u64,
+        origin_seq: u64,
         events: &[(SharedString, HandlerId)],
     ) -> Self {
         Self {
             sink,
             generation,
+            event_seq,
+            origin_seq,
             events: events.into(),
         }
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    pub fn event_seq(&self) -> u64 {
+        self.event_seq
+    }
+
+    pub fn origin_seq(&self) -> u64 {
+        self.origin_seq
     }
 
     pub fn listens(&self, event: &str) -> bool {
@@ -45,10 +63,16 @@ impl WidgetEmitter {
     }
 
     pub fn emit(&self, event: &str, payload: &JsonValue) -> bool {
-        match self.events.iter().find(|(name, _)| name.as_ref() == event) {
-            Some((_, handler)) => self.sink.send(self.generation, *handler, payload),
-            None => false,
-        }
+        self.emit_seq(event, payload).is_some()
+    }
+
+    pub fn emit_seq(&self, event: &str, payload: &JsonValue) -> Option<u64> {
+        let (_, handler) = self
+            .events
+            .iter()
+            .find(|(name, _)| name.as_ref() == event)?;
+        self.sink
+            .post(self.generation, *handler, payload, Coalesce::Never)
     }
 }
 

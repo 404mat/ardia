@@ -109,6 +109,14 @@ impl<T> LazyVec<T> {
         self.0.get_or_insert_with(Default::default).push(item);
     }
 
+    pub(crate) fn pop(&mut self) -> Option<T> {
+        self.0.as_mut().and_then(|vec| vec.pop())
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.0 = None;
+    }
+
     /// Takes every item out, leaving the list empty.
     pub(crate) fn drain(&mut self, _: std::ops::RangeFull) -> std::vec::IntoIter<T> {
         mem::take(self).into_iter()

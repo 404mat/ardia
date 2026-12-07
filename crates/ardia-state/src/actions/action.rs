@@ -124,6 +124,10 @@ pub enum Action {
         window: Option<WindowId>,
         layout: TabLayout,
     },
+    Dock {
+        window: WindowId,
+        op: crate::docks::DockOp,
+    },
     SwitchProfile {
         window: WindowId,
         profile: ProfileId,

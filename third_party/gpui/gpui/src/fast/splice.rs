@@ -1000,7 +1000,11 @@ impl Window {
                 text_style_stack: deferred_draw.text_style_stack.clone(),
                 content_mask: deferred_draw.content_mask,
                 rem_size: deferred_draw.rem_size,
-                priority: deferred_draw.priority,
+                priority: self
+                    .active_deferred_priority
+                    .map_or(deferred_draw.priority, |min| {
+                        deferred_draw.priority.max(min)
+                    }),
                 element: None,
                 absolute_offset: deferred_draw.absolute_offset,
                 paint_transform: deferred_draw.paint_transform,
@@ -1012,6 +1016,18 @@ impl Window {
                 enclosing_retained: EnclosingRetained::default(),
                 retained_records: deferred_draw.retained_records.clone(),
                 fast_beyond_window: deferred_draw.fast_beyond_window,
+                a11y_ids: Vec::new(),
+                guard: self
+                    .guard_stack
+                    .last()
+                    .cloned()
+                    .or_else(|| deferred_draw.guard.clone()),
+                caught_token: None,
+                paint_hook: self
+                    .deferred_paint_stack
+                    .last()
+                    .cloned()
+                    .or_else(|| deferred_draw.paint_hook.clone()),
             });
         }
         removed_states

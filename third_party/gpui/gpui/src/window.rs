@@ -69,6 +69,8 @@ use uuid::Uuid;
 
 pub(crate) mod a11y;
 #[cfg(test)]
+mod catch_panic_tests;
+#[cfg(test)]
 mod input_frame_tests;
 mod liquid_glass;
 mod native_view;
@@ -290,6 +292,10 @@ impl WindowInvalidator {
 
     pub fn not_drawing(&self) -> bool {
         self.inner.borrow().draw_phase == DrawPhase::None
+    }
+
+    pub(crate) fn is_painting(&self) -> bool {
+        self.inner.borrow().draw_phase == DrawPhase::Paint
     }
 
     #[track_caller]
@@ -1172,6 +1178,8 @@ impl std::ops::Deref for ElementIdStack {
     }
 }
 
+pub(crate) type DeferredPaintHook = Rc<dyn Fn(&Window, usize)>;
+
 pub(crate) struct DeferredDraw {
     pub(crate) current_view: EntityId,
     pub(crate) priority: usize,
@@ -1193,6 +1201,10 @@ pub(crate) struct DeferredDraw {
     pub(crate) enclosing_retained: crate::fast::retained::EnclosingRetained,
     pub(crate) retained_records: crate::fast::retained::DeferredRecords,
     pub(crate) fast_beyond_window: crate::fast::beyond_window::DeferredBeyond,
+    pub(crate) a11y_ids: Vec<accesskit::NodeId>,
+    pub(crate) guard: Option<Rc<std::cell::Cell<bool>>>,
+    pub(crate) caught_token: Option<CaughtPrepaintToken>,
+    pub(crate) paint_hook: Option<DeferredPaintHook>,
 }
 
 pub(crate) struct Frame {
@@ -1223,6 +1235,56 @@ pub(crate) struct Frame {
     pub(crate) tab_stops: TabStopMap,
     pub(crate) viewport_size: Size<Pixels>,
     pub(crate) retained: crate::fast::retained::RetainedSubtrees,
+    caught_prepaints: Vec<CaughtPrepaint>,
+    next_caught_prepaint: usize,
+}
+
+#[allow(missing_docs)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CaughtPrepaintToken(usize);
+
+#[derive(Clone)]
+struct CaughtPrepaint {
+    token: CaughtPrepaintToken,
+    range: Range<PrepaintStateIndex>,
+    a11y_ids: Vec<accesskit::NodeId>,
+}
+
+struct PreparedTooltip {
+    request_index: usize,
+    prepaint: CaughtPrepaint,
+    element: AnyElement,
+}
+
+struct DrawCheckpoint {
+    prepaint: PrepaintStateIndex,
+    paint: PaintIndex,
+    scene: crate::scene::SceneMark,
+    dispatch: crate::key_dispatch::DispatchMark,
+    a11y: a11y::A11yMark,
+    a11y_finished: usize,
+    retained: usize,
+    retained_subtrees: usize,
+    retained_open_paints: usize,
+    fast_layout: crate::fast::layout_key::LayoutKeyCheckpoint,
+    hitbox_owners: SmallVec<[Option<HitboxId>; 32]>,
+    caught_prepaints: usize,
+    guards: usize,
+    deferred_paint_hooks: usize,
+    active_deferred_priority: Option<usize>,
+    active_deferred_depth: usize,
+    focus: Option<FocusId>,
+    rem_sizes: usize,
+    element_ids: usize,
+    text_styles: usize,
+    rendered: usize,
+    offsets: usize,
+    opacity: f32,
+    masks: usize,
+    image_caches: usize,
+    refreshing: bool,
+    view_cache_disabled: usize,
+    access: usize,
 }
 
 /// For each element being prepainted, from the outermost, the first hitbox
@@ -1310,6 +1372,34 @@ impl Frame {
         self.debug_bounds_records.push((selector, bounds));
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    fn truncate_debug_bounds(&mut self, index: usize) {
+        if self.debug_bounds_records.len() <= index {
+            return;
+        }
+        let dropped = self
+            .debug_bounds_records
+            .drain(index..)
+            .map(|(selector, _)| selector)
+            .collect::<FxHashSet<_>>();
+        for selector in dropped {
+            let earlier = self
+                .debug_bounds_records
+                .iter()
+                .rev()
+                .find(|(recorded, _)| *recorded == selector)
+                .map(|(_, bounds)| *bounds);
+            match earlier {
+                Some(bounds) => {
+                    self.debug_bounds.insert(selector, bounds);
+                }
+                None => {
+                    self.debug_bounds.remove(&selector);
+                }
+            }
+        }
+    }
+
     pub(crate) fn new(dispatch_tree: DispatchTree) -> Self {
         Frame {
             focus: None,
@@ -1342,6 +1432,8 @@ impl Frame {
             tab_stops: TabStopMap::default(),
             viewport_size: Size::default(),
             retained: crate::fast::retained::RetainedSubtrees::default(),
+            caught_prepaints: Vec::new(),
+            next_caught_prepaint: 0,
         }
     }
 
@@ -1362,6 +1454,8 @@ impl Frame {
         self.deferred_draws.clear();
         self.tab_stops.clear();
         crate::fast::retained::RetainedSubtrees::clear(&mut self.retained);
+        self.caught_prepaints.clear();
+        self.next_caught_prepaint = 0;
         self.focus = None;
 
         #[cfg(any(test, feature = "test-support"))]
@@ -1544,6 +1638,10 @@ pub struct Window {
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
     pub(crate) next_frame_callbacks: Rc<RefCell<Vec<FrameCallback>>>,
     pub(crate) dirty_views: FxHashSet<EntityId>,
+    pub(crate) guard_stack: Vec<Rc<std::cell::Cell<bool>>>,
+    pub(crate) deferred_paint_stack: Vec<DeferredPaintHook>,
+    pub(crate) active_deferred_priority: Option<usize>,
+    active_deferred_depth: usize,
     pub(crate) scene_replay_drift: Vec<(usize, isize)>,
     pub(crate) view_cache_hits: FxHashSet<EntityId>,
     pub(crate) view_cache_hit_log: Vec<(EntityId, bool)>,
@@ -2871,6 +2969,10 @@ impl Window {
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
             dirty_views: FxHashSet::default(),
+            guard_stack: Vec::new(),
+            deferred_paint_stack: Vec::new(),
+            active_deferred_priority: None,
+            active_deferred_depth: 0,
             scene_replay_drift: Vec::new(),
             view_cache_hits: FxHashSet::default(),
             view_cache_hit_log: Vec::new(),
@@ -3468,6 +3570,7 @@ impl Window {
                     input_preference,
                     action: action.map(|action| action.boxed_clone()),
                     context_stack: context_stack.clone(),
+                    is_held: false,
                 },
                 self,
                 cx,
@@ -3480,6 +3583,7 @@ impl Window {
         keystroke: &Keystroke,
         input_preference: InputPreference,
         context_stack: Vec<KeyContext>,
+        is_held: bool,
         cx: &mut App,
     ) {
         cx.keystroke_interceptors.clone().retain(move |callback| {
@@ -3489,6 +3593,7 @@ impl Window {
                     input_preference,
                     action: None,
                     context_stack: context_stack.clone(),
+                    is_held,
                 },
                 self,
                 cx,
@@ -4960,8 +5065,18 @@ impl Window {
             prompt_element.paint(self, cx);
         } else if let Some(mut drag_element) = active_drag_element {
             drag_element.paint(self, cx);
-        } else if let Some(mut tooltip_element) = tooltip_element {
-            tooltip_element.paint(self, cx);
+        } else if let Some(mut prepared) = tooltip_element {
+            if self
+                .next_frame
+                .tooltip_requests
+                .get(prepared.request_index)
+                .is_some_and(Option::is_some)
+            {
+                prepared.element.paint(self, cx);
+            } else {
+                self.discard_prepainted(prepared.prepaint);
+                self.tooltip_bounds = None;
+            }
         }
 
         #[cfg(any(feature = "inspector", debug_assertions))]
@@ -5008,7 +5123,7 @@ impl Window {
         }
     }
 
-    fn prepaint_tooltip(&mut self, cx: &mut App) -> Option<AnyElement> {
+    fn prepaint_tooltip(&mut self, cx: &mut App) -> Option<PreparedTooltip> {
         // Use indexing instead of iteration to avoid borrowing self for the duration of the loop.
         for tooltip_request_index in (0..self.next_frame.tooltip_requests.len()).rev() {
             let Some(Some(tooltip_request)) = self
@@ -5064,15 +5179,27 @@ impl Window {
                 continue;
             }
 
+            let start = self.prepaint_index();
+            let a11y_start = self.a11y.finished_node_count();
             self.with_absolute_element_offset(tooltip_bounds.origin, |window| {
                 element.prepaint(window, cx)
             });
+            let end = self.prepaint_index();
+            let a11y_ids = self.a11y.finished_ids_since(a11y_start);
 
             self.tooltip_bounds = Some(TooltipBounds {
                 id: tooltip_request.id,
                 bounds: tooltip_bounds,
             });
-            return Some(element);
+            return Some(PreparedTooltip {
+                request_index: tooltip_request_index,
+                prepaint: CaughtPrepaint {
+                    token: CaughtPrepaintToken(usize::MAX),
+                    range: start..end,
+                    a11y_ids,
+                },
+                element,
+            });
         }
         None
     }
@@ -5097,9 +5224,26 @@ impl Window {
             if round_start == round_end {
                 break;
             }
-            // Limit maximum nesting depth to prevent infinite loops.
-            assert!(depth < 10, "Exceeded maximum (10) deferred depth");
+            if depth >= 10 {
+                let all_guarded = (round_start..round_end)
+                    .all(|ix| self.next_frame.deferred_draws[ix].guard.is_some());
+                if all_guarded {
+                    for ix in round_start..round_end {
+                        let deferred_draw = &mut self.next_frame.deferred_draws[ix];
+                        if let Some(flag) = deferred_draw.guard.as_ref() {
+                            flag.set(true);
+                        }
+                        deferred_draw.element = None;
+                        deferred_draw.a11y_ids.clear();
+                        deferred_draw.caught_token = None;
+                        deferred_draw.paint_hook = None;
+                    }
+                    break;
+                }
+                assert!(depth < 10, "Exceeded maximum (10) deferred depth");
+            }
             depth += 1;
+            self.active_deferred_depth = depth;
 
             // Sort this round by priority.
             let mut traversal_order = (round_start..round_end).collect::<SmallVec<[usize; 8]>>();
@@ -5127,40 +5271,98 @@ impl Window {
                     .push(self.next_frame.deferred_draws[deferred_draw_ix].hitbox_parent);
 
                 let prepaint_start = self.prepaint_index();
+                let a11y_start = self.a11y.finished_node_count();
+                let guard = self.next_frame.deferred_draws[deferred_draw_ix]
+                    .guard
+                    .clone();
+                let paint_hook = self.next_frame.deferred_draws[deferred_draw_ix]
+                    .paint_hook
+                    .clone();
                 let records = crate::fast::retained::DeferredRecording::start(self);
-                if let Some(mut element) = element {
-                    let recording =
-                        crate::fast::retained::begin_deferred_prepaint(self, deferred_draw_ix, cx);
+                if guard.as_ref().is_some_and(|flag| flag.get()) {
+                    let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
+                    deferred_draw.element = None;
+                    deferred_draw.a11y_ids.clear();
+                    deferred_draw.caught_token = None;
+                    deferred_draw.paint_hook = None;
+                    deferred_draw.retained_records = Default::default();
+                } else if let Some(mut element) = element {
                     let content_mask =
                         self.next_frame.deferred_draws[deferred_draw_ix].content_mask;
                     let paint_transform =
                         self.next_frame.deferred_draws[deferred_draw_ix].paint_transform;
-                    let rems_outside = crate::geometry::take_rems_read();
-                    let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
-                        self.with_rendered_view(current_view, |window| {
-                            window.with_rem_size(Some(rem_size), |window| {
-                                window.with_absolute_element_offset(absolute_offset, |window| {
-                                    window.with_paint_transform(paint_transform, |window| {
-                                        window.with_content_mask(content_mask, |window| {
-                                            element.prepaint(window, cx);
-                                        });
-                                    });
+                    let recording =
+                        crate::fast::retained::begin_deferred_prepaint(self, deferred_draw_ix, cx);
+                    let previous_hooks = self.deferred_paint_stack.len();
+                    if let Some(hook) = paint_hook {
+                        self.deferred_paint_stack.push(hook);
+                    }
+                    let mut run_prepaint = |window: &mut Window, cx: &mut App| {
+                        let rems_outside = crate::geometry::take_rems_read();
+                        let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
+                            window.with_rendered_view(current_view, |window| {
+                                window.with_rem_size(Some(rem_size), |window| {
+                                    window.with_absolute_element_offset(
+                                        absolute_offset,
+                                        |window| {
+                                            window.with_paint_transform(
+                                                paint_transform,
+                                                |window| {
+                                                    window.with_content_mask(
+                                                        content_mask,
+                                                        |window| {
+                                                            element.prepaint(window, cx);
+                                                        },
+                                                    );
+                                                },
+                                            );
+                                        },
+                                    );
                                 });
                             });
                         });
-                    });
-                    let rem_dependent = crate::geometry::take_rems_read();
-                    crate::geometry::restore_rems_read(rems_outside);
-                    crate::fast::retained::note_deferred_rems(
-                        self,
-                        deferred_draw_ix,
-                        rem_dependent,
-                    );
-                    crate::fast::retained::finish_deferred(self, recording, cx);
-                    let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
-                    deferred_draw.accessed_entities = accessed_entities;
-                    deferred_draw.element = Some(element);
-                    deferred_draw.rem_dependent = rem_dependent;
+                        let rem_dependent = crate::geometry::take_rems_read();
+                        crate::geometry::restore_rems_read(rems_outside);
+                        (accessed_entities, rem_dependent)
+                    };
+                    let outcome = match guard {
+                        Some(flag) => {
+                            let previous_priority = self.active_deferred_priority;
+                            let draw_priority =
+                                self.next_frame.deferred_draws[deferred_draw_ix].priority;
+                            self.active_deferred_priority = Some(
+                                previous_priority
+                                    .map_or(draw_priority, |prev| prev.max(draw_priority)),
+                            );
+                            let outcome = self.catch_prepaint_guarded(Some(flag), cx, run_prepaint);
+                            self.active_deferred_priority = previous_priority;
+                            outcome
+                        }
+                        None => Some((run_prepaint(self, cx), None)),
+                    };
+                    self.deferred_paint_stack.truncate(previous_hooks);
+                    if let Some(((accessed_entities, rem_dependent), token)) = outcome {
+                        crate::fast::retained::note_deferred_rems(
+                            self,
+                            deferred_draw_ix,
+                            rem_dependent,
+                        );
+                        crate::fast::retained::finish_deferred(self, recording, cx);
+                        let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
+                        deferred_draw.accessed_entities = accessed_entities;
+                        deferred_draw.element = Some(element);
+                        deferred_draw.rem_dependent = rem_dependent;
+                        deferred_draw.a11y_ids = self.a11y.finished_ids_since(a11y_start);
+                        deferred_draw.caught_token = token;
+                    } else {
+                        crate::fast::retained::finish_deferred(self, recording, cx);
+                        let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
+                        deferred_draw.element = None;
+                        deferred_draw.a11y_ids.clear();
+                        deferred_draw.caught_token = None;
+                        deferred_draw.paint_hook = None;
+                        deferred_draw.retained_records = Default::default();
+                    }
                 } else {
                     cx.entities.extend_accessed(
                         self.next_frame.deferred_draws[deferred_draw_ix]
@@ -5171,7 +5373,24 @@ impl Window {
                     crate::geometry::restore_rems_read(
                         self.next_frame.deferred_draws[deferred_draw_ix].rem_dependent,
                     );
+                    let previous_priority = self.active_deferred_priority;
+                    let previous_guards = self.guard_stack.len();
+                    let previous_hooks = self.deferred_paint_stack.len();
+                    if let Some(flag) = guard {
+                        let draw_priority =
+                            self.next_frame.deferred_draws[deferred_draw_ix].priority;
+                        self.guard_stack.push(flag);
+                        self.active_deferred_priority = Some(
+                            previous_priority.map_or(draw_priority, |prev| prev.max(draw_priority)),
+                        );
+                    }
+                    if let Some(hook) = paint_hook {
+                        self.deferred_paint_stack.push(hook);
+                    }
                     self.reuse_prepaint(prepaint_range);
+                    self.active_deferred_priority = previous_priority;
+                    self.guard_stack.truncate(previous_guards);
+                    self.deferred_paint_stack.truncate(previous_hooks);
                 }
                 crate::fast::retained::end_deferred_records(records, self, deferred_draw_ix, cx);
                 drop(hitbox_owner);
@@ -5184,6 +5403,7 @@ impl Window {
             self.text_style_stack.clear();
             round_start = round_end;
         }
+        self.active_deferred_depth = 0;
     }
 
     fn paint_deferred_draws(&mut self, cx: &mut App) {
@@ -5196,52 +5416,122 @@ impl Window {
         }
 
         let traversal_order = self.deferred_draw_traversal_order();
-        let mut deferred_draws = mem::take(&mut self.next_frame.deferred_draws);
         for deferred_draw_ix in traversal_order {
-            let deferred_draw = &mut deferred_draws[deferred_draw_ix];
-            self.element_id_stack
-                .clone_from(&deferred_draw.element_id_stack);
-            self.next_frame
-                .dispatch_tree
-                .set_active_node(deferred_draw.parent_node);
+            let (parent_node, content_mask, paint_transform, guard, paint_hook) = {
+                let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
+                self.element_id_stack
+                    .clone_from(&deferred_draw.element_id_stack);
+                (
+                    deferred_draw.parent_node,
+                    deferred_draw.content_mask,
+                    deferred_draw.paint_transform,
+                    deferred_draw.guard.clone(),
+                    deferred_draw.paint_hook.clone(),
+                )
+            };
+            self.next_frame.dispatch_tree.set_active_node(parent_node);
 
             let paint_start = self.paint_index();
-            let content_mask = deferred_draw.content_mask;
-            let paint_transform = deferred_draw.paint_transform;
-            if let Some(element) = deferred_draw.element.as_mut() {
-                let enclosing = &deferred_draw.enclosing_retained;
-                crate::fast::beyond_window::begin_paint(self, deferred_draw.fast_beyond_window);
-                let recording = crate::fast::retained::begin_deferred_paint(self, enclosing, cx);
-                let rems_outside = crate::geometry::take_rems_read();
-                let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
-                    self.with_rendered_view(deferred_draw.current_view, |window| {
-                        window.with_paint_transform(paint_transform, |window| {
-                            window.with_content_mask(content_mask, |window| {
-                                window.with_rem_size(Some(deferred_draw.rem_size), |window| {
-                                    element.paint(window, cx);
-                                });
+            let painted_start = self.painted_count();
+            if guard.as_ref().is_some_and(|flag| flag.get()) {
+                let (a11y_ids, token) = {
+                    let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
+                    deferred_draw.element = None;
+                    deferred_draw.paint_range = PaintIndex::default()..PaintIndex::default();
+                    deferred_draw.paint_hook = None;
+                    deferred_draw.retained_records = Default::default();
+                    (
+                        mem::take(&mut deferred_draw.a11y_ids),
+                        deferred_draw.caught_token.take(),
+                    )
+                };
+                self.a11y.discard_finished_ids(&a11y_ids);
+                if let Some(token) = token
+                    && let Some(caught) = self.take_caught_prepaint(token)
+                {
+                    let _ = self.discard_prepainted(caught);
+                }
+                continue;
+            }
+            let (
+                element,
+                current_view,
+                rem_size,
+                token,
+                paint_range,
+                enclosing_retained,
+                fast_beyond_window,
+            ) = {
+                let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
+                (
+                    deferred_draw.element.take(),
+                    deferred_draw.current_view,
+                    deferred_draw.rem_size,
+                    deferred_draw.caught_token.take(),
+                    deferred_draw.paint_range.clone(),
+                    deferred_draw.enclosing_retained.clone(),
+                    deferred_draw.fast_beyond_window,
+                )
+            };
+            if let Some(mut element) = element {
+                crate::fast::beyond_window::begin_paint(self, fast_beyond_window);
+                let recording =
+                    crate::fast::retained::begin_deferred_paint(self, &enclosing_retained, cx);
+                let mut run_paint = |window: &mut Window, cx: &mut App| {
+                    let rems_outside = crate::geometry::take_rems_read();
+                    let ((), accessed_entities) = cx.detect_accessed_entities(|cx| {
+                        window.with_rendered_view(current_view, |window| {
+                            window.with_paint_transform(paint_transform, |window| {
+                                window.with_content_mask(content_mask, |window| {
+                                    window.with_rem_size(Some(rem_size), |window| {
+                                        element.paint(window, cx);
+                                    });
+                                })
                             })
                         })
-                    })
-                });
-                let rems_read = crate::geometry::take_rems_read();
-                crate::geometry::restore_rems_read(rems_outside);
+                    });
+                    let rem_dependent = crate::geometry::take_rems_read();
+                    crate::geometry::restore_rems_read(rems_outside);
+                    (rem_dependent, accessed_entities)
+                };
+                let painted = match &guard {
+                    Some(_) => self.catch_paint(token, cx, run_paint),
+                    None => Some(run_paint(self, cx)),
+                };
+                let Some((rem_dependent, accessed_entities)) = painted else {
+                    crate::fast::retained::finish_deferred(self, recording, cx);
+                    if let Some(flag) = &guard {
+                        flag.set(true);
+                    }
+                    let a11y_ids = {
+                        let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
+                        deferred_draw.paint_range = PaintIndex::default()..PaintIndex::default();
+                        deferred_draw.retained_records = Default::default();
+                        mem::take(&mut deferred_draw.a11y_ids)
+                    };
+                    self.a11y.discard_finished_ids(&a11y_ids);
+                    continue;
+                };
                 crate::fast::retained::note_enclosing_rems(
                     self,
-                    &deferred_draw.enclosing_retained,
-                    rems_read,
+                    &enclosing_retained,
+                    rem_dependent,
                 );
-                deferred_draw.rem_dependent |= rems_read;
                 crate::fast::retained::finish_deferred(self, recording, cx);
+                let deferred_draw = &mut self.next_frame.deferred_draws[deferred_draw_ix];
+                deferred_draw.rem_dependent |= rem_dependent;
                 deferred_draw.accessed_entities.extend(accessed_entities);
+                deferred_draw.element = Some(element);
             } else {
-                self.reuse_paint(deferred_draw.paint_range.clone());
-                crate::fast::retained::reuse_deferred_paint(self, deferred_draw, &paint_start);
+                self.reuse_paint(paint_range);
+                crate::fast::retained::reuse_deferred_paint(self, deferred_draw_ix, &paint_start);
             }
             let paint_end = self.paint_index();
-            deferred_draw.paint_range = paint_start..paint_end;
+            self.next_frame.deferred_draws[deferred_draw_ix].paint_range = paint_start..paint_end;
+            if let Some(hook) = paint_hook {
+                hook(self, painted_start);
+            }
         }
-        self.next_frame.deferred_draws = deferred_draws;
         self.element_id_stack.clear();
     }
 
@@ -5321,7 +5611,11 @@ impl Window {
                     text_style_stack: deferred_draw.text_style_stack.clone(),
                     content_mask: deferred_draw.content_mask,
                     rem_size: deferred_draw.rem_size,
-                    priority: deferred_draw.priority,
+                    priority: self
+                        .active_deferred_priority
+                        .map_or(deferred_draw.priority, |min| {
+                            deferred_draw.priority.max(min)
+                        }),
                     element: None,
                     absolute_offset: deferred_draw.absolute_offset,
                     paint_transform: deferred_draw.paint_transform,
@@ -5333,8 +5627,341 @@ impl Window {
                     enclosing_retained: crate::fast::retained::EnclosingRetained::default(),
                     retained_records: deferred_draw.retained_records.clone(),
                     fast_beyond_window: deferred_draw.fast_beyond_window,
+                    a11y_ids: Vec::new(),
+                    guard: self
+                        .guard_stack
+                        .last()
+                        .cloned()
+                        .or_else(|| deferred_draw.guard.clone()),
+                    caught_token: None,
+                    paint_hook: self
+                        .deferred_paint_stack
+                        .last()
+                        .cloned()
+                        .or_else(|| deferred_draw.paint_hook.clone()),
                 }),
         );
+    }
+
+    #[allow(missing_docs)]
+    pub fn catch_panic<R>(
+        &mut self,
+        cx: &mut App,
+        f: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> Option<R> {
+        let checkpoint = self.draw_checkpoint(cx);
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self, cx))) {
+            Ok(value) => Some(value),
+            Err(_) => {
+                self.roll_back_to(checkpoint, None, cx);
+                None
+            }
+        }
+    }
+
+    #[allow(missing_docs)]
+    pub fn catch_prepaint_guarded<R>(
+        &mut self,
+        guard: Option<Rc<std::cell::Cell<bool>>>,
+        cx: &mut App,
+        f: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> Option<(R, Option<CaughtPrepaintToken>)> {
+        let checkpoint = self.draw_checkpoint(cx);
+        if let Some(flag) = guard.clone() {
+            self.guard_stack.push(flag);
+        }
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self, cx))) {
+            Ok(value) => {
+                self.guard_stack.truncate(checkpoint.guards);
+                let token = self.note_caught_prepaint(&checkpoint);
+                Some((value, token))
+            }
+            Err(_) => {
+                if let Some(flag) = guard {
+                    flag.set(true);
+                }
+                self.roll_back_to(checkpoint, None, cx);
+                None
+            }
+        }
+    }
+
+    #[allow(missing_docs)]
+    pub fn catch_paint<R>(
+        &mut self,
+        token: Option<CaughtPrepaintToken>,
+        cx: &mut App,
+        f: impl FnOnce(&mut Window, &mut App) -> R,
+    ) -> Option<R> {
+        let checkpoint = self.draw_checkpoint(cx);
+        match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(self, cx))) {
+            Ok(value) => {
+                if let Some(token) = token {
+                    self.take_caught_prepaint(token);
+                }
+                Some(value)
+            }
+            Err(_) => {
+                let _ = self.roll_back_to(checkpoint, token, cx);
+                None
+            }
+        }
+    }
+
+    fn draw_checkpoint(&self, cx: &mut App) -> DrawCheckpoint {
+        DrawCheckpoint {
+            prepaint: self.prepaint_index(),
+            paint: self.paint_index(),
+            scene: self.next_frame.scene.mark(),
+            dispatch: self.next_frame.dispatch_tree.mark(),
+            a11y: self.a11y.mark(),
+            a11y_finished: self.a11y.finished_node_count(),
+            retained: crate::fast::retained::checkpoint(self),
+            retained_subtrees: self.retained_state.subtree_stack.len(),
+            retained_open_paints: self.retained_state.open_paints.len(),
+            fast_layout: self.fast_layout.checkpoint(),
+            hitbox_owners: self.hitbox_owners.snapshot(),
+            caught_prepaints: self.next_frame.caught_prepaints.len(),
+            guards: self.guard_stack.len(),
+            deferred_paint_hooks: self.deferred_paint_stack.len(),
+            active_deferred_priority: self.active_deferred_priority,
+            active_deferred_depth: self.active_deferred_depth,
+            focus: self.next_frame.focus,
+            rem_sizes: self.rem_size_override_stack.len(),
+            element_ids: self.element_id_stack.ids.len(),
+            text_styles: self.text_style_stack.len(),
+            rendered: self.rendered_entity_stack.len(),
+            offsets: self.element_offset_stack.len(),
+            opacity: self.element_opacity,
+            masks: self.content_mask_stack.len(),
+            image_caches: self.image_cache_stack.len(),
+            refreshing: self.refreshing,
+            view_cache_disabled: self.view_cache_disabled,
+            access: cx.entities.access_depth(),
+        }
+    }
+
+    fn note_caught_prepaint(&mut self, checkpoint: &DrawCheckpoint) -> Option<CaughtPrepaintToken> {
+        let end = self.prepaint_index();
+        let start = &checkpoint.prepaint;
+        let a11y_ids = self.a11y.finished_ids_since(checkpoint.a11y_finished);
+        let prepainted = end.hitboxes_index > start.hitboxes_index
+            || end.tooltips_index > start.tooltips_index
+            || end.deferred_draws_index > start.deferred_draws_index
+            || end.dispatch_tree_index > start.dispatch_tree_index
+            || !a11y_ids.is_empty();
+        if !prepainted || self.invalidator.is_painting() {
+            return None;
+        }
+        let token = CaughtPrepaintToken(self.next_frame.next_caught_prepaint);
+        self.next_frame.next_caught_prepaint += 1;
+        self.next_frame.caught_prepaints.push(CaughtPrepaint {
+            token,
+            range: start.clone()..end,
+            a11y_ids,
+        });
+        Some(token)
+    }
+
+    fn take_caught_prepaint(&mut self, token: CaughtPrepaintToken) -> Option<CaughtPrepaint> {
+        let at = self
+            .next_frame
+            .caught_prepaints
+            .iter()
+            .position(|caught| caught.token == token)?;
+        Some(self.next_frame.caught_prepaints.swap_remove(at))
+    }
+
+    fn roll_back_to(
+        &mut self,
+        checkpoint: DrawCheckpoint,
+        token: Option<CaughtPrepaintToken>,
+        cx: &mut App,
+    ) -> FxHashSet<usize> {
+        let DrawCheckpoint {
+            prepaint,
+            paint,
+            scene,
+            dispatch,
+            a11y,
+            retained,
+            retained_subtrees,
+            retained_open_paints,
+            fast_layout,
+            hitbox_owners,
+            caught_prepaints,
+            guards,
+            deferred_paint_hooks,
+            active_deferred_priority,
+            active_deferred_depth,
+            focus,
+            rem_sizes,
+            element_ids,
+            text_styles,
+            rendered,
+            offsets,
+            opacity,
+            masks,
+            image_caches,
+            refreshing,
+            view_cache_disabled,
+            access,
+            ..
+        } = checkpoint;
+        self.rem_size_override_stack.truncate(rem_sizes);
+        self.element_id_stack.ids.truncate(element_ids);
+        self.element_id_stack.hashes.truncate(element_ids);
+        self.text_style_stack.truncate(text_styles);
+        self.rendered_entity_stack.truncate(rendered);
+        self.element_offset_stack.truncate(offsets);
+        self.element_opacity = opacity;
+        self.content_mask_stack.truncate(masks);
+        self.image_cache_stack.truncate(image_caches);
+        self.guard_stack.truncate(guards);
+        self.deferred_paint_stack.truncate(deferred_paint_hooks);
+        self.active_deferred_priority = active_deferred_priority;
+        self.active_deferred_depth = active_deferred_depth;
+        self.refreshing = refreshing;
+        self.view_cache_disabled = view_cache_disabled;
+        cx.entities.close_access_scopes_to(access);
+
+        let frame = &mut self.next_frame;
+        frame.hitboxes.truncate(prepaint.hitboxes_index);
+        frame.tooltip_requests.truncate(prepaint.tooltips_index);
+        frame.deferred_draws.truncate(prepaint.deferred_draws_index);
+        frame.accessed_element_states.truncate(
+            prepaint
+                .accessed_element_states_index
+                .min(paint.accessed_element_states_index),
+        );
+        frame.mouse_listeners.truncate(paint.mouse_listeners_index);
+        frame.input_handlers.truncate(paint.input_handlers_index);
+        frame.cursor_styles.truncate(paint.cursor_styles_index);
+        frame
+            .window_control_hitboxes
+            .truncate(paint.fast.window_control_hitboxes);
+        frame.tab_stops.truncate(paint.tab_handle_index);
+        #[cfg(any(test, feature = "test-support"))]
+        frame.truncate_debug_bounds(paint.debug_bounds_index);
+        frame.dispatch_tree.rollback(&dispatch);
+        frame.scene.rollback(&scene);
+        frame.focus = focus;
+        if !self.invalidator.is_painting() {
+            frame.caught_prepaints.truncate(caught_prepaints);
+        }
+        crate::fast::retained::rollback(self, retained);
+        self.retained_state
+            .subtree_stack
+            .truncate(retained_subtrees);
+        self.retained_state
+            .open_paints
+            .truncate(retained_open_paints);
+        self.fast_layout.restore(fast_layout);
+        self.hitbox_owners.restore(hitbox_owners);
+        self.a11y.rollback(&a11y);
+        crate::fast::a11y::truncate_logs(self, prepaint.fast_a11y_index, paint.fast.a11y_actions);
+        self.text_system.truncate_layouts(paint.line_layout_index);
+
+        if self.invalidator.is_painting()
+            && let Some(token) = token
+            && let Some(caught) = self.take_caught_prepaint(token)
+        {
+            return self.discard_prepainted(caught);
+        }
+        FxHashSet::default()
+    }
+
+    fn discard_prepainted(&mut self, caught: CaughtPrepaint) -> FxHashSet<usize> {
+        let mut a11y_ids = caught.a11y_ids;
+        let mut drop_tokens = Vec::new();
+        let frame = &mut self.next_frame;
+        let mut pending = vec![caught.range];
+        let mut discarded_draws = FxHashSet::default();
+        while let Some(range) = pending.pop() {
+            let hitboxes =
+                range.start.hitboxes_index..range.end.hitboxes_index.min(frame.hitboxes.len());
+            if let Some(hitboxes) = frame.hitboxes.get_mut(hitboxes) {
+                for hitbox in hitboxes {
+                    hitbox.bounds = Bounds::default();
+                    hitbox.content_mask = ContentMask::default();
+                }
+            }
+            let tooltips = range.start.tooltips_index
+                ..range.end.tooltips_index.min(frame.tooltip_requests.len());
+            if let Some(requests) = frame.tooltip_requests.get_mut(tooltips) {
+                requests.fill_with(|| None);
+            }
+            frame
+                .dispatch_tree
+                .discard_listeners(range.start.dispatch_tree_index..range.end.dispatch_tree_index);
+            let draws = range.start.deferred_draws_index
+                ..range
+                    .end
+                    .deferred_draws_index
+                    .min(frame.deferred_draws.len());
+            for index in draws {
+                if !discarded_draws.insert(index) {
+                    continue;
+                }
+                let draw = &mut frame.deferred_draws[index];
+                draw.element = None;
+                if let Some(token) = draw.caught_token.take() {
+                    drop_tokens.push(token);
+                }
+                draw.paint_range = PaintIndex::default()..PaintIndex::default();
+                draw.paint_hook = None;
+                draw.retained_records = Default::default();
+                a11y_ids.extend(draw.a11y_ids.drain(..));
+                pending.push(draw.prepaint_range.clone());
+            }
+        }
+        for token in drop_tokens {
+            let _ = self.take_caught_prepaint(token);
+        }
+        self.a11y.discard_finished_ids(&a11y_ids);
+        if self.invalidator.is_painting() {
+            self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
+        }
+        discarded_draws
+    }
+
+    #[allow(missing_docs)]
+    pub fn with_deferred_paint_hook<R>(
+        &mut self,
+        hook: Rc<dyn Fn(&Window, usize)>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.deferred_paint_stack.push(hook);
+        let result = f(self);
+        self.deferred_paint_stack.pop();
+        result
+    }
+
+    #[allow(missing_docs)]
+    pub fn painted_count(&self) -> usize {
+        self.next_frame.scene.len()
+    }
+
+    #[allow(missing_docs)]
+    pub fn painted_surfaces_since(&self, start: usize) -> Vec<(Bounds<Pixels>, Pixels)> {
+        let scale = self.scale_factor();
+        self.next_frame
+            .scene
+            .painted_surfaces_since(start)
+            .into_iter()
+            .map(|(bounds, radius)| {
+                (
+                    Bounds {
+                        origin: point(px(bounds.origin.x.0 / scale), px(bounds.origin.y.0 / scale)),
+                        size: size(
+                            px(bounds.size.width.0 / scale),
+                            px(bounds.size.height.0 / scale),
+                        ),
+                    },
+                    px(radius.0 / scale),
+                )
+            })
+            .collect()
     }
 
     pub(crate) fn paint_index(&self) -> PaintIndex {
@@ -6361,6 +6988,13 @@ impl Window {
         content_mask: Option<ContentMask<Pixels>>,
     ) {
         self.invalidator.debug_assert_prepaint();
+        if self.active_deferred_depth >= 10 && !self.guard_stack.is_empty() {
+            panic!("Exceeded maximum (10) deferred depth");
+        }
+        let priority = match self.active_deferred_priority {
+            Some(min_priority) => priority.max(min_priority),
+            None => priority,
+        };
         let parent_node = self.next_frame.dispatch_tree.active_node_id().unwrap();
         self.next_frame.deferred_draws.push(DeferredDraw {
             current_view: self.current_view(),
@@ -6381,6 +7015,10 @@ impl Window {
             enclosing_retained: crate::fast::retained::enclosing_retained(self),
             retained_records: crate::fast::retained::DeferredRecords::default(),
             fast_beyond_window: Default::default(),
+            a11y_ids: Vec::new(),
+            guard: self.guard_stack.last().cloned(),
+            caught_token: None,
+            paint_hook: self.deferred_paint_stack.last().cloned(),
         });
     }
 
@@ -8370,11 +9008,15 @@ impl Window {
 
         let input_preference = self.input_preference(event, cx);
 
+        let is_held = event
+            .downcast_ref::<KeyDownEvent>()
+            .is_some_and(|key_down| key_down.is_held);
         cx.propagate_event = true;
         self.dispatch_keystroke_interceptors(
             &keystroke,
             input_preference,
             self.context_stack(),
+            is_held,
             cx,
         );
         if !cx.propagate_event {

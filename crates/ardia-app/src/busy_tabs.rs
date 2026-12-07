@@ -312,7 +312,8 @@ impl AppCoordinator {
     }
 
     pub(crate) fn shown_family(&self, state: &BrowserState) -> HashSet<TabId> {
-        let shown: Vec<TabId> = crate::tab_lifecycle::shown_everywhere(state)
+        let shown: Vec<TabId> = self
+            .shown_or_mounted_everywhere(state)
             .into_iter()
             .collect();
         ardia_state::pin_share::with_shared_family(state, &shown)

@@ -24,6 +24,7 @@ pub const MAX_BATCH: usize = 64;
 pub const MAX_CASCADE_RENDERS: usize = 8;
 pub const MAX_RETIRED_REVISIONS: usize = 8;
 pub const MAX_PENDING_EVENTS: usize = 1024;
+pub const DISCRETE_EVENT_HEADROOM: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Coalesce {
@@ -159,6 +160,7 @@ pub(crate) enum WorkerMsg {
         handler: HandlerId,
         payload: String,
         coalesce: Coalesce,
+        seq: u64,
     },
     Settle {
         epoch: Epoch,
@@ -206,6 +208,7 @@ impl HostLink {
 pub struct EventSink {
     tx: Sender<WorkerMsg>,
     pending_events: Arc<AtomicUsize>,
+    next_seq: Arc<AtomicU64>,
     view: ViewId,
 }
 
@@ -225,16 +228,31 @@ impl EventSink {
         payload: &JsonValue,
         coalesce: Coalesce,
     ) -> bool {
+        self.post(generation, handler, payload, coalesce).is_some()
+    }
+
+    pub fn post(
+        &self,
+        generation: u64,
+        handler: HandlerId,
+        payload: &JsonValue,
+        coalesce: Coalesce,
+    ) -> Option<u64> {
+        let cap = match coalesce {
+            Coalesce::Never => MAX_PENDING_EVENTS,
+            Coalesce::Latest | Coalesce::SumScroll => MAX_PENDING_EVENTS - DISCRETE_EVENT_HEADROOM,
+        };
         if self
             .pending_events
             .try_update(Ordering::AcqRel, Ordering::Acquire, |count| {
-                (count < MAX_PENDING_EVENTS).then_some(count + 1)
+                (count < cap).then_some(count + 1)
             })
             .is_err()
         {
-            return false;
+            return None;
         }
         let payload = serde_json::to_string(payload).unwrap_or_else(|_| "null".to_owned());
+        let seq = self.next_seq.fetch_add(1, Ordering::AcqRel) + 1;
         if self
             .tx
             .send(WorkerMsg::Event {
@@ -243,13 +261,14 @@ impl EventSink {
                 handler,
                 payload,
                 coalesce,
+                seq,
             })
             .is_ok()
         {
-            true
+            Some(seq)
         } else {
             self.pending_events.fetch_sub(1, Ordering::AcqRel);
-            false
+            None
         }
     }
 }
@@ -303,6 +322,7 @@ impl RuntimeConfig {
 struct Inner {
     tx: Sender<WorkerMsg>,
     pending_events: Arc<AtomicUsize>,
+    next_seq: Arc<AtomicU64>,
     stats: Arc<RuntimeStats>,
     widgets: Arc<NativeWidgetRegistry>,
     host: Arc<HostRegistry>,
@@ -368,6 +388,7 @@ impl ShellRuntime {
                     barriers: Vec::new(),
                     epoch: 0,
                     generation_floor: 0,
+                    event_seq: 0,
                     next_revision: 0,
                     retired_revisions: 0,
                 }
@@ -380,6 +401,7 @@ impl ShellRuntime {
             inner: Arc::new(Inner {
                 tx,
                 pending_events,
+                next_seq: Arc::new(AtomicU64::new(0)),
                 stats,
                 widgets: config.widgets,
                 host,
@@ -463,6 +485,7 @@ impl ShellRuntime {
         EventSink {
             tx: self.inner.tx.clone(),
             pending_events: self.inner.pending_events.clone(),
+            next_seq: self.inner.next_seq.clone(),
             view,
         }
     }
@@ -528,6 +551,7 @@ struct Worker {
     barriers: Vec<SyncSender<()>>,
     epoch: Epoch,
     generation_floor: u64,
+    event_seq: u64,
     next_revision: u64,
     retired_revisions: usize,
 }
@@ -542,6 +566,7 @@ fn coalesce(batch: Vec<WorkerMsg>) -> Vec<WorkerMsg> {
             handler,
             payload,
             coalesce,
+            ..
         } = &mut message
         else {
             latest.clear();
@@ -741,15 +766,17 @@ impl Worker {
                 generation,
                 handler,
                 payload,
+                seq,
                 ..
             } => {
+                self.event_seq = self.event_seq.max(seq);
                 self.stats.events.fetch_add(1, Ordering::Relaxed);
                 let live = self
                     .views
                     .get(&view)
                     .is_some_and(|record| record.mounted && !record.failed);
                 if live && let Some(engine) = self.engine.as_mut() {
-                    let outcome = engine.dispatch(view, generation, handler, &payload);
+                    let outcome = engine.dispatch(view, generation, handler, &payload, seq);
                     if let Err(error) = outcome {
                         self.fail_view(view, error);
                     }
@@ -914,13 +941,14 @@ impl Worker {
                 return;
             }
         };
-        let snapshot = match Snapshot::from_wire(&output.wire, &mut self.cache, max_nodes) {
+        let mut snapshot = match Snapshot::from_wire(&output.wire, &mut self.cache, max_nodes) {
             Ok(snapshot) => snapshot,
             Err(message) => {
                 self.fail_view(view, ScriptError::new(ErrorKind::Internal, message));
                 return;
             }
         };
+        snapshot.event_seq = self.event_seq;
         let total = started.elapsed();
         self.generation_floor = self.generation_floor.max(snapshot.generation);
         store_duration(&self.stats.last_js_render_ns, js_done);
@@ -1009,6 +1037,35 @@ mod tests {
     use futures::StreamExt;
 
     #[test]
+    fn a_flood_of_coalesced_pointer_events_leaves_room_for_clicks_and_keys() {
+        let (tx, rx) = channel();
+        let sink = EventSink {
+            tx,
+            pending_events: Arc::new(AtomicUsize::new(0)),
+            next_seq: Arc::new(AtomicU64::new(0)),
+            view: 1,
+        };
+        let moved = serde_json::json!({ "x": 1.0, "y": 2.0 });
+        let mut accepted = 0;
+        while sink.send_coalesced(1, 1, &moved, Coalesce::Latest) {
+            accepted += 1;
+            assert!(accepted <= MAX_PENDING_EVENTS, "the flood never stops");
+        }
+        assert_eq!(accepted, MAX_PENDING_EVENTS - DISCRETE_EVENT_HEADROOM);
+        assert!(!sink.send_coalesced(1, 1, &moved, Coalesce::SumScroll));
+        assert!(
+            sink.send(1, 1, &serde_json::json!({ "click": 1 })),
+            "a click still lands after pointer moves hit their cap"
+        );
+        let mut discrete = 1;
+        while sink.send(1, 1, &serde_json::json!({ "key": "a" })) {
+            discrete += 1;
+        }
+        assert_eq!(discrete, DISCRETE_EVENT_HEADROOM);
+        assert_eq!(rx.try_iter().count(), MAX_PENDING_EVENTS);
+    }
+
+    #[test]
     fn mailbox_keeps_the_latest_update_and_wakes_the_ui_pump() {
         let (waker, mut wakes) = futures::channel::mpsc::unbounded();
         let mailbox = Mailbox::new(Some(waker));
@@ -1040,6 +1097,7 @@ mod tests {
             handler,
             payload: payload.to_owned(),
             coalesce,
+            seq: 0,
         }
     }
 

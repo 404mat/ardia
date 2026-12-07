@@ -5,7 +5,7 @@ use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows_sys::Win32::System::Threading::GetCurrentThreadId;
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetFocus, GetKeyState, GetKeyboardLayout, GetKeyboardState, HKL, IsWindowEnabled, SetFocus,
-    ToUnicodeEx, VK_CONTROL, VK_LCONTROL, VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT,
+    ToUnicodeEx, VK_CONTROL, VK_ESCAPE, VK_LCONTROL, VK_LWIN, VK_MENU, VK_RMENU, VK_RWIN, VK_SHIFT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, GA_ROOT, GW_OWNER, GetAncestor, GetClassNameW, GetWindow, HC_ACTION, HHOOK,
@@ -340,6 +340,42 @@ fn taken_for(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Opti
     }
 }
 
+fn is_plain_escape_down(key: usize, repeat: bool, held: impl Fn(u16) -> bool) -> bool {
+    key == usize::from(VK_ESCAPE) && !repeat && !MODIFIERS.into_iter().any(held)
+}
+
+fn forward_page_escape(target: HWND) -> bool {
+    let Some(owner) = hosted_page_owner(target) else {
+        return false;
+    };
+    let Some((window, mut cx)) = PAGE_KEYS.with_borrow(|keys| {
+        keys.watched
+            .iter()
+            .find(|watched| watched.owner == owner)
+            .map(|watched| (watched.window, watched.cx.clone()))
+    }) else {
+        return false;
+    };
+    let forwarded = cx
+        .update_window(window, |_, window, cx| {
+            if !ardia_ui::chrome_slots::window_recoverable(window.window_handle().window_id()) {
+                return false;
+            }
+            window.dispatch_action(
+                Box::new(ardia_ui::keybindings::RunReservedCommand {
+                    id: ardia_ui::keybindings::PAGE_ESCAPE_COMMAND.into(),
+                }),
+                cx,
+            );
+            true
+        })
+        .unwrap_or(false);
+    if forwarded {
+        ardia_telemetry::counts::count("windows_page_escapes_forwarded");
+    }
+    forwarded
+}
+
 fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
     match message {
         WM_KEYDOWN | WM_SYSKEYDOWN => {
@@ -351,6 +387,13 @@ fn route(message: u32, target: HWND, wparam: WPARAM, lparam: LPARAM) -> Route {
                 return route;
             }
             let Some(taken) = taken_for(message, target, wparam, lparam) else {
+                if message == WM_KEYDOWN
+                    && is_plain_escape_down(wparam & 0xFFFF, repeat, |key| unsafe {
+                        GetKeyState(i32::from(key)) < 0
+                    })
+                {
+                    forward_page_escape(target);
+                }
                 return Route::Leave;
             };
             let owner = taken.owner;
@@ -667,6 +710,99 @@ mod tests {
         assert_eq!(sent(ardia.page, WM_KEYDOWN, T, true), ardia.page);
         PAGE_KEYS.with_borrow(|keys| assert!(keys.hook.is_null()));
         unsafe { DestroyWindow(dialog) };
+    }
+
+    thread_local! {
+        static PAGE_ESCAPES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    struct Recovering {
+        focus: gpui::FocusHandle,
+    }
+
+    impl Render for Recovering {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            gpui::div()
+                .key_context("ArdiaWindow BrowserWindow")
+                .track_focus(&self.focus)
+                .on_action(|action: &ardia_ui::keybindings::RunReservedCommand, _, _| {
+                    if action.id.as_ref() == ardia_ui::keybindings::PAGE_ESCAPE_COMMAND {
+                        PAGE_ESCAPES.set(PAGE_ESCAPES.get() + 1);
+                    }
+                })
+        }
+    }
+
+    #[gpui::test]
+    fn a_plain_escape_in_a_hosted_page_feeds_chrome_recovery_only_while_recoverable(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use ardia_ui::chrome_slots::{Composition, Contribution, SlotId};
+        cx.update(ardia_ui::keybindings::bind_defaults);
+        let handle: AnyWindowHandle = cx
+            .add_window(|window, cx| {
+                let focus = cx.focus_handle();
+                window.focus(&focus, cx);
+                Recovering { focus }
+            })
+            .into();
+        cx.run_until_parked();
+        let ardia = hosted();
+        watch(ardia.owner as isize, handle, cx.to_async());
+        keyboard_moves(true);
+        PAGE_ESCAPES.set(0);
+
+        assert_eq!(sent(ardia.page, WM_KEYDOWN, VK_ESCAPE, true), ardia.page);
+        cx.run_until_parked();
+        assert_eq!(
+            PAGE_ESCAPES.get(),
+            0,
+            "with no plugin chrome to recover, Escape belongs to the page alone"
+        );
+
+        let slot = cx.update(|cx| {
+            ardia_ui::chrome_slots::register(
+                Contribution::new("p", SlotId::SidebarFooter, Composition::Append, |_, _| {
+                    gpui::div().into_any_element()
+                }),
+                cx,
+            )
+        });
+        assert_eq!(sent(ardia.page, WM_KEYDOWN, VK_ESCAPE, true), ardia.page);
+        cx.run_until_parked();
+        assert_eq!(
+            PAGE_ESCAPES.get(),
+            0,
+            "an incognito window has no plugin chrome of its own to recover, whatever other windows show"
+        );
+        ardia_ui::chrome_slots::note_recoverable_window(handle.window_id(), true);
+        for _ in 0..3 {
+            assert_eq!(
+                sent(ardia.page, WM_KEYDOWN, VK_ESCAPE, true),
+                ardia.page,
+                "the page still gets every Escape"
+            );
+        }
+        cx.run_until_parked();
+        assert_eq!(
+            PAGE_ESCAPES.get(),
+            3,
+            "each Escape also counts toward chrome recovery"
+        );
+        assert_eq!(repeated(ardia.page, VK_ESCAPE), ardia.page);
+        {
+            let _held = Held::keys(&[VK_SHIFT]);
+            assert_eq!(sent(ardia.page, WM_KEYDOWN, VK_ESCAPE, true), ardia.page);
+        }
+        cx.run_until_parked();
+        assert_eq!(
+            PAGE_ESCAPES.get(),
+            3,
+            "a held or modified Escape never counts"
+        );
+        assert!(cx.update(|cx| slot.dispose(cx)));
+        ardia_ui::chrome_slots::note_recoverable_window(handle.window_id(), false);
+        forget(handle);
     }
 
     #[gpui::test]

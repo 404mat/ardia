@@ -259,6 +259,14 @@ impl TabStopMap {
         self.insertion_history.len()
     }
 
+    pub(crate) fn truncate(&mut self, index: usize) {
+        if self.insertion_history.len() <= index {
+            return;
+        }
+        self.insertion_history.truncate(index);
+        self.index.get_mut().take();
+    }
+
     pub(crate) fn tab_stop_count(&self) -> usize {
         self.with_index(|index| index.by_id.values().filter(|node| node.tab_stop).count())
     }

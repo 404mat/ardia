@@ -1604,14 +1604,19 @@ fn reuse_deferred_prepaint(
 /// from last frame starting at `start`.
 pub(crate) fn reuse_deferred_paint(
     window: &mut Window,
-    deferred_draw: &crate::window::DeferredDraw,
+    deferred_draw_ix: usize,
     start: &PaintIndex,
 ) {
-    let records = deferred_draw.retained_records.0.clone();
+    let (records, source) = {
+        let deferred_draw = &window.next_frame.deferred_draws[deferred_draw_ix];
+        (
+            deferred_draw.retained_records.0.clone(),
+            deferred_draw.paint_range.clone(),
+        )
+    };
     if records.is_empty() {
         return;
     }
-    let source = &deferred_draw.paint_range;
     let copied_whole = window.paint_index() == source.end.shifted(&source.start, start)
         && window.scene_replay_drift.is_empty();
     for record in &mut window.next_frame.retained.records[records] {

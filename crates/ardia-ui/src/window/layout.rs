@@ -80,7 +80,10 @@ pub struct ChromeLayout {
     pub peek: Option<Rect>,
     pub edge_band: f32,
     pub resize: Option<Rect>,
+    pub(crate) dock_left_room: f32,
 }
+
+pub const DOCK_ROOM_SHARE: f32 = 0.6;
 
 impl ChromeLayout {
     pub fn page(&self) -> Rect {
@@ -102,11 +105,90 @@ impl ChromeLayout {
         self.undocked_card_width = (self.undocked_card_width - room).max(0.0);
     }
 
+    pub fn reserve_dock_room(&mut self, sizes: [f32; 4]) -> [Option<Rect>; 4] {
+        self.reserve_dock_room_with_side_room(sizes, 0.0)
+    }
+
+    fn reserve_dock_room_with_side_room(
+        &mut self,
+        sizes: [f32; 4],
+        side_room: f32,
+    ) -> [Option<Rect>; 4] {
+        let gap = self.frame.split_gap.max(0.0);
+        let room = |size: f32| {
+            if size.is_finite() && size > 0.0 {
+                size + gap
+            } else {
+                0.0
+            }
+        };
+        let fit = |rooms: [f32; 2], span: f32| {
+            let total = rooms[0] + rooms[1];
+            let most = (span * DOCK_ROOM_SHARE).max(0.0);
+            if total > most && total > 0.0 {
+                let scale = most / total;
+                [rooms[0] * scale, rooms[1] * scale]
+            } else {
+                rooms
+            }
+        };
+        let drop_empty = |extent: f32| if extent > gap { extent } else { 0.0 };
+        let card = self.card;
+        let horizontal_span = (card.w - side_room.max(0.0)).max(0.0);
+        let [left, right] = fit([room(sizes[0]), room(sizes[1])], horizontal_span);
+        let [left, right] = [drop_empty(left), drop_empty(right)];
+        let [top, bottom] = fit([room(sizes[2]), room(sizes[3])], card.h);
+        let [top, bottom] = [drop_empty(top), drop_empty(bottom)];
+        let inner_x = card.x + left;
+        let inner_w = (card.w - left - right).max(0.0);
+        let rail = |extent: f32| (extent - gap).max(0.0);
+        let rects = [
+            (left > 0.0).then(|| Rect::new(card.x, card.y, rail(left), card.h)),
+            (right > 0.0)
+                .then(|| Rect::new(card.right() - rail(right), card.y, rail(right), card.h)),
+            (top > 0.0).then(|| Rect::new(inner_x, card.y, inner_w, rail(top))),
+            (bottom > 0.0)
+                .then(|| Rect::new(inner_x, card.bottom() - rail(bottom), inner_w, rail(bottom))),
+        ];
+        self.card = Rect::new(
+            inner_x,
+            card.y + top,
+            inner_w,
+            (card.h - top - bottom).max(0.0),
+        );
+        self.undocked_card_width = (self.undocked_card_width - left - right).max(0.0);
+        self.dock_left_room += left;
+        rects
+    }
+
+    pub fn reserve_docks_and_side_panels(
+        &mut self,
+        dock_sizes: [f32; 4],
+        side_room: f32,
+    ) -> ([Option<Rect>; 4], Option<Rect>) {
+        let side_room = if side_room.is_finite() {
+            side_room.max(0.0)
+        } else {
+            0.0
+        };
+        let rails = self.reserve_dock_room_with_side_room(dock_sizes, side_room);
+        let room = side_room.clamp(0.0, self.card.w);
+        self.reserve_side_panel_room(room);
+        let side =
+            (room > 0.0).then(|| Rect::new(self.card.right(), self.card.y, room, self.card.h));
+        (rails, side)
+    }
+
     pub(crate) fn native_page(&self, dock_sliding: bool) -> Rect {
         let page = self.page();
         let width = self.undocked_card_width;
         if dock_sliding && self.layout != EffectiveLayout::TopStrip && width > page.w {
-            Rect::new(self.frame.inset, page.y, width, page.h)
+            Rect::new(
+                self.frame.inset + self.dock_left_room,
+                page.y,
+                width,
+                page.h,
+            )
         } else {
             page
         }
@@ -293,6 +375,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
             peek: None,
             edge_band: frame.edge_watch_band(),
             resize: None,
+            dock_left_room: 0.0,
         };
     }
     let dock = ease(input.dock);
@@ -386,6 +469,7 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
         peek: peek_rect,
         edge_band: frame.edge_watch_band(),
         resize,
+        dock_left_room: 0.0,
     }
 }
 
@@ -541,6 +625,64 @@ pub(crate) fn floating_for_tests(trailing: bool, peek: f32) -> ChromeLayout {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn overlaps(a: Rect, b: Rect) -> bool {
+        a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom()
+    }
+
+    #[test]
+    fn dock_rails_and_side_panels_take_distinct_rects_in_one_pass() {
+        for sizes in [
+            [0.0, 320.0, 0.0, 0.0],
+            [240.0, 320.0, 180.0, 220.0],
+            [0.0, 1600.0, 0.0, 1600.0],
+        ] {
+            let mut laid = floating_for_tests(false, 0.0);
+            let stock = laid.card;
+            let (rails, side) = laid.reserve_docks_and_side_panels(sizes, 380.0);
+            let side = side.expect("a side panel rect");
+            let right = rails[1].expect("a right rail");
+            assert!(!overlaps(side, right), "{side:?} {right:?}");
+            for rail in rails.iter().flatten() {
+                assert!(!overlaps(*rail, laid.card), "{rail:?} {:?}", laid.card);
+                assert!(!overlaps(*rail, side), "{rail:?} {side:?}");
+                assert!(rail.x >= stock.x && rail.right() <= stock.right() + 0.01);
+            }
+            assert!(!overlaps(side, laid.card));
+            assert!((side.x - laid.card.right()).abs() < 0.01);
+            assert!(side.right() <= right.x + 0.01, "{side:?} {right:?}");
+        }
+    }
+
+    #[test]
+    fn docks_yield_to_existing_side_panel_on_narrow_windows() {
+        let mut laid = floating_for_tests(false, 0.0);
+        laid.card.w = 600.0;
+        laid.undocked_card_width = 600.0;
+        let stock = laid.card;
+        let (rails, side) = laid.reserve_docks_and_side_panels([0.0, 320.0, 0.0, 0.0], 380.0);
+        let side = side.expect("side panel keeps its full room");
+        let right = rails[1].expect("right dock fits into remaining room");
+        assert!((side.w - 380.0).abs() < 0.01, "{side:?}");
+        assert!(
+            laid.card.w > 0.0,
+            "page keeps usable width: {:?}",
+            laid.card
+        );
+        assert!(!overlaps(side, right), "{side:?} {right:?}");
+        assert!(!overlaps(side, laid.card));
+        assert!((side.x - laid.card.right()).abs() < 0.01);
+        assert!(side.right() <= right.x + 0.01, "{side:?} {right:?}");
+        assert!(right.right() <= stock.right() + 0.01);
+
+        let mut tighter = floating_for_tests(false, 0.0);
+        tighter.card.w = 360.0;
+        tighter.undocked_card_width = 360.0;
+        let (rails, side) = tighter.reserve_docks_and_side_panels([240.0, 320.0, 0.0, 0.0], 380.0);
+        assert!(rails[0].is_none() && rails[1].is_none(), "{rails:?}");
+        let side = side.expect("side panel takes the remaining card");
+        assert!((side.w - 360.0).abs() < 0.01, "{side:?}");
+    }
 
     fn input(layout: EffectiveLayout, inset: f32) -> LayoutInput {
         LayoutInput {

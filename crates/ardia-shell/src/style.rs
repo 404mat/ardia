@@ -1067,9 +1067,11 @@ fn apply_text(body: &str, palette: &ThemePalette, style: &mut StyleRefinement) -
         return true;
     }
     if let Some(value) = body.strip_prefix("line-clamp-") {
-        let lines = match bracketed(value).unwrap_or(value).parse::<usize>() {
-            Ok(lines) => lines.min(MAX_LINE_CLAMP),
-            Err(_) => return false,
+        let lines = match bracketed(value).unwrap_or(value).parse::<f64>() {
+            Ok(lines) if lines.is_finite() && lines >= 1.0 => {
+                (lines.floor().min(MAX_LINE_CLAMP as f64)) as usize
+            }
+            _ => return false,
         };
         style.text.line_clamp = Some(lines);
         return true;
@@ -1387,6 +1389,18 @@ mod tests {
         );
         assert_eq!(base.opacity, Some(1.0));
         assert_eq!(base.text.line_clamp, Some(MAX_LINE_CLAMP));
+        assert_eq!(style("line-clamp-[2.5]").base.text.line_clamp, Some(2));
+        assert_eq!(style("line-clamp-1").base.text.line_clamp, Some(1));
+        for refused in [
+            "line-clamp-0",
+            "line-clamp-[-2]",
+            "line-clamp-[NaN]",
+            "line-clamp-[0.5]",
+        ] {
+            let compiled = style(refused);
+            assert_eq!(compiled.base.text.line_clamp, None, "{refused}");
+            assert!(!compiled.unknown.is_empty(), "{refused}");
+        }
         assert_eq!(
             base.margin.top,
             Some(Length::Definite(px(-MAX_LENGTH_PX).into()))

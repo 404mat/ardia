@@ -79,6 +79,8 @@ pub trait UiHost: Send + Sync + 'static {
     fn tracks_page_slots(&self) -> bool {
         false
     }
+    fn set_mounted_viewports(&self, _window: WindowId, _tabs: Vec<TabId>) {}
+    fn set_chrome_recoverable(&self, _window: WindowId, _recoverable: bool) {}
     fn pages_cover_overlays(&self) -> bool {
         false
     }
@@ -814,6 +816,10 @@ pub trait UiHost: Send + Sync + 'static {
     fn swipe_haptic(&self, _haptic: crate::window::swipe_overlay::SwipeHaptic) {}
 
     fn frozen_picture(&self, _window_id: &WindowId) -> Option<Arc<Image>> {
+        None
+    }
+
+    fn frozen_picture_for_tab(&self, _window_id: &WindowId, _tab_id: &TabId) -> Option<Arc<Image>> {
         None
     }
 

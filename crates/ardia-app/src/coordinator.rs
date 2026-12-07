@@ -275,6 +275,8 @@ pub struct Bridge {
     pub shown: HashMap<WindowId, Vec<TabId>>,
     pub(crate) page_slots: HashMap<WindowId, Vec<(TabId, Rect)>>,
     pub(crate) page_holes: HashMap<WindowId, Vec<(TabId, ardia_engine::PageHole)>>,
+    pub(crate) mounted_viewports: HashMap<WindowId, Vec<TabId>>,
+    pub(crate) chrome_recoverable: HashSet<WindowId>,
     pub(crate) page_presses: HashSet<WindowId>,
     #[cfg(windows)]
     pub(crate) page_inert_wanted: HashSet<WindowId>,
@@ -4554,6 +4556,36 @@ impl UiHost for AppCoordinator {
         self.mark_dirty();
     }
 
+    fn set_mounted_viewports(&self, window: WindowId, tabs: Vec<TabId>) {
+        if self.is_shutting_down() {
+            return;
+        }
+        let mut bridge = self.bridge.lock();
+        let known = bridge.mounted_viewports.get(&window);
+        if known.map_or(tabs.is_empty(), |known| *known == tabs) {
+            return;
+        }
+        if tabs.is_empty() {
+            bridge.mounted_viewports.remove(&window);
+        } else {
+            bridge.mounted_viewports.insert(window, tabs);
+        }
+        drop(bridge);
+        self.mark_dirty();
+    }
+
+    fn set_chrome_recoverable(&self, window: WindowId, recoverable: bool) {
+        if self.is_shutting_down() {
+            return;
+        }
+        let mut bridge = self.bridge.lock();
+        if recoverable {
+            bridge.chrome_recoverable.insert(window);
+        } else {
+            bridge.chrome_recoverable.remove(&window);
+        }
+    }
+
     fn devtools_layout(
         &self,
         tab_id: TabId,
@@ -5583,6 +5615,14 @@ impl UiHost for AppCoordinator {
 
     fn frozen_picture(&self, window_id: &WindowId) -> Option<Arc<gpui::Image>> {
         self.frozen_picture_in(window_id)
+    }
+
+    fn frozen_picture_for_tab(
+        &self,
+        _window_id: &WindowId,
+        tab_id: &TabId,
+    ) -> Option<Arc<gpui::Image>> {
+        self.frozen_picture_of_tab(tab_id)
     }
 
     fn tab_picture(&self, tab_id: &TabId) -> Option<Arc<gpui::RenderImage>> {

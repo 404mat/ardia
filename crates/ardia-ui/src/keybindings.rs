@@ -1,3 +1,5 @@
+pub mod plugins;
+
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::rc::Rc;
 
@@ -36,7 +38,13 @@ pub const PAGE_FULL_SCREEN_CONTEXT: &str = "PageFullScreen";
 
 const RESERVED_OVER_A_FULL_SCREEN_PAGE: &[&str] = &["std:toggleFullScreen:"];
 
+pub const SAFE_MODE_COMMAND: &str = "chromeSafeMode";
+pub const PAGE_ESCAPE_COMMAND: &str = "chromePageEscape";
+pub const SAFE_MODE_KEYS: &str = "ctrl-alt-shift-s";
+
 const RESERVED: &[&str] = &[
+    SAFE_MODE_COMMAND,
+    PAGE_ESCAPE_COMMAND,
     "newTab",
     "closeTab",
     "newWindow",
@@ -647,6 +655,11 @@ fn scoped(name: &str, page_full_screen: bool) -> Option<Rc<KeyBindingContextPred
 
 pub fn fixed_bindings() -> Vec<KeyBinding> {
     let mut list = text_input::bindings();
+    list.push(KeyBinding::new(
+        SAFE_MODE_KEYS,
+        RunReservedCommand::new(SAFE_MODE_COMMAND),
+        Some(BROWSER_CONTEXT),
+    ));
     list.push(KeyBinding::new("escape", Dismiss, Some(BROWSER_CONTEXT)));
     list.push(KeyBinding::new("escape", Dismiss, Some(LITTLE_CONTEXT)));
     list.push(KeyBinding::new("escape", Dismiss, Some(APP_CONTEXT)));
@@ -776,6 +789,13 @@ pub fn page_command_for_keys_on(
 ) -> Option<String> {
     if keys.is_empty() {
         return None;
+    }
+    if !little_ardia
+        && keys
+            .iter()
+            .any(|pressed| pressed.eq_ignore_ascii_case(SAFE_MODE_KEYS))
+    {
+        return Some(SAFE_MODE_COMMAND.to_owned());
     }
     let sources = default_sources(platform, &state.profile_order);
     let map = resolve_bindings_on(&sources, &state.settings.shortcuts, &hint_layer(platform));

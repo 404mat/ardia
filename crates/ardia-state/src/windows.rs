@@ -230,6 +230,12 @@ pub struct BrowserWindow {
         deserialize_with = "json::lenient"
     )]
     pub emptied_profiles: Vec<EmptiedProfile>,
+    #[serde(
+        default,
+        skip_serializing_if = "crate::docks::Docks::is_empty",
+        deserialize_with = "json::lenient"
+    )]
+    pub docks: crate::docks::Docks,
     #[serde(skip)]
     pub chrome: WindowChrome,
     #[serde(flatten)]
@@ -273,6 +279,7 @@ impl BrowserWindow {
             opens_behind: None,
             profiles_left_at: IndexMap::new(),
             emptied_profiles: Vec::new(),
+            docks: crate::docks::Docks::default(),
             chrome: WindowChrome::default(),
             extra: Fields::new(),
         }

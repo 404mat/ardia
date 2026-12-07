@@ -2782,6 +2782,32 @@
         "crates/ardia-app/src/gpu_access.rs#pub fn reading_of"
       ],
       "detected": false
+    },
+    {
+      "id": "chrome-docks:session-state",
+      "source": "plugin",
+      "guard": "Persisted session files first pass guard::parse under Limits::SESSION (64 MiB and depth/node caps), session_from_doc deserializes window rows without cloning the raw window array, and DockRail/Docks streaming serde Visitors (BoundedPanelId, active_panel, rail_panels, removed_panels) validate panel ids (non-empty, no control or whitespace chars, at most MAX_PANEL_ID_LEN = 128 bytes), deduplicate entries, cap rail panels at MAX_DOCK_PANELS (64) and removed history at MAX_REMOVED_PANELS (256), drain excess elements with IgnoredAny, and clamp dock sizes to MIN_DOCK_SIZE..=MAX_DOCK_SIZE (120..=1600 px)",
+      "checks": [
+        "crates/ardia-state/src/persistence/session.rs#pub fn session_from_doc",
+        "crates/ardia-state/src/docks.rs#pub fn valid_panel_id",
+        "crates/ardia-state/src/docks.rs#fn active_panel",
+        "crates/ardia-state/src/docks.rs#fn rail_panels",
+        "crates/ardia-state/src/docks.rs#fn removed_panels",
+        "crates/ardia-state/src/docks.rs#saved_dock_rails_validate_and_cap_panels_and_active_ids"
+      ],
+      "detected": false
+    },
+    {
+      "id": "plugin-keybindings:binding",
+      "source": "plugin",
+      "guard": "Plugin keybinding registrations bound every untrusted string before storage or per-keystroke evaluation: PluginBinding::new rejects owner or command ids over MAX_BINDING_ID_LEN (256 bytes), parse_sequence rejects key strings over MAX_KEYS_LEN (256 bytes) or chords over MAX_CHORD_LEN (4 strokes), When::parse rejects expressions over MAX_WHEN_LEN (1024 bytes) or MAX_WHEN_TERMS (32 terms) and non-identifier names over 64 bytes, invalid inputs in error payloads are clipped to 128 bytes across Stroke::parse, parse_sequence, When::parse and PluginBinding::new, PluginKeymapRegistry caps total bindings at MAX_BINDINGS (4096) and same-key bindings at MAX_BINDINGS_PER_KEY (64), refuses any binding that contains the safe-mode stroke, handles the safe-mode stroke and the triple-Escape recovery in feed before any binding can match, and conflicts() indexes bindings by key/prefix and conflict rows by grouping key, caps reported conflict groups at MAX_REPORTED_CONFLICTS (512), and evaluates scope coverage with a non-recursive backtracking solver bounded to 4096 clause passes per check and 16384 passes per query",
+      "checks": [
+        "crates/ardia-ui/src/keybindings/plugins.rs#pub fn parse_sequence",
+        "crates/ardia-ui/src/keybindings/plugins.rs#pub fn parse",
+        "crates/ardia-ui/src/keybindings/plugins.rs#fn satisfiable",
+        "crates/ardia-ui/src/keybindings/plugins.rs#oversized_when_and_binding_strings_are_rejected"
+      ],
+      "detected": false
     }
   ]
 }

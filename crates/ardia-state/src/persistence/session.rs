@@ -237,11 +237,15 @@ pub fn session_from_doc(mut doc: Map<String, Value>, options: LoadOptions) -> (S
     let legacy_icons = raw_settings
         .get("profileSwitcherIcons")
         .map(|v| *v == Value::Bool(true));
-    let raw_windows: Vec<Value> = doc
+    let all_windows_hidden = doc
         .get("windows")
         .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
+        .filter(|windows| !windows.is_empty())
+        .map(|windows| {
+            windows
+                .iter()
+                .all(|w| w.get("sidebarOpen") == Some(&Value::Bool(false)))
+        });
     let mut windows: Vec<BrowserWindow> = rows(
         &mut doc,
         "windows",
@@ -250,10 +254,9 @@ pub fn session_from_doc(mut doc: Map<String, Value>, options: LoadOptions) -> (S
     );
     let mut settings_fields = raw_settings;
     crate::strip_mode::keep_staged_tab_strip(&mut settings_fields, saved_settings);
-    if !settings_fields.contains_key("autoHideTabs") && !raw_windows.is_empty() {
-        let all_hidden = raw_windows
-            .iter()
-            .all(|w| w.get("sidebarOpen") == Some(&Value::Bool(false)));
+    if !settings_fields.contains_key("autoHideTabs")
+        && let Some(all_hidden) = all_windows_hidden
+    {
         settings_fields.insert("autoHideTabs".into(), all_hidden.into());
     }
     let mut settings_meta = SettingsMeta::from_value(doc.get("settingsMeta"));
