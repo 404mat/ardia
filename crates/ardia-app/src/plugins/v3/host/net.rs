@@ -1274,16 +1274,8 @@ fn unix_peer_refusal(
 }
 
 #[cfg(unix)]
-fn connect_unix_nonblocking(
-    path: &std::path::Path,
-    deadline: Instant,
-    canceled: &dyn Fn() -> bool,
-) -> Result<std::os::unix::net::UnixStream, String> {
-    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+fn unix_sockaddr(path: &std::path::Path) -> Result<(libc::sockaddr_un, libc::socklen_t), String> {
     use std::os::unix::ffi::OsStrExt as _;
-    if canceled() {
-        return Err(STOPPED.into());
-    }
     let bytes = path.as_os_str().as_bytes();
     let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
     if bytes.is_empty() || bytes.len() >= addr.sun_path.len() {
@@ -1299,33 +1291,77 @@ fn connect_unix_nonblocking(
     {
         addr.sun_len = addr_len as u8;
     }
-    let raw_fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
-    if raw_fd < 0 {
-        return Err(format!(
-            "couldn't open socket ({})",
-            std::io::Error::last_os_error()
-        ));
-    }
-    let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
-    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
-        return Err(format!(
-            "couldn't configure socket ({})",
-            std::io::Error::last_os_error()
-        ));
-    }
-    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
-    if flags < 0
-        || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+    Ok((addr, addr_len))
+}
+
+#[cfg(unix)]
+fn open_nonblocking_unix_socket() -> Result<std::os::fd::OwnedFd, String> {
+    use std::os::fd::{FromRawFd as _, OwnedFd};
+    #[cfg(target_os = "linux")]
     {
-        return Err(format!(
-            "couldn't configure socket ({})",
-            std::io::Error::last_os_error()
-        ));
+        let raw_fd = unsafe {
+            libc::socket(
+                libc::AF_UNIX,
+                libc::SOCK_STREAM | libc::SOCK_CLOEXEC | libc::SOCK_NONBLOCK,
+                0,
+            )
+        };
+        if raw_fd < 0 {
+            return Err(format!(
+                "couldn't open socket ({})",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(unsafe { OwnedFd::from_raw_fd(raw_fd) })
     }
+    #[cfg(not(target_os = "linux"))]
+    {
+        use std::os::fd::AsRawFd as _;
+        let raw_fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+        if raw_fd < 0 {
+            return Err(format!(
+                "couldn't open socket ({})",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+        if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+            return Err(format!(
+                "couldn't configure socket ({})",
+                std::io::Error::last_os_error()
+            ));
+        }
+        let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+        if flags < 0
+            || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+        {
+            return Err(format!(
+                "couldn't configure socket ({})",
+                std::io::Error::last_os_error()
+            ));
+        }
+        Ok(fd)
+    }
+}
+
+#[cfg(unix)]
+fn connect_unix_nonblocking(
+    path: &std::path::Path,
+    deadline: Instant,
+    canceled: &dyn Fn() -> bool,
+) -> Result<std::os::unix::net::UnixStream, String> {
+    use std::os::fd::AsRawFd as _;
+    if canceled() {
+        return Err(STOPPED.into());
+    }
+    let _ = time_left(deadline)?;
+    let (addr, addr_len) = unix_sockaddr(path)?;
+    let fd = open_nonblocking_unix_socket()?;
     loop {
         if canceled() {
             return Err(STOPPED.into());
         }
+        let _ = time_left(deadline)?;
         let connected = unsafe {
             libc::connect(
                 fd.as_raw_fd(),
@@ -1405,6 +1441,10 @@ fn connect_unix_nonblocking(
     if canceled() {
         let _ = stream.shutdown(std::net::Shutdown::Both);
         return Err(STOPPED.into());
+    }
+    if let Err(timeout) = time_left(deadline) {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        return Err(timeout);
     }
     Ok(stream)
 }
@@ -2402,5 +2442,111 @@ mod tests {
         std::os::unix::fs::symlink(&control, &alias).unwrap();
         let connected = std::os::unix::net::UnixStream::connect(&alias).unwrap();
         assert!(unix_peer_refusal(&connected, Some(&data_dir)).is_some());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_nonblocking_socket_sets_cloexec_and_honors_expired_deadline() {
+        use std::os::fd::AsRawFd as _;
+        let fd = open_nonblocking_unix_socket().unwrap();
+        let fd_flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
+        assert!(fd_flags >= 0 && (fd_flags & libc::FD_CLOEXEC) != 0);
+        let fl_flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+        assert!(fl_flags >= 0 && (fl_flags & libc::O_NONBLOCK) != 0);
+
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("deadline.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&sock).unwrap();
+        let expired = Instant::now()
+            .checked_sub(Duration::from_millis(1))
+            .unwrap();
+        assert_eq!(
+            connect_unix_nonblocking(&sock, expired, &|| false)
+                .err()
+                .as_deref(),
+            Some("connecting timed out")
+        );
+        assert_eq!(
+            connect_unix_nonblocking(&sock, Instant::now() + CONNECT_TIMEOUT, &|| true)
+                .err()
+                .as_deref(),
+            Some(STOPPED)
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn unix_connect_times_out_and_cancels_when_listen_backlog_is_full() {
+        use std::os::fd::AsRawFd as _;
+        let dir = tempfile::tempdir().unwrap();
+        let sock = dir.path().join("full-backlog.sock");
+        let (addr, addr_len) = unix_sockaddr(&sock).unwrap();
+        let listener = open_nonblocking_unix_socket().unwrap();
+        assert_eq!(
+            unsafe {
+                libc::bind(
+                    listener.as_raw_fd(),
+                    (&raw const addr).cast::<libc::sockaddr>(),
+                    addr_len,
+                )
+            },
+            0
+        );
+        assert_eq!(unsafe { libc::listen(listener.as_raw_fd(), 1) }, 0);
+
+        let mut fillers = Vec::new();
+        let mut saturated = false;
+        for _ in 0..64 {
+            let filler = open_nonblocking_unix_socket().unwrap();
+            let rc = unsafe {
+                libc::connect(
+                    filler.as_raw_fd(),
+                    (&raw const addr).cast::<libc::sockaddr>(),
+                    addr_len,
+                )
+            };
+            if rc == 0 {
+                fillers.push(filler);
+                continue;
+            }
+            if std::io::Error::last_os_error().raw_os_error() == Some(libc::EAGAIN) {
+                saturated = true;
+                break;
+            }
+            panic!(
+                "unexpected connect error while filling backlog: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+        assert!(saturated, "expected listen(1) unix backlog to saturate");
+
+        let started = Instant::now();
+        let timed_out =
+            connect_unix_nonblocking(&sock, started + Duration::from_millis(100), &|| false);
+        let waited = started.elapsed();
+        assert_eq!(timed_out.err().as_deref(), Some("connecting timed out"));
+        assert!(
+            waited < Duration::from_secs(1),
+            "backlog timeout took too long: {waited:?}"
+        );
+
+        let cancel_flag = Arc::new(AtomicBool::new(false));
+        let flipper = Arc::clone(&cancel_flag);
+        let cancel_thread = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(60));
+            flipper.store(true, Ordering::Release);
+        });
+        let cancel_started = Instant::now();
+        let canceled = connect_unix_nonblocking(&sock, cancel_started + CONNECT_TIMEOUT, &|| {
+            cancel_flag.load(Ordering::Acquire)
+        });
+        let cancel_waited = cancel_started.elapsed();
+        cancel_thread.join().unwrap();
+        assert_eq!(canceled.err().as_deref(), Some(STOPPED));
+        assert!(
+            cancel_waited < Duration::from_secs(1),
+            "backlog cancellation took too long: {cancel_waited:?}"
+        );
+        drop(fillers);
     }
 }
