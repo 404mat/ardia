@@ -378,6 +378,8 @@ struct Recorded {
     arc_themes: Vec<crate::host::ArcThemeChoice>,
     open_when_done: Vec<String>,
     webkit: bool,
+    no_calendar_source: bool,
+    no_global_shortcut: bool,
     engine_switching: bool,
     passkeys_entitled: bool,
     held_covers: Option<Vec<futures::channel::oneshot::Sender<Option<u64>>>>,
@@ -738,6 +740,14 @@ impl MockUiHost {
         recorded.webkit = offered;
         recorded.engine_switching = switching;
         recorded.passkeys_entitled = passkeys_entitled;
+    }
+
+    pub fn set_calendar_source(&self, offered: bool) {
+        self.recorded.lock().no_calendar_source = !offered;
+    }
+
+    pub fn set_global_shortcut(&self, offered: bool) {
+        self.recorded.lock().no_global_shortcut = !offered;
     }
 
     pub fn set_live(&self, live: ardia_state::live::LiveState) {
@@ -2477,6 +2487,14 @@ impl UiHost for MockUiHost {
 
     fn offers_engine_choice(&self) -> bool {
         self.recorded.lock().webkit
+    }
+
+    fn offers_calendar(&self) -> bool {
+        !self.recorded.lock().no_calendar_source
+    }
+
+    fn offers_global_shortcut(&self) -> bool {
+        !self.recorded.lock().no_global_shortcut
     }
 
     fn site_page(&self, tab_id: &TabId) -> Option<crate::site::SitePage> {

@@ -230,7 +230,9 @@ pub enum When {
     SeparateDownloads,
     KeptSites,
     MemorySaver,
+    CalendarSource,
     Calendar,
+    MeetingTabs,
     AppIcons,
     WindowButtons,
     SyncOn,
@@ -240,20 +242,25 @@ pub enum When {
     WebKitInUse,
     Updater,
     OfficialPlugins,
+    OfficialCli,
     OfficialAi,
+    GlobalShortcut,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct System {
     pub default_browser: Option<bool>,
     pub login_items: bool,
+    pub calendar_source: bool,
     pub calendar: bool,
     pub app_icons: bool,
     pub sync_on: bool,
     pub webkit: bool,
     pub updater: bool,
     pub official_plugins: bool,
+    pub official_cli: bool,
     pub official_ai: bool,
+    pub global_shortcut: bool,
     pub top_tabs: Option<bool>,
 }
 
@@ -299,22 +306,76 @@ impl Row {
         self.shown_in(settings, &System::default())
     }
 
+    pub fn available_in(&self, system: &System) -> bool {
+        match self.when {
+            When::Unavailable => false,
+            When::GlassAvailable | When::Glass => crate::look::liquid_glass_available(),
+            When::WebKitOffered | When::AutomaticEngine | When::WebKitInUse => system.webkit,
+            When::NotDefaultBrowser => system.default_browser.is_some(),
+            When::LoginItems => system.login_items,
+            When::CalendarSource | When::Calendar => system.calendar_source,
+            When::AppIcons => system.app_icons,
+            When::WindowButtons => crate::window::caption_buttons::style_choosable(
+                crate::window::caption_buttons::platform(),
+            ),
+            When::Updater => system.updater,
+            When::OfficialPlugins => system.official_plugins,
+            When::OfficialCli => system.official_cli,
+            When::OfficialAi => system.official_ai,
+            When::GlobalShortcut => system.global_shortcut,
+            When::Always
+            | When::Sidebar
+            | When::TopTabs
+            | When::Outlines
+            | When::ToolbarAddress
+            | When::CentredCommandBar
+            | When::Minimalism
+            | When::Framed
+            | When::NewTabPage
+            | When::NeverCleansUp
+            | When::SharedDownloads
+            | When::SeparateDownloads
+            | When::KeptSites
+            | When::MemorySaver
+            | When::MeetingTabs
+            | When::SyncOn
+            | When::ExtensionSearch => true,
+        }
+    }
+
     pub fn shown_in(&self, settings: &Settings, system: &System) -> bool {
+        self.available_in(system) && self.turned_on_by(settings, system)
+    }
+
+    pub fn searchable_in(&self, settings: &Settings, system: &System) -> bool {
+        self.available_in(system) && (self.turned_on_by(settings, system) || !self.needs.is_empty())
+    }
+
+    fn turned_on_by(&self, settings: &Settings, system: &System) -> bool {
         use ardia_state::model::TabLayout;
-        use ardia_state::settings::{AddressBar, CommandBarPlacement, InterfaceStyle, NewTabOpens};
+        use ardia_state::settings::{
+            AddressBar, CommandBarPlacement, EngineMode, InterfaceStyle, NewTabOpens,
+        };
         let top = system
             .top_tabs
             .unwrap_or(settings.tab_layout == TabLayout::Top);
         match self.when {
-            When::Always => true,
-            When::Unavailable => false,
+            When::Always
+            | When::Unavailable
+            | When::GlassAvailable
+            | When::WebKitOffered
+            | When::LoginItems
+            | When::CalendarSource
+            | When::AppIcons
+            | When::WindowButtons
+            | When::Updater
+            | When::OfficialPlugins
+            | When::OfficialCli
+            | When::OfficialAi
+            | When::GlobalShortcut => true,
             When::Sidebar => !top,
             When::TopTabs => top,
-            When::GlassAvailable => crate::look::liquid_glass_available(),
-            When::Glass => {
-                crate::look::liquid_glass_available()
-                    && settings.interface_style == InterfaceStyle::Glass
-            }
+            When::Glass => settings.interface_style == InterfaceStyle::Glass,
             When::Outlines => settings.element_outlines,
             When::ToolbarAddress => top || settings.address_bar == AddressBar::Toolbar,
             When::CentredCommandBar => settings.command_bar_placement != CommandBarPlacement::Field,
@@ -325,12 +386,7 @@ impl Row {
             }
             When::NeverCleansUp => settings.clean_up_inactive_tabs_after_minutes.is_none(),
             When::NotDefaultBrowser => system.default_browser == Some(false),
-            When::LoginItems => system.login_items,
             When::SharedDownloads => !settings.separate_download_folders,
-            When::AppIcons => system.app_icons,
-            When::WindowButtons => crate::window::caption_buttons::style_choosable(
-                crate::window::caption_buttons::platform(),
-            ),
             When::KeptSites => settings.memory_saver || settings.busy_tab_warnings,
             When::MemorySaver => settings.memory_saver,
             When::ExtensionSearch => settings
@@ -339,18 +395,10 @@ impl Row {
                 .any(|e| e.is_default),
             When::SeparateDownloads => settings.separate_download_folders,
             When::Calendar => system.calendar,
+            When::MeetingTabs => !system.calendar_source || system.calendar,
             When::SyncOn => system.sync_on,
-            When::WebKitOffered => system.webkit,
-            When::AutomaticEngine => {
-                system.webkit
-                    && settings.engine_mode == ardia_state::settings::EngineMode::Automatic
-            }
-            When::WebKitInUse => {
-                system.webkit && settings.engine_mode != ardia_state::settings::EngineMode::Chromium
-            }
-            When::Updater => system.updater,
-            When::OfficialPlugins => system.official_plugins,
-            When::OfficialAi => system.official_ai,
+            When::AutomaticEngine => settings.engine_mode == EngineMode::Automatic,
+            When::WebKitInUse => settings.engine_mode != EngineMode::Chromium,
         }
     }
 }
@@ -882,7 +930,8 @@ pub const ROWS: &[Row] = &[
         .keys("target blank new tab links inside little ardia load right there behind command click"),
     row("tabs.littleArdiaShortcutFromAnyApp", Tabs, "Links", "Shortcut opens Little Ardia from other apps", Toggle("littleArdiaShortcutFromAnyApp"))
         .explains("Its shortcut works while another app is in front.")
-        .keys("global shortcut global hotkey hotkey shortcut any app other apps system wide option command n new little ardia window in front"),
+        .keys("global shortcut global hotkey hotkey shortcut any app other apps system wide option command n new little ardia window in front")
+        .when(When::GlobalShortcut, ""),
     row("tabs.peekLinksToOtherSites", Tabs, "Links", "Links to other sites open in", Control::Custom(C::PeekOtherSites))
         .explains("From Top Apps and pinned tabs.")
         .keys("peek preview external links other sites pinned pinned tabs top apps favorites glance arc zen gmail target blank"),
@@ -998,7 +1047,8 @@ pub const ROWS: &[Row] = &[
         .keys("window controls title bar titlebar close button minimize maximize traffic lights gnome kde native decorations linux hidden none tiling i3 sway hyprland button layout desktop")
         .when(When::WindowButtons, ""),
     row("automations.calendarAccess", Automations, "Calendar", "Calendar access", Note)
-        .keys("connect calendar google calendar outlook icloud"),
+        .keys("connect calendar google calendar outlook icloud")
+        .when(When::CalendarSource, ""),
     row("automations.meetingAlert", Automations, "Calendar", "Meeting alert", Note)
         .keys("reminder join popup show next meeting alert")
         .when(When::Calendar, NEEDS_CALENDAR),
@@ -1017,7 +1067,7 @@ pub const ROWS: &[Row] = &[
     row("automations.groupMeetingTabs", Automations, "Calendar", "Group tabs for meetings", Toggle("autoGroupMeetingTabs"))
         .says("Joining a call puts its tabs in a group.")
         .keys("zoom meet call tab groups automatically group tabs for meetings calendar")
-        .when(When::Calendar, NEEDS_CALENDAR),
+        .when(When::MeetingTabs, NEEDS_CALENDAR),
     row("automations.liveFolders", Automations, "Live folders", "Live folders", Note)
         .explains("Right-click the sidebar and choose New Live Folder.")
         .keys("new live folder hidden refresh stack stacked pull requests group stacked pull requests completed merged closed show completed pull requests"),
@@ -1057,7 +1107,7 @@ pub const ROWS: &[Row] = &[
     row("plugins.cli", Plugins, "Official", "Command Line", Control::Custom(C::OfficialPlugins))
         .says("Drive Ardia from your terminal or an agent.")
         .keys("official plugin built in plugin command line commandline")
-        .when(When::OfficialPlugins, ""),
+        .when(When::OfficialCli, ""),
     row("plugins.ai", Plugins, "Official", "AI", Control::Custom(C::OfficialPlugins))
         .says("Chat that can use your tabs, on your Claude plan.")
         .keys("official plugin built in plugin ai")
@@ -1399,7 +1449,7 @@ pub fn search_in(query: &str, settings: &Settings, system: &System) -> Vec<&'sta
     let mut hits: Vec<(u8, usize, &'static Row)> = ROWS
         .iter()
         .enumerate()
-        .filter(|(_, row)| row.shown_in(settings, system) || !row.needs.is_empty())
+        .filter(|(_, row)| row.searchable_in(settings, system))
         .filter_map(|(index, row)| tier_of(&fields[index], &wanted).map(|tier| (tier, index, row)))
         .collect();
     hits.sort_by_key(|(tier, index, _)| (*tier, *index));
@@ -1587,6 +1637,259 @@ mod tests {
             ..Settings::default()
         };
         assert!(!row("tabs.sidebarSide").shown(&top));
+    }
+
+    fn mac_system() -> System {
+        System {
+            default_browser: Some(false),
+            login_items: true,
+            calendar_source: true,
+            calendar: true,
+            app_icons: true,
+            sync_on: true,
+            webkit: true,
+            updater: true,
+            official_plugins: true,
+            official_cli: true,
+            official_ai: true,
+            global_shortcut: true,
+            top_tabs: None,
+        }
+    }
+
+    fn linux_system() -> System {
+        System {
+            app_icons: true,
+            sync_on: true,
+            updater: true,
+            official_plugins: true,
+            official_cli: true,
+            ..System::default()
+        }
+    }
+
+    fn windows_system() -> System {
+        System {
+            app_icons: true,
+            sync_on: true,
+            updater: true,
+            official_plugins: true,
+            official_ai: true,
+            ..System::default()
+        }
+    }
+
+    fn found_by_title(row: &Row, settings: &Settings, system: &System) -> bool {
+        search_in(row.title, settings, system)
+            .iter()
+            .any(|hit| hit.id == row.id)
+    }
+
+    #[test]
+    fn webkit_rows_are_searchable_on_macos_and_absent_elsewhere() {
+        use ardia_state::settings::EngineMode;
+        let mac = mac_system();
+        let other = linux_system();
+        let windows = windows_system();
+        let webkit_rows: Vec<&Row> = ROWS
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.when,
+                    When::WebKitOffered | When::AutomaticEngine | When::WebKitInUse
+                )
+            })
+            .collect();
+        assert!(webkit_rows.iter().any(|r| r.id == "general.engineMode"));
+        assert!(webkit_rows.iter().any(|r| r.id == "advanced.pageEngine"));
+        assert!(
+            webkit_rows
+                .iter()
+                .any(|r| r.id == "advanced.webKitFraudWarnings")
+        );
+        for engine_mode in [
+            EngineMode::Automatic,
+            EngineMode::Chromium,
+            EngineMode::Webkit,
+        ] {
+            let settings = Settings {
+                engine_mode,
+                ..Settings::default()
+            };
+            for r in &webkit_rows {
+                assert!(
+                    found_by_title(r, &settings, &mac),
+                    "{} on macOS ({engine_mode:?})",
+                    r.id
+                );
+                assert!(
+                    !found_by_title(r, &settings, &other),
+                    "{} on Linux/Windows ({engine_mode:?})",
+                    r.id
+                );
+                assert!(!r.available_in(&other) && !r.shown_in(&settings, &other));
+                assert!(
+                    !found_by_title(r, &settings, &windows),
+                    "{} on Windows",
+                    r.id
+                );
+            }
+            for query in ["webkit", "engine", "safari", "fairplay"] {
+                assert!(
+                    search_in(query, &settings, &other)
+                        .iter()
+                        .all(|hit| hit.available_in(&other)),
+                    "{query}"
+                );
+            }
+        }
+        let chromium = Settings {
+            engine_mode: EngineMode::Chromium,
+            ..Settings::default()
+        };
+        let page_engine = row("advanced.pageEngine");
+        assert!(!page_engine.shown_in(&chromium, &mac));
+        assert!(page_engine.searchable_in(&chromium, &mac));
+        assert!(!page_engine.searchable_in(&chromium, &other));
+    }
+
+    #[test]
+    fn rows_for_mac_only_system_features_leave_linux_and_windows() {
+        let settings = Settings::default();
+        let mac = mac_system();
+        for id in [
+            "general.defaultBrowser",
+            "general.openAtLogin",
+            "tabs.littleArdiaShortcutFromAnyApp",
+            "automations.calendarAccess",
+            "automations.meetingAlert",
+            "automations.countdown",
+            "automations.calendarPreview",
+        ] {
+            let r = row(id);
+            assert!(found_by_title(r, &settings, &mac), "{id} on macOS");
+            for other in [linux_system(), windows_system()] {
+                assert!(!r.available_in(&other), "{id} {other:?}");
+                assert!(!found_by_title(r, &settings, &other), "{id} {other:?}");
+            }
+        }
+        let no_access = System {
+            calendar: false,
+            ..mac
+        };
+        let alert = row("automations.meetingAlert");
+        assert!(!alert.shown_in(&settings, &no_access));
+        assert!(alert.searchable_in(&settings, &no_access));
+        let meeting_tabs = row("automations.groupMeetingTabs");
+        assert!(meeting_tabs.shown_in(&settings, &mac));
+        assert!(!meeting_tabs.shown_in(&settings, &no_access));
+        assert!(meeting_tabs.searchable_in(&settings, &no_access));
+        for other in [linux_system(), windows_system()] {
+            assert!(meeting_tabs.shown_in(&settings, &other), "{other:?}");
+            assert!(found_by_title(meeting_tabs, &settings, &other), "{other:?}");
+        }
+        for system in [linux_system(), windows_system()] {
+            for id in [
+                "general.version",
+                "general.autoUpdate",
+                "appearance.appIcon",
+            ] {
+                assert!(
+                    found_by_title(row(id), &settings, &system),
+                    "{id} {system:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_command_line_row_follows_its_own_plugin_entry() {
+        let settings = Settings::default();
+        let cli = row("plugins.cli");
+        let ai = row("plugins.ai");
+        assert!(found_by_title(cli, &settings, &linux_system()));
+        assert!(!found_by_title(ai, &settings, &linux_system()));
+        let windows = windows_system();
+        assert!(windows.official_plugins);
+        assert!(!found_by_title(cli, &settings, &windows));
+        assert!(!cli.shown_in(&settings, &windows));
+        assert!(found_by_title(ai, &settings, &windows));
+    }
+
+    #[test]
+    fn glass_rows_leave_search_where_liquid_glass_is_unavailable() {
+        use ardia_state::settings::InterfaceStyle;
+        let classic = Settings {
+            interface_style: InterfaceStyle::Classic,
+            ..Settings::default()
+        };
+        let system = mac_system();
+        let ids = ["appearance.interfaceStyle", "appearance.glassTint"];
+        crate::look::note_liquid_glass_available(true);
+        for id in ids {
+            assert!(found_by_title(row(id), &classic, &system), "{id}");
+        }
+        crate::look::note_liquid_glass_available(false);
+        let hidden: Vec<bool> = ids
+            .iter()
+            .map(|id| found_by_title(row(id), &classic, &system))
+            .collect();
+        crate::look::note_liquid_glass_available(true);
+        assert_eq!(hidden, [false, false]);
+    }
+
+    #[test]
+    fn every_search_hit_is_available_and_shown_rows_have_a_place_on_their_pane() {
+        use ardia_state::settings::{EngineMode, InterfaceStyle};
+        let settings_cases = [
+            Settings::default(),
+            Settings {
+                engine_mode: EngineMode::Chromium,
+                interface_style: InterfaceStyle::Classic,
+                memory_saver: false,
+                minimalism_mode: true,
+                ..Settings::default()
+            },
+            Settings {
+                tab_layout: ardia_state::model::TabLayout::Top,
+                separate_download_folders: true,
+                ..Settings::default()
+            },
+        ];
+        let systems = [
+            mac_system(),
+            linux_system(),
+            windows_system(),
+            System::default(),
+        ];
+        for glass in [true, false] {
+            crate::look::note_liquid_glass_available(glass);
+            for system in &systems {
+                for settings in &settings_cases {
+                    for r in ROWS {
+                        let found = found_by_title(r, settings, system);
+                        assert_eq!(
+                            found,
+                            r.searchable_in(settings, system),
+                            "{} glass={glass} {system:?}",
+                            r.id
+                        );
+                        if found {
+                            assert!(r.available_in(system), "{} {system:?}", r.id);
+                        }
+                        if r.shown_in(settings, system) && r.pane != Pane::Automations {
+                            assert!(
+                                crate::settings::panes::block_index(settings, system, r.pane, r.id)
+                                    .is_some(),
+                                "{} is shown but has no block {system:?}",
+                                r.id
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        crate::look::note_liquid_glass_available(true);
     }
 
     #[test]
