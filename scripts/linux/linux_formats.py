@@ -1,6 +1,8 @@
 import argparse
+import contextlib
 import datetime
 import email.utils
+import fcntl
 import gzip
 import hashlib
 import json
@@ -8,7 +10,9 @@ import os
 import pathlib
 import re
 import shutil
+import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -202,6 +206,7 @@ FLATPAK_SCREENSHOTS = (
 FLATPAK_SCREENSHOT_FOLDER = 'scripts/linux/flathub/screenshots'
 FLATPAK_RELEASES = 5
 FLATPAK_RELEASE_ITEMS = 5
+FLATPAK_BUILDER_PROGRESS = re.compile(r'^(Cache hit for |Building module |Committing stage |Exporting )')
 RELEASE_NOTES = HERE.parent.parent / 'apps/site/src/content/release-notes'
 RELEASES_API = 'https://api.github.com/repos/ardia-browser/ardia/releases/latest'
 RELEASE_CHECKER = {
@@ -806,6 +811,82 @@ def write_flatpak_manifest(folder, version, source, screenshots_ref=None):
     return manifest
 
 
+@contextlib.contextmanager
+def flatpak_state_lock(state_dir):
+    with open(state_dir / '.manifest.lock', 'w') as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def process_stat(pid):
+    return pathlib.Path(f'/proc/{pid}/stat').read_text().rpartition(')')[2].split()
+
+
+def process_tree(pid):
+    children = {}
+    for stat in pathlib.Path('/proc').glob('[0-9]*/stat'):
+        with contextlib.suppress(OSError, ValueError, IndexError):
+            children.setdefault(int(process_stat(stat.parent.name)[1]), []).append(int(stat.parent.name))
+    tree = [pid]
+    for parent in tree:
+        tree += children.get(parent, [])
+    return tree
+
+
+def process_running(pid):
+    try:
+        return process_stat(pid)[0] != 'Z'
+    except (OSError, IndexError):
+        return False
+
+
+def stop_flatpak_builder(builder, timeout=10):
+    tree = process_tree(builder.pid)
+    for signal_number in (signal.SIGTERM, signal.SIGKILL):
+        deadline = time.monotonic() + timeout
+        while True:
+            try:
+                for pid in tree:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(pid, signal_number)
+                while (builder.poll() is None or any(map(process_running, tree[1:]))) and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                break
+            except KeyboardInterrupt:
+                pass
+        if builder.returncode is not None and not any(map(process_running, tree[1:])):
+            return
+    builder.wait()
+
+
+def run_flatpak_builder(command):
+    started = time.monotonic()
+    lines = []
+    builder = subprocess.Popen(command, stdout=subprocess.PIPE, text=True)
+    try:
+        for line in builder.stdout:
+            lines.append(line)
+            if FLATPAK_BUILDER_PROGRESS.match(line):
+                print(f'flatpak-builder: {line.rstrip()}', file=sys.stderr, flush=True)
+        builder.wait()
+    except BaseException:
+        stop_flatpak_builder(builder)
+        sys.stderr.write(''.join(lines))
+        sys.stderr.flush()
+        raise
+    finally:
+        builder.stdout.close()
+    output = ''.join(lines)
+    if builder.returncode != 0:
+        sys.stderr.write(output)
+        sys.stderr.flush()
+        raise subprocess.CalledProcessError(builder.returncode, command, output=output)
+    print(f'flatpak-builder: done in {time.monotonic() - started:.1f}s', file=sys.stderr, flush=True)
+
+
 def build_flatpak_from_source(source, destination, version, work=None, screenshots_ref=None):
     for tool in ('flatpak', 'flatpak-builder'):
         if shutil.which(tool) is None:
@@ -814,14 +895,19 @@ def build_flatpak_from_source(source, destination, version, work=None, screensho
     with tempfile.TemporaryDirectory(prefix='ardia-flatpak-', dir=work) as scratch:
         folder = pathlib.Path(scratch)
         state_env = os.environ.get('ARDIA_FLATPAK_STATE_DIR')
-        state_dir = pathlib.Path(state_env) if state_env else folder / 'state'
+        state_dir = pathlib.Path(state_env).absolute() if state_env else folder / 'state'
         state_dir.mkdir(parents=True, exist_ok=True)
-        manifest = write_flatpak_manifest(folder / 'manifest', version, source, screenshots_ref)
-        subprocess.run(['flatpak', 'remote-add', '--user', '--if-not-exists', 'flathub', FLATHUB], check=True)
-        subprocess.run([*bus, 'flatpak-builder', '--user', '--install-deps-from=flathub', '--disable-rofiles-fuse', '--force-clean', '--default-branch=stable',
-                        f'--state-dir={state_dir}', f'--repo={folder}/repo', str(folder / 'build'), str(manifest)], check=True, stdout=subprocess.DEVNULL)
+        with flatpak_state_lock(state_dir):
+            manifest_folder = state_dir / 'manifest'
+            shutil.rmtree(manifest_folder, ignore_errors=True)
+            manifest = write_flatpak_manifest(manifest_folder, version, source, screenshots_ref)
+            subprocess.run(['flatpak', 'remote-add', '--user', '--if-not-exists', 'flathub', FLATHUB], check=True)
+            run_flatpak_builder([*bus, 'flatpak-builder', '--user', '--install-deps-from=flathub', '--disable-rofiles-fuse', '--force-clean', '--default-branch=stable',
+                                 '--rebuild-on-sdk-change', f'--state-dir={state_dir}', f'--repo={folder}/repo', str(folder / 'build'), str(manifest)])
+        started = time.monotonic()
         subprocess.run(['flatpak', 'build-bundle', f'--runtime-repo={FLATHUB}', str(folder / 'repo'), str(destination), FLATPAK_ID, 'stable'],
                        check=True, stdout=subprocess.DEVNULL)
+        print(f'flatpak build-bundle: done in {time.monotonic() - started:.1f}s', file=sys.stderr)
     return destination
 
 
