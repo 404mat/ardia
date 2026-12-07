@@ -316,7 +316,9 @@
   let blockAutoplay = false;
   let usedHere = false;
   const noteUse = (e) => {
-    if (e.isTrusted && !(e.type === "keydown" && (e.key === "Escape" || e.metaKey))) usedHere = true;
+    if (!e.isTrusted || (e.type === "keydown" && (e.key === "Escape" || e.metaKey))) return;
+    usedHere = true;
+    for (const type of ["pointerdown", "keydown"]) window.removeEventListener(type, noteUse, true);
   };
   for (const type of ["pointerdown", "keydown"]) window.addEventListener(type, noteUse, true);
   const INHERITED_ACTIVATION_WINDOW_MS = 1000;
@@ -641,14 +643,17 @@
     };
     const loginFieldKind = (el, shown) => {
       if (!el || el.localName !== "input" || el.disabled || el.readOnly || el.hidden || el.type === "hidden") return null;
-      if (el.getBoundingClientRect().width < 80) return null;
       const auto = el.getAttribute("autocomplete") || "";
-      if (el.type === "password" || el === shown) return "password";
-      if (ONE_TIME_CODE.test(auto)) return "code";
-      if (el.type === "email" || USERNAME_TOKEN.test(auto)) return "username";
-      if (el.type !== "text" && el.type !== "tel") return null;
-      const hints = [el.name, el.id, auto, el.getAttribute("placeholder") || ""].join(" ");
-      return USERNAME_HINT.test(hints) && nearPassword(el, shown) ? "username" : null;
+      let kind = null;
+      if (el.type === "password" || el === shown) kind = "password";
+      else if (ONE_TIME_CODE.test(auto)) kind = "code";
+      else if (el.type === "email" || USERNAME_TOKEN.test(auto)) kind = "username";
+      else if (el.type === "text" || el.type === "tel") {
+        const hints = [el.name, el.id, auto, el.getAttribute("placeholder") || ""].join(" ");
+        if (USERNAME_HINT.test(hints) && nearPassword(el, shown)) kind = "username";
+      }
+      if (!kind || el.getBoundingClientRect().width < 80) return null;
+      return kind;
     };
     const startsWithFolded = (text, prefix) => {
       if (text.length < prefix.length) return false;
@@ -1214,49 +1219,70 @@
   const updateEye = guard(() => {
     const el = document.activeElement;
     const show = el instanceof HTMLInputElement && isPassword(el) && el.value && typedByUser.has(el) && el.getBoundingClientRect().width >= 80;
-    if (!show) return hideEye();
+    if (!show) {
+      hideEye();
+      if (!(el instanceof HTMLInputElement && isPassword(el)) && !revealedField) setEyeListeners(false);
+      return;
+    }
     if (eyeField !== el && hasOwnToggle(el)) return hideEye();
     ensureEye();
     eyeField = el;
     eyeHost.style.display = "block";
     placeEye();
   });
-  document.addEventListener(
-    "input",
-    guard((e) => {
-      const el = e.target;
-      if (!(el instanceof HTMLInputElement) || !isPassword(el)) return;
-      if (!el.value) typedByUser.delete(el);
-      else if (e.isTrusted) typedByUser.add(el);
+  let eyeListening = false;
+  const onEyeInput = guard((e) => {
+    const el = e.target;
+    if (!(el instanceof HTMLInputElement) || !isPassword(el)) return;
+    if (!el.value) typedByUser.delete(el);
+    else if (e.isTrusted) typedByUser.add(el);
+    updateEye();
+  });
+  const onEyeFocusOut = guard((e) => {
+    if (!eyeField && !revealedField && !(e.target instanceof HTMLInputElement && isPassword(e.target))) {
+      setEyeListeners(false);
+      return;
+    }
+    setTimeout(() => {
+      if (document.activeElement === e.target) return;
+      if (revealedField === e.target) conceal();
       updateEye();
-    }),
-    true,
-  );
-  document.addEventListener("focusin", updateEye, true);
+    }, 0);
+  });
+  const onEyeKeyDown = (e) => revealedField && e.key === "Enter" && conceal();
+  const onEyeClick = (e) => {
+    if (!revealedField || !eyeHost) return;
+    const b = e.target.closest && e.target.closest('button, input[type="submit"], [role="button"]');
+    if (b && !eyeHost.contains(b)) conceal();
+  };
+  const onEyeScroll = () => eyeField && requestAnimationFrame(placeEye);
+  const onEyeResize = () => eyeField && requestAnimationFrame(placeEye);
+  const setEyeListeners = (on) => {
+    if (on === eyeListening) return;
+    eyeListening = on;
+    const method = on ? "addEventListener" : "removeEventListener";
+    document[method]("input", onEyeInput, true);
+    document[method]("focusout", onEyeFocusOut, true);
+    document[method]("submit", conceal, true);
+    document[method]("keydown", onEyeKeyDown, true);
+    document[method]("click", onEyeClick, true);
+    window[method]("scroll", onEyeScroll, { passive: true, capture: true });
+    window[method]("resize", onEyeResize);
+    window[method]("pagehide", conceal);
+  };
   document.addEventListener(
-    "focusout",
+    "focusin",
     guard((e) => {
-      setTimeout(() => {
-        if (document.activeElement === e.target) return;
-        if (revealedField === e.target) conceal();
+      const el = e.target instanceof HTMLInputElement ? e.target : document.activeElement;
+      if (el instanceof HTMLInputElement && isPassword(el)) {
+        setEyeListeners(true);
         updateEye();
-      }, 0);
+      } else if (eyeListening) {
+        updateEye();
+      }
     }),
     true,
   );
-  document.addEventListener("submit", conceal, true);
-  document.addEventListener("keydown", (e) => e.key === "Enter" && conceal(), true);
-  document.addEventListener(
-    "click",
-    (e) => {
-      const b = e.target.closest && e.target.closest('button, input[type="submit"], [role="button"]');
-      if (b && eyeHost && !eyeHost.contains(b)) conceal();
-    },
-    true,
-  );
-  addEventListener("scroll", () => eyeField && requestAnimationFrame(placeEye), { passive: true, capture: true });
-  addEventListener("resize", () => eyeField && requestAnimationFrame(placeEye));
-  addEventListener("pagehide", conceal);
 
   let pageNotification = null;
   const installNotifications = () => {
@@ -1665,53 +1691,69 @@
       apply(setAttribute, a, ["download", ""]);
       apply(clickElement, a, []);
     };
+    let peekMouseUpListening = false;
+    let peekClickListening = false;
+    const onPeekClick = guard((e) => {
+      const shown = peeked;
+      peeked = null;
+      if (peekClickListening) {
+        peekClickListening = false;
+        removeEventListener("click", onPeekClick, true);
+      }
+      if (!shown || !e.isTrusted || timeStamp(e) !== shown.stamp || !apply(includes, apply(composedPath, e, []), [shown.link])) return;
+      apply(preventDefault, e, []);
+      apply(stopImmediatePropagation, e, []);
+    });
+    const onPeekMouseUp = guard((e) => {
+      const pressed = press;
+      press = null;
+      if (peekMouseUpListening) {
+        peekMouseUpListening = false;
+        removeEventListener("mouseup", onPeekMouseUp, true);
+      }
+      if (!pressed || !anyKey() || !e.isTrusted || button(e) !== 0) return;
+      const key = chosen(e) || siteKey(e);
+      if (!key) return trace("other keys", { url: pressed.url, ...keys(e) });
+      const hit = linkAt(e);
+      const moved = hypot(clientX(e) - pressed.x, clientY(e) - pressed.y);
+      if (!hit || hit.link !== pressed.link) return trace("released off the link", { url: pressed.url, moved });
+      if (!peekable(hit)) return trace("the link changed during the press", { url: hit.url, moved });
+      if (moved > PRESS_SLOP) return trace("moved too far", { url: hit.url, moved });
+      if (key === "site") {
+        if (selecting()) return trace("the click belongs to a selection", { url: hit.url });
+        siteClick = { link: hit.link, stamp: timeStamp(e) };
+        return;
+      }
+      peeked = { link: hit.link, stamp: timeStamp(e) };
+      if (!peekClickListening) {
+        peekClickListening = true;
+        addEventListener("click", onPeekClick, true);
+      }
+      sent = { url: hit.url, at: now(), link: hit.link };
+      const scale = ratio(window);
+      send("peek", { url: hit.url, key, origin: pageOrigin, x: clientX(e) * scale, y: clientY(e) * scale, moved });
+    });
     addEventListener(
       "mousedown",
       guard((e) => {
         press = null;
         peeked = null;
         siteClick = null;
+        if (peekMouseUpListening) {
+          peekMouseUpListening = false;
+          removeEventListener("mouseup", onPeekMouseUp, true);
+        }
+        if (peekClickListening) {
+          peekClickListening = false;
+          removeEventListener("click", onPeekClick, true);
+        }
         if (!e.isTrusted || button(e) !== 0) return;
         const hit = linkAt(e);
         if (!peekable(hit)) return;
         press = { link: hit.link, url: hit.url, x: clientX(e), y: clientY(e) };
+        peekMouseUpListening = true;
+        addEventListener("mouseup", onPeekMouseUp, true);
         if (!anyKey()) trace("no key chosen yet", { url: hit.url, ...keys(e) });
-      }),
-      true,
-    );
-    addEventListener(
-      "mouseup",
-      guard((e) => {
-        const pressed = press;
-        press = null;
-        if (!pressed || !anyKey() || !e.isTrusted || button(e) !== 0) return;
-        const key = chosen(e) || siteKey(e);
-        if (!key) return trace("other keys", { url: pressed.url, ...keys(e) });
-        const hit = linkAt(e);
-        const moved = hypot(clientX(e) - pressed.x, clientY(e) - pressed.y);
-        if (!hit || hit.link !== pressed.link) return trace("released off the link", { url: pressed.url, moved });
-        if (!peekable(hit)) return trace("the link changed during the press", { url: hit.url, moved });
-        if (moved > PRESS_SLOP) return trace("moved too far", { url: hit.url, moved });
-        if (key === "site") {
-          if (selecting()) return trace("the click belongs to a selection", { url: hit.url });
-          siteClick = { link: hit.link, stamp: timeStamp(e) };
-          return;
-        }
-        peeked = { link: hit.link, stamp: timeStamp(e) };
-        sent = { url: hit.url, at: now(), link: hit.link };
-        const scale = ratio(window);
-        send("peek", { url: hit.url, key, origin: pageOrigin, x: clientX(e) * scale, y: clientY(e) * scale, moved });
-      }),
-      true,
-    );
-    addEventListener(
-      "click",
-      guard((e) => {
-        const shown = peeked;
-        if (!shown || !e.isTrusted || timeStamp(e) !== shown.stamp || !apply(includes, apply(composedPath, e, []), [shown.link])) return;
-        peeked = null;
-        apply(preventDefault, e, []);
-        apply(stopImmediatePropagation, e, []);
       }),
       true,
     );
@@ -1839,7 +1881,8 @@
           if (settle) settle();
         }
       });
-      Object.defineProperty(HTMLElement.prototype, "click", { ...clickDescriptor, value: click });
+      for (const proto of [HTMLAnchorElement.prototype, HTMLAreaElement.prototype])
+        Object.defineProperty(proto, "click", { ...clickDescriptor, value: click });
     }
     const openDescriptor = Object.getOwnPropertyDescriptor(window, "open");
     if (tracksActivation && openDescriptor && typeof openDescriptor.value === "function") {
@@ -2658,6 +2701,7 @@
     direction.undirected();
     noteInput();
   };
+  const noteTrustedUndirectedInput = (e) => e.isTrusted && noteUndirectedInput();
   const measureScroll = guard(() => {
     const target = scrollTarget;
     scrollTarget = null;
@@ -2673,10 +2717,10 @@
   const quiet = { passive: true, capture: true };
   const directionListeners = [
     ["wheel", (e) => (direction.wheeled(e.deltaX, e.deltaY, e.ctrlKey), noteInput()), quiet],
-    ["keydown", noteUndirectedInput, quiet],
-    ["mousedown", noteUndirectedInput, quiet],
-    ["touchstart", noteUndirectedInput, quiet],
-    ["mousemove", (e) => e.buttons && noteUndirectedInput(), quiet],
+    ["keydown", noteTrustedUndirectedInput, quiet],
+    ["mousedown", noteTrustedUndirectedInput, quiet],
+    ["touchstart", noteTrustedUndirectedInput, quiet],
+    ["mousemove", (e) => e.isTrusted && e.buttons && noteUndirectedInput(), quiet],
     [
       "scroll",
       (e) => {
