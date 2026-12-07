@@ -42,8 +42,8 @@ impl BridgeCommand {
             "closeWindow" => Some(Self::App(Command::CloseWindow)),
             "about" => Some(Self::About),
             "toggleKeepOnTop" => Some(Self::ToggleKeepOnTop),
-            "undo" => Some(Self::UndoAction),
-            "redo" => Some(Self::RedoAction),
+            "undo" | "std:undo:" => Some(Self::UndoAction),
+            "redo" | "std:redo:" => Some(Self::RedoAction),
             "checkForUpdates" => Some(Self::CheckForUpdates),
             other => Command::from_key(other).map(Self::App),
         }

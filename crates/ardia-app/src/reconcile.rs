@@ -4322,6 +4322,51 @@ mod tests {
     }
 
     #[test]
+    fn undo_keys_reach_a_linux_page_first_and_tab_history_only_when_it_has_nothing_to_undo() {
+        let _scope = crate::control_scope::ControlScope::isolated();
+        use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};
+        let press = |characters: &str, modifiers: Modifiers| KeyEvent {
+            kind: KeyEventKind::Down,
+            key_code: 0x5A,
+            characters: String::new(),
+            characters_ignoring_modifiers: characters.to_owned(),
+            modifiers,
+            is_repeat: false,
+        };
+        let h = SlotApp::build(EngineBackend::Linux, false);
+        let engine_window = h.app.engine_window(&h.window).expect("attached");
+        let policy = crate::policy::AppPolicy::new(Arc::downgrade(&h.app), Vec::new());
+        h.app.take_effects();
+        for (event, id) in [
+            (press("z", Modifiers::CONTROL), "std:undo:"),
+            (
+                press("Z", Modifiers::CONTROL | Modifiers::SHIFT),
+                "std:redo:",
+            ),
+        ] {
+            assert!(
+                !ardia_engine::HostPolicy::pre_handle_key(&policy, engine_window, &event),
+                "{id}: the page gets the key first, so its own edits undo"
+            );
+            assert!(h.app.take_effects().is_empty());
+            assert!(
+                ardia_engine::HostPolicy::handle_key(&policy, engine_window, &event),
+                "{id}: a key the page had nothing to undo with comes back to Ardia"
+            );
+            let effects = h.app.take_effects();
+            let [
+                ShellEffect::RunPageShortcut {
+                    window, command, ..
+                },
+            ] = effects.as_slice()
+            else {
+                panic!("{id} runs as a page shortcut: {effects:?}");
+            };
+            assert_eq!((window, command.as_str()), (&h.window, id));
+        }
+    }
+
+    #[test]
     fn a_shortcut_a_linux_page_leaves_alone_runs_ardias_command_not_chromiums() {
         let _scope = crate::control_scope::ControlScope::isolated();
         use ardia_engine::{KeyEvent, KeyEventKind, Modifiers};

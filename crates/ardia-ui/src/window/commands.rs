@@ -1612,6 +1612,12 @@ impl BrowserWindowView {
             | Command::CaptureVisiblePage
             | Command::CaptureFullPage
             | Command::ArrangeInFront => self.host.run_app_command(window_id, id),
+            Command::Undo | Command::Redo
+                if crate::window::command_home::home(command)
+                    == crate::window::command_home::CommandHome::App =>
+            {
+                self.host.run_app_command(window_id, id)
+            }
             Command::Undo
             | Command::Redo
             | Command::Cut

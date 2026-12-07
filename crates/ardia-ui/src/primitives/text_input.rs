@@ -408,6 +408,7 @@ pub struct TextInput {
     history: UndoHistory,
     word_granular: bool,
     folds_pasted_lines: bool,
+    passes_idle_history: bool,
     checks_spelling: bool,
     misspelled: Vec<Range<usize>>,
     spelled_text: Option<String>,
@@ -842,6 +843,7 @@ impl TextInput {
             history: UndoHistory::default(),
             word_granular: false,
             folds_pasted_lines: false,
+            passes_idle_history: false,
             checks_spelling: false,
             misspelled: Vec::new(),
             spelled_text: None,
@@ -1093,6 +1095,19 @@ impl TextInput {
     pub fn folding_pasted_lines(mut self) -> Self {
         self.folds_pasted_lines = true;
         self
+    }
+
+    pub fn passing_idle_history(mut self) -> Self {
+        self.passes_idle_history = true;
+        self
+    }
+
+    pub fn set_passes_idle_history(&mut self, passes: bool) {
+        self.passes_idle_history = passes;
+    }
+
+    fn passes_on_history_key(&self) -> bool {
+        self.passes_idle_history && self.text.is_empty()
     }
 
     pub fn set_folds_pasted_lines(&mut self, folds: bool) {
@@ -1789,13 +1804,13 @@ impl TextInput {
     }
 
     fn undo_action(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.undo(cx) && self.text.is_empty() {
+        if !self.undo(cx) && self.passes_on_history_key() {
             cx.propagate();
         }
     }
 
     fn redo_action(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
-        if !self.redo(cx) && self.text.is_empty() {
+        if !self.redo(cx) && self.passes_on_history_key() {
             cx.propagate();
         }
     }
@@ -4249,8 +4264,12 @@ mod tests {
     }
 
     #[gpui::test]
-    #[cfg(target_os = "macos")]
     fn an_empty_field_passes_on_only_the_history_keys_it_cannot_use(cx: &mut TestAppContext) {
+        let (undo, redo) = if cfg!(target_os = "macos") {
+            ("cmd-z", "cmd-shift-z")
+        } else {
+            ("ctrl-z", "ctrl-shift-z")
+        };
         let (input, cx) = field(cx, false);
         let passed = std::rc::Rc::new(std::cell::Cell::new((0, 0)));
         cx.update(|_, cx| {
@@ -4259,14 +4278,21 @@ mod tests {
             let redos = passed.clone();
             cx.on_action(move |_: &Redo, _| redos.set((redos.get().0, redos.get().1 + 1)));
         });
-        cx.simulate_keystrokes("cmd-z cmd-shift-z");
+        cx.simulate_keystrokes(&format!("{undo} {redo}"));
+        assert_eq!(
+            passed.get(),
+            (0, 0),
+            "an ordinary empty field keeps both keys off tab history"
+        );
+        input.update(cx, |input, _| input.set_passes_idle_history(true));
+        cx.simulate_keystrokes(&format!("{undo} {redo}"));
         assert_eq!(passed.get(), (1, 1));
         cx.simulate_input("a");
-        cx.simulate_keystrokes("cmd-z");
+        cx.simulate_keystrokes(undo);
         assert_eq!(text_of(&input, cx), "");
-        cx.simulate_keystrokes("cmd-shift-z");
+        cx.simulate_keystrokes(redo);
         assert_eq!(text_of(&input, cx), "a");
-        cx.simulate_keystrokes("cmd-shift-z");
+        cx.simulate_keystrokes(redo);
         assert_eq!(passed.get(), (1, 1));
     }
 

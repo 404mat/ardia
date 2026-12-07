@@ -443,8 +443,11 @@ fn inserted_many(before: &str, after: &str) -> bool {
 impl CommandPanel {
     pub fn new(cx: &mut gpui::App) -> Self {
         CommandPanel {
-            input: cx
-                .new(|cx| TextInput::new("Search or enter address", cx).folding_pasted_lines()),
+            input: cx.new(|cx| {
+                TextInput::new("Search or enter address", cx)
+                    .folding_pasted_lines()
+                    .passing_idle_history()
+            }),
             result: SuggestionResult::default(),
             selected: None,
             new_tab: None,

@@ -1203,3 +1203,56 @@ fn dragging_an_untitled_bookmark_shows_a_square_ghost_with_a_centred_favicon(
         "the favicon {icon:?} is not centred in the ghost {ghost:?}"
     );
 }
+
+#[gpui::test]
+fn an_untouched_bookmark_dialog_field_keeps_undo_and_redo_off_tab_history(cx: &mut TestAppContext) {
+    use crate::primitives::text_input::{Redo, Undo};
+    let browser = Browser::open(cx);
+    browser.act(
+        cx,
+        Action::UpdateSettings {
+            patch: SettingsPatch::new().set("undoReopensClosedTab", true),
+            from_sync: false,
+        },
+    );
+    show_bar(&browser, cx);
+    seed(&browser);
+    browser.new_tab(cx, "https://one.example/");
+    browser.new_tab(cx, "https://two.example/");
+    browser
+        .handle
+        .update(cx, |view, window, cx| {
+            let ctx = crate::bookmarks_bar::BarCtx::for_window(
+                &view.host,
+                &view.emit,
+                &view.window_id,
+                &view.look.p,
+                false,
+                cx,
+            )
+            .unwrap();
+            crate::bookmarks_bar::bookmark_all_tabs(&ctx, window, cx);
+        })
+        .unwrap();
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "bookmark-dialog").is_some());
+    let passed = std::rc::Rc::new(std::cell::Cell::new(0));
+    cx.update(|cx| {
+        let undos = passed.clone();
+        cx.on_action(move |_: &Undo, _| undos.set(undos.get() + 1));
+        let redos = passed.clone();
+        cx.on_action(move |_: &Redo, _| redos.set(redos.get() + 1));
+    });
+    browser.host.take_calls();
+    browser.keys(cx, "cmd-z cmd-shift-z");
+    assert_eq!(passed.get(), 0, "the field kept both keys");
+    assert!(
+        !browser.host.take_calls().iter().any(|call| matches!(
+            call,
+            crate::mock::HostCall::AppCommand { command, .. }
+                if command == "std:undo:" || command == "std:redo:"
+        )),
+        "nothing reached tab history"
+    );
+    assert!(browser.bounds(cx, "bookmark-dialog").is_some());
+}

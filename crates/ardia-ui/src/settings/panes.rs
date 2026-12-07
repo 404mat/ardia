@@ -1168,12 +1168,17 @@ fn toggle(
     toggle_in(view, key, on, false, msg)
 }
 
-pub fn toggle_label(key: &str) -> &'static str {
-    match key {
+pub fn toggle_label(key: &str) -> SharedString {
+    toggle_label_on(ardia_state::shortcuts::Platform::current(), key).into()
+}
+
+pub fn toggle_label_on(platform: ardia_state::shortcuts::Platform, key: &str) -> String {
+    let title = match key {
         "shareDiagnostics" => crate::settings::data::SHARING_TOGGLE,
         "sidebarTextContrast" => "Higher contrast sidebar text",
         _ => rows::toggle_title(key).unwrap_or_default(),
-    }
+    };
+    rows::keys_for(title, platform)
 }
 
 fn toggle_in(
@@ -4287,6 +4292,22 @@ pub fn sync_section(view: &SettingsWindowView) -> AnyElement {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_switch_names_its_shortcut_the_way_its_platform_writes_it() {
+        use ardia_state::shortcuts::Platform;
+        for (platform, name) in [
+            (Platform::Mac, "⌘Z reopens closed tabs"),
+            (Platform::Windows, "Ctrl+Z reopens closed tabs"),
+            (Platform::Linux, "Ctrl+Z reopens closed tabs"),
+        ] {
+            assert_eq!(
+                super::toggle_label_on(platform, "undoReopensClosedTab"),
+                name,
+                "{platform:?}"
+            );
+        }
+    }
+
     fn trigger(left: f32, top: f32, right: f32, bottom: f32) -> gpui::Bounds<gpui::Pixels> {
         gpui::Bounds::from_corners(
             gpui::point(gpui::px(left), gpui::px(top)),
