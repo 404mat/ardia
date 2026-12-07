@@ -355,6 +355,60 @@ void TestPageDeltaCacheAndFinalizeTabSnapshot() {
   base::DictValue after_policy = ardia::FinalizeTabSnapshot(
       &wc, m2, refs_store, occluded, render, gen_post_nav, true, 65536);
   CHECK(after_policy.FindBool("fullRequired").value_or(false));
+  const uint64_t latest_after_fail = ardia::PageDeltaCache::LatestGenOf(&wc);
+  CHECK(latest_after_fail == 0);
+  base::DictValue second_after_policy = ardia::FinalizeTabSnapshot(
+      &wc, m2, refs_store, occluded, render, gen_post_nav, true, 65536);
+  CHECK(second_after_policy.FindBool("fullRequired").value_or(false));
+
+  ardia::AxItem heading =
+      MakeItem(12, 0, "heading", "Title", gfx::RectF(10, 50, 120, 30), false);
+  heading.structural = true;
+  auto m_dom0 = MakeModel(
+      "MAIN-A",
+      {MakeItem(0, 0, "button", "Anonymous", gfx::RectF(10, 10, 80, 30)),
+       MakeItem(11, 0, "button", "First", gfx::RectF(10, 30, 80, 20)),
+       std::move(heading)});
+  ardia::SnapshotRender full_render;
+  full_render.interactive_only = false;
+  base::DictValue full_dom0 = ardia::FinalizeTabSnapshot(
+      &wc, m_dom0, refs_store, occluded, full_render, std::nullopt, false, 65536);
+  const uint64_t dom0_gen =
+      static_cast<uint64_t>(full_dom0.FindDouble("snapshotGen").value_or(0));
+  const auto* dom0_refs = full_dom0.FindList("refs");
+  CHECK(dom0_refs && dom0_refs->size() == 3);
+  const auto* cached = ardia::PageDeltaCache::FromWebContents(&wc)->latest();
+  CHECK(cached && cached->items.size() == 3);
+  CHECK(*(*dom0_refs)[0].GetDict().FindString("ref") == cached->items[0].ref);
+  CHECK(*(*dom0_refs)[1].GetDict().FindString("ref") == cached->items[1].ref);
+  CHECK(*(*dom0_refs)[2].GetDict().FindString("ref") == cached->items[2].ref);
+
+  auto m_flip = m_dom0;
+  m_flip.items[3].interactive = true;
+  base::DictValue flipped = ardia::FinalizeTabSnapshot(
+      &wc, m_flip, refs_store, occluded, full_render, dom0_gen, true, 65536);
+  CHECK(!flipped.FindBool("unchanged").value_or(true));
+  CHECK(flipped.FindList("changed") && flipped.FindList("changed")->size() == 1);
+
+  auto m_reordered = m_dom0;
+  std::swap(m_reordered.items[2], m_reordered.items[3]);
+  base::DictValue reordered = ardia::FinalizeTabSnapshot(
+      &wc, m_reordered, refs_store, occluded, full_render, dom0_gen, true, 65536);
+  CHECK(reordered.FindBool("fullRequired").value_or(false));
+  CHECK(*reordered.FindString("reason") == "reordered");
+
+  auto m_viewport = m_dom0;
+  m_viewport.viewport = gfx::SizeF(800.0f, 600.0f);
+  base::DictValue vp_diff = ardia::FinalizeTabSnapshot(
+      &wc, m_viewport, refs_store, occluded, full_render, dom0_gen, true, 65536);
+  CHECK(!vp_diff.FindBool("unchanged").value_or(true));
+
+  auto m_escaped = m_dom0;
+  m_escaped.items[2].name = std::string(150, '"');
+  base::DictValue escaped_small = ardia::FinalizeTabSnapshot(
+      &wc, m_escaped, refs_store, occluded, full_render, dom0_gen, true, 400);
+  CHECK(escaped_small.FindBool("fullRequired").value_or(false));
+  CHECK(*escaped_small.FindString("reason") == "oversized");
 }
 
 }

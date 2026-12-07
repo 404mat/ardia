@@ -173,12 +173,13 @@ void TestSomOverlayCropAndIfHashMatches() {
   rec.title = "SoM";
   rec.frame_id = "F1";
   rec.main_nav_seq = 1;
+  rec.viewport = gfx::SizeF(800.0f, 600.0f);
   ardia::PageSnapshotItem snap_item;
   snap_item.ref = "e1";
   snap_item.role = "button";
   snap_item.name = "Submit";
   snap_item.box = btn.box;
-  snap_item.visible = btn.box;
+  snap_item.visible = gfx::RectF(100.0f, 50.0f, 80.0f, 40.0f);
   snap_item.interactive = true;
   snap_item.frame = 0;
   snap_item.frame_token = "F1";
@@ -194,19 +195,40 @@ void TestSomOverlayCropAndIfHashMatches() {
   CHECK(src_rect->x() == 100 && src_rect->y() == 50);
   CHECK(src_rect->width() == 160 && src_rect->height() == 40);
 
-  auto marks = ardia::CollectTabSomMarks(&wc, gfx::Rect(0, 0, 800, 600), 1.0,
-                                         gfx::Size(1600, 1200));
+  err.clear();
+  auto stale_rect = ardia::ResolveScreenshotSourceRect(
+      &wc, crop_opts, gfx::Size(640, 480), 1.0, &err);
+  CHECK(!stale_rect.has_value());
+  CHECK(!err.empty());
+
+  bool marks_stale = false;
+  auto marks = ardia::CollectTabSomMarks(&wc, gfx::Rect(0, 0, 800, 600),
+                                         gfx::Size(800, 600), 1.0,
+                                         gfx::Size(1600, 1200), &marks_stale);
+  CHECK(!marks_stale);
   CHECK(marks.size() == 1);
   CHECK(marks[0].ref == "e1");
   CHECK(marks[0].box.x() == 200.0f && marks[0].box.y() == 100.0f);
-  CHECK(marks[0].box.width() == 320.0f && marks[0].box.height() == 80.0f);
+  CHECK(marks[0].box.width() == 160.0f && marks[0].box.height() == 80.0f);
+
+  bool resized_stale = false;
+  auto empty_stale = ardia::CollectTabSomMarks(&wc, gfx::Rect(0, 0, 640, 480),
+                                               gfx::Size(640, 480), 1.0,
+                                               gfx::Size(1280, 960), &resized_stale);
+  CHECK(resized_stale);
+  CHECK(empty_stale.empty());
+
+  CHECK(ardia::CopyErrorText(content::CopyFromSurfaceError::kTimeout) == "timeout");
+  CHECK(ardia::CopyErrorText(content::CopyFromSurfaceError::kFrameGone) == "frame-gone");
 
   SkBitmap base_bm;
   FillBitmap(base_bm, 400, 300, 0xFFFFFFFFu);
   const std::string clean_hash = ardia::ComputeBitmapHash(base_bm);
   std::vector<ardia::SomMark> local_marks = {
-      {.ref = "e1", .label = "1", .box = gfx::RectF(20.0f, 20.0f, 100.0f, 40.0f)}};
-  SkBitmap marked = ardia::ApplySomOverlay(base_bm, local_marks);
+      {.ref = "e123456789", .label = "123456789", .box = gfx::RectF(20.0f, 20.0f, 100.0f, 40.0f)}};
+  auto marked_res = ardia::ApplySomOverlay(base_bm, local_marks);
+  CHECK(marked_res.has_value());
+  SkBitmap marked = std::move(*marked_res);
   CHECK(ardia::ComputeBitmapHash(base_bm) == clean_hash);
   CHECK(ardia::ComputeBitmapHash(marked) != clean_hash);
   CHECK(marked.getColor(20, 20) != 0xFFFFFFFFu);
@@ -230,8 +252,10 @@ void TestSomOverlayCropAndIfHashMatches() {
   CHECK(hit->bitmap_hash == marked_hash);
   CHECK(gfx::PNGCodec::encode_calls == encodes_before);
 
+  ardia::ScreenshotOptions reply_opts;
+  reply_opts.marks = true;
   base::DictValue reply = ardia::BuildScreenshotReply(
-      *hit, ardia::ScreenshotOptions{.marks = true}, local_marks, 400, 300,
+      *hit, reply_opts, local_marks, 400, 300,
       false, true);
   CHECK(reply.FindBool("unchanged").value_or(false));
   CHECK(*reply.FindString("bitmapHash") == marked_hash);
@@ -240,7 +264,7 @@ void TestSomOverlayCropAndIfHashMatches() {
   CHECK(reply.FindInt("height").value_or(0) == 300);
   const auto* boxes = reply.FindList("boxes");
   CHECK(boxes && boxes->size() == 1);
-  CHECK(*(*boxes)[0].GetDict().FindString("ref") == "e1");
+  CHECK(*(*boxes)[0].GetDict().FindString("ref") == "e123456789");
 }
 
 }

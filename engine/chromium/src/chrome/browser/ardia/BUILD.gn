@@ -103,6 +103,7 @@ if (!is_win) {
     "ac_cli_act.cc",
     "ac_cli_act.h",
     "ac_cli_act_args.cc",
+    "ac_cli_act_reply.cc",
     "ac_cli_cdp.cc",
     "ac_cli_cdp.h",
     "ac_cli_devtools_sessions.cc",

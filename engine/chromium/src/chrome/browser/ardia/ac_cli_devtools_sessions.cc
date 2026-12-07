@@ -169,19 +169,26 @@ class CliSession : public content::WebContentsObserver {
     if (method == "Page.captureScreenshot" && CliAnyFrameRefused(contents)) {
       return out.Error("a frame in this tab can't be captured");
     }
-    if (method == "Page.captureScreenshot" && child.empty() && contents &&
-        !TabDrawsOnScreen(contents)) {
-      if (std::optional<ScreenshotOptions> options =
-              ScreenshotOptionsFromCdp(params)) {
-        options->owner = owner_;
-        options->max_encoded_bytes =
-            full_ ? kMaxSocketScreenshotBytes : options->max_encoded_bytes;
-        CaptureTabScreenshot(
-            contents, std::move(*options),
-            base::BindOnce(&CliSession::Captured, weak_factory_.GetWeakPtr(),
-                           method, std::move(params), child, timeout,
-                           std::move(out)));
-        return;
+    if (method == "Page.captureScreenshot" && child.empty() && contents) {
+      const bool custom_screenshot =
+          params.Find("ref") || params.Find("marks") ||
+          params.Find("ifHashMatches");
+      if (!TabDrawsOnScreen(contents) || custom_screenshot) {
+        if (std::optional<ScreenshotOptions> options =
+                ScreenshotOptionsFromCdp(params)) {
+          options->owner = owner_;
+          options->max_encoded_bytes =
+              full_ ? kMaxSocketScreenshotBytes : options->max_encoded_bytes;
+          CaptureTabScreenshot(
+              contents, std::move(*options),
+              base::BindOnce(&CliSession::Captured, weak_factory_.GetWeakPtr(),
+                             method, std::move(params), child, timeout,
+                             custom_screenshot, std::move(out)));
+          return;
+        }
+        if (custom_screenshot) {
+          return out.Error("invalid screenshot ref, marks, or ifHashMatches");
+        }
       }
     }
     Forward(method, std::move(params), child, timeout, std::move(out));
@@ -306,6 +313,7 @@ class CliSession : public content::WebContentsObserver {
                 base::DictValue params,
                 std::string child,
                 std::optional<base::TimeDelta> timeout,
+                bool custom_screenshot,
                 Reply out,
                 base::expected<base::DictValue, std::string> shot) {
     if (RefusedTarget(out)) {
@@ -317,7 +325,8 @@ class CliSession : public content::WebContentsObserver {
     if (!shot.has_value() && shot.error() == kScreenshotTooBig) {
       return RefuseTooLarge(std::move(out), shot.error());
     }
-    if (!shot.has_value() && ScreenshotFailureIsFinal(shot.error())) {
+    if (!shot.has_value() &&
+        (custom_screenshot || ScreenshotFailureIsFinal(shot.error()))) {
       return out.Error(shot.error());
     }
     if (shot.has_value()) {

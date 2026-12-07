@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "base/functional/bind.h"
+#include "base/json/json_writer.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
 #include "chrome/browser/ardia/ac_cli_tab_ops.h"
 #include "content/public/browser/navigation_handle.h"
@@ -30,10 +31,31 @@ bool SameRect(const gfx::RectF& a, const gfx::RectF& b) {
          RoundTenth(a.height()) == RoundTenth(b.height());
 }
 
-size_t EstimateItemBytes(const PageSnapshotItem& item) {
-  return item.ref.size() + item.fp.size() + item.role.size() +
-         item.name.size() + item.value.size() + item.frame_token.size() +
-         item.occluded_by.size() + 160;
+bool SameSize(const gfx::SizeF& a, const gfx::SizeF& b) {
+  return std::round(a.width()) == std::round(b.width()) &&
+         std::round(a.height()) == std::round(b.height());
+}
+
+bool SurvivingOrderMatches(const PageSnapshotRecord& prev,
+                           const PageSnapshotRecord& curr) {
+  std::vector<std::string_view> prev_order;
+  prev_order.reserve(prev.items.size());
+  for (const PageSnapshotItem& item : prev.items) {
+    if (curr.by_ref.contains(item.ref)) {
+      prev_order.push_back(item.ref);
+    }
+  }
+  size_t pos = 0;
+  for (const PageSnapshotItem& item : curr.items) {
+    if (!prev.by_ref.contains(item.ref)) {
+      continue;
+    }
+    if (pos >= prev_order.size() || prev_order[pos] != item.ref) {
+      return false;
+    }
+    ++pos;
+  }
+  return pos == prev_order.size();
 }
 
 base::DictValue ModalDict(const PageSnapshotRecord& record) {
@@ -84,8 +106,7 @@ base::DictValue FullRequiredDelta(const PageSnapshotRecord& current,
 }
 
 std::optional<base::DictValue> DiffItem(const PageSnapshotItem& prev,
-                                        const PageSnapshotItem& curr,
-                                        size_t* estimated_bytes) {
+                                        const PageSnapshotItem& curr) {
   base::ListValue fields;
   const bool fp_changed = prev.fp != curr.fp;
   const bool role_changed = prev.role != curr.role;
@@ -93,6 +114,9 @@ std::optional<base::DictValue> DiffItem(const PageSnapshotItem& prev,
   const bool value_changed = prev.value != curr.value;
   const bool box_changed = !SameRect(prev.box, curr.box);
   const bool visible_changed = !SameRect(prev.visible, curr.visible);
+  const bool depth_changed = prev.depth != curr.depth;
+  const bool dom_changed = prev.dom != curr.dom;
+  const bool interactive_changed = prev.interactive != curr.interactive;
   const bool disabled_changed = prev.disabled != curr.disabled;
   const bool focused_changed = prev.focused != curr.focused;
   const bool checked_changed = prev.checked != curr.checked;
@@ -105,62 +129,35 @@ std::optional<base::DictValue> DiffItem(const PageSnapshotItem& prev,
       prev.frame != curr.frame || prev.frame_token != curr.frame_token;
 
   if (!fp_changed && !role_changed && !name_changed && !value_changed &&
-      !box_changed && !visible_changed && !disabled_changed &&
-      !focused_changed && !checked_changed && !expanded_changed &&
-      !offscreen_changed && !redacted_changed && !occluded_changed &&
-      !blocker_changed && !frame_changed) {
+      !box_changed && !visible_changed && !depth_changed && !dom_changed &&
+      !interactive_changed && !disabled_changed && !focused_changed &&
+      !checked_changed && !expanded_changed && !offscreen_changed &&
+      !redacted_changed && !occluded_changed && !blocker_changed &&
+      !frame_changed) {
     return std::nullopt;
   }
 
-  if (role_changed) {
-    fields.Append("role");
-  }
-  if (name_changed) {
-    fields.Append("name");
-  }
-  if (value_changed) {
-    fields.Append("value");
-  }
-  if (box_changed) {
-    fields.Append("box");
-  }
-  if (visible_changed) {
-    fields.Append("visible");
-  }
-  if (disabled_changed) {
-    fields.Append("disabled");
-  }
-  if (focused_changed) {
-    fields.Append("focused");
-  }
-  if (checked_changed) {
-    fields.Append("checked");
-  }
-  if (expanded_changed) {
-    fields.Append("expanded");
-  }
-  if (offscreen_changed) {
-    fields.Append("offscreen");
-  }
-  if (redacted_changed) {
-    fields.Append("redacted");
-  }
-  if (occluded_changed) {
-    fields.Append("occludedBy");
-  }
-  if (blocker_changed) {
-    fields.Append("blocker");
-  }
-  if (frame_changed) {
-    fields.Append("frame");
-  }
-  if (fp_changed && fields.empty()) {
-    fields.Append("fp");
-  }
+  if (role_changed) fields.Append("role");
+  if (name_changed) fields.Append("name");
+  if (value_changed) fields.Append("value");
+  if (box_changed) fields.Append("box");
+  if (visible_changed) fields.Append("visible");
+  if (depth_changed) fields.Append("depth");
+  if (dom_changed) fields.Append("node");
+  if (interactive_changed) fields.Append("interactive");
+  if (disabled_changed) fields.Append("disabled");
+  if (focused_changed) fields.Append("focused");
+  if (checked_changed) fields.Append("checked");
+  if (expanded_changed) fields.Append("expanded");
+  if (offscreen_changed) fields.Append("offscreen");
+  if (redacted_changed) fields.Append("redacted");
+  if (occluded_changed) fields.Append("occludedBy");
+  if (blocker_changed) fields.Append("blocker");
+  if (frame_changed) fields.Append("frame");
+  if (fp_changed && fields.empty()) fields.Append("fp");
 
   base::DictValue row = SerializeSnapshotItem(curr);
   row.Set("changes", std::move(fields));
-  *estimated_bytes += EstimateItemBytes(curr) + 64;
   return row;
 }
 
@@ -265,6 +262,8 @@ PageSnapshotRecord CaptureSnapshotRecord(
   record.interactive_only = render.interactive_only;
   record.whole_page = render.scope == 0 && model.modal >= 0;
   record.occlusion = render.occlusion;
+  record.max_refs = render.max_refs;
+  record.max_text = render.max_text;
   record.truncated = model.items_truncated;
   const int scope = render.scope;
   record.scope = scope == 0 ? "page" : "modal";
@@ -358,9 +357,6 @@ uint64_t PageDeltaHistory::Record(PageSnapshotRecord record) {
     }
   }
   latest_gen_ = gen;
-  if (oldest_ever_gen_ == 0) {
-    oldest_ever_gen_ = gen;
-  }
   history_.push_back(std::move(record));
   while (history_.size() > kMaxPageDeltaHistory) {
     history_.pop_front();
@@ -370,6 +366,7 @@ uint64_t PageDeltaHistory::Record(PageSnapshotRecord record) {
 
 void PageDeltaHistory::Invalidate() {
   history_.clear();
+  latest_gen_ = 0;
 }
 
 const PageSnapshotRecord* PageDeltaHistory::Find(uint64_t snapshot_gen) const {
@@ -417,31 +414,32 @@ base::DictValue PageDeltaHistory::BuildDelta(
     return FullRequiredDelta(current, since_gen, "navigated");
   }
   if (baseline->interactive_only != current.interactive_only ||
-      baseline->whole_page != current.whole_page) {
+      baseline->whole_page != current.whole_page ||
+      baseline->occlusion != current.occlusion ||
+      baseline->max_refs != current.max_refs ||
+      baseline->max_text != current.max_text) {
     return FullRequiredDelta(current, since_gen, "options_changed");
+  }
+  if (!SurvivingOrderMatches(*baseline, current)) {
+    return FullRequiredDelta(current, since_gen, "reordered");
   }
 
   base::ListValue added;
   base::ListValue removed;
   base::ListValue changed;
-  size_t estimated_bytes = 512 + current.url.size() + current.title.size();
 
   for (const PageSnapshotItem& item : current.items) {
     auto found = baseline->by_ref.find(item.ref);
     if (found == baseline->by_ref.end()) {
-      estimated_bytes += EstimateItemBytes(item);
-      if (estimated_bytes > max_bytes ||
-          added.size() + changed.size() >= kMaxPageDeltaEntries) {
+      if (added.size() + changed.size() >= kMaxPageDeltaEntries) {
         return FullRequiredDelta(current, since_gen, "oversized");
       }
       added.Append(SerializeSnapshotItem(item));
       continue;
     }
     const PageSnapshotItem& prev = baseline->items[found->second];
-    if (std::optional<base::DictValue> diff =
-            DiffItem(prev, item, &estimated_bytes)) {
-      if (estimated_bytes > max_bytes ||
-          added.size() + changed.size() >= kMaxPageDeltaEntries) {
+    if (std::optional<base::DictValue> diff = DiffItem(prev, item)) {
+      if (added.size() + changed.size() >= kMaxPageDeltaEntries) {
         return FullRequiredDelta(current, since_gen, "oversized");
       }
       changed.Append(std::move(*diff));
@@ -450,10 +448,8 @@ base::DictValue PageDeltaHistory::BuildDelta(
 
   for (const PageSnapshotItem& prev : baseline->items) {
     if (!current.by_ref.contains(prev.ref)) {
-      estimated_bytes += prev.ref.size() + 4;
-      if (estimated_bytes > max_bytes ||
-          added.size() + changed.size() + removed.size() >=
-              kMaxPageDeltaEntries) {
+      if (added.size() + changed.size() + removed.size() >=
+          kMaxPageDeltaEntries) {
         return FullRequiredDelta(current, since_gen, "oversized");
       }
       removed.Append(prev.ref);
@@ -471,7 +467,9 @@ base::DictValue PageDeltaHistory::BuildDelta(
       baseline->scope == current.scope &&
       baseline->modal_ref == current.modal_ref &&
       baseline->modal_name == current.modal_name &&
-      baseline->focused_ref == current.focused_ref;
+      baseline->focused_ref == current.focused_ref &&
+      SameSize(baseline->viewport, current.viewport) &&
+      baseline->truncated == current.truncated;
 
   base::DictValue out = BaseDeltaEnvelope(current, since_gen);
   out.Set("unchanged", unchanged);
@@ -479,6 +477,10 @@ base::DictValue PageDeltaHistory::BuildDelta(
   out.Set("added", std::move(added));
   out.Set("removed", std::move(removed));
   out.Set("changed", std::move(changed));
+  std::optional<std::string> serialized = base::WriteJson(out);
+  if (!serialized || serialized->size() > max_bytes) {
+    return FullRequiredDelta(current, since_gen, "oversized");
+  }
   return out;
 }
 

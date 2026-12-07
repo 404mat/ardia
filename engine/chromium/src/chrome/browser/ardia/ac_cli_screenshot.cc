@@ -326,6 +326,16 @@ class ScreenshotJob : public content::WebContentsObserver {
     copied_source_ = source;
     copied_geometry_ = ScreenshotGeometry{view_size,
                                           view->GetDeviceScaleFactor(), zoom};
+    copied_nav_seq_ = RefStore::MainNavSeqOf(contents);
+    som_marks_.clear();
+    if (options_.marks) {
+      bool stale = false;
+      som_marks_ = CollectTabSomMarks(contents, source, view_size, zoom, output,
+                                      &stale);
+      if (stale) {
+        return Fail("mark geometry is stale; take a new snapshot");
+      }
+    }
     const uint64_t attempt = ++copy_attempt_;
     copy_pending_ = true;
     copy_timer_.Start(
@@ -345,7 +355,7 @@ class ScreenshotJob : public content::WebContentsObserver {
               if (result.has_value()) {
                 bitmap = result->bitmap;
               } else {
-                error = CopyErrorText(static_cast<int>(result.error()));
+                error = CopyErrorText(result.error());
               }
               runner->PostTask(
                   FROM_HERE,
@@ -422,11 +432,10 @@ class ScreenshotJob : public content::WebContentsObserver {
     }
     width_ = bitmap->width();
     height_ = bitmap->height();
-    som_marks_.clear();
-    if (options_.marks) {
-      som_marks_ = CollectTabSomMarks(web_contents(), copied_source_,
-                                      copied_geometry_.zoom,
-                                      gfx::Size(width_, height_));
+    if ((options_.marks || !options_.ref.empty()) &&
+        RefStore::MainNavSeqOf(web_contents()) != copied_nav_seq_) {
+      reservation.reset();
+      return Fail("the page navigated during capture");
     }
     capture_.RunAndReset();
     base::ThreadPool::PostTaskAndReplyWithResult(
@@ -513,6 +522,7 @@ class ScreenshotJob : public content::WebContentsObserver {
   ScreenshotGeometry copied_geometry_;
   gfx::Rect copied_source_;
   std::vector<SomMark> som_marks_;
+  uint64_t copied_nav_seq_ = 0;
   int op_id_ = 0;
   std::unique_ptr<CliPolicyWatch> policy_;
   int width_ = 0;

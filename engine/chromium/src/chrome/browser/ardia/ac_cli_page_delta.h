@@ -76,6 +76,8 @@ struct PageSnapshotRecord {
   bool interactive_only = false;
   bool whole_page = false;
   bool occlusion = true;
+  size_t max_refs = 0;
+  size_t max_text = 0;
   bool truncated = false;
   std::vector<PageSnapshotItem> items;
   std::map<std::string, size_t> by_ref;
@@ -119,7 +121,6 @@ class PageDeltaHistory {
   std::deque<PageSnapshotRecord> history_;
   uint64_t next_gen_ = 1;
   uint64_t latest_gen_ = 0;
-  uint64_t oldest_ever_gen_ = 0;
 };
 
 class PageDeltaCache : public content::WebContentsUserData<PageDeltaCache>,

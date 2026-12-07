@@ -3156,7 +3156,7 @@ fn track_b_socket_methods_forward_delta_network_som_and_act_cleanly() {
     r.engine
         .set_service_handler("ac_cli_network_delta", |_, args| {
             Ok(json!({
-                "entries": [{ "seq": 1, "url": "https://api.example/x", "status": 500, "failed": true, "slow": false }],
+                "entries": [{ "seq": 1, "url": "https://u:p@api.example/x?token=abc", "status": 500, "failed": true, "slow": false }],
                 "generation": 1,
                 "reset": false,
                 "next": 1,
@@ -3196,8 +3196,8 @@ fn track_b_socket_methods_forward_delta_network_som_and_act_cleanly() {
                 "title": "Next",
                 "navigated": true,
                 "navigatedUrl": "https://agent.example/next",
-                "consoleDelta": { "entries": [] },
-                "networkDelta": { "entries": [] },
+                "consoleDelta": { "entries": [{ "seq": 1, "text": "token=secret123", "source": "https://u:p@agent.example/app.js?k=1" }] },
+                "networkDelta": { "entries": [{ "seq": 2, "url": "https://u:p@api.example/fail?secret=1" }] },
                 "pageDelta": { "snapshotGen": 4, "frameId": "MAIN-1", "mainNavSeq": 2, "unchanged": false, "fullRequired": false },
                 "seenRef": args.get("ref").cloned().unwrap_or(Value::Null),
             }))
@@ -3255,6 +3255,10 @@ fn track_b_socket_methods_forward_delta_network_som_and_act_cleanly() {
     assert_eq!(replies[2]["result"]["seenAfter"], 0, "{}", replies[2]);
     assert_eq!(replies[2]["result"]["seenLimit"], 25);
     assert_eq!(replies[2]["result"]["failed"], 1);
+    assert_eq!(
+        replies[2]["result"]["entries"][0]["url"],
+        "https://api.example/x"
+    );
     assert_eq!(replies[3]["result"]["unchanged"], true, "{}", replies[3]);
     assert_eq!(replies[3]["result"]["seenRef"], "@e1");
     assert_eq!(replies[3]["result"]["seenMarks"], true);
@@ -3265,5 +3269,42 @@ fn track_b_socket_methods_forward_delta_network_som_and_act_cleanly() {
     assert_eq!(replies[5]["result"]["presented"], true);
     assert_eq!(replies[5]["result"]["navigated"], true);
     assert_eq!(replies[5]["result"]["seenRef"], "@e1");
+    assert_eq!(
+        replies[5]["result"]["consoleDelta"]["entries"][0]["text"],
+        "token=[redacted]"
+    );
+    assert_eq!(
+        replies[5]["result"]["consoleDelta"]["entries"][0]["source"],
+        "https://agent.example/app.js"
+    );
+    assert_eq!(
+        replies[5]["result"]["networkDelta"]["entries"][0]["url"],
+        "https://api.example/fail"
+    );
     assert_eq!(error(&replies[6]).0, "bad_request", "{}", replies[6]);
+
+    let file_tab = r.open(&window, "file:///tmp/secret.html");
+    for method in ["tabs.pageDelta", "tabs.networkDelta", "tabs.act"] {
+        let params = if method == "tabs.act" {
+            json!({ "tab": file_tab.as_str(), "action": "press", "key": "Enter" })
+        } else {
+            json!({ "tab": file_tab.as_str() })
+        };
+        let got = Arc::new(std::sync::Mutex::new(None));
+        let slot = Arc::clone(&got);
+        ardia_app::control_ops::tab_engine::read_page_for_plugin(
+            &r.app,
+            method,
+            params,
+            Box::new(move |res| *slot.lock().unwrap() = Some(res)),
+        );
+        pump(&r.app);
+        let err = got
+            .lock()
+            .unwrap()
+            .take()
+            .expect("plugin refusal")
+            .unwrap_err();
+        assert_eq!(err.code, "refused", "{method}");
+    }
 }

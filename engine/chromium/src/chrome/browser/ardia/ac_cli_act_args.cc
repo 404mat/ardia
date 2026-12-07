@@ -36,6 +36,47 @@ std::optional<uint64_t> WholeU64(const base::Value* value) {
   return static_cast<uint64_t>(number);
 }
 
+bool ReadStrictBool(const base::DictValue& args,
+                    const char* key,
+                    bool fallback,
+                    bool* out,
+                    std::string* error) {
+  const base::Value* value = args.Find(key);
+  if (!value) {
+    *out = fallback;
+    return true;
+  }
+  if (!value->is_bool()) {
+    *error = std::string(key) + " must be true or false";
+    return false;
+  }
+  *out = value->GetBool();
+  return true;
+}
+
+bool ReadStrictInt(const base::DictValue& args,
+                   const char* key,
+                   int low,
+                   int high,
+                   std::optional<int>* out,
+                   std::string* error) {
+  const base::Value* value = args.Find(key);
+  if (!value) {
+    return true;
+  }
+  if (!(value->is_int() || value->is_double())) {
+    *error = std::string(key) + " must be an integer";
+    return false;
+  }
+  const double d = value->GetDouble();
+  if (!std::isfinite(d) || d != std::floor(d) || d < low || d > high) {
+    *error = std::string(key) + " is out of range";
+    return false;
+  }
+  *out = static_cast<int>(d);
+  return true;
+}
+
 bool ReadOptionalTarget(const base::DictValue& args,
                         ActArgs* out,
                         bool required,
@@ -50,19 +91,26 @@ bool ReadOptionalTarget(const base::DictValue& args,
     *error = "ref must be a string";
     return false;
   }
-  const std::optional<double> x = args.FindDouble("x");
-  const std::optional<double> y = args.FindDouble("y");
-  if (x.has_value() != y.has_value()) {
+  const base::Value* xv = args.Find("x");
+  const base::Value* yv = args.Find("y");
+  if ((xv != nullptr) != (yv != nullptr)) {
     *error = "give both x and y";
     return false;
   }
-  if (x) {
-    if (!std::isfinite(*x) || !std::isfinite(*y) || std::abs(*x) > 1e6 ||
-        std::abs(*y) > 1e6) {
+  if (xv) {
+    if (!(xv->is_int() || xv->is_double()) ||
+        !(yv->is_int() || yv->is_double())) {
+      *error = "x and y must be numbers";
+      return false;
+    }
+    const double x = xv->GetDouble();
+    const double y = yv->GetDouble();
+    if (!std::isfinite(x) || !std::isfinite(y) || std::abs(x) > 1e6 ||
+        std::abs(y) > 1e6) {
       *error = "that point is outside the page";
       return false;
     }
-    out->point = gfx::PointF(*x, *y);
+    out->point = gfx::PointF(x, y);
   }
   if (!out->ref.empty() && out->point.has_value()) {
     *error = "give a ref or a point (x, y), not both";
@@ -111,25 +159,6 @@ int WindowsVirtualKeyCode(std::string_view key) {
   return 0;
 }
 
-base::DictValue EmptyDelta(const char* kind) {
-  base::DictValue out;
-  out.Set("entries", base::ListValue());
-  out.Set("generation", 0.0);
-  out.Set("reset", false);
-  out.Set("next", 0.0);
-  out.Set("last", 0.0);
-  out.Set("dropped", 0.0);
-  out.Set("withheld", 0);
-  out.Set("more", false);
-  if (std::string_view(kind) == "network") {
-    out.Set("failed", 0);
-    out.Set("slow", 0);
-  } else {
-    out.Set("errors", 0);
-  }
-  return out;
-}
-
 }
 
 const char* ActActionName(ActAction action) {
@@ -144,6 +173,46 @@ const char* ActActionName(ActAction action) {
       return "navigate";
   }
   return "click";
+}
+
+bool IsSingleUnicodeCodepoint(std::string_view text) {
+  if (text.empty() || text.size() > 4) {
+    return false;
+  }
+  const unsigned char b0 = static_cast<unsigned char>(text[0]);
+  if (b0 < 0x80) {
+    return text.size() == 1 && b0 >= 0x20 && b0 != 0x7f;
+  }
+  size_t expected = 0;
+  uint32_t cp = 0;
+  if ((b0 & 0xE0) == 0xC0) {
+    expected = 2;
+    cp = b0 & 0x1F;
+  } else if ((b0 & 0xF0) == 0xE0) {
+    expected = 3;
+    cp = b0 & 0x0F;
+  } else if ((b0 & 0xF8) == 0xF0) {
+    expected = 4;
+    cp = b0 & 0x07;
+  } else {
+    return false;
+  }
+  if (text.size() != expected) {
+    return false;
+  }
+  for (size_t i = 1; i < expected; ++i) {
+    const unsigned char bx = static_cast<unsigned char>(text[i]);
+    if ((bx & 0xC0) != 0x80) {
+      return false;
+    }
+    cp = (cp << 6) | (bx & 0x3F);
+  }
+  if ((expected == 2 && cp < 0x80) || (expected == 3 && cp < 0x800) ||
+      (expected == 4 && cp < 0x10000) || cp > 0x10FFFF ||
+      (cp >= 0xD800 && cp <= 0xDFFF)) {
+    return false;
+  }
+  return true;
 }
 
 bool ValidActNavigateUrl(const GURL& url, bool allow_file_pages) {
@@ -172,47 +241,50 @@ std::optional<ActArgs> ActArgsFromDict(const base::DictValue& args,
   ActArgs out;
   out.settle_args.timeout = base::Milliseconds(5000);
   out.settle_args.quiet = base::Milliseconds(250);
-  out.allow_file_pages = args.FindBool("allowFilePages").value_or(true);
+  if (!ReadStrictBool(args, "allowFilePages", true, &out.allow_file_pages,
+                      error)) {
+    return std::nullopt;
+  }
   out.settle_args.allow_file_pages = out.allow_file_pages;
-  if (const std::string* owner = args.FindString("owner")) {
-    if (!owner->empty() && !ValidCliOwner(*owner)) {
+  if (const base::Value* owner = args.Find("owner")) {
+    if (!owner->is_string() ||
+        (!owner->GetString().empty() && !ValidCliOwner(owner->GetString()))) {
       *error = "bad owner";
       return std::nullopt;
     }
-    out.owner = *owner;
-    out.settle_args.owner = *owner;
+    out.owner = owner->GetString();
+    out.settle_args.owner = out.owner;
   }
 
   if (*action_name == "click") {
     out.action = ActAction::kClick;
-    if (!ReadOptionalTarget(args, &out, true, error)) {
+    if (!ReadOptionalTarget(args, &out, true, error) ||
+        !ReadStrictBool(args, "force", false, &out.force, error)) {
       return std::nullopt;
     }
-    out.force = args.FindBool("force").value_or(false);
-    if (const std::string* button = args.FindString("button")) {
-      if (*button != "left" && *button != "right" && *button != "middle") {
+    if (const base::Value* bv = args.Find("button")) {
+      if (!bv->is_string() ||
+          (bv->GetString() != "left" && bv->GetString() != "right" &&
+           bv->GetString() != "middle")) {
         *error = "button must be left, right or middle";
         return std::nullopt;
       }
-      out.button = *button;
+      out.button = bv->GetString();
     }
-    if (std::optional<int> count = args.FindInt("clickCount")) {
-      if (*count < 1 || *count > 3) {
-        *error = "clickCount must be 1 to 3";
-        return std::nullopt;
-      }
-      out.click_count = *count;
+    std::optional<int> count;
+    std::optional<int> mods;
+    if (!ReadStrictInt(args, "clickCount", 1, 3, &count, error) ||
+        !ReadStrictInt(args, "modifiers", 0, 15, &mods, error)) {
+      return std::nullopt;
     }
-    if (std::optional<int> mods = args.FindInt("modifiers")) {
-      if (*mods < 0 || *mods > 15) {
-        *error = "modifiers must be 0 to 15";
-        return std::nullopt;
-      }
-      out.modifiers = *mods;
-    }
+    if (count) out.click_count = *count;
+    if (mods) out.modifiers = *mods;
   } else if (*action_name == "type") {
     out.action = ActAction::kType;
-    if (!ReadOptionalTarget(args, &out, false, error)) {
+    if (!ReadOptionalTarget(args, &out, false, error) ||
+        !ReadStrictBool(args, "clear", false, &out.clear, error) ||
+        !ReadStrictBool(args, "submit", false, &out.submit, error) ||
+        !ReadStrictBool(args, "force", false, &out.force, error)) {
       return std::nullopt;
     }
     const std::string* text = args.FindString("text");
@@ -222,12 +294,10 @@ std::optional<ActArgs> ActArgsFromDict(const base::DictValue& args,
       return std::nullopt;
     }
     out.text = *text;
-    out.clear = args.FindBool("clear").value_or(false);
-    out.submit = args.FindBool("submit").value_or(false);
-    out.force = args.FindBool("force").value_or(false);
   } else if (*action_name == "press") {
     out.action = ActAction::kPress;
-    if (!ReadOptionalTarget(args, &out, false, error)) {
+    if (!ReadOptionalTarget(args, &out, false, error) ||
+        !ReadStrictBool(args, "force", false, &out.force, error)) {
       return std::nullopt;
     }
     const std::string* key = args.FindString("key");
@@ -236,21 +306,19 @@ std::optional<ActArgs> ActArgsFromDict(const base::DictValue& args,
       return std::nullopt;
     }
     out.key = *key;
-    if (const std::string* code = args.FindString("code")) {
-      if (!code->empty() && !ValidKeyName(*code)) {
+    if (const base::Value* cv = args.Find("code")) {
+      if (!cv->is_string() ||
+          (!cv->GetString().empty() && !ValidKeyName(cv->GetString()))) {
         *error = "code must be a valid key code";
         return std::nullopt;
       }
-      out.code = *code;
+      out.code = cv->GetString();
     }
-    if (std::optional<int> mods = args.FindInt("modifiers")) {
-      if (*mods < 0 || *mods > 15) {
-        *error = "modifiers must be 0 to 15";
-        return std::nullopt;
-      }
-      out.modifiers = *mods;
+    std::optional<int> mods;
+    if (!ReadStrictInt(args, "modifiers", 0, 15, &mods, error)) {
+      return std::nullopt;
     }
-    out.force = args.FindBool("force").value_or(false);
+    if (mods) out.modifiers = *mods;
   } else if (*action_name == "navigate") {
     out.action = ActAction::kNavigate;
     const std::string* url = args.FindString("url");
@@ -269,41 +337,52 @@ std::optional<ActArgs> ActArgsFromDict(const base::DictValue& args,
     return std::nullopt;
   }
 
-  out.settle = args.FindBool("settle").value_or(true);
-  out.observe_page = args.FindBool("observePage").value_or(true);
-  out.interactive_only = args.FindBool("interactiveOnly").value_or(false);
-  out.whole_page = args.FindBool("wholePage").value_or(false);
-  out.occlusion = args.FindBool("occlusion").value_or(false);
-
-  const auto read_ms = [&](const char* key, int low, int high,
-                           base::TimeDelta* into) {
-    std::optional<int> ms = args.FindInt(key);
-    if (!ms) {
-      return true;
-    }
-    if (*ms < low || *ms > high) {
-      return false;
-    }
-    *into = base::Milliseconds(*ms);
-    return true;
-  };
-  if (!read_ms("timeoutMs", 100, 60000, &out.settle_args.timeout) ||
-      !read_ms("quietMs", 0, 5000, &out.settle_args.quiet) ||
-      !read_ms("longRequestMs", 500, 60000, &out.settle_args.long_request)) {
-    *error =
-        "timeoutMs must be 100 to 60000, quietMs 0 to 5000 and longRequestMs "
-        "500 to 60000";
+  if (!ReadStrictBool(args, "settle", true, &out.settle, error) ||
+      !ReadStrictBool(args, "observePage", true, &out.observe_page, error) ||
+      !ReadStrictBool(args, "interactiveOnly", false, &out.interactive_only,
+                      error) ||
+      !ReadStrictBool(args, "wholePage", false, &out.whole_page, error) ||
+      !ReadStrictBool(args, "occlusion", false, &out.occlusion, error) ||
+      !ReadStrictBool(args, "idle", true, &out.settle_args.idle, error) ||
+      !ReadStrictBool(args, "frame", true, &out.settle_args.frame, error)) {
     return std::nullopt;
   }
-  if (std::optional<int> inflight = args.FindInt("maxInflight")) {
-    if (*inflight < 0 || *inflight > 16) {
-      *error = "maxInflight must be 0 to 16";
-      return std::nullopt;
-    }
-    out.settle_args.max_inflight = *inflight;
+
+  std::optional<int> timeout_ms;
+  std::optional<int> quiet_ms;
+  std::optional<int> long_ms;
+  std::optional<int> inflight;
+  std::optional<int> max_refs;
+  std::optional<int> max_text;
+  std::optional<int> console_limit;
+  std::optional<int> network_limit;
+  std::optional<int> max_delta;
+  if (!ReadStrictInt(args, "timeoutMs", 100, 60000, &timeout_ms, error) ||
+      !ReadStrictInt(args, "quietMs", 0, 5000, &quiet_ms, error) ||
+      !ReadStrictInt(args, "longRequestMs", 500, 60000, &long_ms, error) ||
+      !ReadStrictInt(args, "maxInflight", 0, 16, &inflight, error) ||
+      !ReadStrictInt(args, "maxRefs", 1, 2000, &max_refs, error) ||
+      !ReadStrictInt(args, "maxTextBytes", 1024, 512 * 1024, &max_text,
+                     error) ||
+      !ReadStrictInt(args, "consoleLimit", 1,
+                     static_cast<int>(kConsoleDeltaMax), &console_limit,
+                     error) ||
+      !ReadStrictInt(args, "networkLimit", 1,
+                     static_cast<int>(kNetworkDeltaMax), &network_limit,
+                     error) ||
+      !ReadStrictInt(args, "maxDeltaBytes", 4096,
+                     static_cast<int>(kMaxPageDeltaBytes), &max_delta, error)) {
+    return std::nullopt;
   }
-  out.settle_args.idle = args.FindBool("idle").value_or(true);
-  out.settle_args.frame = args.FindBool("frame").value_or(true);
+  if (timeout_ms) out.settle_args.timeout = base::Milliseconds(*timeout_ms);
+  if (quiet_ms) out.settle_args.quiet = base::Milliseconds(*quiet_ms);
+  if (long_ms) out.settle_args.long_request = base::Milliseconds(*long_ms);
+  if (inflight) out.settle_args.max_inflight = *inflight;
+  if (max_refs) out.max_refs = static_cast<size_t>(*max_refs);
+  if (max_text) out.max_text = static_cast<size_t>(*max_text);
+  if (console_limit) out.console_limit = static_cast<size_t>(*console_limit);
+  if (network_limit) out.network_limit = static_cast<size_t>(*network_limit);
+  if (max_delta) out.max_delta_bytes = static_cast<size_t>(*max_delta);
 
   if (const base::Value* since = args.Find("sinceGen")) {
     std::optional<uint64_t> parsed = WholeU64(since);
@@ -312,34 +391,6 @@ std::optional<ActArgs> ActArgsFromDict(const base::DictValue& args,
       return std::nullopt;
     }
     out.since_gen = *parsed;
-  }
-  if (std::optional<int> limit = args.FindInt("maxRefs")) {
-    if (*limit < 1 || *limit > 2000) {
-      *error = "maxRefs must be 1 to 2000";
-      return std::nullopt;
-    }
-    out.max_refs = static_cast<size_t>(*limit);
-  }
-  if (std::optional<int> limit = args.FindInt("maxTextBytes")) {
-    if (*limit < 1024 || *limit > 512 * 1024) {
-      *error = "maxTextBytes must be 1024 to 524288";
-      return std::nullopt;
-    }
-    out.max_text = static_cast<size_t>(*limit);
-  }
-  if (std::optional<int> limit = args.FindInt("consoleLimit")) {
-    if (*limit < 1 || *limit > static_cast<int>(kConsoleDeltaMax)) {
-      *error = "consoleLimit must be 1 to 200";
-      return std::nullopt;
-    }
-    out.console_limit = static_cast<size_t>(*limit);
-  }
-  if (std::optional<int> limit = args.FindInt("networkLimit")) {
-    if (*limit < 1 || *limit > static_cast<int>(kNetworkDeltaMax)) {
-      *error = "networkLimit must be 1 to 200";
-      return std::nullopt;
-    }
-    out.network_limit = static_cast<size_t>(*limit);
   }
   return out;
 }
@@ -364,7 +415,7 @@ base::DictValue KeyEventParams(std::string_view type,
     if (key == "Enter") {
       params.Set("text", "\r");
       params.Set("unmodifiedText", "\r");
-    } else if (key.size() == 1) {
+    } else if (IsSingleUnicodeCodepoint(key)) {
       params.Set("text", std::string(key));
       params.Set("unmodifiedText", std::string(key));
     }
@@ -372,93 +423,4 @@ base::DictValue KeyEventParams(std::string_view type,
   return params;
 }
 
-base::DictValue AssembleActReply(ActAction action,
-                                 bool input_delivered,
-                                 bool presented,
-                                 const ActCursors& cursors,
-                                 const std::string& after_url,
-                                 const std::string& after_title,
-                                 uint64_t after_main_nav_seq,
-                                 std::optional<base::DictValue> action_details,
-                                 std::optional<base::DictValue> settle_summary,
-                                 std::optional<ActDialog> js_dialog,
-                                 base::DictValue console_delta,
-                                 base::DictValue network_delta,
-                                 std::optional<base::DictValue> page_delta,
-                                 bool allow_file_pages) {
-  const bool navigated = after_main_nav_seq != cursors.before_main_nav_seq ||
-                         after_url != cursors.before_url;
-  base::DictValue out;
-  out.Set("ok", input_delivered);
-  out.Set("action", ActActionName(action));
-  out.Set("inputDelivered", input_delivered);
-  out.Set("presented", presented);
-  out.Set("url", after_url);
-  out.Set("title", after_title);
-  out.Set("navigated", navigated);
-  if (navigated) {
-    out.Set("navigatedUrl", after_url);
-  } else {
-    out.Set("navigatedUrl", base::Value());
-  }
-  if (js_dialog) {
-    base::DictValue dialog;
-    dialog.Set("type", js_dialog->type);
-    dialog.Set("message", js_dialog->message);
-    dialog.Set("url", js_dialog->url);
-    if (!js_dialog->default_prompt.empty()) {
-      dialog.Set("defaultPrompt", js_dialog->default_prompt);
-    }
-    out.Set("jsDialog", std::move(dialog));
-  } else {
-    out.Set("jsDialog", base::Value());
-  }
-  if (action_details) {
-    out.Set("details", std::move(*action_details));
-  }
-  if (settle_summary) {
-    out.Set("settle", std::move(*settle_summary));
-  }
-  out.Set("consoleDelta", console_delta.empty() ? EmptyDelta("console")
-                                                : std::move(console_delta));
-  out.Set("networkDelta", network_delta.empty() ? EmptyDelta("network")
-                                                : std::move(network_delta));
-  if (page_delta) {
-    out.Set("pageDelta", std::move(*page_delta));
-  } else {
-    out.Set("pageDelta", base::Value());
-  }
-  if (!allow_file_pages) {
-    out.Set("allowFilePages", false);
-  }
-  std::optional<std::string> serialized = base::WriteJson(out);
-  if (serialized && serialized->size() > kMaxActReplyBytes) {
-    if (base::DictValue* pd = out.FindDict("pageDelta")) {
-      pd->Set("fullRequired", true);
-      pd->Set("reason", "oversized");
-      pd->Set("unchanged", false);
-      pd->Set("added", base::ListValue());
-      pd->Set("removed", base::ListValue());
-      pd->Set("changed", base::ListValue());
-    }
-  }
-  return out;
-}
-
-}
-
-AC_ARGS_CALL(ac_cli_act) {
-  ardia::Reply out = call.TakeReply();
-  std::optional<int> tab = call.args().FindInt("tab");
-  content::WebContents* contents = tab ? ardia::TabWithId(*tab) : nullptr;
-  if (!contents || contents->IsBeingDestroyed()) {
-    return out.Error("no such tab");
-  }
-  std::string error;
-  std::optional<ardia::ActArgs> args =
-      ardia::ActArgsFromDict(call.args(), &error);
-  if (!args) {
-    return out.Error(error);
-  }
-  ardia::StartActOp(contents, std::move(*args), std::move(out));
 }

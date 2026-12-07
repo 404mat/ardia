@@ -44,7 +44,8 @@ base::expected<base::DictValue, std::string> NetworkDelta(
     content::WebContents* contents,
     uint64_t after,
     std::optional<double> generation,
-    size_t limit);
+    size_t limit,
+    bool allow_file_pages = true);
 
 base::DictValue NetworkRingTotals();
 

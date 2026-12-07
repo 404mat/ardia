@@ -22,34 +22,57 @@ content::WebContents* TabFrom(const base::DictValue& args) {
 }
 
 bool ReadOwner(const ArgsCall& call, TabOpArgs* args, std::string* error) {
-  args->owner = call.String("owner");
-  if (!args->owner.empty() && !ValidCliOwner(args->owner)) {
-    *error = "bad owner";
-    return false;
+  if (const base::Value* owner = call.args().Find("owner")) {
+    if (!owner->is_string()) {
+      *error = "bad owner";
+      return false;
+    }
+    args->owner = owner->GetString();
+    if (!args->owner.empty() && !ValidCliOwner(args->owner)) {
+      *error = "bad owner";
+      return false;
+    }
   }
-  args->allow_file_pages = call.Bool("allowFilePages", true);
+  if (const base::Value* allow = call.args().Find("allowFilePages")) {
+    if (!allow->is_bool()) {
+      *error = "allowFilePages must be true or false";
+      return false;
+    }
+    args->allow_file_pages = allow->GetBool();
+  } else {
+    args->allow_file_pages = true;
+  }
   return true;
 }
 
 bool ReadTarget(const ArgsCall& call, TabOpArgs* args, std::string* error) {
-  args->ref = call.String("ref");
-  if (args->ref.size() > 32) {
-    *error = "bad ref";
-    return false;
+  if (const base::Value* ref = call.args().Find("ref")) {
+    if (!ref->is_string() || ref->GetString().size() > 32) {
+      *error = "bad ref";
+      return false;
+    }
+    args->ref = ref->GetString();
   }
-  const std::optional<double> x = call.args().FindDouble("x");
-  const std::optional<double> y = call.args().FindDouble("y");
-  if (x.has_value() != y.has_value()) {
+  const base::Value* xv = call.args().Find("x");
+  const base::Value* yv = call.args().Find("y");
+  if ((xv != nullptr) != (yv != nullptr)) {
     *error = "give both x and y";
     return false;
   }
-  if (x) {
-    if (!std::isfinite(*x) || !std::isfinite(*y) || std::abs(*x) > 1e6 ||
-        std::abs(*y) > 1e6) {
+  if (xv) {
+    if (!(xv->is_int() || xv->is_double()) ||
+        !(yv->is_int() || yv->is_double())) {
+      *error = "x and y must be numbers";
+      return false;
+    }
+    const double x = xv->GetDouble();
+    const double y = yv->GetDouble();
+    if (!std::isfinite(x) || !std::isfinite(y) || std::abs(x) > 1e6 ||
+        std::abs(y) > 1e6) {
       *error = "that point is outside the page";
       return false;
     }
-    args->point = gfx::PointF(*x, *y);
+    args->point = gfx::PointF(x, y);
   }
   if (args->ref.empty() == !args->point.has_value()) {
     *error = "give a ref or a point (x, y), not both";
@@ -61,19 +84,19 @@ bool ReadTarget(const ArgsCall& call, TabOpArgs* args, std::string* error) {
 bool ReadSnapshotOptions(const ArgsCall& call,
                          TabOpArgs* args,
                          std::string* error) {
-  if (std::optional<int> limit = call.args().FindInt("maxRefs")) {
-    if (*limit < 1 || *limit > 2000) {
+  if (const base::Value* v = call.args().Find("maxRefs")) {
+    if (!v->is_int() || v->GetInt() < 1 || v->GetInt() > 2000) {
       *error = "maxRefs must be 1 to 2000";
       return false;
     }
-    args->max_refs = static_cast<size_t>(*limit);
+    args->max_refs = static_cast<size_t>(v->GetInt());
   }
-  if (std::optional<int> limit = call.args().FindInt("maxTextBytes")) {
-    if (*limit < 1024 || *limit > 512 * 1024) {
+  if (const base::Value* v = call.args().Find("maxTextBytes")) {
+    if (!v->is_int() || v->GetInt() < 1024 || v->GetInt() > 512 * 1024) {
       *error = "maxTextBytes must be 1024 to 524288";
       return false;
     }
-    args->max_text = static_cast<size_t>(*limit);
+    args->max_text = static_cast<size_t>(v->GetInt());
   }
   if (const base::Value* since = call.args().Find("sinceGen")) {
     constexpr double kMaxGen = 9007199254740991.0;
@@ -89,17 +112,29 @@ bool ReadSnapshotOptions(const ArgsCall& call,
     }
     args->since_gen = static_cast<uint64_t>(number);
   }
-  if (std::optional<int> max_delta = call.args().FindInt("maxDeltaBytes")) {
-    if (*max_delta < 4096 ||
-        *max_delta > static_cast<int>(kMaxPageDeltaBytes)) {
+  if (const base::Value* v = call.args().Find("maxDeltaBytes")) {
+    if (!v->is_int() || v->GetInt() < 4096 ||
+        v->GetInt() > static_cast<int>(kMaxPageDeltaBytes)) {
       *error = "maxDeltaBytes must be 4096 to 262144";
       return false;
     }
-    args->max_delta_bytes = static_cast<size_t>(*max_delta);
+    args->max_delta_bytes = static_cast<size_t>(v->GetInt());
   }
-  args->interactive_only = call.Bool("interactiveOnly");
-  args->whole_page = call.Bool("wholePage");
-  args->occlusion = call.Bool("occlusion", true);
+  const auto read_bool = [&](const char* key, bool* out) -> bool {
+    if (const base::Value* v = call.args().Find(key)) {
+      if (!v->is_bool()) {
+        *error = std::string(key) + " must be true or false";
+        return false;
+      }
+      *out = v->GetBool();
+    }
+    return true;
+  };
+  if (!read_bool("interactiveOnly", &args->interactive_only) ||
+      !read_bool("wholePage", &args->whole_page) ||
+      !read_bool("occlusion", &args->occlusion)) {
+    return false;
+  }
   return true;
 }
 

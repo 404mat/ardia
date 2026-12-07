@@ -5,6 +5,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <deque>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -16,6 +17,7 @@
 #include "chrome/browser/ardia/ac_cli_console_ring.h"
 #include "chrome/browser/ardia/ac_cli_network_ring.h"
 #include "chrome/browser/ardia/ac_cli_settle_internal.h"
+#include "chrome/browser/ardia/ac_cli_tab_ops.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "ui/gfx/geometry/point_f.h"
 
@@ -88,6 +90,43 @@ using ActDone =
     base::OnceCallback<void(base::expected<base::DictValue, std::string>)>;
 
 const char* ActActionName(ActAction action);
+
+bool IsSingleUnicodeCodepoint(std::string_view text);
+
+bool KeyNeedsCharEvent(std::string_view key, int modifiers);
+
+std::optional<std::string> FocusedFrameRefusal(content::WebContents* contents,
+                                               bool allow_file_pages);
+
+bool DialogFrameRefused(content::WebContents* contents,
+                        const std::string* frame_id);
+
+ActCursors CaptureActCursors(content::WebContents* contents,
+                             const ActArgs& args);
+
+ActDialog ParseActDialog(content::WebContents* contents,
+                         const base::DictValue& params);
+
+TabOpArgs BuildActClickArgs(const ActArgs& args, bool final_action);
+
+TabOpArgs BuildActPageDeltaArgs(const ActArgs& args, const ActCursors& cursors);
+
+std::deque<base::DictValue> BuildActClearKeys();
+
+std::deque<base::DictValue> BuildActPressKeys(std::string_view key,
+                                              std::string_view code,
+                                              int modifiers);
+
+base::expected<base::DictValue, std::string> BuildFinalActOutcome(
+    content::WebContents* contents,
+    const ActArgs& args,
+    const ActCursors& cursors,
+    bool input_delivered,
+    bool presented,
+    std::optional<base::DictValue> action_details,
+    std::optional<base::DictValue> settle_summary,
+    std::optional<ActDialog> js_dialog,
+    std::optional<base::DictValue> page_delta);
 
 bool ValidActNavigateUrl(const GURL& url, bool allow_file_pages);
 

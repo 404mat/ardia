@@ -16,8 +16,11 @@
 #include "base/types/expected.h"
 #include "chrome/browser/ardia/ac_cli_console_ring.h"
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/devtools/devtools_availability_checker.h"
 #include "chrome/browser/profiles/profile.h"
+#include "chrome/common/pref_names.h"
+#include "components/prefs/pref_service.h"
 #include "chrome/browser/ui/browser_window/public/browser_collection_observer.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/browser/ui/browser_window/public/global_browser_collection.h"
@@ -73,12 +76,91 @@ uint64_t& LastGeneration() {
   return generation;
 }
 
+bool RemoteDebuggingAllowed() {
+  PrefService* local_state =
+      g_browser_process ? g_browser_process->local_state() : nullptr;
+  return local_state &&
+         local_state->GetBoolean(prefs::kDevToolsRemoteDebuggingAllowed);
+}
+
+bool RefusedUrl(const GURL& url) {
+  return url.SchemeIs("chrome") || url.SchemeIs("chrome-untrusted") ||
+         url.SchemeIs("devtools") || url.SchemeIs("chrome-search");
+}
+
+bool PluginRefusedUrl(const GURL& url) {
+  GURL current = url;
+  for (int depth = 0; depth < 8; ++depth) {
+    if (current.SchemeIs("blob") && current.spec().size() > 5) {
+      current = GURL(current.spec().substr(5));
+      if (current.SchemeIsFile()) {
+        return true;
+      }
+      continue;
+    }
+    if (current.SchemeIs("filesystem") && current.spec().size() > 11) {
+      current = GURL(current.spec().substr(11));
+      if (current.SchemeIsFile()) {
+        return true;
+      }
+      continue;
+    }
+    return RefusedUrl(current) || current.SchemeIsFile() ||
+           current.SchemeIs("ardia") || current.SchemeIs("chrome-native") ||
+           current.SchemeIs("chrome-extension") ||
+           current.SchemeIs("view-source");
+  }
+  return true;
+}
+
 bool FrameInspectable(content::RenderFrameHost* frame) {
-  if (!frame || frame->GetBrowserContext()->IsOffTheRecord()) {
+  if (!frame || frame->GetBrowserContext()->IsOffTheRecord() ||
+      frame->GetWebUI() || RefusedUrl(frame->GetLastCommittedURL())) {
     return false;
   }
   Profile* profile = Profile::FromBrowserContext(frame->GetBrowserContext());
   return !profile || IsInspectionAllowed(profile, frame);
+}
+
+std::optional<std::string> NetworkTabRefusal(content::WebContents* contents,
+                                             bool allow_file_pages) {
+  if (!contents || contents->IsBeingDestroyed()) {
+    return "ardia: no such tab";
+  }
+  if (contents->GetBrowserContext()->IsOffTheRecord()) {
+    return "ardia: private tabs keep no network ring";
+  }
+  if (contents->GetWebUI() || RefusedUrl(contents->GetLastCommittedURL()) ||
+      RefusedUrl(contents->GetVisibleURL())) {
+    return "ardia: Ardia's own and chrome:// pages can't be read";
+  }
+  Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+  if (!RemoteDebuggingAllowed() || !ContentsInspectable(contents) ||
+      (profile && !IsInspectionAllowed(profile, contents)) ||
+      !FrameInspectable(contents->GetPrimaryMainFrame())) {
+    return "ardia: DevTools is turned off for this tab by your administrator";
+  }
+  if (!allow_file_pages) {
+    if (PluginRefusedUrl(contents->GetLastCommittedURL()) ||
+        PluginRefusedUrl(contents->GetVisibleURL())) {
+      return "ardia: plugins can't read local-file or privileged tabs";
+    }
+    bool refused = false;
+    if (content::RenderFrameHost* main = contents->GetPrimaryMainFrame()) {
+      main->ForEachRenderFrameHostWithAction(
+          [&](content::RenderFrameHost* frame) {
+            if (PluginRefusedUrl(frame->GetLastCommittedURL())) {
+              refused = true;
+              return content::RenderFrameHost::FrameIterationAction::kStop;
+            }
+            return content::RenderFrameHost::FrameIterationAction::kContinue;
+          });
+    }
+    if (refused) {
+      return "ardia: plugins can't read local-file or privileged tabs";
+    }
+  }
+  return std::nullopt;
 }
 
 std::string ResourceTypeName(network::mojom::RequestDestination destination) {
@@ -100,6 +182,7 @@ struct NetworkEntry {
   bool failed = false;
   bool slow = false;
   bool withheld = false;
+  GURL frame_url;
 };
 
 class NetworkRing : public content::WebContentsObserver,
@@ -137,6 +220,7 @@ class NetworkRing : public content::WebContentsObserver,
     entry.slow = duration_ms >= kSlowNetworkRequestMs;
     entry.withheld = !render_frame_host || !FrameInspectable(render_frame_host);
     if (!entry.withheld) {
+      entry.frame_url = render_frame_host->GetLastCommittedURL();
       entry.method = ClipBytes(info.method.empty() ? std::string("GET")
                                                    : info.method,
                                kMaxMethodBytes);
@@ -167,7 +251,8 @@ class NetworkRing : public content::WebContentsObserver,
 
   base::DictValue Delta(uint64_t after,
                         std::optional<double> generation,
-                        size_t limit) const {
+                        size_t limit,
+                        Profile* profile) const {
     const bool reset =
         (generation && *generation != static_cast<double>(generation_)) ||
         after > last_seq_;
@@ -190,7 +275,11 @@ class NetworkRing : public content::WebContentsObserver,
         break;
       }
       next = entry.seq;
-      if (entry.withheld) {
+      const bool now_withheld =
+          entry.withheld ||
+          (profile && entry.frame_url.is_valid() &&
+           !IsInspectionAllowed(profile, entry.frame_url));
+      if (now_withheld) {
         ++withheld;
         continue;
       }
@@ -349,9 +438,7 @@ void WatchNetworkOf(content::WebContents* contents) {
 
 NetworkRingCursor CurrentNetworkCursor(content::WebContents* contents) {
   NetworkRingCursor cursor;
-  if (!contents || contents->IsBeingDestroyed() ||
-      contents->GetBrowserContext()->IsOffTheRecord() ||
-      !ContentsInspectable(contents)) {
+  if (NetworkTabRefusal(contents, true).has_value()) {
     return cursor;
   }
   WatchNetworkOf(contents);
@@ -366,11 +453,11 @@ base::expected<base::DictValue, std::string> NetworkDelta(
     content::WebContents* contents,
     uint64_t after,
     std::optional<double> generation,
-    size_t limit) {
-  if (!contents || contents->IsBeingDestroyed() ||
-      contents->GetBrowserContext()->IsOffTheRecord() ||
-      !ContentsInspectable(contents)) {
-    return base::unexpected("ardia: DevTools can't inspect this tab");
+    size_t limit,
+    bool allow_file_pages) {
+  if (std::optional<std::string> refused =
+          NetworkTabRefusal(contents, allow_file_pages)) {
+    return base::unexpected(*refused);
   }
   ++Counts().reads;
   WatchNetworkOf(contents);
@@ -378,8 +465,14 @@ base::expected<base::DictValue, std::string> NetworkDelta(
   if (!ring) {
     return base::unexpected("ardia: this tab keeps no network ring");
   }
-  return ring->Delta(after, generation,
-                     std::clamp<size_t>(limit, 1, kNetworkDeltaMax));
+  Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+  base::DictValue out = ring->Delta(
+      after, generation, std::clamp<size_t>(limit, 1, kNetworkDeltaMax),
+      profile);
+  if (!allow_file_pages) {
+    out.Set("allowFilePages", false);
+  }
+  return out;
 }
 
 base::DictValue NetworkRingTotals() {
@@ -403,23 +496,49 @@ AC_ARGS_CALL(ac_cli_network_delta) {
     return out.Error("no such tab");
   }
   constexpr double kMaxWatermark = 9007199254740991.0;
-  const auto whole = [&](std::optional<double> value) {
-    return !value || (*value >= 0 && *value <= kMaxWatermark &&
-                      *value == static_cast<double>(
-                                    static_cast<uint64_t>(*value)));
+  const auto read_whole = [&](const char* key,
+                              std::optional<double>* target) -> bool {
+    const base::Value* value = call.args().Find(key);
+    if (!value) {
+      return true;
+    }
+    if (!(value->is_int() || value->is_double())) {
+      return false;
+    }
+    const double number = value->GetDouble();
+    if (number < 0 || number > kMaxWatermark ||
+        number != static_cast<double>(static_cast<uint64_t>(number))) {
+      return false;
+    }
+    *target = number;
+    return true;
   };
-  const std::optional<double> after = call.args().FindDouble("after");
-  const std::optional<double> generation =
-      call.args().FindDouble("generation");
-  const std::optional<int> limit = call.args().FindInt("limit");
-  if (!whole(after) || !whole(generation) ||
-      (limit && (*limit < 1 ||
-                 *limit > static_cast<int>(ardia::kNetworkDeltaMax)))) {
+  std::optional<double> after;
+  std::optional<double> generation;
+  size_t limit = ardia::kNetworkDeltaMax;
+  bool allow_file_pages = true;
+  if (!read_whole("after", &after) || !read_whole("generation", &generation)) {
     return out.Error("bad watermark, generation or limit");
   }
+  if (const base::Value* value = call.args().Find("limit")) {
+    if (!value->is_int()) {
+      return out.Error("bad watermark, generation or limit");
+    }
+    const int n = value->GetInt();
+    if (n < 1 || n > static_cast<int>(ardia::kNetworkDeltaMax)) {
+      return out.Error("bad watermark, generation or limit");
+    }
+    limit = static_cast<size_t>(n);
+  }
+  if (const base::Value* value = call.args().Find("allowFilePages")) {
+    if (!value->is_bool()) {
+      return out.Error("allowFilePages must be true or false");
+    }
+    allow_file_pages = value->GetBool();
+  }
   base::expected<base::DictValue, std::string> delta = ardia::NetworkDelta(
-      contents, after ? static_cast<uint64_t>(*after) : 0, generation,
-      limit ? static_cast<size_t>(*limit) : ardia::kNetworkDeltaMax);
+      contents, after ? static_cast<uint64_t>(*after) : 0, generation, limit,
+      allow_file_pages);
   if (!delta.has_value()) {
     return out.Error(delta.error());
   }

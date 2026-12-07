@@ -28,6 +28,7 @@
 #include "chrome/browser/ardia/ac_cli_page_script_id.h"
 #include "chrome/browser/ardia/ac_cli_page_signals.h"
 #include "chrome/browser/ardia/ac_cli_tab_ops.h"
+#include "chrome/browser/browser_process.h"
 #include "chrome/browser/devtools/devtools_availability_checker.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
@@ -37,13 +38,19 @@
 namespace ardia {
 
 static int g_page_delta_calls = 0;
-static TabOpArgs g_last_tab_op_args;
+static ardia::TabOpArgs g_last_tab_op_args;
+static bool g_hold_page_delta = false;
+static std::vector<ardia::TabOpDone> g_held_page_deltas;
 
 base::ScopedClosureRunner StartTabOpCallback(content::WebContents*,
                                              TabOpArgs args,
                                              TabOpDone done) {
   ++g_page_delta_calls;
   g_last_tab_op_args = args;
+  if (g_hold_page_delta) {
+    g_held_page_deltas.push_back(std::move(done));
+    return base::ScopedClosureRunner();
+  }
   std::move(done).Run(base::DictValue()
                           .Set("snapshotGen", 4.0)
                           .Set("frameId", "MAIN-1")
@@ -190,6 +197,47 @@ void TestNetworkRingCaptureWithholdingEvictionAndOtr() {
   ardia::WatchNetworkOf(&otr_wc);
   auto otr_res = ardia::NetworkDelta(&otr_wc, 0, std::nullopt, 10);
   CHECK(!otr_res.has_value());
+
+  StubBrowserProcess().prefs.remote_debugging_allowed = false;
+  auto dbg_off = ardia::NetworkDelta(&wc, 0, std::nullopt, 10);
+  CHECK(!dbg_off.has_value());
+  StubBrowserProcess().prefs.remote_debugging_allowed = true;
+
+  content::WebContents priv_wc;
+  priv_wc.main_frame = &main_rfh;
+  priv_wc.committed_url = GURL("chrome://settings");
+  auto priv_res = ardia::NetworkDelta(&priv_wc, 0, std::nullopt, 10);
+  CHECK(!priv_res.has_value());
+
+  content::WebContents file_wc;
+  file_wc.main_frame = &main_rfh;
+  file_wc.committed_url = GURL("file:///tmp/notes.html");
+  auto file_plugin = ardia::NetworkDelta(&file_wc, 0, std::nullopt, 10, false);
+  CHECK(!file_plugin.has_value());
+
+  content::RenderFrameHost child_rfh;
+  child_rfh.token = "CHILD-TIGHT";
+  child_rfh.primary_main = false;
+  child_rfh.parent = &main_rfh;
+  child_rfh.url = GURL("https://blocked-later.example/frame");
+  content::WebContents tight_wc;
+  tight_wc.main_frame = &main_rfh;
+  tight_wc.committed_url = GURL("https://ok.example/");
+  ardia::WatchNetworkOf(&tight_wc);
+  auto load_later = MakeLoad("https://blocked-later.example/api", "GET", 500, net::OK, 20);
+  tight_wc.NotifyResourceLoadComplete(&child_rfh, req, load_later.final_url, load_later);
+  auto before_tighten = ardia::NetworkDelta(&tight_wc, 0, std::nullopt, 10, false);
+  CHECK(before_tighten.has_value());
+  CHECK(before_tighten->FindList("entries")->size() == 1);
+  CHECK(before_tighten->FindBool("allowFilePages") == false);
+  StubUrlInspectionFilter() = [](const GURL& u) {
+    return u.spec().find("blocked-later.example") == std::string::npos;
+  };
+  auto after_tighten = ardia::NetworkDelta(&tight_wc, 0, std::nullopt, 10);
+  CHECK(after_tighten.has_value());
+  CHECK(after_tighten->FindList("entries")->empty());
+  CHECK(after_tighten->FindInt("withheld").value_or(0) == 1);
+  StubUrlInspectionFilter() = nullptr;
 }
 
 void TestPageSignalsDispatch() {
@@ -247,6 +295,36 @@ void TestPageSignalsDispatch() {
   auto totals = ardia::PageSignalTotals();
   CHECK(totals.FindDouble("networkReads").value_or(0) >= 1.0);
   CHECK(totals.FindDouble("pageDeltaReads").value_or(0) >= 1.0);
+
+  ardia::g_hold_page_delta = true;
+  std::vector<base::ScopedClosureRunner> held_cancels;
+  for (int i = 0; i < 4; ++i) {
+    held_cancels.push_back(ardia::RunPageSignal(
+        "Ardia.pageDelta", base::DictValue().Set("sinceGen", 1), &wc,
+        base::BindOnce([](base::expected<base::DictValue, std::string>) {})));
+  }
+  bool cap_rejected = false;
+  auto c_over = ardia::RunPageSignal(
+      "Ardia.pageDelta", base::DictValue().Set("sinceGen", 1), &wc,
+      base::BindOnce([](bool* flag, base::expected<base::DictValue, std::string> res) {
+        CHECK(!res.has_value());
+        *flag = true;
+      }, &cap_rejected));
+  base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+  CHECK(cap_rejected);
+  held_cancels.clear();
+  ardia::g_held_page_deltas.clear();
+  ardia::g_hold_page_delta = false;
+  bool after_cancel_ok = false;
+  auto c_after = ardia::RunPageSignal(
+      "Ardia.pageDelta", base::DictValue().Set("sinceGen", 1), &wc,
+      base::BindOnce([](bool* flag, base::expected<base::DictValue, std::string> res) {
+        CHECK(res.has_value());
+        *flag = true;
+      }, &after_cancel_ok));
+  CHECK(!after_cancel_ok);
+  base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+  CHECK(after_cancel_ok);
 }
 
 }

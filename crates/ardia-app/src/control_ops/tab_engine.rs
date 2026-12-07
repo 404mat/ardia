@@ -175,13 +175,14 @@ fn forward(
     );
 }
 
-fn forward_as(
+fn forward_with_transform(
     c: &AppCoordinator,
     connection: u64,
     params: Value,
     done: Done,
     route: Forward,
     reader: PageReader,
+    transform: fn(Value) -> Value,
 ) {
     let Forward {
         method,
@@ -208,9 +209,20 @@ fn forward_as(
         &target,
         args,
         serving,
-        move |answer| shape_page_answer(&tab, reader, answer),
+        move |answer| shape_page_answer(&tab, reader, answer).map(transform),
         done,
     );
+}
+
+fn forward_as(
+    c: &AppCoordinator,
+    connection: u64,
+    params: Value,
+    done: Done,
+    route: Forward,
+    reader: PageReader,
+) {
+    forward_with_transform(c, connection, params, done, route, reader, |v| v);
 }
 
 fn point_problem(params: &Value) -> Option<ControlError> {
@@ -273,22 +285,110 @@ const WAIT_SETTLED: Forward = Forward {
     ],
 };
 
+const ACT: Forward = Forward {
+    method: "tabs.act",
+    engine_call: "ac_cli_act",
+    keys: &[
+        "action",
+        "ref",
+        "x",
+        "y",
+        "force",
+        "button",
+        "clickCount",
+        "modifiers",
+        "text",
+        "clear",
+        "submit",
+        "key",
+        "code",
+        "url",
+        "settle",
+        "timeoutMs",
+        "quietMs",
+        "longRequestMs",
+        "maxInflight",
+        "idle",
+        "frame",
+        "observePage",
+        "sinceGen",
+        "maxRefs",
+        "maxTextBytes",
+        "maxDeltaBytes",
+        "interactiveOnly",
+        "wholePage",
+        "occlusion",
+        "consoleLimit",
+        "networkLimit",
+    ],
+};
+
+pub fn redact_network_delta(mut value: Value) -> Value {
+    if let Some(entries) = value.get_mut("entries").and_then(Value::as_array_mut) {
+        for entry in entries {
+            if let Some(url) = entry.get("url").and_then(Value::as_str).map(str::to_owned) {
+                entry["url"] = json!(redact_url(&url, false));
+            }
+        }
+    }
+    value
+}
+
+fn redact_console_delta(mut value: Value) -> Value {
+    if let Some(entries) = value.get_mut("entries").and_then(Value::as_array_mut) {
+        for entry in entries {
+            if let Some(text) = entry.get("text").and_then(Value::as_str).map(str::to_owned) {
+                entry["text"] = json!(redact_text(&text, false));
+            }
+            if let Some(source) = entry
+                .get("source")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+            {
+                entry["source"] = json!(redact_url(&source, false));
+            }
+        }
+    }
+    value
+}
+
+pub fn redact_act_reply(mut value: Value) -> Value {
+    if let Some(console) = value.get_mut("consoleDelta").map(Value::take) {
+        value["consoleDelta"] = redact_console_delta(console);
+    }
+    if let Some(network) = value.get_mut("networkDelta").map(Value::take) {
+        value["networkDelta"] = redact_network_delta(network);
+    }
+    value
+}
+
 fn snapshot(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     forward_as(c, connection, params, done, SNAPSHOT, PageReader::Anyone);
 }
 
 fn page_delta(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
-    forward_as(c, connection, params, done, PAGE_DELTA, PageReader::Anyone);
+    let reader = if connection == 0 {
+        PageReader::Plugin
+    } else {
+        PageReader::Anyone
+    };
+    forward_as(c, connection, params, done, PAGE_DELTA, reader);
 }
 
 fn network_delta(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
-    forward_as(
+    let reader = if connection == 0 {
+        PageReader::Plugin
+    } else {
+        PageReader::Anyone
+    };
+    forward_with_transform(
         c,
         connection,
         params,
         done,
         NETWORK_DELTA,
-        PageReader::Anyone,
+        reader,
+        redact_network_delta,
     );
 }
 
@@ -304,12 +404,32 @@ fn wait_settled(c: &AppCoordinator, connection: u64, params: Value, done: Done) 
 }
 
 pub fn plugin_reads_page(method: &str) -> bool {
-    method == SNAPSHOT.method || method == WAIT_SETTLED.method
+    method == SNAPSHOT.method
+        || method == PAGE_DELTA.method
+        || method == NETWORK_DELTA.method
+        || method == WAIT_SETTLED.method
+        || method == ACT.method
 }
 
 pub fn read_page_for_plugin(c: &AppCoordinator, method: &str, params: Value, done: Done) {
+    if method == ACT.method {
+        return act_as(c, 0, params, done, PageReader::Plugin);
+    }
+    if method == NETWORK_DELTA.method {
+        return forward_with_transform(
+            c,
+            0,
+            params,
+            done,
+            NETWORK_DELTA,
+            PageReader::Plugin,
+            redact_network_delta,
+        );
+    }
     let route = if method == WAIT_SETTLED.method {
         WAIT_SETTLED
+    } else if method == PAGE_DELTA.method {
+        PAGE_DELTA
     } else {
         SNAPSHOT
     };
@@ -465,7 +585,7 @@ pub fn checked_act_params(params: &Value) -> Result<(), ControlError> {
     Ok(())
 }
 
-fn act(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
+fn act_as(c: &AppCoordinator, connection: u64, mut params: Value, done: Done, reader: PageReader) {
     let state = c.store().snapshot();
     if let Err(problem) = tab_of(&state, params.get("tab")) {
         return done(Err(problem));
@@ -473,46 +593,47 @@ fn act(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     if let Err(problem) = checked_act_params(&params) {
         return done(Err(problem));
     }
-    forward(
-        c,
-        connection,
-        params,
-        done,
-        "tabs.act",
-        "ac_cli_act",
-        &[
-            "action",
-            "ref",
-            "x",
-            "y",
-            "force",
-            "button",
-            "clickCount",
-            "modifiers",
-            "text",
-            "clear",
-            "submit",
-            "key",
-            "code",
-            "url",
-            "settle",
-            "timeoutMs",
-            "quietMs",
-            "longRequestMs",
-            "maxInflight",
-            "idle",
-            "frame",
-            "observePage",
-            "sinceGen",
-            "maxRefs",
-            "maxTextBytes",
-            "interactiveOnly",
-            "wholePage",
-            "occlusion",
-            "consoleLimit",
-            "networkLimit",
-        ],
-    );
+    if reader == PageReader::Plugin
+        && params.get("action").and_then(Value::as_str) == Some("navigate")
+        && params
+            .get("url")
+            .and_then(Value::as_str)
+            .is_some_and(|u| u.to_ascii_lowercase().starts_with("file://"))
+    {
+        return done(Err(ControlError::new("refused", PLUGIN_LOCAL_PAGE)));
+    }
+    for key in [
+        "clickCount",
+        "modifiers",
+        "timeoutMs",
+        "quietMs",
+        "longRequestMs",
+        "maxInflight",
+        "sinceGen",
+        "maxRefs",
+        "maxTextBytes",
+        "maxDeltaBytes",
+        "consoleLimit",
+        "networkLimit",
+    ] {
+        if let Some(n) = params.get(key).and_then(Value::as_f64)
+            && n.is_finite()
+            && n.fract() == 0.0
+            && (0.0..=9_007_199_254_740_991.0).contains(&n)
+        {
+            params[key] = json!(n as i64);
+        }
+    }
+    forward_with_transform(c, connection, params, done, ACT, reader, redact_act_reply);
+}
+
+fn act(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
+    let reader = if connection == 0 {
+        PageReader::Plugin
+    } else {
+        PageReader::Anyone
+    };
+    act_as(c, connection, params, done, reader);
 }
 
 fn refusal_code(code: &str) -> &'static str {
@@ -1375,6 +1496,14 @@ fn act_params() -> Value {
         int("Max text bytes for pageDelta (default 65536)", 1024, 524288),
     );
     p.insert(
+        "maxDeltaBytes".into(),
+        int(
+            "Max serialized pageDelta bytes (default 131072)",
+            4096,
+            262144,
+        ),
+    );
+    p.insert(
         "interactiveOnly".into(),
         flag("Only diff interactive elements in pageDelta"),
     );
@@ -1882,6 +2011,55 @@ mod tests {
                 .unwrap_err()
                 .code,
             "bad_request"
+        );
+    }
+
+    #[test]
+    fn plugin_reads_page_covers_new_track_b_methods_and_redacts_secrets() {
+        assert!(plugin_reads_page("tabs.snapshot"));
+        assert!(plugin_reads_page("tabs.pageDelta"));
+        assert!(plugin_reads_page("tabs.networkDelta"));
+        assert!(plugin_reads_page("tabs.waitSettled"));
+        assert!(plugin_reads_page("tabs.act"));
+
+        let redacted_net = redact_network_delta(json!({
+            "entries": [{
+                "seq": 1,
+                "url": "https://user:pass@api.example/v1?token=secret#frag",
+                "status": 500
+            }]
+        }));
+        assert_eq!(redacted_net["entries"][0]["url"], "https://api.example/v1");
+
+        let redacted_act = redact_act_reply(json!({
+            "ok": true,
+            "consoleDelta": {
+                "entries": [{
+                    "seq": 1,
+                    "text": "Authorization: Bearer s3cr3t-token",
+                    "source": "https://user:pw@app.example/main.js?key=abc"
+                }]
+            },
+            "networkDelta": {
+                "entries": [{
+                    "seq": 2,
+                    "url": "https://u:p@api.example/pay?secret=1"
+                }]
+            }
+        }));
+        assert_eq!(
+            redacted_act["consoleDelta"]["entries"][0]["source"],
+            "https://app.example/main.js"
+        );
+        assert!(
+            !redacted_act["consoleDelta"]["entries"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains("s3cr3t-token")
+        );
+        assert_eq!(
+            redacted_act["networkDelta"]["entries"][0]["url"],
+            "https://api.example/pay"
         );
     }
 }

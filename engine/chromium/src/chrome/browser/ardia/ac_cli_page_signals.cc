@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <initializer_list>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <string>
 #include <utility>
@@ -219,9 +220,34 @@ Outcome ReadNetwork(const base::DictValue& params,
 }
 
 #if !BUILDFLAG(IS_WIN)
+constexpr size_t kMaxConcurrentPageDeltas = 4;
+
+size_t& InFlightPageDeltas() {
+  static size_t count = 0;
+  return count;
+}
+
+struct PageDeltaSlot {
+  bool held = true;
+  ~PageDeltaSlot() { Release(); }
+  void Release() {
+    if (held) {
+      held = false;
+      if (InFlightPageDeltas() > 0) {
+        --InFlightPageDeltas();
+      }
+    }
+  }
+};
+
 base::ScopedClosureRunner StartPageDeltaSignal(const base::DictValue& params,
                                                content::WebContents* contents,
                                                PageSignalReply reply) {
+  if (InFlightPageDeltas() >= kMaxConcurrentPageDeltas) {
+    Answer(std::move(reply),
+           base::unexpected("ardia: too many pageDelta reads running at once"));
+    return base::ScopedClosureRunner();
+  }
   if (std::optional<std::string> unknown = UnknownParam(
           params, {"sinceGen", "maxRefs", "maxTextBytes", "interactiveOnly",
                    "wholePage", "occlusion", "maxDeltaBytes"})) {
@@ -293,7 +319,24 @@ base::ScopedClosureRunner StartPageDeltaSignal(const base::DictValue& params,
     args.occlusion = value->GetBool();
   }
   ++Counts().page_delta_reads;
-  return StartTabOpCallback(contents, std::move(args), std::move(reply));
+  ++InFlightPageDeltas();
+  auto slot = std::make_shared<PageDeltaSlot>();
+  base::ScopedClosureRunner cancel_op = StartTabOpCallback(
+      contents, std::move(args),
+      base::BindOnce(
+          [](std::shared_ptr<PageDeltaSlot> slot, PageSignalReply reply,
+             Outcome outcome) {
+            slot->Release();
+            Answer(std::move(reply), std::move(outcome));
+          },
+          slot, std::move(reply)));
+  return base::ScopedClosureRunner(base::BindOnce(
+      [](std::shared_ptr<PageDeltaSlot> slot,
+         base::ScopedClosureRunner cancel_op) {
+        cancel_op.RunAndReset();
+        slot->Release();
+      },
+      slot, std::move(cancel_op)));
 }
 #endif
 

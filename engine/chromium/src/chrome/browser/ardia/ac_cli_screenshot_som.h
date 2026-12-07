@@ -13,6 +13,7 @@
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_cli_page_delta.h"
 #include "chrome/browser/ardia/ac_cli_screenshot.h"
+#include "content/public/browser/render_widget_host_view.h"
 #include "third_party/skia/include/core/SkBitmap.h"
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
@@ -46,6 +47,8 @@ bool ValidScreenshotHash(std::string_view hash);
 std::optional<gfx::RectF> ResolveScreenshotRefClip(
     content::WebContents* contents,
     std::string_view ref,
+    const gfx::Size& view_size,
+    double zoom,
     std::string* error);
 
 std::vector<SomMark> ComputeSomMarks(const std::vector<PageSnapshotItem>& items,
@@ -56,11 +59,14 @@ std::vector<SomMark> ComputeSomMarks(const std::vector<PageSnapshotItem>& items,
 
 std::vector<SomMark> CollectTabSomMarks(content::WebContents* contents,
                                         const gfx::Rect& source_dips,
+                                        const gfx::Size& view_size,
                                         double zoom,
-                                        const gfx::Size& output_pixels);
+                                        const gfx::Size& output_pixels,
+                                        bool* stale = nullptr);
 
-SkBitmap ApplySomOverlay(const SkBitmap& source,
-                         const std::vector<SomMark>& marks);
+base::expected<SkBitmap, std::string> ApplySomOverlay(
+    const SkBitmap& source,
+    const std::vector<SomMark>& marks);
 
 std::string ComputeBitmapHash(const SkBitmap& bitmap);
 
@@ -75,7 +81,7 @@ base::expected<EncodedScreenshot, std::string> ProcessScreenshotBitmap(
     const std::vector<SomMark>& marks,
     const std::string& if_hash_matches);
 
-std::string CopyErrorText(int error_code);
+std::string CopyErrorText(content::CopyFromSurfaceError error);
 
 base::DictValue BuildScreenshotReply(const EncodedScreenshot& result,
                                      const ScreenshotOptions& options,

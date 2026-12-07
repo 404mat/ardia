@@ -157,9 +157,33 @@ bool ValidScreenshotHash(std::string_view hash) {
   return true;
 }
 
+bool SnapshotGeometryFresh(content::WebContents* contents,
+                           const gfx::Size& view_size,
+                           double zoom) {
+  const PageDeltaCache* cache = PageDeltaCache::FromWebContents(contents);
+  const PageSnapshotRecord* latest = cache ? cache->latest() : nullptr;
+  if (!latest) {
+    return true;
+  }
+  if (latest->main_nav_seq != RefStore::MainNavSeqOf(contents)) {
+    return false;
+  }
+  if (!view_size.IsEmpty() && zoom > 0.0 && !latest->viewport.IsEmpty()) {
+    const double css_w = view_size.width() / zoom;
+    const double css_h = view_size.height() / zoom;
+    if (std::abs(css_w - latest->viewport.width()) > 2.0 ||
+        std::abs(css_h - latest->viewport.height()) > 2.0) {
+      return false;
+    }
+  }
+  return true;
+}
+
 std::optional<gfx::RectF> ResolveScreenshotRefClip(
     content::WebContents* contents,
     std::string_view ref,
+    const gfx::Size& view_size,
+    double zoom,
     std::string* error) {
   if (!contents || contents->IsBeingDestroyed()) {
     *error = "the tab is gone";
@@ -167,6 +191,10 @@ std::optional<gfx::RectF> ResolveScreenshotRefClip(
   }
   if (!ValidScreenshotRef(ref)) {
     *error = "ref must look like e12 or @e12";
+    return std::nullopt;
+  }
+  if (!SnapshotGeometryFresh(contents, view_size, zoom)) {
+    *error = "ref geometry is stale; take a new snapshot";
     return std::nullopt;
   }
   const RefStore* store = RefStore::FromWebContents(contents);
@@ -207,11 +235,13 @@ std::vector<SomMark> ComputeSomMarks(const std::vector<PageSnapshotItem>& items,
     if (out.size() >= max_marks) {
       break;
     }
-    if (!item.interactive || item.offscreen || item.box.IsEmpty() ||
-        item.ref.empty()) {
+    if (!item.interactive || item.offscreen || item.ref.empty()) {
       continue;
     }
-    gfx::RectF dip = item.box;
+    gfx::RectF dip = item.visible.IsEmpty() ? item.box : item.visible;
+    if (dip.IsEmpty()) {
+      continue;
+    }
     dip.Scale(static_cast<float>(zoom));
     dip.Intersect(crop);
     if (dip.width() < 1.0f || dip.height() < 1.0f) {
@@ -245,24 +275,34 @@ std::vector<SomMark> ComputeSomMarks(const std::vector<PageSnapshotItem>& items,
 
 std::vector<SomMark> CollectTabSomMarks(content::WebContents* contents,
                                         const gfx::Rect& source_dips,
+                                        const gfx::Size& view_size,
                                         double zoom,
-                                        const gfx::Size& output_pixels) {
+                                        const gfx::Size& output_pixels,
+                                        bool* stale) {
+  const bool fresh = SnapshotGeometryFresh(contents, view_size, zoom);
+  if (stale) {
+    *stale = !fresh;
+  }
+  if (!fresh) {
+    return {};
+  }
   return ComputeSomMarks(PageDeltaCache::LatestVisibleInteractiveOf(contents),
                          source_dips, zoom, output_pixels, kMaxSomMarks);
 }
 
-SkBitmap ApplySomOverlay(const SkBitmap& source,
-                         const std::vector<SomMark>& marks) {
+base::expected<SkBitmap, std::string> ApplySomOverlay(
+    const SkBitmap& source,
+    const std::vector<SomMark>& marks) {
   if (source.drawsNothing() || marks.empty()) {
     return source;
   }
   SkBitmap copy;
   if (!copy.tryAllocPixels(source.info())) {
-    return source;
+    return base::unexpected("failed to allocate screenshot overlay bitmap");
   }
   if (!source.readPixels(copy.info(), copy.getPixels(), copy.rowBytes(), 0,
                          0)) {
-    return source;
+    return base::unexpected("failed to copy screenshot pixels for overlay");
   }
   SkCanvas canvas(copy);
   const float img_w = static_cast<float>(copy.width());
@@ -309,7 +349,7 @@ SkBitmap ApplySomOverlay(const SkBitmap& source,
     border_paint.setColor(color);
     canvas.drawRect(box, border_paint);
 
-    const size_t digits = std::min<size_t>(mark.label.size(), 6);
+    const size_t digits = std::min<size_t>(mark.label.size(), 9);
     const float label_w =
         digits * glyph_w + (digits > 1 ? (digits - 1) * gap : 0.0f);
     const float pill_w = label_w + 2.0f * pad_x;
@@ -386,8 +426,14 @@ base::expected<EncodedScreenshot, std::string> ProcessScreenshotBitmap(
     bool draw_marks,
     const std::vector<SomMark>& marks,
     const std::string& if_hash_matches) {
-  const SkBitmap processed =
-      draw_marks ? ApplySomOverlay(bitmap, marks) : bitmap;
+  SkBitmap processed = bitmap;
+  if (draw_marks && !marks.empty()) {
+    auto overlaid = ApplySomOverlay(bitmap, marks);
+    if (!overlaid.has_value()) {
+      return base::unexpected(std::move(overlaid.error()));
+    }
+    processed = std::move(*overlaid);
+  }
   const std::string hash = ComputeBitmapHash(processed);
   if (!if_hash_matches.empty() && !hash.empty() && hash == if_hash_matches) {
     EncodedScreenshot out;
@@ -407,21 +453,23 @@ base::expected<EncodedScreenshot, std::string> ProcessScreenshotBitmap(
   return out;
 }
 
-std::string CopyErrorText(int error_code) {
-  switch (error_code) {
-    case 0:
+std::string CopyErrorText(content::CopyFromSurfaceError error) {
+  switch (error) {
+    case content::CopyFromSurfaceError::kNotImplemented:
       return "not-implemented";
-    case 1:
+    case content::CopyFromSurfaceError::kFrameGone:
       return "frame-gone";
-    case 2:
+    case content::CopyFromSurfaceError::kTimeout:
       return "timeout";
-    case 3:
+    case content::CopyFromSurfaceError::kEmbeddingTokenChanged:
       return "embedding-changed";
-    case 4:
+    case content::CopyFromSurfaceError::kVizSentEmptyBitmap:
       return "empty-bitmap";
-    default:
+    case content::CopyFromSurfaceError::kUnknownVizError:
+    case content::CopyFromSurfaceError::kUnknown:
       return "unknown";
   }
+  return "unknown";
 }
 
 base::DictValue BuildScreenshotReply(const EncodedScreenshot& result,
@@ -464,7 +512,8 @@ std::optional<gfx::Rect> ResolveScreenshotSourceRect(
   std::optional<gfx::RectF> clip = options.clip;
   bool clip_in_dips = options.clip_in_dips;
   if (!clip && !options.ref.empty()) {
-    clip = ResolveScreenshotRefClip(contents, options.ref, error);
+    clip = ResolveScreenshotRefClip(contents, options.ref, view_size, zoom,
+                                    error);
     if (!clip) {
       return std::nullopt;
     }

@@ -49,6 +49,8 @@ struct FakeActEnv {
 };
 
 static FakeActEnv* g_env = nullptr;
+static bool g_refuse_tab_read = false;
+static content::RenderFrameHost* g_refused_frame = nullptr;
 
 EngineCliCounts& CliCounts() {
   static EngineCliCounts c;
@@ -59,8 +61,13 @@ int RegisterCliOp(std::string_view, base::OnceClosure) { return 1; }
 void FinishCliOp(int) {}
 int CancelCliOps(std::string_view) { return 0; }
 int CancelAllCliOps() { return 0; }
-std::optional<std::string> CliTabRefusal(content::WebContents*) { return std::nullopt; }
-bool CliFrameRefused(content::RenderFrameHost*) { return false; }
+std::optional<std::string> CliTabRefusal(content::WebContents*) {
+  return g_refuse_tab_read ? std::optional<std::string>("refused by policy")
+                           : std::nullopt;
+}
+bool CliFrameRefused(content::RenderFrameHost* f) {
+  return f && f == g_refused_frame;
+}
 bool CliAnyFrameRefused(content::WebContents*) { return false; }
 bool CliShowsLocalFile(content::WebContents*) { return false; }
 bool CliRefusedUrl(const GURL& u) { return u.SchemeIs("chrome"); }
@@ -162,6 +169,26 @@ void TestActArgValidation() {
           .Set("allowFilePages", false),
       &err);
   CHECK(!nav_file_disallowed.has_value());
+
+  auto bad_type_bool = ardia::ActArgsFromDict(
+      base::DictValue().Set("action", "press").Set("key", "Enter").Set("settle", "yes"),
+      &err);
+  CHECK(!bad_type_bool.has_value());
+
+  auto float_int_ok = ardia::ActArgsFromDict(
+      base::DictValue()
+          .Set("action", "click")
+          .Set("ref", "e1")
+          .Set("clickCount", 2.0)
+          .Set("modifiers", 8.0),
+      &err);
+  CHECK(float_int_ok.has_value());
+  CHECK(float_int_ok->click_count == 2 && float_int_ok->modifiers == 8);
+
+  CHECK(ardia::IsSingleUnicodeCodepoint("\xC3\xA9"));
+  CHECK(ardia::KeyNeedsCharEvent("\xC3\xA9", 0));
+  auto char_evt = ardia::KeyEventParams("char", "\xC3\xA9", "", 0);
+  CHECK(*char_evt.FindString("text") == "\xC3\xA9");
 }
 
 void TestClickSettleObserveAndBeforeCursors() {
@@ -360,6 +387,169 @@ void TestInputNotDeliveredAndJsDialogAbortAndOversize() {
   const auto* pd = bounded.FindDict("pageDelta");
   CHECK(pd && pd->FindBool("fullRequired").value_or(false));
   CHECK(*pd->FindString("reason") == "oversized");
+
+  base::DictValue huge_console;
+  base::ListValue huge_entries;
+  for (int i = 1; i <= 500; ++i) {
+    huge_entries.Append(base::DictValue()
+                            .Set("seq", static_cast<double>(i))
+                            .Set("level", "error")
+                            .Set("text", std::string(3000, 'e')));
+  }
+  huge_console.Set("entries", std::move(huge_entries));
+  huge_console.Set("next", 500.0);
+  huge_console.Set("last", 500.0);
+  huge_console.Set("more", false);
+  base::DictValue trimmed = ardia::AssembleActReply(
+      ardia::ActAction::kPress, true, true, cursors,
+      "https://a.example/1", "P1", 1, std::nullopt, std::nullopt,
+      std::nullopt, std::move(huge_console), base::DictValue(), std::nullopt,
+      true);
+  const auto* cd = trimmed.FindDict("consoleDelta");
+  CHECK(cd && cd->FindBool("more").value_or(false));
+  CHECK(cd->FindList("entries")->size() < 500);
+  CHECK(cd->FindDouble("next").value_or(500.0) < 500.0);
+
+  base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+  ardia::ActiveFakeActCdp() = nullptr;
+  ardia::g_env = nullptr;
+}
+
+void TestReviewRegressionsFocusedPolicyOverlapDialogAndNoOpType() {
+  ardia::FakeActEnv env;
+  ardia::g_env = &env;
+  ardia::ActiveFakeActCdp() = &env.cdp;
+
+  content::RenderFrameHost main_rfh;
+  main_rfh.token = "MAIN-3";
+  content::RenderFrameHost blocked_rfh;
+  blocked_rfh.token = "BLOCKED-CHILD";
+  blocked_rfh.primary_main = false;
+  blocked_rfh.parent = &main_rfh;
+  main_rfh.children.push_back(&blocked_rfh);
+
+  content::WebContents wc;
+  wc.main_frame = &main_rfh;
+  wc.focused_frame = &blocked_rfh;
+  wc.committed_url = GURL("https://app.example/main");
+  ardia::WatchConsoleOf(&wc);
+  ardia::WatchNetworkOf(&wc);
+  ardia::RefStore::CreateForWebContents(&wc);
+
+  ardia::g_refused_frame = &blocked_rfh;
+  std::string blocked_err;
+  ardia::ActArgs press_blocked;
+  press_blocked.action = ardia::ActAction::kPress;
+  press_blocked.key = "a";
+  auto c_blocked = ardia::StartActOpCallback(
+      &wc, std::move(press_blocked),
+      base::BindOnce([](std::string* err,
+                        base::expected<base::DictValue, std::string> res) {
+        CHECK(!res.has_value());
+        *err = res.error();
+      }, &blocked_err));
+  DrainCdpOk(env);
+  CHECK(!blocked_err.empty());
+  c_blocked.Release();
+  base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+
+  wc.focused_frame = &main_rfh;
+  ardia::ActArgs nav_dlg;
+  nav_dlg.action = ardia::ActAction::kNavigate;
+  nav_dlg.url = "https://app.example/next";
+  nav_dlg.observe_page = false;
+  std::optional<base::DictValue> nav_dlg_out;
+  auto c_nav = ardia::StartActOpCallback(
+      &wc, std::move(nav_dlg),
+      base::BindOnce([](std::optional<base::DictValue>* out,
+                        base::expected<base::DictValue, std::string> res) {
+        CHECK(res.has_value());
+        *out = std::move(*res);
+      }, &nav_dlg_out));
+  std::string overlap_err;
+  ardia::ActArgs second_act;
+  second_act.action = ardia::ActAction::kPress;
+  second_act.key = "Enter";
+  auto c_overlap = ardia::StartActOpCallback(
+      &wc, std::move(second_act),
+      base::BindOnce([](std::string* err,
+                        base::expected<base::DictValue, std::string> res) {
+        CHECK(!res.has_value());
+        *err = res.error();
+      }, &overlap_err));
+  CHECK(overlap_err.find("already running") != std::string::npos);
+  c_overlap.Release();
+
+  while (!env.cdp.sent.empty() && env.cdp.sent.front().method != "Page.navigate") {
+    auto call = std::move(env.cdp.sent.front());
+    env.cdp.sent.erase(env.cdp.sent.begin());
+    std::move(call.done).Run(base::DictValue());
+  }
+  CHECK(!env.cdp.sent.empty() && env.cdp.sent.front().method == "Page.navigate");
+  env.cdp.event_sink.Run("Page.javascriptDialogOpening",
+                         base::DictValue()
+                             .Set("type", "beforeunload")
+                             .Set("message", "Secret child text")
+                             .Set("frameId", "BLOCKED-CHILD"),
+                         "", 0, false);
+  CHECK(nav_dlg_out.has_value());
+  const auto* dlg = nav_dlg_out->FindDict("jsDialog");
+  CHECK(dlg && *dlg->FindString("type") == "beforeunload");
+  CHECK(dlg->FindString("message")->empty());
+  c_nav.Release();
+  env.cdp.sent.clear();
+  base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+
+  ardia::g_refused_frame = nullptr;
+  ardia::ActArgs empty_type;
+  empty_type.action = ardia::ActAction::kType;
+  empty_type.text = "";
+  empty_type.clear = false;
+  empty_type.submit = false;
+  empty_type.settle = false;
+  empty_type.observe_page = false;
+  std::optional<base::DictValue> empty_out;
+  auto c_empty = ardia::StartActOpCallback(
+      &wc, std::move(empty_type),
+      base::BindOnce([](std::optional<base::DictValue>* out,
+                        base::expected<base::DictValue, std::string> res) {
+        CHECK(res.has_value());
+        *out = std::move(*res);
+      }, &empty_out));
+  DrainCdpOk(env);
+  CHECK(empty_out.has_value());
+  CHECK(!empty_out->FindBool("inputDelivered").value_or(true));
+  c_empty.Release();
+  base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+
+  env.on_tab_op = [&](ardia::TabOpArgs args, ardia::TabOpDone done) {
+    if (args.kind == ardia::TabOpKind::kPageDelta) {
+      CHECK(args.since_gen.has_value() && *args.since_gen == 0);
+      ardia::g_refuse_tab_read = true;
+      std::move(done).Run(base::unexpected("failed"));
+    }
+  };
+  ardia::ActArgs policy_complete;
+  policy_complete.action = ardia::ActAction::kPress;
+  policy_complete.key = "Enter";
+  policy_complete.settle = false;
+  std::string complete_refused;
+  auto c_pol = ardia::StartActOpCallback(
+      &wc, std::move(policy_complete),
+      base::BindOnce([](std::string* err,
+                        base::expected<base::DictValue, std::string> res) {
+        CHECK(!res.has_value());
+        *err = res.error();
+      }, &complete_refused));
+  DrainCdpOk(env);
+  if (!main_rfh.widget.redraw_callbacks.empty()) {
+    auto cb = std::move(main_rfh.widget.redraw_callbacks.back());
+    main_rfh.widget.redraw_callbacks.pop_back();
+    std::move(cb).Run(true);
+  }
+  CHECK(!complete_refused.empty());
+  ardia::g_refuse_tab_read = false;
+  c_pol.Release();
   base::SequencedTaskRunner::GetCurrentDefault()->Drain();
   ardia::ActiveFakeActCdp() = nullptr;
   ardia::g_env = nullptr;
@@ -371,6 +561,7 @@ int main() {
   TestActArgValidation();
   TestClickSettleObserveAndBeforeCursors();
   TestInputNotDeliveredAndJsDialogAbortAndOversize();
+  TestReviewRegressionsFocusedPolicyOverlapDialogAndNoOpType();
   std::puts("track b act scenarios passed");
   return 0;
 }

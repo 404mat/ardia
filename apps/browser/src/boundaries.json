@@ -917,7 +917,7 @@
         "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#NetworkDelta",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_act_args.cc#ActArgsFromDict",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_act_args.cc#ValidActNavigateUrl",
-        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_args.cc#AssembleActReply",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_reply.cc#AssembleActReply",
         "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn checked_act_params"
       ],
       "detected": false
@@ -925,42 +925,48 @@
     {
       "id": "engine-cli-page-data:page-delta",
       "source": "page",
-      "guard": "Incremental page diffs (Ardia.pageDelta, ac_cli_page_delta and tabs.snapshot with sinceGen) keep at most kMaxPageDeltaHistory (8) snapshots per tab in PageDeltaCache, invalidate history on cross-document navigation, PrimaryPageChanged, RenderFrameHostChanged and DevTools policy changes (CliPolicyWatch), strip userinfo from reported URLs (SafePageUrl), clip titles to 512 bytes, and cap diff size at kMaxPageDeltaBytes (256 KiB) and kMaxPageDeltaEntries (600) or >80% churn before returning fullRequired: true",
+      "guard": "Incremental page diffs (Ardia.pageDelta, ac_cli_page_delta and tabs.snapshot with sinceGen) keep at most kMaxPageDeltaHistory (8) snapshots per tab in PageDeltaCache, cap concurrent Ardia.pageDelta reads at kMaxConcurrentPageDeltas (4), invalidate history on cross-document navigation, PrimaryPageChanged, RenderFrameHostChanged and DevTools policy changes (CliPolicyWatch), strip userinfo from reported URLs (SafePageUrl), clip titles to 512 bytes, avoid advancing the baseline when delta-only calls return fullRequired, and enforce the serialized JSON byte budget kMaxPageDeltaBytes (256 KiB) plus kMaxPageDeltaEntries (600) or >80% churn before returning fullRequired: true",
       "checks": [
         "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.h#kMaxPageDeltaHistory",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.h#kMaxPageDeltaBytes",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.h#kMaxPageDeltaEntries",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.cc#SafePageUrl",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.cc#PageDeltaHistory::BuildDelta",
-        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_signals.cc#StartPageDeltaSignal"
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_signals.cc#StartPageDeltaSignal",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_signals.cc#kMaxConcurrentPageDeltas"
       ],
       "detected": false
     },
     {
       "id": "engine-cli-page-data:network-ring",
       "source": "page",
-      "guard": "The per-tab network-error ring (Ardia.networkDelta and ac_cli_network_delta) observes WebContentsObserver::ResourceLoadComplete with zero CDP overhead, skips off-the-record tabs, holds at most kNetworkRingSize (200) failed (net_error != net::OK or HTTP >= 400) or slow (>= 2000 ms) loads, strips username, password, query and fragment via GURL::Replacements (SanitizeNetworkUrl; blob/filesystem keep only scheme + origin, other schemes only scheme:) and never logs headers or cookies, and withholds entries from frames DevTools policy forbids inspecting (FrameInspectable, IsInspectionAllowed)",
+      "guard": "The per-tab network-error ring (Ardia.networkDelta and ac_cli_network_delta) observes WebContentsObserver::ResourceLoadComplete with zero CDP overhead, skips off-the-record tabs, holds at most kNetworkRingSize (200) failed (net_error != net::OK or HTTP >= 400) or slow (>= 2000 ms) loads, strips username, password, query and fragment via GURL::Replacements (SanitizeNetworkUrl; blob/filesystem keep only scheme + origin, other schemes only scheme:) and redacts URLs in Rust (redact_network_delta), never logs headers or cookies, enforces RemoteDebuggingAllowed, privileged-page refusal, plugin file isolation and DevTools policy on both capture and read (NetworkTabRefusal, FrameInspectable, IsInspectionAllowed)",
       "checks": [
         "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.h#kNetworkRingSize",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.h#kSlowNetworkRequestMs",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#SanitizeNetworkUrl",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#ShouldRecordNetworkLoad",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#NetworkTabRefusal",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#NetworkDelta",
-        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_signals.cc#ReadNetwork"
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_signals.cc#ReadNetwork",
+        "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn redact_network_delta"
       ],
       "detected": false
     },
     {
       "id": "socket-family:engine-act",
       "source": "socket",
-      "guard": "tabs.act (ac_cli_act) validates action, target ref/point, key/code, text (<= 4096 bytes, no NUL) and navigate URL (http/https without userinfo, about:blank, or file only when allowFilePages) in both checked_act_params and ActArgsFromDict, enforces CliReadRefusal and CliPolicyWatch, captures before-action console/network/page cursors before dispatching trusted input, listens for Page.javascriptDialogOpening so modal JS dialogs never wedge settle, and caps the combined observe payload at kMaxActReplyBytes (900 KiB) so it never exceeds the 1 MiB socket line limit",
+      "guard": "tabs.act (ac_cli_act) validates action, target ref/point, key/code, text (<= 4096 bytes, no NUL) and navigate URL (http/https without userinfo, about:blank, or file only when allowFilePages) in both checked_act_params and ActArgsFromDict, enforces CliReadRefusal, CliPolicyWatch, FocusedFrameRefusal before keyboard/text input, plugin file isolation (plugin_reads_page), and single-act-per-tab serialization, captures before-action console/network/page cursors before dispatching trusted input, handles Page.javascriptDialogOpening across all phases with DialogFrameRefused withholding, redacts secrets in consoleDelta and networkDelta (redact_act_reply), and enforces the serialized kMaxActReplyBytes (900 KiB) budget with cursor-preserving trimming",
       "checks": [
         "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn checked_act_params",
+        "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn redact_act_reply",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_act.h#kMaxActTextBytes",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_act.h#kMaxActReplyBytes",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_act_args.cc#ValidActNavigateUrl",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_act_args.cc#ActArgsFromDict",
-        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_args.cc#AssembleActReply"
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_reply.cc#FocusedFrameRefusal",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_reply.cc#DialogFrameRefused",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_reply.cc#AssembleActReply"
       ],
       "detected": false
     },

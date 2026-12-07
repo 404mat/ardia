@@ -5,29 +5,26 @@
 #include <deque>
 #include <memory>
 #include <optional>
+#include <set>
 #include <string>
+#include <tuple>
 #include <utility>
 
 #include "base/functional/bind.h"
 #include "base/functional/callback_helpers.h"
 #include "base/location.h"
 #include "base/memory/weak_ptr.h"
-#include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
 #include "base/timer/timer.h"
-#include "build/build_config.h"
 #include "chrome/browser/ardia/ac_cli_cdp.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
-#include "chrome/browser/ardia/ac_cli_page_delta.h"
-#include "chrome/browser/ardia/ac_cli_page_model.h"
 #include "chrome/browser/ardia/ac_cli_tab_ops.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/render_widget_host.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "ui/gfx/geometry/size.h"
-#include "url/gurl.h"
 
 namespace ardia {
 namespace {
@@ -35,11 +32,9 @@ namespace {
 constexpr base::TimeDelta kActPresentationCap = base::Milliseconds(500);
 constexpr base::TimeDelta kActExtraBudget = base::Seconds(15);
 
-bool KeyNeedsCharEvent(std::string_view key, int modifiers) {
-  if ((modifiers & (2 | 4)) != 0) {
-    return false;
-  }
-  return key == "Enter" || key.size() == 1;
+std::set<content::WebContents*>& ActiveActTabs() {
+  static std::set<content::WebContents*> active;
+  return active;
 }
 
 class ActOp : public content::WebContentsObserver {
@@ -62,6 +57,7 @@ class ActOp : public content::WebContentsObserver {
   }
 
   ~ActOp() override {
+    ReleaseTabLock();
     if (op_id_) {
       FinishCliOp(op_id_);
     }
@@ -73,6 +69,13 @@ class ActOp : public content::WebContentsObserver {
         args_(std::move(args)),
         done_(std::move(done)) {}
 
+  void ReleaseTabLock() {
+    if (locked_tab_) {
+      ActiveActTabs().erase(locked_tab_);
+      locked_tab_ = nullptr;
+    }
+  }
+
   void Begin() {
     ++CliCounts().acts;
     content::WebContents* contents = web_contents();
@@ -80,6 +83,11 @@ class ActOp : public content::WebContentsObserver {
             CliReadRefusal(contents, args_.allow_file_pages)) {
       return Fail(*refused);
     }
+    if (ActiveActTabs().contains(contents)) {
+      return Fail("another tabs.act is already running on this tab");
+    }
+    ActiveActTabs().insert(contents);
+    locked_tab_ = contents;
     if (!args_.owner.empty()) {
       op_id_ = RegisterCliOp(
           args_.owner,
@@ -94,18 +102,7 @@ class ActOp : public content::WebContentsObserver {
         FROM_HERE, args_.settle_args.timeout + kActExtraBudget,
         base::BindOnce(&ActOp::Fail, base::Unretained(this),
                        std::string("the action didn't finish in time")));
-
-    RefStore::CreateForWebContents(contents);
-    cursors_.before_url = SafePageUrl(contents->GetLastCommittedURL());
-    cursors_.before_main_nav_seq = RefStore::MainNavSeqOf(contents);
-    cursors_.console_cursor = CurrentConsoleCursor(contents);
-    cursors_.network_cursor = CurrentNetworkCursor(contents);
-    if (args_.since_gen.has_value()) {
-      cursors_.page_since_gen = args_.since_gen;
-    } else if (const uint64_t latest = PageDeltaCache::LatestGenOf(contents);
-               latest > 0) {
-      cursors_.page_since_gen = latest;
-    }
+    cursors_ = CaptureActCursors(contents, args_);
 
     std::string error;
     cdp_ = CdpSession::Attach(
@@ -122,8 +119,7 @@ class ActOp : public content::WebContentsObserver {
   }
 
   void PolicyChanged() {
-    if (std::optional<std::string> refused =
-            CliReadRefusal(web_contents(), args_.allow_file_pages)) {
+    if (auto refused = CliReadRefusal(web_contents(), args_.allow_file_pages)) {
       Fail(*refused);
     }
   }
@@ -133,74 +129,106 @@ class ActOp : public content::WebContentsObserver {
                   const std::string&,
                   size_t,
                   bool) {
-    if (finished_ || method != "Page.javascriptDialogOpening" ||
-        js_dialog_.has_value()) {
+    if (finished_) {
       return;
     }
-    ActDialog dialog;
-    if (const std::string* type = params.FindString("type")) {
-      dialog.type = ClippedUtf8(*type, 32);
+    if (method == "Network.requestWillBeSent") {
+      if (const std::string* id = params.FindString("requestId");
+          id && !id->empty() && in_flight_requests_.size() < 256) {
+        in_flight_requests_.insert(*id);
+      }
+      return;
     }
-    if (const std::string* msg = params.FindString("message")) {
-      dialog.message = ClippedUtf8(*msg, 512);
+    if (method == "Network.loadingFinished" ||
+        method == "Network.loadingFailed") {
+      if (const std::string* id = params.FindString("requestId")) {
+        in_flight_requests_.erase(*id);
+        if (waiting_action_net_ &&
+            in_flight_requests_.size() <=
+                static_cast<size_t>(args_.settle_args.max_inflight)) {
+          waiting_action_net_ = false;
+          action_net_timer_.Stop();
+          BeginSettleChild();
+        }
+      }
+      return;
     }
-    if (const std::string* url = params.FindString("url")) {
-      dialog.url = SafePageUrl(GURL(*url));
+    if (method != "Page.javascriptDialogOpening" || js_dialog_.has_value()) {
+      return;
     }
-    if (const std::string* prompt = params.FindString("defaultPrompt")) {
-      dialog.default_prompt = ClippedUtf8(*prompt, 256);
-    }
-    js_dialog_ = std::move(dialog);
-    if (settling_) {
+    js_dialog_ = ParseActDialog(web_contents(), params);
+    if (acting_ || settling_ || waiting_action_net_ || waiting_presentation_) {
+      if (acting_) {
+        input_delivered_ = true;
+      }
+      acting_ = false;
       settling_ = false;
+      waiting_action_net_ = false;
+      waiting_presentation_ = false;
+      queued_keys_.clear();
+      action_net_timer_.Stop();
+      presentation_timer_.Stop();
+      ++child_epoch_;
       cancel_child_.RunAndReset();
       StartObserve();
     }
   }
 
   void OnPageEnabled(CdpResult) {
-    if (finished_) {
+    if (finished_) return;
+    if (args_.settle) {
+      cdp_->Send("Network.enable", base::DictValue(),
+                 base::BindOnce(&ActOp::OnNetworkArmed, weak_factory_.GetWeakPtr()));
       return;
     }
+    DispatchAction();
+  }
+
+  void OnNetworkArmed(CdpResult) {
+    if (!finished_) DispatchAction();
+  }
+
+  void DispatchAction() {
+    if (finished_) return;
+    acting_ = true;
     switch (args_.action) {
       case ActAction::kClick:
         return RunClick(true);
       case ActAction::kType:
-        if (!args_.ref.empty() || args_.point.has_value()) {
-          return RunClick(false);
-        }
-        return RunTypeClear();
+        return (!args_.ref.empty() || args_.point.has_value()) ? RunClick(false)
+                                                               : RunTypeClear();
       case ActAction::kPress:
-        if (!args_.ref.empty() || args_.point.has_value()) {
-          return RunClick(false);
-        }
-        return RunPressKey(args_.key, args_.code, args_.modifiers, true);
+        return (!args_.ref.empty() || args_.point.has_value())
+                   ? RunClick(false)
+                   : RunPressKey(args_.key, args_.code, args_.modifiers, true);
       case ActAction::kNavigate:
         return RunNavigate();
     }
   }
 
+  void InstallChild(uint64_t epoch, base::ScopedClosureRunner runner) {
+    if (!finished_ && child_epoch_ == epoch) {
+      cancel_child_ = std::move(runner);
+    } else {
+      std::ignore = runner.Release();
+    }
+  }
+
   void RunClick(bool final_action) {
-    TabOpArgs click;
-    click.kind = TabOpKind::kClick;
-    click.owner = args_.owner;
-    click.ref = args_.ref;
-    click.point = args_.point;
-    click.force = args_.force;
-    click.button = final_action ? args_.button : "left";
-    click.click_count = final_action ? args_.click_count : 1;
-    click.modifiers = final_action ? args_.modifiers : 0;
-    click.allow_file_pages = args_.allow_file_pages;
-    cancel_child_ = StartTabOpCallback(
-        web_contents(), std::move(click),
-        base::BindOnce(&ActOp::OnClickDone, weak_factory_.GetWeakPtr(),
-                       final_action));
+    const uint64_t epoch = ++child_epoch_;
+    InstallChild(
+        epoch,
+        StartTabOpCallback(
+            web_contents(), BuildActClickArgs(args_, final_action),
+            base::BindOnce(&ActOp::OnClickDone, weak_factory_.GetWeakPtr(),
+                           final_action)));
   }
 
   void OnClickDone(bool final_action,
                    base::expected<base::DictValue, std::string> outcome) {
-    cancel_child_.Release();
-    if (finished_) {
+    ++child_epoch_;
+    std::ignore = cancel_child_.Release();
+    if (finished_ || !acting_) {
       return;
     }
     if (!outcome.has_value()) {
@@ -212,6 +240,7 @@ class ActOp : public content::WebContentsObserver {
       details.Set("clicked", false);
       details.Set("reason", outcome.error());
       action_details_ = std::move(details);
+      acting_ = false;
       input_delivered_ = false;
       ++CliCounts().acts_not_delivered;
       return StartObserve();
@@ -219,11 +248,13 @@ class ActOp : public content::WebContentsObserver {
     const bool clicked = outcome->FindBool("clicked").value_or(false);
     action_details_ = std::move(*outcome);
     if (!clicked) {
+      acting_ = false;
       input_delivered_ = false;
       ++CliCounts().acts_not_delivered;
       return StartObserve();
     }
     if (final_action) {
+      acting_ = false;
       input_delivered_ = true;
       return StartSettle();
     }
@@ -234,30 +265,25 @@ class ActOp : public content::WebContentsObserver {
   }
 
   void RunTypeClear() {
-    if (!args_.clear) {
-      return RunInsertText();
+    if (auto refused = FocusedFrameRefusal(web_contents(), args_.allow_file_pages)) {
+      return Fail(*refused);
     }
-#if BUILDFLAG(IS_MAC)
-    const int select_all_mod = 4;
-#else
-    const int select_all_mod = 2;
-#endif
-    queued_keys_.clear();
-    queued_keys_.push_back(
-        KeyEventParams("rawKeyDown", "a", "KeyA", select_all_mod));
-    queued_keys_.push_back(
-        KeyEventParams("keyUp", "a", "KeyA", select_all_mod));
-    queued_keys_.push_back(
-        KeyEventParams("rawKeyDown", "Backspace", "Backspace", 0));
-    queued_keys_.push_back(
-        KeyEventParams("keyUp", "Backspace", "Backspace", 0));
-    PumpQueuedKeys(base::BindOnce(&ActOp::RunInsertText,
-                                  weak_factory_.GetWeakPtr()));
+    if (!args_.clear) return RunInsertText();
+    queued_keys_ = BuildActClearKeys();
+    PumpQueuedKeys(base::BindOnce(&ActOp::OnClearDone, weak_factory_.GetWeakPtr()));
+  }
+
+  void OnClearDone() {
+    if (!finished_ && acting_) {
+      clear_sent_ = true;
+      RunInsertText();
+    }
   }
 
   void PumpQueuedKeys(base::OnceClosure then) {
-    if (finished_) {
-      return;
+    if (finished_ || !acting_) return;
+    if (auto refused = FocusedFrameRefusal(web_contents(), args_.allow_file_pages)) {
+      return Fail(*refused);
     }
     if (queued_keys_.empty()) {
       std::move(then).Run();
@@ -271,38 +297,32 @@ class ActOp : public content::WebContentsObserver {
   }
 
   void OnQueuedKeyDone(base::OnceClosure then, CdpResult result) {
-    if (finished_) {
-      return;
-    }
-    if (!result.has_value()) {
-      return ActionFailed(result.error());
-    }
+    if (finished_ || !acting_) return;
+    if (!result.has_value()) return ActionFailed(result.error());
     PumpQueuedKeys(std::move(then));
   }
 
   void RunInsertText() {
+    if (auto refused = FocusedFrameRefusal(web_contents(), args_.allow_file_pages)) {
+      return Fail(*refused);
+    }
     if (args_.text.empty()) {
-      if (args_.submit) {
-        return RunPressKey("Enter", "Enter", 0, true);
-      }
-      input_delivered_ = true;
+      if (args_.submit) return RunPressKey("Enter", "Enter", 0, true);
+      acting_ = false;
+      input_delivered_ = clear_sent_;
+      if (!input_delivered_) ++CliCounts().acts_not_delivered;
       return StartSettle();
     }
     cdp_->Send("Input.insertText", base::DictValue().Set("text", args_.text),
-               base::BindOnce(&ActOp::OnTextInserted,
-                              weak_factory_.GetWeakPtr()));
+               base::BindOnce(&ActOp::OnTextInserted, weak_factory_.GetWeakPtr()));
   }
 
   void OnTextInserted(CdpResult result) {
-    if (finished_) {
-      return;
-    }
-    if (!result.has_value()) {
-      return ActionFailed(result.error());
-    }
-    if (args_.submit) {
-      return RunPressKey("Enter", "Enter", 0, true);
-    }
+    if (finished_ || !acting_) return;
+    if (!result.has_value()) return ActionFailed(result.error());
+    text_inserted_ = true;
+    if (args_.submit) return RunPressKey("Enter", "Enter", 0, true);
+    acting_ = false;
     input_delivered_ = true;
     StartSettle();
   }
@@ -311,21 +331,17 @@ class ActOp : public content::WebContentsObserver {
                    const std::string& code,
                    int modifiers,
                    bool final_step) {
-    queued_keys_.clear();
-    queued_keys_.push_back(KeyEventParams("rawKeyDown", key, code, modifiers));
-    if (KeyNeedsCharEvent(key, modifiers)) {
-      queued_keys_.push_back(KeyEventParams("char", key, code, modifiers));
+    if (auto refused = FocusedFrameRefusal(web_contents(), args_.allow_file_pages)) {
+      return Fail(*refused);
     }
-    queued_keys_.push_back(KeyEventParams("keyUp", key, code, modifiers));
+    queued_keys_ = BuildActPressKeys(key, code, modifiers);
     PumpQueuedKeys(base::BindOnce(&ActOp::OnKeySequenceDone,
                                   weak_factory_.GetWeakPtr(), final_step));
   }
 
   void OnKeySequenceDone(bool final_step) {
-    if (finished_) {
-      return;
-    }
-    if (final_step) {
+    if (!finished_ && acting_ && final_step) {
+      acting_ = false;
       input_delivered_ = true;
       StartSettle();
     }
@@ -337,7 +353,7 @@ class ActOp : public content::WebContentsObserver {
   }
 
   void OnNavigated(CdpResult result) {
-    if (finished_) {
+    if (finished_ || !acting_) {
       return;
     }
     if (!result.has_value()) {
@@ -347,16 +363,20 @@ class ActOp : public content::WebContentsObserver {
         err && !err->empty()) {
       return ActionFailed(*err);
     }
+    acting_ = false;
     input_delivered_ = true;
     StartSettle();
   }
 
   void ActionFailed(const std::string& reason) {
+    acting_ = false;
     base::DictValue details;
     details.Set("reason", ClippedUtf8(reason, 200));
     action_details_ = std::move(details);
-    input_delivered_ = false;
-    ++CliCounts().acts_not_delivered;
+    input_delivered_ = text_inserted_ || clear_sent_;
+    if (!input_delivered_) {
+      ++CliCounts().acts_not_delivered;
+    }
     StartObserve();
   }
 
@@ -371,14 +391,41 @@ class ActOp : public content::WebContentsObserver {
             CliReadRefusal(web_contents(), args_.allow_file_pages)) {
       return Fail(*refused);
     }
+    if (in_flight_requests_.size() >
+        static_cast<size_t>(args_.settle_args.max_inflight)) {
+      waiting_action_net_ = true;
+      action_net_timer_.Start(
+          FROM_HERE, args_.settle_args.timeout,
+          base::BindOnce(&ActOp::OnActionNetTimeout,
+                         weak_factory_.GetWeakPtr()));
+      return;
+    }
+    BeginSettleChild();
+  }
+
+  void OnActionNetTimeout() {
+    if (!finished_ && waiting_action_net_) {
+      waiting_action_net_ = false;
+      BeginSettleChild();
+    }
+  }
+
+  void BeginSettleChild() {
+    if (finished_ || js_dialog_.has_value()) {
+      return StartPresentation();
+    }
     settling_ = true;
-    cancel_child_ = StartSettleOpCallback(
-        web_contents(), args_.settle_args,
-        base::BindOnce(&ActOp::OnSettled, weak_factory_.GetWeakPtr()));
+    const uint64_t epoch = ++child_epoch_;
+    InstallChild(
+        epoch,
+        StartSettleOpCallback(
+            web_contents(), args_.settle_args,
+            base::BindOnce(&ActOp::OnSettled, weak_factory_.GetWeakPtr())));
   }
 
   void OnSettled(base::expected<base::DictValue, std::string> outcome) {
-    cancel_child_.Release();
+    ++child_epoch_;
+    std::ignore = cancel_child_.Release();
     if (finished_ || !settling_) {
       return;
     }
@@ -434,72 +481,35 @@ class ActOp : public content::WebContentsObserver {
             CliReadRefusal(contents, args_.allow_file_pages)) {
       return Fail(*refused);
     }
-    if (auto console =
-            ConsoleDelta(contents, cursors_.console_cursor.seq,
-                         cursors_.console_cursor.generation > 0
-                             ? std::optional<double>(
-                                   cursors_.console_cursor.generation)
-                             : std::nullopt,
-                         args_.console_limit);
-        console.has_value()) {
-      console_delta_ = std::move(*console);
-    }
-    if (auto network =
-            NetworkDelta(contents, cursors_.network_cursor.seq,
-                         cursors_.network_cursor.generation > 0
-                             ? std::optional<double>(
-                                   cursors_.network_cursor.generation)
-                             : std::nullopt,
-                         args_.network_limit);
-        network.has_value()) {
-      network_delta_ = std::move(*network);
-    }
     if (!args_.observe_page || js_dialog_.has_value()) {
       return Complete(std::nullopt);
     }
-    TabOpArgs delta;
-    delta.kind = TabOpKind::kPageDelta;
-    delta.owner = args_.owner;
-    delta.since_gen = cursors_.page_since_gen;
-    delta.max_refs = args_.max_refs;
-    delta.max_text = args_.max_text;
-    delta.interactive_only = args_.interactive_only;
-    delta.whole_page = args_.whole_page;
-    delta.occlusion = args_.occlusion;
-    delta.max_delta_bytes = args_.max_delta_bytes;
-    delta.allow_file_pages = args_.allow_file_pages;
-    cancel_child_ = StartTabOpCallback(
-        contents, std::move(delta),
-        base::BindOnce(&ActOp::OnPageDelta, weak_factory_.GetWeakPtr()));
+    const uint64_t epoch = ++child_epoch_;
+    InstallChild(
+        epoch,
+        StartTabOpCallback(
+            contents, BuildActPageDeltaArgs(args_, cursors_),
+            base::BindOnce(&ActOp::OnPageDelta, weak_factory_.GetWeakPtr())));
   }
 
   void OnPageDelta(base::expected<base::DictValue, std::string> outcome) {
-    cancel_child_.Release();
-    if (finished_) {
-      return;
-    }
-    if (outcome.has_value()) {
-      Complete(std::move(*outcome));
-    } else {
-      Complete(std::nullopt);
+    ++child_epoch_;
+    std::ignore = cancel_child_.Release();
+    if (!finished_) {
+      Complete(outcome.has_value() ? std::optional<base::DictValue>(std::move(*outcome))
+                                   : std::nullopt);
     }
   }
 
   void Complete(std::optional<base::DictValue> page_delta) {
-    content::WebContents* contents = web_contents();
-    if (!contents || contents->IsBeingDestroyed()) {
-      return Fail("the tab closed");
+    auto result = BuildFinalActOutcome(
+        web_contents(), args_, cursors_, input_delivered_, presented_,
+        std::move(action_details_), std::move(settle_summary_),
+        std::move(js_dialog_), std::move(page_delta));
+    if (!result.has_value()) {
+      return Fail(result.error());
     }
-    const std::string after_url = SafePageUrl(contents->GetLastCommittedURL());
-    const std::string after_title =
-        ClippedUtf8(base::UTF16ToUTF8(contents->GetTitle()), 512);
-    const uint64_t after_nav_seq = RefStore::MainNavSeqOf(contents);
-    Finish(AssembleActReply(
-        args_.action, input_delivered_, presented_, cursors_, after_url,
-        after_title, after_nav_seq, std::move(action_details_),
-        std::move(settle_summary_), std::move(js_dialog_),
-        std::move(console_delta_), std::move(network_delta_),
-        std::move(page_delta), args_.allow_file_pages));
+    Finish(std::move(*result));
   }
 
   void Fail(const std::string& why) {
@@ -512,13 +522,18 @@ class ActOp : public content::WebContentsObserver {
       return;
     }
     finished_ = true;
+    acting_ = false;
     settling_ = false;
+    waiting_action_net_ = false;
     waiting_presentation_ = false;
     deadline_.Stop();
+    action_net_timer_.Stop();
     presentation_timer_.Stop();
+    ++child_epoch_;
     cancel_child_.RunAndReset();
     drawing_.RunAndReset();
     cdp_.reset();
+    ReleaseTabLock();
     Observe(nullptr);
     if (done_) {
       std::move(done_).Run(std::move(outcome));
@@ -530,42 +545,33 @@ class ActOp : public content::WebContentsObserver {
   ActArgs args_;
   ActDone done_;
   ActCursors cursors_;
+  content::WebContents* locked_tab_ = nullptr;
   int op_id_ = 0;
+  uint64_t child_epoch_ = 0;
   bool finished_ = false;
+  bool acting_ = false;
+  bool clear_sent_ = false;
+  bool text_inserted_ = false;
   bool input_delivered_ = false;
   bool presented_ = false;
   bool settling_ = false;
+  bool waiting_action_net_ = false;
   bool waiting_presentation_ = false;
+  std::set<std::string> in_flight_requests_;
   std::optional<ActDialog> js_dialog_;
   std::optional<base::DictValue> action_details_;
   std::optional<base::DictValue> settle_summary_;
   std::deque<base::DictValue> queued_keys_;
-  base::DictValue console_delta_;
-  base::DictValue network_delta_;
   base::ScopedClosureRunner drawing_;
   base::ScopedClosureRunner cancel_child_;
   std::unique_ptr<CliPolicyWatch> policy_;
   std::unique_ptr<CdpSession> cdp_;
   base::OneShotTimer deadline_;
+  base::OneShotTimer action_net_timer_;
   base::OneShotTimer presentation_timer_;
   base::WeakPtrFactory<ActOp> weak_factory_{this};
 };
 
-}
-
-void StartActOp(content::WebContents* contents, ActArgs args, Reply out) {
-  std::ignore = StartActOpCallback(
-      contents, std::move(args),
-      base::BindOnce(
-          [](Reply out, base::expected<base::DictValue, std::string> outcome) {
-            if (outcome.has_value()) {
-              out.Send(std::move(outcome.value()));
-            } else {
-              out.Error(outcome.error());
-            }
-          },
-          std::move(out)))
-                    .Release();
 }
 
 base::ScopedClosureRunner StartActOpCallback(content::WebContents* contents,

@@ -1,6 +1,7 @@
 import pathlib
 import shutil
 import subprocess
+import sys
 import tempfile
 import unittest
 
@@ -11,6 +12,14 @@ TRACK_B = TESTS / "cli_agentic_track_b"
 TRACK_B_STUBS = TRACK_B / "stubs"
 FASTPATHS = TESTS / "cli_fastpaths"
 MEDIA_LEAN = TESTS / "cli_media_lean"
+
+BUILD_CONFIG = (
+    "#pragma once\n"
+    "#define BUILDFLAG(flag) (BUILDFLAG_INTERNAL_##flag())\n"
+    "#define BUILDFLAG_INTERNAL_IS_WIN() (0)\n"
+    f"#define BUILDFLAG_INTERNAL_IS_MAC() ({1 if sys.platform == 'darwin' else 0})\n"
+    f"#define BUILDFLAG_INTERNAL_IS_LINUX() ({1 if sys.platform.startswith('linux') else 0})\n"
+)
 
 SANITIZED = [
     "clang++",
@@ -30,8 +39,11 @@ SANITIZED = [
 
 def build_and_run(test, sources, includes, passed):
     with tempfile.TemporaryDirectory(prefix="ardia-cli-track-b-") as directory:
-        executable = pathlib.Path(directory) / "scenarios"
-        flags = [flag for include in includes for flag in ("-I", str(include))]
+        root_dir = pathlib.Path(directory)
+        (root_dir / "build").mkdir()
+        (root_dir / "build" / "build_config.h").write_text(BUILD_CONFIG)
+        executable = root_dir / "scenarios"
+        flags = [flag for include in [*includes, root_dir] for flag in ("-I", str(include))]
         compiled = subprocess.run(
             [*SANITIZED, *flags, *map(str, sources), "-o", str(executable)],
             capture_output=True,
@@ -103,6 +115,7 @@ class CliAgenticTrackBTests(unittest.TestCase):
                 ROOT / "ac_cli_console_ring.cc",
                 ROOT / "ac_cli_network_ring.cc",
                 ROOT / "ac_cli_act_args.cc",
+                ROOT / "ac_cli_act_reply.cc",
                 ROOT / "ac_cli_act.cc",
                 TRACK_B / "act_scenarios.cc",
             ],

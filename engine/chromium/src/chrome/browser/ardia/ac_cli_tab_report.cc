@@ -276,6 +276,56 @@ base::DictValue RenderSnapshot(const PageModel& model,
   return out;
 }
 
+base::DictValue RenderSnapshotFromRecord(const PageModel& model,
+                                         const PageSnapshotRecord& record,
+                                         const std::map<int, int>& occluded_by,
+                                         const SnapshotRender& render) {
+  base::ListValue listed;
+  int interactive = 0;
+  for (const PageSnapshotItem& item : record.items) {
+    if (item.interactive) {
+      ++interactive;
+    }
+    listed.Append(SerializeSnapshotItem(item));
+  }
+  CliCounts().snapshot_refs += listed.size();
+  base::DictValue out;
+  out.Set("generation", record.ref_generation);
+  out.Set("mainNavSeq", static_cast<double>(record.main_nav_seq));
+  if (!record.frame_id.empty()) {
+    out.Set("frameId", record.frame_id);
+  }
+  out.Set("viewport", base::ListValue()
+                          .Append(std::round(record.viewport.width()))
+                          .Append(std::round(record.viewport.height())));
+  out.Set("scope", record.scope);
+  if (record.scope == "modal" && !record.modal_ref.empty()) {
+    ++CliCounts().snapshots_modal;
+    base::DictValue modal;
+    modal.Set("ref", record.modal_ref);
+    modal.Set("name", record.modal_name);
+    out.Set("modal", std::move(modal));
+  }
+  if (!record.focused_ref.empty()) {
+    out.Set("focused", record.focused_ref);
+  }
+  out.Set("refs", std::move(listed));
+  out.Set("truncated", record.truncated);
+  out.Set("counts", base::DictValue()
+                        .Set("nodes", static_cast<int>(model.items.size()))
+                        .Set("frames", static_cast<int>(model.frames.size()))
+                        .Set("interactive", interactive)
+                        .Set("occluded",
+                             static_cast<int>(occluded_by.size()))
+                        .Set("framesTruncated", model.frames_truncated));
+  if (render.occlusion_unavailable) {
+    out.Set("occlusion", "unavailable");
+  } else if (render.occlusion) {
+    out.Set("occlusion", static_cast<int>(render.checks));
+  }
+  return out;
+}
+
 base::DictValue FinalizeTabSnapshot(content::WebContents* contents,
                                     const PageModel& model,
                                     RefStore* refs,
@@ -294,23 +344,42 @@ base::DictValue FinalizeTabSnapshot(content::WebContents* contents,
 
   if (delta_only || since_gen.has_value()) {
     base::DictValue delta = cache->BuildDelta(since_gen, record, max_delta_bytes);
-    const uint64_t snapshot_gen = cache->Record(std::move(record));
-    delta.Set("snapshotGen", static_cast<double>(snapshot_gen));
     const bool full_required = delta.FindBool("fullRequired").value_or(false);
+    const bool unchanged = delta.FindBool("unchanged").value_or(false);
     if (full_required) {
       ++CliCounts().page_deltas_full_fallback;
-    } else if (delta.FindBool("unchanged").value_or(false)) {
+    } else if (unchanged) {
       ++CliCounts().page_deltas_unchanged;
     }
     if (delta_only) {
+      if (full_required) {
+        delta.Set("snapshotGen", static_cast<double>(cache->latest_gen()));
+        return delta;
+      }
+      if (unchanged) {
+        const uint64_t kept = since_gen.value_or(cache->latest_gen());
+        delta.Set("snapshotGen", static_cast<double>(kept));
+        return delta;
+      }
+      const uint64_t snapshot_gen = cache->Record(std::move(record));
+      delta.Set("snapshotGen", static_cast<double>(snapshot_gen));
       return delta;
     }
     if (!full_required) {
       ++CliCounts().page_deltas;
       delta.Set("delta", true);
+      if (unchanged) {
+        delta.Set("snapshotGen",
+                  static_cast<double>(since_gen.value_or(cache->latest_gen())));
+      } else {
+        const uint64_t snapshot_gen = cache->Record(std::move(record));
+        delta.Set("snapshotGen", static_cast<double>(snapshot_gen));
+      }
       return delta;
     }
-    base::DictValue full = RenderSnapshot(model, refs, occluded_by, render);
+    base::DictValue full =
+        RenderSnapshotFromRecord(model, record, occluded_by, render);
+    const uint64_t snapshot_gen = cache->Record(std::move(record));
     full.Set("snapshotGen", static_cast<double>(snapshot_gen));
     full.Set("url", url);
     full.Set("title", title);
@@ -321,8 +390,9 @@ base::DictValue FinalizeTabSnapshot(content::WebContents* contents,
     return full;
   }
 
+  base::DictValue full =
+      RenderSnapshotFromRecord(model, record, occluded_by, render);
   const uint64_t snapshot_gen = cache->Record(std::move(record));
-  base::DictValue full = RenderSnapshot(model, refs, occluded_by, render);
   full.Set("snapshotGen", static_cast<double>(snapshot_gen));
   full.Set("url", url);
   full.Set("title", title);

@@ -51,6 +51,7 @@ class RenderFrameHost {
   bool live = true;
   bool cross_process = false;
   bool primary_main = true;
+  void* web_ui = nullptr;
   BrowserContext default_ctx;
   BrowserContext* browser_context = &default_ctx;
   RenderWidgetHost widget;
@@ -65,6 +66,7 @@ class RenderFrameHost {
   url::Origin GetLastCommittedOrigin() const { return url::Origin::Create(url); }
   bool IsRenderFrameLive() const { return live; }
   bool IsInPrimaryMainFrame() const { return primary_main; }
+  void* GetWebUI() const { return web_ui; }
   BrowserContext* GetBrowserContext() const { return browser_context; }
   RenderFrameHost* GetParentOrOuterDocument() const { return parent; }
   bool IsCrossProcessSubframe() const { return cross_process; }
@@ -249,6 +251,7 @@ class WebContents {
   std::u16string title;
   bool destroyed = false;
   bool loading = false;
+  void* web_ui = nullptr;
   Visibility visibility = Visibility::VISIBLE;
   std::vector<WebContentsObserver*> observers;
   std::map<std::type_index, std::unique_ptr<UserDataHolder>> user_data;
@@ -263,6 +266,7 @@ class WebContents {
   RenderFrameHost* GetFocusedFrame() { return focused_frame ? focused_frame : main_frame; }
   RenderWidgetHostView* GetRenderWidgetHostView() { return &view; }
   BrowserContext* GetBrowserContext() { return browser_context; }
+  void* GetWebUI() const { return web_ui; }
   const GURL& GetVisibleURL() const { return visible_url; }
   const GURL& GetLastCommittedURL() const { return committed_url; }
   const std::u16string& GetTitle() const { return title; }

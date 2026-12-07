@@ -143,7 +143,21 @@ void RefStore::DidFinishNavigation(content::NavigationHandle*) {}
 std::optional<gfx::RectF> RefStore::LookupBox(std::string_view) const {
   return std::nullopt;
 }
+uint64_t RefStore::MainNavSeqOf(content::WebContents*) { return 1; }
 WEB_CONTENTS_USER_DATA_KEY_IMPL(RefStore);
+
+PageDeltaHistory::PageDeltaHistory() = default;
+PageDeltaHistory::~PageDeltaHistory() = default;
+const PageSnapshotRecord* PageDeltaHistory::Latest() const { return nullptr; }
+PageDeltaCache::PageDeltaCache(content::WebContents* contents)
+    : content::WebContentsUserData<PageDeltaCache>(*contents),
+      content::WebContentsObserver(contents) {}
+PageDeltaCache::~PageDeltaCache() = default;
+void PageDeltaCache::DidFinishNavigation(content::NavigationHandle*) {}
+void PageDeltaCache::PrimaryPageChanged(content::Page&) {}
+void PageDeltaCache::RenderFrameHostChanged(content::RenderFrameHost*,
+                                            content::RenderFrameHost*) {}
+WEB_CONTENTS_USER_DATA_KEY_IMPL(PageDeltaCache);
 
 std::vector<PageSnapshotItem> PageDeltaCache::LatestVisibleInteractiveOf(
     content::WebContents*) {
