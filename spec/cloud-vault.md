@@ -122,11 +122,24 @@ Every item row on the server is `(user_id, item_id, kind, version, revision, del
 - **Tombstones**: delete writes `deleted = true, data = NULL` at a new version and revision, so every device
   sees it. A tombstone can be revived by a write that expects its version.
 - **Client**: edits are sealed immediately into an encrypted pending queue in plugin storage (offline-safe),
-  pushed with `expectedVersion = baseVersion`. On conflict the newer `updatedAt` wins; a losing local edit is
-  dropped and the panel says so; a winning one is re-sealed on top of the server's version and pushed again (3
-  attempts). Recording a fill (`lastUsedAt`) keeps the item's `updatedAt`, so using a login on one device never
-  outranks a real edit made on another. An envelope older than the version this device has already seen raises `RollbackError`; one that
-  fails to open is set aside as damaged while the rest of the vault keeps working.
+  pushed with `expectedVersion = baseVersion` in batches of at most 100 changes and 1.5 MiB, one after another
+  until the queue drains. Every envelope the server sends is opened with the vault key before it touches local
+  state: one that fails to open never replaces the saved copy and never counts as a delete, so a pending edit is
+  re-sealed on top of it and pushed (repairing the server), and the panel reports how many replies it refused.
+  On a conflict between authenticated copies the newer `updatedAt` (from inside the ciphertext, never the
+  server's column) wins; a losing local edit is dropped and the panel says so; a winning one is re-sealed on top
+  of the server's version and pushed again (3 attempts). An edit always beats a tombstone, whose time the server
+  could forge. When the server reports an item `missing`, a pending edit is created again at version 1 and a
+  pending delete is dropped; when it holds a different kind under the same id (`409`), the edit is kept as a copy
+  under a new id. Recording a fill (`lastUsedAt`) keeps the item's `updatedAt`, so using a login on one device
+  never outranks a real edit made on another. An envelope older than the version this device has already seen
+  raises `RollbackError`; one with no trusted local copy is set aside as damaged while the rest of the vault
+  keeps working.
+- **Lock races**: the vault counts locks. Unlock, item decrypts, saves and sync capture the count before every
+  crypto call and drop the answer (wiping any returned key) when a lock landed in between, so a late reply
+  can't reinstall the vault key or repopulate items. The panel clears its editor, search, selection, typed
+  secrets and error banners on every lock or account change, and a generated password that arrives after a
+  lock or after the editor closed is discarded.
 
 ## 5. Sessions (Better Auth)
 
@@ -137,6 +150,16 @@ Every item row on the server is `(user_id, item_id, kind, version, revision, del
 - `POST /api/auth/sign-in/email` returns a session token in `set-auth-token` (bearer plugin). The plugin keeps
   `{server, token, userId, email}` only in `ardia/secrets` (the keychain), never in plugin storage.
 - `GET /api/auth/get-session` revalidates on start; a `401` forgets the token. `POST /api/auth/sign-out` ends it.
+- A `401` while signed in marks the session expired without touching local data. The panel shows "Session
+  expired — Sign in again to resume sync"; the master password signs in again for the same account
+  (`Controller.reauthenticate`, refused if the server answers with a different user id), stores the new token,
+  unlocks if needed and pushes the queued edits. Only an explicit Sign Out deletes the local encrypted vault.
+- **Email verification** (`VAULT_REQUIRE_EMAIL_VERIFICATION=1`): sign-up still returns a session, Better Auth
+  emails a 24-hour link from `/api/auth/verify-email`, and `PUT /api/v1/vault/key` answers `403` until
+  `emailVerified` is true, so nobody can create a vault for an address they don't control. Links go through
+  the `sendVerificationEmail` hook in `apps/vault/src/auth.ts`; `src/mail.ts` posts them to an HTTPS mail relay
+  (`VAULT_VERIFICATION_WEBHOOK` with bearer `VAULT_VERIFICATION_WEBHOOK_TOKEN`). Self-hosted and test servers
+  leave it off and take the key straight away.
 - `GET /api/v1/vault/devices` lists the account's sessions without tokens; `DELETE /api/v1/vault/devices/:id`
   revokes one through Better Auth.
 - Sessions last 30 days and refresh daily; cookies are `httpOnly`, `sameSite=strict` and secure on https.
@@ -208,12 +231,22 @@ the image carries a `HEALTHCHECK` on `/healthz`. Two instances give rolling depl
 `VAULT_BETTER_AUTH_SECRET` and `VAULT_POSTGRES_PASSWORD` must exist in the Hexclave project before the first
 `infra/vault/deploy.sh`; the deploy workflow does not deploy this service, so going live stays a deliberate step.
 
+To turn on email verification in production, run the SMTP relay as a private Hexclave service (or use the mail
+provider's HTTPS send API) that accepts `POST {to, subject, text}` with a bearer token and holds the SMTP
+credentials itself. Add the token as the Hexclave secret `VAULT_VERIFICATION_WEBHOOK_TOKEN` (32+ characters),
+then set `VAULT_REQUIRE_EMAIL_VERIFICATION=1`, `VAULT_VERIFICATION_WEBHOOK=https://…` and
+`VAULT_VERIFICATION_WEBHOOK_TOKEN: secret(...)` on `ardia-vault`. The service refuses to start with
+verification on and no webhook, so links can't silently go nowhere.
+
 ## 8. Not yet
 
 - Master-password change and vault-key rotation in the client (the server already supports versioned key
   rotation with `expectedKeyVersion`).
 - Filling WebKit tabs (the companion is a Chromium extension), inline card and address fill, and passkey
   creation; passkey records are metadata only.
-- Pruning old tombstones, and a full Public Suffix List for the optional site-wide match mode (the built-in list
-  covers common multi-label suffixes and hosting platforms, and treats any two-letter country code under a
-  generic second level such as `co`, `com` or `org` as a suffix; the default exact-origin mode needs none).
+- Pruning old tombstones, and a full Public Suffix List for the optional site-wide match mode. Until then site
+  mode fails closed: it reaches sibling hosts only under known generic TLDs (`com`, `org`, `net`, `io`, `dev`,
+  `app`, `ai` …) or a country code's known second levels (`co.uk`, `com.au`, `co.jp`, `com.pl` …), treats
+  listed hosting platforms (`github.io`, `blogspot.com`, `vercel.app` …) as suffixes, and falls back to the
+  exact host for anything else, so `a.ne.jp` and `b.ne.jp` or `bank.co.ve` and `phish.co.ve` never match. The
+  default exact-origin mode needs none of it.

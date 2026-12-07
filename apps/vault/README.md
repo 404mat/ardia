@@ -11,9 +11,9 @@ Elysia routes, Better Auth sessions and PostgreSQL. It stores only ciphertext; t
 | `GET /healthz` | `{ ok, db }`, `503` when Postgres doesn't answer |
 | `/api/auth/*` | Better Auth: `sign-up/email`, `sign-in/email`, `get-session`, `sign-out` (bearer tokens in `set-auth-token`) |
 | `GET /api/v1/prelogin?email=` | The account's KDF settings, or a stable decoy for an unknown email |
-| `GET`, `PUT /api/v1/vault/key` | The wrapped vault key; `PUT` takes `expectedKeyVersion` and answers `409` when it's stale |
+| `GET`, `PUT /api/v1/vault/key` | The wrapped vault key; `PUT` takes `expectedKeyVersion` and answers `409` when it's stale, `403` before the email is verified when verification is on |
 | `GET /api/v1/vault/items?since=&limit=` | Envelopes and tombstones after a revision, with `nextRevision` and `hasMore` |
-| `PUT /api/v1/vault/items/:id` | Upsert with `expectedVersion`; `409` carries the server's envelope |
+| `PUT /api/v1/vault/items/:id` | Upsert with `expectedVersion`; `409` carries the server's envelope (also when the id holds another kind) |
 | `DELETE /api/v1/vault/items/:id?expectedVersion=` | Writes a tombstone other devices pull |
 | `POST /api/v1/vault/sync` | Up to 100 changes in one transaction, all or none, then a pull |
 | `GET /api/v1/vault/devices`, `DELETE /api/v1/vault/devices/:id` | List and sign out sessions |
@@ -36,6 +36,14 @@ Migrations also run on start (set `VAULT_MIGRATE_ON_START=0` to skip). Instead o
 CORS allow-list (empty by default; the plugin doesn't need CORS). `VAULT_DB_POOL` sets the pool size.
 `VAULT_CLIENT_IP_HEADER` names the header your proxy sets to the client's address (default `x-forwarded-for`,
 of which only the last hop, the one your proxy added, counts); rate limits and Better Auth both key on it.
+
+Email verification is off by default, which suits self-hosting and tests. `VAULT_REQUIRE_EMAIL_VERIFICATION=1`
+makes Better Auth email a 24-hour link at sign-up and refuses `PUT /api/v1/vault/key` with `403` until the
+address is verified, so nobody can claim a vault for an email they don't own. The link goes through the
+`sendVerificationEmail` hook in `src/auth.ts`; the server posts `{to, subject, text}` to
+`VAULT_VERIFICATION_WEBHOOK` (https) with `Authorization: Bearer $VAULT_VERIFICATION_WEBHOOK_TOKEN` (32+
+characters), so any SMTP relay or mail API with an HTTPS endpoint works. Verification on without a webhook
+refuses to start.
 
 Then install the plugin (copy `extras/plugins/cloud-vault` to `~/.config/ardia/plugins/cloud-vault`), turn it
 on, and enter `http://localhost:3000` as the server on its sign-in screen. Only loopback addresses may use http.
@@ -60,6 +68,11 @@ volume, private). Before the first deploy, add two secrets to the Hexclave proje
 | --- | --- |
 | `VAULT_BETTER_AUTH_SECRET` | 48 or more random bytes, base64 |
 | `VAULT_POSTGRES_PASSWORD` | A random database password |
+
+To require verification in production, add `VAULT_VERIFICATION_WEBHOOK_TOKEN` as a third secret, point
+`VAULT_VERIFICATION_WEBHOOK` at the SMTP relay's HTTPS endpoint (a private Hexclave service holding the SMTP
+credentials, or the mail provider's send API), and set `VAULT_REQUIRE_EMAIL_VERIFICATION=1` on `ardia-vault`
+in `infra/vault/hexclave.deploy.ts`; see `spec/cloud-vault.md` §7.
 
 Then `infra/vault/deploy.sh build` tests and stages the app, and `infra/vault/deploy.sh deploy` ships it.
 The Deploy workflow doesn't deploy this group, so every release of the service is a deliberate step.

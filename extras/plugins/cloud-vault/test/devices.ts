@@ -1,0 +1,70 @@
+import { VaultApi } from "../src/api.ts";
+import { AuthClient } from "../src/auth.ts";
+import type { CryptoBackend } from "../src/backend.ts";
+import { Vault } from "../src/vault.ts";
+import { FakeServer } from "./fakeServer.ts";
+import { backend, clock, fromFetch, memorySecrets, memoryStorage } from "./helpers.ts";
+
+export const SERVER = "https://vault.test";
+export const PASSWORD = "correct horse battery staple";
+
+export async function device(server: FakeServer, email: string, create: boolean, time = clock(), crypto: CryptoBackend = backend) {
+  const api = new VaultApi(SERVER, fromFetch(server.fetch));
+  const secrets = memorySecrets();
+  const storage = memoryStorage();
+  const auth = new AuthClient(api, crypto, secrets);
+  const signed = create ? await auth.signUp(email, PASSWORD) : await auth.signIn(email, PASSWORD);
+  const vault = await Vault.load(crypto, storage, signed.session.server, signed.session.userId, time.now);
+  if (create) {
+    const made = await vault.create(signed.keys, signed.kdf);
+    await api.putKey(0, made.wrappedKey);
+  } else {
+    await vault.adoptKey((await api.getKey())!, signed.keys, signed.kdf);
+  }
+  return { api, vault, storage, secrets, auth, time };
+}
+
+export const login = (title: string, password: string) => ({ title, username: "octo", password, urls: ["https://github.com"] });
+
+type Held = { op: string; result: Uint8Array; release: () => void };
+
+export function gatedBackend(base: CryptoBackend = backend) {
+  const holds = new Map<string, number>();
+  const held: Held[] = [];
+  const waiters: (() => void)[] = [];
+  const wrap =
+    <A extends unknown[]>(op: string, call: (...args: A) => Promise<Uint8Array>) =>
+    async (...args: A): Promise<Uint8Array> => {
+      const result = await call(...args);
+      const count = holds.get(op) ?? 0;
+      if (count > 0) {
+        holds.set(op, count - 1);
+        await new Promise<void>((release) => {
+          held.push({ op, result, release });
+          for (const wake of waiters.splice(0)) wake();
+        });
+      }
+      return result;
+    };
+  const gated: CryptoBackend = {
+    random: wrap("random", base.random),
+    pbkdf2: wrap("pbkdf2", base.pbkdf2),
+    hkdf: wrap("hkdf", base.hkdf),
+    seal: wrap("seal", base.seal),
+    open: wrap("open", base.open),
+    hmac: wrap("hmac", base.hmac),
+  };
+  return {
+    backend: gated,
+    hold(op: string, count = 1) {
+      holds.set(op, (holds.get(op) ?? 0) + count);
+    },
+    async next(op: string): Promise<Held> {
+      for (;;) {
+        const index = held.findIndex((entry) => entry.op === op);
+        if (index >= 0) return held.splice(index, 1)[0];
+        await new Promise<void>((wake) => waiters.push(wake));
+      }
+    },
+  };
+}

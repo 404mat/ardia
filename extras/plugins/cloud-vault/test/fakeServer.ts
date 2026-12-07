@@ -12,6 +12,9 @@ type User = {
 
 type Change = { id: string; kind: string; expectedVersion: number; data: string | null };
 
+export const SERVER_MAX_BATCH = 100;
+export const SERVER_MAX_BODY = 2 * 1024 * 1024;
+
 function reply(status: number, body: unknown, headers: Record<string, string> = {}): Response {
   return new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json", ...headers } });
 }
@@ -22,15 +25,18 @@ export class FakeServer {
   seen: { method: string; path: string; body: string }[] = [];
   offline = false;
   nextId = 1;
+  batches: number[] = [];
+  expired = new Set<string>();
 
   fetch = async (request: Request): Promise<Response> => {
     if (this.offline) throw new Error("the server couldn't be reached");
     const url = new URL(request.url);
     const body = request.method === "GET" ? "" : await request.text();
+    if (body.length > SERVER_MAX_BODY) return reply(413, { error: "the request is too large" });
     this.seen.push({ method: request.method, path: url.pathname + url.search, body });
     const input = body ? JSON.parse(body) : {};
     const token = (request.headers.get("authorization") ?? "").replace(/^Bearer /, "");
-    const user = this.users.get(this.sessions.get(token) ?? "");
+    const user = this.expired.has(token) ? undefined : this.users.get(this.sessions.get(token) ?? "");
     const path = url.pathname;
     if (path === "/api/auth/sign-up/email") {
       if (this.users.has(input.email)) return reply(422, { message: "user exists" });
@@ -65,6 +71,8 @@ export class FakeServer {
       return reply(200, this.page(user, Number(url.searchParams.get("since") ?? 0), Number(url.searchParams.get("limit") ?? 200)));
     }
     if (path === "/api/v1/vault/sync") {
+      if (input.changes.length > SERVER_MAX_BATCH) return reply(400, { error: "send 1 to 100 changes at a time" });
+      this.batches.push(input.changes.length);
       const result = this.apply(user, input.changes as Change[]);
       if (!result.ok) return reply(409, { conflicts: result.conflicts, missing: result.missing });
       return reply(200, { applied: result.applied, ...this.page(user, input.since, 500) });
@@ -93,6 +101,8 @@ export class FakeServer {
       if ((current?.version ?? 0) !== change.expectedVersion || (!current && change.data === null)) {
         if (current) conflicts.push({ ...current });
         else missing.push(change.id);
+      } else if (current && change.data !== null && !current.deleted && current.kind !== change.kind) {
+        conflicts.push({ ...current });
       }
     }
     if (conflicts.length || missing.length) return { ok: false as const, conflicts, missing };
@@ -112,6 +122,10 @@ export class FakeServer {
       return { ...envelope };
     });
     return { ok: true as const, applied };
+  }
+
+  expireSessions(): void {
+    for (const token of this.sessions.keys()) this.expired.add(token);
   }
 
   user(email: string): User {

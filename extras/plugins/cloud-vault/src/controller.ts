@@ -1,9 +1,10 @@
-import { VaultApi } from "./api.ts";
+import { ApiError, VaultApi } from "./api.ts";
 import type { Device, Http } from "./api.ts";
 import { AuthClient } from "./auth.ts";
 import type { SecretStore, Signed } from "./auth.ts";
 import { AutofillBroker } from "./autofill.ts";
 import type { CryptoBackend } from "./backend.ts";
+import { wipe } from "./bytes.ts";
 import { generatePassword } from "./generator.ts";
 import type { GeneratorOptions } from "./generator.ts";
 import { search } from "./items.ts";
@@ -11,7 +12,7 @@ import type { Card, Kind, Login, Summary, VaultItem } from "./items.ts";
 import { parseOrigin } from "./matching.ts";
 import { syncNow } from "./sync.ts";
 import { parseTotp, totpAt } from "./totp.ts";
-import { RollbackError, STATE_KEY, Vault } from "./vault.ts";
+import { LockedError, RollbackError, STATE_KEY, Vault } from "./vault.ts";
 import type { Storage } from "./vault.ts";
 
 export const SETTINGS_KEY = "settings";
@@ -32,6 +33,7 @@ export type View = {
   error: string | null;
   notice: string | null;
   lastSyncAt: number | null;
+  sessionExpired: boolean;
   pending: number;
   damaged: number;
   captures: { origin: string; username: string; updates: string | null }[];
@@ -65,6 +67,8 @@ export class Controller {
   notice: string | null = null;
   lastActivity = 0;
   lastSyncAt: number | null = null;
+  sessionExpired = false;
+  epoch = 0;
   clip: { text: string; at: number } | null = null;
   listeners = new Set<() => void>();
 
@@ -109,6 +113,7 @@ export class Controller {
       error: this.error,
       notice: this.notice,
       lastSyncAt: this.lastSyncAt,
+      sessionExpired: this.sessionExpired,
       pending: this.vault ? Object.keys(this.vault.state.pending).length : 0,
       damaged: this.vault?.damaged.size ?? 0,
       captures: this.broker.captures.map(({ origin, username, updates }) => ({ origin, username, updates })),
@@ -123,12 +128,23 @@ export class Controller {
     try {
       return await work();
     } catch (error) {
-      this.error = error instanceof Error ? error.message : String(error);
+      this.report(error);
       return null;
     } finally {
       this.busy = null;
       this.changed();
     }
+  }
+
+  private report(error: unknown): void {
+    if (error instanceof LockedError && !this.vault?.unlocked) return;
+    if (error instanceof ApiError && error.status === 401 && this.vault) {
+      this.sessionExpired = true;
+      this.error = null;
+      return;
+    }
+    if (error instanceof RollbackError) this.error = "the server sent an older copy of your vault; Cloud Vault kept this device's copy";
+    else this.error = error instanceof Error ? error.message : String(error);
   }
 
   private idle(): boolean {
@@ -172,6 +188,8 @@ export class Controller {
   }
 
   private async open(signed: Signed, create: boolean): Promise<void> {
+    this.epoch++;
+    this.sessionExpired = false;
     this.settings.email = signed.session.email;
     await this.deps.storage.set(SETTINGS_KEY, this.settings);
     const vault = await Vault.load(this.deps.backend, this.deps.storage, signed.session.server, signed.session.userId, this.deps.now);
@@ -204,15 +222,31 @@ export class Controller {
     });
   }
 
+  reauthenticate(password: string): Promise<void | null> {
+    return this.run("Signing in again", async () => {
+      const vault = this.vault;
+      if (!vault) throw new Error("sign in first");
+      const signed = await this.auth.signIn(this.settings.email, password, vault.state.userId);
+      if (vault.unlocked) wipe(signed.keys.authKey, signed.keys.wrapKey);
+      else await vault.unlockWith(signed.keys);
+      this.sessionExpired = false;
+      await this.syncQuietly();
+    });
+  }
+
   lock(): void {
+    this.epoch++;
     this.vault?.lock();
     this.broker.clear();
     this.notice = null;
+    this.error = null;
     void this.clearClipboard(true);
     this.changed();
   }
 
   private async endSession(): Promise<void> {
+    this.epoch++;
+    this.sessionExpired = false;
     this.vault?.lock();
     this.broker.clear();
     await this.deps.storage.set(STATE_KEY, null);
@@ -229,11 +263,12 @@ export class Controller {
     try {
       const report = await syncNow(this.vault, this.api);
       this.lastSyncAt = this.deps.now();
+      this.sessionExpired = false;
       const remoteWins = report.resolutions.filter((resolution) => resolution.kept === "remote").length;
       if (remoteWins > 0) this.notice = `${remoteWins} newer edit${remoteWins === 1 ? "" : "s"} from another device replaced changes made here`;
+      if (report.rejected > 0) this.notice = `${report.rejected} item${report.rejected === 1 ? "" : "s"} from the server failed their integrity check; this device kept its own copy`;
     } catch (error) {
-      if (error instanceof RollbackError) this.error = "the server sent an older copy of your vault; Cloud Vault kept this device's copy";
-      else this.error = error instanceof Error ? error.message : String(error);
+      this.report(error);
     }
   }
 
@@ -350,7 +385,7 @@ export class Controller {
     const now = this.deps.now();
     await this.clearClipboard();
     if (!this.unlockedNow()) return;
-    if (!this.busy && (this.lastSyncAt === null || now - this.lastSyncAt >= SYNC_EVERY_MS)) {
+    if (!this.busy && !this.sessionExpired && (this.lastSyncAt === null || now - this.lastSyncAt >= SYNC_EVERY_MS)) {
       await this.syncQuietly();
       this.changed();
     }

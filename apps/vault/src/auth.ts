@@ -11,6 +11,12 @@ export const SESSION_DAYS = 30;
 
 export type Kdf = { algorithm: typeof KDF_ALGORITHM; iterations: number; salt: string };
 
+export const VERIFICATION_HOURS = 24;
+
+export type VerificationMessage = { email: string; url: string };
+
+export type VerificationSender = (message: VerificationMessage) => Promise<void>;
+
 export type AuthOptions = {
   database: unknown;
   secret: string;
@@ -18,7 +24,22 @@ export type AuthOptions = {
   trustedOrigins: string[];
   rateLimit: boolean;
   rateLimitStorage: "memory" | "database";
+  sendVerificationEmail?: VerificationSender;
 };
+
+export function verificationConfig(send: VerificationSender | undefined) {
+  if (!send) return {};
+  return {
+    emailVerification: {
+      sendOnSignUp: true,
+      autoSignInAfterVerification: false,
+      expiresIn: 60 * 60 * VERIFICATION_HOURS,
+      sendVerificationEmail: async ({ user, url }: { user: { email: string }; url: string }) => {
+        await send({ email: user.email, url });
+      },
+    },
+  };
+}
 
 export function parseKdf(raw: unknown): Kdf | null {
   if (typeof raw !== "string" || raw.length > 512) return null;
@@ -56,6 +77,7 @@ export function authConfig(options: AuthOptions) {
       autoSignIn: true,
       requireEmailVerification: false,
     },
+    ...verificationConfig(options.sendVerificationEmail),
     user: {
       additionalFields: {
         kdf: { type: "string" as const, required: true, input: true, returned: false },

@@ -3,6 +3,7 @@ import { createApp } from "./app.ts";
 import { createAuth } from "./auth.ts";
 import { ConfigError, readConfig } from "./config.ts";
 import { createPool, migrate } from "./db.ts";
+import { webhookSender } from "./mail.ts";
 import { PostgresRepository } from "./postgres.ts";
 
 async function main(): Promise<void> {
@@ -19,9 +20,10 @@ async function main(): Promise<void> {
     trustedOrigins: config.allowedOrigins,
     rateLimit: true,
     rateLimitStorage: "database",
+    sendVerificationEmail: config.verificationWebhook ? webhookSender(config.verificationWebhook, config.verificationWebhookToken) : undefined,
   });
   const repo = new PostgresRepository(pool);
-  const { fetch } = createApp({ auth, repo, secret: config.secret, baseURL: config.baseURL, allowedOrigins: config.allowedOrigins, clientIpHeader: config.clientIpHeader });
+  const { fetch } = createApp({ auth, repo, secret: config.secret, baseURL: config.baseURL, allowedOrigins: config.allowedOrigins, clientIpHeader: config.clientIpHeader, requireEmailVerification: config.requireEmailVerification });
   const server = serve({ fetch, port: config.port, hostname: config.host, silent: true, gracefulShutdown: false });
   await server.ready();
   console.log(`[vault] listening on ${config.host}:${config.port}`);

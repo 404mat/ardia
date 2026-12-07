@@ -1,4 +1,4 @@
-import { InvalidChange, checkChanges } from "./repository.ts";
+import { checkChanges } from "./repository.ts";
 import type { Applied, AuditEvent, Change, Envelope, KeyRecord, KeyWrite, Page, VaultRepository } from "./repository.ts";
 
 type UserRow = { id: string; email: string; kdf?: string };
@@ -66,7 +66,7 @@ export class MemoryRepository implements VaultRepository {
           if (current) conflicts.push({ ...current });
           else missing.push(change.id);
         } else if (current && change.data !== null && !current.deleted && current.kind !== change.kind) {
-          throw new InvalidChange("an item can't change its kind");
+          conflicts.push({ ...current });
         }
       }
       if (conflicts.length || missing.length) return { ok: false as const, conflicts, missing };

@@ -69,7 +69,9 @@ for (const store of STORES) {
     assert.equal(missing.status, 409);
     assert.deepEqual(missing.body.missing, [itemId(2)]);
     const changeKind = await call(h, "PUT", `/api/v1/vault/items/${itemId(1)}`, { kind: "note", expectedVersion: 2, data: envelope() }, token);
-    assert.equal(changeKind.status, 400);
+    assert.equal(changeKind.status, 409);
+    assert.equal(changeKind.body.current.kind, "login");
+    assert.equal(changeKind.body.current.version, 2);
     await h.close();
   });
 

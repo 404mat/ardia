@@ -3,12 +3,12 @@ import { LiquidGlass, TextInput } from "ardia/widgets";
 import { active, activeChanged } from "ardia/tabs";
 import { companionReady, controller, offerFill, startRuntime } from "./runtime.ts";
 import { hostLabel, masked, maskedEdit, syncLabel } from "./mask.ts";
-import type { Kind, Login, Summary } from "./items.ts";
+import { EMPTY_DRAFT, PanelState, draftOf } from "./editor.ts";
+import type { Draft } from "./editor.ts";
+import type { Login, Summary } from "./items.ts";
 
 type Tab = { id: string; url: string; title: string } | null;
-type Draft = { id?: string; title: string; username: string; password: string; url: string; totp: string };
 
-const EMPTY_DRAFT: Draft = { title: "", username: "", password: "", url: "", totp: "" };
 const MAX_ROWS = 200;
 
 function Button(props: { label: string; onClick: () => void; primary?: boolean; danger?: boolean }) {
@@ -55,17 +55,16 @@ function Status() {
 type Form = {
   server: string;
   email: string;
-  secret: string;
   setServer: (value: string) => void;
   setEmail: (value: string) => void;
-  setSecret: (value: string) => void;
+  state: PanelState;
 };
 
 function SignIn(props: { form: Form }) {
   const { form } = props;
+  const { state } = form;
   const submit = (create: boolean) => {
-    const password = form.secret;
-    form.setSecret("");
+    const password = state.takeSecret();
     const go = async () => {
       if (form.server !== controller.view().server) await controller.configure(form.server);
       if (controller.error) return;
@@ -79,7 +78,7 @@ function SignIn(props: { form: Form }) {
       <div class="text-xs text-muted">Your master password never leaves this Mac. The server only stores ciphertext.</div>
       <Field placeholder="Server" value={form.server} onChange={form.setServer} />
       <Field placeholder="Email" value={form.email} onChange={form.setEmail} />
-      <SecretField placeholder="Master password" secret={form.secret} onChange={form.setSecret} onSubmit={() => submit(false)} />
+      <SecretField placeholder="Master password" secret={state.secret} onChange={(value) => state.setSecret(value)} onSubmit={() => submit(false)} />
       <div class="flex flex-row gap-2">
         <Button label="Sign In" primary onClick={() => submit(false)} />
         <Button label="Create Vault" onClick={() => submit(true)} />
@@ -88,21 +87,35 @@ function SignIn(props: { form: Form }) {
   );
 }
 
-function Unlock(props: { form: Form }) {
-  const { form } = props;
+function Unlock(props: { state: PanelState }) {
+  const { state } = props;
   const submit = () => {
-    const password = form.secret;
-    form.setSecret("");
-    controller.unlock(password).catch(() => {});
+    controller.unlock(state.takeSecret()).catch(() => {});
   };
   return (
     <div class="flex flex-col gap-2 p-3">
       <div class="text-sm font-semibold">Cloud Vault is locked</div>
       <div class="text-xs text-muted">{controller.view().email}</div>
-      <SecretField placeholder="Master password" secret={form.secret} onChange={form.setSecret} onSubmit={submit} />
+      <SecretField placeholder="Master password" secret={state.secret} onChange={(value) => state.setSecret(value)} onSubmit={submit} />
       <div class="flex flex-row gap-2">
         <Button label="Unlock" primary onClick={submit} />
         <Button label="Sign Out" onClick={() => controller.signOut().catch(() => {})} />
+      </div>
+    </div>
+  );
+}
+
+function Reauthenticate(props: { state: PanelState }) {
+  const { state } = props;
+  const submit = () => {
+    controller.reauthenticate(state.takeSecret()).catch(() => {});
+  };
+  return (
+    <div class="flex flex-col gap-2 px-3 py-2 shrink-0">
+      <div class="text-xs text-danger">Session expired — Sign in again to resume sync. Changes made here stay on this Mac until then.</div>
+      <SecretField placeholder="Master password" secret={state.secret} onChange={(value) => state.setSecret(value)} onSubmit={submit} />
+      <div class="flex flex-row gap-2">
+        <Button label="Sign In Again" primary onClick={submit} />
       </div>
     </div>
   );
@@ -137,7 +150,10 @@ function Detail(props: { id: string; onEdit: (draft: Draft) => void; onClose: ()
         {isLogin ? (
           <Button
             label="Edit"
-            onClick={() => props.onEdit({ id: item.id, title: login.title, username: login.username, password: login.password, url: login.urls[0] ?? "", totp: login.totp ?? "" })}
+            onClick={() => {
+              const draft = draftOf(item);
+              if (draft) props.onEdit(draft);
+            }}
           />
         ) : null}
         <Button
@@ -153,18 +169,11 @@ function Detail(props: { id: string; onEdit: (draft: Draft) => void; onClose: ()
   );
 }
 
-function Editor(props: { draft: Draft; setDraft: (next: Draft | null) => void }) {
-  const { draft } = props;
-  const set = (key: keyof Draft) => (value: string) => props.setDraft({ ...draft, [key]: value });
+function Editor(props: { state: PanelState; draft: Draft }) {
+  const { state, draft } = props;
+  const set = (key: keyof Draft) => (value: string) => state.edit({ ...draft, [key]: value });
   const save = () => {
-    const kind: Kind = "login";
-    const data = { title: draft.title || hostLabel(draft.url) || "Login", username: draft.username, password: draft.password, urls: draft.url ? [draft.url] : [], totp: draft.totp || undefined };
-    controller
-      .save(kind, data, draft.id)
-      .then((saved) => {
-        if (saved) props.setDraft(null);
-      })
-      .catch(() => {});
+    state.save().catch(() => {});
   };
   return (
     <div class="flex flex-col gap-2 p-3 border-t border-border shrink-0">
@@ -176,8 +185,8 @@ function Editor(props: { draft: Draft; setDraft: (next: Draft | null) => void })
       <Field placeholder="Verification code setup (otpauth:// or key)" value={draft.totp} onChange={set("totp")} />
       <div class="flex flex-row gap-2">
         <Button label="Save" primary onClick={save} />
-        <Button label="Generate" onClick={() => controller.generate().then((password) => props.setDraft({ ...draft, password })).catch(() => {})} />
-        <Button label="Cancel" onClick={() => props.setDraft(null)} />
+        <Button label="Generate" onClick={() => state.generate().catch(() => {})} />
+        <Button label="Cancel" onClick={() => state.close()} />
       </div>
     </div>
   );
@@ -199,18 +208,9 @@ function Captures() {
   );
 }
 
-type Browse = {
-  query: string;
-  setQuery: (value: string) => void;
-  selected: string | null;
-  setSelected: (value: string | null) => void;
-  draft: Draft | null;
-  setDraft: (value: Draft | null) => void;
-  tab: Tab;
-};
-
-function Vault(props: { browse: Browse }) {
-  const { query, setQuery, selected, setSelected, draft, setDraft, tab } = props.browse;
+function Vault(props: { state: PanelState; tab: Tab }) {
+  const { state, tab } = props;
+  const { query, selected, draft } = state;
   const view = controller.view();
   const site = hostLabel(tab?.url);
   const forSite = tab?.url ? controller.broker.matches(tab.url).map(({ item }) => item.id) : [];
@@ -227,27 +227,28 @@ function Vault(props: { browse: Browse }) {
           <Button label="Lock" onClick={() => controller.lock()} />
         </div>
       </div>
+      {view.sessionExpired ? <Reauthenticate state={state} /> : null}
       <Captures />
       {site && forSite.length ? <div class="px-3 text-xs text-muted shrink-0">{`${forSite.length} saved for ${site}`}</div> : null}
       <div class="relative m-3 rounded-2xl overflow-hidden shrink-0">
         <LiquidGlass radius={16} />
         <div class="relative p-1">
-          <TextInput placeholder="Search logins, cards and notes" value={query} onChange={(value: string) => setQuery(value)} onSubmit={() => {}} />
+          <TextInput placeholder="Search logins, cards and notes" value={query} onChange={(value: string) => state.setQuery(value)} onSubmit={() => {}} />
         </div>
       </div>
       <div class="flex-1 min-h-0 overflow-y-scroll">
         {rows.map((summary) => (
-          <Row key={summary.id} summary={summary} selected={summary.id === selected} onSelect={() => setSelected(summary.id === selected ? null : summary.id)} />
+          <Row key={summary.id} summary={summary} selected={summary.id === selected} onSelect={() => state.setSelected(summary.id === selected ? null : summary.id)} />
         ))}
         {rows.length === 0 ? <div class="px-3 py-2 text-xs text-muted">{query ? "Nothing matches." : "Your vault is empty."}</div> : null}
       </div>
       {draft ? (
-        <Editor draft={draft} setDraft={setDraft} />
+        <Editor state={state} draft={draft} />
       ) : selected ? (
-        <Detail id={selected} onEdit={(next) => setDraft(next)} onClose={() => setSelected(null)} />
+        <Detail id={selected} onEdit={(next) => state.open(next)} onClose={() => state.setSelected(null)} />
       ) : (
         <div class="flex flex-row gap-2 p-3 shrink-0">
-          <Button label="New Login" primary onClick={() => setDraft({ ...EMPTY_DRAFT, url: tab?.url && /^https:/.test(tab.url) ? `https://${site}` : "" })} />
+          <Button label="New Login" primary onClick={() => state.open({ ...EMPTY_DRAFT, url: tab?.url && /^https:/.test(tab.url) ? `https://${site}` : "" })} />
         </div>
       )}
     </div>
@@ -258,24 +259,25 @@ export default function CloudVault(_props: {}, cx: ViewContext<{}>) {
   const [, setVersion] = cx.useState<number>(0);
   const [server, setServer] = cx.useState<string>(() => controller.view().server);
   const [email, setEmail] = cx.useState<string>(() => controller.view().email);
-  const [secret, setSecret] = cx.useState<string>("");
-  const [query, setQuery] = cx.useState<string>("");
-  const [selected, setSelected] = cx.useState<string | null>(null);
-  const [draft, setDraft] = cx.useState<Draft | null>(null);
   const [tab, setTab] = cx.useState<Tab>(() => active() as Tab);
-  const wired = cx.useRef<boolean>(false);
-  if (!wired.current) {
-    wired.current = true;
+  const panel = cx.useRef<PanelState | null>(null);
+  if (!panel.current) {
+    const rerender = () => setVersion((version) => version + 1);
+    const state = new PanelState(controller, rerender);
+    panel.current = state;
     startRuntime();
-    controller.subscribe(() => setVersion((version) => version + 1));
+    controller.subscribe(() => {
+      state.observe();
+      rerender();
+    });
     activeChanged.on((next: Tab) => setTab(next));
   }
-  const form: Form = { server, email, secret, setServer, setEmail, setSecret };
-  const browse: Browse = { query, setQuery, selected, setSelected, draft, setDraft, tab };
+  const state = panel.current;
+  const form: Form = { server, email, setServer, setEmail, state };
   const phase = controller.phase;
   return (
     <div class="flex flex-col size-full bg-background text-foreground" onClick={() => controller.touch()}>
-      {phase === "signedOut" ? <SignIn form={form} /> : phase === "locked" ? <Unlock form={form} /> : <Vault browse={browse} />}
+      {phase === "signedOut" ? <SignIn form={form} /> : phase === "locked" ? <Unlock state={state} /> : <Vault state={state} tab={tab} />}
       <Status />
     </div>
   );

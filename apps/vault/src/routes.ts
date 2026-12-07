@@ -2,12 +2,13 @@ import { Elysia, t } from "elysia";
 import type { Auth } from "./auth.ts";
 import { decoyKdf, parseKdf } from "./auth.ts";
 import { DEFAULT_PAGE, InvalidChange, KINDS, MAX_BATCH, MAX_ENVELOPE_CHARS, MAX_PAGE, MAX_WRAPPED_KEY_CHARS, MIN_WRAPPED_KEY_CHARS, wrappedKeyProblem } from "./repository.ts";
-import type { Change, VaultRepository } from "./repository.ts";
+import type { VaultRepository } from "./repository.ts";
 import { RateLimiter, json } from "./security.ts";
 
-export type RouteDeps = { auth: Auth; repo: VaultRepository; secret: string; perUser: RateLimiter };
+export type RouteDeps = { auth: Auth; repo: VaultRepository; secret: string; perUser: RateLimiter; requireEmailVerification: boolean };
 
-type Session = { user: { id: string; email: string }; session: { id: string; token: string } };
+type SignedIn = NonNullable<Awaited<ReturnType<Auth["api"]["getSession"]>>>;
+type DeviceSession = Awaited<ReturnType<Auth["api"]["listSessions"]>>[number];
 
 const Kind = t.Union(KINDS.map((kind) => t.Literal(kind)));
 const ItemId = t.String({ pattern: "^[A-Za-z0-9_-]{16,64}$" });
@@ -19,6 +20,21 @@ function conflict(conflicts: unknown[], missing: string[] = []): Response {
   return json(409, { error: "the vault changed on another device", current: conflicts[0] ?? null, conflicts, missing });
 }
 
+function required(session: SignedIn | null): SignedIn {
+  if (!session) throw new Error("the vault routes need a session");
+  return session;
+}
+
+function deviceOf(found: DeviceSession, current: SignedIn) {
+  return {
+    id: found.id,
+    createdAt: new Date(found.createdAt).toISOString(),
+    expiresAt: new Date(found.expiresAt).toISOString(),
+    userAgent: found.userAgent ? found.userAgent.slice(0, 200) : null,
+    current: found.id === current.session.id,
+  };
+}
+
 function invalid(error: unknown): Response {
   if (error instanceof InvalidChange) return json(400, { error: error.message });
   throw error;
@@ -27,10 +43,7 @@ function invalid(error: unknown): Response {
 export function vaultRoutes(deps: RouteDeps) {
   const { auth, repo } = deps;
 
-  const signedIn = async (request: Request): Promise<Session | null> => {
-    const found = await auth.api.getSession({ headers: request.headers });
-    return (found as Session | null) ?? null;
-  };
+  const signedIn = async (request: Request): Promise<SignedIn | null> => (await auth.api.getSession({ headers: request.headers })) ?? null;
 
   return new Elysia({ prefix: "/api/v1", normalize: false })
     .get(
@@ -51,7 +64,7 @@ export function vaultRoutes(deps: RouteDeps) {
           if (!allowed.ok) return json(429, { error: "too many requests" }, { "retry-after": String(allowed.retryAfter) });
         })
         .get("/key", async ({ session }) => {
-          const user = session as Session;
+          const user = required(session);
           const key = await repo.getKey(user.user.id);
           if (!key) return json(404, { error: "this account has no vault key yet" });
           const kdf = parseKdf(await repo.kdfForEmail(user.user.email));
@@ -60,7 +73,10 @@ export function vaultRoutes(deps: RouteDeps) {
         .put(
           "/key",
           async ({ session, body }) => {
-            const user = session as Session;
+            const user = required(session);
+            if (deps.requireEmailVerification && !user.user.emailVerified) {
+              return json(403, { error: "verify your email address first; the link is in your inbox" });
+            }
             const problem = wrappedKeyProblem(body.wrappedKey);
             if (problem) return json(400, { error: problem });
             const written = await repo.putKey(user.user.id, body.expectedKeyVersion, body.wrappedKey);
@@ -80,7 +96,7 @@ export function vaultRoutes(deps: RouteDeps) {
         .get(
           "/items",
           async ({ session, query }) => {
-            const user = session as Session;
+            const user = required(session);
             return repo.listItems(user.user.id, query.since ?? 0, query.limit ?? DEFAULT_PAGE);
           },
           {
@@ -93,7 +109,7 @@ export function vaultRoutes(deps: RouteDeps) {
         .put(
           "/items/:id",
           async ({ session, params, body }) => {
-            const user = session as Session;
+            const user = required(session);
             try {
               const result = await repo.applyChanges(user.user.id, [{ id: params.id, kind: body.kind, expectedVersion: body.expectedVersion, data: body.data }]);
               if (!result.ok) return conflict(result.conflicts, result.missing);
@@ -110,7 +126,7 @@ export function vaultRoutes(deps: RouteDeps) {
         .delete(
           "/items/:id",
           async ({ session, params, query }) => {
-            const user = session as Session;
+            const user = required(session);
             try {
               const result = await repo.applyChanges(user.user.id, [{ id: params.id, kind: "login", expectedVersion: query.expectedVersion, data: null }]);
               if (!result.ok) return result.conflicts.length ? conflict(result.conflicts) : json(404, { error: "no such item" });
@@ -124,11 +140,11 @@ export function vaultRoutes(deps: RouteDeps) {
         .post(
           "/sync",
           async ({ session, body }) => {
-            const user = session as Session;
+            const user = required(session);
             let applied: unknown[] = [];
             if (body.changes.length) {
               try {
-                const result = await repo.applyChanges(user.user.id, body.changes as Change[]);
+                const result = await repo.applyChanges(user.user.id, body.changes);
                 if (!result.ok) return conflict(result.conflicts, result.missing);
                 applied = result.applied;
               } catch (error) {
@@ -146,22 +162,15 @@ export function vaultRoutes(deps: RouteDeps) {
           },
         )
         .get("/devices", async ({ session, request }) => {
-          const user = session as Session;
-          const sessions = (await auth.api.listSessions({ headers: request.headers })) as Record<string, unknown>[];
-          const devices = sessions.map((found) => ({
-            id: String(found.id),
-            createdAt: new Date(found.createdAt as string).toISOString(),
-            expiresAt: new Date(found.expiresAt as string).toISOString(),
-            userAgent: typeof found.userAgent === "string" ? found.userAgent.slice(0, 200) : null,
-            current: found.id === user.session.id,
-          }));
-          return { devices };
+          const user = required(session);
+          const sessions = await auth.api.listSessions({ headers: request.headers });
+          return { devices: sessions.map((found) => deviceOf(found, user)) };
         })
         .delete(
           "/devices/:sessionId",
           async ({ session, request, params }) => {
-            const user = session as Session;
-            const sessions = (await auth.api.listSessions({ headers: request.headers })) as { id: string; token: string }[];
+            const user = required(session);
+            const sessions = await auth.api.listSessions({ headers: request.headers });
             const target = sessions.find((found) => found.id === params.sessionId);
             if (!target) return json(404, { error: "no such device" });
             await auth.api.revokeSession({ headers: request.headers, body: { token: target.token } });

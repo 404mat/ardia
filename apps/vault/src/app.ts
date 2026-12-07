@@ -13,6 +13,7 @@ export type AppOptions = {
   clientIpHeader?: string;
   perUserPerMinute?: number;
   perIpPerMinute?: number;
+  requireEmailVerification?: boolean;
   now?: () => number;
 };
 
@@ -37,7 +38,7 @@ export function createApp(options: AppOptions): VaultApp {
       return db ? { ok: true, db: true } : json(503, { ok: false, db: false });
     })
     .mount(options.auth.handler)
-    .use(vaultRoutes({ auth: options.auth, repo: options.repo, secret: options.secret, perUser }));
+    .use(vaultRoutes({ auth: options.auth, repo: options.repo, secret: options.secret, perUser, requireEmailVerification: options.requireEmailVerification ?? false }));
 
   const fetch = async (request: Request): Promise<Response> => {
     const cors = corsHeaders(request.headers.get("origin"), allowed);

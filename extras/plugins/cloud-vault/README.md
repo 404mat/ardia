@@ -14,9 +14,12 @@ A manifest 3 Ardia plugin: an end-to-end encrypted password manager that syncs t
 - **Fills only the page you're looking at.** The companion extension stamps each request with the browser's own
   view of the tab (its URL, frame and focus). The plugin answers only the companion's background, only for the
   top frame of the focused, active tab, and only with logins saved for that exact site (its `www.` twin, an
-  http-to-https upgrade, or, when you choose, its registrable domain).
+  http-to-https upgrade, or, when you choose, its registrable domain under a public suffix Cloud Vault
+  positively knows; anything else falls back to the exact host).
 - **Sync.** Delta pulls from a revision cursor, optimistic concurrency on every write, tombstones for deletes,
-  an offline queue that stays encrypted on disk, and newest-edit-wins conflict handling.
+  an offline queue that stays encrypted on disk and drains in batches the server accepts, and newest-edit-wins
+  conflict handling. Server replies are authenticated with the vault key before they touch local state, so a
+  bad reply can't erase a local edit. An expired session asks you to sign in again and keeps every queued edit.
 - **Locks itself.** After 15 idle minutes, from the Lock command or the panel. Locking wipes the vault key and
   every decrypted item from memory; copied passwords and codes leave the clipboard after 30 seconds.
 
@@ -28,7 +31,7 @@ A manifest 3 Ardia plugin: an end-to-end encrypted password manager that syncs t
 | `src/totp.ts`, `src/matching.ts`, `src/generator.ts`, `src/items.ts` | Codes, site matching, passwords, item model |
 | `src/api.ts`, `src/auth.ts`, `src/vault.ts`, `src/sync.ts` | Server client, Better Auth sessions in `ardia/secrets`, local vault, sync |
 | `src/autofill.ts`, `src/bridge.ts`, `src/rpc.ts` | Fill and save policy, companion messages, the crypto job queue |
-| `src/controller.ts`, `src/runtime.ts`, `src/main.ts`, `src/panel.tsx` | App state, host wiring, commands and the dock panel |
+| `src/controller.ts`, `src/runtime.ts`, `src/main.ts`, `src/panel.tsx`, `src/editor.ts` | App state, host wiring, commands, the dock panel and its editor state |
 | `ext/` | The companion MV3 extension: WebCrypto engine, sender-stamping relay and the page script |
 
 The plugin VM has no WebCrypto, so the companion's background service worker runs every crypto operation. It

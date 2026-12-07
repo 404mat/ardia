@@ -1,6 +1,6 @@
 import { transaction } from "./db.ts";
 import type { Row, SqlClient, SqlPool } from "./db.ts";
-import { InvalidChange, checkChanges, iso } from "./repository.ts";
+import { checkChanges, iso } from "./repository.ts";
 import type { Applied, AuditEvent, Change, Envelope, KeyRecord, KeyWrite, Kind, Page, VaultRepository } from "./repository.ts";
 
 const ITEM_COLUMNS = "item_id, kind, version, revision, deleted, data, updated_at";
@@ -101,7 +101,7 @@ export class PostgresRepository implements VaultRepository {
           if (current) conflicts.push(current);
           else missing.push(change.id);
         } else if (current && change.data !== null && !current.deleted && current.kind !== change.kind) {
-          throw new InvalidChange("an item can't change its kind");
+          conflicts.push(current);
         }
       }
       if (conflicts.length || missing.length) return { ok: false, conflicts, missing };

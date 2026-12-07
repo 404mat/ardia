@@ -8,6 +8,9 @@ export type Config = {
   clientIpHeader: string;
   poolSize: number;
   migrateOnStart: boolean;
+  requireEmailVerification: boolean;
+  verificationWebhook: string | undefined;
+  verificationWebhookToken: string;
 };
 
 export class ConfigError extends Error {
@@ -35,6 +38,12 @@ export function readConfig(env: Record<string, string | undefined>): Config {
   const poolSize = Number(env.VAULT_DB_POOL ?? "10");
   const clientIpHeader = (env.VAULT_CLIENT_IP_HEADER || "x-forwarded-for").toLowerCase();
   if (!/^[a-z0-9-]{1,64}$/.test(clientIpHeader)) throw new ConfigError("VAULT_CLIENT_IP_HEADER must be a header name like fly-client-ip");
+  const requireEmailVerification = ["1", "true"].includes((env.VAULT_REQUIRE_EMAIL_VERIFICATION ?? "").toLowerCase());
+  const verificationWebhook = env.VAULT_VERIFICATION_WEBHOOK || undefined;
+  if (verificationWebhook && !/^https:\/\/[^\s]+$/.test(verificationWebhook)) throw new ConfigError("VAULT_VERIFICATION_WEBHOOK must be an https URL");
+  const verificationWebhookToken = env.VAULT_VERIFICATION_WEBHOOK_TOKEN ?? "";
+  if (verificationWebhook && verificationWebhookToken.length < 32) throw new ConfigError("VAULT_VERIFICATION_WEBHOOK_TOKEN must be at least 32 characters");
+  if (requireEmailVerification && !verificationWebhook) throw new ConfigError("VAULT_REQUIRE_EMAIL_VERIFICATION needs VAULT_VERIFICATION_WEBHOOK to send the links");
   return {
     port,
     host: env.HOST ?? "0.0.0.0",
@@ -45,5 +54,8 @@ export function readConfig(env: Record<string, string | undefined>): Config {
     clientIpHeader,
     poolSize: Number.isInteger(poolSize) && poolSize > 0 && poolSize <= 100 ? poolSize : 10,
     migrateOnStart: env.VAULT_MIGRATE_ON_START !== "0",
+    requireEmailVerification,
+    verificationWebhook,
+    verificationWebhookToken,
   };
 }

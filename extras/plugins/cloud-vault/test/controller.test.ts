@@ -2,6 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 
 import { CLIPBOARD_CLEAR_MS, Controller, SETTINGS_KEY } from "../src/controller.ts";
+import { SESSION_SECRET } from "../src/auth.ts";
 import type { Login } from "../src/items.ts";
 import { FakeServer } from "./fakeServer.ts";
 import { backend, clock, fromFetch, memoryClipboard, memorySecrets, memoryStorage } from "./helpers.ts";
@@ -211,4 +212,60 @@ test("a device keeps the key settings it proved with the master password, not wh
   second.controller.lock();
   await second.controller.unlock(PASSWORD);
   assert.equal(second.controller.phase, "unlocked");
+});
+
+test("an expired session asks to sign in again and keeps every unsynced edit until it does", async () => {
+  const server = new FakeServer();
+  const { controller, storage } = await ready(server);
+  const kept = await controller.save("login", { title: "GitHub", username: "octo", password: "v1", urls: ["https://github.com"] });
+  server.expireSessions();
+  const offline = await controller.save("note", { title: "While expired", body: "queued" });
+  await controller.save("login", { ...(controller.item(kept!.id)!.data as Login), password: "v2" }, kept!.id);
+  assert.equal(controller.view().sessionExpired, true);
+  assert.equal(controller.view().error, null);
+  assert.equal(controller.view().pending, 2);
+  assert.equal(controller.phase, "unlocked");
+  await controller.reauthenticate("not the master password");
+  assert.match(controller.error ?? "", /wrong/);
+  assert.equal(controller.view().sessionExpired, true);
+  assert.equal(controller.view().pending, 2);
+  controller.lock();
+  await controller.reauthenticate(PASSWORD);
+  assert.equal(controller.error, null);
+  assert.equal(controller.phase, "unlocked");
+  assert.equal(controller.view().sessionExpired, false);
+  assert.equal(controller.view().pending, 0);
+  const user = server.user("me@example.com");
+  assert.equal(user.items.get(offline!.id)?.version, 1);
+  assert.equal(user.items.get(kept!.id)?.version, 2);
+  assert.ok(await storage.get("vault"));
+  const other = app(server);
+  await other.controller.start();
+  await other.controller.configure("https://vault.test");
+  await other.controller.signIn("me@example.com", PASSWORD);
+  assert.equal((other.controller.item(kept!.id)?.data as Login).password, "v2");
+  assert.equal(other.controller.item(offline!.id)?.data.title, "While expired");
+});
+
+test("signing in again refuses a different account and keeps this vault", async () => {
+  const server = new FakeServer();
+  const { controller, secrets } = await ready(server);
+  const before = await secrets.get(SESSION_SECRET);
+  await controller.save("note", { title: "Mine", body: "x" });
+  const stranger = app(server);
+  await stranger.controller.start();
+  await stranger.controller.configure("https://vault.test");
+  await stranger.controller.signUp("stranger@example.com", PASSWORD);
+  server.expireSessions();
+  await controller.sync();
+  assert.equal(controller.view().sessionExpired, true);
+  controller.settings.email = "stranger@example.com";
+  await controller.reauthenticate(PASSWORD);
+  assert.match(controller.error ?? "", /different account/);
+  assert.equal(await secrets.get(SESSION_SECRET), before);
+  assert.equal(controller.view().sessionExpired, true);
+  assert.deepEqual(
+    controller.list("").map((summary) => summary.title),
+    ["Mine"],
+  );
 });

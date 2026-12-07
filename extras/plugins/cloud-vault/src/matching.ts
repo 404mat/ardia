@@ -6,24 +6,45 @@ export type MatchTier = "exact" | "host" | "site";
 
 const TIER_RANK: Record<MatchTier, number> = { exact: 3, host: 2, site: 1 };
 
-const MULTI_LABEL_SUFFIXES = new Set([
-  "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "ltd.uk", "plc.uk", "net.uk", "sch.uk",
-  "com.au", "net.au", "org.au", "edu.au", "gov.au", "id.au",
-  "co.nz", "org.nz", "govt.nz", "ac.nz", "net.nz",
-  "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
-  "co.kr", "or.kr", "go.kr", "ac.kr",
-  "com.br", "net.br", "org.br", "gov.br",
-  "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
-  "com.hk", "org.hk", "com.tw", "org.tw", "com.sg", "edu.sg", "gov.sg",
-  "co.in", "net.in", "org.in", "gov.in", "ac.in",
-  "co.za", "org.za", "gov.za", "com.mx", "org.mx", "gob.mx", "com.ar", "com.tr", "org.tr",
-  "co.il", "org.il", "ac.il", "com.my", "com.ph", "com.vn", "co.id", "or.id", "co.th", "in.th",
-  "github.io", "gitlab.io", "pages.dev", "workers.dev", "vercel.app", "netlify.app", "web.app",
-  "firebaseapp.com", "herokuapp.com", "appspot.com", "blogspot.com", "azurewebsites.net",
-  "cloudfront.net", "fly.dev", "onrender.com", "glitch.me", "repl.co", "s3.amazonaws.com",
+const HOSTED_SUFFIXES = new Set([
+  "github.io", "gitlab.io", "readthedocs.io", "ngrok.io", "com.io", "com.ai", "net.ai", "off.ai", "org.ai",
+  "pages.dev", "workers.dev", "fly.dev", "vercel.app", "netlify.app", "web.app", "ngrok-free.app", "ondigitalocean.app",
+  "firebaseapp.com", "herokuapp.com", "appspot.com", "blogspot.com", "amplifyapp.com", "myshopify.com", "wixsite.com",
+  "wordpress.com", "onrender.com", "azurewebsites.net", "azurestaticapps.net", "cloudfront.net", "s3.amazonaws.com",
+  "elasticbeanstalk.com", "glitch.me", "repl.co",
 ]);
 
-const GENERIC_SECOND_LEVELS = new Set(["ac", "co", "com", "edu", "go", "gob", "gov", "govt", "ltd", "mil", "ne", "net", "or", "org", "plc", "sch"]);
+const GENERIC_TLDS = new Set([
+  "com", "org", "net", "edu", "gov", "mil", "int", "info", "biz", "io", "ai", "dev", "app", "page", "xyz", "tech",
+  "online", "site", "store", "shop", "cloud", "blog",
+]);
+
+const COUNTRY_SECOND_LEVELS = new Map<string, string[]>(Object.entries({
+  uk: ["co", "org", "ac", "gov", "me", "ltd", "plc", "net", "nhs", "police"],
+  au: ["com", "net", "org", "asn", "id"],
+  nz: ["co", "org", "net", "ac", "govt"],
+  jp: ["co", "ne", "or", "ac", "go", "ad", "ed", "gr", "lg"],
+  kr: ["co", "or", "go", "ac", "ne"],
+  br: ["com", "net", "org"],
+  cn: ["com", "net", "org", "gov", "edu"],
+  hk: ["com", "org", "net", "edu", "gov"],
+  tw: ["com", "org", "net", "edu", "gov"],
+  sg: ["com", "net", "org", "edu", "gov"],
+  in: ["co", "net", "org", "gov", "ac", "firm", "gen", "ind"],
+  za: ["co", "org", "net", "ac", "gov"],
+  mx: ["com", "org", "gob", "net", "edu"],
+  ar: ["com", "org", "net"],
+  tr: ["com", "org", "net"],
+  il: ["co", "org", "ac", "net", "gov", "muni"],
+  my: ["com", "net", "org", "edu", "gov"],
+  ph: ["com", "net", "org"],
+  vn: ["com", "net", "org"],
+  id: ["co", "or", "ac", "go", "web"],
+  th: ["co", "in", "or", "ac", "go"],
+  at: ["co", "or", "ac", "gv"],
+  ng: ["com", "org", "net", "edu", "gov"],
+  pl: ["com", "net", "org"],
+}));
 
 const DEFAULT_PORTS: Record<string, number> = { http: 80, https: 443 };
 const ORIGIN_PATTERN = /^(https?):\/\/(?:[^@/?#]*@)?(\[[0-9a-f:.]+\]|[^:/?#[\]@]+)(?::(\d{1,5}))?(?:[/?#]|$)/i;
@@ -48,20 +69,21 @@ export function isLoopback(host: string): boolean {
   return host === "localhost" || host.endsWith(".localhost") || host === "[::1]" || /^127(?:\.\d{1,3}){3}$/.test(host);
 }
 
-function looksLikeSuffix(labels: string[]): boolean {
+function suffixLength(labels: string[]): number | null {
+  for (const size of [3, 2]) if (labels.length >= size && HOSTED_SUFFIXES.has(labels.slice(-size).join("."))) return size;
   const top = labels[labels.length - 1];
-  return /^[a-z]{2}$/.test(top) && GENERIC_SECOND_LEVELS.has(labels[labels.length - 2]);
+  if (GENERIC_TLDS.has(top)) return 1;
+  const second = labels[labels.length - 2];
+  return COUNTRY_SECOND_LEVELS.get(top)?.includes(second) ? 2 : null;
 }
 
 export function registrableDomain(host: string): string | null {
   if (isIpAddress(host) || isLoopback(host)) return null;
   const labels = host.split(".");
   if (labels.length < 2 || labels.some((label) => !label)) return null;
-  const lastTwo = labels.slice(-2).join(".");
-  const lastThree = labels.slice(-3).join(".");
-  if (MULTI_LABEL_SUFFIXES.has(lastThree)) return labels.length >= 4 ? labels.slice(-4).join(".") : null;
-  if (MULTI_LABEL_SUFFIXES.has(lastTwo) || looksLikeSuffix(labels)) return labels.length >= 3 ? lastThree : null;
-  return lastTwo;
+  const size = suffixLength(labels);
+  if (size === null || labels.length <= size) return null;
+  return labels.slice(-(size + 1)).join(".");
 }
 
 export function fillable(page: ParsedOrigin): boolean {

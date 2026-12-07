@@ -39,12 +39,14 @@ export class ApiError extends Error {
 
 export class ConflictError extends ApiError {
   conflicts: Envelope[];
+  missing: string[];
 
   constructor(body: unknown) {
     super(409, "the vault changed on another device", body);
     this.name = "ConflictError";
-    const fields = (body ?? {}) as { current?: Envelope; conflicts?: Envelope[] };
+    const fields = (body ?? {}) as { current?: Envelope; conflicts?: Envelope[]; missing?: unknown };
     this.conflicts = Array.isArray(fields.conflicts) ? fields.conflicts : fields.current ? [fields.current] : [];
+    this.missing = Array.isArray(fields.missing) ? fields.missing.filter((id): id is string => typeof id === "string") : [];
   }
 }
 

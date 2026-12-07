@@ -31,6 +31,13 @@ export class RollbackError extends Error {
   }
 }
 
+export class LockedError extends Error {
+  constructor(message = "Cloud Vault locked before that finished") {
+    super(message);
+    this.name = "LockedError";
+  }
+}
+
 export function emptyState(server: string, userId: string): LocalState {
   return { server, userId, cursor: 0, key: null, envelopes: {}, pending: {} };
 }
@@ -50,6 +57,9 @@ export class Vault {
   vaultKey: Uint8Array | null = null;
   items = new Map<string, VaultItem>();
   damaged = new Set<string>();
+  rejected = new Set<string>();
+  rejections = 0;
+  lockGeneration = 0;
   now: () => number;
 
   constructor(backend: CryptoBackend, storage: Storage, state: LocalState, now: () => number = Date.now) {
@@ -72,22 +82,43 @@ export class Vault {
     await this.storage.set(STATE_KEY, this.state);
   }
 
-  async create(keys: AccountKeys, kdf: KeyRecord["kdf"]): Promise<{ wrappedKey: string; keyVersion: number }> {
-    const vaultKey = await newVaultKey(this.backend);
-    const wrappedKey = await wrapVaultKey(this.backend, keys.wrapKey, vaultKey, this.state.userId, 1);
-    this.state.key = { keyVersion: 1, wrappedKey, kdf };
+  private install(vaultKey: Uint8Array, generation: number): void {
+    if (generation !== this.lockGeneration) {
+      wipe(vaultKey);
+      throw new LockedError();
+    }
+    if (this.vaultKey !== vaultKey) wipe(this.vaultKey);
     this.vaultKey = vaultKey;
-    wipe(keys.authKey, keys.wrapKey);
+  }
+
+  async create(keys: AccountKeys, kdf: KeyRecord["kdf"]): Promise<{ wrappedKey: string; keyVersion: number }> {
+    const generation = this.lockGeneration;
+    let vaultKey: Uint8Array | null = null;
+    let wrappedKey: string;
+    try {
+      vaultKey = await newVaultKey(this.backend);
+      wrappedKey = await wrapVaultKey(this.backend, keys.wrapKey, vaultKey, this.state.userId, 1);
+    } catch (error) {
+      wipe(vaultKey);
+      throw error;
+    } finally {
+      wipe(keys.authKey, keys.wrapKey);
+    }
+    this.install(vaultKey, generation);
+    this.state.key = { keyVersion: 1, wrappedKey, kdf };
     await this.persist();
     return { wrappedKey, keyVersion: 1 };
   }
 
   async adoptKey(record: KeyRecord, keys: AccountKeys, kdf: KeyRecord["kdf"]): Promise<void> {
+    const generation = this.lockGeneration;
+    let vaultKey: Uint8Array;
     try {
-      this.vaultKey = await unwrapVaultKey(this.backend, keys.wrapKey, record.wrappedKey, this.state.userId, record.keyVersion);
+      vaultKey = await unwrapVaultKey(this.backend, keys.wrapKey, record.wrappedKey, this.state.userId, record.keyVersion);
     } finally {
       wipe(keys.authKey, keys.wrapKey);
     }
+    this.install(vaultKey, generation);
     this.state.key = { keyVersion: record.keyVersion, wrappedKey: record.wrappedKey, kdf };
     await this.persist();
     await this.decryptAll();
@@ -96,54 +127,92 @@ export class Vault {
   async unlock(password: string): Promise<void> {
     const record = this.state.key;
     if (!record) throw new Error("this device has no vault key yet; sign in again");
+    const generation = this.lockGeneration;
     const keys = await deriveAccountKeys(this.backend, password, record.kdf);
+    if (generation !== this.lockGeneration) {
+      wipe(keys.authKey, keys.wrapKey);
+      throw new LockedError();
+    }
+    await this.unlockWith(keys);
+  }
+
+  async unlockWith(keys: AccountKeys): Promise<void> {
+    const record = this.state.key;
+    const generation = this.lockGeneration;
+    let vaultKey: Uint8Array;
     try {
-      this.vaultKey = await unwrapVaultKey(this.backend, keys.wrapKey, record.wrappedKey, this.state.userId, record.keyVersion);
+      if (!record) throw new Error("this device has no vault key yet; sign in again");
+      vaultKey = await unwrapVaultKey(this.backend, keys.wrapKey, record.wrappedKey, this.state.userId, record.keyVersion);
     } catch (error) {
-      if (error instanceof VaultCryptoError && error.code === "tampered") throw new Error("the master password is wrong");
+      if (error instanceof VaultCryptoError && error.code === "tampered" && generation === this.lockGeneration) throw new Error("the master password is wrong");
+      if (generation !== this.lockGeneration) throw new LockedError();
       throw error;
     } finally {
       wipe(keys.authKey, keys.wrapKey);
     }
+    this.install(vaultKey, generation);
     await this.decryptAll();
   }
 
   lock(): void {
+    this.lockGeneration++;
     wipe(this.vaultKey);
     this.vaultKey = null;
     this.items.clear();
     this.damaged.clear();
+    this.rejected.clear();
   }
 
   private key(): Uint8Array {
-    if (!this.vaultKey) throw new Error("the vault is locked");
+    if (!this.vaultKey) throw new LockedError("the vault is locked");
     return this.vaultKey;
+  }
+
+  private still(generation: number): void {
+    if (generation !== this.lockGeneration) throw new LockedError();
   }
 
   async open(id: string, kind: string, version: number, data: string): Promise<Payload> {
     if (!isKind(kind)) throw new VaultCryptoError("format", "the item has an unknown kind");
-    const payload = await openItem(this.backend, this.key(), { userId: this.state.userId, itemId: id, version, kind }, data);
+    const key = this.key();
+    const generation = this.lockGeneration;
+    let payload: unknown;
+    try {
+      payload = await openItem(this.backend, key, { userId: this.state.userId, itemId: id, version, kind }, data);
+    } catch (error) {
+      this.still(generation);
+      throw error;
+    }
+    this.still(generation);
     return normalizePayload(kind, payload, this.now());
   }
 
   async decryptAll(): Promise<void> {
+    const generation = this.lockGeneration;
     this.items.clear();
     this.damaged.clear();
     for (const envelope of Object.values(this.state.envelopes)) await this.decryptEnvelope(envelope);
     for (const pending of Object.values(this.state.pending)) await this.decryptPending(pending);
+    this.still(generation);
+  }
+
+  show(envelope: Envelope, data: Payload | null): void {
+    if (!this.unlocked) return;
+    this.damaged.delete(envelope.id);
+    if (envelope.deleted || !data) this.items.delete(envelope.id);
+    else this.items.set(envelope.id, { id: envelope.id, kind: envelope.kind as Kind, version: envelope.version, revision: envelope.revision, data });
   }
 
   async decryptEnvelope(envelope: Envelope): Promise<void> {
     if (!this.unlocked || this.state.pending[envelope.id]) return;
     if (envelope.deleted || !envelope.data) {
-      this.items.delete(envelope.id);
+      this.show(envelope, null);
       return;
     }
     try {
-      const data = await this.open(envelope.id, envelope.kind, envelope.version, envelope.data);
-      this.items.set(envelope.id, { id: envelope.id, kind: envelope.kind as Kind, version: envelope.version, revision: envelope.revision, data });
-      this.damaged.delete(envelope.id);
-    } catch {
+      this.show(envelope, await this.open(envelope.id, envelope.kind, envelope.version, envelope.data));
+    } catch (error) {
+      if (error instanceof LockedError) throw error;
       this.items.delete(envelope.id);
       this.damaged.add(envelope.id);
     }
@@ -165,7 +234,10 @@ export class Vault {
 
   async stage(id: string, kind: Kind, payload: Payload | null, baseVersion: number, updatedAt: number): Promise<Pending> {
     const version = baseVersion + 1;
-    const data = payload ? await sealItem(this.backend, this.key(), { userId: this.state.userId, itemId: id, version, kind }, payload) : null;
+    const key = this.key();
+    const generation = this.lockGeneration;
+    const data = payload ? await sealItem(this.backend, key, { userId: this.state.userId, itemId: id, version, kind }, payload) : null;
+    this.still(generation);
     const pending: Pending = { id, kind, baseVersion, version, data, updatedAt };
     this.state.pending[id] = pending;
     return pending;

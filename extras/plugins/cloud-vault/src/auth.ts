@@ -66,13 +66,19 @@ export class AuthClient {
     }
   }
 
-  async signIn(rawEmail: string, password: string): Promise<Signed> {
+  async signIn(rawEmail: string, password: string, expectedUserId?: string): Promise<Signed> {
     const email = normalizeEmail(rawEmail);
     const kdf = validKdf(await this.api.prelogin(email));
     if (!kdf) throw new Error("the server sent key settings Cloud Vault won't use");
     const keys = await deriveAccountKeys(this.backend, password, kdf);
     try {
+      const previous = this.api.token;
       const signed = await this.api.signIn(email, authSecret(keys.authKey));
+      if (expectedUserId !== undefined && signed.userId !== expectedUserId) {
+        await this.api.signOut().catch(() => {});
+        this.api.token = previous;
+        throw new Error("that master password opens a different account; sign out first");
+      }
       return { session: await this.remember(signed.token, signed.userId, signed.email || email), keys, kdf };
     } catch (error) {
       wipe(keys.authKey, keys.wrapKey);

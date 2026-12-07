@@ -6,30 +6,10 @@ import { AuthClient, SESSION_SECRET } from "../src/auth.ts";
 import { fromBase64, toBase64Url } from "../src/bytes.ts";
 import type { Login } from "../src/items.ts";
 import { syncNow } from "../src/sync.ts";
-import { RollbackError, STATE_KEY, Vault } from "../src/vault.ts";
+import { RollbackError, STATE_KEY } from "../src/vault.ts";
+import { PASSWORD, SERVER, device, login } from "./devices.ts";
 import { FakeServer } from "./fakeServer.ts";
-import { backend, clock, fromFetch, memorySecrets, memoryStorage } from "./helpers.ts";
-
-const SERVER = "https://vault.test";
-const PASSWORD = "correct horse battery staple";
-
-async function device(server: FakeServer, email: string, create: boolean, time = clock()) {
-  const api = new VaultApi(SERVER, fromFetch(server.fetch));
-  const secrets = memorySecrets();
-  const storage = memoryStorage();
-  const auth = new AuthClient(api, backend, secrets);
-  const signed = create ? await auth.signUp(email, PASSWORD) : await auth.signIn(email, PASSWORD);
-  const vault = await Vault.load(backend, storage, signed.session.server, signed.session.userId, time.now);
-  if (create) {
-    const made = await vault.create(signed.keys, signed.kdf);
-    await api.putKey(0, made.wrappedKey);
-  } else {
-    await vault.adoptKey((await api.getKey())!, signed.keys);
-  }
-  return { api, vault, storage, secrets, auth, time };
-}
-
-const login = (title: string, password: string) => ({ title, username: "octo", password, urls: ["https://github.com"] });
+import { backend, clock, fromFetch } from "./helpers.ts";
 
 test("two devices converge through delta pulls, and the server only ever holds ciphertext", async () => {
   const server = new FakeServer();
