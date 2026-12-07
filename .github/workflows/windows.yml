@@ -26,6 +26,8 @@ on:
       - "packages/core-rs/crates/ardia-update-verify/**"
       - "packages/plugin-broker/**"
       - "scripts/windows/**"
+      - "scripts/verify-packaged-features.mjs"
+      - "scripts/lib/instance.mjs"
       - ".github/workflows/windows.yml"
       - ".github/actions/rust-env/**"
       - ".github/actions/rust-cache-save/**"
@@ -132,7 +134,7 @@ jobs:
               full = (pr.labels || []).some((label) => label.name === "full-ci");
               if (!full && process.env.BASE) {
                 try {
-                  const changed = execFileSync("git", ["diff", "--name-only", process.env.BASE, "HEAD", "--", "scripts/windows", ".github/workflows/windows.yml"], { encoding: "utf8" }).trim();
+                  const changed = execFileSync("git", ["diff", "--name-only", process.env.BASE, "HEAD", "--", "scripts/windows", "scripts/verify-packaged-features.mjs", ".github/workflows/windows.yml"], { encoding: "utf8" }).trim();
                   full = changed.length > 0;
                 } catch (error) {
                   core.warning(`the packaging diff failed, so this runs the full checks: ${error.message}`);
@@ -196,6 +198,9 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: 24
       - name: Check GPUI layout and installer refusals
         if: env.SLUG == 'x64'
         shell: pwsh
@@ -374,6 +379,7 @@ jobs:
           name: smoke-gpui-windows-${{ env.SLUG }}
           path: |
             ${{ runner.temp }}/smoke-gpui/smoke-gpui.md
+            ${{ runner.temp }}/smoke-gpui/features
             ${{ runner.temp }}/smoke-gpui/stdout.log
             ${{ runner.temp }}/smoke-gpui/stderr.log
             ${{ runner.temp }}/smoke-gpui/scratch-data/logs

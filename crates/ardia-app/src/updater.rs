@@ -225,6 +225,14 @@ pub fn feed_configured(feed: &str, key: &str) -> bool {
     matches!(scheme.as_deref(), Some("https" | "http")) && !key.trim().is_empty()
 }
 
+pub fn build_configured() -> bool {
+    let feed = Updater::feed_override()
+        .or_else(|| platform::info_string("SUFeedURL"))
+        .unwrap_or_default();
+    let key = platform::info_string("SUPublicEDKey").unwrap_or_default();
+    feed_configured(&feed, &key)
+}
+
 pub struct Updater {
     isolated: bool,
     background: bool,
@@ -1477,11 +1485,7 @@ impl Updater {
         if self.isolated && Self::feed_override().is_none() {
             return false;
         }
-        let feed = Self::feed_override()
-            .or_else(|| platform::info_string("SUFeedURL"))
-            .unwrap_or_default();
-        let key = platform::info_string("SUPublicEDKey").unwrap_or_default();
-        feed_configured(&feed, &key)
+        build_configured()
     }
 
     pub fn configured(&self) -> bool {

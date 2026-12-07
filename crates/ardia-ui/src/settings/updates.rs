@@ -187,10 +187,11 @@ pub fn header_detail(view: &SettingsWindowView, title: &str) -> Option<&'static 
     if title != "Updates" {
         return None;
     }
-    view.host
-        .updater()
-        .filter(|state| !state.configured)
-        .map(|_| NOT_SET_UP)
+    not_set_up(view.host.updater().as_ref())
+}
+
+pub fn not_set_up(state: Option<&UpdaterState>) -> Option<&'static str> {
+    state.filter(|state| !state.configured).map(|_| NOT_SET_UP)
 }
 
 pub fn version_title(view: &SettingsWindowView) -> SharedString {
