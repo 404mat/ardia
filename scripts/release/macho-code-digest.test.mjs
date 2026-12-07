@@ -173,14 +173,19 @@ test("signing an unsigned x86_64 binary whose __LINKEDIT ends off a 16-byte boun
 });
 
 test("a different __LINKEDIT still changes the digest once its trailing zeros are set aside", { skip: !onMac && "needs clang" }, (t) => {
-  const write = (name, body) => {
-    const source = join(dir, `${name}.c`);
-    writeFileSync(source, body);
-    const out = join(dir, name);
-    return spawnSync("xcrun", ["clang", "-arch", "x86_64", "-o", out, source], { encoding: "utf8" }).status === 0 ? out : null;
-  };
-  const one = write("linkedit-one", "int f(void) { return 1; }\nint main(void) { return f(); }\n");
-  const other = write("linkedit-other", "int g(void) { return 1; }\nint main(void) { return g(); }\n");
-  if (!one || !other) return t.skip("clang can't build x86_64");
-  assert.notEqual(digest(one).stdout, digest(other).stdout);
+  const source = join(dir, "linkedit-byte.c");
+  writeFileSync(source, "int f(void) { return 1; }\nint main(void) { return f(); }\n");
+  const original = join(dir, "linkedit-byte");
+  const built = spawnSync("xcrun", ["clang", "-arch", "x86_64", "-o", original, source], { encoding: "utf8" });
+  if (built.status !== 0) return t.skip(`clang can't build x86_64: ${built.stderr}`);
+  const segment = spawnSync("otool", ["-l", original], { encoding: "utf8" }).stdout.split("Load command").find((command) => /segname __LINKEDIT/.test(command));
+  const bytes = Buffer.from(readFileSync(original));
+  bytes[Number(segment.match(/fileoff (\d+)/)[1])] ^= 0xff;
+  const flipped = join(dir, "linkedit-byte-flipped");
+  writeFileSync(flipped, bytes);
+  const before = digest(original);
+  const after = digest(flipped);
+  assert.equal(before.status, 0, before.stderr);
+  assert.equal(after.status, 0, after.stderr);
+  assert.notEqual(after.stdout, before.stdout);
 });
