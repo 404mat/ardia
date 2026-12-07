@@ -1088,7 +1088,7 @@ impl SettingsWindowView {
                     self.reveal(row.id, cx);
                 }
             }
-            _ => {}
+            InputEvent::Tab => {}
         }
     }
 

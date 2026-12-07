@@ -751,7 +751,7 @@ mod tests {
     fn config(args: &[&str], vars: &[(&str, &str)]) -> LaunchConfig {
         match run(args, vars) {
             CliOutcome::Run(config) => *config,
-            other => panic!("expected a launch, got {other:?}"),
+            other @ CliOutcome::Exit { .. } => panic!("expected a launch, got {other:?}"),
         }
     }
 
