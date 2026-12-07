@@ -1608,6 +1608,10 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
     fn set_exclusive_edge(&self, _edge: layer_shell::Anchor) {}
     fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
     #[allow(missing_docs)]
+    fn take_native_view_waits_gave_up(&self) -> u32 {
+        0
+    }
+    #[allow(missing_docs)]
     fn routes_native_view_input(&self) -> bool {
         false
     }

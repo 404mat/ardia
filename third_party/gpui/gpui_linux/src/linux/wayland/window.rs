@@ -2267,6 +2267,15 @@ impl PlatformWindow for WaylandWindow {
         let native_views = &self.0.native_views;
         native_views.set_scale(state.scale);
         native_views.set_synchronized(state.interactive_resize);
+        if !state.interactive_resize
+            && native_views
+                .hold_for_resize(scene, Instant::now())
+                .is_some()
+        {
+            state.presentation = state.presentation.failed();
+            self.0.frame_loop.set(FrameLoop::RescheduleRequested);
+            return false;
+        }
         // Surface state changed during this GPUI tick is included in this presentation.
         state.redraw_requested = false;
         if state.pending_frame_callback.is_none() {
@@ -2284,7 +2293,7 @@ impl PlatformWindow for WaylandWindow {
             |renderer, frame| {
                 let shown = native_views.shown(scene);
                 renderer.set_native_view_holes(
-                    hosts_native_views.then(|| gpui_wgpu::NativeViewHoles { scale, shown }),
+                    hosts_native_views.then_some(gpui_wgpu::NativeViewHoles { scale, shown }),
                 );
                 renderer.render_acquired(frame, scene)
             },
@@ -2440,6 +2449,10 @@ impl PlatformWindow for WaylandWindow {
         // waits for the next frame, which could be the very click we want to
         // allow passing through.
         state.surface.commit();
+    }
+
+    fn take_native_view_waits_gave_up(&self) -> u32 {
+        self.0.native_views.take_resize_waits_gave_up()
     }
 
     fn routes_native_view_input(&self) -> bool {

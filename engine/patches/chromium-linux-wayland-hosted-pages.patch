@@ -19,7 +19,9 @@ modifier and focus change after it, is held in order until the app has seen the 
 by a press takes the keyboard only after the app has been told and has let go of its text input. Hiding a page the
 app keeps attached dismisses its popups. A clip from the host crops the page's surface with its viewport and shifts input back
 into page coordinates. The engine drives this through ui::ArdiaWaylandHosted* and hears back through
-g_ardia_wayland_hosted_page_focused and g_ardia_wayland_hosted_page_gone.
+g_ardia_wayland_hosted_page_focused and g_ardia_wayland_hosted_page_gone, and g_ardia_wayland_hosted_page_committed
+once the page applies a buffer at the size the host last placed it (ui::ArdiaWaylandHostedExpectCommit), posted after
+Chromium has committed it, so the app can present its matching frame in the same compositor commit.
 --- a/third_party/wayland/BUILD.gn
 +++ b/third_party/wayland/BUILD.gn
 @@ -9,6 +9,10 @@
@@ -435,7 +437,7 @@ diff --git a/ui/ozone/platform/wayland/host/wayland_hosted_window.cc b/ui/ozone/
 new file mode 100644
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
-@@ -0,0 +1,529 @@
+@@ -0,0 +1,576 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -453,6 +455,7 @@ new file mode 100644
 +#include "base/functional/callback.h"
 +#include "base/logging.h"
 +#include "base/no_destructor.h"
++#include "base/task/sequenced_task_runner.h"
 +#include "ui/events/event.h"
 +#include "ui/gfx/geometry/rect.h"
 +#include "ui/gfx/geometry/rect_conversions.h"
@@ -464,6 +467,8 @@ new file mode 100644
 +
 +void (*g_ardia_wayland_hosted_page_focused)(void* page_surface) = nullptr;
 +void (*g_ardia_wayland_hosted_page_gone)(void* page_surface) = nullptr;
++void (*g_ardia_wayland_hosted_page_committed)(void* page_surface,
++                                              uint64_t seq) = nullptr;
 +bool (*g_ardia_wayland_hosted_key_claimed)(uint32_t time, uint32_t key) =
 +    nullptr;
 +extern void (*g_ardia_wayland_after_app_dispatch)();
@@ -743,9 +748,44 @@ new file mode 100644
 +  }
 +}
 +
++void WaylandHostedWindow::ExpectCommit(uint64_t seq, const gfx::Size& size_px) {
++  if (!applied_size_px_.IsEmpty() && applied_size_px_ == size_px) {
++    expected_commit_seq_ = 0;
++    NoteCommitted(seq);
++    return;
++  }
++  expected_commit_seq_ = seq;
++  expected_commit_size_px_ = size_px;
++}
++
++void WaylandHostedWindow::NoteCommitted(uint64_t seq) {
++  if (!g_ardia_wayland_hosted_page_committed) {
++    return;
++  }
++  base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
++      FROM_HERE, base::BindOnce(
++                     [](base::WeakPtr<WaylandHostedWindow> window, uint64_t seq) {
++                       if (window && window->root_surface() &&
++                           g_ardia_wayland_hosted_page_committed) {
++                         g_ardia_wayland_hosted_page_committed(
++                             window->root_surface()->surface(), seq);
++                       }
++                     },
++                     AsHostedWeakPtr(), seq));
++}
++
 +void WaylandHostedWindow::ClipRootSurface(const gfx::Size& buffer_size_px,
 +                                          gfx::RectF& crop,
-+                                          gfx::SizeF& viewport_px) const {
++                                          gfx::SizeF& viewport_px) {
++  if (!buffer_size_px.IsEmpty()) {
++    applied_size_px_ = buffer_size_px;
++    if (expected_commit_seq_ != 0 &&
++        buffer_size_px == expected_commit_size_px_) {
++      const uint64_t seq = expected_commit_seq_;
++      expected_commit_seq_ = 0;
++      NoteCommitted(seq);
++    }
++  }
 +  const gfx::Size size_dip = latched_state().bounds_dip.size();
 +  if (clip_dip_.IsEmpty() || buffer_size_px.IsEmpty() || size_dip.IsEmpty()) {
 +    return;
@@ -877,6 +917,15 @@ new file mode 100644
 +  return hosted ? hosted->host_surface() : nullptr;
 +}
 +
++void ArdiaWaylandHostedExpectCommit(gfx::AcceleratedWidget widget,
++                                    uint64_t seq,
++                                    int width_px,
++                                    int height_px) {
++  if (WaylandHostedWindow* hosted = WaylandHostedWindow::FromWidget(widget)) {
++    hosted->ExpectCommit(seq, gfx::Size(width_px, height_px));
++  }
++}
++
 +void ArdiaWaylandHostedSetClip(gfx::AcceleratedWidget widget,
 +                               int x_dip,
 +                               int y_dip,
@@ -965,11 +1014,9 @@ new file mode 100644
 +}
 +
 +}
-diff --git a/ui/ozone/platform/wayland/host/wayland_hosted_window.h b/ui/ozone/platform/wayland/host/wayland_hosted_window.h
-new file mode 100644
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.h
-@@ -0,0 +1,132 @@
+@@ -0,0 +1,141 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1029,7 +1076,8 @@ new file mode 100644
 +  static void RunAfterAppDispatch();
 +  void ClipRootSurface(const gfx::Size& buffer_size_px,
 +                       gfx::RectF& crop,
-+                       gfx::SizeF& viewport_px) const;
++                       gfx::SizeF& viewport_px);
++  void ExpectCommit(uint64_t seq, const gfx::Size& size_px);
 +
 +  wl_surface* host_surface() const { return host_surface_; }
 +  xdg_surface* host_xdg_surface() const { return host_xdg_surface_; }
@@ -1058,6 +1106,7 @@ new file mode 100644
 +  void CompleteActivation();
 +  gfx::PointF PointInPage(const gfx::PointF& point) const;
 +  bool IsSurfaceConfigured() override;
++  void NoteCommitted(uint64_t seq);
 +  void UpdateWindowMask() override;
 +
 +  raw_ptr<wl_surface> host_surface_ = nullptr;
@@ -1065,6 +1114,9 @@ new file mode 100644
 +  raw_ptr<xdg_toplevel> host_toplevel_ = nullptr;
 +  gfx::Vector2d offset_in_host_dip_;
 +  gfx::Rect clip_dip_;
++  uint64_t expected_commit_seq_ = 0;
++  gfx::Size expected_commit_size_px_;
++  gfx::Size applied_size_px_;
 +  bool visible_ = false;
 +  bool wants_keyboard_ = false;
 +  bool active_ = false;
@@ -1077,6 +1129,10 @@ new file mode 100644
 +void* ArdiaWaylandDisplay();
 +void* ArdiaWaylandHostedSurface(gfx::AcceleratedWidget widget);
 +void* ArdiaWaylandHostedHostSurface(gfx::AcceleratedWidget widget);
++void ArdiaWaylandHostedExpectCommit(gfx::AcceleratedWidget widget,
++                                    uint64_t seq,
++                                    int width_px,
++                                    int height_px);
 +void ArdiaWaylandHostedSetClip(gfx::AcceleratedWidget widget,
 +                               int x_dip,
 +                               int y_dip,

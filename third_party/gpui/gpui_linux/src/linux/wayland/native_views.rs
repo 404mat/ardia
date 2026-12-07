@@ -58,6 +58,11 @@ pub(crate) fn handle_notice(notice: NativeViewNotice) {
                 views.notify_focused(id);
             }
         }
+        NativeViewNotice::Committed(surface, seq) => {
+            if let Some((views, id)) = owner_of(surface as usize) {
+                views.note_committed(id, seq);
+            }
+        }
         NativeViewNotice::Gone(surface) => {
             if let Some((views, id)) = owner_of(surface as usize) {
                 views.detach(id);
@@ -251,6 +256,76 @@ struct AttachedView {
     placement: Option<NativeViewFrame>,
     placements_sent: u64,
     placement_unshown: Option<(u64, wl_callback::WlCallback)>,
+    resize: ResizeWait,
+}
+
+pub(crate) const RESIZE_WAIT_CAP: std::time::Duration = std::time::Duration::from_millis(100);
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct ResizeWait {
+    held: Option<HeldSize>,
+    committed: u64,
+    unresponsive: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct HeldSize {
+    seq: u64,
+    size: gpui::Size<i32>,
+    since: std::time::Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ResizeStep {
+    Present,
+    Place(u64),
+    Wait(std::time::Instant),
+    GaveUp,
+}
+
+impl ResizeWait {
+    pub(crate) fn step(
+        &mut self,
+        shown: Option<gpui::Size<i32>>,
+        target: gpui::Size<i32>,
+        next_seq: u64,
+        now: std::time::Instant,
+    ) -> ResizeStep {
+        if self.unresponsive || shown.is_none_or(|shown| shown == target) {
+            self.held = None;
+            return ResizeStep::Present;
+        }
+        match self.held {
+            Some(held) if held.size == target => {
+                if self.committed >= held.seq {
+                    ResizeStep::Present
+                } else if now.saturating_duration_since(held.since) >= RESIZE_WAIT_CAP {
+                    self.unresponsive = true;
+                    self.held = None;
+                    ResizeStep::GaveUp
+                } else {
+                    ResizeStep::Wait(held.since + RESIZE_WAIT_CAP)
+                }
+            }
+            _ => {
+                self.held = Some(HeldSize {
+                    seq: next_seq,
+                    size: target,
+                    since: now,
+                });
+                ResizeStep::Place(next_seq)
+            }
+        }
+    }
+
+    pub(crate) fn committed(&mut self, seq: u64) {
+        self.committed = self.committed.max(seq);
+        self.unresponsive = false;
+    }
+
+    fn presented(&mut self) -> bool {
+        self.held.take().is_some()
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,6 +351,7 @@ pub(crate) struct WaylandNativeViews {
     synchronized: Cell<bool>,
     generations: Cell<u64>,
     keyboard_released: RefCell<Option<KeyboardReleased>>,
+    resize_waits_gave_up: Cell<u32>,
 }
 
 struct WaylandNativeViewAttachment {
@@ -317,6 +393,7 @@ impl WaylandNativeViews {
             synchronized: Cell::new(false),
             generations: Cell::new(0),
             keyboard_released: RefCell::new(None),
+            resize_waits_gave_up: Cell::new(0),
         })
     }
 
@@ -392,6 +469,7 @@ impl WaylandNativeViews {
             placement: None,
             placements_sent: 0,
             placement_unshown: None,
+            resize: ResizeWait::default(),
         });
         OWNERS.with_borrow_mut(|owners| {
             owners.insert(key, (Rc::downgrade(self), id));
@@ -486,6 +564,81 @@ impl WaylandNativeViews {
         }
     }
 
+    pub(crate) fn note_committed(&self, id: NativeViewId, seq: u64) {
+        if let Ok(mut views) = self.views.try_borrow_mut()
+            && let Some(attached) = views.iter_mut().find(|attached| attached.id == id)
+        {
+            attached.resize.committed(seq);
+        }
+    }
+
+    pub(crate) fn take_resize_waits_gave_up(&self) -> u32 {
+        self.resize_waits_gave_up.replace(0)
+    }
+
+    pub(crate) fn hold_for_resize(
+        &self,
+        scene: &Scene,
+        now: std::time::Instant,
+    ) -> Option<std::time::Instant> {
+        let scale = self.scale.get();
+        let mut deadline: Option<std::time::Instant> = None;
+        let mut to_place = Vec::new();
+        {
+            let Ok(mut views) = self.views.try_borrow_mut() else {
+                return None;
+            };
+            let mut seen = Vec::new();
+            for native_view in scene.attached_native_views() {
+                if seen.contains(&native_view.id) {
+                    continue;
+                }
+                seen.push(native_view.id);
+                let Some(attached) = views
+                    .iter_mut()
+                    .find(|attached| attached.id == native_view.id)
+                else {
+                    continue;
+                };
+                let Some(placement) = native_view_frame(native_view, scale) else {
+                    continue;
+                };
+                let shown = attached.placement.map(|shown| shown.frame.size);
+                match attached.resize.step(
+                    shown,
+                    placement.frame.size,
+                    attached.placements_sent.wrapping_add(1),
+                    now,
+                ) {
+                    ResizeStep::Present => {}
+                    ResizeStep::GaveUp => {
+                        self.resize_waits_gave_up
+                            .set(self.resize_waits_gave_up.get().saturating_add(1));
+                    }
+                    ResizeStep::Wait(until) => {
+                        deadline = Some(deadline.map_or(until, |earliest| earliest.min(until)));
+                    }
+                    ResizeStep::Place(seq) => {
+                        attached.placements_sent = seq;
+                        if let Some(subsurface) = &attached.subsurface {
+                            subsurface.set_sync();
+                        }
+                        to_place.push((attached.key as u64, placement, seq));
+                        let until = now + RESIZE_WAIT_CAP;
+                        deadline = Some(deadline.map_or(until, |earliest| earliest.min(until)));
+                    }
+                }
+            }
+        }
+        if let Some(host) = &self.host {
+            let window = self.window_handle();
+            for (view, placement, seq) in to_place {
+                host.place_native_view(window, view, placement, seq);
+            }
+        }
+        deadline
+    }
+
     pub(crate) fn shown(&self, scene: &Scene) -> Vec<NativeViewId> {
         let scale = self.scale.get();
         let Ok(views) = self.views.try_borrow() else {
@@ -570,7 +723,7 @@ impl WaylandNativeViews {
         if let Some(host) = &self.host {
             let window = self.window_handle();
             for (key, generation, sent, surface, placement) in to_report {
-                host.place_native_view(window, key as u64, placement);
+                host.place_native_view(window, key as u64, placement, sent);
                 let Some(surface) = surface else {
                     continue;
                 };
@@ -717,6 +870,17 @@ impl WaylandNativeViews {
     }
 
     pub(crate) fn after_commit(&self) {
+        if let Ok(mut views) = self.views.try_borrow_mut() {
+            let synchronized = self.synchronized.get();
+            for attached in views.iter_mut() {
+                if attached.resize.presented()
+                    && !synchronized
+                    && let Some(subsurface) = &attached.subsurface
+                {
+                    subsurface.set_desync();
+                }
+            }
+        }
         let Some(host) = &self.host else {
             return;
         };
@@ -929,6 +1093,83 @@ mod tests {
                 1.0
             )
             .is_none()
+        );
+    }
+
+    #[test]
+    fn a_page_resize_presents_only_once_the_page_committed_its_newest_size() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let small = size(800, 600);
+        let wide = size(1000, 600);
+        let mut wait = ResizeWait::default();
+        assert_eq!(wait.step(None, wide, 1, at(0)), ResizeStep::Present);
+        assert_eq!(wait.step(Some(wide), wide, 1, at(0)), ResizeStep::Present);
+        assert_eq!(wait.step(Some(small), wide, 4, at(0)), ResizeStep::Place(4));
+        assert_eq!(
+            wait.step(Some(small), wide, 5, at(16)),
+            ResizeStep::Wait(at(100)),
+            "a page that hasn't committed the new size holds the frame"
+        );
+        wait.committed(3);
+        assert_eq!(
+            wait.step(Some(small), wide, 5, at(33)),
+            ResizeStep::Wait(at(100)),
+            "a commit of an older placement never releases the hold"
+        );
+        wait.committed(4);
+        assert_eq!(wait.step(Some(small), wide, 5, at(40)), ResizeStep::Present);
+        assert!(wait.presented());
+
+        let mut toggled = ResizeWait::default();
+        assert_eq!(
+            toggled.step(Some(small), wide, 7, at(0)),
+            ResizeStep::Place(7)
+        );
+        assert_eq!(
+            toggled.step(Some(small), small, 8, at(10)),
+            ResizeStep::Present,
+            "toggling back to the shown size presents at once"
+        );
+        assert_eq!(
+            toggled.step(Some(small), wide, 9, at(20)),
+            ResizeStep::Place(9)
+        );
+        toggled.committed(7);
+        assert_eq!(
+            toggled.step(Some(small), wide, 10, at(30)),
+            ResizeStep::Wait(at(120)),
+            "the newest placement wins over a stale commit at the same size"
+        );
+    }
+
+    #[test]
+    fn a_page_that_never_commits_costs_one_capped_wait_until_it_commits_again() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let small = size(800, 600);
+        let wide = size(1000, 600);
+        let mut hung = ResizeWait::default();
+        assert_eq!(hung.step(Some(small), wide, 1, at(0)), ResizeStep::Place(1));
+        assert_eq!(
+            hung.step(Some(small), wide, 2, at(99)),
+            ResizeStep::Wait(at(100))
+        );
+        assert_eq!(hung.step(Some(small), wide, 2, at(100)), ResizeStep::GaveUp);
+        assert_eq!(
+            hung.step(Some(wide), small, 2, at(120)),
+            ResizeStep::Present,
+            "a crashed or hung page never holds another frame"
+        );
+        assert_eq!(
+            hung.step(Some(small), wide, 2, at(140)),
+            ResizeStep::Present
+        );
+        hung.committed(2);
+        assert_eq!(
+            hung.step(Some(small), wide, 3, at(160)),
+            ResizeStep::Place(3),
+            "a page that commits again is waited for again"
         );
     }
 

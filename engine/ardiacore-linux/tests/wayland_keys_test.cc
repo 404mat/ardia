@@ -103,6 +103,25 @@ void TestPageNoticesKeepOrderAndDropRepeatedFocus() {
   assert(notices.Pop()->page == 6);
 }
 
+void TestACommittedPageKeepsOnlyItsNewestPlacement() {
+  PageNotices notices;
+  notices.PushCommitted(0, 3);
+  notices.PushCommitted(7, 0);
+  assert(notices.size() == 0);
+  notices.PushCommitted(7, 3);
+  notices.Push(9, false);
+  notices.PushCommitted(7, 5);
+  notices.PushCommitted(7, 4);
+  assert(notices.size() == 2);
+  std::optional<PageNotice> committed = notices.Pop();
+  assert(committed && committed->page == 7 && committed->committed == 5);
+  assert(PageNoticeJson(*committed) ==
+         "{\"page\":\"7\",\"event\":\"committed\",\"seq\":\"5\"}");
+  std::optional<PageNotice> focused = notices.Pop();
+  assert(focused && focused->page == 9 && focused->committed == 0);
+  assert(!notices.Pop());
+}
+
 void TestPlacementsClampTheClipIntoTheFrame() {
   std::optional<PagePlacement> whole =
       ValidPagePlacement({10, 20, 800, 600, 0, 0, 800, 600});
@@ -193,6 +212,7 @@ int main() {
   TestStaleClaimsExpireAcrossTheClockWrap();
   TestTypingAfterTheChromeTakesTheKeyboardNeverReachesThePage();
   TestPageNoticesKeepOrderAndDropRepeatedFocus();
+  TestACommittedPageKeepsOnlyItsNewestPlacement();
   TestPlacementsClampTheClipIntoTheFrame();
   TestPopupsAnchorOnTheFullFrameOfAPageClippedAtTheLeftAndTop();
   TestANewPageGetsTheKeyboardItWasPromisedOnceShown();

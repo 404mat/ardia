@@ -5823,6 +5823,9 @@ impl BrowserWindowView {
         } else {
             stock_chrome
         };
+        for _ in 0..window.take_native_view_waits_gave_up() {
+            ardia_telemetry::counts::count("linux_wayland_page_resize_waits_gave_up");
+        }
         let control_platform = crate::window::caption_buttons::platform();
         let (maximized, full_screen) = (window.is_maximized(), window.is_fullscreen());
         let peek_controls = layout
