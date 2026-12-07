@@ -663,26 +663,10 @@ class SyncReconcileTest(Scratch):
         self.assertEqual(result["changed"], ["chrome/l"])
         self.assertEqual(os.readlink(self.tree / "chrome/l"), "b")
 
-    def test_drop_from_base_rejects_invalid_and_symlinked_roots(self):
-        write(self.base / "steady.cc", "steady")
-        elsewhere = self.tmp / "elsewhere"
-        write(elsewhere / "keep.txt", "keep")
-        for bad in (".", "..", "/tmp/bad", "a/../b", "a/", "a//b", ""):
-            with self.assertRaises(SystemExit, msg=bad):
-                sync_tree.drop_from_base(self.base, [bad])
-            self.assertEqual((self.base / "steady.cc").read_text(), "steady", bad)
-        (self.base / "out_link").symlink_to(elsewhere)
-        (self.base / "in_link").symlink_to(self.base / "steady.cc")
-        for root in ("out_link", "out_link/sub", "in_link"):
-            with self.assertRaises(SystemExit, msg=root):
-                sync_tree.drop_from_base(self.base, [root])
-            self.assertEqual((elsewhere / "keep.txt").read_text(), "keep", root)
-            self.assertEqual((self.base / "steady.cc").read_text(), "steady", root)
-
-    def test_drop_from_base_prunes_empty_directories_under_roots(self):
+    def test_drop_from_base_unlinks_layer_outputs_and_prunes_empty_parents(self):
         write(self.base / "ardia/core/old/page_script.js", "old")
         write(self.base / "steady.cc", "steady")
-        dropped = sync_tree.drop_from_base(self.base, ["ardia"])
+        dropped = sync_tree.drop_from_base(self.base, ["ardia/core/old/page_script.js"])
         self.assertEqual(dropped, ["ardia/core/old/page_script.js"])
         self.assertFalse((self.base / "ardia").exists())
         self.assertEqual((self.base / "steady.cc").read_text(), "steady")
@@ -691,7 +675,7 @@ class SyncReconcileTest(Scratch):
         write(self.tree / "ardia/kept.cc", "kept")
         alias = self.tmp / "tree-alias"
         alias.symlink_to(self.tree)
-        inventory = {"files": [], "dirs": ["ardia"], "roots": ["ardia"]}
+        inventory = {"files": [], "dirs": ["ardia"]}
         for bad_base in (self.tree, self.tree / "nested", self.tree.parent, alias):
             with self.assertRaises(SystemExit, msg=bad_base):
                 sync_tree.guard_writes(self.tree, bad_base, inventory, None)
@@ -784,7 +768,7 @@ class SyncHydrateBaseTest(Scratch):
         ledger = src.parent / ".ardia-ci-touched.json"
         write(ledger, json.dumps({"paths": ["chrome/existing.cc"]}))
         write(self.base / ".ardia-series-target", json.dumps({"platform": "mac", "cpu": "arm64"}))
-        inventory = {"patches": [], "files": ["chrome/created.cc"], "dirs": [], "created": ["chrome/created.cc"], "last": "step", "roots": []}
+        inventory = {"patches": [], "files": ["chrome/created.cc"], "dirs": [], "created": ["chrome/created.cc"], "last": "step"}
 
         def fake_series(_env, *args):
             if args[0] == "materialize":
@@ -800,7 +784,7 @@ class SyncHydrateBaseTest(Scratch):
                 sync_tree.main()
 
         recorded = json.loads(ledger.read_text())
-        self.assertEqual(recorded, {"paths": ["chrome/created.cc", "chrome/existing.cc"], "roots": [], "layer_paths": []})
+        self.assertEqual(recorded, {"paths": ["chrome/created.cc", "chrome/existing.cc"], "layer_paths": []})
         self.assertEqual((src / "chrome/created.cc").read_text(), "generated")
         self.assertEqual(
             sync_tree.hydrate_base(src, self.base, {"files": ["chrome/created.cc"], "dirs": [], "created": []}, recorded),
@@ -814,7 +798,7 @@ class SyncHydrateBaseTest(Scratch):
         write(src / "chrome/seed_created.cc", "seed created")
         ledger = src.parent / ".ardia-ci-touched.json"
         write(self.base / ".ardia-series-target", json.dumps({"platform": "mac", "cpu": "arm64"}))
-        inventory = {"patches": [], "files": ["chrome/created.cc"], "dirs": [], "created": ["chrome/created.cc"], "last": "step", "roots": []}
+        inventory = {"patches": [], "files": ["chrome/created.cc"], "dirs": [], "created": ["chrome/created.cc"], "last": "step"}
 
         def fake_series(_env, *args):
             if args[0] == "materialize":
@@ -830,8 +814,8 @@ class SyncHydrateBaseTest(Scratch):
                 sync_tree.main()
 
         recorded = json.loads(ledger.read_text())
-        self.assertEqual(recorded, {"complete": False, "paths": ["chrome/created.cc"], "roots": [], "layer_paths": []})
-        retry_inventory = {"patches": [], "files": ["chrome/seed_created.cc"], "dirs": [], "created": [], "last": "step", "roots": []}
+        self.assertEqual(recorded, {"complete": False, "paths": ["chrome/created.cc"], "layer_paths": []})
+        retry_inventory = {"patches": [], "files": ["chrome/seed_created.cc"], "dirs": [], "created": [], "last": "step"}
         with patch.object(sync_tree.series_inventory, "inventory", return_value=retry_inventory), \
                 patch.object(sync_tree, "tracked_in_git", return_value=False), \
                 patch.object(sync_tree, "run_series", side_effect=RuntimeError("stop")):

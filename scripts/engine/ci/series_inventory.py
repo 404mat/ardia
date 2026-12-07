@@ -31,29 +31,20 @@ def load(platform, cpu):
     return series
 
 
-def inventory(platform, cpu=None, src=None, known_roots=(), earlier_layer_paths=(), base=None):
+def inventory(platform, cpu=None, src=None):
     series = load(platform, cpu)
     steps = series.read_series()
     paths = series.touched(steps)
     created = set()
     for step in steps:
         created |= step.created()
-    patched = series.patched_paths(steps)
-    retired_layer_paths, retired_parents = (
-        series.retired_layer_outputs(src, steps, earlier_layer_paths) if src else (set(), set())
-    )
     return {
         "files": sorted(p for p, is_dir in paths if not is_dir),
         "dirs": sorted(p for p, is_dir in paths if is_dir),
         "created": sorted(created),
         "patches": [step.name for step in steps if step.kind == "chromium"],
-        "patched": sorted(patched),
         "layer_files": sorted(series.layer_outputs(steps, src)) if src else [],
-        "retired_layer_paths": sorted(retired_layer_paths),
-        "retired_parents": sorted(retired_parents),
         "last": steps[-1].name if steps else "",
-        "roots": sorted(series.ardia_roots(src, series.layer_written(steps), known_roots,
-                                           patched, base=base)) if src else [],
     }
 
 

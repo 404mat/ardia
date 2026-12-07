@@ -284,13 +284,9 @@ def cmd_apply(args):
     run([os.path.join(HERE, "build", "game-resource.sh"), "--apply"], HERE, env=dict(os.environ, CHROMIUM_SRC=SRC), check=True)
 
 
-def git_toplevel(src):
-    top = subprocess.run(["git", "-C", src, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
-    return None if top.returncode else os.path.realpath(top.stdout.strip())
-
-
 def tracked_in(src, paths):
-    if git_toplevel(src) != os.path.realpath(src):
+    top = subprocess.run(["git", "-C", src, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if top.returncode or os.path.realpath(top.stdout.strip()) != os.path.realpath(src):
         return None
     listed = subprocess.run(["git", "-C", src, "ls-files", "-z", "--", *sorted(paths)], capture_output=True)
     if listed.returncode:
@@ -298,173 +294,29 @@ def tracked_in(src, paths):
     return {entry.decode("utf-8", "surrogateescape") for entry in listed.stdout.split(b"\0") if entry}
 
 
-def ancestors(path, is_dir):
-    parts = path.split("/") if is_dir else path.split("/")[:-1]
-    return ["/".join(parts[:n]) for n in range(1, len(parts) + 1)]
-
-
-def is_canonical_rel_path(path):
-    if not isinstance(path, str) or not path or "\0" in path or "\\" in path:
-        return False
-    return all(part not in ("", ".", "..") for part in path.split("/"))
-
-
-def validate_roots(roots, source="roots"):
-    if isinstance(roots, (str, bytes)):
-        raise ValueError(f"{source}: expected a sequence of relative paths")
-    validated = []
-    for root in roots:
-        if not is_canonical_rel_path(root):
-            raise ValueError(f"{source}: invalid path {root!r}")
-        validated.append(root)
-    return validated
-
-
-def symlink_component(base_dir, rel):
-    current = os.path.realpath(base_dir)
-    for part in rel.split("/"):
-        current = os.path.join(current, part)
-        if os.path.islink(current):
-            return current
-        if not os.path.lexists(current):
-            return None
-    return None
-
-
-def ardia_only(src, dirs):
-    dirs = sorted(set(validate_roots(dirs, "ardia_only")))
-    tracked = tracked_in(src, dirs) if dirs else set()
-    if tracked is None:
-        return set()
-    holds_tracked = {d for d in dirs for t in tracked if t == d or t.startswith(d + "/")}
-    return {d for d in dirs if d not in holds_tracked and symlink_component(src, d) is None and not (
-        os.path.isdir(os.path.join(src, d)) and git_toplevel(os.path.join(src, d)) != os.path.realpath(src))}
-
-
-def base_originals(base, layer_paths, known=()):
-    if not base or not os.path.isdir(base) or os.path.islink(base):
-        return set()
-    known_valid = set(validate_roots(known, "known roots"))
-    layer_prefixes = {path for path, _ in layer_paths}
-    originals = set()
-    for dirpath, dirnames, names in os.walk(base):
-        dirnames[:] = [d for d in dirnames if not os.path.islink(os.path.join(dirpath, d))]
-        for name in names:
-            rel = os.path.relpath(os.path.join(dirpath, name), base).replace(os.sep, "/")
-            if rel == ".ardia-series-target":
-                continue
-            if under(rel, known_valid) or under(rel, layer_prefixes):
-                continue
-            originals.add(rel)
-    return originals
-
-
-def ardia_roots(src, layer_paths, known=(), patched=(), base=None, protected=()):
-    known_valid = validate_roots(known, "known roots")
-    protected_paths = set(protected) | base_originals(base, layer_paths, known_valid)
-    blocked_patched = {a for path in patched for a in ancestors(path, True)}
-    blocked_layer = blocked_patched | {a for path in protected_paths for a in ancestors(path, True)}
-    layer_candidates = {a for path, is_dir in layer_paths for a in ancestors(path, is_dir)} - blocked_layer
-    known_candidates = [root for root in known_valid if root not in blocked_patched]
-    eligible = ardia_only(src, layer_candidates | set(known_candidates))
-    roots = set()
-    for path, is_dir in layer_paths:
-        for a in ancestors(path, is_dir):
-            if a in layer_candidates and a in eligible:
-                roots.add(a)
-                break
-    roots |= {root for root in known_candidates if root in eligible}
-    return roots
-
-
-def patched_paths(steps):
-    return {path for s in steps if s.kind == "chromium" for path, is_dir in s.paths() if not is_dir}
-
-
-def under(path, roots):
-    return any(path == root or path.startswith(root + "/") for root in roots)
-
-
-def layer_written(steps):
-    return [entry for s in steps if s.kind == "layer" for entry in s.paths()]
-
-
 def layer_outputs(steps, src=None):
     src = SRC if src is None else src
     patched = {path for s in steps if s.kind == "chromium" for path, is_dir in s.paths() if not is_dir}
-    layered = {path for path, is_dir in layer_written(steps) if not is_dir}
+    layered = {path for s in steps if s.kind == "layer" for path, is_dir in s.paths() if not is_dir}
     only = layered - patched
     tracked = tracked_in(src, only) if only else set()
     return set() if tracked is None else only - tracked
 
 
-def retired_layer_outputs(src, steps, earlier_layer_paths):
-    earlier = validate_roots(earlier_layer_paths, "layer_paths")
-    if not earlier:
-        return set(), set()
-    patched = patched_paths(steps)
-    written = layer_written(steps)
-    current_files = {p for p, is_dir in written if not is_dir}
-    owned_dirs = {p for p, is_dir in written if is_dir}
-    candidates = {p for p in earlier if p not in current_files and p not in patched and not under(p, owned_dirs)}
-    if not candidates:
-        return set(), set()
-    tracked = tracked_in(src, candidates)
-    if tracked is None:
-        return set(), set()
-    retired = {
-        p for p in candidates
-        if p not in tracked and (not os.path.dirname(p) or symlink_component(src, os.path.dirname(p)) is None)
-    }
-    parent_candidates = {a for p in retired for a in ancestors(p, False)}
-    prunable_parents = ardia_only(src, parent_candidates) if parent_candidates else set()
-    return retired, prunable_parents
-
-
-def files_in(root, rel):
-    top = os.path.join(root, rel)
-    if os.path.islink(top) or not os.path.isdir(top):
-        return [rel] if os.path.lexists(top) and not (os.path.isdir(top) and not os.path.islink(top)) else []
-    found = []
-    for dirpath, dirnames, names in os.walk(top):
-        for name in names + [d for d in dirnames if os.path.islink(os.path.join(dirpath, d))]:
-            found.append(os.path.relpath(os.path.join(dirpath, name), root))
-    return found
-
-
-def prune_empty_base_dirs(base, roots):
-    for root in sorted(roots):
-        top = os.path.join(base, root)
-        if os.path.islink(top) or not os.path.isdir(top):
-            continue
-        for dirpath, _, _ in os.walk(top, topdown=False):
-            if not os.listdir(dirpath):
-                os.rmdir(dirpath)
-
-
 def cmd_capture_base(args):
     steps = read_series()
     created = set().union(*(s.created() for s in steps))
-    roots = ardia_roots(SRC, layer_written(steps), patched=patched_paths(steps), base=BASE)
-    if roots:
-        pathguard.require_tree_writable(BASE, sorted(roots), "series.py capture-base")
-        for root in sorted(roots):
-            link = symlink_component(BASE, root)
-            if link is not None:
-                sys.exit(f"series.py capture-base: {BASE} root {root!r} has symlink component {link}")
     generated = layer_outputs(steps)
     os.makedirs(BASE, exist_ok=True)
     pathlib.Path(BASE, '.ardia-series-target').write_text(json.dumps({'platform': TARGET_OS, 'cpu': TARGET_CPU}, sort_keys=True) + '\n')
-    stale = set(generated) | {path for root in roots for path in files_in(BASE, root)}
-    for path in sorted(stale):
+    for path in sorted(generated):
         target = os.path.join(BASE, path)
         if os.path.lexists(target) and not (os.path.isdir(target) and not os.path.islink(target)):
             os.unlink(target)
             print(f"dropped {path} from the base: a layer makes it, so it has no Chromium original")
-    prune_empty_base_dirs(BASE, roots)
     count = 0
     for path, is_dir in touched(steps):
-        if is_dir or path in created or path in generated or under(path, roots):
+        if is_dir or path in created or path in generated:
             continue
         if os.path.exists(os.path.join(BASE, path)) and not args.force:
             continue
@@ -561,18 +413,11 @@ def written_rels():
     return [path for path, _ in touched(read_series())]
 
 
-def roots_overlap(a, b):
-    a_real, b_real = os.path.realpath(a), os.path.realpath(b)
-    if a_real == b_real or a_real.startswith(b_real + os.sep) or b_real.startswith(a_real + os.sep):
-        return True
-    return pathguard.overlaps(a, b) or pathguard.overlaps(b, a)
-
-
 def guard_writes(args):
     if args.command == "apply":
         pathguard.require_tree_writable(SRC, written_rels(), "series.py apply")
     elif args.command == "capture-base":
-        if roots_overlap(SRC, BASE):
+        if pathguard.overlaps(BASE, SRC) or pathguard.overlaps(SRC, BASE):
             sys.exit(f"series.py: {BASE} overlaps {SRC}: use a separate base directory")
         pathguard.require_tree_writable(BASE, written_rels() + [".ardia-series-target"], "series.py capture-base")
     elif args.command == "check" and args.keep:

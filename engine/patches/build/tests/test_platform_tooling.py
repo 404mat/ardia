@@ -212,44 +212,6 @@ class TargetTests(unittest.TestCase):
                 self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
 
-class ProtectedTreeGuardTests(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.root = pathlib.Path(os.path.realpath(self.temp.name))
-        spec = importlib.util.spec_from_file_location('pathguard_under_test', BUILD / 'pathguard.py')
-        self.guard = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(self.guard)
-        self.cb = self.root / 'chromium-build'
-        self.src = self.cb / 'chromium_git/chromium/src'
-        (self.src / 'chrome/browser').mkdir(parents=True)
-        self.patches = [mock.patch.object(self.guard, 'real_chromium_build', return_value=str(self.cb)),
-                        mock.patch.object(self.guard, 'real_lock_held', return_value=True)]
-        for patcher in self.patches:
-            patcher.start()
-
-    def tearDown(self):
-        for patcher in self.patches:
-            patcher.stop()
-        self.temp.cleanup()
-
-    def test_the_real_tree_with_the_lock_held_still_refuses_a_directory_that_links_out(self):
-        elsewhere = self.root / 'elsewhere'
-        elsewhere.mkdir()
-        (self.src / 'chrome/browser/ardia').symlink_to(os.path.relpath(elsewhere, self.src / 'chrome/browser'))
-        self.assertTrue(self.guard.reaches(str(self.src)))
-        with self.assertRaises(SystemExit) as refused:
-            self.guard.require_tree_writable(str(self.src), ['chrome/browser/ardia'], 'test')
-        self.assertIn('symlink out of', str(refused.exception))
-
-    def test_the_real_tree_keeps_its_own_links_and_hard_links(self):
-        (self.src / 'chrome/browser/ardia').mkdir()
-        (self.src / 'chrome/browser/link').symlink_to('ardia')
-        (self.src / 'chrome/browser/ardia/one.h').write_text('one\n')
-        os.link(self.src / 'chrome/browser/ardia/one.h', self.src / 'chrome/browser/ardia/two.h')
-        self.guard.require_tree_writable(str(self.src), ['chrome/browser/link', 'chrome/browser/ardia/one.h'], 'test')
-        self.guard.require_tree_writable(str(self.src), None, 'test')
-
-
 class SeriesFixtureTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

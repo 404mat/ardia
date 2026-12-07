@@ -10,11 +10,12 @@
 #      as is AC_LOCKED_AS; a call nested in one that already holds chromium runs straight through);
 #   2. scripts/engine/ci/sync_tree.py brings the tree to the checkout's series from the series base (AC_SERIES_BASE,
 #      default ~/chromium-build/series-base, or series-base-mac-x64 for AC_TARGET_CPU=x64): the patches and the
-#      layers (our code and hooks), writing only the files whose bytes differ, so a tree built from an earlier series
-#      (a hook moved between apply.sh and a patch, a patch remade) moves to this one and siso rebuilds only what
-#      changed; it ends with engine/patches/series.py check (the
-#      series reproduces the tree). With --no-series-check, while you're remaking a patch in the tree, only
-#      engine/chromium/apply.sh and engine/ardiacore/apply.sh run, so the tree's patched files stay as you left them;
+#      layers (our code and hooks), writing only the files whose bytes differ and backing up any overwritten file under
+#      <build_root>/sync-backup/<timestamp>/, so a tree built from an earlier series (a hook moved between apply.sh and
+#      a patch, a patch remade) moves to this one without losing hand edits and siso rebuilds only what changed; it ends
+#      with engine/patches/series.py check (the series reproduces the tree). With --no-series-check, while you're
+#      remaking a patch in the tree, only engine/chromium/apply.sh and engine/ardiacore/apply.sh run, so the tree's
+#      patched files stay as you left them;
 #   3. the offline page (apps/browser/assets/offline-game-pipeline/inline.py into
 #      components/neterror/resources/game/game.html);
 #   4. engine/chromium/apply.sh --check and engine/ardiacore/apply.sh --check (the tree matches the repo);
@@ -105,7 +106,7 @@ if [[ -n "$series_check" ]]; then
   build_root=$(dirname "$(dirname "$(dirname "$src")")")
   [[ $cpu == arm64 ]] && base=${AC_SERIES_BASE:-$build_root/series-base} || base=${AC_SERIES_BASE:-$build_root/series-base-mac-$cpu}
   step "scripts/engine/ci/sync_tree.py" python3 -I "$repo/scripts/engine/ci/sync_tree.py" --src "$src" --base "$base" \
-    --platform mac --cpu "$cpu"
+    --platform mac --cpu "$cpu" --backup-dir "$build_root/sync-backup"
 else
   step "engine/chromium/apply.sh" "$repo/engine/chromium/apply.sh"
   step "engine/ardiacore/apply.sh" "$repo/engine/ardiacore/apply.sh"
