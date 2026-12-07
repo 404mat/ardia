@@ -15,7 +15,8 @@ ARDIA_DATA_DIR) under the requested architecture (x86_64 runs under Rosetta 2) a
 hello, status (a started window), new_tab + list_tabs on a loopback page, a native injected click reaching the page,
 the process running as the requested architecture, Ardia never becoming the frontmost app, and a clean quit.
 A distribution-signed build asks the user before an unsigned program (node) may drive it, so the launch runs an ad hoc
-re-signed copy in <data>-app (pass --as-signed to launch the given app itself). --data must not exist yet: the check
+re-signed copy in <data>-app (pass --as-signed to launch the given app itself). With --claim-token the check writes
+the token to <data>/.ardia-lab-claim, so a wrapper can tell the directories this run created from ones it refused. --data must not exist yet: the check
 creates it (0700) under a real directory in your home and refuses an existing or symlinked path, so it can never write
 into a live profile. Writes results.json (status pass, skip or fail, plus anything left unverified) and macos-check.md
 to --out. Refuses any app that resolves into /Applications or /System.`;
@@ -24,7 +25,7 @@ export const MAX_DATA_DIR_BYTES = 82;
 export const P_TRANSLATED = 0x20000;
 
 export function parseArgs(argv) {
-  const options = { app: null, data: null, out: null, arch: "arm64", expectedVersion: "", timeoutSeconds: 120, asSigned: false, help: false };
+  const options = { app: null, data: null, out: null, arch: "arm64", expectedVersion: "", timeoutSeconds: 120, asSigned: false, claimToken: "", help: false };
   for (let i = 0; i < argv.length; i += 1) {
     const flag = argv[i];
     const value = () => {
@@ -43,6 +44,7 @@ export function parseArgs(argv) {
       if (!Number.isFinite(parsed) || parsed <= 0) throw new Error("--timeout-seconds must be a positive number");
       options.timeoutSeconds = parsed;
     } else if (flag === "--as-signed") options.asSigned = true;
+    else if (flag === "--claim-token") options.claimToken = value();
     else if (flag === "-h" || flag === "--help") options.help = true;
     else throw new Error(`unknown argument ${flag}`);
   }
@@ -54,7 +56,7 @@ export function parseArgs(argv) {
   return options;
 }
 
-const INSTALLED = [/^\/Applications(\/|$)/, /^\/System(\/|$)/, /^\/System\/Volumes\/Data\/Applications(\/|$)/];
+const INSTALLED = [/^\/applications(\/|$)/i, /^\/system(\/|$)/i];
 const realOrSelf = (path) => { try { return realpathSync(path); } catch { return path; } };
 
 export function checkAppPath(app, real = realOrSelf) {
@@ -71,7 +73,9 @@ export function checkDataDir(data, home = homedir()) {
 
 const exists = (path) => { try { lstatSync(path); return true; } catch { return false; } };
 
-export function claimScratch(data, home = homedir()) {
+export const CLAIM_FILE = ".ardia-lab-claim";
+
+export function claimScratch(data, home = homedir(), token = "") {
   const realHome = realpathSync(home);
   let parent;
   try { parent = realpathSync(dirname(data)); } catch { throw new Error(`the scratch data dir's parent ${dirname(data)} doesn't exist`); }
@@ -81,6 +85,7 @@ export function claimScratch(data, home = homedir()) {
   if (exists(target)) throw new Error(`the scratch data dir ${target} already exists; pass a fresh path, never an existing profile`);
   if (exists(`${target}-app`)) throw new Error(`${target}-app already exists; pass a fresh scratch path`);
   mkdirSync(target, { mode: 0o700 });
+  if (token) writeFileSync(join(target, CLAIM_FILE), token, { mode: 0o600, flag: "wx" });
   return target;
 }
 
@@ -174,7 +179,7 @@ export async function runCheck(options) {
     const codesign = run("codesign", ["--verify", "--deep", "--strict", options.app]);
     if (codesign.status === 0) pass("codesign --verify --deep --strict");
     else warn(`codesign --verify: ${(codesign.stderr || "").trim().split("\n").pop()}`);
-    options.data = claimScratch(options.data);
+    options.data = claimScratch(options.data, homedir(), options.claimToken);
     pass(`claimed a fresh private scratch data dir ${options.data}`);
     let launched = options.app;
     if (!options.asSigned) {

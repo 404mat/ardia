@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkAppPath, checkDataDir, claimScratch, frontPid, MAX_DATA_DIR_BYTES, P_TRANSLATED, parseArgs, processArch, sliceArchs } from "./macos-check.mjs";
+import { prepareApp } from "../lib/app-copy.mjs";
+import { launch } from "../lib/instance.mjs";
+import { CLAIM_FILE, checkAppPath, checkDataDir, claimScratch, frontPid, MAX_DATA_DIR_BYTES, P_TRANSLATED, parseArgs, processArch, sliceArchs } from "./macos-check.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "test-lab-test-"));
@@ -45,6 +47,8 @@ test("macos-check refuses installed apps, long or shared data dirs, and bad arch
   assert.throws(() => checkAppPath("/Applications/Ardia.app"), /never an installed app/);
   assert.throws(() => checkAppPath("/Users/someone/Ardia.app", () => "/Applications/Ardia.app"), /resolves to \/Applications\/Ardia\.app/);
   assert.throws(() => checkAppPath("/Users/someone/Ardia.app", () => "/System/Volumes/Data/Applications/Ardia.app"), /never an installed app/);
+  assert.throws(() => checkAppPath("/applications/Ardia.app"), /never an installed app/);
+  assert.throws(() => checkAppPath("/Users/someone/Ardia.app", () => "/APPLICATIONS/Ardia.app"), /never an installed app/);
   assert.throws(() => checkAppPath("/Applications/Ardia.app/Contents/MacOS/Ardia"), /never an installed app/);
   assert.throws(() => checkAppPath("/tmp/Ardia"), /\.app bundle/);
   assert.doesNotThrow(() => checkAppPath("/Users/someone/test-lab/runs/x/Ardia.app"));
@@ -78,6 +82,67 @@ test("macos-check claims only a fresh private scratch dir, never an existing pro
   symlinkSync(outside, join(home, "escape"));
   assert.throws(() => claimScratch(join(home, "escape", "run"), home), /must resolve under/);
   assert.equal(readFileSync(join(profile, "session.json"), "utf8"), "live");
+  const tokened = claimScratch(join(home, "lab", "run3"), home, "tok-123");
+  assert.equal(readFileSync(join(tokened, CLAIM_FILE), "utf8"), "tok-123");
+  assert.equal(statSync(join(tokened, CLAIM_FILE)).mode & 0o777, 0o600);
+});
+
+test("every launcher refuses an installed app whatever case its path is spelled in", async () => {
+  const installed = (path) => spawnSync("bash", ["-c", `. "${join(here, "lib.sh")}"; installed_app "$1"`, "_", path]).status === 0;
+  assert.ok(installed("/applications/Ardia.app"));
+  assert.ok(installed("/Applications/Ardia.app"));
+  assert.ok(installed("/SYSTEM/Applications/Safari.app"));
+  assert.ok(!installed(join(scratch, "Ardia.app")));
+  await assert.rejects(launch("/applications/Ardia.app"), /never an installed app/);
+  assert.throws(() => prepareApp("/applications/Ardia.app", join(scratch, "copy")), /installed in \/Applications/);
+});
+
+const onMac = { skip: process.platform !== "darwin" && "run-macos.sh's local mode drives plutil, lipo and codesign" };
+
+test("a refused run-macos.sh run never deletes directories it didn't create", onMac, (t) => {
+  const home = realpathSync(mkdtempSync("/tmp/tlm-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const data = join(home, ".ardia-lab", "existing");
+  mkdirSync(data, { recursive: true });
+  writeFileSync(join(data, "session.json"), "keep me");
+  mkdirSync(`${data}-app`);
+  writeFileSync(join(`${data}-app`, "marker"), "keep me too");
+  const app = join(home, "Fake.app");
+  mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
+  symlinkSync(realpathSync(process.execPath), join(app, "Contents/MacOS/fake"));
+  writeFileSync(join(app, "Contents/Info.plist"), '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleExecutable</key><string>fake</string><key>CFBundleShortVersionString</key><string>0.0.1</string></dict></plist>');
+  const arch = spawnSync("lipo", ["-archs", process.execPath], { encoding: "utf8" }).stdout.trim().split(/\s+/)[0];
+  const res = run("run-macos.sh", ["--app", app, "--arch", arch, "--no-launch-check", "--out", join(home, "out")], { HOME: home, ARDIA_LAB_ROOT: join(home, "lab"), ARDIA_LAB_DATA_NAME: "existing" });
+  assert.notEqual(res.status, 0);
+  assert.match(readFileSync(join(home, "out/macos-check/results.json"), "utf8"), /already exists/);
+  assert.equal(readFileSync(join(data, "session.json"), "utf8"), "keep me");
+  assert.equal(readFileSync(join(`${data}-app`, "marker"), "utf8"), "keep me too");
+  const runs = readdirSync(join(home, "lab/runs"));
+  assert.deepEqual(readdirSync(join(home, "lab/runs", runs[0])), [], "the run's own mktemp work dir is gone");
+});
+
+test("the release download lock serializes runs and frees itself when its holder is killed", async () => {
+  const lock = join(scratch, "asset.lock");
+  const locked = (command) => spawn("bash", ["-c", `. "${join(here, "lib.sh")}"; with_file_lock "$1" bash -c "$2"`, "_", lock, command], { stdio: ["pipe", "pipe", "pipe"], detached: true });
+  const output = (child, stream, pattern) => new Promise((resolve, reject) => {
+    let text = "";
+    child[stream].on("data", (chunk) => { text += chunk; if (pattern.test(text)) resolve(text); });
+    child.on("exit", () => (pattern.test(text) ? resolve(text) : reject(new Error(`${stream} never matched ${pattern}: ${text}`))));
+  });
+  const exited = (child) => new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
+  const first = locked("echo held; read -r line");
+  await output(first, "stdout", /held/);
+  const second = locked("echo second");
+  await output(second, "stderr", /waiting for another run/);
+  first.stdin.end("go\n");
+  assert.deepEqual(await exited(first), { code: 0, signal: null });
+  assert.match(await output(second, "stdout", /second/), /second/);
+  const holder = locked("echo held; read -r line");
+  await output(holder, "stdout", /held/);
+  const waiter = locked("echo after-kill");
+  await output(waiter, "stderr", /waiting for another run/);
+  process.kill(-holder.pid, "SIGKILL");
+  assert.match(await output(waiter, "stdout", /after-kill/), /after-kill/);
 });
 
 test("macos-check reads Rosetta translation, the front pid and lipo slices", () => {

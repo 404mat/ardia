@@ -142,6 +142,8 @@ stop_tpm() {
 boot() {
   local windows_iso="$1" with_tpm="$2" share
   share="$(qemu_share)" || die "no edk2-aarch64-code.fd (brew install qemu)"
+  [ -f "$virtio_iso" ] || die "no $virtio_iso: run $0 prepare"
+  verify_virtio "$virtio_iso" || die "$virtio_iso isn't virtio-win $virtio_version (SHA-256 mismatch); refusing to mount it"
   local args=(-name "$vm" -machine "virt,highmem=on" -accel hvf -cpu host -smp "$cpus" -m "$memory_mb")
   args+=(-drive "if=pflash,format=raw,readonly=on,file=$share/edk2-aarch64-code.fd")
   args+=(-drive "if=pflash,format=raw,file=$dir/vars.fd")

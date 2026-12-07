@@ -4,7 +4,9 @@ set -euo pipefail
 
 usage="usage: linux-vm.sh <command> [args]   (runs on the Mac that hosts the Tart VM)
   up                 clone ARDIA_LAB_LINUX_IMAGE (default ghcr.io/cirruslabs/ubuntu:latest) into the VM if missing, boot it
-                     headless with the Rosetta share, wait for ssh, and install the key ARDIA_LAB_VM_KEY
+                     headless with the Rosetta share, pin the guest's ssh host key in ARDIA_LAB_ROOT/known_hosts/<vm> (read
+                     through the Tart guest agent; a fresh clone gets a fresh pin), install the key ARDIA_LAB_VM_KEY, and
+                     turn off password logins
   provision          run linux-guest-provision.sh in the guest (X11 + Wayland + amd64 GPUI runtime + Node)
   ssh-config         add a 'Host <alias>' block (default alias linux-vm, ARDIA_LAB_VM_ALIAS) to ~/.ssh/config that
                      reaches the VM through 'tart ip', so 'ssh linux-vm' works without passwords
@@ -19,15 +21,34 @@ usage="usage: linux-vm.sh <command> [args]   (runs on the Mac that hosts the Tar
 image="${ARDIA_LAB_LINUX_IMAGE:-ghcr.io/cirruslabs/ubuntu:latest}"
 alias_name="${ARDIA_LAB_VM_ALIAS:-linux-vm}"
 vm_log="$lab_root/logs/$linux_vm.run.log"
-ssh_opts=(-i "$linux_vm_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 -o BatchMode=yes -o ServerAliveInterval=30)
-pass_opts=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -o PreferredAuthentications=password -o PubkeyAuthentication=no)
+known_hosts="$lab_root/known_hosts/$linux_vm"
+host_opts=(-o "HostKeyAlias=$linux_vm" -o "UserKnownHostsFile=$known_hosts" -o StrictHostKeyChecking=yes)
+ssh_opts=(-i "$linux_vm_key" "${host_opts[@]}" -o LogLevel=ERROR -o ConnectTimeout=10 -o BatchMode=yes -o ServerAliveInterval=30)
+pass_opts=("${host_opts[@]}" -o LogLevel=ERROR -o ConnectTimeout=5 -o PreferredAuthentications=password -o PubkeyAuthentication=no)
+
+pin_host_key() {
+  local addr="$1" key
+  [ -s "$known_hosts" ] && return 0
+  mkdir -p "$(dirname "$known_hosts")"
+  chmod 700 "$(dirname "$known_hosts")"
+  if key="$(tart exec "$linux_vm" cat /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null)" && [[ "$key" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+ ]]; then
+    (umask 077; echo "$linux_vm ${BASH_REMATCH[0]}" >"$known_hosts")
+    note "pinned $linux_vm's ssh host key from the guest agent"
+    return 0
+  fi
+  note "the guest agent can't read $linux_vm's host key; pinning the key it presents on first connect"
+  ssh -o "HostKeyAlias=$linux_vm" -o "UserKnownHostsFile=$known_hosts" -o StrictHostKeyChecking=accept-new -o BatchMode=yes -o ConnectTimeout=10 \
+    -o PreferredAuthentications=none "$linux_vm_user@$addr" true >/dev/null 2>&1 || true
+  [ -s "$known_hosts" ] || die "couldn't record $linux_vm's ssh host key"
+}
 
 need_tart() { command -v tart >/dev/null || die "tart isn't installed (https://github.com/cirruslabs/tart/releases)"; }
 exists() { tart list --quiet 2>/dev/null | grep -x "$linux_vm" >/dev/null; }
 state() { tart list --format json 2>/dev/null | python3 -I -c 'import json,sys; n=sys.argv[1]; print(next((v["State"] for v in json.load(sys.stdin) if v["Name"]==n), "missing"))' "$linux_vm"; }
 guest_ip() { tart ip "$linux_vm" --wait "${1:-120}"; }
-key_works() { ssh "${ssh_opts[@]}" "$linux_vm_user@$1" true 2>/dev/null; }
-gssh() { local addr; addr="$(guest_ip)"; ssh "${ssh_opts[@]}" "$linux_vm_user@$addr" "$@"; }
+key_works() { pin_host_key "$1" && ssh "${ssh_opts[@]}" "$linux_vm_user@$1" true 2>/dev/null; }
+guest() { local addr; addr="$(guest_ip)" && pin_host_key "$addr" && echo "$addr"; }
+gssh() { local addr; addr="$(guest)" || exit 1; ssh "${ssh_opts[@]}" "$linux_vm_user@$addr" "$@"; }
 
 install_key() {
   local addr="$1" attempt
@@ -66,6 +87,7 @@ case "$cmd" in
     mkdir -p "$lab_root/logs"
     if ! exists; then
       note "cloning $image into $linux_vm"
+      rm -f "$known_hosts"
       tart clone "$image" "$linux_vm"
       tart set "$linux_vm" --cpu "${ARDIA_LAB_VM_CPUS:-4}" --memory "${ARDIA_LAB_VM_MEMORY_MB:-6144}" --disk-size "${ARDIA_LAB_VM_DISK_GB:-40}" --display 1600x1000
     fi
@@ -74,12 +96,14 @@ case "$cmd" in
       nohup tart run "$linux_vm" --no-graphics --rosetta=rosetta >"$vm_log" 2>&1 &
     fi
     addr="$(guest_ip 180)" || die "$linux_vm got no address in 180 s (log: $vm_log)"
+    for _ in $(seq 1 60); do tart exec "$linux_vm" true >/dev/null 2>&1 && break; nc -z -G 2 "$addr" 22 >/dev/null 2>&1 && break; sleep 2; done
+    pin_host_key "$addr"
     install_key "$addr"
     keys_only "$addr" || die "couldn't turn off password logins in $linux_vm"
     ssh "${ssh_opts[@]}" "$linux_vm_user@$addr" 'uname -srm'
     ;;
   provision)
-    addr="$(guest_ip)"
+    addr="$(guest)" || exit 1
     scp -q "${ssh_opts[@]}" "$test_lab_dir/linux-guest-provision.sh" "$linux_vm_user@$addr:/tmp/linux-guest-provision.sh"
     ssh "${ssh_opts[@]}" "$linux_vm_user@$addr" bash /tmp/linux-guest-provision.sh "$@"
     ;;
@@ -90,8 +114,9 @@ case "$cmd" in
     begin="# >>> ardia-test-lab $alias_name"
     end="# <<< ardia-test-lab $alias_name"
     tart_bin="$(command -v tart)"
-    block="$(printf '%s\nHost %s\n  User %s\n  IdentityFile %s\n  IdentitiesOnly yes\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  LogLevel ERROR\n  ProxyCommand /bin/sh -c '"'"'exec nc "$(%s ip %s --wait 60)" 22'"'"'\n%s' \
-      "$begin" "$alias_name" "$linux_vm_user" "$linux_vm_key" "$tart_bin" "$linux_vm" "$end")"
+    addr="$(guest)" || die "$linux_vm isn't running; linux-vm.sh up first, so its host key gets pinned"
+    block="$(printf '%s\nHost %s\n  User %s\n  IdentityFile %s\n  IdentitiesOnly yes\n  HostKeyAlias %s\n  UserKnownHostsFile %s\n  StrictHostKeyChecking yes\n  LogLevel ERROR\n  ProxyCommand /bin/sh -c '"'"'exec nc "$(%s ip %s --wait 60)" 22'"'"'\n%s' \
+      "$begin" "$alias_name" "$linux_vm_user" "$linux_vm_key" "$linux_vm" "$known_hosts" "$tart_bin" "$linux_vm" "$end")"
     python3 -I - "$config" "$begin" "$end" "$block" <<'PY'
 import sys
 path, begin, end, block = sys.argv[1:5]
@@ -106,8 +131,8 @@ PY
     echo "ssh $alias_name -> $linux_vm"
     ;;
   ssh) gssh "$@" ;;
-  put) addr="$(guest_ip)"; scp -q "${ssh_opts[@]}" "${1:?put SRC DST}" "$linux_vm_user@$addr:${2:?put SRC DST}" ;;
-  get) addr="$(guest_ip)"; scp -q "${ssh_opts[@]}" "$linux_vm_user@$addr:${1:?get SRC DST}" "${2:?get SRC DST}" ;;
+  put) addr="$(guest)" || exit 1; scp -q "${ssh_opts[@]}" "${1:?put SRC DST}" "$linux_vm_user@$addr:${2:?put SRC DST}" ;;
+  get) addr="$(guest)" || exit 1; scp -q "${ssh_opts[@]}" "$linux_vm_user@$addr:${1:?get SRC DST}" "${2:?get SRC DST}" ;;
   ip) guest_ip ;;
   status)
     if ! command -v tart >/dev/null; then

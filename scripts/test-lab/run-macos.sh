@@ -12,6 +12,8 @@ usage="usage: run-macos.sh [--host HOST] (--release TAG | --dmg FILE | --app DIR
   --release TAG      download Ardia-<version>[-x86_64].dmg from that GitHub release (sha256-checked)
   --arch ARCH        arm64 (default) or x86_64, which runs under Rosetta 2 and needs an x86_64 slice
   --keep             keep the scratch app copy and data dir
+  ARDIA_LAB_DATA_NAME names the scratch data dir under ~/.ardia-lab (default random); it must not exist yet, and the
+  run deletes only directories it created itself
   Never launches or touches an app under /Applications. Prints the summary JSON last."
 
 host="" tag="" dmg="" app="" arch="arm64" out="" expected="" launch_check=1 keep=0 run_id=""
@@ -87,15 +89,20 @@ fi
 [ "$(uname -s)" = Darwin ] || die "run-macos.sh runs on a Mac"
 run_dir="$lab_root/runs/$run_id"
 data_parent="$HOME/.ardia-lab"
-data_dir="$data_parent/${run_id: -12}"
+data_name="$(safe_id "${ARDIA_LAB_DATA_NAME:-$(python3 -I -c 'import secrets; print(secrets.token_hex(6))')}" "ARDIA_LAB_DATA_NAME")"
+data_dir="$data_parent/$data_name"
+claim_token="$(python3 -I -c 'import secrets; print(secrets.token_hex(16))')"
 mkdir -p "$run_dir" "$out"
 [ ! -L "$data_parent" ] || die "$data_parent is a symlink; the scratch data parent must be a real private directory"
 [ -d "$data_parent" ] || mkdir -m 700 "$data_parent"
+work_dir="$(mktemp -d "$run_dir/macos.XXXXXX")"
 mount_point=""
+claimed_by_this_run() { [ -d "$1" ] && [ ! -L "$1" ] && [ "$(cat "$1/.ardia-lab-claim" 2>/dev/null || true)" = "$claim_token" ]; }
 cleanup() {
   [ -z "$mount_point" ] || hdiutil detach -quiet -force "$mount_point" >/dev/null 2>&1 || true
-  if [ "$keep" = 0 ]; then rm -rf "$run_dir/Ardia.app" "$data_dir" "$data_dir-app"; fi
-  [ -z "$mount_point" ] || rmdir "$mount_point" 2>/dev/null || true
+  [ "$keep" = 1 ] && return 0
+  rm -rf "$work_dir"
+  if claimed_by_this_run "$data_dir"; then rm -rf "$data_dir" "$data_dir-app"; fi
 }
 trap cleanup EXIT
 
@@ -108,18 +115,18 @@ if [ -n "$tag" ]; then
   }
 fi
 if [ -n "$dmg" ]; then
-  mount_point="$run_dir/mnt"
+  mount_point="$work_dir/mnt"
   mkdir -p "$mount_point"
   hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$mount_point" "$dmg" || die "couldn't attach $dmg"
   bundle="$(find "$mount_point" -maxdepth 1 -name '*.app' -type d | awk 'NR == 1')"
   [ -n "$bundle" ] || die "$dmg holds no .app"
-  ditto "$bundle" "$run_dir/Ardia.app"
+  ditto "$bundle" "$work_dir/Ardia.app"
   hdiutil detach -quiet "$mount_point" && mount_point=""
-  app="$run_dir/Ardia.app"
+  app="$work_dir/Ardia.app"
 fi
 
 note "hidden-instance check ($arch) of $app"
-check_args=(--app "$app" --data "$data_dir" --out "$out/macos-check" --arch "$arch")
+check_args=(--app "$app" --data "$data_dir" --claim-token "$claim_token" --out "$out/macos-check" --arch "$arch")
 [ -z "$expected" ] || check_args+=(--expected-version "$expected")
 check_status=0
 node "$test_lab_dir/macos-check.mjs" "${check_args[@]}" >&2 || check_status=$?

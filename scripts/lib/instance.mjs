@@ -371,7 +371,7 @@ export async function uboReady(port, { seconds = 90, until = Date.now() + second
 
 export async function launch(app, opts = {}) {
   app = resolve(app);
-  const installed = (path) => /^\/Applications\/[^/]+\.app(\/|$)/.test(path);
+  const installed = (path) => /^\/applications\/[^/]+\.app(\/|$)/i.test(path);
   if (installed(app) || (opts.runsFrom && installed(resolve(opts.runsFrom))))
     throw new Error("never an installed app: pass a build (apps/browser/build-*)");
   app = realPath(app);

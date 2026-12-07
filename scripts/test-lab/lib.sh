@@ -45,8 +45,8 @@ lab_run_id() { safe_id "${1:-run}-$(date -u +%Y%m%dT%H%M%SZ)-$$" "a run id"; }
 real_path() { python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
 
 installed_app() {
-  case "$(real_path "$1")/" in
-    /Applications/* | /System/*) return 0 ;;
+  case "$(real_path "$1" | tr '[:upper:]' '[:lower:]')/" in
+    /applications/* | /system/*) return 0 ;;
   esac
   return 1
 }
@@ -65,35 +65,28 @@ release_digest() {
     | python3 -I -c 'import json, sys; name = sys.argv[1]; print(next((a.get("digest") or "" for a in json.load(sys.stdin)["assets"] if a["name"] == name), "").removeprefix("sha256:"))' "$name"
 }
 
-lock_path() {
-  local lock="$1" holder attempt
-  for attempt in $(seq 1 3600); do
-    if mkdir "$lock" 2>/dev/null; then
-      echo "$$" >"$lock/pid"
-      return 0
-    fi
-    holder="$(cat "$lock/pid" 2>/dev/null || true)"
-    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
-      rm -rf "$lock"
-      continue
-    fi
-    [ "$attempt" != 1 ] || note "waiting for ${holder:-another run} to finish with $(basename "${lock%.lock}")"
-    sleep 1
-  done
-  die "gave up waiting for $lock"
+with_file_lock() {
+  local lock="$1"
+  shift
+  python3 -I -c '
+import fcntl, os, sys
+fd = os.open(sys.argv[1], os.O_CREAT | os.O_RDWR, 0o600)
+try:
+    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    print(f"==> waiting for another run to finish with {os.path.basename(sys.argv[1])}", file=sys.stderr)
+    fcntl.flock(fd, fcntl.LOCK_EX)
+os.set_inheritable(fd, True)
+os.execvp(sys.argv[2], sys.argv[2:])
+' "$lock" "$@"
 }
 
-unlock_path() { [ "$(cat "$1/pid" 2>/dev/null || true)" != "$$" ] || rm -rf "$1"; }
-
 fetch_release_asset() {
-  local tag="$1" name="$2" dest_dir="$3" file sum status=0
+  local tag="$1" name="$2" dest_dir="$3" file
   safe_id "$name" "a release asset name" >/dev/null
   mkdir -p "$dest_dir"
   file="$dest_dir/$name"
-  lock_path "$file.lock"
-  (fetch_locked_asset "$tag" "$name" "$file") || status=$?
-  unlock_path "$file.lock"
-  [ "$status" = 0 ] || exit "$status"
+  with_file_lock "$file.lock" bash -c '. "$1" && fetch_locked_asset "$2" "$3" "$4"' lab-fetch "$test_lab_dir/lib.sh" "$tag" "$name" "$file" || exit 1
   echo "$file"
 }
 
