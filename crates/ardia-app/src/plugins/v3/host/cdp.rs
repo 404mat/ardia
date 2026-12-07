@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Weak};
 
 use ardia_shell::{HostModule, Responder, Signature};
@@ -11,7 +11,7 @@ use super::{PluginCtx, STOPPED, number_arg, text_arg};
 
 pub const MODULE: &str = "ardia/cdp";
 pub const MAX_SESSIONS: usize = 8;
-pub const CLOSED_UNSEEN_KEPT: usize = 64;
+pub const CLOSED_UNSEEN_KEPT: usize = 1024;
 pub const CLOSED_AS_IT_OPENED: &str = "the tab closed as its DevTools session opened";
 
 pub fn owner_for(id: &str) -> String {
@@ -27,7 +27,17 @@ pub fn owner_for(id: &str) -> String {
 #[derive(Default)]
 struct RouteBook {
     live: HashMap<i64, Weak<PluginCtx>>,
-    closed_unseen: Vec<i64>,
+    closed_unseen: VecDeque<i64>,
+    opening: usize,
+}
+
+impl RouteBook {
+    fn opened(&mut self) {
+        self.opening = self.opening.saturating_sub(1);
+        if self.opening == 0 {
+            self.closed_unseen.clear();
+        }
+    }
 }
 
 #[derive(Default)]
@@ -36,14 +46,25 @@ pub struct Routes {
 }
 
 impl Routes {
+    fn begin_open(&self) {
+        self.book.lock().opening += 1;
+    }
+
+    fn abandon_open(&self) {
+        self.book.lock().opened();
+    }
+
     fn claim(&self, session: i64, ctx: Weak<PluginCtx>) -> bool {
         let mut book = self.book.lock();
-        if let Some(at) = book.closed_unseen.iter().position(|kept| *kept == session) {
-            book.closed_unseen.remove(at);
-            return false;
+        let seen_at = book.closed_unseen.iter().position(|kept| *kept == session);
+        let closed = seen_at
+            .and_then(|at| book.closed_unseen.remove(at))
+            .is_some();
+        if !closed {
+            book.live.insert(session, ctx);
         }
-        book.live.insert(session, ctx);
-        true
+        book.opened();
+        !closed
     }
 
     fn remove(&self, session: i64) {
@@ -57,11 +78,11 @@ impl Routes {
         let target = {
             let mut book = self.book.lock();
             let target = book.live.get(&session).cloned();
-            if target.is_none() && payload.get("closed").is_some() {
+            if target.is_none() && book.opening > 0 && payload.get("closed").is_some() {
                 if book.closed_unseen.len() >= CLOSED_UNSEEN_KEPT {
-                    book.closed_unseen.remove(0);
+                    book.closed_unseen.pop_front();
                 }
-                book.closed_unseen.push(session);
+                book.closed_unseen.push_back(session);
             }
             target
         };
@@ -189,6 +210,7 @@ fn attach(ctx: &Arc<PluginCtx>, args: &[Value], responder: Responder) {
     }
     let weak = Arc::downgrade(ctx);
     let opener = Arc::clone(ctx);
+    ctx.cdp_routes.begin_open();
     ctx.env.devtools(
         DevtoolsOp::Open {
             tab,
@@ -198,6 +220,7 @@ fn attach(ctx: &Arc<PluginCtx>, args: &[Value], responder: Responder) {
             let opened = match outcome {
                 Ok(opened) => opened,
                 Err(problem) => {
+                    opener.cdp_routes.abandon_open();
                     opener.cdp.settle(None, || false);
                     return responder.reject(problem);
                 }
@@ -205,13 +228,18 @@ fn attach(ctx: &Arc<PluginCtx>, args: &[Value], responder: Responder) {
             let session = opened["session"].as_i64().unwrap_or(0);
             let profile = opened["profile"].as_str().unwrap_or_default().to_owned();
             let mut closed_first = false;
+            let mut claimed = false;
             let kept = opener.cdp.settle(Some((session, profile.clone())), || {
                 if !opener.alive() {
                     return false;
                 }
+                claimed = true;
                 closed_first = !opener.cdp_routes.claim(session, weak);
                 !closed_first
             });
+            if !claimed {
+                opener.cdp_routes.abandon_open();
+            }
             if closed_first {
                 return responder.reject(CLOSED_AS_IT_OPENED);
             }
@@ -235,11 +263,7 @@ pub fn local_file_refusal(method: &str, params: Option<&Value>) -> Option<String
         params
             .and_then(|params| params.get("url"))
             .and_then(Value::as_str)
-            .is_some_and(|url| {
-                url.trim_start()
-                    .get(..5)
-                    .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
-            })
+            .is_some_and(super::super::env::shows_local_file)
     };
     let reaches_disk = named("DOM.setFileInputFiles")
         || named("Page.setDownloadBehavior")
@@ -430,6 +454,7 @@ mod tests {
         let routes = Routes::default();
         let sessions = Sessions::default();
         assert!(sessions.reserve());
+        routes.begin_open();
         assert!(
             !routes.route(&json!({ "session": 77, "closed": "target_closed" })),
             "no plugin owns it yet, so the CLI router sees it too"
@@ -446,10 +471,13 @@ mod tests {
             !routes.route(&json!({ "session": 77, "method": "Page.loadEventFired" })),
             "no route was left behind"
         );
+        routes.begin_open();
         assert!(
             routes.claim(77, Weak::new()),
             "a closed id is only skipped once"
         );
+        routes.remove(77);
+        routes.begin_open();
         for session in 1000..1000 + CLOSED_UNSEEN_KEPT as i64 + 8 {
             routes.route(&json!({ "session": session, "closed": "gone" }));
         }
@@ -458,7 +486,35 @@ mod tests {
             routes.claim(1000, Weak::new()),
             "the oldest unseen close was evicted"
         );
-        assert!(!routes.claim(1000 + CLOSED_UNSEEN_KEPT as i64, Weak::new()));
+        assert!(
+            routes.book.lock().closed_unseen.is_empty(),
+            "nothing is kept once no open is in flight"
+        );
+    }
+
+    #[test]
+    fn cli_close_churn_never_evicts_a_plugin_open_s_early_close() {
+        let routes = Routes::default();
+        for session in 0..CLOSED_UNSEEN_KEPT as i64 * 4 {
+            assert!(!routes.route(&json!({ "session": session, "closed": "cli" })));
+        }
+        assert!(
+            routes.book.lock().closed_unseen.is_empty(),
+            "CLI closes aren't kept while no plugin open is in flight"
+        );
+        routes.begin_open();
+        routes.route(&json!({ "session": 7, "closed": "target_closed" }));
+        for session in 100..100 + CLOSED_UNSEEN_KEPT as i64 / 2 {
+            routes.route(&json!({ "session": session, "closed": "cli" }));
+        }
+        assert!(
+            !routes.claim(7, Weak::new()),
+            "the early close survived the churn"
+        );
+        assert!(routes.book.lock().closed_unseen.is_empty());
+        routes.begin_open();
+        routes.abandon_open();
+        assert_eq!(routes.book.lock().opening, 0);
     }
 
     #[test]

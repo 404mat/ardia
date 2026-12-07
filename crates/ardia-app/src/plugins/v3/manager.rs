@@ -23,6 +23,8 @@ pub const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(2);
 pub const SHUTDOWN_BUDGET: Duration = Duration::from_secs(4);
 pub const CLOSING: &str = "Ardia is closing";
+pub const STALE_REVIEW: &str =
+    "It changed while you were reviewing it. Review the updated card first, then turn it on.";
 pub const MAX_INSTALL_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_INSTALL_FILES: usize = 4096;
 
@@ -36,6 +38,8 @@ pub struct ManagerConfig {
 struct Running {
     ctx: Arc<PluginCtx>,
     runtime: ShellRuntime,
+    source: Source,
+    dir: PathBuf,
 }
 
 struct Entry {
@@ -218,13 +222,9 @@ impl Manager {
                 }
                 match plugins.get_mut(&found.id) {
                     Some(entry) => {
-                        let ran = entry
-                            .running
-                            .as_ref()
-                            .map(|running| running.ctx.manifest.capability_hash());
-                        if let Some(ran) = ran
-                            && !still_approved(&found, &ran, book.get(&found.id))
-                        {
+                        if entry.running.as_ref().is_some_and(|running| {
+                            !still_approved(&found, running, book.get(&found.id))
+                        }) {
                             stale.push(found.id.clone());
                         }
                         entry.problems = problems;
@@ -317,7 +317,7 @@ impl Manager {
             return Ok(());
         }
         let started = Instant::now();
-        let (dir, manifest) = {
+        let (dir, source, manifest) = {
             let plugins = self.plugins.lock();
             let entry = plugins
                 .get(id)
@@ -327,7 +327,7 @@ impl Manager {
                 .manifest
                 .clone()
                 .map_err(|problems| problems.join("; "))?;
-            (entry.found.dir.clone(), manifest)
+            (entry.found.dir.clone(), entry.found.source, manifest)
         };
         let effective = {
             let book = self.book.lock();
@@ -362,7 +362,7 @@ impl Manager {
                 Vec::new()
             },
         });
-        let mut config = RuntimeConfig::new(Arc::new(DirectorySource::new(dir)))
+        let mut config = RuntimeConfig::new(Arc::new(DirectorySource::new(dir.clone())))
             .widgets(Arc::new(widgets))
             .carry(crate::counted::stamp, crate::counted::deliver_stamped);
         config.thread_name = format!("ardia-plugin-{id}");
@@ -422,7 +422,12 @@ impl Manager {
         }
         if let Some(entry) = plugins.get_mut(id) {
             entry.problems.clear();
-            entry.running = Some(Running { ctx, runtime });
+            entry.running = Some(Running {
+                ctx,
+                runtime,
+                source,
+                dir,
+            });
         }
         drop(plugins);
         telemetry::note(Event::Enabled);
@@ -497,7 +502,7 @@ impl Manager {
             .lock()
             .get_mut(id)
             .and_then(|entry| entry.running.take());
-        let Some(Running { ctx, runtime }) = running else {
+        let Some(Running { ctx, runtime, .. }) = running else {
             return false;
         };
         let started = Instant::now();
@@ -521,21 +526,54 @@ impl Manager {
     }
 
     pub fn set_grant(&self, id: &str, toggle: AccessToggle, on: bool) -> Result<bool, String> {
-        let changed = match self.manifest(id) {
-            Some(manifest) => self.book.lock().set(&manifest, toggle, on),
-            None if toggle == AccessToggle::Enabled && !on => self.book.lock().turn_off(id),
+        self.grant(id, toggle, on, None)
+    }
+
+    fn grant(
+        &self,
+        id: &str,
+        toggle: AccessToggle,
+        on: bool,
+        reviewed: Option<&str>,
+    ) -> Result<bool, String> {
+        let mut book = self.book.lock();
+        let manifest = self.manifest(id);
+        if on
+            && let Some(reviewed) = reviewed
+            && manifest
+                .as_ref()
+                .is_none_or(|manifest| manifest.capability_hash() != reviewed)
+        {
+            return Err(STALE_REVIEW.to_owned());
+        }
+        let changed = match manifest {
+            Some(manifest) => book.set(&manifest, toggle, on),
+            None if toggle == AccessToggle::Enabled && !on => book.turn_off(id),
             None => Ok(false),
         };
+        drop(book);
         if changed == Ok(true) {
             telemetry::note(Event::GrantChanged);
         }
         changed
     }
 
-    pub fn set_toggle(self: &Arc<Self>, id: &str, toggle: AccessToggle, on: bool) -> bool {
-        let saved = self.set_grant(id, toggle, on);
-        if let Err(problem) = &saved {
-            self.report(id, problem);
+    pub fn set_toggle(
+        self: &Arc<Self>,
+        id: &str,
+        toggle: AccessToggle,
+        on: bool,
+        reviewed: &str,
+    ) -> bool {
+        let saved = self.grant(id, toggle, on, Some(reviewed));
+        match &saved {
+            Err(problem) if problem == STALE_REVIEW => {
+                self.env.toast("Plugin access wasn't saved", STALE_REVIEW);
+                self.env.changed();
+                return false;
+            }
+            Err(problem) => self.report(id, problem),
+            Ok(_) => {}
         }
         let stops_a_running_one = toggle == AccessToggle::Enabled && !on && self.is_running(id);
         if saved == Ok(false) && !stops_a_running_one {
@@ -636,10 +674,23 @@ impl Manager {
 
     pub fn shutdown(&self) -> usize {
         self.stopped.store(true, Ordering::Release);
-        if let Some(watcher) = self.folder_watch.lock().take() {
-            watcher.stop();
-        }
         let deadline = Instant::now() + SHUTDOWN_BUDGET;
+        let watcher = self.folder_watch.lock().take();
+        let (stopped, waiting) = std::sync::mpsc::channel();
+        let mut stopping = 0;
+        if let Some(watcher) = watcher {
+            let stopped = stopped.clone();
+            let started = crate::counted::thread_under(
+                "ardia-plugins-v3-unwatch",
+                crate::counted::token(),
+                move || {
+                    watcher.stop();
+                    drop(watcher);
+                    let _ = stopped.send(());
+                },
+            );
+            stopping += usize::from(started.is_ok());
+        }
         let serial = self.lifecycle.try_lock_until(deadline);
         if serial.is_none() {
             log::warn!(target: "ardia_app::plugins::v3", "a plugin was still starting when Ardia closed");
@@ -651,9 +702,7 @@ impl Manager {
             .filter_map(|entry| entry.running.take())
             .collect();
         let count = all.len();
-        let (stopped, waiting) = std::sync::mpsc::channel();
-        let mut stopping = 0;
-        for Running { ctx, runtime } in all {
+        for Running { ctx, runtime, .. } in all {
             let ui = Arc::clone(&self.ui);
             let stopped = stopped.clone();
             let started = crate::counted::thread_under(
@@ -751,6 +800,7 @@ impl Manager {
                         needs_review: (entry.announced && book.get(&manifest.id).is_none())
                             || grants::needs_review(manifest, book.get(&manifest.id)),
                         problems: entry.problems.clone(),
+                        capability_hash: manifest.capability_hash(),
                     },
                     Err(problems) => AccessDisclosure {
                         id: entry.found.id.clone(),
@@ -780,11 +830,13 @@ fn keep_off_switch(card: &mut AccessDisclosure) {
     card.toggles.insert(0, on);
 }
 
-fn still_approved(found: &Found, ran: &str, grants: Option<&grants::Grants>) -> bool {
-    found.manifest.as_ref().is_ok_and(|manifest| {
-        manifest.capability_hash() == ran
-            && grants.is_some_and(|grants| grants::effective(manifest, grants).enabled)
-    })
+fn still_approved(found: &Found, running: &Running, grants: Option<&grants::Grants>) -> bool {
+    found.source == running.source
+        && found.dir == running.dir
+        && found.manifest.as_ref().is_ok_and(|manifest| {
+            manifest.capability_hash() == running.ctx.manifest.capability_hash()
+                && grants.is_some_and(|grants| grants::effective(manifest, grants).enabled)
+        })
 }
 
 fn copy_tree(from: &Path, to: &Path, budget: &mut (u64, usize)) -> Result<(), String> {

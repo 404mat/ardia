@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{Shutdown, TcpStream, ToSocketAddrs};
+use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ardia_shell::{HostModule, Responder, Signature};
 use base64::Engine as _;
@@ -26,6 +26,10 @@ pub const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const WRITE_TIMEOUT: Duration = Duration::from_secs(15);
 pub const READ_CHUNK: usize = 64 * 1024;
 pub const MAX_WS_SEND_QUEUE_BYTES: usize = 4 * 1024 * 1024;
+pub const WS_MESSAGE_OVERHEAD: usize = 64;
+pub const WS_WRITE_BUFFER_BYTES: usize = 256 * 1024;
+pub const MAX_WS_WRITE_BUFFER_BYTES: usize = 1024 * 1024;
+pub const MAX_WS_MESSAGE_BYTES: usize = 4 * 1024 * 1024;
 
 type StreamParts = (
     Box<dyn Read + Send>,
@@ -37,6 +41,17 @@ enum Outgoing {
     Text(String),
     Binary(Vec<u8>),
     Close,
+}
+
+impl Outgoing {
+    fn charge(&self) -> usize {
+        let len = match self {
+            Outgoing::Text(text) => text.len(),
+            Outgoing::Binary(bytes) => bytes.len(),
+            Outgoing::Close => return 0,
+        };
+        len.saturating_add(WS_MESSAGE_OVERHEAD)
+    }
 }
 
 type Control = Arc<Mutex<Option<TcpStream>>>;
@@ -137,13 +152,35 @@ fn close(handle: Handle, now: bool) {
     }
 }
 
-fn dial(host: &str, port: u16) -> Result<TcpStream, String> {
-    let addresses = (host, port)
-        .to_socket_addrs()
-        .map_err(|error| format!("couldn't find {host} ({error})"))?;
+fn time_left(deadline: Instant) -> Result<Duration, String> {
+    deadline
+        .checked_duration_since(Instant::now())
+        .filter(|left| !left.is_zero())
+        .ok_or_else(|| "connecting timed out".to_owned())
+}
+
+fn resolve(host: &str, port: u16, deadline: Instant) -> Result<Vec<SocketAddr>, String> {
+    let (found, answer) = std::sync::mpsc::sync_channel(1);
+    let name = host.to_owned();
+    crate::counted::thread_under("ardia-plugin-resolve", crate::counted::token(), move || {
+        let addresses = (name.as_str(), port)
+            .to_socket_addrs()
+            .map(Iterator::collect::<Vec<SocketAddr>>);
+        let _ = found.send(addresses);
+    })
+    .map_err(|error| format!("couldn't find {host} ({error})"))?;
+    match answer.recv_timeout(time_left(deadline)?) {
+        Ok(Ok(addresses)) => Ok(addresses),
+        Ok(Err(error)) => Err(format!("couldn't find {host} ({error})")),
+        Err(_) => Err(format!("couldn't find {host} in time")),
+    }
+}
+
+fn dial(host: &str, port: u16, deadline: Instant) -> Result<TcpStream, String> {
+    let addresses = resolve(host, port, deadline)?;
     let mut last = None;
     for address in addresses {
-        match TcpStream::connect_timeout(&address, CONNECT_TIMEOUT) {
+        match TcpStream::connect_timeout(&address, time_left(deadline)?) {
             Ok(stream) => {
                 stream
                     .set_write_timeout(Some(WRITE_TIMEOUT))
@@ -397,26 +434,79 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
 trait Duplex: Read + Write + Send {}
 impl<T: Read + Write + Send> Duplex for T {}
 
+struct Deadlined {
+    inner: Box<dyn Duplex>,
+    control: TcpStream,
+    deadline: Option<Instant>,
+}
+
+impl Deadlined {
+    fn arm(&self) -> std::io::Result<()> {
+        let Some(deadline) = self.deadline else {
+            return Ok(());
+        };
+        let left = time_left(deadline)
+            .map_err(|problem| std::io::Error::new(std::io::ErrorKind::TimedOut, problem))?;
+        self.control.set_read_timeout(Some(left))?;
+        self.control
+            .set_write_timeout(Some(left.min(WRITE_TIMEOUT)))
+    }
+
+    fn settle(&mut self) -> std::io::Result<()> {
+        self.deadline = None;
+        self.control.set_read_timeout(Some(SOCKET_POLL))?;
+        self.control.set_write_timeout(Some(WRITE_TIMEOUT))
+    }
+}
+
+impl Read for Deadlined {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.arm()?;
+        self.inner.read(buf)
+    }
+}
+
+impl Write for Deadlined {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.arm()?;
+        self.inner.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.arm()?;
+        self.inner.flush()
+    }
+}
+
+type Socket = tungstenite::WebSocket<Deadlined>;
+
+fn socket_config() -> tungstenite::protocol::WebSocketConfig {
+    tungstenite::protocol::WebSocketConfig::default()
+        .write_buffer_size(WS_WRITE_BUFFER_BYTES)
+        .max_write_buffer_size(MAX_WS_WRITE_BUFFER_BYTES)
+        .max_message_size(Some(MAX_WS_MESSAGE_BYTES))
+        .max_frame_size(Some(MAX_WS_MESSAGE_BYTES))
+}
+
 fn connect_socket(
     url: &url::Url,
     headers: &[(String, String)],
     shared: &Control,
     still_open: &dyn Fn() -> bool,
-) -> Result<tungstenite::WebSocket<Box<dyn Duplex>>, String> {
+    deadline: Instant,
+) -> Result<Socket, String> {
     use tungstenite::client::IntoClientRequest as _;
     let host = url.host_str().ok_or("the URL has no host")?.to_owned();
     let port = url.port_or_known_default().unwrap_or(443);
-    let tcp = dial(&host, port)?;
+    let tcp = dial(&host, port, deadline)?;
     tcp.set_nodelay(true).ok();
-    tcp.set_read_timeout(Some(HANDSHAKE_TIMEOUT))
-        .map_err(|error| error.to_string())?;
     let control = tcp.try_clone().map_err(|error| error.to_string())?;
     *shared.lock() = Some(tcp.try_clone().map_err(|error| error.to_string())?);
     if !still_open() {
         let _ = tcp.shutdown(Shutdown::Both);
         return Err("the WebSocket was closed".into());
     }
-    let stream: Box<dyn Duplex> = if url.scheme() == "wss" {
+    let inner: Box<dyn Duplex> = if url.scheme() == "wss" {
         let name = rustls::pki_types::ServerName::try_from(host)
             .map_err(|_| "the host name isn't valid for TLS".to_owned())?;
         let connection = rustls::ClientConnection::new(tls_config()?, name)
@@ -424,6 +514,11 @@ fn connect_socket(
         Box::new(rustls::StreamOwned::new(connection, tcp))
     } else {
         Box::new(tcp)
+    };
+    let stream = Deadlined {
+        inner,
+        control,
+        deadline: Some(deadline),
     };
     let mut request = url
         .as_str()
@@ -436,18 +531,31 @@ fn connect_socket(
             .map_err(|_| "a header value isn't valid".to_owned())?;
         request.headers_mut().insert(name, value);
     }
-    let (socket, _) = tungstenite::client::client(request, stream)
-        .map_err(|error| format!("the WebSocket handshake failed ({error})"))?;
-    control
-        .set_read_timeout(Some(SOCKET_POLL))
+    let (mut socket, _) =
+        tungstenite::client::client_with_config(request, stream, Some(socket_config()))
+            .map_err(|error| format!("the WebSocket handshake failed ({error})"))?;
+    socket
+        .get_mut()
+        .settle()
         .map_err(|error| error.to_string())?;
     Ok(socket)
+}
+
+fn transient(error: &tungstenite::Error) -> bool {
+    matches!(
+        error,
+        tungstenite::Error::Io(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            )
+    )
 }
 
 fn pump_socket(
     ctx: &Arc<PluginCtx>,
     id: u64,
-    mut socket: tungstenite::WebSocket<Box<dyn Duplex>>,
+    mut socket: Socket,
     outgoing: &Receiver<Outgoing>,
     queued: &AtomicUsize,
     still_open: &dyn Fn() -> bool,
@@ -459,23 +567,29 @@ fn pump_socket(
             return json!({ "id": id, "error": STOPPED });
         }
         loop {
-            match outgoing.try_recv() {
-                Ok(Outgoing::Text(text)) => {
-                    let len = text.len();
-                    let _ = socket.send(Message::text(text));
-                    queued.fetch_sub(len, Ordering::AcqRel);
-                }
-                Ok(Outgoing::Binary(bytes)) => {
-                    let len = bytes.len();
-                    let _ = socket.send(Message::binary(bytes));
-                    queued.fetch_sub(len, Ordering::AcqRel);
-                }
+            let next = outgoing.try_recv();
+            let charge = next.as_ref().map_or(0, Outgoing::charge);
+            let sent = match next {
+                Ok(Outgoing::Text(text)) => socket.send(Message::text(text)),
+                Ok(Outgoing::Binary(bytes)) => socket.send(Message::binary(bytes)),
                 Ok(Outgoing::Close) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                     let _ = socket.close(None);
                     let _ = socket.flush();
                     return json!({ "id": id, "code": 1000 });
                 }
                 Err(std::sync::mpsc::TryRecvError::Empty) => break,
+            };
+            match sent {
+                Ok(()) => {
+                    queued.fetch_sub(charge, Ordering::AcqRel);
+                }
+                Err(error) if transient(&error) => {
+                    queued.fetch_sub(charge, Ordering::AcqRel);
+                }
+                Err(error) => {
+                    let _ = socket.close(None);
+                    return json!({ "id": id, "error": error.to_string() });
+                }
             }
         }
         match socket.read() {
@@ -507,11 +621,7 @@ fn pump_socket(
                 };
             }
             Ok(_) => {}
-            Err(tungstenite::Error::Io(error))
-                if matches!(
-                    error.kind(),
-                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
-                ) => {}
+            Err(error) if transient(&error) => {}
             Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
                 return json!({ "id": id });
             }
@@ -546,7 +656,8 @@ fn open_socket(ctx: &Arc<PluginCtx>, open: &Arc<Open>, args: &[Value], responder
     let kept = Arc::clone(open);
     let started = ctx.spawn_thread("websocket", move |ctx| {
         let still_open = || ctx.alive() && kept.holds(id);
-        let socket = match connect_socket(&url, &headers, &control, &still_open) {
+        let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
+        let socket = match connect_socket(&url, &headers, &control, &still_open, deadline) {
             Ok(socket) => socket,
             Err(problem) => {
                 kept.remove(id);
@@ -578,7 +689,7 @@ fn open_stream(ctx: &Arc<PluginCtx>, open: &Arc<Open>, args: &[Value]) -> Result
                 .and_then(Value::as_u64)
                 .filter(|port| (1..=65535).contains(port))
                 .ok_or("port must be 1 to 65535")? as u16;
-            let stream = dial(host, port)?;
+            let stream = dial(host, port, Instant::now() + CONNECT_TIMEOUT)?;
             stream.set_read_timeout(Some(SOCKET_POLL)).ok();
             let writer = stream.try_clone().map_err(|error| error.to_string())?;
             let control = stream.try_clone().map_err(|error| error.to_string())?;
@@ -686,11 +797,7 @@ fn send_on(open: &Open, args: &[Value]) -> Result<Value, String> {
             } else {
                 Outgoing::Text(data)
             };
-            let len = match &message {
-                Outgoing::Text(text) => text.len(),
-                Outgoing::Binary(bytes) => bytes.len(),
-                Outgoing::Close => 0,
-            };
+            let len = message.charge();
             queued
                 .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                     let next = current.checked_add(len)?;
@@ -905,7 +1012,8 @@ mod tests {
             let control = Arc::clone(&control);
             std::thread::spawn(move || {
                 let started = std::time::Instant::now();
-                let outcome = connect_socket(&url, &[], &control, &|| open.holds(id));
+                let deadline = std::time::Instant::now() + HANDSHAKE_TIMEOUT;
+                let outcome = connect_socket(&url, &[], &control, &|| open.holds(id), deadline);
                 (outcome.err(), started.elapsed())
             })
         };
@@ -936,7 +1044,8 @@ mod tests {
         let control: Control = Arc::default();
         let url = url::Url::parse(&format!("ws://127.0.0.1:{port}/")).unwrap();
         let started = std::time::Instant::now();
-        let outcome = connect_socket(&url, &[], &control, &|| false);
+        let deadline = std::time::Instant::now() + HANDSHAKE_TIMEOUT;
+        let outcome = connect_socket(&url, &[], &control, &|| false, deadline);
         assert_eq!(outcome.err().as_deref(), Some("the WebSocket was closed"));
         assert!(started.elapsed() < Duration::from_secs(5));
         drop(listener);
@@ -955,7 +1064,7 @@ mod tests {
                 ready: Arc::new(AtomicBool::new(true)),
             })
             .unwrap();
-        let chunk = "x".repeat(MAX_WS_SEND_QUEUE_BYTES / 2);
+        let chunk = "x".repeat(MAX_WS_SEND_QUEUE_BYTES / 2 - WS_MESSAGE_OVERHEAD);
         send_on(&open, &[json!(id), json!(chunk)]).unwrap();
         send_on(&open, &[json!(id), json!(chunk)]).unwrap();
         assert_eq!(queued.load(Ordering::Acquire), MAX_WS_SEND_QUEUE_BYTES);
@@ -963,9 +1072,70 @@ mod tests {
         assert!(overflow.is_err(), "exceeding send queue cap must reject");
         assert_eq!(queued.load(Ordering::Acquire), MAX_WS_SEND_QUEUE_BYTES);
         let first = incoming.recv().unwrap();
-        if let Outgoing::Text(text) = first {
-            queued.fetch_sub(text.len(), Ordering::AcqRel);
-        }
+        queued.fetch_sub(first.charge(), Ordering::AcqRel);
         send_on(&open, &[json!(id), json!("y")]).unwrap();
+    }
+
+    #[test]
+    fn empty_websocket_messages_still_fill_the_send_buffer() {
+        let open = Open::default();
+        let (outgoing, _incoming) = channel();
+        let queued = Arc::new(AtomicUsize::new(0));
+        let id = open
+            .add(Handle::Socket {
+                outgoing,
+                queued: Arc::clone(&queued),
+                control: Arc::default(),
+                ready: Arc::new(AtomicBool::new(true)),
+            })
+            .unwrap();
+        let mut accepted = 0;
+        while send_on(&open, &[json!(id), json!("")]).is_ok() {
+            accepted += 1;
+            assert!(
+                accepted <= MAX_WS_SEND_QUEUE_BYTES / WS_MESSAGE_OVERHEAD,
+                "empty messages flood the queue for free"
+            );
+        }
+        assert_eq!(accepted, MAX_WS_SEND_QUEUE_BYTES / WS_MESSAGE_OVERHEAD);
+        assert_eq!(queued.load(Ordering::Acquire), MAX_WS_SEND_QUEUE_BYTES);
+        assert!(
+            send_on(&open, &[json!(id), json!(""), json!({ "binary": true })]).is_err(),
+            "empty binary messages are charged too"
+        );
+    }
+
+    #[test]
+    fn a_trickling_server_cannot_stretch_the_handshake_past_its_deadline() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let trickling = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let mut request = [0u8; 4096];
+            let _ = stream.read(&mut request);
+            let _ = stream.write_all(b"HTTP/1.1 101 Switching Protocols\r\n");
+            while !trickling.load(Ordering::Acquire) {
+                if stream.write_all(b"X-Pad: a\r\n").is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        });
+        let control: Control = Arc::default();
+        let url = url::Url::parse(&format!("ws://127.0.0.1:{port}/")).unwrap();
+        let started = std::time::Instant::now();
+        let deadline = started + Duration::from_millis(700);
+        let outcome = connect_socket(&url, &[], &control, &|| true, deadline);
+        let took = started.elapsed();
+        stop.store(true, Ordering::Release);
+        assert!(outcome.is_err(), "the handshake never completes");
+        assert!(
+            took < Duration::from_secs(3),
+            "the handshake ran for {took:?}, past its shared deadline"
+        );
     }
 }

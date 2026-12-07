@@ -280,7 +280,11 @@ bool CdpSession::MayAttachToURL(const GURL& url, bool is_webui) {
 
 bool CdpSession::MayAttachToRenderFrameHost(
     content::RenderFrameHost* render_frame_host) {
-  return !CliFrameRefused(render_frame_host);
+  if (CliFrameRefused(render_frame_host)) {
+    return false;
+  }
+  return access_.local_files ||
+         !render_frame_host->GetLastCommittedURL().SchemeIsFile();
 }
 
 bool CdpSession::IsTrusted() {

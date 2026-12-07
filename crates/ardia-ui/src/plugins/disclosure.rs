@@ -160,6 +160,7 @@ pub struct AccessDisclosure {
     pub running: bool,
     pub needs_review: bool,
     pub problems: Vec<String>,
+    pub capability_hash: String,
 }
 
 impl AccessDisclosure {
@@ -186,29 +187,49 @@ impl AccessDisclosure {
     }
 }
 
-pub fn toggle_command(plugin: &str, toggle: AccessToggle, on: bool) -> String {
+pub const MAX_REVIEWED_HASH_LEN: usize = 128;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AccessChange {
+    pub plugin: String,
+    pub toggle: AccessToggle,
+    pub on: bool,
+    pub reviewed: String,
+}
+
+pub fn toggle_command(change: &AccessChange) -> String {
     format!(
-        "{}:{}:{plugin}",
-        toggle.key(),
-        if on { "on" } else { "off" }
+        "{}:{}:{}:{}",
+        change.toggle.key(),
+        if change.on { "on" } else { "off" },
+        change.reviewed,
+        change.plugin
     )
 }
 
-pub fn parse_toggle_command(argument: &str) -> Option<(String, AccessToggle, bool)> {
-    let mut parts = argument.splitn(3, ':');
+pub fn parse_toggle_command(argument: &str) -> Option<AccessChange> {
+    let mut parts = argument.splitn(4, ':');
     let toggle = AccessToggle::parse(parts.next()?)?;
     let on = match parts.next()? {
         "on" => true,
         "off" => false,
         _ => return None,
     };
+    let reviewed = parts.next().filter(|hash| {
+        hash.len() <= MAX_REVIEWED_HASH_LEN && hash.bytes().all(|byte| byte.is_ascii_hexdigit())
+    })?;
     let plugin = parts.next().filter(|plugin| {
         !plugin.is_empty() && plugin.len() <= 64 && !plugin.chars().any(char::is_control)
     })?;
-    Some((plugin.to_owned(), toggle, on))
+    Some(AccessChange {
+        plugin: plugin.to_owned(),
+        toggle,
+        on,
+        reviewed: reviewed.to_owned(),
+    })
 }
 
-pub type OnToggle = Rc<dyn Fn(String, AccessToggle, bool, &mut Window, &mut App)>;
+pub type OnToggle = Rc<dyn Fn(AccessChange, &mut Window, &mut App)>;
 
 fn group_row(id: &str, blast: Blast, items: &[&AccessItem], p: &Palette) -> AnyElement {
     let mut details: Vec<&str> = items
@@ -248,6 +269,7 @@ fn toggle_row(
     on_toggle: &OnToggle,
 ) -> AnyElement {
     let id = disclosure.id.clone();
+    let reviewed = disclosure.capability_hash.clone();
     let selector = format!("access-toggle:{}:{}", id, state.toggle.key());
     let handler = on_toggle.clone();
     let toggle = state.toggle;
@@ -272,7 +294,18 @@ fn toggle_row(
                 .label(format!("{} for {}", toggle.title(), disclosure.title))
                 .disabled(blocked)
                 .asks_first(toggle == AccessToggle::Enabled && !state.on)
-                .on_toggle(move |on, window, cx| handler(id.clone(), toggle, on, window, cx)),
+                .on_toggle(move |on, window, cx| {
+                    handler(
+                        AccessChange {
+                            plugin: id.clone(),
+                            toggle,
+                            on,
+                            reviewed: reviewed.clone(),
+                        },
+                        window,
+                        cx,
+                    )
+                }),
             ),
         )
         .into_any_element()
@@ -397,19 +430,25 @@ mod tests {
     }
 
     #[test]
-    fn toggle_commands_round_trip_and_refuse_garbage() {
+    fn toggle_commands_round_trip_the_reviewed_hash_and_refuse_garbage() {
         for toggle in AccessToggle::ALL {
             for on in [true, false] {
-                let command = toggle_command("open-chat", toggle, on);
-                assert_eq!(
-                    parse_toggle_command(&command),
-                    Some(("open-chat".to_owned(), toggle, on))
-                );
+                for reviewed in ["", "0a1b2c"] {
+                    let change = AccessChange {
+                        plugin: "open-chat".into(),
+                        toggle,
+                        on,
+                        reviewed: reviewed.into(),
+                    };
+                    assert_eq!(parse_toggle_command(&toggle_command(&change)), Some(change));
+                }
             }
         }
-        assert_eq!(parse_toggle_command("enabled:maybe:x"), None);
-        assert_eq!(parse_toggle_command("nope:on:x"), None);
-        assert_eq!(parse_toggle_command("enabled:on:"), None);
-        assert_eq!(parse_toggle_command("enabled:on:a\nb"), None);
+        assert_eq!(parse_toggle_command("enabled:maybe:ab:x"), None);
+        assert_eq!(parse_toggle_command("nope:on:ab:x"), None);
+        assert_eq!(parse_toggle_command("enabled:on:ab:"), None);
+        assert_eq!(parse_toggle_command("enabled:on:ab:a\nb"), None);
+        assert_eq!(parse_toggle_command("enabled:on:x"), None);
+        assert_eq!(parse_toggle_command("enabled:on:zz:x"), None);
     }
 }

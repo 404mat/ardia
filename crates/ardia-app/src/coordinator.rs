@@ -5077,14 +5077,9 @@ impl UiHost for AppCoordinator {
             .unwrap_or_default()
     }
 
-    fn set_access_toggle(
-        &self,
-        plugin: String,
-        toggle: ardia_ui::plugins::disclosure::AccessToggle,
-        on: bool,
-    ) {
+    fn set_access_toggle(&self, change: ardia_ui::plugins::disclosure::AccessChange) {
         if let Some(manager) = self.plugins_v3() {
-            manager.set_toggle(&plugin, toggle, on);
+            manager.set_toggle(&change.plugin, change.toggle, change.on, &change.reviewed);
         }
     }
 

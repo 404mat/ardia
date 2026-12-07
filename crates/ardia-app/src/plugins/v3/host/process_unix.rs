@@ -171,10 +171,18 @@ impl Drop for Tree {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct StdinWaker;
+
+impl StdinWaker {
+    pub fn wake(&self) {}
+}
+
 pub struct Spawned {
     pub pid: u32,
     pub stdin: Option<Box<dyn Write + Send>>,
     pub stdin_closed: Arc<AtomicBool>,
+    pub stdin_waker: StdinWaker,
     pub stdout: Box<dyn Read + Send>,
     pub stderr: Option<Box<dyn Read + Send>>,
     pub tree: Tree,
@@ -397,6 +405,7 @@ pub fn spawn(launch: &Launch<'_>) -> Result<Spawned, String> {
         pid,
         stdin,
         stdin_closed,
+        stdin_waker: StdinWaker,
         stdout,
         stderr,
         tree: Tree {

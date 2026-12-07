@@ -33,10 +33,18 @@ pub mod os {
         }
     }
 
+    #[derive(Clone, Default)]
+    pub struct StdinWaker;
+
+    impl StdinWaker {
+        pub fn wake(&self) {}
+    }
+
     pub struct Spawned {
         pub pid: u32,
         pub stdin: Option<Box<dyn Write + Send>>,
         pub stdin_closed: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        pub stdin_waker: StdinWaker,
         pub stdout: Box<dyn Read + Send>,
         pub stderr: Option<Box<dyn Read + Send>>,
         pub tree: Tree,
@@ -143,13 +151,16 @@ pub fn resolve_program(command: &str, path: &str, cwd: Option<&Path>) -> Option<
         .find(|candidate| os::is_executable(candidate))
 }
 
+type StdinPipe = Option<Box<dyn Write + Send>>;
+
 struct Proc {
     id: u64,
     pid: u32,
     command: String,
     tree: os::Tree,
-    stdin: Mutex<Option<Box<dyn Write + Send>>>,
+    stdin: Mutex<StdinPipe>,
     stdin_closed: Arc<AtomicBool>,
+    stdin_waker: os::StdinWaker,
     ended: Mutex<bool>,
     ending: Condvar,
 }
@@ -157,24 +168,46 @@ struct Proc {
 impl Proc {
     fn write_stdin(&self, data: &str) -> Result<Value, String> {
         let mut stdin = self.stdin.lock();
-        if self.stdin_closed.load(Ordering::Acquire) {
+        if self.stdin_closed.load(Ordering::SeqCst) {
             stdin.take();
             return Err("its stdin is closed".into());
         }
-        let pipe = stdin.as_mut().ok_or("its stdin is closed")?;
+        let Some(pipe) = stdin.as_mut() else {
+            return Err("its stdin is closed".into());
+        };
         let written = pipe.write_all(data.as_bytes()).and_then(|()| pipe.flush());
-        if self.stdin_closed.load(Ordering::Acquire) {
-            stdin.take();
-        }
+        self.release_stdin(stdin);
         written
             .map(|()| Value::Null)
             .map_err(|error| format!("couldn't write to it: {error}"))
     }
 
-    fn close_stdin(&self) -> bool {
-        let was_open = !self.stdin_closed.swap(true, Ordering::AcqRel);
-        if let Some(mut stdin) = self.stdin.try_lock() {
+    fn release_stdin(&self, mut stdin: parking_lot::MutexGuard<'_, StdinPipe>) {
+        if self.stdin_closed.load(Ordering::SeqCst) {
             stdin.take();
+        }
+        drop(stdin);
+        self.drop_stdin_if_closed();
+    }
+
+    fn drop_stdin_if_closed(&self) -> bool {
+        std::sync::atomic::fence(Ordering::SeqCst);
+        if !self.stdin_closed.load(Ordering::SeqCst) {
+            return true;
+        }
+        match self.stdin.try_lock() {
+            Some(mut stdin) => {
+                stdin.take();
+                true
+            }
+            None => false,
+        }
+    }
+
+    fn close_stdin(&self) -> bool {
+        let was_open = !self.stdin_closed.swap(true, Ordering::SeqCst);
+        if !self.drop_stdin_if_closed() {
+            self.stdin_waker.wake();
         }
         was_open
     }
@@ -361,6 +394,7 @@ pub fn spawn(ctx: &Arc<PluginCtx>, table: &Arc<Table>, args: &[Value]) -> Result
         tree: spawned.tree,
         stdin: Mutex::new(spawned.stdin),
         stdin_closed: spawned.stdin_closed,
+        stdin_waker: spawned.stdin_waker,
         ended: Mutex::new(false),
         ending: Condvar::new(),
     });
@@ -413,6 +447,16 @@ pub fn spawn(ctx: &Arc<PluginCtx>, table: &Arc<Table>, args: &[Value]) -> Result
         return Err(STOPPED.into());
     }
     Ok(json!({ "id": id, "pid": pid }))
+}
+
+fn close_stdin_of(table: &Table, args: &[Value]) -> Result<Value, String> {
+    let id = number_arg(args, 0, "id")?;
+    let proc = table.live.lock().get(&id).cloned();
+    match proc {
+        Some(proc) => Ok(Value::Bool(proc.close_stdin())),
+        None if id > 0 && id <= table.next.load(Ordering::Acquire) => Ok(Value::Bool(false)),
+        None => Err(format!("there's no running process {id}")),
+    }
 }
 
 fn find(table: &Table, args: &[Value]) -> Result<Arc<Proc>, String> {
@@ -476,7 +520,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
         .sync_fn(
             "closeStdin",
             Signature::new().param("id", "number").returns("boolean"),
-            move |args| Ok(Value::Bool(find(&close_table, &args)?.close_stdin())),
+            move |args| close_stdin_of(&close_table, &args),
         )
         .async_fn(
             "kill",
@@ -571,6 +615,7 @@ mod tests {
             tree: spawned.tree,
             stdin: Mutex::new(spawned.stdin),
             stdin_closed: spawned.stdin_closed,
+            stdin_waker: spawned.stdin_waker,
             ended: Mutex::new(false),
             ending: Condvar::new(),
         });
@@ -618,6 +663,7 @@ mod tests {
             tree: spawned.tree,
             stdin: Mutex::new(spawned.stdin),
             stdin_closed: spawned.stdin_closed,
+            stdin_waker: spawned.stdin_waker,
             ended: Mutex::new(false),
             ending: Condvar::new(),
         });
@@ -648,6 +694,137 @@ mod tests {
         assert!(proc.write_stdin("late").is_err());
         proc.tree.kill();
         proc.tree.wait();
+    }
+
+    fn adopt(spawned: os::Spawned) -> Arc<Proc> {
+        Arc::new(Proc {
+            id: 1,
+            pid: spawned.pid,
+            command: "test".into(),
+            tree: spawned.tree,
+            stdin: Mutex::new(spawned.stdin),
+            stdin_closed: spawned.stdin_closed,
+            stdin_waker: spawned.stdin_waker,
+            ended: Mutex::new(false),
+            ending: Condvar::new(),
+        })
+    }
+
+    #[cfg(unix)]
+    fn exits_within(proc: &Arc<Proc>, limit: Duration) -> bool {
+        let (exited, exit) = std::sync::mpsc::channel();
+        let waiting = Arc::clone(proc);
+        std::thread::spawn(move || {
+            waiting.tree.wait();
+            let _ = exited.send(());
+        });
+        let ended = exit.recv_timeout(limit).is_ok();
+        if !ended {
+            proc.tree.kill();
+        }
+        ended
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn close_stdin_racing_a_write_never_loses_the_eof() {
+        let proc = adopt(
+            os::spawn(&os::Launch {
+                program: Path::new("/bin/sh"),
+                args: &["-c".to_owned(), "cat > /dev/null".to_owned()],
+                cwd: None,
+                env: &[],
+                pty: None,
+            })
+            .expect("sh starts"),
+        );
+        let writing = proc.stdin.lock();
+        assert!(proc.close_stdin());
+        assert!(
+            writing.is_some(),
+            "a writer that holds the pipe keeps it until it lets go"
+        );
+        proc.release_stdin(writing);
+        assert!(
+            proc.stdin.lock().is_none(),
+            "the writer drops the pipe for the close it lost the race to"
+        );
+        assert!(
+            exits_within(&proc, Duration::from_secs(10)),
+            "cat saw EOF and exited"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn close_stdin_during_a_burst_of_writes_always_delivers_eof() {
+        for _ in 0..8 {
+            let proc = adopt(
+                os::spawn(&os::Launch {
+                    program: Path::new("/bin/sh"),
+                    args: &["-c".to_owned(), "cat > /dev/null".to_owned()],
+                    cwd: None,
+                    env: &[],
+                    pty: None,
+                })
+                .expect("sh starts"),
+            );
+            let writer = Arc::clone(&proc);
+            let writes = std::thread::spawn(move || while writer.write_stdin("chunk\n").is_ok() {});
+            std::thread::sleep(Duration::from_millis(5));
+            assert!(proc.close_stdin());
+            writes.join().unwrap();
+            assert!(proc.stdin.lock().is_none());
+            assert!(exits_within(&proc, Duration::from_secs(10)), "EOF was lost");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn close_stdin_cancels_a_windows_write_stuck_on_a_full_pipe() {
+        let comspec =
+            std::env::var("ComSpec").unwrap_or_else(|_| "C:\\Windows\\System32\\cmd.exe".into());
+        let proc = adopt(
+            os::spawn(&os::Launch {
+                program: Path::new(&comspec),
+                args: &["/C".to_owned(), "ping -n 30 127.0.0.1 > NUL".to_owned()],
+                cwd: None,
+                env: &[],
+                pty: None,
+            })
+            .expect("cmd starts"),
+        );
+        let writer = Arc::clone(&proc);
+        let blocked = std::thread::spawn(move || writer.write_stdin(&"x".repeat(4 * 1024 * 1024)));
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while proc.stdin.try_lock().is_some() {
+            assert!(Instant::now() < deadline, "the write never started");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(Duration::from_millis(200));
+        let started = Instant::now();
+        assert!(proc.close_stdin());
+        let written = blocked.join().unwrap();
+        assert!(written.is_err(), "{written:?}");
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the stuck write gave up after {:?}",
+            started.elapsed()
+        );
+        assert!(proc.stdin.lock().is_none(), "the pipe is dropped");
+        proc.tree.kill();
+        proc.tree.wait();
+    }
+
+    #[test]
+    fn close_stdin_on_a_process_that_already_exited_is_a_quiet_no_op() {
+        let table = Table::default();
+        table.next.store(3, Ordering::Release);
+        assert_eq!(close_stdin_of(&table, &[json!(2)]), Ok(Value::Bool(false)));
+        assert_eq!(close_stdin_of(&table, &[json!(3)]), Ok(Value::Bool(false)));
+        assert!(close_stdin_of(&table, &[json!(0)]).is_err());
+        assert!(close_stdin_of(&table, &[json!(4)]).is_err());
+        assert!(close_stdin_of(&table, &[json!("x")]).is_err());
     }
 
     #[test]

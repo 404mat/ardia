@@ -84,6 +84,25 @@ fn engine_reply(
     });
 }
 
+pub const PRIVATE_OR_MISSING: &str = "DevTools can't open on a private or missing tab";
+pub const LOCAL_FILE_TAB: &str =
+    "DevTools can't open on a tab showing a file on this computer; plugins can't read local files";
+
+pub fn shows_local_file(url: &str) -> bool {
+    url.trim_start()
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
+}
+
+pub fn open_refusal(tab: Option<&ardia_state::tabs::Tab>) -> Option<&'static str> {
+    match tab {
+        None => Some(PRIVATE_OR_MISSING),
+        Some(tab) if tab.profile_id.is_incognito() => Some(PRIVATE_OR_MISSING),
+        Some(tab) if shows_local_file(&tab.url) => Some(LOCAL_FILE_TAB),
+        Some(_) => None,
+    }
+}
+
 pub fn plugin_open_args(chrome_tab: i32, owner: &str) -> Value {
     json!({ "tab": chrome_tab, "owner": owner, "scope": "full", "localFiles": false })
 }
@@ -154,11 +173,8 @@ impl V3Env for CoordinatorV3Env {
         coordinator.post(move |c| match op {
             DevtoolsOp::Open { tab, owner } => {
                 let state = c.store().snapshot();
-                let private = state
-                    .tab(tab.as_str())
-                    .is_none_or(|listed| listed.profile_id.is_incognito());
-                if private {
-                    return done(Err("DevTools can't open on a private or missing tab".into()));
+                if let Some(refusal) = open_refusal(state.tab(tab.as_str()).map(Arc::as_ref)) {
+                    return done(Err(refusal.into()));
                 }
                 let Some(target) = crate::control_ops::tab_engine::engine_tab(c, &tab) else {
                     return done(Err(format!("tab {tab} has no page open")));
@@ -259,5 +275,46 @@ impl V3Env for CoordinatorV3Env {
                 },
             });
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ardia_state::tabs::Tab;
+    use ardia_state::{ProfileId, WindowId};
+
+    fn tab(profile: ProfileId, url: &str) -> Tab {
+        Tab::new(TabId::new("t1"), WindowId::new("w1"), profile, url, 0)
+    }
+
+    #[test]
+    fn plugin_devtools_never_open_on_a_tab_showing_a_local_file() {
+        let normal = ProfileId::default_profile();
+        for url in [
+            "file:///etc/passwd",
+            "  FILE:///Users/me/.ssh/id_ed25519",
+            "File://localhost/tmp/x.html",
+        ] {
+            assert_eq!(
+                open_refusal(Some(&tab(normal.clone(), url))),
+                Some(LOCAL_FILE_TAB),
+                "{url}"
+            );
+        }
+        assert_eq!(
+            open_refusal(Some(&tab(normal.clone(), "https://example.com/"))),
+            None
+        );
+        assert_eq!(
+            open_refusal(Some(&tab(normal.clone(), "https://example.com/file:x"))),
+            None
+        );
+        let private = ProfileId::incognito(&WindowId::new("w1"), &normal);
+        assert_eq!(
+            open_refusal(Some(&tab(private, "https://example.com/"))),
+            Some(PRIVATE_OR_MISSING)
+        );
+        assert_eq!(open_refusal(None), Some(PRIVATE_OR_MISSING));
     }
 }

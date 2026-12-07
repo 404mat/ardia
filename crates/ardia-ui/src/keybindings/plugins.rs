@@ -634,14 +634,14 @@ impl PluginKeymapRegistry {
             self.cancel();
             return vec![KeyOutcome::Reserved(key)];
         }
+        let switched = self.allowed.is_some() != allowed.is_some();
+        self.allowed = allowed;
+        if switched {
+            self.cancel();
+        }
         let mut out = Vec::new();
         if let Some(timed_out) = self.tick(now) {
             out.push(timed_out);
-        }
-        let switched = self.allowed.is_some() != allowed.is_some();
-        self.allowed = allowed;
-        if switched && !self.pending.is_empty() {
-            self.cancel();
         }
         let mut keys = std::mem::take(&mut self.pending);
         keys.push(stroke.clone());
@@ -1042,6 +1042,34 @@ mod tests {
         let nobody: Option<OwnerFilter> = Some(std::rc::Rc::new(|_: &str| false));
         assert_eq!(
             registry.feed_where(stroke("cmd-alt-g"), &[], now, nobody),
+            vec![KeyOutcome::Unmatched]
+        );
+    }
+
+    #[test]
+    fn an_expired_normal_window_chord_never_fires_in_a_private_window() {
+        let mut registry = PluginKeymapRegistry::new();
+        for (command, keys) in [("w.prefix", "ctrl-k"), ("w.chord", "ctrl-k ctrl-j")] {
+            let _ = registry
+                .register(PluginBinding::new("plugin:withheld", command, keys).unwrap())
+                .unwrap();
+        }
+        let started = Instant::now();
+        let stroke = |keys: &str| Stroke::parse(keys).unwrap();
+        assert_eq!(
+            registry.feed(stroke("ctrl-k"), &[], started),
+            vec![KeyOutcome::Pending]
+        );
+        let later = started + registry.timeout() + Duration::from_millis(1);
+        let nobody: Option<OwnerFilter> = Some(std::rc::Rc::new(|_: &str| false));
+        assert_eq!(
+            registry.feed_where(stroke("a"), &[], later, nobody.clone()),
+            vec![KeyOutcome::Unmatched],
+            "the withheld binding doesn't run and the private keystroke passes through"
+        );
+        assert_eq!(registry.tick(later + registry.timeout()), None);
+        assert_eq!(
+            registry.feed_where(stroke("ctrl-k"), &[], later, nobody),
             vec![KeyOutcome::Unmatched]
         );
     }

@@ -21,6 +21,7 @@
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/devtools_agent_host.h"
+#include "content/public/browser/navigation_handle.h"
 #include "content/public/browser/web_contents.h"
 #include "content/public/browser/web_contents_observer.h"
 #include "ui/gfx/geometry/size.h"
@@ -36,6 +37,8 @@ constexpr size_t kMaxInspectEventBytes = 16 * 1024 * 1024;
 constexpr int kMaxTimeoutMs = 120000;
 constexpr size_t kMaxSocketScreenshotBytes = kMaxSocketEventBytes - 1024;
 constexpr char kReplyTooLarge[] = "reply_too_large";
+constexpr char kLocalFileTab[] =
+    "this tab shows a file on this computer, which this session can't read";
 
 constexpr std::array<std::string_view, 18> kInspectionMethods = {
     "Tracing.start",
@@ -114,12 +117,14 @@ class CliSession : public content::WebContentsObserver {
   CliSession(int id,
              std::string owner,
              bool full,
+             bool local_files,
              content::WebContents* contents,
              std::unique_ptr<CdpSession> cdp)
       : content::WebContentsObserver(contents),
         id_(id),
         owner_(std::move(owner)),
         full_(full),
+        local_files_(local_files),
         cdp_(std::move(cdp)) {
     cdp_->SetEventSink(base::BindRepeating(&CliSession::Event,
                                            weak_factory_.GetWeakPtr()));
@@ -160,6 +165,11 @@ class CliSession : public content::WebContentsObserver {
       out.Error(*refused);
       return PolicyChanged();
     }
+    if (reached_local_file_ ||
+        (!local_files_ && CliShowsLocalFile(contents))) {
+      out.Error(kLocalFileTab);
+      return ReachedLocalFile();
+    }
     if (method == "Page.captureScreenshot" && CliAnyFrameRefused(contents)) {
       return out.Error("a frame in this tab can't be captured");
     }
@@ -187,7 +197,32 @@ class CliSession : public content::WebContentsObserver {
         FROM_HERE, base::BindOnce(&EndSession, id_, std::string("tab-closed")));
   }
 
+  void ReadyToCommitNavigation(
+      content::NavigationHandle* navigation) override {
+    if (!local_files_ && navigation->GetURL().SchemeIsFile()) {
+      ReachedLocalFile();
+    }
+  }
+
+  void DidFinishNavigation(content::NavigationHandle* navigation) override {
+    if (!local_files_ && navigation->HasCommitted() &&
+        navigation->GetURL().SchemeIsFile()) {
+      ReachedLocalFile();
+    }
+  }
+
  private:
+  void ReachedLocalFile() {
+    if (reached_local_file_) {
+      return;
+    }
+    reached_local_file_ = true;
+    ++CliCounts().refused;
+    base::SequencedTaskRunner::GetCurrentDefault()->PostTask(
+        FROM_HERE,
+        base::BindOnce(&EndSession, id_, std::string("local-file")));
+  }
+
   void Forward(const std::string& method,
                base::DictValue params,
                const std::string& child,
@@ -269,6 +304,9 @@ class CliSession : public content::WebContentsObserver {
              const std::string& child,
              size_t bytes,
              bool cut) {
+    if (reached_local_file_) {
+      return;
+    }
     ++CliCounts().session_events;
     base::DictValue payload;
     payload.Set("session", id_);
@@ -293,6 +331,8 @@ class CliSession : public content::WebContentsObserver {
   int id_;
   std::string owner_;
   bool full_;
+  bool local_files_;
+  bool reached_local_file_ = false;
   std::unique_ptr<CdpSession> cdp_;
   base::ScopedClosureRunner drawing_;
   std::unique_ptr<CliPolicyWatch> policy_;
@@ -376,6 +416,10 @@ AC_ARGS_CALL(ac_cli_devtools_open) {
     ++ardia::CliCounts().sessions_refused;
     return out.Error(*refused);
   }
+  if (!local_files && ardia::CliShowsLocalFile(contents)) {
+    ++ardia::CliCounts().sessions_refused;
+    return out.Error(ardia::kLocalFileTab);
+  }
   size_t owned = 0;
   for (const auto& [id, session] : ardia::Sessions()) {
     if (session->owner() == owner) {
@@ -403,8 +447,8 @@ AC_ARGS_CALL(ac_cli_devtools_open) {
   static int last = 0;
   const int id = ++last;
   ardia::Sessions().emplace(
-      id, std::make_unique<ardia::CliSession>(id, owner, full, contents,
-                                              std::move(cdp)));
+      id, std::make_unique<ardia::CliSession>(id, owner, full, local_files,
+                                              contents, std::move(cdp)));
   ++ardia::CliCounts().sessions_opened;
   out.Send(base::DictValue()
                .Set("session", id)

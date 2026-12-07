@@ -39,3 +39,26 @@ export async function launch(turns: Turns, token: number, steps: Launch): Promis
   }
   return started;
 }
+
+export type Replayed<O, E> = { kind: "output"; event: O } | { kind: "exit"; event: E };
+
+export type Adopt<O, E> = {
+  closeStdin: (id: number) => unknown;
+  hear: (event: O) => void;
+  finish: (event: E) => void;
+};
+
+export function adopt<O extends { id: number }, E extends { id: number }>(
+  id: number,
+  early: Replayed<O, E>[],
+  steps: Adopt<O, E>,
+): void {
+  try {
+    steps.closeStdin(id);
+  } catch {}
+  for (const item of early) {
+    if (item.event.id !== id) continue;
+    if (item.kind === "output") steps.hear(item.event);
+    else steps.finish(item.event);
+  }
+}

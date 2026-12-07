@@ -78,6 +78,8 @@ bool CliFrameRefused(content::RenderFrameHost* frame);
 
 bool CliAnyFrameRefused(content::WebContents* contents);
 
+bool CliShowsLocalFile(content::WebContents* contents);
+
 bool CliRefusedUrl(const GURL& url);
 
 bool CliRemoteDebuggingAllowed();

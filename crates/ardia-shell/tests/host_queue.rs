@@ -5,7 +5,9 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use ardia_shell::{Emitted, HostModule, MAX_QUEUED_EMIT_BYTES, ShellRuntime, Signature};
+use ardia_shell::{
+    Emitted, HostModule, MAX_QUEUED_EMIT_BYTES, Mailbox, MountSpec, ShellRuntime, Signature,
+};
 use common::{TIMEOUT, config, spawn};
 use serde_json::json;
 
@@ -46,13 +48,40 @@ fn probe_module(seen: Arc<Mutex<Vec<Option<String>>>>) -> (HostModule, Gate) {
     (module, Gate { entered, release })
 }
 
+const RENDERS_PROBE: &str = r#"
+import { tick, holding, hold, probe } from "ardia/probe";
+import { div, text } from "ardia/ui";
+holding.on(() => hold());
+export default function View(props, cx) {
+  const [count, setCount] = cx.useState(0);
+  const started = cx.useRef(false);
+  if (!started.current) {
+    started.current = true;
+    tick.on((n) => setCount(n));
+  }
+  probe();
+  return div().child(text(`${count}`));
+}
+"#;
+
 fn held_runtime(
     now: Arc<Mutex<Option<Arc<str>>>>,
+) -> (ShellRuntime, Gate, Arc<Mutex<Vec<Option<String>>>>) {
+    let (runtime, gate, seen) = carried_runtime(now, &[("probe.js", PROBE)]);
+    runtime
+        .load_blocking("probe.js", TIMEOUT)
+        .expect("the probe module loads");
+    (runtime, gate, seen)
+}
+
+fn carried_runtime(
+    now: Arc<Mutex<Option<Arc<str>>>>,
+    files: &[(&str, &str)],
 ) -> (ShellRuntime, Gate, Arc<Mutex<Vec<Option<String>>>>) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let (module, gate) = probe_module(Arc::clone(&seen));
     let stamp_now = Arc::clone(&now);
-    let runtime = spawn(config(&[("probe.js", PROBE)]).host_module(module).carry(
+    let runtime = spawn(config(files).host_module(module).carry(
         move || stamp_now.lock().unwrap().clone(),
         |stamp, run| {
             SCOPE.with(|scope| *scope.borrow_mut() = stamp.clone());
@@ -60,9 +89,6 @@ fn held_runtime(
             SCOPE.with(|scope| *scope.borrow_mut() = None);
         },
     ));
-    runtime
-        .load_blocking("probe.js", TIMEOUT)
-        .expect("the probe module loads");
     (runtime, gate, seen)
 }
 
@@ -151,4 +177,60 @@ fn queued_host_events_stay_inside_their_byte_budget_and_wait_for_room() {
         Emitted::Gone
     );
     assert!(!chunk.emit(&payload));
+}
+
+#[test]
+fn a_single_event_over_the_byte_budget_is_refused_even_on_an_empty_queue() {
+    let now = Arc::new(Mutex::new(None));
+    let (runtime, _gate, _) = held_runtime(now);
+    let chunk = runtime.emitter("ardia/probe", "chunk").unwrap();
+    let payload = json!("x".repeat(MAX_QUEUED_EMIT_BYTES + 1));
+    assert_eq!(runtime.queued_emit_bytes(), 0);
+    assert!(!chunk.emit(&payload));
+    let started = Instant::now();
+    assert_eq!(
+        chunk.emit_waiting(&payload, Instant::now() + TIMEOUT, &|| true),
+        Emitted::TooLarge
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(1),
+        "an event that can never fit isn't waited on"
+    );
+    assert_eq!(runtime.queued_emit_bytes(), 0);
+    assert!(chunk.emit(&json!("small")));
+    assert!(runtime.barrier(TIMEOUT));
+    assert!(runtime.shutdown(TIMEOUT));
+}
+
+#[test]
+fn a_view_dirtied_before_opt_in_renders_under_its_own_consent_in_a_mixed_batch() {
+    let now: Arc<Mutex<Option<Arc<str>>>> = Arc::new(Mutex::new(Some(Arc::from("mounting"))));
+    let (runtime, gate, seen) = carried_runtime(Arc::clone(&now), &[("view.js", RENDERS_PROBE)]);
+    runtime.mount(MountSpec::new("view.js"), Arc::new(Mailbox::new(None)));
+    assert!(runtime.barrier(TIMEOUT));
+    let mounted = std::mem::take(&mut *seen.lock().unwrap());
+    assert!(!mounted.is_empty(), "the view rendered when it mounted");
+    assert!(
+        mounted
+            .iter()
+            .all(|scope| scope.as_deref() == Some("mounting"))
+    );
+    hold_the_worker(&runtime, &gate);
+    *now.lock().unwrap() = Some(Arc::from("before opt-in"));
+    let tick = runtime.emitter("ardia/probe", "tick").unwrap();
+    assert!(tick.emit(&json!(1)));
+    *now.lock().unwrap() = Some(Arc::from("after opt-in"));
+    let chunk = runtime.emitter("ardia/probe", "chunk").unwrap();
+    assert!(chunk.emit(&json!("later")));
+    gate.release.send(()).unwrap();
+    assert!(runtime.barrier(TIMEOUT));
+    let rendered = seen.lock().unwrap().clone();
+    assert!(!rendered.is_empty(), "the tick re-rendered the view");
+    assert!(
+        rendered
+            .iter()
+            .all(|scope| scope.as_deref() == Some("before opt-in")),
+        "the render a pre-opt-in event caused never counts under the later consent: {rendered:?}"
+    );
+    assert!(runtime.shutdown(TIMEOUT));
 }

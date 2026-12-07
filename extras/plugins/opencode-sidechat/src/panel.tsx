@@ -17,12 +17,13 @@ import {
   promptWithContext,
   withoutPendingReply,
 } from "./runner";
-import { Turns, acceptsOutput, launch } from "./session";
+import { Turns, acceptsOutput, adopt, launch } from "./session";
 import type { Exit, Message, TabContext } from "./runner";
+import type { Replayed } from "./session";
 
 type Output = { id: number; stream: "stdout" | "stderr"; data: string };
 type Exited = { id: number } & Exit;
-type Early = { kind: "output"; event: Output } | { kind: "exit"; event: Exited };
+type Early = Replayed<Output, Exited>;
 
 type Run = {
   id: number;
@@ -175,12 +176,7 @@ export default function SideChat(_props: {}, cx: ViewContext<{}>) {
       if (!started) return;
       const early = run.current.early;
       run.current = { ...idle(), id: started.id };
-      closeStdin(started.id);
-      for (const item of early) {
-        if (item.event.id !== started.id) continue;
-        if (item.kind === "output") hear(item.event);
-        else finish(item.event);
-      }
+      adopt(started.id, early, { closeStdin, hear, finish });
     } catch (error) {
       if (!turns.current.live(token)) return;
       run.current = idle();

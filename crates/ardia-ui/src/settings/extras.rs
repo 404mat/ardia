@@ -822,11 +822,11 @@ pub fn access_cards(view: &SettingsWindowView) -> Option<AnyElement> {
     let p = view.look.p;
     let emit = view.emit.clone();
     let on_toggle: crate::plugins::disclosure::OnToggle =
-        std::rc::Rc::new(move |plugin, toggle, on, window, cx| {
+        std::rc::Rc::new(move |change, window, cx| {
             emit.send(
                 cmd(format!(
                     "access:{}",
-                    crate::plugins::disclosure::toggle_command(&plugin, toggle, on)
+                    crate::plugins::disclosure::toggle_command(&change)
                 )),
                 window,
                 cx,
@@ -1509,11 +1509,9 @@ pub fn run(
         }
         "off" => view.host.turn_plugin_off(argument.to_owned()),
         "access" => {
-            if let Some((plugin, toggle, on)) =
-                crate::plugins::disclosure::parse_toggle_command(argument)
-            {
+            if let Some(change) = crate::plugins::disclosure::parse_toggle_command(argument) {
                 ardia_telemetry::counts::count("plugin_access_toggled");
-                view.host.set_access_toggle(plugin, toggle, on);
+                view.host.set_access_toggle(change);
             }
         }
         "log" => view.host.plugin_command(argument, PluginCommand::ShowLog),

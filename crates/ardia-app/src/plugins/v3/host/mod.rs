@@ -203,6 +203,10 @@ impl PluginCtx {
             match emitter.emit_waiting(payload, Instant::now() + STALL_NOTE, &wanted) {
                 Emitted::Sent => return true,
                 Emitted::Gone => return false,
+                Emitted::TooLarge => {
+                    log::warn!(target: "ardia_app::plugins::v3", "{} dropped a {module} {event} event too large to deliver", self.id);
+                    return false;
+                }
                 Emitted::Full => {
                     log::debug!(target: "ardia_app::plugins::v3", "{} is slow to take {module} {event}", self.id);
                 }

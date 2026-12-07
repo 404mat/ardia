@@ -1,8 +1,9 @@
 use std::io::{Read, Write};
-use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
+use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle, RawHandle};
 use std::os::windows::process::CommandExt;
 use std::path::Path;
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, ChildStdin, Command, Stdio};
+use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use parking_lot::Mutex;
@@ -10,6 +11,7 @@ use windows_sys::Win32::Foundation::{CloseHandle, INVALID_HANDLE_VALUE};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::{
     CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First, Thread32Next,
 };
+use windows_sys::Win32::System::IO::CancelIoEx;
 use windows_sys::Win32::System::JobObjects as job;
 use windows_sys::Win32::System::Threading::{
     CREATE_NEW_PROCESS_GROUP, CREATE_NO_WINDOW, CREATE_SUSPENDED, OpenThread, ResumeThread,
@@ -89,10 +91,73 @@ impl Drop for Tree {
     }
 }
 
+#[derive(Clone, Default)]
+pub struct StdinWaker {
+    live: Arc<Mutex<Option<usize>>>,
+}
+
+impl StdinWaker {
+    pub fn wake(&self) {
+        let live = self.live.lock();
+        if let Some(handle) = *live {
+            unsafe {
+                CancelIoEx(handle as RawHandle, std::ptr::null());
+            }
+        }
+    }
+}
+
+struct CancellableStdin {
+    pipe: Option<ChildStdin>,
+    closed: Arc<AtomicBool>,
+    waker: StdinWaker,
+}
+
+impl CancellableStdin {
+    fn new(pipe: ChildStdin, closed: Arc<AtomicBool>, waker: StdinWaker) -> Self {
+        *waker.live.lock() = Some(pipe.as_raw_handle() as usize);
+        CancellableStdin {
+            pipe: Some(pipe),
+            closed,
+            waker,
+        }
+    }
+
+    fn pipe(&mut self) -> std::io::Result<&mut ChildStdin> {
+        if self.closed.load(Ordering::SeqCst) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "its stdin was closed",
+            ));
+        }
+        self.pipe
+            .as_mut()
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::BrokenPipe))
+    }
+}
+
+impl Write for CancellableStdin {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.pipe()?.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.pipe()?.flush()
+    }
+}
+
+impl Drop for CancellableStdin {
+    fn drop(&mut self) {
+        self.waker.live.lock().take();
+        self.pipe.take();
+    }
+}
+
 pub struct Spawned {
     pub pid: u32,
     pub stdin: Option<Box<dyn Write + Send>>,
-    pub stdin_closed: std::sync::Arc<AtomicBool>,
+    pub stdin_closed: Arc<AtomicBool>,
+    pub stdin_waker: StdinWaker,
     pub stdout: Box<dyn Read + Send>,
     pub stderr: Option<Box<dyn Read + Send>>,
     pub tree: Tree,
@@ -191,10 +256,15 @@ pub fn spawn(launch: &Launch<'_>) -> Result<Spawned, String> {
         let _ = child.wait();
         return Err("couldn't resume it".into());
     }
-    let stdin = child
-        .stdin
-        .take()
-        .map(|pipe| Box::new(pipe) as Box<dyn Write + Send>);
+    let stdin_closed = Arc::new(AtomicBool::new(false));
+    let stdin_waker = StdinWaker::default();
+    let stdin = child.stdin.take().map(|pipe| {
+        Box::new(CancellableStdin::new(
+            pipe,
+            Arc::clone(&stdin_closed),
+            stdin_waker.clone(),
+        )) as Box<dyn Write + Send>
+    });
     let stdout: Box<dyn Read + Send> = match child.stdout.take() {
         Some(pipe) => Box::new(pipe),
         None => Box::new(std::io::empty()),
@@ -206,7 +276,8 @@ pub fn spawn(launch: &Launch<'_>) -> Result<Spawned, String> {
     Ok(Spawned {
         pid: child.id(),
         stdin,
-        stdin_closed: std::sync::Arc::default(),
+        stdin_closed,
+        stdin_waker,
         stdout,
         stderr,
         tree: Tree {

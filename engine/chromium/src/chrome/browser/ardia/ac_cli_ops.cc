@@ -141,6 +141,26 @@ bool CliAnyFrameRefused(content::WebContents* contents) {
   return refused;
 }
 
+bool CliShowsLocalFile(content::WebContents* contents) {
+  if (!contents || contents->IsBeingDestroyed()) {
+    return false;
+  }
+  if (contents->GetLastCommittedURL().SchemeIsFile() ||
+      contents->GetVisibleURL().SchemeIsFile()) {
+    return true;
+  }
+  bool local = false;
+  contents->GetPrimaryMainFrame()->ForEachRenderFrameHostWithAction(
+      [&](content::RenderFrameHost* frame) {
+        if (frame->GetLastCommittedURL().SchemeIsFile()) {
+          local = true;
+          return content::RenderFrameHost::FrameIterationAction::kStop;
+        }
+        return content::RenderFrameHost::FrameIterationAction::kContinue;
+      });
+  return local;
+}
+
 std::optional<std::string> CliTabRefusal(content::WebContents* contents) {
   if (!contents || contents->IsBeingDestroyed()) {
     return "no such tab";

@@ -26,6 +26,8 @@ struct StoreEnv {
     changed: AtomicUsize,
     stall: Mutex<Option<String>>,
     stalled: AtomicBool,
+    hold_changes: AtomicBool,
+    held_change: AtomicBool,
 }
 
 impl StoreEnv {
@@ -77,6 +79,10 @@ impl V3Env for StoreEnv {
 
     fn changed(&self) {
         self.changed.fetch_add(1, Ordering::Relaxed);
+        while self.hold_changes.load(Ordering::Acquire) {
+            self.held_change.store(true, Ordering::Release);
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     fn toast(&self, title: &str, _message: &str) {
@@ -123,6 +129,8 @@ impl World {
             changed: AtomicUsize::new(0),
             stall: Mutex::new(None),
             stalled: AtomicBool::new(false),
+            hold_changes: AtomicBool::new(false),
+            held_change: AtomicBool::new(false),
         });
         let sink = Arc::new(Recorded::default());
         let data = tempfile::tempdir().unwrap();
@@ -189,6 +197,15 @@ impl World {
             Ok(true)
         );
         self.manager.enable(id).expect("the plugin starts");
+    }
+
+    fn shown(&self, id: &str) -> String {
+        self.manager
+            .disclosures()
+            .into_iter()
+            .find(|card| card.id == id)
+            .map(|card| card.capability_hash)
+            .expect("a card for the plugin")
     }
 
     fn wait_for_changes(&self, at_least: usize) {
@@ -678,9 +695,14 @@ fn a_late_toggle_applies_the_latest_saved_grant_not_its_own_snapshot() {
         "an off toggle that runs after a later on keeps the plugin running"
     );
     let before = world.env.changed.load(Ordering::Acquire);
+    let shown = world.shown("flip");
     let flips = [false, true, false, true, false, true];
     for on in flips {
-        assert!(world.manager.set_toggle("flip", AccessToggle::Enabled, on));
+        assert!(
+            world
+                .manager
+                .set_toggle("flip", AccessToggle::Enabled, on, &shown)
+        );
     }
     world.wait_for_changes(before + flips.len());
     assert!(world.manager.is_running("flip"), "the last toggle wins");
@@ -696,11 +718,147 @@ fn a_late_toggle_applies_the_latest_saved_grant_not_its_own_snapshot() {
     assert!(
         world
             .manager
-            .set_toggle("flip", AccessToggle::Enabled, false)
+            .set_toggle("flip", AccessToggle::Enabled, false, &shown)
     );
     world.wait_for_changes(before + 1);
     assert!(!world.manager.is_running("flip"));
     world.manager.shutdown();
+}
+
+#[test]
+fn an_approval_reviewed_on_an_older_manifest_is_refused_but_off_still_works() {
+    let world = World::new();
+    let dir = world.plugin(
+        "swap",
+        manifest("swap", json!({ "tabs": true })),
+        &[("main.ts", "")],
+    );
+    let reviewed = world.shown("swap");
+    std::fs::write(
+        dir.join("plugin.json"),
+        manifest("swap", json!({ "tabs": true, "clipboard": true })).to_string(),
+    )
+    .unwrap();
+    world.manager.discover();
+    let before = world.env.changed.load(Ordering::Acquire);
+    assert!(
+        !world
+            .manager
+            .set_toggle("swap", AccessToggle::Enabled, true, &reviewed),
+        "the card the person approved no longer matches plugin.json"
+    );
+    assert!(world.env.changed.load(Ordering::Acquire) > before);
+    assert!(
+        world
+            .env
+            .toasts
+            .lock()
+            .iter()
+            .any(|title| title == "Plugin access wasn't saved")
+    );
+    assert!(!world.manager.is_running("swap"));
+    let cards = world.manager.disclosures();
+    assert!(!cards[0].is_on(AccessToggle::Enabled));
+    assert!(cards[0].problems.is_empty());
+    for toggle in [AccessToggle::Subprocesses, AccessToggle::WindowRoot] {
+        assert!(
+            !world.manager.set_toggle("swap", toggle, true, &reviewed),
+            "no toggle turns on from a stale review"
+        );
+    }
+
+    let fresh = world.shown("swap");
+    assert_ne!(fresh, reviewed);
+    let before = world.env.changed.load(Ordering::Acquire);
+    assert!(
+        world
+            .manager
+            .set_toggle("swap", AccessToggle::Enabled, true, &fresh)
+    );
+    world.wait_for_changes(before + 1);
+    assert!(world.manager.is_running("swap"));
+
+    let before = world.env.changed.load(Ordering::Acquire);
+    assert!(
+        world
+            .manager
+            .set_toggle("swap", AccessToggle::Enabled, false, &reviewed),
+        "the off switch works whatever card the person saw"
+    );
+    world.wait_for_changes(before + 1);
+    assert!(!world.manager.is_running("swap"));
+    world.manager.shutdown();
+}
+
+#[test]
+fn removing_the_installed_copy_stops_a_runtime_even_when_a_dev_copy_matches() {
+    let world = World::new();
+    let installed = world.plugin(
+        "twin",
+        manifest("twin", json!({ "tabs": true })),
+        &[("main.ts", "")],
+    );
+    let dev = world.config.path().join("plugins").join("twin");
+    std::fs::create_dir_all(&dev).unwrap();
+    std::fs::copy(installed.join("plugin.json"), dev.join("plugin.json")).unwrap();
+    std::fs::copy(installed.join("main.ts"), dev.join("main.ts")).unwrap();
+    world.manager.discover();
+    world.approve("twin");
+    assert!(world.manager.is_running("twin"));
+    assert_eq!(
+        world.manager.running("twin").map(|ctx| ctx.dir.clone()),
+        Some(installed.clone())
+    );
+    std::fs::remove_dir_all(&installed).unwrap();
+    world.manager.discover();
+    assert!(
+        !world.manager.is_running("twin"),
+        "the runtime doesn't keep pointing at the deleted install"
+    );
+    assert_eq!(world.manager.ids(), vec!["twin".to_owned()]);
+    world.manager.shutdown();
+}
+
+#[test]
+fn closing_never_deadlocks_on_a_folder_change_that_is_still_being_handled() {
+    let world = World::new();
+    world.manager.watch_folders();
+    world.env.hold_changes.store(true, Ordering::Release);
+    let deadline = Instant::now() + WAIT;
+    let mut round = 0;
+    while !world.env.held_change.load(Ordering::Acquire) {
+        assert!(
+            Instant::now() < deadline,
+            "the folder watcher never reported a change"
+        );
+        world.plugin(
+            &format!("poke{round}"),
+            manifest(&format!("poke{round}"), json!({})),
+            &[("main.ts", "")],
+        );
+        round += 1;
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let manager = Arc::clone(&world.manager);
+    let (closed, closing) = std::sync::mpsc::channel();
+    let started = Instant::now();
+    std::thread::spawn(move || {
+        manager.shutdown();
+        let _ = closed.send(());
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    world.env.hold_changes.store(false, Ordering::Release);
+    assert!(
+        closing
+            .recv_timeout(super::manager::SHUTDOWN_BUDGET + Duration::from_secs(2))
+            .is_ok(),
+        "closing deadlocked against the folder watcher"
+    );
+    assert!(
+        started.elapsed() < super::manager::SHUTDOWN_BUDGET + Duration::from_secs(1),
+        "closing took {:?}",
+        started.elapsed()
+    );
 }
 
 #[test]

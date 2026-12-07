@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 
-import { Turns, acceptsOutput, launch } from "../src/session.ts";
+import { Turns, acceptsOutput, adopt, launch } from "../src/session.ts";
 import type { Started } from "../src/session.ts";
 import { withoutPendingReply } from "../src/runner.ts";
 
@@ -123,4 +123,31 @@ test("stopped or cleared runs ignore buffered output from the dying process", ()
   assert.equal(acceptsOutput({ id: 9, stopped: true }, 9), false);
   assert.equal(acceptsOutput({ id: 0, stopped: false }, 9), false);
   assert.equal(acceptsOutput({ id: 10, stopped: false }, 9), false);
+});
+
+test("a runner that exits before spawn resolves still replays its buffered answer", () => {
+  type Out = { id: number; data: string };
+  type Done = { id: number; code: number };
+  const heard: string[] = [];
+  const finished: number[] = [];
+  const closed: number[] = [];
+  adopt<Out, Done>(
+    4,
+    [
+      { kind: "output", event: { id: 9, data: "someone else" } },
+      { kind: "output", event: { id: 4, data: "answer" } },
+      { kind: "exit", event: { id: 4, code: 0 } },
+    ],
+    {
+      closeStdin: (id: number) => {
+        closed.push(id);
+        throw new Error(`there's no running process ${id}`);
+      },
+      hear: (event) => heard.push(event.data),
+      finish: (event) => finished.push(event.code),
+    },
+  );
+  assert.deepEqual(closed, [4]);
+  assert.deepEqual(heard, ["answer"]);
+  assert.deepEqual(finished, [0]);
 });

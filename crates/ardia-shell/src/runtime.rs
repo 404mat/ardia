@@ -42,6 +42,7 @@ struct Carry {
 pub enum Emitted {
     Sent,
     Full,
+    TooLarge,
     Gone,
 }
 
@@ -54,12 +55,15 @@ pub(crate) struct EmitBudget {
 
 impl EmitBudget {
     fn fits(queued: usize, bytes: usize) -> bool {
-        queued == 0 || queued.saturating_add(bytes) <= MAX_QUEUED_EMIT_BYTES
+        queued.saturating_add(bytes) <= MAX_QUEUED_EMIT_BYTES
     }
 
     fn take(self: &Arc<Self>, bytes: usize) -> Result<Held, Emitted> {
         if self.closed.load(Ordering::Acquire) {
             return Err(Emitted::Gone);
+        }
+        if bytes > MAX_QUEUED_EMIT_BYTES {
+            return Err(Emitted::TooLarge);
         }
         let mut queued = self.queued.lock();
         if !Self::fits(*queued, bytes) {
@@ -78,6 +82,9 @@ impl EmitBudget {
         give_up: Instant,
         keep_waiting: &dyn Fn() -> bool,
     ) -> Result<Held, Emitted> {
+        if bytes > MAX_QUEUED_EMIT_BYTES {
+            return Err(Emitted::TooLarge);
+        }
         let mut queued = self.queued.lock();
         loop {
             if self.closed.load(Ordering::Acquire) {
@@ -148,6 +155,7 @@ pub(crate) struct Queued {
 trait Carried {
     fn message(&self) -> &WorkerMsg;
     fn message_mut(&mut self) -> &mut WorkerMsg;
+    fn same_consent(&self, other: &Self) -> bool;
 }
 
 impl Carried for WorkerMsg {
@@ -158,6 +166,10 @@ impl Carried for WorkerMsg {
     fn message_mut(&mut self) -> &mut WorkerMsg {
         self
     }
+
+    fn same_consent(&self, _other: &Self) -> bool {
+        true
+    }
 }
 
 impl Carried for Queued {
@@ -167,6 +179,10 @@ impl Carried for Queued {
 
     fn message_mut(&mut self) -> &mut WorkerMsg {
         &mut self.message
+    }
+
+    fn same_consent(&self, other: &Self) -> bool {
+        self.stamp == other.stamp
     }
 }
 
@@ -833,7 +849,7 @@ fn coalesce<T: Carried>(batch: Vec<T>) -> Vec<T> {
         if let Some(&at) = latest.get(&key) {
             let merged = match (key.3, kept.get(at)) {
                 (Coalesce::Latest, Some(Some(_))) => true,
-                (Coalesce::SumScroll, Some(Some(earlier))) => {
+                (Coalesce::SumScroll, Some(Some(earlier))) if earlier.same_consent(&item) => {
                     let total = match (earlier.message(), item.message()) {
                         (
                             WorkerMsg::Event {
@@ -930,21 +946,29 @@ impl Worker {
                 batch.push(next);
             }
             let mut running = true;
-            let mut last: DispatchStamp = None;
+            let mut last: Option<DispatchStamp> = None;
             for queued in coalesce(std::mem::take(&mut batch)) {
                 let Queued {
                     stamp,
                     held,
                     message,
                 } = queued;
+                if let Some(previous) = last.take()
+                    && previous != stamp
+                {
+                    self.deliver(&previous, |worker| {
+                        worker.after_turn();
+                        true
+                    });
+                }
                 running = self.deliver(&stamp, |worker| worker.handle(message));
                 drop(held);
-                last = stamp;
+                last = Some(stamp);
                 if !running {
                     break;
                 }
             }
-            self.deliver(&last, |worker| {
+            self.deliver(&last.flatten(), |worker| {
                 worker.after_turn();
                 true
             });
@@ -1473,6 +1497,28 @@ mod tests {
         assert_eq!((kept[2].1, delta(&kept[2].3)), (2, (3.0, 0.0)));
         assert_eq!(kept[3].3, r#"{"x":1}"#);
         assert_eq!((kept[4].1, kept[5].1), (1, 2));
+    }
+
+    #[test]
+    fn scrolls_queued_under_different_consent_are_never_summed() {
+        let stamped = |stamp: Option<&str>, dx: f64| Queued {
+            stamp: stamp.map(Arc::from),
+            held: None,
+            message: event(1, 3, &scroll(dx, 0.0, "pixels"), Coalesce::SumScroll),
+        };
+        let kept: Vec<WorkerMsg> = coalesce(vec![
+            stamped(None, 1.0),
+            stamped(None, 2.0),
+            stamped(Some("opted in"), 4.0),
+            stamped(Some("opted in"), 8.0),
+        ])
+        .into_iter()
+        .map(|queued| queued.message)
+        .collect();
+        let kept = summary(&kept);
+        assert_eq!(kept.len(), 2, "{kept:?}");
+        assert_eq!(delta(&kept[0].3), (3.0, 0.0));
+        assert_eq!(delta(&kept[1].3), (12.0, 0.0));
     }
 
     #[test]
