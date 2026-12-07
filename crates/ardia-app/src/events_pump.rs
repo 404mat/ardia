@@ -1565,7 +1565,7 @@ impl AppCoordinator {
                     _ => owner.clone(),
                 }
             }
-            private => private.original().clone(),
+            private @ ProfileOwner::Private(_) => private.original().clone(),
         });
         let outcome = match self.store.dispatch(Action::OpenWindow {
             kind,

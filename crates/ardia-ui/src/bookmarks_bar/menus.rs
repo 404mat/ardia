@@ -313,21 +313,20 @@ fn menu_row(
 ) -> Option<AnyElement> {
     let p = ctx.p;
     let node = tree.get(id.as_str())?;
-    let folder = matches!(node, BookmarkNode::Folder { .. });
-    let url = match node {
-        BookmarkNode::Url { url, .. } => Some(url.clone()),
-        _ => None,
-    };
     let title = node.label().to_owned();
-    let favicon = match node {
-        BookmarkNode::Url { url, favicon, .. } => Some(super::bookmark_favicon(
-            ctx.host.as_ref(),
-            &ctx.profile,
-            url,
-            favicon.as_deref(),
-            &title,
-        )),
-        _ => None,
+    let (folder, url, favicon) = match node {
+        BookmarkNode::Url { url, favicon, .. } => (
+            false,
+            Some(url.clone()),
+            Some(super::bookmark_favicon(
+                ctx.host.as_ref(),
+                &ctx.profile,
+                url,
+                favicon.as_deref(),
+                &title,
+            )),
+        ),
+        BookmarkNode::Folder { .. } => (true, None, None),
     };
     let level = panel.level;
     let key = row_key(level, id);
