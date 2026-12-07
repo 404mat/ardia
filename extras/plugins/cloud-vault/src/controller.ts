@@ -1,4 +1,4 @@
-import { ApiError, VaultApi } from "./api.ts";
+import { ApiError, ConflictError, VaultApi } from "./api.ts";
 import type { Device, Http } from "./api.ts";
 import { AuthClient } from "./auth.ts";
 import type { SecretStore, Signed } from "./auth.ts";
@@ -20,6 +20,7 @@ export const DEFAULT_SERVER = "https://vault.ardia.dev";
 export const CLIPBOARD_CLEAR_MS = 30_000;
 export const DEFAULT_IDLE_MINUTES = 15;
 export const SYNC_EVERY_MS = 60_000;
+export const VERIFY_EMAIL = "verify your email address with the link in your inbox, then sign in again to finish setting up your vault";
 
 export type Phase = "signedOut" | "locked" | "unlocked";
 export type Settings = { server: string; idleMinutes: number; email: string };
@@ -193,17 +194,34 @@ export class Controller {
     this.settings.email = signed.session.email;
     await this.deps.storage.set(SETTINGS_KEY, this.settings);
     const vault = await Vault.load(this.deps.backend, this.deps.storage, signed.session.server, signed.session.userId, this.deps.now);
-    const record = create ? null : await this.api.getKey();
-    if (record) {
-      await vault.adoptKey(record, signed.keys, signed.kdf);
-    } else {
-      const made = await vault.create(signed.keys, signed.kdf);
-      const keyVersion = await this.api.putKey(0, made.wrappedKey);
-      if (vault.state.key) vault.state.key.keyVersion = keyVersion;
-      await vault.persist();
+    try {
+      await this.establish(vault, signed, create);
+    } catch (error) {
+      vault.lock();
+      await this.auth.signOut();
+      if (error instanceof ApiError && error.status === 403) throw new Error(VERIFY_EMAIL);
+      throw error;
     }
     this.vault = vault;
     await this.syncQuietly();
+  }
+
+  private async establish(vault: Vault, signed: Signed, create: boolean): Promise<void> {
+    const spare = { authKey: signed.keys.authKey.slice(), wrapKey: signed.keys.wrapKey.slice() };
+    try {
+      const record = create ? null : await this.api.getKey();
+      if (record) return await vault.adoptKey(record, signed.keys, signed.kdf);
+      try {
+        await vault.create(signed.keys, signed.kdf, (wrappedKey) => this.api.putKey(0, wrappedKey));
+      } catch (error) {
+        if (!(error instanceof ConflictError)) throw error;
+        const taken = await this.api.getKey();
+        if (!taken) throw error;
+        await vault.adoptKey(taken, spare, signed.kdf);
+      }
+    } finally {
+      wipe(signed.keys.authKey, signed.keys.wrapKey, spare.authKey, spare.wrapKey);
+    }
   }
 
   signUp(email: string, password: string): Promise<void | null> {

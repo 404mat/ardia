@@ -53,3 +53,5 @@ jobs:
         run: pnpm -C apps/vault install --frozen-lockfile --ignore-workspace
       - name: Service routes, auth, schema and the plugin end to end on PGlite
         run: pnpm -C apps/vault test
+      - name: Hexclave deploy config passes the service's config check
+        run: node --test infra/vault/test/*.test.mjs

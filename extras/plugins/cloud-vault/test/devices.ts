@@ -16,8 +16,7 @@ export async function device(server: FakeServer, email: string, create: boolean,
   const signed = create ? await auth.signUp(email, PASSWORD) : await auth.signIn(email, PASSWORD);
   const vault = await Vault.load(crypto, storage, signed.session.server, signed.session.userId, time.now);
   if (create) {
-    const made = await vault.create(signed.keys, signed.kdf);
-    await api.putKey(0, made.wrappedKey);
+    await vault.create(signed.keys, signed.kdf, (wrappedKey) => api.putKey(0, wrappedKey));
   } else {
     await vault.adoptKey((await api.getKey())!, signed.keys, signed.kdf);
   }

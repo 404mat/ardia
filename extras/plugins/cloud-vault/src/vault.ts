@@ -91,13 +91,15 @@ export class Vault {
     this.vaultKey = vaultKey;
   }
 
-  async create(keys: AccountKeys, kdf: KeyRecord["kdf"]): Promise<{ wrappedKey: string; keyVersion: number }> {
+  async create(keys: AccountKeys, kdf: KeyRecord["kdf"], upload: (wrappedKey: string) => Promise<number>): Promise<KeyRecord> {
     const generation = this.lockGeneration;
     let vaultKey: Uint8Array | null = null;
-    let wrappedKey: string;
+    let record: KeyRecord;
     try {
       vaultKey = await newVaultKey(this.backend);
-      wrappedKey = await wrapVaultKey(this.backend, keys.wrapKey, vaultKey, this.state.userId, 1);
+      const wrappedKey = await wrapVaultKey(this.backend, keys.wrapKey, vaultKey, this.state.userId, 1);
+      this.still(generation);
+      record = { keyVersion: await upload(wrappedKey), wrappedKey, kdf };
     } catch (error) {
       wipe(vaultKey);
       throw error;
@@ -105,9 +107,9 @@ export class Vault {
       wipe(keys.authKey, keys.wrapKey);
     }
     this.install(vaultKey, generation);
-    this.state.key = { keyVersion: 1, wrappedKey, kdf };
+    this.state.key = record;
     await this.persist();
-    return { wrappedKey, keyVersion: 1 };
+    return record;
   }
 
   async adoptKey(record: KeyRecord, keys: AccountKeys, kdf: KeyRecord["kdf"]): Promise<void> {

@@ -26,6 +26,8 @@ export const SECRETS = {
   discordBotCodexAuthJson: "DISCORD_BOT_CODEX_AUTH_JSON",
   vaultBetterAuthSecret: "VAULT_BETTER_AUTH_SECRET",
   vaultPostgresPassword: "VAULT_POSTGRES_PASSWORD",
+  vaultVerificationWebhook: "VAULT_VERIFICATION_WEBHOOK",
+  vaultVerificationWebhookToken: "VAULT_VERIFICATION_WEBHOOK_TOKEN",
 } as const;
 
 export const CLICKHOUSE_USERS = { reader: "reader", sandbox: "sandbox" } as const;

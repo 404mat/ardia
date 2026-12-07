@@ -32,14 +32,21 @@ async function localPayload(vault: Vault, pending: Pending): Promise<Payload | n
   return pending.data ? vault.open(pending.id, pending.kind, pending.version, pending.data) : null;
 }
 
+function drop(vault: Vault, pending: Pending): void {
+  if (vault.state.pending[pending.id] === pending) delete vault.state.pending[pending.id];
+  vault.items.delete(pending.id);
+}
+
 async function fork(vault: Vault, pending: Pending): Promise<Resolution> {
   const mine = await localPayload(vault, pending);
-  delete vault.state.pending[pending.id];
-  vault.items.delete(pending.id);
-  if (!mine) return { id: pending.id, kept: "remote" };
+  if (!mine) {
+    drop(vault, pending);
+    return { id: pending.id, kept: "remote" };
+  }
   const id = await vault.newId();
-  await vault.stage(id, pending.kind, mine, 0, pending.updatedAt);
-  await vault.decryptPending(vault.state.pending[id]);
+  const copy = await vault.stage(id, pending.kind, mine, 0, pending.updatedAt);
+  drop(vault, pending);
+  await vault.decryptPending(copy);
   return { id, kept: "copy" };
 }
 
@@ -143,15 +150,8 @@ async function settle(vault: Vault, error: ConflictError, resolutions: Resolutio
   for (const id of error.missing) {
     const pending = vault.state.pending[id];
     if (!pending) continue;
+    resolutions.push(await fork(vault, pending));
     delete vault.state.envelopes[id];
-    if (!pending.data) {
-      delete vault.state.pending[id];
-      vault.items.delete(id);
-      resolutions.push({ id, kept: "remote" });
-      continue;
-    }
-    await vault.stage(id, pending.kind, await localPayload(vault, pending), 0, pending.updatedAt);
-    resolutions.push({ id, kept: "local" });
   }
   for (const remote of error.conflicts) {
     const pending = remote && typeof remote === "object" && validId(remote.id) ? vault.state.pending[remote.id] : undefined;

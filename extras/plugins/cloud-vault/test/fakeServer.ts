@@ -35,6 +35,7 @@ export class FakeServer {
   expired = new Set<string>();
   pulledIds: string[] = [];
   pageBytes: number[] = [];
+  unverified = new Set<string>();
 
   fetch = async (request: Request): Promise<Response> => {
     if (this.offline) throw new Error("the server couldn't be reached");
@@ -71,6 +72,7 @@ export class FakeServer {
       return user.key ? reply(200, { ...user.key, kdf: user.kdf }) : reply(404, { error: "no key" });
     }
     if (path === "/api/v1/vault/key" && request.method === "PUT") {
+      if (this.unverified.has(user.email)) return reply(403, { error: "verify your email address first; the link is in your inbox" });
       if ((user.key?.keyVersion ?? 0) !== input.expectedKeyVersion) return reply(409, { current: user.key });
       user.key = { keyVersion: input.expectedKeyVersion + 1, wrappedKey: input.wrappedKey };
       return reply(200, { keyVersion: user.key.keyVersion });

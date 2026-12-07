@@ -134,14 +134,16 @@ test("an item the server lost is created again instead of wedging every later sy
   server.user("lost@example.com").items.delete(gone.id);
   const report = await syncNow(a.vault, a.api);
   assert.deepEqual(a.vault.state.pending, {});
-  assert.ok(report.resolutions.some((resolution) => resolution.id === item.id && resolution.kept === "local"));
-  assert.equal(server.user("lost@example.com").items.get(item.id)?.version, 1);
+  const copy = report.resolutions.find((resolution) => resolution.kept === "copy");
+  assert.ok(copy && copy.id !== item.id);
+  assert.equal(server.user("lost@example.com").items.get(copy.id)?.version, 1);
+  assert.equal(server.user("lost@example.com").items.has(item.id), false);
   assert.equal(server.user("lost@example.com").items.has(gone.id), false);
-  assert.equal((a.vault.items.get(item.id)?.data as Login).password, "v3");
+  assert.equal((a.vault.items.get(copy.id)?.data as Login).password, "v3");
   await syncNow(a.vault, a.api);
   const b = await device(server, "lost@example.com", false, time);
   await syncNow(b.vault, b.api);
-  assert.equal((b.vault.items.get(item.id)?.data as Login).password, "v3");
+  assert.equal((b.vault.items.get(copy.id)?.data as Login).password, "v3");
 });
 
 test("an item whose kind changed on the server is kept as a copy instead of failing every sync", async () => {

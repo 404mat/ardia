@@ -129,9 +129,11 @@ Every item row on the server is `(user_id, item_id, kind, version, revision, del
   On a conflict between authenticated copies the newer `updatedAt` (from inside the ciphertext, never the
   server's column) wins; a losing local edit is dropped and the panel says so; a winning one is re-sealed on top
   of the server's version and pushed again (3 attempts). An edit always beats a tombstone, whose time the server
-  could forge. When the server reports an item `missing`, a pending edit is created again at version 1 and a
-  pending delete is dropped; when it holds a different kind under the same id (`409`), the edit is kept as a copy
-  under a new id. Recording a fill (`lastUsedAt`) keeps the item's `updatedAt`, so using a login on one device
+  could forge. When the server reports an item `missing`, a pending edit is kept as a copy under a fresh id at
+  version 1 (reusing the old id would restart its version, which every device that saw a higher one rejects as a
+  rollback) and a pending delete is dropped; when it holds a different kind under the same id (`409`), the edit is
+  kept as a copy under a new id too. The queued edit is removed only after its copy is sealed and staged, so
+  locking mid-recovery leaves it queued for the next sync. Recording a fill (`lastUsedAt`) keeps the item's `updatedAt`, so using a login on one device
   never outranks a real edit made on another. An envelope older than the version this device has already seen
   raises `RollbackError`; one with no trusted local copy is set aside as damaged while the rest of the vault
   keeps working.
@@ -160,6 +162,10 @@ Every item row on the server is `(user_id, item_id, kind, version, revision, del
   the `sendVerificationEmail` hook in `apps/vault/src/auth.ts`; `src/mail.ts` posts them to an HTTPS mail relay
   (`VAULT_VERIFICATION_WEBHOOK` with bearer `VAULT_VERIFICATION_WEBHOOK_TOKEN`). Self-hosted and test servers
   leave it off and take the key straight away.
+- The plugin keeps a vault key only once the server holds it: a new key is wrapped and sent with
+  `PUT /api/v1/vault/key` before it is installed or written to plugin storage. A `403` wipes it, signs the
+  session out and asks the user to verify their email and sign in again, which re-runs `GET`/`PUT`; a `409`
+  (another device won the race) adopts the server's key instead, so every device shares one key.
 - `GET /api/v1/vault/devices` lists the account's sessions without tokens; `DELETE /api/v1/vault/devices/:id`
   revokes one through Better Auth.
 - Sessions last 30 days and refresh daily; cookies are `httpOnly`, `sameSite=strict` and secure on https.
@@ -223,20 +229,23 @@ capture checks the idle deadline too, so a vault whose companion stops ticking s
 
 | Service | Type | Notes |
 | --- | --- | --- |
-| `ardia-vault` | serverless, public, port 3000, 2–4 instances | Built from `apps/vault/Dockerfile`; `PG*` env to the database, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL=https://vault.ardia.dev`, `VAULT_CLIENT_IP_HEADER=fly-client-ip` |
+| `ardia-vault` | serverless, public, port 3000, 2–4 instances | Built from `apps/vault/Dockerfile`; `PG*` env to the database, `BETTER_AUTH_SECRET`, `BETTER_AUTH_URL=https://vault.ardia.dev`, `VAULT_CLIENT_IP_HEADER=fly-client-ip`, `VAULT_REQUIRE_EMAIL_VERIFICATION=1`, `VAULT_VERIFICATION_WEBHOOK` and `VAULT_VERIFICATION_WEBHOOK_TOKEN` |
 | `ardia-vault-db` | server, private, port 5432, 10 GB volume | `postgres:17.7-alpine` pinned by digest |
 
 Hexclave has no managed Postgres or health-check field, so the database is a `server` service with a volume and
 the image carries a `HEALTHCHECK` on `/healthz`. Two instances give rolling deploys without downtime. Secrets
-`VAULT_BETTER_AUTH_SECRET` and `VAULT_POSTGRES_PASSWORD` must exist in the Hexclave project before the first
-`infra/vault/deploy.sh`; the deploy workflow does not deploy this service, so going live stays a deliberate step.
+`VAULT_BETTER_AUTH_SECRET`, `VAULT_POSTGRES_PASSWORD`, `VAULT_VERIFICATION_WEBHOOK` and
+`VAULT_VERIFICATION_WEBHOOK_TOKEN` must exist in the Hexclave project before the first `infra/vault/deploy.sh`;
+the deploy workflow does not deploy this service, so going live stays a deliberate step.
 
-To turn on email verification in production, run the SMTP relay as a private Hexclave service (or use the mail
-provider's HTTPS send API) that accepts `POST {to, subject, text}` with a bearer token and holds the SMTP
-credentials itself. Add the token as the Hexclave secret `VAULT_VERIFICATION_WEBHOOK_TOKEN` (32+ characters),
-then set `VAULT_REQUIRE_EMAIL_VERIFICATION=1`, `VAULT_VERIFICATION_WEBHOOK=https://…` and
-`VAULT_VERIFICATION_WEBHOOK_TOKEN: secret(...)` on `ardia-vault`. The service refuses to start with
-verification on and no webhook, so links can't silently go nowhere.
+Production always requires email verification: `ardia-vault` sets `VAULT_REQUIRE_EMAIL_VERIFICATION=1` and reads
+the mail relay from the `VAULT_VERIFICATION_WEBHOOK` (an HTTPS endpoint) and `VAULT_VERIFICATION_WEBHOOK_TOKEN`
+(32+ characters) secrets. Run the SMTP relay as a private Hexclave service (or use the mail provider's HTTPS send
+API) that accepts `POST {to, subject, text}` with that bearer token and holds the SMTP credentials itself. The
+deploy fails closed twice: Hexclave refuses to deploy while a `secret()` has no value, and the service refuses to
+start with verification on and no webhook, so links can't silently go nowhere and nobody can claim an address
+they don't control. `infra/vault/test/deploy.test.mjs` (run by `deploy.sh build` and CI) feeds the deploy file's
+environment through the service's own `readConfig`.
 
 ## 8. Not yet
 

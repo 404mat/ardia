@@ -1,26 +1,27 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { Controller } from "../../../extras/plugins/cloud-vault/src/controller.ts";
+import { Controller, VERIFY_EMAIL } from "../../../extras/plugins/cloud-vault/src/controller.ts";
 import type { Login } from "../../../extras/plugins/cloud-vault/src/items.ts";
 import { backend, clock, fromFetch, memoryClipboard, memorySecrets, memoryStorage } from "../../../extras/plugins/cloud-vault/test/helpers.ts";
+import type { VerificationMessage } from "../src/auth.ts";
 import { MAX_RESPONSE_BYTES } from "../src/repository.ts";
 import { BASE, harness } from "./support.ts";
 import type { Harness } from "./support.ts";
 
 const MASTER = "a long and unguessable master password";
 
-function device(h: Harness) {
+function device(h: Harness, disk = { secrets: memorySecrets(), storage: memoryStorage() }) {
   const time = clock();
   const controller = new Controller({
     http: fromFetch(h.fetch),
     backend,
-    secrets: memorySecrets(),
-    storage: memoryStorage(),
+    secrets: disk.secrets,
+    storage: disk.storage,
     clipboard: memoryClipboard(),
     activeUrl: () => "https://github.com/login",
     now: time.now,
   });
-  return { controller, time };
+  return { controller, time, disk };
 }
 
 async function connect(h: Harness, create: boolean) {
@@ -111,5 +112,35 @@ test("the plugin pulls a vault bigger than one response from the real server in 
   assert.equal(pulled.length, 60);
   assert.deepEqual(new Set(pulled), saved);
   assert.deepEqual(new Set(b.controller.list("").map((summary) => summary.id)), saved);
+  await h.close();
+});
+
+test("with email verification on, the plugin keeps no vault key until the server takes it, so a second device shares it", async () => {
+  const sent: VerificationMessage[] = [];
+  const h = await harness("postgres", { requireEmailVerification: true, sendVerificationEmail: async (message) => void sent.push(message) });
+  const a = device(h);
+  await a.controller.start();
+  await a.controller.configure(BASE);
+  await a.controller.signUp("e2e@example.com", MASTER);
+  assert.equal(a.controller.error, VERIFY_EMAIL);
+  assert.equal(a.controller.phase, "signedOut");
+  assert.equal((await h.pool!.query("SELECT 1 FROM vault_keys")).rows.length, 0);
+  const restarted = device(h, a.disk);
+  await restarted.controller.start();
+  assert.equal(restarted.controller.phase, "signedOut");
+  const link = new URL(sent[0].url);
+  await h.fetch(new Request(`${BASE}${link.pathname}${link.search}`));
+  await restarted.controller.configure(BASE);
+  await restarted.controller.signIn("e2e@example.com", MASTER);
+  assert.equal(restarted.controller.error, null);
+  assert.equal(restarted.controller.phase, "unlocked");
+  const stored = await h.pool!.query<{ wrapped_key: string }>("SELECT wrapped_key FROM vault_keys");
+  assert.equal(stored.rows.length, 1);
+  assert.equal(restarted.controller.vault?.state.key?.wrappedKey, stored.rows[0].wrapped_key);
+  const saved = await restarted.controller.save("login", { title: "Bank", username: "me", password: "verified-secret", urls: ["https://bank.example"] });
+  assert.ok(saved);
+  const b = await connect(h, false);
+  assert.equal(b.controller.vault?.state.key?.wrappedKey, stored.rows[0].wrapped_key);
+  assert.equal((b.controller.item(saved.id)!.data as Login).password, "verified-secret");
   await h.close();
 });

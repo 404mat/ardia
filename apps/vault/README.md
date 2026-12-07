@@ -64,17 +64,19 @@ the server end to end, then scan every stored row for plaintext. No external dat
 
 `infra/vault/hexclave.deploy.ts` declares the `vault` deployment group: `ardia-vault` (serverless, public,
 2 to 4 instances, built from this folder's `Dockerfile`) and `ardia-vault-db` (Postgres 17 with a 10 GB
-volume, private). Before the first deploy, add two secrets to the Hexclave project:
+volume, private). Production sets `VAULT_REQUIRE_EMAIL_VERIFICATION=1`, so before the first deploy add four
+secrets to the Hexclave project:
 
 | Secret | Value |
 | --- | --- |
 | `VAULT_BETTER_AUTH_SECRET` | 48 or more random bytes, base64 |
 | `VAULT_POSTGRES_PASSWORD` | A random database password |
+| `VAULT_VERIFICATION_WEBHOOK` | The mail relay's HTTPS send endpoint (a private Hexclave service holding the SMTP credentials, or the mail provider's send API) |
+| `VAULT_VERIFICATION_WEBHOOK_TOKEN` | The relay's bearer token, 32 or more characters |
 
-To require verification in production, add `VAULT_VERIFICATION_WEBHOOK_TOKEN` as a third secret, point
-`VAULT_VERIFICATION_WEBHOOK` at the SMTP relay's HTTPS endpoint (a private Hexclave service holding the SMTP
-credentials, or the mail provider's send API), and set `VAULT_REQUIRE_EMAIL_VERIFICATION=1` on `ardia-vault`
-in `infra/vault/hexclave.deploy.ts`; see `spec/cloud-vault.md` §7.
+Hexclave refuses to deploy while any of them has no value, and the service refuses to start with verification
+on and no webhook, so production can't come up letting anyone claim an email; see `spec/cloud-vault.md` §7.
 
-Then `infra/vault/deploy.sh build` tests and stages the app, and `infra/vault/deploy.sh deploy` ships it.
+Then `infra/vault/deploy.sh build` tests and stages the app and checks the deploy file's environment against
+the service's config (`infra/vault/test/deploy.test.mjs`), and `infra/vault/deploy.sh deploy` ships it.
 The Deploy workflow doesn't deploy this group, so every release of the service is a deliberate step.
