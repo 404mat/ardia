@@ -84,31 +84,52 @@
  
 --- a/chrome/browser/ui/views/frame/browser_view.cc
 +++ b/chrome/browser/ui/views/frame/browser_view.cc
-@@ -477,6 +477,10 @@
+@@ -477,6 +477,36 @@
    return browser && g_ardia_linux_borderless_frame(browser);
  }
  
 +#if BUILDFLAG(IS_LINUX)
++#include "ui/views/view_observer.h"
++
 +extern bool g_ardia_linux_hosts_normal_windows;
++
++namespace {
++
++class ArdiaLinuxHostedSeparatorSuppressor : public views::ViewObserver {
++ public:
++  explicit ArdiaLinuxHostedSeparatorSuppressor(MultiContentsView* view)
++      : view_(view) {
++    view_->AddObserver(this);
++  }
++
++  void OnViewLayoutInvalidated(views::View* observed_view) override {
++    view_->SetShouldShowTopSeparator(false);
++  }
++
++  void OnViewIsDeleting(views::View* observed_view) override {
++    view_->RemoveObserver(this);
++    delete this;
++  }
++
++ private:
++  raw_ptr<MultiContentsView> view_;
++};
++
++}
 +#endif
 +
  namespace {
  
  bool ArdiaLinuxBackgroundInstance() {
-@@ -5825,6 +5829,16 @@
- 
-   LayoutSuperclass<views::View>(this);
- 
+@@ -1150,6 +1180,11 @@
+   auto multi_contents_view = std::make_unique<MultiContentsView>(
+       this, std::make_unique<MultiContentsViewDelegateImpl>(*browser_));
+   multi_contents_view_ = AddChildView(std::move(multi_contents_view));
 +#if BUILDFLAG(IS_LINUX)
-+  if (g_ardia_linux_hosts_normal_windows && GetIsNormalType() &&
-+      multi_contents_view_) {
-+    multi_contents_view_->SetShouldShowTopSeparator(false);
-+    if (multi_contents_view_->needs_layout()) {
-+      multi_contents_view_->DeprecatedLayoutImmediately();
-+    }
++  if (g_ardia_linux_hosts_normal_windows && GetIsNormalType()) {
++    new ArdiaLinuxHostedSeparatorSuppressor(multi_contents_view_);
 +  }
 +#endif
-+
-   // TODO(jamescook): Why was this in the middle of layout code?
-   toolbar_->location_bar()->UpdateFocusBehavior(IsToolbarVisible());
-   GetFrameView()->UpdateMinimumSize();
+ 
+   set_contents_view(multi_contents_view_);
+ 

@@ -385,20 +385,22 @@ Log("stop_fn_(now)", 'x', 1'000);
         added = '\n'.join(line[1:] for line in hunk.splitlines() if line.startswith('+'))
         self.assertIn('extern bool g_ardia_linux_hosts_normal_windows;', added)
         self.assertIn(
-            '  if (g_ardia_linux_hosts_normal_windows && GetIsNormalType() &&\n'
-            '      multi_contents_view_) {\n'
-            '    multi_contents_view_->SetShouldShowTopSeparator(false);\n'
-            '    if (multi_contents_view_->needs_layout()) {\n'
-            '      multi_contents_view_->DeprecatedLayoutImmediately();\n'
-            '    }\n'
+            '  void OnViewLayoutInvalidated(views::View* observed_view) override {\n'
+            '    view_->SetShouldShowTopSeparator(false);\n'
             '  }',
             added,
+            'the separator is turned off in the same invalidation that turned it on, before the view lays out',
         )
-        self.assertLess(
-            hunk.index(' LayoutSuperclass<views::View>(this);'),
-            hunk.index('+    multi_contents_view_->SetShouldShowTopSeparator(false);'),
-            'the separator is turned off after View::Layout has laid out the children for this pass',
+        self.assertIn(
+            '  multi_contents_view_ = AddChildView(std::move(multi_contents_view));\n'
+            '+#if BUILDFLAG(IS_LINUX)\n'
+            '+  if (g_ardia_linux_hosts_normal_windows && GetIsNormalType()) {\n'
+            '+    new ArdiaLinuxHostedSeparatorSuppressor(multi_contents_view_);\n'
+            '+  }',
+            hunk,
+            'only app-hosted normal windows watch their multi-contents view',
         )
+        self.assertNotIn('DeprecatedLayoutImmediately', added, 'no second layout per pass')
 
     def test_app_host_wires_v2_api_never_dlcloses_and_hooks_lifecycle(self):
         host = (LINUX / 'ac_linux_app_host.cc').read_text()
