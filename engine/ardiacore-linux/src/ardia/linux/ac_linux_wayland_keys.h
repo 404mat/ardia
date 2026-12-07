@@ -116,7 +116,7 @@ class PageNotices {
       return;
     }
     if (!gone && !notices_.empty() && notices_.back().page == page &&
-        !notices_.back().gone) {
+        !notices_.back().gone && notices_.back().committed == 0) {
       return;
     }
     notices_.push_back(PageNotice{page, gone, 0});
