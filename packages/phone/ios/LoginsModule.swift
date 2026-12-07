@@ -39,6 +39,12 @@ public final class LoginsModule: Module {
       PageViewModule.main(promise) { await PhoneLogins.shared.clearNeverSaved().payload }
     }
 
+    AsyncFunction("openSaved") { (promise: Promise) in
+      PageViewModule.main(promise) {
+        await PageSavedLoginsSheet.present()
+      }
+    }
+
     AsyncFunction("fill") { (pageID: String, promise: Promise) in
       PageViewModule.main(promise) { await PageView.host(of: pageID)?.fillPassword() ?? false }
     }

@@ -77,6 +77,7 @@ class PageLogins(
         internal val reply: JavaScriptReplyProxy,
         internal val page: Long,
         internal val view: Any,
+        val singleUsername: String? = null,
     )
 
     private class Pending(val token: String, val field: String, val via: String, val at: Long)
@@ -151,7 +152,8 @@ class PageLogins(
             if (retry && logins.count == 0) recover(logins, report, origin, reply, view)
             return
         }
-        mutableOffer.value = Offer(origin, entries.size, activation, report.token, report.field, reply, page, view)
+        val singleUsername = if (entries.size == 1) LoginOrigin.shown(entries[0].username).ifEmpty { null } else null
+        mutableOffer.value = Offer(origin, entries.size, activation, report.token, report.field, reply, page, view, singleUsername)
     }
 
     private fun recover(logins: LoginStore, report: LoginFieldReport, origin: PageOrigin, reply: JavaScriptReplyProxy, view: Any) {
@@ -282,7 +284,8 @@ class PageLogins(
         val activation = entries.firstOrNull()?.activation ?: return clear()
         if (entries.any { it.activation != activation }) return clear()
         if (activation != offer.activation || entries.size != offer.count) {
-            mutableOffer.value = Offer(offer.origin, entries.size, activation, offer.token, offer.field, offer.reply, offer.page, offer.view)
+            val singleUsername = if (entries.size == 1) LoginOrigin.shown(entries[0].username).ifEmpty { null } else null
+            mutableOffer.value = Offer(offer.origin, entries.size, activation, offer.token, offer.field, offer.reply, offer.page, offer.view, singleUsername)
             lab("the logins changed after this offer; offering the current list instead")
             return
         }

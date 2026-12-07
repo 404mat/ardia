@@ -19,10 +19,10 @@ final class PageLoginSaveBanner: UIView {
     accessibilityIdentifier = "passwordSaveBanner"
     layer.shadowColor = UIColor.black.cgColor
     layer.shadowOpacity = 0.14
-    layer.shadowRadius = 18
-    layer.shadowOffset = CGSize(width: 0, height: 8)
+    layer.shadowRadius = 16
+    layer.shadowOffset = CGSize(width: 0, height: 6)
 
-    glass.layer.cornerRadius = 22
+    glass.layer.cornerRadius = 26
     glass.layer.cornerCurve = .continuous
     glass.clipsToBounds = true
     glass.translatesAutoresizingMaskIntoConstraints = false
@@ -34,27 +34,14 @@ final class PageLoginSaveBanner: UIView {
       glass.trailingAnchor.constraint(equalTo: trailingAnchor),
     ])
 
-    let badge = UIView()
-    badge.backgroundColor = UIColor.tintColor.withAlphaComponent(0.14)
-    badge.layer.cornerRadius = 17
-    badge.translatesAutoresizingMaskIntoConstraints = false
-    NSLayoutConstraint.activate([
-      badge.widthAnchor.constraint(equalToConstant: 34),
-      badge.heightAnchor.constraint(equalToConstant: 34),
-    ])
-
     let icon = UIImageView(image: UIImage(systemName: "key.fill", withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .semibold)))
     icon.tintColor = .tintColor
-    icon.translatesAutoresizingMaskIntoConstraints = false
-    badge.addSubview(icon)
-    NSLayoutConstraint.activate([
-      icon.centerXAnchor.constraint(equalTo: badge.centerXAnchor),
-      icon.centerYAnchor.constraint(equalTo: badge.centerYAnchor),
-    ])
+    icon.setContentHuggingPriority(.required, for: .horizontal)
+    icon.setContentCompressionResistancePriority(.required, for: .horizontal)
 
     let titleLabel = UILabel()
     titleLabel.text = updating ? String(localized: "Update Password?") : String(localized: "Save Password?")
-    titleLabel.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: UIFont.systemFont(ofSize: 15, weight: .semibold))
+    titleLabel.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: UIFont.systemFont(ofSize: 14, weight: .semibold))
     titleLabel.adjustsFontForContentSizeCategory = true
     titleLabel.textColor = .label
     titleLabel.numberOfLines = 1
@@ -63,7 +50,7 @@ final class PageLoginSaveBanner: UIView {
     let displayHost = Self.shortHost(origin)
     let subtitleLabel = UILabel()
     subtitleLabel.text = "\(displayUser) · \(displayHost)"
-    subtitleLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: UIFont.systemFont(ofSize: 13, weight: .regular))
+    subtitleLabel.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: UIFont.systemFont(ofSize: 12, weight: .regular))
     subtitleLabel.adjustsFontForContentSizeCategory = true
     subtitleLabel.textColor = .secondaryLabel
     subtitleLabel.lineBreakMode = .byTruncatingMiddle
@@ -73,6 +60,23 @@ final class PageLoginSaveBanner: UIView {
     textStack.axis = .vertical
     textStack.spacing = 1
     textStack.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+    var primaryConfig = UIButton.Configuration.filled()
+    primaryConfig.cornerStyle = .capsule
+    primaryConfig.title = updating ? String(localized: "Update") : String(localized: "Save")
+    primaryConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 13, bottom: 6, trailing: 13)
+    primaryConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
+      var out = incoming
+      out.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: UIFont.systemFont(ofSize: 13, weight: .semibold))
+      return out
+    }
+    let primaryButton = UIButton(configuration: primaryConfig, primaryAction: UIAction { [weak self] _ in
+      UIImpactFeedbackGenerator(style: .light).impactOccurred()
+      self?.finish(.accept)
+    })
+    primaryButton.accessibilityIdentifier = "passwordSaveAccept"
+    primaryButton.setContentHuggingPriority(.required, for: .horizontal)
+    primaryButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
     var closeConfig = UIButton.Configuration.plain()
     closeConfig.image = UIImage(systemName: "xmark", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .bold))
@@ -86,56 +90,48 @@ final class PageLoginSaveBanner: UIView {
     closeButton.setContentHuggingPriority(.required, for: .horizontal)
     closeButton.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-    let headerRow = UIStackView(arrangedSubviews: [badge, textStack, closeButton])
-    headerRow.axis = .horizontal
-    headerRow.alignment = .center
-    headerRow.spacing = 10
-
-    var primaryConfig = UIButton.Configuration.filled()
-    primaryConfig.cornerStyle = .capsule
-    primaryConfig.title = updating ? String(localized: "Update") : String(localized: "Save")
-    primaryConfig.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16)
-    primaryConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-      var out = incoming
-      out.font = UIFontMetrics(forTextStyle: .subheadline).scaledFont(for: UIFont.systemFont(ofSize: 14, weight: .semibold))
-      return out
+    var controls: [UIView] = [primaryButton]
+    if !updating {
+      var moreConfig = UIButton.Configuration.plain()
+      moreConfig.image = UIImage(systemName: "ellipsis", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13, weight: .semibold))
+      moreConfig.baseForegroundColor = .secondaryLabel
+      moreConfig.contentInsets = NSDirectionalEdgeInsets(top: 6, leading: 6, bottom: 6, trailing: 4)
+      let moreButton = UIButton(configuration: moreConfig)
+      moreButton.accessibilityIdentifier = "passwordSaveMore"
+      moreButton.accessibilityLabel = String(localized: "More options")
+      moreButton.showsMenuAsPrimaryAction = true
+      moreButton.menu = UIMenu(children: [
+        UIAction(title: String(localized: "Never for This Site"), image: UIImage(systemName: "hand.raised")) { [weak self] _ in
+          self?.finish(.never)
+        },
+        UIAction(title: String(localized: "Not Now"), image: UIImage(systemName: "xmark")) { [weak self] _ in
+          self?.finish(.dismiss)
+        },
+      ])
+      moreButton.setContentHuggingPriority(.required, for: .horizontal)
+      moreButton.setContentCompressionResistancePriority(.required, for: .horizontal)
+      controls.append(moreButton)
     }
-    let primaryButton = UIButton(configuration: primaryConfig, primaryAction: UIAction { [weak self] _ in
-      UIImpactFeedbackGenerator(style: .light).impactOccurred()
-      self?.finish(.accept)
-    })
-    primaryButton.accessibilityIdentifier = "passwordSaveAccept"
+    controls.append(closeButton)
 
-    var secondaryConfig = UIButton.Configuration.gray()
-    secondaryConfig.cornerStyle = .capsule
-    secondaryConfig.title = updating ? String(localized: "Not Now") : String(localized: "Never for This Site")
-    secondaryConfig.baseForegroundColor = .secondaryLabel
-    secondaryConfig.contentInsets = NSDirectionalEdgeInsets(top: 7, leading: 14, bottom: 7, trailing: 14)
-    secondaryConfig.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
-      var out = incoming
-      out.font = UIFontMetrics(forTextStyle: .footnote).scaledFont(for: UIFont.systemFont(ofSize: 13, weight: .medium))
-      return out
-    }
-    let secondaryButton = UIButton(configuration: secondaryConfig, primaryAction: UIAction { [weak self] _ in
-      self?.finish(updating ? .dismiss : .never)
-    })
-    secondaryButton.accessibilityIdentifier = updating ? "passwordSaveNotNow" : "passwordSaveNever"
+    let actionsStack = UIStackView(arrangedSubviews: controls)
+    actionsStack.axis = .horizontal
+    actionsStack.alignment = .center
+    actionsStack.spacing = 2
+    actionsStack.setContentHuggingPriority(.required, for: .horizontal)
+    actionsStack.setContentCompressionResistancePriority(.required, for: .horizontal)
 
-    let actionsRow = UIStackView(arrangedSubviews: [secondaryButton, UIView(), primaryButton])
-    actionsRow.axis = .horizontal
-    actionsRow.alignment = .center
-    actionsRow.spacing = 8
-
-    let rootStack = UIStackView(arrangedSubviews: [headerRow, actionsRow])
-    rootStack.axis = .vertical
-    rootStack.spacing = 10
-    rootStack.translatesAutoresizingMaskIntoConstraints = false
-    glass.contentView.addSubview(rootStack)
+    let row = UIStackView(arrangedSubviews: [icon, textStack, actionsStack])
+    row.axis = .horizontal
+    row.alignment = .center
+    row.spacing = 10
+    row.translatesAutoresizingMaskIntoConstraints = false
+    glass.contentView.addSubview(row)
     NSLayoutConstraint.activate([
-      rootStack.topAnchor.constraint(equalTo: glass.contentView.topAnchor, constant: 12),
-      rootStack.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor, constant: -12),
-      rootStack.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor, constant: 14),
-      rootStack.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor, constant: -12),
+      row.topAnchor.constraint(equalTo: glass.contentView.topAnchor, constant: 10),
+      row.bottomAnchor.constraint(equalTo: glass.contentView.bottomAnchor, constant: -10),
+      row.leadingAnchor.constraint(equalTo: glass.contentView.leadingAnchor, constant: 14),
+      row.trailingAnchor.constraint(equalTo: glass.contentView.trailingAnchor, constant: -8),
     ])
 
     let pan = UIPanGestureRecognizer(target: self, action: #selector(dragged(_:)))
@@ -147,8 +143,8 @@ final class PageLoginSaveBanner: UIView {
   func present(in host: PageView) {
     host.attachPasswordSaveBanner(self)
     alpha = 0
-    transform = CGAffineTransform(translationX: 0, y: -18)
-    UIView.animate(withDuration: 0.22, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+    transform = CGAffineTransform(translationX: 0, y: 14)
+    UIView.animate(withDuration: 0.2, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
       self.alpha = 1
       self.transform = .identity
     }
@@ -162,9 +158,9 @@ final class PageLoginSaveBanner: UIView {
       removeFromSuperview()
       return
     }
-    UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
+    UIView.animate(withDuration: 0.14, delay: 0, options: [.curveEaseIn, .beginFromCurrentState]) {
       self.alpha = 0
-      self.transform = CGAffineTransform(translationX: 0, y: -16)
+      self.transform = CGAffineTransform(translationX: 0, y: 14)
     } completion: { _ in
       MainActor.assumeIsolated { self.removeFromSuperview() }
     }
@@ -183,15 +179,15 @@ final class PageLoginSaveBanner: UIView {
     let dy = gesture.translation(in: self).y
     switch gesture.state {
     case .changed:
-      let offset = dy < 0 ? dy : dy * 0.2
+      let offset = dy > 0 ? dy : dy * 0.2
       transform = CGAffineTransform(translationX: 0, y: offset)
-      alpha = max(0.35, 1 + min(0, dy) / 72)
+      alpha = max(0.35, 1 - max(0, dy) / 64)
     case .ended, .cancelled:
       let velocity = gesture.velocity(in: self).y
-      if dy < -24 || velocity < -300 {
+      if dy > 20 || velocity > 280 {
         finish(.dismiss)
       } else {
-        UIView.animate(withDuration: 0.18, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
+        UIView.animate(withDuration: 0.16, delay: 0, options: [.curveEaseOut, .allowUserInteraction]) {
           self.transform = .identity
           self.alpha = 1
         }
@@ -227,7 +223,18 @@ extension PageView {
       withHorizontalFittingPriority: .required,
       verticalFittingPriority: .fittingSizeLevel
     )
-    let frame = KeyboardVisibilityRules.saveBannerFrame(fittingHeight: fitting.height, viewBounds: bounds, safeTop: safeAreaInsets.top)
+    let screenFrame = PageEditingState.shared.keyboardScreenFrame
+    let keyboardOverlap: CGFloat = (!screenFrame.isNull && !screenFrame.isEmpty && window != nil)
+      ? KeyboardVisibilityRules.bottomOverlap(endFrameInView: convert(screenFrame, from: nil), viewBounds: bounds)
+      : 0
+    let frame = KeyboardVisibilityRules.saveBannerFrame(
+      fittingHeight: fitting.height,
+      viewBounds: bounds,
+      keyboardOverlap: keyboardOverlap,
+      safeBottom: safeAreaInsets.bottom,
+      obscuredBottom: obscuredInsets.bottom,
+      safeTop: safeAreaInsets.top
+    )
     if banner.bounds.size != frame.size || banner.center != CGPoint(x: frame.midX, y: frame.midY) {
       banner.bounds = CGRect(origin: .zero, size: frame.size)
       banner.center = CGPoint(x: frame.midX, y: frame.midY)

@@ -217,6 +217,15 @@ final class PhoneLogins {
     return isCurrent(asked) ? found : []
   }
 
+  func allRows(for asked: PhoneLoginSession) async -> [PickerRow] {
+    guard isCurrent(asked), let store, let files else { return [] }
+    let found = await Task.detached(priority: .userInitiated) { () -> [PickerRow] in
+      guard let shelf = LoginsFill.shelf(store: store, files: files), shelf.state.connection == asked.connection.id, shelf.state.content == asked.content else { return [] }
+      return LoginPicker.allRows(shelf: shelf)
+    }.value
+    return isCurrent(asked) ? found : []
+  }
+
   func dispatch(_ pick: LoginPick, session asked: PhoneLoginSession, origin: String, context: LAContext, deliver: (String, String) -> Bool) -> FillOutcome {
     guard isCurrent(asked), let store, let files, let lock else { return .refused(.off) }
     context.interactionNotAllowed = true

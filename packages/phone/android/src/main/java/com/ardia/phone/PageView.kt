@@ -92,13 +92,13 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         set(value) {
             if (field == value) return
             field = value
-            if (summaryLayer?.visibility == View.VISIBLE || loginChip?.visibility == View.VISIBLE) layOutChildren()
+            if (summaryLayer?.visibility == View.VISIBLE || loginChip?.visibility == View.VISIBLE || savePrompt.view?.visibility == View.VISIBLE) layOutChildren()
         }
     var floatingBottomRoom: Double = 0.0
         set(value) {
             if (field == value) return
             field = value
-            if (loginChip?.visibility == View.VISIBLE) layOutChildren()
+            if (loginChip?.visibility == View.VISIBLE || savePrompt.view?.visibility == View.VISIBLE) layOutChildren()
         }
     private var appliedObscuredInsets: Pair<Double, Double> = 0.0 to 0.0
     private val insetSettlement = PageInsetSettlement()
@@ -366,7 +366,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         val action = event.actionMasked
         if (action == MotionEvent.ACTION_DOWN) {
             touchesSummary = isOnSummary(event.x, event.y)
-            touchesLoginChip = loginChip?.let { it.visibility == View.VISIBLE && event.x >= it.left && event.x < it.right && event.y >= it.top && event.y < it.bottom } == true
+            touchesLoginChip = isOnOverlay(loginChip, event.x, event.y) || isOnOverlay(savePrompt.view, event.x, event.y)
         }
         if (touchesLoginChip) return super.dispatchTouchEvent(event)
         if (!touchesSummary) pinches.observe(event)
@@ -413,7 +413,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         (opened as? com.ardia.browser.WebViewPage)?.logins?.let { logins ->
             if (isAttachedToWindow) logins.show(this) else logins.hide(this)
             running.launch { logins.offer.collect { showLoginChip(logins, it) } }
-            running.launch { logins.saveAsk.collect { savePrompt.update(appContext.currentActivity, logins, it) } }
+            running.launch { logins.saveAsk.collect { savePrompt.update(this@PageView, logins, it, ::layOutChildren) } }
         }
         running.launch { opened.state.collect(::sendState) }
         if (opened is WebViewPage) running.launch { opened.coverNavigationAborted.collect { releaseAbortedSwipeCover() } }
@@ -430,7 +430,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         dismissSummary(animated = false)
         (page as? com.ardia.browser.WebViewPage)?.logins?.hide(this)
         showLoginChip(null, null)
-        savePrompt.update(null, null, null)
+        savePrompt.update(null, null, null, ::layOutChildren)
         drawn.reset()
         page?.id?.let { PhonePages.viewLeaves(it, this) }
         scope?.cancel()
@@ -765,61 +765,48 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         removeView(layer)
     }
 
+    private fun isOnOverlay(view: View?, x: Float, y: Float): Boolean =
+        view != null && view.visibility == View.VISIBLE && x >= view.left && x < view.right && y >= view.top && y < view.bottom
+
     private fun showLoginChip(logins: com.ardia.logins.PageLogins?, offer: com.ardia.logins.PageLogins.Offer?) {
         if (logins == null || offer == null) {
             loginChip?.visibility = View.GONE
             return
         }
-        offerLoginChip {
+        val label = com.ardia.logins.LoginOfferPill.labelFor(context, offer)
+        offerLoginChip(label = label, count = offer.count, onDismiss = { logins.clear() }) {
             val activity = appContext.currentActivity ?: return@offerLoginChip
             logins.fill(activity, (page as? com.ardia.browser.WebViewPage)?.webViewOrNull)
         }
     }
 
-    internal fun offerLoginChip(onTap: () -> Unit) {
-        val chip = loginChip ?: android.widget.TextView(context).also { made ->
-            val density = resources.displayMetrics.density
-            made.text = context.getString(com.ardia.browser.R.string.ardia_logins_fill)
-            made.contentDescription = made.text
-            made.isClickable = true
-            made.isFocusable = true
-            made.isFocusableInTouchMode = false
-            made.minWidth = (LOGIN_CHIP_MIN_WIDTH_DP * density).roundToInt()
-            androidx.core.view.ViewCompat.setAccessibilityDelegate(made, object : androidx.core.view.AccessibilityDelegateCompat() {
-                override fun onInitializeAccessibilityNodeInfo(host: View, info: androidx.core.view.accessibility.AccessibilityNodeInfoCompat) {
-                    super.onInitializeAccessibilityNodeInfo(host, info)
-                    info.className = android.widget.Button::class.java.name
-                }
-            })
-            made.setTextColor(android.graphics.Color.WHITE)
-            made.textSize = 15f
-            made.gravity = android.view.Gravity.CENTER
-            made.setPadding((18 * density).roundToInt(), 0, (18 * density).roundToInt(), 0)
-            made.minHeight = (LOGIN_CHIP_HEIGHT_DP * density).roundToInt()
-            made.background = android.graphics.drawable.GradientDrawable().apply {
-                cornerRadius = LOGIN_CHIP_HEIGHT_DP * density / 2
-                setColor(0xE6202124.toInt())
-            }
-            made.elevation = SUMMARY_ELEVATION_DP * density
-            made.visibility = View.GONE
+    internal fun offerLoginChip(label: String? = null, count: Int = 1, onDismiss: (() -> Unit)? = null, onTap: () -> Unit) {
+        val chip = loginChip ?: com.ardia.logins.LoginOfferPill.create(context, LOGIN_CHIP_MIN_WIDTH_DP, LOGIN_CHIP_HEIGHT_DP, SUMMARY_ELEVATION_DP).also { made ->
             addView(made, LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
             loginChip = made
         }
-        chip.setOnClickListener { onTap() }
+        com.ardia.logins.LoginOfferPill.bind(chip, label, count, onTap, onDismiss)
         chip.visibility = View.VISIBLE
         chip.bringToFront()
         layOutChildren()
     }
 
     private fun layOutLoginChip(width: Int, height: Int, bands: PageBands.Frame) {
-        val chip = loginChip ?: return
-        if (chip.visibility == View.GONE) return
         val density = resources.displayMetrics.density
-        chip.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec((LOGIN_CHIP_HEIGHT_DP * density).roundToInt(), MeasureSpec.EXACTLY))
-        val left = (width - chip.measuredWidth) / 2
         val inset = maxOf(bands.bottom, (toneInsets.second * density).roundToInt(), (summaryBottomInset * density).roundToInt()) + (floatingBottomRoom * density).roundToInt()
         val bottom = height - inset - (LOGIN_CHIP_MARGIN_DP * density).roundToInt()
-        chip.layout(left, bottom - chip.measuredHeight, left + chip.measuredWidth, bottom)
+        loginChip?.takeIf { it.visibility != View.GONE }?.let { chip ->
+            chip.measure(MeasureSpec.makeMeasureSpec(width, MeasureSpec.AT_MOST), MeasureSpec.makeMeasureSpec((LOGIN_CHIP_HEIGHT_DP * density).roundToInt(), MeasureSpec.EXACTLY))
+            val left = (width - chip.measuredWidth) / 2
+            chip.layout(left, bottom - chip.measuredHeight, left + chip.measuredWidth, bottom)
+        }
+        savePrompt.view?.takeIf { it.visibility != View.GONE }?.let { banner ->
+            val maxW = minOf((width - (28 * density).roundToInt()).coerceAtLeast(0), (396 * density).roundToInt())
+            banner.measure(MeasureSpec.makeMeasureSpec(maxW, MeasureSpec.EXACTLY), MeasureSpec.makeMeasureSpec(height, MeasureSpec.AT_MOST))
+            val left = (width - banner.measuredWidth) / 2
+            val top = (bottom - banner.measuredHeight).coerceAtLeast((bands.top + 8 * density).roundToInt())
+            banner.layout(left, top, left + banner.measuredWidth, top + banner.measuredHeight)
+        }
     }
 
     private fun ensureSummaryLayer(): View = summaryLayer ?: pageSummaryLayer(context, summaryPresenter).also { made ->

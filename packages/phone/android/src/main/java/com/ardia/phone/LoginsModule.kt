@@ -81,6 +81,15 @@ class LoginsModule : Module() {
             state(app)
         }
 
+        AsyncFunction("openSaved") { ->
+            val app = context
+            val activity = appContext.currentActivity ?: return@AsyncFunction Unit
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                com.ardia.logins.SavedLoginsSheet.show(activity, LoginStore.shared(app))
+            }
+            Unit
+        }
+
         OnStartObserving("onLoginsChange") {
             watching?.cancel()
             watching = scope.launch {

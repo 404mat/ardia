@@ -137,7 +137,6 @@ class LoginStore(
         private set
 
     val count: Int get() = published?.rows?.size ?: 0
-
     val lockHeld: Boolean get() = lock.isLocked
 
     val activation: String? get() = published?.activation
@@ -145,6 +144,7 @@ class LoginStore(
     val connection: LoginConnection? get() = session
 
     fun offers(page: PageOrigin): List<LoginEntry> = published?.byOrigin?.get(page).orEmpty()
+    fun allEntries(): List<LoginEntry> = published?.byOrigin?.values?.flatten().orEmpty()
 
     fun seals(page: PageOrigin, owner: String): List<StoredSeal>? = published?.let { now -> now.byOrigin[page].orEmpty().filter { it.owner == owner }.mapNotNull { entry -> now.rows[entry.id]?.let { StoredSeal(it.username, it.sealed) } } }
 

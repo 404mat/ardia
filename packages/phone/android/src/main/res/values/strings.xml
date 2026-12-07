@@ -2,6 +2,7 @@
 <resources>
     <string name="phone_reloading">Reloading</string>
     <string name="ardia_logins_fill">Fill password</string>
+    <string name="ardia_logins_count">%d Passwords</string>
     <string name="ardia_logins_no_username">No username</string>
     <string name="ardia_logins_prompt_title">Fill password from your desktop</string>
     <string name="ardia_logins_save_title">Save Password?</string>
@@ -10,6 +11,18 @@
     <string name="ardia_logins_update">Update</string>
     <string name="ardia_logins_not_now">Not Now</string>
     <string name="ardia_logins_never">Never for This Site</string>
+    <string name="ardia_logins_more">More options</string>
+    <string name="ardia_logins_saved_title">Saved Passwords</string>
+    <string name="ardia_logins_search_hint">Search passwords</string>
+    <string name="ardia_logins_empty">No saved passwords</string>
+    <string name="ardia_logins_website">Website</string>
+    <string name="ardia_logins_username">Username</string>
+    <string name="ardia_logins_password">Password</string>
+    <string name="ardia_logins_reveal">Reveal</string>
+    <string name="ardia_logins_hide">Hide</string>
+    <string name="ardia_logins_copy">Copy</string>
+    <string name="ardia_logins_copied">Copied</string>
+    <string name="ardia_logins_view_prompt_title">View saved password</string>
     <string name="ardia_logins_save_failed">Ardia couldn’t save this password.</string>
     <string name="ardia_logins_fill_failed">That password couldn’t be filled. Ardia is getting your passwords again; try once more in a moment.</string>
 </resources>

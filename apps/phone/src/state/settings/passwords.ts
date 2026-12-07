@@ -63,3 +63,9 @@ export async function clearNeverSavedSites(): Promise<LoginsState | null> {
   if (state) writes.pushed(state);
   return state;
 }
+
+export async function openSavedPasswords() {
+  try {
+    await logins.openSaved();
+  } catch {}
+}

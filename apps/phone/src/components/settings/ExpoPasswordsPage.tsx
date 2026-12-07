@@ -1,8 +1,8 @@
 import { AppState, PlatformColor } from "react-native";
-import { Button, Form, Section, Text, Toggle } from "@expo/ui/swift-ui";
-import { navigationBarTitleDisplayMode, navigationTitle, tint } from "@expo/ui/swift-ui/modifiers";
+import { Button, Form, HStack, Image, Section, Spacer, Text, Toggle } from "@expo/ui/swift-ui";
+import { font, foregroundStyle, navigationBarTitleDisplayMode, navigationTitle, tint } from "@expo/ui/swift-ui/modifiers";
 import { neverSavedLine, passwordsCopy, passwordsReadyLine } from "../../lib/passwords";
-import { clearNeverSavedSites, refreshPasswords, setPasswordsFill, setPasswordsOfferToSave, usePasswords } from "../../state/settings/passwords";
+import { clearNeverSavedSites, openSavedPasswords, refreshPasswords, setPasswordsFill, setPasswordsOfferToSave, usePasswords } from "../../state/settings/passwords";
 import { contentMargins, modifierList, neverBounces, settingsChrome, settingsLayout, settingsSwitchStyle } from "../ui";
 import { ExpoRowText } from "./ExpoRowLabel";
 import { useWhenOpened } from "./settingsOpened";
@@ -25,6 +25,18 @@ export function ExpoPasswordsPage() {
           <Toggle isOn={state.providerEnabled} onIsOnChange={(on) => void setPasswordsFill(on)} modifiers={modifierList(settingsSwitchStyle())}>
             <ExpoRowText title={COPY.autofill} description={passwordsReadyLine(state)} />
           </Toggle>
+        </Section>
+      ) : null}
+      {state?.supported && state.providerEnabled && state.count > 0 ? (
+        <Section>
+          <Button onPress={() => void openSavedPasswords()} modifiers={[tint("primary")]}>
+            <HStack>
+              <Text>{COPY.savedPasswords}</Text>
+              <Spacer />
+              <Text modifiers={[foregroundStyle({ type: "hierarchical", style: "secondary" })]}>{state.count.toLocaleString("en-US")}</Text>
+              <Image systemName="chevron.right" modifiers={[font({ textStyle: "footnote", weight: "semibold" }), foregroundStyle({ type: "hierarchical", style: "tertiary" })]} />
+            </HStack>
+          </Button>
         </Section>
       ) : null}
       {state?.supported && state.providerEnabled ? (

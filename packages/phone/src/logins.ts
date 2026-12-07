@@ -11,6 +11,7 @@ type LoginsNative = {
   removeFromPhone?(): Promise<LoginsState>;
   setOffersToSave?(on: boolean): Promise<LoginsState>;
   clearNeverSaved?(): Promise<LoginsState>;
+  openSaved?(): Promise<void>;
   addListener(eventName: "onLoginsChange", listener: (state: LoginsState) => void): Subscription;
 };
 
@@ -38,5 +39,8 @@ export const logins = {
   removeFromPhone: async (): Promise<LoginsState> => (native?.removeFromPhone ? loginsStateOf(await native.removeFromPhone()) : UNSUPPORTED),
   setOffersToSave: async (on: boolean): Promise<LoginsState> => (native?.setOffersToSave ? loginsStateOf(await native.setOffersToSave(on === true)) : UNSUPPORTED),
   clearNeverSaved: async (): Promise<LoginsState> => (native?.clearNeverSaved ? loginsStateOf(await native.clearNeverSaved()) : UNSUPPORTED),
+  openSaved: async (): Promise<void> => {
+    if (native?.openSaved) await native.openSaved();
+  },
   onChange: (listener: (state: LoginsState) => void): Subscription => (native ? native.addListener("onLoginsChange", (raw) => listener(loginsStateOf(raw))) : { remove: () => undefined }),
 };

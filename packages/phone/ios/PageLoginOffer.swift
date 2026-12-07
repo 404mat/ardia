@@ -417,29 +417,34 @@ extension PageView {
 
   @MainActor
   func updatePasswordOfferKeyboard(from note: Notification) {
-    guard let offer = passwordOffer else { return }
     let overlap: CGFloat
     if window != nil, let endFrame = (note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue {
       overlap = KeyboardVisibilityRules.bottomOverlap(endFrameInView: convert(endFrame, from: nil), viewBounds: bounds)
     } else {
       overlap = currentKeyboardOverlap()
     }
-    offer.keyboardOverlap = overlap
     let duration = (note.userInfo?[UIResponder.keyboardAnimationDurationUserInfoKey] as? NSNumber)?.doubleValue ?? 0
     let curveRaw = (note.userInfo?[UIResponder.keyboardAnimationCurveUserInfoKey] as? NSNumber)?.uintValue ?? 7
     let options = UIView.AnimationOptions(rawValue: (curveRaw << 16) | UIView.AnimationOptions.beginFromCurrentState.rawValue | UIView.AnimationOptions.allowUserInteraction.rawValue)
+    if let offer = passwordOffer {
+      offer.keyboardOverlap = overlap
+    }
+    guard passwordOffer != nil || passwordSaveBanner != nil else { return }
     if duration > 0 {
       UIView.animate(withDuration: duration, delay: 0, options: options) {
         self.layoutPasswordOffer()
+        self.layoutPasswordSaveBanner()
       }
     } else {
       layoutPasswordOffer()
+      layoutPasswordSaveBanner()
     }
   }
 
   @MainActor
   func hidePasswordOfferForKeyboard(from note: Notification) {
     clearPasswordOffer()
+    layoutPasswordSaveBanner()
   }
 
   @MainActor

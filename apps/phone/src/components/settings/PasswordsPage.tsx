@@ -2,8 +2,8 @@ import { useEffect, useState } from "react";
 import { AppState, Platform } from "react-native";
 import { neverSavedLine, passwordsCopy, passwordsLeftCopy, passwordsReadyLine } from "../../lib/passwords";
 import { popSettings } from "../../state/settings/nav";
-import { clearNeverSavedSites, refreshPasswords, removePasswordsFromPhone, setPasswordsFill, setPasswordsOfferToSave, usePasswords } from "../../state/settings/passwords";
-import { ButtonRow, Group, SettingsPage, ToggleRow } from "./SettingsKit";
+import { clearNeverSavedSites, openSavedPasswords, refreshPasswords, removePasswordsFromPhone, setPasswordsFill, setPasswordsOfferToSave, usePasswords } from "../../state/settings/passwords";
+import { ButtonRow, Group, NavRow, SettingsPage, ToggleRow } from "./SettingsKit";
 
 export function PasswordsPage() {
   const state = usePasswords((s) => s.state);
@@ -28,6 +28,11 @@ export function PasswordsPage() {
       {state?.supported ? (
         <Group footer={state.providerEnabled ? copy.footerOn : copy.footerOff}>
           <ToggleRow title={copy.autofill} value={state.providerEnabled} detail={passwordsReadyLine(state, platform)} onChange={(on) => void setPasswordsFill(on)} />
+        </Group>
+      ) : null}
+      {state?.supported && state.providerEnabled && state.count > 0 ? (
+        <Group>
+          <NavRow title={copy.savedPasswords} value={state.count.toLocaleString("en-US")} onPress={() => void openSavedPasswords()} />
         </Group>
       ) : null}
       {state?.supported && state.providerEnabled ? (

@@ -71,11 +71,35 @@ struct KeyboardVisibilityRulesTests {
     #expect(narrowViewport == nil)
   }
 
-  @Test func `save banner centers below safe top with max width cap`() {
-    let phone = KeyboardVisibilityRules.saveBannerFrame(fittingHeight: 94.2, viewBounds: CGRect(x: 0, y: 0, width: 393, height: 852), safeTop: 59)
-    #expect(phone == CGRect(x: 12, y: 67, width: 369, height: 95))
+  @Test func `save banner anchors above bottom chrome or keyboard with max width cap`() {
+    let phone = KeyboardVisibilityRules.saveBannerFrame(
+      fittingHeight: 54.2,
+      viewBounds: CGRect(x: 0, y: 0, width: 393, height: 852),
+      keyboardOverlap: 0,
+      safeBottom: 34,
+      obscuredBottom: 88,
+      safeTop: 59
+    )
+    #expect(phone == CGRect(x: 14, y: 699, width: 365, height: 55))
 
-    let wide = KeyboardVisibilityRules.saveBannerFrame(fittingHeight: 90, viewBounds: CGRect(x: 0, y: 0, width: 820, height: 1180), safeTop: 24)
-    #expect(wide == CGRect(x: 212, y: 32, width: 396, height: 90))
+    let withKeyboard = KeyboardVisibilityRules.saveBannerFrame(
+      fittingHeight: 54,
+      viewBounds: CGRect(x: 0, y: 0, width: 393, height: 852),
+      keyboardOverlap: 336,
+      safeBottom: 34,
+      obscuredBottom: 88,
+      safeTop: 59
+    )
+    #expect(withKeyboard == CGRect(x: 14, y: 452, width: 365, height: 54))
+
+    let wide = KeyboardVisibilityRules.saveBannerFrame(
+      fittingHeight: 54,
+      viewBounds: CGRect(x: 0, y: 0, width: 820, height: 1180),
+      keyboardOverlap: 0,
+      safeBottom: 20,
+      obscuredBottom: 60,
+      safeTop: 24
+    )
+    #expect(wide == CGRect(x: 212, y: 1056, width: 396, height: 54))
   }
 }
