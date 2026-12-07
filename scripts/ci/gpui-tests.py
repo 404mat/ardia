@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -830,17 +831,26 @@ def start_clippy(packages, target_dir):
     command = [str(REPO / "scripts" / "gpui-checks.sh"), "--crates", ",".join(packages), "clippy"]
     print("+", *command, flush=True)
     log = tempfile.TemporaryFile(mode="w+", **UTF8_OUTPUT)
-    process = subprocess.Popen(command, cwd=REPO, env=env, text=True, stdout=log, stderr=subprocess.STDOUT)
+    process = subprocess.Popen(command, cwd=REPO, env=env, text=True, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     return process, log
 
 
-def finish_clippy(clippy):
+def finish_clippy(clippy, *, cancel=False):
     process, log = clippy
     try:
+        if cancel:
+            raise KeyboardInterrupt
         code = process.wait(timeout=2400)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.wait()
+    except (subprocess.TimeoutExpired, KeyboardInterrupt):
+        previous = signal.signal(signal.SIGINT, signal.SIG_IGN)
+        try:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.wait()
+        finally:
+            signal.signal(signal.SIGINT, previous)
         raise
     finally:
         log.seek(0)
@@ -862,7 +872,7 @@ def split_macos_harnesses(harnesses):
 def headless_lanes(executables, headless):
     lanes = []
     for pair in headless:
-        if pair == ("ardia-ui", "scale"):
+        if pair == ("ardia-ui", "scale") and "ARDIA_SCALE_SESSION_DIR" not in os.environ:
             lanes += [
                 [harness_job(executables, pair, env_extra={"ARDIA_SCALE_PART": part})]
                 for part in MACOS_SCALE_PARTS
@@ -883,7 +893,10 @@ def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attach
         )
     finally:
         if linting is not None:
-            finish_clippy(linting)
+            if sys.exc_info()[0] is KeyboardInterrupt:
+                finish_clippy(linting, cancel=True)
+            else:
+                finish_clippy(linting)
     allowed_packages = set(packages)
     base_filter = standard_nextest_filter(packages)
     data, expected, ignored, identities, allowed_binaries = list_nextest(
@@ -912,7 +925,7 @@ def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attach
 
     headless, own_lane, serial, attached = split_macos_harnesses(harnesses)
 
-    def run_selected_then_serial_harnesses():
+    def run_selected():
         passed = set()
         with tempfile.TemporaryDirectory(prefix="gpui-macos-") as tmp:
             if selected:
@@ -927,13 +940,13 @@ def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attach
                 passed = run_nextest(flags, identities, Path(tmp), expr=expr, serial_bundle_script=True)
                 if passed != selected:
                     raise ValueError(f"macos: missing {sorted(selected - passed)}, unexpected {sorted(passed - selected)}")
-        for pair in serial:
-            exe, manifest_dir = executables[pair]
-            run_harness_binary(exe, manifest_dir)
         return passed
 
     lanes = [*headless_lanes(executables, headless), *([harness_job(executables, pair)] for pair in own_lane)]
-    passed = run_lanes(lanes, beside=run_selected_then_serial_harnesses)
+    passed = run_lanes(lanes, beside=run_selected)
+    for pair in serial:
+        exe, manifest_dir = executables[pair]
+        run_harness_binary(exe, manifest_dir)
     for pair in [*headless, *own_lane, *serial]:
         passed.add(f"{pair[0]}/{pair[1]}/@harness")
 
