@@ -437,7 +437,7 @@ diff --git a/ui/ozone/platform/wayland/host/wayland_hosted_window.cc b/ui/ozone/
 new file mode 100644
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
-@@ -0,0 +1,576 @@
+@@ -0,0 +1,583 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -446,6 +446,7 @@ new file mode 100644
 +
 +#include <wayland-client-core.h>
 +
++#include <cstdlib>
 +#include <optional>
 +#include <utility>
 +#include <vector>
@@ -749,7 +750,9 @@ new file mode 100644
 +}
 +
 +void WaylandHostedWindow::ExpectCommit(uint64_t seq, const gfx::Size& size_px) {
-+  if (!applied_size_px_.IsEmpty() && applied_size_px_ == size_px) {
++  if (!applied_size_px_.IsEmpty() && applied_clip_dip_ == clip_dip_ &&
++      std::abs(applied_size_px_.width() - size_px.width()) <= 1 &&
++      std::abs(applied_size_px_.height() - size_px.height()) <= 1) {
 +    expected_commit_seq_ = 0;
 +    NoteCommitted(seq);
 +    return;
@@ -779,8 +782,12 @@ new file mode 100644
 +                                          gfx::SizeF& viewport_px) {
 +  if (!buffer_size_px.IsEmpty()) {
 +    applied_size_px_ = buffer_size_px;
++    applied_clip_dip_ = clip_dip_;
 +    if (expected_commit_seq_ != 0 &&
-+        buffer_size_px == expected_commit_size_px_) {
++        std::abs(buffer_size_px.width() - expected_commit_size_px_.width()) <=
++            1 &&
++        std::abs(buffer_size_px.height() - expected_commit_size_px_.height()) <=
++            1) {
 +      const uint64_t seq = expected_commit_seq_;
 +      expected_commit_seq_ = 0;
 +      NoteCommitted(seq);
@@ -1016,7 +1023,7 @@ new file mode 100644
 +}
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.h
-@@ -0,0 +1,141 @@
+@@ -0,0 +1,142 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1117,6 +1124,7 @@ new file mode 100644
 +  uint64_t expected_commit_seq_ = 0;
 +  gfx::Size expected_commit_size_px_;
 +  gfx::Size applied_size_px_;
++  gfx::Rect applied_clip_dip_;
 +  bool visible_ = false;
 +  bool wants_keyboard_ = false;
 +  bool active_ = false;

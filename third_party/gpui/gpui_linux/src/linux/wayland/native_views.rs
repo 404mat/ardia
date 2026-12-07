@@ -8,7 +8,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use gpui::{Bounds, Hsla, NativeViewId, PaintNativeView, Rgba, ScaledPixels, Scene};
+use gpui::{Bounds, Hsla, NativeViewId, PaintNativeView, Rgba, ScaledPixels, Scene, point};
 use gpui_util::ResultExt as _;
 use wayland_backend::client::ObjectId;
 use wayland_client::{
@@ -271,8 +271,29 @@ pub(crate) struct ResizeWait {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct HeldSize {
     seq: u64,
-    size: gpui::Size<i32>,
+    size: PageShape,
     since: std::time::Instant,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PageShape {
+    size: gpui::Size<i32>,
+    crop: Bounds<i32>,
+}
+
+impl PageShape {
+    fn of(placement: NativeViewFrame) -> Self {
+        Self {
+            size: placement.frame.size,
+            crop: Bounds {
+                origin: point(
+                    placement.visible.origin.x - placement.frame.origin.x,
+                    placement.visible.origin.y - placement.frame.origin.y,
+                ),
+                size: placement.visible.size,
+            },
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -286,8 +307,8 @@ pub(crate) enum ResizeStep {
 impl ResizeWait {
     pub(crate) fn step(
         &mut self,
-        shown: Option<gpui::Size<i32>>,
-        target: gpui::Size<i32>,
+        shown: Option<PageShape>,
+        target: PageShape,
         next_seq: u64,
         now: std::time::Instant,
     ) -> ResizeStep {
@@ -603,10 +624,10 @@ impl WaylandNativeViews {
                 let Some(placement) = native_view_frame(native_view, scale) else {
                     continue;
                 };
-                let shown = attached.placement.map(|shown| shown.frame.size);
+                let shown = attached.placement.map(PageShape::of);
                 match attached.resize.step(
                     shown,
-                    placement.frame.size,
+                    PageShape::of(placement),
                     attached.placements_sent.wrapping_add(1),
                     now,
                 ) {
@@ -961,7 +982,7 @@ fn focus_notice(focused: Option<NativeViewId>, noticed: NativeViewId) -> FocusNo
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui::{point, size};
+    use gpui::size;
 
     #[test]
     fn a_focus_notice_for_the_focused_page_asks_the_engine_for_the_keyboard_again() {
@@ -1096,12 +1117,41 @@ mod tests {
         );
     }
 
+    fn whole(width: i32, height: i32) -> PageShape {
+        PageShape {
+            size: size(width, height),
+            crop: Bounds {
+                origin: point(0, 0),
+                size: size(width, height),
+            },
+        }
+    }
+
+    #[test]
+    fn a_page_whose_crop_changes_waits_like_one_that_resizes() {
+        let start = std::time::Instant::now();
+        let whole_page = whole(1000, 600);
+        let mut cropped = whole_page;
+        cropped.crop.origin.x = 40;
+        cropped.crop.size.width = 960;
+        let mut wait = ResizeWait::default();
+        assert_eq!(
+            wait.step(Some(whole_page), cropped, 3, start),
+            ResizeStep::Place(3)
+        );
+        wait.committed(3);
+        assert_eq!(
+            wait.step(Some(whole_page), cropped, 4, start),
+            ResizeStep::Present
+        );
+    }
+
     #[test]
     fn a_page_resize_presents_only_once_the_page_committed_its_newest_size() {
         let start = std::time::Instant::now();
         let at = |ms: u64| start + std::time::Duration::from_millis(ms);
-        let small = size(800, 600);
-        let wide = size(1000, 600);
+        let small = whole(800, 600);
+        let wide = whole(1000, 600);
         let mut wait = ResizeWait::default();
         assert_eq!(wait.step(None, wide, 1, at(0)), ResizeStep::Present);
         assert_eq!(wait.step(Some(wide), wide, 1, at(0)), ResizeStep::Present);
@@ -1147,8 +1197,8 @@ mod tests {
     fn a_page_that_never_commits_costs_one_capped_wait_until_it_commits_again() {
         let start = std::time::Instant::now();
         let at = |ms: u64| start + std::time::Duration::from_millis(ms);
-        let small = size(800, 600);
-        let wide = size(1000, 600);
+        let small = whole(800, 600);
+        let wide = whole(1000, 600);
         let mut hung = ResizeWait::default();
         assert_eq!(hung.step(Some(small), wide, 1, at(0)), ResizeStep::Place(1));
         assert_eq!(
