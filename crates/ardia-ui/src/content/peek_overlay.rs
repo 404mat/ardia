@@ -678,15 +678,24 @@ pub fn peek_opened_from<'a>(state: &'a BrowserState, source: &TabId) -> Option<&
 }
 
 pub fn peek_mark(c: &Chrome, source: &TabId, size: f32) -> Option<AnyElement> {
-    if c.host.tab_capture(source).is_some() {
-        return None;
-    }
-    let peeked = peek_opened_from(c.state, source)?;
+    let active_favicon = if c.host.tab_capture(source).is_some() {
+        None
+    } else {
+        peek_opened_from(c.state, source).map(|peeked| c.favicon(peeked))
+    };
+    let active = active_favicon.is_some();
+    let frame =
+        crate::sidebar::tab_badge_motion::peek_mark(c.window.id.as_str(), source, active_favicon);
+    let favicon = frame.favicon.as_ref().filter(|_| frame.visible())?;
     let glyph = (size * PEEK_MARK_SCALE).round();
     let side = glyph + 2.0 * PEEK_MARK_PLATE;
+    let source_id = source.clone();
     Some(
         div()
             .id("peek-mark")
+            .when(active, |this| {
+                this.debug_selector(move || format!("peek-mark:{}", source_id.as_str()))
+            })
             .a11y(crate::primitives::a11y::Role::Group, "Has a Peek open")
             .absolute()
             .right(px(-side / 2.0))
@@ -695,11 +704,14 @@ pub fn peek_mark(c: &Chrome, source: &TabId, size: f32) -> Option<AnyElement> {
             .p(px(PEEK_MARK_PLATE))
             .rounded(px(PEEK_MARK_RADIUS))
             .bg(c.p.popover_fill)
+            .opacity(frame.presence)
+            .scale(frame.scale())
             .child(crate::primitives::favicon::render_favicon(
-                &c.favicon(peeked),
-                glyph,
-                c.p,
+                favicon, glyph, c.p,
             ))
+            .when(frame.moving, |this| {
+                this.child(crate::sidebar::tab_row::frame_pump())
+            })
             .into_any_element(),
     )
 }

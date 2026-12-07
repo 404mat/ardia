@@ -1572,7 +1572,7 @@ fn menu_view(
         "bookmark-menu",
         &items,
         menu.at,
-        false,
+        ctx.p.glass,
         &ctx.p,
         alternate,
         menu.open_in,

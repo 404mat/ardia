@@ -107,7 +107,7 @@ fn a_released_partial_sidebar_swipe_settles_on_interactive_frames(cx: &mut TestA
 }
 
 #[gpui::test]
-fn dock_slide_clips_the_native_page_without_resizing_it_each_frame(cx: &mut TestAppContext) {
+fn dock_slide_resizes_the_native_page_with_the_card(cx: &mut TestAppContext) {
     use crate::sidebar::motion_clock;
     use ardia_state::model::SidebarSide;
     use std::time::Duration;
@@ -166,15 +166,20 @@ fn dock_slide_clips_the_native_page_without_resizing_it_each_frame(cx: &mut Test
         let docked = render(cx);
         assert_eq!(docked.0, docked.1);
         toggle(cx);
-        let expanded = render(cx).0;
-        let mut last_visible = docked.1;
+        assert_eq!(render(cx), docked);
+        let mut last_width = docked.0;
         for _ in 0..3 {
             motion_clock::advance(Duration::from_millis(28));
             let (width, visible) = render(cx);
-            assert!(visible > last_visible);
-            assert_eq!(width, expanded, "the outgoing slide changed its viewport");
-            assert!(visible < width);
-            last_visible = visible;
+            assert_eq!(
+                width, visible,
+                "the undocking page isn't resized with the card"
+            );
+            assert!(
+                width > last_width,
+                "the undocking page didn't grow with the card"
+            );
+            last_width = width;
         }
         let page = browser.bounds(cx, "page").expect("page clip");
         let (covered, exposed) = if side == SidebarSide::Left {
@@ -203,16 +208,27 @@ fn dock_slide_clips_the_native_page_without_resizing_it_each_frame(cx: &mut Test
             .is_none()
         );
         toggle(cx);
-        assert_eq!(render(cx), (expanded, last_visible));
-        motion_clock::advance(Duration::from_millis(90));
-        let (width, visible) = render(cx);
-        assert_eq!(width, expanded, "the reversal changed its viewport early");
-        assert!(visible < last_visible);
+        assert_eq!(render(cx), (last_width, last_width));
+        for _ in 0..3 {
+            motion_clock::advance(Duration::from_millis(30));
+            let (width, visible) = render(cx);
+            assert_eq!(
+                width, visible,
+                "the docking page isn't resized with the card"
+            );
+            assert!(
+                width < last_width,
+                "the docking page didn't shrink with the sidebar"
+            );
+            last_width = width;
+        }
         motion_clock::advance(Duration::from_millis(200));
         assert_eq!(render(cx), docked);
         toggle(cx);
         motion_clock::advance(Duration::from_millis(200));
-        assert_eq!(render(cx), (expanded, expanded));
+        let expanded = render(cx);
+        assert_eq!(expanded.0, expanded.1);
+        assert!(expanded.0 > last_width);
         browser
             .handle
             .update(cx, |_, window, _| window.remove_window())
@@ -221,7 +237,9 @@ fn dock_slide_clips_the_native_page_without_resizing_it_each_frame(cx: &mut Test
 }
 
 #[gpui::test]
-fn dock_slide_keeps_split_viewports_stable_and_follows_live_window_resize(cx: &mut TestAppContext) {
+fn dock_slide_resizes_split_viewports_with_the_card_and_follows_live_window_resize(
+    cx: &mut TestAppContext,
+) {
     use crate::sidebar::motion_clock;
     use ardia_state::model::Orientation;
     use std::time::Duration;
@@ -258,7 +276,7 @@ fn dock_slide_keeps_split_viewports_stable_and_follows_live_window_resize(cx: &m
     visual.simulate_scale_factor_change(1.5);
     let widths = |cx: &mut TestAppContext| {
         browser.redraw(cx);
-        browser
+        let pages = browser
             .handle
             .update(cx, |_, window, _| {
                 let scene = window.rendered_scene().flatten_groups();
@@ -267,7 +285,13 @@ fn dock_slide_keeps_split_viewports_stable_and_follows_live_window_resize(cx: &m
                     .map(|page| page.layout_size.width.0)
                     .collect::<Vec<_>>()
             })
-            .expect("open")
+            .expect("open");
+        assert_eq!(pages.len(), 2, "a split pane went missing");
+        assert!(
+            pages.iter().all(|width| width.is_finite() && *width > 0.0),
+            "a split pane lost its width: {pages:?}"
+        );
+        pages
     };
     let toggle = |cx: &mut TestAppContext| {
         browser.act(
@@ -278,27 +302,32 @@ fn dock_slide_keeps_split_viewports_stable_and_follows_live_window_resize(cx: &m
         );
     };
     let docked = widths(cx);
-    assert_eq!(docked.len(), 2);
+    let all =
+        |a: &[f32], b: &[f32], f: fn(f32, f32) -> bool| a.iter().zip(b).all(|(x, y)| f(*x, *y));
     toggle(cx);
-    let expanded = widths(cx);
-    assert!(expanded.iter().zip(&docked).all(|(full, dock)| full > dock));
     motion_clock::advance(Duration::from_millis(55));
-    assert_eq!(widths(cx), expanded);
+    let growing = widths(cx);
+    assert!(
+        all(&growing, &docked, |x, y| x > y),
+        "undocking split panes aren't resized with the card"
+    );
     visual.simulate_resize(gpui::size(px(1030.0), px(730.0)));
     let resized = widths(cx);
-    assert!(resized.iter().zip(&expanded).all(|(new, old)| new < old));
+    assert!(all(&resized, &growing, |x, y| x < y));
     motion_clock::advance(Duration::from_millis(55));
-    assert_eq!(widths(cx), resized);
+    let later = widths(cx);
+    assert!(all(&later, &resized, |x, y| x > y));
     motion_clock::advance(Duration::from_millis(150));
-    assert_eq!(widths(cx), resized);
+    let expanded = widths(cx);
+    motion_clock::advance(Duration::from_millis(50));
+    assert_eq!(widths(cx), expanded);
     toggle(cx);
     motion_clock::advance(Duration::from_millis(55));
-    assert_eq!(widths(cx), resized);
-    motion_clock::advance(Duration::from_millis(200));
+    let docking = widths(cx);
     assert!(
-        widths(cx)
-            .iter()
-            .zip(&resized)
-            .all(|(dock, full)| dock < full)
+        all(&docking, &expanded, |x, y| x < y),
+        "docking split panes aren't resized with the card"
     );
+    motion_clock::advance(Duration::from_millis(200));
+    assert!(all(&widths(cx), &docking, |x, y| x < y));
 }

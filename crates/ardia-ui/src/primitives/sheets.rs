@@ -24,13 +24,18 @@ pub fn dialog_scale(appear: f32) -> f32 {
 }
 
 pub fn panel_surface(p: &Palette, corner: f32, level: ShadowLevel) -> gpui::Div {
-    div()
-        .rounded(px(corner))
-        .bg(p.panel)
-        .border(px(HAIRLINE))
-        .border_color(p.panel_border)
-        .shadow(shadows(&level, p.dark))
-        .child(crate::content::web_slot::page_hole(corner))
+    if p.glass {
+        crate::primitives::glass::liquid_glass_shell(corner, p.glass_panel_tint)
+            .child(crate::content::web_slot::page_hole(corner))
+    } else {
+        div()
+            .rounded(px(corner))
+            .bg(p.panel)
+            .border(px(HAIRLINE))
+            .border_color(p.panel_border)
+            .shadow(shadows(&level, p.dark))
+            .child(crate::content::web_slot::page_hole(corner))
+    }
 }
 
 struct DialogMotion {
@@ -447,20 +452,25 @@ pub fn toast_tint(p: &Palette, corner: f32) -> gpui::Div {
 }
 
 pub fn toast_shell(p: &Palette, corner: f32) -> gpui::Div {
-    div()
-        .rounded(px(corner))
-        .border(px(HAIRLINE))
-        .border_color(gpui::transparent_black())
-        .shadow(shadows(&shadow::CARD, p.dark))
-        .relative()
-        .child(crate::content::web_slot::page_hole(corner))
-        .child(material_layer(
-            TOAST_MATERIAL,
-            corner,
-            HAIRLINE,
-            p.surface_dark,
-        ))
-        .child(toast_tint(p, corner))
+    if p.glass {
+        crate::primitives::glass::liquid_glass_shell(corner, p.glass_panel_tint)
+            .child(crate::content::web_slot::page_hole(corner))
+    } else {
+        div()
+            .rounded(px(corner))
+            .border(px(HAIRLINE))
+            .border_color(gpui::transparent_black())
+            .shadow(shadows(&shadow::CARD, p.dark))
+            .relative()
+            .child(crate::content::web_slot::page_hole(corner))
+            .child(material_layer(
+                TOAST_MATERIAL,
+                corner,
+                HAIRLINE,
+                p.surface_dark,
+            ))
+            .child(toast_tint(p, corner))
+    }
 }
 
 pub fn toast_glyph(glyph: impl IntoElement) -> gpui::Div {
@@ -695,7 +705,8 @@ mod tests {
         use ardia_state::persistence::session::{LoadOptions, SessionData};
         let state = BrowserState::from_session(SessionData::fresh(LoadOptions::default()), 0);
         for appearance in [gpui::WindowAppearance::Dark, gpui::WindowAppearance::Light] {
-            let p = crate::look::Look::new(&state, "missing", appearance).p;
+            let mut p = crate::look::Look::new(&state, "missing", appearance).p;
+            p.glass = false;
             let window = cx.add_window(move |_, _| ToastProbe { p });
             gpui::VisualTestContext::from_window(window.into(), cx)
                 .set_composites_visual_effects(true);
@@ -757,6 +768,28 @@ mod tests {
                 edges,
                 vec![(HAIRLINE, HAIRLINE, radius::panel())],
                 "{appearance:?}: one even hairline at the panel radius, as the old Panel drew it, never a second edge thickening the corners"
+            );
+
+            p.glass = true;
+            let glass_window = cx.add_window(move |_, _| ToastProbe { p });
+            gpui::VisualTestContext::from_window(glass_window.into(), cx)
+                .set_composites_liquid_glass(true);
+            let glass_tint = cx
+                .update_window(glass_window.into(), |_, window, cx| {
+                    window.set_background_appearance(gpui::WindowBackgroundAppearance::LiquidGlass);
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                    window
+                        .rendered_scene()
+                        .liquid_glass_regions
+                        .first()
+                        .map(|region| region.tint)
+                })
+                .expect("the glass probe window is open");
+            assert_eq!(
+                glass_tint,
+                Some(Some(gpui::Rgba::from(p.glass_panel_tint))),
+                "{appearance:?}: liquid glass toast uses the theme's glass panel tint"
             );
         }
     }

@@ -70,10 +70,11 @@ fn cut(total: f32, sizes: &[f64], gap: f32) -> Vec<(f32, f32)> {
         .iter()
         .enumerate()
         .map(|(index, share)| {
+            let left = (free - used).max(0.0);
             let size = if index + 1 == sizes.len() {
-                free - used
+                left
             } else {
-                (free * *share as f32).round()
+                (free * *share as f32).round().clamp(0.0, left)
             };
             let out = (at, size);
             at += size + gap;
@@ -1518,6 +1519,60 @@ mod tests {
         assert_eq!(rects[1].1, Rect::new(505.0, 0.0, 495.0, 600.0));
         let handles = handle_rects(&two(), 1000.0, 600.0, 9.0);
         assert_eq!(handles, vec![(0, Rect::new(494.0, 0.0, 13.0, 600.0))]);
+    }
+
+    #[test]
+    fn panes_never_go_negative_on_a_card_narrower_than_their_gaps_and_shares() {
+        let tabs = [TabId::new("a"), TabId::new("b"), TabId::new("c")];
+        let three = |shares: [f64; 3]| {
+            SplitView::new(
+                SplitId::new("s"),
+                WindowId::new("w"),
+                Orientation::Horizontal,
+                tabs.iter()
+                    .zip(shares)
+                    .map(|(tab, size)| SplitSlot::Pane {
+                        size,
+                        tab_id: tab.clone(),
+                    })
+                    .collect(),
+            )
+        };
+        let gap = 9.0;
+        for shares in [[1.0 / 3.0; 3], [0.2, 0.3, 0.5], [0.5, 0.3, 0.2]] {
+            let split = three(shares);
+            for tenth in 0..=600 {
+                let width = tenth as f32 / 10.0;
+                let rects = pane_rects(&split, width, 400.0, gap);
+                let ids: Vec<_> = rects.iter().map(|(tab, _)| tab.clone()).collect();
+                assert_eq!(ids, tabs, "width {width}");
+                let free = (width - 2.0 * gap).max(0.0);
+                let mut total = 0.0;
+                for (tab, rect) in &rects {
+                    assert!(
+                        rect.w.is_finite() && rect.w >= 0.0,
+                        "{tab:?} is {} wide at width {width} with {shares:?}",
+                        rect.w
+                    );
+                    total += rect.w;
+                }
+                assert!(
+                    (total - free).abs() < 1e-3,
+                    "width {width}: {total} != {free}"
+                );
+            }
+            let rects = pane_rects(&split, 1218.0, 400.0, gap);
+            for ((tab, rect), share) in rects.iter().zip(shares) {
+                let expected = 1200.0 * share as f32;
+                assert!(
+                    rect.w > 0.0 && (rect.w - expected).abs() <= 1.0,
+                    "{tab:?} lost its share: {} vs {expected}",
+                    rect.w
+                );
+            }
+        }
+        let equal = pane_rects(&three([1.0 / 3.0; 3]), 19.6, 400.0, gap);
+        assert!(equal.iter().all(|(_, rect)| rect.w >= 0.0), "{equal:?}");
     }
 
     #[test]

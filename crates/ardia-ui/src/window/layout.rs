@@ -68,7 +68,6 @@ pub struct ChromeLayout {
     pub header: f32,
     pub first_row_top: f32,
     pub card: Rect,
-    pub(crate) undocked_card_width: f32,
     pub toolbar: f32,
     pub toolbar_row: f32,
     pub custom_bar: bool,
@@ -80,7 +79,6 @@ pub struct ChromeLayout {
     pub peek: Option<Rect>,
     pub edge_band: f32,
     pub resize: Option<Rect>,
-    pub(crate) dock_left_room: f32,
 }
 
 pub const DOCK_ROOM_SHARE: f32 = 0.6;
@@ -102,7 +100,6 @@ impl ChromeLayout {
                 .max(crate::window::caption_buttons::corner_floor());
         }
         self.card.w = narrowed;
-        self.undocked_card_width = (self.undocked_card_width - room).max(0.0);
     }
 
     pub fn reserve_dock_room(&mut self, sizes: [f32; 4]) -> [Option<Rect>; 4] {
@@ -156,8 +153,6 @@ impl ChromeLayout {
             inner_w,
             (card.h - top - bottom).max(0.0),
         );
-        self.undocked_card_width = (self.undocked_card_width - left - right).max(0.0);
-        self.dock_left_room += left;
         rects
     }
 
@@ -177,21 +172,6 @@ impl ChromeLayout {
         let side =
             (room > 0.0).then(|| Rect::new(self.card.right(), self.card.y, room, self.card.h));
         (rails, side)
-    }
-
-    pub(crate) fn native_page(&self, dock_sliding: bool) -> Rect {
-        let page = self.page();
-        let width = self.undocked_card_width;
-        if dock_sliding && self.layout != EffectiveLayout::TopStrip && width > page.w {
-            Rect::new(
-                self.frame.inset + self.dock_left_room,
-                page.y,
-                width,
-                page.h,
-            )
-        } else {
-            page
-        }
     }
 
     pub fn resting_peek(&self) -> Rect {
@@ -374,7 +354,6 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
             header,
             first_row_top,
             card,
-            undocked_card_width: card.w,
             toolbar: row.height,
             toolbar_row: row.height,
             custom_bar: false,
@@ -400,7 +379,6 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
             peek: None,
             edge_band: frame.edge_watch_band(),
             resize: None,
-            dock_left_room: 0.0,
         };
     }
     let dock = ease(input.dock);
@@ -489,7 +467,6 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
         header,
         first_row_top,
         card,
-        undocked_card_width: (width - 2.0 * inset).max(0.0),
         toolbar: if arc { 0.0 } else { row.height },
         toolbar_row: if arc { 0.0 } else { row.height },
         custom_bar: false,
@@ -510,7 +487,6 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
         peek: peek_rect,
         edge_band: frame.edge_watch_band(),
         resize,
-        dock_left_room: 0.0,
     }
 }
 
@@ -699,7 +675,6 @@ mod tests {
     fn docks_yield_to_existing_side_panel_on_narrow_windows() {
         let mut laid = floating_for_tests(false, 0.0);
         laid.card.w = 600.0;
-        laid.undocked_card_width = 600.0;
         let stock = laid.card;
         let (rails, side) = laid.reserve_docks_and_side_panels([0.0, 320.0, 0.0, 0.0], 380.0);
         let side = side.expect("side panel keeps its full room");
@@ -718,7 +693,6 @@ mod tests {
 
         let mut tighter = floating_for_tests(false, 0.0);
         tighter.card.w = 360.0;
-        tighter.undocked_card_width = 360.0;
         let (rails, side) = tighter.reserve_docks_and_side_panels([240.0, 320.0, 0.0, 0.0], 380.0);
         assert!(rails[0].is_none() && rails[1].is_none(), "{rails:?}");
         let side = side.expect("side panel takes the remaining card");
@@ -1089,12 +1063,26 @@ mod tests {
 
     #[test]
     fn dock_viewport_keeps_trailing_panel_reservations_as_the_window_changes() {
+        let split = ardia_state::splits::SplitView::new(
+            ardia_state::SplitId::new("s"),
+            ardia_state::WindowId::new("w"),
+            ardia_state::model::Orientation::Horizontal,
+            ["a", "b", "c"]
+                .into_iter()
+                .zip([0.2, 0.3, 0.5])
+                .map(|(tab, size)| ardia_state::splits::SplitSlot::Pane {
+                    size,
+                    tab_id: ardia_state::TabId::new(tab),
+                })
+                .collect(),
+        );
         for trailing in [false, true] {
             for (width, extension_room, plugin_room) in [
                 (1512.0, 372.0, 0.0),
                 (1512.0, 0.0, 284.0),
                 (1240.0, 422.0, 324.0),
                 (600.0, 422.0, 324.0),
+                (550.0, 360.0, 0.0),
             ] {
                 let mut parameters = input(EffectiveLayout::Sidebar, 9.0);
                 parameters.width = width;
@@ -1105,18 +1093,28 @@ mod tests {
                     layout
                 };
                 let undocked = frame(0.0).page();
-                for dock in [0.0, 0.25, 0.75, 1.0, 0.75, 0.25, 0.0] {
-                    let layout = frame(dock);
-                    let native = layout.native_page(true);
-                    assert_eq!(
-                        native.w, undocked.w,
+                for step in (0..=100).chain((0..100).rev()) {
+                    let dock = step as f32 / 100.0;
+                    let laid = frame(dock);
+                    let page = laid.page();
+                    assert!(
+                        page.w <= undocked.w,
                         "dock {dock}, right {trailing}, window {width}"
                     );
-                    if native.w > 0.0 {
-                        assert_eq!(native, undocked);
+                    let panes = crate::content::split_view::pane_rects(
+                        &split,
+                        page.w,
+                        page.h,
+                        laid.frame.split_gap,
+                    );
+                    assert_eq!(panes.len(), 3);
+                    for (tab, pane) in panes {
+                        assert!(
+                            pane.w.is_finite() && pane.w >= 0.0,
+                            "{tab:?} is {} wide at dock {dock}, right {trailing}, window {width}",
+                            pane.w
+                        );
                     }
-                    assert_eq!(layout.native_page(false), layout.page());
-                    assert!(layout.page().w <= undocked.w);
                 }
             }
         }

@@ -90,6 +90,8 @@ pub struct TooltipView {
     text: SharedString,
     fill: Hsla,
     color: Hsla,
+    glass: bool,
+    glass_tint: Hsla,
     reveal_at: Instant,
     waiting: bool,
     beating: bool,
@@ -100,6 +102,10 @@ pub const TOOLTIP_HEARTBEAT: Duration = Duration::from_millis(200);
 
 impl TooltipView {
     pub fn new(text: SharedString, dark: bool) -> Self {
+        Self::with_glass(text, dark, false, gpui::transparent_black())
+    }
+
+    pub fn with_glass(text: SharedString, dark: bool, glass: bool, glass_tint: Hsla) -> Self {
         let now = Instant::now();
         let (fill, color) = native_tooltip_colors(dark);
         let wait = tooltip_reveal_after(LAST_TOOLTIP_SHOWN.with(Cell::get), now);
@@ -107,6 +113,8 @@ impl TooltipView {
             text,
             fill,
             color,
+            glass,
+            glass_tint,
             reveal_at: now + wait,
             waiting: false,
             beating: false,
@@ -157,6 +165,7 @@ impl Render for TooltipView {
             .when(!shown, |this| this.opacity(0.))
             .child(
                 div()
+                    .relative()
                     .h(px(NATIVE_TOOLTIP_HEIGHT))
                     .px(px(NATIVE_TOOLTIP_PAD_X))
                     .flex()
@@ -165,7 +174,20 @@ impl Render for TooltipView {
                     .when(shown, |this| {
                         this.child(crate::content::web_slot::page_hole(NATIVE_TOOLTIP_RADIUS))
                     })
-                    .bg(self.fill)
+                    .when_else(
+                        self.glass && shown,
+                        |this| {
+                            this.child(
+                                crate::primitives::glass::liquid_glass_shell(
+                                    NATIVE_TOOLTIP_RADIUS,
+                                    self.glass_tint,
+                                )
+                                .absolute()
+                                .inset_0(),
+                            )
+                        },
+                        |this| this.bg(self.fill),
+                    )
                     .text_size(px(NATIVE_TOOLTIP_TEXT))
                     .text_color(self.color)
                     .whitespace_nowrap()
@@ -179,9 +201,12 @@ pub fn tooltip(
     p: &Palette,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let dark = p.surface_dark;
+    let glass = p.glass;
+    let glass_tint = p.glass_panel_tint;
     move |_, cx| {
         let text = text.clone();
-        cx.new(|_| TooltipView::new(text, dark)).into()
+        cx.new(|_| TooltipView::with_glass(text, dark, glass, glass_tint))
+            .into()
     }
 }
 
@@ -407,6 +432,8 @@ mod tests {
                 text: "One".into(),
                 fill: gpui::black(),
                 color: gpui::white(),
+                glass: false,
+                glass_tint: gpui::transparent_black(),
                 reveal_at: Instant::now() + Duration::from_secs(1),
                 waiting: false,
                 beating: false,
@@ -419,6 +446,8 @@ mod tests {
                 text: "Two".into(),
                 fill: gpui::black(),
                 color: gpui::white(),
+                glass: false,
+                glass_tint: gpui::transparent_black(),
                 reveal_at: Instant::now(),
                 waiting: false,
                 beating: false,

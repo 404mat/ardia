@@ -22,6 +22,7 @@ use std::{
 pub(crate) struct TestWindowState {
     pub(crate) bounds: Bounds<Pixels>,
     pub(crate) deep_color: bool,
+    pub(crate) kind: crate::WindowKind,
     pub(crate) handle: AnyWindowHandle,
     display: Rc<dyn PlatformDisplay>,
     pub(crate) title: Option<String>,
@@ -133,6 +134,7 @@ impl TestWindow {
         Self(Rc::new(Mutex::new(TestWindowState {
             bounds: params.bounds,
             deep_color,
+            kind: params.kind.clone(),
             display,
             platform,
             handle,

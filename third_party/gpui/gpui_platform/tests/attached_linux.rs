@@ -407,6 +407,9 @@ mod linux_host {
             unmapping_the_window_ends_the_move(&host, &platform, &engine);
             hyprlands_window_manager_gets_the_client_move(&host, &platform, &engine);
             any_other_window_manager_gets_only_the_move_request(&host, &platform, &engine);
+            a_reused_floating_window_floats_over_the_window_it_was_brought_back_from(
+                &host, &platform, &engine,
+            );
         }
         quit_asks_the_host(&host, &platform);
 
@@ -529,9 +532,17 @@ mod linux_host {
         platform: &Rc<dyn Platform>,
         id: u64,
     ) -> (Box<dyn PlatformWindow>, xproto::Window) {
+        open_window_with(platform, id, window_params())
+    }
+
+    fn open_window_with(
+        platform: &Rc<dyn Platform>,
+        id: u64,
+        params: WindowParams,
+    ) -> (Box<dyn PlatformWindow>, xproto::Window) {
         let handle = WindowHandle::<Blank>::new(WindowId::from(id)).into();
         let mut window = platform
-            .open_window(handle, window_params())
+            .open_window(handle, params)
             .expect("an attached platform opens windows");
         window.map_window().expect("the window maps");
         let xid = match window.window_handle().map(|handle| handle.as_raw()) {
@@ -1010,6 +1021,85 @@ mod linux_host {
             "the page leaves with its window"
         );
         drop(attachment);
+    }
+
+    fn transient_for(engine: &RustConnection, window: xproto::Window) -> Option<xproto::Window> {
+        engine
+            .get_property(
+                false,
+                window,
+                xproto::AtomEnum::WM_TRANSIENT_FOR,
+                xproto::AtomEnum::WINDOW,
+                0,
+                1,
+            )
+            .unwrap()
+            .reply()
+            .unwrap()
+            .value32()
+            .and_then(|mut values| values.next())
+    }
+
+    fn focus_window(host: &PollLoop, engine: &RustConnection, xid: xproto::Window) {
+        engine
+            .set_input_focus(xproto::InputFocus::PARENT, xid, x11rb::CURRENT_TIME)
+            .unwrap();
+        engine.sync().unwrap();
+        host.pump_for(Duration::from_millis(100));
+    }
+
+    fn a_reused_floating_window_floats_over_the_window_it_was_brought_back_from(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (first, first_xid) = open_window(platform, 9101);
+        let (second, second_xid) = open_window(platform, 9102);
+        host.pump_for(Duration::from_millis(100));
+        focus_window(host, engine, first_xid);
+        let (settings, settings_xid) = open_window_with(
+            platform,
+            9103,
+            WindowParams {
+                kind: WindowKind::Floating,
+                ..window_params()
+            },
+        );
+        engine.sync().unwrap();
+        assert_eq!(
+            transient_for(engine, settings_xid),
+            Some(first_xid),
+            "Settings opened from the first window floats over it"
+        );
+
+        focus_window(host, engine, second_xid);
+        settings.activate();
+        host.pump_for(Duration::from_millis(50));
+        engine.sync().unwrap();
+        assert_eq!(
+            transient_for(engine, settings_xid),
+            Some(second_xid),
+            "Settings brought back from the second window floats over that one"
+        );
+
+        drop(first);
+        host.pump_for(Duration::from_millis(50));
+        engine.sync().unwrap();
+        assert_eq!(
+            transient_for(engine, settings_xid),
+            Some(second_xid),
+            "closing the window Settings used to float over leaves it with its new parent"
+        );
+        drop(second);
+        host.pump_for(Duration::from_millis(50));
+        engine.sync().unwrap();
+        assert_eq!(
+            transient_for(engine, settings_xid),
+            None,
+            "closing its parent leaves Settings open with no parent"
+        );
+        drop(settings);
+        host.pump_for(Duration::from_millis(50));
     }
 
     fn window_manager_runs(engine: &RustConnection) -> bool {

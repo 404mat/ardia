@@ -1833,7 +1833,7 @@ fn level(
     };
     popover(
         SharedString::from(format!("{selector}:{depth}")),
-        false,
+        p.glass,
         MENU_WIDTH,
         p,
     )

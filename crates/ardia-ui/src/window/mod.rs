@@ -146,6 +146,14 @@ pub const fn chrome_background() -> WindowBackgroundAppearance {
     }
 }
 
+pub const fn floating_kind() -> gpui::WindowKind {
+    if cfg!(target_os = "linux") {
+        gpui::WindowKind::Floating
+    } else {
+        gpui::WindowKind::Normal
+    }
+}
+
 pub fn window_options(spec: WindowSpec) -> WindowOptions {
     WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(spec.bounds)),

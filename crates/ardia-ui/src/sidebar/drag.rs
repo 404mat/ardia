@@ -33,6 +33,7 @@ use crate::sidebar::row_look::{self, SidebarTokens};
 use crate::window::chrome::{Chrome, TabDrag};
 
 pub const PIN_ZONE_HYSTERESIS: f32 = 6.0;
+pub const INTO_GROUP_HYSTERESIS: f32 = 1.0;
 pub const PIN_ZONE_SLOP: f32 = 6.0;
 pub const SPLIT_HOLD_MS: u64 = 250;
 pub const SPLIT_STAGE_MS: u64 = 900;
@@ -532,12 +533,16 @@ pub fn note_page(window: &str, on_page: bool, target: bool) -> bool {
     })
 }
 
-pub fn into_group_band(top: f32, height: f32, y: f32) -> bool {
-    (y - (top + height / 2.0)).abs() < height / 3.0
+pub fn into_group_band(top: f32, height: f32, y: f32, held: f32) -> bool {
+    (y - (top + height / 2.0)).abs() < height / 3.0 + held
 }
 
 pub fn snapshot_into(window: &str) -> Option<ardia_state::GroupId> {
     with_drag(window, |s| s.into.clone())
+}
+
+pub fn over_top_apps(window: &str) -> bool {
+    with_drag(window, |s| s.over_tiles)
 }
 
 pub fn header_shown_shift(window: &str, group: &GroupId) -> f32 {
@@ -586,6 +591,9 @@ pub fn note_into(window: &str, group: Option<ardia_state::GroupId>) -> bool {
     let changed = with_drag(window, |s| {
         if s.dragging.is_none() || s.into == group {
             return false;
+        }
+        if group.is_none() {
+            s.gap = None;
         }
         s.into = group;
         true
@@ -1087,7 +1095,9 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
                 let slop = f32::from(crate::scale::px(drag_motion::AWAY_SLOP));
                 x > left + width + slop || x < left - slop
             });
+        let into = s.into.is_some();
         let over_tiles = !away
+            && !into
             && crate::sidebar::pinned_shown()
             && s.kind != Some(DragKind::Group)
             && !drags_split(s)
@@ -1107,12 +1117,10 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
         let collapse = (s.kind == Some(DragKind::Row) && s.source.is_some())
             || s.kind == Some(DragKind::Group);
         let mut armed: Option<(TabId, SplitHalf)> = None;
-        if away || s.into.is_some() {
+        if into {
             s.rest = None;
             s.spot = None;
-            s.gap = None;
-            s.over_tiles = false;
-        } else if split_over_tiles {
+        } else if away || split_over_tiles {
             s.rest = None;
             s.spot = None;
             s.gap = None;
@@ -2058,6 +2066,9 @@ impl DropContext {
                         &tables.3,
                     );
                 }
+                crate::sidebar::tab_badge_motion::retain_tabs(c.window.id.as_str(), |id| {
+                    c.state.tab(id.as_str()).is_some()
+                });
                 drag_motion::note_order(
                     &key.4,
                     &tables.3,
@@ -3291,10 +3302,10 @@ impl GridTarget {
         }) {
             return;
         }
-        let was_over = with_drag(&self.window, |s| s.over_tiles);
+        let (was_over, into) = with_drag(&self.window, |s| (s.over_tiles, s.into.is_some()));
         let floor = f32::from(bounds.bottom()) + floor;
         let inside_x = pointer.x >= bounds.origin.x && pointer.x <= bounds.right();
-        let over = inside_x && over_pins(f32::from(pointer.y), floor, was_over);
+        let over = !into && inside_x && over_pins(f32::from(pointer.y), floor, was_over);
         if !over {
             if was_over {
                 with_drag(&self.window, |s| {
@@ -3955,6 +3966,24 @@ fn ghost_count(ghost: &Ghost) -> AnyElement {
         .into_any_element()
 }
 
+pub fn ghost_tile_face(
+    over_tiles: bool,
+    into: bool,
+    tile_kind: bool,
+    spot: Option<&DropSpot>,
+) -> bool {
+    let row_spot = matches!(
+        spot,
+        Some(
+            DropSpot::BeforeRow(_)
+                | DropSpot::AfterRow(_)
+                | DropSpot::RowsEnd
+                | DropSpot::PinnedEnd
+        )
+    );
+    !into && (over_tiles || tile_kind && !row_spot)
+}
+
 fn retarget_after_relift(key: &str, win: &mut Window, cx: &mut App) {
     let start = with_drag(key, |s| {
         let start = s.relift && s.dragging.is_some() && !s.relift_queued;
@@ -4027,19 +4056,11 @@ impl Render for GhostView {
             tile_target,
             sidebar_px,
         ) = state;
-        let over_profiles = with_drag(&ghost.window, |s| s.over_profile.is_some());
+        let (over_profiles, into) = with_drag(&ghost.window, |s| {
+            (s.over_profile.is_some(), s.into.is_some())
+        });
         let tile_kind = ghost.kind == DragKind::Tile;
-        let tile_face = over_tiles
-            || tile_kind
-                && !matches!(
-                    spot,
-                    Some(
-                        DropSpot::BeforeRow(_)
-                            | DropSpot::AfterRow(_)
-                            | DropSpot::RowsEnd
-                            | DropSpot::PinnedEnd
-                    )
-                );
+        let tile_face = ghost_tile_face(over_tiles, into, tile_kind, spot.as_ref());
         let pane = match (&spot, pointer) {
             (Some(DropSpot::Split(target, half)), Some(pointer)) => frames
                 .iter()
@@ -4845,8 +4866,24 @@ mod tests {
         ] {
             assert_eq!(inside_zone(zone, pt(x, y)), want);
         }
-        assert!(into_group_band(100.0, 36.0, 118.0) && into_group_band(100.0, 36.0, 106.5));
-        assert!(!into_group_band(100.0, 36.0, 105.0) && !into_group_band(100.0, 36.0, 131.0));
+        assert!(
+            into_group_band(100.0, 36.0, 118.0, 0.0) && into_group_band(100.0, 36.0, 106.5, 0.0)
+        );
+        assert!(
+            !into_group_band(100.0, 36.0, 105.0, 0.0) && !into_group_band(100.0, 36.0, 131.0, 0.0)
+        );
+        let row = DropSpot::BeforeRow(TabId::from("row"));
+        assert!(ghost_tile_face(true, false, false, None));
+        assert!(ghost_tile_face(false, false, true, None));
+        assert!(!ghost_tile_face(false, false, true, Some(&row)));
+        assert!(!ghost_tile_face(false, true, true, None));
+        assert!(!ghost_tile_face(true, true, true, None));
+        assert!(!ghost_tile_face(false, false, false, None));
+        assert!(
+            into_group_band(100.0, 36.0, 105.5, INTO_GROUP_HYSTERESIS)
+                && into_group_band(100.0, 36.0, 130.5, INTO_GROUP_HYSTERESIS)
+                && !into_group_band(100.0, 36.0, 104.5, INTO_GROUP_HYSTERESIS)
+        );
         assert!(
             !in_split_band(px(0.), pt(0., 8.))
                 && in_split_band(px(0.), pt(0., 17.))

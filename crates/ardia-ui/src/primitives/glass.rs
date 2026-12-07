@@ -127,6 +127,23 @@ pub const CONTROL_GLASS_ID: &str = "control-glass";
 pub const PANEL_GLASS_ID: &str = "panel-glass";
 pub const PINNED_GRID_GLASS_GROUP: u64 = 0x7069_6e6e_6564_6772;
 
+pub fn liquid_glass_shell(corner: f32, tint: gpui::Hsla) -> Div {
+    div()
+        .relative()
+        .rounded(px(corner))
+        .shadow(glass_shadow(GlassShadowSize::Panel))
+        .shadow_outside_only()
+        .child(
+            liquid_glass()
+                .id(PANEL_GLASS_ID)
+                .absolute()
+                .inset_0()
+                .rounded(px(corner))
+                .style(LiquidGlassStyle::Regular)
+                .tint(Rgba::from(tint)),
+        )
+}
+
 pub fn pinned_grid_glass_group(profile: &str) -> u64 {
     let mut hash = PINNED_GRID_GLASS_GROUP;
     for byte in profile.as_bytes() {

@@ -610,8 +610,7 @@ pub fn meeting_alert(
             )
         });
     Some(
-        div()
-            .id("meeting-alert")
+        crate::primitives::controls::glass_panel("meeting-alert", p.glass, 16., p)
             .debug_selector(|| "meeting-alert".into())
             .absolute()
             .left(px(origin.0))
@@ -621,11 +620,6 @@ pub fn meeting_alert(
             .flex()
             .flex_col()
             .gap(px(8.))
-            .rounded(px(16.))
-            .bg(p.popover_fill)
-            .border(px(0.5))
-            .border_color(p.popover_border)
-            .shadow(crate::primitives::controls::panel_shadows(p))
             .occlude()
             .child(
                 div()
