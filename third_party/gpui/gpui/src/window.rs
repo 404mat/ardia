@@ -3752,6 +3752,11 @@ impl Window {
     }
 
     #[allow(missing_docs)]
+    pub fn take_native_view_waits_gave_up(&self) -> u32 {
+        self.platform_window.take_native_view_waits_gave_up()
+    }
+
+    #[allow(missing_docs)]
     pub fn wake_native_view_behind(&self, view: &NativeView, behind: &NativeView) -> bool {
         self.platform_window
             .wake_native_view_behind(view.id(), behind.id())

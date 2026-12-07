@@ -104,6 +104,7 @@ inline KeyboardRequest PlanKeyboardRequest(const KeyboardPageState& page) {
 struct PageNotice {
   uint64_t page = 0;
   bool gone = false;
+  uint64_t committed = 0;
 };
 
 class PageNotices {
@@ -115,10 +116,26 @@ class PageNotices {
       return;
     }
     if (!gone && !notices_.empty() && notices_.back().page == page &&
-        !notices_.back().gone) {
+        !notices_.back().gone && notices_.back().committed == 0) {
       return;
     }
-    notices_.push_back(PageNotice{page, gone});
+    notices_.push_back(PageNotice{page, gone, 0});
+    while (notices_.size() > kKept) {
+      notices_.pop_front();
+    }
+  }
+
+  void PushCommitted(uint64_t page, uint64_t seq) {
+    if (page == 0 || seq == 0) {
+      return;
+    }
+    for (PageNotice& notice : notices_) {
+      if (notice.page == page && notice.committed != 0) {
+        notice.committed = std::max(notice.committed, seq);
+        return;
+      }
+    }
+    notices_.push_back(PageNotice{page, false, seq});
     while (notices_.size() > kKept) {
       notices_.pop_front();
     }
@@ -141,6 +158,11 @@ class PageNotices {
 };
 
 inline std::string PageNoticeJson(const PageNotice& notice) {
+  if (notice.committed != 0) {
+    return std::string("{\"page\":\"") + std::to_string(notice.page) +
+           "\",\"event\":\"committed\",\"seq\":\"" +
+           std::to_string(notice.committed) + "\"}";
+  }
   return std::string("{\"page\":\"") + std::to_string(notice.page) +
          "\",\"event\":\"" + (notice.gone ? "gone" : "focused") + "\"}";
 }

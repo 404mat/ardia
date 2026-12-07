@@ -114,7 +114,6 @@ pub struct BrowserWindowView {
     pub(crate) dock: Motion,
     slide_frames: Option<crate::window::slide_frames::SlideFrames>,
     pub(crate) peek: Motion,
-    pub(crate) page_crop: crate::content::web_slot::PageCrop,
     pub(crate) peek_motion: crate::content::peek_motion::PeekDriver,
     pub(crate) capture: crate::window::capture::CaptureUi,
     pub(crate) sidebar_edge: crate::window::sidebar_peek::SidebarEdge,
@@ -504,7 +503,6 @@ impl BrowserWindowView {
             dock: Motion::rest(if shown { 1.0 } else { 0.0 }),
             slide_frames: None,
             peek: Motion::rest(0.0),
-            page_crop: Default::default(),
             peek_motion: Default::default(),
             capture: crate::window::capture::CaptureUi::new(cx.focus_handle()),
             sidebar_edge,
@@ -4130,49 +4128,6 @@ impl BrowserWindowView {
         (inset <= 0.0, inset > 0.0)
     }
 
-    fn page_band(
-        &self,
-        layout: &ChromeLayout,
-        now: Instant,
-    ) -> Option<crate::content::web_slot::PageBand> {
-        if !self.host.pages_cover_overlays() {
-            return None;
-        }
-        let coming = self.peek.target() > 0.5 && self.dock.value(now) < 1.0;
-        if layout.peek.is_none() && !coming {
-            return None;
-        }
-        let width = if self.ui.sidebar_drag.is_some() {
-            ardia_theme::layout::sidebar_width_limit(Some(layout.width))
-                + crate::sidebar::resize::BAND
-        } else {
-            layout.sidebar_width
-        };
-        Some(crate::content::web_slot::band_beside(
-            layout.resting_peek_edge(width),
-            layout.trailing,
-        ))
-    }
-
-    fn wait_for_page_crop(&mut self, window: &Window, layout: &ChromeLayout, now: Instant) -> bool {
-        use crate::content::web_slot::CropWait;
-        let band = self.page_band(layout, now);
-        match self
-            .page_crop
-            .update(band, window.native_view_placements_shown(), now)
-        {
-            CropWait::Waiting if self.peek.target() > 0.5 && self.peek.running(now) => {
-                self.peek.hold(now);
-                true
-            }
-            CropWait::GaveUp => {
-                ardia_telemetry::counts::count("linux_wayland_page_crop_waits_gave_up");
-                false
-            }
-            CropWait::Shown | CropWait::Waiting => false,
-        }
-    }
-
     fn compute_layout(
         &mut self,
         window: &Window,
@@ -5167,9 +5122,6 @@ impl BrowserWindowView {
         let page_full = self.full_screen_page().is_some();
         let menu_bar_shown = self.menu_bar_shown(window, page_full);
         let mut layout = self.compute_layout(window, now, menu_bar_shown);
-        if self.wait_for_page_crop(window, &layout, now) {
-            layout = self.compute_layout(window, now, menu_bar_shown);
-        }
         let (removed, kept_by_menu_bar) =
             self.remove_in_full_screen(window, page_full, menu_bar_shown);
         if kept_by_menu_bar && self.frame_removed_in_full_screen {
@@ -5871,7 +5823,9 @@ impl BrowserWindowView {
         } else {
             stock_chrome
         };
-        crate::content::web_slot::keep_pages_inside(window, cx, self.page_crop.band());
+        for _ in 0..window.take_native_view_waits_gave_up() {
+            ardia_telemetry::counts::count("linux_wayland_page_resize_waits_gave_up");
+        }
         let control_platform = crate::window::caption_buttons::platform();
         let (maximized, full_screen) = (window.is_maximized(), window.is_fullscreen());
         let peek_controls = layout
@@ -6080,10 +6034,7 @@ impl BrowserWindowView {
                     bottom: layout.frame.radius,
                 };
                 let live = match natives.get(&tab.id).and_then(|(page, _)| page.clone()) {
-                    Some(view) => div()
-                        .size_full()
-                        .child(crate::content::web_slot::inside_uncovered_band(view))
-                        .into_any_element(),
+                    Some(view) => div().size_full().child(view).into_any_element(),
                     None => placeholder(&chrome, tab, peek_corners),
                 };
                 let live = if let Some(slots) = &page_slots {
@@ -6102,10 +6053,7 @@ impl BrowserWindowView {
                 {
                     Some(old) => retiring_swap(
                         live,
-                        div()
-                            .size_full()
-                            .child(crate::content::web_slot::inside_uncovered_band(old))
-                            .into_any_element(),
+                        div().size_full().child(old).into_any_element(),
                         self.host
                             .retiring_page(tab.id.clone())
                             .is_some_and(|retiring| retiring.above),

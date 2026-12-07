@@ -424,15 +424,7 @@ static LINUX_WAYLAND_LAUNCH: std::sync::atomic::AtomicU8 = std::sync::atomic::At
 const WAYLAND_NATIVE: u8 = 1;
 const WAYLAND_FELL_BACK_TO_X11: u8 = 2;
 
-static LINUX_PAGES_ARE_WAYLAND_SUBSURFACES: std::sync::atomic::AtomicBool =
-    std::sync::atomic::AtomicBool::new(false);
-
-pub fn linux_pages_are_wayland_subsurfaces() -> bool {
-    LINUX_PAGES_ARE_WAYLAND_SUBSURFACES.load(std::sync::atomic::Ordering::Relaxed)
-}
-
 pub fn note_linux_wayland_launch(native: bool, fell_back_to_x11: bool) {
-    LINUX_PAGES_ARE_WAYLAND_SUBSURFACES.store(native, std::sync::atomic::Ordering::Relaxed);
     let mut bits = 0;
     if native {
         bits |= WAYLAND_NATIVE;

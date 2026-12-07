@@ -81,9 +81,6 @@ pub trait UiHost: Send + Sync + 'static {
     }
     fn set_mounted_viewports(&self, _window: WindowId, _tabs: Vec<TabId>) {}
     fn set_chrome_recoverable(&self, _window: WindowId, _recoverable: bool) {}
-    fn pages_cover_overlays(&self) -> bool {
-        false
-    }
     fn page_slots(
         &self,
         _window: WindowId,

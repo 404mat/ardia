@@ -937,6 +937,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
       hooks.after_dispatch = &LinuxAppHost::OnWaylandDispatched;
       hooks.page_focused = &LinuxAppHost::OnWaylandPageFocused;
       hooks.page_gone = &LinuxAppHost::OnWaylandPageGone;
+      hooks.page_committed = &LinuxAppHost::OnWaylandPageCommitted;
       InstallWaylandHooks(hooks);
     }
 
@@ -1061,6 +1062,19 @@ class LinuxAppHost : public BrowserCollectionObserver,
 
   static void OnWaylandPageGone(void* page_surface) {
     TheHost().NotePage(page_surface, true);
+  }
+
+  static void OnWaylandPageCommitted(void* page_surface, uint64_t seq) {
+    TheHost().NotePageCommitted(page_surface, seq);
+  }
+
+  void NotePageCommitted(void* page_surface, uint64_t seq) {
+    if (!TheLifecycle().OnUiThread() || library_stopped_) {
+      return;
+    }
+    page_notices_.PushCommitted(
+        static_cast<uint64_t>(reinterpret_cast<uintptr_t>(page_surface)), seq);
+    DeliverPageNotice();
   }
 
   void NotePage(void* page_surface, bool gone) {
@@ -1563,6 +1577,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     bool shaped = false;
     uint64_t placement_window = 0;
     std::optional<PagePlacement> placement;
+    uint64_t placement_seq = 0;
     uint64_t focus_generation = 0;
   };
 
@@ -2492,6 +2507,8 @@ class LinuxAppHost : public BrowserCollectionObserver,
     HostedBrowser& hosted = found->second;
     hosted.placement_window = window_handle;
     hosted.placement = placement;
+    hosted.placement_seq =
+        ParseDecimalUint64(StringArg(args, "seq")).value_or(0);
     if (!WaylandPageAttachedTo(browser, window_handle)) {
       return ErrorDict("the page is not attached to this window yet");
     }
@@ -2513,7 +2530,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
         gfx::Rect(anchor_x, anchor_y, placement.width, placement.height),
         gfx::Rect(placement.clip_x, placement.clip_y, placement.clip_width,
                   placement.clip_height),
-        DeviceScaleForBrowser(browser));
+        DeviceScaleForBrowser(browser), hosted.placement_seq);
   }
 
   std::string KeyboardPage(uint64_t window_handle = 0) const {
