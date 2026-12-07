@@ -22,32 +22,50 @@ image="${ARDIA_LAB_LINUX_IMAGE:-ghcr.io/cirruslabs/ubuntu:latest}"
 alias_name="${ARDIA_LAB_VM_ALIAS:-linux-vm}"
 vm_log="$lab_root/logs/$linux_vm.run.log"
 known_hosts="$lab_root/known_hosts/$linux_vm"
-host_opts=(-o "HostKeyAlias=$linux_vm" -o "UserKnownHostsFile=$known_hosts" -o StrictHostKeyChecking=yes)
+host_opts=(-o "HostKeyAlias=$linux_vm" -o "UserKnownHostsFile=\"$known_hosts\"" -o StrictHostKeyChecking=yes)
 ssh_opts=(-i "$linux_vm_key" "${host_opts[@]}" -o LogLevel=ERROR -o ConnectTimeout=10 -o BatchMode=yes -o ServerAliveInterval=30)
 pass_opts=("${host_opts[@]}" -o LogLevel=ERROR -o ConnectTimeout=5 -o PreferredAuthentications=password -o PubkeyAuthentication=no)
 
 pin_host_key() {
-  local key attempt
   [ -s "$known_hosts" ] && return 0
   mkdir -p "$(dirname "$known_hosts")"
   chmod 700 "$(dirname "$known_hosts")"
-  for attempt in $(seq 1 60); do
-    if key="$(tart exec "$linux_vm" cat /etc/ssh/ssh_host_ed25519_key.pub 2>/dev/null)" && [[ "$key" =~ ^ssh-ed25519\ [A-Za-z0-9+/=]+ ]]; then
-      (umask 077; echo "$linux_vm ${BASH_REMATCH[0]}" >"$known_hosts")
-      note "pinned $linux_vm's ssh host key from the guest agent"
-      return 0
-    fi
-    [ "$attempt" != 1 ] || note "waiting for $linux_vm's guest agent to read its ssh host key"
-    sleep 2
-  done
-  die "the Tart guest agent never returned $linux_vm's ssh host key in 120 s; the lab never trusts a key it only saw over the network"
+  with_file_lock "$known_hosts.lock" python3 -I - "$linux_vm" "$known_hosts" <<'PIN'
+import os, re, subprocess, sys, time
+vm, path = sys.argv[1:]
+if os.path.exists(path) and os.path.getsize(path) > 0:
+    sys.exit(0)
+regenerate = path + ".regenerate"
+deadline = time.monotonic() + 120
+last_error = ""
+while (remaining := deadline - time.monotonic()) > 0:
+    try:
+        if os.path.exists(regenerate):
+            subprocess.run(["tart", "exec", vm, "sudo", "-n", "bash", "-c", "rm -f /etc/ssh/ssh_host_* && ssh-keygen -A && (systemctl restart ssh || systemctl restart sshd)"], check=True, capture_output=True, text=True, timeout=remaining)
+            os.unlink(regenerate)
+            continue
+        result = subprocess.run(["tart", "exec", vm, "cat", "/etc/ssh/ssh_host_ed25519_key.pub"], capture_output=True, text=True, timeout=remaining)
+        match = re.match(r"^ssh-ed25519 [A-Za-z0-9+/=]+", result.stdout)
+        if result.returncode == 0 and match:
+            fd = os.open(path + ".pending", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w") as output:
+                output.write(f"{vm} {match[0]}\n")
+            os.replace(path + ".pending", path)
+            sys.exit(0)
+    except subprocess.CalledProcessError as error:
+        last_error = f"; regeneration failed: {error.stderr or error}"
+    except subprocess.TimeoutExpired:
+        break
+    time.sleep(max(0, min(2, deadline - time.monotonic())))
+sys.exit("the Tart guest agent never returned the ssh host key in 120 s; refusing network trust" + last_error)
+PIN
 }
 
 need_tart() { command -v tart >/dev/null || die "tart isn't installed (https://github.com/cirruslabs/tart/releases)"; }
 exists() { tart list --quiet 2>/dev/null | grep -x "$linux_vm" >/dev/null; }
 state() { tart list --format json 2>/dev/null | python3 -I -c 'import json,sys; n=sys.argv[1]; print(next((v["State"] for v in json.load(sys.stdin) if v["Name"]==n), "missing"))' "$linux_vm"; }
 guest_ip() { tart ip "$linux_vm" --wait "${1:-120}"; }
-key_works() { pin_host_key && ssh "${ssh_opts[@]}" "$linux_vm_user@$1" true 2>/dev/null; }
+key_works() { [ -s "$known_hosts" ] && ssh "${ssh_opts[@]}" "$linux_vm_user@$1" true 2>/dev/null; }
 guest() { local addr; addr="$(guest_ip)" && pin_host_key && echo "$addr"; }
 gssh() { local addr; addr="$(guest)" || exit 1; ssh "${ssh_opts[@]}" "$linux_vm_user@$addr" "$@"; }
 
@@ -91,7 +109,9 @@ case "$cmd" in
     mkdir -p "$lab_root/logs"
     if ! exists; then
       note "cloning $image into $linux_vm"
+      mkdir -p "$(dirname "$known_hosts")"
       rm -f "$known_hosts"
+      touch "$known_hosts.regenerate"
       tart clone "$image" "$linux_vm"
       tart set "$linux_vm" --cpu "${ARDIA_LAB_VM_CPUS:-4}" --memory "${ARDIA_LAB_VM_MEMORY_MB:-6144}" --disk-size "${ARDIA_LAB_VM_DISK_GB:-40}" --display 1600x1000
     fi
@@ -118,7 +138,7 @@ case "$cmd" in
     end="# <<< ardia-test-lab $alias_name"
     tart_bin="$(command -v tart)"
     addr="$(guest)" || die "$linux_vm isn't running; linux-vm.sh up first, so its host key gets pinned"
-    block="$(printf '%s\nHost %s\n  User %s\n  IdentityFile %s\n  IdentitiesOnly yes\n  HostKeyAlias %s\n  UserKnownHostsFile %s\n  StrictHostKeyChecking yes\n  LogLevel ERROR\n  ProxyCommand /bin/sh -c '"'"'exec nc "$(%s ip %s --wait 60)" 22'"'"'\n%s' \
+    block="$(printf '%s\nHost %s\n  User %s\n  IdentityFile "%s"\n  IdentitiesOnly yes\n  HostKeyAlias %s\n  UserKnownHostsFile "%s"\n  StrictHostKeyChecking yes\n  LogLevel ERROR\n  ProxyCommand /bin/sh -c '"'"'exec nc "$("%s" ip %s --wait 60)" 22'"'"'\nHost *\n%s' \
       "$begin" "$alias_name" "$linux_vm_user" "$linux_vm_key" "$linux_vm" "$known_hosts" "$tart_bin" "$linux_vm" "$end")"
     python3 -I - "$config" "$begin" "$end" "$block" <<'PY'
 import sys
@@ -126,9 +146,8 @@ path, begin, end, block = sys.argv[1:5]
 text = open(path).read()
 if begin in text and end in text:
     head, rest = text.split(begin, 1)
-    text = head + block + rest.split(end, 1)[1]
-else:
-    text = (text.rstrip("\n") + "\n\n" if text.strip() else "") + block + "\n"
+    text = head + rest.split(end, 1)[1]
+text = block + "\n\n" + text.lstrip("\n")
 open(path, "w").write(text)
 PY
     echo "ssh $alias_name -> $linux_vm"

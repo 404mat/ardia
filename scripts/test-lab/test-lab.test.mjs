@@ -133,7 +133,7 @@ test("launch() refuses a symlink that resolves into /Applications before it crea
   const link = join(dir, "Ardia.app");
   symlinkSync(join("/Applications", installed), link);
   const data = join(dir, "data");
-  await assert.rejects(launch(link, { data }), /never an installed app/);
+  await assert.rejects(launch(link, { data, beforeOpen: () => { throw new Error("installed app reached beforeOpen"); } }), /never an installed app/);
   assert.ok(!existsSync(data), "no scratch state was created");
   assert.throws(() => checkAppPath(link), /never an installed app/);
 });
@@ -144,7 +144,7 @@ test("the release download lock serializes runs and frees itself when its holder
   const output = (child, stream, pattern) => new Promise((resolve, reject) => {
     let text = "";
     child[stream].on("data", (chunk) => { text += chunk; if (pattern.test(text)) resolve(text); });
-    child.on("exit", () => (pattern.test(text) ? resolve(text) : reject(new Error(`${stream} never matched ${pattern}: ${text}`))));
+    child.on("close", () => (pattern.test(text) ? resolve(text) : reject(new Error(`${stream} never matched ${pattern}: ${text}`))));
   });
   const exited = (child) => new Promise((resolve) => child.on("exit", (code, signal) => resolve({ code, signal })));
   const first = locked("echo held; read -r line");
@@ -289,4 +289,146 @@ test("lab host aliases come from the caller, never from the repo", () => {
     const text = readFileSync(file, "utf8");
     assert.doesNotMatch(text, /\b100\.\d+\.\d+\.\d+\b|\b192\.168\.1\.\d+\b|\.ts\.net\b|(?<![\w-])mini2?(?![\w-])|\/Users\/(?!someone)\w+/i, `${file} names a personal host or home`);
   }
+});
+
+test("Linux VM pins regenerated clone keys, quotes spaced paths, and keeps status read-only", async () => {
+  const root = mkdtempSync(join(scratch, "vm space-"));
+  const bin = join(root, "bin");
+  const home = join(root, "home");
+  const pins = join(root, "known_hosts");
+  const calls = join(root, "calls");
+  mkdirSync(bin);
+  mkdirSync(join(home, ".ssh"), { recursive: true });
+  mkdirSync(pins);
+  const vmScript = join(root, "linux-vm.sh");
+  writeFileSync(vmScript, readFileSync(join(here, "linux-vm.sh"), "utf8").replace('. "$(dirname "$0")/lib.sh"', `. "${join(here, "lib.sh")}"\nexport PATH="$ARDIA_TEST_TOOL_PATH:$PATH"`));
+  chmodSync(vmScript, 0o755);
+  const vmRun = (args, env) => spawnSync(vmScript, args, { encoding: "utf8", env: { ...process.env, ...env } });
+  const env = { HOME: home, PATH: `${bin}:${process.env.PATH}`, ARDIA_TEST_TOOL_PATH: bin, ARDIA_LAB_ROOT: root, ARDIA_LAB_VM_KEY: join(root, "key space"), ARDIA_LAB_LINUX_VM: "lab" };
+  const guest = join(root, "guest");
+  mkdirSync(join(guest, "etc/ssh"), { recursive: true });
+  const seed = join(root, "seed");
+  const generated = spawnSync("ssh-keygen", ["-q", "-t", "ed25519", "-N", "", "-f", seed]);
+  assert.equal(generated.status, 0, generated.stderr?.toString());
+  const seedKey = readFileSync(`${seed}.pub`, "utf8").split(" ")[1];
+  writeFileSync(join(bin, "tart"), `#!/usr/bin/env python3
+import pathlib, shlex, subprocess, sys
+args = sys.argv[1:]
+guest = ${JSON.stringify(guest)}
+with open(${JSON.stringify(calls)}, "a") as log:
+    log.write(" ".join(args) + "\\n")
+if args[0] == "list":
+    print('[{"Name":"lab","State":"running"}]')
+elif args[0] == "clone":
+    assert pathlib.Path(${JSON.stringify(pins)} + "/lab.regenerate").exists()
+    sys.exit(42)
+elif args[0] == "ip":
+    print("127.0.0.1")
+elif args[0] == "exec":
+    if args[2] == "cat":
+        print(pathlib.Path(guest + "/etc/ssh/ssh_host_ed25519_key.pub").read_text())
+    else:
+        command = args[-1].replace("/etc/ssh/", shlex.quote(guest + "/etc/ssh") + "/")
+        command = command.replace("ssh-keygen -A", "ssh-keygen -A -f " + shlex.quote(guest))
+        command = command.replace("(systemctl restart ssh || systemctl restart sshd)", "true")
+        sys.exit(subprocess.run(["bash", "-c", command]).returncode)
+`);
+  chmodSync(join(bin, "tart"), 0o755);
+  writeFileSync(join(bin, "ssh"), `#!/bin/bash
+printf '%s\\n' "$@" >>"${calls}"
+`);
+  chmodSync(join(bin, "ssh"), 0o755);
+  const status = vmRun(["status"], env);
+  assert.equal(status.status, 0, status.stderr);
+  assert.equal(JSON.parse(status.stdout).ssh, false);
+  assert.doesNotMatch(readFileSync(calls, "utf8"), /exec/);
+  const interrupted = vmRun(["up"], env);
+  assert.equal(interrupted.status, 42, interrupted.stderr);
+  assert.ok(existsSync(join(pins, "lab.regenerate")));
+  const keys = [];
+  for (const vm of ["lab", "lab2"]) {
+    for (const suffix of ["", ".pub"]) writeFileSync(join(guest, `etc/ssh/ssh_host_ed25519_key${suffix}`), readFileSync(`${seed}${suffix}`));
+    writeFileSync(join(pins, `${vm}.regenerate`), "");
+    const connect = vmRun(["ssh", "true"], { ...env, ARDIA_LAB_LINUX_VM: vm });
+    assert.equal(connect.status, 0, connect.stderr);
+    const pinned = readFileSync(join(pins, vm), "utf8").trim().split(" ");
+    assert.deepEqual(pinned.slice(0, 2), [vm, "ssh-ed25519"]);
+    assert.notEqual(pinned[2], seedKey);
+    keys.push(pinned[2]);
+    assert.ok(!existsSync(join(pins, `${vm}.regenerate`)));
+  }
+  assert.notEqual(keys[0], keys[1]);
+  rmSync(join(pins, "lab"));
+  writeFileSync(join(pins, "lab.regenerate"), "");
+  const simultaneous = () => new Promise((resolve, reject) => {
+    const child = spawn(vmScript, ["ssh", "true"], { env: { ...process.env, ...env } });
+    let stderr = "";
+    child.stdout.resume();
+    child.stderr.on("data", (chunk) => { stderr += chunk; });
+    child.on("error", reject);
+    child.on("close", (code) => code === 0 ? resolve() : reject(new Error(stderr)));
+  });
+  await Promise.all([simultaneous(), simultaneous(), simultaneous(), simultaneous()]);
+  assert.equal(readFileSync(join(pins, "lab"), "utf8").trim().split(" ")[2], readFileSync(join(guest, "etc/ssh/ssh_host_ed25519_key.pub"), "utf8").split(" ")[1]);
+  const log = readFileSync(calls, "utf8");
+  assert.ok(log.indexOf("ssh-keygen -A") < log.indexOf("cat /etc/ssh/ssh_host_ed25519_key.pub"));
+  assert.match(log, /UserKnownHostsFile="/);
+  assert.equal((log.match(/ssh-keygen -A/g) ?? []).length, 3);
+  const proxyBin = join(root, "proxy-bin");
+  mkdirSync(proxyBin);
+  writeFileSync(join(proxyBin, "nc"), '#!/bin/sh\nprintf "%s\\n" "$*"\n');
+  chmodSync(join(proxyBin, "nc"), 0o755);
+  const config = join(home, ".ssh/config");
+  writeFileSync(config, "ServerAliveInterval 17\nHost *\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n");
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const result = vmRun(["ssh-config"], env);
+    assert.equal(result.status, 0, result.stderr);
+    const effective = spawnSync("/usr/bin/ssh", ["-G", "-F", config, "linux-vm"], { encoding: "utf8" });
+    assert.equal(effective.status, 0, effective.stderr);
+    assert.match(effective.stdout, /stricthostkeychecking true/);
+    const proxy = effective.stdout.split("\n").find((line) => line.startsWith("proxycommand ")).slice("proxycommand ".length);
+    const proxied = spawnSync("/bin/sh", ["-c", proxy], { encoding: "utf8", env: { ...process.env, PATH: `${proxyBin}:/usr/bin:/bin` } });
+    assert.equal(proxied.status, 0, proxied.stderr);
+    assert.equal(proxied.stderr, "");
+    assert.equal(proxied.stdout.trim(), "127.0.0.1 22");
+    const other = spawnSync("/usr/bin/ssh", ["-G", "-F", config, "other"], { encoding: "utf8" });
+    assert.match(other.stdout, /serveraliveinterval 17/);
+    assert.ok(effective.stdout.includes(`userknownhostsfile ${join(pins, "lab")}`), effective.stdout);
+    assert.ok(effective.stdout.includes(`identityfile ${env.ARDIA_LAB_VM_KEY}`));
+    assert.equal((readFileSync(config, "utf8").match(/Host linux-vm/g) ?? []).length, 1);
+  }
+  const deadline = spawnSync("python3", ["-I", "-c", `import pathlib, subprocess, tempfile, sys, time
+from unittest.mock import patch
+source = pathlib.Path(sys.argv[1]).read_text().split("<<'PIN'\\n", 1)[1].split('\\nPIN', 1)[0]
+clock = [0]
+budgets = []
+def run(args, **kwargs):
+    budgets.append(kwargs['timeout'])
+    if len(budgets) == 1:
+        clock[0] += 5
+        return subprocess.CompletedProcess(args, 1, '', '')
+    clock[0] += kwargs['timeout']
+    raise subprocess.TimeoutExpired(args, kwargs['timeout'])
+with tempfile.TemporaryDirectory() as scratch, patch.object(sys, 'argv', ['pin', 'lab', scratch + '/pin']), patch.object(time, 'monotonic', lambda: clock[0]), patch.object(time, 'sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds)), patch.object(subprocess, 'run', run):
+    try:
+        exec(compile(source, 'pin', 'exec'))
+    except SystemExit as error:
+        assert '120 s' in str(error)
+assert budgets == [120, 113], budgets
+assert clock[0] == 120
+clock[0] = 0
+def failed_regeneration(args, **kwargs):
+    clock[0] += kwargs['timeout']
+    raise subprocess.CalledProcessError(1, args, stderr="sudo: password required")
+with tempfile.TemporaryDirectory() as scratch, patch.object(sys, 'argv', ['pin', 'lab', scratch + '/pin']), patch.object(time, 'monotonic', lambda: clock[0]), patch.object(time, 'sleep', lambda seconds: clock.__setitem__(0, clock[0] + seconds)), patch.object(subprocess, 'run', failed_regeneration):
+    pathlib.Path(scratch + '/pin.regenerate').touch()
+    try:
+        exec(compile(source, 'pin', 'exec'))
+    except SystemExit as error:
+        assert 'sudo: password required' in str(error)
+    else:
+        raise AssertionError("regeneration unexpectedly succeeded")
+print('PASS injected clock: 5s lookup + 2s sleep leaves 113s; blocked lookup expires at total 120s')
+`, join(here, "linux-vm.sh")], { encoding: "utf8" });
+  assert.equal(deadline.status, 0, deadline.stderr);
 });

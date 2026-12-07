@@ -147,7 +147,7 @@ export async function runCheck(options) {
   const warn = (line) => results.push(`WARN  ${line}`);
   const unchecked = (key, line) => { unverified.push(key); results.push(`UNVERIFIED  ${line}`); };
   mkdirSync(options.out, { recursive: true });
-  const hostArch = run("uname", ["-m"]).stdout.trim();
+  const hostArch = run("/usr/sbin/sysctl", ["-n", "hw.optional.arm64"]).stdout?.trim() === "1" ? "arm64" : "x86_64";
   const plist = join(options.app, "Contents/Info.plist");
   const executableName = run("plutil", ["-extract", "CFBundleExecutable", "raw", plist]).stdout.trim() || "ardia";
   const executable = join(options.app, "Contents/MacOS", executableName);
