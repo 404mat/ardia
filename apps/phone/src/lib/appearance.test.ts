@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { androidInterfaceStylesStack, appearanceSummary, appearanceTelemetry, appliedDark, barMatchOffered, chromeStyle, glassClarityOffer, glassRenderTelemetry, macInterfaceStyleTelemetry, macLookOf, materialDarkScheme, preferredScheme, type MacLook } from "./appearance.ts";
+import { ANDROID_INTERFACE_STYLES, androidInterfaceStyleChange, androidInterfaceStylesStack, appearanceColorSection, appearanceSummary, appearanceTelemetry, appliedDark, barMatchOffered, chromeStyle, glassClarityOffer, glassRenderTelemetry, macInterfaceStyleTelemetry, macLookOf, materialDarkScheme, preferredScheme, selectedAndroidInterfaceStyle, type MacLook } from "./appearance.ts";
 
 const classicDarkMac: MacLook = { interfaceStyle: "classic", appearance: "dark" };
 const glassLightMac: MacLook = { interfaceStyle: "glass", appearance: "light" };
@@ -106,4 +106,40 @@ test("Android interface style cards stack vertically once fontScale reaches the 
   assert.equal(androidInterfaceStylesStack(1.34, 1.35), false);
   assert.equal(androidInterfaceStylesStack(1.35, 1.35), true);
   assert.equal(androidInterfaceStylesStack(2.0, 1.35), true);
+});
+
+test("Android interface style picker lists Glass, Classic and Material 3 and switches cleanly between them", () => {
+  assert.deepEqual(ANDROID_INTERFACE_STYLES, ["glass", "classic", "material"]);
+  assert.equal(selectedAndroidInterfaceStyle(false, "glass"), "glass");
+  assert.equal(selectedAndroidInterfaceStyle(false, "classic"), "classic");
+  assert.equal(selectedAndroidInterfaceStyle(true, "glass"), "material");
+  assert.equal(selectedAndroidInterfaceStyle(true, "classic"), "material");
+  assert.equal(androidInterfaceStyleChange({ material: false, interfaceStyle: "glass" }, "glass"), null);
+  assert.equal(androidInterfaceStyleChange({ material: true, interfaceStyle: "classic" }, "material"), null);
+  assert.deepEqual(androidInterfaceStyleChange({ material: false, interfaceStyle: "glass" }, "classic"), { interfaceStyle: "classic" });
+  assert.deepEqual(androidInterfaceStyleChange({ material: false, interfaceStyle: "classic" }, "glass"), { interfaceStyle: "glass" });
+  assert.deepEqual(androidInterfaceStyleChange({ material: false, interfaceStyle: "glass" }, "material"), { materialYou: true });
+  assert.deepEqual(androidInterfaceStyleChange({ material: true, interfaceStyle: "classic" }, "glass"), { interfaceStyle: "glass", materialYou: false });
+  assert.deepEqual(androidInterfaceStyleChange({ material: true, interfaceStyle: "glass" }, "classic"), { interfaceStyle: "classic", materialYou: false });
+});
+
+test("Color section adapts to Material 3 and Dynamic Colors without exposing custom themes in Material 3", () => {
+  assert.deepEqual(appearanceColorSection(false, false), {
+    showsDynamicColors: false,
+    showsColorSwatches: true,
+    customAvailable: true,
+    footer: undefined,
+  });
+  assert.deepEqual(appearanceColorSection(true, true), {
+    showsDynamicColors: true,
+    showsColorSwatches: false,
+    customAvailable: false,
+    footer: "Uses your device wallpaper colors.",
+  });
+  assert.deepEqual(appearanceColorSection(true, false), {
+    showsDynamicColors: true,
+    showsColorSwatches: true,
+    customAvailable: false,
+    footer: "Custom themes are available in Glass and Classic.",
+  });
 });
