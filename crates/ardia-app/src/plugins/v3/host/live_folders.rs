@@ -15,11 +15,12 @@ use crate::live::plugins::{PluginFetch, PluginProvider};
 pub const MODULE: &str = "ardia/live-folders";
 const MAX_RESULT_BYTES: usize = 1024 * 1024;
 const REFRESH_TIMEOUT: Duration = Duration::from_secs(30);
+type PendingReplies = HashMap<String, crate::counted::Counted<mpsc::Sender<Result<Value, String>>>>;
 
 #[derive(Default)]
 pub struct Requests {
     next: AtomicU64,
-    pending: Mutex<HashMap<String, crate::counted::Counted<mpsc::Sender<Result<Value, String>>>>>,
+    pending: Mutex<PendingReplies>,
 }
 
 #[derive(Deserialize)]
