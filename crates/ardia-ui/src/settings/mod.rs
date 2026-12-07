@@ -2725,7 +2725,7 @@ impl SettingsWindowView {
             .children(crate::window::caption_buttons::caption_buttons(
                 ardia_theme::layout::lights::SETTINGS_CENTER,
                 &p,
-                ardia_state::shortcuts::Platform::current(),
+                crate::window::caption_buttons::platform(),
                 window.is_maximized(),
                 window.is_fullscreen(),
                 crate::window::caption_buttons::removes_the_window(),

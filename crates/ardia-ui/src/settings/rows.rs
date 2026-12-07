@@ -232,6 +232,7 @@ pub enum When {
     MemorySaver,
     Calendar,
     AppIcons,
+    WindowButtons,
     SyncOn,
     ExtensionSearch,
     WebKitOffered,
@@ -327,6 +328,9 @@ impl Row {
             When::LoginItems => system.login_items,
             When::SharedDownloads => !settings.separate_download_folders,
             When::AppIcons => system.app_icons,
+            When::WindowButtons => crate::window::caption_buttons::style_choosable(
+                crate::window::caption_buttons::platform(),
+            ),
             When::KeptSites => settings.memory_saver || settings.busy_tab_warnings,
             When::MemorySaver => settings.memory_saver,
             When::ExtensionSearch => settings
@@ -476,6 +480,11 @@ const MODES: Cards = &[
 ];
 const STYLES: Cards = &[("glass", "Glass", ""), ("classic", "Classic", "")];
 const GLOWS: Options = &[("full", "Full"), ("soft", "Soft"), ("off", "Off")];
+const WINDOW_BUTTONS: Options = &[
+    ("native", "Native"),
+    ("trafficLights", "Traffic lights"),
+    ("hidden", "Hidden"),
+];
 const SELECTED_TOP_APP: Options = &[
     ("ring", "Ring"),
     ("fill", "Fill only"),
@@ -984,6 +993,10 @@ pub const ROWS: &[Row] = &[
     row("appearance.tabCornerRadius", Appearance, "Page frame", "Tab corners", Control::Custom(C::TabCorners))
         .says("How round tab corners are. 10 pt is Dia's.")
         .keys("corner corners radius rounded round square tab shape tab corners rounded tabs pill"),
+    row("appearance.windowButtons", Appearance, "Window buttons", "Window buttons", Popup("windowButtons", WINDOW_BUTTONS))
+        .says("Minimize, maximize and close at the top right, traffic lights at the top left, or none for tiling window managers.")
+        .keys("window controls title bar titlebar close button minimize maximize traffic lights gnome kde native decorations linux hidden none tiling i3 sway hyprland button layout desktop")
+        .when(When::WindowButtons, ""),
     row("automations.calendarAccess", Automations, "Calendar", "Calendar access", Note)
         .keys("connect calendar google calendar outlook icloud"),
     row("automations.meetingAlert", Automations, "Calendar", "Meeting alert", Note)

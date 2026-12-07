@@ -2697,8 +2697,9 @@ pub fn strip_left(full_screen: bool, menu: bool) -> f32 {
 }
 
 pub fn full_screen_menu_right() -> f32 {
-    use crate::window::caption_buttons::{BUTTON, control_center};
-    control_center(ardia_theme::layout::lights::TOP_STRIP_CENTER, 0)[0] + BUTTON / 2.0
+    use crate::window::caption_buttons::{caption_metrics_of, control_center, platform};
+    control_center(ardia_theme::layout::lights::TOP_STRIP_CENTER, 0)[0]
+        + caption_metrics_of(platform()).button / 2.0
 }
 
 pub fn strip_right(controls: f32) -> f32 {
@@ -3756,10 +3757,19 @@ pub const STRIP_LABEL_FROM: f32 = 700.0;
 
 pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
     let full_screen = c.window.is_full_screen();
-    let left = strip_left(
-        full_screen,
-        crate::sidebar::app_menu::shown_on(ardia_state::shortcuts::Platform::current()),
-    );
+    let platform = crate::window::caption_buttons::platform();
+    let left = if crate::window::caption_buttons::strip_slot_empty(platform, full_screen) {
+        strip_left(true, false)
+    } else {
+        strip_left(
+            full_screen,
+            crate::window::caption_buttons::menu_shown(
+                platform,
+                crate::window::caption_buttons::Spot::Strip,
+                full_screen,
+            ),
+        )
+    };
     let downloads = crate::sidebar::header::has_downloads(c);
     let fit = if rect.w < STRIP_LABEL_FROM {
         crate::sidebar::update_button::Fit::Icon
@@ -3777,7 +3787,8 @@ pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
         } else {
             0.0
         };
-    let right = strip_right(controls);
+    let corner_room = crate::window::caption_buttons::strip_corner_room(c.layout, platform);
+    let right = strip_right(controls) + corner_room;
     div()
         .id("tab-strip-frame")
         .absolute()
@@ -3806,7 +3817,7 @@ pub fn tab_strip(c: &Chrome, rect: Rect) -> AnyElement {
             div()
                 .id("tab-strip-controls")
                 .absolute()
-                .right(px(8.))
+                .right(px(8. + corner_room))
                 .top(px(MID - 17.0))
                 .flex()
                 .items_center()
@@ -3964,8 +3975,11 @@ pub fn peek_top(slide: f32) -> f32 {
 }
 
 pub fn peek_controls_first() -> [f32; 2] {
-    use crate::window::caption_buttons::{BUTTON, LEAD};
-    [PEEK_CONTROLS_LEFT + LEAD + BUTTON / 2.0, PEEK_HEIGHT / 2.0]
+    let row = crate::window::caption_buttons::spot_metrics();
+    [
+        PEEK_CONTROLS_LEFT + row.lead + row.button / 2.0,
+        PEEK_HEIGHT / 2.0,
+    ]
 }
 
 pub const PEEK_CONTROLS_LEFT: f32 = 8.0;
@@ -3974,7 +3988,7 @@ pub fn peek_controls_room(count: usize) -> f32 {
     if count == 0 {
         0.0
     } else {
-        count as f32 * crate::window::caption_buttons::PITCH + 4.0
+        count as f32 * crate::window::caption_buttons::spot_metrics().pitch + 4.0
     }
 }
 

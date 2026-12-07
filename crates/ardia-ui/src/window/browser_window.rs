@@ -5873,6 +5873,8 @@ impl BrowserWindowView {
             control_platform,
             maximized,
             full_screen,
+            window,
+            cx,
         );
         let strip_peek_controls = if strip_peek {
             crate::window::caption_buttons::strip_peek_window_controls(

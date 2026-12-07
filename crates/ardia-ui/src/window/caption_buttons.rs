@@ -1,7 +1,10 @@
+use std::cell::Cell;
+
+use ardia_state::settings::WindowButtons;
 use ardia_state::shortcuts::Platform;
 use gpui::{
-    AnyElement, App, Hsla, IntoElement, KeyDownEvent, ParentElement, Styled, Window,
-    WindowControlArea, div, prelude::*, rgb,
+    AnyElement, App, Hsla, IntoElement, KeyDownEvent, MouseButton, ParentElement, Rgba, Styled,
+    Window, WindowControlArea, div, linear_color_stop, linear_gradient, prelude::*, rgb,
 };
 
 use crate::look::Palette;
@@ -18,6 +21,11 @@ pub const GLYPH: f32 = 10.0;
 pub const LEAD: f32 = 7.0;
 pub const CLOSE_HOVER: u32 = 0xC42B1C;
 pub const CLOSE_PRESSED: u32 = 0xA8251A;
+pub const LIGHT: f32 = 14.0;
+pub const LIGHT_PITCH: f32 = 23.0;
+pub const LIGHT_RIM: f32 = 0.5;
+pub const LIGHT_MARK: f32 = 12.0;
+pub const CAPTION_ROW_HEIGHT: f32 = 34.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Control {
@@ -26,35 +34,48 @@ pub enum Control {
     Maximize,
     Restore,
     Close,
+    CloseLight,
+    MinimizeLight,
+    ZoomLight,
 }
 
 impl Control {
     pub fn area(self) -> Option<WindowControlArea> {
         match self {
             Control::Menu => None,
-            Control::Minimize => Some(WindowControlArea::Min),
-            Control::Maximize | Control::Restore => Some(WindowControlArea::Max),
-            Control::Close => Some(WindowControlArea::Close),
+            Control::Minimize | Control::MinimizeLight => Some(WindowControlArea::Min),
+            Control::Maximize | Control::Restore | Control::ZoomLight => {
+                Some(WindowControlArea::Max)
+            }
+            Control::Close | Control::CloseLight => Some(WindowControlArea::Close),
         }
+    }
+
+    pub fn is_light(self) -> bool {
+        matches!(
+            self,
+            Control::CloseLight | Control::MinimizeLight | Control::ZoomLight
+        )
     }
 
     fn glyph(self) -> Icon {
         match self {
             Control::Menu => Icon::Ellipsis,
-            Control::Minimize => Icon::Minus,
-            Control::Maximize => Icon::Square,
+            Control::Minimize | Control::MinimizeLight => Icon::Minus,
+            Control::Maximize | Control::ZoomLight => Icon::Square,
             Control::Restore => Icon::Tabs,
-            Control::Close => Icon::XMark,
+            Control::Close | Control::CloseLight => Icon::XMark,
         }
     }
 
     pub fn label(self) -> &'static str {
         match self {
             Control::Menu => "Menu",
-            Control::Minimize => "Minimize",
+            Control::Minimize | Control::MinimizeLight => "Minimize",
             Control::Maximize => "Maximize",
             Control::Restore => "Restore Down",
-            Control::Close => "Close",
+            Control::ZoomLight => "Zoom",
+            Control::Close | Control::CloseLight => "Close",
         }
     }
 
@@ -65,36 +86,293 @@ impl Control {
             Control::Maximize => "caption-maximize",
             Control::Restore => "caption-restore",
             Control::Close => "caption-close",
+            Control::CloseLight => "traffic-light-close",
+            Control::MinimizeLight => "traffic-light-minimize",
+            Control::ZoomLight => "traffic-light-zoom",
         }
     }
 }
 
+thread_local! {
+    static STYLE: Cell<WindowButtons> = const { Cell::new(WindowButtons::Native) };
+}
+
+pub fn style() -> WindowButtons {
+    STYLE.with(Cell::get)
+}
+
+pub fn set_style(style: WindowButtons) -> bool {
+    STYLE.with(|cell| cell.replace(style) != style)
+}
+
+pub fn style_choosable(platform: Platform) -> bool {
+    platform == Platform::Linux
+}
+
 pub fn captions(platform: Platform, maximized: bool, full_screen: bool) -> Vec<Control> {
-    if platform != Platform::Windows || full_screen {
+    let style = match platform {
+        Platform::Windows => WindowButtons::Native,
+        Platform::Linux => style(),
+        Platform::Mac => return Vec::new(),
+    };
+    if full_screen {
         return Vec::new();
     }
-    vec![
-        Control::Minimize,
-        if maximized {
-            Control::Restore
+    match style {
+        WindowButtons::Native => vec![
+            Control::Minimize,
+            if maximized {
+                Control::Restore
+            } else {
+                Control::Maximize
+            },
+            Control::Close,
+        ],
+        WindowButtons::TrafficLights => vec![
+            Control::CloseLight,
+            Control::MinimizeLight,
+            Control::ZoomLight,
+        ],
+        WindowButtons::Hidden => Vec::new(),
+    }
+}
+
+fn lights(shown: &[Control]) -> bool {
+    shown.first().is_some_and(|control| control.is_light())
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    ArcSidebar,
+    DiaSidebar,
+    Strip,
+    Bare,
+}
+
+impl Spot {
+    pub fn of(layout: &crate::window::layout::ChromeLayout) -> Spot {
+        use ardia_state::model::EffectiveLayout;
+        if layout.strip.is_some() {
+            Spot::Strip
+        } else if layout.controls.is_none() {
+            Spot::Bare
+        } else if layout.layout == EffectiveLayout::ArcSidebar {
+            Spot::ArcSidebar
         } else {
-            Control::Maximize
+            Spot::DiaSidebar
+        }
+    }
+
+    fn sidebar(self) -> bool {
+        matches!(self, Spot::ArcSidebar | Spot::DiaSidebar)
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Placement {
+    pub spot: Vec<Control>,
+    pub corner: Vec<Control>,
+    pub header_menu: bool,
+    pub caption_row: bool,
+}
+
+pub fn placement(platform: Platform, spot: Spot, maximized: bool, full_screen: bool) -> Placement {
+    let shown = captions(platform, maximized, full_screen);
+    match platform {
+        Platform::Mac => Placement::default(),
+        Platform::Windows => {
+            let mut row = vec![Control::Menu];
+            row.extend(shown.iter().copied());
+            if spot == Spot::Bare {
+                Placement {
+                    corner: shown,
+                    ..Placement::default()
+                }
+            } else {
+                Placement {
+                    spot: row,
+                    ..Placement::default()
+                }
+            }
+        }
+        Platform::Linux if full_screen => Placement {
+            spot: if spot == Spot::Bare {
+                Vec::new()
+            } else {
+                vec![Control::Menu]
+            },
+            ..Placement::default()
         },
-        Control::Close,
-    ]
+        Platform::Linux => linux_placement(shown, spot),
+    }
+}
+
+fn linux_placement(shown: Vec<Control>, spot: Spot) -> Placement {
+    let menu_row = || {
+        let mut row = vec![Control::Menu];
+        row.extend(shown.iter().copied());
+        row
+    };
+    if lights(&shown) {
+        let header = spot.sidebar();
+        return Placement {
+            spot: if spot == Spot::Bare {
+                Vec::new()
+            } else {
+                shown.clone()
+            },
+            corner: if header {
+                Vec::new()
+            } else {
+                vec![Control::Menu]
+            },
+            header_menu: header,
+            caption_row: spot == Spot::ArcSidebar,
+        };
+    }
+    if shown.is_empty() {
+        let header = spot.sidebar();
+        return Placement {
+            corner: if header {
+                Vec::new()
+            } else {
+                vec![Control::Menu]
+            },
+            header_menu: header,
+            ..Placement::default()
+        };
+    }
+    if spot == Spot::ArcSidebar {
+        Placement {
+            spot: menu_row(),
+            caption_row: true,
+            ..Placement::default()
+        }
+    } else {
+        Placement {
+            corner: menu_row(),
+            ..Placement::default()
+        }
+    }
 }
 
 pub fn controls(platform: Platform, maximized: bool, full_screen: bool) -> Vec<Control> {
-    let mut out = Vec::new();
-    if crate::sidebar::app_menu::shown_on(platform) {
-        out.push(Control::Menu);
+    placement(platform, Spot::ArcSidebar, maximized, full_screen).spot
+}
+
+pub fn spot_controls(
+    layout: &crate::window::layout::ChromeLayout,
+    platform: Platform,
+    maximized: bool,
+    full_screen: bool,
+) -> Vec<Control> {
+    placement(platform, Spot::of(layout), maximized, full_screen).spot
+}
+
+pub fn corner_controls_in(
+    layout: &crate::window::layout::ChromeLayout,
+    platform: Platform,
+    maximized: bool,
+    full_screen: bool,
+) -> Vec<Control> {
+    placement(platform, Spot::of(layout), maximized, full_screen).corner
+}
+
+pub fn header_menu(
+    layout: &crate::window::layout::ChromeLayout,
+    platform: Platform,
+    full_screen: bool,
+) -> bool {
+    placement(platform, Spot::of(layout), false, full_screen).header_menu
+}
+
+pub fn caption_row(platform: Platform, spot: Spot, full_screen: bool) -> bool {
+    placement(platform, spot, false, full_screen).caption_row
+}
+
+pub fn wants_corner(platform: Platform, spot: Spot, full_screen: bool) -> bool {
+    if platform == Platform::Linux {
+        !placement(platform, spot, false, full_screen)
+            .corner
+            .is_empty()
+    } else {
+        spot == Spot::Bare
     }
-    out.extend(captions(platform, maximized, full_screen));
-    out
+}
+
+pub fn menu_shown(platform: Platform, spot: Spot, full_screen: bool) -> bool {
+    placement(platform, spot, false, full_screen)
+        .spot
+        .contains(&Control::Menu)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Metrics {
+    pub button: f32,
+    pub height: f32,
+    pub pitch: f32,
+    pub lead: f32,
+    pub glyph: f32,
+    pub radius: f32,
+}
+
+pub const CAPTION_METRICS: Metrics = Metrics {
+    button: BUTTON,
+    height: BUTTON,
+    pitch: PITCH,
+    lead: LEAD,
+    glyph: GLYPH,
+    radius: BUTTON / 2.0,
+};
+
+pub const LINUX_METRICS: Metrics = Metrics {
+    button: 30.0,
+    height: 28.0,
+    pitch: 33.0,
+    lead: -2.0,
+    glyph: 13.0,
+    radius: 7.0,
+};
+
+pub const LIGHT_METRICS: Metrics = Metrics {
+    button: LIGHT,
+    height: LIGHT,
+    pitch: LIGHT_PITCH,
+    lead: 0.0,
+    glyph: LIGHT_MARK,
+    radius: LIGHT / 2.0,
+};
+
+pub fn metrics_of(platform: Platform) -> Metrics {
+    if lights(&captions(platform, false, false)) {
+        LIGHT_METRICS
+    } else {
+        caption_metrics_of(platform)
+    }
+}
+
+pub fn caption_metrics_of(platform: Platform) -> Metrics {
+    if platform == Platform::Linux {
+        LINUX_METRICS
+    } else {
+        CAPTION_METRICS
+    }
+}
+
+pub fn corner_metrics() -> Metrics {
+    caption_metrics_of(platform())
+}
+
+pub fn spot_metrics() -> Metrics {
+    metrics_of(platform())
 }
 
 pub fn control_center(first_light: [f32; 2], index: usize) -> [f32; 2] {
-    [first_light[0] - LEAD + index as f32 * PITCH, first_light[1]]
+    let row = spot_metrics();
+    [
+        first_light[0] - row.lead + index as f32 * row.pitch,
+        first_light[1],
+    ]
 }
 
 pub fn close_hover_fill() -> Hsla {
@@ -105,12 +383,12 @@ pub fn close_pressed_fill() -> Hsla {
     rgb(CLOSE_PRESSED).into()
 }
 
-fn placed(selector: &'static str, center: [f32; 2]) -> gpui::Div {
+fn placed_sized(selector: &'static str, center: [f32; 2], width: f32, height: f32) -> gpui::Div {
     div()
         .debug_selector(move || selector.into())
         .absolute()
-        .left(px(center[0] - BUTTON / 2.0))
-        .top(px(center[1] - BUTTON / 2.0))
+        .left(px(center[0] - width / 2.0))
+        .top(px(center[1] - height / 2.0))
 }
 
 pub type CloseWith = std::rc::Rc<dyn Fn(&mut Window, &mut App)>;
@@ -121,12 +399,35 @@ pub fn removes_the_window() -> CloseWith {
 
 pub fn press_caption(control: Control, close: &CloseWith, window: &mut Window, cx: &mut App) {
     ardia_telemetry::counts::count("caption_buttons_pressed_by_assistive_tech");
+    act(control, close, window, cx);
+}
+
+fn act(control: Control, close: &CloseWith, window: &mut Window, cx: &mut App) {
     match control {
-        Control::Minimize => window.minimize_window(),
-        Control::Maximize | Control::Restore => window.zoom_window(),
-        Control::Close => close(window, cx),
+        Control::Minimize | Control::MinimizeLight => window.minimize_window(),
+        Control::Maximize | Control::Restore | Control::ZoomLight => window.zoom_window(),
+        Control::Close | Control::CloseLight => close(window, cx),
         Control::Menu => {}
     }
+}
+
+fn clicked_by_the_app(platform: Platform) -> bool {
+    platform != Platform::Windows
+}
+
+fn takes_clicks(
+    this: gpui::Stateful<gpui::Div>,
+    control: Control,
+    close_with: CloseWith,
+) -> gpui::Stateful<gpui::Div> {
+    if !clicked_by_the_app(platform()) {
+        return this;
+    }
+    this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, window, cx| {
+            ardia_telemetry::counts::count("window_buttons_pressed");
+            act(control, &close_with, window, cx);
+        })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -172,13 +473,121 @@ pub fn caption_button(
     p: &Palette,
     close_with: CloseWith,
 ) -> AnyElement {
-    inked_caption_button(control, center, CaptionInk::of_palette(p), close_with)
+    if control.is_light() {
+        return traffic_light(control, center, p.dark, close_with);
+    }
+    inked_caption_button(
+        control,
+        center,
+        CaptionInk::of_palette(p),
+        caption_metrics_of(platform()),
+        close_with,
+    )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct LightArt {
+    pub top: Rgba,
+    pub bottom: Rgba,
+    pub rim: Rgba,
+}
+
+const fn srgb(r: f32, g: f32, b: f32) -> Rgba {
+    Rgba { r, g, b, a: 1.0 }
+}
+
+pub fn light_art(control: Control, dark: bool) -> LightArt {
+    match (control, dark) {
+        (Control::CloseLight, false) => LightArt {
+            top: srgb(0.9216, 0.4627, 0.4118),
+            bottom: srgb(0.8824, 0.5098, 0.4784),
+            rim: srgb(0.8235, 0.3569, 0.3176),
+        },
+        (Control::MinimizeLight, false) => LightArt {
+            top: srgb(0.9412, 0.7294, 0.3020),
+            bottom: srgb(0.9412, 0.7922, 0.3569),
+            rim: srgb(0.8000, 0.5882, 0.2235),
+        },
+        (_, false) => LightArt {
+            top: srgb(0.4902, 0.7961, 0.2863),
+            bottom: srgb(0.6118, 0.7882, 0.4588),
+            rim: srgb(0.4000, 0.6314, 0.2588),
+        },
+        (Control::CloseLight, true) => LightArt {
+            top: srgb(0.9059, 0.4353, 0.3843),
+            bottom: srgb(0.9961, 0.6275, 0.5882),
+            rim: srgb(0.8863, 0.3882, 0.3333),
+        },
+        (Control::MinimizeLight, true) => LightArt {
+            top: srgb(0.9412, 0.7216, 0.2157),
+            bottom: srgb(1.0, 0.9569, 0.4471),
+            rim: srgb(0.9529, 0.7451, 0.0196),
+        },
+        (_, true) => LightArt {
+            top: srgb(0.4314, 0.7608, 0.2667),
+            bottom: srgb(0.5961, 0.9216, 0.4706),
+            rim: srgb(0.3490, 0.7333, 0.0510),
+        },
+    }
+}
+
+fn light_mark(control: Control) -> &'static str {
+    match control {
+        Control::CloseLight => "×",
+        Control::MinimizeLight => "−",
+        _ => "+",
+    }
+}
+
+pub fn traffic_light(
+    control: Control,
+    center: [f32; 2],
+    dark: bool,
+    close_with: CloseWith,
+) -> AnyElement {
+    let selector = control.selector();
+    let art = light_art(control, dark);
+    let pressed_with = std::rc::Rc::clone(&close_with);
+    let light = placed_sized(selector, center, LIGHT, LIGHT)
+        .id(selector)
+        .group(selector)
+        .a11y_button(control.label())
+        .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
+            press_caption(control, &pressed_with, window, cx)
+        })
+        .size(px(LIGHT))
+        .rounded(px(LIGHT / 2.0))
+        .border(px(LIGHT_RIM))
+        .border_color(art.rim)
+        .bg(linear_gradient(
+            180.0,
+            linear_color_stop(art.top, 0.0),
+            linear_color_stop(art.bottom, 1.0),
+        ))
+        .flex()
+        .items_center()
+        .justify_center()
+        .occlude();
+    takes_clicks(light, control, close_with)
+        .child(
+            div()
+                .id("traffic-light-mark")
+                .text_size(px(LIGHT_MARK))
+                .line_height(px(LIGHT))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(gpui::hsla(0.0, 0.0, 0.0, 0.65))
+                .opacity(0.0)
+                .group_hover(selector, |style| style.opacity(1.0))
+                .child(light_mark(control)),
+        )
+        .into_any_element()
 }
 
 pub fn inked_caption_button(
     control: Control,
     center: [f32; 2],
     ink: CaptionInk,
+    m: Metrics,
     close_with: CloseWith,
 ) -> AnyElement {
     let selector = control.selector();
@@ -189,16 +598,18 @@ pub fn inked_caption_button(
         (ink.hover, ink.pressed)
     };
     let group = selector;
-    let glyph = |color: Hsla| icon(control.glyph(), GLYPH, color);
-    let button = placed(selector, center)
+    let glyph = |color: Hsla| icon(control.glyph(), m.glyph, color);
+    let pressed_with = std::rc::Rc::clone(&close_with);
+    let button = placed_sized(selector, center, m.button, m.height)
         .id(selector)
         .group(group)
         .a11y_button(control.label())
         .on_a11y_action(gpui::accesskit::Action::Click, move |_, window, cx| {
-            press_caption(control, &close_with, window, cx)
+            press_caption(control, &pressed_with, window, cx)
         })
-        .size(px(BUTTON))
-        .rounded(px(BUTTON / 2.0))
+        .w(px(m.button))
+        .h(px(m.height))
+        .rounded(px(m.radius))
         .flex()
         .items_center()
         .justify_center()
@@ -209,6 +620,7 @@ pub fn inked_caption_button(
         Some(area) => button.window_control_area(area),
         None => button,
     };
+    let button = takes_clicks(button, control, close_with);
     if close {
         button
             .child(
@@ -245,16 +657,22 @@ pub fn caption_buttons(
     full_screen: bool,
     close: CloseWith,
 ) -> Vec<AnyElement> {
-    captions(platform, maximized, full_screen)
+    let shown = captions(platform, maximized, full_screen);
+    let m = utility_metrics(&shown, platform);
+    shown
         .into_iter()
         .enumerate()
         .map(|(index, control)| {
-            caption_button(
-                control,
-                control_center(first_light, index),
-                p,
-                std::rc::Rc::clone(&close),
-            )
+            let center = [
+                first_light[0] - m.lead + index as f32 * m.pitch,
+                first_light[1],
+            ];
+            let close = std::rc::Rc::clone(&close);
+            if control.is_light() {
+                traffic_light(control, center, p.dark, close)
+            } else {
+                inked_caption_button(control, center, CaptionInk::of_palette(p), m, close)
+            }
         })
         .collect()
 }
@@ -275,15 +693,17 @@ pub const CORNER_GAP: f32 = 4.0;
 pub const CORNER_PLATE_PAD: f32 = 3.0;
 
 pub fn corner_first(corner: [f32; 2], count: usize) -> [f32; 2] {
-    let last = corner[0] - CORNER_INSET - BUTTON / 2.0;
-    [last - count.saturating_sub(1) as f32 * PITCH, corner[1]]
+    let m = corner_metrics();
+    let last = corner[0] - CORNER_INSET - m.button / 2.0;
+    [last - count.saturating_sub(1) as f32 * m.pitch, corner[1]]
 }
 
 pub fn corner_room(count: usize) -> f32 {
+    let m = corner_metrics();
     if count == 0 {
         0.0
     } else {
-        CORNER_INSET + BUTTON + (count - 1) as f32 * PITCH + CORNER_GAP
+        CORNER_INSET + m.button + (count - 1) as f32 * m.pitch + CORNER_GAP
     }
 }
 
@@ -292,10 +712,34 @@ pub fn toolbar_corner_room(
     platform: Platform,
     pane_right: f32,
 ) -> f32 {
-    if layout.caption_corner.is_none() || pane_right < layout.card.w - 0.5 {
+    if layout.caption_corner.is_none()
+        || corner_in_strip(layout)
+        || pane_right < layout.card.w - 0.5
+    {
         return 0.0;
     }
-    corner_room(captions(platform, false, false).len())
+    corner_room(corner_controls_in(layout, platform, false, false).len())
+}
+
+pub fn corner_in_strip(layout: &crate::window::layout::ChromeLayout) -> bool {
+    layout
+        .caption_corner
+        .is_some_and(|corner| layout.strip.is_some() && corner[1] < layout.card.y)
+}
+
+pub fn strip_corner_room(layout: &crate::window::layout::ChromeLayout, platform: Platform) -> f32 {
+    if corner_in_strip(layout) {
+        corner_room(corner_controls_in(layout, platform, false, false).len())
+    } else {
+        0.0
+    }
+}
+
+pub fn strip_slot_empty(platform: Platform, full_screen: bool) -> bool {
+    platform == Platform::Linux
+        && placement(platform, Spot::Strip, false, full_screen)
+            .spot
+            .is_empty()
 }
 
 pub fn bar_trailing_edge(
@@ -309,10 +753,47 @@ pub fn bar_trailing_edge(
 
 pub const MOST_CONTROLS: usize = 4;
 
-pub fn controls_on_screen(first_light: [f32; 2], window_width: f32) -> bool {
+pub fn controls_on_screen(
+    first_light: [f32; 2],
+    window_width: f32,
+    spot: Spot,
+    full_screen: bool,
+) -> bool {
+    let platform = platform();
+    let count = if platform == Platform::Linux {
+        placement(platform, spot, false, full_screen).spot.len()
+    } else {
+        MOST_CONTROLS
+    };
+    if count == 0 {
+        return true;
+    }
+    let m = if count == 1 && platform == Platform::Linux {
+        caption_metrics_of(platform)
+    } else {
+        spot_metrics()
+    };
     let first = control_center(first_light, 0);
-    let last = control_center(first_light, MOST_CONTROLS - 1);
-    first[0] - BUTTON / 2.0 >= 0.0 && last[0] + BUTTON / 2.0 <= window_width
+    let last = control_center(first_light, count - 1);
+    let half = m.button / 2.0;
+    first[0] - half >= 0.0 && last[0] + half <= window_width
+}
+
+fn utility_metrics(shown: &[Control], platform: Platform) -> Metrics {
+    if lights(shown) {
+        LIGHT_METRICS
+    } else {
+        caption_metrics_of(platform)
+    }
+}
+
+pub fn utility_row_right(first_light: [f32; 2], platform: Platform) -> f32 {
+    let shown = captions(platform, false, false);
+    if shown.is_empty() {
+        return 0.0;
+    }
+    let m = utility_metrics(&shown, platform);
+    first_light[0] - m.lead + (shown.len() - 1) as f32 * m.pitch + m.button / 2.0
 }
 
 #[cfg(test)]
@@ -339,14 +820,20 @@ pub fn corner_left(
     platform: Platform,
 ) -> Option<f32> {
     let corner = layout.caption_corner?;
-    let count = captions(platform, false, false).len();
-    (count > 0).then(|| corner_first(corner, count)[0] - BUTTON / 2.0)
+    let count = corner_controls_in(layout, platform, false, false).len();
+    (count > 0).then(|| corner_first(corner, count)[0] - corner_metrics().button / 2.0)
 }
 
 pub const CAPTION_COUNT: usize = 3;
 
 pub fn corner_floor() -> f32 {
-    CORNER_INSET + BUTTON + (CAPTION_COUNT - 1) as f32 * PITCH
+    let m = corner_metrics();
+    let most = if platform() == Platform::Linux {
+        CAPTION_COUNT + 1
+    } else {
+        CAPTION_COUNT
+    };
+    CORNER_INSET + m.button + (most - 1) as f32 * m.pitch
 }
 
 pub fn corner_plate(
@@ -358,12 +845,13 @@ pub fn corner_plate(
         return None;
     }
     let first = corner_first(corner, count);
-    let top = corner[1] - BUTTON / 2.0 - CORNER_PLATE_PAD;
-    let bottom = corner[1] + BUTTON / 2.0 + CORNER_PLATE_PAD;
+    let m = corner_metrics();
+    let top = corner[1] - m.height / 2.0 - CORNER_PLATE_PAD;
+    let bottom = corner[1] + m.height / 2.0 + CORNER_PLATE_PAD;
     if layout.card.y + layout.toolbar >= bottom {
         return None;
     }
-    let left = first[0] - BUTTON / 2.0 - CORNER_PLATE_PAD;
+    let left = first[0] - m.button / 2.0 - CORNER_PLATE_PAD;
     let right = corner[0] - CORNER_INSET + CORNER_PLATE_PAD;
     Some(crate::window::layout::Rect::new(
         left,
@@ -378,11 +866,13 @@ pub fn corner_captions(
     platform: Platform,
     maximized: bool,
     full_screen: bool,
+    window: &mut Window,
+    cx: &mut App,
 ) -> Vec<AnyElement> {
     let Some(corner) = c.layout.caption_corner else {
         return Vec::new();
     };
-    let shown = captions(platform, maximized, full_screen);
+    let shown = corner_controls_in(c.layout, platform, maximized, full_screen);
     let first = corner_first(corner, shown.len());
     let plate = corner_plate(c.layout, shown.len()).map(|rect| {
         let radius = rect.h / 2.0;
@@ -408,36 +898,88 @@ pub fn corner_captions(
         plate.is_some(),
         c.p,
     );
-    let left = first[0] - BUTTON / 2.0;
-    let top = first[1] - BUTTON / 2.0;
+    let m = corner_metrics();
+    let left = first[0] - m.button / 2.0;
+    let top = first[1] - m.height / 2.0;
+    let menu_look = MenuLook {
+        icon: if shown.len() == 1 {
+            Icon::LineThree
+        } else {
+            Icon::Ellipsis
+        },
+        ..MenuLook::of(m)
+    };
     let group = div()
         .debug_selector(|| "caption-corner".into())
         .absolute()
         .left(px(left))
         .top(px(top))
         .w(px(corner[0] - CORNER_INSET - left))
-        .h(px(BUTTON))
+        .h(px(m.height))
         .children(shown.into_iter().enumerate().map(|(index, control)| {
-            inked_caption_button(
-                control,
-                [BUTTON / 2.0 + index as f32 * PITCH, BUTTON / 2.0],
-                ink,
-                closes_the_browser_window(c),
-            )
+            let center = [m.button / 2.0 + index as f32 * m.pitch, m.height / 2.0];
+            if control == Control::Menu {
+                menu_element(c.emit, c.p, menu_look, center, [left, top], window, cx)
+            } else {
+                inked_caption_button(control, center, ink, m, closes_the_browser_window(c))
+            }
         }))
         .into_any_element();
     plate.into_iter().chain([group]).collect()
 }
 
 pub fn menu_anchor(center: [f32; 2], origin: [f32; 2]) -> gpui::Point<gpui::Pixels> {
+    sized_menu_anchor(center, origin, BUTTON, BUTTON)
+}
+
+fn sized_menu_anchor(
+    center: [f32; 2],
+    origin: [f32; 2],
+    width: f32,
+    height: f32,
+) -> gpui::Point<gpui::Pixels> {
     gpui::point(
-        px(center[0] + origin[0] - BUTTON / 2.0),
-        px(center[1] + origin[1] + BUTTON / 2.0),
+        px(center[0] + origin[0] - width / 2.0),
+        px(center[1] + origin[1] + height / 2.0),
     )
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MenuLook {
+    pub icon: Icon,
+    pub size: f32,
+    pub height: f32,
+    pub radius: f32,
+    pub glyph: f32,
+}
+
+impl MenuLook {
+    pub fn of(m: Metrics) -> MenuLook {
+        MenuLook {
+            icon: Icon::Ellipsis,
+            size: m.button,
+            height: m.height,
+            radius: m.radius,
+            glyph: m.glyph,
+        }
+    }
 }
 
 fn menu_control(
     c: &Chrome,
+    m: Metrics,
+    center: [f32; 2],
+    origin: [f32; 2],
+    window: &mut Window,
+    cx: &mut App,
+) -> AnyElement {
+    menu_element(c.emit, c.p, MenuLook::of(m), center, origin, window, cx)
+}
+
+fn menu_element(
+    emit: &crate::msg::Emit,
+    p: &Palette,
+    look: MenuLook,
     center: [f32; 2],
     origin: [f32; 2],
     window: &mut Window,
@@ -445,26 +987,68 @@ fn menu_control(
 ) -> AnyElement {
     let id: gpui::ElementId = "app-menu-key".into();
     let focus = keyboard_focus(&id, true, window, cx);
-    let emit = c.emit.clone();
-    let anchor = menu_anchor(center, origin);
-    placed(Control::Menu.selector(), center)
+    let opens = emit.clone();
+    let laid_out = sized_menu_anchor(center, origin, look.size, look.height);
+    let drawn: std::rc::Rc<Cell<Option<gpui::Bounds<gpui::Pixels>>>> = std::rc::Rc::default();
+    let measured = std::rc::Rc::clone(&drawn);
+    let hover = p.toolbar_hover;
+    placed_sized(Control::Menu.selector(), center, look.size, look.height)
         .id(id)
         .track_focus(&focus)
-        .rounded(px(BUTTON / 2.0))
-        .focus(|style| style.bg(c.p.toolbar_hover))
+        .rounded(px(look.radius))
+        .focus(move |style| style.bg(hover))
         .on_key_down(move |event: &KeyDownEvent, window, cx| {
             if presses_focused_button(&event.keystroke) {
                 cx.stop_propagation();
-                emit.send(Msg::Menu(Some((MenuTarget::App, anchor))), window, cx);
+                let anchor = drawn.get().map_or(laid_out, |bounds| {
+                    gpui::point(bounds.left(), bounds.bottom())
+                });
+                opens.send(Msg::Menu(Some((MenuTarget::App, anchor))), window, cx);
             }
         })
+        .child(
+            gpui::canvas(
+                move |bounds, _, _| measured.set(Some(bounds)),
+                |_, _, _, _| {},
+            )
+            .absolute()
+            .inset_0(),
+        )
+        .flex()
+        .items_center()
+        .justify_center()
         .child(crate::sidebar::app_menu::button(
-            c,
-            BUTTON,
-            BUTTON / 2.0,
-            GLYPH,
+            emit,
+            p,
+            look.icon,
+            look.size.min(look.height),
+            look.radius,
+            look.glyph,
         ))
         .into_any_element()
+}
+
+#[derive(IntoElement)]
+pub struct HeaderMenu {
+    pub emit: crate::msg::Emit,
+    pub p: Palette,
+    pub look: MenuLook,
+    pub center: [f32; 2],
+    pub origin: [f32; 2],
+}
+
+impl RenderOnce for HeaderMenu {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        menu_element(
+            &self.emit,
+            &self.p,
+            self.look,
+            self.center,
+            self.origin,
+            window,
+            cx,
+        )
+    }
 }
 
 pub fn window_controls(
@@ -506,7 +1090,7 @@ pub fn window_controls_at(
     draw_controls(
         c,
         first,
-        controls(platform, maximized, full_screen),
+        spot_controls(c.layout, platform, maximized, full_screen),
         origin,
         window,
         cx,
@@ -519,9 +1103,15 @@ pub fn strip_peek_controls(
     full_screen: bool,
     corner_holds_captions: bool,
 ) -> Vec<Control> {
-    controls(platform, maximized, full_screen)
+    let cornered = if corner_holds_captions {
+        placement(platform, Spot::Bare, maximized, full_screen).corner
+    } else {
+        Vec::new()
+    };
+    placement(platform, Spot::Strip, maximized, full_screen)
+        .spot
         .into_iter()
-        .filter(|control| !corner_holds_captions || *control == Control::Menu)
+        .filter(|control| !cornered.contains(control) || *control == Control::Menu)
         .collect()
 }
 
@@ -574,7 +1164,14 @@ fn draw_controls(
         .map(|(index, control)| {
             let center = control_center(first, index);
             if control == Control::Menu {
-                menu_control(c, center, origin, window, cx)
+                menu_control(
+                    c,
+                    caption_metrics_of(platform()),
+                    center,
+                    origin,
+                    window,
+                    cx,
+                )
             } else {
                 caption_button(control, center, c.p, closes_the_browser_window(c))
             }
@@ -587,10 +1184,190 @@ mod tests {
     use super::*;
     use ardia_theme::layout::lights;
 
+    struct Pinned(WindowButtons);
+
+    impl Pinned {
+        fn on(platform: Platform) -> Pinned {
+            draw_as(Some(platform));
+            Pinned(style())
+        }
+    }
+
+    impl Drop for Pinned {
+        fn drop(&mut self) {
+            draw_as(None);
+            set_style(self.0);
+        }
+    }
+
+    #[test]
+    fn linux_places_each_window_buttons_style_like_0_2_50_and_others_ignore_the_choice() {
+        use Control::*;
+        let _linux = Pinned::on(Platform::Linux);
+        let menu_captions = vec![Menu, Minimize, Maximize, Close];
+        let lights_set = vec![CloseLight, MinimizeLight, ZoomLight];
+        let spots = [Spot::ArcSidebar, Spot::DiaSidebar, Spot::Strip, Spot::Bare];
+        for style in [
+            WindowButtons::Native,
+            WindowButtons::TrafficLights,
+            WindowButtons::Hidden,
+        ] {
+            set_style(style);
+            for spot in spots {
+                assert_eq!(
+                    placement(Platform::Mac, spot, false, false),
+                    Placement::default()
+                );
+                let windows = placement(Platform::Windows, spot, false, false);
+                if spot == Spot::Bare {
+                    assert_eq!(windows.corner, vec![Minimize, Maximize, Close]);
+                    assert!(windows.spot.is_empty());
+                } else {
+                    assert_eq!(windows.spot, menu_captions, "{style:?} {spot:?}");
+                    assert!(windows.corner.is_empty());
+                }
+                assert!(!windows.header_menu && !windows.caption_row);
+                assert_eq!(
+                    wants_corner(Platform::Windows, spot, false),
+                    spot == Spot::Bare
+                );
+                assert_eq!(wants_corner(Platform::Mac, spot, false), spot == Spot::Bare);
+                let linux = placement(Platform::Linux, spot, false, false);
+                let sidebar = matches!(spot, Spot::ArcSidebar | Spot::DiaSidebar);
+                let case = format!("{style:?} {spot:?}");
+                match style {
+                    WindowButtons::Native if spot == Spot::ArcSidebar => {
+                        assert_eq!(linux.spot, menu_captions, "{case}");
+                        assert!(linux.corner.is_empty() && linux.caption_row, "{case}");
+                    }
+                    WindowButtons::Native => {
+                        assert!(linux.spot.is_empty(), "{case}");
+                        assert_eq!(linux.corner, menu_captions, "{case}");
+                        assert!(!linux.caption_row, "{case}");
+                    }
+                    WindowButtons::TrafficLights => {
+                        assert_eq!(linux.caption_row, spot == Spot::ArcSidebar, "{case}");
+                        let spot_lights = if spot == Spot::Bare {
+                            Vec::new()
+                        } else {
+                            lights_set.clone()
+                        };
+                        assert_eq!(linux.spot, spot_lights, "{case}");
+                        assert_eq!(linux.header_menu, sidebar, "{case}");
+                        assert_eq!(linux.corner.is_empty(), sidebar, "{case}");
+                    }
+                    WindowButtons::Hidden => {
+                        assert!(linux.spot.is_empty(), "{case}");
+                        assert_eq!(linux.header_menu, sidebar, "{case}");
+                        assert_eq!(linux.corner.is_empty(), sidebar, "{case}");
+                    }
+                }
+                assert!(!linux.header_menu || linux.corner.is_empty(), "{case}");
+                assert!(
+                    linux.header_menu || linux.spot.contains(&Menu) || linux.corner.contains(&Menu),
+                    "{case}: the menu is always somewhere"
+                );
+                let full_screen = placement(Platform::Linux, spot, false, true);
+                assert_eq!(
+                    full_screen,
+                    Placement {
+                        spot: if spot == Spot::Bare {
+                            Vec::new()
+                        } else {
+                            vec![Menu]
+                        },
+                        ..Placement::default()
+                    },
+                    "{case}: full screen keeps only the menu, where it was before"
+                );
+            }
+            assert_eq!(
+                placement(Platform::Linux, Spot::Bare, true, false)
+                    .corner
+                    .contains(&Restore),
+                style == WindowButtons::Native,
+                "{style:?}"
+            );
+            assert_eq!(
+                metrics_of(Platform::Linux),
+                if style == WindowButtons::TrafficLights {
+                    LIGHT_METRICS
+                } else {
+                    LINUX_METRICS
+                }
+            );
+        }
+        assert_eq!(
+            [CloseLight, MinimizeLight, ZoomLight].map(Control::area),
+            [
+                Some(WindowControlArea::Close),
+                Some(WindowControlArea::Min),
+                Some(WindowControlArea::Max)
+            ]
+        );
+    }
+
+    #[test]
+    fn traffic_lights_sit_where_the_mac_draws_them_clear_of_the_sidebar_toggle() {
+        let _linux = Pinned::on(Platform::Linux);
+        set_style(WindowButtons::TrafficLights);
+        for (index, mac) in lights::DIA_SIDEBAR_CENTERS.iter().enumerate() {
+            let light = control_center(lights::DIA_SIDEBAR_CENTERS[0], index);
+            assert!((light[0] - mac[0]).abs() < 0.01, "{light:?} vs {mac:?}");
+        }
+        let last = control_center(lights::ARC_CENTER, 2);
+        let toggle_left =
+            crate::sidebar::header::TOOLS_TOGGLE_X - crate::sidebar::header::TOOLS_PLATE / 2.0;
+        assert!(last[0] + LIGHT / 2.0 <= toggle_left, "{last:?}");
+    }
+
+    #[test]
+    fn linux_layouts_keep_the_corner_only_where_its_style_puts_buttons() {
+        use ardia_state::model::EffectiveLayout;
+        let _linux = Pinned::on(Platform::Linux);
+        for style in [
+            WindowButtons::Native,
+            WindowButtons::TrafficLights,
+            WindowButtons::Hidden,
+        ] {
+            set_style(style);
+            for kind in [EffectiveLayout::Sidebar, EffectiveLayout::ArcSidebar] {
+                let docked = hidden_layout(kind, 1.0, 0.0, true);
+                assert!(docked.controls.is_some(), "{style:?} {kind:?}");
+                let cornered = style == WindowButtons::Native && kind == EffectiveLayout::Sidebar;
+                assert_eq!(
+                    docked.caption_corner.is_some(),
+                    cornered,
+                    "{style:?} {kind:?}"
+                );
+                let room = toolbar_corner_room(&docked, Platform::Linux, docked.card.w);
+                assert_eq!(
+                    room,
+                    if cornered { corner_room(4) } else { 0.0 },
+                    "{style:?} {kind:?}"
+                );
+                let caption_row =
+                    style != WindowButtons::Hidden && kind == EffectiveLayout::ArcSidebar;
+                if kind == EffectiveLayout::ArcSidebar {
+                    assert_eq!(
+                        docked.header,
+                        ardia_theme::layout::sidebar::HEADER
+                            + if caption_row { CAPTION_ROW_HEIGHT } else { 0.0 },
+                        "{style:?}"
+                    );
+                }
+                let hidden = hidden_layout(kind, 0.0, 0.0, true);
+                assert!(
+                    hidden.caption_corner.is_some(),
+                    "{style:?} {kind:?}: the menu stays"
+                );
+            }
+        }
+    }
+
     #[test]
     fn windows_draws_the_menu_and_caption_buttons_where_the_mac_has_traffic_lights() {
         assert!(controls(Platform::Mac, false, false).is_empty());
-        assert_eq!(controls(Platform::Linux, false, false), vec![Control::Menu]);
         assert_eq!(
             controls(Platform::Windows, false, false),
             vec![
@@ -636,6 +1413,7 @@ mod tests {
 
     #[test]
     fn the_window_controls_stay_inside_the_sidebar_and_clear_of_its_toggle() {
+        let _windows = Pinned::on(Platform::Windows);
         let last = control_center(lights::ARC_CENTER, 3);
         let toggle_left =
             crate::sidebar::header::TOOLS_TOGGLE_X - crate::sidebar::header::TOOLS_PLATE / 2.0;
@@ -680,6 +1458,7 @@ mod tests {
 
     #[test]
     fn a_hidden_sidebar_puts_the_caption_buttons_in_the_top_right_corner() {
+        let _windows = Pinned::on(Platform::Windows);
         use ardia_state::model::EffectiveLayout;
         for (kind, has_sidebar) in [
             (EffectiveLayout::Sidebar, true),
@@ -729,6 +1508,7 @@ mod tests {
 
     #[test]
     fn the_caption_buttons_draw_in_one_place_at_a_time() {
+        let _windows = Pinned::on(Platform::Windows);
         use ardia_state::model::EffectiveLayout;
         for kind in [EffectiveLayout::Sidebar, EffectiveLayout::ArcSidebar] {
             let docked = hidden_layout(kind, 1.0, 0.0, true);
@@ -785,6 +1565,7 @@ mod tests {
 
     #[test]
     fn corner_captions_over_the_page_sit_on_a_plate_and_inside_a_toolbar_need_none() {
+        let _windows = Pinned::on(Platform::Windows);
         use ardia_state::model::EffectiveLayout;
         let count = captions(Platform::Windows, false, false).len();
         let arc = hidden_layout(EffectiveLayout::ArcSidebar, 0.0, 0.0, true);
@@ -809,6 +1590,7 @@ mod tests {
 
     #[test]
     fn a_sliding_sidebar_takes_the_controls_only_once_they_are_all_on_screen() {
+        let _windows = Pinned::on(Platform::Windows);
         use ardia_state::model::EffectiveLayout;
         for kind in [EffectiveLayout::Sidebar, EffectiveLayout::ArcSidebar] {
             for trailing in [false, true] {
@@ -845,6 +1627,7 @@ mod tests {
 
     #[test]
     fn an_open_side_panel_moves_the_corner_caption_buttons_off_its_header() {
+        let _windows = Pinned::on(Platform::Windows);
         use ardia_state::model::EffectiveLayout;
         for kind in [EffectiveLayout::Sidebar, EffectiveLayout::ArcSidebar] {
             let mut layout = hidden_layout(kind, 0.0, 0.0, true);
@@ -880,10 +1663,26 @@ mod tests {
             strip_peek_controls(Platform::Windows, false, false, false),
             controls(Platform::Windows, false, false)
         );
-        assert_eq!(
-            strip_peek_controls(Platform::Linux, false, false, true),
-            vec![Control::Menu]
-        );
+        let _linux = Pinned::on(Platform::Linux);
+        for (style, peek) in [
+            (WindowButtons::Native, Vec::new()),
+            (WindowButtons::Hidden, Vec::new()),
+            (
+                WindowButtons::TrafficLights,
+                vec![
+                    Control::CloseLight,
+                    Control::MinimizeLight,
+                    Control::ZoomLight,
+                ],
+            ),
+        ] {
+            set_style(style);
+            assert_eq!(
+                strip_peek_controls(Platform::Linux, false, false, true),
+                peek,
+                "{style:?}: the corner keeps the menu"
+            );
+        }
         assert_eq!(
             captions(Platform::Windows, false, false).len(),
             CAPTION_COUNT
@@ -892,6 +1691,7 @@ mod tests {
 
     #[test]
     fn the_strip_peek_items_stop_short_of_the_corner_caption_buttons() {
+        let _windows = Pinned::on(Platform::Windows);
         use ardia_state::model::EffectiveLayout;
         let layout = hidden_layout(EffectiveLayout::TopStrip, 0.0, 0.0, false);
         let left = corner_left(&layout, Platform::Windows).expect("a corner");
@@ -944,6 +1744,7 @@ mod tests {
 
     #[test]
     fn a_side_panel_wider_than_a_narrow_window_keeps_the_caption_buttons_on_screen() {
+        let _windows = Pinned::on(Platform::Windows);
         use ardia_state::model::EffectiveLayout;
         for kind in [EffectiveLayout::Sidebar, EffectiveLayout::ArcSidebar] {
             let mut layout =
@@ -965,6 +1766,7 @@ mod tests {
 
     #[test]
     fn replacement_toolbars_stop_short_of_the_corner_caption_buttons() {
+        let _windows = Pinned::on(Platform::Windows);
         use ardia_state::model::EffectiveLayout;
         let layout = hidden_layout(EffectiveLayout::ArcSidebar, 0.0, 0.0, true);
         let corner = layout.caption_corner.expect("a corner");
@@ -1101,9 +1903,12 @@ mod tests {
         let header = browser
             .bounds(cx, "sidebar-header")
             .expect("the sidebar header is drawn");
+        let in_corner = browser
+            .bounds(cx, "caption-corner")
+            .is_some_and(|corner| corner.contains(&button.center()));
         assert!(
-            header.contains(&button.center()),
-            "{button:?} in {header:?}"
+            header.contains(&button.center()) || in_corner,
+            "{button:?} in {header:?} or the corner"
         );
         browser.click(cx, "app-menu");
         let menu = browser.view(cx, |view| view.ui.menu.clone());

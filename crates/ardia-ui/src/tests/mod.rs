@@ -150,6 +150,7 @@ pub(crate) mod usage_sharing;
 mod visual_invariants;
 mod vlist_staleness;
 mod webkit_focus_restores;
+mod window_buttons;
 mod window_forget;
 mod window_frame_drag;
 mod window_keys;

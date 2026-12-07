@@ -1130,6 +1130,11 @@ impl VisualTestContext {
         self.cx.test_window(self.window).titlebar_double_clicks()
     }
 
+    #[allow(missing_docs)]
+    pub fn window_minimizes(&self) -> usize {
+        self.cx.test_window(self.window).minimizes()
+    }
+
     /// Returns the bounds of the element with the given debug selector.
     ///
     /// Returns `None` in builds without `debug_assertions`, which don't record

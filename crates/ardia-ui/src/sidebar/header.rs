@@ -98,9 +98,50 @@ pub fn has_downloads(c: &Chrome) -> bool {
             .is_empty()
 }
 
+fn arc_row_y(c: &Chrome) -> f32 {
+    lights::ARC_CENTER[1]
+        + crate::window::layout::caption_row_height(true, c.window.is_full_screen())
+}
+
+fn header_menu(c: &Chrome) -> bool {
+    crate::window::caption_buttons::header_menu(
+        c.layout,
+        crate::window::caption_buttons::platform(),
+        c.window.is_full_screen(),
+    )
+}
+
+fn menu_in_caption_row(c: &Chrome) -> bool {
+    crate::window::layout::caption_row_height(true, c.window.is_full_screen()) > 0.0
+}
+
+fn nav_width(c: &Chrome) -> f32 {
+    let menu_in_nav = header_menu(c) && !menu_in_caption_row(c);
+    c.layout.sidebar_width - if menu_in_nav { TOOLS_PITCH } else { 0.0 }
+}
+
+fn header_menu_button(c: &Chrome, center: [f32; 2]) -> Option<AnyElement> {
+    header_menu(c).then(|| {
+        crate::window::caption_buttons::HeaderMenu {
+            emit: c.emit.clone(),
+            p: *c.p,
+            look: crate::window::caption_buttons::MenuLook {
+                icon: Icon::LineThree,
+                size: TOOLS_PLATE,
+                height: TOOLS_PLATE,
+                radius: TOOLS_RADIUS,
+                glyph: TOOLS_GLYPH,
+            },
+            center,
+            origin: [c.layout.sidebar.map_or(0.0, |rect| rect.x), 0.0],
+        }
+        .into_any_element()
+    })
+}
+
 fn lights_y(c: &Chrome) -> f32 {
     if c.layout.sidebar_shows_address() {
-        lights::ARC_CENTER[1]
+        arc_row_y(c)
     } else {
         lights::center(c.layout.frame.inset, c.state.settings.compact_toolbar)[1]
     }
@@ -515,8 +556,18 @@ fn shows_arc_toggle(c: &Chrome) -> bool {
 }
 
 fn arc_lights_hidden(c: &Chrome) -> bool {
-    c.window.is_full_screen()
-        && !crate::sidebar::app_menu::shown_on(ardia_state::shortcuts::Platform::current())
+    use crate::window::caption_buttons::{Spot, placement, platform};
+    let platform = platform();
+    if platform == ardia_state::shortcuts::Platform::Linux {
+        let placed = placement(
+            platform,
+            Spot::of(c.layout),
+            false,
+            c.window.is_full_screen(),
+        );
+        return placed.caption_row || placed.spot.is_empty();
+    }
+    c.window.is_full_screen() && !crate::sidebar::app_menu::shown_on(platform)
 }
 
 pub fn nav_plate(step: f32, back_from_toggle: Option<f32>) -> f32 {
@@ -561,7 +612,7 @@ fn nav_buttons_fitting_from(width: f32, left_bound: f32) -> (Vec<HeaderButton>, 
 }
 
 fn arc_nav_layout(c: &Chrome, show_incognito: bool) -> ArcNav {
-    let width = c.layout.sidebar_width;
+    let width = nav_width(c);
     let toggle = shows_arc_toggle(c);
     let full_screen = arc_lights_hidden(c);
     let at = toggle_x(full_screen);
@@ -594,8 +645,8 @@ fn header_tools(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
         plate,
     } = arc_nav_layout(c, show_incognito);
     let right = c.layout.trailing;
-    let last = nav_last_center(width);
-    let y = lights::ARC_CENTER[1];
+    let last = nav_last_center(nav_width(c));
+    let y = arc_row_y(c);
     let place = |center, plate| NavPlace {
         left: center - plate / 2.0,
         top: y - plate / 2.0,
@@ -603,7 +654,14 @@ fn header_tools(c: &Chrome, show_incognito: bool) -> Vec<AnyElement> {
         radius: TOOLS_RADIUS,
         glyph: TOOLS_GLYPH,
     };
-    let mut out = Vec::new();
+    let menu_y = if menu_in_caption_row(c) {
+        lights::ARC_CENTER[1]
+    } else {
+        y
+    };
+    let mut out: Vec<AnyElement> = header_menu_button(c, [nav_last_center(width), menu_y])
+        .into_iter()
+        .collect();
     if toggle {
         let toggle_place = place(at, TOOLS_PLATE);
         out.push(
@@ -723,12 +781,9 @@ pub fn header(c: &Chrome) -> AnyElement {
             && !ardia_theme::theme_look::hides("navButtons")
             && !buttons.is_empty();
         let right_bound = if has_nav {
-            nav_last_center(c.layout.sidebar_width)
-                - (buttons.len() - 1) as f32 * step
-                - plate / 2.0
-                - 6.0
+            nav_last_center(nav_width(c)) - (buttons.len() - 1) as f32 * step - plate / 2.0 - 6.0
         } else {
-            c.layout.sidebar_width - HEADER_RIGHT
+            nav_width(c) - HEADER_RIGHT
         };
         let room = (right_bound - left).max(0.0);
         return base
@@ -738,7 +793,7 @@ pub fn header(c: &Chrome) -> AnyElement {
                     div()
                         .absolute()
                         .left(px(left))
-                        .top(px(lights::ARC_CENTER[1] - INDICATOR_HEIGHT / 2.0))
+                        .top(px(arc_row_y(c) - INDICATOR_HEIGHT / 2.0))
                         .child(profile_indicator(c, room)),
                 )
             })
@@ -747,11 +802,16 @@ pub fn header(c: &Chrome) -> AnyElement {
     let profile_shown = !ardia_theme::theme_look::hides("profile");
     let centred = c.window.is_full_screen();
     let sides = if centred { 2.0 } else { 1.0 };
+    let menu_room = if header_menu(c) {
+        TOOLS_PLATE + DOWNLOADS_GAP
+    } else {
+        0.0
+    };
     let buttons_room = if centred {
         centred_indicator_room(c.layout.sidebar_width, downloads_here)
     } else {
         indicator_room(c.layout.sidebar_width, downloads_here)
-    };
+    } - menu_room;
     let fit = crate::sidebar::update_button::fit_for(
         buttons_room,
         sides * crate::sidebar::update_button::slot(c, crate::sidebar::update_button::Fit::Label),
@@ -790,6 +850,20 @@ pub fn header(c: &Chrome) -> AnyElement {
             )
         })
         .when(downloads_here, |this| this.child(downloads_button(c)))
+        .when(header_menu(c), |this| {
+            this.child(
+                div()
+                    .flex_none()
+                    .relative()
+                    .ml(px(DOWNLOADS_GAP))
+                    .w(px(TOOLS_PLATE))
+                    .h(px(DOWNLOADS_SIZE))
+                    .children(header_menu_button(
+                        c,
+                        [TOOLS_PLATE / 2.0, DOWNLOADS_SIZE / 2.0],
+                    )),
+            )
+        })
         .into_any_element()
 }
 

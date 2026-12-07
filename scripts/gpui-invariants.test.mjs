@@ -106,7 +106,6 @@ test("desktop settings panes, sections and deep-link targets have a native count
   requireParity(baseline.settingsPanes, sections);
   const nativeSections = new Set([...rows.matchAll(/\brow\(\s*"([a-z]+)\.[^"]+"\s*,\s*\w+\s*,\s*"([^"]+)"/g)].map(([, pane, title]) => `${pane}/${title}`));
   requireParity(baseline.settingsSections, nativeSections, {
-    "appearance/Window buttons": "Desktop compositor-specific title bar controls",
     "profiles/For all profiles": "GPUI places the shared profile controls in their feature sections",
   });
   for (const section of baseline.settingsLinks) assert.ok(settingsTargets().has(section.toLowerCase()), `Settings destination ${section}`);

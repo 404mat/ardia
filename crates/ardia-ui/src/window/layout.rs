@@ -279,6 +279,20 @@ pub fn window_corner_in(measured: Option<crate::host::WindowCorner>) -> crate::h
     }
 }
 
+fn wants_corner(spot: crate::window::caption_buttons::Spot, full_screen: bool) -> bool {
+    let platform = crate::window::caption_buttons::platform();
+    crate::window::caption_buttons::wants_corner(platform, spot, full_screen)
+}
+
+pub fn caption_row_height(arc: bool, full_screen: bool) -> f32 {
+    use crate::window::caption_buttons::{CAPTION_ROW_HEIGHT, Spot, caption_row, platform};
+    if arc && caption_row(platform(), Spot::ArcSidebar, full_screen) {
+        CAPTION_ROW_HEIGHT
+    } else {
+        0.0
+    }
+}
+
 fn caption_corner(card: Rect, row: &toolbar::ToolbarRow, full_screen: bool) -> Option<[f32; 2]> {
     (!full_screen).then(|| [card.right(), card.y + row.center])
 }
@@ -322,19 +336,21 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
     let arc = input.layout == EffectiveLayout::ArcSidebar;
     let sidebar_field = arc && !input.field_hidden;
     let lights_y = lights::center(inset, input.compact)[1];
+    let caption_row = caption_row_height(arc, input.full_screen);
     let header = if arc {
-        sidebar::HEADER
+        sidebar::HEADER + caption_row
     } else {
         sidebar::header_of(false, lights_y)
     };
-    let first_row_top = if sidebar_field {
-        sidebar::first_row_top(true, lights_y) + ARC_FIELD_ROW + ARC_FIELD_GAP
-            - (sidebar::PINNED_TOP - sidebar::HEADER)
-    } else if arc {
-        sidebar::first_row_top(true, lights_y)
-    } else {
-        sidebar::first_row_top(false, lights_y)
-    };
+    let first_row_top = caption_row
+        + if sidebar_field {
+            sidebar::first_row_top(true, lights_y) + ARC_FIELD_ROW + ARC_FIELD_GAP
+                - (sidebar::PINNED_TOP - sidebar::HEADER)
+        } else if arc {
+            sidebar::first_row_top(true, lights_y)
+        } else {
+            sidebar::first_row_top(false, lights_y)
+        };
     if input.layout == EffectiveLayout::TopStrip || !input.has_sidebar {
         let top = if input.layout == EffectiveLayout::TopStrip && input.has_sidebar {
             tab_strip::CARD_TOP
@@ -368,10 +384,19 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
                 .filter(|_| !input.full_screen)
                 .map(|_| lights::TOP_STRIP_CENTER),
             controls: strip.map(|_| lights::TOP_STRIP_CENTER),
-            caption_corner: strip
-                .is_none()
-                .then(|| caption_corner(card, row, input.full_screen))
-                .flatten(),
+            caption_corner: wants_corner(
+                if strip.is_some() {
+                    crate::window::caption_buttons::Spot::Strip
+                } else {
+                    crate::window::caption_buttons::Spot::Bare
+                },
+                input.full_screen,
+            )
+            .then(|| match strip {
+                Some(_) if !input.full_screen => Some([card.right(), lights::TOP_STRIP_CENTER[1]]),
+                _ => caption_corner(card, row, input.full_screen),
+            })
+            .flatten(),
             peek: None,
             edge_band: frame.edge_watch_band(),
             resize: None,
@@ -438,8 +463,18 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
     let reachable_spot =
         light_spot.filter(|spot| spot[0] > -lights::REACH && spot[0] < width + lights::REACH);
     let visible_lights = reachable_spot.filter(|_| !input.full_screen);
-    let on_screen_spot = reachable_spot
-        .filter(|spot| crate::window::caption_buttons::controls_on_screen(*spot, width));
+    let on_screen_spot = reachable_spot.filter(|spot| {
+        crate::window::caption_buttons::controls_on_screen(
+            *spot,
+            width,
+            if arc {
+                crate::window::caption_buttons::Spot::ArcSidebar
+            } else {
+                crate::window::caption_buttons::Spot::DiaSidebar
+            },
+            input.full_screen,
+        )
+    });
     ChromeLayout {
         layout: input.layout,
         width,
@@ -462,10 +497,16 @@ fn docked_layout(input: LayoutInput) -> ChromeLayout {
         strip: None,
         lights: visible_lights,
         controls: on_screen_spot,
-        caption_corner: on_screen_spot
-            .is_none()
-            .then(|| caption_corner(card, row, input.full_screen))
-            .flatten(),
+        caption_corner: wants_corner(
+            match on_screen_spot {
+                None => crate::window::caption_buttons::Spot::Bare,
+                Some(_) if arc => crate::window::caption_buttons::Spot::ArcSidebar,
+                Some(_) => crate::window::caption_buttons::Spot::DiaSidebar,
+            },
+            input.full_screen,
+        )
+        .then(|| caption_corner(card, row, input.full_screen))
+        .flatten(),
         peek: peek_rect,
         edge_band: frame.edge_watch_band(),
         resize,
@@ -902,6 +943,7 @@ mod tests {
 
     #[test]
     fn a_minimal_arc_sidebar_keeps_the_header_but_drops_the_field_row() {
+        crate::window::caption_buttons::draw_as(Some(ardia_state::shortcuts::Platform::Mac));
         let minimal = chrome_layout(LayoutInput {
             field_hidden: true,
             ..input(EffectiveLayout::ArcSidebar, 0.0)
@@ -917,6 +959,7 @@ mod tests {
             ..input(EffectiveLayout::Sidebar, 9.0)
         });
         assert!(!docked.sidebar_field);
+        crate::window::caption_buttons::draw_as(None);
     }
 
     #[test]
