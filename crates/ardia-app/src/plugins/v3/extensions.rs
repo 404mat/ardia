@@ -263,7 +263,7 @@ impl Round<'_> {
 
     fn roll_back(&mut self, target: &Path, loaded: Vec<Owned>) {
         let path = path_text(target);
-        if self.journal.lock().reloading_anywhere(&path) {
+        if self.journal.lock().settling_anywhere(&path) && staging::has_prev(target) {
             return self.owe_rollback(&path, &loaded, ROLLBACK_WAITS);
         }
         match staging::restore(target) {

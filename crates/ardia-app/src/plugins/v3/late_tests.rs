@@ -16,6 +16,7 @@ use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
 use super::bridge::{Bridge, MAX_CLIENTS, MAX_WAITING, READ_WAIT, handshake, handshake_refusal};
 use super::cleanup_tests::{PLUGIN, Quiet, owned, plugin};
+use super::defer_tests::put_script;
 use super::env::{DevtoolsOp, Done, Guard, V3Env, Watcher};
 use super::extensions::{self, ExtensionHost, Wanted};
 use super::manager::{Manager, ManagerConfig};
@@ -281,6 +282,47 @@ fn an_install_that_answers_after_the_wait_is_adopted_while_the_plugin_runs() {
         vec![journal.of(PLUGIN)[0].id.clone()]
     );
     assert_eq!(count(&env.engine, extensions::UNINSTALL), 0);
+    manager.shutdown();
+}
+
+#[test]
+fn a_late_install_after_the_last_script_went_is_uninstalled_by_the_running_plugin() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let (manager, env) = slow_manager(data.path(), config.path());
+    let dir = data.path().join("Plugins").join(PLUGIN);
+    std::fs::create_dir_all(&dir).unwrap();
+    let manifest = json!({
+        "manifest": 3, "id": PLUGIN, "name": "Scripts Only", "main": "main.ts",
+        "capabilities": { "scripts": ["https://example.com/*"] },
+    });
+    std::fs::write(dir.join("plugin.json"), manifest.to_string()).unwrap();
+    std::fs::write(dir.join("main.ts"), "export {};\n").unwrap();
+    manager.discover();
+    assert_eq!(
+        manager.set_grant(PLUGIN, AccessToggle::Enabled, true),
+        Ok(true)
+    );
+    manager.enable(PLUGIN).expect("it starts");
+    let pillars = manager.pillars(PLUGIN).expect("pillars run");
+    put_script(&pillars, "first()");
+    assert!(manager.settle_extensions(WAIT));
+    assert_eq!(env.held.lock().len(), 1, "the engine is still installing");
+    assert_eq!(Journal::load(data.path()).pending_of(PLUGIN).len(), 1);
+
+    assert!(pillars.scripts.lock().remove_script("page"));
+    pillars.scripts_changed();
+    assert!(manager.settle_extensions(WAIT));
+    assert_eq!(env.release(), 1);
+    settle_until(&manager, "the orphaned install is removed", || {
+        env.engine.total() == 0 && !Journal::load(data.path()).holds(PLUGIN)
+    });
+    assert_eq!(count(&env.engine, extensions::INSTALL), 1);
+    assert_eq!(count(&env.engine, extensions::UNINSTALL), 1);
+    assert!(
+        manager.pillars(PLUGIN).is_some(),
+        "the plugin keeps running"
+    );
     manager.shutdown();
 }
 

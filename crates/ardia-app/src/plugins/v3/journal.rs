@@ -275,6 +275,14 @@ impl Journal {
         self.reloads.keys().any(|(_, known)| known == path)
     }
 
+    pub fn settling_anywhere(&self, path: &str) -> bool {
+        self.reloading_anywhere(path)
+            || self
+                .flying
+                .iter()
+                .any(|key| key.1 == path && !self.attempts.contains_key(key))
+    }
+
     pub fn reload_begin(&mut self, profile: &str, path: &str, id: &str) -> bool {
         let key = slot(profile, path);
         if self.reloads.contains_key(&key) {
@@ -302,7 +310,7 @@ impl Journal {
     }
 
     pub fn rollback_owed(&self, path: &str) -> Option<Owed> {
-        if self.reloading_anywhere(path) {
+        if self.settling_anywhere(path) {
             return None;
         }
         self.owed.get(path).cloned()
@@ -313,7 +321,7 @@ impl Journal {
     }
 
     pub fn rollback_stuck(&self, path: &str) -> bool {
-        self.owes_rollback(path) && !self.reloading_anywhere(path)
+        self.owes_rollback(path) && !self.settling_anywhere(path)
     }
 
     pub fn busy_under(&self, base: &Path) -> bool {

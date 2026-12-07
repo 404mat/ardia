@@ -138,6 +138,18 @@ impl Shared {
         }
     }
 
+    fn install_settled(self: &Arc<Self>, path: &str) {
+        let me = Arc::clone(self);
+        let slot = path.to_owned();
+        self.lane.push(Box::new(move || {
+            let host = me.host();
+            if let Some(problem) = extensions::finish_rollback(&host, &me.journal, &slot) {
+                log::warn!(target: "ardia_app::plugins::v3", "{slot}: {problem}");
+            }
+            me.after_rollback(&slot);
+        }));
+    }
+
     fn after_rollback(self: &Arc<Self>, path: &str) {
         if self.journal.lock().rollback_stuck(path) {
             return self.retry_rollback(path);
@@ -245,7 +257,11 @@ impl Shared {
         if let Err(problem) = extensions::settle_late(&self.journal, profile, path, id.as_deref()) {
             log::warn!(target: "ardia_app::plugins::v3", "a late extension install: {problem}");
         }
-        self.resume_deferred(path);
+        if self.journal.lock().owes_rollback(path) {
+            self.install_settled(path);
+        } else {
+            self.resume_deferred(path);
+        }
         let Some(plugin) = plugin else {
             return;
         };

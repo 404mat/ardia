@@ -75,6 +75,7 @@ pub struct Round<'a> {
     pub out: Synced,
     pub commits: Vec<Commit>,
     pub unanswered: Vec<Owned>,
+    pub held: BTreeSet<(String, String)>,
 }
 
 impl<'a> Round<'a> {
@@ -93,6 +94,7 @@ impl<'a> Round<'a> {
             out: Synced::default(),
             commits: Vec::new(),
             unanswered: Vec::new(),
+            held: BTreeSet::new(),
         }
     }
 
@@ -452,6 +454,11 @@ impl<'a> Round<'a> {
             if !entry.discard && self.journal.lock().flying(profile, &entry.path) {
                 continue;
             }
+            if !entry.discard && self.journal.lock().flying_anywhere(&entry.path) {
+                self.held.insert((profile.to_owned(), entry.name.clone()));
+                self.wait_for(profile, &entry.name, entry.path.clone());
+                continue;
+            }
             let found = self
                 .found(&entry, list)
                 .filter(|item| self.proven(&entry, item));
@@ -508,10 +515,6 @@ impl<'a> Round<'a> {
                 self.settle(&entry);
                 continue;
             }
-            if !entry.discard && self.journal.lock().flying_anywhere(&entry.path) {
-                self.wait_for(profile, &entry.name, entry.path.clone());
-                continue;
-            }
             changed = true;
             match self.host.call(profile, UNINSTALL, json!({ "id": id })) {
                 Ok(_) => self.settle(&entry),
@@ -551,6 +554,7 @@ impl<'a> Round<'a> {
         let due: Vec<&Wanted> = wanted
             .iter()
             .filter(|item| !self.committing(profile, item))
+            .filter(|item| !self.held.contains(&(profile.to_owned(), item.name.clone())))
             .collect();
         for item in due {
             let owned = self

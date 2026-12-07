@@ -374,7 +374,7 @@ impl Pillars {
         }
         let nothing = self.manifest.contributions.extensions.is_empty()
             && self.scripts.lock().is_empty()
-            && self.owned().is_empty();
+            && !self.shared.journal.lock().holds(&self.id);
         if nothing {
             return;
         }

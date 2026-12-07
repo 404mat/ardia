@@ -1,18 +1,20 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use parking_lot::Mutex;
 use serde_json::json;
 
-use super::cleanup_tests::{PLUGIN, WAIT, owned};
+use super::cleanup_tests::{EngineEnv, PLUGIN, WAIT, owned};
 use super::contributions::SCRIPTS_NAME;
 use super::defer_tests::{
     HeldReloads, prev_of, put_script, settle_until, start, time_out_a_reload, tree_text,
 };
 use super::extensions::{self, Wanted};
 use super::extensions_round::{now_ms, path_text};
+use super::pillars::Shared;
 use super::pillars_tests::{FakeEngine, fake_id};
-use super::staging::{self, Journal, Pending};
+use super::staging::{self, Journal, Owned, Pending};
 
 fn write(path: &Path, text: &str) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -90,8 +92,8 @@ impl Staged {
         journal.owe_rollback(&self.slot, vec![("A".to_owned(), self.id.clone())]);
     }
 
-    fn landed_in_b(&self, engine: &FakeEngine, journal: &Mutex<Journal>) {
-        let landed = Pending {
+    fn in_b(&self, landed: bool) -> Pending {
+        Pending {
             plugin: "p".into(),
             name: "companion".into(),
             profile: "B".into(),
@@ -101,9 +103,16 @@ impl Staged {
             discard: false,
             since_ms: now_ms(),
             digest: staging::digest(&self.target),
-            landed: true,
-        };
-        journal.lock().begin(landed).unwrap();
+            landed,
+        }
+    }
+
+    fn landed_in_b(&self, engine: &FakeEngine, journal: &Mutex<Journal>) {
+        journal.lock().begin(self.in_b(true)).unwrap();
+        self.loaded_in_b(engine);
+    }
+
+    fn loaded_in_b(&self, engine: &FakeEngine) {
         engine
             .installed
             .lock()
@@ -182,10 +191,7 @@ fn a_failed_restore_keeps_the_rollback_owed_and_a_retry_finishes_it() {
     let gone = staged.data.path().join("nothing-here");
     assert_eq!(staging::restore(&gone), Ok(false));
 
-    let owned_root = staged.target.parent().unwrap().to_path_buf();
-    let aside = owned_root.with_extension("aside");
-    std::fs::rename(&owned_root, &aside).unwrap();
-    std::fs::write(&owned_root, "not a folder").unwrap();
+    let blocked = Blocked::new(&staged.target);
     assert!(staging::restore(&staged.target).is_err());
 
     let said = extensions::reload_settled(engine.as_ref(), &journal, "A", &staged.slot);
@@ -207,8 +213,7 @@ fn a_failed_restore_keeps_the_rollback_owed_and_a_retry_finishes_it() {
     assert!(synced.unsettled.contains("companion"));
     assert!(journal.lock().owes_rollback(&staged.slot), "still owed");
 
-    std::fs::remove_file(&owned_root).unwrap();
-    std::fs::rename(&aside, &owned_root).unwrap();
+    blocked.release();
     let synced = extensions::sync(engine.as_ref(), &journal, data, "p", &wanted, &keep);
     assert!(
         synced
@@ -225,6 +230,141 @@ fn a_failed_restore_keeps_the_rollback_owed_and_a_retry_finishes_it() {
         extensions::finish_rollback(engine.as_ref(), &journal, &staged.slot).is_none(),
         "nothing is owed twice"
     );
+}
+
+#[test]
+fn a_rollback_waits_for_an_install_still_in_flight_in_another_profile() {
+    let staged = Staged::new();
+    let engine = FakeEngine::with_profiles(&["A", "B"]);
+    let env = Arc::new(EngineEnv {
+        engine: Arc::clone(&engine),
+    });
+    let shared = Shared::new(staged.data.path(), env, false);
+    shared.claim("p");
+    staged.held_in_a(&engine, &shared.journal);
+    shared.journal.lock().begin(staged.in_b(false)).unwrap();
+    shared.journal.lock().fly("B", &staged.slot);
+
+    shared.late_reload("A", &staged.slot);
+    assert!(shared.lane.settle(WAIT));
+    assert_eq!(
+        staged.on_disk(),
+        ("new".into(), "old".into()),
+        "B's install still reads the folder"
+    );
+    assert!(shared.journal.lock().owes_rollback(&staged.slot));
+    assert!(!shared.journal.lock().rollback_stuck(&staged.slot));
+    assert!(extensions::finish_rollback(engine.as_ref(), &shared.journal, &staged.slot).is_none());
+    assert_eq!(calls(&engine, "A", extensions::RELOAD), 0);
+
+    staged.loaded_in_b(&engine);
+    shared.late_install("B", &staged.slot, Ok(json!({ "id": staged.id })));
+    assert!(shared.lane.settle(WAIT));
+    assert_eq!(staged.on_disk(), ("old".into(), String::new()));
+    assert!(!shared.journal.lock().owes_rollback(&staged.slot));
+    assert_eq!(calls(&engine, "A", extensions::RELOAD), 1, "A goes back");
+    let pending = shared.journal.lock().pending_of("p");
+    assert!(
+        pending.len() == 1 && pending[0].landed,
+        "B's copy waits to reconcile"
+    );
+    shared.stop();
+}
+
+#[test]
+fn a_late_install_waits_while_another_profile_reloads_the_still_wanted_folder() {
+    let staged = Staged::new();
+    staging::confirm(&staged.target).unwrap();
+    let engine = FakeEngine::with_profiles(&["A", "B"]);
+    let journal = Mutex::new(Journal::in_memory());
+    let wanted = staged.wanted();
+    engine
+        .installed
+        .lock()
+        .insert("A".into(), vec![(staged.id.clone(), staged.slot.clone())]);
+    journal
+        .lock()
+        .record(Owned {
+            digest: wanted[0].digest.clone(),
+            ..owned("p", "companion", "A", &staged.id)
+        })
+        .unwrap();
+    assert!(journal.lock().reload_begin("A", &staged.slot, &staged.id));
+    staged.landed_in_b(&engine, &journal);
+    let (keep, data) = (BTreeSet::new(), staged.data.path());
+
+    let synced = extensions::sync(engine.as_ref(), &journal, data, "p", &wanted, &keep);
+    assert!(!journal.lock().owes_rollback(&staged.slot));
+    assert!(!journal.lock().owns("B", &staged.id), "B isn't adopted yet");
+    assert_eq!(journal.lock().pending_of("p").len(), 1, "B's install waits");
+    assert!(synced.waiting.contains(&staged.slot), "{synced:?}");
+    for service in [extensions::INSTALL, extensions::UNINSTALL] {
+        assert_eq!(calls(&engine, "B", service), 0, "{service}");
+    }
+
+    assert!(extensions::reload_settled(engine.as_ref(), &journal, "A", &staged.slot).is_none());
+    let synced = extensions::sync(engine.as_ref(), &journal, data, "p", &wanted, &keep);
+    assert!(synced.unsettled.is_empty(), "{:?}", synced.problems);
+    assert!(journal.lock().owns("B", &staged.id), "B's copy is adopted");
+    assert!(journal.lock().pending_of("p").is_empty());
+    assert_eq!(engine.ids("B"), std::slice::from_ref(&staged.id));
+    assert_eq!(calls(&engine, "B", extensions::INSTALL), 0);
+}
+
+#[cfg(unix)]
+struct Blocked {
+    root: PathBuf,
+    aside: PathBuf,
+    name: std::ffi::OsString,
+}
+
+#[cfg(unix)]
+impl Blocked {
+    fn new(target: &Path) -> Blocked {
+        let root = target.parent().unwrap().to_path_buf();
+        let aside = root.with_extension("aside");
+        std::fs::rename(&root, &aside).unwrap();
+        std::fs::write(&root, "not a folder").unwrap();
+        let name = target.file_name().unwrap().to_owned();
+        Blocked { root, aside, name }
+    }
+
+    fn last_copy(&self) -> PathBuf {
+        prev_of(&self.aside.join(&self.name))
+    }
+
+    fn release(self) {
+        std::fs::remove_file(&self.root).unwrap();
+        std::fs::rename(&self.aside, &self.root).unwrap();
+    }
+}
+
+#[cfg(windows)]
+struct Blocked {
+    prev: PathBuf,
+    held: std::fs::File,
+}
+
+#[cfg(windows)]
+impl Blocked {
+    fn new(target: &Path) -> Blocked {
+        use std::os::windows::fs::OpenOptionsExt;
+        let prev = prev_of(target);
+        let held = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(prev.join("manifest.json"))
+            .unwrap();
+        Blocked { prev, held }
+    }
+
+    fn last_copy(&self) -> PathBuf {
+        self.prev.clone()
+    }
+
+    fn release(self) {
+        drop(self.held);
+    }
 }
 
 fn installed_ids(env: &HeldReloads) -> Vec<String> {
@@ -325,23 +465,18 @@ fn a_rollback_whose_restore_fails_retries_until_the_last_copy_is_back() {
     let pillars = manager.pillars(PLUGIN).expect("pillars run");
     let source = data.path().join("Plugins").join(PLUGIN).join("ext/bg.js");
     let target = staging::staged_dir(data.path(), PLUGIN, "companion").unwrap();
-    let owned_root = staging::plugin_dir(data.path(), PLUGIN).unwrap();
     time_out_a_reload(&manager, &env, || {
         std::fs::write(&source, "2").unwrap();
         pillars.schedule_sync();
     });
     let (candidate, last) = (tree_text(&target), tree_text(&prev_of(&target)));
     assert_ne!(candidate, last);
-    let aside = owned_root.with_extension("aside");
-    std::fs::rename(&owned_root, &aside).unwrap();
-    std::fs::write(&owned_root, "not a folder").unwrap();
+    let blocked = Blocked::new(&target);
     let before = env.seen.lock().len();
     assert_eq!(env.release(), 1);
     assert!(manager.settle_extensions(WAIT));
-    let parked = aside.join("companion");
-    assert_eq!(read(&parked.join("bg.js")), "2");
     assert_eq!(
-        read(&prev_of(&parked).join("bg.js")),
+        read(&blocked.last_copy().join("bg.js")),
         "1",
         "the last copy waits"
     );
@@ -356,21 +491,20 @@ fn a_rollback_whose_restore_fails_retries_until_the_last_copy_is_back() {
             .collect()
     };
     assert_eq!(
-        loaded(),
-        ['-'],
-        "the late reply lands while the folder is unreachable"
+        loaded().len(),
+        1,
+        "only the late reply lands while the restore is blocked"
     );
 
-    std::fs::remove_file(&owned_root).unwrap();
-    std::fs::rename(&aside, &owned_root).unwrap();
+    blocked.release();
     settle_until(
         &manager,
         "the retried rollback and the deferred update",
         || loaded().len() >= 3 && !prev_of(&target).exists(),
     );
     assert_eq!(
-        loaded()[..3],
-        ['-', 'o', 'n'],
+        loaded()[1..3],
+        ['o', 'n'],
         "the last copy comes back and reloads, then the update lands again"
     );
     assert_eq!(read(&target.join("bg.js")), "2");

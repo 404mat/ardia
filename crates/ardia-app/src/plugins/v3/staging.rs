@@ -190,6 +190,10 @@ pub fn confirm(target: &Path) -> Result<(), String> {
 
 pub const CONFIRM_FAILED: &str = "the last copy couldn't be cleared, so the update isn't recorded";
 
+pub fn has_prev(target: &Path) -> bool {
+    std::fs::symlink_metadata(sibling(target, PREV_SUFFIX)).is_ok()
+}
+
 pub fn restore(target: &Path) -> Result<bool, String> {
     let prev = sibling(target, PREV_SUFFIX);
     match std::fs::symlink_metadata(&prev) {
