@@ -102,7 +102,7 @@ pub fn new_folder_menu(state: &LiveState, window: &WindowId) -> MenuEntry {
     let mut entries: Vec<MenuEntry> = [LiveFolderKind::PullRequests, LiveFolderKind::Documents]
         .into_iter()
         .map(|kind| {
-            MenuItem::new(format!("live-new:{kind:?}"), kind.title())
+            MenuItem::new(format!("live-new:{kind:?}"), kind.default_name())
                 .msg(live(LiveCommand::CreateFolder {
                     window: window.clone(),
                     kind,

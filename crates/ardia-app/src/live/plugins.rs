@@ -25,7 +25,28 @@ impl LiveHub {
     pub fn register_plugin(&self, key: String, provider: Arc<PluginProvider>) {
         let declaration = provider.declaration.clone();
         self.plugin_providers.lock().insert(key.clone(), provider);
-        self.update(false, |s| {
+        self.update(true, |s| {
+            for plugin in s
+                .folders
+                .values_mut()
+                .filter_map(|folder| folder.plugin.as_mut())
+                .filter(|plugin| plugin.provider == key)
+            {
+                plugin.options = declaration
+                    .options
+                    .iter()
+                    .map(|option| {
+                        (
+                            option.id.clone(),
+                            plugin
+                                .options
+                                .get(&option.id)
+                                .copied()
+                                .unwrap_or(option.default),
+                        )
+                    })
+                    .collect();
+            }
             s.plugin_types.insert(key.clone(), declaration);
         });
         let folders: Vec<String> = self
@@ -137,7 +158,22 @@ impl LiveHub {
         let state = Arc::make_mut(&mut guard);
         let (leaving, completed, fetched) = match outcome {
             Ok(result) => {
-                let fetched = result.items.iter().map(|it| it.id.clone()).collect();
+                let fetched: HashSet<String> =
+                    result.items.iter().map(|it| it.id.clone()).collect();
+                if let Some(completing) = state.completing.get_mut(&folder.id) {
+                    completing.retain(|id| !fetched.contains(id));
+                }
+                for (_, timer) in self.timers.lock().iter_mut() {
+                    if let Timer::Finish {
+                        folder: completing_folder,
+                        ids,
+                        ..
+                    } = timer.get_mut()
+                        && completing_folder == &folder.id
+                    {
+                        ids.retain(|id| !fetched.contains(id));
+                    }
+                }
                 let leaving = state.apply_fetch(
                     &folder.id,
                     result.items,
