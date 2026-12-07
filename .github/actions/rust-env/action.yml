@@ -37,7 +37,9 @@ outputs:
   xcode_build:
     value: ${{ steps.xcode.outputs.build }}
   key_prefix:
-    value: ${{ steps.key.outputs.prefix }}
+    value: ${{ steps.key.outputs.base }}
+  lock:
+    value: ${{ inputs.lock_hash }}
   main_scope:
     value: ${{ steps.key.outputs.main_scope }}
   save:
@@ -66,9 +68,12 @@ runs:
         if [ -n "$XCODE" ]; then base="$base-$XCODE"; fi
         {
           echo "base=$base-rust-${channel:-default}"
-          echo "prefix=$base-rust-${channel:-default}-$LOCK"
           echo "legacy=$base-$LOCK"
-          echo "main_scope=main-$(date -u +%Y%m%d)-$GITHUB_SHA"
+          if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
+            echo "main_scope=main-$LOCK-$(date -u +%Y%m%d)"
+          else
+            echo "main_scope=main-$LOCK-$GITHUB_SHA"
+          fi
         } >> "$GITHUB_OUTPUT"
     - name: Exclude Rust and the workspace from Windows Defender
       if: runner.os == 'Windows'
@@ -103,37 +108,32 @@ runs:
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
       with:
         path: ${{ inputs.cache_path }}
-        key: ${{ steps.key.outputs.prefix }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || steps.key.outputs.main_scope }}
+        key: ${{ steps.key.outputs.base }}-${{ github.event_name == 'pull_request' && format('pr-{0}-{1}', github.event.pull_request.number, inputs.lock_hash) || steps.key.outputs.main_scope }}
         restore-keys: |
-          ${{ steps.key.outputs.prefix }}-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || 'main' }}-
-          ${{ steps.key.outputs.prefix }}-main-
-          ${{ steps.key.outputs.base }}-
+          ${{ steps.key.outputs.base }}-main-${{ inputs.lock_hash }}-
+          ${{ steps.key.outputs.base }}-main-
           ${{ steps.key.outputs.legacy }}-main-
     - id: policy
       shell: bash
       env:
-        PREFIX: ${{ steps.key.outputs.prefix }}
-        MAIN_SCOPE: ${{ steps.key.outputs.main_scope }}
+        BASE: ${{ steps.key.outputs.base }}
+        LOCK: ${{ inputs.lock_hash }}
         HIT: ${{ steps.cache.outputs.cache-hit }}
         MATCHED: ${{ steps.cache.outputs.cache-matched-key }}
         EVENT: ${{ github.event_name }}
         SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
       run: |
         set -euo pipefail
-        day=${MAIN_SCOPE%-*}
         save=false
-        why="restored $PREFIX exactly"
+        why="the exact key is already saved"
         if [ "$HIT" != true ]; then
           case "$EVENT" in
             push|workflow_dispatch|workflow_call)
-              if [ "$RUNNER_ENVIRONMENT" != github-hosted ]; then
-                save=true
-                why="Blacksmith keeps a cache for every main commit"
-              elif [[ "$MATCHED" == "$PREFIX-$day-"* ]]; then
-                why="GitHub-hosted runners save one cache a day and $MATCHED is from today"
-              else
-                save=true
+              save=true
+              if [ "$RUNNER_ENVIRONMENT" = github-hosted ]; then
                 why="no GitHub-hosted cache of this lockfile from today"
+              else
+                why="Blacksmith keeps a cache for every main commit"
               fi
               ;;
             pull_request)
@@ -141,8 +141,8 @@ runs:
                 why="GitHub-hosted pull requests restore main's cache read-only"
               elif [ "$SAME_REPO" != true ]; then
                 why="forks cannot save"
-              elif [[ "$MATCHED" == "$PREFIX-"* ]]; then
-                why="$MATCHED already has this lockfile"
+              elif [[ "$MATCHED" == "$BASE-main-$LOCK-"* ]]; then
+                why="main already has a cache of this lockfile"
               else
                 save=true
                 why="this pull request changes the lockfile or toolchain"
