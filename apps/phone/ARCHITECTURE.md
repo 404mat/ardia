@@ -4404,6 +4404,33 @@ Not audited at all: Compose's `SyncSetupContent` internals inside onboarding.
     The owner chose that over the band on 2026-11-22.
   - **Android, with Collapse Bottom Bar off:** the bar never moves, so the page stops at its top and the band
     under it takes the page's bottom tone; otherwise the page's end could never scroll clear of it.
+  - **A page that fits the screen** (#7361): a page whose own document can't scroll gives no scroll to fold the bar
+    with, so its fixed footer (a checkout or Add to Cart button) would stay under the bar for good. `BrowsingScreen`
+    passes `fittedBottomInset` (`fittedBottom` in `lib/barCollapse.ts`): the bar's height when the page runs under
+    the bar, the bar's height less `pageOverlap` in the original design with Collapse Bottom Bar on, and 0 when the
+    original bar never collapses or while full-screen video, Find or the search tray clears the bar.
+  - **The fit rule** (`PageFit`, the same on both phones; `ArdiaDesign` on iPhone, `PageFit.kt` on Android), one per
+    document and page width:
+    - unfitted, the page is fitted when its content height is within the full height (1 pt or px of slack);
+    - fitted, the room is released as soon as the content overflows the height left above the room, since the page
+      then scrolls and a scroll can fold the bar;
+    - a page that fits again right after a release (one that grows when its viewport shrinks, such as
+      `max(100vh, calc(1640px - 100vh))`) settles fitted: settling unfitted would leave its footer under a bar no
+      scroll can fold, while fitted it scrolls the little it overflows. A settled page still releases the room when
+      its content grows past the height that made it settle;
+    - a new document (Android: each `onPageStarted`; iPhone: `navigationGeneration`) or a new width starts
+      unfitted.
+  - **Where each phone applies it:**
+    - iPhone raises `obscuredContentInsets.bottom` to the room, which is what lays `position: fixed; bottom: 0`
+      above the bar, and sets `minimumViewportInset` and `maximumViewportInset` to it, which only moves `svh`, `lvh`
+      and `vh`. It measures `contentSize` on content size, layout and page changes, and applies no room while the
+      page is zoomed in past its minimum scale.
+    - Android adds the room to the bottom band. It measures `contentHeight` on each frame, but only once
+      `onPageCommitVisible` has shown the current document (so the outgoing page is never measured and slow
+      subresources don't hold the footer under the bar), and only once the WebView has the band's height and a
+      `postVisualStateCallback` after the band changed has come back, so the renderer's height from before the
+      reflow is never read.
+    A page that scrolls keeps the owner's 2026-11-22 choice above: full screen under the bar until a scroll folds it.
   - **One shape in JavaScript:** `pageObscuresInsets()` is true on both, and the bar code passes the same
     `obscuredInsets` and `toneInsets` on both (`obscuredBottom` in `lib/barCollapse.ts`). It also passes
     `obscuredColors`, the colours its own bars use: the page's remembered tone, or the theme's surface before it

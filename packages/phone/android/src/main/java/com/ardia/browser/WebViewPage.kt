@@ -164,6 +164,10 @@ internal class WebViewPage(
         return true
     }
     private var lastCommitAt = Long.MIN_VALUE / 2
+    internal var startedDocuments = 0L
+        private set
+    internal var visibleDocument = 0L
+        private set
     private var lastCommittedUrl: String? = null
     internal val logins = com.ardia.logins.PageLogins(engine.appContext, isPrivate, committedUrl = { lastCommittedUrl }, tabId = id)
     private var failedUrl: String? = null
@@ -938,6 +942,7 @@ internal class WebViewPage(
 
     internal fun pageStarted(web: WebView, url: String) {
         if (web !== webView) return
+        startedDocuments += 1
         coverNavigation.legacyPageStarted(url)
         logins.navigated()
         logins.documentStarted()
@@ -1033,7 +1038,9 @@ internal class WebViewPage(
     }
 
     internal fun pageCommitVisible(web: WebView) {
-        if (web === webView) logins.commitVisible(web)
+        if (web !== webView) return
+        visibleDocument = startedDocuments
+        logins.commitVisible(web)
     }
 
     internal fun scaleChanged(web: WebView) {
