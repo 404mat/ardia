@@ -249,6 +249,52 @@ fn a_crx_with_another_id_is_refused_before_install_and_rolled_back_after() {
 }
 
 #[test]
+fn an_unpacked_extension_with_a_users_manifest_key_is_refused_before_install() {
+    let data = tempfile::tempdir().unwrap();
+    let staged = staging::staged_dir(data.path(), "p", "pinned").unwrap();
+    std::fs::create_dir_all(&staged).unwrap();
+    let pem =
+        "-----BEGIN PUBLIC KEY-----\nc2FtcGxlLXB1YmxpYy1rZXktYnl0ZXM=\n-----END PUBLIC KEY-----";
+    std::fs::write(
+        staged.join("manifest.json"),
+        json!({ "manifest_version": 3, "name": "Pinned", "version": "1.0", "key": pem })
+            .to_string(),
+    )
+    .unwrap();
+    let expected = crx::id_from_manifest_key(&staged).unwrap().unwrap();
+    let engine = FakeEngine::with_profiles(&["Default"]);
+    engine.installed.lock().insert(
+        "Default".into(),
+        vec![(expected.clone(), "/user/ext".into())],
+    );
+    let journal = Mutex::new(Journal::in_memory());
+    let want = vec![Wanted {
+        name: "pinned".into(),
+        digest: staging::digest(&staged),
+        path: staged,
+        crx: false,
+    }];
+    let synced = extensions::sync(
+        engine.as_ref(),
+        &journal,
+        data.path(),
+        "p",
+        &want,
+        &BTreeSet::new(),
+    );
+    assert!(synced.problems[0].contains(extensions::ALREADY_HAD));
+    assert!(
+        !engine
+            .calls
+            .lock()
+            .iter()
+            .any(|(_, service)| service == extensions::INSTALL)
+    );
+    assert!(journal.lock().of("p").is_empty());
+    assert_eq!(engine.ids("Default"), vec![expected]);
+}
+
+#[test]
 fn cleanup_waits_for_late_profiles_and_finishes_when_one_loads() {
     let data = tempfile::tempdir().unwrap();
     let engine = FakeEngine::with_profiles(&["Default"]);

@@ -153,9 +153,17 @@ impl Round<'_> {
                     .map(|()| expected)
             })
         } else {
-            self.host
-                .call(profile, INSTALL, json!({ "path": path_text(&wanted.path) }))
-                .and_then(|reply| installed_id(&reply))
+            crx::id_from_manifest_key(&wanted.path).and_then(|expected| {
+                if let Some(expected) = expected
+                    && let Some(item) = list.iter().find(|item| item.id == expected)
+                    && !under(self.owned_root, &item.path)
+                {
+                    return Err(ALREADY_HAD.to_owned());
+                }
+                self.host
+                    .call(profile, INSTALL, json!({ "path": path_text(&wanted.path) }))
+                    .and_then(|reply| installed_id(&reply))
+            })
         };
         let id = match installed {
             Ok(id) => id,

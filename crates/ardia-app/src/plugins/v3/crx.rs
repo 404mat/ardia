@@ -1,6 +1,9 @@
 use std::io::Read as _;
 use std::path::Path;
 
+use base64::Engine as _;
+use sha2::{Digest as _, Sha256};
+
 pub const MAGIC: &[u8; 4] = b"Cr24";
 pub const VERSION: u32 = 3;
 pub const MAX_HEADER_BYTES: u32 = 256 * 1024;
@@ -109,6 +112,35 @@ pub fn id_from_file(path: &Path) -> Result<String, String> {
     file.read_exact(&mut bytes[12..])
         .map_err(|_| "the package header is cut short".to_owned())?;
     id_from_bytes(&bytes)
+}
+
+pub fn id_from_manifest_key(dir: &Path) -> Result<Option<String>, String> {
+    let manifest_path = dir.join("manifest.json");
+    let raw = match std::fs::read_to_string(&manifest_path) {
+        Ok(raw) => raw,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    let parsed: serde_json::Value = serde_json::from_str(&raw)
+        .map_err(|error| format!("manifest.json isn't valid: {error}"))?;
+    let Some(key) = parsed.get("key").and_then(serde_json::Value::as_str) else {
+        return Ok(None);
+    };
+    let cleaned: String = key
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with("-----"))
+        .flat_map(str::chars)
+        .filter(|ch| !ch.is_ascii_whitespace())
+        .collect();
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(cleaned)
+        .map_err(|_| "the extension manifest key isn't valid base64".to_owned())?;
+    if der.is_empty() {
+        return Err("the extension manifest key is empty".into());
+    }
+    let digest = Sha256::digest(&der);
+    Ok(Some(encode_id(&digest[..ID_BYTES])))
 }
 
 #[cfg(test)]
