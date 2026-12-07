@@ -9,18 +9,24 @@ use crate::popovers::context_menu::{MenuEntry, MenuItem};
 use crate::popovers::menu_items::browser_layout_items;
 use crate::primitives::controls::IconButton;
 use crate::primitives::icons::Icon;
-use crate::window::chrome::Chrome;
 
 pub fn shown_on(platform: Platform) -> bool {
     !platform.is_mac()
 }
 
-pub fn button(c: &Chrome, size: f32, radius: f32, glyph: f32) -> IconButton {
-    let emit = c.emit.clone();
-    IconButton::new("app-menu-button", Icon::Ellipsis, c.p)
+pub fn button(
+    emit: &crate::msg::Emit,
+    p: &crate::look::Palette,
+    glyph_icon: Icon,
+    size: f32,
+    radius: f32,
+    glyph: f32,
+) -> IconButton {
+    let emit = emit.clone();
+    IconButton::new("app-menu-button", glyph_icon, p)
         .square(size, radius)
         .glyph(glyph)
-        .tooltip("Menu", c.p)
+        .tooltip("Menu", p)
         .on_click(move |event, window, cx| {
             emit.send(
                 Msg::Menu(Some((MenuTarget::App, event.position()))),
