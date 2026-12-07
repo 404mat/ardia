@@ -170,8 +170,11 @@ impl HotReloader {
                     },
                 );
             }
-            for gone in state.watched.keys().cloned().collect::<Vec<_>>() {
-                state.settle.forget(&gone);
+            let State {
+                watched, settle, ..
+            } = &mut *state;
+            for gone in watched.keys() {
+                settle.forget(gone);
             }
             state.watched = next;
             state
