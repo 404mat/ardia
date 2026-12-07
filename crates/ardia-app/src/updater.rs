@@ -225,6 +225,18 @@ pub fn feed_configured(feed: &str, key: &str) -> bool {
     matches!(scheme.as_deref(), Some("https" | "http")) && !key.trim().is_empty()
 }
 
+pub fn backend_available() -> bool {
+    platform::Sparkle::available()
+}
+
+pub fn peek_state() -> Option<UpdaterState> {
+    UPDATER.with(|cell| {
+        cell.try_borrow()
+            .ok()
+            .and_then(|updater| updater.as_ref().map(Updater::state))
+    })
+}
+
 pub fn build_configured() -> bool {
     let feed = Updater::feed_override()
         .or_else(|| platform::info_string("SUFeedURL"))
@@ -2151,7 +2163,8 @@ mod platform {
     }
 
     impl Sparkle {
-        pub fn start() -> Option<Sparkle> {
+        fn framework_classes() -> Option<(Retained<AnyObject>, &'static AnyClass, &'static AnyClass)>
+        {
             let bundle: Option<Retained<AnyObject>> =
                 unsafe { msg_send![class!(NSBundle), mainBundle] };
             let bundle = bundle?;
@@ -2167,6 +2180,15 @@ mod platform {
             }
             let standard_class = AnyClass::get(c"SPUStandardUserDriver")?;
             let updater_class = AnyClass::get(c"SPUUpdater")?;
+            Some((bundle, standard_class, updater_class))
+        }
+
+        pub fn available() -> bool {
+            Self::framework_classes().is_some()
+        }
+
+        pub fn start() -> Option<Sparkle> {
+            let (bundle, standard_class, updater_class) = Self::framework_classes()?;
             let delegate: Retained<UpdaterDelegate> =
                 unsafe { msg_send![UpdaterDelegate::alloc(), init] };
             let standard: Option<Retained<AnyObject>> = unsafe {
@@ -2312,6 +2334,9 @@ mod platform {
     pub struct Sparkle;
 
     impl Sparkle {
+        pub fn available() -> bool {
+            false
+        }
         pub fn start() -> Option<Sparkle> {
             None
         }
@@ -2723,6 +2748,9 @@ mod platform {
     }
 
     impl Sparkle {
+        pub fn available() -> bool {
+            data_dir().is_some() && install().is_some()
+        }
         pub fn start() -> Option<Sparkle> {
             let downloads = data_dir()?.join(updates::DOWNLOADS_FOLDER);
             let transport = crate::net::shared_when_first_used()?;

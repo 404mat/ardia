@@ -9,9 +9,11 @@ import {
   CHECKS,
   KNOWN_GAPS,
   NOT_SET_UP,
+  UBO_ID,
   classify,
   connectControl,
-  controlPath,
+  connectFirst,
+  controlEndpoints,
   failed,
   hostPlatform,
   judgeBlockerSettings,
@@ -20,15 +22,19 @@ import {
   judgeExtensionsPage,
   judgeUpdates,
   knownGaps,
+  launchArgs,
+  launchEnv,
   launcherOf,
+  linuxFamily,
   markdown,
   parseArgs,
   pollUntil,
   runFeatureChecks,
   seedSession,
   startFixture,
+  stopFamily,
   updatesExpectation,
-  windowsPipe,
+  windowsPipes,
   wrongPlatformCopy,
 } from "./verify-packaged-features.mjs";
 
@@ -37,6 +43,7 @@ const MAC_SYNC_COPY = [
   "Turn on iCloud Drive in System Settings, or pick any folder that syncs, like Dropbox.",
   "Open iCloud Settings",
   "Syncing will stop on this device. Everything on this Mac stays as it is.",
+  "End-to-end encrypted through iCloud Drive › Ardia Sync.",
 ];
 const PORTABLE_SYNC_COPY = [
   "Your sync folder is unavailable",
@@ -45,16 +52,17 @@ const PORTABLE_SYNC_COPY = [
   "Syncing will stop on this device. Everything on this PC stays as it is.",
 ];
 const READY_BLOCKER = { loaded: true, ready: true, enabled: true, settingsAvailable: true, lists: 6, enabledLists: 4, networkFilters: 90_000, cosmeticFilters: 40_000, error: null };
-const SET_UP = { configured: false, buildConfigured: true, notSetUp: NOT_SET_UP, buildNotSetUp: null, channel: "nightly", canCheck: true, version: "0.3.0" };
+const SET_UP = { started: true, configured: false, buildConfigured: true, backendAvailable: true, notSetUp: NOT_SET_UP, buildNotSetUp: null, channel: "nightly", canCheck: true, version: "0.3.0" };
 const NOT_CONFIGURED = { ...SET_UP, buildConfigured: false, buildNotSetUp: NOT_SET_UP };
+const UBO_TARGET = { type: "background_page", url: `chrome-extension://${UBO_ID}/background.html` };
 
 test("parseArgs reads the launch and attach forms and refuses what can't run", () => {
   const launched = parseArgs(["--app", "/tmp/Ardia.app", "--platform", "macos", "--out", "/tmp/out"]);
   assert.equal(launched.platform, "macos");
   assert.equal(launched.expectUpdates, "auto");
-  assert.equal(launched.timeoutSeconds, 60);
-  const attached = parseArgs(["--attach-pipe", "ardia-control-x", "--cdp-port", "9333", "--platform", "windows", "--out", "/tmp/out", "--known", "copy.platform", "--only", "copy.platform,updates.configured", "--enforce-all"]);
-  assert.equal(attached.attachPipe, "ardia-control-x");
+  assert.equal(launched.timeoutSeconds, 90);
+  const attached = parseArgs(["--attach-data", "/tmp/data", "--cdp-port", "9333", "--platform", "windows", "--out", "/tmp/out", "--known", "copy.platform", "--only", "copy.platform,updates.configured", "--enforce-all"]);
+  assert.equal(attached.attachData, "/tmp/data");
   assert.equal(attached.cdpPort, 9333);
   assert.deepEqual(attached.known, ["copy.platform"]);
   assert.deepEqual(attached.only, ["copy.platform", "updates.configured"]);
@@ -63,7 +71,7 @@ test("parseArgs reads the launch and attach forms and refuses what can't run", (
   assert.throws(() => parseArgs(["--app", "/tmp/a"]), /--out is required/);
   assert.throws(() => parseArgs(["--out", "/tmp/out"]), /--app is required unless attaching/);
   assert.throws(() => parseArgs(["--attach-socket", "/tmp/s", "--out", "/tmp/out"]), /--cdp-port is required/);
-  assert.throws(() => parseArgs(["--attach-socket", "/tmp/s", "--attach-pipe", "p", "--cdp-port", "1", "--out", "/tmp/out"]), /at most one/);
+  assert.throws(() => parseArgs(["--attach-socket", "/tmp/s", "--attach-data", "/tmp/d", "--cdp-port", "1", "--out", "/tmp/out"]), /at most one/);
   assert.throws(() => parseArgs(["--app", "/tmp/a", "--out", "/tmp/o", "--platform", "beos"]), /--platform must be one of/);
   assert.throws(() => parseArgs(["--app", "/tmp/a", "--out", "/tmp/o", "--only", "nope"]), /no check nope/);
   assert.throws(() => parseArgs(["--app", "/tmp/a", "--out", "/tmp/o", "--cdp-port", "70000"]), /1\.\.65535/);
@@ -125,7 +133,13 @@ test("judgeUpdates fails a build that would say updates aren't set up", () => {
   assert.match(judgeUpdates(SET_UP, configured, "0.4.0").detail, /expected 0\.4\.0/);
   assert.match(judgeUpdates({ ...SET_UP, version: "" }, configured).detail, /no version/);
   assert.match(judgeUpdates({ ...SET_UP, channel: "beta" }, configured).detail, /channel "beta"/);
-  assert.equal(judgeUpdates(undefined, configured).ok, false);
+  assert.equal(judgeUpdates(undefined, configured).observed, false);
+  const brokenBackend = judgeUpdates({ ...SET_UP, backendAvailable: false, buildNotSetUp: NOT_SET_UP }, configured);
+  assert.equal(brokenBackend.ok, false, "a build with a feed whose Sparkle or Windows backend can't load fails");
+  assert.match(brokenBackend.detail, /backend doesn't load/);
+  const neverStarted = judgeUpdates({ started: false, buildConfigured: true, backendAvailable: true }, configured);
+  assert.deepEqual([neverStarted.ok, neverStarted.observed], [false, false]);
+  assert.equal(judgeUpdates(NOT_CONFIGURED, configured).observed, true);
 });
 
 test("judgeBlockerSettings fails whenever Settings would grey out Content Blocking", () => {
@@ -145,30 +159,36 @@ test("judgeBlockerSettings fails whenever Settings would grey out Content Blocki
   assert.equal(judgeBlockerSettings(null).ok, false);
 });
 
-test("the extensions checks need a list and a rendered extensions manager", () => {
-  assert.equal(judgeExtensionsList([{ id: "a", name: "Dark Reader", enabled: true }]).ok, true);
-  assert.match(judgeExtensionsList([]).detail, /no user extensions/);
-  assert.equal(judgeExtensionsList({ error: "x" }).ok, false);
+test("the extensions checks need uBlock Origin loaded and a finished, rendered extensions manager", () => {
+  assert.equal(judgeExtensionsList([{ id: UBO_ID, name: "uBlock Origin", enabled: true }]).ok, true);
+  assert.equal(judgeExtensionsList([], [UBO_TARGET]).ok, true, "the component uBlock Origin runs though extensions.list leaves it out");
+  assert.match(judgeExtensionsList([], [UBO_TARGET]).detail, /built-in component extension/);
+  const empty = judgeExtensionsList([], []);
+  assert.deepEqual([empty.ok, empty.observed], [false, true], "an empty list with no uBlock Origin never passes");
+  assert.equal(judgeExtensionsList([{ id: "a", name: "Dark Reader", enabled: true }], []).ok, false);
+  assert.equal(judgeExtensionsList({ error: "x" }).observed, false);
   const rendered = { url: "chrome://extensions/", title: "Extensions", readyState: "complete", manager: true, items: 0, textLength: 120, errorPage: false };
   assert.equal(judgeExtensionsPage(rendered).ok, true);
   assert.equal(judgeExtensionsPage({ ...rendered, manager: false }).ok, false);
   assert.equal(judgeExtensionsPage({ ...rendered, textLength: 0 }).ok, false);
   assert.equal(judgeExtensionsPage({ ...rendered, url: "chrome-error://chromewebdata/", errorPage: true }).ok, false);
   assert.equal(judgeExtensionsPage({ ...rendered, url: "about:blank" }).ok, false);
-  assert.equal(judgeExtensionsPage(null).ok, false);
+  assert.equal(judgeExtensionsPage({ ...rendered, readyState: "interactive" }).ok, false, "a page still loading never passes");
+  assert.equal(judgeExtensionsPage(null).observed, false);
 });
 
-test("known gaps turn a failure into XFAIL and a pass into an XPASS that fails the run", () => {
+test("known gaps turn an observed failure into XFAIL, never an unanswered probe, and a pass into an XPASS", () => {
   const results = [
-    { id: "copy.platform", status: "FAIL", detail: "iCloud" },
-    { id: "extensions.page", status: "PASS", detail: "rendered" },
-    { id: "adblock.blocks", status: "FAIL", detail: "not blocked" },
-    { id: "updates.configured", status: "SKIP", detail: "skipped" },
+    { id: "copy.platform", status: "FAIL", observed: true, detail: "iCloud" },
+    { id: "extensions.page", status: "PASS", observed: true, detail: "rendered" },
+    { id: "adblock.blocks", status: "FAIL", observed: true, detail: "not blocked" },
+    { id: "updates.configured", status: "FAIL", observed: false, detail: "features.status got no answer within 20 s" },
   ];
-  const classified = classify(results, { "copy.platform": "#7450", "extensions.page": "#7451" });
-  assert.deepEqual(classified.map((result) => result.status), ["XFAIL", "XPASS", "FAIL", "SKIP"]);
+  const classified = classify(results, { "copy.platform": "#7450", "extensions.page": "#7451", "updates.configured": "#7143" });
+  assert.deepEqual(classified.map((result) => result.status), ["XFAIL", "XPASS", "FAIL", "FAIL"]);
   assert.match(classified[1].detail, /take extensions.page out of KNOWN_GAPS \(#7451\)/);
-  assert.deepEqual(failed(classified).map((result) => result.id), ["extensions.page", "adblock.blocks"]);
+  assert.match(classified[3].detail, /not the known gap #7143: the probe got no answer/);
+  assert.deepEqual(failed(classified).map((result) => result.id), ["extensions.page", "adblock.blocks", "updates.configured"]);
   assert.deepEqual(knownGaps("windows", { enforceAll: true }), {});
   assert.deepEqual(knownGaps("macos", { extra: ["extensions.page"] }), { "extensions.page": "--known" });
   assert.equal(knownGaps("windows")["copy.platform"], "#7450");
@@ -204,21 +224,80 @@ test("launcherOf finds the packaged launcher on each platform", () => {
   assert.throws(() => launcherOf("/nowhere", "linux", exists, isFile), /has none of bin\/ardia/);
 });
 
-test("windowsPipe matches the control pipe named by ardia.pipes", () => {
+test("windowsPipes lists every free-able slot named in ardia.pipes, then the primary pipe", () => {
   const dir = mkdtempSync(join(tmpdir(), "features-pipes-"));
   try {
-    assert.equal(windowsPipe(dir, []), null);
-    const slot = "0123456789abcdef0123456789ABCDEF";
-    writeFileSync(join(dir, "ardia.pipes"), `\r\n${slot}\r\n`);
-    const names = ["other-pipe", `ardia-control-S-1-5-21-1-${slot.toLowerCase()}`, "ardia-control-S-1-5-21-1-ffffffffffffffffffffffffffffffff"];
-    assert.equal(windowsPipe(dir, names), names[1]);
-    assert.equal(windowsPipe(dir, ["ardia-control-x-ffff"]), null);
+    assert.deepEqual(windowsPipes(dir, []), []);
+    const first = "0123456789abcdef0123456789ABCDEF";
+    const second = "fedcba9876543210fedcba9876543210";
+    writeFileSync(join(dir, "ardia.pipes"), `\r\n${first}\r\n${second}\r\n`);
+    const primary = "ardia-control-S-1-5-21-1-key";
+    const names = ["other-pipe", `${primary}-${second}`, `${primary}-${first.toLowerCase()}`, primary, `${primary}-ffffffffffffffffffffffffffffffff`];
+    assert.deepEqual(windowsPipes(dir, names), [
+      `\\\\.\\pipe\\${primary}-${first.toLowerCase()}`,
+      `\\\\.\\pipe\\${primary}-${second}`,
+      `\\\\.\\pipe\\${primary}`,
+    ]);
+    assert.deepEqual(controlEndpoints({ platform: "windows", attachData: dir }, () => names).length, 3);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
-  assert.equal(controlPath({ attachPipe: "ardia-control-x" }), "\\\\.\\pipe\\ardia-control-x");
-  assert.equal(controlPath({ attachPipe: "\\\\.\\pipe\\p" }), "\\\\.\\pipe\\p");
-  assert.equal(controlPath({ attachSocket: "/tmp/ArdiaControl.sock" }), "/tmp/ArdiaControl.sock");
+  assert.deepEqual(controlEndpoints({ platform: "linux", attachData: "/tmp/data" }), [join("/tmp/data", "ArdiaControl.sock")]);
+  assert.deepEqual(controlEndpoints({ platform: "macos", attachSocket: "/tmp/s.sock" }), ["/tmp/s.sock"]);
+});
+
+test("launches pass the debugging port as a switch and keep Linux off the real home", () => {
+  assert.deepEqual(launchArgs({ cdpPort: 9333 }), ["--no-onboarding", "--remote-debugging-port=9333"]);
+  assert.deepEqual(launchArgs({ cdpPort: 9333, noSandbox: true }).at(-1), "--no-sandbox");
+  const linux = launchEnv({ platform: "linux", dataDir: "/scratch/d", marker: "m1", base: { HOME: "/home/me", PATH: "/bin" }, realHome: "/home/me", exists: () => true });
+  assert.equal(linux.HOME, join("/scratch/d", "home"));
+  for (const key of ["XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME"]) assert.ok(linux[key].startsWith(join("/scratch/d", "home")), key);
+  assert.equal(linux.XAUTHORITY, join("/home/me", ".Xauthority"), "the X display stays reachable");
+  assert.equal(linux.ARDIA_DATA_DIR, "/scratch/d");
+  assert.equal(linux.ARDIA_FEATURES_RUN_ID, "m1");
+  const windows = launchEnv({ platform: "windows", dataDir: "C:/s", marker: "m2", base: { USERPROFILE: "C:/Users/me" } });
+  assert.equal(windows.USERPROFILE, "C:/Users/me");
+  assert.equal(windows.ARDIA_BACKGROUND, "1");
+});
+
+test("linuxFamily finds every process of the run by its marker or data folder", () => {
+  const proc = {
+    "/proc/10/environ": "PATH=/bin\0ARDIA_FEATURES_RUN_ID=run-1\0",
+    "/proc/10/cmdline": "/opt/ardia/bin/ardia\0",
+    "/proc/11/environ": "",
+    "/proc/11/cmdline": "/opt/ardia/lib/ardia/ardia\0--type=renderer\0--user-data-dir=/scratch/d/Chromium\0",
+    "/proc/12/environ": "ARDIA_FEATURES_RUN_ID=run-2\0",
+    "/proc/12/cmdline": "/usr/bin/other\0",
+  };
+  const pids = linuxFamily("run-1", "/scratch/d", {
+    list: () => ["10", "11", "12", "self"],
+    read: (path) => {
+      const key = path.replace(/\\/g, "/");
+      if (!(key in proc)) throw new Error("gone");
+      return proc[key];
+    },
+  });
+  assert.deepEqual(pids, [10, 11]);
+});
+
+test("stopFamily waits for the whole family and kills only what outlives the wait", async () => {
+  let alive = [10, 11];
+  const quick = await stopFamily({ platform: "linux", marker: "m", dataDir: "/d", family: () => alive, kill: () => {}, timeoutMs: 50, afterKillMs: 50 });
+  assert.deepEqual(quick, { clean: false, killed: [10, 11] });
+  const killed = [];
+  const stopped = await stopFamily({
+    platform: "linux",
+    marker: "m",
+    dataDir: "/d",
+    family: () => alive,
+    kill: (_, pids) => {
+      killed.push(...pids);
+      alive = [];
+    },
+    timeoutMs: 50,
+  });
+  assert.deepEqual(stopped, { clean: true, killed: [10, 11] });
+  assert.deepEqual(await stopFamily({ platform: "linux", marker: "m", dataDir: "/d", family: () => [], kill: () => assert.fail("nothing to kill"), timeoutMs: 50 }), { clean: true, killed: [] });
 });
 
 test("seedSession turns control on and onboarding off for the scratch profile", () => {
@@ -307,6 +386,20 @@ test("connectControl answers results and turns error replies into errors", async
   }
 });
 
+test("connectFirst skips endpoints it can't open and uses the first free one", async () => {
+  const ardia = await fakeArdia({ hello: { app: "Ardia" } });
+  const dead = process.platform === "win32" ? `\\\\.\\pipe\\features-dead-${process.pid}` : join(tmpdir(), `features-dead-${process.pid}.sock`);
+  const control = await connectFirst([dead, ardia.path], { connectTimeoutMs: 2000 });
+  try {
+    assert.deepEqual(await control.call("hello"), { app: "Ardia" });
+  } finally {
+    control.close();
+    await ardia.close();
+  }
+  await assert.rejects(connectFirst([dead], { connectTimeoutMs: 500 }), /no free control endpoint/);
+  await assert.rejects(connectFirst([]), /none found/);
+});
+
 test("runFeatureChecks writes a report from features.status and extensions.list", async () => {
   const status = {
     platform: "windows",
@@ -314,7 +407,7 @@ test("runFeatureChecks writes a report from features.status and extensions.list"
     adBlocker: READY_BLOCKER,
     syncCopy: MAC_SYNC_COPY,
   };
-  const ardia = await fakeArdia({ "features.status": status, "extensions.list": [] });
+  const ardia = await fakeArdia({ "features.status": status, "extensions.list": [{ id: UBO_ID, name: "uBlock Origin", enabled: true }] });
   const control = await connectControl(ardia.path);
   const out = mkdtempSync(join(tmpdir(), "features-out-"));
   try {

@@ -2204,6 +2204,19 @@
       "count": 7
     },
     {
+      "id": "rust-socket-area:features",
+      "source": "socket",
+      "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks params against features.status's empty schema, refusing any field, before it runs. features.status changes nothing: it peeks at the updater only if it already started (updater::peek_state, never updater::with, so no updater is made, settled or switched), loads but never starts the updater backend (backend_available), reads the cached ad blocker view, and builds the Sync sentences from Settings' own functions. Its reply carries counts, flags, the app's version and channel, fixed Settings copy and a fixed blocker error code, never the engine's error text, a URL, a page title or a sync folder's contents",
+      "checks": [
+        "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
+        "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
+        "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
+        "crates/ardia-app/src/control_ops/features.rs#fn features_status_reads_the_updater_without_starting_it",
+        "crates/ardia-app/src/control_ops/features.rs#fn the_blocker_row_names_a_fixed_error_code_never_the_engine_text"
+      ],
+      "count": 1
+    },
+    {
       "id": "rust-socket-area:favicons",
       "source": "socket",
       "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",

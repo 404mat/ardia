@@ -506,7 +506,7 @@ export function backtraceCommand({ debuggerPath, launcher, args, xvfb, composito
 export const XVFB_ARGS = ["-a", "-s", "-screen 0 1280x1024x24"];
 export const SHARED_WAYLAND_LIBRARY = "libwayland-client.so.0";
 
-export function displayLaunch({ xvfb = true, wayland = null, noSandbox = false, compositor = false }, launcher, baseEnv) {
+export function displayLaunch({ xvfb = true, wayland = null, noSandbox = false, compositor = false, remoteDebuggingPort = null }, launcher, baseEnv) {
   const env = { ...baseEnv };
   const ardiaArgs = ["--no-onboarding"];
   delete env.WAYLAND_SOCKET;
@@ -524,7 +524,8 @@ export function displayLaunch({ xvfb = true, wayland = null, noSandbox = false, 
   if (noSandbox) ardiaArgs.push("--no-sandbox");
   const underXvfb = xvfb && !wayland;
   const composited = compositor && !wayland;
-  const [command, args] = wayland ? [launcher, ardiaArgs] : launchCommand({ launcher, args: ardiaArgs, xvfb: underXvfb, compositor: composited });
+  const firstArgs = remoteDebuggingPort ? [...ardiaArgs, `--remote-debugging-port=${remoteDebuggingPort}`] : ardiaArgs;
+  const [command, args] = wayland ? [launcher, firstArgs] : launchCommand({ launcher, args: firstArgs, xvfb: underXvfb, compositor: composited });
   return { command, args, ardiaArgs, env, xvfb: underXvfb, compositor: composited };
 }
 
@@ -1668,16 +1669,9 @@ export async function runSmoke(options) {
     server = await startSmokeServer();
 
     const cdpPort = options.features ? await freePort() : null;
-    const baseEnv = {
-      ...process.env,
-      ARDIA_BACKGROUND: "1",
-      ARDIA_DATA_DIR: dataDir,
-      RUST_LOG: "info",
-      [RUN_MARKER]: randomUUID(),
-      ...(cdpPort ? { ARDIA_REMOTE_DEBUGGING_PORT: String(cdpPort) } : {}),
-    };
+    const baseEnv = { ...process.env, ARDIA_BACKGROUND: "1", ARDIA_DATA_DIR: dataDir, RUST_LOG: "info", [RUN_MARKER]: randomUUID() };
     const { command, args, ardiaArgs, env, xvfb, compositor } = displayLaunch(
-      { xvfb: options.xvfb, wayland: sway, noSandbox: options.noSandbox, compositor: options.compositor },
+      { xvfb: options.xvfb, wayland: sway, noSandbox: options.noSandbox, compositor: options.compositor, remoteDebuggingPort: cdpPort },
       layout.launcher,
       baseEnv,
     );

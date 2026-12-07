@@ -144,7 +144,7 @@ $stderrPath = Join-Path $outRoot "stderr.log"
 
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = $exe
-$psi.Arguments = "--no-onboarding"
+$psi.Arguments = if ($NoFeatures) { "--no-onboarding" } else { "--no-onboarding --remote-debugging-port=$cdpPort" }
 $psi.WorkingDirectory = Split-Path -Parent $exe
 $psi.UseShellExecute = $false
 $psi.RedirectStandardOutput = $true
@@ -152,7 +152,6 @@ $psi.RedirectStandardError = $true
 $psi.EnvironmentVariables["ARDIA_BACKGROUND"] = "1"
 $psi.EnvironmentVariables["ARDIA_DATA_DIR"] = $dataDir
 $psi.EnvironmentVariables["RUST_LOG"] = "info,ardia_app=debug"
-if (-not $NoFeatures) { $psi.EnvironmentVariables["ARDIA_REMOTE_DEBUGGING_PORT"] = "$cdpPort" }
 
 $proc = New-Object System.Diagnostics.Process
 $proc.StartInfo = $psi
@@ -231,7 +230,7 @@ try {
   if (-not $NoFeatures) {
     $verifier = Join-Path (Split-Path -Parent $PSScriptRoot) "verify-packaged-features.mjs"
     $featuresOut = Join-Path $outRoot "features"
-    $featureArgs = @($verifier, "--attach-pipe", $pipeName, "--cdp-port", "$cdpPort", "--platform", "windows", "--app", (Split-Path -Parent $exe), "--out", $featuresOut)
+    $featureArgs = @($verifier, "--attach-data", $dataDir, "--cdp-port", "$cdpPort", "--platform", "windows", "--app", (Split-Path -Parent $exe), "--out", $featuresOut)
     if ($ExpectedVersion) { $featureArgs += @("--expected-version", $ExpectedVersion) }
     foreach ($id in $FeaturesKnown) { $featureArgs += @("--known", $id) }
     $savedSummary = $env:GITHUB_STEP_SUMMARY

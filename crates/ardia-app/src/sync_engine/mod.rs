@@ -459,10 +459,7 @@ impl SyncEngine {
         if !keys::uses_keychain(&self.data_dir, self.scratch) {
             return Some(self.data_dir.join(vault::FOLDER_NAME));
         }
-        let home = std::env::var_os("HOME")
-            .map(PathBuf::from)
-            .unwrap_or_default();
-        vault::icloud_default_folder(&home)
+        ordinary_default_folder()
     }
 
     pub fn default_folder_path(&self) -> Option<String> {
@@ -2897,6 +2894,13 @@ fn merge_back(doc: &mut SyncDoc, mut meta: SyncDoc) {
         meta.extra.insert("tabCloses".into(), closes);
     }
     *doc = meta;
+}
+
+pub fn ordinary_default_folder() -> Option<PathBuf> {
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .unwrap_or_default();
+    vault::icloud_default_folder(&home)
 }
 
 fn writable(path: &Path) -> bool {

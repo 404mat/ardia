@@ -55,7 +55,10 @@ pub fn platform_copy_on(platform: Platform) -> Vec<String> {
         copy.extend([shown.title, shown.detail, shown.button.to_owned()]);
     }
     if offers_folder_prompt(platform, None) {
-        copy.extend([CHOOSE_FOLDER_TITLE.to_owned(), choose_folder_detail(platform)]);
+        copy.extend([
+            CHOOSE_FOLDER_TITLE.to_owned(),
+            choose_folder_detail(platform),
+        ]);
     }
     copy
 }

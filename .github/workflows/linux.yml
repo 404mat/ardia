@@ -467,7 +467,7 @@ jobs:
               return 0
             fi
             timeout -k 30s 4m scripts/linux/apt-install.sh sway grim wtype
-            wayland_args=(--wayland --package "$package" --out "$RUNNER_TEMP/smoke-gpui-wayland" --expected-version "$VERSION" --require-ubo --no-features)
+            wayland_args=(--wayland --package "$package" --out "$RUNNER_TEMP/smoke-gpui-wayland" --expected-version "$VERSION" --require-ubo)
             if [ "$ENGINE_EXACT" != true ]; then
               echo "::notice::the Linux engine is the nearest published one, not this commit's own, so Ardia ignoring input while no web page is open (#7284) is a warning here; it fails the smoke once this commit's engine is published and on every release"
               wayland_args+=(--allow-chrome-input-gap)
