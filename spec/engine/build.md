@@ -225,7 +225,8 @@ patches and layers, and the translation units a `BUILD.gn` lists only under cond
 keeps the key, and Linux has its own, as Windows does (`--platform win`, the inputs `scripts/windows/engine/key-inputs.json`
 declares; `spec/engine/build-windows.md`), which adds nothing to the other two; `packages/ardiacore/scripts/fetch-engine.sh`,
 published with each release whose engine changed; `.agents/guides/releasing-reference.md`). After an engine change, rebuild incrementally
-with `scripts/agent/engine-build` and the next app build picks it up. Don't call `autoninja` directly for that: the
+with `scripts/agent/engine-build` and the next app build picks it up (it brings the tree to the checkout's series with
+`sync_tree.py` first, so a patch change needs no separate step 4). Don't call `autoninja` directly for that: the
 script caps siso's parallel jobs by RAM, and siso's defaults ran ~150 mojom generators at once and ran this 32 GB Mac out
 of memory (two kernel watchdog panics, 2026-11-11). Don't run `gn` in the tree either: `engine-build` runs it under the same Python worker cap, and gn sizes lld's `--read-workers` from the CPU count it sees, so a gn run outside the script changes every link command, relinks every build tool and rebuilds what they generate (69,881 steps on mbp2 for an 89-step change, 2026-11-28). `engine-build --dry-run` prints the planned step count; siso's dry run leaves out steps whose command line changed.
 
@@ -475,8 +476,13 @@ so writing them moves no key.
 
 `engine/patches/series.py` does everything with it:
 
-- `apply`: applies the series to the tree, skipping what is applied (step 4 runs it, through
-  `apply-chromium-patches.sh`).
+- `apply`: applies the series to the tree, skipping what is applied. Step 4 doesn't use it any more:
+  `apply-chromium-patches.sh` captures the base and then runs `scripts/engine/ci/sync_tree.py`, as Engine CI and
+  `scripts/agent/engine-build` do. `sync_tree.py` materializes the whole series from the base and writes only the
+  files whose bytes differ, so a fresh tree gets the whole series. A warm tree built from an earlier series moves to
+  this one with its untouched files' mtimes kept, even when a hook moved between a layer's `apply.sh` and a patch and
+  its signature changed, which `apply`'s forward and reverse checks can't take (#7514;
+  `scripts/engine/tests/test_warm_tree_sync.py` covers both platforms, on fixtures and on the pinned series bases).
 - `capture-base`: records every file the series touches as it is before the series (the base). Step 4 runs it
   just before it applies the series, so a fresh or rebased checkout records its own. When the checkout moves to
   another Chromium version, `01-sync.sh` sets the old one aside as `<base>.<old version>`
@@ -684,7 +690,7 @@ The live tree in `~/chromium-build` has been Helium's since 2026-10-23 (0.2.40-n
 | 1. Fetch Chromium's tag (`CHROMIUM_VERSION` in `env.sh`) at depth 1 and check it out, then `gclient sync --no-history` of its deps for the Mac with the PGO profiles (`checkout_pgo_profiles`), then its hooks; on a version move, sets the old series base aside first | `01-sync.sh` | ~40 min, 30 GB (deps alone, re-cloned: 7 min; 3.5 min for 156 on 2026-10-25, every git dep deleted first) |
 | 2. Write `out/Release_GN_arm64/args.gn` from `gn_defines.sh`, then `gn gen` | `02-gn-args.sh` | 5 s |
 | 3. Helium, as Ardia takes it ([Helium](#helium)), in stages: `pins` (the checkouts are at the pinned commits, unmodified and made for this Chromium, and `deps.ini` downloads nothing we don't leave out), `guard`, `patches` (Helium's series, then helium-macos's, minus the skip list, with no fuzz), `fixups`, `domsub`, `namesub`, `brand-namesub`, `version`, `resources`. It runs once per tree: `.helium-stages-src`, beside the tree, records the stages that ran and refuses a second run or one that died mid-stage. Each patch's result goes to `~/chromium-build/logs/helium-patches.tsv`. Run it through `scripts/engine/run-step3.py`, then `scripts/engine/run-capture.py`, so the base can be published | `03-helium.py` (`scripts/engine/run-step3.py`) | 2.5 min (2026-10-25: the patches 15 s, the substitutions and resources 2 min) |
-| 4. Our series: `apply-chromium-patches.sh` (`series.py capture-base` and `apply`: the patches, then the layers `engine/chromium/apply.sh` and `engine/ardiacore/apply.sh`) | `04-series.sh` | seconds once every patch applies |
+| 4. Our series: `apply-chromium-patches.sh` (`series.py capture-base`, then `scripts/engine/ci/sync_tree.py`: the patches and the layers, `engine/chromium/apply.sh` and `engine/ardiacore/apply.sh` on the Mac, materialized from the base and written where the bytes differ) | `04-series.sh` | seconds once every patch applies |
 | 5. Regenerate the offline page (`game-resource.sh`), compile `chrome_framework` (ArdiaCore; the app's build stages it from `out/Release_GN_arm64`) | `05-build.sh` | first build 2.5 h (official, ThinLTO, PGO; 2026-10-18), 2 h for 156 at siso's full parallelism (2026-10-25: 1 h 51 min of compiling, then 7.5 min to the linked framework; free memory never under 59 %), 2 h 24 min for 157 to its first compile errors (2026-11-09), then 11 min to the linked framework once they were fixed; incremental: the compile, then a ThinLTO relink of the framework, about 7 min (its cache, `thinlto-cache`, keeps that short) |
 
 After a build, `helium-check-build.py` (read only) checks the framework and its paks for what we leave out of
