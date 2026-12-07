@@ -2949,13 +2949,14 @@
     {
       "id": "programmable-plugin:bridge",
       "source": "plugin-extension",
-      "guard": "Each running plugin that bundles an unpacked extension or declares capabilities.scripts gets its own WebSocket listener bound to 127.0.0.1:0 only, with a fresh 256-bit secret per start (SHA-256 of three v4 UUIDs). The handshake refuses any Host other than 127.0.0.1:<port> (DNS rebinding) and any Origin that isn't chrome-extension://<32 a-p id>, so web pages and origin-less local processes never connect. The first frame must be an auth frame whose token matches in constant time and whose pluginId matches, within 3 s, or the socket is closed. At most 8 clients (authenticated or pending), 1 MiB per message and frame, 4 MiB queued per client, topics of 1 to 128 bytes with no control characters. Only the extension's background service worker holds the secret: content scripts reach it through chrome.runtime ports, and MAIN-world scripts only through window.postMessage to the isolated relay, so page JavaScript never sees it and plugins are told the source of every message. Disabling, reloading or quitting closes the listener, shuts every client socket and waits for every bridge thread to end",
+      "guard": "Each running plugin that bundles an unpacked extension or declares capabilities.scripts gets its own WebSocket listener bound to 127.0.0.1:0 only, with a fresh 256-bit secret per start (SHA-256 of three v4 UUIDs). The handshake refuses any Host other than 127.0.0.1:<port> (DNS rebinding) and any Origin that isn't chrome-extension://<32 a-p id>, so web pages and origin-less local processes never connect. The first frame must be an auth frame whose token matches in constant time and whose pluginId matches, within 3 s of connecting, or a timer shuts the socket even if the handshake or frame is still trickling in. At most 8 clients (authenticated or pending), 1 MiB per message and frame, 4 MiB queued per client, topics of 1 to 128 bytes with no control characters. Only the extension's background service worker holds the secret: content scripts reach it through chrome.runtime ports, and MAIN-world scripts only through window.postMessage to the isolated relay, so page JavaScript never sees it and plugins are told the source of every message. Disabling, reloading or quitting closes the listener, shuts every client socket and waits for every bridge thread to end",
       "checks": [
         "crates/ardia-app/src/plugins/v3/bridge.rs#pub fn handshake_refusal(",
         "crates/ardia-app/src/plugins/v3/bridge.rs#pub fn same_secret(",
         "crates/ardia-app/src/plugins/v3/bridge.rs#pub fn extension_origin(",
         "crates/ardia-app/src/plugins/v3/bridge.rs#MAX_CLIENTS",
         "crates/ardia-app/src/plugins/v3/bridge.rs#MAX_QUEUE_BYTES",
+        "crates/ardia-app/src/plugins/v3/bridge.rs#ardia-plugin-bridge-auth",
         "crates/ardia-app/src/plugins/v3/bridge.rs#pub fn incoming(",
         "crates/ardia-app/src/plugins/v3/bridge.rs#pub fn close(",
         "crates/ardia-app/src/plugins/v3/bridge_shim.rs#pub fn exposes_shim("

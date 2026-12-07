@@ -355,6 +355,7 @@ impl Pillars {
             }
             return;
         }
+        self.waits.store(0, Ordering::Release);
         let mut problems = Vec::new();
         let config = self.bridge_config();
         let wanted = self.stage_all(config.as_ref(), &mut problems);

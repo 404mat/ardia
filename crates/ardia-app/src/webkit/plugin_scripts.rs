@@ -108,7 +108,3 @@ pub fn set(owner: &str, scripts: Vec<WebKitScript>) {
         }
     });
 }
-
-pub fn count(owner: &str) -> usize {
-    REGISTRY.with(|registry| registry.borrow().owners.get(owner).map_or(0, Vec::len))
-}

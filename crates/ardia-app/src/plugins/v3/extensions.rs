@@ -107,15 +107,10 @@ struct Round<'a> {
 
 impl Round<'_> {
     fn install(&mut self, profile: &str, wanted: &Wanted, list: &[Listed]) {
-        let path = path_text(&wanted.path);
-        let (service, args) = if wanted.crx {
-            (INSTALL_CRX, json!({ "path": path }))
-        } else {
-            (INSTALL, json!({ "path": path }))
-        };
+        let service = if wanted.crx { INSTALL_CRX } else { INSTALL };
         let id = match self
             .host
-            .call(profile, service, args)
+            .call(profile, service, json!({ "path": path_text(&wanted.path) }))
             .and_then(|reply| installed_id(&reply))
         {
             Ok(id) => id,

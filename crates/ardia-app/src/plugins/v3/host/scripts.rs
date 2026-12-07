@@ -6,16 +6,14 @@ use serde_json::Value;
 
 use super::super::pillars::{Pillars, SCRIPTS_MODULE};
 use super::super::scripts::{parse_script, parse_style};
-use super::text_arg;
-
-pub const RETIRED: &str = "the plugin is stopping";
+use super::{STOPPED, text_arg};
 
 const SCRIPT_TS: &str = "{ id?: string; matches: string[]; excludeMatches?: string[]; code: string; runAt?: \"document_start\" | \"document_end\" | \"document_idle\"; world?: \"ISOLATED\" | \"MAIN\"; allFrames?: boolean }";
 const STYLE_TS: &str = "{ id?: string; matches: string[]; excludeMatches?: string[]; css: string; allFrames?: boolean }";
 
 fn live(pillars: &Arc<Pillars>) -> Result<(), String> {
     if pillars.is_retired() {
-        Err(RETIRED.into())
+        Err(STOPPED.into())
     } else {
         Ok(())
     }

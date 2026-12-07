@@ -53,14 +53,6 @@ pub fn set_overlay(overlay: Option<Overlay>) -> bool {
     true
 }
 
-pub fn overlay() -> Option<Overlay> {
-    OVERLAY
-        .read()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
-        .as_deref()
-        .cloned()
-}
-
 fn current() -> Option<Arc<Overlay>> {
     OVERLAY
         .read()
@@ -87,24 +79,6 @@ pub fn radius(name: &str) -> Option<f32> {
 pub fn role_value(dark: bool, name: &str, value: &Value) -> Result<RoleValue, String> {
     let mut scratch = *tokens::roles(dark);
     crate::theme_file::checked(&mut scratch, name, value)
-}
-
-pub fn radius_value(name: &str, value: &Value) -> Result<f32, String> {
-    let Some((_, max)) = crate::theme_look::radius_limits().find(|(given, _)| *given == name)
-    else {
-        return Err("isn't a corner radius".into());
-    };
-    value
-        .as_f64()
-        .map(|number| number as f32)
-        .filter(|number| number.is_finite() && *number >= 0.0 && *number <= max)
-        .ok_or_else(|| format!("must be a number from 0 to {max}"))
-}
-
-pub fn radius_names() -> Vec<&'static str> {
-    crate::theme_look::radius_limits()
-        .map(|(name, _)| name)
-        .collect()
 }
 
 #[cfg(test)]
@@ -137,16 +111,12 @@ mod tests {
     }
 
     #[test]
-    fn role_and_radius_values_are_checked() {
+    fn role_values_are_checked() {
         assert!(role_value(true, "card", &Value::String("#ff0000".into())).is_ok());
         assert!(role_value(true, "card", &Value::String("red".into())).is_err());
         assert!(role_value(true, "nope", &Value::String("#ff0000".into())).is_err());
         assert!(role_value(true, "grain", &serde_json::json!(0.5)).is_ok());
         assert!(role_value(true, "grain", &serde_json::json!(5)).is_err());
-        assert_eq!(radius_value("row", &serde_json::json!(8)), Ok(8.0));
-        assert!(radius_value("row", &serde_json::json!(800)).is_err());
-        assert!(radius_value("nope", &serde_json::json!(8)).is_err());
-        assert!(radius_names().contains(&"panel"));
         assert!(Overlay::default().is_empty());
     }
 }

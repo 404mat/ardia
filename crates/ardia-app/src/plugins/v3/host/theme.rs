@@ -18,9 +18,9 @@ const OVERRIDE_TS: &str = "string | null | { mode?: \"light\" | \"dark\" | \"any
 pub fn resolve(
     pillars: &Pillars,
     given: Option<&Value>,
-) -> Result<Option<(String, Overlay)>, String> {
+) -> Result<(String, Option<Overlay>), String> {
     match given {
-        None | Some(Value::Null) => Ok(None),
+        None | Some(Value::Null) => Ok((String::new(), None)),
         Some(Value::String(id)) => {
             let theme = pillars
                 .manifest()
@@ -32,10 +32,10 @@ pub fn resolve(
             let spec: Value =
                 serde_json::from_str(&theme.spec).map_err(|error| error.to_string())?;
             let overlay = parse_override(&spec).map_err(|problems| problems.join("; "))?;
-            Ok(Some((theme.id.clone(), overlay)))
+            Ok((theme.id.clone(), Some(overlay)))
         }
         Some(spec) => parse_override(spec)
-            .map(|overlay| Some(("runtime".to_owned(), overlay)))
+            .map(|overlay| ("runtime".to_owned(), Some(overlay)))
             .map_err(|problems| problems.join("; ")),
     }
 }
@@ -73,11 +73,7 @@ pub fn module(ctx: &Arc<PluginCtx>, pillars: Option<&Arc<Pillars>>) -> HostModul
             Signature::new().param("spec", OVERRIDE_TS).returns("boolean"),
             move |args| {
                 let pillars = granted(&apply.0, apply.1.as_ref())?;
-                let chosen = resolve(&pillars, args.first())?;
-                let (label, overlay) = match chosen {
-                    Some((label, overlay)) => (label, Some(overlay)),
-                    None => (String::new(), None),
-                };
+                let (label, overlay) = resolve(&pillars, args.first())?;
                 Ok(Value::Bool(pillars.themes().set_base(&pillars.id, &label, overlay)))
             },
         )
@@ -90,11 +86,7 @@ pub fn module(ctx: &Arc<PluginCtx>, pillars: Option<&Arc<Pillars>>) -> HostModul
             move |args| {
                 let pillars = granted(&site.0, site.1.as_ref())?;
                 let host = text_arg(&args, 0, "site")?;
-                let chosen = resolve(&pillars, args.get(1))?;
-                let (label, overlay) = match chosen {
-                    Some((label, overlay)) => (label, Some(overlay)),
-                    None => (String::new(), None),
-                };
+                let (label, overlay) = resolve(&pillars, args.get(1))?;
                 pillars
                     .themes()
                     .set_site(&pillars.id, &host, &label, overlay)

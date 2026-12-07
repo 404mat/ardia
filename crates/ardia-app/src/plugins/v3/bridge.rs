@@ -22,7 +22,6 @@ pub const MAX_TOPIC_BYTES: usize = 128;
 pub const AUTH_WINDOW: Duration = Duration::from_secs(3);
 pub const READ_WAIT: Duration = Duration::from_millis(40);
 pub const CLOSE_BUDGET: Duration = Duration::from_secs(2);
-pub const TOKEN_HEX: usize = 64;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum BridgeEvent {
@@ -106,7 +105,7 @@ pub fn handshake_refusal(request: &Request, port: u16) -> Option<&'static str> {
         return Some("wrong host");
     }
     if extension_origin(header("origin")).is_none() {
-        return Some("only the plugin's own extensions may connect");
+        return Some("only a Chrome extension may connect");
     }
     None
 }
@@ -376,7 +375,17 @@ fn accept_all(listener: &TcpListener, shared: &Arc<Shared>) {
         );
         if started.is_err() {
             shared.clients.lock().remove(&id);
+            continue;
         }
+        let watched = Arc::downgrade(shared);
+        crate::counted::schedule_under("ardia-plugin-bridge-auth", AUTH_WINDOW, move || {
+            if let Some(shared) = watched.upgrade()
+                && let Some(client) = shared.clients.lock().get(&id)
+                && !client.authed
+            {
+                let _ = client.stream.shutdown(Shutdown::Both);
+            }
+        });
     }
 }
 

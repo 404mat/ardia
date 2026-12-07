@@ -112,7 +112,8 @@ impl ManifestV3 {
             feed(&mut hasher, &command.title);
         }
         if self.contributions != Contributions::default() {
-            hasher.update(serde_json::to_vec(&self.contributions).unwrap_or_default());
+            let contributed = serde_json::to_string(&self.contributions).unwrap_or_default();
+            feed(&mut hasher, &contributed);
         }
         let digest = hasher.finalize();
         digest.iter().map(|byte| format!("{byte:02x}")).collect()

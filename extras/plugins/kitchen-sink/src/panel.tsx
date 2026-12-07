@@ -5,7 +5,7 @@ import { list as listScripts, updateStyle } from "ardia/scripts";
 import { overrides } from "ardia/theme";
 import { active, activeChanged } from "ardia/tabs";
 import { start, post, message as workerMessage } from "ardia/worker";
-import { appendFeed, describe, hostOf } from "./sink";
+import { appendFeed, badgeCss, describe, hostOf } from "./sink";
 import type { BridgeMessage, Feed } from "./sink";
 
 type TabContext = { id: string; url: string; title: string } | null;
@@ -47,9 +47,11 @@ export default function KitchenSink(_props: {}, cx: ViewContext<{}>) {
   const recolor = () => {
     const next = (color + 1) % BADGE_COLORS.length;
     setColor(next);
-    updateStyle("page", `.kitchen-sink-badge { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; padding: 6px 12px; border-radius: 999px; background: ${BADGE_COLORS[next]}; color: #ffffff; font: 600 12px/1.4 system-ui, sans-serif; }`);
+    updateStyle("page", badgeCss(BADGE_COLORS[next]));
     note(`page style → ${BADGE_COLORS[next]}`);
   };
+
+  const registered = listScripts();
 
   return (
     <div class="flex flex-col size-full bg-background text-foreground">
@@ -59,11 +61,11 @@ export default function KitchenSink(_props: {}, cx: ViewContext<{}>) {
       </div>
       <div class="flex flex-row gap-2 px-3 text-xs text-muted shrink-0">
         <div>{`${clients} bridge client${clients === 1 ? "" : "s"}`}</div>
-        <div>{`${listScripts().scripts.length} scripts · ${listScripts().styles.length} styles`}</div>
+        <div>{`${registered.scripts.length} scripts · ${registered.styles.length} styles`}</div>
         <div>{themed ? "theme on" : "stock theme"}</div>
       </div>
       <div class="flex flex-row gap-2 px-3 py-2 shrink-0">
-        <div class="px-3 py-1 rounded-full bg-surface-hover text-xs cursor-pointer" onClick={() => recolor()}>
+        <div class="px-3 py-1 rounded-full bg-surface-hover text-xs cursor-pointer" onClick={recolor}>
           Recolor page badge
         </div>
       </div>

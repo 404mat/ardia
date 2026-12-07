@@ -47,6 +47,10 @@ export function chunks(text: string, size: number): string[] {
   return out;
 }
 
+export function badgeCss(color: string): string {
+  return `.kitchen-sink-badge { position: fixed; right: 16px; bottom: 16px; z-index: 2147483647; padding: 6px 12px; border-radius: 999px; background: ${color}; color: #ffffff; font: 600 12px/1.4 system-ui, sans-serif; }`;
+}
+
 export function nextTheme(current: string | null): string | null {
   return current === SINK_THEME ? null : SINK_THEME;
 }
