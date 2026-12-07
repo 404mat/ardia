@@ -23,8 +23,6 @@ pub enum Blast {
     Cdp,
     ChromeOverrides,
     WebViewOrigins,
-    Extensions,
-    Scripts,
     SecretsClipboard,
     PageScripts,
 }
