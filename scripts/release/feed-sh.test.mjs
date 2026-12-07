@@ -25,6 +25,13 @@ done
 printf '%s' "$STUB_FEED"
 `;
 
+const gh = `#!/usr/bin/env bash
+echo "gh $*" >> "$STUB_GH_LOG"
+[ "$1 $2 $3" = "api --paginate repos/ardia-browser/ardia/releases?per_page=100" ] || { echo "unexpected: gh $*" >&2; exit 2; }
+[ "\${STUB_GH_FAIL:-}" != 1 ] || exit 1
+printf '%s' "$STUB_CARRIED"
+`;
+
 function check(t, { arch, feedUrl, env, before = true }) {
   const work = mkdtempSync(join(tmpdir(), "ac-feed-sh-"));
   t.after(() => rmSync(work, { recursive: true, force: true }));
@@ -35,12 +42,14 @@ function check(t, { arch, feedUrl, env, before = true }) {
   writeFileSync(join(contents, "Info.plist"), `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>SUFeedURL</key><string>${feedUrl}</string></dict></plist>`);
   mkdirSync(join(work, "bin"));
   writeFileSync(join(work, "bin/curl"), curl);
+  writeFileSync(join(work, "bin/gh"), gh);
   chmodSync(join(work, "bin/curl"), 0o755);
+  chmodSync(join(work, "bin/gh"), 0o755);
   const app = join(contents, "..");
   const args = [version, ...(before ? ["--before-publish"] : []), app];
   return spawnSync(feedSh, args, {
     encoding: "utf8",
-    env: { ...process.env, PATH: `${join(work, "bin")}:${process.env.PATH}`, ARDIA_ARCH: arch, STUB_FEED: "", STUB_REDIRECT: "", STUB_UPSTREAM: "", ...env },
+    env: { ...process.env, PATH: `${join(work, "bin")}:${process.env.PATH}`, ARDIA_ARCH: arch, STUB_FEED: "", STUB_REDIRECT: "", STUB_UPSTREAM: "", STUB_CARRIED: "", STUB_GH_LOG: join(work, "gh.log"), ...env },
   });
 }
 
@@ -59,10 +68,20 @@ test("feed.sh resolves the Intel app in dist/<version>-x86_64", onMac, (t) => {
   assert.match(result.stdout, /^PASS {2}feed lists \S+ {2}\(https:\/\/ardia\.dev\/appcast-x86_64\.xml\)/);
 });
 
-test("before the first Intel publish, a 404 behind ardia.dev's redirect to GitHub passes", onMac, (t) => {
+test("before the first Intel publish, a 404 behind ardia.dev's redirect to GitHub passes when no release ever published the Intel feed", onMac, (t) => {
   const result = check(t, { arch: "x86_64", feedUrl: "https://ardia.dev/appcast-x86_64.xml", env: { STUB_REDIRECT: `302 ${upstream}`, STUB_UPSTREAM: "404" } });
   assert.equal(result.status, 0, result.stdout + result.stderr);
-  assert.match(result.stdout, /^PASS {2}feed redirects to \S+appcast-x86_64\.xml, which has no appcast-x86_64\.xml yet: the first x86_64 publish starts it/);
+  assert.match(result.stdout, /^PASS {2}feed redirects to \S+appcast-x86_64\.xml, and no release has published appcast-x86_64\.xml yet: the first x86_64 publish starts it/);
+});
+
+test("a 404 for an Intel feed some release already published, or a history that can't be read, fails loudly", onMac, (t) => {
+  const lost = check(t, { arch: "x86_64", feedUrl: "https://ardia.dev/appcast-x86_64.xml", env: { STUB_REDIRECT: `302 ${upstream}`, STUB_UPSTREAM: "404", STUB_CARRIED: "v0.2.51\nv0.2.51-nightly.3\n" } });
+  assert.notEqual(lost.status, 0);
+  assert.match(lost.stdout, /^FAIL {2}feed answers {2}\(\S+ is a 404, but v0\.2\.51 already published appcast-x86_64\.xml: the x86_64 feed is lost from the latest release/);
+
+  const unread = check(t, { arch: "x86_64", feedUrl: "https://ardia.dev/appcast-x86_64.xml", env: { STUB_REDIRECT: `302 ${upstream}`, STUB_UPSTREAM: "404", STUB_GH_FAIL: "1" } });
+  assert.notEqual(unread.status, 0);
+  assert.match(unread.stdout, /the release history couldn't be read/);
 });
 
 test("a missing Intel feed fails when ardia.dev doesn't redirect to GitHub, after a publish, and for Apple Silicon", onMac, (t) => {

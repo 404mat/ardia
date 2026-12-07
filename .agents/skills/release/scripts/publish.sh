@@ -180,6 +180,10 @@ if [ "$arch" != arm64 ]; then
   else
     die "v$version isn't published: publish the Apple Silicon $version first, then add the $arch assets to its release"
   fi
+  if [ "$channel" = stable ] && [ "$stable_tag" != "v$version" ]; then
+    [ "$dry" = 1 ] && echo "note: the latest release is $stable_tag, not v$version: a real $arch publish of $version waits for v$version to be latest" \
+      || die "the latest release is $stable_tag, not v$version: $feed_name is served from the latest release, so a $arch $version published now would never reach Intel copies; ship the $arch build of $stable_tag instead (nothing was uploaded)"
+  fi
   feed_redirect="$LATEST_DOWNLOAD_URL/$feed_name"
   redirects=("https://ardia.dev/$feed_name $feed_redirect")
   [ "$channel" = nightly ] && redirects+=("https://ardia.dev/nightly-intel $REPO_URL/releases/download/nightly/$nightly_dmg_name")

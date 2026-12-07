@@ -258,3 +258,34 @@ test("an Apple Silicon stable carries the latest release's appcast-x86_64.xml in
   assert.doesNotMatch(none.out, /x86_64/);
   assert.deepEqual(none.commands.filter((line) => line !== create(none)), []);
 });
+
+test("a retried Intel stable stops before uploading anything once a newer stable is the latest release", (t) => {
+  const stable = "0.2.52";
+  const { run } = setup(t, {
+    arch: "x86_64",
+    version: stable,
+    latest: "v0.2.53",
+    stables: ["v0.2.53", "v0.2.52", "v0.2.50"],
+    releasesWith: { "v0.2.53": { "appcast.xml": armFeed }, [`v${stable}`]: {}, "v0.2.50": {} },
+  });
+  const result = run([], realIntel);
+  assert.notEqual(result.status, 0);
+  assert.match(result.err, /the latest release is v0\.2\.53, not v0\.2\.52: appcast-x86_64\.xml is served from the latest release/);
+  assert.deepEqual(result.commands, []);
+  assert.doesNotMatch(result.gh, /release (upload|create|edit)/);
+
+  const current = setup(t, { arch: "x86_64", version: stable, latest: `v${stable}`, stables: [`v${stable}`, "v0.2.50"], releasesWith: { [`v${stable}`]: {}, "v0.2.50": {} } }).run(["--dry-run"]);
+  assert.equal(current.status, 0, current.err + current.out);
+  assert.deepEqual(current.commands.at(-1), `+ gh release upload v${stable} -R ardia-browser/ardia --clobber <work>/appcast-x86_64.xml`);
+});
+
+test("an Apple Silicon stable lists the latest release's assets once, for both feeds", (t) => {
+  const stable = "0.2.52";
+  const listings = (result) => result.gh.split("\n").filter((line) => line.startsWith("gh release view v0.2.50 -R ardia-browser/ardia --json assets")).length;
+  const none = setup(t, { arch: "arm64", version: stable, releasesWith: { "v0.2.50": { "appcast.xml": armFeed } } }).run(["--dry-run"]);
+  assert.equal(none.status, 0, none.err + none.out);
+  assert.equal(listings(none), 1, none.gh);
+  const carried = setup(t, { arch: "arm64", version: stable, releasesWith: { "v0.2.50": { "appcast.xml": armFeed, "appcast-x86_64.xml": armFeed } } }).run(["--dry-run"]);
+  assert.equal(carried.status, 0, carried.err + carried.out);
+  assert.equal(listings(carried), 1, carried.gh);
+});

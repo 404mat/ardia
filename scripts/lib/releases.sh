@@ -76,10 +76,17 @@ latest_stable_tag() {
   echo "$tag"
 }
 
+live_feed_listed_tag=""
+live_feed_listed_names=""
 download_live_feed() {
   local tag="$1" dir="$2" name="${3:-appcast.xml}" names
-  names="$(gh release view "$tag" -R "$REPO" --json assets -q '.assets[].name')" \
-    || { echo "error: couldn't list $tag's assets" >&2; exit 1; }
+  if [ "$tag" = "$live_feed_listed_tag" ]; then
+    names="$live_feed_listed_names"
+  else
+    names="$(gh release view "$tag" -R "$REPO" --json assets -q '.assets[].name')" \
+      || { echo "error: couldn't list $tag's assets" >&2; exit 1; }
+    live_feed_listed_tag="$tag" live_feed_listed_names="$names"
+  fi
   grep -qx "$name" <<<"$names" || return 1
   mkdir -p "$dir"
   local attempt

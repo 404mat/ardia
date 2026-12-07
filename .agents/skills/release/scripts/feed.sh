@@ -25,7 +25,16 @@ if ! xml="$(curl -fsSL --max-time 20 --retry 2 "$feed" 2>&1)"; then
     esac
     status="$(curl -sS -o /dev/null -L --max-time 20 -w '%{http_code}' "$upstream" 2>/dev/null || true)"
     if [ "$status" = 404 ]; then
-      echo "PASS  feed redirects to $upstream, which has no $(mac_feed_name "$arch") yet: the first $arch publish starts it  ($feed)"
+      feed_name="$(mac_feed_name "$arch")"
+      if ! carried="$(gh api --paginate "repos/$REPO/releases?per_page=100" --jq ".[] | select(any(.assets[]; .name == \"$feed_name\")) | .tag_name" 2>/dev/null)"; then
+        echo "FAIL  feed answers  ($upstream is a 404, and the release history couldn't be read to show no release ever published $feed_name)"
+        exit 1
+      fi
+      if [ -n "$carried" ]; then
+        echo "FAIL  feed answers  ($upstream is a 404, but $(awk 'NR == 1' <<<"$carried") already published $feed_name: the $arch feed is lost from the latest release, put it back before publishing)"
+        exit 1
+      fi
+      echo "PASS  feed redirects to $upstream, and no release has published $feed_name yet: the first $arch publish starts it  ($feed)"
       exit 0
     fi
     echo "FAIL  feed answers  ($upstream answers ${status:-nothing}, not an appcast or the first release's 404)"
