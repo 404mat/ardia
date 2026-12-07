@@ -13,7 +13,7 @@ final class PageLoginOffers {
   private var observers: [NSObjectProtocol] = []
 
   private init() {
-    for name in [PhoneLogins.changed, UIApplication.didEnterBackgroundNotification, UIApplication.protectedDataWillBecomeUnavailableNotification] {
+    for name in [PhoneLogins.changed, UIScene.willDeactivateNotification, UIApplication.willResignActiveNotification, UIApplication.didEnterBackgroundNotification, UIApplication.protectedDataWillBecomeUnavailableNotification] {
       observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { _ in
         MainActor.assumeIsolated { PageLoginOffers.shared.clearAll() }
       })
@@ -241,6 +241,12 @@ extension PageView {
   func showPasswordOffer(presentation: LoginOfferPresentation, target: PageLoginOfferTarget) {
     let overlap = currentKeyboardOverlap()
     if let existing = passwordOffer,
+       existing.target.page === target.page,
+       existing.target.webView === target.webView,
+       existing.target.pageID == target.pageID,
+       existing.target.observing == target.observing,
+       existing.target.shownGeneration == target.shownGeneration,
+       existing.target.navigation == target.navigation,
        existing.target.document == target.document,
        existing.target.origin == target.origin,
        existing.target.session == target.session,
@@ -265,11 +271,17 @@ extension PageView {
       origin: target.origin,
       onPick: { [weak self] pick, viaSuggestion in
         guard let self else { return }
-        Task { @MainActor [weak self] in _ = await self?.fillPassword(preselected: pick, viaSuggestion: viaSuggestion) }
+        Task { @MainActor [weak self] in
+          guard let self, target.matches(in: self) else { return }
+          _ = await self.fillPassword(preselected: pick, viaSuggestion: viaSuggestion)
+        }
       },
       onAll: { [weak self] in
         guard let self else { return }
-        Task { @MainActor [weak self] in _ = await self?.fillPassword() }
+        Task { @MainActor [weak self] in
+          guard let self, target.matches(in: self) else { return }
+          _ = await self.fillPassword()
+        }
       }
     )
     if button.superview !== self { addSubview(button) }
@@ -318,14 +330,18 @@ extension PageView {
     guard let offer = passwordOffer else { return }
     let availableWidth = max(0, bounds.width - KeyboardVisibilityRules.offerHorizontalMargin * 2)
     let fitting = offer.button.sizeThatFits(CGSize(width: availableWidth, height: KeyboardVisibilityRules.offerMaxHeight))
-    let frame = KeyboardVisibilityRules.offerPillFrame(
+    guard let frame = KeyboardVisibilityRules.offerPillFrame(
       fittingSize: fitting,
       viewBounds: bounds,
       keyboardOverlap: offer.keyboardOverlap,
       safeBottom: safeAreaInsets.bottom,
       obscuredBottom: obscuredInsets.bottom,
       safeTop: safeAreaInsets.top
-    )
+    ) else {
+      offer.button.isHidden = true
+      return
+    }
+    offer.button.isHidden = false
     if offer.button.bounds.size != frame.size || offer.button.center != CGPoint(x: frame.midX, y: frame.midY) {
       offer.button.bounds = CGRect(origin: .zero, size: frame.size)
       offer.button.center = CGPoint(x: frame.midX, y: frame.midY)

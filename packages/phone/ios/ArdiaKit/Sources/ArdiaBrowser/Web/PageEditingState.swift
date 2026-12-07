@@ -29,13 +29,15 @@ public enum KeyboardVisibilityRules {
     safeBottom: CGFloat,
     obscuredBottom: CGFloat,
     safeTop: CGFloat
-  ) -> CGRect {
+  ) -> CGRect? {
     let availableWidth = max(0, viewBounds.width - offerHorizontalMargin * 2)
+    guard availableWidth > 0 else { return nil }
     let width = min(max(ceil(fittingSize.width), min(offerMinWidth, availableWidth)), availableWidth)
     let height = min(max(ceil(fittingSize.height), offerMinHeight), offerMaxHeight)
     let bottomAnchor = keyboardOverlap > 0 ? keyboardOverlap : max(safeBottom, obscuredBottom)
+    let y = viewBounds.height - bottomAnchor - offerGap - height
+    guard y >= safeTop + offerTopMargin else { return nil }
     let x = floor((viewBounds.width - width) / 2)
-    let y = max(safeTop + offerTopMargin, viewBounds.height - bottomAnchor - offerGap - height)
     return CGRect(x: x, y: y, width: width, height: height)
   }
 }

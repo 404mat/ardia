@@ -50,6 +50,26 @@ struct KeyboardVisibilityRulesTests {
     )
     #expect(wide == CGRect(x: 16, y: 454, width: 361, height: 52))
 
+    let exactFit = KeyboardVisibilityRules.offerPillFrame(
+      fittingSize: CGSize(width: 180, height: 40),
+      viewBounds: CGRect(x: 0, y: 0, width: 393, height: 217),
+      keyboardOverlap: 100,
+      safeBottom: 0,
+      obscuredBottom: 0,
+      safeTop: 59
+    )
+    #expect(exactFit == CGRect(x: 106, y: 67, width: 180, height: 40))
+
+    let overlapsByOne = KeyboardVisibilityRules.offerPillFrame(
+      fittingSize: CGSize(width: 180, height: 40),
+      viewBounds: CGRect(x: 0, y: 0, width: 393, height: 216),
+      keyboardOverlap: 100,
+      safeBottom: 0,
+      obscuredBottom: 0,
+      safeTop: 59
+    )
+    #expect(overlapsByOne == nil)
+
     let shortViewport = KeyboardVisibilityRules.offerPillFrame(
       fittingSize: CGSize(width: 180, height: 40),
       viewBounds: CGRect(x: 0, y: 0, width: 393, height: 200),
@@ -58,6 +78,6 @@ struct KeyboardVisibilityRulesTests {
       obscuredBottom: 0,
       safeTop: 59
     )
-    #expect(shortViewport.minY == 67)
+    #expect(shortViewport == nil)
   }
 }
