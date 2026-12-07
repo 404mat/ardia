@@ -33,11 +33,16 @@ magenta_pixels() {
 }
 
 run_x11() {
-  local dir="$out/x11" display=":$((90 + RANDOM % 9))" xvfb snap status best=0 frame count shots
+  local dir="$out/x11" display="" xvfb snap status best=0 frame count shots
   mkdir -p "$dir/frames"
-  Xvfb "$display" -screen 0 1280x1024x24 -nolisten tcp >"$dir/xvfb.log" 2>&1 &
+  Xvfb -displayfd 9 -screen 0 1280x1024x24 -nolisten tcp 9>"$dir/display" >"$dir/xvfb.log" 2>&1 &
   xvfb=$!
-  for _ in $(seq 1 50); do DISPLAY="$display" xdpyinfo >/dev/null 2>&1 && break; sleep 0.2; done
+  for _ in $(seq 1 100); do
+    [ -s "$dir/display" ] && display=":$(awk 'NR == 1 {print $1}' "$dir/display")" && DISPLAY="$display" xdpyinfo >/dev/null 2>&1 && break
+    display=""
+    sleep 0.1
+  done
+  [ -n "$display" ] || { echo "Xvfb never reported a display (xvfb.log)" >"$dir/run.log"; kill "$xvfb" 2>/dev/null; return 1; }
   (
     for shot in $(seq -w 1 90); do
       DISPLAY="$display" scrot -o -z "$dir/frames/$shot.png" >/dev/null 2>&1 || true
@@ -58,7 +63,9 @@ run_x11() {
     count="$(magenta_pixels "$frame")"
     if [ "${count%.*}" -gt "$best" ]; then best="${count%.*}"; cp "$frame" "$dir/x11-page.png"; fi
   done
-  [ -f "$dir/x11-page.png" ] || { frame="$(ls "$dir"/frames/*.png 2>/dev/null | tail -1)"; [ -z "$frame" ] || cp "$frame" "$dir/x11-page.png"; }
+  if [ ! -f "$dir/x11-page.png" ]; then
+    for frame in "$dir"/frames/*.png; do [ -f "$frame" ] && cp "$frame" "$dir/x11-page.png"; done
+  fi
   printf '{"frames":%s,"best_magenta_pixels":%s}\n' "$shots" "$best" >"$dir/screens.json"
   rm -rf "$dir/frames"
   return "$status"

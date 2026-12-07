@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { checkAppPath, checkDataDir, frontPid, MAX_DATA_DIR_BYTES, P_TRANSLATED, parseArgs, processArch, sliceArchs } from "./macos-check.mjs";
+import { checkAppPath, checkDataDir, claimScratch, frontPid, MAX_DATA_DIR_BYTES, P_TRANSLATED, parseArgs, processArch, sliceArchs } from "./macos-check.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const scratch = mkdtempSync(join(tmpdir(), "test-lab-test-"));
@@ -16,27 +16,35 @@ const run = (script, args, env = {}, input = undefined) =>
 
 function stubSsh() {
   const bin = join(scratch, `bin-${Math.random().toString(36).slice(2)}`);
-  mkdirSync(bin);
+  const home = join(bin, "home");
+  mkdirSync(home, { recursive: true });
   const log = join(bin, "calls.log");
+  const forwarded = join(bin, "forwarded.txt");
   writeFileSync(
     join(bin, "ssh"),
     `#!/bin/bash
-args=("$@")
-command="\${args[\${#args[@]}-1]}"
+command="\${@: -1}"
 printf '%s\\n' "$command" >>"${log}"
-case "$command" in
-  *"-cf - ."*) tar -cf - -T /dev/null ;;
-  *) cat >/dev/null ;;
+eval "set -- $command"
+case "$3" in
+  *run-linux.sh* | *run-macos.sh*) shift 5; printf '%s\\n' "$@" >"${forwarded}"; exit 0 ;;
 esac
-exit 0
+cd "${home}" && HOME="${home}" exec "$@"
 `,
   );
   chmodSync(join(bin, "ssh"), 0o755);
-  return { bin, calls: () => readFileSync(log, "utf8").trim().split("\n") };
+  return {
+    bin,
+    home,
+    calls: () => readFileSync(log, "utf8").trim().split("\n"),
+    forwarded: () => readFileSync(forwarded, "utf8").trim().split("\n"),
+  };
 }
 
 test("macos-check refuses installed apps, long or shared data dirs, and bad architectures", () => {
   assert.throws(() => checkAppPath("/Applications/Ardia.app"), /never an installed app/);
+  assert.throws(() => checkAppPath("/Users/someone/Ardia.app", () => "/Applications/Ardia.app"), /resolves to \/Applications\/Ardia\.app/);
+  assert.throws(() => checkAppPath("/Users/someone/Ardia.app", () => "/System/Volumes/Data/Applications/Ardia.app"), /never an installed app/);
   assert.throws(() => checkAppPath("/Applications/Ardia.app/Contents/MacOS/Ardia"), /never an installed app/);
   assert.throws(() => checkAppPath("/tmp/Ardia"), /\.app bundle/);
   assert.doesNotThrow(() => checkAppPath("/Users/someone/test-lab/runs/x/Ardia.app"));
@@ -48,6 +56,28 @@ test("macos-check refuses installed apps, long or shared data dirs, and bad arch
   assert.throws(() => parseArgs(["--app", "/tmp/A.app", "--data", data, "--out", "/tmp/o", "--arch", "ppc"]), /arm64 or x86_64/);
   assert.throws(() => parseArgs(["--app", "/Applications/Ardia.app", "--data", data, "--out", "/tmp/o"]), /never an installed app/);
   assert.equal(parseArgs(["--app", "/tmp/A.app", "--data", data, "--out", "/tmp/o", "--arch", "x86_64", "--as-signed"]).asSigned, true);
+});
+
+test("macos-check claims only a fresh private scratch dir, never an existing profile or a symlink", (t) => {
+  const home = realpathSync(mkdtempSync("/tmp/tlh-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const profile = join(home, "profile");
+  mkdirSync(profile);
+  writeFileSync(join(profile, "session.json"), "live");
+  assert.throws(() => claimScratch(profile, home), /already exists/);
+  symlinkSync(profile, join(home, "link"));
+  assert.throws(() => claimScratch(join(home, "link"), home), /already exists/);
+  mkdirSync(join(home, "lab"));
+  symlinkSync(join(home, "lab"), join(home, "lablink"));
+  const claimed = claimScratch(join(home, "lablink", "run1"), home);
+  assert.equal(claimed, join(home, "lab", "run1"));
+  assert.equal(statSync(claimed).mode & 0o777, 0o700);
+  mkdirSync(join(home, "lab", "run2-app"));
+  assert.throws(() => claimScratch(join(home, "lab", "run2"), home), /run2-app already exists/);
+  const outside = realpathSync(mkdtempSync(join(scratch, "outside-")));
+  symlinkSync(outside, join(home, "escape"));
+  assert.throws(() => claimScratch(join(home, "escape", "run"), home), /must resolve under/);
+  assert.equal(readFileSync(join(profile, "session.json"), "utf8"), "live");
 });
 
 test("macos-check reads Rosetta translation, the front pid and lipo slices", () => {
@@ -74,15 +104,32 @@ test("run-linux.sh syncs the smoke scripts to the lab host and forwards the rele
   const out = join(scratch, "linux-out");
   const res = run("run-linux.sh", ["--host", "lab-mac", "--release", "v0.2.51-nightly.3", "--out", out, "--require-ubo"], { PATH: `${ssh.bin}:${process.env.PATH}` });
   assert.equal(res.status, 0, res.stderr);
-  const calls = ssh.calls();
-  assert.ok(calls.some((c) => /^mkdir -p 'test-lab\/runs\/linux-[^']+\/repo'/.test(c)), calls.join("\n"));
-  assert.ok(calls.some((c) => /tar -C 'test-lab\/runs\/linux-[^']+\/repo' -xf -/.test(c)));
-  const remote = calls.find((c) => c.includes("run-linux.sh"));
-  assert.match(remote, /--release v0\.2\.51-nightly\.3/);
-  assert.match(remote, /--expected-version 0\.2\.51-nightly\.3/);
-  assert.match(remote, /--modes x11\\?,wayland/);
-  assert.match(remote, /--require-ubo/);
-  assert.doesNotMatch(remote, /--host/);
+  const runs = readdirSync(join(ssh.home, "test-lab/runs"));
+  assert.equal(runs.length, 1);
+  assert.ok(existsSync(join(ssh.home, "test-lab/runs", runs[0], "repo/scripts/linux/smoke-gpui.mjs")));
+  const args = ssh.forwarded();
+  assert.deepEqual(args.slice(0, 2), ["--out", `test-lab/runs/${runs[0]}/out`]);
+  for (const [flag, value] of [["--release", "v0.2.51-nightly.3"], ["--expected-version", "0.2.51-nightly.3"], ["--modes", "x11,wayland"], ["--run-id", runs[0]]]) {
+    assert.equal(args[args.indexOf(flag) + 1], value, flag);
+  }
+  assert.ok(args.includes("--require-ubo"));
+  assert.ok(!args.includes("--host"));
+});
+
+test("a hostile package name never reaches a remote shell as code", () => {
+  const ssh = stubSsh();
+  const dir = mkdtempSync(join(scratch, "pkg-"));
+  const name = "Bob's x'$(touch PWNED)'`touch PWNED2` ; rm -rf ~.tar.xz";
+  writeFileSync(join(dir, name), "package bytes");
+  const res = run("run-linux.sh", ["--host", "lab-mac", "--package", join(dir, name), "--out", join(scratch, "hostile-out")], { PATH: `${ssh.bin}:${process.env.PATH}` });
+  assert.equal(res.status, 0, res.stderr);
+  const runs = readdirSync(join(ssh.home, "test-lab/runs"));
+  const args = ssh.forwarded();
+  assert.equal(args[args.indexOf("--package") + 1], `test-lab/runs/${runs[0]}/package.tar.xz`);
+  assert.ok(!existsSync(join(ssh.home, "test-lab/runs", runs[0], "package.tar.xz")), "cleanup removed the staged package");
+  for (const where of [ssh.home, ssh.bin, here]) assert.ok(!existsSync(join(where, "PWNED")) && !existsSync(join(where, "PWNED2")));
+  assert.ok(existsSync(join(ssh.home, "test-lab/runs", runs[0], "repo")));
+  assert.match(run("run-linux.sh", ["--release", "v1.0.0", "--run-id", "a;b"]).stderr, /may hold only letters/);
 });
 
 test("run-macos.sh takes exactly one source and a known architecture", () => {
@@ -92,14 +139,30 @@ test("run-macos.sh takes exactly one source and a known architecture", () => {
   assert.match(run("run-macos.sh", ["--app", join(scratch, "Nope.app")]).stderr, /no app bundle/);
 });
 
-test("run-macos.sh forwards an x86_64 release run to the lab host", () => {
+test("run-macos.sh forwards an x86_64 dmg run to the lab host under a fixed remote name", () => {
   const ssh = stubSsh();
-  const res = run("run-macos.sh", ["--host", "lab-mac", "--release", "v0.2.51", "--arch", "x86_64", "--out", join(scratch, "mac-out")], { PATH: `${ssh.bin}:${process.env.PATH}` });
+  const dir = mkdtempSync(join(scratch, "dmg-"));
+  const dmg = join(dir, "it's x'$(touch PWNED)'.dmg");
+  writeFileSync(dmg, "dmg bytes");
+  const res = run("run-macos.sh", ["--host", "lab-mac", "--dmg", dmg, "--arch", "x86_64", "--expected-version", "0.2.51", "--out", join(scratch, "mac-out")], { PATH: `${ssh.bin}:${process.env.PATH}` });
   assert.equal(res.status, 0, res.stderr);
-  const remote = ssh.calls().find((c) => c.includes("run-macos.sh"));
-  assert.match(remote, /--arch x86_64/);
-  assert.match(remote, /--release v0\.2\.51/);
-  assert.match(remote, /--expected-version 0\.2\.51/);
+  const runs = readdirSync(join(ssh.home, "test-lab/runs"));
+  const args = ssh.forwarded();
+  assert.equal(args[args.indexOf("--arch") + 1], "x86_64");
+  assert.equal(args[args.indexOf("--dmg") + 1], `test-lab/runs/${runs[0]}/input.dmg`);
+  assert.equal(args[args.indexOf("--expected-version") + 1], "0.2.51");
+  assert.ok(!existsSync(join(ssh.home, "test-lab/runs", runs[0], "repo")), "cleanup removed the synced scripts");
+  for (const where of [ssh.home, ssh.bin, here]) assert.ok(!existsSync(join(where, "PWNED")));
+});
+
+test("win11-vm.sh status is valid JSON whatever the VM name holds", () => {
+  const res = run("win11-vm.sh", ["status"], { ARDIA_LAB_WIN_VM: 'odd "name\\', ARDIA_LAB_WIN_ROOT: mkdtempSync(join(scratch, "win-")) });
+  assert.equal(res.status, 0, res.stderr);
+  const status = JSON.parse(res.stdout);
+  assert.equal(status.vm, 'odd "name\\');
+  assert.equal(status.running, false);
+  assert.equal(status.vnc, false);
+  assert.equal(status.windows_iso, null);
 });
 
 test("win11-vm.sh renders a complete autounattend.xml with escaped values", () => {

@@ -4,7 +4,7 @@ set -euo pipefail
 
 usage="usage: run-linux.sh [--host HOST] (--release TAG | --package FILE) [--modes x11,wayland] [--out DIR]
                     [--expected-version V] [--timeout-seconds N] [--require-ubo] [--provision]
-  Smoke-tests a Linux GPUI x64 package (.tar.xz, .deb, .AppImage) in the Tart Ubuntu VM on a lab Mac: syncs this
+  Smoke-tests a Linux GPUI x64 package (.tar.xz, .deb, .AppImage, .rpm) in the Tart Ubuntu VM on a lab Mac: syncs this
   checkout's scripts/test-lab and scripts/linux and the package there, boots the VM, runs scripts/linux/smoke-gpui.mjs
   on X11 (Xvfb) and native Wayland (headless sway) in the guest, and pulls back results.json, smoke-gpui.md, logs and
   screenshots (x11/x11-page.png, wayland/wayland-*.png).
@@ -36,13 +36,21 @@ done
 [ -z "$tag" ] || [ -z "$package" ] || die "pass one of --release and --package"
 [[ "$modes" =~ ^(x11|wayland)(,(x11|wayland))*$ ]] || die "--modes is a comma list of x11 and wayland, got '$modes'"
 [[ "$timeout" =~ ^[0-9]+$ ]] || die "--timeout-seconds is a whole number"
+[ -z "$expected" ] || [[ "$expected" =~ ^[0-9A-Za-z.~+-]+$ ]] || die "--expected-version looks like 0.2.51-nightly.3, got '$expected'"
 [ -z "$tag" ] || { version="$(release_version "$tag")"; expected="${expected:-$version}"; }
+package_kind=""
 if [ -n "$package" ]; then
   [ -f "$package" ] || die "no package at $package"
-  case "$package" in *.tar.xz | *.deb | *.AppImage | *.rpm) ;; *) die "a Linux package is .tar.xz, .deb, .AppImage or .rpm: $package" ;; esac
+  case "$package" in
+    *.tar.xz) package_kind=tar.xz ;;
+    *.deb) package_kind=deb ;;
+    *.AppImage) package_kind=AppImage ;;
+    *.rpm) package_kind=rpm ;;
+    *) die "a Linux package is .tar.xz, .deb, .AppImage or .rpm: $package" ;;
+  esac
 fi
 host="$(lab_host "$host")"
-run_id="${run_id:-$(lab_run_id linux)}"
+if [ -n "$run_id" ]; then run_id="$(safe_id "$run_id" "--run-id")"; else run_id="$(lab_run_id linux)"; fi
 out="${out:-$lab_root/results/$run_id}"
 
 forward=(--modes "$modes" --timeout-seconds "$timeout" --run-id "$run_id")
@@ -53,20 +61,20 @@ forward=(--modes "$modes" --timeout-seconds "$timeout" --run-id "$run_id")
 if [ "$host" != local ]; then
   remote="$lab_remote_root/runs/$run_id"
   note "syncing scripts to $host:$remote"
-  lab_ssh "$host" "mkdir -p '$remote/repo' '$remote/out'"
-  tar -C "$repo_root" -cf - scripts/test-lab scripts/linux | lab_ssh "$host" "tar -C '$remote/repo' -xf -"
+  remote_sh "$host" 'cd ~ && mkdir -p "$1/repo" "$1/out"' "$remote"
+  tar -C "$repo_root" -cf - scripts/test-lab scripts/linux | remote_sh "$host" 'cd ~ && tar -C "$1/repo" -xf -' "$remote"
   if [ -n "$package" ]; then
     note "copying $(basename "$package") to $host"
-    lab_ssh "$host" "cat > '$remote/$(basename "$package")'" <"$package"
-    forward+=(--package "$remote/$(basename "$package")")
+    remote_sh "$host" 'cd ~ && cat >"$1"' "$remote/package.$package_kind" <"$package"
+    forward+=(--package "$remote/package.$package_kind")
   else
     forward+=(--release "$tag")
   fi
   status=0
-  lab_ssh "$host" "cd ~ && '$remote/repo/scripts/test-lab/run-linux.sh' --out '$remote/out' $(printf '%q ' "${forward[@]}")" || status=$?
+  remote_sh "$host" 'cd ~ && script="$1/repo/scripts/test-lab/run-linux.sh" && shift && "$script" "$@"' "$remote" --out "$remote/out" "${forward[@]}" || status=$?
   mkdir -p "$out"
-  lab_ssh "$host" "tar -C '$remote/out' -cf - ." | tar -C "$out" -xf -
-  [ -z "$package" ] || lab_ssh "$host" "rm -f '$remote/$(basename "$package")'"
+  remote_sh "$host" 'cd ~ && tar -C "$1/out" -cf - .' "$remote" | tar -C "$out" -xf -
+  [ -z "$package" ] || remote_sh "$host" 'cd ~ && rm -f "$1"' "$remote/package.$package_kind"
   note "results: $out"
   exit "$status"
 fi
@@ -75,26 +83,29 @@ fi
 vm="$test_lab_dir/linux-vm.sh"
 if [ -n "$tag" ]; then
   package="$(fetch_release_asset "$tag" "Ardia-$version-linux-x64.tar.xz" "$lab_root/cache/releases/$tag")"
+  package_kind=tar.xz
 fi
 mkdir -p "$out"
 "$vm" up >&2
-if [ "$provision" = 1 ] || ! "$vm" ssh 'for tool in node sway grim wtype Xvfb scrot convert; do command -v "$tool" || exit 1; done' >/dev/null 2>&1; then
+if [ "$provision" = 1 ] || ! "$vm" ssh 'for tool in node sway grim wtype Xvfb scrot convert; do command -v "$tool" >/dev/null || exit 1; done'; then
   note "provisioning the guest"
   "$vm" provision >&2
 fi
 guest="/tmp/ardia-lab/$run_id"
+guest_package="$guest/package.$package_kind"
+quoted_guest="$(printf '%q' "$guest")"
 note "copying $(basename "$package") and the smoke scripts into the guest"
-"$vm" ssh "rm -rf /tmp/ardia-lab && mkdir -p '$guest/smoke' '$guest/out'"
-"$vm" put "$package" "$guest/$(basename "$package")"
-tar -C "$repo_root/scripts/linux" -cf - . | "$vm" ssh "tar -C '$guest/smoke' -xf -"
+"$vm" ssh "mkdir -p /tmp/ardia-lab && mkdir -m 700 $quoted_guest && mkdir $quoted_guest/smoke $quoted_guest/out"
+"$vm" put "$package" "$guest_package"
+tar -C "$repo_root/scripts/linux" -cf - . | "$vm" ssh "tar -C $quoted_guest/smoke -xf -"
 "$vm" put "$test_lab_dir/linux-guest-smoke.sh" "$guest/linux-guest-smoke.sh"
-guest_args=(--package "$guest/$(basename "$package")" --smoke "$guest/smoke" --out "$guest/out" --modes "$modes" --timeout-seconds "$timeout")
+guest_args=(--package "$guest_package" --smoke "$guest/smoke" --out "$guest/out" --modes "$modes" --timeout-seconds "$timeout")
 [ -z "$expected" ] || guest_args+=(--expected-version "$expected")
 [ "$require_ubo" = 0 ] || guest_args+=(--require-ubo)
 status=0
-"$vm" ssh "bash '$guest/linux-guest-smoke.sh' $(printf '%q ' "${guest_args[@]}")" >&2 || status=$?
-"$vm" ssh "tar -C '$guest/out' -cf - ." | tar -C "$out" -xf -
-"$vm" ssh "rm -rf '$guest'" || true
+"$vm" ssh "bash $(printf '%q ' "$guest/linux-guest-smoke.sh" "${guest_args[@]}")" >&2 || status=$?
+"$vm" ssh "tar -C $quoted_guest/out -cf - ." | tar -C "$out" -xf -
+"$vm" ssh "rm -rf $quoted_guest" || true
 {
   echo "host=$(hostname -s) vm=$linux_vm package=$(basename "$package") expected=${expected:-any} run=$run_id"
   "$vm" ssh 'uname -srm; . /etc/os-release; echo "$PRETTY_NAME"; node --version' 2>/dev/null

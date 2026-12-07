@@ -32,7 +32,7 @@ if [ -x /media/rosetta/rosetta ] && [ ! -e /proc/sys/fs/binfmt_misc/rosetta ]; t
     --credentials yes --preserve no --fix-binary yes
 fi
 
-if ! dpkg --print-foreign-architectures | grep -qx amd64; then
+if ! grep -x amd64 >/dev/null <<<"$(dpkg --print-foreign-architectures)"; then
   sudo dpkg --add-architecture amd64
   if [ -f /etc/apt/sources.list.d/ubuntu.sources ] && ! grep -q '^Architectures: arm64' /etc/apt/sources.list.d/ubuntu.sources; then
     sudo sed -i '/^Types:/a Architectures: arm64' /etc/apt/sources.list.d/ubuntu.sources

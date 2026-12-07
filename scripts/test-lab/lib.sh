@@ -23,13 +23,33 @@ lab_host() {
   esac
 }
 
+safe_id() {
+  [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] && [ "$1" != . ] && [ "$1" != .. ] || die "${2:-an id} may hold only letters, digits, '.', '_' and '-', got '$1'"
+  echo "$1"
+}
+
 lab_ssh() {
   local host="$1"
   shift
   ssh -o BatchMode=yes -o ConnectTimeout=15 -o ServerAliveInterval=30 "$host" "$@"
 }
 
-lab_run_id() { echo "${1:-run}-$(date -u +%Y%m%dT%H%M%SZ)-$$"; }
+remote_sh() {
+  local host="$1" script="$2"
+  shift 2
+  lab_ssh "$host" "$(printf '%q ' bash -c "$script" lab-remote "$@")"
+}
+
+lab_run_id() { safe_id "${1:-run}-$(date -u +%Y%m%dT%H%M%SZ)-$$" "a run id"; }
+
+real_path() { python3 -I -c 'import os, sys; print(os.path.realpath(sys.argv[1]))' "$1"; }
+
+installed_app() {
+  case "$(real_path "$1")/" in
+    /Applications/* | /System/*) return 0 ;;
+  esac
+  return 1
+}
 
 release_version() {
   local tag="$1"
@@ -45,15 +65,45 @@ release_digest() {
     | python3 -I -c 'import json, sys; name = sys.argv[1]; print(next((a.get("digest") or "" for a in json.load(sys.stdin)["assets"] if a["name"] == name), "").removeprefix("sha256:"))' "$name"
 }
 
+lock_path() {
+  local lock="$1" holder attempt
+  for attempt in $(seq 1 3600); do
+    if mkdir "$lock" 2>/dev/null; then
+      echo "$$" >"$lock/pid"
+      return 0
+    fi
+    holder="$(cat "$lock/pid" 2>/dev/null || true)"
+    if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then
+      rm -rf "$lock"
+      continue
+    fi
+    [ "$attempt" != 1 ] || note "waiting for ${holder:-another run} to finish with $(basename "${lock%.lock}")"
+    sleep 1
+  done
+  die "gave up waiting for $lock"
+}
+
+unlock_path() { [ "$(cat "$1/pid" 2>/dev/null || true)" != "$$" ] || rm -rf "$1"; }
+
 fetch_release_asset() {
-  local tag="$1" name="$2" dest_dir="$3" file sum
+  local tag="$1" name="$2" dest_dir="$3" file sum status=0
+  safe_id "$name" "a release asset name" >/dev/null
   mkdir -p "$dest_dir"
   file="$dest_dir/$name"
+  lock_path "$file.lock"
+  (fetch_locked_asset "$tag" "$name" "$file") || status=$?
+  unlock_path "$file.lock"
+  [ "$status" = 0 ] || exit "$status"
+  echo "$file"
+}
+
+fetch_locked_asset() {
+  local tag="$1" name="$2" file="$3" sum part="$3.part.$$"
   if [ ! -s "$file.sha256" ]; then
-    if curl -fsSL --retry 3 -o "$file.sha256.part" "$(release_url "$tag" "$name.sha256")" 2>/dev/null; then
-      mv "$file.sha256.part" "$file.sha256"
+    if curl -fsSL --retry 3 -o "$part" "$(release_url "$tag" "$name.sha256")" 2>/dev/null; then
+      mv "$part" "$file.sha256"
     else
-      rm -f "$file.sha256.part"
+      rm -f "$part"
       sum="$(release_digest "$tag" "$name")" || sum=""
       [ -n "$sum" ] || die "release $tag publishes neither $name.sha256 nor a GitHub digest for $name"
       echo "$sum  $name" >"$file.sha256"
@@ -61,10 +111,9 @@ fetch_release_asset() {
   fi
   if [ ! -s "$file" ]; then
     note "downloading $name ($tag)"
-    curl -fsSL --retry 3 -o "$file.part" "$(release_url "$tag" "$name")" || die "couldn't download $name from $tag"
-    mv "$file.part" "$file"
+    curl -fsSL --retry 3 -o "$part" "$(release_url "$tag" "$name")" || { rm -f "$part"; die "couldn't download $name from $tag"; }
+    mv "$part" "$file"
   fi
-  sum="$(awk '{print $1; exit}' "$file.sha256")"
+  sum="$(awk 'NR == 1 {print $1}' "$file.sha256")"
   [ "$(shasum -a 256 "$file" | awk '{print $1}')" = "$sum" ] || { rm -f "$file" "$file.sha256"; die "$name doesn't match its published sha256"; }
-  echo "$file"
 }

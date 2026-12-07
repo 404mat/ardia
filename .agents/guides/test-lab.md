@@ -13,9 +13,11 @@ Scripts live in `scripts/test-lab/`. Each one runs on this Mac (`local`) or on a
 | `~/test-lab/cache/releases/<tag>` | release downloads, each checked against its `.sha256` asset or GitHub's asset digest |
 | `~/test-lab/results/<run id>` | results when a run is started on the lab Mac itself |
 | `~/test-lab/windows/` | `virtio-win.iso`, the Windows VM directory, and its tools |
-| `~/.ardia-lab/<id>` | the short private `ARDIA_DATA_DIR` of a macOS hidden instance, removed after the run |
+| `~/.ardia-lab/<id>` | the short private `ARDIA_DATA_DIR` of a macOS hidden instance (created fresh, 0700, removed after the run) |
 
 Override the root with `ARDIA_LAB_ROOT`. Every script takes `--help`.
+
+Every remote command takes its paths as shell-quoted arguments (`remote_sh` in `lib.sh`), run ids may hold only `[A-Za-z0-9._-]`, and a package or dmg is staged on the lab Mac under a fixed name (`package.<ext>`, `input.dmg`), so a file name never reaches a remote shell as code. Concurrent runs keep their own run and guest directories, and release downloads take a per-asset lock.
 
 ## Health Check
 
@@ -33,11 +35,11 @@ scripts/test-lab/run-macos.sh --host <mac-mini-host> --dmg dist/Ardia.dmg --arch
 scripts/test-lab/run-macos.sh --app apps/browser/build-gpui/Ardia.app            # this Mac
 ```
 
-- `macos-check.mjs` launches the app with `open -g -n --arch <arch>`, `ARDIA_BACKGROUND=1`, `ARDIA_TEST_INPUT=1` and a short scratch `ARDIA_DATA_DIR` under `~` (seeded `session.json` with `cliControl: true`), then checks over `ArdiaControl.sock`: `hello`, `status` (a started window and not the mock engine), `new_tab` + `list_tabs` on a loopback page, a native injected click reaching the page, the process architecture (`ps -o flags` carries `P_TRANSLATED` under Rosetta), Ardia never becoming the frontmost app (`lsappinfo front`), and a clean `quit`.
+- `macos-check.mjs` launches the app with `open -g -n --arch <arch>`, `ARDIA_BACKGROUND=1`, `ARDIA_TEST_INPUT=1` and a short scratch `ARDIA_DATA_DIR` under `~` (seeded `session.json` with `cliControl: true`), then checks over `ArdiaControl.sock`: `hello`, `status` (a started window and not the mock engine), `new_tab` + `list_tabs` on a loopback page, a native injected click reaching the page, the process architecture (`ps -o flags` carries `P_TRANSLATED` under Rosetta), Ardia never becoming the frontmost app (`lsappinfo front`), and a clean `quit`. `--data` must not exist yet: the check creates it 0700 under a real directory in your home and refuses an existing path, a symlink, or one that resolves outside home, so it can never seed a live profile. Results carry `status` (`pass`, `skip`, `fail`) and `unverified`, and an app that resolves into `/Applications` or `/System` is refused before either launch.
 - **A distribution-signed build asks before a program drives it.** `ardia_app::control_doorbell` admits any same-user client only on a scratch instance that isn't signed for distribution; a Developer ID build asks the user whether `node` may control Ardia, and in a background instance that ask ends unshown and the socket closes. So the check launches an ad hoc re-signed copy (`prepareApp(..., { adhoc: true, entitlements: INJECTION_ENTITLEMENTS })` from `scripts/lib/app-copy.mjs`) in `<data dir>-app`, and `--as-signed` launches the given app itself. Without `disable-library-validation` the ad hoc copy can't load the Team-signed ArdiaCore framework and falls back to the mock engine, which the check fails on.
-- `scripts/release/launch-check.sh` then runs on the pristine signed copy (uBlock Origin ready and blocking, signature unchanged). `--no-launch-check` skips it.
-- **x86_64 needs Rosetta 2 on the lab Mac.** Installing it accepts Apple's license and needs an admin, so the person who owns the Mac runs `softwareupdate --install-rosetta --agree-to-license` once. Without it the check records `SKIP` after proving the executable has an x86_64 slice. Releases publish only an arm64 `.dmg`, so pass an x86_64 or universal build with `--dmg` or `--app`.
-- The injected `native` click is accepted, but on 0.2.51-nightly.3 the page never sees it (both lab Macs, `WARN`): the hidden instance's window is never key, and page clicks need a key window. Prove page clicks with real input in a visible copy (`.agents/guides/verification.md`).
+- `scripts/release/launch-check.sh` then runs on the pristine signed copy with the same `--arch` (uBlock Origin ready and blocking, signature unchanged). `--no-launch-check` skips it.
+- **x86_64 needs Rosetta 2 on the lab Mac.** Installing it accepts Apple's license and needs an admin, so the person who owns the Mac runs `softwareupdate --install-rosetta --agree-to-license` once. Without it the check reports `status: skip` after proving the executable has an x86_64 slice. Releases publish only an arm64 `.dmg`, so pass an x86_64 or universal build with `--dmg` or `--app`.
+- The injected `native` click is accepted, but on 0.2.51-nightly.3 the page never sees it (both lab Macs, reported as `UNVERIFIED` and `unverified: ["page-click"]`, never as a pass): the hidden instance's window is never key, and page clicks need a key window. Prove page clicks with real input in a visible copy (`.agents/guides/verification.md`).
 - The lab Mac's console may sit at the login window; a hidden instance still runs, and `frontmost` reads `loginwindow`.
 
 ## Linux (Tart Ubuntu VM, X11 and Wayland)
@@ -63,11 +65,11 @@ It boots the VM, provisions it when a tool is missing, copies the package and `s
 - **Rebuild a VM that stops loading pages.** A long-lived VM (XFCE autologin desktop, an installed `.deb`) bound the socket and answered `status` but never loaded a page, under Xvfb or Xorg, with or without `--no-sandbox` or `--single-process`, while a fresh VM on the same Mac passed. Make a new one (`ARDIA_LAB_LINUX_VM=<new name> linux-vm.sh up && ... provision`) instead of debugging the old one.
 - The data folder's parent must not be writable by others, or the control socket stays off (`Others can write to ..., which holds the data folder`); use a `chmod 700` dir under the guest's home, never straight under `/tmp`.
 - A fresh profile without a seeded `session.json` opens onboarding, and a URL on the command line doesn't open a tab; drive tabs through the control socket.
-- The guest is a throwaway VM: the default `admin`/`admin` login of the Cirrus Labs image is used once to install the key; then key auth only.
+- The default `admin`/`admin` login of the Cirrus Labs image is used once to install the key. `linux-vm.sh up` then turns off ssh password and keyboard-interactive logins in the guest, replaces the password with a random one, and checks `sshd -T`, so the guest takes the lab key only.
 
 ## Windows 11 ARM64 (QEMU + HVF)
 
-`win11-vm.sh` builds the unattended install: a qcow2 disk on NVMe (inbox driver), edk2 UEFI vars, `virtio-win.iso` (Fedora's stable build, NetKVM for the network), and an unattend disc holding `autounattend.xml` (rendered from `win11/autounattend.xml.in`), `lab-firstlogon.ps1`, and the lab ssh public key. First logon sets `RemoteSigned`, installs OpenSSH Server, makes PowerShell its shell, writes `administrators_authorized_keys`, opens port 22, and drops `C:\ardia-lab-ready`. A random local password is kept in `<vm dir>/password.txt` (0600), never in the repo.
+`win11-vm.sh` builds the unattended install: a qcow2 disk on NVMe (inbox driver), edk2 UEFI vars, `virtio-win.iso` (Fedora's virtio-win 0.1.302 from its archive, checked against a pinned SHA-256 before use; NetKVM for the network), and an unattend disc holding `autounattend.xml` (rendered from `win11/autounattend.xml.in`), `lab-firstlogon.ps1`, and the lab ssh public key. First logon sets `RemoteSigned`, installs OpenSSH Server, makes PowerShell its shell, writes `administrators_authorized_keys`, opens port 22, and drops `C:\ardia-lab-ready` only once `sshd` runs, the key is in place and any baked-in installer exited 0; otherwise it writes the reason to `C:\ardia-lab-failed`. A random local password is kept in `<vm dir>/password.txt` (0600), never in the repo.
 
 ```sh
 scripts/test-lab/win11-vm.sh selftest                       # qemu + HVF + edk2 + discs boot to the UEFI shell, screendump, quit
@@ -78,7 +80,8 @@ ARDIA_SETUP=Ardia-<v>-windows-arm64-setup.exe scripts/test-lab/win11-vm.sh prepa
 
 - **The ISO is downloaded by hand.** Microsoft's download page (https://www.microsoft.com/software-download/windows11arm64) registers a device-fingerprint session and refuses scripted link requests (`SentinelReject`); never script around it. Windows Setup accepts the license terms for the licensee running the install.
 - **TPM 2.0**: the script starts `swtpm` and adds `tpm-tis-device`; QEMU 11.1's HVF accelerator rejects that device (`HV_BAD_ARGUMENT`), so it boots without one and Setup's `LabConfig` skips the TPM check. `tpm-mode` in the VM dir records which ran.
-- VNC listens on `127.0.0.1:5901` (`ssh -L 5901:127.0.0.1:5901 <mac-mini-host>` to watch); ssh is forwarded to `127.0.0.1:2222`.
+- No VNC by default, because the guest auto-logs into an admin desktop and loopback TCP is open to every user on the Mac. `ARDIA_LAB_WIN_VNC=1` serves it on the unix socket `<vm dir>/vnc.sock` inside the 0700 VM directory (`ssh -L 5901:<vm dir>/vnc.sock <mac-mini-host>` to watch); `win11-vm.sh shot NAME` takes screendumps without it. ssh is forwarded to `127.0.0.1:2222`.
+- `qemu` and `swtpm` are signalled only when their pid file names a process of yours whose command line is this VM's.
 
 ## Safety
 

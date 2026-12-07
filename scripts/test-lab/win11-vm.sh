@@ -9,12 +9,14 @@ usage="usage: win11-vm.sh <command> [args]   (runs on an Apple Silicon Mac with 
   render             print the autounattend.xml prepare would write (for review and tests)
   selftest           boot the VM's UEFI firmware with TPM, virtio-net and the discs but no Windows ISO for a few seconds,
                      take a screendump and quit: proves qemu, HVF, swtpm, edk2 and the discs before any ISO exists
-  run                boot (or resume installing) headless; VNC on 127.0.0.1:5901, ssh forwarded to 127.0.0.1:2222
+  run                boot (or resume installing) headless, ssh forwarded to 127.0.0.1:2222; no VNC unless
+                     ARDIA_LAB_WIN_VNC=1, which serves it on the unix socket <vm dir>/vnc.sock (the dir is 0700)
   ssh [cmd...]       ssh into the guest as the lab user with the lab key
   shot NAME          QMP screendump to <vm dir>/shots/NAME.png
   status             print one JSON line
   stop               quit qemu and swtpm
   Files live in ARDIA_LAB_WIN_DIR (default ~/test-lab/windows/<vm>, vm = ARDIA_LAB_WIN_VM or ardia-win11).
+  virtio-win.iso is the pinned Fedora build ARDIA_LAB_VIRTIO_VERSION (default 0.1.302), checked against its SHA-256.
   Windows Setup accepts the license terms on your behalf as the licensee running this unattended install. The ISO
   comes from https://www.microsoft.com/software-download/windows11arm64, downloaded by hand: never script around it."
 
@@ -24,14 +26,17 @@ dir="${ARDIA_LAB_WIN_DIR:-$win_root/$vm}"
 key="${ARDIA_LAB_WIN_KEY:-$HOME/.ssh/vm_ed25519}"
 user="${ARDIA_LAB_WIN_USER:-ardia}"
 ssh_port="${ARDIA_LAB_WIN_SSH_PORT:-2222}"
-vnc_display="${ARDIA_LAB_WIN_VNC:-1}"
+vnc="${ARDIA_LAB_WIN_VNC:-0}"
 disk_gb="${ARDIA_LAB_WIN_DISK_GB:-80}"
 memory_mb="${ARDIA_LAB_WIN_MEMORY_MB:-8192}"
 cpus="${ARDIA_LAB_WIN_CPUS:-4}"
 edition="${ARDIA_LAB_WIN_EDITION:-Windows 11 Pro}"
 product_key="${ARDIA_LAB_WIN_PRODUCT_KEY:-VK7JG-NPHTM-C97JM-9MPGT-3V66T}"
-virtio_url="https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/stable-virtio/virtio-win.iso"
+virtio_version="${ARDIA_LAB_VIRTIO_VERSION:-0.1.302}"
+virtio_sha256="${ARDIA_LAB_VIRTIO_SHA256:-303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d}"
+virtio_url="https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-$virtio_version-1/virtio-win-$virtio_version.iso"
 virtio_iso="$win_root/virtio-win.iso"
+vnc_sock="$dir/vnc.sock"
 qmp_sock="$dir/qmp.sock"
 tpm_sock="$dir/tpm/swtpm.sock"
 
@@ -89,20 +94,48 @@ for command in commands:
 PY
 }
 
-running() { [ -f "$dir/qemu.pid" ] && kill -0 "$(cat "$dir/qemu.pid")" 2>/dev/null; }
+owned_pid() {
+  local file="$1" needle="$2" pid line
+  [ -f "$file" ] || return 1
+  pid="$(tr -dc 0-9 <"$file")"
+  [ -n "$pid" ] || return 1
+  line="$(ps -p "$pid" -o user=,command= 2>/dev/null)" || return 1
+  [ "${line%% *}" = "$(id -un)" ] || return 1
+  case "$line" in *"$needle"*) echo "$pid" ;; *) return 1 ;; esac
+}
+
+qemu_pid() { owned_pid "$dir/qemu.pid" "qemu-system-aarch64 -name $vm "; }
+tpm_pid() { owned_pid "$dir/tpm/swtpm.pid" "swtpm socket --tpm2 --tpmstate dir=$dir/tpm"; }
+running() { qemu_pid >/dev/null; }
+
+verify_virtio() {
+  [ "$(shasum -a 256 "$1" | awk '{print $1}')" = "$virtio_sha256" ]
+}
+
+fetch_virtio() {
+  if [ -f "$virtio_iso" ]; then
+    verify_virtio "$virtio_iso" || die "$virtio_iso isn't virtio-win $virtio_version (SHA-256 mismatch); move it away and rerun"
+    return 0
+  fi
+  note "downloading virtio-win $virtio_version"
+  local part="$virtio_iso.part.$$"
+  curl -fsSL --retry 3 -o "$part" "$virtio_url" || { rm -f "$part"; die "couldn't download $virtio_url"; }
+  verify_virtio "$part" || { rm -f "$part"; die "the downloaded virtio-win.iso doesn't match the pinned SHA-256 $virtio_sha256"; }
+  mv "$part" "$virtio_iso"
+}
 
 start_tpm() {
   command -v swtpm >/dev/null || die "swtpm isn't installed (brew install swtpm)"
   mkdir -p "$dir/tpm"
-  if [ ! -S "$tpm_sock" ] || ! { [ -f "$dir/tpm/swtpm.pid" ] && kill -0 "$(cat "$dir/tpm/swtpm.pid")" 2>/dev/null; }; then
+  if [ ! -S "$tpm_sock" ] || ! tpm_pid >/dev/null; then
     rm -f "$tpm_sock"
     swtpm socket --tpm2 --tpmstate dir="$dir/tpm" --ctrl "type=unixio,path=$tpm_sock" --pid "file=$dir/tpm/swtpm.pid" --daemon --log "file=$dir/tpm/swtpm.log"
   fi
 }
 
 stop_tpm() {
-  [ -f "$dir/tpm/swtpm.pid" ] || return 0
-  kill "$(cat "$dir/tpm/swtpm.pid")" 2>/dev/null || true
+  local pid
+  if pid="$(tpm_pid)"; then kill "$pid" 2>/dev/null || true; fi
   rm -f "$dir/tpm/swtpm.pid" "$tpm_sock"
 }
 
@@ -118,7 +151,11 @@ boot() {
   args+=(-drive "if=none,id=virtiocd,media=cdrom,readonly=on,file=$virtio_iso" -device "usb-storage,drive=virtiocd")
   args+=(-drive "if=none,id=unattendcd,media=cdrom,readonly=on,file=$dir/unattend.iso" -device "usb-storage,drive=unattendcd")
   args+=(-nic "user,model=virtio-net-pci,hostfwd=tcp:127.0.0.1:$ssh_port-:22")
-  args+=(-display none -vnc "127.0.0.1:$vnc_display" -qmp "unix:$qmp_sock,server,nowait")
+  args+=(-display none -qmp "unix:$qmp_sock,server,nowait")
+  if [ "$vnc" = 1 ]; then
+    rm -f "$vnc_sock"
+    args+=(-vnc "unix:$vnc_sock")
+  fi
   args+=(-daemonize -pidfile "$dir/qemu.pid" -D "$dir/qemu.log")
   if [ "$with_tpm" = 1 ]; then
     start_tpm
@@ -135,8 +172,8 @@ boot_with_fallback() {
       echo tpm >"$dir/tpm-mode"
       return 0
     fi
-    cp "$dir/qemu.stderr" "$dir/qemu-tpm.stderr"
-    note "qemu refused the TPM 2.0 device ($(tail -1 "$dir/qemu-tpm.stderr")); booting without it, and Setup skips its TPM check"
+    stop_tpm
+    note "qemu refused the TPM 2.0 device (QEMU's HVF accelerator rejects tpm-tis-device with HV_BAD_ARGUMENT); booting without it, and Setup skips its TPM check"
   fi
   echo none >"$dir/tpm-mode"
   render "$(cat "$dir/password.txt")" 1 >"$dir/unattend/autounattend.xml"
@@ -165,7 +202,7 @@ prepare() {
   share="$(qemu_share)" || die "no edk2-aarch64-code.fd (brew install qemu)"
   mkdir -p "$dir/unattend" "$dir/shots"
   chmod 700 "$dir"
-  [ -f "$virtio_iso" ] || { note "downloading virtio-win.iso"; curl -fsSL --retry 3 -o "$virtio_iso.part" "$virtio_url"; mv "$virtio_iso.part" "$virtio_iso"; }
+  fetch_virtio
   [ -f "$dir/disk.qcow2" ] || qemu-img create -q -f qcow2 "$dir/disk.qcow2" "${disk_gb}G"
   [ -f "$dir/vars.fd" ] || { cp "$share/edk2-arm-vars.fd" "$dir/vars.fd"; truncate -s 64m "$dir/vars.fd"; }
   [ -f "$key" ] || ssh-keygen -q -t ed25519 -N "" -C ardia-test-lab-vm -f "$key"
@@ -194,7 +231,8 @@ case "$cmd" in
     prepare "$iso"
     boot_with_fallback "$dir/windows.iso"
     qmp '{"execute":"send-key","arguments":{"keys":[{"type":"qcode","data":"spc"}]}}' >/dev/null 2>&1 || true
-    echo "installing Windows 11 ARM64 unattended in $vm (TPM: $(cat "$dir/tpm-mode")); watch: ssh -L 5901:127.0.0.1:590$vnc_display <host>, then vnc://127.0.0.1:5901"
+    echo "installing Windows 11 ARM64 unattended in $vm (TPM: $(cat "$dir/tpm-mode")); screenshots: $0 shot NAME"
+    [ "$vnc" != 1 ] || echo "VNC: ssh -L 5901:$vnc_sock <mac-host>, then vnc://127.0.0.1:5901"
     echo "when C:\\ardia-lab-ready exists (about 20-40 min): $0 ssh"
     ;;
   selftest)
@@ -214,7 +252,8 @@ case "$cmd" in
     stop_tpm
     rm -f "$dir/qemu.pid"
     [ -s "$shot" ] || die "qemu booted but took no screendump"
-    printf '{"ok":true,"tpm":"%s","firmware_shot":"%s","unattend_iso":"%s","virtio_iso":"%s"}\n' "$tpm_mode" "$shot" "$dir/unattend.iso" "$virtio_iso"
+    python3 -I -c 'import json, sys; print(json.dumps({"ok": True, "tpm": sys.argv[1], "firmware_shot": sys.argv[2], "unattend_iso": sys.argv[3], "virtio_iso": sys.argv[4]}))' \
+      "$tpm_mode" "$shot" "$dir/unattend.iso" "$virtio_iso"
     ;;
   run)
     running && { echo "$vm already running"; exit 0; }
@@ -222,19 +261,24 @@ case "$cmd" in
     iso=""
     [ ! -e "$dir/windows.iso" ] || iso="$dir/windows.iso"
     boot_with_fallback "$iso"
-    echo "running; VNC 127.0.0.1:590$vnc_display, ssh 127.0.0.1:$ssh_port"
+    echo "running; ssh 127.0.0.1:$ssh_port$([ "$vnc" != 1 ] || echo ", VNC on $vnc_sock")"
     ;;
   ssh) ssh -i "$key" -p "$ssh_port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout=10 "$user@127.0.0.1" "$@" ;;
   shot) mkdir -p "$dir/shots"; qmp "{\"execute\":\"screendump\",\"arguments\":{\"filename\":\"$dir/shots/${1:?shot NAME}.png\",\"format\":\"png\"}}" >/dev/null && echo "$dir/shots/$1.png" ;;
   status)
-    iso="null"
-    [ ! -e "$dir/windows.iso" ] || iso="\"$(readlink "$dir/windows.iso" || echo "$dir/windows.iso")\""
+    iso=""
+    [ ! -e "$dir/windows.iso" ] || iso="$(readlink "$dir/windows.iso" || echo "$dir/windows.iso")"
     reach=false
     if running && ssh -i "$key" -p "$ssh_port" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o BatchMode=yes -o ConnectTimeout=5 "$user@127.0.0.1" 'exit 0' >/dev/null 2>&1; then reach=true; fi
-    printf '{"vm":"%s","prepared":%s,"running":%s,"ssh":%s,"windows_iso":%s,"virtio_iso":%s,"swtpm":%s,"qemu":%s,"edk2":%s}\n' "$vm" \
-      "$([ -f "$dir/unattend.iso" ] && echo true || echo false)" "$(running && echo true || echo false)" "$reach" "$iso" \
-      "$([ -f "$virtio_iso" ] && echo true || echo false)" "$(command -v swtpm >/dev/null && echo true || echo false)" \
-      "$(command -v qemu-system-aarch64 >/dev/null && echo true || echo false)" "$(qemu_share >/dev/null && echo true || echo false)"
+    bool() { if "$@" >/dev/null 2>&1; then echo true; else echo false; fi; }
+    python3 -I - "$vm" "$(bool test -f "$dir/unattend.iso")" "$(bool running)" "$reach" "$iso" "$(bool test -f "$virtio_iso")" \
+      "$(bool command -v swtpm)" "$(bool command -v qemu-system-aarch64)" "$(bool qemu_share)" "$vnc" <<'PY'
+import json, sys
+vm, prepared, running, reach, iso, virtio, swtpm, qemu, edk2, vnc = sys.argv[1:11]
+flag = lambda text: text == "true"
+print(json.dumps({"vm": vm, "prepared": flag(prepared), "running": flag(running), "ssh": flag(reach), "windows_iso": iso or None,
+                  "virtio_iso": flag(virtio), "swtpm": flag(swtpm), "qemu": flag(qemu), "edk2": flag(edk2), "vnc": vnc == "1"}))
+PY
     ;;
   stop)
     [ ! -S "$qmp_sock" ] || qmp '{"execute":"quit"}' >/dev/null 2>&1 || true

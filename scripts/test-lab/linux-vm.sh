@@ -23,7 +23,7 @@ ssh_opts=(-i "$linux_vm_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/
 pass_opts=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -o PreferredAuthentications=password -o PubkeyAuthentication=no)
 
 need_tart() { command -v tart >/dev/null || die "tart isn't installed (https://github.com/cirruslabs/tart/releases)"; }
-exists() { tart list --quiet 2>/dev/null | grep -qx "$linux_vm"; }
+exists() { tart list --quiet 2>/dev/null | grep -x "$linux_vm" >/dev/null; }
 state() { tart list --format json 2>/dev/null | python3 -I -c 'import json,sys; n=sys.argv[1]; print(next((v["State"] for v in json.load(sys.stdin) if v["Name"]==n), "missing"))' "$linux_vm"; }
 guest_ip() { tart ip "$linux_vm" --wait "${1:-120}"; }
 key_works() { ssh "${ssh_opts[@]}" "$linux_vm_user@$1" true 2>/dev/null; }
@@ -40,6 +40,20 @@ install_key() {
     sleep 3
   done
   die "couldn't install $linux_vm_key.pub in $linux_vm"
+}
+
+keys_only() {
+  local addr="$1"
+  ssh "${ssh_opts[@]}" "$linux_vm_user@$addr" 'bash -s' <<'GUEST'
+set -euo pipefail
+sudo -n true || { echo "the guest user needs passwordless sudo to lock down ssh" >&2; exit 1; }
+printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' | sudo tee /etc/ssh/sshd_config.d/00-ardia-lab-keys-only.conf >/dev/null
+echo "$(id -un):$(openssl rand -base64 24)" | sudo chpasswd
+sudo systemctl reload ssh 2>/dev/null || sudo systemctl reload sshd
+settings="$(sudo sshd -T)"
+grep -x 'passwordauthentication no' >/dev/null <<<"$settings"
+grep -x 'kbdinteractiveauthentication no' >/dev/null <<<"$settings"
+GUEST
 }
 
 cmd="${1:-}"
@@ -61,6 +75,7 @@ case "$cmd" in
     fi
     addr="$(guest_ip 180)" || die "$linux_vm got no address in 180 s (log: $vm_log)"
     install_key "$addr"
+    keys_only "$addr" || die "couldn't turn off password logins in $linux_vm"
     ssh "${ssh_opts[@]}" "$linux_vm_user@$addr" 'uname -srm'
     ;;
   provision)

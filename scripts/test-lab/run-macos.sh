@@ -36,14 +36,19 @@ for given in "$tag" "$dmg" "$app"; do [ -z "$given" ] || sources=$((sources + 1)
 [ "$sources" = 1 ] || { echo "$usage" >&2; exit 2; }
 case "$arch" in arm64 | x86_64) ;; *) die "--arch is arm64 or x86_64, got '$arch'" ;; esac
 [ -z "$tag" ] || { version="$(release_version "$tag")"; expected="${expected:-$version}"; }
-[ -z "$dmg" ] || [ -f "$dmg" ] || die "no dmg at $dmg"
+if [ -n "$dmg" ]; then
+  [ -f "$dmg" ] || die "no dmg at $dmg"
+  case "$dmg" in *.dmg) ;; *) die "--dmg takes a .dmg, got $dmg" ;; esac
+fi
 if [ -n "$app" ]; then
   app="${app%/}"
   [ -d "$app/Contents" ] || die "no app bundle at $app"
-  case "$(cd "$(dirname "$app")" && pwd -P)/$(basename "$app")" in /Applications/*) die "never an installed app: $app" ;; esac
+  ! installed_app "$app" || die "never an installed app: $app resolves to $(real_path "$app")"
+  app="$(real_path "$app")"
 fi
+[ -z "$expected" ] || [[ "$expected" =~ ^[0-9A-Za-z.~+-]+$ ]] || die "--expected-version looks like 0.2.51-nightly.3, got '$expected'"
 host="$(lab_host "$host")"
-run_id="${run_id:-$(lab_run_id "macos-$arch")}"
+if [ -n "$run_id" ]; then run_id="$(safe_id "$run_id" "--run-id")"; else run_id="$(lab_run_id "macos-$arch")"; fi
 out="${out:-$lab_root/results/$run_id}"
 
 forward=(--arch "$arch" --run-id "$run_id")
@@ -54,33 +59,43 @@ forward=(--arch "$arch" --run-id "$run_id")
 if [ "$host" != local ]; then
   remote="$lab_remote_root/runs/$run_id"
   note "syncing scripts to $host:$remote"
-  lab_ssh "$host" "mkdir -p '$remote/repo' '$remote/out'"
-  tar -C "$repo_root" -cf - scripts version.env engine/engine-key.sh | lab_ssh "$host" "tar -C '$remote/repo' -xf -"
+  remote_sh "$host" 'cd ~ && mkdir -p "$1/repo" "$1/out"' "$remote"
+  tar -C "$repo_root" -cf - scripts version.env engine/engine-key.sh | remote_sh "$host" 'cd ~ && tar -C "$1/repo" -xf -' "$remote"
+  staged=""
   if [ -n "$tag" ]; then
     forward+=(--release "$tag")
+  elif [ -n "$dmg" ]; then
+    note "copying $(basename "$dmg") to $host"
+    staged="$remote/input.dmg"
+    remote_sh "$host" 'cd ~ && cat >"$1"' "$staged" <"$dmg"
+    forward+=(--dmg "$staged")
   else
-    source_path="${dmg:-$app}"
-    note "copying $(basename "$source_path") to $host"
-    tar -C "$(dirname "$source_path")" -cf - "$(basename "$source_path")" | lab_ssh "$host" "tar -C '$remote' -xf -"
-    if [ -n "$dmg" ]; then forward+=(--dmg "$remote/$(basename "$dmg")"); else forward+=(--app "$remote/$(basename "$app")"); fi
+    note "copying $(basename "$app") to $host"
+    staged="$remote/input/Ardia.app"
+    tar -C "$(dirname "$app")" -cf - "$(basename "$app")" | remote_sh "$host" 'cd ~ && mkdir -p "$1/input" && tar -C "$1/input" -xf - && { [ "$2" = Ardia.app ] || mv "$1/input/$2" "$1/input/Ardia.app"; }' "$remote" "$(basename "$app")"
+    forward+=(--app "$staged")
   fi
   status=0
-  lab_ssh "$host" "cd ~ && '$remote/repo/scripts/test-lab/run-macos.sh' --out '$remote/out' $(printf '%q ' "${forward[@]}")" || status=$?
+  remote_sh "$host" 'cd ~ && script="$1/repo/scripts/test-lab/run-macos.sh" && shift && "$script" "$@"' "$remote" --out "$remote/out" "${forward[@]}" || status=$?
   mkdir -p "$out"
-  lab_ssh "$host" "tar -C '$remote/out' -cf - ." | tar -C "$out" -xf -
-  [ "$keep" = 1 ] || lab_ssh "$host" "rm -rf '$remote/repo' '$remote/$(basename "${dmg:-${app:-none}}")'"
+  remote_sh "$host" 'cd ~ && tar -C "$1/out" -cf - .' "$remote" | tar -C "$out" -xf -
+  [ "$keep" = 1 ] || remote_sh "$host" 'cd ~ && rm -rf "$1/repo" "$1/input" "$1/input.dmg"' "$remote"
   note "results: $out"
   exit "$status"
 fi
 
 [ "$(uname -s)" = Darwin ] || die "run-macos.sh runs on a Mac"
 run_dir="$lab_root/runs/$run_id"
-data_dir="$HOME/.ardia-lab/${run_id: -12}"
+data_parent="$HOME/.ardia-lab"
+data_dir="$data_parent/${run_id: -12}"
 mkdir -p "$run_dir" "$out"
+[ ! -L "$data_parent" ] || die "$data_parent is a symlink; the scratch data parent must be a real private directory"
+[ -d "$data_parent" ] || mkdir -m 700 "$data_parent"
 mount_point=""
 cleanup() {
   [ -z "$mount_point" ] || hdiutil detach -quiet -force "$mount_point" >/dev/null 2>&1 || true
   if [ "$keep" = 0 ]; then rm -rf "$run_dir/Ardia.app" "$data_dir" "$data_dir-app"; fi
+  [ -z "$mount_point" ] || rmdir "$mount_point" 2>/dev/null || true
 }
 trap cleanup EXIT
 
@@ -96,7 +111,7 @@ if [ -n "$dmg" ]; then
   mount_point="$run_dir/mnt"
   mkdir -p "$mount_point"
   hdiutil attach -quiet -nobrowse -readonly -noautoopen -mountpoint "$mount_point" "$dmg" || die "couldn't attach $dmg"
-  bundle="$(find "$mount_point" -maxdepth 1 -name '*.app' -type d | head -1)"
+  bundle="$(find "$mount_point" -maxdepth 1 -name '*.app' -type d | awk 'NR == 1')"
   [ -n "$bundle" ] || die "$dmg holds no .app"
   ditto "$bundle" "$run_dir/Ardia.app"
   hdiutil detach -quiet "$mount_point" && mount_point=""
@@ -122,10 +137,19 @@ fi
 
 rosetta=false
 arch -x86_64 /usr/bin/true >/dev/null 2>&1 && rosetta=true
-ok=false
-if [ "$check_status" = 0 ] && { [ "$launch_status" = 0 ] || [ "$launch_status" = skipped ]; }; then ok=true; fi
-printf '{"ok":%s,"host":"%s","host_arch":"%s","macos":"%s","rosetta":%s,"arch":"%s","macos_check_exit":%s,"launch_check":"%s"}\n' \
-  "$ok" "$(hostname -s)" "$(uname -m)" "$(sw_vers -productVersion)" "$rosetta" "$arch" "$check_status" "$launch_status" >"$out/summary.json"
+python3 -I - "$out" "$check_status" "$launch_status" "$rosetta" "$arch" "$(hostname -s)" "$(uname -m)" "$(sw_vers -productVersion)" <<'PY' >"$out/summary.json"
+import json, sys
+out, check_exit, launch, rosetta, arch, host, host_arch, macos = sys.argv[1:9]
+try:
+    check = json.load(open(f"{out}/macos-check/results.json"))
+except Exception:
+    check = {"status": "fail", "unverified": []}
+status = check.get("status", "fail")
+if check_exit != "0" or launch not in ("0", "skipped"):
+    status = "fail"
+print(json.dumps({"ok": status != "fail", "status": status, "unverified": check.get("unverified", []), "host": host, "host_arch": host_arch,
+                  "macos": macos, "rosetta": rosetta == "true", "arch": arch, "macos_check_exit": int(check_exit), "launch_check": launch}))
+PY
 note "results: $out"
 cat "$out/summary.json"
-[ "$ok" = true ]
+grep -q '"ok": true' "$out/summary.json"
