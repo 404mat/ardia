@@ -161,6 +161,10 @@ content::RenderFrameHost* FrameWithToken(content::WebContents* contents, const s
   }
   return nullptr;
 }
+std::optional<int32_t> GetDocumentPageScriptId(content::RenderFrameHost*) {
+  return std::nullopt;
+}
+uint64_t GetDocumentNavSeq(content::RenderFrameHost*) { return 1; }
 bool HitFrameRefused(content::WebContents*, const PageModel&, int) { return false; }
 bool ModelFramesRefused(content::WebContents*, const PageModel&) { return false; }
 base::DictValue DescribeClick(const PageModel&, RefStore*, gfx::PointF, int, int) { return base::DictValue(); }

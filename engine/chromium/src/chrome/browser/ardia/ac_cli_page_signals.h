@@ -4,6 +4,7 @@
 #define CHROME_BROWSER_ARDIA_AC_CLI_PAGE_SIGNALS_H_
 
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -24,6 +25,10 @@ using PageSignalReply =
 
 void SetDocumentPageScriptId(content::RenderFrameHost* frame,
                              int32_t script_id);
+
+std::optional<int32_t> GetDocumentPageScriptId(content::RenderFrameHost* frame);
+
+uint64_t GetDocumentNavSeq(content::RenderFrameHost* frame);
 
 bool IsPageSignalMethod(std::string_view method);
 

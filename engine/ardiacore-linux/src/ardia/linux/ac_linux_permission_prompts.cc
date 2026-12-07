@@ -9,6 +9,7 @@
 
 #include "ardia/linux/ac_linux_page_prompt_policy.h"
 #include "ardia/linux/ac_linux_page_prompts_internal.h"
+#include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
@@ -287,6 +288,10 @@ class LinuxPermissionPrompt : public permissions::PermissionPrompt {
 std::unique_ptr<permissions::PermissionPrompt> CreatePrompt(content::WebContents* contents,
                                                             permissions::PermissionPrompt::Delegate* delegate,
                                                             bool* default_handling) {
+  if (auto agent_prompt = ardia::MaybeCreateAgentPermissionPrompt(contents, delegate)) {
+    *default_handling = false;
+    return agent_prompt;
+  }
   const LinuxPromptTab tab = contents ? TabFor(contents) : LinuxPromptTab();
   if (!tab.window) {
     *default_handling = true;

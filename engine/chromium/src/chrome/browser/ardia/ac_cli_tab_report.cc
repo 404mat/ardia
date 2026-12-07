@@ -1,6 +1,8 @@
 // Copyright 2026 Ardia. Apache-2.0.
 
 #include <cmath>
+#include <cstdint>
+#include <limits>
 #include <set>
 #include <string>
 #include <utility>
@@ -234,6 +236,17 @@ base::DictValue RenderSnapshot(const PageModel& model,
   CliCounts().snapshot_refs += listed.size();
   base::DictValue out;
   out.Set("generation", refs->generation());
+  if (!model.main_frame_id.empty()) {
+    out.Set("frameId", model.main_frame_id);
+  }
+  if (model.main_nav_seq > 0) {
+    if (model.main_nav_seq <=
+        static_cast<uint64_t>(std::numeric_limits<int>::max())) {
+      out.Set("mainNavSeq", static_cast<int>(model.main_nav_seq));
+    } else {
+      out.Set("mainNavSeq", static_cast<double>(model.main_nav_seq));
+    }
+  }
   out.Set("viewport", base::ListValue()
                           .Append(std::round(model.viewport.width()))
                           .Append(std::round(model.viewport.height())));

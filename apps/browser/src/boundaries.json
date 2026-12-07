@@ -908,7 +908,23 @@
         "engine/chromium/src/chrome/browser/ardia/ac_cli_hit_tester.h#kHitUnavailable",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_page_reader.h#failed_permanently",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_cdp.h#CdpReplyOverCap",
-        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_reader.cc#FailOversized"
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_reader.cc#FailOversized",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_mojo_snapshot.cc#IngestMojoPageData",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_mojo_hit_probe.cc#BuildHitProbeDictFromMojo"
+      ],
+      "detected": false
+    },
+    {
+      "id": "socket-family:agent-tab-interceptors",
+      "source": "socket",
+      "guard": "tabs.setInterceptors, tabs.getInterceptors and tabs.answerDialog require an eligible non-private tab (tab_of in the app and CliTabRefusal in the engine), validate dialog timeoutMs within [100, 120000], require absolute non-traversing regular non-symlink paths for fileChooser.files and non-symlink directories for downloads.directory (ValidateInterceptorRegularFile, ValidateInterceptorDirectory, is_safe_interceptor_path), refuse kSave and kUploadFolder file choosers, restrict permissions.allow to non-sensitive permission kinds (NON_SENSITIVE_PERMISSIONS, IsNonSensitivePermissionKind) so hardware/filesystem/identity/protocol permissions are never auto-granted, cap captured dialog and download queues at 64 entries, and cancel all pending dialogs on timeout, navigation, policy change or tab teardown",
+      "checks": [
+        "crates/ardia-app/src/control_ops/interceptors.rs#validate_interceptor_args",
+        "crates/ardia-app/src/control_ops/interceptors.rs#NON_SENSITIVE_PERMISSIONS",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_policy.h#IsNonSensitivePermissionKind",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_policy.h#ValidateInterceptorRegularFile",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_policy.h#ValidateInterceptorDirectory",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_calls.cc#ValidTabForInterceptor"
       ],
       "detected": false
     },

@@ -205,6 +205,8 @@ class ListValue {
   }
   Value& operator[](size_t i) { return items_[i]; }
   const Value& operator[](size_t i) const { return items_[i]; }
+  Value& front() { return items_.front(); }
+  const Value& front() const { return items_.front(); }
   auto begin() { return items_.begin(); }
   auto end() { return items_.end(); }
   auto begin() const { return items_.begin(); }

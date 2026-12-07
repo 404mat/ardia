@@ -155,8 +155,11 @@
 #include "base/uuid.h"
 #include "base/unguessable_token.h"
 #include "base/values.h"
+#include "ardia/core/ac_hooks.h"
 #include "chrome/browser/ardia/ac_cli_console_ring.h"
+#include "chrome/browser/ardia/ac_cli_lean_mode.h"
 #include "chrome/browser/ardia/ac_cli_owned_tabs.h"
+#include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
 #include "chrome/browser/ardia/ac_cli_visible_tabs.h"
 #include "chrome/browser/ardia/public/ac_engine.h"
 #include "chrome/browser/content_settings/host_content_settings_map_factory.h"
@@ -9187,6 +9190,9 @@ void StartLinuxHost() {
     if (ShellHostView* host = MemberHost(browser)) host->OnDevToolsDockChanged(inspected, devtools);
   };
   DevToolsWindow::RegisterLinuxDevToolsLifecycle();
+  ardia::InstallCliTabInterceptors();
+  g_ardia_will_create_subresource_url_loader_factory =
+      &ardia::MaybeProxyLeanURLLoaderFactory;
   content::WebUIConfigMap::GetInstance().AddWebUIConfig(std::make_unique<ShellConfig>());
   g_ardia_keeps_window_without_tabs = [](const BrowserWindowInterface* browser) {
     if (!browser) return false;

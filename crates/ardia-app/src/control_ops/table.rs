@@ -76,6 +76,7 @@ const AREAS: &[&[SocketMethod]] = &[
     super::menus::METHODS,
     super::windows::METHODS,
     super::tab_engine::METHODS,
+    super::interceptors::METHODS,
     super::devtools::METHODS,
     super::prompts::METHODS,
     super::devtools_inspect::METHODS,

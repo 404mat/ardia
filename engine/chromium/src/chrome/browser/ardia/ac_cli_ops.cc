@@ -1,5 +1,6 @@
 // Copyright 2026 Ardia. Apache-2.0.
 
+#include "build/build_config.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
 
 #include <limits>
@@ -11,8 +12,10 @@
 #include "base/functional/bind.h"
 #include "base/no_destructor.h"
 #include "components/policy/core/browser/url_list/url_list_policy_pref_names.h"
+#if !BUILDFLAG(IS_WIN)
 #include "chrome/browser/ardia/ac_cli_devtools_sessions.h"
 #include "chrome/browser/ardia/ac_cli_tab_ops.h"
+#endif
 #include "chrome/browser/ardia/ac_engine.h"
 #include "chrome/browser/browser_process.h"
 #include "chrome/browser/devtools/devtools_availability_checker.h"
@@ -88,7 +91,11 @@ base::DictValue EngineCliTotals() {
       .Set("probesMissed", Clamped(c.probes_missed))
       .Set("quickRechecks", Clamped(c.quick_rechecks))
       .Set("quickRecheckFallbacks", Clamped(c.quick_recheck_fallbacks))
+#if !BUILDFLAG(IS_WIN)
       .Set("liveSessions", static_cast<int>(LiveCliDevToolsSessions()));
+#else
+      .Set("liveSessions", 0);
+#endif
 }
 
 int CancelAllCliOps() {
@@ -98,10 +105,14 @@ int CancelAllCliOps() {
     ++CliCounts().cancelled;
     std::move(op.cancel).Run();
   }
+#if !BUILDFLAG(IS_WIN)
   const int sessions = static_cast<int>(LiveCliDevToolsSessions());
   CloseAllCliDevToolsSessions();
   ReleaseAllPooledTabProbes();
   return static_cast<int>(ops.size()) + sessions;
+#else
+  return static_cast<int>(ops.size());
+#endif
 }
 
 bool CliRemoteDebuggingAllowed() {
@@ -321,7 +332,11 @@ int CancelCliOps(std::string_view owner) {
     ++CliCounts().cancelled;
     std::move(cancel).Run();
   }
+#if !BUILDFLAG(IS_WIN)
   return static_cast<int>(cancels.size()) + CloseCliDevToolsSessionsOf(owner);
+#else
+  return static_cast<int>(cancels.size());
+#endif
 }
 
 }
