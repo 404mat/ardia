@@ -501,16 +501,15 @@ class ProfileRegistryTests(unittest.TestCase):
                            'delete_during_load=ok', 'reentrancy=ok', 'destruction=ok', 'data_deletion_plans=ok'):
                 self.assertIn(marker, run.stdout)
 
-    def test_the_startup_profile_pin_reads_and_writes_the_pref_as_its_string(self):
+    def test_the_startup_profile_pin_keeps_chromiums_own_encoding_of_the_last_used_profile(self):
         service = (SOURCE / 'ardia/linux/ac_linux_profile_service.cc').read_text()
         pin = service[service.index('void PinStartupProfile('):]
         pin = pin[:pin.index('\n}\n')]
-        self.assertIn('local_state->GetString(prefs::kProfileLastUsed)', pin)
-        self.assertIn('local_state->SetString(prefs::kProfileLastUsed, pinned.last_used)', pin)
-        self.assertNotIn('GetFilePath(prefs::kProfileLastUsed)', service)
-        self.assertNotIn('SetFilePath(prefs::kProfileLastUsed', service)
-        self.assertIn('app->GetBaseName().value()', service)
-        self.assertNotRegex(service, r'\bAsUTF8Unsafe\b|\bFromUTF8Unsafe\b')
+        self.assertIn('local_state->GetFilePath(prefs::kProfileLastUsed).AsUTF8Unsafe()', pin)
+        self.assertIn('local_state->SetFilePath(prefs::kProfileLastUsed, base::FilePath::FromUTF8Unsafe(pinned.last_used))', pin)
+        self.assertNotIn('GetString(prefs::kProfileLastUsed)', service)
+        self.assertNotIn('SetString(prefs::kProfileLastUsed', service)
+        self.assertIn('app->GetBaseName().AsUTF8Unsafe()', service)
 
     def test_profile_data_is_removed_only_for_an_unloaded_isolated_profile(self):
         service = (SOURCE / 'ardia/linux/ac_linux_profile_service.cc').read_text()

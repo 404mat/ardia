@@ -477,17 +477,28 @@ so writing them moves no key.
 `engine/patches/series.py` does everything with it:
 
 - `apply`: applies the series to the tree, skipping what is applied. Step 4 doesn't use it any more:
-  `apply-chromium-patches.sh` captures the base and then runs `scripts/engine/ci/sync_tree.py`, as Engine CI and
-  `scripts/agent/engine-build` do. `sync_tree.py` materializes the whole series from the base and writes only the
-  files whose bytes differ, so a fresh tree gets the whole series. A warm tree built from an earlier series moves to
-  this one with its untouched files' mtimes kept, even when a hook moved between a layer's `apply.sh` and a patch and
-  its signature changed, which `apply`'s forward and reverse checks can't take (#7514;
-  `scripts/engine/tests/test_warm_tree_sync.py` covers both platforms, on fixtures and on the pinned series bases).
+  `apply-chromium-patches.sh` checks the tree (`sync_tree.py --preflight`), captures the base and then runs
+  `scripts/engine/ci/sync_tree.py`. Engine CI and `scripts/agent/engine-build` run `sync_tree.py` alone, without
+  `capture-base`. `sync_tree.py` itself never takes a base file under an Ardia-only root (below) as an original:
+  it neither adds one to the base nor puts one back in the tree. It materializes the whole series from the base and
+  writes only the files whose bytes differ, so a fresh tree gets the whole series.
+  A warm tree built from an earlier series moves to this one with its untouched files' mtimes kept, even when a hook
+  moved between a layer's `apply.sh` and a patch and its signature changed, which `apply`'s forward and reverse
+  checks can't take (#7514; `scripts/engine/tests/test_warm_tree_sync.py` covers both platforms, on fixtures and on
+  the pinned series bases).
+  Putting back a file only an earlier series touched (a dropped patch's, say) needs the sync ledger
+  (`.ardia-ci-touched.json` beside `src`), which every sync writes. The layers' own directories are the exception:
+  they are always brought to the series. A tree with no ledger yet (one `series.py apply` built) keeps a dropped
+  patch's files as that patch left them, and nothing checks them any more. Reseed it (steps 1, 3 and 4 on a fresh
+  checkout, as Engine seed does) to be sure of every file.
 - `capture-base`: records every file the series touches as it is before the series (the base). Step 4 runs it
-  just before it applies the series, so a fresh or rebased checkout records its own. A file only a layer writes that
-  Chromium's git doesn't track (a generated layer output such as the Linux layer's `ardia/core/page_script.js`) has no
-  original: it is never captured, and one an earlier warm run captured is dropped from the base, so `sync_tree.py`
-  removes it once the series stops making it instead of putting it back. When the checkout moves to
+  just before it applies the series, so a fresh or rebased checkout records its own (after `sync_tree.py --preflight`
+  has checked every directory the sync writes in, so a refused tree leaves the base as it was). A file only a layer
+  writes that Chromium's git doesn't track has no original, nor has any file under an Ardia-only root: the shallowest
+  directory above a layer's paths that holds no Chromium-tracked file (`ardia/` and `chrome/browser/ardia/` today).
+  Such a file (a generated layer output like the Linux layer's `ardia/core/page_script.js`) is never captured, and
+  one an earlier warm run captured is dropped from the base, even after the layer stopped declaring it, so
+  `sync_tree.py` removes it rather than putting it back. When the checkout moves to
   another Chromium version, `01-sync.sh` sets the old one aside as `<base>.<old version>`
   (`retire-series-base.sh`). It lives in `~/chromium-build/series-base` (`AC_SERIES_BASE`).
 - `check`: copies the base to a scratch directory, applies the whole series there strictly (`git apply`: exact

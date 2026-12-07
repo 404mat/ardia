@@ -238,10 +238,11 @@ LAYER_SCRIPT = '''#!/usr/bin/env bash
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 case "${1:-}" in
-  --paths) printf '%s\\n' chrome/browser/ardia/; cat "$here/generated.list"; exit 0 ;;
+  --paths) printf '%s\\n' chrome/browser/ardia/ ardia/linux/; cat "$here/generated.list"; exit 0 ;;
 esac
 src=$CHROMIUM_SRC
-mkdir -p "$src/chrome/browser/ardia"
+mkdir -p "$src/chrome/browser/ardia" "$src/ardia/linux"
+printf 'stub\\n' > "$src/ardia/linux/stub.h"
 rsync -r --delete --checksum "$here/src/chrome/browser/ardia/" "$src/chrome/browser/ardia/"
 while read -r rel; do
   [[ -n "$rel" ]] || continue
@@ -373,12 +374,76 @@ class StepFourOnAWarmTree(unittest.TestCase):
             elsewhere = self.root / 'elsewhere'
             elsewhere.mkdir()
             (elsewhere / 'theirs.cc').write_text('theirs\n')
-            (self.tree / 'chrome/browser/ardia').symlink_to(elsewhere)
+            (self.tree / 'chrome/browser/ardia').symlink_to(os.path.relpath(elsewhere, self.tree / 'chrome/browser'))
             result = self.step_four()
             self.assertNotEqual(result.returncode, 0)
             self.assertIn('symlink out of', result.stdout + result.stderr)
             self.assertEqual(sorted(path.name for path in elsewhere.iterdir()), ['theirs.cc'])
             self.assertEqual((self.tree / 'steady.cc').read_text(), 'steady\n')
+            self.assertFalse(self.base().exists(), 'capture-base wrote the base before the write check refused the tree')
+        self.each_platform(body)
+
+    def test_a_ledger_temp_name_linked_out_of_the_tree_is_never_written_through(self):
+        def body():
+            self.own({'kept.cc': 'kept\n'})
+            self.check(self.step_four())
+            precious = self.root / 'precious.json'
+            precious.write_text('precious\n')
+            (self.tree.parent / '.ardia-ci-touched.json.tmp').symlink_to(precious)
+            self.own({'kept.cc': 'kept\n', 'added.cc': 'added\n'})
+            self.check(self.step_four())
+            self.assertEqual(precious.read_text(), 'precious\n')
+            ledger = self.tree.parent / '.ardia-ci-touched.json'
+            self.assertFalse(ledger.is_symlink())
+            self.assertIn('chrome/browser/ardia/added.cc', ledger.read_text())
+        self.each_platform(body)
+
+    def test_a_direct_upgrade_drops_a_generated_file_whose_declaration_is_already_gone(self):
+        def body():
+            self.own({'kept.cc': 'kept\n'})
+            self.generated(['ardia/core/page_script.js'])
+            self.check(self.step_four())
+            stale = self.base() / 'ardia/core/page_script.js'
+            stale.parent.mkdir(parents=True)
+            stale.write_text('generated ardia/core/page_script.js\n')
+            self.generated([])
+            self.check(self.step_four())
+            self.assertFalse(stale.exists())
+            self.assertFalse((self.tree / 'ardia/core/page_script.js').exists())
+            self.assertEqual((self.tree / 'ardia/linux/stub.h').read_text(), 'stub\n')
+            self.assertEqual((self.tree / 'steady.cc').read_text(), 'steady, patched\n')
+            self.check(self.step_four())
+        self.each_platform(body)
+
+    def test_sync_alone_never_puts_back_a_generated_file_from_a_base_that_holds_it(self):
+        def body():
+            self.own({'kept.cc': 'kept\n'})
+            self.generated(['ardia/core/page_script.js'])
+            self.check(self.step_four())
+            stale = self.base() / 'ardia/core/page_script.js'
+            stale.parent.mkdir(parents=True)
+            stale.write_text('generated ardia/core/page_script.js\n')
+            self.generated([])
+            env = {name: value for name, value in os.environ.items() if not name.startswith(('AC_', 'CHROMIUM_SRC'))}
+            env.update(GIT_CEILING_DIRECTORIES=str(self.root))
+            synced = subprocess.run([sys.executable, '-I', str(self.repo / 'scripts/engine/ci/sync_tree.py'), '--src',
+                                     str(self.tree), '--base', str(self.base()), '--platform', self.platform,
+                                     '--cpu', self.cpu], env=env, capture_output=True, text=True)
+            self.check(synced)
+            self.assertFalse((self.tree / 'ardia/core/page_script.js').exists())
+        self.each_platform(body)
+
+    def test_a_layer_subdirectory_becomes_a_file_and_a_file_becomes_a_subdirectory(self):
+        def body():
+            self.own({'kept.cc': 'kept\n', 'fixtures/old/one.json': '1\n'})
+            self.check(self.step_four())
+            self.own({'kept.cc': 'kept\n', 'fixtures': 'now a file\n'})
+            self.check(self.step_four())
+            self.assertEqual((self.tree / 'chrome/browser/ardia/fixtures').read_text(), 'now a file\n')
+            self.own({'kept.cc': 'kept\n', 'fixtures/new/two.json': '2\n'})
+            self.check(self.step_four())
+            self.assertEqual((self.tree / 'chrome/browser/ardia/fixtures/new/two.json').read_text(), '2\n')
+            self.check(self.step_four())
         self.each_platform(body)
 
     def test_engine_build_refuses_a_tree_whose_layer_directory_links_out_of_it(self):
