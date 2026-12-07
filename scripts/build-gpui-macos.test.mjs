@@ -244,7 +244,8 @@ test("ARDIACORE_ENGINE_TABLE names the table the Intel engine's row is read from
 test("ARDIACORE_ENGINE_TABLE serves --engine-commit's key, as the Release workflow fetches a pinned port's Intel engine", onMac, (t) => {
   const work = mkdtempSync(join(tmpdir(), "gpui-engine-commit-"));
   t.after(() => rmSync(work, { recursive: true, force: true }));
-  const commit = spawnSync("git", ["rev-parse", "HEAD~1"], { cwd: root, encoding: "utf8" }).stdout.trim();
+  const commit = spawnSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).stdout.trim();
+  assert.match(commit, /^[0-9a-f]{40}$/);
   const key = spawnSync(join(root, "engine/engine-key.sh"), ["--platform", "macos", commit], { cwd: root, encoding: "utf8" }).stdout.trim();
   assert.match(key, /^[0-9a-f]{40}$/);
   const table = join(work, "prebuilt-engines-mac-x64.tsv");
