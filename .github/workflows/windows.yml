@@ -338,8 +338,9 @@ jobs:
       - uses: ./.github/actions/rust-cache-save
         with:
           key_prefix: ${{ steps.env.outputs.key_prefix }}
-          cache_hit: ${{ steps.env.outputs.cache_hit }}
-          matched_key: ${{ steps.env.outputs.matched_key }}
+          lock: ${{ steps.env.outputs.lock }}
+          save: ${{ steps.env.outputs.save }}
+          main_scope: ${{ steps.env.outputs.main_scope }}
           cache_path: |
             ~/.cargo/registry/index
             ~/.cargo/registry/cache
