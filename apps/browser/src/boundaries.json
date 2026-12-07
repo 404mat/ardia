@@ -2811,6 +2811,18 @@
         "crates/ardia-ui/src/keybindings/plugins.rs#oversized_when_and_binding_strings_are_rejected"
       ],
       "detected": false
+    },
+    {
+      "id": "live-github-session:parse_pulls_page",
+      "source": "main-world",
+      "guard": "GitHub live-folder session extraction evaluates a fixed page script through AppCoordinator::evaluate_engine_tab (post('result', JSON.stringify(...))), distinguishes auth redirects (401/403, /login, or empty user-login meta) from transient HTTP/network/error-page/shape errors, and parse_pulls_page + map_pulls_page fail closed on non-object, missing-list, errored, or malformed-row payloads, require non-empty id, repo, title, positive number and https://github.com/ PR URL, and cap/hex-validate up to 20 labels per pull request",
+      "checks": [
+        "crates/ardia-state/src/live/github_session.rs#pub fn parse_pulls_page",
+        "crates/ardia-state/src/live/github_session.rs#pub fn map_pulls_page",
+        "crates/ardia-state/src/live/github_session.rs#maps_signed_in_sections_labels_conflicts_and_unknown_comments",
+        "crates/ardia-state/src/live/github_session.rs#parse_pulls_page_distinguishes_signed_out_from_extractor_errors"
+      ],
+      "detected": false
     }
   ]
 }

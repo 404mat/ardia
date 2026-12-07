@@ -47,10 +47,12 @@ fn pr(id: &str, repo: &str, head: &str, base: &str, number: u64) -> LiveItem {
             mergeable: Mergeable::Unknown,
             checks: Vec::new(),
             comments: 0,
+            comments_unknown: false,
             unresolved_threads: 0,
             additions: 0,
             deletions: 0,
             changed_files: 0,
+            labels: Vec::new(),
             stack: None,
         }),
         ..item(id, LiveSourceId::Github)
