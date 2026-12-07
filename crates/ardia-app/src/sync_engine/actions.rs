@@ -41,7 +41,7 @@ fn kit_date() -> String {
 fn kit_device() -> String {
     let name = super::device_name();
     if name.starts_with("This ") {
-        "this Mac".to_owned()
+        format!("this {}", super::COMPUTER)
     } else {
         name
     }
@@ -80,9 +80,11 @@ pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
             engine.set_folder(&path);
             SyncAnswer::Done
         }
-        SyncAction::FolderInfo(path) => {
-            SyncAnswer::Folder(Some(engine.folder_info(path.as_deref())))
-        }
+        SyncAction::FolderInfo(path) => SyncAnswer::Folder(
+            path.filter(|path| !path.is_empty())
+                .or_else(|| engine.default_folder_path())
+                .map(|path| engine.folder_info(Some(&path))),
+        ),
         SyncAction::AddRemoteProfile(sync_id) => {
             SyncAnswer::Flag(engine.add_remote_profile(&sync_id).is_some())
         }
@@ -115,7 +117,10 @@ pub fn run(engine: &Arc<SyncEngine>, action: SyncAction) -> SyncAnswer {
         }
         SyncAction::SaveRecoveryKit { text } => {
             if engine.recovery_words().is_none() {
-                return SyncAnswer::Failed("Sync isn't set up on this Mac.".to_owned());
+                return SyncAnswer::Failed(format!(
+                    "Sync isn't set up on this {}.",
+                    super::COMPUTER
+                ));
             }
             let name = if text {
                 recovery_kit::TEXT_NAME

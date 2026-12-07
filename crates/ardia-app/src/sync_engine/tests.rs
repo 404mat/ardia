@@ -551,7 +551,7 @@ fn restart_missing_key_unusable_folder_and_missing_chain_recovery() {
         assert!(matches!(res, Err(TurnOnError::Folder(_))));
         assert!(unusable.engine.recovery_words().is_none() && !unusable.engine.enabled());
         let kc = TurnOnError::Keychain(super::SECRET_STORE.to_owned()).text();
-        assert!(kc.ends_with("in your Keychain."));
+        assert!(kc.ends_with(&format!("in {}.", super::SECRET_STORE)));
 
         let (folder, a) = (tmp(), mac("Mac A"));
         a.turn_on_dir(folder.path());
@@ -567,8 +567,11 @@ fn restart_missing_key_unusable_folder_and_missing_chain_recovery() {
         fs::remove_file(a.data.path().join(format!("sync-key-{dev}"))).unwrap();
         let locked = open_engine(a.data.path(), a.store.clone(), "Mac A");
         let st = locked.published().status;
-        let locked_msg = "Enter your recovery phrase to keep syncing on this Mac.";
-        assert!(st.state == SyncState::Locked && st.error.as_deref() == Some(locked_msg));
+        let locked_msg = format!(
+            "Enter your recovery phrase to keep syncing on this {}.",
+            super::COMPUTER
+        );
+        assert!(st.state == SyncState::Locked && st.error.as_deref() == Some(locked_msg.as_str()));
     }
 
     let _started = crate::telemetry::test_client::start(true);
@@ -580,8 +583,11 @@ fn restart_missing_key_unusable_folder_and_missing_chain_recovery() {
     b.cycles(2);
     let view = b.engine.published();
     assert_eq!(view.status.state, SyncState::Stalled);
-    let msg = "This device is out of sync. Sync may have been reset from another device, or the sync folder hasn’t finished syncing. Everything on this Mac is kept, and sync carries on once its data is back. To set sync up again, choose Stop Syncing.";
-    assert_eq!(view.status.error.as_deref(), Some(msg));
+    let msg = format!(
+        "This device is out of sync. Sync may have been reset from another device, or the sync folder hasn’t finished syncing. Everything on this {} is kept, and sync carries on once its data is back. To set sync up again, choose Stop Syncing.",
+        super::COMPUTER
+    );
+    assert_eq!(view.status.error.as_deref(), Some(msg.as_str()));
     assert!(view.enabled && view.view.data_missing && !chain.exists());
     assert!(b.engine.recovery_words() == words && view.view.devices.len() == 2);
     assert_eq!(counted("sync_chain_missing_cycles"), 1);
@@ -1153,4 +1159,22 @@ fn a_send_checks_its_request_and_its_page_only_once_it_holds_the_document() {
 
     let doc = e.doc.clone();
     assert!(e.send_tab_if(&tab, &b_id, Some(url), || doc.try_lock().is_none()));
+}
+
+#[test]
+fn only_the_mac_defaults_to_an_icloud_drive_sync_folder() {
+    let home = tmp();
+    let default = super::vault::icloud_default_folder(home.path());
+    assert_eq!(super::vault::icloud_default_folder(Path::new("")), None);
+    if cfg!(target_os = "macos") {
+        let expected = super::vault::icloud_drive(home.path()).join(super::vault::FOLDER_NAME);
+        assert_eq!(default, Some(expected));
+    } else {
+        assert_eq!(default, None);
+        let machine = mac("Default Folder");
+        let chosen = home.path().join("Dropbox").join("Ardia Sync");
+        let info = machine.engine.folder_info(Some(&pstr(&chosen)));
+        assert!(!info.in_icloud && !info.path.is_empty());
+        assert!(!info.path.contains("com~apple~CloudDocs"));
+    }
 }

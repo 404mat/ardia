@@ -18,6 +18,7 @@ pub mod ntp;
 pub mod omnibox;
 pub mod onboarding;
 pub mod pages;
+pub mod platform_copy;
 pub mod plugins;
 pub mod popovers;
 pub mod press_telemetry;

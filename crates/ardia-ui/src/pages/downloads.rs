@@ -49,13 +49,7 @@ pub const TRASH: &str = if cfg!(target_os = "windows") {
     "Trash"
 };
 
-pub const FILE_MANAGER: &str = if cfg!(target_os = "macos") {
-    "Finder"
-} else if cfg!(target_os = "windows") {
-    "File Explorer"
-} else {
-    "Files"
-};
+pub const FILE_MANAGER: &str = crate::platform_copy::FILE_MANAGER;
 
 pub fn awaits_keep(download: &Download) -> bool {
     download.state == DownloadState::Downloading && download.dangerous == Some(true)
