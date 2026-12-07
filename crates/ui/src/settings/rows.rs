@@ -671,7 +671,7 @@ pub const ROWS: &[Row] = &[
     row("general.commandBarSwitchToTab", General, "Search", "Switch to open tabs first", Toggle("commandBarSwitchToTab"))
         .says(SWITCH_TO_TAB_SAYS)
         .keys("switch to tab open tabs pinned tabs new tab cmd t command bar omnibox duplicate tab prioritize url address existing tab jump"),
-    row("general.bangs", General, "Search", "Bangs", Toggle("bangs"))
+    row("general.bangs", General, "Search", "Use bangs as search shortcuts", Toggle("bangs"))
         .says("Typing !w or !yt searches that site. Turn off to send them to your search engine.")
         .keys("bang !bang duckduckgo bangs kagi bangs shortcuts exclamation mark let the search engine handle bangs"),
     row("general.showSelectionSearch", General, "Search", "Search button on selected text", Toggle("showSelectionSearch"))
