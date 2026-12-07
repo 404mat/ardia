@@ -1,0 +1,175 @@
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const root = fileURLToPath(new URL("../..", import.meta.url));
+const publish = join(root, ".claude/skills/release/scripts/publish.sh");
+const releases = "https://github.com/ardia-browser/ardia/releases/download";
+const realGit = execFileSync("bash", ["-c", "command -v git"], { encoding: "utf8" }).trim();
+
+const gh = `#!/usr/bin/env bash
+echo "gh $*" >> "$STUB_STATE/gh.log"
+tag="$3"
+case "$1 $2" in
+  "release view")
+    if [ "$3" = -R ]; then cat "$STUB_STATE/latest"; exit 0; fi
+    [ -d "$STUB_STATE/releases/$tag" ] || { echo "release not found" >&2; exit 1; }
+    if [ "\${6:-}" = --json ]; then ls "$STUB_STATE/releases/$tag"; fi
+    ;;
+  "release list") cat "$STUB_STATE/stables" ;;
+  "release download")
+    shift 3
+    name="" dir=""
+    while [ $# -gt 0 ]; do
+      case "$1" in -p) name="$2"; shift ;; -D) dir="$2"; shift ;; esac
+      shift
+    done
+    cp "$STUB_STATE/releases/$tag/$name" "$dir/$name"
+    ;;
+  *) echo "unexpected: gh $*" >&2; exit 2 ;;
+esac
+`;
+
+const git = `#!/usr/bin/env bash
+for arg in "$@"; do
+  case "$arg" in
+    push) exit 0 ;;
+    ls-remote) [ -n "\${STUB_TAG:-}" ] && exit 0; exit 2 ;;
+    hash-object | commit-tree) echo 0123456789abcdef0123456789abcdef01234567; exit 0 ;;
+  esac
+done
+exec ${JSON.stringify(realGit)} "$@"
+`;
+
+function item(version, build, channel, zip) {
+  return (
+    "        <item>\n" +
+    `            <title>${version}</title>\n` +
+    (channel ? `            <sparkle:channel>${channel}</sparkle:channel>\n` : "") +
+    `            <sparkle:version>${build}</sparkle:version>\n` +
+    `            <sparkle:shortVersionString>${version}</sparkle:shortVersionString>\n` +
+    `            <enclosure url="${releases}/v${version}/${zip}" length="1" type="application/octet-stream" sparkle:edSignature="${"A".repeat(86)}=="/>\n` +
+    "        </item>\n"
+  );
+}
+
+function feed(items) {
+  return (
+    '<?xml version="1.0" standalone="yes"?>\n<rss xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle" version="2.0">\n    <channel>\n        <title>Ardia</title>\n' +
+    items.join("") +
+    "    </channel>\n</rss>\n"
+  );
+}
+
+const version = "0.2.52-nightly.1";
+const suffix = (arch) => (arch === "x86_64" ? "-x86_64" : "");
+
+function setup(t, { arch, releasesWith = {}, latest = "v0.2.50", stables = ["v0.2.50", "v0.2.49"] }) {
+  const work = mkdtempSync(join(tmpdir(), "ac-publish-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const bin = join(work, "bin");
+  const state = join(work, "state");
+  const dist = join(work, "dist");
+  for (const dir of [bin, state, dist]) mkdirSync(dir, { recursive: true });
+  writeFileSync(join(bin, "gh"), gh);
+  writeFileSync(join(bin, "git"), git);
+  chmodSync(join(bin, "gh"), 0o755);
+  chmodSync(join(bin, "git"), 0o755);
+  writeFileSync(join(state, "latest"), `${latest}\n`);
+  writeFileSync(join(state, "stables"), stables.map((tag) => `${tag}\n`).join(""));
+  writeFileSync(join(state, "gh.log"), "");
+  for (const [tag, assets] of Object.entries(releasesWith)) {
+    mkdirSync(join(state, "releases", tag), { recursive: true });
+    for (const [name, content] of Object.entries(assets)) writeFileSync(join(state, "releases", tag, name), content);
+  }
+  const stem = `Ardia-${version}${suffix(arch)}`;
+  for (const name of [`${stem}.dmg`, `${stem}.zip`, `${stem}-symbols.tar.xz`, `${stem}-uuids.txt`, "release-notes.md"]) writeFileSync(join(dist, name), "x");
+  writeFileSync(join(dist, `appcast${suffix(arch)}.xml`), feed([item(version, 30, "nightly", `${stem}.zip`)]));
+  const run = (extra = [], env = {}) => {
+    const result = spawnSync(publish, [version, ...extra], {
+      encoding: "utf8",
+      env: {
+        ...process.env,
+        PATH: `${bin}:${process.env.PATH}`,
+        STUB_STATE: state,
+        RELEASE_DIST: dist,
+        ARDIA_ARCH: arch,
+        PUBLISH_PACKAGES_CHECKED: "1",
+        PUBLISH_TAP: "0",
+        PUBLISH_LOCK: "publish-test-lock",
+        GITHUB_RUN_ID: "",
+        ...env,
+      },
+    });
+    return {
+      status: result.status,
+      out: result.stdout,
+      err: result.stderr,
+      commands: result.stdout.split("\n").filter((line) => line.startsWith("+ ")).map((line) => line.replaceAll(dist, "<dist>").replace(/\/[^ ]*\/ac-publish\.[^/ ]+/g, "<work>")),
+      gh: readFileSync(join(state, "gh.log"), "utf8"),
+    };
+  };
+  return { run, dist };
+}
+
+const armFeed = feed([item("0.2.51-nightly.4", 29, "nightly", "Ardia-0.2.51-nightly.4.zip"), item("0.2.50", 28, null, "Ardia-0.2.50.zip")]);
+
+test("publish.sh --dry-run of an Apple Silicon nightly makes the release, Ardia-Nightly.dmg and appcast.xml as before", (t) => {
+  const { run } = setup(t, { arch: "arm64", releasesWith: { "v0.2.50": { "appcast.xml": armFeed }, nightly: {} } });
+  const result = run(["--dry-run"]);
+  assert.equal(result.status, 0, result.err + result.out);
+  assert.deepEqual(result.commands, [
+    `+ gh release create v${version} -R ardia-browser/ardia --prerelease --latest=false --verify-tag --title Ardia ${version} --notes-file <dist>/release-notes.md <dist>/Ardia-${version}.dmg <dist>/Ardia-${version}.zip <dist>/appcast.xml <dist>/Ardia-${version}-symbols.tar.xz <dist>/Ardia-${version}-uuids.txt`,
+    "+ gh release upload nightly -R ardia-browser/ardia --clobber <work>/Ardia-Nightly.dmg",
+    `+ gh release edit nightly -R ardia-browser/ardia --notes The newest nightly, always as Ardia-Nightly.dmg (https://ardia.dev/nightly). Now ${version}: its notes and source are at https://github.com/ardia-browser/ardia/releases/tag/v${version}. Every nightly's notes: https://ardia.dev/release-notes`,
+    "+ gh release upload v0.2.50 -R ardia-browser/ardia --clobber <work>/appcast.xml",
+  ]);
+  assert.match(result.out, /PASS {2}appcast for 0\.2\.52-nightly\.1 \(build 30, nightly\) merged onto the published feed \(2 nightly, 1 stable\)/);
+  assert.doesNotMatch(result.out, /x86_64|appcast-x86_64/);
+  assert.doesNotMatch(result.gh, /release list/);
+});
+
+test("the first Intel nightly starts appcast-x86_64.xml and joins the Apple Silicon release, without touching its assets", (t) => {
+  const { run } = setup(t, { arch: "x86_64", releasesWith: { "v0.2.50": { "appcast.xml": armFeed }, "v0.2.49": { "appcast.xml": armFeed }, [`v${version}`]: { [`Ardia-${version}.dmg`]: "x" }, nightly: { "Ardia-Nightly.dmg": "x" } } });
+  const result = run(["--dry-run"]);
+  assert.equal(result.status, 0, result.err + result.out);
+  assert.match(result.out, /note: no stable release carries appcast-x86_64\.xml yet: 0\.2\.52-nightly\.1 starts the x86_64 feed/);
+  assert.match(result.out, /PASS {2}v0\.2\.52-nightly\.1 is published, so the x86_64 assets join it/);
+  assert.deepEqual(result.commands, [
+    `+ gh release upload v${version} -R ardia-browser/ardia <dist>/Ardia-${version}-x86_64.dmg <dist>/Ardia-${version}-x86_64.zip <dist>/appcast-x86_64.xml <dist>/Ardia-${version}-x86_64-symbols.tar.xz <dist>/Ardia-${version}-x86_64-uuids.txt`,
+    "+ gh release upload nightly -R ardia-browser/ardia --clobber <work>/Ardia-Nightly-x86_64.dmg",
+    "+ gh release upload v0.2.50 -R ardia-browser/ardia --clobber <work>/appcast-x86_64.xml",
+  ]);
+  assert.doesNotMatch(result.gh, /release download \S+ -R \S+ -p appcast\.xml/);
+});
+
+test("an Intel nightly merges onto the newest stable release that carries appcast-x86_64.xml and moves it to the latest", (t) => {
+  const intelFeed = feed([item("0.2.51-nightly.4", 29, "nightly", "Ardia-0.2.51-nightly.4-x86_64.zip")]);
+  const { run } = setup(t, { arch: "x86_64", releasesWith: { "v0.2.50": { "appcast.xml": armFeed }, "v0.2.49": { "appcast.xml": armFeed, "appcast-x86_64.xml": intelFeed }, [`v${version}`]: {}, nightly: {} } });
+  const result = run(["--dry-run"]);
+  assert.equal(result.status, 0, result.err + result.out);
+  assert.match(result.gh, /gh release download v0\.2\.49 -R ardia-browser\/ardia -p appcast-x86_64\.xml/);
+  assert.match(result.out, /merged onto the published feed \(2 nightly\)/);
+  assert.equal(result.commands.at(-1), "+ gh release upload v0.2.50 -R ardia-browser/ardia --clobber <work>/appcast-x86_64.xml");
+});
+
+test("a real Intel publish refuses to run before the Apple Silicon release exists", (t) => {
+  const { run } = setup(t, { arch: "x86_64", releasesWith: { "v0.2.50": { "appcast.xml": armFeed }, "v0.2.49": {}, nightly: {} } });
+  const result = run([], { STUB_TAG: "1", PUBLISH_LOCK: "" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.err, /v0\.2\.52-nightly\.1 isn't published: publish the Apple Silicon 0\.2\.52-nightly\.1 first/);
+  assert.deepEqual(result.commands, []);
+});
+
+test("an Intel publish reads its own dist and names, and refuses an Apple Silicon one", (t) => {
+  const { run, dist } = setup(t, { arch: "x86_64", releasesWith: { "v0.2.50": {} } });
+  rmSync(join(dist, `Ardia-${version}-x86_64.dmg`));
+  const result = run(["--dry-run"]);
+  assert.notEqual(result.status, 0);
+  assert.match(result.err, new RegExp(`no \\S+/Ardia-${version.replaceAll(".", "\\.")}-x86_64\\.dmg \\(ARDIA_ARCH=x86_64 scripts/release\\.sh`));
+  assert.equal(existsSync(join(dist, "appcast.xml")), false);
+});

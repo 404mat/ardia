@@ -70,6 +70,19 @@ every copy on Stable sees only stable items. A copy on Nightly allows `nightly` 
   `apps/site/src/data/release.json`), so the link never 404s while a newer release waits for the site. Nightly has one fixed link, `https://ardia.dev/nightly` (`infra/site/nginx.conf`),
   which redirects to the `nightly` prerelease's `Ardia-Nightly.dmg`; each nightly re-uploads that asset, so the site
   never redeploys for a nightly.
+- **Intel Macs (`x86_64`).** A separate app, never a universal one (that would nearly double every Apple Silicon
+  download), built with `ARDIA_ARCH=x86_64` on the `mac-x64` engine (`packages/ardiacore/prebuilt-engines-mac-x64.tsv`):
+  `release.sh` writes `dist/<version>-x86_64` with `Ardia-<version>-x86_64.dmg`/`.zip`/`-symbols.tar.xz`/`-uuids.txt`,
+  deltas named `Ardia<build>-<from>-x86_64.delta`, and its own feed `appcast-x86_64.xml` (the app's `SUFeedURL` is
+  `https://ardia.dev/appcast-x86_64.xml`; Sparkle 2.9.6's `hardwareRequirements` can't hide Intel items from Apple
+  Silicon, so one feed can't serve both). `ARDIA_ARCH=x86_64 publish.sh <version>` runs after the Apple Silicon publish:
+  it adds those assets to `v<version>`, merges onto the newest stable release that carries `appcast-x86_64.xml` (the
+  first Intel release starts the feed), puts the feed on the latest stable release like `appcast.xml`, and uploads
+  `Ardia-Nightly-x86_64.dmg` behind `https://ardia.dev/nightly-intel`. It never touches the Apple Silicon assets, the
+  tap, Linux or Windows. In the Release workflow `intel-build`/`intel-sign` run beside `build`/`sign` and
+  `intel-publish` after `publish`; a commit without a `mac-x64` engine ships for Apple Silicon only, and an Intel
+  failure never blocks it. The launch check runs the Intel app under Rosetta 2 on the Apple Silicon runner, or, without
+  Rosetta, checks the executable's `x86_64` slice instead (`SKIP` in the log).
 - **Proof.** `.claude/skills/release/scripts/channel-test.sh dist/<stable>/export/Ardia.app` runs that build's own
   Sparkle against local feeds made by `generate_appcast`: on stable it isn't offered a nightly, and with a newer
   nightly in the feed it takes the stable; on nightly it takes the nightly, a newer stable, and the newest of both. It

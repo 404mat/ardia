@@ -77,6 +77,11 @@ For each fix:
      feed (step 5e), and the Homebrew tap's `ardia@nightly` cask when the `HOMEBREW_TAP_TOKEN` secret is set
      (otherwise run `update-tap.sh <version>` yourself, step 5c). Locally the same is `git tag v<version> && git push
      origin main v<version>` and `publish.sh <version>` after `release.sh`.
+   - Intel Mac: the same run builds the `x86_64` app in `intel-build`/`intel-sign` when a `mac-x64` engine is published
+     for the commit, and `intel-publish` adds `Ardia-<version>-x86_64.*`, `appcast-x86_64.xml` and
+     `Ardia-Nightly-x86_64.dmg` (https://ardia.dev/nightly-intel) to the release (the run summary says when it's
+     skipped). Locally: `ARDIA_ARCH=x86_64 scripts/release.sh <version>`, then `ARDIA_ARCH=x86_64 publish.sh <version>`
+     after the Apple Silicon publish (`.agents/guides/releasing-reference.md` › Intel Macs).
    - Site: pushing the notes redeploys it (`.github/workflows/deploy.yml`), so the after-update tab finds the nightly's
      entry; check the deploy run finished (no claims or screenshots). The Mac nightly link and the Windows installers
      (`windows-alpha`) never change. The Linux download is versioned: once the release is published, run

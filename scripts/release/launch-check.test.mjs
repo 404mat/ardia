@@ -115,3 +115,52 @@ process.exit(process.env.FAKE_UBO_FAIL === "1" ? 1 : 0);
   assert.notEqual(uboFail.status, 0);
   assert.match(uboFail.stderr, /uBlock Origin wasn't ready and blocking/);
 });
+
+test("launch-check.sh runs an Intel app under Rosetta, and without Rosetta checks its x86_64 slice instead of launching", () => {
+  const fixture = mkdtempSync(join(tmpdir(), "ac-launch-intel-"));
+  for (const dir of ["scripts/release", "scripts/lib", "bin", "Ardia.app/Contents/MacOS"]) mkdirSync(join(fixture, dir), { recursive: true });
+  copyFileSync(join(root, "scripts/release/launch-check.sh"), join(fixture, "scripts/release/launch-check.sh"));
+  copyFileSync(join(root, "scripts/release/lib.sh"), join(fixture, "scripts/release/lib.sh"));
+  copyFileSync(join(root, "scripts/lib/releases.sh"), join(fixture, "scripts/lib/releases.sh"));
+  const events = join(fixture, "events.log");
+  writeFileSync(events, "");
+  writeFileSync(join(fixture, "scripts/lib/instance.mjs"), `
+import { appendFileSync } from "node:fs";
+export async function launch(app, opts) { appendFileSync(${JSON.stringify(events)}, "launch\\n"); return { pid: 1, port: 2, data: opts.data, log: "" }; }
+export function attach() { return { async quit() { appendFileSync(${JSON.stringify(events)}, "quit\\n"); } }; }
+`);
+  writeFileSync(join(fixture, "scripts/lib/ubo-ready.mjs"), "process.exit(0);\n");
+  const stub = (name, body) => {
+    writeFileSync(join(fixture, "bin", name), `#!/usr/bin/env bash\n${body}\n`);
+    chmodSync(join(fixture, "bin", name), 0o755);
+  };
+  stub("codesign", `printf "codesign:%s\\n" "$*" >> ${JSON.stringify(events)}`);
+  stub("sleep", "exit 0");
+  stub("plutil", "exit 1");
+  stub("lipo", `echo "$FAKE_SLICES"`);
+  stub("arch", `[ "$FAKE_ROSETTA" = 1 ]`);
+  const app = join(fixture, "Ardia.app");
+  const runCheck = (env) => {
+    writeFileSync(events, "");
+    const result = spawnSync("bash", [join(fixture, "scripts/release/launch-check.sh"), app], {
+      encoding: "utf8",
+      env: { ...process.env, PATH: `${join(fixture, "bin")}:${process.env.PATH}`, ARDIA_ARCH: "x86_64", LAUNCH_CHECK_HOST_ARCH: "arm64", ...env },
+    });
+    return { ...result, events: readFileSync(events, "utf8").trim().split("\n").filter(Boolean) };
+  };
+
+  const rosetta = runCheck({ FAKE_SLICES: "x86_64", FAKE_ROSETTA: "1" });
+  assert.equal(rosetta.status, 0, rosetta.stderr);
+  assert.match(rosetta.stdout, /the x86_64 app runs under Rosetta 2 on this arm64 Mac/);
+  assert.deepEqual(rosetta.events.slice(0, 2), ["launch", "quit"]);
+
+  const none = runCheck({ FAKE_SLICES: "x86_64", FAKE_ROSETTA: "0" });
+  assert.equal(none.status, 0, none.stderr);
+  assert.match(none.stdout, /^SKIP {2}launch: this arm64 Mac has no Rosetta 2 to run the x86_64 app/m);
+  assert.deepEqual(none.events, [`codesign:--verify --deep --strict ${app}`]);
+
+  const wrong = runCheck({ FAKE_SLICES: "arm64", FAKE_ROSETTA: "1" });
+  assert.notEqual(wrong.status, 0);
+  assert.match(wrong.stderr, /Ardia is arm64, with no x86_64 slice for the x86_64 app/);
+  assert.deepEqual(wrong.events, []);
+});

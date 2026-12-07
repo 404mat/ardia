@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: publish.sh <version> [--dry-run] [--break-lock]"
+usage="usage: [ARDIA_ARCH=arm64|x86_64] publish.sh <version> [--dry-run] [--break-lock]  (x86_64 adds the Intel app's assets to the published v<version> and its appcast-x86_64.xml feed)"
 version="${1:?$usage}"
 shift
 dry=0
@@ -16,7 +16,14 @@ done
 here="$(cd "$(dirname "$0")" && pwd)"
 root="$(git -C "$here" rev-parse --show-toplevel)"
 . "$root/scripts/lib/releases.sh"
-dist="${RELEASE_DIST:-$root/dist/$version}"
+arch="$(mac_arch)" || exit 1
+export ARDIA_ARCH="$arch"
+stem="$(mac_asset_stem "$version" "$arch")"
+feed_name="$(mac_feed_name "$arch")"
+nightly_dmg_name="$(mac_nightly_dmg_name "$arch")"
+arch_hint=""
+[ "$arch" = arm64 ] || arch_hint="ARDIA_ARCH=$arch "
+dist="${RELEASE_DIST:-$root/dist/$version$(mac_arch_suffix "$arch")}"
 die() { echo "error: $*" >&2; exit 1; }
 run() {
   echo "+ $*"
@@ -24,17 +31,17 @@ run() {
 }
 
 channel="$(channel_of "$version")"
-dmg="$dist/Ardia-$version.dmg"
-zip="$dist/Ardia-$version.zip"
-feed="$dist/appcast.xml"
+dmg="$dist/$stem.dmg"
+zip="$dist/$stem.zip"
+feed="$dist/$feed_name"
 
 assets=()
 for file in "$dmg" "$zip" "$feed"; do
-  [ -f "$file" ] || die "no $file (scripts/release.sh $version first)"
+  [ -f "$file" ] || die "no $file (${arch_hint}scripts/release.sh $version first)"
   assets+=("$file")
 done
-app_symbols="$dist/$(app_symbols_name "$version")"
-app_uuids="$dist/$(app_uuids_name "$version")"
+app_symbols="$dist/$(app_symbols_name "$version" "$arch")"
+app_uuids="$dist/$(app_uuids_name "$version" "$arch")"
 for file in "$app_symbols" "$app_uuids"; do
   [ -f "$file" ] && [ -s "$file" ] || die "no $file: a release ships the app's symbols, or its crashes can't be named (scripts/release.sh packs them; in CI the sign job's release artifact carries them)"
   assets+=("$file")
@@ -60,7 +67,9 @@ if [ "${PUBLISH_PACKAGES_CHECKED:-0}" != 1 ]; then
 fi
 linux="$dist/linux"
 new_repodata=()
-if [ -d "$linux" ]; then
+if [ "$arch" != arm64 ]; then
+  echo "note: the $arch publish adds the Mac app's assets alone; the Apple Silicon publish carries Linux and Windows"
+elif [ -d "$linux" ]; then
   linux_assets="$("$root/scripts/linux/release-assets.sh" "$linux" "$version")" \
     || die "the Linux build in $linux can't ship as $version (above)"
   while IFS= read -r asset; do
@@ -81,7 +90,9 @@ else
   echo "note: no $linux: the release ships without the Linux tarball"
 fi
 windows="$dist/windows"
-if [ -d "$windows" ]; then
+if [ "$arch" != arm64 ]; then
+  :
+elif [ -d "$windows" ]; then
   windows_assets=()
   for cpu in x64 arm64; do
     windows_setup="Ardia-$version-windows-$cpu-setup.exe"
@@ -126,7 +137,7 @@ trap 'release_lock; rm -rf "$work"' EXIT
 trap 'exit 130' INT TERM HUP
 take_lock "$version" "$dry" "$break_lock"
 stable_tag="$(latest_stable_tag)"
-if [ "$channel" = stable ]; then
+if [ "$channel" = stable ] && [ "$arch" = arm64 ]; then
   previous_repodata="$("$root/scripts/linux/rpm/previous-repodata.sh" --repo "$REPO" --tag "$stable_tag" --scratch "$work" ${new_repodata[@]+"${new_repodata[@]}"})" \
     || die "scripts/linux/rpm/previous-repodata.sh couldn't run (above)"
   while IFS= read -r asset; do
@@ -135,17 +146,32 @@ if [ "$channel" = stable ]; then
 fi
 
 merged="$feed"
-[ "$dry" = 1 ] && merged="$work/appcast.xml"
-if download_live_feed "$stable_tag" "$work/live" && node "$root/scripts/release/feed-check.mjs" "$work/live/appcast.xml" "$version"; then
-  appcast merge "$work/live/appcast.xml" "$built" "$version" "$merged"
+[ "$dry" = 1 ] && merged="$work/$feed_name"
+feed_tag="$stable_tag"
+if [ "$arch" != arm64 ]; then
+  feed_tag="$(latest_stable_tag_with "$feed_name")" || die "couldn't find which stable release carries $feed_name (above)"
+fi
+if [ -z "$feed_tag" ]; then
+  echo "note: no stable release carries $feed_name yet: $version starts the $arch feed"
+  cp "$built" "$merged"
+elif download_live_feed "$feed_tag" "$work/live" "$feed_name" && node "$root/scripts/release/feed-check.mjs" "$work/live/$feed_name" "$version"; then
+  appcast merge "$work/live/$feed_name" "$built" "$version" "$merged"
 elif [ "${PUBLISH_NEW_FEED:-0}" = 1 ] || [ "$dry" = 1 ]; then
-  echo "note: $stable_tag has no usable appcast.xml: $version starts the feed"
+  echo "note: $feed_tag has no usable $feed_name: $version starts the feed"
   cp "$built" "$merged"
 else
-  die "$stable_tag has no usable appcast.xml (missing, empty or not a whole Sparkle appcast), so publishing would start a feed without every earlier release: put the last good one back (.agents/guides/releasing-reference.md › Feed recovery), or set PUBLISH_NEW_FEED=1 if $version really starts the feed"
+  die "$feed_tag has no usable $feed_name (missing, empty or not a whole Sparkle appcast), so publishing would start a feed without every earlier release: put the last good one back (.agents/guides/releasing-reference.md › Feed recovery), or set PUBLISH_NEW_FEED=1 if $version really starts the feed"
 fi
 appcast check-above "$merged" "$version"
-if [ "$channel" = stable ]; then
+if [ "$arch" != arm64 ]; then
+  if gh release view "v$version" -R "$REPO" >/dev/null 2>&1; then
+    echo "PASS  v$version is published, so the $arch assets join it"
+  elif [ "$dry" = 1 ]; then
+    echo "note: v$version isn't published yet: the $arch assets join it once the Apple Silicon publish makes it"
+  else
+    die "v$version isn't published: publish the Apple Silicon $version first, then add the $arch assets to its release"
+  fi
+elif [ "$channel" = stable ]; then
   latest_version="${stable_tag#v}"
   [ "$version" != "$latest_version" ] && [ "$(printf '%s\n%s\n' "$latest_version" "$version" | sort -V | tail -1)" = "$version" ] \
     || die "$version isn't above the latest stable release ($latest_version): publishing it as latest would move every download and feed backward"
@@ -157,9 +183,21 @@ if [ "$channel" = nightly ]; then
 else
   release_flags=(--latest)
 fi
-run gh release create "v$version" -R "$REPO" "${release_flags[@]}" --verify-tag --title "Ardia $version" \
-  --notes-file "$dist/release-notes.md" "${assets[@]}"
-if [ "$channel" = nightly ]; then
+if [ "$arch" != arm64 ]; then
+  run gh release upload "v$version" -R "$REPO" "${assets[@]}"
+else
+  run gh release create "v$version" -R "$REPO" "${release_flags[@]}" --verify-tag --title "Ardia $version" \
+    --notes-file "$dist/release-notes.md" "${assets[@]}"
+fi
+if [ "$channel" = nightly ] && [ "$arch" != arm64 ]; then
+  if ! gh release view nightly -R "$REPO" >/dev/null 2>&1; then
+    [ "$dry" = 1 ] || die "there's no nightly release to carry $nightly_dmg_name: publish the Apple Silicon nightly first"
+    echo "note: there's no nightly release yet: the Apple Silicon publish makes it"
+  fi
+  cp -c "$dmg" "$work/$nightly_dmg_name" 2>/dev/null || cp "$dmg" "$work/$nightly_dmg_name"
+  run gh release upload nightly -R "$REPO" --clobber "$work/$nightly_dmg_name"
+  run gh release upload "$stable_tag" -R "$REPO" --clobber "$merged"
+elif [ "$channel" = nightly ]; then
   nightly_notes="The newest nightly, always as Ardia-Nightly.dmg (https://ardia.dev/nightly). Now $version: its notes and source are at $REPO_URL/releases/tag/v$version. Every nightly's notes: $RELEASE_NOTES_URL"
   if ! gh release view nightly -R "$REPO" >/dev/null 2>&1; then
     run gh release create nightly -R "$REPO" --prerelease --latest=false --title "Ardia Nightly" --notes "$nightly_notes"
@@ -170,10 +208,12 @@ if [ "$channel" = nightly ]; then
   run gh release upload "$stable_tag" -R "$REPO" --clobber "$merged"
 fi
 
-tap() { [ "${PUBLISH_TAP:-1}" = 0 ] && { echo "note: the Homebrew tap is left alone (PUBLISH_TAP=0): run update-tap.sh $version"; return 0; }; "$here/update-tap.sh" "$@"; }
+tap() {
+  [ "$arch" = arm64 ] || { echo "note: the Homebrew tap's cask is the Apple Silicon app's, so the $arch publish leaves it alone"; return 0; }
+  [ "${PUBLISH_TAP:-1}" = 0 ] && { echo "note: the Homebrew tap is left alone (PUBLISH_TAP=0): run update-tap.sh $version"; return 0; }; "$here/update-tap.sh" "$@"; }
 [ "$dry" = 1 ] && { tap "$version" --dry-run || true; echo "dry run: nothing published"; exit 0; }
 status=0
-for url in "$LATEST_DOWNLOAD_URL/appcast.xml" "https://ardia.dev/appcast.xml"; do
+for url in "$LATEST_DOWNLOAD_URL/$feed_name" "https://ardia.dev/$feed_name"; do
   for _ in $(seq 1 18); do
     xml="$(curl -fsSL --max-time 20 "$url" 2>/dev/null || true)"
     grep -q "<sparkle:shortVersionString>$version<" <<<"$xml" && break
@@ -182,7 +222,15 @@ for url in "$LATEST_DOWNLOAD_URL/appcast.xml" "https://ardia.dev/appcast.xml"; d
   grep -q "<sparkle:shortVersionString>$version<" <<<"$xml" && echo "PASS  $url lists $version" \
     || { echo "FAIL  $url lists $version"; status=1; }
 done
-if [ "$channel" = nightly ]; then
+if [ "$channel" = nightly ] && [ "$arch" != arm64 ]; then
+  url="$REPO_URL/releases/download/nightly/$nightly_dmg_name"
+  size="$(curl -fsSLI --max-time 30 "$url" | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }')"
+  [ "$size" = "$(wc -c < "$dmg" | tr -d ' ')" ] && echo "PASS  $url is $version's $arch DMG" \
+    || { echo "FAIL  $url is $version's $arch DMG (size $size, expected $(wc -c < "$dmg" | tr -d ' '))"; status=1; }
+  to="$(curl -s -o /dev/null --max-time 15 -w '%{redirect_url}' https://ardia.dev/nightly-intel || true)"
+  [ "$to" = "$url" ] && echo "PASS  https://ardia.dev/nightly-intel leads there" \
+    || { echo "FAIL  https://ardia.dev/nightly-intel leads there (goes to ${to:-nothing}: deploy the site, infra/site/nginx.conf)"; status=1; }
+elif [ "$channel" = nightly ]; then
   url="$NIGHTLY_DMG_URL"
   size="$(curl -fsSLI --max-time 30 "$url" | awk 'tolower($1) == "content-length:" { n = $2 } END { print n + 0 }')"
   [ "$size" = "$(wc -c < "$dmg" | tr -d ' ')" ] && echo "PASS  $url is $version's DMG" \

@@ -126,3 +126,88 @@ test("when actool fails, release packaging keeps the flat AppIcon.icns and drops
   assert.equal(plistValue(app, "CFBundleIconName"), null);
   assert.match(stderr, /AppIcon\.icon could not be compiled/);
 });
+
+function planBuild(t, env, ...extra) {
+  const out = mkdtempSync(join(tmpdir(), "gpui-bundle-arch-"));
+  t.after(() => rmSync(out, { recursive: true, force: true }));
+  return spawnSync("bash", [bundler, "--dry-run", "--no-framework", "--release", "--out", out, ...extra], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, CARGO_TARGET_DIR: join(out, "target"), CI: "1", ARDIA_ARCH: "", ...env },
+  });
+}
+
+test("an Intel build compiles both binaries for x86_64-apple-darwin and bundles them from that target's folder", onMac, (t) => {
+  for (const [how, env, extra] of [["--arch", {}, ["--arch", "x86_64"]], ["ARDIA_ARCH", { ARDIA_ARCH: "x86_64" }, []]]) {
+    const result = planBuild(t, env, ...extra);
+    assert.equal(result.status, 0, `${how}: ${result.stderr}`);
+    const cargo = result.stdout.split("\n").filter((line) => / cargo build /.test(line));
+    assert.equal(cargo.length, 2, `${how}: ${result.stdout}`);
+    for (const line of cargo) assert.match(line, /--target x86_64-apple-darwin/, how);
+    assert.match(result.stdout, /rustup.* rustup-target \S+ x86_64-apple-darwin\n/, how);
+    assert.match(result.stdout, /\+ cp \S*\/target\/x86_64-apple-darwin\/release\/ardia \S*\/Contents\/MacOS\/ardia/, how);
+    assert.match(result.stdout, /\+ cp \S*\/target\/x86_64-apple-darwin\/release\/ardia-plugin-host \S*\/Contents\/Helpers\/ardia-plugin-host/, how);
+  }
+});
+
+test("an Apple Silicon build is unchanged: no --target, no rustup, binaries from target/release", onMac, (t) => {
+  for (const env of [{}, { ARDIA_ARCH: "arm64" }]) {
+    const result = planBuild(t, env);
+    assert.equal(result.status, 0, result.stderr);
+    assert.doesNotMatch(result.stdout, /--target|rustup/);
+    assert.match(result.stdout, /\+ cp \S*\/target\/release\/ardia \S*\/Contents\/MacOS\/ardia/);
+  }
+});
+
+test("an unknown architecture is refused before anything runs", onMac, (t) => {
+  const result = planBuild(t, {}, "--arch", "ppc");
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /--arch \(or ARDIA_ARCH\) is arm64 or x86_64, got 'ppc'/);
+  assert.equal(result.stdout, "");
+});
+
+test("the Intel build picks the mac-x64 engine table and archive", () => {
+  const names = spawnSync("bash", ["-c", `. scripts/lib/releases.sh; mac_engine_table x86_64; mac_engine_table arm64; mac_engine_asset 0123456789abcdef x86_64; mac_engine_asset 0123456789abcdef arm64; mac_engine_asset 0123456789abcdef x86_64 -source`], { cwd: root, encoding: "utf8" });
+  assert.deepEqual(names.stdout.trim().split("\n"), [
+    "prebuilt-engines-mac-x64.tsv",
+    "prebuilt-engines.tsv",
+    "ArdiaCore-0123456789ab-mac-x64.tar.xz",
+    "ArdiaCore-0123456789ab.tar.xz",
+    "ArdiaCore-0123456789ab-mac-x64-source.tar.xz",
+  ]);
+});
+
+function compileFor(arch, dir, name) {
+  const source = join(dir, `${name}.c`);
+  writeFileSync(source, "int main(void) { return 0; }\n");
+  const built = spawnSync("cc", ["-arch", arch, "-o", join(dir, name), source], { encoding: "utf8" });
+  rmSync(source, { force: true });
+  return built.status === 0;
+}
+
+test("real Intel packaging bundles x86_64 binaries and refuses arm64 ones", onMac, (t) => {
+  const work = mkdtempSync(join(tmpdir(), "gpui-real-intel-"));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const binDir = join(work, "bin");
+  mkdirSync(binDir, { recursive: true });
+  makeFakeTools(binDir);
+  const pack = (arch) => {
+    const target = join(work, `target-${arch}`);
+    const built = join(target, "x86_64-apple-darwin/debug");
+    mkdirSync(built, { recursive: true });
+    if (!compileFor(arch, built, "ardia") || !compileFor(arch, built, "ardia-plugin-host")) return null;
+    return spawnSync("bash", [bundler, "--no-framework", "--skip-build", "--arch", "x86_64", "--out", join(work, `out-${arch}`)], {
+      cwd: root,
+      encoding: "utf8",
+      env: { ...process.env, CARGO_TARGET_DIR: target, PATH: `${binDir}:${process.env.PATH}` },
+    });
+  };
+  const intel = pack("x86_64");
+  if (!intel) return t.skip("this Mac's compiler can't build x86_64");
+  assert.equal(intel.status, 0, intel.stderr);
+  const app = join(work, "out-x86_64/Ardia.app/Contents");
+  assert.equal(spawnSync("lipo", ["-archs", join(app, "MacOS/ardia")], { encoding: "utf8" }).stdout.trim(), "x86_64");
+  const wrong = pack("arm64");
+  assert.notEqual(wrong.status, 0);
+  assert.match(wrong.stderr, /ardia has no x86_64 slice \(arm64\)/);
+});
