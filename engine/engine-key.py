@@ -24,8 +24,6 @@ PLATFORMS = {'mac': 'mac', 'macos': 'mac', 'linux': 'linux', 'win': 'win', 'wind
 ENGINES = frozenset(('mac', 'linux', 'win'))
 NO_ENGINE = frozenset()
 OTHERS = {'mac': ('linux', 'win'), 'linux': ('mac', 'win')}
-PARSER_SELECTORS = ('all', 'mac', 'linux')
-LEAVES_OUT = {'mac': 'linux', 'linux': 'mac', 'win': 'mac'}
 GN_PLATFORMS = {'is_mac': 'mac', 'is_linux': 'linux', 'is_win': 'win'}
 GN_TOKEN = r'\s*(\|\||&&|==|!=|<=|>=|[!()<>,\[\]]|"(?:[^"\\]|\\.)*"|[A-Za-z_][A-Za-z0-9_.]*|-?[0-9]+)'
 GN_COMPARISONS = ('==', '!=', '<', '>', '<=', '>=')
@@ -152,23 +150,11 @@ def selector_engines(selector):
     return frozenset(names) if len(set(names)) == len(names) and set(names) <= ENGINES else None
 
 
-def series_for(text, platform):
-    lines = text.split(b'\n')
-    for number, raw in enumerate(lines):
-        fields = raw.split(b'#', 1)[0].split()
-        if len(fields) != 3 or fields[2].decode('utf-8', 'surrogateescape') in PARSER_SELECTORS:
-            continue
-        engines = selector_engines(fields[2].decode('utf-8', 'surrogateescape'))
-        if engines is not None:
-            lines[number] = b' '.join((*fields[:2], b'all' if platform in engines else LEAVES_OUT[platform].encode()))
-    return b'\n'.join(lines)
-
-
 def read_series(tree, text, platform, module):
     with tempfile.TemporaryDirectory(prefix='engine-key-') as scratch:
         patches = pathlib.Path(scratch, PATCH_DIR)
         patches.mkdir(parents=True)
-        (patches / 'series').write_bytes(series_for(text, platform))
+        (patches / 'series').write_bytes(text)
         for path in tree.files():
             if path.startswith(PATCH_DIR + '/') and path.endswith('.patch') and '/' not in path[len(PATCH_DIR) + 1:]:
                 (patches / path[len(PATCH_DIR) + 1:]).write_bytes(b'')

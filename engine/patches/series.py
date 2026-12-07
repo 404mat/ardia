@@ -39,6 +39,7 @@ SRC = os.environ.get("CHROMIUM_SRC", os.path.expanduser("~/chromium-build/chromi
 BASE = None
 TARGET_OS = None
 TARGET_CPU = None
+PLATFORMS = ("mac", "linux", "win")
 
 
 class Step:
@@ -115,6 +116,15 @@ def layer_paths(layer):
     return dedupe([(d, True) for d in dirs] + out)
 
 
+def selector_platforms(selector):
+    if selector == "all":
+        return PLATFORMS
+    names = selector.split(",")
+    if len(set(names)) != len(names) or not set(names) <= set(PLATFORMS):
+        return None
+    return tuple(names)
+
+
 def read_series(platform=None):
     platform = platform or TARGET_OS or configuration()['AC_TARGET_OS']
     steps, listed = [], []
@@ -124,11 +134,12 @@ def read_series(platform=None):
             continue
         fields = line.split()
         if len(fields) not in (2, 3) or fields[0] not in ("chromium", "layer"):
-            sys.exit(f"series:{n}: expected `chromium|layer <name> [all|mac|linux]`: {raw.rstrip()}")
+            sys.exit(f"series:{n}: expected `chromium|layer <name> [all|<platform>[,<platform>...]]`: {raw.rstrip()}")
         kind, name = fields[:2]
-        selector = fields[2] if len(fields) == 3 else "all"
-        if selector not in ("all", "mac", "linux"):
-            sys.exit(f"series:{n}: unknown platform {selector}")
+        platforms = selector_platforms(fields[2] if len(fields) == 3 else "all")
+        if platforms is None:
+            sys.exit(f"series:{n}: unknown platform {fields[2]}: all, or one or more of {', '.join(PLATFORMS)} "
+                     "joined by commas")
         if os.path.isabs(name) or ".." in name.split("/"):
             sys.exit(f"series:{n}: name must stay inside the repository: {name}")
         if kind == "chromium":
@@ -136,7 +147,7 @@ def read_series(platform=None):
         step = Step(kind, name, n)
         if kind != "layer" and not os.path.isfile(step.patch):
             sys.exit(f"series:{n}: no such patch {name}")
-        if selector not in ("all", platform):
+        if platform not in platforms:
             continue
         if kind == "layer" and not os.path.isfile(os.path.join(REPO, name, "apply.sh")):
             sys.exit(f"series:{n}: no {name}/apply.sh")
