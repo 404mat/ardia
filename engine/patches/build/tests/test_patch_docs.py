@@ -15,6 +15,7 @@ WINDOWS_DOC = REPO / 'spec/engine/build-windows.md'
 
 ENGINE_HEADER = ('Patch', 'What it does', 'Removable when')
 WINDOWS_HEADER = ('Patch', 'What it does', 'Removable when')
+SURVEY_HEADER = ('Patch', 'On the Windows tree', 'Touches', 'Windows')
 PATCH_CELL = re.compile(r'^`([^`\s]+\.patch)`$')
 UNESCAPED_PIPE = re.compile(r'(?<!\\)\|')
 DELIMITER_CELL = re.compile(r'^:?-{3,}:?$')
@@ -44,6 +45,41 @@ def selector_problems(text, where='engine/patches/series'):
         if len(fields) == 3 and fields[0] in ('chromium', 'layer') and series_win.selector_tags(fields[2]) is None:
             problems.append(f'{where}:{n}: unknown platform `{fields[2]}`: all, or one or more of '
                             f'{", ".join(series_win.ENGINES)} joined by commas')
+    return problems
+
+
+def series_selectors(text):
+    out = {}
+    for raw in text.splitlines():
+        fields = raw.split('#', 1)[0].split()
+        if len(fields) in (2, 3) and fields[0] == 'chromium':
+            out[fields[1]] = fields[2] if len(fields) == 3 else 'all'
+    return out
+
+
+def windows_status(selector):
+    if selector == 'all':
+        return 'applies'
+    if 'win' in selector.split(','):
+        return f'applies (`{selector}`)'
+    return f'left out (`{selector}`)'
+
+
+def survey_problems(series_text, doc_text, where='spec/engine/build-windows.md'):
+    rows, problems = table(doc_text, SURVEY_HEADER, where)
+    if rows is None:
+        return problems
+    selectors = series_selectors(series_text)
+    problems += duplicates(rows, where)
+    problems += empty_cells(rows, ('Touches', 'Windows'), where)
+    for name in sorted(set(selectors) - {name for name, _, _ in rows}):
+        problems.append(f'{where}: `{name}` has no row in the table of shared lines on Windows')
+    for name, row, line in rows:
+        if name not in selectors:
+            problems.append(f'{where}:{line}: `{name}` is not a chromium line of engine/patches/series')
+        elif row['On the Windows tree'] != windows_status(selectors[name]):
+            problems.append(f'{where}:{line}: `{name}` says `{row["On the Windows tree"]}` where its series line '
+                            f'makes it `{windows_status(selectors[name])}`')
     return problems
 
 
@@ -240,6 +276,10 @@ class RealDocs(unittest.TestCase):
                                     patch_names(WIN_PATCHES))
         self.assertEqual(problems, [], '\n' + '\n'.join(problems))
 
+    def test_every_shared_line_says_what_windows_does_with_it(self):
+        problems = survey_problems(SERIES.read_text(encoding='utf-8'), WINDOWS_DOC.read_text(encoding='utf-8'))
+        self.assertEqual(problems, [], '\n' + '\n'.join(problems))
+
     def test_the_checks_read_real_patches(self):
         self.assertGreater(len(patch_names(PATCHES)), 100)
         self.assertGreater(len(patch_names(WIN_PATCHES)), 10)
@@ -428,6 +468,29 @@ class WindowsChecker(unittest.TestCase):
     def test_a_table_inside_an_html_comment_fails(self):
         self.assertEqual(self.check(doc='<!--\n' + WINDOWS_DOC_SAMPLE + '-->\n'),
                          ['doc:2: the table headed `| Patch | What it does | Removable when |` is inside an HTML comment'])
+
+
+class SurveyChecker(unittest.TestCase):
+    series = 'chromium chromium-a.patch\nchromium chromium-b.patch mac\nchromium chromium-c.patch linux,win\n'
+    doc = '''| Patch | On the Windows tree | Touches | Windows |
+|---|---|---|---|
+| `chromium-a.patch` | applies | OS-neutral | As on the Mac |
+| `chromium-b.patch` | left out (`mac`) | Mac only | Mac code |
+| `chromium-c.patch` | applies (`linux,win`) | OS-neutral | Null hooks |
+'''
+
+    def test_a_complete_table_passes(self):
+        self.assertEqual(survey_problems(self.series, self.doc, 'doc'), [])
+
+    def test_a_status_that_disagrees_with_the_series_fails(self):
+        series = self.series.replace('chromium-b.patch mac', 'chromium-b.patch mac,win')
+        self.assertEqual(survey_problems(series, self.doc, 'doc'),
+                         ['doc:4: `chromium-b.patch` says `left out (`mac`)` where its series line makes it '
+                          '`applies (`mac,win`)`'])
+
+    def test_a_shared_line_without_a_row_fails(self):
+        self.assertEqual(survey_problems(self.series + 'chromium chromium-d.patch\n', self.doc, 'doc'),
+                         ['doc: `chromium-d.patch` has no row in the table of shared lines on Windows'])
 
 
 class SeriesSelectors(unittest.TestCase):
