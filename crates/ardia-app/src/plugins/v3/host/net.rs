@@ -1909,7 +1909,7 @@ mod tests {
         let queued = AtomicUsize::new(0);
         let big = "x".repeat(MAX_WS_SEND_MESSAGE_BYTES);
         let big_charge = Outgoing::Text(big.clone()).charge();
-        for _ in 0..3 {
+        for _ in 0..2 {
             queued.fetch_add(big_charge, Ordering::AcqRel);
             outgoing.send(Outgoing::Text(big.clone())).unwrap();
         }
@@ -1954,9 +1954,10 @@ mod tests {
                 texts.push(text.to_string());
             }
         }
-        assert_eq!(texts.len(), 5);
-        assert_eq!(texts[3], "first");
-        assert_eq!(texts[4], "second");
+        assert_eq!(
+            texts,
+            vec![big.clone(), big, "first".into(), "second".into()]
+        );
     }
 
     #[test]
