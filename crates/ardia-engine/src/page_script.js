@@ -1264,14 +1264,14 @@
     eyeListening = on;
     const method = on ? listen : unlisten;
     apply(method, document, ["focusout", onEyeFocusOut, true]);
-    apply(method, document, ["submit", conceal, true]);
     apply(method, document, ["keydown", onEyeKeyDown, true]);
     apply(method, document, ["click", onEyeClick, true]);
     apply(method, window, ["scroll", onEyeScroll, { passive: true, capture: true }]);
     apply(method, window, ["resize", onEyeResize]);
-    apply(method, window, ["pagehide", conceal]);
   };
   document.addEventListener("input", onEyeInput, true);
+  addEventListener("submit", conceal, true);
+  addEventListener("pagehide", conceal, true);
   document.addEventListener(
     "focusin",
     guard((e) => {

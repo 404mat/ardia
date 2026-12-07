@@ -512,6 +512,7 @@ function loadPageScript({ scriptPath = process.env.PAGE_SCRIPT_PATH || defaultSc
     const target = path[path.length - 1];
     const fire = (node, capture) => {
       for (const entry of [...(listeners.get(targetOf(node)) ?? [])]) {
+        if (event._stopped) return;
         if (entry.type === event.type && (node === target || entry.capture === capture)) entry.fn.call(node, event);
       }
     };
@@ -1306,7 +1307,8 @@ test("a page replacing addEventListener can't keep a revealed password from bein
   typeIntoFocused(env, input, "hunter2");
   eye.button.handlers.click({ preventDefault() {}, stopPropagation() {} });
   assert.equal(input.type, "text", "the eye revealed the password");
-  env.document.dispatchEvent(new env.sandbox.Event("submit", { target: env.document }));
+  const form = new env.sandbox.HTMLElement({ localName: "form" });
+  env.dispatchAlong([env.sandbox, env.document, form], new env.sandbox.Event("submit", { target: form }));
   assert.equal(input.type, "password", "submitting hides it again");
   eye.button.handlers.click({ preventDefault() {}, stopPropagation() {} });
   assert.equal(input.type, "text", "the eye revealed the password again");
@@ -1346,4 +1348,30 @@ test("the peek handles its press and click ahead of the page's own window captur
   );
   assert.equal(peekedLinkClick(env, link).defaultPrevented, true);
   assert.equal(vm.runInContext("pageClicks", env.context), 0, "the page never sees the peeked click, so it can't navigate away");
+});
+
+test("a page's own capture listeners stopping submit or pagehide can't keep a revealed password shown", () => {
+  const env = loadPageScript();
+  const eye = vm.runInContext(EYE_PAGE, env.context);
+  vm.runInContext(
+    `
+      addEventListener("submit", (e) => e.stopImmediatePropagation(), true);
+      addEventListener("pagehide", (e) => e.stopImmediatePropagation(), true);
+    `,
+    env.context,
+  );
+  const input = vm.runInContext("new HTMLInputElement()", env.context);
+  input.type = "password";
+  env.document.activeElement = input;
+  env.document.dispatchEvent(new env.sandbox.Event("focusin", { target: input }));
+  typeIntoFocused(env, input, "hunter2");
+  eye.button.handlers.click({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(input.type, "text", "the eye revealed the password");
+  const form = new env.sandbox.HTMLElement({ localName: "form" });
+  env.dispatchAlong([env.sandbox, env.document, form], new env.sandbox.Event("submit", { target: form }));
+  assert.equal(input.type, "password", "submitting hides it again");
+  eye.button.handlers.click({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(input.type, "text", "the eye revealed the password again");
+  env.sandbox.dispatchEvent(new env.sandbox.Event("pagehide", { target: env.sandbox }));
+  assert.equal(input.type, "password", "leaving the page hides it again");
 });

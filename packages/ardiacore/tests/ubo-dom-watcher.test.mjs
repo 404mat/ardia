@@ -318,3 +318,39 @@ setTimeout(() => {
   assert.equal(result.cancelled, 1, "shutdown cancels the pending idle callback");
   assert.equal(result.observing, 0, "the observer never attaches");
 });
+
+test("a node that gains class=\"null\" during a mutation burst still has that class looked up", { skip: NO_CHROMIUM, timeout: 180_000 }, async (t) => {
+  const source = await patchedContentScript(t);
+  if (!source) return;
+  const result = await runInChromium(
+    `const rows = [];
+for (let i = 0; i < 8; i++) {
+  const el = document.createElement("div");
+  el.className = "seen";
+  document.body.appendChild(el);
+  rows.push(el);
+}
+const target = document.createElement("div");
+target.id = "surveyed-without-class";
+document.body.appendChild(target);
+const queries = [];
+vAPI.domFilterer = { exceptions: [], addCSS() {}, exceptCSSRules() {} };
+vAPI.messaging = {
+  send(channel, message) {
+    if (message.what === "retrieveGenericCosmeticSelectors") queries.push({ at: performance.now(), hashes: message.hashes.length });
+    return Promise.resolve(null);
+  },
+};
+${block(source, "domSurveyor")}
+vAPI.domSurveyor.start({ hostname: "example.com" });
+let burstAt = 0;
+setTimeout(() => {
+  burstAt = performance.now();
+  for (let k = 0; k < 3; k++) rows[k].className = "seen";
+  target.className = "null";
+}, 600);
+setTimeout(() => finish({ lookedUp: queries.filter((q) => q.at >= burstAt && q.hashes > 0).length }), 2000);`,
+    "class-null",
+  );
+  assert.ok(result.lookedUp >= 1, "the class that appeared during the burst was looked up");
+});
