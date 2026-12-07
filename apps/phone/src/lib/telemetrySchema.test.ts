@@ -172,10 +172,17 @@ test("the app icon in use goes out with each launch as the Mac's value, only whe
   const { recordProblems } = await import("./telemetrySchema.ts");
   const { appIconSettingProps } = await import("./appIcons.ts");
   const record = (properties: Record<string, string | number | boolean>) => ({ uuid: "00000000-0000-4000-8000-000000000001", event: "app_launched" as const, distinct_id: "00000000-0000-4000-8000-000000000002", timestamp: "2026-11-28T00:00:00.000Z", properties });
-  const base = { $lib: "ardia-phone-telemetry", $lib_version: "1", $app_name: "Ardia", app: "phone", platform: "ios", $app_version: "1.0", $os: "iOS", $os_version: "27", $environment: "test", $process_person_profile: false, $geoip_disable: true, $session_id: "00000000-0000-4000-8000-000000000003", legacy_import: "none", legacy_import_failures: 0, look_mode: "full", interface_style: "glass", mac_interface_style: "none", color_scheme: "system", material_colors: "not_material", material_inks_fixed: 0, color_choice: "preset", theme_fixed_scheme: false, glass_render: "lens", page_border: true, page_corner_radius: 16, glass_clarity: "0.5", previous_session: "clean" };
+  const base = { $lib: "ardia-phone-telemetry", $lib_version: "1", $app_name: "Ardia", app: "phone", platform: "ios", $app_version: "1.0", $os: "iOS", $os_version: "27", $environment: "test", $process_person_profile: false, $geoip_disable: true, $session_id: "00000000-0000-4000-8000-000000000003", legacy_import: "none", legacy_import_failures: 0, look_mode: "full", interface_style: "glass", mac_interface_style: "none", color_scheme: "system", material_colors: "not_material", color_choice: "preset", theme_fixed_scheme: false, glass_render: "lens", page_border: true, page_corner_radius: 16, glass_clarity: "0.5", previous_session: "clean" };
   assert.deepEqual(recordProblems(record(base)), []);
   assert.deepEqual(recordProblems(record({ ...base, ...appIconSettingProps(["default", "plum-flat"], "plum-flat") })), []);
   assert.notDeepEqual(recordProblems(record({ ...base, setting_app_icon: "sparkle" })), []);
   assert.ok(COUNTED.includes("app_icons_changed"));
   assert.ok(COUNTED.includes("app_icon_changes_failed"));
+});
+
+test("material ink launch counts are sent only on Android, where the disclosure lists them", async () => {
+  const { materialInkLaunchProps } = await import("./telemetrySchema.ts");
+  assert.deepEqual(materialInkLaunchProps("ios", "not_material", 0), {});
+  assert.deepEqual(materialInkLaunchProps("android", "wallpaper", 3), { material_inks_fixed: 3 });
+  assert.deepEqual(materialInkLaunchProps("android", "profile", 3), { material_inks_fixed: 0 });
 });
