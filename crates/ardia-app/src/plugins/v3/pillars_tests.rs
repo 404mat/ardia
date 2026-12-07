@@ -448,9 +448,9 @@ fn bundled_extensions_get_the_bridge_without_exposing_its_secret() {
         serde_json::from_str(&std::fs::read_to_string(ext.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(
         manifest["background"]["service_worker"],
-        bridge_shim::WORKER_FILE
+        bridge_shim::WORKER_BESIDE
     );
-    let worker = std::fs::read_to_string(ext.join(bridge_shim::WORKER_FILE)).unwrap();
+    let worker = std::fs::read_to_string(ext.join(bridge_shim::WORKER_BESIDE)).unwrap();
     assert!(worker.contains("/__ardia/background.js") && worker.contains("/bg.js"));
     let scripts = manifest["content_scripts"].as_array().unwrap();
     assert_eq!(scripts[0]["js"][0], bridge_shim::CONTENT_FILE);
@@ -526,15 +526,15 @@ fn themes_apply_live_follow_the_site_and_revert_completely() {
     ] {
         assert!(parse_override(&bad).is_err(), "{bad}");
     }
-    assert!(themes.set_base("p", "sink", Some(accent.clone())));
+    assert!(themes.set_base("p", None, "sink", Some(accent.clone())));
     assert!(
         themes
-            .set_site("p", "github.com", "github", Some(github.clone()))
+            .set_site("p", None, "github.com", "github", Some(github.clone()))
             .is_ok()
     );
     assert!(
         themes
-            .set_site("p", "not a site", "x", Some(github.clone()))
+            .set_site("p", None, "not a site", "x", Some(github.clone()))
             .is_err()
     );
     assert_eq!(themes.applied().unwrap().roles, accent.roles);
@@ -545,7 +545,7 @@ fn themes_apply_live_follow_the_site_and_revert_completely() {
     assert_eq!(themes.applied().unwrap().roles, layered.roles);
     assert!(themes.set_host(Some("docs.github.com".into())));
     assert_eq!(themes.applied().unwrap().roles, accent.roles);
-    assert!(themes.set_base("q", "other", Some(github)));
+    assert!(themes.set_base("q", None, "other", Some(github)));
     assert!(themes.clear("p"));
     assert!(themes.clear("q"));
     assert!(themes.applied().is_none(), "every override is gone");

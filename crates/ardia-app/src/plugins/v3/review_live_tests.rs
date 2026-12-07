@@ -92,7 +92,7 @@ fn the_kitchen_sink_github_rule_applies_only_in_dark_mode() {
     let sink = themes_of.bases[0].1.clone();
     let github = themes_of.sites[0].2.clone();
     let themes = Themes::new(Arc::new(|_| {}));
-    themes.replace("kitchen-sink", themes_of);
+    themes.replace("kitchen-sink", None, themes_of);
     themes.set_host(Some("github.com".into()));
     themes.set_dark(true);
     let mut dark = ardia_theme::plugin_overlay::Overlay::default();
@@ -136,7 +136,7 @@ fn every_contributed_base_theme_layers_in_order() {
     let both = PluginThemes::from_contributions(&parsed.contributions.themes);
     assert_eq!(both.bases.len(), 2, "no base is dropped");
     let themes = Themes::new(Arc::new(|_| {}));
-    themes.replace("bases", both.clone());
+    themes.replace("bases", None, both.clone());
     let mut expected = ardia_theme::plugin_overlay::Overlay::default();
     expected.layer(&both.bases[0].1.for_mode(true));
     expected.layer(&both.bases[1].1.for_mode(true));

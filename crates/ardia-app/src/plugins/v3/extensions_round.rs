@@ -61,6 +61,11 @@ pub fn now_ms() -> i64 {
     ardia_state::store::now_ms()
 }
 
+pub struct Commit {
+    pub owned: Owned,
+    pub refreshed: bool,
+}
+
 pub struct Round<'a> {
     pub host: &'a dyn ExtensionHost,
     pub journal: &'a Mutex<Journal>,
@@ -68,10 +73,30 @@ pub struct Round<'a> {
     pub owned_root: &'a Path,
     pub now_ms: i64,
     pub out: Synced,
+    pub commits: Vec<Commit>,
+    pub unanswered: Vec<Owned>,
 }
 
-impl Round<'_> {
-    fn problem(&mut self, profile: &str, name: &str, problem: &str) {
+impl<'a> Round<'a> {
+    pub fn new(
+        host: &'a dyn ExtensionHost,
+        journal: &'a Mutex<Journal>,
+        plugin: &'a str,
+        owned_root: &'a Path,
+    ) -> Round<'a> {
+        Round {
+            host,
+            journal,
+            plugin,
+            owned_root,
+            now_ms: now_ms(),
+            out: Synced::default(),
+            commits: Vec::new(),
+            unanswered: Vec::new(),
+        }
+    }
+
+    pub fn problem(&mut self, profile: &str, name: &str, problem: &str) {
         self.out
             .problems
             .push(format!("{name} in {profile}: {problem}"));
@@ -96,6 +121,8 @@ impl Round<'_> {
             crx: wanted.crx,
             discard: false,
             since_ms: self.now_ms,
+            digest: wanted.digest.clone(),
+            landed: false,
         }
     }
 
@@ -120,6 +147,7 @@ impl Round<'_> {
                 let retry = Pending {
                     discard: true,
                     expected_id: Some(id.to_owned()),
+                    digest: String::new(),
                     ..slot.clone()
                 };
                 let kept = self.journal.lock().swap_pending(&slot, retry);
@@ -207,14 +235,21 @@ impl Round<'_> {
             name: wanted.name.clone(),
             profile: profile.to_owned(),
             id: id.clone(),
-            digest: wanted.digest.clone(),
+            digest: String::new(),
             crx: wanted.crx,
         };
         let recorded = self.journal.lock().record(owned.clone());
         match recorded {
             Ok(()) => {
                 self.settle(&slot);
-                self.out.installed.push(owned);
+                self.out.installed.push(owned.clone());
+                self.commits.push(Commit {
+                    owned: Owned {
+                        digest: wanted.digest.clone(),
+                        ..owned
+                    },
+                    refreshed: false,
+                });
             }
             Err(problem) => {
                 let _ = self.journal.lock().forget(|known| *known != owned);
@@ -275,6 +310,9 @@ impl Round<'_> {
         match reply {
             Ok(()) => true,
             Err(problem) => {
+                if timed_out(&problem) {
+                    self.unanswered.push(owned.clone());
+                }
                 self.problem(profile, &wanted.name, &problem);
                 false
             }
@@ -295,15 +333,14 @@ impl Round<'_> {
         if !refreshed {
             return self.out.failed.push(wanted.name.clone());
         }
-        let owned = Owned {
-            digest: wanted.digest.clone(),
-            crx: wanted.crx,
-            ..owned
-        };
-        match self.journal.lock().record(owned.clone()) {
-            Ok(()) => self.out.reloaded.push(owned),
-            Err(problem) => self.out.problems.push(problem),
-        }
+        self.commits.push(Commit {
+            owned: Owned {
+                digest: wanted.digest.clone(),
+                crx: wanted.crx,
+                ..owned
+            },
+            refreshed: true,
+        });
     }
 
     pub fn remove(&mut self, owned: &Owned, list: &[Listed]) {
@@ -338,6 +375,33 @@ impl Round<'_> {
         })
     }
 
+    fn proven(&self, entry: &Pending, item: &Listed) -> bool {
+        !entry.crx
+            || entry.discard
+            || entry.landed
+            || self.journal.lock().owns(&entry.profile, &item.id)
+    }
+
+    fn adopt_attempt(&mut self, entry: &Pending, id: &str, wanted: &[Wanted], refreshed: bool) {
+        let current = wanted
+            .iter()
+            .any(|item| item.name == entry.name && item.digest == entry.digest);
+        if !entry.landed || entry.digest.is_empty() || !current {
+            return;
+        }
+        self.commits.push(Commit {
+            owned: Owned {
+                plugin: self.plugin.to_owned(),
+                name: entry.name.clone(),
+                profile: entry.profile.clone(),
+                id: id.to_owned(),
+                digest: entry.digest.clone(),
+                crx: entry.crx,
+            },
+            refreshed,
+        });
+    }
+
     pub fn reconcile_pending(&mut self, profile: &str, wanted: &[Wanted], list: &[Listed]) -> bool {
         let mut changed = false;
         let entries: Vec<Pending> = self
@@ -348,16 +412,18 @@ impl Round<'_> {
             .filter(|entry| entry.profile == profile)
             .collect();
         for entry in entries {
-            let Some(item) = self.found(&entry, list) else {
-                let flying = self.journal.lock().flying(profile, &entry.path);
-                if entry.stale(self.now_ms) && (entry.discard || !flying) {
+            if !entry.discard && self.journal.lock().flying(profile, &entry.path) {
+                continue;
+            }
+            let found = self
+                .found(&entry, list)
+                .filter(|item| self.proven(&entry, item));
+            let Some(item) = found else {
+                if entry.stale(self.now_ms) {
                     self.settle(&entry);
                 }
                 continue;
             };
-            if !entry.discard {
-                self.journal.lock().land(profile, &entry.path);
-            }
             let id = item.id.clone();
             let owns = self.journal.lock().owns(profile, &id);
             let foreign_path = if entry.discard {
@@ -366,6 +432,14 @@ impl Round<'_> {
                 self.taken_over(entry.crx, &entry.name, item)
             };
             if owns || foreign_path {
+                let same = self
+                    .journal
+                    .lock()
+                    .find(self.plugin, &entry.name, profile)
+                    .is_some_and(|owned| owned.id == id);
+                if same && !entry.discard {
+                    self.adopt_attempt(&entry, &id, wanted, true);
+                }
                 self.settle(&entry);
                 continue;
             }
@@ -381,7 +455,7 @@ impl Round<'_> {
                     plugin: self.plugin.to_owned(),
                     name: entry.name.clone(),
                     profile: profile.to_owned(),
-                    id,
+                    id: id.clone(),
                     digest: String::new(),
                     crx: entry.crx,
                 };
@@ -393,6 +467,7 @@ impl Round<'_> {
                         continue;
                     }
                 }
+                self.adopt_attempt(&entry, &id, wanted, false);
                 self.settle(&entry);
                 continue;
             }
@@ -404,6 +479,14 @@ impl Round<'_> {
             }
         }
         changed
+    }
+
+    fn committing(&self, profile: &str, item: &Wanted) -> bool {
+        self.commits.iter().any(|commit| {
+            commit.owned.profile == profile
+                && commit.owned.name == item.name
+                && commit.owned.digest == item.digest
+        })
     }
 
     pub fn profile(&mut self, profile: &str, wanted: &[Wanted], keep: &BTreeSet<String>) {
@@ -424,7 +507,11 @@ impl Round<'_> {
         } else {
             list
         };
-        for item in wanted {
+        let due: Vec<&Wanted> = wanted
+            .iter()
+            .filter(|item| !self.committing(profile, item))
+            .collect();
+        for item in due {
             let owned = self
                 .journal
                 .lock()

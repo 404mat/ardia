@@ -3005,7 +3005,7 @@
         "crates/ardia-app/src/plugins/v3/crx.rs#pub fn id_for_path(",
         "crates/ardia-app/src/plugins/v3/journal.rs#pub fn swap_pending(",
         "crates/ardia-app/src/plugins/v3/lane.rs#pub struct ReplySlot",
-        "engine/chromium/src/chrome/browser/ardia/ac_extensions.cc#AC_PROFILE_CALL(ac_extensions_reload)"
+        "engine/chromium/src/chrome/browser/ardia/ac_extensions_reload.cc#AC_PROFILE_CALL(ac_extensions_reload)"
       ],
       "detected": false
     },

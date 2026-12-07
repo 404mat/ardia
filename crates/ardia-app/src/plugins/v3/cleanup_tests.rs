@@ -367,7 +367,7 @@ fn a_radius_only_applies_in_the_mode_its_theme_names() {
     let themes = Themes::new(Arc::new(move |overlay| seen.lock().push(overlay)));
     let dark_only = parse_override(&json!({ "mode": "dark", "tokens": { "radius": 3 } })).unwrap();
     assert!(dark_only.radii.light.is_empty() && !dark_only.radii.dark.is_empty());
-    assert!(themes.set_base("p", "dark", Some(dark_only)));
+    assert!(themes.set_base("p", None, "dark", Some(dark_only)));
     assert!(
         themes
             .applied()
@@ -380,7 +380,7 @@ fn a_radius_only_applies_in_the_mode_its_theme_names() {
     assert!(themes.applied().is_none(), "nothing leaks into light mode");
     assert!(!themes.set_dark(false));
     let any = parse_override(&json!({ "tokens": { "radius": 5 } })).unwrap();
-    assert!(themes.set_base("q", "any", Some(any)));
+    assert!(themes.set_base("q", None, "any", Some(any)));
     assert!(
         themes
             .applied()

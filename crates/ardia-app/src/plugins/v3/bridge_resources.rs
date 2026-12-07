@@ -170,4 +170,40 @@ mod tests {
             normalize_resource(&"%25".repeat(3))
         );
     }
+
+    #[test]
+    fn a_classic_worker_in_a_subfolder_still_finds_its_relative_helpers() {
+        let mut manifest = json!({
+            "manifest_version": 3,
+            "background": { "service_worker": "bg/worker.js" },
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let files =
+            super::super::bridge_shim::patch_manifest(&mut manifest, "p", "companion").unwrap();
+        let entry = manifest["background"]["service_worker"].as_str().unwrap();
+        assert_eq!(entry, "bg/__ardia_worker.js");
+        let wrapper = &files.iter().find(|(path, _)| path == entry).unwrap().1;
+        assert!(wrapper.starts_with("importScripts("));
+        assert!(wrapper.contains("\"/bg/worker.js\""));
+        let base = url::Url::parse("chrome-extension://abcdefghijklmnopabcdefghijklmnop/").unwrap();
+        let worker_url = base.join(entry).unwrap();
+        assert_eq!(
+            worker_url.join("./helper.js").unwrap().path(),
+            "/bg/helper.js"
+        );
+
+        let mut module = json!({
+            "manifest_version": 3,
+            "background": { "service_worker": "./sw.js", "type": "module" },
+        })
+        .as_object()
+        .unwrap()
+        .clone();
+        let files =
+            super::super::bridge_shim::patch_manifest(&mut module, "p", "companion").unwrap();
+        assert_eq!(module["background"]["service_worker"], "__ardia_worker.js");
+        assert!(files[0].1.contains("import \"/sw.js\";"));
+    }
 }

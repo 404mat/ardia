@@ -5,7 +5,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use super::crx;
-use super::extensions_round::{Round, now_ms, under};
+use super::extensions_round::{Round, under};
 use super::staging::{self, Journal, Owned, valid_extension_id};
 
 pub const LIST: &str = "ac_extensions_list";
@@ -106,18 +106,59 @@ pub fn sync(
         };
     };
     let profiles = host.profiles();
-    let mut round = Round {
-        host,
-        journal,
-        plugin,
-        owned_root: &owned_root,
-        now_ms: now_ms(),
-        out: Synced::default(),
-    };
+    let mut round = Round::new(host, journal, plugin, &owned_root);
     for profile in &profiles {
         round.profile(profile, wanted, keep);
     }
+    round.finish(wanted);
     round.out
+}
+
+pub const ROLLED_BACK: &str =
+    "another profile couldn't take the update, so this profile went back to the last copy";
+
+impl Round<'_> {
+    fn finish(&mut self, wanted: &[Wanted]) {
+        let commits = std::mem::take(&mut self.commits);
+        let unanswered = std::mem::take(&mut self.unanswered);
+        for item in wanted {
+            let broken =
+                self.out.unsettled.contains(&item.name) || self.out.failed.contains(&item.name);
+            let mine = commits
+                .iter()
+                .filter(|commit| commit.owned.name == item.name);
+            if broken {
+                if staging::restore(&item.path) {
+                    let loaded = mine
+                        .map(|commit| &commit.owned)
+                        .chain(unanswered.iter().filter(|owned| owned.name == item.name));
+                    for owned in loaded.filter(|owned| !owned.crx) {
+                        self.reload_back(owned);
+                    }
+                }
+                continue;
+            }
+            staging::confirm(&item.path);
+            for commit in mine {
+                match self.journal.lock().record(commit.owned.clone()) {
+                    Ok(()) if commit.refreshed => self.out.reloaded.push(commit.owned.clone()),
+                    Ok(()) => {}
+                    Err(problem) => self.out.problems.push(problem),
+                }
+            }
+        }
+    }
+
+    fn reload_back(&mut self, owned: &Owned) {
+        let reply = self
+            .host
+            .call(&owned.profile, RELOAD, json!({ "id": owned.id }));
+        let problem = match reply {
+            Ok(_) => ROLLED_BACK.to_owned(),
+            Err(error) => format!("{ROLLED_BACK}, but reloading it failed ({error})"),
+        };
+        self.problem(&owned.profile, &owned.name, &problem);
+    }
 }
 
 pub const PROFILE_NOT_LOADED: &str =
@@ -139,14 +180,7 @@ pub fn remove_all(
         .map(|pending| pending.profile)
         .collect();
     let owned_root = staging::plugin_dir(data_dir, plugin).unwrap_or_default();
-    let mut round = Round {
-        host,
-        journal,
-        plugin,
-        owned_root: &owned_root,
-        now_ms: now_ms(),
-        out: Synced::default(),
-    };
+    let mut round = Round::new(host, journal, plugin, &owned_root);
     let mut lists: BTreeMap<String, Result<Vec<Listed>, String>> = BTreeMap::new();
     let mut list_of = |profile: &str| {
         lists

@@ -77,6 +77,10 @@ pub use handshake_io::{
 #[path = "bridge_local.rs"]
 mod local;
 
+#[cfg(test)]
+#[path = "bridge_permit_tests.rs"]
+mod permit_tests;
+
 use local::{Gate, GateSlot, Live, LiveGuard};
 
 pub type LocalSink = Arc<dyn Fn(Value) + Send + Sync>;
@@ -389,6 +393,32 @@ fn accept_all(listener: &TcpListener, shared: &Arc<Shared>) {
     }
 }
 
+enum Entry {
+    Registered,
+    Gone(GateSlot),
+    Crowded(GateSlot),
+}
+
+fn register(shared: &Shared, id: u64, client: Client, slot: GateSlot) -> Entry {
+    let mut clients = shared.clients.lock();
+    if shared.waiting.lock().remove(&id).is_none() || shared.closed.load(Ordering::Acquire) {
+        return Entry::Gone(slot);
+    }
+    if clients.len() >= MAX_CLIENTS {
+        return Entry::Crowded(slot);
+    }
+    clients.insert(id, client);
+    drop(clients);
+    drop(slot);
+    Entry::Registered
+}
+
+fn turn_away(close: impl FnOnce(), control: &TcpStream, why: &str, slot: GateSlot) {
+    close();
+    refuse(control, why);
+    drop(slot);
+}
+
 fn refuse(stream: &TcpStream, why: &str) {
     log::debug!(target: "ardia_app::plugins::v3", "the plugin bridge refused a connection: {why}");
     ardia_telemetry::counts::count("plugins_v3_bridge_refused");
@@ -455,39 +485,42 @@ fn serve(stream: TcpStream, id: u64, slot: GateSlot, shared: &Arc<Shared>) {
             _ => break false,
         }
     };
-    drop(slot);
     if !authed {
-        let _ = socket.close(None);
-        return refuse(&control, "the first frame didn't carry the bridge secret");
+        let close = || {
+            let _ = socket.close(None);
+        };
+        let why = "the first frame didn't carry the bridge secret";
+        return turn_away(close, &control, why, slot);
     }
     let (outgoing, waiting) = std::sync::mpsc::channel::<String>();
     let queued = Arc::new(AtomicUsize::new(0));
     let Ok(outlet_stream) = control.try_clone() else {
         return;
     };
-    {
-        let mut clients = shared.clients.lock();
-        if shared.waiting.lock().remove(&id).is_none() || shared.closed.load(Ordering::Acquire) {
+    let client = Client {
+        extension: origin.clone(),
+        outlet: Outlet::Socket {
+            outgoing,
+            queued: Arc::clone(&queued),
+            stream: outlet_stream,
+        },
+        authed: true,
+    };
+    match register(shared, id, client, slot) {
+        Entry::Registered => {}
+        Entry::Gone(slot) => {
+            drop(socket);
+            drop(slot);
             return;
         }
-        if clients.len() >= MAX_CLIENTS {
-            drop(clients);
+        Entry::Crowded(slot) => {
             ardia_telemetry::counts::count("plugins_v3_bridge_crowded");
-            let _ = socket.close(None);
-            return refuse(&control, "the bridge already has its most clients");
+            let close = || {
+                let _ = socket.close(None);
+            };
+            let why = "the bridge already has its most clients";
+            return turn_away(close, &control, why, slot);
         }
-        clients.insert(
-            id,
-            Client {
-                extension: origin.clone(),
-                outlet: Outlet::Socket {
-                    outgoing,
-                    queued: Arc::clone(&queued),
-                    stream: outlet_stream,
-                },
-                authed: true,
-            },
-        );
     }
     let _ = control.set_read_timeout(Some(READ_WAIT));
     let _ = control.set_write_timeout(Some(AUTH_WINDOW));

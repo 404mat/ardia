@@ -276,6 +276,8 @@ fn a_late_discard_never_uninstalls_an_unpacked_copy_from_another_folder() {
                 crx: false,
                 discard: false,
                 since_ms: now_ms(),
+                digest: String::new(),
+                landed: false,
             })
             .unwrap();
         journal
@@ -317,6 +319,8 @@ fn filler(index: usize, path: usize) -> Pending {
         crx: false,
         discard: false,
         since_ms: 0,
+        digest: String::new(),
+        landed: false,
     }
 }
 
@@ -360,6 +364,8 @@ fn a_cleanup_record_that_cannot_fit_keeps_the_original_entry() {
         crx: false,
         discard: false,
         since_ms: now_ms(),
+        digest: String::new(),
+        landed: false,
     };
     journal.begin(entry.clone()).unwrap();
     fill(&mut journal, 8);
@@ -412,6 +418,8 @@ fn a_rollback_near_the_journal_cap_still_leaves_a_cleanup_record() {
         crx: true,
         discard: false,
         since_ms: now_ms(),
+        digest: String::new(),
+        landed: false,
     };
     let mut filled = Journal::in_memory();
     let slot_bytes = size(&filled, std::slice::from_ref(&slot)) - size(&filled, &[]);

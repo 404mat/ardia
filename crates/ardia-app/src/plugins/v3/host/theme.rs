@@ -73,7 +73,9 @@ pub fn module(ctx: &Arc<PluginCtx>, pillars: Option<&Arc<Pillars>>) -> HostModul
             move |args| {
                 let pillars = granted(&apply.0, apply.1.as_ref())?;
                 let (label, overlay) = resolve(&pillars, args.first())?;
-                Ok(Value::Bool(pillars.themes().set_base(&pillars.id, &label, overlay)))
+                let generation = pillars.generation();
+                let themes = pillars.themes();
+                Ok(Value::Bool(themes.set_base(&pillars.id, Some(generation), &label, overlay)))
             },
         )
         .sync_fn(
@@ -88,7 +90,7 @@ pub fn module(ctx: &Arc<PluginCtx>, pillars: Option<&Arc<Pillars>>) -> HostModul
                 let (label, overlay) = resolve(&pillars, args.get(1))?;
                 pillars
                     .themes()
-                    .set_site(&pillars.id, &host, &label, overlay)
+                    .set_site(&pillars.id, Some(pillars.generation()), &host, &label, overlay)
                     .map(Value::Bool)
             },
         )
@@ -97,7 +99,7 @@ pub fn module(ctx: &Arc<PluginCtx>, pillars: Option<&Arc<Pillars>>) -> HostModul
             Ok(Value::Bool(
                 pillars
                     .themes()
-                    .replace(&pillars.id, PluginThemes::default()),
+                    .replace(&pillars.id, Some(pillars.generation()), PluginThemes::default()),
             ))
         })
         .sync_fn(

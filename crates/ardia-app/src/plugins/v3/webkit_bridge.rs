@@ -237,6 +237,24 @@ pub fn tracks_frames(scripts: &[WebKitScript]) -> bool {
         .any(|script| !script.style && script.source == tracker)
 }
 
+pub fn message_targets<W: Clone + PartialEq, F: Clone>(
+    views: &[(W, bool)],
+    frames: &[(W, F)],
+) -> Vec<(W, Option<F>)> {
+    let admitted = |web: &W| views.iter().any(|(known, ok)| *ok && known == web);
+    views
+        .iter()
+        .filter(|(_, ok)| *ok)
+        .map(|(web, _)| (web.clone(), None))
+        .chain(
+            frames
+                .iter()
+                .filter(|(web, _)| admitted(web))
+                .map(|(web, frame)| (web.clone(), Some(frame.clone()))),
+        )
+        .collect()
+}
+
 pub struct FrameBook<T> {
     owners: std::collections::BTreeMap<String, Vec<T>>,
 }
@@ -381,5 +399,33 @@ mod tests {
         assert!(matches!(answer, Answer::Ok(text) if text == r#"{"label":"x"}"#));
         assert!(response_of(&json!({ "type": "message", "id": 4 })).is_none());
         assert!(deliver_js(&json!({ "type": "message", "topic": "t" })).contains(DELIVER));
+    }
+
+    #[test]
+    fn plugin_messages_reach_tracked_iframes_in_admitted_views_only() {
+        let views = [("normal", true), ("private", false)];
+        let frames = [
+            ("normal", "ad-frame"),
+            ("private", "secret-frame"),
+            ("closed", "gone-frame"),
+        ];
+        assert_eq!(
+            message_targets(&views, &frames),
+            vec![("normal", None), ("normal", Some("ad-frame"))]
+        );
+
+        let declared = vec!["https://example.com/*".to_owned()];
+        let mut set = ScriptSet::default();
+        set.put_script(
+            parse_script(
+                &json!({ "matches": ["https://example.com/*"], "code": "1", "allFrames": true }),
+                Some(declared.as_slice()),
+                "frames".into(),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(tracks_frames(&set.webkit("plugin:p", Some("p"))));
+        assert!(!tracks_frames(&set.webkit("plugin:p", None)));
     }
 }

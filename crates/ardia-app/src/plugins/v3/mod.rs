@@ -43,6 +43,8 @@ mod review_tests;
 #[cfg(test)]
 mod rollback_tests;
 #[cfg(test)]
+mod settle_tests;
+#[cfg(test)]
 mod tests;
 
 use std::path::Path;

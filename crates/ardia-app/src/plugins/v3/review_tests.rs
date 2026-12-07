@@ -278,13 +278,18 @@ fn crx_wanted(data: &Path) -> (Wanted, String) {
     (wanted, crx::encode_id(&raw))
 }
 
-fn finish_late(engine: &FakeEngine, id: &str, wanted: &Wanted) {
+fn finish_late(engine: &FakeEngine, journal: &Mutex<Journal>, id: &str, wanted: &Wanted) {
+    let path = wanted.path.display().to_string();
     engine
         .installed
         .lock()
         .entry("Default".into())
         .or_default()
-        .push((id.to_owned(), wanted.path.display().to_string()));
+        .push((id.to_owned(), path.clone()));
+    journal
+        .lock()
+        .landed_late("Default", &path, Some(id))
+        .unwrap();
 }
 
 #[test]
@@ -316,7 +321,7 @@ fn a_timed_out_crx_install_that_finishes_later_is_adopted_while_wanted() {
         "and the record survives a restart"
     );
 
-    finish_late(&engine, &id, &wanted);
+    finish_late(&engine, &journal, &id, &wanted);
     host.hang_install.store(false, Ordering::Release);
     let second = extensions::sync(
         &host,
@@ -356,7 +361,7 @@ fn a_timed_out_crx_install_that_finishes_after_the_plugin_left_is_removed() {
     assert!(early.problems.is_empty());
     assert!(journal.lock().holds("p"), "a prompt may still be open");
 
-    finish_late(&engine, &id, &wanted);
+    finish_late(&engine, &journal, &id, &wanted);
     let orphans = extensions::reconcile_orphans(&host, &journal, data.path(), &BTreeSet::new());
     assert!(orphans.problems.is_empty(), "{:?}", orphans.problems);
     assert!(

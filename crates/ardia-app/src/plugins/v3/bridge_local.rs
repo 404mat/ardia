@@ -106,6 +106,11 @@ impl Gate {
         Some(GateSlot(Arc::clone(&self.busy)))
     }
 
+    #[cfg(test)]
+    pub fn busy(&self) -> usize {
+        *self.busy.0.lock()
+    }
+
     pub fn peak(&self) -> usize {
         self.peak.load(Ordering::Acquire)
     }

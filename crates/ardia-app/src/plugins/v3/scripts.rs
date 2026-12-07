@@ -448,7 +448,12 @@ impl ScriptSet {
         if let Some(plugin) = bridge_plugin.filter(|_| isolated) {
             out.push(super::webkit_bridge::shim_script(plugin));
         }
-        if track_frames || !self.styles.is_empty() {
+        let bridged_frames = bridge_plugin.is_some()
+            && self
+                .scripts
+                .iter()
+                .any(|script| script.world == World::Isolated && script.rule.all_frames);
+        if track_frames || bridged_frames || !self.styles.is_empty() {
             out.push(WebKitScript {
                 source: style_shim::frame_register_js(),
                 at_start: true,

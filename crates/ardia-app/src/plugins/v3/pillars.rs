@@ -174,8 +174,10 @@ impl Pillars {
                 );
             });
             self.shared.themes.listen(&self.id, Some(listener));
+            self.shared.themes.open(&self.id, self.generation);
             self.shared.themes.replace(
                 &self.id,
+                Some(self.generation),
                 PluginThemes::from_contributions(&self.manifest.contributions.themes),
             );
         }
@@ -320,12 +322,21 @@ impl Pillars {
                 folder
             };
             let journaled = self.shared.journal.lock().ids_of(&self.id, &decl.name);
-            let staged = staging::stage_prepared(&self.dir, &decl.path, &target, |next| {
-                if let Some(config) = config.filter(|_| !decl.crx) {
-                    bridge_shim::inject(next, config, &decl.name)?;
-                }
-                extensions::vet(next, &target, decl.crx, &journaled, foreign)
-            });
+            let busy = self
+                .shared
+                .journal
+                .lock()
+                .flying_anywhere(&target.to_string_lossy());
+            let staged = if busy {
+                Ok(())
+            } else {
+                staging::stage_prepared(&self.dir, &decl.path, &target, |next| {
+                    if let Some(config) = config.filter(|_| !decl.crx) {
+                        bridge_shim::inject(next, config, &decl.name)?;
+                    }
+                    extensions::vet(next, &target, decl.crx, &journaled, foreign)
+                })
+            };
             match staged {
                 Ok(()) => wanted.push(Wanted {
                     name: decl.name.clone(),
@@ -394,7 +405,6 @@ impl Pillars {
             &wanted,
             &declared,
         );
-        extensions::finish_staging(&wanted, &synced);
         problems.extend(synced.problems);
         for problem in &problems {
             log::warn!(target: "ardia_app::plugins::v3", "{}: {problem}", self.id);

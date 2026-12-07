@@ -41,6 +41,10 @@ pub struct Pending {
     pub discard: bool,
     #[serde(default)]
     pub since_ms: i64,
+    #[serde(default)]
+    pub digest: String,
+    #[serde(default)]
+    pub landed: bool,
 }
 
 impl Pending {
@@ -51,6 +55,7 @@ impl Pending {
             && self.expected_id.as_deref().is_none_or(valid_extension_id)
             && (self.expected_id.is_some() || !self.discard)
             && self.path.len() <= MAX_PENDING_PATH
+            && self.digest.len() <= 64
     }
 
     pub fn same_slot(&self, other: &Pending) -> bool {
@@ -226,6 +231,10 @@ impl Journal {
         self.flying.contains(&(profile.to_owned(), path.to_owned()))
     }
 
+    pub fn flying_anywhere(&self, path: &str) -> bool {
+        self.flying.iter().any(|(_, known)| known == path)
+    }
+
     pub fn landed_late(
         &mut self,
         profile: &str,
@@ -237,15 +246,21 @@ impl Journal {
         let mut stray = None;
         for entry in next.iter_mut().filter(|entry| entry.attempt(profile, path)) {
             match (id, entry.expected_id.as_deref()) {
-                (Some(id), None) => entry.expected_id = Some(id.to_owned()),
+                (Some(id), None) => {
+                    entry.expected_id = Some(id.to_owned());
+                    entry.landed = true;
+                }
                 (Some(id), Some(expected)) if expected != id => {
                     stray = Some(Pending {
                         discard: true,
                         expected_id: Some(id.to_owned()),
+                        digest: String::new(),
+                        landed: false,
                         ..entry.clone()
                     });
                 }
-                _ => {}
+                (Some(_), Some(_)) => entry.landed = true,
+                (None, _) => {}
             }
         }
         if id.is_none() {

@@ -5,6 +5,7 @@ use serde_json::{Map, Value, json};
 pub const SHIM_DIR: &str = "__ardia";
 pub const BACKGROUND_FILE: &str = "__ardia/background.js";
 pub const WORKER_FILE: &str = "__ardia/worker.js";
+pub const WORKER_BESIDE: &str = "__ardia_worker.js";
 pub const CONTENT_FILE: &str = "__ardia/content.js";
 pub const PORT_NAME: &str = "ardia-plugin-bridge";
 pub const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
@@ -66,10 +67,21 @@ pub fn background_js(config: &BridgeConfig) -> String {
   let queue = [];
   let nextId = 1;
   let backoff = 250;
+  const fail = (id, why) => {{
+    const waiting = pending.get(id);
+    if (!waiting) return;
+    pending.delete(id);
+    waiting.reject(new Error(why));
+  }};
   const push = (frame) => {{
     const text = JSON.stringify(frame);
-    if (ready && socket) socket.send(text);
-    else if (queue.length < 256) queue.push(text);
+    if (ready && socket) {{
+      socket.send(text);
+      return true;
+    }}
+    if (queue.length >= 256) return false;
+    queue.push({{ text, request: frame.type === "request" ? frame.id : null }});
+    return true;
   }};
   const connect = () => {{
     socket = new WebSocket("ws://127.0.0.1:" + config.port + "/");
@@ -81,7 +93,7 @@ pub fn background_js(config: &BridgeConfig) -> String {
       if (frame.type === "ready") {{
         ready = true;
         backoff = 250;
-        for (const text of queue.splice(0)) socket.send(text);
+        for (const item of queue.splice(0)) socket.send(item.text);
         return;
       }}
       if (frame.type === "response") {{
@@ -102,6 +114,8 @@ pub fn background_js(config: &BridgeConfig) -> String {
     socket.onclose = () => {{
       ready = false;
       socket = null;
+      queue = queue.filter((item) => item.request === null);
+      for (const id of [...pending.keys()]) fail(id, "the plugin bridge disconnected");
       setTimeout(connect, backoff);
       backoff = Math.min(backoff * 2, 10000);
     }};
@@ -110,7 +124,8 @@ pub fn background_js(config: &BridgeConfig) -> String {
     const id = nextId++;
     return new Promise((resolve, reject) => {{
       pending.set(id, {{ resolve, reject }});
-      push({{ type: "request", id, topic: String(topic), payload: payload === undefined ? null : payload, source }});
+      const frame = {{ type: "request", id, topic: String(topic), payload: payload === undefined ? null : payload, source }};
+      if (!push(frame)) fail(id, "the plugin bridge queue is full");
     }});
   }};
   const api = Object.freeze({{
@@ -215,6 +230,14 @@ pub fn shim_files(plugin_id: &str, scope: &str) -> Vec<(String, String)> {
 
 pub use super::bridge_resources::{exposes_shim, glob_matches};
 
+pub fn worker_file(original: Option<&str>) -> String {
+    match original.map(|path| path.rsplit_once('/')) {
+        None => WORKER_FILE.to_owned(),
+        Some(None) => WORKER_BESIDE.to_owned(),
+        Some(Some((dir, _))) => format!("{dir}/{WORKER_BESIDE}"),
+    }
+}
+
 fn prepend(entry: &mut Map<String, Value>, file: &str) {
     let mut js = vec![Value::String(file.to_owned())];
     js.extend(
@@ -249,9 +272,15 @@ pub fn patch_manifest(
     let original = background
         .get("service_worker")
         .and_then(Value::as_str)
-        .map(|path| format!("/{}", path.trim_start_matches('/')));
+        .map(|path| {
+            path.trim_start_matches("./")
+                .trim_start_matches('/')
+                .to_owned()
+        })
+        .filter(|path| !path.is_empty());
+    let wrapper = worker_file(original.as_deref());
     let imports: Vec<String> = std::iter::once(format!("/{BACKGROUND_FILE}"))
-        .chain(original)
+        .chain(original.map(|path| format!("/{path}")))
         .collect();
     let worker = if module {
         imports
@@ -266,7 +295,7 @@ pub fn patch_manifest(
         format!("importScripts({});\n", listed.join(", "))
     };
     let mut next_background = background;
-    next_background.insert("service_worker".into(), Value::String(WORKER_FILE.into()));
+    next_background.insert("service_worker".into(), Value::String(wrapper.clone()));
     manifest.insert("background".into(), Value::Object(next_background));
     if let Some(Value::Array(entries)) = manifest.get_mut("content_scripts") {
         for entry in entries.iter_mut().filter_map(Value::as_object_mut) {
@@ -275,7 +304,7 @@ pub fn patch_manifest(
             }
         }
     }
-    let mut files = vec![(WORKER_FILE.to_owned(), worker)];
+    let mut files = vec![(wrapper, worker)];
     files.extend(shim_files(plugin_id, scope));
     Ok(files)
 }
@@ -292,7 +321,14 @@ pub fn inject(dir: &Path, config: &BridgeConfig, scope: &str) -> Result<(), Stri
     let _ = std::fs::remove_dir_all(&shim);
     std::fs::create_dir_all(&shim).map_err(|error| error.to_string())?;
     for (relative, body) in files {
-        write_private(&dir.join(relative), body.as_bytes())?;
+        let path = dir.join(&relative);
+        if !relative.starts_with(SHIM_DIR) && std::fs::symlink_metadata(&path).is_ok() {
+            return Err(format!("the extension already has its own {relative}"));
+        }
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        write_private(&path, body.as_bytes())?;
     }
     let patched =
         serde_json::to_vec_pretty(&Value::Object(manifest)).map_err(|error| error.to_string())?;

@@ -566,16 +566,17 @@ pub fn bridge_frame(owner: &str, frame: &Value) {
         return;
     }
     let targets = REGISTRY.with(|registry| {
-        let registry = registry.borrow();
-        match registry.owners.get(owner) {
-            Some(entry) if entry.inbound.is_some() => live_views(&registry, entry.allow_private),
-            _ => Vec::new(),
-        }
+        let mut registry = registry.borrow_mut();
+        let allow_private = match registry.owners.get(owner) {
+            Some(entry) if entry.inbound.is_some() => entry.allow_private,
+            _ => return Vec::new(),
+        };
+        let views = live_views(&registry, allow_private);
+        let frames = live_frames(&mut registry, owner);
+        webkit_bridge::message_targets(&views, &frames)
     });
     let js = webkit_bridge::deliver_js(frame);
-    for (web, admitted) in targets {
-        if admitted {
-            evaluate(mtm, &web, None, owner, &js);
-        }
+    for (web, subframe) in targets {
+        evaluate(mtm, &web, subframe.as_deref(), owner, &js);
     }
 }

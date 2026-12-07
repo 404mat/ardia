@@ -356,6 +356,7 @@ struct State {
     host: Option<String>,
     light: bool,
     applied: Option<Overlay>,
+    owners: BTreeMap<String, u64>,
 }
 
 pub struct Themes {
@@ -398,12 +399,25 @@ impl Themes {
             .unwrap_or_default()
     }
 
-    pub fn replace(&self, plugin: &str, themes: PluginThemes) -> bool {
-        self.edit(plugin, |slot| *slot = themes)
+    pub fn open(&self, plugin: &str, generation: u64) {
+        self.state
+            .lock()
+            .owners
+            .insert(plugin.to_owned(), generation);
     }
 
-    pub fn set_base(&self, plugin: &str, label: &str, overlay: Option<Override>) -> bool {
-        self.edit(plugin, |slot| {
+    pub fn replace(&self, plugin: &str, owner: Option<u64>, themes: PluginThemes) -> bool {
+        self.edit(plugin, owner, |slot| *slot = themes)
+    }
+
+    pub fn set_base(
+        &self,
+        plugin: &str,
+        owner: Option<u64>,
+        label: &str,
+        overlay: Option<Override>,
+    ) -> bool {
+        self.edit(plugin, owner, |slot| {
             slot.bases = overlay
                 .map(|overlay| vec![(label.to_owned(), overlay)])
                 .unwrap_or_default();
@@ -413,6 +427,7 @@ impl Themes {
     pub fn set_site(
         &self,
         plugin: &str,
+        owner: Option<u64>,
         site: &str,
         label: &str,
         overlay: Option<Override>,
@@ -427,7 +442,7 @@ impl Themes {
                 "a plugin keeps at most {MAX_SITE_RULES} site themes"
             ));
         }
-        Ok(self.edit(plugin, |slot| {
+        Ok(self.edit(plugin, owner, |slot| {
             slot.sites.retain(|(given, _, _)| given != site);
             if let Some(overlay) = overlay {
                 slot.sites
@@ -440,6 +455,7 @@ impl Themes {
         let changed = {
             let mut state = self.state.lock();
             state.listeners.remove(plugin);
+            state.owners.remove(plugin);
             state.plugins.remove(plugin).is_some()
         };
         changed && self.recompose()
@@ -467,9 +483,17 @@ impl Themes {
         self.recompose()
     }
 
-    fn edit(&self, plugin: &str, change: impl FnOnce(&mut PluginThemes)) -> bool {
+    fn edit(
+        &self,
+        plugin: &str,
+        owner: Option<u64>,
+        change: impl FnOnce(&mut PluginThemes),
+    ) -> bool {
         {
             let mut state = self.state.lock();
+            if owner.is_some_and(|generation| state.owners.get(plugin) != Some(&generation)) {
+                return false;
+            }
             let slot = state.plugins.entry(plugin.to_owned()).or_default();
             change(slot);
             if slot.is_empty() {

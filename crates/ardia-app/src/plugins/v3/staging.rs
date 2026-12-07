@@ -144,13 +144,16 @@ fn remove_any(path: &Path) {
     }
 }
 
-pub fn recover(target: &Path) {
-    let prev = sibling(target, PREV_SUFFIX);
-    if std::fs::symlink_metadata(target).is_err() && std::fs::symlink_metadata(&prev).is_ok() {
-        let _ = std::fs::rename(&prev, target);
-    }
-    remove_any(&prev);
+pub const UNCONFIRMED_KEPT: &str =
+    "the last confirmed copy couldn't be brought back, so it stays beside the new one";
+
+pub fn recover(target: &Path) -> Result<(), String> {
     remove_any(&sibling(target, NEXT_SUFFIX));
+    let prev = sibling(target, PREV_SUFFIX);
+    if std::fs::symlink_metadata(&prev).is_err() || restore(target) {
+        return Ok(());
+    }
+    Err(UNCONFIRMED_KEPT.into())
 }
 
 pub fn promote(next: &Path, target: &Path) -> Result<(), String> {
@@ -190,7 +193,7 @@ pub fn stage_prepared(
     target: &Path,
     prepare: impl FnOnce(&Path) -> Result<(), String>,
 ) -> Result<(), String> {
-    recover(target);
+    recover(target)?;
     let next = sibling(target, NEXT_SUFFIX);
     stage(plugin_root, relative, &next)?;
     if let Err(problem) = prepare(&next) {
@@ -290,7 +293,10 @@ pub fn write_tree(target: &Path, files: &[(String, String)]) -> Result<(), Strin
         let _ = std::fs::remove_dir_all(&staged);
         return Err(error.to_string());
     }
-    recover(target);
+    if let Err(problem) = recover(target) {
+        let _ = std::fs::remove_dir_all(&staged);
+        return Err(problem);
+    }
     promote(&staged, target)
 }
 
