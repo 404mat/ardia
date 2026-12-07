@@ -416,7 +416,15 @@ const report = (params) => fetch("/event?" + new URLSearchParams({ ...params, se
 document.addEventListener("click", () => report({ type: "click", count: String(++clicks) }));
 field.addEventListener("focus", () => report({ type: "focus" }));
 field.addEventListener("input", () => report({ type: "input", value: field.value }));
-addEventListener("load", () => requestAnimationFrame(() => requestAnimationFrame(() => report({ type: "ready", width: String(innerWidth), height: String(innerHeight), scale: String(devicePixelRatio) }))));
+let loaded = false;
+const reportLayout = () => report({ type: "ready", width: String(innerWidth), height: String(innerHeight), scale: String(devicePixelRatio) });
+addEventListener("load", () => requestAnimationFrame(() => requestAnimationFrame(() => {
+  loaded = true;
+  reportLayout();
+})));
+addEventListener("resize", () => requestAnimationFrame(() => {
+  if (loaded) reportLayout();
+}));
 </script></body></html>`;
 
 function startSmokeServer() {
@@ -970,11 +978,22 @@ export async function verifyWaylandChromeInput({ sway, listTabs, exited, results
   results.push(`PASS  chrome input: with no web page open, wtype typed Ctrl+T into Ardia and it opened a tab (${before} -> ${count})`);
 }
 
+const positive = (value) => Number.isFinite(value) && value > 0;
+
+export function latestViewport(reports) {
+  for (let index = reports.length - 1; index >= 0; index -= 1) {
+    const width = Number(reports[index].width);
+    const height = Number(reports[index].height);
+    const scale = Number(reports[index].scale);
+    if (positive(width) && positive(height)) return { width, height, scale: positive(scale) ? scale : 1 };
+  }
+  return null;
+}
+
 export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, exited, results, tools = {} }) {
   const env = clientEnv(sway);
   const swaymsg = (...args) => runTool(tools.swaymsg ?? "swaymsg", ["-s", sway.ipc, ...args], env, "swaymsg");
-  const ready = await waitUntil(() => server.events("ready")[0], 20_000, "the smoke page to report its layout", exited);
-  const viewport = { width: Number(ready.width), height: Number(ready.height), scale: Number(ready.scale) || 1 };
+  await waitUntil(() => latestViewport(server.events("ready")), 20_000, "the smoke page to report a valid layout", exited);
   const capture = join(sway.runtimeDir, "frame.ppm");
   let image = null;
   let frame = { ok: false, why: "grim took no frame" };
@@ -983,7 +1002,7 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     rmSync(capture, { force: true });
     await runTool(tools.grim ?? "grim", ["-t", "ppm", capture], env, "grim");
     image = parsePpm(readFileSync(capture));
-    frame = findPage(image, viewport);
+    frame = findPage(image, latestViewport(server.events("ready")));
     if (frame.ok) break;
     await waitTick(250);
   }

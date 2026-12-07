@@ -6,8 +6,9 @@ import net from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import vm from "node:vm";
 import { inflateSync } from "node:zlib";
-import { FIELD_BOX, NEW_TAB_KEYS, PAGE_COLOR, FIELD_COLOR, SMOKE_PAGE, TYPED_TEXT, VIRTUAL_POINTER_MANAGER, backtraceCommand, captureBacktrace, checkLayout, checkWaylandMappings, crashedBeforeSocket, displayLaunch, encodePng, findPage, holdVirtualPointer, libwaylandPaths, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parsePpm, parseProcStat, quitOnceReady, resolveAppLayout, RPM_REPOSITORY_FILES, runSmoke, sampleScreenWithX11, startSway, statusReady, swayConfig, swayEnv, tabLoaded, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
+import { FIELD_BOX, NEW_TAB_KEYS, PAGE_COLOR, FIELD_COLOR, SMOKE_PAGE, TYPED_TEXT, VIRTUAL_POINTER_MANAGER, backtraceCommand, captureBacktrace, checkLayout, checkWaylandMappings, crashedBeforeSocket, displayLaunch, encodePng, findPage, holdVirtualPointer, latestViewport, libwaylandPaths, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parsePpm, parseProcStat, quitOnceReady, resolveAppLayout, RPM_REPOSITORY_FILES, runSmoke, sampleScreenWithX11, startSway, statusReady, swayConfig, swayEnv, tabLoaded, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
 
 const paintedScreen = () => ({ width: 1280, height: 1024, matched: PAINT_MIN_PIXELS + 1 });
 const blankScreen = () => ({ width: 1280, height: 1024, matched: 0 });
@@ -904,10 +905,15 @@ if (${lateClick}) setTimeout(() => fetch(origin + "/event?type=click&count=2&seq
 `);
 }
 
-function fakeGrim(dir, { blank = false } = {}) {
-  return script(join(dir, "grim"), `import { appendFileSync, writeFileSync } from "node:fs";
+function fakeGrim(dir, { blank = false, resizesPage = false } = {}) {
+  return script(join(dir, "grim"), `import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
+const secondCapture = existsSync(${JSON.stringify(join(dir, "grim.log"))}) && readFileSync(${JSON.stringify(join(dir, "grim.log"))}, "utf8").trim().split("\\n").length === 1;
 appendFileSync(${JSON.stringify(join(dir, "grim.log"))}, JSON.stringify(args) + "\\n");
+if (${resizesPage} && secondCapture) {
+  const origin = readFileSync(${JSON.stringify(join(dir, "page-origin"))}, "utf8");
+  await fetch(origin + "/event?type=ready&width=${PAGE_RECT.width}&height=${PAGE_RECT.height}&scale=1&seq=1");
+}
 const [width, height] = [${OUTPUT.width}, ${OUTPUT.height}];
 const pixels = Buffer.alloc(width * height * 3, 30);
 const fill = (rect, colour) => {
@@ -921,7 +927,7 @@ writeFileSync(args.at(-1), Buffer.concat([Buffer.from("P6\\n" + width + " " + he
 `);
 }
 
-function waylandApp(dir, procRoot, { strayLibrary = false } = {}) {
+function waylandApp(dir, procRoot, { strayLibrary = false, loadsAt = PAGE_RECT } = {}) {
   const runtime = join(dir, "app/lib/ardia");
   mkdirSync(runtime, { recursive: true });
   writeFileSync(join(runtime, "libardia_app.so"), "so");
@@ -949,7 +955,7 @@ const tabs = [];`,
       `tab.loading = false;
             const origin = new URL(req.params.url).origin;
             writeFileSync(${JSON.stringify(join(dir, "page-origin"))}, origin);
-            http.get(origin + "/event?type=ready&width=${PAGE_RECT.width}&height=${PAGE_RECT.height}&scale=1&seq=0");`,
+            http.get(origin + "/event?type=ready&width=${loadsAt.width}&height=${loadsAt.height}&scale=1&seq=0");`,
     );
   writeFileSync(join(runtime, "chrome"), app, "utf8");
   chmodSync(join(runtime, "chrome"), 0o755);
@@ -1106,6 +1112,67 @@ test("the smoke page paints the colours and field the frame check looks for", ()
   for (const type of ["click", "input", "ready"]) assert.ok(SMOKE_PAGE.includes(`type: "${type}"`), type);
 });
 
+function runSmokePageScript() {
+  const script = SMOKE_PAGE.slice(SMOKE_PAGE.indexOf("<script>") + "<script>".length, SMOKE_PAGE.indexOf("</script>"));
+  const listeners = {};
+  const frames = [];
+  const reports = [];
+  const window = {
+    innerWidth: 1280,
+    innerHeight: 799,
+    devicePixelRatio: 1,
+    URLSearchParams,
+    document: { getElementById: () => ({ addEventListener() {} }), addEventListener() {} },
+    addEventListener: (type, listener) => (listeners[type] ??= []).push(listener),
+    requestAnimationFrame: (callback) => frames.push(callback),
+    fetch: (url) => {
+      reports.push(Object.fromEntries(new URL(url, "http://127.0.0.1").searchParams));
+      return Promise.resolve();
+    },
+  };
+  vm.runInNewContext(script, window);
+  const dispatch = (type) => (listeners[type] ?? []).forEach((listener) => listener());
+  const paint = () => frames.splice(0).forEach((callback) => callback());
+  return { window, dispatch, paint, layouts: () => reports.filter((report) => report.type === "ready") };
+}
+
+test("the smoke page reports its viewport again after the compositor resizes it, never before it loads", () => {
+  const page = runSmokePageScript();
+  page.dispatch("resize");
+  page.paint();
+  assert.deepEqual(page.layouts(), []);
+
+  page.dispatch("load");
+  page.paint();
+  assert.deepEqual(page.layouts(), []);
+  page.paint();
+  assert.deepEqual(page.layouts().map(({ width, height, scale }) => [width, height, scale]), [["1280", "799", "1"]]);
+
+  Object.assign(page.window, { innerWidth: 1081, innerHeight: 964 });
+  page.dispatch("resize");
+  page.paint();
+  const layouts = page.layouts();
+  assert.deepEqual(layouts.map(({ width, height }) => [width, height]), [["1280", "799"], ["1081", "964"]]);
+  assert.ok(Number(layouts[1].seq) > Number(layouts[0].seq));
+  assert.deepEqual(latestViewport(layouts), { width: 1081, height: 964, scale: 1 });
+});
+
+test("the frame check measures against the page's latest reported viewport", () => {
+  assert.deepEqual(latestViewport([{ width: "1280", height: "799", scale: "1" }]), { width: 1280, height: 799, scale: 1 });
+  assert.deepEqual(latestViewport([{ width: "1280", height: "799", scale: "1" }, { width: "1081", height: "964", scale: "2" }]), { width: 1081, height: 964, scale: 2 });
+  assert.deepEqual(latestViewport([{ width: "800", height: "600", scale: "" }]), { width: 800, height: 600, scale: 1 });
+});
+
+test("the frame check ignores reports with missing, non-numeric or non-positive sizes and keeps the last valid viewport", () => {
+  assert.equal(latestViewport([]), null);
+  const broken = [{}, { width: "abc", height: "600", scale: "1" }, { width: "0", height: "600", scale: "1" }, { width: "800", height: "-1", scale: "1" }, { width: "Infinity", height: "600", scale: "1" }, { width: "800", height: "", scale: "1" }];
+  assert.equal(latestViewport(broken), null);
+  const valid = { width: "1081", height: "964", scale: "2" };
+  assert.deepEqual(latestViewport([valid, ...broken]), { width: 1081, height: 964, scale: 2 });
+  assert.deepEqual(latestViewport([...broken, valid]), { width: 1081, height: 964, scale: 2 });
+  for (const scale of [undefined, "", "abc", "0", "-2", "Infinity"]) assert.deepEqual(latestViewport([{ width: "800", height: "600", scale }]), { width: 800, height: 600, scale: 1 }, String(scale));
+});
+
 test("grim's PPM is read and the saved PNG holds the same pixels", () => {
   const pixels = Buffer.from([255, 0, 255, 0, 0, 0, 1, 2, 3, 255, 255, 0]);
   const image = parsePpm(Buffer.concat([Buffer.from("P6\n# grim\n2 2\n255\n"), pixels]));
@@ -1222,6 +1289,18 @@ test("the Wayland smoke runs Ardia on sway with no X display, sees its page draw
   assert.equal(png.toString("latin1", 1, 4), "PNG");
   assert.equal(png.readUInt32BE(16), 1280);
   assert.ok(existsSync(join(out, "sway.log")));
+});
+
+test("a page the compositor resizes after it reported ready is checked at its new size, not the frozen first one", async (t) => {
+  const dir = makeTempDir(t);
+  const out = join(dir, "out");
+  const procRoot = join(dir, "proc");
+  const runtime = waylandApp(dir, procRoot, { loadsAt: { width: 1280, height: 799 } });
+  writeFileSync(join(runtime, "libwayland-client.so.0"), "so");
+  const res = await runSmoke(waylandOptions(dir, out, procRoot, { grim: fakeGrim(dir, { resizesPage: true }) }));
+  assert.equal(res.ok, true, res.results.join("\n"));
+  assert.equal(readFileSync(join(dir, "grim.log"), "utf8").trim().split("\n").length, 2);
+  assert.ok(res.results.includes("PASS  grim: the page's colour pattern fills its 1000x900 viewport at (240,100) on the 1280x1024 output, 100.0% solid (wayland-page.png)"), res.results.join("\n"));
 });
 
 async function failingWaylandSmoke(t, tools, pattern, { strayLibrary = false } = {}) {
