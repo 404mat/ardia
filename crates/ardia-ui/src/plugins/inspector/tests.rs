@@ -231,6 +231,7 @@ fn the_inspector_window_closes_without_leaving_a_highlight_behind(cx: &mut TestA
     view.update(cx, |view, cx| view.hover(Some(id), cx));
     assert_eq!(cx.read(|_| chrome_slots::highlighted()), Some(id));
     drop(view);
+    cx.update(|_| {});
     cx.run_until_parked();
     assert_eq!(cx.read(|_| chrome_slots::highlighted()), None);
     cx.update(|cx| assert!(handle.dispose(cx)));
