@@ -202,6 +202,14 @@ pub struct SettingsWindowView {
     pub(crate) sync_status: SyncStatus,
     pub(crate) sync: sync_sheets::SyncUi,
     pub(crate) scale_menu: bool,
+    pub(crate) menu_viewport: gpui::Size<gpui::Pixels>,
+    pub(crate) menu_anchors: std::rc::Rc<
+        std::cell::RefCell<std::collections::HashMap<SharedString, gpui::Bounds<gpui::Pixels>>>,
+    >,
+    pub(crate) menu_focus: FocusHandle,
+    pub(crate) menu_scroll: gpui::ScrollHandle,
+    pub(crate) menu_active: Option<usize>,
+    menu_return: Option<FocusHandle>,
     pub(crate) system: rows::System,
     app_icons: std::cell::OnceCell<Vec<crate::host::AppIconChoice>>,
     pub(crate) login: Option<crate::host::LoginItemState>,
@@ -267,13 +275,17 @@ impl SettingsWindowView {
         crate::scale::sync(&state, cx);
         crate::look::note_window_glass(window);
         let look = Look::new(&state, "", window.appearance());
-        let search = cx.new(|cx| TextInput::new("Search", cx));
-        let shortcut_search = cx.new(|cx| TextInput::new("Search menu commands", cx));
-        let profile_name = cx.new(|cx| TextInput::new("", cx).labelled("Name"));
-        let sheet_amount = cx.new(|cx| TextInput::new("", cx).labelled("Close unused tabs after"));
-        let new_tab_url = cx.new(|cx| TextInput::new("New Tab page", cx));
-        let rename_input = cx.new(|cx| TextInput::new("Profile name", cx));
-        let site_input = cx.new(|cx| TextInput::new("youtube.com", cx));
+        let search = cx.new(|cx| TextInput::new("Search", cx).tab_to_next());
+        let shortcut_search = cx.new(|cx| TextInput::new("Search menu commands", cx).tab_to_next());
+        let profile_name = cx.new(|cx| TextInput::new("", cx).tab_to_next().labelled("Name"));
+        let sheet_amount = cx.new(|cx| {
+            TextInput::new("", cx)
+                .tab_to_next()
+                .labelled("Close unused tabs after")
+        });
+        let new_tab_url = cx.new(|cx| TextInput::new("New Tab page", cx).tab_to_next());
+        let rename_input = cx.new(|cx| TextInput::new("Profile name", cx).tab_to_next());
+        let site_input = cx.new(|cx| TextInput::new("youtube.com", cx).tab_to_next());
         let style = Self::input_style(&look);
         search.update(cx, |input, cx| input.set_style(style, cx));
         shortcut_search.update(cx, |input, cx| input.set_style(style, cx));
@@ -380,6 +392,12 @@ impl SettingsWindowView {
             sync_status,
             sync: sync_sheets::SyncUi::default(),
             scale_menu: false,
+            menu_viewport: gpui::size(px(SETTINGS_SIZE[0]), px(SETTINGS_SIZE[1])),
+            menu_anchors: Default::default(),
+            menu_focus: cx.focus_handle(),
+            menu_scroll: gpui::ScrollHandle::new(),
+            menu_active: None,
+            menu_return: None,
             system: rows::System::default(),
             app_icons: std::cell::OnceCell::new(),
             login: None,
@@ -1561,6 +1579,15 @@ impl SettingsWindowView {
             Msg::CloseOverlays => {
                 self.scale_menu = false;
                 self.menu = None;
+                self.menu_active = None;
+                if self.menu_focus.is_focused(window) {
+                    let back = self
+                        .menu_return
+                        .take()
+                        .unwrap_or_else(|| self.focus.clone());
+                    window.focus(&back, cx);
+                }
+                self.menu_return = None;
                 self.recording = None;
                 self.interceptor = None;
                 cx.notify();
@@ -1702,6 +1729,23 @@ impl SettingsWindowView {
         cx.notify();
     }
 
+    fn focus_fitted_menu(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu_active = None;
+        if open {
+            if !self.menu_focus.is_focused(window) {
+                self.menu_return = window.focused(cx);
+            }
+            window.focus(&self.menu_focus, cx);
+        } else if self.menu_focus.is_focused(window) {
+            let back = self
+                .menu_return
+                .take()
+                .unwrap_or_else(|| self.focus.clone());
+            window.focus(&back, cx);
+        }
+        cx.notify();
+    }
+
     fn run_command(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         match id {
             other if other.starts_with(sync_sheets::PREFIX) => {
@@ -1709,7 +1753,21 @@ impl SettingsWindowView {
             }
             "settings:interfaceSizeMenu" => {
                 self.scale_menu = !self.scale_menu;
-                cx.notify();
+                self.menu = None;
+                self.focus_fitted_menu(self.scale_menu, window, cx);
+            }
+            other if panes::fitted_menu_of(other).is_some() => {
+                let menu = panes::fitted_menu_of(other).map(|id| SharedString::from(id.to_owned()));
+                self.menu = if self.menu == menu { None } else { menu };
+                self.scale_menu = false;
+                self.focus_fitted_menu(self.menu.is_some(), window, cx);
+            }
+            other if other.starts_with(panes::MENU_ACTIVE_COMMAND) => {
+                if let Ok(index) = other[panes::MENU_ACTIVE_COMMAND.len()..].parse::<usize>() {
+                    self.menu_active = Some(index);
+                    self.menu_scroll.scroll_to_item(index);
+                    cx.notify();
+                }
             }
             other if other.starts_with("settings:syncType:") => {
                 if let Some((kind, on)) = other["settings:syncType:".len()..].rsplit_once(':') {
@@ -2075,6 +2133,33 @@ impl SettingsWindowView {
         cx: &mut Context<Self>,
     ) {
         self.run_command(&action.id, window, cx);
+    }
+
+    fn tab_through(
+        &mut self,
+        event: &gpui::KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(back) = crate::primitives::sheets::sheet_tab_back(&event.keystroke) else {
+            return;
+        };
+        if self.recording.is_some() {
+            return;
+        }
+        let on_a_stop = window
+            .focused(cx)
+            .is_none_or(|focused| focused == self.focus || focused.tab_stop);
+        if !on_a_stop {
+            return;
+        }
+        cx.stop_propagation();
+        ardia_telemetry::counts::count("settings_tab_moves");
+        if back {
+            window.focus_prev(cx);
+        } else {
+            window.focus_next(cx);
+        }
     }
 
     fn on_dismiss(&mut self, _: &Dismiss, window: &mut Window, cx: &mut Context<Self>) {
@@ -2534,6 +2619,7 @@ impl SettingsWindowView {
         plugin_values::sync(self, window, cx);
         self.sub.memo.frame = Default::default();
         self.note_blocker_outage();
+        self.menu_viewport = window.viewport_size();
         let blocks = panes::content(self);
         div()
             .id("settings-window")
@@ -2554,6 +2640,7 @@ impl SettingsWindowView {
             .flex()
             .font_family(ui_font())
             .text_color(p.text)
+            .on_key_down(cx.listener(Self::tab_through))
             .on_action(cx.listener(Self::on_run_command))
             .on_action(cx.listener(Self::on_reserved_command))
             .on_action(cx.listener(Self::on_dismiss))

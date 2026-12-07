@@ -265,13 +265,16 @@ pub fn dispatch_live_in(stroke: Stroke, now: Instant, private: bool, cx: &mut Ap
         return false;
     }
     let allowed = private.then(private_window_owners);
-    let outcomes =
-        cx.global_mut::<PluginKeymapRegistry>()
-            .feed_where(stroke, LIVE_CONTEXTS, now, allowed);
+    let (outcomes, timeout) = {
+        let registry = cx.global_mut::<PluginKeymapRegistry>();
+        let outcomes = registry.feed_where(stroke, LIVE_CONTEXTS, now, allowed);
+        (outcomes, registry.timeout())
+    };
     let sink = cx
         .try_global::<PluginCommandSink>()
         .and_then(|sink| sink.0.clone());
     let mut consumed = false;
+    let mut pending = false;
     for outcome in outcomes {
         match outcome {
             KeyOutcome::Run { owner, command } => {
@@ -281,9 +284,33 @@ pub fn dispatch_live_in(stroke: Stroke, now: Instant, private: bool, cx: &mut Ap
                     sink(&owner, &command, cx);
                 }
             }
-            KeyOutcome::Pending => consumed = true,
+            KeyOutcome::Pending => {
+                consumed = true;
+                pending = true;
+            }
             KeyOutcome::Unmatched | KeyOutcome::Reserved(_) => {}
         }
+    }
+    if pending {
+        cx.spawn(async move |cx| {
+            cx.background_executor().timer(timeout).await;
+            cx.update(|cx| {
+                let outcome = cx
+                    .has_global::<PluginKeymapRegistry>()
+                    .then(|| cx.global_mut::<PluginKeymapRegistry>().tick(now + timeout))
+                    .flatten();
+                if let Some(KeyOutcome::Run { owner, command }) = outcome {
+                    ardia_telemetry::counts::count("plugin_shortcuts_fired");
+                    let sink = cx
+                        .try_global::<PluginCommandSink>()
+                        .and_then(|sink| sink.0.clone());
+                    if let Some(sink) = sink.as_ref() {
+                        sink(&owner, &command, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     }
     consumed
 }

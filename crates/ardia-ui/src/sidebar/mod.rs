@@ -1110,15 +1110,17 @@ fn page(
     if scrolling {
         crate::window::parts::note_building_activity();
     }
-    let rows_height = handle
-        .bounds_for_item(0)
-        .map(|b| crate::scale::points(b.size.height));
+    let first_rows = handle.bounds_for_item(0);
+    let rows_height = first_rows.map(|b| crate::scale::points(b.size.height));
+    let measured_room = first_rows.map_or(glow_room, |b| {
+        crate::scale::points(b.top() - handle.bounds().top())
+    });
     let folding = crate::sidebar::group_list::fold_deficit(c.state, c.window.id.as_str(), profile);
     let docked = !new_tab_at_top(c)
         && new_tab_shown()
         && match rows_height {
             Some(height) if span.viewport > 0.0 => {
-                dock_during(was_docked, span.viewport - glow_room, height, folding)
+                dock_during(was_docked, span.viewport - measured_room, height, folding)
             }
             _ => was_docked,
         };

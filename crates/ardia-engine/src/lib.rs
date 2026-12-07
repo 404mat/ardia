@@ -345,6 +345,11 @@ pub trait BrowserEngine {
         self.global(GlobalCommand::SetVideoUpscaling { enabled })
     }
 
+    fn set_link_keys(&self, peek: &str, split: &str) -> EngineResult<()> {
+        let _ = (peek, split);
+        Err(EngineError::Unsupported("set the link peek keys"))
+    }
+
     fn resolve_permission(
         &self,
         request_id: &str,

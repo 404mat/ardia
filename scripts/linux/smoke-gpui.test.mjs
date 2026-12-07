@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { inflateSync } from "node:zlib";
-import { FIELD_BOX, PAGE_COLOR, FIELD_COLOR, SMOKE_PAGE, TYPED_TEXT, VIRTUAL_POINTER_MANAGER, backtraceCommand, captureBacktrace, checkLayout, checkWaylandMappings, crashedBeforeSocket, displayLaunch, encodePng, findPage, holdVirtualPointer, libwaylandPaths, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parsePpm, parseProcStat, quitOnceReady, resolveAppLayout, RPM_REPOSITORY_FILES, runSmoke, sampleScreenWithX11, startSway, statusReady, swayConfig, swayEnv, tabLoaded, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
+import { FIELD_BOX, NEW_TAB_KEYS, PAGE_COLOR, FIELD_COLOR, SMOKE_PAGE, TYPED_TEXT, VIRTUAL_POINTER_MANAGER, backtraceCommand, captureBacktrace, checkLayout, checkWaylandMappings, crashedBeforeSocket, displayLaunch, encodePng, findPage, holdVirtualPointer, libwaylandPaths, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parsePpm, parseProcStat, quitOnceReady, resolveAppLayout, RPM_REPOSITORY_FILES, runSmoke, sampleScreenWithX11, startSway, statusReady, swayConfig, swayEnv, tabLoaded, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
 
 const paintedScreen = () => ({ width: 1280, height: 1024, matched: PAINT_MIN_PIXELS + 1 });
 const blankScreen = () => ({ width: 1280, height: 1024, matched: 0 });
@@ -887,10 +887,14 @@ if (args.includes("press")) {
 `);
 }
 
-function fakeWtype(dir, { times = 1, lateClick = false } = {}) {
-  return script(join(dir, "wtype"), `import { appendFileSync, readFileSync } from "node:fs";
+function fakeWtype(dir, { times = 1, lateClick = false, deafChrome = false } = {}) {
+  return script(join(dir, "wtype"), `import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(join(dir, "wtype.log"))}, JSON.stringify({ args, wayland: process.env.WAYLAND_DISPLAY, runtime: process.env.XDG_RUNTIME_DIR }) + "\\n");
+if (args.includes("-M")) {
+  if (!${deafChrome}) writeFileSync(${JSON.stringify(join(dir, "chrome-keys"))}, args.join(" "));
+  process.exit(0);
+}
 const text = args.at(-1).repeat(${times});
 const origin = readFileSync(${JSON.stringify(join(dir, "page-origin"))}, "utf8");
 for (let index = 0; index < text.length; index += 1) {
@@ -934,6 +938,11 @@ symlinkSync(process.argv[1], join(proc, "exe"));
 writeFileSync(join(proc, "cmdline"), process.argv[1] + "\\0--no-onboarding\\0");
 writeFileSync(join(proc, "maps"), ["7f0000000000-7f0000020000 r-xp 00000000 08:01 1234 " + library, "7f0000020000-7f0000021000 r--p 00020000 08:01 1234 " + library${strayLibrary ? ', "7f2000000000-7f2000020000 r-xp 00000000 08:01 77 /usr/lib/x86_64-linux-gnu/libwayland-client.so.0.22.0"' : ""}, "7f1000000000-7f1000001000 r-xp 00000000 08:01 99 /usr/lib/x86_64-linux-gnu/libc.so.6", ""].join("\\n"));
 const tabs = [];`,
+    )
+    .replace(
+      '} else if (req.method === "list_tabs") {',
+      `} else if (req.method === "list_tabs") {
+        if (existsSync(${JSON.stringify(join(dir, "chrome-keys"))}) && !tabs.some((tab) => tab.id === "chrome-tab")) tabs.push({ id: "chrome-tab", url: "", title: "New Tab", loading: false });`,
     )
     .replace(
       "tab.loading = false;",
@@ -1193,12 +1202,15 @@ test("the Wayland smoke runs Ardia on sway with no X display, sees its page draw
   const swaymsg = readFileSync(join(dir, "swaymsg.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
   assert.deepEqual(swaymsg.map((call) => call.args.slice(2)), [["seat", "-", "cursor", "set", ...centre], ["seat", "-", "cursor", "press", "button1"], ["seat", "-", "cursor", "release", "button1"]]);
   assert.ok(swaymsg.every((call) => call.args[0] === "-s" && call.args[1] === call.swaysock && call.wayland === "wayland-1"));
-  const wtype = JSON.parse(readFileSync(join(dir, "wtype.log"), "utf8"));
+  const [chromeKeys, wtype] = readFileSync(join(dir, "wtype.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(chromeKeys.args, NEW_TAB_KEYS);
+  assert.equal(chromeKeys.wayland, "wayland-1");
   assert.deepEqual(wtype.args, ["-s", "1000", "-d", "30", TYPED_TEXT]);
   assert.equal(wtype.wayland, "wayland-1");
   assert.deepEqual(readFileSync(join(dir, "wayland.log"), "utf8").trim().split("\n"), ["bind wl_seat v1", `bind ${VIRTUAL_POINTER_MANAGER} v1`, "create_virtual_pointer seat=wl_seat", "destroy virtual pointer"]);
   const summary = readFileSync(join(out, "smoke-gpui.md"), "utf8");
   assert.match(summary, /PASS  headless sway serving wayland-1 on a 1280x1024 output \(HEADLESS-1\), with no X display/);
+  assert.match(summary, /PASS  chrome input: with no web page open, wtype typed Ctrl\+T into Ardia and it opened a tab \(0 -> 1\)/);
   assert.match(summary, /PASS  grim: the page's colour pattern fills its 1000x900 viewport at \(240,100\) on the 1280x1024 output, 100\.0% solid \(wayland-page\.png\)/);
   assert.match(summary, /PASS  pointer: swaymsg clicked the page's field at \(480,180\) through the seat's cursor and the page counted exactly 1 click/);
   assert.match(summary, /PASS  pointer: the page still counts exactly 1 click after the keyboard stage settled/);
@@ -1229,6 +1241,28 @@ async function failingWaylandSmoke(t, tools, pattern, { strayLibrary = false } =
 test("a page that never draws fails the Wayland smoke and keeps the blank frame", async (t) => {
   const { out } = await failingWaylandSmoke(t, (dir) => ({ grim: fakeGrim(dir, { blank: true }), frameTimeoutMs: 300 }), /grim: the 1280x1024 output shows none of the page's colour, so the page frame is blank/);
   assert.ok(existsSync(join(out, "wayland-page.png")));
+});
+
+test("an app that hears no input while no web page is open fails the Wayland smoke before any page opens", async (t) => {
+  const { dir } = await failingWaylandSmoke(t, (dir) => ({ wtype: fakeWtype(dir, { deafChrome: true }) }), /chrome input: wtype typed Ctrl\+T into Ardia while no web page was open, but it still has 0 tab\(s\)/);
+  assert.equal(existsSync(join(dir, "page-origin")), false);
+});
+
+test("a nearest engine's input gap with no web page open is a warning, and the smoke goes on to the page", async (t) => {
+  const dir = makeTempDir(t);
+  const out = join(dir, "out");
+  const procRoot = join(dir, "proc");
+  const runtime = waylandApp(dir, procRoot);
+  writeFileSync(join(runtime, "libwayland-client.so.0"), "so");
+  const res = await runSmoke({ ...waylandOptions(dir, out, procRoot, { wtype: fakeWtype(dir, { deafChrome: true }) }), allowChromeInputGap: true });
+  assert.equal(res.ok, true, res.results.join("\n"));
+  assert.ok(res.results.some((line) => /^WARN  chrome input: .* \(allowed by --allow-chrome-input-gap\)$/.test(line)), res.results.join("\n"));
+  assert.ok(res.results.some((line) => line.startsWith("PASS  keyboard: wtype typed")), res.results.join("\n"));
+});
+
+test("parseArgs takes --allow-chrome-input-gap", () => {
+  assert.equal(parseArgs(["--app", "/tmp/app", "--out", "/tmp/out"]).allowChromeInputGap, false);
+  assert.equal(parseArgs(["--app", "/tmp/app", "--out", "/tmp/out", "--allow-chrome-input-gap"]).allowChromeInputGap, true);
 });
 
 test("one click that reaches the page twice fails the Wayland smoke", async (t) => {

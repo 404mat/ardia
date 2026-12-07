@@ -258,10 +258,62 @@ fn watch_tabs(ctx: &Arc<PluginCtx>) {
     }
 }
 
+pub fn disallowed_url(url: &str) -> bool {
+    let trimmed = url.trim_start();
+    let Some((scheme, _)) = trimmed.split_once(':') else {
+        return false;
+    };
+    let valid_scheme = scheme
+        .bytes()
+        .next()
+        .is_some_and(|b| b.is_ascii_alphabetic())
+        && scheme
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'));
+    if !valid_scheme {
+        return false;
+    }
+    matches!(
+        scheme.to_ascii_lowercase().as_str(),
+        "file"
+            | "view-source"
+            | "chrome"
+            | "chrome-extension"
+            | "devtools"
+            | "javascript"
+            | "filesystem"
+            | "blob"
+            | "data"
+    )
+}
+
+fn is_file_url(url: &str) -> bool {
+    url.trim_start()
+        .get(..5)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file:"))
+}
+
+fn target_tab_is_local_file(state: &BrowserState, params: &Value, private_windows: bool) -> bool {
+    let explicit = params
+        .get("tab")
+        .or_else(|| params.get("tabId"))
+        .and_then(Value::as_str);
+    match explicit {
+        Some(raw) => state
+            .tab(raw)
+            .is_some_and(|tab| is_file_url(&tab.url) || disallowed_url(&tab.url)),
+        None => active_tab(state, private_windows)
+            .is_some_and(|tab| is_file_url(&tab.url) || disallowed_url(&tab.url)),
+    }
+}
+
 fn checked_url(args: &[Value]) -> Result<String, String> {
     let url = text_arg(args, 0, "url")?;
     if url.is_empty() || url.len() > MAX_URL_BYTES || url.chars().any(char::is_control) {
         return Err(format!("url must be 1 to {MAX_URL_BYTES} bytes"));
+    }
+    if disallowed_url(&url) {
+        return Err("plugins can't open local or privileged URLs".into());
     }
     Ok(url)
 }
@@ -420,6 +472,25 @@ pub fn browser_module(ctx: &Arc<PluginCtx>) -> HostModule {
                     return responder.reject(refusal);
                 }
                 let params = args.get(1).cloned().unwrap_or(json!({}));
+                if method == "tabs.navigate"
+                    && params
+                        .get("url")
+                        .and_then(Value::as_str)
+                        .is_some_and(disallowed_url)
+                {
+                    return responder.reject("plugins can't open local or privileged URLs");
+                }
+                if PAGE_METHODS.contains(&method.as_str())
+                    && call_ctx.env.state().is_some_and(|state| {
+                        target_tab_is_local_file(
+                            &state,
+                            &params,
+                            call_ctx.effective.private_windows,
+                        )
+                    })
+                {
+                    return responder.reject("plugins can't read local or privileged tabs");
+                }
                 call_ctx.env.control(
                     &method,
                     params,
@@ -473,5 +544,29 @@ mod tests {
             assert_eq!(call_refusal(method, true), None);
         }
         assert!(call_refusal("eval_command", true).is_some_and(|why| why.contains("isn't open")));
+    }
+
+    #[test]
+    fn checked_url_refuses_local_and_privileged_schemes() {
+        for blocked in [
+            "file:///etc/passwd",
+            "  FILE:///Users/me/.ssh/id_ed25519",
+            "chrome://settings",
+            "devtools://devtools/bundled/inspector.html",
+            "view-source:file:///etc/passwd",
+            "javascript:alert(1)",
+        ] {
+            assert!(disallowed_url(blocked), "{blocked} must be refused");
+            assert!(checked_url(&[json!(blocked)]).is_err(), "{blocked}");
+        }
+        for allowed in [
+            "https://example.com/path",
+            "http://localhost:3000",
+            "about:blank",
+            "example.com",
+        ] {
+            assert!(!disallowed_url(allowed), "{allowed} should be allowed");
+            assert!(checked_url(&[json!(allowed)]).is_ok(), "{allowed}");
+        }
     }
 }

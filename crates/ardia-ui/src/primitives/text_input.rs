@@ -420,6 +420,7 @@ pub struct TextInput {
     words: Option<std::sync::Arc<dyn editing::TextFieldServices>>,
     max_len: Option<usize>,
     refused_long: bool,
+    tab_to_next: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -855,6 +856,7 @@ impl TextInput {
             words: TextServices::get(cx),
             max_len: None,
             refused_long: false,
+            tab_to_next: false,
         }
     }
 
@@ -1273,6 +1275,11 @@ impl TextInput {
 
     pub fn multiline(mut self) -> Self {
         self.multiline = true;
+        self
+    }
+
+    pub fn tab_to_next(mut self) -> Self {
+        self.tab_to_next = true;
         self
     }
 
@@ -2438,12 +2445,14 @@ impl TextInput {
         cx.emit(InputEvent::Down);
     }
 
-    fn accept(&mut self, _: &AcceptCompletion, _: &mut Window, cx: &mut Context<Self>) {
+    fn accept(&mut self, _: &AcceptCompletion, window: &mut Window, cx: &mut Context<Self>) {
         if self.accept_completion(cx) {
             return;
         }
         if self.wraps() {
             self.edit(self.selection.clone(), "\t", false, cx);
+        } else if self.tab_to_next {
+            window.focus_next(cx);
         } else {
             cx.emit(InputEvent::Tab);
         }

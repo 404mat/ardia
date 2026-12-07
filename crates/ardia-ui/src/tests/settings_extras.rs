@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use ardia_state::windows::WindowKind;
-use gpui::{Modifiers, SharedString, TestAppContext, VisualTestContext, WindowHandle};
+use gpui::{Focusable, Modifiers, SharedString, TestAppContext, VisualTestContext, WindowHandle};
 
 use crate::host::{
     OfficialPlugin, OfficialPluginState, PluginCommand, PluginDetail, UpdateChannel, UpdaterState,
@@ -466,6 +466,76 @@ fn the_plugins_pane_lists_official_plugins_apart_from_yours(cx: &mut TestAppCont
         "demo".into(),
         PluginCommand::Restart
     )));
+}
+
+fn setup_field_focused(cx: &mut TestAppContext, handle: WindowHandle<SettingsWindowView>) -> bool {
+    handle
+        .update(cx, |view, window, cx| {
+            view.extras.setup_input.focus_handle(cx).is_focused(window)
+        })
+        .expect("open")
+}
+
+#[gpui::test]
+fn tab_leaves_the_setup_code_field_and_shift_tab_comes_back(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let handle = settings(cx, host);
+    assert!(shown(cx, handle.into(), "setup-code-field"));
+    handle
+        .update(cx, |view, window, cx| {
+            let field = view.extras.setup_input.focus_handle(cx);
+            window.focus(&field, cx);
+        })
+        .expect("open");
+    cx.run_until_parked();
+    assert!(setup_field_focused(cx, handle));
+    cx.simulate_keystrokes(handle.into(), "tab");
+    cx.run_until_parked();
+    assert!(
+        !setup_field_focused(cx, handle),
+        "Tab has to leave the setup code field"
+    );
+    let landed = handle
+        .update(cx, |_, window, cx| window.focused(cx).is_some())
+        .expect("open");
+    assert!(landed, "Tab has to land on the next control");
+    cx.simulate_keystrokes(handle.into(), "shift-tab");
+    cx.run_until_parked();
+    assert!(
+        setup_field_focused(cx, handle),
+        "Shift-Tab comes back to the setup code field"
+    );
+}
+
+#[test]
+fn every_settings_text_field_hands_tab_on() {
+    let mut missing = Vec::new();
+    let mut dirs = vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src/settings")];
+    while let Some(dir) = dirs.pop() {
+        for entry in std::fs::read_dir(&dir).expect("the settings sources") {
+            let path = entry.expect("a settings source").path();
+            if path.is_dir() {
+                dirs.push(path);
+                continue;
+            }
+            if path.extension().is_none_or(|extension| extension != "rs") {
+                continue;
+            }
+            let source = std::fs::read_to_string(&path).expect("a readable source");
+            for (at, _) in source.match_indices("TextInput::new(") {
+                let made = &source[at..];
+                let made = &made[..made.find(';').unwrap_or(made.len())];
+                if !made.contains(".tab_to_next()") && !made.contains(".multiline()") {
+                    let line = source[..at].lines().count();
+                    missing.push(format!("{}:{line}", path.display()));
+                }
+            }
+        }
+    }
+    assert!(
+        missing.is_empty(),
+        "single-line Settings text fields that keep Tab instead of moving on: {missing:#?}"
+    );
 }
 
 #[gpui::test]

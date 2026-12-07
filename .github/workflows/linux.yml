@@ -453,7 +453,12 @@ jobs:
             exit 0
           fi
           scripts/linux/apt-install.sh sway grim wtype
-          node scripts/linux/smoke-gpui.mjs --wayland --package "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-x64.tar.xz" --out "$RUNNER_TEMP/smoke-gpui-wayland" --expected-version "$VERSION" --require-ubo
+          wayland_args=(--wayland --package "$RUNNER_TEMP/linux/Ardia-$VERSION-linux-x64.tar.xz" --out "$RUNNER_TEMP/smoke-gpui-wayland" --expected-version "$VERSION" --require-ubo)
+          if [ "${{ steps.build.outputs.engine_exact }}" != true ]; then
+            echo "::notice::the Linux engine is the nearest published one, not this commit's own, so Ardia ignoring input while no web page is open (#7284) is a warning here; it fails the smoke once this commit's engine is published and on every release"
+            wayland_args+=(--allow-chrome-input-gap)
+          fi
+          node scripts/linux/smoke-gpui.mjs "${wayland_args[@]}"
           if [ -f "$RUNNER_TEMP/smoke-gpui-wayland/smoke-gpui.md" ]; then
             sed 's/^### Linux GPUI smoke$/### Linux GPUI smoke (native Wayland)/' "$RUNNER_TEMP/smoke-gpui-wayland/smoke-gpui.md" >> "$GITHUB_STEP_SUMMARY"
           fi

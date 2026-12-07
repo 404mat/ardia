@@ -54,7 +54,13 @@ impl Outgoing {
     }
 }
 
-type Control = Arc<Mutex<Option<TcpStream>>>;
+#[derive(Default)]
+struct SocketControl {
+    stream: Mutex<Option<TcpStream>>,
+    canceled: AtomicBool,
+}
+
+type Control = Arc<SocketControl>;
 
 enum Handle {
     Fetch(futures::channel::oneshot::Sender<()>),
@@ -124,7 +130,8 @@ impl Open {
 }
 
 fn cut(control: &Control) {
-    if let Some(stream) = control.lock().as_ref() {
+    control.canceled.store(true, Ordering::Release);
+    if let Some(stream) = control.stream.lock().as_ref() {
         let _ = stream.shutdown(Shutdown::Both);
     }
 }
@@ -437,6 +444,7 @@ impl<T: Read + Write + Send> Duplex for T {}
 struct Deadlined {
     inner: Box<dyn Duplex>,
     control: TcpStream,
+    shared: Control,
     deadline: Option<Instant>,
 }
 
@@ -445,9 +453,15 @@ impl Deadlined {
         let Some(deadline) = self.deadline else {
             return Ok(());
         };
+        if self.shared.canceled.load(Ordering::Acquire) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                "the WebSocket was closed",
+            ));
+        }
         let left = time_left(deadline)
             .map_err(|problem| std::io::Error::new(std::io::ErrorKind::TimedOut, problem))?;
-        self.control.set_read_timeout(Some(left))?;
+        self.control.set_read_timeout(Some(left.min(SOCKET_POLL)))?;
         self.control
             .set_write_timeout(Some(left.min(WRITE_TIMEOUT)))
     }
@@ -461,8 +475,23 @@ impl Deadlined {
 
 impl Read for Deadlined {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.arm()?;
-        self.inner.read(buf)
+        if self.deadline.is_none() {
+            return self.inner.read(buf);
+        }
+        loop {
+            self.arm()?;
+            match self.inner.read(buf) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    continue;
+                }
+                other => return other,
+            }
+        }
     }
 }
 
@@ -501,8 +530,8 @@ fn connect_socket(
     let tcp = dial(&host, port, deadline)?;
     tcp.set_nodelay(true).ok();
     let control = tcp.try_clone().map_err(|error| error.to_string())?;
-    *shared.lock() = Some(tcp.try_clone().map_err(|error| error.to_string())?);
-    if !still_open() {
+    *shared.stream.lock() = Some(tcp.try_clone().map_err(|error| error.to_string())?);
+    if !still_open() || shared.canceled.load(Ordering::Acquire) {
         let _ = tcp.shutdown(Shutdown::Both);
         return Err("the WebSocket was closed".into());
     }
@@ -518,6 +547,7 @@ fn connect_socket(
     let stream = Deadlined {
         inner,
         control,
+        shared: Arc::clone(shared),
         deadline: Some(deadline),
     };
     let mut request = url
@@ -1021,7 +1051,7 @@ mod tests {
             .recv_timeout(Duration::from_secs(10))
             .expect("the silent server accepted");
         let deadline = std::time::Instant::now() + Duration::from_secs(10);
-        while control.lock().is_none() {
+        while control.stream.lock().is_none() {
             assert!(std::time::Instant::now() < deadline, "never connected");
             std::thread::sleep(Duration::from_millis(5));
         }

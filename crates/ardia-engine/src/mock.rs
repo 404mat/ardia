@@ -45,6 +45,11 @@ pub enum MockCall {
     WakeIfSleeping(EngineTabId),
     AdoptOffer(EngineWindowId, String),
     RefuseOffer(String),
+    LinkKeys {
+        peek: String,
+        split: String,
+        tabs_open: usize,
+    },
 }
 
 enum LeaveAsker {
@@ -1192,6 +1197,17 @@ impl BrowserEngine for MockBrowserEngine {
             EngineQuery::IsTracing => json!(state.tracing),
             EngineQuery::TestExternalLaunches | EngineQuery::TestChooserEvents => json!([]),
         })
+    }
+
+    fn set_link_keys(&self, peek: &str, split: &str) -> EngineResult<()> {
+        let mut state = self.state.lock();
+        let tabs_open = state.tabs.len();
+        state.calls.push(MockCall::LinkKeys {
+            peek: peek.to_owned(),
+            split: split.to_owned(),
+            tabs_open,
+        });
+        Ok(())
     }
 
     fn set_page_script(&self, script: Option<&str>) -> EngineResult<()> {
