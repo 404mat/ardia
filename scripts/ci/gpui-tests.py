@@ -74,7 +74,8 @@ WINDOWS_RACE_LAB_THREADS = 2
 LIBTEST_CHUNK_TESTS = 24
 LIBTEST_RACE_CHUNK_TESTS = 4
 LIBTEST_CHUNK_CHARS = 12000
-LIBTEST_OUTCOME = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)\b", re.MULTILINE)
+LIBTEST_OUTCOME = re.compile(r"^test (\S+)(?: - [a-z ]+)? \.\.\. (ok|FAILED|ignored)\b", re.MULTILINE)
+UTF8_OUTPUT = {"encoding": "utf-8", "errors": "replace"}
 MACOS_ATTACHED_HARNESSES = frozenset({("gpui_platform", "attached_macos")})
 
 
@@ -205,7 +206,7 @@ def run_harness_binary(exe, manifest_dir, *, xvfb_display=None, capture_output=F
         subprocess.run(command, cwd=manifest_dir, env=env, check=True, timeout=2400)
         return ""
     result = subprocess.run(
-        command, cwd=manifest_dir, env=env, text=True,
+        command, cwd=manifest_dir, env=env, **UTF8_OUTPUT,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=2400,
     )
     if result.returncode != 0:
@@ -648,7 +649,7 @@ def libtest_env(manifest_dir):
 def list_libtests(exe, manifest_dir, *, ignored=False):
     command = [str(exe), "--list", "--format", "terse", *(["--ignored"] if ignored else [])]
     result = subprocess.run(
-        command, cwd=manifest_dir, env=libtest_env(manifest_dir), text=True,
+        command, cwd=manifest_dir, env=libtest_env(manifest_dir), **UTF8_OUTPUT,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600,
     )
     if result.returncode != 0:
@@ -692,7 +693,7 @@ def windows_libtest_jobs(standard, packages):
 def run_libtest_job(job):
     command = [str(job.exe), "--exact", "--test-threads=1", *job.names]
     result = subprocess.run(
-        command, cwd=job.manifest_dir, env=libtest_env(job.manifest_dir), text=True,
+        command, cwd=job.manifest_dir, env=libtest_env(job.manifest_dir), **UTF8_OUTPUT,
         stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=2400,
     )
     outcomes = dict(LIBTEST_OUTCOME.findall(result.stdout))
@@ -788,12 +789,12 @@ def run_windows(packages, output, *, run_harnesses=False):
     finish_portable("windows", output, harnesses, expected, ignored, passed, doctests, ignored_doctests)
 
 
-def start_clippy(packages):
+def start_clippy(packages, target_dir):
     env = os.environ.copy()
-    env["CARGO_TARGET_DIR"] = str(REPO / "target" / "clippy")
+    env["CARGO_TARGET_DIR"] = str(target_dir)
     command = [str(REPO / "scripts" / "gpui-checks.sh"), "--crates", ",".join(packages), "clippy"]
     print("+", *command, flush=True)
-    log = tempfile.TemporaryFile(mode="w+")
+    log = tempfile.TemporaryFile(mode="w+", **UTF8_OUTPUT)
     process = subprocess.Popen(command, cwd=REPO, env=env, text=True, stdout=log, stderr=subprocess.STDOUT)
     return process, log
 
@@ -836,11 +837,11 @@ def headless_lanes(executables, headless):
     return lanes
 
 
-def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attached=False, clippy=False):
+def run_macos(packages, output, *, all_tests=False, run_visual=False, run_attached=False, clippy_target_dir=None):
     harnesses = expected_macos_harnesses(packages, run_visual=run_visual, run_attached=run_attached)
     pkg_flags = package_flags(packages, harnesses)
     flags = ["--locked", *pkg_flags, "--lib", "--bins", "--tests"]
-    linting = start_clippy(packages) if clippy else None
+    linting = start_clippy(packages, clippy_target_dir) if clippy_target_dir is not None else None
     try:
         executables, _ = build_all_tests(
             pkg_flags, harnesses, require_translate_shim=("ardia-app" in packages),
@@ -947,6 +948,7 @@ def verify(macos_path, linux_path=None):
 
 
 def main():
+    sys.stdout.reconfigure(errors="replace")
     parser = argparse.ArgumentParser()
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -966,7 +968,7 @@ def main():
     macos_cmd.add_argument("--all-tests", action="store_true")
     macos_cmd.add_argument("--visual", action="store_true")
     macos_cmd.add_argument("--attached", action="store_true")
-    macos_cmd.add_argument("--clippy", action="store_true")
+    macos_cmd.add_argument("--clippy-target-dir", type=Path)
 
     verify_cmd = subparsers.add_parser("verify")
     verify_cmd.add_argument("--macos", type=Path, required=True)
@@ -993,7 +995,7 @@ def main():
             all_tests=args.all_tests,
             run_visual=args.visual,
             run_attached=args.attached,
-            clippy=args.clippy,
+            clippy_target_dir=args.clippy_target_dir.resolve() if args.clippy_target_dir else None,
         )
     else:
         verify(args.macos.resolve(), args.linux.resolve() if args.linux else None)

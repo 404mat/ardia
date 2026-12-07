@@ -12,7 +12,8 @@ theme, key window, nesting depth, tab count, active page), picked by a pairwise 
 
   (default)   fast subset: cargo test -p ardia-ui --lib config_matrix, one test per probe group and layout. Fails on any finding
               that is not in crates/ardia-ui/src/tests/config_matrix_known.json, and on a known finding that
-              no longer shows (take it out when you fix it).
+              no longer shows (take it out when you fix it). A custom ARDIA_MATRIX_KNOWN entry that spans fast
+              parts is checked here across all of them.
   --full      every keyboard entry point from the keymap, every fold, every material probe, plus every
               motion_check case across the layout variants, in N parallel shards (default 8), merged and
               compared against the same baseline.
@@ -131,7 +132,7 @@ fi
 
 cd "$tree"
 if [[ $full == 0 ]]; then
-  ARDIA_MATRIX_OUT="$out" cargo test -p ardia-ui --lib config_matrix -- --test-threads 1 2>&1 | tee "$out/log.txt" | grep -E "^test |MATRIX fast|^new:|no longer|panicked" || true
+  ARDIA_MATRIX_OUT="$out" cargo test -p ardia-ui --lib config_matrix -- --test-threads 1 --nocapture 2>&1 | tee "$out/log.txt" | grep -E "^test |MATRIX fast|^new:|no longer|panicked" || true
   grep -o "MATRIX	.*" "$out/log.txt" > "$out/findings.tsv" || true
   echo "reports: $out/report-*.json"
   tests_ran "$out/log.txt" "the fast subset" || exit 1
@@ -139,6 +140,18 @@ if [[ $full == 0 ]]; then
     || { echo "the fast matrix did not pass (see $out/log.txt)" >&2; exit 1; }
   ! grep -qE "the_fast_matrix_matches_its_baseline_for_[a-z_]+ \.\.\. FAILED" "$out/log.txt" \
     || { echo "a fast matrix part failed (see $out/log.txt)" >&2; exit 1; }
+  python3 - "$out/log.txt" <<'EOF'
+import re, sys
+seen = {}
+for line in open(sys.argv[1], encoding="utf-8", errors="replace"):
+    span = re.search(r"MATRIX-SPAN\t(found|missing)\t(.*)$", line.rstrip("\n"))
+    if span:
+        seen[span[2]] = seen.get(span[2], False) or span[1] == "found"
+gone = [finding for finding, hit in seen.items() if not hit]
+for finding in gone:
+    print("no longer shows in any fast part:", finding)
+sys.exit(1 if gone else 0)
+EOF
   grep -q "test result: ok" "$out/log.txt"
   exit $?
 fi

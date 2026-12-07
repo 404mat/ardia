@@ -368,8 +368,9 @@ per case or part, with a test that proves the parts still cover every case (`con
 `nested_fold` and `command_routes` show the pattern). Windows runs `race_lab::` chunks first and two at a time.
 macOS runs `webkit_native`, `webkit_tab_stores` and each `scale` part (`ARDIA_SCALE_PART`: owner with
 4x, auto-hiding sidebar, tabs on top) in a lane of its own beside nextest, runs the
-other standalone harnesses after it one at a time, and runs Clippy (into `target/clippy`) beside the
-test build. Add a harness to a parallel lane only when it uses its own scratch dir and port and never
+other standalone harnesses after it one at a time, and runs Clippy beside the test build into
+`$RUNNER_TEMP/clippy-target`, cached under its own `-clippy-` key so the shared `target` cache stays
+lean. Add a harness to a parallel lane only when it uses its own scratch dir and port and never
 takes key focus. The GPUI crates
 job checks the inventories against the passing reports. Tests already marked ignored are counted
 separately. Same-repository PRs can warm their own test caches, and the Agent check workflow reads

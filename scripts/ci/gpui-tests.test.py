@@ -451,6 +451,59 @@ class RunnerTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "exit 101"):
                 gpui.run_libtest_job(job)
 
+    def test_a_passing_should_panic_test_counts_as_passed(self):
+        job = gpui.LibtestJob("ardia-app", "ardia_app", Path("a.exe"), self.scratch, ["calls::refused", "calls::plain"])
+        stdout = (
+            "running 2 tests\n"
+            "test calls::refused - should panic ... ok\n"
+            "test calls::plain ... ok\n\n"
+            "test result: ok. 2 passed\n"
+        )
+        finished = gpui.subprocess.CompletedProcess([], 0, stdout=stdout)
+        with patch.object(gpui.subprocess, "run", return_value=finished):
+            self.assertEqual(
+                gpui.run_libtest_job(job),
+                {"ardia-app/ardia_app/calls::refused", "ardia-app/ardia_app/calls::plain"},
+            )
+        failed = "test calls::refused - should panic ... FAILED\ntest calls::plain ... ok\n"
+        with patch.object(gpui.subprocess, "run", return_value=gpui.subprocess.CompletedProcess([], 101, stdout=failed)):
+            with self.assertRaisesRegex(ValueError, "calls::refused"):
+                gpui.run_libtest_job(job)
+
+    def utf8_program(self, name, body, code=0):
+        program = self.scratch / name
+        program.write_bytes(
+            b"#!/bin/sh\nprintf '" + body.encode("utf-8").replace(b"\n", b"\\n") + b"'\nexit " + str(code).encode() + b"\n"
+        )
+        program.chmod(0o755)
+        return program
+
+    def test_windows_libtest_output_decodes_as_utf8_whatever_the_locale(self):
+        if gpui.os.name == "nt":
+            self.skipTest("needs a POSIX shell")
+        real_run = gpui.subprocess.run
+        seen = []
+
+        def spy(*args, **kwargs):
+            seen.append((kwargs.get("encoding"), kwargs.get("errors"), kwargs.get("text")))
+            return real_run(*args, **kwargs)
+
+        lister = self.utf8_program("lister", "caf\u00e9::\u2019quoted\u2019: test\n")
+        panics = self.utf8_program(
+            "panics",
+            "test caf\u00e9::one ... FAILED\nthread panicked: \u201cexpected \u2713 got \u2717\u201d\n",
+            code=101,
+        )
+        job = gpui.LibtestJob("ardia-ui", "ardia_ui", panics, self.scratch, ["caf\u00e9::one"])
+        with patch.object(gpui.subprocess, "run", side_effect=spy):
+            self.assertEqual(gpui.list_libtests(lister, self.scratch), ["caf\u00e9::\u2019quoted\u2019"])
+            with self.assertRaises(ValueError) as caught:
+                gpui.run_libtest_job(job)
+        message = str(caught.exception)
+        self.assertIn("exit 101", message)
+        self.assertIn("\u201cexpected \u2713 got \u2717\u201d", message)
+        self.assertEqual(seen, [("utf-8", "replace", None)] * 2)
+
     def test_windows_runs_chunked_libtests_then_its_harnesses_one_at_a_time_beside_doctests(self):
         doc_started = threading.Event()
 
@@ -589,16 +642,16 @@ class RunnerTest(unittest.TestCase):
     def test_macos_clippy_runs_beside_the_test_build_and_finishes_before_any_test(self):
         listed = ({"rust-suites": {}}, set(), set(), {}, [])
         with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
-            stack.enter_context(patch.object(gpui, "start_clippy", side_effect=lambda pkgs: self.note(("clippy start", tuple(pkgs))) or "lint"))
+            stack.enter_context(patch.object(gpui, "start_clippy", side_effect=lambda pkgs, target: self.note(("clippy start", tuple(pkgs), target)) or "lint"))
             stack.enter_context(patch.object(gpui, "finish_clippy", side_effect=lambda lint: self.note(("clippy end", lint))))
             stack.enter_context(patch.object(gpui, "build_all_tests", side_effect=lambda *a, **k: (self.note(("build",)), ({}, []))[1]))
             stack.enter_context(patch.object(gpui, "list_nextest", side_effect=lambda *a, **k: (self.note(("list",)), listed)[1]))
-            gpui.run_macos(["ardia-app-host"], self.scratch / "macos.json", clippy=True)
+            gpui.run_macos(["ardia-app-host"], self.scratch / "macos.json", clippy_target_dir=self.scratch / "clippy")
         self.assertEqual(
             [e[0] for e in self.events],
             ["clippy start", "build", "clippy end", "list"],
         )
-        self.assertEqual(self.events[0][1], ("ardia-app-host",))
+        self.assertEqual(self.events[0][1:], (("ardia-app-host",), self.scratch / "clippy"))
 
     def test_macos_clippy_failure_fails_the_run_after_the_build(self):
         listed = ({"rust-suites": {}}, set(), set(), {}, [])
@@ -608,7 +661,7 @@ class RunnerTest(unittest.TestCase):
             stack.enter_context(patch.object(gpui, "build_all_tests", return_value=({}, [])))
             listing = stack.enter_context(patch.object(gpui, "list_nextest", return_value=listed))
             with self.assertRaisesRegex(ValueError, "clippy failed"):
-                gpui.run_macos(["ardia-app-host"], self.scratch / "macos.json", clippy=True)
+                gpui.run_macos(["ardia-app-host"], self.scratch / "macos.json", clippy_target_dir=self.scratch / "clippy")
         listing.assert_not_called()
 
 
