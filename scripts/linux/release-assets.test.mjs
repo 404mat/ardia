@@ -51,8 +51,8 @@ before(() => {
   mkdirSync(join(root, "scripts/linux/rpm"), { recursive: true });
   copyFileSync(join(here, "release-assets.sh"), join(root, "scripts/linux/release-assets.sh"));
   for (const name of ["repodata.py", "previous-repodata.sh"]) copyFileSync(join(here, "rpm", name), join(root, "scripts/linux/rpm", name));
-  gnupg = join(root, "gnupg");
-  mkdirSync(gnupg, { mode: 0o700 });
+  gnupg = mkdtempSync(join(process.platform === "darwin" ? "/tmp" : tmpdir(), "agpg-"));
+  chmodSync(gnupg, 0o700);
   if (hasGpg) {
     writeFileSync(join(gnupg, "gpg.conf"), "trust-model always\nno-auto-check-trustdb\n");
     const made = spawnSync("gpg", ["--homedir", gnupg, "--batch", "--passphrase", "", "--quick-gen-key", "Ardia release-assets test", "ed25519", "sign", "never"], { encoding: "utf8" });
@@ -99,6 +99,7 @@ before(() => {
 
 after(() => {
   if (hasGpg) spawnSync("gpgconf", ["--homedir", gnupg, "--kill", "all"]);
+  rmSync(gnupg, { recursive: true, force: true });
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -441,4 +442,8 @@ test("a new stable ships its own repository alone when the last one's won't down
   assert.deepEqual(run.carried, new Set());
   assert.match(run.stderr, /wouldn't download/);
   assert.match(run.stderr, /goes out without/);
+});
+
+test("the gpg homedir keeps its agent socket under macOS's 104-byte limit", () => {
+  assert.ok(Buffer.byteLength(join(gnupg, "S.gpg-agent.extra")) < 104, gnupg);
 });
