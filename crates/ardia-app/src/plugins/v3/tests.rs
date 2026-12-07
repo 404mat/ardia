@@ -1410,3 +1410,55 @@ fn opencode_side_chat_streams_follows_the_active_tab_and_leaves_no_process_behin
     assert!(!ardia_ui::chrome_slots::has_dock_panels());
     drop(world.config);
 }
+
+#[test]
+fn bundled_extension_permissions_are_reviewed_and_page_access_is_revocable() {
+    let world = World::new();
+    let dir = world.plugin(
+        "page-access",
+        json!({
+            "manifest": 3, "id": "page-access", "name": "Page Access", "main": "main.ts",
+            "capabilities": { "extensions": true, "scripts": true, "uiOverrides": true },
+            "contributes": { "extensions": [{ "name": "companion", "path": "extension" }] }
+        }),
+        &[("main.ts", ""), ("extension/manifest.json", r#"{"manifest_version":3,"name":"Companion","version":"1","permissions":["tabs"],"host_permissions":["https://example.com/*"],"content_scripts":[{"matches":["https://example.org/*"],"js":["content.js"]}]}"#), ("extension/content.js", "")],
+    );
+    let reviewed = world.shown("page-access");
+    let card = world.manager.disclosures().remove(0);
+    for permission in ["tabs", "https://example.com/*", "https://example.org/*"] {
+        assert!(
+            card.items
+                .iter()
+                .any(|item| item.detail.contains(permission))
+        );
+    }
+    world.approve("page-access");
+    for toggle in [AccessToggle::Extensions, AccessToggle::Scripts] {
+        assert_eq!(
+            world.manager.set_grant("page-access", toggle, false),
+            Ok(true)
+        );
+    }
+    world.manager.reconcile("page-access").unwrap();
+    let ctx = world.manager.running("page-access").unwrap();
+    assert!(ctx.effective.enabled && ctx.effective.ui_overrides);
+    assert!(!ctx.effective.extensions && !ctx.effective.scripts);
+    let shared = super::pillars::Shared::new(world.data.path(), world.env.clone(), false);
+    let pillars = super::pillars::Pillars::new(&ctx, &shared).unwrap();
+    assert!(pillars.bridge().is_none());
+    assert!(pillars.manifest().contributions.extensions.is_empty());
+    assert!(pillars.modules().is_empty());
+    std::fs::write(
+        dir.join("extension/manifest.json"),
+        r#"{"manifest_version":3,"name":"Companion","version":"1","permissions":["cookies"]}"#,
+    )
+    .unwrap();
+    assert!(
+        !world
+            .manager
+            .set_toggle("page-access", AccessToggle::Extensions, true, &reviewed)
+    );
+    world.manager.discover();
+    assert_ne!(world.shown("page-access"), reviewed);
+    assert!(!world.manager.disclosures()[0].is_on(AccessToggle::Enabled));
+}

@@ -23,6 +23,8 @@ pub enum Blast {
     Cdp,
     ChromeOverrides,
     WebViewOrigins,
+    Extensions,
+    Scripts,
     SecretsClipboard,
     PageScripts,
 }
@@ -80,10 +82,12 @@ pub enum AccessToggle {
     WindowRoot,
     TabViewport,
     WebViewOrigins,
+    Extensions,
+    Scripts,
 }
 
 impl AccessToggle {
-    pub const ALL: [AccessToggle; 7] = [
+    pub const ALL: [AccessToggle; 9] = [
         AccessToggle::Enabled,
         AccessToggle::PrivateWindows,
         AccessToggle::Subprocesses,
@@ -91,6 +95,8 @@ impl AccessToggle {
         AccessToggle::WindowRoot,
         AccessToggle::TabViewport,
         AccessToggle::WebViewOrigins,
+        AccessToggle::Extensions,
+        AccessToggle::Scripts,
     ];
 
     pub const fn key(self) -> &'static str {
@@ -102,6 +108,8 @@ impl AccessToggle {
             AccessToggle::WindowRoot => "windowRoot",
             AccessToggle::TabViewport => "tabViewport",
             AccessToggle::WebViewOrigins => "webviewOrigins",
+            AccessToggle::Extensions => "extensions",
+            AccessToggle::Scripts => "scripts",
         }
     }
 
@@ -120,6 +128,8 @@ impl AccessToggle {
             AccessToggle::WindowRoot => "Replace the Whole Window",
             AccessToggle::TabViewport => "Show Tabs in Its Panels",
             AccessToggle::WebViewOrigins => "Show Its Web Pages",
+            AccessToggle::Extensions => "Chrome Extensions",
+            AccessToggle::Scripts => "Page Scripts and Styles",
         }
     }
 
@@ -138,6 +148,8 @@ impl AccessToggle {
                 "Lets it embed live tabs; embedded tabs stay awake while on screen."
             }
             AccessToggle::WebViewOrigins => "Lets it show pages from the sites listed above.",
+            AccessToggle::Extensions => "Lets it install its bundled Chrome extensions.",
+            AccessToggle::Scripts => "Lets it run scripts and styles on the sites listed above.",
         }
     }
 }

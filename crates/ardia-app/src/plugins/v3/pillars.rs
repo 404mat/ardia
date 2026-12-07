@@ -72,7 +72,16 @@ fn emit(ctx: &Weak<PluginCtx>, module: &str, event: &str, payload: &Value) {
 
 impl Pillars {
     pub fn new(ctx: &Arc<PluginCtx>, shared: &Arc<Shared>) -> Result<Arc<Pillars>, String> {
-        let manifest = ctx.manifest.clone();
+        let mut manifest = ctx.manifest.clone();
+        if !ctx.effective.extensions {
+            manifest.capabilities.extensions = false;
+            manifest.contributions.extensions.clear();
+        }
+        if !ctx.effective.scripts {
+            manifest.capabilities.scripts = None;
+            manifest.contributions.scripts.clear();
+            manifest.contributions.styles.clear();
+        }
         let scripts = ScriptSet::from_contributions(&ctx.dir, &manifest.contributions)
             .map_err(|problems| problems.join("; "))?;
         let bridge = if needs_bridge(&manifest) {
@@ -329,6 +338,11 @@ impl Pillars {
                 Ok(())
             } else {
                 staging::stage_prepared(&self.dir, &decl.path, &target, |next| {
+                    if super::extension_access::permissions(next, decl.crx)? != decl.permissions {
+                        return Err(
+                            "extension permissions changed; review plugin access again".into()
+                        );
+                    }
                     if let Some(config) = config.filter(|_| !decl.crx) {
                         bridge_shim::inject(next, config, &decl.name)?;
                     }
