@@ -1346,6 +1346,12 @@ mod mac {
         delegate: Retained<PageDelegate>,
     }
 
+    impl Drop for Page {
+        fn drop(&mut self) {
+            self.delegate.unwatch(&self.web);
+        }
+    }
+
     struct PopupDecision {
         delegate: Retained<PageDelegate>,
         web: Retained<WKWebView>,
