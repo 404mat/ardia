@@ -15,14 +15,23 @@
 #include "base/memory/raw_ptr.h"
 #include "base/memory/weak_ptr.h"
 #include "base/task/sequenced_task_runner.h"
+#include "base/task/task_traits.h"
+#include "base/task/thread_pool.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
+#include "chrome/browser/ardia/ac_cli_tab_interceptors_fs.h"
 #include "chrome/browser/ardia/ac_engine.h"
+#include "chrome/browser/profiles/profile.h"
+#include "components/enterprise/buildflags/buildflags.h"
 #include "components/permissions/permission_prompt.h"
 #include "components/permissions/permission_request.h"
 #include "components/permissions/permission_util.h"
 #include "components/permissions/request_type.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+#include "chrome/browser/enterprise/connectors/analysis/content_analysis_delegate.h"
+#endif
 
 namespace ardia {
 namespace {
@@ -95,6 +104,8 @@ class AgentPermissionPrompt : public permissions::PermissionPrompt {
     if (allow_ && RequestsSupportTemporaryGrants(delegate_)) {
       delegate_->AcceptThisTime(options);
     } else {
+      ScopedAgentPermissionIgnore suppress(
+          delegate_->GetAssociatedWebContents());
       delegate_->Ignore(options);
     }
   }
@@ -117,6 +128,21 @@ content::WebContents* ValidTabForInterceptor(const base::DictValue& args,
     return nullptr;
   }
   return contents;
+}
+
+std::string ValidateInterceptorPathsOnPool(
+    std::vector<std::string> files,
+    std::string directory) {
+  std::string error;
+  for (const std::string& p : files) {
+    if (!ValidateInterceptorRegularFile(p, &error)) {
+      return error;
+    }
+  }
+  if (!directory.empty() && !ValidateInterceptorDirectory(directory, &error)) {
+    return error;
+  }
+  return std::string();
 }
 
 }
@@ -157,6 +183,35 @@ std::unique_ptr<permissions::PermissionPrompt> MaybeCreateAgentPermissionPrompt(
   return std::make_unique<AgentPermissionPrompt>(delegate, *allow);
 }
 
+bool EnterpriseFileAttachedScanActive(content::WebContents* contents) {
+#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
+  if (!contents) return false;
+  Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
+  if (!profile) return false;
+  enterprise_connectors::ContentAnalysisDelegate::Data data;
+  return enterprise_connectors::ContentAnalysisDelegate::IsEnabled(
+      profile, contents->GetLastCommittedURL(), &data,
+      enterprise_connectors::AnalysisConnector::FILE_ATTACHED);
+#else
+  (void)contents;
+  return false;
+#endif
+}
+
+std::vector<std::string> ResolveChooserPathsOnPool(
+    std::vector<std::string> paths) {
+  std::vector<std::string> out;
+  out.reserve(paths.size());
+  for (const std::string& raw : paths) {
+    std::string canonical;
+    if (!ResolveValidatedInterceptorRegularFile(raw, &canonical, nullptr)) {
+      return {};
+    }
+    out.push_back(std::move(canonical));
+  }
+  return out;
+}
+
 }
 
 AC_ARGS_CALL(ac_cli_set_interceptors) {
@@ -167,11 +222,45 @@ AC_ARGS_CALL(ac_cli_set_interceptors) {
   if (!contents) {
     return out.Error(error);
   }
-  auto result = ardia::SetTabInterceptors(contents, call.args());
-  if (!result.has_value()) {
-    return out.Error(result.error());
+  std::vector<std::string> files_to_check;
+  std::string dir_to_check;
+  if (!ardia::PrepareTabInterceptorsPatch(contents, call.args(),
+                                          &files_to_check, &dir_to_check,
+                                          &error)) {
+    return out.Error(error);
   }
-  out.Ok(std::move(*result));
+  if (files_to_check.empty() && dir_to_check.empty()) {
+    auto result = ardia::CommitTabInterceptors(contents, call.args());
+    if (!result.has_value()) {
+      return out.Error(result.error());
+    }
+    return out.Ok(std::move(*result));
+  }
+  base::ThreadPool::PostTaskAndReplyWithResult(
+      FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+      base::BindOnce(&ardia::ValidateInterceptorPathsOnPool,
+                     std::move(files_to_check), std::move(dir_to_check)),
+      base::BindOnce(
+          [](base::WeakPtr<content::WebContents> weak_contents,
+             base::DictValue args, ardia::Reply reply,
+             std::string disk_error) {
+            if (!weak_contents || weak_contents->IsBeingDestroyed()) {
+              return reply.Error("no such tab");
+            }
+            if (auto refused = ardia::CliTabRefusal(weak_contents.get())) {
+              return reply.Error(*refused);
+            }
+            if (!disk_error.empty()) {
+              return reply.Error(disk_error);
+            }
+            auto result =
+                ardia::CommitTabInterceptors(weak_contents.get(), args);
+            if (!result.has_value()) {
+              return reply.Error(result.error());
+            }
+            reply.Ok(std::move(*result));
+          },
+          contents->GetWeakPtr(), call.args().Clone(), std::move(out)));
 }
 
 AC_ARGS_CALL(ac_cli_get_interceptors) {

@@ -24,6 +24,18 @@ void InstallCliTabInterceptors();
 
 void EnsureOwnedTabInterceptors(content::WebContents* contents);
 
+class ScopedAgentPermissionIgnore {
+ public:
+  explicit ScopedAgentPermissionIgnore(content::WebContents* contents);
+  ~ScopedAgentPermissionIgnore();
+  ScopedAgentPermissionIgnore(const ScopedAgentPermissionIgnore&) = delete;
+  ScopedAgentPermissionIgnore& operator=(const ScopedAgentPermissionIgnore&) =
+      delete;
+
+ private:
+  content::WebContents* previous_;
+};
+
 std::optional<bool> EvaluateAgentPermissionDecision(
     content::WebContents* contents,
     const std::vector<std::string_view>& kinds);
@@ -32,9 +44,20 @@ std::unique_ptr<permissions::PermissionPrompt> MaybeCreateAgentPermissionPrompt(
     content::WebContents* contents,
     permissions::PermissionPrompt::Delegate* delegate);
 
-base::expected<base::DictValue, std::string> SetTabInterceptors(
+bool PrepareTabInterceptorsPatch(content::WebContents* contents,
+                                 const base::DictValue& args,
+                                 std::vector<std::string>* files_to_check,
+                                 std::string* dir_to_check,
+                                 std::string* error);
+
+base::expected<base::DictValue, std::string> CommitTabInterceptors(
     content::WebContents* contents,
     const base::DictValue& args);
+
+bool EnterpriseFileAttachedScanActive(content::WebContents* contents);
+
+std::vector<std::string> ResolveChooserPathsOnPool(
+    std::vector<std::string> paths);
 
 base::expected<base::DictValue, std::string> GetTabInterceptors(
     content::WebContents* contents);

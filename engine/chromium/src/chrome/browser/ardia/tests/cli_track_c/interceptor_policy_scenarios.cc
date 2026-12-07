@@ -154,8 +154,22 @@ void TestPathValidationAncestorSymlinksAndRelocation() {
   assert(ardia::SanitizeDownloadFilename("nul.txt") == "download-nul.txt");
   assert(ardia::SanitizeDownloadFilename("COM1.pdf") == "download-COM1.pdf");
   assert(ardia::SanitizeDownloadFilename("lpt9") == "download-lpt9");
+  assert(ardia::SanitizeDownloadFilename("COM\xC2\xB9.txt") ==
+         "download-COM\xC2\xB9.txt");
+  assert(ardia::SanitizeDownloadFilename("LPT\xC2\xB2.txt") ==
+         "download-LPT\xC2\xB2.txt");
+  assert(ardia::SanitizeDownloadFilename("com\xC2\xB3") ==
+         "download-com\xC2\xB3");
   assert(ardia::SanitizeDownloadFilename("aux .doc") == "download-aux .doc");
   assert(ardia::SanitizeDownloadFilename("report.pdf...  ") == "report.pdf");
+
+  assert(ardia::WindowsParentDirectory(L"\\\\?\\C:\\report.txt") ==
+         L"\\\\?\\C:\\");
+  assert(ardia::WindowsParentDirectory(L"\\\\?\\C:\\dl\\report.txt") ==
+         L"\\\\?\\C:\\dl");
+  assert(ardia::WindowsParentDirectory(L"C:\\report.txt") == L"C:\\");
+  assert(ardia::WindowsParentDirectory(L"\\\\?\\UNC\\srv\\share\\a.txt") ==
+         L"\\\\?\\UNC\\srv\\share");
 
   const std::string long_msg(5000, 'a');
   assert(ardia::ClipUtf8Text(long_msg, ardia::kMaxCapturedDialogTextBytes).size() ==

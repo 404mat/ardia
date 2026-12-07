@@ -1,0 +1,320 @@
+// Copyright 2026 Ardia. Apache-2.0.
+
+#ifndef CHROME_BROWSER_ARDIA_AC_CLI_TAB_INTERCEPTORS_RELOCATE_H_
+#define CHROME_BROWSER_ARDIA_AC_CLI_TAB_INTERCEPTORS_RELOCATE_H_
+
+#include <cstdint>
+#include <cstring>
+#include <filesystem>
+#include <string>
+
+#include "chrome/browser/ardia/ac_cli_tab_interceptors_fs.h"
+
+namespace ardia {
+
+struct DownloadRelocateResult {
+  bool ok = false;
+  std::string final_path;
+  std::string error;
+};
+
+#if defined(_WIN32)
+inline bool CopyWindowsZoneIdentifier(const std::wstring& src_final,
+                                      const std::wstring& dst_final,
+                                      std::string* error) {
+  const std::wstring src_ads = src_final + L":Zone.Identifier";
+  HANDLE in = ::CreateFileW(src_ads.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                            nullptr, OPEN_EXISTING, 0, nullptr);
+  if (in == INVALID_HANDLE_VALUE) {
+    const DWORD err = ::GetLastError();
+    if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) return true;
+    return FailFs(error, "could not read Zone.Identifier metadata");
+  }
+  const std::wstring dst_ads = dst_final + L":Zone.Identifier";
+  HANDLE out = ::CreateFileW(dst_ads.c_str(), GENERIC_WRITE, 0, nullptr,
+                             CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (out == INVALID_HANDLE_VALUE) {
+    ::CloseHandle(in);
+    return FailFs(error, "could not write Zone.Identifier metadata");
+  }
+  char buf[16384];
+  bool ok = true;
+  for (;;) {
+    DWORD got = 0;
+    if (!::ReadFile(in, buf, sizeof(buf), &got, nullptr)) {
+      ok = false;
+      break;
+    }
+    if (got == 0) break;
+    DWORD written = 0;
+    if (!::WriteFile(out, buf, got, &written, nullptr) || written != got) {
+      ok = false;
+      break;
+    }
+  }
+  if (ok && !::FlushFileBuffers(out)) ok = false;
+  ::CloseHandle(out);
+  ::CloseHandle(in);
+  return ok ? true : FailFs(error, "could not preserve Zone.Identifier metadata");
+}
+#endif
+
+inline DownloadRelocateResult RelocateDownloadFileNoOverwrite(
+    const std::string& src_path,
+    const std::string& dst_dir_path,
+    const std::string& suggested_name) {
+  DownloadRelocateResult out;
+  const std::filesystem::path src(src_path);
+  const std::string safe_name = SanitizeDownloadFilename(
+      suggested_name.empty() ? src.filename().string() : suggested_name);
+#if !defined(_WIN32)
+  int dir_fd = OpenValidatedDirectoryFd(dst_dir_path, false, &out.error);
+  if (dir_fd < 0) return out;
+  const std::filesystem::path src_parent = src.parent_path();
+  const std::string src_base = src.filename().string();
+  if (src_parent.empty() || src_base.empty()) {
+    out.error = "invalid downloaded source path";
+    ::close(dir_fd);
+    return out;
+  }
+  int src_dir_fd = ::open(src_parent.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+  if (src_dir_fd < 0) {
+    out.error = std::strerror(errno);
+    ::close(dir_fd);
+    return out;
+  }
+  int src_fd = ::openat(src_dir_fd, src_base.c_str(),
+                        O_RDONLY | O_NONBLOCK | O_NOFOLLOW | O_CLOEXEC);
+  if (src_fd < 0) {
+    out.error = std::strerror(errno);
+    ::close(src_dir_fd);
+    ::close(dir_fd);
+    return out;
+  }
+  struct stat src_st;
+  if (::fstat(src_fd, &src_st) != 0 || !S_ISREG(src_st.st_mode)) {
+    out.error = "downloaded source must be a regular file";
+    ::close(src_fd);
+    ::close(src_dir_fd);
+    ::close(dir_fd);
+    return out;
+  }
+  const int src_flags = ::fcntl(src_fd, F_GETFL, 0);
+  if (src_flags >= 0) ::fcntl(src_fd, F_SETFL, src_flags & ~O_NONBLOCK);
+  const std::string canonical_dir = FdToCanonicalPath(dir_fd, dst_dir_path);
+  for (int attempt = 0; attempt < 1000; ++attempt) {
+    const std::string candidate =
+        attempt == 0 ? safe_name : (std::to_string(attempt) + "-" + safe_name);
+    int dst_fd = ::openat(dir_fd, candidate.c_str(),
+                          O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC,
+                          0600);
+    if (dst_fd < 0) {
+      if (errno == EEXIST) continue;
+      out.error = std::strerror(errno);
+      break;
+    }
+    bool write_ok = ::lseek(src_fd, 0, SEEK_SET) >= 0;
+    if (!write_ok) out.error = std::strerror(errno);
+    char buf[65536];
+    uint64_t total_written = 0;
+    ssize_t n = 0;
+    while (write_ok && (n = ::read(src_fd, buf, sizeof(buf))) > 0) {
+      for (ssize_t off = 0; off < n;) {
+        const ssize_t w = ::write(dst_fd, buf + off, static_cast<size_t>(n - off));
+        if (w <= 0) {
+          write_ok = false;
+          out.error = std::strerror(errno);
+          break;
+        }
+        off += w;
+        total_written += static_cast<uint64_t>(w);
+      }
+    }
+    if (write_ok && n < 0) {
+      write_ok = false;
+      out.error = std::strerror(errno);
+    } else if (write_ok && total_written != static_cast<uint64_t>(src_st.st_size)) {
+      write_ok = false;
+      out.error = "incomplete download copy";
+    }
+    if (write_ok && !PreservePosixXattrs(src_fd, dst_fd, &out.error)) {
+      write_ok = false;
+    }
+    const int close_rc = ::close(dst_fd);
+    if (write_ok && close_rc != 0) {
+      write_ok = false;
+      out.error = std::strerror(errno);
+    }
+    if (!write_ok) {
+      ::unlinkat(dir_fd, candidate.c_str(), 0);
+      break;
+    }
+    struct stat cur_st;
+    if (::fstatat(src_dir_fd, src_base.c_str(), &cur_st, AT_SYMLINK_NOFOLLOW) ==
+            0 &&
+        cur_st.st_dev == src_st.st_dev && cur_st.st_ino == src_st.st_ino) {
+      ::unlinkat(src_dir_fd, src_base.c_str(), 0);
+    }
+    ::close(src_fd);
+    ::close(src_dir_fd);
+    ::close(dir_fd);
+    out.ok = true;
+    out.final_path = (std::filesystem::path(canonical_dir) / candidate).string();
+    return out;
+  }
+  ::close(src_fd);
+  ::close(src_dir_fd);
+  ::close(dir_fd);
+  if (out.error.empty()) {
+    out.error = "too many colliding filenames in download directory";
+  }
+  return out;
+#else
+  if (!ValidateInterceptorPathSyntax(dst_dir_path, &out.error)) return out;
+  const std::filesystem::path raw_dir(dst_dir_path);
+  if (HasDisallowedSymlinkInPath(raw_dir, &out.error)) return out;
+  HANDLE dir_h = ::CreateFileW(
+      raw_dir.c_str(), FILE_LIST_DIRECTORY,
+      FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+      FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (dir_h == INVALID_HANDLE_VALUE) {
+    out.error = "directory does not exist";
+    return out;
+  }
+  BY_HANDLE_FILE_INFORMATION dir_info;
+  std::wstring verified_dir;
+  const bool dir_ok =
+      ::GetFileInformationByHandle(dir_h, &dir_info) != 0 &&
+      (dir_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 &&
+      (dir_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
+      QueryFinalPathFromHandle(dir_h, &verified_dir);
+  if (!dir_ok) {
+    ::CloseHandle(dir_h);
+    out.error = "invalid download directory";
+    return out;
+  }
+  HANDLE src_h = ::CreateFileW(src.c_str(), GENERIC_READ, FILE_SHARE_READ,
+                               nullptr, OPEN_EXISTING,
+                               FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+  if (src_h == INVALID_HANDLE_VALUE) {
+    ::CloseHandle(dir_h);
+    out.error = "could not open downloaded source file";
+    return out;
+  }
+  BY_HANDLE_FILE_INFORMATION src_info;
+  std::wstring src_final;
+  const bool src_ok =
+      ::GetFileInformationByHandle(src_h, &src_info) != 0 &&
+      (src_info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 &&
+      (src_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
+      QueryFinalPathFromHandle(src_h, &src_final);
+  if (!src_ok) {
+    ::CloseHandle(src_h);
+    ::CloseHandle(dir_h);
+    out.error = "downloaded source must be a regular file";
+    return out;
+  }
+  const uint64_t src_size =
+      (static_cast<uint64_t>(src_info.nFileSizeHigh) << 32) |
+      static_cast<uint64_t>(src_info.nFileSizeLow);
+  const std::wstring dir_prefix =
+      verified_dir.back() == L'\\' ? verified_dir : (verified_dir + L"\\");
+  for (int attempt = 0; attempt < 1000; ++attempt) {
+    const std::string candidate =
+        attempt == 0 ? safe_name : (std::to_string(attempt) + "-" + safe_name);
+    const std::filesystem::path dst =
+        std::filesystem::path(verified_dir) / candidate;
+    HANDLE dst_h = ::CreateFileW(
+        dst.c_str(), GENERIC_WRITE | GENERIC_READ | DELETE, FILE_SHARE_READ,
+        nullptr, CREATE_NEW,
+        FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+    if (dst_h == INVALID_HANDLE_VALUE) {
+      if (::GetLastError() == ERROR_FILE_EXISTS) continue;
+      out.error = "could not create redirected download file";
+      break;
+    }
+    BY_HANDLE_FILE_INFORMATION dst_info;
+    std::wstring dst_final;
+    bool ok = ::GetFileInformationByHandle(dst_h, &dst_info) != 0 &&
+              (dst_info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) == 0 &&
+              QueryFinalPathFromHandle(dst_h, &dst_final) &&
+              dst_final.rfind(dir_prefix, 0) == 0;
+    if (ok) {
+      const std::wstring parent_w = WindowsParentDirectory(dst_final);
+      HANDLE par_h = ::CreateFileW(
+          parent_w.c_str(), FILE_LIST_DIRECTORY,
+          FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+          FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, nullptr);
+      BY_HANDLE_FILE_INFORMATION par_info;
+      ok = par_h != INVALID_HANDLE_VALUE &&
+           ::GetFileInformationByHandle(par_h, &par_info) != 0 &&
+           par_info.dwVolumeSerialNumber == dir_info.dwVolumeSerialNumber &&
+           par_info.nFileIndexHigh == dir_info.nFileIndexHigh &&
+           par_info.nFileIndexLow == dir_info.nFileIndexLow;
+      if (par_h != INVALID_HANDLE_VALUE) ::CloseHandle(par_h);
+    }
+    if (!ok) {
+      out.error = "destination directory changed during relocation";
+    }
+    LARGE_INTEGER zero = {};
+    if (ok && !::SetFilePointerEx(src_h, zero, nullptr, FILE_BEGIN)) {
+      ok = false;
+      out.error = "could not seek source download file";
+    }
+    char buf[65536];
+    uint64_t total_written = 0;
+    while (ok) {
+      DWORD got = 0;
+      if (!::ReadFile(src_h, buf, sizeof(buf), &got, nullptr)) {
+        ok = false;
+        out.error = "read failed";
+        break;
+      }
+      if (got == 0) break;
+      DWORD written = 0;
+      if (!::WriteFile(dst_h, buf, got, &written, nullptr) || written != got) {
+        ok = false;
+        out.error = "write failed";
+        break;
+      }
+      total_written += static_cast<uint64_t>(written);
+    }
+    if (ok && total_written != src_size) {
+      ok = false;
+      out.error = "incomplete download copy";
+    }
+    if (ok && !::FlushFileBuffers(dst_h)) {
+      ok = false;
+      out.error = "flush failed";
+    }
+    if (ok && !CopyWindowsZoneIdentifier(src_final, dst_final, &out.error)) {
+      ok = false;
+    }
+    if (!ok) {
+      FILE_DISPOSITION_INFO disp = {TRUE};
+      ::SetFileInformationByHandle(dst_h, FileDispositionInfo, &disp,
+                                   sizeof(disp));
+      ::CloseHandle(dst_h);
+      break;
+    }
+    ::CloseHandle(src_h);
+    ::DeleteFileW(src_final.c_str());
+    ::CloseHandle(dst_h);
+    ::CloseHandle(dir_h);
+    out.ok = true;
+    out.final_path =
+        std::filesystem::path(StripWinExtendedPrefix(dst_final)).string();
+    return out;
+  }
+  ::CloseHandle(src_h);
+  ::CloseHandle(dir_h);
+  if (out.error.empty()) {
+    out.error = "too many colliding filenames in download directory";
+  }
+  return out;
+#endif
+}
+
+}
+
+#endif

@@ -27,12 +27,10 @@
 #include "chrome/browser/ardia/ac_cli_ops.h"
 #include "chrome/browser/ardia/ac_cli_owned_tabs.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors_policy.h"
-#include "chrome/browser/profiles/profile.h"
 #include "chrome/browser/ui/select_file_policy/chrome_select_file_policy.h"
 #include "components/download/content/public/all_download_item_notifier.h"
 #include "components/download/public/common/download_interrupt_reasons.h"
 #include "components/download/public/common/download_item.h"
-#include "components/enterprise/buildflags/buildflags.h"
 #include "content/public/browser/browser_context.h"
 #include "content/public/browser/download_item_utils.h"
 #include "content/public/browser/download_manager.h"
@@ -45,51 +43,25 @@
 #include "content/public/browser/web_contents_user_data.h"
 #include "third_party/blink/public/mojom/choosers/file_chooser.mojom.h"
 
-#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
-#include "chrome/browser/enterprise/connectors/analysis/content_analysis_delegate.h"
-#endif
-
 namespace ardia {
 namespace {
 
 const char* DialogTypeName(content::JavaScriptDialogType type) {
   switch (type) {
-    case content::JAVASCRIPT_DIALOG_TYPE_ALERT:
-      return "alert";
-    case content::JAVASCRIPT_DIALOG_TYPE_CONFIRM:
-      return "confirm";
-    case content::JAVASCRIPT_DIALOG_TYPE_PROMPT:
-      return "prompt";
+    case content::JAVASCRIPT_DIALOG_TYPE_ALERT: return "alert";
+    case content::JAVASCRIPT_DIALOG_TYPE_CONFIRM: return "confirm";
+    case content::JAVASCRIPT_DIALOG_TYPE_PROMPT: return "prompt";
   }
   return "alert";
 }
 
 const char* DownloadStateName(const download::DownloadItem& item) {
   switch (item.GetState()) {
-    case download::DownloadItem::COMPLETE:
-      return "complete";
-    case download::DownloadItem::CANCELLED:
-      return "cancelled";
-    case download::DownloadItem::INTERRUPTED:
-      return "interrupted";
-    default:
-      return "in_progress";
+    case download::DownloadItem::COMPLETE: return "complete";
+    case download::DownloadItem::CANCELLED: return "cancelled";
+    case download::DownloadItem::INTERRUPTED: return "interrupted";
+    default: return "in_progress";
   }
-}
-
-bool EnterpriseFileAttachedScanActive(content::WebContents* contents) {
-#if BUILDFLAG(ENTERPRISE_CLOUD_CONTENT_ANALYSIS)
-  if (!contents) return false;
-  Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
-  if (!profile) return false;
-  enterprise_connectors::ContentAnalysisDelegate::Data data;
-  return enterprise_connectors::ContentAnalysisDelegate::IsEnabled(
-      profile, contents->GetLastCommittedURL(), &data,
-      enterprise_connectors::AnalysisConnector::FILE_ATTACHED);
-#else
-  (void)contents;
-  return false;
-#endif
 }
 
 class TabInterceptorHost
@@ -126,9 +98,8 @@ class TabInterceptorHost
 
   void SetPolicy(TabInterceptorPolicy policy) {
     policy_ = std::move(policy);
-    if (policy_.dialog.mode != DialogPolicyMode::kQueue) {
+    if (policy_.dialog.mode != DialogPolicyMode::kQueue)
       CancelAllPendingDialogs("policy_changed");
-    }
     EnsureDownloadNotifier();
   }
 
@@ -137,10 +108,8 @@ class TabInterceptorHost
   bool PermissionActive() const { return policy_.permission.mode != PermissionPolicyMode::kOff; }
 
   bool AllowsPermissionKinds(const std::vector<std::string_view>& kinds) const {
-    if (policy_.permission.mode != PermissionPolicyMode::kAllowlist ||
-        kinds.empty()) {
+    if (policy_.permission.mode != PermissionPolicyMode::kAllowlist || kinds.empty())
       return false;
-    }
     for (std::string_view kind : kinds) {
       if (kind.empty() || !IsNonSensitivePermissionKind(kind) ||
           !policy_.permission.allow.contains(std::string(kind))) {
@@ -165,9 +134,8 @@ class TabInterceptorHost
     const std::string clipped =
         ClipUtf8Text(prompt_text, kMaxCapturedDialogTextBytes);
     MarkAnswered(id, accept, clipped, "answered");
-    if (pending.callback) {
+    if (pending.callback)
       std::move(pending.callback).Run(accept, base::UTF8ToUTF16(clipped));
-    }
     return true;
   }
 
@@ -190,48 +158,61 @@ class TabInterceptorHost
       (*listener)->FileSelectionCanceled();
       return true;
     }
-    std::vector<blink::mojom::FileChooserFileInfoPtr> chosen;
-    for (const std::string& raw : policy_.file_chooser.files) {
-      std::string canonical;
-      if (!ResolveValidatedInterceptorRegularFile(raw, &canonical, nullptr)) {
-        chosen.clear();
-        break;
-      }
-      base::FilePath path = base::FilePath::FromUTF8Unsafe(canonical);
-      chosen.push_back(blink::mojom::FileChooserFileInfo::NewNativeFile(
-          blink::mojom::NativeFileInfo::New(path, std::u16string(),
-                                            std::vector<std::u16string>())));
-      if (params.mode == Mode::kOpen) {
-        break;
-      }
-    }
+    std::vector<std::string> raw_files = policy_.file_chooser.files;
     if (policy_.file_chooser.once) {
       policy_.file_chooser.mode = FileChooserPolicyMode::kCancel;
       policy_.file_chooser.files.clear();
     }
-    const bool fits = params.mode == Mode::kOpenMultiple
-                          ? !chosen.empty()
-                          : chosen.size() == 1 && params.mode == Mode::kOpen;
-    if (fits) {
-      (*listener)->FileSelected(std::move(chosen), base::FilePath(), params.mode);
-    } else {
+    if (params.mode != Mode::kOpen && params.mode != Mode::kOpenMultiple) {
       (*listener)->FileSelectionCanceled();
+      return true;
     }
+    if (params.mode == Mode::kOpen && raw_files.size() > 1) raw_files.resize(1);
+    scoped_refptr<content::FileSelectListener> taken = std::move(*listener);
+    base::ThreadPool::PostTaskAndReplyWithResult(
+        FROM_HERE, {base::MayBlock(), base::TaskPriority::USER_VISIBLE},
+        base::BindOnce(&ResolveChooserPathsOnPool, std::move(raw_files)),
+        base::BindOnce(&TabInterceptorHost::FinishFileChooser,
+                       weak_factory_.GetWeakPtr(), frame->GetGlobalId(),
+                       std::move(taken), params.mode));
     return true;
+  }
+
+  static void FinishFileChooser(
+      base::WeakPtr<TabInterceptorHost> host,
+      content::GlobalRenderFrameHostId frame_id,
+      scoped_refptr<content::FileSelectListener> listener,
+      blink::mojom::FileChooserParams::Mode mode,
+      std::vector<std::string> canonical_paths) {
+    if (!listener) return;
+    content::RenderFrameHost* live = content::RenderFrameHost::FromID(frame_id);
+    if (!host || !host->web_contents() ||
+        host->web_contents()->IsBeingDestroyed() || !live ||
+        !live->IsActive() || CliFrameRefused(live) ||
+        EnterpriseFileAttachedScanActive(host->web_contents()) ||
+        canonical_paths.empty()) {
+      listener->FileSelectionCanceled();
+      return;
+    }
+    std::vector<blink::mojom::FileChooserFileInfoPtr> chosen;
+    chosen.reserve(canonical_paths.size());
+    for (const std::string& canonical : canonical_paths) {
+      chosen.push_back(blink::mojom::FileChooserFileInfo::NewNativeFile(
+          blink::mojom::NativeFileInfo::New(
+              base::FilePath::FromUTF8Unsafe(canonical), std::u16string(),
+              std::vector<std::u16string>())));
+    }
+    listener->FileSelected(std::move(chosen), base::FilePath(), mode);
   }
 
   base::DictValue Snapshot() const {
     base::DictValue out;
     out.Set("policy", SerializeInterceptorPolicy(policy_));
     base::ListValue dialog_list;
-    for (const CapturedDialog& d : dialogs_) {
-      dialog_list.Append(SerializeCapturedDialog(d));
-    }
+    for (const CapturedDialog& d : dialogs_) dialog_list.Append(SerializeCapturedDialog(d));
     out.Set("dialogs", std::move(dialog_list));
     base::ListValue download_list;
-    for (const CapturedDownload& dl : downloads_) {
-      download_list.Append(SerializeCapturedDownload(dl));
-    }
+    for (const CapturedDownload& dl : downloads_) download_list.Append(SerializeCapturedDownload(dl));
     out.Set("downloads", std::move(download_list));
     out.Set("pendingDialogs", static_cast<int>(pending_.size()));
     return out;
@@ -249,11 +230,11 @@ class TabInterceptorHost
       std::move(callback).Run(false, std::u16string());
       return;
     }
+    const std::string url =
+        render_frame_host ? render_frame_host->GetLastCommittedURL().spec()
+                          : std::string();
     HandleDialog(DialogTypeName(dialog_type), base::UTF16ToUTF8(message_text),
-                 base::UTF16ToUTF8(default_prompt_text),
-                 render_frame_host
-                     ? render_frame_host->GetLastCommittedURL().spec()
-                     : std::string(),
+                 base::UTF16ToUTF8(default_prompt_text), url,
                  std::move(callback));
   }
 
@@ -265,10 +246,10 @@ class TabInterceptorHost
       std::move(callback).Run(false, std::u16string());
       return;
     }
-    HandleDialog("beforeunload", std::string(), std::string(),
-                 render_frame_host
-                     ? render_frame_host->GetLastCommittedURL().spec()
-                     : std::string(),
+    const std::string url =
+        render_frame_host ? render_frame_host->GetLastCommittedURL().spec()
+                          : std::string();
+    HandleDialog("beforeunload", std::string(), std::string(), url,
                  std::move(callback));
   }
 
@@ -312,13 +293,8 @@ class TabInterceptorHost
       download_notifier_.reset();
       return;
     }
-    if (download_notifier_ || !web_contents() ||
-        !web_contents()->GetBrowserContext()) {
-      return;
-    }
-    content::DownloadManager* manager =
-        web_contents()->GetBrowserContext()->GetDownloadManager();
-    if (manager) {
+    if (download_notifier_ || !web_contents() || !web_contents()->GetBrowserContext()) return;
+    if (auto* manager = web_contents()->GetBrowserContext()->GetDownloadManager()) {
       download_notifier_ =
           std::make_unique<download::AllDownloadItemNotifier>(manager, this);
     }
@@ -327,10 +303,7 @@ class TabInterceptorHost
   void EvictAnsweredDialogIfFull() {
     if (dialogs_.size() < kMaxCapturedDialogs) return;
     for (auto it = dialogs_.begin(); it != dialogs_.end(); ++it) {
-      if (it->answered) {
-        dialogs_.erase(it);
-        return;
-      }
+      if (it->answered) { dialogs_.erase(it); return; }
     }
   }
 
@@ -519,20 +492,24 @@ bool AgentAllowsBackgroundFileChooserHook(content::WebContents* contents) {
   return host && host->FileChooserActive();
 }
 
+thread_local content::WebContents* g_agent_ignoring_contents = nullptr;
+
 bool AgentSuppressPermissionEmbargoHook(content::WebContents* contents) {
-  TabInterceptorHost* host = TabInterceptorHost::MaybeFor(contents);
-  return host && host->PermissionActive();
+  return contents && contents == g_agent_ignoring_contents;
 }
 
 }
+
+ScopedAgentPermissionIgnore::ScopedAgentPermissionIgnore(content::WebContents* contents)
+    : previous_(g_agent_ignoring_contents) { g_agent_ignoring_contents = contents; }
+
+ScopedAgentPermissionIgnore::~ScopedAgentPermissionIgnore() { g_agent_ignoring_contents = previous_; }
 
 void InstallCliTabInterceptors() {
   g_ardia_agent_javascript_dialog_manager = &AgentJavaScriptDialogManagerHook;
   g_ardia_agent_file_chooser = &AgentFileChooserHook;
-  g_ardia_agent_allows_background_file_chooser =
-      &AgentAllowsBackgroundFileChooserHook;
-  g_ardia_agent_suppress_permission_embargo =
-      &AgentSuppressPermissionEmbargoHook;
+  g_ardia_agent_allows_background_file_chooser = &AgentAllowsBackgroundFileChooserHook;
+  g_ardia_agent_suppress_permission_embargo = &AgentSuppressPermissionEmbargoHook;
 }
 
 void EnsureOwnedTabInterceptors(content::WebContents* contents) {
@@ -543,13 +520,37 @@ std::optional<bool> EvaluateAgentPermissionDecision(
     content::WebContents* contents,
     const std::vector<std::string_view>& kinds) {
   TabInterceptorHost* host = TabInterceptorHost::MaybeFor(contents);
-  if (!host || !host->PermissionActive()) {
-    return std::nullopt;
-  }
+  if (!host || !host->PermissionActive()) return std::nullopt;
   return host->AllowsPermissionKinds(kinds);
 }
 
-base::expected<base::DictValue, std::string> SetTabInterceptors(
+bool PrepareTabInterceptorsPatch(content::WebContents* contents,
+                                 const base::DictValue& args,
+                                 std::vector<std::string>* files_to_check,
+                                 std::string* dir_to_check,
+                                 std::string* error) {
+  TabInterceptorHost* existing = TabInterceptorHost::FromWebContents(contents);
+  TabInterceptorPolicy next =
+      existing ? existing->policy()
+               : (IsCliOwnedTab(contents) ? OwnedTabDefaultInterceptorPolicy()
+                                          : TabInterceptorPolicy());
+  if (!ParseInterceptorPolicyPatch(args, &next, false, error)) return false;
+  if (files_to_check) {
+    if (const base::DictValue* fc = args.FindDict("fileChooser");
+        fc && fc->FindList("files")) {
+      *files_to_check = next.file_chooser.files;
+    }
+  }
+  if (dir_to_check) {
+    if (const base::DictValue* dl = args.FindDict("downloads");
+        dl && dl->FindString("directory")) {
+      *dir_to_check = next.download.directory;
+    }
+  }
+  return true;
+}
+
+base::expected<base::DictValue, std::string> CommitTabInterceptors(
     content::WebContents* contents,
     const base::DictValue& args) {
   TabInterceptorHost* existing = TabInterceptorHost::FromWebContents(contents);
@@ -558,9 +559,8 @@ base::expected<base::DictValue, std::string> SetTabInterceptors(
                : (IsCliOwnedTab(contents) ? OwnedTabDefaultInterceptorPolicy()
                                           : TabInterceptorPolicy());
   std::string error;
-  if (!ParseInterceptorPolicyPatch(args, &next, true, &error)) {
+  if (!ParseInterceptorPolicyPatch(args, &next, false, &error))
     return base::unexpected(std::move(error));
-  }
   TabInterceptorHost* host =
       existing ? existing : TabInterceptorHost::GetOrCreateFor(contents);
   host->SetPolicy(std::move(next));
@@ -569,9 +569,7 @@ base::expected<base::DictValue, std::string> SetTabInterceptors(
 
 base::expected<base::DictValue, std::string> GetTabInterceptors(
     content::WebContents* contents) {
-  if (auto* host = TabInterceptorHost::MaybeFor(contents)) {
-    return host->Snapshot();
-  }
+  if (auto* host = TabInterceptorHost::MaybeFor(contents)) return host->Snapshot();
   base::DictValue empty;
   empty.Set("policy", SerializeInterceptorPolicy(TabInterceptorPolicy()));
   empty.Set("dialogs", base::ListValue());
@@ -586,13 +584,10 @@ base::expected<base::DictValue, std::string> AnswerTabDialog(
     bool accept,
     const std::string& prompt_text) {
   auto* host = TabInterceptorHost::MaybeFor(contents);
-  if (!host) {
-    return base::unexpected("no pending dialog on this tab");
-  }
+  if (!host) return base::unexpected("no pending dialog on this tab");
   std::string error;
-  if (!host->AnswerDialog(id, accept, prompt_text, &error)) {
+  if (!host->AnswerDialog(id, accept, prompt_text, &error))
     return base::unexpected(std::move(error));
-  }
   return host->Snapshot();
 }
 

@@ -29,6 +29,7 @@ ac_cli_tab_interceptors.h
 ac_cli_tab_interceptors_calls.cc
 ac_cli_tab_interceptors_fs.h
 ac_cli_tab_interceptors_policy.h
+ac_cli_tab_interceptors_relocate.h
 ac_cli_token_command.cc
 ac_cli_token_command.h
 ac_cli_token_grants.cc

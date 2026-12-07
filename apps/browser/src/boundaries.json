@@ -927,7 +927,7 @@
         "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_fs.h#HasDisallowedSymlinkInPath",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_fs.h#ValidateInterceptorRegularFile",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_fs.h#ValidateInterceptorDirectory",
-        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_fs.h#RelocateDownloadFileNoOverwrite",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_relocate.h#RelocateDownloadFileNoOverwrite",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_calls.cc#ValidTabForInterceptor"
       ],
       "detected": false

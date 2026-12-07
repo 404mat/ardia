@@ -15,6 +15,7 @@
 
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_cli_tab_interceptors_fs.h"
+#include "chrome/browser/ardia/ac_cli_tab_interceptors_relocate.h"
 
 namespace ardia {
 

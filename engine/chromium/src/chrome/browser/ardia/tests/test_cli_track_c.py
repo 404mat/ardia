@@ -102,8 +102,14 @@ class CliTrackCTests(unittest.TestCase):
         self.assertIn("NOT_EMBARGOED", perm_patch)
         perm_calls = (ROOT / "ac_cli_tab_interceptors_calls.cc").read_text()
         self.assertIn("delegate_->Ignore(options)", perm_calls)
+        self.assertIn("ScopedAgentPermissionIgnore", perm_calls)
+        self.assertIn("base::ThreadPool::PostTaskAndReplyWithResult", perm_calls)
         interceptors_cc = (ROOT / "ac_cli_tab_interceptors.cc").read_text()
         self.assertIn("g_ardia_agent_suppress_permission_embargo =", interceptors_cc)
+        self.assertIn("g_agent_ignoring_contents", interceptors_cc)
+        self.assertIn("ResolveChooserPathsOnPool", interceptors_cc)
+        self.assertNotIn("ValidateInterceptorRegularFile", interceptors_cc)
+        self.assertNotIn("ValidateInterceptorDirectory", interceptors_cc)
 
 
 if __name__ == "__main__":
