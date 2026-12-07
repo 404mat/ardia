@@ -108,9 +108,7 @@ fn reaches_shim(raw: &str) -> bool {
     resource.contains(SHIM_DIR) || probes.iter().any(|probe| glob_matches(&resource, probe))
 }
 
-fn in_shim_dir(raw: &str) -> bool {
-    let decoded = normalize_resource(raw);
-    let path = decoded.split(['?', '#']).next().unwrap_or("");
+fn hits_shim(path: &str) -> bool {
     let mut parts: Vec<&str> = Vec::new();
     for part in path.split('/') {
         match part {
@@ -122,6 +120,12 @@ fn in_shim_dir(raw: &str) -> bool {
         }
     }
     parts.first().copied() == Some(SHIM_DIR) || parts.last().copied() == Some(WORKER_BESIDE)
+}
+
+fn in_shim_dir(raw: &str) -> bool {
+    let decoded = normalize_resource(raw);
+    let stripped = decoded.split(['?', '#']).next().unwrap_or("");
+    hits_shim(&decoded) || hits_shim(stripped)
 }
 
 pub fn exposes_shim(manifest: &Map<String, Value>) -> bool {
@@ -262,6 +266,9 @@ mod tests {
                 "__ardia_worker.js#v1",
                 "bg/__ardia_worker.js?q=1",
                 "__ardia_worker.js%23x",
+                "foo#bar/__ardia_worker.js",
+                "foo?bar/__ardia_worker.js",
+                "foo%23bar/__ardia_worker.js",
             ] {
                 let mut entry = json!({ "matches": ["<all_urls>"], "js": [script] });
                 if let Some(world) = world {
@@ -315,7 +322,7 @@ mod tests {
             "background": { "service_worker": "scripts/__ardia_helpers.js" },
             "content_scripts": [{
                 "matches": ["<all_urls>"],
-                "js": ["content.js", "scripts/__ardia_helpers.js", "__ardia_helpers.js"],
+                "js": ["content.js", "scripts/__ardia_helpers.js", "__ardia_helpers.js", "dir#1/content.js"],
                 "css": ["styles/__ardia_theme.css"],
                 "world": "MAIN"
             }],
