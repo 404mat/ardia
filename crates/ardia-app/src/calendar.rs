@@ -1374,6 +1374,10 @@ pub fn fixture_mode() -> bool {
     std::env::var("ARDIA_CALENDAR_FIXTURE").is_ok_and(|v| v == "1")
 }
 
+pub fn has_system_source() -> bool {
+    cfg!(target_os = "macos") || fixture_mode()
+}
+
 impl crate::coordinator::AppCoordinator {
     pub fn start_calendar(&self, live: Arc<LiveHub>) {
         if HUB.get().is_some() {
@@ -1412,6 +1416,12 @@ mod tests {
     use super::*;
     use crate::live::sources::Endpoints;
     use crate::secrets::SecretStore;
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn off_macos_only_the_fixture_counts_as_a_calendar_source() {
+        assert_eq!(has_system_source(), fixture_mode());
+    }
 
     #[test]
     fn a_connect_attempt_reports_the_old_apps_fields_and_names() {

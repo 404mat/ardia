@@ -1166,6 +1166,14 @@ pub trait UiHost: Send + Sync + 'static {
         false
     }
 
+    fn offers_calendar(&self) -> bool {
+        false
+    }
+
+    fn offers_global_shortcut(&self) -> bool {
+        false
+    }
+
     fn settings_value(
         &self,
         query: &crate::settings::data::SettingsQuery,

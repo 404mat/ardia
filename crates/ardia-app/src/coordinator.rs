@@ -4494,6 +4494,14 @@ impl UiHost for AppCoordinator {
         self.offers_webkit()
     }
 
+    fn offers_calendar(&self) -> bool {
+        crate::calendar::has_system_source()
+    }
+
+    fn offers_global_shortcut(&self) -> bool {
+        crate::global_hotkey::WORKS_FROM_OTHER_APPS
+    }
+
     fn webkit_passkey_access(&self) -> ardia_ui::settings::engines::PasskeyAccess {
         self.webkit_passkey_access_now()
     }

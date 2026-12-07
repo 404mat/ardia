@@ -338,7 +338,14 @@ pub fn color_of(text: &str, fallback: gpui::Hsla) -> gpui::Hsla {
         .unwrap_or(fallback)
 }
 
+pub const BLOCKS: usize = 3;
+
 pub fn blocks(view: &SettingsWindowView) -> Vec<Block> {
+    if !view.system.calendar_source {
+        return (0..BLOCKS)
+            .map(|_| block(vec![], div().into_any_element()))
+            .collect();
+    }
     let p = view.look.p;
     let calendar = view
         .host

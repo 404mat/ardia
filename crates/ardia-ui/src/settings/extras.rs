@@ -284,6 +284,12 @@ pub fn official_in_settings(plugins: &[OfficialPlugin]) -> bool {
         .any(|p| p.state != OfficialPluginState::Unsupported)
 }
 
+pub fn official_offered(plugins: &[OfficialPlugin], name: &str) -> bool {
+    plugins
+        .iter()
+        .any(|p| p.name == name && p.state != OfficialPluginState::Unsupported)
+}
+
 pub fn official_plugins(view: &SettingsWindowView) -> Vec<OfficialPlugin> {
     view.host
         .official_plugins()
@@ -1678,6 +1684,19 @@ mod tests {
             update: None,
             example: Some("ardia tabs".into()),
         }
+    }
+
+    #[test]
+    fn each_official_plugin_is_offered_by_its_own_entry() {
+        let mut ai = official(OfficialPluginState::ComingSoon);
+        ai.name = "ai".into();
+        let windows = [official(OfficialPluginState::Unsupported), ai];
+        assert!(official_in_settings(&windows));
+        assert!(!official_offered(&windows, "cli"));
+        assert!(official_offered(&windows, "ai"));
+        let linux = [official(OfficialPluginState::Available)];
+        assert!(official_offered(&linux, "cli"));
+        assert!(!official_offered(&linux, "ai"));
     }
 
     #[test]

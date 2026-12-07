@@ -230,6 +230,7 @@ pub enum When {
     SeparateDownloads,
     KeptSites,
     MemorySaver,
+    CalendarSource,
     Calendar,
     AppIcons,
     WindowButtons,
@@ -240,20 +241,25 @@ pub enum When {
     WebKitInUse,
     Updater,
     OfficialPlugins,
+    OfficialCli,
     OfficialAi,
+    GlobalShortcut,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct System {
     pub default_browser: Option<bool>,
     pub login_items: bool,
+    pub calendar_source: bool,
     pub calendar: bool,
     pub app_icons: bool,
     pub sync_on: bool,
     pub webkit: bool,
     pub updater: bool,
     pub official_plugins: bool,
+    pub official_cli: bool,
     pub official_ai: bool,
+    pub global_shortcut: bool,
     pub top_tabs: Option<bool>,
 }
 
@@ -304,14 +310,18 @@ impl Row {
             When::Unavailable => false,
             When::GlassAvailable | When::Glass => crate::look::liquid_glass_available(),
             When::WebKitOffered | When::AutomaticEngine | When::WebKitInUse => system.webkit,
+            When::NotDefaultBrowser => system.default_browser.is_some(),
             When::LoginItems => system.login_items,
+            When::CalendarSource | When::Calendar => system.calendar_source,
             When::AppIcons => system.app_icons,
             When::WindowButtons => crate::window::caption_buttons::style_choosable(
                 crate::window::caption_buttons::platform(),
             ),
             When::Updater => system.updater,
             When::OfficialPlugins => system.official_plugins,
+            When::OfficialCli => system.official_cli,
             When::OfficialAi => system.official_ai,
+            When::GlobalShortcut => system.global_shortcut,
             When::Always
             | When::Sidebar
             | When::TopTabs
@@ -322,12 +332,10 @@ impl Row {
             | When::Framed
             | When::NewTabPage
             | When::NeverCleansUp
-            | When::NotDefaultBrowser
             | When::SharedDownloads
             | When::SeparateDownloads
             | When::KeptSites
             | When::MemorySaver
-            | When::Calendar
             | When::SyncOn
             | When::ExtensionSearch => true,
         }
@@ -355,11 +363,14 @@ impl Row {
             | When::GlassAvailable
             | When::WebKitOffered
             | When::LoginItems
+            | When::CalendarSource
             | When::AppIcons
             | When::WindowButtons
             | When::Updater
             | When::OfficialPlugins
-            | When::OfficialAi => true,
+            | When::OfficialCli
+            | When::OfficialAi
+            | When::GlobalShortcut => true,
             When::Sidebar => !top,
             When::TopTabs => top,
             When::Glass => settings.interface_style == InterfaceStyle::Glass,
@@ -916,7 +927,8 @@ pub const ROWS: &[Row] = &[
         .keys("target blank new tab links inside little ardia load right there behind command click"),
     row("tabs.littleArdiaShortcutFromAnyApp", Tabs, "Links", "Shortcut opens Little Ardia from other apps", Toggle("littleArdiaShortcutFromAnyApp"))
         .explains("Its shortcut works while another app is in front.")
-        .keys("global shortcut global hotkey hotkey shortcut any app other apps system wide option command n new little ardia window in front"),
+        .keys("global shortcut global hotkey hotkey shortcut any app other apps system wide option command n new little ardia window in front")
+        .when(When::GlobalShortcut, ""),
     row("tabs.peekLinksToOtherSites", Tabs, "Links", "Links to other sites open in", Control::Custom(C::PeekOtherSites))
         .explains("From Top Apps and pinned tabs.")
         .keys("peek preview external links other sites pinned pinned tabs top apps favorites glance arc zen gmail target blank"),
@@ -1032,7 +1044,8 @@ pub const ROWS: &[Row] = &[
         .keys("window controls title bar titlebar close button minimize maximize traffic lights gnome kde native decorations linux hidden none tiling i3 sway hyprland button layout desktop")
         .when(When::WindowButtons, ""),
     row("automations.calendarAccess", Automations, "Calendar", "Calendar access", Note)
-        .keys("connect calendar google calendar outlook icloud"),
+        .keys("connect calendar google calendar outlook icloud")
+        .when(When::CalendarSource, ""),
     row("automations.meetingAlert", Automations, "Calendar", "Meeting alert", Note)
         .keys("reminder join popup show next meeting alert")
         .when(When::Calendar, NEEDS_CALENDAR),
@@ -1091,7 +1104,7 @@ pub const ROWS: &[Row] = &[
     row("plugins.cli", Plugins, "Official", "Command Line", Control::Custom(C::OfficialPlugins))
         .says("Drive Ardia from your terminal or an agent.")
         .keys("official plugin built in plugin command line commandline")
-        .when(When::OfficialPlugins, ""),
+        .when(When::OfficialCli, ""),
     row("plugins.ai", Plugins, "Official", "AI", Control::Custom(C::OfficialPlugins))
         .says("Chat that can use your tabs, on your Claude plan.")
         .keys("official plugin built in plugin ai")
@@ -1627,25 +1640,37 @@ mod tests {
         System {
             default_browser: Some(false),
             login_items: true,
+            calendar_source: true,
             calendar: true,
             app_icons: true,
             sync_on: true,
             webkit: true,
             updater: true,
             official_plugins: true,
+            official_cli: true,
             official_ai: true,
+            global_shortcut: true,
             top_tabs: None,
         }
     }
 
-    fn linux_or_windows_system() -> System {
+    fn linux_system() -> System {
         System {
-            default_browser: Some(false),
-            login_items: true,
-            calendar: true,
+            app_icons: true,
             sync_on: true,
             updater: true,
             official_plugins: true,
+            official_cli: true,
+            ..System::default()
+        }
+    }
+
+    fn windows_system() -> System {
+        System {
+            app_icons: true,
+            sync_on: true,
+            official_plugins: true,
+            official_ai: true,
             ..System::default()
         }
     }
@@ -1660,7 +1685,8 @@ mod tests {
     fn webkit_rows_are_searchable_on_macos_and_absent_elsewhere() {
         use ardia_state::settings::EngineMode;
         let mac = mac_system();
-        let other = linux_or_windows_system();
+        let other = linux_system();
+        let windows = windows_system();
         let webkit_rows: Vec<&Row> = ROWS
             .iter()
             .filter(|r| {
@@ -1698,6 +1724,11 @@ mod tests {
                     r.id
                 );
                 assert!(!r.available_in(&other) && !r.shown_in(&settings, &other));
+                assert!(
+                    !found_by_title(r, &settings, &windows),
+                    "{} on Windows",
+                    r.id
+                );
             }
             for query in ["webkit", "engine", "safari", "fairplay"] {
                 assert!(
@@ -1716,6 +1747,57 @@ mod tests {
         assert!(!page_engine.shown_in(&chromium, &mac));
         assert!(page_engine.searchable_in(&chromium, &mac));
         assert!(!page_engine.searchable_in(&chromium, &other));
+    }
+
+    #[test]
+    fn rows_for_mac_only_system_features_leave_linux_and_windows() {
+        let settings = Settings::default();
+        let mac = mac_system();
+        for id in [
+            "general.defaultBrowser",
+            "general.openAtLogin",
+            "tabs.littleArdiaShortcutFromAnyApp",
+            "automations.calendarAccess",
+            "automations.meetingAlert",
+            "automations.countdown",
+            "automations.calendarPreview",
+            "automations.groupMeetingTabs",
+        ] {
+            let r = row(id);
+            assert!(found_by_title(r, &settings, &mac), "{id} on macOS");
+            for other in [linux_system(), windows_system()] {
+                assert!(!r.available_in(&other), "{id} {other:?}");
+                assert!(!found_by_title(r, &settings, &other), "{id} {other:?}");
+            }
+        }
+        let no_access = System {
+            calendar: false,
+            ..mac
+        };
+        let alert = row("automations.meetingAlert");
+        assert!(!alert.shown_in(&settings, &no_access));
+        assert!(alert.searchable_in(&settings, &no_access));
+        for id in [
+            "general.version",
+            "general.autoUpdate",
+            "appearance.appIcon",
+        ] {
+            assert!(found_by_title(row(id), &settings, &linux_system()), "{id}");
+        }
+    }
+
+    #[test]
+    fn the_command_line_row_follows_its_own_plugin_entry() {
+        let settings = Settings::default();
+        let cli = row("plugins.cli");
+        let ai = row("plugins.ai");
+        assert!(found_by_title(cli, &settings, &linux_system()));
+        assert!(!found_by_title(ai, &settings, &linux_system()));
+        let windows = windows_system();
+        assert!(windows.official_plugins);
+        assert!(!found_by_title(cli, &settings, &windows));
+        assert!(!cli.shown_in(&settings, &windows));
+        assert!(found_by_title(ai, &settings, &windows));
     }
 
     #[test]
@@ -1758,7 +1840,12 @@ mod tests {
                 ..Settings::default()
             },
         ];
-        let systems = [mac_system(), linux_or_windows_system(), System::default()];
+        let systems = [
+            mac_system(),
+            linux_system(),
+            windows_system(),
+            System::default(),
+        ];
         for glass in [true, false] {
             crate::look::note_liquid_glass_available(glass);
             for system in &systems {
