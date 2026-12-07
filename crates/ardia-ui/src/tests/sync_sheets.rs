@@ -552,6 +552,67 @@ fn recreate_asks_in_settings_when_no_browser_window_is_open(cx: &mut TestAppCont
     );
 }
 
+fn phrase_folder(
+    cx: &mut TestAppContext,
+    handle: WindowHandle<SettingsWindowView>,
+) -> Option<String> {
+    handle
+        .read_with(cx, |view, _| match view.sync.sheet.as_ref() {
+            Some(crate::settings::sync_sheets::SyncSheet::Phrase { folder, .. }) => {
+                folder.as_ref().map(|info| info.path.clone())
+            }
+            _ => None,
+        })
+        .expect("open")
+}
+
+#[gpui::test]
+fn the_recovery_phrase_sheet_picks_a_folder_when_none_is_set_and_uses_the_one_picked(
+    cx: &mut TestAppContext,
+) {
+    let host = MockUiHost::fresh();
+    let handle = open(cx, &host);
+    run(cx, handle, "menu:phrase");
+    assert_eq!(sheet(cx, handle), Some("phrase"));
+    assert_eq!(phrase_folder(cx, handle), None);
+    assert!(shown(cx, handle, "sync-phrase-folder"));
+    assert!(shown(cx, handle, "sync-phrase-change"));
+
+    let picked = |path: &str| FolderInfo {
+        path: path.into(),
+        exists: true,
+        writable: true,
+        has_sync_data: true,
+        ..FolderInfo::default()
+    };
+    host.queue_sync_answer(SyncAnswer::Path(Some("/tmp/sync-test/First".into())));
+    host.queue_sync_answer(SyncAnswer::Folder(Some(picked("/tmp/sync-test/First"))));
+    run(cx, handle, "phraseChange");
+    assert_eq!(
+        phrase_folder(cx, handle).as_deref(),
+        Some("/tmp/sync-test/First")
+    );
+    assert!(shown(cx, handle, "sync-phrase-change"));
+
+    host.queue_sync_answer(SyncAnswer::Path(Some("/tmp/sync-test/Second".into())));
+    host.queue_sync_answer(SyncAnswer::Folder(Some(picked("/tmp/sync-test/Second"))));
+    run(cx, handle, "phraseChange");
+    assert_eq!(
+        phrase_folder(cx, handle).as_deref(),
+        Some("/tmp/sync-test/Second")
+    );
+    let asked: Vec<String> = host
+        .sync_actions()
+        .into_iter()
+        .filter_map(|action| match action {
+            SyncAction::FolderInfo(Some(path)) => Some(path),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(asked, ["/tmp/sync-test/First", "/tmp/sync-test/Second"]);
+}
+
+#[cfg(target_os = "macos")]
 #[gpui::test]
 fn a_cloud_drive_turned_off_offers_its_settings_instead(cx: &mut TestAppContext) {
     let host = MockUiHost::fresh();
@@ -567,6 +628,24 @@ fn a_cloud_drive_turned_off_offers_its_settings_instead(cx: &mut TestAppContext)
     cx.run_until_parked();
     assert!(shown(cx, handle, "sync-open-icloud"));
     assert!(!shown(cx, handle, "sync-recreate"));
+}
+
+#[cfg(not(target_os = "macos"))]
+#[gpui::test]
+fn an_icloud_folder_never_offers_icloud_settings_off_the_mac(cx: &mut TestAppContext) {
+    let host = MockUiHost::fresh();
+    let handle = open(cx, &host);
+    let mut status = on(SyncState::Offline);
+    status.engine.folder_info = Some(FolderInfo {
+        exists: false,
+        in_icloud: true,
+        icloud_available: false,
+        ..folder()
+    });
+    host.set_sync_status(status);
+    cx.run_until_parked();
+    assert!(!shown(cx, handle, "sync-open-icloud"));
+    assert!(shown(cx, handle, "sync-recreate"));
 }
 
 #[test]

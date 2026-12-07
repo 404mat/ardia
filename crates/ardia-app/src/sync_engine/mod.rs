@@ -215,8 +215,7 @@ impl TurnOnError {
     }
 }
 
-pub const SECRET_STORE: &str = "your Keychain";
-pub const COMPUTER: &str = "Mac";
+pub use ardia_ui::platform_copy::{COMPUTER, COMPUTER_TITLE, OS_NAME, SECRET_STORE};
 
 fn now_ms() -> i64 {
     ardia_state::store::now_ms()
@@ -239,12 +238,27 @@ pub fn device_name() -> String {
             }
         }
     }
-    format!("This {COMPUTER}")
+    format!("This {COMPUTER_TITLE}")
+}
+
+pub fn folder_answer_with(
+    chosen: Option<FolderInfo>,
+    cleanup_pending: bool,
+    drive_offered: bool,
+    icloud_available: bool,
+) -> Option<FolderInfo> {
+    chosen.or_else(|| {
+        (cleanup_pending && drive_offered).then(|| FolderInfo {
+            icloud_available,
+            drive_cleanup_pending: true,
+            ..FolderInfo::default()
+        })
+    })
 }
 
 pub fn this_device_details() -> DeviceDetails {
     let version = Some(crate::cli::current_app_version());
-    let os = os_version().map(|v| format!("macOS {v}"));
+    let os = os_version().map(|v| format!("{OS_NAME} {v}"));
     DeviceDetails { version, os }
 }
 
@@ -441,25 +455,27 @@ impl SyncEngine {
         &self.data_dir
     }
 
-    pub fn default_folder(&self) -> PathBuf {
+    pub fn default_folder(&self) -> Option<PathBuf> {
         if !keys::uses_keychain(&self.data_dir, self.scratch) {
-            return self.data_dir.join(vault::FOLDER_NAME);
+            return Some(self.data_dir.join(vault::FOLDER_NAME));
         }
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
             .unwrap_or_default();
-        let drive = vault::icloud_drive(&home);
-        let folder = drive.join(vault::FOLDER_NAME);
-        let legacy = drive.join(vault::LEGACY_FOLDER_NAME);
-        if !folder.exists() && vault::has_sync_data(&legacy) {
-            return legacy;
-        }
-        folder
+        vault::icloud_default_folder(&home)
+    }
+
+    pub fn default_folder_path(&self) -> Option<String> {
+        self.default_folder()
+            .map(|folder| folder.to_string_lossy().into_owned())
     }
 
     pub fn icloud_available(&self) -> bool {
         if !keys::uses_keychain(&self.data_dir, self.scratch) {
             return true;
+        }
+        if !cfg!(target_os = "macos") {
+            return false;
         }
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -468,7 +484,7 @@ impl SyncEngine {
     }
 
     pub fn folder_info(&self, path: Option<&str>) -> FolderInfo {
-        let default = self.default_folder();
+        let default = self.default_folder().unwrap_or_default();
         if let Some((location, account)) =
             path.and_then(|path| google_drive_account(path).map(|account| (path, account)))
         {
@@ -486,6 +502,7 @@ impl SyncEngine {
             };
         }
         let chosen = path.map(PathBuf::from).unwrap_or_else(|| default.clone());
+        let icloud_drive_exists_here = cfg!(target_os = "macos");
         let exists = vault::is_dir(&chosen);
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -495,12 +512,29 @@ impl SyncEngine {
             path: chosen.to_string_lossy().into_owned(),
             default_path: default.to_string_lossy().into_owned(),
             icloud_available: self.icloud_available(),
-            in_icloud: !home.as_os_str().is_empty() && chosen.starts_with(&drive),
+            in_icloud: icloud_drive_exists_here
+                && !home.as_os_str().is_empty()
+                && chosen.starts_with(&drive),
             exists,
             writable: exists && writable(&chosen),
             has_sync_data: exists && vault::has_sync_data(&chosen),
-            drive_cleanup_pending: self.pending_drive_cleanup().is_some(),
+            drive_cleanup_pending: drive::configured() && self.pending_drive_cleanup().is_some(),
         }
+    }
+
+    pub fn folder_answer(&self, path: Option<String>) -> Option<FolderInfo> {
+        let chosen =
+            ardia_ui::sync_api::chosen_folder(ardia_ui::platform_copy::PLATFORM, path, |path| {
+                vault::has_sync_data(Path::new(path))
+            })
+            .or_else(|| self.default_folder_path())
+            .map(|path| self.folder_info(Some(&path)));
+        folder_answer_with(
+            chosen,
+            self.pending_drive_cleanup().is_some(),
+            drive::configured(),
+            self.icloud_available(),
+        )
     }
 
     fn pending_drive_cleanup(&self) -> Option<String> {
@@ -553,7 +587,7 @@ impl SyncEngine {
             let pending = self.pending_drive_cleanup();
             if cleanup {
                 let Some(account) = pending else {
-                    return Ok(self.default_folder().to_string_lossy().into_owned());
+                    return Ok(self.default_folder_path().unwrap_or_default());
                 };
                 self.inner.lock().writer.run_launch_effects();
                 if self.pending_drive_cleanup().is_some()
@@ -568,11 +602,13 @@ impl SyncEngine {
                 return if self.pending_drive_cleanup().is_some() {
                     Err("Google Drive cleanup is still pending. Check your connection and try again.".into())
                 } else {
-                    Ok(self.default_folder().to_string_lossy().into_owned())
+                    Ok(self.default_folder_path().unwrap_or_default())
                 };
             }
             if enabled && expected.is_none() {
-                return Err("Turn off sync on this Mac before setting up Google Drive.".into());
+                return Err(format!(
+                    "Turn off sync on this {COMPUTER} before setting up Google Drive."
+                ));
             }
             let grant = drive::Credentials::authorize(
                 &self.data_dir,
@@ -1957,7 +1993,7 @@ impl SyncEngine {
         let keys = self
             .keys
             .keys()
-            .ok_or_else(|| "Sync isn't set up on this Mac.".to_owned())?;
+            .ok_or_else(|| format!("Sync isn't set up on this {COMPUTER}."))?;
         if self.inner.lock().writer.deferred() {
             return Err(
                 "Sync's saved state from before this version is still waiting for its recovery phrase."

@@ -581,14 +581,29 @@ fn in_applications_folder() -> bool {
         .unwrap_or(true)
 }
 
+pub const fn passwords_detail(platform: crate::platform_copy::Platform) -> &'static str {
+    use crate::platform_copy::Platform;
+    match platform {
+        Platform::Mac => {
+            "Saved on this Mac, separately for each profile, and encrypted with a key in your Keychain."
+        }
+        Platform::Windows => {
+            "Saved on this PC, separately for each profile, and encrypted with a key in Windows protected storage."
+        }
+        Platform::Linux => {
+            "Saved on this computer, separately for each profile, and encrypted with a key in your keyring."
+        }
+    }
+}
+
 fn passwords_page(view: &SettingsWindowView, profile: &ProfileId) -> AnyElement {
     let p = view.look.p;
     let mut out: Vec<AnyElement> = vec![first_header(
         &p,
         "Passwords",
-        Some(SharedString::new_static(
-            "Saved on this Mac, separately for each profile, and encrypted with a key in your Keychain.",
-        )),
+        Some(SharedString::new_static(passwords_detail(
+            crate::platform_copy::PLATFORM,
+        ))),
         None,
     )];
     out.push(
