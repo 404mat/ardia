@@ -1829,7 +1829,10 @@ impl crate::coordinator::AppCoordinator {
                     .emit(ardia_ui::host_data::HostTopics::PEOPLE);
             }
         }));
-        let hub = install(created);
+        let hub = install(Arc::clone(&created));
+        if !Arc::ptr_eq(hub, &created) {
+            return hub;
+        }
         hub.start();
         self.start_calendar(Arc::clone(hub));
         self.start_report();
