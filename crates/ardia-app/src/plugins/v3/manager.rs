@@ -146,6 +146,10 @@ impl Manager {
         self.env.changed();
     }
 
+    pub fn profiles_changed(&self) {
+        self.pillar_shared.profiles_changed();
+    }
+
     pub fn discover(&self) {
         let _serial = self.lifecycle.lock();
         self.discover_locked();
@@ -315,6 +319,7 @@ impl Manager {
         let pillars = if pillars::wanted(&manifest) {
             match Pillars::new(&ctx, &self.pillar_shared) {
                 Ok(pillars) => {
+                    pillars.prime();
                     let parked = Arc::clone(&pillars);
                     ctx.teardown.on_close(Box::new(move || parked.park()));
                     Some(pillars)
@@ -431,7 +436,8 @@ impl Manager {
 
     fn retire_leftovers(&self, id: &str) {
         if self.pillar_shared.holds(id) {
-            self.pillar_shared.retire_plugin(id);
+            self.pillar_shared
+                .retire_plugin(id, pillars::latest_generation());
         }
     }
 

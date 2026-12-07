@@ -117,7 +117,7 @@ impl ExtensionHost for EnvHost {
         );
         answered
             .recv_timeout(ENGINE_WAIT)
-            .unwrap_or_else(|_| Err(format!("the engine didn't answer {service} in time")))
+            .unwrap_or_else(|_| Err(super::extensions::no_answer(service)))
     }
 }
 

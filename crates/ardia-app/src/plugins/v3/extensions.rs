@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
-use super::crx;
+use super::extensions_round::{Round, now_ms};
 use super::staging::{self, Journal, Owned, valid_extension_id};
 
 pub const LIST: &str = "ac_extensions_list";
@@ -72,212 +72,16 @@ pub fn listed(host: &dyn ExtensionHost, profile: &str) -> Result<Vec<Listed>, St
         .unwrap_or_default())
 }
 
-fn path_text(path: &Path) -> String {
-    path.to_string_lossy().into_owned()
-}
-
-fn under(base: &Path, loaded: &str) -> bool {
-    let trimmed = |text: &str| {
-        text.strip_prefix("/private")
-            .filter(|rest| rest.starts_with("/var/") || rest.starts_with("/tmp/"))
-            .unwrap_or(text)
-            .to_owned()
-    };
-    !loaded.is_empty() && Path::new(&trimmed(loaded)).starts_with(trimmed(&path_text(base)))
-}
-
-fn installed_id(reply: &Value) -> Result<String, String> {
-    if reply.get("canceled").and_then(Value::as_bool) == Some(true) {
-        return Err("the install was canceled".into());
-    }
-    reply
-        .get("id")
-        .and_then(Value::as_str)
-        .filter(|id| valid_extension_id(id))
-        .map(str::to_owned)
-        .ok_or_else(|| "the extension didn't load".into())
-}
-
-struct Round<'a> {
-    host: &'a dyn ExtensionHost,
-    journal: &'a Mutex<Journal>,
-    plugin: &'a str,
-    owned_root: &'a Path,
-    out: Synced,
-}
-
 pub const ALREADY_HAD: &str = "you already had this extension, so the plugin leaves it alone";
 pub const OTHER_ID: &str = "the updated package has a different extension id";
+pub const NO_ANSWER: &str = "the engine didn't answer";
 
-impl Round<'_> {
-    fn problem(&mut self, profile: &str, wanted: &Wanted, problem: &str) {
-        self.out
-            .problems
-            .push(format!("{} in {profile}: {problem}", wanted.name));
-    }
+pub fn no_answer(service: &str) -> String {
+    format!("{NO_ANSWER} {service} in time")
+}
 
-    fn install_crx(
-        &mut self,
-        profile: &str,
-        wanted: &Wanted,
-        expected: &str,
-        list: &[Listed],
-    ) -> Result<(), String> {
-        let id = self
-            .host
-            .call(
-                profile,
-                INSTALL_CRX,
-                json!({ "path": path_text(&wanted.path) }),
-            )
-            .and_then(|reply| installed_id(&reply))?;
-        if id == expected {
-            return Ok(());
-        }
-        if !list.iter().any(|item| item.id == id) {
-            let _ = self.host.call(profile, UNINSTALL, json!({ "id": id }));
-        }
-        Err(
-            "the engine installed a different extension than the package names, so it was removed"
-                .into(),
-        )
-    }
-
-    fn install(&mut self, profile: &str, wanted: &Wanted, list: &[Listed]) {
-        let installed = if wanted.crx {
-            crx::id_from_file(&wanted.path).and_then(|expected| {
-                if list.iter().any(|item| item.id == expected) {
-                    return Err(ALREADY_HAD.to_owned());
-                }
-                self.install_crx(profile, wanted, &expected, list)
-                    .map(|()| expected)
-            })
-        } else {
-            crx::id_from_manifest_key(&wanted.path).and_then(|expected| {
-                if let Some(expected) = expected
-                    && let Some(item) = list.iter().find(|item| item.id == expected)
-                    && !under(self.owned_root, &item.path)
-                {
-                    return Err(ALREADY_HAD.to_owned());
-                }
-                self.host
-                    .call(profile, INSTALL, json!({ "path": path_text(&wanted.path) }))
-                    .and_then(|reply| installed_id(&reply))
-            })
-        };
-        let id = match installed {
-            Ok(id) => id,
-            Err(problem) => return self.problem(profile, wanted, &problem),
-        };
-        let preexisting = list.iter().find(|item| item.id == id);
-        let ours = preexisting.is_none_or(|item| !wanted.crx && under(self.owned_root, &item.path));
-        if !ours {
-            return self.problem(profile, wanted, ALREADY_HAD);
-        }
-        let owned = Owned {
-            plugin: self.plugin.to_owned(),
-            name: wanted.name.clone(),
-            profile: profile.to_owned(),
-            id,
-            digest: wanted.digest.clone(),
-        };
-        match self.journal.lock().record(owned.clone()) {
-            Ok(()) => self.out.installed.push(owned),
-            Err(problem) => self.out.problems.push(problem),
-        }
-    }
-
-    fn refresh(&mut self, profile: &str, wanted: &Wanted, owned: Owned, list: &[Listed]) {
-        let reply = if wanted.crx {
-            crx::id_from_file(&wanted.path).and_then(|expected| {
-                if expected != owned.id {
-                    return Err(OTHER_ID.to_owned());
-                }
-                self.install_crx(profile, wanted, &expected, list)
-            })
-        } else {
-            self.host
-                .call(profile, RELOAD, json!({ "id": owned.id }))
-                .map(|_| ())
-        };
-        if let Err(problem) = reply {
-            self.out
-                .problems
-                .push(format!("{} in {profile}: {problem}", wanted.name));
-            return;
-        }
-        let owned = Owned {
-            digest: wanted.digest.clone(),
-            ..owned
-        };
-        match self.journal.lock().record(owned.clone()) {
-            Ok(()) => self.out.reloaded.push(owned),
-            Err(problem) => self.out.problems.push(problem),
-        }
-    }
-
-    fn remove(&mut self, owned: &Owned, list: Option<&[Listed]>) {
-        let present = list.is_none_or(|list| list.iter().any(|item| item.id == owned.id));
-        if present
-            && let Err(problem) =
-                self.host
-                    .call(&owned.profile, UNINSTALL, json!({ "id": owned.id }))
-            && !(list.is_none() && problem.contains(NOT_INSTALLED))
-        {
-            self.out
-                .problems
-                .push(format!("{} in {}: {problem}", owned.name, owned.profile));
-            return;
-        }
-        let gone = self.journal.lock().forget(|known| known != owned);
-        match gone {
-            Ok(_) => self.out.removed.push(owned.clone()),
-            Err(problem) => self.out.problems.push(problem),
-        }
-    }
-
-    fn profile(&mut self, profile: &str, wanted: &[Wanted], keep: &BTreeSet<String>) {
-        let list = match listed(self.host, profile) {
-            Ok(list) => list,
-            Err(problem) => {
-                self.out
-                    .problems
-                    .push(format!("couldn't list extensions in {profile}: {problem}"));
-                return;
-            }
-        };
-        for item in wanted {
-            let owned = self
-                .journal
-                .lock()
-                .find(self.plugin, &item.name, profile)
-                .cloned();
-            match owned {
-                Some(owned) if list.iter().any(|listed| listed.id == owned.id) => {
-                    if owned.digest != item.digest {
-                        self.refresh(profile, item, owned, &list);
-                    }
-                }
-                Some(owned) => {
-                    let _ = self.journal.lock().forget(|known| *known != owned);
-                    self.install(profile, item, &list);
-                }
-                None => self.install(profile, item, &list),
-            }
-        }
-        let stale: Vec<Owned> = self
-            .journal
-            .lock()
-            .of(self.plugin)
-            .into_iter()
-            .filter(|owned| owned.profile == profile)
-            .filter(|owned| !keep.contains(&owned.name))
-            .filter(|owned| wanted.iter().all(|item| item.name != owned.name))
-            .collect();
-        for owned in stale {
-            self.remove(&owned, Some(&list));
-        }
-    }
+pub fn timed_out(problem: &str) -> bool {
+    problem.starts_with(NO_ANSWER)
 }
 
 pub fn sync(
@@ -300,6 +104,7 @@ pub fn sync(
         journal,
         plugin,
         owned_root: &owned_root,
+        now_ms: now_ms(),
         out: Synced::default(),
     };
     for profile in &profiles {
@@ -319,13 +124,26 @@ pub fn remove_all(
 ) -> Synced {
     let profiles = host.profiles();
     let owned = journal.lock().of(plugin);
+    let waiting: BTreeSet<String> = journal
+        .lock()
+        .pending_of(plugin)
+        .into_iter()
+        .map(|pending| pending.profile)
+        .collect();
+    let owned_root = staging::plugin_dir(data_dir, plugin).unwrap_or_default();
     let mut round = Round {
         host,
         journal,
         plugin,
-        owned_root: Path::new(""),
+        owned_root: &owned_root,
+        now_ms: now_ms(),
         out: Synced::default(),
     };
+    for profile in waiting.iter().filter(|profile| profiles.contains(*profile)) {
+        if let Ok(list) = listed(host, profile) {
+            round.reconcile_pending(profile, &[], &list);
+        }
+    }
     for entry in owned {
         if profiles.contains(&entry.profile) {
             let list = listed(host, &entry.profile).ok();
@@ -337,15 +155,15 @@ pub fn remove_all(
             ));
         }
     }
-    if journal.lock().of(plugin).is_empty()
-        && let Some(dir) = staging::plugin_dir(data_dir, plugin)
-        && dir.exists()
-        && let Err(error) = std::fs::remove_dir_all(&dir)
+    if !journal.lock().holds(plugin)
+        && !owned_root.as_os_str().is_empty()
+        && owned_root.exists()
+        && let Err(error) = std::fs::remove_dir_all(&owned_root)
     {
         round
             .out
             .problems
-            .push(format!("couldn't remove {}: {error}", dir.display()));
+            .push(format!("couldn't remove {}: {error}", owned_root.display()));
     }
     round.out
 }
@@ -363,9 +181,8 @@ pub fn reconcile_orphans(
     }
     let orphans: BTreeSet<String> = journal
         .lock()
-        .all()
-        .iter()
-        .map(|owned| owned.plugin.clone())
+        .plugins()
+        .into_iter()
         .filter(|plugin| !keep.contains(plugin))
         .collect();
     for plugin in orphans {
@@ -380,7 +197,7 @@ pub fn reconcile_orphans(
             if folder
                 && super::manifest::valid_id(&name)
                 && !keep.contains(&name)
-                && journal.lock().of(&name).is_empty()
+                && !journal.lock().holds(&name)
             {
                 let _ = std::fs::remove_dir_all(entry.path());
             }

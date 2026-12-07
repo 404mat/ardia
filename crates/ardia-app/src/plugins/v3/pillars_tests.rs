@@ -9,9 +9,11 @@ use sha2::{Digest, Sha256};
 use super::bridge_shim::{self, BridgeConfig};
 use super::contributions::SCRIPTS_NAME;
 use super::extensions::{self, ExtensionHost, Wanted};
-use super::scripts::{ScriptSet, match_regex, parse_script, parse_style};
+use super::scripts::{ScriptSet, parse_script, parse_style};
 use super::staging::{self, Journal, Owned};
+use super::style_shim;
 use super::themes::{PluginThemes, Themes, parse_override, site_matches, web_host};
+use super::url_match::compile;
 
 pub fn fake_id(seed: &str) -> String {
     Sha256::digest(seed.as_bytes())
@@ -264,10 +266,11 @@ fn orphans_are_uninstalled_at_startup_but_unloaded_profiles_keep_their_records()
     let data = tempfile::tempdir().unwrap();
     let engine = FakeEngine::with_profiles(&["Default"]);
     let orphan = fake_id("orphan");
-    engine
-        .installed
-        .lock()
-        .insert("Default".into(), vec![(orphan.clone(), "/x".into())]);
+    let staged = staging::staged_dir(data.path(), "old", "companion").unwrap();
+    engine.installed.lock().insert(
+        "Default".into(),
+        vec![(orphan.clone(), staged.display().to_string())],
+    );
     let journal = Mutex::new(Journal::load(data.path()));
     for (profile, id) in [("Default", orphan), ("Gone", fake_id("gone"))] {
         journal
@@ -278,6 +281,7 @@ fn orphans_are_uninstalled_at_startup_but_unloaded_profiles_keep_their_records()
                 profile: profile.into(),
                 id,
                 digest: String::new(),
+                crx: false,
             })
             .unwrap();
     }
@@ -325,12 +329,19 @@ fn the_synthesized_extension_covers_worlds_timing_frames_and_live_style_updates(
     .unwrap();
     set.put_style(style).unwrap();
     let files: BTreeMap<String, String> = set
-        .synthesize("Sink", Some(&config()))
+        .synthesize("p", "Sink", Some(&config()))
         .into_iter()
         .collect();
     let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
     let entries = manifest["content_scripts"].as_array().unwrap();
-    assert_eq!(entries[0]["css"], json!(["css/look.css"]));
+    assert_eq!(
+        entries[0]["js"],
+        json!([style_shim::STYLE_FILE, "css/look.js"])
+    );
+    assert!(
+        entries[0].get("css").is_none(),
+        "no static css is left behind"
+    );
     assert_eq!(
         entries[0]["run_at"], "document_start",
         "styles land before first paint"
@@ -345,7 +356,14 @@ fn the_synthesized_extension_covers_worlds_timing_frames_and_live_style_updates(
     );
     assert_eq!(
         manifest["background"]["service_worker"],
-        bridge_shim::BACKGROUND_FILE
+        bridge_shim::WORKER_FILE
+    );
+    assert!(files[bridge_shim::WORKER_FILE].contains("/__ardia/background.js"));
+    assert!(files[bridge_shim::WORKER_FILE].contains("/__ardia/styles.js"));
+    assert_eq!(manifest["permissions"], json!(["scripting"]));
+    assert_eq!(
+        manifest["host_permissions"],
+        json!(["https://example.com/*"])
     );
     let secret = "a".repeat(64);
     assert!(files[bridge_shim::BACKGROUND_FILE].contains(&secret));
@@ -353,6 +371,8 @@ fn the_synthesized_extension_covers_worlds_timing_frames_and_live_style_updates(
         bridge_shim::CONTENT_FILE,
         bridge_shim::RELAY_FILE,
         bridge_shim::MAIN_FILE,
+        style_shim::STYLE_FILE,
+        "css/look.js",
         "js/main/0.js",
     ] {
         assert!(
@@ -361,9 +381,13 @@ fn the_synthesized_extension_covers_worlds_timing_frames_and_live_style_updates(
         );
     }
     set.update_style("look", "body{color:blue}".into()).unwrap();
-    let files: BTreeMap<String, String> = set.synthesize("Sink", None).into_iter().collect();
-    assert_eq!(files["css/look.css"], "body{color:blue}");
+    let files: BTreeMap<String, String> = set.synthesize("p", "Sink", None).into_iter().collect();
+    assert!(files["css/look.js"].contains("body{color:blue}"));
     assert!(!files.contains_key(bridge_shim::BACKGROUND_FILE));
+    assert_eq!(
+        serde_json::from_str::<Value>(&files["manifest.json"]).unwrap()["background"]["service_worker"],
+        style_shim::STYLE_WORKER_FILE
+    );
     assert!(set.update_style("missing", String::new()).is_err());
     assert!(set.remove_style("look") && !set.remove_style("look"));
     let webkit = set.webkit("plugin:p", Some("p"));
@@ -405,14 +429,11 @@ fn runtime_scripts_stay_on_web_sites_the_plugin_listed() {
         "no grant takes nothing"
     );
     assert_eq!(
-        match_regex("https://*.example.com/a/*").unwrap(),
-        "^https:\\/\\/([^/:]+\\.)?example\\.com(:\\d+)?\\/a\\/.*$"
+        compile("https://*.example.com/a/*").unwrap()["path"],
+        json!(["/a/", ""])
     );
-    assert_eq!(
-        match_regex("*://*/*").unwrap(),
-        "^https?:\\/\\/[^/:]+(:\\d+)?\\/.*$"
-    );
-    assert!(match_regex("file:///*").is_none());
+    assert_eq!(compile("*://*/*").unwrap()["anyHost"], true);
+    assert!(compile("file:///*").is_none());
 }
 
 #[test]
@@ -420,7 +441,7 @@ fn bundled_extensions_get_the_bridge_without_exposing_its_secret() {
     let dir = tempfile::tempdir().unwrap();
     plugin_with_extension(dir.path());
     let ext = dir.path().join("ext");
-    bridge_shim::inject(&ext, &config()).unwrap();
+    bridge_shim::inject(&ext, &config(), "companion").unwrap();
     let manifest: Value =
         serde_json::from_str(&std::fs::read_to_string(ext.join("manifest.json")).unwrap()).unwrap();
     assert_eq!(
@@ -451,11 +472,11 @@ fn bundled_extensions_get_the_bridge_without_exposing_its_secret() {
         r#"{"manifest_version":3,"web_accessible_resources":[{"resources":["*"],"matches":["<all_urls>"]}]}"#,
     )
     .unwrap();
-    assert!(bridge_shim::patch_manifest(&mut exposing, "p").is_err());
+    assert!(bridge_shim::patch_manifest(&mut exposing, "p", "companion").is_err());
     let mut v2 =
         serde_json::from_str::<serde_json::Map<String, Value>>(r#"{"manifest_version":2}"#)
             .unwrap();
-    assert!(bridge_shim::patch_manifest(&mut v2, "p").is_err());
+    assert!(bridge_shim::patch_manifest(&mut v2, "p", "companion").is_err());
     assert!(bridge_shim::glob_matches(
         "__ardia/*",
         "__ardia/background.js"
@@ -516,7 +537,10 @@ fn themes_apply_live_follow_the_site_and_revert_completely() {
     );
     assert_eq!(themes.applied().unwrap().roles, accent.roles);
     assert!(themes.set_host(Some("github.com".into())));
-    assert_eq!(themes.applied().unwrap().roles, github.roles);
+    let mut layered = ardia_theme::plugin_overlay::Overlay::default();
+    layered.layer(&accent.for_mode(true));
+    layered.layer(&github.for_mode(true));
+    assert_eq!(themes.applied().unwrap().roles, layered.roles);
     assert!(themes.set_host(Some("docs.github.com".into())));
     assert_eq!(themes.applied().unwrap().roles, accent.roles);
     assert!(themes.set_base("q", "other", Some(github)));

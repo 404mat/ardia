@@ -11,6 +11,7 @@ pub const MAX_MATCHES: usize = 32;
 pub const MAX_FILES: usize = 16;
 pub const MAX_SITES: usize = 32;
 pub const MAX_PATTERN_BYTES: usize = 512;
+pub const MAX_MATCH_STARS: usize = 16;
 pub const MAX_PATH_BYTES: usize = 256;
 pub const MAX_NAME_BYTES: usize = 40;
 pub const MAX_ITEM_ID_BYTES: usize = 64;
@@ -213,6 +214,7 @@ fn valid_host_pattern(host: &str) -> bool {
 pub fn valid_match(pattern: &str) -> bool {
     if pattern.is_empty()
         || pattern.len() > MAX_PATTERN_BYTES
+        || pattern.matches('*').count() > MAX_MATCH_STARS
         || pattern.chars().any(|c| {
             c.is_control() || c.is_whitespace() || matches!(c, '\\' | '"' | '\'' | '<' | '>' | '`')
         })
@@ -359,8 +361,19 @@ fn read_extensions(
         .collect()
 }
 
+fn unique_ids<'a>(kind: &str, ids: impl Iterator<Item = &'a str>, problems: &mut Vec<String>) {
+    let mut seen = std::collections::BTreeSet::new();
+    for id in ids {
+        if !seen.insert(id) {
+            problems.push(format!(
+                "contributes.{kind} has more than one item with the id {id}"
+            ));
+        }
+    }
+}
+
 fn read_scripts(contributes: &Map<String, Value>, problems: &mut Vec<String>) -> Vec<ScriptDecl> {
-    object_list(contributes, "scripts", MAX_SCRIPTS, problems)
+    let scripts: Vec<ScriptDecl> = object_list(contributes, "scripts", MAX_SCRIPTS, problems)
         .into_iter()
         .enumerate()
         .filter_map(|(index, item)| {
@@ -408,11 +421,17 @@ fn read_scripts(contributes: &Map<String, Value>, problems: &mut Vec<String>) ->
                 all_frames,
             })
         })
-        .collect()
+        .collect();
+    unique_ids(
+        "scripts",
+        scripts.iter().map(|script| script.id.as_str()),
+        problems,
+    );
+    scripts
 }
 
 fn read_styles(contributes: &Map<String, Value>, problems: &mut Vec<String>) -> Vec<StyleDecl> {
-    object_list(contributes, "styles", MAX_STYLES, problems)
+    let styles: Vec<StyleDecl> = object_list(contributes, "styles", MAX_STYLES, problems)
         .into_iter()
         .enumerate()
         .filter_map(|(index, item)| {
@@ -442,7 +461,13 @@ fn read_styles(contributes: &Map<String, Value>, problems: &mut Vec<String>) -> 
                 all_frames,
             })
         })
-        .collect()
+        .collect();
+    unique_ids(
+        "styles",
+        styles.iter().map(|style| style.id.as_str()),
+        problems,
+    );
+    styles
 }
 
 fn read_themes(contributes: &Map<String, Value>, problems: &mut Vec<String>) -> Vec<ThemeDecl> {

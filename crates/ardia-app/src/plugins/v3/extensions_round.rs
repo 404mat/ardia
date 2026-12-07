@@ -1,0 +1,427 @@
+use std::collections::BTreeSet;
+use std::path::Path;
+
+use parking_lot::Mutex;
+use serde_json::{Value, json};
+
+use super::crx;
+use super::extensions::{
+    ALREADY_HAD, ExtensionHost, INSTALL, INSTALL_CRX, Listed, NOT_INSTALLED, OTHER_ID, RELOAD,
+    Synced, UNINSTALL, Wanted, listed, timed_out,
+};
+use super::staging::{Journal, Owned, Pending, valid_extension_id};
+
+pub const MISMATCH: &str = "the engine installed a different extension than the package names";
+
+pub fn path_text(path: &Path) -> String {
+    path.to_string_lossy().into_owned()
+}
+
+fn trimmed(text: &str) -> String {
+    text.strip_prefix("/private")
+        .filter(|rest| rest.starts_with("/var/") || rest.starts_with("/tmp/"))
+        .unwrap_or(text)
+        .to_owned()
+}
+
+pub fn under(base: &Path, loaded: &str) -> bool {
+    !loaded.is_empty() && Path::new(&trimmed(loaded)).starts_with(trimmed(&path_text(base)))
+}
+
+pub fn in_crx_store(loaded: &str, id: &str) -> bool {
+    let parts: Vec<_> = Path::new(loaded)
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy().into_owned())
+        .collect();
+    parts
+        .windows(2)
+        .any(|pair| pair[0] == "Extensions" && pair[1] == id)
+}
+
+fn installed_id(reply: &Value) -> Result<String, String> {
+    if reply.get("canceled").and_then(Value::as_bool) == Some(true) {
+        return Err("the install was canceled".into());
+    }
+    reply
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| valid_extension_id(id))
+        .map(str::to_owned)
+        .ok_or_else(|| "the extension didn't load".into())
+}
+
+pub fn now_ms() -> i64 {
+    ardia_state::store::now_ms()
+}
+
+pub struct Round<'a> {
+    pub host: &'a dyn ExtensionHost,
+    pub journal: &'a Mutex<Journal>,
+    pub plugin: &'a str,
+    pub owned_root: &'a Path,
+    pub now_ms: i64,
+    pub out: Synced,
+}
+
+impl Round<'_> {
+    fn problem(&mut self, profile: &str, name: &str, problem: &str) {
+        self.out
+            .problems
+            .push(format!("{name} in {profile}: {problem}"));
+    }
+
+    fn taken_over(&self, crx: bool, item: &Listed) -> bool {
+        !crx && !item.path.is_empty()
+            && !under(self.owned_root, &item.path)
+            && !in_crx_store(&item.path, &item.id)
+    }
+
+    fn pending(&self, profile: &str, wanted: &Wanted, expected: Option<String>) -> Pending {
+        Pending {
+            plugin: self.plugin.to_owned(),
+            name: wanted.name.clone(),
+            profile: profile.to_owned(),
+            expected_id: expected,
+            path: path_text(&wanted.path),
+            crx: wanted.crx,
+            discard: false,
+            since_ms: self.now_ms,
+        }
+    }
+
+    fn settle(&mut self, done: &Pending) {
+        if let Err(problem) = self.journal.lock().settle(|known| !known.same_slot(done)) {
+            self.out.problems.push(problem);
+        }
+    }
+
+    fn rollback(&mut self, profile: &str, wanted: &Wanted, id: &str, reason: &str) {
+        let slot = self.pending(profile, wanted, None);
+        match self.host.call(profile, UNINSTALL, json!({ "id": id })) {
+            Ok(_) => {
+                self.settle(&slot);
+                self.problem(
+                    profile,
+                    &wanted.name,
+                    &format!("{reason}, so it was removed"),
+                );
+            }
+            Err(error) => {
+                let retry = Pending {
+                    discard: true,
+                    expected_id: Some(id.to_owned()),
+                    ..slot.clone()
+                };
+                let kept = self.journal.lock().begin(retry);
+                self.settle(&slot);
+                let again = match kept {
+                    Ok(()) => "Ardia will remove it on the next cleanup".to_owned(),
+                    Err(problem) => format!("tracking it for cleanup failed too ({problem})"),
+                };
+                self.problem(
+                    profile,
+                    &wanted.name,
+                    &format!("{reason}, and removing it failed ({error}); {again}"),
+                );
+            }
+        }
+    }
+
+    fn expected(&self, wanted: &Wanted) -> Result<Option<String>, String> {
+        if wanted.crx {
+            crx::id_from_file(&wanted.path).map(Some)
+        } else {
+            crx::id_from_manifest_key(&wanted.path)
+        }
+    }
+
+    pub fn install(&mut self, profile: &str, wanted: &Wanted, list: &[Listed]) {
+        let expected = match self.expected(wanted) {
+            Ok(expected) => expected,
+            Err(problem) => return self.problem(profile, &wanted.name, &problem),
+        };
+        if let Some(expected) = &expected
+            && let Some(item) = list.iter().find(|item| item.id == *expected)
+            && (wanted.crx || !under(self.owned_root, &item.path))
+        {
+            return self.problem(profile, &wanted.name, ALREADY_HAD);
+        }
+        let slot = self.pending(profile, wanted, expected.clone());
+        if let Err(problem) = self.journal.lock().begin(slot.clone()) {
+            return self.problem(profile, &wanted.name, &problem);
+        }
+        let service = if wanted.crx { INSTALL_CRX } else { INSTALL };
+        let reply = self
+            .host
+            .call(profile, service, json!({ "path": path_text(&wanted.path) }))
+            .and_then(|reply| installed_id(&reply));
+        let id = match reply {
+            Ok(id) => id,
+            Err(problem) => {
+                if !timed_out(&problem) {
+                    self.settle(&slot);
+                }
+                return self.problem(profile, &wanted.name, &problem);
+            }
+        };
+        let preexisting = list.iter().find(|item| item.id == id);
+        if wanted.crx && expected.as_deref() != Some(id.as_str()) {
+            if preexisting.is_some() {
+                self.settle(&slot);
+                return self.problem(profile, &wanted.name, MISMATCH);
+            }
+            return self.rollback(profile, wanted, &id, MISMATCH);
+        }
+        let ours = preexisting.is_none_or(|item| !wanted.crx && under(self.owned_root, &item.path));
+        if !ours {
+            self.settle(&slot);
+            return self.problem(profile, &wanted.name, ALREADY_HAD);
+        }
+        let owned = Owned {
+            plugin: self.plugin.to_owned(),
+            name: wanted.name.clone(),
+            profile: profile.to_owned(),
+            id: id.clone(),
+            digest: wanted.digest.clone(),
+            crx: wanted.crx,
+        };
+        let recorded = self.journal.lock().record(owned.clone());
+        match recorded {
+            Ok(()) => {
+                self.settle(&slot);
+                self.out.installed.push(owned);
+            }
+            Err(problem) => {
+                let _ = self.journal.lock().forget(|known| *known != owned);
+                let reason = format!("Ardia couldn't record the install ({problem})");
+                self.rollback(profile, wanted, &id, &reason);
+            }
+        }
+    }
+
+    fn refresh_crx(
+        &mut self,
+        profile: &str,
+        wanted: &Wanted,
+        owned: &Owned,
+        list: &[Listed],
+    ) -> bool {
+        match self.expected(wanted) {
+            Err(problem) => {
+                self.problem(profile, &wanted.name, &problem);
+                return false;
+            }
+            Ok(Some(expected)) if expected == owned.id => {}
+            Ok(_) => {
+                self.problem(profile, &wanted.name, OTHER_ID);
+                return false;
+            }
+        }
+        let reply = self
+            .host
+            .call(
+                profile,
+                INSTALL_CRX,
+                json!({ "path": path_text(&wanted.path) }),
+            )
+            .and_then(|reply| installed_id(&reply));
+        match reply {
+            Ok(id) if id == owned.id => true,
+            Ok(id) if list.iter().any(|item| item.id == id) => {
+                self.problem(profile, &wanted.name, MISMATCH);
+                false
+            }
+            Ok(id) => {
+                self.rollback(profile, wanted, &id, MISMATCH);
+                false
+            }
+            Err(problem) => {
+                self.problem(profile, &wanted.name, &problem);
+                false
+            }
+        }
+    }
+
+    fn refresh_unpacked(&mut self, profile: &str, wanted: &Wanted, owned: &Owned) -> bool {
+        let reply = match crx::id_from_manifest_key(&wanted.path) {
+            Err(problem) => Err(problem),
+            Ok(Some(expected)) if expected != owned.id => Err(OTHER_ID.to_owned()),
+            Ok(_) => self
+                .host
+                .call(profile, RELOAD, json!({ "id": owned.id }))
+                .map(|_| ()),
+        };
+        match reply {
+            Ok(()) => true,
+            Err(problem) => {
+                self.problem(profile, &wanted.name, &problem);
+                false
+            }
+        }
+    }
+
+    pub fn refresh(&mut self, profile: &str, wanted: &Wanted, owned: Owned, list: &[Listed]) {
+        let current = list.iter().find(|item| item.id == owned.id);
+        if current.is_some_and(|item| self.taken_over(wanted.crx, item)) {
+            let _ = self.journal.lock().forget(|known| *known != owned);
+            return self.problem(profile, &wanted.name, ALREADY_HAD);
+        }
+        let refreshed = if wanted.crx {
+            self.refresh_crx(profile, wanted, &owned, list)
+        } else {
+            self.refresh_unpacked(profile, wanted, &owned)
+        };
+        if !refreshed {
+            return;
+        }
+        let owned = Owned {
+            digest: wanted.digest.clone(),
+            crx: wanted.crx,
+            ..owned
+        };
+        match self.journal.lock().record(owned.clone()) {
+            Ok(()) => self.out.reloaded.push(owned),
+            Err(problem) => self.out.problems.push(problem),
+        }
+    }
+
+    pub fn remove(&mut self, owned: &Owned, list: Option<&[Listed]>) {
+        let item = list.and_then(|list| list.iter().find(|item| item.id == owned.id));
+        if item.is_some_and(|item| self.taken_over(owned.crx, item)) {
+            if let Err(problem) = self.journal.lock().forget(|known| known != owned) {
+                self.out.problems.push(problem);
+            }
+            return;
+        }
+        let present = list.is_none() || item.is_some();
+        if present
+            && let Err(problem) =
+                self.host
+                    .call(&owned.profile, UNINSTALL, json!({ "id": owned.id }))
+            && !(list.is_none() && problem.contains(NOT_INSTALLED))
+        {
+            return self.problem(&owned.profile, &owned.name, &problem);
+        }
+        let gone = self.journal.lock().forget(|known| known != owned);
+        match gone {
+            Ok(_) => self.out.removed.push(owned.clone()),
+            Err(problem) => self.out.problems.push(problem),
+        }
+    }
+
+    fn found<'l>(&self, entry: &Pending, list: &'l [Listed]) -> Option<&'l Listed> {
+        list.iter().find(|item| match &entry.expected_id {
+            Some(id) => item.id == *id,
+            None => {
+                !entry.crx && !entry.path.is_empty() && trimmed(&item.path) == trimmed(&entry.path)
+            }
+        })
+    }
+
+    pub fn reconcile_pending(&mut self, profile: &str, wanted: &[Wanted], list: &[Listed]) -> bool {
+        let mut changed = false;
+        let entries: Vec<Pending> = self
+            .journal
+            .lock()
+            .pending_of(self.plugin)
+            .into_iter()
+            .filter(|entry| entry.profile == profile)
+            .collect();
+        for entry in entries {
+            let Some(item) = self.found(&entry, list) else {
+                if entry.stale(self.now_ms) {
+                    self.settle(&entry);
+                }
+                continue;
+            };
+            let id = item.id.clone();
+            let owns = self.journal.lock().owns(profile, &id);
+            if owns || (!entry.discard && self.taken_over(entry.crx, item)) {
+                self.settle(&entry);
+                continue;
+            }
+            let wants = !entry.discard
+                && wanted.iter().any(|known| known.name == entry.name)
+                && self
+                    .journal
+                    .lock()
+                    .find(self.plugin, &entry.name, profile)
+                    .is_none();
+            if wants {
+                let owned = Owned {
+                    plugin: self.plugin.to_owned(),
+                    name: entry.name.clone(),
+                    profile: profile.to_owned(),
+                    id,
+                    digest: String::new(),
+                    crx: entry.crx,
+                };
+                changed = true;
+                match self.journal.lock().record(owned.clone()) {
+                    Ok(()) => self.out.installed.push(owned),
+                    Err(problem) => {
+                        self.out.problems.push(problem);
+                        continue;
+                    }
+                }
+                self.settle(&entry);
+                continue;
+            }
+            changed = true;
+            match self.host.call(profile, UNINSTALL, json!({ "id": id })) {
+                Ok(_) => self.settle(&entry),
+                Err(problem) if problem.contains(NOT_INSTALLED) => self.settle(&entry),
+                Err(problem) => self.problem(profile, &entry.name, &problem),
+            }
+        }
+        changed
+    }
+
+    pub fn profile(&mut self, profile: &str, wanted: &[Wanted], keep: &BTreeSet<String>) {
+        let list = match listed(self.host, profile) {
+            Ok(list) => list,
+            Err(problem) => {
+                self.out
+                    .problems
+                    .push(format!("couldn't list extensions in {profile}: {problem}"));
+                return;
+            }
+        };
+        let list = if self.reconcile_pending(profile, wanted, &list) {
+            listed(self.host, profile).unwrap_or(list)
+        } else {
+            list
+        };
+        for item in wanted {
+            let owned = self
+                .journal
+                .lock()
+                .find(self.plugin, &item.name, profile)
+                .cloned();
+            match owned {
+                Some(owned) if list.iter().any(|listed| listed.id == owned.id) => {
+                    if owned.digest != item.digest {
+                        self.refresh(profile, item, owned, &list);
+                    }
+                }
+                Some(owned) => {
+                    let _ = self.journal.lock().forget(|known| *known != owned);
+                    self.install(profile, item, &list);
+                }
+                None => self.install(profile, item, &list),
+            }
+        }
+        let stale: Vec<Owned> = self
+            .journal
+            .lock()
+            .of(self.plugin)
+            .into_iter()
+            .filter(|owned| owned.profile == profile)
+            .filter(|owned| !keep.contains(&owned.name))
+            .filter(|owned| wanted.iter().all(|item| item.name != owned.name))
+            .collect();
+        for owned in stale {
+            self.remove(&owned, Some(&list));
+        }
+    }
+}

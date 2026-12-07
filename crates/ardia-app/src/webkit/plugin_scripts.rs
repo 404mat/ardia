@@ -6,15 +6,16 @@ use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{MainThreadMarker, MainThreadOnly, define_class, msg_send};
 use objc2_foundation::NSString;
 use objc2_web_kit::{
-    WKContentWorld, WKScriptMessage, WKScriptMessageHandlerWithReply, WKUserContentController,
-    WKUserScript, WKUserScriptInjectionTime, WKWebView,
+    WKContentWorld, WKFrameInfo, WKScriptMessage, WKScriptMessageHandlerWithReply,
+    WKUserContentController, WKUserScript, WKUserScriptInjectionTime, WKWebView,
 };
 use serde_json::Value;
 
 use crate::plugins::v3::scripts::WebKitScript;
+use crate::plugins::v3::style_shim::FRAME_HANDLER;
 use crate::plugins::v3::webkit_bridge::{
-    self, Answer as Outcome, HANDLER_NAME, Inbound, MAX_PENDING, STOPPED, WebKitPlan, admits,
-    world_name,
+    self, Answer as Outcome, Fence, HANDLER_NAME, Inbound, MAX_FRAMES, MAX_PENDING, STOPPED,
+    WebKitPlan, admits, subframe_styles, world_name,
 };
 use crate::webkit::answer::Answer;
 
@@ -52,6 +53,12 @@ struct Controller {
     weak: Weak<WKUserContentController>,
     private: bool,
     bridged: Vec<String>,
+    framed: Vec<String>,
+}
+
+struct Frame {
+    web: Weak<WKWebView>,
+    info: Retained<WKFrameInfo>,
 }
 
 struct Owner {
@@ -66,6 +73,8 @@ struct Registry {
     controllers: Vec<Controller>,
     views: Vec<Weak<WKWebView>>,
     owners: BTreeMap<String, Owner>,
+    frames: BTreeMap<String, Vec<Frame>>,
+    fence: Fence,
     pending: BTreeMap<u64, (String, Reply)>,
     next: u64,
     handler: Option<Retained<Handler>>,
@@ -145,6 +154,34 @@ fn bridge_off(controller: &WKUserContentController, mtm: MainThreadMarker, owner
     };
 }
 
+fn frames_on(
+    controller: &WKUserContentController,
+    handler: &Handler,
+    mtm: MainThreadMarker,
+    owner: &str,
+) {
+    unsafe {
+        controller.addScriptMessageHandlerWithReply_contentWorld_name(
+            ProtocolObject::from_ref(handler),
+            &world(mtm, owner),
+            &NSString::from_str(FRAME_HANDLER),
+        )
+    };
+}
+
+fn frames_off(controller: &WKUserContentController, mtm: MainThreadMarker, owner: &str) {
+    unsafe {
+        controller.removeScriptMessageHandlerForName_contentWorld(
+            &NSString::from_str(FRAME_HANDLER),
+            &world(mtm, owner),
+        )
+    };
+}
+
+fn wants_frames(entry: &Owner) -> bool {
+    !entry.styles.is_empty()
+}
+
 pub fn attach(controller: &WKUserContentController, private: bool) {
     let Some(mtm) = MainThreadMarker::new() else {
         return;
@@ -162,6 +199,7 @@ pub fn attach(controller: &WKUserContentController, private: bool) {
             return;
         }
         let mut bridged = Vec::new();
+        let mut framed = Vec::new();
         let handler = registry.handler.clone();
         for (owner, entry) in &registry.owners {
             if !admits(private, entry.allow_private) {
@@ -174,11 +212,16 @@ pub fn attach(controller: &WKUserContentController, private: bool) {
                 bridge_on(controller, handler, mtm, owner);
                 bridged.push(owner.clone());
             }
+            if let (true, Some(handler)) = (wants_frames(entry), &handler) {
+                frames_on(controller, handler, mtm, owner);
+                framed.push(owner.clone());
+            }
         }
         registry.controllers.push(Controller {
             weak: Weak::from(controller),
             private,
             bridged,
+            framed,
         });
     });
 }
@@ -214,15 +257,60 @@ fn live_views(registry: &Registry, allow_private: bool) -> Vec<(Retained<WKWebVi
         .collect()
 }
 
-fn evaluate(mtm: MainThreadMarker, web: &WKWebView, owner: &str, js: &str) {
+fn evaluate(
+    mtm: MainThreadMarker,
+    web: &WKWebView,
+    frame: Option<&WKFrameInfo>,
+    owner: &str,
+    js: &str,
+) {
     unsafe {
         web.evaluateJavaScript_inFrame_inContentWorld_completionHandler(
             &NSString::from_str(js),
-            None,
+            frame,
             &world(mtm, owner),
             None,
         )
     };
+}
+
+fn live_frames(
+    registry: &mut Registry,
+    owner: &str,
+) -> Vec<(Retained<WKWebView>, Retained<WKFrameInfo>)> {
+    let Some(frames) = registry.frames.get_mut(owner) else {
+        return Vec::new();
+    };
+    frames.retain(|frame| frame.web.load().is_some());
+    frames
+        .iter()
+        .filter_map(|frame| Some((frame.web.load()?, frame.info.clone())))
+        .collect()
+}
+
+fn note_frame(message: &WKScriptMessage, owner: &str) {
+    let info = unsafe { message.frameInfo() };
+    if unsafe { info.isMainFrame() } {
+        return;
+    }
+    let Some(web) = (unsafe { info.webView() }) else {
+        return;
+    };
+    REGISTRY.with(|registry| {
+        let mut registry = registry.borrow_mut();
+        if !registry.owners.get(owner).is_some_and(wants_frames) {
+            return;
+        }
+        let frames = registry.frames.entry(owner.to_owned()).or_default();
+        frames.retain(|frame| frame.web.load().is_some());
+        if frames.len() >= MAX_FRAMES {
+            frames.remove(0);
+        }
+        frames.push(Frame {
+            web: Weak::from(&*web),
+            info,
+        });
+    });
 }
 
 pub fn set(owner: &str, plan: WebKitPlan) {
@@ -240,8 +328,17 @@ pub fn set(owner: &str, plan: WebKitPlan) {
         .filter(|script| script.style)
         .cloned()
         .collect();
-    let cleared = plan.scripts.is_empty() && plan.inbound.is_none();
-    let (dropped, restyle) = REGISTRY.with(|registry| {
+    let cleared = plan.is_cleared();
+    let admitted_plan = REGISTRY.with(|registry| {
+        registry
+            .borrow_mut()
+            .fence
+            .admit(owner, plan.generation, cleared)
+    });
+    if !admitted_plan {
+        return;
+    }
+    let (dropped, restyle, subframes) = REGISTRY.with(|registry| {
         let mut registry = registry.borrow_mut();
         let old = if cleared {
             registry.owners.remove(owner)
@@ -258,15 +355,17 @@ pub fn set(owner: &str, plan: WebKitPlan) {
         };
         let had_styles = old.as_ref().is_some_and(|old| !old.styles.is_empty());
         let gone = old.map(|old| old.scripts).unwrap_or_default();
-        let handler = match plan.inbound {
-            Some(_) => Some(
+        let framing = !cleared && !styles.is_empty();
+        let handler = match plan.inbound.is_some() || framing {
+            true => Some(
                 registry
                     .handler
                     .get_or_insert_with(|| Handler::create(mtm))
                     .clone(),
             ),
-            None => None,
+            false => None,
         };
+        let bridging = plan.inbound.is_some();
         registry
             .controllers
             .retain(|known| known.weak.load().is_some());
@@ -277,7 +376,7 @@ pub fn set(owner: &str, plan: WebKitPlan) {
             let admitted = !cleared && admits(entry.private, plan.allow_private);
             reinstall(&controller, &gone, if admitted { &added } else { &[] });
             let has = entry.bridged.iter().any(|known| known == owner);
-            match (&handler, admitted, has) {
+            match (handler.as_ref().filter(|_| bridging), admitted, has) {
                 (Some(handler), true, false) => {
                     bridge_on(&controller, handler, mtm, owner);
                     entry.bridged.push(owner.to_owned());
@@ -288,8 +387,20 @@ pub fn set(owner: &str, plan: WebKitPlan) {
                 }
                 _ => {}
             }
+            let framed = entry.framed.iter().any(|known| known == owner);
+            match (handler.as_ref().filter(|_| framing), admitted, framed) {
+                (Some(handler), true, false) => {
+                    frames_on(&controller, handler, mtm, owner);
+                    entry.framed.push(owner.to_owned());
+                }
+                (None, _, true) | (_, false, true) => {
+                    frames_off(&controller, mtm, owner);
+                    entry.framed.retain(|known| known != owner);
+                }
+                _ => {}
+            }
         }
-        let dropped: Vec<Reply> = if handler.is_none() {
+        let dropped: Vec<Reply> = if !bridging {
             let ids: Vec<u64> = registry
                 .pending
                 .iter()
@@ -308,14 +419,34 @@ pub fn set(owner: &str, plan: WebKitPlan) {
         } else {
             Vec::new()
         };
-        (dropped, restyle)
+        let subframes = live_frames(&mut registry, owner);
+        if cleared || styles.is_empty() {
+            registry.frames.remove(owner);
+        }
+        (dropped, restyle, subframes)
     });
     drop(dropped);
-    for (web, admitted) in restyle {
-        let shown: &[WebKitScript] = if admitted && !cleared { &styles } else { &[] };
+    let nested = subframe_styles(&styles);
+    for (web, admitted) in &restyle {
+        let shown: &[WebKitScript] = if *admitted && !cleared { &styles } else { &[] };
+        evaluate(
+            mtm,
+            web,
+            None,
+            owner,
+            &webkit_bridge::style_sync_js(owner, shown),
+        );
+    }
+    for (web, frame) in subframes {
+        let admitted = restyle
+            .iter()
+            .find(|(known, _)| *known == web)
+            .is_some_and(|(_, admitted)| *admitted);
+        let shown: &[WebKitScript] = if admitted && !cleared { &nested } else { &[] };
         evaluate(
             mtm,
             &web,
+            Some(&frame),
             owner,
             &webkit_bridge::style_sync_js(owner, shown),
         );
@@ -351,6 +482,12 @@ fn received(
     let name = unsafe { message.world().name() }
         .map(|name| name.to_string())
         .unwrap_or_default();
+    if unsafe { message.name() }.to_string() == FRAME_HANDLER {
+        if let Some(owner) = webkit_bridge::owner_of_world(&name) {
+            note_frame(message, owner);
+        }
+        return give(reply, Ok("null".into()));
+    }
     let body = unsafe { message.body() };
     let text = body.downcast_ref::<NSString>().map(|text| text.to_string());
     let Some(owner) = webkit_bridge::owner_of_world(&name).map(str::to_owned) else {
@@ -434,7 +571,7 @@ pub fn bridge_frame(owner: &str, frame: &Value) {
     let js = webkit_bridge::deliver_js(frame);
     for (web, admitted) in targets {
         if admitted {
-            evaluate(mtm, &web, owner, &js);
+            evaluate(mtm, &web, None, owner, &js);
         }
     }
 }

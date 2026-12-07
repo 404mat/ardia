@@ -26,8 +26,10 @@ fn literal(value: &Value) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
-fn mark(plugin_id: &str) -> String {
-    literal(&Value::String(format!("__ardiaPluginBridge:{plugin_id}")))
+pub fn mark(plugin_id: &str, scope: &str) -> String {
+    literal(&Value::String(format!(
+        "__ardiaPluginBridge:{plugin_id}:{scope}"
+    )))
 }
 
 const API: &str = r#"const handlers = new Map();
@@ -144,8 +146,8 @@ pub fn background_js(config: &BridgeConfig) -> String {
     )
 }
 
-pub fn content_js(plugin_id: &str, relay_main: bool) -> String {
-    let mark = mark(plugin_id);
+pub fn content_js(plugin_id: &str, scope: &str, relay_main: bool) -> String {
+    let mark = mark(plugin_id, scope);
     let plugin = literal(&Value::String(plugin_id.to_owned()));
     let port_name = literal(&Value::String(PORT_NAME.to_owned()));
     format!(
@@ -160,6 +162,10 @@ pub fn content_js(plugin_id: &str, relay_main: bool) -> String {
     const downstream = new Set();
     let nextId = 1;
     let port = null;
+    let listening = false;
+    const alive = () => {{
+      try {{ return Boolean(chrome.runtime && chrome.runtime.id); }} catch (error) {{ return false; }}
+    }};
     const open = () => {{
       port = chrome.runtime.connect({{ name: {port_name} }});
       port.onMessage.addListener((message) => {{
@@ -175,7 +181,19 @@ pub fn content_js(plugin_id: &str, relay_main: bool) -> String {
           for (const forward of downstream) forward(message);
         }}
       }});
-      port.onDisconnect.addListener(() => {{ port = null; }});
+      port.onDisconnect.addListener(() => {{
+        port = null;
+        if (listening && alive()) setTimeout(() => {{ if (!port && alive()) open(); }}, 1000);
+      }});
+    }};
+    const listen = () => {{
+      listening = true;
+      if (!port) open();
+    }};
+    const subscribe = (topic, handler) => {{
+      const off = on(topic, handler);
+      listen();
+      return off;
     }};
     const post = (message) => {{
       if (!port) open();
@@ -192,15 +210,16 @@ pub fn content_js(plugin_id: &str, relay_main: bool) -> String {
       pluginId: {plugin},
       send: (topic, payload) => post({{ type: "send", topic: String(topic), payload: payload === undefined ? null : payload, source: "content" }}),
       request: (topic, payload) => request(topic, payload, "content"),
-      on,
+      on: subscribe,
     }});
-    core = {{ post, request, downstream, relaying: false }};
+    core = {{ post, request, downstream, listen, relaying: false }};
     Object.defineProperty(globalThis, coreKey, {{ value: core }});
     globalThis.ardiaPluginBridge = api;
     globalThis.__ardiaPlugin = api;
   }}
   if (!relayMain || core.relaying) return;
   core.relaying = true;
+  core.listen();
   core.downstream.add((message) => window.postMessage({{ [mark]: "down", topic: message.topic, payload: message.payload }}, "*"));
   window.addEventListener("message", (event) => {{
     const data = event.data;
@@ -219,16 +238,16 @@ pub fn content_js(plugin_id: &str, relay_main: bool) -> String {
     )
 }
 
-pub fn shim_files(plugin_id: &str) -> Vec<(String, String)> {
+pub fn shim_files(plugin_id: &str, scope: &str) -> Vec<(String, String)> {
     vec![
-        (CONTENT_FILE.to_owned(), content_js(plugin_id, false)),
-        (RELAY_FILE.to_owned(), content_js(plugin_id, true)),
-        (MAIN_FILE.to_owned(), main_js(plugin_id)),
+        (CONTENT_FILE.to_owned(), content_js(plugin_id, scope, false)),
+        (RELAY_FILE.to_owned(), content_js(plugin_id, scope, true)),
+        (MAIN_FILE.to_owned(), main_js(plugin_id, scope)),
     ]
 }
 
-pub fn main_js(plugin_id: &str) -> String {
-    let mark = mark(plugin_id);
+pub fn main_js(plugin_id: &str, scope: &str) -> String {
+    let mark = mark(plugin_id, scope);
     let plugin = literal(&Value::String(plugin_id.to_owned()));
     format!(
         r#"(() => {{
@@ -268,51 +287,7 @@ pub fn main_js(plugin_id: &str) -> String {
     )
 }
 
-pub fn glob_matches(pattern: &str, path: &str) -> bool {
-    let parts: Vec<&str> = pattern.split('*').collect();
-    if parts.len() == 1 {
-        return pattern == path;
-    }
-    let mut rest = path;
-    for (index, part) in parts.iter().enumerate() {
-        if index == 0 {
-            let Some(after) = rest.strip_prefix(part) else {
-                return false;
-            };
-            rest = after;
-        } else if index == parts.len() - 1 {
-            return rest.ends_with(part);
-        } else {
-            let Some(at) = rest.find(part) else {
-                return false;
-            };
-            rest = &rest[at + part.len()..];
-        }
-    }
-    true
-}
-
-pub fn exposes_shim(manifest: &Map<String, Value>) -> bool {
-    let probes = [BACKGROUND_FILE, WORKER_FILE, CONTENT_FILE, RELAY_FILE];
-    manifest
-        .get("web_accessible_resources")
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .flat_map(|entry| {
-            entry
-                .get("resources")
-                .and_then(Value::as_array)
-                .cloned()
-                .unwrap_or_default()
-        })
-        .filter_map(|resource| {
-            resource
-                .as_str()
-                .map(|text| text.trim_start_matches('/').to_owned())
-        })
-        .any(|resource| probes.iter().any(|probe| glob_matches(&resource, probe)))
-}
+pub use super::bridge_resources::{exposes_shim, glob_matches};
 
 fn prepend(entry: &mut Map<String, Value>, file: &str) {
     let mut js = vec![Value::String(file.to_owned())];
@@ -329,6 +304,7 @@ fn prepend(entry: &mut Map<String, Value>, file: &str) {
 pub fn patch_manifest(
     manifest: &mut Map<String, Value>,
     plugin_id: &str,
+    scope: &str,
 ) -> Result<Vec<(String, String)>, String> {
     if manifest.get("manifest_version").and_then(Value::as_i64) != Some(3) {
         return Err("only Manifest V3 extensions can use the plugin bridge".into());
@@ -395,17 +371,17 @@ pub fn patch_manifest(
         entries.extend(added);
     }
     let mut files = vec![(WORKER_FILE.to_owned(), worker)];
-    files.extend(shim_files(plugin_id));
+    files.extend(shim_files(plugin_id, scope));
     Ok(files)
 }
 
-pub fn inject(dir: &Path, config: &BridgeConfig) -> Result<(), String> {
+pub fn inject(dir: &Path, config: &BridgeConfig, scope: &str) -> Result<(), String> {
     let path = dir.join("manifest.json");
     let text = crate::plugins::folders::read_regular_capped(&path, MAX_MANIFEST_BYTES)
         .map_err(|_| "the extension has no readable manifest.json".to_owned())?;
     let mut manifest: Map<String, Value> = serde_json::from_str(&text)
         .map_err(|error| format!("manifest.json isn't valid JSON ({error})"))?;
-    let mut files = patch_manifest(&mut manifest, &config.plugin_id)?;
+    let mut files = patch_manifest(&mut manifest, &config.plugin_id, scope)?;
     files.push((BACKGROUND_FILE.to_owned(), background_js(config)));
     let shim = dir.join(SHIM_DIR);
     let _ = std::fs::remove_dir_all(&shim);

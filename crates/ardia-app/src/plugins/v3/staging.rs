@@ -15,6 +15,10 @@ pub const MAX_JOURNAL_BYTES: u64 = 1024 * 1024;
 pub const MAX_JOURNAL_ENTRIES: usize = 4096;
 pub const MAX_PROFILE_BYTES: usize = 512;
 pub const STAGING_SUFFIX: &str = ".staging";
+pub const NEXT_SUFFIX: &str = ".next";
+pub const PREV_SUFFIX: &str = ".prev";
+pub const MAX_PENDING_PATH: usize = 4096;
+pub const PENDING_TTL_MS: i64 = 10 * 60 * 1000;
 
 pub fn root(data_dir: &Path) -> PathBuf {
     data_dir.join(FOLDER)
@@ -117,10 +121,70 @@ fn swap_in(staged: &Path, target: &Path) -> Result<(), String> {
     std::fs::rename(staged, target).map_err(|error| error.to_string())
 }
 
-fn staging_path(target: &Path) -> PathBuf {
+fn sibling(target: &Path, suffix: &str) -> PathBuf {
     let mut name = target.file_name().unwrap_or_default().to_os_string();
-    name.push(STAGING_SUFFIX);
+    name.push(suffix);
     target.with_file_name(name)
+}
+
+fn staging_path(target: &Path) -> PathBuf {
+    sibling(target, STAGING_SUFFIX)
+}
+
+fn remove_any(path: &Path) {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.is_dir() => {
+            let _ = std::fs::remove_dir_all(path);
+        }
+        Ok(_) => {
+            let _ = std::fs::remove_file(path);
+        }
+        Err(_) => {}
+    }
+}
+
+pub fn recover(target: &Path) {
+    let prev = sibling(target, PREV_SUFFIX);
+    if std::fs::symlink_metadata(target).is_err() && std::fs::symlink_metadata(&prev).is_ok() {
+        let _ = std::fs::rename(&prev, target);
+    }
+    remove_any(&prev);
+    remove_any(&sibling(target, NEXT_SUFFIX));
+}
+
+pub fn promote(next: &Path, target: &Path) -> Result<(), String> {
+    let prev = sibling(target, PREV_SUFFIX);
+    remove_any(&prev);
+    let had = std::fs::symlink_metadata(target).is_ok();
+    if had && let Err(error) = std::fs::rename(target, &prev) {
+        remove_any(next);
+        return Err(error.to_string());
+    }
+    if let Err(error) = std::fs::rename(next, target) {
+        if had {
+            let _ = std::fs::rename(&prev, target);
+        }
+        remove_any(next);
+        return Err(error.to_string());
+    }
+    remove_any(&prev);
+    Ok(())
+}
+
+pub fn stage_prepared(
+    plugin_root: &Path,
+    relative: &str,
+    target: &Path,
+    prepare: impl FnOnce(&Path) -> Result<(), String>,
+) -> Result<(), String> {
+    recover(target);
+    let next = sibling(target, NEXT_SUFFIX);
+    stage(plugin_root, relative, &next)?;
+    if let Err(problem) = prepare(&next) {
+        remove_any(&next);
+        return Err(problem);
+    }
+    promote(&next, target)
 }
 
 fn inside(base: &Path, path: &Path) -> Result<PathBuf, String> {
@@ -213,7 +277,8 @@ pub fn write_tree(target: &Path, files: &[(String, String)]) -> Result<(), Strin
         let _ = std::fs::remove_dir_all(&staged);
         return Err(error.to_string());
     }
-    swap_in(&staged, target)
+    recover(target);
+    promote(&staged, target)
 }
 
 fn digest_into(hasher: &mut Sha256, base: &Path, path: &Path) -> std::io::Result<()> {
@@ -267,6 +332,49 @@ pub struct Owned {
     pub id: String,
     #[serde(default)]
     pub digest: String,
+    #[serde(default)]
+    pub crx: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Pending {
+    pub plugin: String,
+    pub name: String,
+    pub profile: String,
+    #[serde(default)]
+    pub expected_id: Option<String>,
+    #[serde(default)]
+    pub path: String,
+    #[serde(default)]
+    pub crx: bool,
+    #[serde(default)]
+    pub discard: bool,
+    #[serde(default)]
+    pub since_ms: i64,
+}
+
+impl Pending {
+    fn valid(&self) -> bool {
+        valid_id(&self.plugin)
+            && (valid_name(&self.name) || self.name == SCRIPTS_NAME)
+            && clean_profile(&self.profile)
+            && self.expected_id.as_deref().is_none_or(valid_extension_id)
+            && (self.expected_id.is_some() || !self.discard)
+            && self.path.len() <= MAX_PENDING_PATH
+    }
+
+    pub fn same_slot(&self, other: &Pending) -> bool {
+        self.plugin == other.plugin
+            && self.name == other.name
+            && self.profile == other.profile
+            && self.discard == other.discard
+            && (!self.discard || self.expected_id == other.expected_id)
+    }
+
+    pub fn stale(&self, now_ms: i64) -> bool {
+        now_ms.saturating_sub(self.since_ms) > PENDING_TTL_MS
+    }
 }
 
 impl Owned {
@@ -284,11 +392,13 @@ impl Owned {
 struct Stored {
     version: u32,
     owned: Vec<Owned>,
+    pending: Vec<Pending>,
 }
 
 pub struct Journal {
     path: Option<PathBuf>,
     owned: Vec<Owned>,
+    pending: Vec<Pending>,
 }
 
 impl Journal {
@@ -296,24 +406,78 @@ impl Journal {
         Journal {
             path: None,
             owned: Vec::new(),
+            pending: Vec::new(),
         }
     }
 
     pub fn load(data_dir: &Path) -> Journal {
         let path = root(data_dir).join(JOURNAL_FILE);
-        let owned = crate::plugins::folders::read_regular_capped(&path, MAX_JOURNAL_BYTES)
+        let stored = crate::plugins::folders::read_regular_capped(&path, MAX_JOURNAL_BYTES)
             .ok()
             .and_then(|text| serde_json::from_str::<Stored>(&text).ok())
-            .map(|stored| stored.owned)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(Owned::valid)
-            .take(MAX_JOURNAL_ENTRIES)
-            .collect();
+            .unwrap_or_default();
         Journal {
             path: Some(path),
-            owned,
+            owned: stored
+                .owned
+                .into_iter()
+                .filter(Owned::valid)
+                .take(MAX_JOURNAL_ENTRIES)
+                .collect(),
+            pending: stored
+                .pending
+                .into_iter()
+                .filter(Pending::valid)
+                .take(MAX_JOURNAL_ENTRIES)
+                .collect(),
         }
+    }
+
+    pub fn pending(&self) -> &[Pending] {
+        &self.pending
+    }
+
+    pub fn pending_of(&self, plugin: &str) -> Vec<Pending> {
+        self.pending
+            .iter()
+            .filter(|pending| pending.plugin == plugin)
+            .cloned()
+            .collect()
+    }
+
+    pub fn plugins(&self) -> std::collections::BTreeSet<String> {
+        self.owned
+            .iter()
+            .map(|owned| owned.plugin.clone())
+            .chain(self.pending.iter().map(|pending| pending.plugin.clone()))
+            .collect()
+    }
+
+    pub fn holds(&self, plugin: &str) -> bool {
+        self.owned.iter().any(|owned| owned.plugin == plugin)
+            || self.pending.iter().any(|pending| pending.plugin == plugin)
+    }
+
+    pub fn begin(&mut self, pending: Pending) -> Result<(), String> {
+        if !pending.valid() {
+            return Err("the pending extension record isn't valid".into());
+        }
+        self.pending.retain(|known| !known.same_slot(&pending));
+        if self.pending.len() >= MAX_JOURNAL_ENTRIES {
+            return Err("too many plugin extensions are waiting to install".into());
+        }
+        self.pending.push(pending);
+        self.save()
+    }
+
+    pub fn settle(&mut self, keep: impl Fn(&Pending) -> bool) -> Result<usize, String> {
+        let before = self.pending.len();
+        self.pending.retain(keep);
+        let gone = before - self.pending.len();
+        if gone > 0 {
+            self.save()?;
+        }
+        Ok(gone)
     }
 
     pub fn all(&self) -> &[Owned] {
@@ -380,6 +544,7 @@ impl Journal {
         let stored = Stored {
             version: 1,
             owned: self.owned.clone(),
+            pending: self.pending.clone(),
         };
         serde_json::to_vec_pretty(&stored)
             .map_err(std::io::Error::other)

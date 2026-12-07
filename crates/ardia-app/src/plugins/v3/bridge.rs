@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
-use parking_lot::{Condvar, Mutex};
+use parking_lot::Mutex;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tungstenite::Message;
@@ -21,6 +21,7 @@ pub const MAX_QUEUE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_TOPIC_BYTES: usize = 128;
 pub const AUTH_WINDOW: Duration = Duration::from_secs(3);
 pub const READ_WAIT: Duration = Duration::from_millis(40);
+pub const ACCEPT_WAIT: Duration = Duration::from_millis(100);
 pub const CLOSE_BUDGET: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -110,33 +111,10 @@ pub fn handshake_refusal(request: &Request, port: u16) -> Option<&'static str> {
     None
 }
 
-#[derive(Default)]
-struct Live {
-    count: Mutex<usize>,
-    idle: Condvar,
-}
-
-struct LiveGuard(Arc<Live>);
-
-impl LiveGuard {
-    fn take(live: &Arc<Live>) -> LiveGuard {
-        *live.count.lock() += 1;
-        LiveGuard(Arc::clone(live))
-    }
-}
-
-impl Drop for LiveGuard {
-    fn drop(&mut self) {
-        let mut count = self.0.count.lock();
-        *count = count.saturating_sub(1);
-        if *count == 0 {
-            self.0.idle.notify_all();
-        }
-    }
-}
-
 #[path = "bridge_local.rs"]
 mod local;
+
+use local::{Live, LiveGuard};
 
 pub type LocalSink = Arc<dyn Fn(Value) + Send + Sync>;
 
@@ -172,6 +150,7 @@ struct Shared {
     clients: Mutex<BTreeMap<u64, Client>>,
     events: Events,
     live: Arc<Live>,
+    accepter: Mutex<Option<std::thread::Thread>>,
 }
 
 pub struct Bridge {
@@ -202,6 +181,7 @@ impl Bridge {
             clients: Mutex::new(BTreeMap::new()),
             events,
             live: Arc::default(),
+            accepter: Mutex::new(None),
         });
         let accepting = Arc::clone(&shared);
         let guard = LiveGuard::take(&shared.live);
@@ -327,6 +307,9 @@ impl Bridge {
         for client in clients.values() {
             client.outlet.shut();
         }
+        if let Some(accepter) = self.shared.accepter.lock().as_ref() {
+            accepter.unpark();
+        }
         let wake = SocketAddr::from((Ipv4Addr::LOCALHOST, self.shared.port));
         let _ = TcpStream::connect_timeout(&wake, Duration::from_millis(200));
         self.wait_idle()
@@ -364,13 +347,17 @@ fn check_topic(topic: &str) -> Result<(), String> {
 }
 
 fn accept_all(listener: &TcpListener, shared: &Arc<Shared>) {
-    for stream in listener.incoming() {
+    *shared.accepter.lock() = Some(std::thread::current());
+    let _ = listener.set_nonblocking(true);
+    while !shared.closed.load(Ordering::Acquire) {
+        let Ok((stream, _)) = listener.accept() else {
+            std::thread::park_timeout(ACCEPT_WAIT);
+            continue;
+        };
         if shared.closed.load(Ordering::Acquire) {
             break;
         }
-        let Ok(stream) = stream else {
-            continue;
-        };
+        let _ = stream.set_nonblocking(false);
         let local = stream.peer_addr().is_ok_and(|peer| peer.ip().is_loopback());
         let crowded = shared.clients.lock().len() >= MAX_CLIENTS;
         if !local || crowded {
@@ -446,8 +433,10 @@ fn serve(
         Ok(control) => control,
         Err(_) => return,
     };
-    let _ = stream.set_read_timeout(Some(AUTH_WINDOW));
+    let _ = stream.set_read_timeout(Some(READ_WAIT));
     let _ = stream.set_write_timeout(Some(AUTH_WINDOW));
+    let deadline = Instant::now() + AUTH_WINDOW;
+    let open = || Instant::now() < deadline && !shared.closed.load(Ordering::Acquire);
     let port = shared.port;
     let callback = |request: &Request, response: Response| -> Result<Response, ErrorResponse> {
         match handshake_refusal(request, port) {
@@ -470,14 +459,18 @@ fn serve(
         .unwrap_or_default();
         callback(request, response)
     };
-    let mut socket =
-        match tungstenite::accept_hdr_with_config(stream, watched, Some(socket_config())) {
-            Ok(socket) => socket,
+    let mut attempt = tungstenite::accept_hdr_with_config(stream, watched, Some(socket_config()));
+    let mut socket = loop {
+        match attempt {
+            Ok(socket) => break socket,
+            Err(tungstenite::HandshakeError::Interrupted(mid)) if open() => {
+                attempt = mid.handshake();
+            }
             Err(_) => return refuse(&control, "the handshake failed"),
-        };
-    let deadline = Instant::now() + AUTH_WINDOW;
+        }
+    };
     let authed = loop {
-        if Instant::now() >= deadline || shared.closed.load(Ordering::Acquire) {
+        if !open() {
             break false;
         }
         match socket.read() {
@@ -496,6 +489,8 @@ fn serve(
                     && plugin == shared.plugin_id;
             }
             Ok(Message::Ping(_) | Message::Pong(_)) => continue,
+            Err(tungstenite::Error::Io(error))
+                if matches!(error.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut) => {}
             _ => break false,
         }
     };

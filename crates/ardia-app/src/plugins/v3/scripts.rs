@@ -4,8 +4,10 @@ use serde_json::{Map, Value, json};
 
 use super::bridge_shim::{self, BridgeConfig};
 use super::contributions::{
-    Contributions, MAX_MATCHES, MAX_SCRIPTS, MAX_STYLES, RunAt, World, valid_item_id, valid_match,
+    Contributions, MAX_MATCHES, MAX_SCRIPTS, MAX_STYLES, RunAt, SCRIPTS_NAME, World, valid_item_id,
+    valid_match,
 };
+use super::{style_shim, url_match};
 
 pub const MAX_SOURCE_BYTES: u64 = 1024 * 1024;
 pub const MAX_TOTAL_BYTES: usize = 8 * 1024 * 1024;
@@ -337,16 +339,23 @@ impl ScriptSet {
         })
     }
 
-    pub fn synthesize(&self, name: &str, bridge: Option<&BridgeConfig>) -> Vec<(String, String)> {
+    pub fn synthesize(
+        &self,
+        plugin_id: &str,
+        name: &str,
+        bridge: Option<&BridgeConfig>,
+    ) -> Vec<(String, String)> {
         let mut files = Vec::new();
         let mut entries = Vec::new();
+        let mut hosts: Vec<String> = Vec::new();
         for style in &self.styles {
-            let file = format!("css/{}.css", style.id);
-            files.push((file.clone(), style.css.clone()));
+            let file = style_shim::style_file(&style.id);
+            files.push((file.clone(), style_shim::apply_js(style)));
+            hosts.extend(style.rule.matches.iter().cloned());
             entries.push(json!({
                 "matches": style.rule.matches,
                 "exclude_matches": style.rule.exclude_matches,
-                "css": [file],
+                "js": [style_shim::STYLE_FILE, file],
                 "run_at": "document_start",
                 "all_frames": style.rule.all_frames,
             }));
@@ -392,13 +401,44 @@ impl ScriptSet {
             "description": "Scripts and styles from an Ardia plugin.",
             "content_scripts": entries,
         });
+        let mut workers = Vec::new();
         if let Some(config) = bridge {
-            manifest["background"] = json!({ "service_worker": bridge_shim::BACKGROUND_FILE });
+            workers.push(bridge_shim::BACKGROUND_FILE);
             files.push((
                 bridge_shim::BACKGROUND_FILE.to_owned(),
                 bridge_shim::background_js(config),
             ));
-            files.extend(bridge_shim::shim_files(&config.plugin_id));
+            files.extend(bridge_shim::shim_files(&config.plugin_id, SCRIPTS_NAME));
+        }
+        if !self.styles.is_empty() {
+            hosts.sort();
+            hosts.dedup();
+            manifest["permissions"] = json!(["scripting"]);
+            manifest["host_permissions"] = json!(hosts);
+            workers.push(style_shim::STYLE_WORKER_FILE);
+            files.push((
+                style_shim::STYLE_FILE.to_owned(),
+                style_shim::content_js(&super::host::owner_of(plugin_id)),
+            ));
+            files.push((
+                style_shim::STYLE_WORKER_FILE.to_owned(),
+                style_shim::worker_js(&self.styles),
+            ));
+        }
+        match workers.as_slice() {
+            [] => {}
+            [only] => manifest["background"] = json!({ "service_worker": only }),
+            several => {
+                let listed: Vec<String> = several
+                    .iter()
+                    .map(|file| json!(format!("/{file}")).to_string())
+                    .collect();
+                files.push((
+                    bridge_shim::WORKER_FILE.to_owned(),
+                    format!("importScripts({});\n", listed.join(", ")),
+                ));
+                manifest["background"] = json!({ "service_worker": bridge_shim::WORKER_FILE });
+            }
         }
         let manifest = serde_json::to_string_pretty(&manifest).unwrap_or_default();
         files.push(("manifest.json".to_owned(), manifest));
@@ -413,6 +453,15 @@ impl ScriptSet {
             .any(|script| script.world == World::Isolated);
         if let Some(plugin) = bridge_plugin.filter(|_| isolated) {
             out.push(super::webkit_bridge::shim_script(plugin));
+        }
+        if !self.styles.is_empty() {
+            out.push(WebKitScript {
+                source: style_shim::frame_register_js(),
+                at_start: true,
+                main_world: false,
+                all_frames: true,
+                style: false,
+            });
         }
         let owner = serde_json::to_string(owner).unwrap_or_default();
         for style in &self.styles {
@@ -442,68 +491,9 @@ impl ScriptSet {
     }
 }
 
-fn escape_regex(text: &str) -> String {
-    let mut out = String::new();
-    for c in text.chars() {
-        match c {
-            '*' => out.push_str(".*"),
-            '.' | '+' | '?' | '^' | '$' | '{' | '}' | '(' | ')' | '|' | '[' | ']' | '\\' | '/' => {
-                out.push('\\');
-                out.push(c);
-            }
-            _ => out.push(c),
-        }
-    }
-    out
-}
-
-pub fn match_regex(pattern: &str) -> Option<String> {
-    if !valid_match(pattern) {
-        return None;
-    }
-    let (scheme, rest) = pattern.split_once("://")?;
-    let slash = rest.find('/')?;
-    let (authority, path) = rest.split_at(slash);
-    let scheme = match scheme {
-        "*" => "https?",
-        other => other,
-    };
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((host, "*")) => (host, "(:\\d+)?".to_owned()),
-        Some((host, port)) => (host, format!(":{port}")),
-        None => (authority, "(:\\d+)?".to_owned()),
-    };
-    let host = if host == "*" {
-        "[^/:]+".to_owned()
-    } else if let Some(domain) = host.strip_prefix("*.") {
-        format!("([^/:]+\\.)?{}", escape_regex(domain))
-    } else {
-        escape_regex(host)
-    };
-    Some(format!(
-        "^{scheme}:\\/\\/{host}{port}{}$",
-        escape_regex(path)
-    ))
-}
-
-fn regex_list(patterns: &[String]) -> String {
-    let parts: Vec<String> = patterns
-        .iter()
-        .filter_map(|pattern| match_regex(pattern))
-        .map(|regex| {
-            format!(
-                "new RegExp({})",
-                serde_json::to_string(&regex).unwrap_or_default()
-            )
-        })
-        .collect();
-    format!("[{}]", parts.join(", "))
-}
-
 pub fn guarded(rule: &Rule, body: &str) -> String {
     format!(
-        "if ((() => {{\n  const href = String(location.href).split(\"#\")[0];\n  const include = {};\n  const exclude = {};\n  return include.some((r) => r.test(href)) && !exclude.some((r) => r.test(href));\n}})()) {{\n{body}\n}}\n",
-        regex_list(&rule.matches),
-        regex_list(&rule.exclude_matches),
+        "if ({}) {{\n{body}\n}}\n",
+        url_match::test_js(&rule.matches, &rule.exclude_matches),
     )
 }

@@ -20,10 +20,10 @@ use super::staging::{self, Journal, Owned};
 use super::themes::{Themes, parse_override};
 use super::ui::{UiOp, UiSink};
 
-const WAIT: Duration = Duration::from_secs(20);
+pub const WAIT: Duration = Duration::from_secs(20);
 
-struct EngineEnv {
-    engine: Arc<FakeEngine>,
+pub struct EngineEnv {
+    pub engine: Arc<FakeEngine>,
 }
 
 impl V3Env for EngineEnv {
@@ -60,23 +60,24 @@ impl V3Env for EngineEnv {
     }
 }
 
-struct Quiet;
+pub struct Quiet;
 
 impl UiSink for Quiet {
     fn send(&self, _op: UiOp) {}
 }
 
-fn owned(plugin: &str, name: &str, profile: &str, id: &str) -> Owned {
+pub fn owned(plugin: &str, name: &str, profile: &str, id: &str) -> Owned {
     Owned {
         plugin: plugin.into(),
         name: name.into(),
         profile: profile.into(),
         id: id.into(),
         digest: "old".into(),
+        crx: false,
     }
 }
 
-fn config() -> BridgeConfig {
+pub fn config() -> BridgeConfig {
     BridgeConfig {
         port: 4242,
         token: "a".repeat(64),
@@ -100,7 +101,7 @@ fn only_main_world_sites_get_the_window_message_relay() {
             .unwrap();
     }
     let files: BTreeMap<String, String> = set
-        .synthesize("Sink", Some(&config()))
+        .synthesize("p", "Sink", Some(&config()))
         .into_iter()
         .collect();
     let manifest: Value = serde_json::from_str(&files["manifest.json"]).unwrap();
@@ -127,10 +128,11 @@ fn only_main_world_sites_get_the_window_message_relay() {
         r#"{"manifest_version":3,"content_scripts":[{"matches":["https://a.example/*"],"js":["m.js"],"world":"MAIN"},{"matches":["https://b.example/*"],"js":["c.js"]}]}"#,
     )
     .unwrap();
-    let shims: BTreeMap<String, String> = bridge_shim::patch_manifest(&mut bundled, "p")
-        .unwrap()
-        .into_iter()
-        .collect();
+    let shims: BTreeMap<String, String> =
+        bridge_shim::patch_manifest(&mut bundled, "p", "companion")
+            .unwrap()
+            .into_iter()
+            .collect();
     let scripts = bundled["content_scripts"].as_array().unwrap();
     assert_eq!(scripts[1]["js"], json!([bridge_shim::CONTENT_FILE, "c.js"]));
     assert_eq!(scripts[2]["js"], json!([bridge_shim::RELAY_FILE]));
@@ -138,7 +140,7 @@ fn only_main_world_sites_get_the_window_message_relay() {
     assert!(shims[bridge_shim::CONTENT_FILE].contains("const relayMain = false;"));
     let exposing = r#"{"manifest_version":3,"web_accessible_resources":[{"resources":["__ardia/relay.js"],"matches":["<all_urls>"]}]}"#;
     let mut exposing = serde_json::from_str::<serde_json::Map<String, Value>>(exposing).unwrap();
-    assert!(bridge_shim::patch_manifest(&mut exposing, "p").is_err());
+    assert!(bridge_shim::patch_manifest(&mut exposing, "p", "companion").is_err());
 }
 
 #[test]
@@ -146,10 +148,11 @@ fn an_extension_that_failed_to_restage_stays_installed() {
     let data = tempfile::tempdir().unwrap();
     let engine = FakeEngine::with_profiles(&["Default"]);
     let id = fake_id("working copy");
-    engine
-        .installed
-        .lock()
-        .insert("Default".into(), vec![(id.clone(), "/x".into())]);
+    let staged = staging::staged_dir(data.path(), "p", "companion").unwrap();
+    engine.installed.lock().insert(
+        "Default".into(),
+        vec![(id.clone(), staged.display().to_string())],
+    );
     let journal = Mutex::new(Journal::in_memory());
     journal
         .lock()
@@ -299,10 +302,11 @@ fn cleanup_waits_for_late_profiles_and_finishes_when_one_loads() {
     let data = tempfile::tempdir().unwrap();
     let engine = FakeEngine::with_profiles(&["Default"]);
     let late = fake_id("late");
-    engine
-        .installed
-        .lock()
-        .insert("Later".into(), vec![(late.clone(), "/x".into())]);
+    let staged = staging::staged_dir(data.path(), "old", "companion").unwrap();
+    engine.installed.lock().insert(
+        "Later".into(),
+        vec![(late.clone(), staged.display().to_string())],
+    );
     let env = Arc::new(EngineEnv {
         engine: Arc::clone(&engine),
     });
@@ -321,7 +325,7 @@ fn cleanup_waits_for_late_profiles_and_finishes_when_one_loads() {
     assert!(shared.lane.settle(WAIT));
     assert_eq!(shared.journal.lock().of("old").len(), 1);
     assert_eq!(shared.pending(), BTreeSet::from(["old".to_owned()]));
-    shared.retire_plugin("gone");
+    shared.retire_plugin("gone", super::pillars::latest_generation());
     assert!(shared.lane.settle(WAIT));
     assert_eq!(shared.pending().len(), 2);
 
@@ -378,9 +382,9 @@ fn a_radius_only_applies_in_the_mode_its_theme_names() {
     );
 }
 
-const PLUGIN: &str = "ext-only";
+pub const PLUGIN: &str = "ext-only";
 
-fn plugin(data: &Path, extra: Value) {
+pub fn plugin(data: &Path, extra: Value) {
     let dir = data.join("Plugins").join(PLUGIN);
     std::fs::create_dir_all(dir.join("ext")).unwrap();
     let mut caps = json!({ "extensions": true });
@@ -401,7 +405,12 @@ fn plugin(data: &Path, extra: Value) {
     std::fs::write(dir.join("ext/bg.js"), "1").unwrap();
 }
 
-fn manager(data: &Path, config: &Path, engine: &Arc<FakeEngine>, persist: bool) -> Arc<Manager> {
+pub fn manager(
+    data: &Path,
+    config: &Path,
+    engine: &Arc<FakeEngine>,
+    persist: bool,
+) -> Arc<Manager> {
     Manager::new(
         ManagerConfig {
             data_dir: data.to_path_buf(),
@@ -454,10 +463,11 @@ fn disabling_a_stopped_plugin_still_removes_what_it_left_installed() {
     plugin(data.path(), json!({}));
     let engine = FakeEngine::with_profiles(&["Default"]);
     let left = fake_id("left behind");
-    engine
-        .installed
-        .lock()
-        .insert("Default".into(), vec![(left.clone(), "/x".into())]);
+    let staged = staging::staged_dir(data.path(), PLUGIN, "companion").unwrap();
+    engine.installed.lock().insert(
+        "Default".into(),
+        vec![(left.clone(), staged.display().to_string())],
+    );
     let mut journal = Journal::load(data.path());
     journal
         .record(owned(PLUGIN, "companion", "Default", &left))

@@ -1,5 +1,7 @@
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use parking_lot::{Condvar, Mutex};
 use serde_json::Value;
 
 use super::{Bridge, BridgeEvent, Client, LocalSink, Outlet, incoming};
@@ -41,6 +43,31 @@ impl Bridge {
                 true
             }
             _ => false,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Live {
+    pub count: Mutex<usize>,
+    pub idle: Condvar,
+}
+
+pub struct LiveGuard(Arc<Live>);
+
+impl LiveGuard {
+    pub fn take(live: &Arc<Live>) -> LiveGuard {
+        *live.count.lock() += 1;
+        LiveGuard(Arc::clone(live))
+    }
+}
+
+impl Drop for LiveGuard {
+    fn drop(&mut self) {
+        let mut count = self.0.count.lock();
+        *count = count.saturating_sub(1);
+        if *count == 0 {
+            self.0.idle.notify_all();
         }
     }
 }

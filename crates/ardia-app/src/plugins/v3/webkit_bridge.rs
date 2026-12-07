@@ -8,6 +8,7 @@ use super::scripts::{WEBKIT_STYLE_MARK, WebKitScript};
 pub const HANDLER_NAME: &str = "ardiaPluginBridge";
 pub const DELIVER: &str = "__ardiaPluginBridgeDeliver";
 pub const MAX_PENDING: usize = 256;
+pub const MAX_FRAMES: usize = 256;
 pub const STOPPED: &str = "the plugin stopped before it answered";
 
 pub type Inbound = Arc<dyn Fn(Value) + Send + Sync>;
@@ -17,11 +18,39 @@ pub struct WebKitPlan {
     pub scripts: Vec<WebKitScript>,
     pub allow_private: bool,
     pub inbound: Option<Inbound>,
+    pub generation: u64,
 }
 
 impl WebKitPlan {
-    pub fn cleared() -> WebKitPlan {
-        WebKitPlan::default()
+    pub fn cleared(generation: u64) -> WebKitPlan {
+        WebKitPlan {
+            generation,
+            ..WebKitPlan::default()
+        }
+    }
+
+    pub fn is_cleared(&self) -> bool {
+        self.scripts.is_empty() && self.inbound.is_none()
+    }
+}
+
+#[derive(Default)]
+pub struct Fence {
+    latest: std::collections::BTreeMap<String, (u64, bool)>,
+}
+
+impl Fence {
+    pub fn admit(&mut self, owner: &str, generation: u64, clear: bool) -> bool {
+        let admitted = match self.latest.get(owner) {
+            None => true,
+            Some(&(seen, _)) if generation > seen => true,
+            Some(&(seen, cleared)) if generation == seen => clear || !cleared,
+            Some(_) => false,
+        };
+        if admitted {
+            self.latest.insert(owner.to_owned(), (generation, clear));
+        }
+        admitted
     }
 }
 
@@ -107,6 +136,14 @@ pub fn style_sync_js(owner: &str, scripts: &[WebKitScript]) -> String {
         out.push_str(&script.source);
     }
     out
+}
+
+pub fn subframe_styles(scripts: &[WebKitScript]) -> Vec<WebKitScript> {
+    scripts
+        .iter()
+        .filter(|script| script.style && script.all_frames)
+        .cloned()
+        .collect()
 }
 
 pub fn deliver_js(frame: &Value) -> String {

@@ -75,6 +75,14 @@ impl Override {
     fn radii(&self) -> usize {
         self.radii.light.len().max(self.radii.dark.len())
     }
+
+    pub fn applies(&self, dark: bool) -> bool {
+        if dark {
+            !self.roles.dark.is_empty() || !self.radii.dark.is_empty()
+        } else {
+            !self.roles.light.is_empty() || !self.radii.light.is_empty()
+        }
+    }
 }
 
 struct Builder {
@@ -289,24 +297,31 @@ pub fn web_host(url: &str) -> Option<String> {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PluginThemes {
-    pub base: Option<(String, Override)>,
+    pub bases: Vec<(String, Override)>,
     pub sites: Vec<(String, String, Override)>,
 }
 
 impl PluginThemes {
     pub fn is_empty(&self) -> bool {
-        self.base.is_none() && self.sites.is_empty()
+        self.bases.is_empty() && self.sites.is_empty()
     }
 
-    pub fn for_host(&self, host: Option<&str>) -> Option<&Override> {
+    pub fn for_host(&self, host: Option<&str>, dark: bool) -> Vec<&Override> {
+        let mut out: Vec<&Override> = self
+            .bases
+            .iter()
+            .map(|(_, overlay)| overlay)
+            .filter(|overlay| overlay.applies(dark))
+            .collect();
         let site = host.and_then(|host| {
             self.sites
                 .iter()
-                .filter(|(site, _, _)| site_matches(site, host))
+                .filter(|(site, _, overlay)| site_matches(site, host) && overlay.applies(dark))
                 .max_by_key(|(site, _, _)| site.len())
                 .map(|(_, _, overlay)| overlay)
         });
-        site.or(self.base.as_ref().map(|(_, overlay)| overlay))
+        out.extend(site);
+        out
     }
 
     pub fn from_contributions(themes: &[ThemeDecl]) -> PluginThemes {
@@ -319,9 +334,7 @@ impl PluginThemes {
                 continue;
             };
             if theme.sites.is_empty() {
-                if out.base.is_none() {
-                    out.base = Some((theme.id.clone(), overlay));
-                }
+                out.bases.push((theme.id.clone(), overlay));
             } else {
                 for site in &theme.sites {
                     out.sites
@@ -391,7 +404,9 @@ impl Themes {
 
     pub fn set_base(&self, plugin: &str, label: &str, overlay: Option<Override>) -> bool {
         self.edit(plugin, |slot| {
-            slot.base = overlay.map(|overlay| (label.to_owned(), overlay));
+            slot.bases = overlay
+                .map(|overlay| vec![(label.to_owned(), overlay)])
+                .unwrap_or_default();
         })
     }
 
@@ -467,7 +482,7 @@ impl Themes {
     fn compose(state: &State) -> Option<Overlay> {
         let mut out = Overlay::default();
         for themes in state.plugins.values() {
-            if let Some(overlay) = themes.for_host(state.host.as_deref()) {
+            for overlay in themes.for_host(state.host.as_deref(), !state.light) {
                 out.layer(&overlay.for_mode(!state.light));
             }
         }
@@ -501,7 +516,9 @@ impl Themes {
     pub fn describe(&self, plugin: &str) -> Value {
         let state = self.state.lock();
         let themes = state.plugins.get(plugin).cloned().unwrap_or_default();
-        let active = themes.for_host(state.host.as_deref()).is_some();
+        let active = !themes
+            .for_host(state.host.as_deref(), !state.light)
+            .is_empty();
         let label = |overlay: &Override| {
             let roles: Vec<&String> = overlay
                 .roles
@@ -515,7 +532,8 @@ impl Themes {
         json!({
             "active": active,
             "host": state.host,
-            "base": themes.base.as_ref().map(|(id, overlay)| json!({ "id": id, "overrides": label(overlay) })),
+            "base": themes.bases.first().map(|(id, overlay)| json!({ "id": id, "overrides": label(overlay) })),
+            "bases": themes.bases.iter().map(|(id, overlay)| json!({ "id": id, "overrides": label(overlay) })).collect::<Vec<_>>(),
             "sites": themes.sites.iter().map(|(site, id, overlay)| json!({ "site": site, "id": id, "overrides": label(overlay) })).collect::<Vec<_>>(),
             "layered": state.applied.is_some(),
         })

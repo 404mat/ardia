@@ -368,8 +368,8 @@ fn turning_off_the_kitchen_sink_leaves_no_extension_style_theme_or_thread_behind
     let bridged = usize::from(cfg!(target_os = "macos"));
     assert_eq!(
         env.webkit.lock().get("plugin:kitchen-sink"),
-        Some(&(2 + bridged)),
-        "a style, a script and, on WebKit, the isolated-world bridge"
+        Some(&(3 + bridged)),
+        "a style, its frame registration, a script and, on WebKit, the isolated-world bridge"
     );
     assert_eq!(env.overlays.lock().last(), Some(&true));
     assert_eq!(manager.themes().host(), Some("github.com".into()));
@@ -415,4 +415,23 @@ fn turning_off_the_kitchen_sink_leaves_no_extension_style_theme_or_thread_behind
     assert!(!data.path().join("PluginExtensions").join(KITCHEN).exists());
     assert!(!manager.is_running(KITCHEN));
     assert_eq!(manager.shutdown(), 0);
+}
+
+#[test]
+fn closing_never_waits_on_a_silent_or_unauthenticated_client() {
+    let (_seen, events) = collecting();
+    let bridge = Bridge::start("quiet", events).unwrap();
+    let port = bridge.config().port;
+    let silent = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let unauthed = dial(port, Some(&origin()), None).unwrap();
+    wait_until("both clients are served", || bridge.live_threads() == 3);
+    let started = Instant::now();
+    assert!(bridge.close(), "every bridge thread ends");
+    assert!(
+        started.elapsed() < super::bridge::AUTH_WINDOW / 2,
+        "no read waits out the auth window: {:?}",
+        started.elapsed()
+    );
+    assert_eq!(bridge.live_threads(), 0);
+    drop((silent, unauthed));
 }
