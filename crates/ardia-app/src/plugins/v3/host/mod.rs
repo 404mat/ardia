@@ -4,6 +4,7 @@ pub mod chrome;
 pub mod clipboard;
 pub mod fs;
 pub mod fs_guard;
+pub mod fs_ops;
 pub mod net;
 pub mod process;
 pub mod secrets;

@@ -8,6 +8,30 @@ pub struct ProtectedRoots<'a> {
     pub config_dir: &'a Path,
 }
 
+fn path_starts_with(path: &Path, prefix: &Path) -> bool {
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        let mut p = path.components();
+        for want in prefix.components() {
+            let Some(have) = p.next() else {
+                return false;
+            };
+            if !have
+                .as_os_str()
+                .to_string_lossy()
+                .eq_ignore_ascii_case(&want.as_os_str().to_string_lossy())
+            {
+                return false;
+            }
+        }
+        true
+    }
+    #[cfg(not(any(target_os = "macos", windows)))]
+    {
+        path.starts_with(prefix)
+    }
+}
+
 fn resolve_real_inner(path: &Path, depth: usize, follow_final: bool) -> Result<PathBuf, String> {
     if depth > MAX_SYMLINK_DEPTH {
         return Err("too many symbolic links in path".into());
@@ -56,7 +80,7 @@ pub fn resolve_entry(path: &Path) -> Result<PathBuf, String> {
     resolve_real_inner(path, 0, false)
 }
 
-fn check_resolved(
+pub(super) fn check_resolved(
     real: &Path,
     roots: &ProtectedRoots<'_>,
     for_mutation: bool,
@@ -64,25 +88,82 @@ fn check_resolved(
     let storage_real = resolve_real(roots.storage_dir)?;
     let plugin_real = resolve_real(roots.plugin_dir)?;
     let config_real = resolve_real(roots.config_dir)?;
-    if real.starts_with(&plugin_real) {
+    if path_starts_with(real, &plugin_real) {
         return Err("plugins can't access plugin installation folders".into());
     }
-    if real.starts_with(&config_real) && !real.starts_with(&storage_real) {
+    if path_starts_with(real, &config_real) && !path_starts_with(real, &storage_real) {
         return Err("plugins can't access Ardia's config folder".into());
     }
-    if for_mutation && plugin_real.starts_with(real) {
+    if for_mutation && path_starts_with(&plugin_real, real) {
         return Err("plugins can't modify folders containing plugin installations".into());
     }
-    if for_mutation && config_real.starts_with(real) {
+    if for_mutation && path_starts_with(&config_real, real) {
         return Err("plugins can't modify folders containing Ardia's config".into());
     }
     if let Some(data_dir) = roots.storage_dir.parent().and_then(Path::parent) {
         let data_real = resolve_real(data_dir)?;
-        if real.starts_with(&data_real) && !real.starts_with(&storage_real) {
+        if path_starts_with(real, &data_real) && !path_starts_with(real, &storage_real) {
             return Err("plugins can't access Ardia's internal data folder".into());
         }
-        if for_mutation && data_real.starts_with(real) {
+        if for_mutation && path_starts_with(&data_real, real) {
             return Err("plugins can't modify folders containing Ardia's internal data".into());
+        }
+    }
+    Ok(())
+}
+
+#[cfg(unix)]
+fn check_entry_identity(
+    dir_fd: std::os::fd::RawFd,
+    name: &std::ffi::CStr,
+    roots: &ProtectedRoots<'_>,
+    for_mutation: bool,
+) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt as _;
+
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe {
+        libc::fstatat(
+            dir_fd,
+            name.as_ptr(),
+            &raw mut st,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } < 0
+    {
+        return Ok(());
+    }
+    if (st.st_mode & libc::S_IFMT) == libc::S_IFLNK {
+        return Ok(());
+    }
+    let entry_dev = i128::from(st.st_dev);
+    let entry_ino = i128::from(st.st_ino);
+    let matches_path = |path: &Path| {
+        std::fs::metadata(path).is_ok_and(|meta| {
+            i128::from(meta.dev()) == entry_dev && i128::from(meta.ino()) == entry_ino
+        })
+    };
+    let mut protected = vec![
+        roots.plugin_dir.to_path_buf(),
+        roots.config_dir.to_path_buf(),
+    ];
+    if let Some(data_dir) = roots.storage_dir.parent().and_then(Path::parent) {
+        protected.push(data_dir.to_path_buf());
+    }
+    for root in protected {
+        if matches_path(&root) {
+            return Err("plugins can't access Ardia's protected folders".into());
+        }
+        if for_mutation {
+            let mut ancestor = root.parent();
+            while let Some(dir) = ancestor {
+                if matches_path(dir) {
+                    return Err(
+                        "plugins can't modify folders containing Ardia's protected data".into(),
+                    );
+                }
+                ancestor = dir.parent();
+            }
         }
     }
     Ok(())
@@ -105,13 +186,13 @@ pub fn entry_refusal(
 }
 
 #[cfg(unix)]
-struct ValidatedParent {
-    dir: std::fs::File,
-    name: std::ffi::CString,
+pub(super) struct ValidatedParent {
+    pub dir: std::fs::File,
+    pub name: std::ffi::CString,
 }
 
 #[cfg(target_os = "macos")]
-fn fd_canonical_path(fd: std::os::fd::RawFd) -> Result<PathBuf, String> {
+pub(super) fn fd_canonical_path(fd: std::os::fd::RawFd) -> Result<PathBuf, String> {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt as _;
     let mut buf = vec![0u8; libc::PATH_MAX as usize];
@@ -126,13 +207,43 @@ fn fd_canonical_path(fd: std::os::fd::RawFd) -> Result<PathBuf, String> {
 }
 
 #[cfg(all(unix, not(target_os = "macos")))]
-fn fd_canonical_path(fd: std::os::fd::RawFd) -> Result<PathBuf, String> {
+pub(super) fn fd_canonical_path(fd: std::os::fd::RawFd) -> Result<PathBuf, String> {
     std::fs::read_link(format!("/proc/self/fd/{fd}"))
         .map_err(|error| format!("couldn't verify folder path ({error})"))
 }
 
 #[cfg(unix)]
-fn open_validated_parent(
+pub(super) fn open_validated_dir(
+    resolved: &Path,
+    roots: &ProtectedRoots<'_>,
+    for_mutation: bool,
+) -> Result<(std::fs::File, PathBuf), String> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    use std::os::unix::ffi::OsStrExt as _;
+
+    let path_c = std::ffi::CString::new(resolved.as_os_str().as_bytes())
+        .map_err(|_| "path holds a null byte".to_owned())?;
+    let raw_dir = unsafe {
+        libc::open(
+            path_c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+        )
+    };
+    if raw_dir < 0 {
+        return Err(format!(
+            "{}: {}",
+            resolved.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    let dir = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(raw_dir) });
+    let real = fd_canonical_path(dir.as_raw_fd())?;
+    check_resolved(&real, roots, for_mutation)?;
+    Ok((dir, real))
+}
+
+#[cfg(unix)]
+pub(super) fn open_validated_parent(
     resolved: &Path,
     roots: &ProtectedRoots<'_>,
     for_mutation: bool,
@@ -166,6 +277,7 @@ fn open_validated_parent(
     let dir = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(raw_dir) });
     let handle_parent = fd_canonical_path(dir.as_raw_fd())?;
     check_resolved(&handle_parent.join(file_name), roots, for_mutation)?;
+    check_entry_identity(dir.as_raw_fd(), &name_c, roots, for_mutation)?;
     Ok(ValidatedParent { dir, name: name_c })
 }
 
@@ -463,7 +575,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn guard_blocks_data_config_symlinks_ancestors_and_preserves_symlink_targets_on_remove() {
+    fn guard_blocks_data_config_symlinks_case_variants_ancestors_and_preserves_symlink_targets() {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("data");
         let config_dir = dir.path().join("config");
@@ -499,12 +611,29 @@ mod tests {
         assert!(path_refusal(&config_victim.join("main.ts"), &roots).is_err());
         assert!(path_refusal(&other_storage.join("kv.json"), &roots).is_err());
         assert!(path_refusal(&own_storage.join("../../PluginsV3/grants.json"), &roots).is_err());
-        assert!(
-            entry_refusal(dir.path(), &roots, true).is_err(),
-            "ancestor of protected roots cannot be removed or renamed"
-        );
+        assert!(entry_refusal(dir.path(), &roots, true).is_err());
         assert!(entry_refusal(&data_dir, &roots, true).is_err());
         assert!(entry_refusal(&config_dir, &roots, true).is_err());
+        #[cfg(any(target_os = "macos", windows))]
+        {
+            assert!(
+                entry_refusal(&dir.path().join("DATA"), &roots, true).is_err(),
+                "differently cased protected root must be refused on case-insensitive filesystems"
+            );
+            assert!(
+                entry_refusal(&dir.path().join("CONFIG"), &roots, true).is_err(),
+                "differently cased config root must be refused"
+            );
+            assert!(
+                rename_validated(
+                    &dir.path().join("DATA"),
+                    &outside.join("moved-data"),
+                    &roots
+                )
+                .is_err(),
+                "case-folded rename of protected data root must be refused"
+            );
+        }
         #[cfg(unix)]
         {
             let link_to_grants_dir = outside.join("hop");
@@ -514,15 +643,11 @@ mod tests {
                     &link_to_grants_dir.join("../Plugins/victim/main.ts"),
                     &roots
                 )
-                .is_err(),
-                "symlink followed by .. must resolve in filesystem order"
+                .is_err()
             );
             let dangling = outside.join("dangling");
             std::os::unix::fs::symlink(grants_dir.join("grants.json.tmp"), &dangling).unwrap();
-            assert!(
-                path_refusal(&dangling, &roots).is_err(),
-                "dangling symlink to protected file is refused"
-            );
+            assert!(path_refusal(&dangling, &roots).is_err());
             let inner_link = own_storage.join("escape");
             std::os::unix::fs::symlink(&grants_dir, &inner_link).unwrap();
             assert!(path_refusal(&inner_link.join("grants.json"), &roots).is_err());
@@ -534,10 +659,7 @@ mod tests {
             std::os::unix::fs::symlink(&kept_dir, &link_to_kept).unwrap();
             remove_validated(&link_to_kept, true, &roots).unwrap();
             assert!(std::fs::symlink_metadata(&link_to_kept).is_err());
-            assert!(
-                kept_dir.join("safe.txt").exists(),
-                "removing a symlink must not delete its target directory"
-            );
+            assert!(kept_dir.join("safe.txt").exists());
         }
         assert!(path_refusal(&own_storage.join("notes.txt"), &roots).is_ok());
         assert!(entry_refusal(&own_storage.join("notes.txt"), &roots, true).is_ok());

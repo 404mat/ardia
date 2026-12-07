@@ -10,6 +10,7 @@ use parking_lot::Mutex;
 use serde_json::{Value, json};
 
 use super::fs_guard;
+use super::fs_ops::{self, Snapshot};
 use super::{PluginCtx, STOPPED, number_arg, options_arg, text_arg};
 
 pub const MODULE: &str = "ardia/fs";
@@ -145,6 +146,18 @@ fn write_bytes(mut file: std::fs::File, path: &Path, bytes: &[u8]) -> Result<(),
     file.write_all(bytes).map_err(|error| io_error(path, error))
 }
 
+fn write_guarded(
+    path: &Path,
+    data: &str,
+    encoding: &str,
+    append: bool,
+    roots: &fs_guard::ProtectedRoots<'_>,
+) -> Result<(), String> {
+    let bytes = decode_write_bytes(data, encoding)?;
+    let file = fs_guard::open_write(path, roots, append)?;
+    write_bytes(file, path, &bytes)
+}
+
 #[cfg(test)]
 pub fn write(path: &Path, data: &str, encoding: &str, append: bool) -> Result<(), String> {
     let bytes = decode_write_bytes(data, encoding)?;
@@ -179,12 +192,11 @@ pub fn list(path: &Path) -> Result<Value, String> {
     Ok(Value::Array(out))
 }
 
-type Snapshot = BTreeMap<PathBuf, (u64, Option<SystemTime>)>;
-
+#[cfg(test)]
 fn snapshot(path: &Path) -> Snapshot {
     let mut seen = Snapshot::new();
     let mut note = |path: PathBuf| {
-        if let Ok(meta) = std::fs::metadata(&path) {
+        if let Ok(meta) = std::fs::symlink_metadata(&path) {
             seen.insert(path, (meta.len(), meta.modified().ok()));
         }
     };
@@ -220,7 +232,11 @@ struct Watches {
     live: Mutex<BTreeMap<u64, Arc<AtomicBool>>>,
 }
 
-fn watch(ctx: &Arc<PluginCtx>, watches: &Arc<Watches>, path: PathBuf) -> Result<Value, String> {
+fn watch(
+    ctx: &Arc<PluginCtx>,
+    watches: &Arc<Watches>,
+    handle: fs_ops::WatchHandle,
+) -> Result<Value, String> {
     let mut live = watches.live.lock();
     if live.len() >= MAX_WATCHES {
         return Err(format!("a plugin watches at most {MAX_WATCHES} paths"));
@@ -230,10 +246,10 @@ fn watch(ctx: &Arc<PluginCtx>, watches: &Arc<Watches>, path: PathBuf) -> Result<
     live.insert(id, Arc::clone(&stop));
     drop(live);
     let started = ctx.spawn_thread("fs-watch", move |ctx| {
-        let mut before = snapshot(&path);
+        let mut before = fs_ops::snapshot_handle(&handle);
         while !stop.load(Ordering::Acquire) && ctx.alive() {
             std::thread::sleep(WATCH_EVERY);
-            let after = snapshot(&path);
+            let after = fs_ops::snapshot_handle(&handle);
             for (changed, kind) in changes(&before, &after) {
                 ctx.emit(
                     MODULE,
@@ -317,9 +333,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 let text = text_arg(args, 1, "text")?;
-                let bytes = decode_write_bytes(&text, "utf8")?;
-                let file = fs_guard::open_write(&path, &roots(ctx), append)?;
-                write_bytes(file, &path, &bytes).map(|()| Value::Null)
+                write_guarded(&path, &text, "utf8", append, &roots(ctx)).map(|()| Value::Null)
             }),
         )
         .async_fn(
@@ -330,9 +344,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .returns("void"),
             path_call(ctx, |ctx, path, args| {
                 let data = text_arg(args, 1, "data")?;
-                let bytes = decode_write_bytes(&data, "base64")?;
-                let file = fs_guard::open_write(&path, &roots(ctx), false)?;
-                write_bytes(file, &path, &bytes).map(|()| Value::Null)
+                write_guarded(&path, &data, "base64", false, &roots(ctx)).map(|()| Value::Null)
             }),
         )
         .async_fn(
@@ -340,13 +352,15 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new().param("path", "string").returns(
                 "{ kind: string; size: number; modified: number | null; created: number | null; readonly: boolean }",
             ),
-            entry_call(ctx, false, |_, path, _| stat(&path)),
+            entry_call(ctx, false, |ctx, path, _| {
+                fs_ops::stat_validated(&path, &roots(ctx))
+            }),
         )
         .async_fn(
             "exists",
             Signature::new().param("path", "string").returns("boolean"),
-            entry_call(ctx, false, |_, path, _| {
-                Ok(Value::Bool(std::fs::symlink_metadata(path).is_ok()))
+            entry_call(ctx, false, |ctx, path, _| {
+                fs_ops::exists_validated(&path, &roots(ctx)).map(Value::Bool)
             }),
         )
         .async_fn(
@@ -354,7 +368,9 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new()
                 .param("path", "string")
                 .returns("{ name: string; kind: string }[]"),
-            path_call(ctx, |_, path, _| list(&path)),
+            path_call(ctx, |ctx, path, _| {
+                fs_ops::list_validated(&path, &roots(ctx))
+            }),
         )
         .async_fn(
             "mkdir",
@@ -362,18 +378,12 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .param("path", "string")
                 .param("options", "{ recursive?: boolean }")
                 .returns("void"),
-            path_call(ctx, |_, path, args| {
+            path_call(ctx, |ctx, path, args| {
                 let recursive = options_arg(args, 1)
                     .get("recursive")
                     .and_then(Value::as_bool)
                     .unwrap_or(true);
-                let made = if recursive {
-                    std::fs::create_dir_all(&path)
-                } else {
-                    std::fs::create_dir(&path)
-                };
-                made.map(|()| Value::Null)
-                    .map_err(|error| io_error(&path, error))
+                fs_ops::mkdir_validated(&path, recursive, &roots(ctx)).map(|()| Value::Null)
             }),
         )
         .async_fn(
@@ -408,7 +418,8 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 let watches = Arc::clone(&watch_set);
                 watch_ctx.io(responder, move |ctx| {
                     let path = resolve(ctx, &text_arg(&args, 0, "path")?)?;
-                    watch(ctx, &watches, path)
+                    let handle = fs_ops::open_watch(&path, &roots(ctx))?;
+                    watch(ctx, &watches, handle)
                 });
             },
         )
@@ -447,15 +458,40 @@ mod tests {
             std::fs::read(dir.path().join("b.bin")).unwrap(),
             vec![0, 1, 2]
         );
-        assert!(write(&dir.path().join("b.bin"), "not base64!!!", "base64", false).is_err());
+        let data = dir.path().join("data");
+        let storage = data.join("PluginStorage").join("mine");
+        let plugin = data.join("Plugins").join("mine");
+        let config = dir.path().join("config");
+        for path in [&storage, &plugin, &config] {
+            std::fs::create_dir_all(path).unwrap();
+        }
+        let guard_roots = fs_guard::ProtectedRoots {
+            storage_dir: &storage,
+            plugin_dir: &plugin,
+            config_dir: &config,
+        };
+        let guarded_bin = storage.join("guarded.bin");
+        write_guarded(&guarded_bin, "AAEC", "base64", false, &guard_roots).unwrap();
+        assert!(
+            write_guarded(&guarded_bin, "not base64!!!", "base64", false, &guard_roots).is_err()
+        );
         assert_eq!(
-            std::fs::read(dir.path().join("b.bin")).unwrap(),
+            std::fs::read(&guarded_bin).unwrap(),
             vec![0, 1, 2],
             "invalid base64 must not truncate an existing file"
         );
-        assert!(write(&dir.path().join("c.bin"), "not base64!!!", "base64", false).is_err());
         assert!(
-            !dir.path().join("c.bin").exists(),
+            write_guarded(
+                &storage.join("never.bin"),
+                "not base64!!!",
+                "base64",
+                false,
+                &guard_roots
+            )
+            .is_err()
+        );
+        assert!(
+            !storage.join("never.bin").exists(),
             "invalid base64 must not create a new file"
         );
         let listed = list(dir.path()).unwrap();
