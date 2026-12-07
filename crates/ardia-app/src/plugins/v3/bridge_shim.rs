@@ -246,13 +246,56 @@ pub fn shim_files(plugin_id: &str, scope: &str) -> Vec<(String, String)> {
     ]
 }
 
+pub const MAIN_REGISTRY: &str = "__ardiaPluginMainBridges";
+
+const ORIGIN_JS: &str = r#"const extensionOrigin = (stack, skipShim) => {
+    for (const line of String(stack || "").split("\n")) {
+      if (skipShim && line.includes("/__ardia/")) continue;
+      const found = /[a-z][a-z0-9+.-]*-extension:\/\/[^\/\s:)]+/.exec(line);
+      if (found) return found[0];
+    }
+    return "";
+  };
+  const trace = () => {
+    let limit;
+    try {
+      limit = Error.stackTraceLimit;
+      Error.stackTraceLimit = 64;
+      return String(new Error().stack || "");
+    } catch (error) {
+      return "";
+    } finally {
+      try { Error.stackTraceLimit = limit; } catch (error) {}
+    }
+  };"#;
+
 pub fn main_js(plugin_id: &str, scope: &str) -> String {
     let mark = mark(plugin_id, scope);
     let plugin = literal(&Value::String(plugin_id.to_owned()));
+    let registry = literal(&Value::String(MAIN_REGISTRY.to_owned()));
     format!(
         r#"(() => {{
-  if (window.__ardiaPlugin) return;
   const mark = {mark};
+  {ORIGIN_JS}
+  const registryKey = Symbol.for({registry});
+  let registry = window[registryKey];
+  if (!registry) {{
+    registry = {{ byOrigin: new Map(), byMark: new Map(), order: [] }};
+    Object.defineProperty(window, registryKey, {{ value: registry }});
+    const pick = () => {{
+      const origin = extensionOrigin(trace(), true);
+      return (origin && registry.byOrigin.get(origin)) || registry.order[0];
+    }};
+    for (const name of ["__ardiaPlugin", "ardiaPluginBridge"]) {{
+      try {{ Object.defineProperty(window, name, {{ get: pick, configurable: false }}); }} catch (error) {{}}
+    }}
+  }}
+  const self = extensionOrigin(trace(), false);
+  const known = registry.byMark.get(mark);
+  if (known) {{
+    if (self && !registry.byOrigin.has(self)) registry.byOrigin.set(self, known);
+    return;
+  }}
   {API}
   const pending = new Map();
   let nextId = 1;
@@ -280,8 +323,9 @@ pub fn main_js(plugin_id: &str, scope: &str) -> String {
     }},
     on,
   }});
-  Object.defineProperty(window, "__ardiaPlugin", {{ value: api, configurable: false, writable: false }});
-  globalThis.ardiaPluginBridge = api;
+  registry.byMark.set(mark, api);
+  registry.order.push(api);
+  if (self && !registry.byOrigin.has(self)) registry.byOrigin.set(self, api);
 }})();
 "#
     )

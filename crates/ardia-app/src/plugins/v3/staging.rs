@@ -1,6 +1,5 @@
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use super::contributions::{SCRIPTS_NAME, valid_name};
@@ -35,11 +34,13 @@ pub fn staged_dir(data_dir: &Path, plugin: &str, name: &str) -> Option<PathBuf> 
         .map(|dir| dir.join(name))
 }
 
+pub use super::journal::{Journal, Owned, Pending};
+
 pub fn valid_extension_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|byte| (b'a'..=b'p').contains(&byte))
 }
 
-fn clean_profile(profile: &str) -> bool {
+pub fn clean_profile(profile: &str) -> bool {
     !profile.is_empty()
         && profile.len() <= MAX_PROFILE_BYTES
         && !profile.chars().any(char::is_control)
@@ -167,8 +168,20 @@ pub fn promote(next: &Path, target: &Path) -> Result<(), String> {
         remove_any(next);
         return Err(error.to_string());
     }
-    remove_any(&prev);
     Ok(())
+}
+
+pub fn confirm(target: &Path) {
+    remove_any(&sibling(target, PREV_SUFFIX));
+}
+
+pub fn restore(target: &Path) -> bool {
+    let prev = sibling(target, PREV_SUFFIX);
+    if std::fs::symlink_metadata(&prev).is_err() {
+        return false;
+    }
+    remove_any(target);
+    std::fs::rename(&prev, target).is_ok()
 }
 
 pub fn stage_prepared(
@@ -321,234 +334,4 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let staged = staging_path(path);
     std::fs::write(&staged, bytes)?;
     std::fs::rename(&staged, path)
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Owned {
-    pub plugin: String,
-    pub name: String,
-    pub profile: String,
-    pub id: String,
-    #[serde(default)]
-    pub digest: String,
-    #[serde(default)]
-    pub crx: bool,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Pending {
-    pub plugin: String,
-    pub name: String,
-    pub profile: String,
-    #[serde(default)]
-    pub expected_id: Option<String>,
-    #[serde(default)]
-    pub path: String,
-    #[serde(default)]
-    pub crx: bool,
-    #[serde(default)]
-    pub discard: bool,
-    #[serde(default)]
-    pub since_ms: i64,
-}
-
-impl Pending {
-    fn valid(&self) -> bool {
-        valid_id(&self.plugin)
-            && (valid_name(&self.name) || self.name == SCRIPTS_NAME)
-            && clean_profile(&self.profile)
-            && self.expected_id.as_deref().is_none_or(valid_extension_id)
-            && (self.expected_id.is_some() || !self.discard)
-            && self.path.len() <= MAX_PENDING_PATH
-    }
-
-    pub fn same_slot(&self, other: &Pending) -> bool {
-        self.plugin == other.plugin
-            && self.name == other.name
-            && self.profile == other.profile
-            && self.discard == other.discard
-            && (!self.discard || self.expected_id == other.expected_id)
-    }
-
-    pub fn stale(&self, now_ms: i64) -> bool {
-        now_ms.saturating_sub(self.since_ms) > PENDING_TTL_MS
-    }
-}
-
-impl Owned {
-    fn valid(&self) -> bool {
-        valid_id(&self.plugin)
-            && (valid_name(&self.name) || self.name == SCRIPTS_NAME)
-            && clean_profile(&self.profile)
-            && valid_extension_id(&self.id)
-            && self.digest.len() <= 64
-    }
-}
-
-#[derive(Default, Serialize, Deserialize)]
-#[serde(default)]
-struct Stored {
-    version: u32,
-    owned: Vec<Owned>,
-    pending: Vec<Pending>,
-}
-
-pub struct Journal {
-    path: Option<PathBuf>,
-    owned: Vec<Owned>,
-    pending: Vec<Pending>,
-}
-
-impl Journal {
-    pub fn in_memory() -> Journal {
-        Journal {
-            path: None,
-            owned: Vec::new(),
-            pending: Vec::new(),
-        }
-    }
-
-    pub fn load(data_dir: &Path) -> Journal {
-        let path = root(data_dir).join(JOURNAL_FILE);
-        let stored = crate::plugins::folders::read_regular_capped(&path, MAX_JOURNAL_BYTES)
-            .ok()
-            .and_then(|text| serde_json::from_str::<Stored>(&text).ok())
-            .unwrap_or_default();
-        Journal {
-            path: Some(path),
-            owned: stored
-                .owned
-                .into_iter()
-                .filter(Owned::valid)
-                .take(MAX_JOURNAL_ENTRIES)
-                .collect(),
-            pending: stored
-                .pending
-                .into_iter()
-                .filter(Pending::valid)
-                .take(MAX_JOURNAL_ENTRIES)
-                .collect(),
-        }
-    }
-
-    pub fn pending(&self) -> &[Pending] {
-        &self.pending
-    }
-
-    pub fn pending_of(&self, plugin: &str) -> Vec<Pending> {
-        self.pending
-            .iter()
-            .filter(|pending| pending.plugin == plugin)
-            .cloned()
-            .collect()
-    }
-
-    pub fn plugins(&self) -> std::collections::BTreeSet<String> {
-        self.owned
-            .iter()
-            .map(|owned| owned.plugin.clone())
-            .chain(self.pending.iter().map(|pending| pending.plugin.clone()))
-            .collect()
-    }
-
-    pub fn holds(&self, plugin: &str) -> bool {
-        self.owned.iter().any(|owned| owned.plugin == plugin)
-            || self.pending.iter().any(|pending| pending.plugin == plugin)
-    }
-
-    pub fn begin(&mut self, pending: Pending) -> Result<(), String> {
-        if !pending.valid() {
-            return Err("the pending extension record isn't valid".into());
-        }
-        self.pending.retain(|known| !known.same_slot(&pending));
-        if self.pending.len() >= MAX_JOURNAL_ENTRIES {
-            return Err("too many plugin extensions are waiting to install".into());
-        }
-        self.pending.push(pending);
-        self.save()
-    }
-
-    pub fn settle(&mut self, keep: impl Fn(&Pending) -> bool) -> Result<usize, String> {
-        let before = self.pending.len();
-        self.pending.retain(keep);
-        let gone = before - self.pending.len();
-        if gone > 0 {
-            self.save()?;
-        }
-        Ok(gone)
-    }
-
-    pub fn all(&self) -> &[Owned] {
-        &self.owned
-    }
-
-    pub fn of(&self, plugin: &str) -> Vec<Owned> {
-        self.owned
-            .iter()
-            .filter(|owned| owned.plugin == plugin)
-            .cloned()
-            .collect()
-    }
-
-    pub fn find(&self, plugin: &str, name: &str, profile: &str) -> Option<&Owned> {
-        self.owned
-            .iter()
-            .find(|owned| owned.plugin == plugin && owned.name == name && owned.profile == profile)
-    }
-
-    pub fn owns(&self, profile: &str, id: &str) -> bool {
-        self.owned
-            .iter()
-            .any(|owned| owned.profile == profile && owned.id == id)
-    }
-
-    pub fn record(&mut self, owned: Owned) -> Result<(), String> {
-        if !owned.valid() {
-            return Err("the extension record isn't valid".into());
-        }
-        self.owned.retain(|known| {
-            !(known.plugin == owned.plugin
-                && known.name == owned.name
-                && known.profile == owned.profile)
-        });
-        if self.owned.len() >= MAX_JOURNAL_ENTRIES {
-            return Err("too many plugin extensions are installed".into());
-        }
-        self.owned.push(owned);
-        self.save()
-    }
-
-    pub fn clear_digests(&mut self, plugin: &str) -> Result<(), String> {
-        for owned in self.owned.iter_mut().filter(|owned| owned.plugin == plugin) {
-            owned.digest.clear();
-        }
-        self.save()
-    }
-
-    pub fn forget(&mut self, keep: impl Fn(&Owned) -> bool) -> Result<usize, String> {
-        let before = self.owned.len();
-        self.owned.retain(keep);
-        let gone = before - self.owned.len();
-        if gone > 0 {
-            self.save()?;
-        }
-        Ok(gone)
-    }
-
-    pub fn save(&self) -> Result<(), String> {
-        let Some(path) = self.path.as_ref() else {
-            return Ok(());
-        };
-        let stored = Stored {
-            version: 1,
-            owned: self.owned.clone(),
-            pending: self.pending.clone(),
-        };
-        serde_json::to_vec_pretty(&stored)
-            .map_err(std::io::Error::other)
-            .and_then(|bytes| write_atomic(path, &bytes))
-            .map_err(|error| format!("couldn't save the plugin extension journal ({error})"))
-    }
 }

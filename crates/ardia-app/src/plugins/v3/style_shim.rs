@@ -101,39 +101,58 @@ pub fn apply_js(style: &LiveStyle) -> String {
     )
 }
 
+pub const STYLE_PERMISSIONS: [&str; 2] = ["scripting", "webNavigation"];
+
 pub fn worker_js(styles: &[LiveStyle]) -> String {
     let table: Vec<Value> = styles
         .iter()
         .map(|style| {
             json!({
-                "matches": style.rule.matches,
+                "include": url_match::compiled(&style.rule.matches),
+                "exclude": url_match::compiled(&style.rule.exclude_matches),
                 "allFrames": style.rule.all_frames,
                 "files": [STYLE_FILE, style_file(&style.id)],
             })
         })
         .collect();
     format!(
-        r#"(() => {{
+        r##"(() => {{
   const table = {table};
   const portName = {port};
+  const match = {matcher};
+  const wants = (style, frame) => {{
+    if (!frame || typeof frame.frameId !== "number" || typeof frame.url !== "string") return false;
+    if (frame.frameId !== 0 && !style.allFrames) return false;
+    const href = frame.url.split("#")[0];
+    return match(style.include, href) && !match(style.exclude, href);
+  }};
   chrome.runtime.onConnect.addListener((port) => {{
     if (port.name !== portName || (port.sender && port.sender.id !== chrome.runtime.id)) return;
     port.onMessage.addListener(() => {{}});
   }});
-  chrome.runtime.onInstalled.addListener(async () => {{
-    for (const style of table) {{
-      let tabs = [];
-      try {{ tabs = await chrome.tabs.query({{ url: style.matches }}); }} catch (error) {{ continue; }}
-      for (const tab of tabs) {{
-        if (typeof tab.id !== "number") continue;
-        chrome.scripting.executeScript({{ target: {{ tabId: tab.id, allFrames: style.allFrames }}, files: style.files }}).catch(() => {{}});
+  const restyle = async () => {{
+    let tabs = [];
+    try {{ tabs = await chrome.tabs.query({{}}); }} catch (error) {{ return; }}
+    for (const tab of tabs) {{
+      if (typeof tab.id !== "number") continue;
+      let frames = [];
+      try {{ frames = (await chrome.webNavigation.getAllFrames({{ tabId: tab.id }})) || []; }} catch (error) {{ continue; }}
+      for (const style of table) {{
+        for (const frame of frames) {{
+          if (!wants(style, frame)) continue;
+          try {{
+            await chrome.scripting.executeScript({{ target: {{ tabId: tab.id, frameIds: [frame.frameId] }}, files: style.files }});
+          }} catch (error) {{}}
+        }}
       }}
     }}
-  }});
+  }};
+  chrome.runtime.onInstalled.addListener(() => {{ restyle(); }});
 }})();
-"#,
+"##,
         table = literal(&Value::Array(table)),
         port = text(STYLE_PORT),
+        matcher = url_match::MATCHER_JS,
     )
 }
 

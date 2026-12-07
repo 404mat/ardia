@@ -3,19 +3,18 @@ use std::io::ErrorKind;
 use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::{Receiver, Sender, TryRecvError};
+use std::sync::mpsc::{Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
 use parking_lot::Mutex;
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use tungstenite::Message;
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
 
 use super::bridge_shim::BridgeConfig;
-use super::staging::valid_extension_id;
 
 pub const MAX_CLIENTS: usize = 8;
+pub const MAX_WAITING: usize = 32;
 pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
 pub const MAX_QUEUE_BYTES: usize = 4 * 1024 * 1024;
 pub const MAX_TOPIC_BYTES: usize = 128;
@@ -68,48 +67,12 @@ impl BridgeEvent {
 
 pub type Events = Arc<dyn Fn(BridgeEvent) + Send + Sync>;
 
-pub fn fresh_token() -> String {
-    let mut hasher = Sha256::new();
-    for _ in 0..3 {
-        hasher.update(uuid::Uuid::new_v4().as_bytes());
-    }
-    hasher
-        .finalize()
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
-}
+#[path = "bridge_handshake.rs"]
+mod handshake_io;
 
-pub fn same_secret(expected: &str, given: &str) -> bool {
-    let expected = expected.as_bytes();
-    let given = given.as_bytes();
-    let mut differs = expected.len() ^ given.len();
-    for (index, byte) in expected.iter().enumerate() {
-        differs |= usize::from(byte ^ given.get(index).copied().unwrap_or(0));
-    }
-    differs == 0
-}
-
-pub fn extension_origin(origin: Option<&str>) -> Option<String> {
-    let id = origin?.strip_prefix("chrome-extension://")?;
-    valid_extension_id(id).then(|| id.to_owned())
-}
-
-pub fn handshake_refusal(request: &Request, port: u16) -> Option<&'static str> {
-    let header = |name: &str| {
-        request
-            .headers()
-            .get(name)
-            .and_then(|value| value.to_str().ok())
-    };
-    if header("host") != Some(format!("127.0.0.1:{port}").as_str()) {
-        return Some("wrong host");
-    }
-    if extension_origin(header("origin")).is_none() {
-        return Some("only a Chrome extension may connect");
-    }
-    None
-}
+pub use handshake_io::{
+    Patient, extension_origin, fresh_token, handshake, handshake_refusal, same_secret,
+};
 
 #[path = "bridge_local.rs"]
 mod local;
@@ -148,6 +111,7 @@ struct Shared {
     closed: AtomicBool,
     next: AtomicU64,
     clients: Mutex<BTreeMap<u64, Client>>,
+    waiting: Mutex<BTreeMap<u64, TcpStream>>,
     events: Events,
     live: Arc<Live>,
     accepter: Mutex<Option<std::thread::Thread>>,
@@ -155,13 +119,6 @@ struct Shared {
 
 pub struct Bridge {
     shared: Arc<Shared>,
-}
-
-fn socket_config() -> tungstenite::protocol::WebSocketConfig {
-    tungstenite::protocol::WebSocketConfig::default()
-        .max_message_size(Some(MAX_MESSAGE_BYTES))
-        .max_frame_size(Some(MAX_MESSAGE_BYTES))
-        .max_write_buffer_size(MAX_QUEUE_BYTES)
 }
 
 impl Bridge {
@@ -179,6 +136,7 @@ impl Bridge {
             closed: AtomicBool::new(false),
             next: AtomicU64::new(1),
             clients: Mutex::new(BTreeMap::new()),
+            waiting: Mutex::new(BTreeMap::new()),
             events,
             live: Arc::default(),
             accepter: Mutex::new(None),
@@ -307,6 +265,10 @@ impl Bridge {
         for client in clients.values() {
             client.outlet.shut();
         }
+        let waiting = std::mem::take(&mut *self.shared.waiting.lock());
+        for stream in waiting.values() {
+            let _ = stream.shutdown(Shutdown::Both);
+        }
         if let Some(accepter) = self.shared.accepter.lock().as_ref() {
             accepter.unpark();
         }
@@ -359,32 +321,24 @@ fn accept_all(listener: &TcpListener, shared: &Arc<Shared>) {
         }
         let _ = stream.set_nonblocking(false);
         let local = stream.peer_addr().is_ok_and(|peer| peer.ip().is_loopback());
-        let crowded = shared.clients.lock().len() >= MAX_CLIENTS;
-        if !local || crowded {
+        if !local {
             let _ = stream.shutdown(Shutdown::Both);
-            if crowded {
-                ardia_telemetry::counts::count("plugins_v3_bridge_crowded");
-            }
             continue;
         }
-        let id = shared.next.fetch_add(1, Ordering::AcqRel);
-        let (outgoing, waiting) = std::sync::mpsc::channel();
-        let queued = Arc::new(AtomicUsize::new(0));
         let Ok(control) = stream.try_clone() else {
             continue;
         };
-        shared.clients.lock().insert(
-            id,
-            Client {
-                extension: String::new(),
-                outlet: Outlet::Socket {
-                    outgoing,
-                    queued: Arc::clone(&queued),
-                    stream: control,
-                },
-                authed: false,
-            },
-        );
+        let id = shared.next.fetch_add(1, Ordering::AcqRel);
+        {
+            let mut waiting = shared.waiting.lock();
+            while waiting.len() >= MAX_WAITING {
+                if let Some((_, oldest)) = waiting.pop_first() {
+                    let _ = oldest.shutdown(Shutdown::Both);
+                    ardia_telemetry::counts::count("plugins_v3_bridge_crowded");
+                }
+            }
+            waiting.insert(id, control);
+        }
         let serving = Arc::clone(shared);
         let guard = LiveGuard::take(&shared.live);
         let started = crate::counted::thread_under(
@@ -392,7 +346,8 @@ fn accept_all(listener: &TcpListener, shared: &Arc<Shared>) {
             crate::counted::token(),
             move || {
                 let _guard = guard;
-                serve(stream, id, &serving, &waiting, &queued);
+                serve(stream, id, &serving);
+                serving.waiting.lock().remove(&id);
                 let was = serving.clients.lock().remove(&id);
                 if was.is_some_and(|client| client.authed) {
                     (serving.events)(BridgeEvent::Disconnected { client: id });
@@ -400,16 +355,15 @@ fn accept_all(listener: &TcpListener, shared: &Arc<Shared>) {
             },
         );
         if started.is_err() {
-            shared.clients.lock().remove(&id);
+            shared.waiting.lock().remove(&id);
             continue;
         }
         let watched = Arc::downgrade(shared);
         crate::counted::schedule_under("ardia-plugin-bridge-auth", AUTH_WINDOW, move || {
             if let Some(shared) = watched.upgrade()
-                && let Some(client) = shared.clients.lock().get(&id)
-                && !client.authed
+                && let Some(stream) = shared.waiting.lock().remove(&id)
             {
-                client.outlet.shut();
+                let _ = stream.shutdown(Shutdown::Both);
             }
         });
     }
@@ -422,13 +376,7 @@ fn refuse(stream: &TcpStream, why: &str) {
 }
 
 #[allow(clippy::result_large_err)]
-fn serve(
-    stream: TcpStream,
-    id: u64,
-    shared: &Arc<Shared>,
-    waiting: &Receiver<String>,
-    queued: &AtomicUsize,
-) {
+fn serve(stream: TcpStream, id: u64, shared: &Arc<Shared>) {
     let control = match stream.try_clone() {
         Ok(control) => control,
         Err(_) => return,
@@ -459,15 +407,8 @@ fn serve(
         .unwrap_or_default();
         callback(request, response)
     };
-    let mut attempt = tungstenite::accept_hdr_with_config(stream, watched, Some(socket_config()));
-    let mut socket = loop {
-        match attempt {
-            Ok(socket) => break socket,
-            Err(tungstenite::HandshakeError::Interrupted(mid)) if open() => {
-                attempt = mid.handshake();
-            }
-            Err(_) => return refuse(&control, "the handshake failed"),
-        }
+    let Some(mut socket) = handshake(stream, watched, open) else {
+        return refuse(&control, "the handshake failed");
     };
     let authed = loop {
         if !open() {
@@ -498,15 +439,34 @@ fn serve(
         let _ = socket.close(None);
         return refuse(&control, "the first frame didn't carry the bridge secret");
     }
+    let (outgoing, waiting) = std::sync::mpsc::channel::<String>();
+    let queued = Arc::new(AtomicUsize::new(0));
+    let Ok(outlet_stream) = control.try_clone() else {
+        return;
+    };
     {
         let mut clients = shared.clients.lock();
-        match clients.get_mut(&id) {
-            Some(client) => {
-                client.authed = true;
-                client.extension = origin.clone();
-            }
-            None => return,
+        if shared.waiting.lock().remove(&id).is_none() || shared.closed.load(Ordering::Acquire) {
+            return;
         }
+        if clients.len() >= MAX_CLIENTS {
+            drop(clients);
+            ardia_telemetry::counts::count("plugins_v3_bridge_crowded");
+            let _ = socket.close(None);
+            return refuse(&control, "the bridge already has its most clients");
+        }
+        clients.insert(
+            id,
+            Client {
+                extension: origin.clone(),
+                outlet: Outlet::Socket {
+                    outgoing,
+                    queued: Arc::clone(&queued),
+                    stream: outlet_stream,
+                },
+                authed: true,
+            },
+        );
     }
     let _ = control.set_read_timeout(Some(READ_WAIT));
     let _ = control.set_write_timeout(Some(AUTH_WINDOW));

@@ -219,15 +219,15 @@ fn only_an_extension_holding_the_secret_reaches_the_plugin_and_teardown_leaves_n
 }
 
 #[test]
-fn the_bridge_caps_its_clients() {
+fn connections_that_never_authenticate_hold_no_client_slot() {
     let bridge = Bridge::start("p", Arc::new(|_| {})).unwrap();
     let port = bridge.config().port;
     let held: Vec<TcpStream> = (0..MAX_CLIENTS)
         .map(|_| TcpStream::connect(("127.0.0.1", port)).unwrap())
         .collect();
     assert!(
-        dial(port, Some(&origin()), None).is_err(),
-        "one more is turned away"
+        dial(port, Some(&origin()), None).is_ok(),
+        "silent sockets don't fill the client slots"
     );
     drop(held);
     assert!(bridge.close());

@@ -313,7 +313,7 @@ const REVIEWED_QUEUES: &[(&str, &str)] = &[
     ("plugins/service.rs commits", "token-captured"),
     ("plugins/service.rs outbox", "token-captured"),
     ("plugins/v3/host/cdp.rs closed_unseen", "data"),
-    ("plugins/v3/staging.rs pending", "data"),
+    ("plugins/v3/journal.rs pending", "data"),
     ("power_up.rs frames", "data"),
     ("program_control.rs queue", "token-captured"),
     ("strip_follow.rs echoes", "data"),

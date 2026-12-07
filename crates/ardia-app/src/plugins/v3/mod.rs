@@ -10,6 +10,7 @@ pub mod extensions;
 pub mod extensions_round;
 pub mod grants;
 pub mod host;
+pub mod journal;
 pub mod lane;
 pub mod manager;
 pub mod manifest;
@@ -27,6 +28,10 @@ pub mod webkit_bridge;
 mod bridge_tests;
 #[cfg(test)]
 mod cleanup_tests;
+#[cfg(test)]
+mod hardening_tests;
+#[cfg(test)]
+mod late_tests;
 #[cfg(test)]
 mod pillars_tests;
 #[cfg(test)]

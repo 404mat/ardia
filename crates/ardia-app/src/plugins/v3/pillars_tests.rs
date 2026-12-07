@@ -360,7 +360,10 @@ fn the_synthesized_extension_covers_worlds_timing_frames_and_live_style_updates(
     );
     assert!(files[bridge_shim::WORKER_FILE].contains("/__ardia/background.js"));
     assert!(files[bridge_shim::WORKER_FILE].contains("/__ardia/styles.js"));
-    assert_eq!(manifest["permissions"], json!(["scripting"]));
+    assert_eq!(
+        manifest["permissions"],
+        json!(["scripting", "webNavigation"])
+    );
     assert_eq!(
         manifest["host_permissions"],
         json!(["https://example.com/*"])

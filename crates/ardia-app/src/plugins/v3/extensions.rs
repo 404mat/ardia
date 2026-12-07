@@ -1,10 +1,11 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use parking_lot::Mutex;
 use serde_json::{Value, json};
 
-use super::extensions_round::{Round, now_ms};
+use super::crx;
+use super::extensions_round::{Round, now_ms, under};
 use super::staging::{self, Journal, Owned, valid_extension_id};
 
 pub const LIST: &str = "ac_extensions_list";
@@ -18,6 +19,10 @@ pub trait ExtensionHost: Send + Sync {
     fn profiles(&self) -> Vec<String>;
 
     fn call(&self, profile: &str, service: &str, args: Value) -> Result<Value, String>;
+
+    fn install(&self, profile: &str, service: &str, args: Value) -> Result<Value, String> {
+        self.call(profile, service, args)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -41,6 +46,7 @@ pub struct Synced {
     pub installed: Vec<Owned>,
     pub reloaded: Vec<Owned>,
     pub removed: Vec<Owned>,
+    pub failed: Vec<String>,
     pub problems: Vec<String>,
 }
 
@@ -115,6 +121,7 @@ pub fn sync(
 
 pub const PROFILE_NOT_LOADED: &str =
     "its profile isn't loaded, so the extension stays recorded until it is";
+pub const UNLISTED: &str = "the engine couldn't list extensions, so the record stays until it can";
 
 pub fn remove_all(
     host: &dyn ExtensionHost,
@@ -139,15 +146,33 @@ pub fn remove_all(
         now_ms: now_ms(),
         out: Synced::default(),
     };
+    let mut lists: BTreeMap<String, Result<Vec<Listed>, String>> = BTreeMap::new();
+    let mut list_of = |profile: &str| {
+        lists
+            .entry(profile.to_owned())
+            .or_insert_with(|| listed(host, profile))
+            .clone()
+    };
     for profile in waiting.iter().filter(|profile| profiles.contains(*profile)) {
-        if let Ok(list) = listed(host, profile) {
-            round.reconcile_pending(profile, &[], &list);
+        match list_of(profile) {
+            Ok(list) => {
+                round.reconcile_pending(profile, &[], &list);
+            }
+            Err(problem) => round
+                .out
+                .problems
+                .push(format!("{profile}: {UNLISTED} ({problem})")),
         }
     }
     for entry in owned {
         if profiles.contains(&entry.profile) {
-            let list = listed(host, &entry.profile).ok();
-            round.remove(&entry, list.as_deref());
+            match list_of(&entry.profile) {
+                Ok(list) => round.remove(&entry, &list),
+                Err(problem) => round.out.problems.push(format!(
+                    "{} in {}: {UNLISTED} ({problem})",
+                    entry.name, entry.profile
+                )),
+            }
         } else {
             round.out.problems.push(format!(
                 "{} in {}: {PROFILE_NOT_LOADED}",
@@ -204,4 +229,68 @@ pub fn reconcile_orphans(
         }
     }
     out
+}
+
+pub fn foreign_ids(
+    host: &dyn ExtensionHost,
+    journal: &Mutex<Journal>,
+    owned_root: &Path,
+) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for profile in host.profiles() {
+        let Ok(list) = listed(host, &profile) else {
+            continue;
+        };
+        let journal = journal.lock();
+        let ours = |id: &str| {
+            journal.owns(&profile, id)
+                || journal.pending().iter().any(|entry| {
+                    entry.profile == profile && entry.expected_id.as_deref() == Some(id)
+                })
+        };
+        out.extend(
+            list.into_iter()
+                .filter(|item| !ours(&item.id) && !under(owned_root, &item.path))
+                .map(|item| item.id),
+        );
+    }
+    out
+}
+
+pub fn vet(
+    candidate: &Path,
+    crx: bool,
+    journaled: &BTreeSet<String>,
+    foreign: &BTreeSet<String>,
+) -> Result<(), String> {
+    let id = if crx {
+        Some(crx::id_from_file(candidate)?)
+    } else {
+        crx::id_from_manifest_key(candidate)?
+    };
+    let Some(id) = id else {
+        return Ok(());
+    };
+    if journaled.iter().any(|known| *known != id) {
+        return Err(OTHER_ID.into());
+    }
+    if journaled.is_empty() && foreign.contains(&id) {
+        return Err(ALREADY_HAD.into());
+    }
+    Ok(())
+}
+
+pub fn finish_staging(wanted: &[Wanted], synced: &Synced) {
+    for item in wanted {
+        let landed = synced
+            .reloaded
+            .iter()
+            .chain(&synced.installed)
+            .any(|owned| owned.name == item.name);
+        if synced.failed.contains(&item.name) && !landed {
+            staging::restore(&item.path);
+        } else {
+            staging::confirm(&item.path);
+        }
+    }
 }

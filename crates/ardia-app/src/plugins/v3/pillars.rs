@@ -14,7 +14,6 @@ use super::contributions::SCRIPTS_NAME;
 use super::env::Guard;
 use super::extensions::{self, Wanted};
 use super::host::PluginCtx;
-use super::lane::EnvHost;
 use super::manifest::ManifestV3;
 use super::scripts::ScriptSet;
 use super::staging::{self, Owned};
@@ -262,7 +261,11 @@ impl Pillars {
         }
         let inbound = self.webkit_inbound();
         let plugin = inbound.as_ref().map(|_| self.id.as_str());
-        let scripts = self.scripts.lock().webkit(&owner, plugin);
+        let tracking = self.manifest.capabilities.scripts.is_some();
+        let scripts = self
+            .scripts
+            .lock()
+            .webkit_tracking(&owner, plugin, tracking);
         self.shared.env.webkit_scripts(
             &owner,
             WebKitPlan {
@@ -300,6 +303,7 @@ impl Pillars {
     fn stage_all(
         &self,
         config: Option<&BridgeConfig>,
+        foreign: &BTreeSet<String>,
         problems: &mut Vec<String>,
     ) -> (Vec<Wanted>, BTreeSet<String>) {
         let data_dir = &self.shared.data_dir;
@@ -315,11 +319,13 @@ impl Pillars {
             } else {
                 folder
             };
-            let staged =
-                staging::stage_prepared(&self.dir, &decl.path, &target, |next| match config {
-                    Some(config) if !decl.crx => bridge_shim::inject(next, config, &decl.name),
-                    _ => Ok(()),
-                });
+            let journaled = self.shared.journal.lock().ids_of(&self.id, &decl.name);
+            let staged = staging::stage_prepared(&self.dir, &decl.path, &target, |next| {
+                if let Some(config) = config.filter(|_| !decl.crx) {
+                    bridge_shim::inject(next, config, &decl.name)?;
+                }
+                extensions::vet(next, decl.crx, &journaled, foreign)
+            });
             match staged {
                 Ok(()) => wanted.push(Wanted {
                     name: decl.name.clone(),
@@ -370,13 +376,16 @@ impl Pillars {
         self.waits.store(0, Ordering::Release);
         let mut problems = Vec::new();
         let config = self.bridge_config();
-        let (wanted, declared) = self.stage_all(config.as_ref(), &mut problems);
+        let host = self.shared.host();
+        let foreign = staging::plugin_dir(&self.shared.data_dir, &self.id)
+            .map(|root| extensions::foreign_ids(&host, &self.shared.journal, &root))
+            .unwrap_or_default();
+        let (wanted, declared) = self.stage_all(config.as_ref(), &foreign, &mut problems);
         if self.force.swap(false, Ordering::AcqRel)
             && let Err(problem) = self.shared.journal.lock().clear_digests(&self.id)
         {
             problems.push(problem);
         }
-        let host = EnvHost(Arc::clone(&self.shared.env));
         let synced = extensions::sync(
             &host,
             &self.shared.journal,
@@ -385,6 +394,7 @@ impl Pillars {
             &wanted,
             &declared,
         );
+        extensions::finish_staging(&wanted, &synced);
         problems.extend(synced.problems);
         for problem in &problems {
             log::warn!(target: "ardia_app::plugins::v3", "{}: {problem}", self.id);

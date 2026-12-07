@@ -413,7 +413,7 @@ impl ScriptSet {
         if !self.styles.is_empty() {
             hosts.sort();
             hosts.dedup();
-            manifest["permissions"] = json!(["scripting"]);
+            manifest["permissions"] = json!(style_shim::STYLE_PERMISSIONS);
             manifest["host_permissions"] = json!(hosts);
             workers.push(style_shim::STYLE_WORKER_FILE);
             files.push((
@@ -446,6 +446,15 @@ impl ScriptSet {
     }
 
     pub fn webkit(&self, owner: &str, bridge_plugin: Option<&str>) -> Vec<WebKitScript> {
+        self.webkit_tracking(owner, bridge_plugin, false)
+    }
+
+    pub fn webkit_tracking(
+        &self,
+        owner: &str,
+        bridge_plugin: Option<&str>,
+        track_frames: bool,
+    ) -> Vec<WebKitScript> {
         let mut out = Vec::new();
         let isolated = self
             .scripts
@@ -454,7 +463,7 @@ impl ScriptSet {
         if let Some(plugin) = bridge_plugin.filter(|_| isolated) {
             out.push(super::webkit_bridge::shim_script(plugin));
         }
-        if !self.styles.is_empty() {
+        if track_frames || !self.styles.is_empty() {
             out.push(WebKitScript {
                 source: style_shim::frame_register_js(),
                 at_start: true,

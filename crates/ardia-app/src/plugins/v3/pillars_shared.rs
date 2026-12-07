@@ -7,13 +7,21 @@ use parking_lot::Mutex;
 
 use super::env::{Guard, V3Env};
 use super::extensions::{self, ExtensionHost as _};
-use super::lane::{EnvHost, Lane};
-use super::pillars::{PROFILE_RETRIES, PROFILE_RETRY, Pillars};
+use super::lane::{EnvHost, Lane, LateInstall};
+use super::pillars::{PROFILE_RETRY, Pillars};
 use super::staging::Journal;
 use super::themes::Themes;
 use super::webkit_bridge::WebKitPlan;
 
 static GENERATIONS: AtomicU64 = AtomicU64::new(0);
+
+pub const MAX_RETRY: std::time::Duration = std::time::Duration::from_secs(60);
+
+pub fn retry_delay(attempt: u32) -> std::time::Duration {
+    PROFILE_RETRY
+        .saturating_mul(1 << attempt.min(5))
+        .min(MAX_RETRY)
+}
 
 pub fn next_generation() -> u64 {
     GENERATIONS.fetch_add(1, Ordering::AcqRel) + 1
@@ -35,6 +43,7 @@ pub struct Shared {
     active: Mutex<BTreeMap<String, Weak<Pillars>>>,
     watch: Mutex<Option<Guard>>,
     profiles_seen: Mutex<Option<String>>,
+    cleanups: AtomicU64,
 }
 
 pub fn profiles_key(state: &ardia_state::BrowserState) -> String {
@@ -71,6 +80,7 @@ impl Shared {
             active: Mutex::default(),
             watch: Mutex::new(None),
             profiles_seen: Mutex::new(None),
+            cleanups: AtomicU64::new(0),
         })
     }
 
@@ -86,7 +96,66 @@ impl Shared {
         self.pending.lock().extend(orphans);
         self.kept.lock().extend(keep);
         self.watch_profiles();
-        self.schedule_cleanup(0);
+        self.schedule_cleanup();
+    }
+
+    pub fn host(self: &Arc<Self>) -> EnvHost {
+        let weak = Arc::downgrade(self);
+        let late: LateInstall = Arc::new(move |profile: &str, path: &str, reply| {
+            if let Some(shared) = weak.upgrade() {
+                shared.late_install(profile, path, reply);
+            }
+        });
+        EnvHost {
+            env: Arc::clone(&self.env),
+            late: Some(late),
+        }
+    }
+
+    pub fn late_install(
+        self: &Arc<Self>,
+        profile: &str,
+        path: &str,
+        reply: Result<serde_json::Value, String>,
+    ) {
+        let id = reply.ok().and_then(|reply| {
+            let canceled = reply.get("canceled").and_then(serde_json::Value::as_bool) == Some(true);
+            reply
+                .get("id")
+                .and_then(serde_json::Value::as_str)
+                .filter(|id| !canceled && super::staging::valid_extension_id(id))
+                .map(str::to_owned)
+        });
+        let plugin = {
+            let mut journal = self.journal.lock();
+            let plugin = journal
+                .pending()
+                .iter()
+                .find(|entry| !entry.discard && entry.profile == profile && entry.path == path)
+                .map(|entry| entry.plugin.clone());
+            if let Err(problem) = journal.landed_late(profile, path, id.as_deref()) {
+                log::warn!(target: "ardia_app::plugins::v3", "a late extension install: {problem}");
+            }
+            plugin
+        };
+        let Some(plugin) = plugin else {
+            return;
+        };
+        let running = self
+            .active
+            .lock()
+            .get(&plugin)
+            .and_then(Weak::upgrade)
+            .filter(|pillars| !pillars.is_retired());
+        match running {
+            Some(pillars) => pillars.schedule_sync(),
+            None => {
+                if !self.live.lock().contains(&plugin) {
+                    self.pending.lock().insert(plugin);
+                }
+                self.schedule_cleanup();
+            }
+        }
     }
 
     pub fn claim(&self, plugin: &str) {
@@ -128,7 +197,7 @@ impl Shared {
             WebKitPlan::cleared(generation),
         );
         self.watch_profiles();
-        self.schedule_cleanup(0);
+        self.schedule_cleanup();
     }
 
     pub fn profiles_changed(self: &Arc<Self>) {
@@ -141,7 +210,7 @@ impl Shared {
             pillars.rearm();
         }
         if !self.pending.lock().is_empty() {
-            self.schedule_cleanup(0);
+            self.schedule_cleanup();
         }
     }
 
@@ -165,22 +234,32 @@ impl Shared {
         }));
     }
 
-    fn schedule_cleanup(self: &Arc<Self>, attempt: u32) {
+    fn schedule_cleanup(self: &Arc<Self>) {
+        let epoch = self.cleanups.fetch_add(1, Ordering::AcqRel) + 1;
+        self.cleanup_round(epoch, 0);
+    }
+
+    fn cleanup_round(self: &Arc<Self>, epoch: u64, attempt: u32) {
         let shared = Arc::clone(self);
         self.lane.push(Box::new(move || {
-            if shared.cleanup_now() && attempt < PROFILE_RETRIES {
-                let again = Arc::clone(&shared);
-                crate::counted::schedule_under(
-                    "ardia-plugins-v3-orphans",
-                    PROFILE_RETRY,
-                    move || again.schedule_cleanup(attempt + 1),
-                );
+            if shared.cleanups.load(Ordering::Acquire) != epoch || !shared.cleanup_now() {
+                return;
             }
+            let again = Arc::downgrade(&shared);
+            crate::counted::schedule_under(
+                "ardia-plugins-v3-orphans",
+                retry_delay(attempt),
+                move || {
+                    if let Some(again) = again.upgrade() {
+                        again.cleanup_round(epoch, attempt.saturating_add(1));
+                    }
+                },
+            );
         }));
     }
 
-    pub fn cleanup_now(&self) -> bool {
-        let host = EnvHost(Arc::clone(&self.env));
+    pub fn cleanup_now(self: &Arc<Self>) -> bool {
+        let host = self.host();
         if host.profiles().is_empty() {
             return true;
         }

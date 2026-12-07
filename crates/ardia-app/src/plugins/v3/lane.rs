@@ -98,26 +98,100 @@ impl Lane {
     }
 }
 
-pub struct EnvHost(pub Arc<dyn V3Env>);
+pub type LateInstall = Arc<dyn Fn(&str, &str, Result<Value, String>) + Send + Sync>;
 
-impl ExtensionHost for EnvHost {
-    fn profiles(&self) -> Vec<String> {
-        self.0.extension_profiles()
+pub const DROPPED: &str = "the engine dropped the request";
+
+type Late = Box<dyn FnOnce(Result<Value, String>) + Send>;
+
+enum Waiter {
+    Waiting(Sender<Result<Value, String>>),
+    Late(Late),
+    Done,
+}
+
+struct Reply(Arc<Mutex<Waiter>>);
+
+impl Reply {
+    fn give(&self, reply: Result<Value, String>) {
+        let state = std::mem::replace(&mut *self.0.lock(), Waiter::Done);
+        match state {
+            Waiter::Waiting(answer) => {
+                let _ = answer.send(reply);
+            }
+            Waiter::Late(late) => late(reply),
+            Waiter::Done => {}
+        }
+    }
+}
+
+impl Drop for Reply {
+    fn drop(&mut self) {
+        self.give(Err(DROPPED.into()));
+    }
+}
+
+pub struct EnvHost {
+    pub env: Arc<dyn V3Env>,
+    pub late: Option<LateInstall>,
+}
+
+impl EnvHost {
+    pub fn new(env: Arc<dyn V3Env>) -> EnvHost {
+        EnvHost { env, late: None }
     }
 
-    fn call(&self, profile: &str, service: &str, args: Value) -> Result<Value, String> {
+    fn ask(
+        &self,
+        profile: &str,
+        service: &str,
+        args: Value,
+        late: Option<Late>,
+    ) -> Result<Value, String> {
         let (answer, answered) = std::sync::mpsc::channel();
-        self.0.engine_call(
+        let state = Arc::new(Mutex::new(Waiter::Waiting(answer)));
+        let reply = Reply(Arc::clone(&state));
+        self.env.engine_call(
             profile,
             service,
             args,
-            Box::new(move |reply| {
-                let _ = answer.send(reply);
-            }),
+            Box::new(move |outcome| reply.give(outcome)),
         );
+        if let Ok(outcome) = answered.recv_timeout(self.env.engine_wait()) {
+            return outcome;
+        }
+        let mut waiter = state.lock();
+        if matches!(*waiter, Waiter::Waiting(_)) {
+            *waiter = late.map_or(Waiter::Done, Waiter::Late);
+            return Err(super::extensions::no_answer(service));
+        }
+        drop(waiter);
         answered
-            .recv_timeout(ENGINE_WAIT)
+            .try_recv()
             .unwrap_or_else(|_| Err(super::extensions::no_answer(service)))
+    }
+}
+
+impl ExtensionHost for EnvHost {
+    fn profiles(&self) -> Vec<String> {
+        self.env.extension_profiles()
+    }
+
+    fn call(&self, profile: &str, service: &str, args: Value) -> Result<Value, String> {
+        self.ask(profile, service, args, None)
+    }
+
+    fn install(&self, profile: &str, service: &str, args: Value) -> Result<Value, String> {
+        let path = args
+            .get("path")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        let late = self.late.clone().map(|sink| {
+            let profile = profile.to_owned();
+            Box::new(move |outcome: Result<Value, String>| sink(&profile, &path, outcome)) as Late
+        });
+        self.ask(profile, service, args, late)
     }
 }
 

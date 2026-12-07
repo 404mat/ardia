@@ -12,6 +12,8 @@ use super::extensions::{
 use super::staging::{Journal, Owned, Pending, valid_extension_id};
 
 pub const MISMATCH: &str = "the engine installed a different extension than the package names";
+pub const STILL_INSTALLING: &str =
+    "the engine is still installing it, so Ardia waits for that to finish";
 
 pub fn path_text(path: &Path) -> String {
     path.to_string_lossy().into_owned()
@@ -26,6 +28,11 @@ fn trimmed(text: &str) -> String {
 
 pub fn under(base: &Path, loaded: &str) -> bool {
     !loaded.is_empty() && Path::new(&trimmed(loaded)).starts_with(trimmed(&path_text(base)))
+}
+
+pub fn same_path(loaded: &str, staged: &Path) -> bool {
+    let staged = trimmed(&path_text(staged));
+    !loaded.is_empty() && trimmed(loaded).trim_end_matches('/') == staged.trim_end_matches('/')
 }
 
 pub fn in_crx_store(loaded: &str, id: &str) -> bool {
@@ -70,10 +77,8 @@ impl Round<'_> {
             .push(format!("{name} in {profile}: {problem}"));
     }
 
-    fn taken_over(&self, crx: bool, item: &Listed) -> bool {
-        !crx && !item.path.is_empty()
-            && !under(self.owned_root, &item.path)
-            && !in_crx_store(&item.path, &item.id)
+    fn taken_over(&self, crx: bool, name: &str, item: &Listed) -> bool {
+        !crx && !same_path(&item.path, &self.owned_root.join(name))
     }
 
     fn pending(&self, profile: &str, wanted: &Wanted, expected: Option<String>) -> Pending {
@@ -146,15 +151,21 @@ impl Round<'_> {
         {
             return self.problem(profile, &wanted.name, ALREADY_HAD);
         }
+        let path = path_text(&wanted.path);
+        if self.journal.lock().flying(profile, &path) {
+            return self.problem(profile, &wanted.name, STILL_INSTALLING);
+        }
         let slot = self.pending(profile, wanted, expected.clone());
         if let Err(problem) = self.journal.lock().begin(slot.clone()) {
             return self.problem(profile, &wanted.name, &problem);
         }
         let service = if wanted.crx { INSTALL_CRX } else { INSTALL };
-        let reply = self
-            .host
-            .call(profile, service, json!({ "path": path_text(&wanted.path) }))
-            .and_then(|reply| installed_id(&reply));
+        self.journal.lock().fly(profile, &path);
+        let reply = self.host.install(profile, service, json!({ "path": path }));
+        if !matches!(&reply, Err(problem) if timed_out(problem)) {
+            self.journal.lock().land(profile, &path);
+        }
+        let reply = reply.and_then(|reply| installed_id(&reply));
         let id = match reply {
             Ok(id) => id,
             Err(problem) => {
@@ -262,7 +273,7 @@ impl Round<'_> {
 
     pub fn refresh(&mut self, profile: &str, wanted: &Wanted, owned: Owned, list: &[Listed]) {
         let current = list.iter().find(|item| item.id == owned.id);
-        if current.is_some_and(|item| self.taken_over(wanted.crx, item)) {
+        if current.is_some_and(|item| self.taken_over(wanted.crx, &wanted.name, item)) {
             let _ = self.journal.lock().forget(|known| *known != owned);
             return self.problem(profile, &wanted.name, ALREADY_HAD);
         }
@@ -272,7 +283,7 @@ impl Round<'_> {
             self.refresh_unpacked(profile, wanted, &owned)
         };
         if !refreshed {
-            return;
+            return self.out.failed.push(wanted.name.clone());
         }
         let owned = Owned {
             digest: wanted.digest.clone(),
@@ -285,20 +296,19 @@ impl Round<'_> {
         }
     }
 
-    pub fn remove(&mut self, owned: &Owned, list: Option<&[Listed]>) {
-        let item = list.and_then(|list| list.iter().find(|item| item.id == owned.id));
-        if item.is_some_and(|item| self.taken_over(owned.crx, item)) {
+    pub fn remove(&mut self, owned: &Owned, list: &[Listed]) {
+        let item = list.iter().find(|item| item.id == owned.id);
+        if item.is_some_and(|item| self.taken_over(owned.crx, &owned.name, item)) {
             if let Err(problem) = self.journal.lock().forget(|known| known != owned) {
                 self.out.problems.push(problem);
             }
             return;
         }
-        let present = list.is_none() || item.is_some();
-        if present
+        if item.is_some()
             && let Err(problem) =
                 self.host
                     .call(&owned.profile, UNINSTALL, json!({ "id": owned.id }))
-            && !(list.is_none() && problem.contains(NOT_INSTALLED))
+            && !problem.contains(NOT_INSTALLED)
         {
             return self.problem(&owned.profile, &owned.name, &problem);
         }
@@ -329,14 +339,18 @@ impl Round<'_> {
             .collect();
         for entry in entries {
             let Some(item) = self.found(&entry, list) else {
-                if entry.stale(self.now_ms) {
+                let flying = self.journal.lock().flying(profile, &entry.path);
+                if entry.stale(self.now_ms) && (entry.discard || !flying) {
                     self.settle(&entry);
                 }
                 continue;
             };
+            if !entry.discard {
+                self.journal.lock().land(profile, &entry.path);
+            }
             let id = item.id.clone();
             let owns = self.journal.lock().owns(profile, &id);
-            if owns || (!entry.discard && self.taken_over(entry.crx, item)) {
+            if owns || (!entry.discard && self.taken_over(entry.crx, &entry.name, item)) {
                 self.settle(&entry);
                 continue;
             }
@@ -421,7 +435,7 @@ impl Round<'_> {
             .filter(|owned| wanted.iter().all(|item| item.name != owned.name))
             .collect();
         for owned in stale {
-            self.remove(&owned, Some(&list));
+            self.remove(&owned, &list);
         }
     }
 }

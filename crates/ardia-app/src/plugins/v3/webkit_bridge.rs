@@ -230,6 +230,50 @@ pub fn response_of(frame: &Value) -> Option<(u64, Answer)> {
     Some((id, answer))
 }
 
+pub fn tracks_frames(scripts: &[WebKitScript]) -> bool {
+    let tracker = super::style_shim::frame_register_js();
+    scripts
+        .iter()
+        .any(|script| !script.style && script.source == tracker)
+}
+
+pub struct FrameBook<T> {
+    owners: std::collections::BTreeMap<String, Vec<T>>,
+}
+
+impl<T> Default for FrameBook<T> {
+    fn default() -> Self {
+        FrameBook {
+            owners: std::collections::BTreeMap::new(),
+        }
+    }
+}
+
+impl<T: Clone> FrameBook<T> {
+    pub fn note(&mut self, owner: &str, frame: T, alive: impl Fn(&T) -> bool) {
+        let frames = self.owners.entry(owner.to_owned()).or_default();
+        frames.retain(|known| alive(known));
+        if frames.len() >= MAX_FRAMES {
+            frames.remove(0);
+        }
+        frames.push(frame);
+    }
+
+    pub fn live(&mut self, owner: &str, alive: impl Fn(&T) -> bool) -> Vec<T> {
+        let Some(frames) = self.owners.get_mut(owner) else {
+            return Vec::new();
+        };
+        frames.retain(|known| alive(known));
+        frames.clone()
+    }
+
+    pub fn keep(&mut self, owner: &str, tracking: bool) {
+        if !tracking {
+            self.owners.remove(owner);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

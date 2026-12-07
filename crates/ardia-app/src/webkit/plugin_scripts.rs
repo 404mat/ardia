@@ -14,8 +14,8 @@ use serde_json::Value;
 use crate::plugins::v3::scripts::WebKitScript;
 use crate::plugins::v3::style_shim::FRAME_HANDLER;
 use crate::plugins::v3::webkit_bridge::{
-    self, Answer as Outcome, Fence, HANDLER_NAME, Inbound, MAX_FRAMES, MAX_PENDING, STOPPED,
-    WebKitPlan, admits, subframe_styles, world_name,
+    self, Answer as Outcome, Fence, FrameBook, HANDLER_NAME, Inbound, MAX_PENDING, STOPPED,
+    WebKitPlan, admits, subframe_styles, tracks_frames, world_name,
 };
 use crate::webkit::answer::Answer;
 
@@ -56,6 +56,7 @@ struct Controller {
     framed: Vec<String>,
 }
 
+#[derive(Clone)]
 struct Frame {
     web: Weak<WKWebView>,
     info: Retained<WKFrameInfo>,
@@ -66,6 +67,7 @@ struct Owner {
     styles: Vec<WebKitScript>,
     allow_private: bool,
     inbound: Option<Inbound>,
+    frames: bool,
 }
 
 #[derive(Default)]
@@ -73,7 +75,7 @@ struct Registry {
     controllers: Vec<Controller>,
     views: Vec<Weak<WKWebView>>,
     owners: BTreeMap<String, Owner>,
-    frames: BTreeMap<String, Vec<Frame>>,
+    frames: FrameBook<Frame>,
     fence: Fence,
     pending: BTreeMap<u64, (String, Reply)>,
     next: u64,
@@ -179,7 +181,11 @@ fn frames_off(controller: &WKUserContentController, mtm: MainThreadMarker, owner
 }
 
 fn wants_frames(entry: &Owner) -> bool {
-    !entry.styles.is_empty()
+    entry.frames
+}
+
+fn alive(frame: &Frame) -> bool {
+    frame.web.load().is_some()
 }
 
 pub fn attach(controller: &WKUserContentController, private: bool) {
@@ -278,13 +284,11 @@ fn live_frames(
     registry: &mut Registry,
     owner: &str,
 ) -> Vec<(Retained<WKWebView>, Retained<WKFrameInfo>)> {
-    let Some(frames) = registry.frames.get_mut(owner) else {
-        return Vec::new();
-    };
-    frames.retain(|frame| frame.web.load().is_some());
-    frames
-        .iter()
-        .filter_map(|frame| Some((frame.web.load()?, frame.info.clone())))
+    registry
+        .frames
+        .live(owner, alive)
+        .into_iter()
+        .filter_map(|frame| Some((frame.web.load()?, frame.info)))
         .collect()
 }
 
@@ -301,15 +305,11 @@ fn note_frame(message: &WKScriptMessage, owner: &str) {
         if !registry.owners.get(owner).is_some_and(wants_frames) {
             return;
         }
-        let frames = registry.frames.entry(owner.to_owned()).or_default();
-        frames.retain(|frame| frame.web.load().is_some());
-        if frames.len() >= MAX_FRAMES {
-            frames.remove(0);
-        }
-        frames.push(Frame {
+        let frame = Frame {
             web: Weak::from(&*web),
             info,
-        });
+        };
+        registry.frames.note(owner, frame, alive);
     });
 }
 
@@ -329,6 +329,7 @@ pub fn set(owner: &str, plan: WebKitPlan) {
         .cloned()
         .collect();
     let cleared = plan.is_cleared();
+    let framing = !cleared && tracks_frames(&plan.scripts);
     let admitted_plan = REGISTRY.with(|registry| {
         registry
             .borrow_mut()
@@ -350,12 +351,12 @@ pub fn set(owner: &str, plan: WebKitPlan) {
                     styles: styles.clone(),
                     allow_private: plan.allow_private,
                     inbound: plan.inbound.clone(),
+                    frames: framing,
                 },
             )
         };
         let had_styles = old.as_ref().is_some_and(|old| !old.styles.is_empty());
         let gone = old.map(|old| old.scripts).unwrap_or_default();
-        let framing = !cleared && !styles.is_empty();
         let handler = match plan.inbound.is_some() || framing {
             true => Some(
                 registry
@@ -414,15 +415,18 @@ pub fn set(owner: &str, plan: WebKitPlan) {
         } else {
             Vec::new()
         };
-        let restyle = if had_styles || !styles.is_empty() {
+        let restyling = had_styles || !styles.is_empty();
+        let restyle = if restyling {
             live_views(&registry, plan.allow_private)
         } else {
             Vec::new()
         };
-        let subframes = live_frames(&mut registry, owner);
-        if cleared || styles.is_empty() {
-            registry.frames.remove(owner);
-        }
+        let subframes = if restyling {
+            live_frames(&mut registry, owner)
+        } else {
+            Vec::new()
+        };
+        registry.frames.keep(owner, framing);
         (dropped, restyle, subframes)
     });
     drop(dropped);
