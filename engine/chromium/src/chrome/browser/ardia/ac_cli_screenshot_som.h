@@ -9,6 +9,8 @@
 #include <string_view>
 #include <vector>
 
+#include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/types/expected.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_cli_page_delta.h"
@@ -18,6 +20,7 @@
 #include "ui/gfx/geometry/rect.h"
 #include "ui/gfx/geometry/rect_f.h"
 #include "ui/gfx/geometry/size.h"
+#include "ui/gfx/geometry/size_f.h"
 
 namespace content {
 class WebContents;
@@ -39,6 +42,26 @@ struct EncodedScreenshot {
   std::string data;
   std::string bitmap_hash;
 };
+
+struct RefreshedScreenshotGeometry {
+  std::optional<gfx::RectF> ref_box;
+  std::vector<PageSnapshotItem> som_items;
+  uint64_t main_nav_seq = 0;
+  gfx::SizeF viewport;
+};
+
+using ScreenshotGeometryDone = base::OnceCallback<void(
+    base::expected<RefreshedScreenshotGeometry, std::string>)>;
+
+base::ScopedClosureRunner RefreshScreenshotGeometry(
+    content::WebContents* contents,
+    const ScreenshotOptions& options,
+    ScreenshotGeometryDone done);
+
+bool RefreshedGeometryMatches(content::WebContents* contents,
+                              const RefreshedScreenshotGeometry& refreshed,
+                              const gfx::Size& view_size,
+                              double zoom);
 
 bool ValidScreenshotRef(std::string_view ref);
 
@@ -96,7 +119,8 @@ std::optional<gfx::Rect> ResolveScreenshotSourceRect(
     const ScreenshotOptions& options,
     const gfx::Size& view_size,
     double zoom,
-    std::string* error);
+    std::string* error,
+    const RefreshedScreenshotGeometry* refreshed = nullptr);
 
 }
 

@@ -157,6 +157,21 @@ bool ValidScreenshotHash(std::string_view hash) {
   return true;
 }
 
+bool ViewportMatchesView(const gfx::SizeF& snapshot_viewport,
+                         const gfx::Size& view_size,
+                         double zoom) {
+  if (view_size.IsEmpty() || !(zoom > 0.0) || snapshot_viewport.IsEmpty()) {
+    return true;
+  }
+  constexpr double kMaxClassicScrollbarCssPx = 24.0;
+  const double css_w = view_size.width() / zoom;
+  const double css_h = view_size.height() / zoom;
+  const double dw = css_w - snapshot_viewport.width();
+  const double dh = css_h - snapshot_viewport.height();
+  return dw >= -2.0 && dw <= kMaxClassicScrollbarCssPx &&
+         dh >= -2.0 && dh <= kMaxClassicScrollbarCssPx;
+}
+
 bool SnapshotGeometryFresh(content::WebContents* contents,
                            const gfx::Size& view_size,
                            double zoom) {
@@ -168,15 +183,7 @@ bool SnapshotGeometryFresh(content::WebContents* contents,
   if (latest->main_nav_seq != RefStore::MainNavSeqOf(contents)) {
     return false;
   }
-  if (!view_size.IsEmpty() && zoom > 0.0 && !latest->viewport.IsEmpty()) {
-    const double css_w = view_size.width() / zoom;
-    const double css_h = view_size.height() / zoom;
-    if (std::abs(css_w - latest->viewport.width()) > 2.0 ||
-        std::abs(css_h - latest->viewport.height()) > 2.0) {
-      return false;
-    }
-  }
-  return true;
+  return ViewportMatchesView(latest->viewport, view_size, zoom);
 }
 
 std::optional<gfx::RectF> ResolveScreenshotRefClip(
@@ -502,20 +509,43 @@ base::DictValue BuildScreenshotReply(const EncodedScreenshot& result,
   return out;
 }
 
+bool RefreshedGeometryMatches(content::WebContents* contents,
+                              const RefreshedScreenshotGeometry& refreshed,
+                              const gfx::Size& view_size,
+                              double zoom) {
+  if (refreshed.main_nav_seq != RefStore::MainNavSeqOf(contents)) {
+    return false;
+  }
+  return ViewportMatchesView(refreshed.viewport, view_size, zoom);
+}
+
 std::optional<gfx::Rect> ResolveScreenshotSourceRect(
     content::WebContents* contents,
     const ScreenshotOptions& options,
     const gfx::Size& view_size,
     double zoom,
-    std::string* error) {
+    std::string* error,
+    const RefreshedScreenshotGeometry* refreshed) {
   gfx::Rect source(view_size);
   std::optional<gfx::RectF> clip = options.clip;
   bool clip_in_dips = options.clip_in_dips;
   if (!clip && !options.ref.empty()) {
-    clip = ResolveScreenshotRefClip(contents, options.ref, view_size, zoom,
-                                    error);
-    if (!clip) {
-      return std::nullopt;
+    if (refreshed) {
+      if (!RefreshedGeometryMatches(contents, *refreshed, view_size, zoom)) {
+        *error = "ref geometry is stale; take a new snapshot";
+        return std::nullopt;
+      }
+      if (!refreshed->ref_box || refreshed->ref_box->IsEmpty()) {
+        *error = "ref is no longer visible on the page; take a new snapshot";
+        return std::nullopt;
+      }
+      clip = *refreshed->ref_box;
+    } else {
+      clip = ResolveScreenshotRefClip(contents, options.ref, view_size, zoom,
+                                      error);
+      if (!clip) {
+        return std::nullopt;
+      }
     }
     clip_in_dips = false;
     ++CliCounts().screenshots_ref_crop;

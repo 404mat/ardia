@@ -238,6 +238,72 @@ void TestNetworkRingCaptureWithholdingEvictionAndOtr() {
   CHECK(after_tighten->FindList("entries")->empty());
   CHECK(after_tighten->FindInt("withheld").value_or(0) == 1);
   StubUrlInspectionFilter() = nullptr;
+
+  content::RenderFrameHost hist_rfh;
+  hist_rfh.token = "HIST-1";
+  hist_rfh.url = GURL("file:///Users/alice/secret.html");
+  content::WebContents hist_wc;
+  hist_wc.main_frame = &hist_rfh;
+  hist_wc.committed_url = GURL("file:///Users/alice/secret.html");
+  ardia::WatchNetworkOf(&hist_wc);
+  ardia::WatchConsoleOf(&hist_wc);
+  auto file_sub = MakeLoad("file:///Users/alice/taxes.css", "GET", 0,
+                           net::ERR_FAILED, 10);
+  hist_wc.NotifyResourceLoadComplete(&hist_rfh, req, file_sub.final_url,
+                                     file_sub);
+  auto file_https = MakeLoad("https://cdn.example/fail", "GET", 500, net::OK, 20);
+  hist_wc.NotifyResourceLoadComplete(&hist_rfh, req, file_https.final_url,
+                                     file_https);
+  hist_wc.NotifyConsoleMessage(&hist_rfh, blink::mojom::ConsoleMessageLevel::kError,
+                               u"Secret file error", 1,
+                               u"file:///Users/alice/secret.js");
+
+  hist_rfh.url = GURL("https://public.example/page");
+  hist_wc.committed_url = GURL("https://public.example/page");
+  auto pub_load = MakeLoad("https://public.example/api", "GET", 502, net::OK, 30);
+  hist_wc.NotifyResourceLoadComplete(&hist_rfh, req, pub_load.final_url,
+                                     pub_load);
+  hist_wc.NotifyConsoleMessage(&hist_rfh, blink::mojom::ConsoleMessageLevel::kError,
+                               u"Public error", 5,
+                               u"https://public.example/app.js");
+
+  auto plug_net = ardia::NetworkDelta(&hist_wc, 0, std::nullopt, 20, false);
+  CHECK(plug_net.has_value());
+  CHECK(plug_net->FindBool("allowFilePages") == false);
+  CHECK(plug_net->FindInt("withheld").value_or(0) == 2);
+  const auto* plug_net_entries = plug_net->FindList("entries");
+  CHECK(plug_net_entries && plug_net_entries->size() == 1);
+  CHECK(*(*plug_net_entries)[0].GetDict().FindString("url") ==
+        "https://public.example/api");
+
+  auto plug_con = ardia::ConsoleDelta(&hist_wc, 0, std::nullopt, 20, false);
+  CHECK(plug_con.has_value());
+  CHECK(plug_con->FindBool("allowFilePages") == false);
+  CHECK(plug_con->FindInt("withheld").value_or(0) == 1);
+  const auto* plug_con_entries = plug_con->FindList("entries");
+  CHECK(plug_con_entries && plug_con_entries->size() == 1);
+  CHECK(*(*plug_con_entries)[0].GetDict().FindString("text") == "Public error");
+
+  bool sig_net_ok = false;
+  auto c_sig_net = ardia::RunPageSignal(
+      "Ardia.networkDelta", base::DictValue().Set("after", 0).Set("limit", 20),
+      &hist_wc,
+      base::BindOnce([](bool* ok, base::expected<base::DictValue, std::string> res) {
+        CHECK(res.has_value());
+        const auto* list = res->FindList("entries");
+        CHECK(list && list->size() == 1);
+        CHECK(*(*list)[0].GetDict().FindString("url") ==
+              "https://public.example/api");
+        CHECK(res->FindInt("withheld").value_or(0) == 2);
+        *ok = true;
+      }, &sig_net_ok),
+      false);
+  base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+  CHECK(sig_net_ok);
+
+  auto cli_net = ardia::NetworkDelta(&hist_wc, 0, std::nullopt, 20, true);
+  CHECK(cli_net.has_value());
+  CHECK(cli_net->FindList("entries")->size() == 3);
 }
 
 void TestPageSignalsDispatch() {

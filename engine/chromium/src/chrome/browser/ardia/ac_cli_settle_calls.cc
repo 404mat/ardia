@@ -81,6 +81,17 @@ bool SettleRequests::Add(const std::string& session,
   return true;
 }
 
+size_t SettleRequests::Seed(
+    const std::map<std::string, base::TimeTicks>& initial) {
+  size_t added = 0;
+  for (const auto& [request, since] : initial) {
+    if (Add(std::string(), request, since)) {
+      ++added;
+    }
+  }
+  return added;
+}
+
 void SettleRequests::SetupStarted(const std::string& session, int steps) {
   if (Tracks(session)) {
     setup_pending_[session] += steps;

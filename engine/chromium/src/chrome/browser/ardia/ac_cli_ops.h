@@ -96,6 +96,9 @@ bool CliShowsPluginRefusedUrl(content::WebContents* contents);
 inline constexpr char kCliLocalFilePage[] =
     "this tab shows a file on this computer, which this caller can't read";
 
+inline constexpr char kCliPrivilegedPage[] =
+    "this tab shows a privileged page, which this caller can't read";
+
 inline std::optional<std::string> CliReadRefusal(
     content::WebContents* contents,
     bool allow_file_pages) {
@@ -104,6 +107,9 @@ inline std::optional<std::string> CliReadRefusal(
   }
   if (!allow_file_pages && CliShowsLocalFile(contents)) {
     return std::string(kCliLocalFilePage);
+  }
+  if (!allow_file_pages && CliShowsPluginRefusedUrl(contents)) {
+    return std::string(kCliPrivilegedPage);
   }
   return std::nullopt;
 }

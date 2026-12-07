@@ -93,6 +93,7 @@ static content::RenderFrameHost* g_refused_frame = nullptr;
 bool CliFrameRefused(content::RenderFrameHost* frame) { return frame && frame == g_refused_frame; }
 bool CliAnyFrameRefused(content::WebContents*) { return g_any_frame_refused; }
 bool CliShowsLocalFile(content::WebContents*) { return false; }
+bool CliShowsPluginRefusedUrl(content::WebContents*) { return false; }
 bool ValidCliOwner(std::string_view) { return true; }
 CliPolicyWatch::CliPolicyWatch(content::WebContents*, base::RepeatingClosure changed)
     : changed_(std::move(changed)) {
@@ -148,7 +149,8 @@ base::DictValue FinalizeTabSnapshot(content::WebContents*,
                                     const SnapshotRender& render,
                                     std::optional<uint64_t>,
                                     bool,
-                                    size_t) {
+                                    size_t,
+                                    bool) {
   return RenderSnapshot(model, refs, occluded_by, render);
 }
 base::DictValue DescribeItem(const PageModel&, RefStore*, int) { return base::DictValue(); }
@@ -3623,6 +3625,38 @@ void TestSettleTrackingFailsClosed() {
     CHECK(s.out->FindDouble("waitedMs").value_or(-1) == 250.0);
     CHECK(s.out->FindDict("network")->FindInt("seen").value_or(-1) == 0);
     CHECK(tracked(s));
+    finish();
+  }
+  {
+    base::RepeatingCallback<void(const std::string&)> finish_ext;
+    ardia::SettleArgs seeded_args;
+    seeded_args.timeout = base::Milliseconds(2000);
+    seeded_args.quiet = base::Milliseconds(200);
+    seeded_args.long_request = base::Milliseconds(5000);
+    seeded_args.max_inflight = 0;
+    seeded_args.idle = false;
+    seeded_args.frame = false;
+    seeded_args.initial_inflight["seeded-1"] = base::TimeTicks::Now();
+    seeded_args.finish_inflight_out = &finish_ext;
+    std::optional<base::DictValue> seeded_out;
+    auto cancel = ardia::StartSettleOpCallback(
+        &wc, std::move(seeded_args),
+        base::BindOnce([](std::optional<base::DictValue>* out,
+                          base::expected<base::DictValue, std::string> res) {
+          CHECK(res.has_value());
+          *out = std::move(*res);
+        }, &seeded_out));
+    CHECK(finish_ext);
+    for (auto& step : cdp_state.sent) std::move(step.done).Run(base::DictValue());
+    cdp_state.sent.clear();
+    base::OneShotTimer::AdvanceAndRun(base::Milliseconds(500));
+    CHECK(!seeded_out.has_value());
+    finish_ext.Run("seeded-1");
+    base::OneShotTimer::AdvanceAndRun(base::Milliseconds(250));
+    CHECK(seeded_out.has_value());
+    CHECK(seeded_out->FindBool("settled").value_or(false));
+    CHECK(seeded_out->FindDict("network")->FindInt("seen").value_or(-1) == 1);
+    std::ignore = cancel.Release();
     finish();
   }
   ardia::StubTab() = nullptr;

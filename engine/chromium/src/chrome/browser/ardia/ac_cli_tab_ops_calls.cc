@@ -6,8 +6,10 @@
 #include <string>
 #include <utility>
 
+#include "base/functional/bind.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
 #include "chrome/browser/ardia/ac_cli_page_delta.h"
+#include "chrome/browser/ardia/ac_cli_screenshot_som.h"
 #include "chrome/browser/ardia/ac_cli_tab_ops.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "content/public/browser/web_contents.h"
@@ -81,22 +83,33 @@ bool ReadTarget(const ArgsCall& call, TabOpArgs* args, std::string* error) {
   return true;
 }
 
+bool ReadWholeSize(const base::Value* v, size_t min, size_t max, size_t* out) {
+  if (!v || !(v->is_int() || v->is_double())) {
+    return false;
+  }
+  const double number = v->GetDouble();
+  if (!std::isfinite(number) || number != std::floor(number) ||
+      number < static_cast<double>(min) || number > static_cast<double>(max)) {
+    return false;
+  }
+  *out = static_cast<size_t>(number);
+  return true;
+}
+
 bool ReadSnapshotOptions(const ArgsCall& call,
                          TabOpArgs* args,
                          std::string* error) {
   if (const base::Value* v = call.args().Find("maxRefs")) {
-    if (!v->is_int() || v->GetInt() < 1 || v->GetInt() > 2000) {
+    if (!ReadWholeSize(v, 1, 2000, &args->max_refs)) {
       *error = "maxRefs must be 1 to 2000";
       return false;
     }
-    args->max_refs = static_cast<size_t>(v->GetInt());
   }
   if (const base::Value* v = call.args().Find("maxTextBytes")) {
-    if (!v->is_int() || v->GetInt() < 1024 || v->GetInt() > 512 * 1024) {
+    if (!ReadWholeSize(v, 1024, 512 * 1024, &args->max_text)) {
       *error = "maxTextBytes must be 1024 to 524288";
       return false;
     }
-    args->max_text = static_cast<size_t>(v->GetInt());
   }
   if (const base::Value* since = call.args().Find("sinceGen")) {
     constexpr double kMaxGen = 9007199254740991.0;
@@ -113,12 +126,10 @@ bool ReadSnapshotOptions(const ArgsCall& call,
     args->since_gen = static_cast<uint64_t>(number);
   }
   if (const base::Value* v = call.args().Find("maxDeltaBytes")) {
-    if (!v->is_int() || v->GetInt() < 4096 ||
-        v->GetInt() > static_cast<int>(kMaxPageDeltaBytes)) {
+    if (!ReadWholeSize(v, 4096, kMaxPageDeltaBytes, &args->max_delta_bytes)) {
       *error = "maxDeltaBytes must be 4096 to 262144";
       return false;
     }
-    args->max_delta_bytes = static_cast<size_t>(v->GetInt());
   }
   const auto read_bool = [&](const char* key, bool* out) -> bool {
     if (const base::Value* v = call.args().Find(key)) {
@@ -139,6 +150,66 @@ bool ReadSnapshotOptions(const ArgsCall& call,
 }
 
 }
+
+base::ScopedClosureRunner RefreshScreenshotGeometry(
+    content::WebContents* contents,
+    const ScreenshotOptions& options,
+    ScreenshotGeometryDone done) {
+  TabOpArgs args;
+  args.kind = TabOpKind::kSnapshot;
+  args.owner = options.owner;
+  args.interactive_only = options.ref.empty();
+  args.occlusion = false;
+  args.max_refs = options.ref.empty() ? 500 : 2000;
+  args.max_text = options.ref.empty() ? 64 * 1024 : 512 * 1024;
+  args.allow_file_pages = options.allow_file_pages;
+  base::WeakPtr<content::WebContents> weak_contents = contents->GetWeakPtr();
+  return StartTabOpCallback(
+      contents, std::move(args),
+      base::BindOnce(
+          [](base::WeakPtr<content::WebContents> contents, std::string ref,
+             bool want_marks, ScreenshotGeometryDone done,
+             base::expected<base::DictValue, std::string> outcome) {
+            if (!outcome.has_value()) {
+              return std::move(done).Run(base::unexpected(outcome.error()));
+            }
+            if (!contents || contents->IsBeingDestroyed()) {
+              return std::move(done).Run(base::unexpected("the tab closed"));
+            }
+            const PageDeltaCache* cache =
+                PageDeltaCache::FromWebContents(contents.get());
+            const PageSnapshotRecord* latest =
+                cache ? cache->latest() : nullptr;
+            RefreshedScreenshotGeometry geo;
+            geo.main_nav_seq = RefStore::MainNavSeqOf(contents.get());
+            if (latest) {
+              geo.viewport = latest->viewport;
+            }
+            if (!ref.empty()) {
+              const std::string key = NormalizeRef(ref);
+              auto found =
+                  latest ? latest->by_ref.find(key)
+                         : std::map<std::string, size_t>::const_iterator();
+              if (!latest || found == latest->by_ref.end()) {
+                return std::move(done).Run(base::unexpected(
+                    "unknown or stale ref; take a new snapshot"));
+              }
+              const PageSnapshotItem& item = latest->items[found->second];
+              if (item.offscreen || item.box.IsEmpty()) {
+                return std::move(done).Run(base::unexpected(
+                    "ref is currently offscreen; scroll it into view"));
+              }
+              geo.ref_box = item.visible.IsEmpty() ? item.box : item.visible;
+            }
+            if (want_marks) {
+              geo.som_items =
+                  PageDeltaCache::LatestVisibleInteractiveOf(contents.get());
+            }
+            std::move(done).Run(std::move(geo));
+          },
+          weak_contents, options.ref, options.marks, std::move(done)));
+}
+
 }
 
 AC_ARGS_CALL(ac_cli_snapshot) {

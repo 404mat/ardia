@@ -89,6 +89,10 @@ base::DictValue BoundsValue(const gfx::RectF& box);
 
 base::DictValue SerializeSnapshotItem(const PageSnapshotItem& item);
 
+base::DictValue FullRequiredPageDelta(const PageSnapshotRecord& current,
+                                      std::optional<uint64_t> since_gen,
+                                      const char* reason);
+
 PageSnapshotRecord CaptureSnapshotRecord(
     const PageModel& model,
     RefStore* refs,
@@ -105,6 +109,7 @@ class PageDeltaHistory {
   ~PageDeltaHistory();
 
   uint64_t Record(PageSnapshotRecord record);
+  void UpdateLatestObserved(PageSnapshotRecord record);
   void Invalidate();
 
   uint64_t latest_gen() const { return latest_gen_; }
@@ -119,6 +124,7 @@ class PageDeltaHistory {
 
  private:
   std::deque<PageSnapshotRecord> history_;
+  std::optional<PageSnapshotRecord> latest_observed_;
   uint64_t next_gen_ = 1;
   uint64_t latest_gen_ = 0;
 };
@@ -129,12 +135,14 @@ class PageDeltaCache : public content::WebContentsUserData<PageDeltaCache>,
   ~PageDeltaCache() override;
 
   uint64_t Record(PageSnapshotRecord record);
+  void UpdateLatestObserved(PageSnapshotRecord record);
   base::DictValue BuildDelta(std::optional<uint64_t> since_gen,
                              const PageSnapshotRecord& current,
                              size_t max_bytes = kMaxPageDeltaBytes) const;
   void Invalidate();
 
   uint64_t latest_gen() const { return history_.latest_gen(); }
+  uint64_t next_gen() const { return history_.next_gen(); }
   const PageSnapshotRecord* latest() const { return history_.Latest(); }
 
   static uint64_t LatestGenOf(content::WebContents* contents);

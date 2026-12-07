@@ -183,6 +183,8 @@ struct NetworkEntry {
   bool slow = false;
   bool withheld = false;
   GURL frame_url;
+  GURL page_url;
+  GURL raw_url;
 };
 
 class NetworkRing : public content::WebContentsObserver,
@@ -221,11 +223,13 @@ class NetworkRing : public content::WebContentsObserver,
     entry.withheld = !render_frame_host || !FrameInspectable(render_frame_host);
     if (!entry.withheld) {
       entry.frame_url = render_frame_host->GetLastCommittedURL();
+      entry.page_url = web_contents()->GetLastCommittedURL();
       entry.method = ClipBytes(info.method.empty() ? std::string("GET")
                                                    : info.method,
                                kMaxMethodBytes);
       const GURL& chosen =
           info.final_url.is_valid() ? info.final_url : original_url;
+      entry.raw_url = chosen;
       entry.url = SanitizeNetworkUrl(chosen);
       entry.status = info.http_status_code;
       if (info.net_error != net::OK) {
@@ -252,7 +256,8 @@ class NetworkRing : public content::WebContentsObserver,
   base::DictValue Delta(uint64_t after,
                         std::optional<double> generation,
                         size_t limit,
-                        Profile* profile) const {
+                        Profile* profile,
+                        bool allow_file_pages) const {
     const bool reset =
         (generation && *generation != static_cast<double>(generation_)) ||
         after > last_seq_;
@@ -275,8 +280,13 @@ class NetworkRing : public content::WebContentsObserver,
         break;
       }
       next = entry.seq;
+      const bool plugin_blocked =
+          !allow_file_pages &&
+          ((entry.frame_url.is_valid() && PluginRefusedUrl(entry.frame_url)) ||
+           (entry.page_url.is_valid() && PluginRefusedUrl(entry.page_url)) ||
+           (entry.raw_url.is_valid() && PluginRefusedUrl(entry.raw_url)));
       const bool now_withheld =
-          entry.withheld ||
+          entry.withheld || plugin_blocked ||
           (profile && entry.frame_url.is_valid() &&
            !IsInspectionAllowed(profile, entry.frame_url));
       if (now_withheld) {
@@ -468,7 +478,7 @@ base::expected<base::DictValue, std::string> NetworkDelta(
   Profile* profile = Profile::FromBrowserContext(contents->GetBrowserContext());
   base::DictValue out = ring->Delta(
       after, generation, std::clamp<size_t>(limit, 1, kNetworkDeltaMax),
-      profile);
+      profile, allow_file_pages);
   if (!allow_file_pages) {
     out.Set("allowFilePages", false);
   }

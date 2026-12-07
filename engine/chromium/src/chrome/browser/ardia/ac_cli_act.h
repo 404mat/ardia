@@ -6,12 +6,14 @@
 #include <cstddef>
 #include <cstdint>
 #include <deque>
+#include <map>
 #include <optional>
 #include <string>
 #include <string_view>
 
 #include "base/functional/callback.h"
 #include "base/functional/callback_helpers.h"
+#include "base/time/time.h"
 #include "base/types/expected.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_cli_console_ring.h"
@@ -117,10 +119,22 @@ std::deque<base::DictValue> BuildActPressKeys(std::string_view key,
                                               std::string_view code,
                                               int modifiers);
 
+int CountActInflight(const std::map<std::string, base::TimeTicks>& inflight,
+                     base::TimeDelta long_request,
+                     int* long_lived,
+                     std::optional<base::TimeTicks>* next_expiry);
+
+base::DictValue BuildActTimeoutSettle(int64_t waited_ms,
+                                      int inflight,
+                                      int long_lived,
+                                      int requests_seen,
+                                      bool allow_file_pages);
+
 base::expected<base::DictValue, std::string> BuildFinalActOutcome(
     content::WebContents* contents,
     const ActArgs& args,
     const ActCursors& cursors,
+    bool ok,
     bool input_delivered,
     bool presented,
     std::optional<base::DictValue> action_details,
@@ -139,6 +153,7 @@ base::DictValue KeyEventParams(std::string_view type,
                                int modifiers);
 
 base::DictValue AssembleActReply(ActAction action,
+                                 bool ok,
                                  bool input_delivered,
                                  bool presented,
                                  const ActCursors& cursors,

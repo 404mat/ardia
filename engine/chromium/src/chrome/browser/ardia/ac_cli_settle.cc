@@ -105,8 +105,7 @@ class SettleOp : public content::WebContentsObserver {
     ++CliCounts().settles;
     started_ = base::TimeTicks::Now();
     content::WebContents* contents = web_contents();
-    if (std::optional<std::string> refused =
-            CliReadRefusal(contents, args_.allow_file_pages)) {
+    if (auto refused = CliReadRefusal(contents, args_.allow_file_pages)) {
       return Fail(*refused);
     }
     if (!args_.owner.empty()) {
@@ -115,14 +114,12 @@ class SettleOp : public content::WebContentsObserver {
                                       weak_factory_.GetWeakPtr(),
                                       std::string("cancelled")));
     }
-    drawing_ = contents->IncrementCapturerCount(gfx::Size(), true, false,
-                                                false);
+    drawing_ = contents->IncrementCapturerCount(gfx::Size(), true, false, false);
     policy_ = std::make_unique<CliPolicyWatch>(
         contents, base::BindRepeating(&SettleOp::PolicyChanged,
                                       weak_factory_.GetWeakPtr()));
     deadline_.Start(FROM_HERE, args_.timeout,
-                    base::BindOnce(&SettleOp::TimedOut,
-                                   base::Unretained(this)));
+                    base::BindOnce(&SettleOp::TimedOut, base::Unretained(this)));
     std::string error;
     const CdpAccess access{.allow_file_pages = args_.allow_file_pages};
     cdp_ = CdpSession::Attach(contents, access, &error);
@@ -131,13 +128,17 @@ class SettleOp : public content::WebContentsObserver {
     }
     cdp_->SetEventSink(
         base::BindRepeating(&SettleOp::Event, weak_factory_.GetWeakPtr()));
+    requests_seen_ += static_cast<int>(requests_.Seed(args_.initial_inflight));
+    if (args_.finish_inflight_out) {
+      *args_.finish_inflight_out = base::BindRepeating(
+          &SettleOp::FinishExternalRequest, weak_factory_.GetWeakPtr());
+    }
     requests_.SetupStarted(std::string());
     cdp_->Send("Target.setAutoAttach", SettleAutoAttachParams(),
                base::BindOnce(&SettleOp::TrackingStep,
                               weak_factory_.GetWeakPtr(), std::string()));
     cdp_->Send("Network.enable", base::DictValue(),
-               base::BindOnce(&SettleOp::NetworkOn,
-                              weak_factory_.GetWeakPtr()));
+               base::BindOnce(&SettleOp::NetworkOn, weak_factory_.GetWeakPtr()));
     if (args_.idle && !contents->IsLoading()) {
       const std::string frame_token = SettleFrameToken(web_contents());
       if (!frame_token.empty()) {
@@ -184,11 +185,13 @@ class SettleOp : public content::WebContentsObserver {
     EvalIdle(attempt_, idle_began_, *context, true);
   }
 
+  void FinishExternalRequest(const std::string& request) {
+    if (!finished_ && requests_.Finish(std::string(), request)) ScheduleQuiet();
+  }
+
   void PolicyChanged() {
-    if (std::optional<std::string> refused =
-            CliReadRefusal(web_contents(), args_.allow_file_pages)) {
+    if (auto refused = CliReadRefusal(web_contents(), args_.allow_file_pages))
       Fail(*refused);
-    }
   }
 
   void TrackingStep(std::string session, CdpResult result) {
@@ -501,9 +504,7 @@ class SettleOp : public content::WebContentsObserver {
   }
 
   void Done(bool settled) {
-    if (finished_) {
-      return;
-    }
+    if (finished_) return;
     DrainDropped();
     int long_lived = 0;
     const int inflight = requests_.Count(args_.long_request, &long_lived);
@@ -527,9 +528,7 @@ class SettleOp : public content::WebContentsObserver {
     summary.idle = idle_;
     summary.frame = frame_;
     summary.loops = loops_;
-    if (quiet_at_) {
-      summary.quiet_at_ms = quiet_at_->InMilliseconds();
-    }
+    if (quiet_at_) summary.quiet_at_ms = quiet_at_->InMilliseconds();
     summary.idle_ms = idle_ms_;
     summary.frame_ms = frame_ms_;
     summary.allow_file_pages = args_.allow_file_pages;

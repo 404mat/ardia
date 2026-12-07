@@ -63,6 +63,42 @@ base::ScopedClosureRunner KeepTabVisible(content::WebContents*) {
   return base::ScopedClosureRunner();
 }
 
+static std::function<base::expected<RefreshedScreenshotGeometry, std::string>(
+    content::WebContents*,
+    const ScreenshotOptions&)>
+    g_refresh_geometry;
+
+base::ScopedClosureRunner RefreshScreenshotGeometry(
+    content::WebContents* contents,
+    const ScreenshotOptions& options,
+    ScreenshotGeometryDone done) {
+  if (g_refresh_geometry) {
+    std::move(done).Run(g_refresh_geometry(contents, options));
+    return base::ScopedClosureRunner();
+  }
+  RefreshedScreenshotGeometry geo;
+  geo.main_nav_seq = RefStore::MainNavSeqOf(contents);
+  if (const PageDeltaCache* cache = PageDeltaCache::FromWebContents(contents)) {
+    if (const PageSnapshotRecord* latest = cache->latest()) {
+      geo.viewport = latest->viewport;
+    }
+  }
+  if (!options.ref.empty()) {
+    if (const RefStore* store = RefStore::FromWebContents(contents)) {
+      geo.ref_box = store->LookupBox(options.ref);
+    }
+    if (!geo.ref_box) {
+      std::move(done).Run(base::unexpected("unknown ref; take a new snapshot"));
+      return base::ScopedClosureRunner();
+    }
+  }
+  if (options.marks) {
+    geo.som_items = PageDeltaCache::LatestVisibleInteractiveOf(contents);
+  }
+  std::move(done).Run(std::move(geo));
+  return base::ScopedClosureRunner();
+}
+
 }
 
 namespace {
@@ -110,6 +146,30 @@ void TestArgsAndValidation() {
   auto bad_hash = ardia::ScreenshotOptionsFromCdp(
       base::DictValue().Set("ifHashMatches", "not-hex!"));
   CHECK(!bad_hash.has_value());
+
+  CHECK(!ardia::ScreenshotOptionsFromCdp(base::DictValue().Set("ref", 123))
+             .has_value());
+  CHECK(!ardia::ScreenshotOptionsFromCdp(
+             base::DictValue().Set("ifHashMatches", 42))
+             .has_value());
+  CHECK(!ardia::ScreenshotOptionsFromCdp(base::DictValue().Set("clip", "bad"))
+             .has_value());
+  CHECK(!ardia::ScreenshotOptionsFromCdp(base::DictValue().Set("clip", 123))
+             .has_value());
+  CHECK(!ardia::ScreenshotOptionsFromCdp(base::DictValue().Set("marks", "yes"))
+             .has_value());
+  CHECK(!ardia::ScreenshotOptionsFromCdp(base::DictValue().Set("format", 99))
+             .has_value());
+  err.clear();
+  CHECK(!ardia::ScreenshotOptionsFromArgs(base::DictValue().Set("clip", 123),
+                                          &err)
+             .has_value());
+  CHECK(!err.empty());
+  err.clear();
+  CHECK(!ardia::ScreenshotOptionsFromArgs(base::DictValue().Set("format", 99),
+                                          &err)
+             .has_value());
+  CHECK(!err.empty());
 }
 
 void TestHashDeterminismAndStrideIndependence() {
@@ -267,12 +327,122 @@ void TestSomOverlayCropAndIfHashMatches() {
   CHECK(*(*boxes)[0].GetDict().FindString("ref") == "e123456789");
 }
 
+void TestLiveGeometryRefreshAndClassicScrollbars() {
+  content::RenderFrameHost main_rfh;
+  main_rfh.token = "MAIN-LIVE";
+  content::WebContents wc;
+  wc.main_frame = &main_rfh;
+  wc.view.view_bounds = gfx::Rect(0, 0, 1280, 720);
+  wc.view.dsf = 1.0;
+  wc.visibility = content::Visibility::VISIBLE;
+  ardia::RefStore::CreateForWebContents(&wc);
+  ardia::PageDeltaCache::CreateForWebContents(&wc);
+
+  ardia::PageSnapshotRecord scrollbar_rec;
+  scrollbar_rec.main_nav_seq = ardia::RefStore::MainNavSeqOf(&wc);
+  scrollbar_rec.viewport = gfx::SizeF(1265.0f, 705.0f);
+  ardia::PageSnapshotItem item;
+  item.ref = "e1";
+  item.interactive = true;
+  item.box = gfx::RectF(10, 20, 80, 30);
+  item.visible = item.box;
+  scrollbar_rec.items.push_back(item);
+  scrollbar_rec.by_ref["e1"] = 0;
+  ardia::PageDeltaCache::FromWebContents(&wc)->Record(scrollbar_rec);
+
+  bool stale = false;
+  auto scrollbar_marks = ardia::CollectTabSomMarks(
+      &wc, gfx::Rect(0, 0, 1280, 720), gfx::Size(1280, 720), 1.0,
+      gfx::Size(1280, 720), &stale);
+  CHECK(!stale);
+  CHECK(scrollbar_marks.size() == 1);
+
+  stale = false;
+  auto resized_marks = ardia::CollectTabSomMarks(
+      &wc, gfx::Rect(0, 0, 800, 600), gfx::Size(800, 600), 1.0,
+      gfx::Size(800, 600), &stale);
+  CHECK(stale);
+  CHECK(resized_marks.empty());
+
+  gfx::RectF live_box(10, 150, 80, 30);
+  bool live_present = true;
+  ardia::g_refresh_geometry =
+      [&](content::WebContents* contents,
+          const ardia::ScreenshotOptions& opts)
+      -> base::expected<ardia::RefreshedScreenshotGeometry, std::string> {
+    if (!opts.ref.empty() && !live_present) {
+      return base::unexpected("unknown or stale ref; take a new snapshot");
+    }
+    ardia::RefreshedScreenshotGeometry geo;
+    geo.main_nav_seq = ardia::RefStore::MainNavSeqOf(contents);
+    geo.viewport = gfx::SizeF(1265.0f, 705.0f);
+    if (!opts.ref.empty()) {
+      geo.ref_box = live_box;
+    }
+    if (opts.marks) {
+      ardia::PageSnapshotItem moved;
+      moved.ref = "e1";
+      moved.interactive = true;
+      moved.box = live_box;
+      moved.visible = live_box;
+      geo.som_items.push_back(moved);
+    }
+    return geo;
+  };
+
+  auto run_capture = [&](ardia::ScreenshotOptions opts) {
+    base::expected<base::DictValue, std::string> outcome =
+        base::unexpected(std::string("unset"));
+    ardia::CaptureTabScreenshot(
+        &wc, std::move(opts),
+        base::BindOnce(
+            [](base::expected<base::DictValue, std::string>* out,
+               base::expected<base::DictValue, std::string> res) {
+              *out = std::move(res);
+            },
+            &outcome));
+    while (!main_rfh.visual_callbacks.empty()) {
+      auto cb = std::move(main_rfh.visual_callbacks.back());
+      main_rfh.visual_callbacks.pop_back();
+      std::move(cb).Run(true);
+    }
+    base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+    return outcome;
+  };
+
+  wc.view.copy_requests.clear();
+  ardia::ScreenshotOptions ref_opts;
+  ref_opts.ref = "e1";
+  ref_opts.format = ardia::ScreenshotFormat::kPng;
+  auto ref_res = run_capture(std::move(ref_opts));
+  CHECK(ref_res.has_value());
+  CHECK(!wc.view.copy_requests.empty());
+  CHECK(wc.view.copy_requests.back().first.y() == 150);
+
+  ardia::ScreenshotOptions marks_opts;
+  marks_opts.marks = true;
+  marks_opts.format = ardia::ScreenshotFormat::kPng;
+  auto marks_res = run_capture(std::move(marks_opts));
+  CHECK(marks_res.has_value());
+  const auto* live_boxes = marks_res->FindList("boxes");
+  CHECK(live_boxes && live_boxes->size() == 1);
+  CHECK((*live_boxes)[0].GetDict().FindDouble("y").value_or(0.0) == 150.0);
+
+  live_present = false;
+  ardia::ScreenshotOptions gone_opts;
+  gone_opts.ref = "e1";
+  auto gone_res = run_capture(std::move(gone_opts));
+  CHECK(!gone_res.has_value());
+  ardia::g_refresh_geometry = nullptr;
+}
+
 }
 
 int main() {
   TestArgsAndValidation();
   TestHashDeterminismAndStrideIndependence();
   TestSomOverlayCropAndIfHashMatches();
+  TestLiveGeometryRefreshAndClassicScrollbars();
   std::puts("track b screenshot som scenarios passed");
   return 0;
 }

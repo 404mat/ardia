@@ -36,26 +36,27 @@ bool SameSize(const gfx::SizeF& a, const gfx::SizeF& b) {
          std::round(a.height()) == std::round(b.height());
 }
 
-bool SurvivingOrderMatches(const PageSnapshotRecord& prev,
-                           const PageSnapshotRecord& curr) {
-  std::vector<std::string_view> prev_order;
-  prev_order.reserve(prev.items.size());
-  for (const PageSnapshotItem& item : prev.items) {
-    if (curr.by_ref.contains(item.ref)) {
-      prev_order.push_back(item.ref);
-    }
-  }
-  size_t pos = 0;
+bool OrderMatchesForAppendDelta(const PageSnapshotRecord& prev,
+                                const PageSnapshotRecord& curr) {
+  size_t last_prev = 0;
+  bool have_surviving = false;
+  bool saw_added = false;
   for (const PageSnapshotItem& item : curr.items) {
-    if (!prev.by_ref.contains(item.ref)) {
+    auto found = prev.by_ref.find(item.ref);
+    if (found == prev.by_ref.end()) {
+      saw_added = true;
       continue;
     }
-    if (pos >= prev_order.size() || prev_order[pos] != item.ref) {
+    if (saw_added) {
       return false;
     }
-    ++pos;
+    if (have_surviving && found->second <= last_prev) {
+      return false;
+    }
+    last_prev = found->second;
+    have_surviving = true;
   }
-  return pos == prev_order.size();
+  return true;
 }
 
 base::DictValue ModalDict(const PageSnapshotRecord& record) {
@@ -78,6 +79,7 @@ base::DictValue BaseDeltaEnvelope(const PageSnapshotRecord& current,
   out.Set("url", current.url);
   out.Set("title", current.title);
   out.Set("scope", current.scope);
+  out.Set("truncated", current.truncated);
   out.Set("viewport", base::ListValue()
                           .Append(std::round(current.viewport.width()))
                           .Append(std::round(current.viewport.height())));
@@ -185,6 +187,12 @@ base::DictValue BoundsValue(const gfx::RectF& box) {
       .Set("y", RoundTenth(box.y()))
       .Set("width", RoundTenth(box.width()))
       .Set("height", RoundTenth(box.height()));
+}
+
+base::DictValue FullRequiredPageDelta(const PageSnapshotRecord& current,
+                                      std::optional<uint64_t> since_gen,
+                                      const char* reason) {
+  return FullRequiredDelta(current, since_gen, reason);
 }
 
 base::DictValue SerializeSnapshotItem(const PageSnapshotItem& item) {
@@ -357,6 +365,7 @@ uint64_t PageDeltaHistory::Record(PageSnapshotRecord record) {
     }
   }
   latest_gen_ = gen;
+  latest_observed_.reset();
   history_.push_back(std::move(record));
   while (history_.size() > kMaxPageDeltaHistory) {
     history_.pop_front();
@@ -364,8 +373,19 @@ uint64_t PageDeltaHistory::Record(PageSnapshotRecord record) {
   return gen;
 }
 
+void PageDeltaHistory::UpdateLatestObserved(PageSnapshotRecord record) {
+  if (record.by_ref.size() != record.items.size()) {
+    record.by_ref.clear();
+    for (size_t i = 0; i < record.items.size(); ++i) {
+      record.by_ref[record.items[i].ref] = i;
+    }
+  }
+  latest_observed_ = std::move(record);
+}
+
 void PageDeltaHistory::Invalidate() {
   history_.clear();
+  latest_observed_.reset();
   latest_gen_ = 0;
 }
 
@@ -379,6 +399,9 @@ const PageSnapshotRecord* PageDeltaHistory::Find(uint64_t snapshot_gen) const {
 }
 
 const PageSnapshotRecord* PageDeltaHistory::Latest() const {
+  if (latest_observed_) {
+    return &*latest_observed_;
+  }
   return history_.empty() ? nullptr : &history_.back();
 }
 
@@ -420,7 +443,7 @@ base::DictValue PageDeltaHistory::BuildDelta(
       baseline->max_text != current.max_text) {
     return FullRequiredDelta(current, since_gen, "options_changed");
   }
-  if (!SurvivingOrderMatches(*baseline, current)) {
+  if (!OrderMatchesForAppendDelta(*baseline, current)) {
     return FullRequiredDelta(current, since_gen, "reordered");
   }
 
@@ -496,6 +519,10 @@ PageDeltaCache::~PageDeltaCache() = default;
 
 uint64_t PageDeltaCache::Record(PageSnapshotRecord record) {
   return history_.Record(std::move(record));
+}
+
+void PageDeltaCache::UpdateLatestObserved(PageSnapshotRecord record) {
+  history_.UpdateLatestObserved(std::move(record));
 }
 
 base::DictValue PageDeltaCache::BuildDelta(

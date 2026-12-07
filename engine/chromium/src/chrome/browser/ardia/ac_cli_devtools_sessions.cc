@@ -173,10 +173,20 @@ class CliSession : public content::WebContentsObserver {
       const bool custom_screenshot =
           params.Find("ref") || params.Find("marks") ||
           params.Find("ifHashMatches");
+      const bool malformed_screenshot =
+          (params.Find("clip") && !params.FindDict("clip")) ||
+          (params.Find("ref") && !params.FindString("ref")) ||
+          (params.Find("marks") && !params.FindBool("marks")) ||
+          (params.Find("ifHashMatches") && !params.FindString("ifHashMatches"));
+      if (malformed_screenshot) {
+        return out.Error("invalid screenshot parameters");
+      }
       if (!TabDrawsOnScreen(contents) || custom_screenshot) {
         if (std::optional<ScreenshotOptions> options =
                 ScreenshotOptionsFromCdp(params)) {
           options->owner = owner_;
+          options->allow_file_pages = allow_file_pages_;
+          options->timeout = timeout;
           options->max_encoded_bytes =
               full_ ? kMaxSocketScreenshotBytes : options->max_encoded_bytes;
           CaptureTabScreenshot(
@@ -187,7 +197,7 @@ class CliSession : public content::WebContentsObserver {
           return;
         }
         if (custom_screenshot) {
-          return out.Error("invalid screenshot ref, marks, or ifHashMatches");
+          return out.Error("invalid screenshot parameters");
         }
       }
     }
@@ -334,28 +344,18 @@ class CliSession : public content::WebContentsObserver {
       std::string* data = shot->FindString("data");
       if (data || unchanged) {
         base::DictValue result;
-        if (data) {
-          result.Set("data", std::move(*data));
-        }
+        if (data) result.Set("data", std::move(*data));
         if (unchanged) {
           result.Set("unchanged", true);
-          if (std::optional<int> width = shot->FindInt("width")) {
-            result.Set("width", *width);
-          }
-          if (std::optional<int> height = shot->FindInt("height")) {
-            result.Set("height", *height);
-          }
+          if (auto w = shot->FindInt("width")) result.Set("width", *w);
+          if (auto h = shot->FindInt("height")) result.Set("height", *h);
         }
         if (std::string* hash = shot->FindString("bitmapHash")) {
           result.Set("bitmapHash", *hash);
           result.Set("hash", *hash);
         }
-        if (base::ListValue* boxes = shot->FindList("boxes")) {
-          result.Set("boxes", std::move(*boxes));
-        }
-        out.Send(base::DictValue()
-                     .Set("result", std::move(result))
-                     .Set("offscreen", true));
+        if (auto* boxes = shot->FindList("boxes")) result.Set("boxes", std::move(*boxes));
+        out.Send(base::DictValue().Set("result", std::move(result)).Set("offscreen", true));
         return;
       }
     }

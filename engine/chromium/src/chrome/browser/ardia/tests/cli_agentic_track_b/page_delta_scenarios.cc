@@ -18,6 +18,7 @@
   } while (0)
 
 #include "base/functional/bind.h"
+#include "base/json/json_writer.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
 #include "chrome/browser/ardia/ac_cli_page_delta.h"
@@ -366,9 +367,9 @@ void TestPageDeltaCacheAndFinalizeTabSnapshot() {
   heading.structural = true;
   auto m_dom0 = MakeModel(
       "MAIN-A",
-      {MakeItem(0, 0, "button", "Anonymous", gfx::RectF(10, 10, 80, 30)),
-       MakeItem(11, 0, "button", "First", gfx::RectF(10, 30, 80, 20)),
-       std::move(heading)});
+      {MakeItem(11, 0, "button", "First", gfx::RectF(10, 30, 80, 20)),
+       std::move(heading),
+       MakeItem(0, 0, "button", "Anonymous", gfx::RectF(10, 10, 80, 30))});
   ardia::SnapshotRender full_render;
   full_render.interactive_only = false;
   base::DictValue full_dom0 = ardia::FinalizeTabSnapshot(
@@ -384,14 +385,14 @@ void TestPageDeltaCacheAndFinalizeTabSnapshot() {
   CHECK(*(*dom0_refs)[2].GetDict().FindString("ref") == cached->items[2].ref);
 
   auto m_flip = m_dom0;
-  m_flip.items[3].interactive = true;
+  m_flip.items[2].interactive = true;
   base::DictValue flipped = ardia::FinalizeTabSnapshot(
       &wc, m_flip, refs_store, occluded, full_render, dom0_gen, true, 65536);
   CHECK(!flipped.FindBool("unchanged").value_or(true));
   CHECK(flipped.FindList("changed") && flipped.FindList("changed")->size() == 1);
 
   auto m_reordered = m_dom0;
-  std::swap(m_reordered.items[2], m_reordered.items[3]);
+  std::swap(m_reordered.items[1], m_reordered.items[2]);
   base::DictValue reordered = ardia::FinalizeTabSnapshot(
       &wc, m_reordered, refs_store, occluded, full_render, dom0_gen, true, 65536);
   CHECK(reordered.FindBool("fullRequired").value_or(false));
@@ -404,11 +405,84 @@ void TestPageDeltaCacheAndFinalizeTabSnapshot() {
   CHECK(!vp_diff.FindBool("unchanged").value_or(true));
 
   auto m_escaped = m_dom0;
-  m_escaped.items[2].name = std::string(150, '"');
+  m_escaped.items[1].name = std::string(150, '"');
   base::DictValue escaped_small = ardia::FinalizeTabSnapshot(
       &wc, m_escaped, refs_store, occluded, full_render, dom0_gen, true, 400);
   CHECK(escaped_small.FindBool("fullRequired").value_or(false));
   CHECK(*escaped_small.FindString("reason") == "oversized");
+
+  auto m_ab = MakeModel(
+      "MAIN-A",
+      {MakeItem(21, 0, "button", "A", gfx::RectF(10, 10, 80, 30)),
+       MakeItem(22, 0, "button", "B", gfx::RectF(10, 50, 80, 30))});
+  base::DictValue ab_full = ardia::FinalizeTabSnapshot(
+      &wc, m_ab, refs_store, occluded, render, std::nullopt, false, 65536);
+  const uint64_t ab_gen =
+      static_cast<uint64_t>(ab_full.FindDouble("snapshotGen").value_or(0));
+
+  auto m_acb = MakeModel(
+      "MAIN-A",
+      {MakeItem(21, 0, "button", "A", gfx::RectF(10, 10, 80, 30)),
+       MakeItem(23, 0, "button", "C", gfx::RectF(10, 30, 80, 20)),
+       MakeItem(22, 0, "button", "B", gfx::RectF(10, 50, 80, 30))});
+  base::DictValue acb_delta = ardia::FinalizeTabSnapshot(
+      &wc, m_acb, refs_store, occluded, render, ab_gen, true, 65536);
+  CHECK(acb_delta.FindBool("fullRequired").value_or(false));
+  CHECK(*acb_delta.FindString("reason") == "reordered");
+
+  auto m_abc = MakeModel(
+      "MAIN-A",
+      {MakeItem(21, 0, "button", "A", gfx::RectF(10, 10, 80, 30)),
+       MakeItem(22, 0, "button", "B", gfx::RectF(10, 50, 80, 30)),
+       MakeItem(24, 0, "button", "D", gfx::RectF(10, 90, 80, 30))});
+  base::DictValue abc_delta = ardia::FinalizeTabSnapshot(
+      &wc, m_abc, refs_store, occluded, render, ab_gen, true, 65536);
+  CHECK(!abc_delta.FindBool("fullRequired").value_or(true));
+  CHECK(abc_delta.FindList("added") && abc_delta.FindList("added")->size() == 1);
+
+  auto m_trunc = m_ab;
+  m_trunc.items_truncated = true;
+  base::DictValue trunc_delta = ardia::FinalizeTabSnapshot(
+      &wc, m_trunc, refs_store, occluded, render, ab_gen, true, 65536);
+  CHECK(!trunc_delta.FindBool("unchanged").value_or(true));
+  CHECK(trunc_delta.FindBool("truncated").value_or(false));
+
+  auto m_tight = m_ab;
+  m_tight.items[1].name = "A-updated";
+  base::DictValue measured = ardia::FinalizeTabSnapshot(
+      &wc, m_tight, refs_store, occluded, render, ab_gen, true, 65536, false);
+  const size_t full_final_bytes = base::WriteJson(measured)->size();
+  const uint64_t gen_before_tight = ardia::PageDeltaCache::LatestGenOf(&wc);
+  auto m_tight2 = m_ab;
+  m_tight2.items[1].name = "A-updated";
+  base::DictValue over_final = ardia::FinalizeTabSnapshot(
+      &wc, m_tight2, refs_store, occluded, render, ab_gen, true,
+      full_final_bytes - 5, false);
+  CHECK(over_final.FindBool("fullRequired").value_or(false));
+  CHECK(*over_final.FindString("reason") == "oversized");
+  CHECK(ardia::PageDeltaCache::LatestGenOf(&wc) == gen_before_tight);
+
+  auto m_g1 = MakeModel(
+      "MAIN-A",
+      {MakeItem(31, 0, "button", "MoveMe", gfx::RectF(10, 10, 80, 30))});
+  base::DictValue g1_res = ardia::FinalizeTabSnapshot(
+      &wc, m_g1, refs_store, occluded, render, std::nullopt, false, 65536);
+  const uint64_t g1 =
+      static_cast<uint64_t>(g1_res.FindDouble("snapshotGen").value_or(0));
+  auto m_g2 = MakeModel(
+      "MAIN-A",
+      {MakeItem(31, 0, "button", "MoveMe", gfx::RectF(100, 10, 80, 30))});
+  base::DictValue g2_res = ardia::FinalizeTabSnapshot(
+      &wc, m_g2, refs_store, occluded, render, g1, true, 65536);
+  CHECK(!g2_res.FindBool("unchanged").value_or(true));
+  auto latest_g2 = ardia::PageDeltaCache::LatestVisibleInteractiveOf(&wc);
+  CHECK(latest_g2.size() == 1 && latest_g2[0].box.x() == 100.0f);
+  base::DictValue back_to_g1 = ardia::FinalizeTabSnapshot(
+      &wc, m_g1, refs_store, occluded, render, g1, true, 65536);
+  CHECK(back_to_g1.FindBool("unchanged").value_or(false));
+  CHECK(static_cast<uint64_t>(back_to_g1.FindDouble("snapshotGen").value_or(0)) == g1);
+  auto latest_back = ardia::PageDeltaCache::LatestVisibleInteractiveOf(&wc);
+  CHECK(latest_back.size() == 1 && latest_back[0].box.x() == 10.0f);
 }
 
 }

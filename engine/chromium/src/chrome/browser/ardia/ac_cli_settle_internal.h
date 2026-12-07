@@ -33,6 +33,9 @@ struct SettleArgs {
   bool idle = true;
   bool frame = true;
   bool allow_file_pages = true;
+  std::map<std::string, base::TimeTicks> initial_inflight;
+  base::RepeatingCallback<void(const std::string&)>* finish_inflight_out =
+      nullptr;
 };
 
 struct SettleSummary {
@@ -70,6 +73,7 @@ class SettleRequests {
   bool Add(const std::string& session,
            const std::string& request,
            base::TimeTicks now);
+  size_t Seed(const std::map<std::string, base::TimeTicks>& initial);
   bool Contains(const std::string& session, const std::string& request) const;
   bool Tracks(const std::string& session) const {
     return session.empty() || parents_.contains(session);

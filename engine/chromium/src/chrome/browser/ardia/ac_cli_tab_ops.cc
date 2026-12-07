@@ -328,7 +328,8 @@ void TabOp::FinishSnapshot() {
   Finish(FinalizeTabSnapshot(
       web_contents(), *model_, RefStore::FromWebContents(web_contents()),
       occluded_by_, render, args_.since_gen,
-      args_.kind == TabOpKind::kPageDelta, args_.max_delta_bytes));
+      args_.kind == TabOpKind::kPageDelta, args_.max_delta_bytes,
+      args_.allow_file_pages));
 }
 
 void TabOp::Fail(const std::string& why) {

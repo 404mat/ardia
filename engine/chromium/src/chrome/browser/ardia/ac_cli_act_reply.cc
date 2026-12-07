@@ -232,10 +232,62 @@ std::deque<base::DictValue> BuildActPressKeys(std::string_view key,
   return keys;
 }
 
+int CountActInflight(const std::map<std::string, base::TimeTicks>& inflight,
+                     base::TimeDelta long_request,
+                     int* long_lived,
+                     std::optional<base::TimeTicks>* next_expiry) {
+  const base::TimeTicks now = base::TimeTicks::Now();
+  int counted = 0;
+  *long_lived = 0;
+  for (const auto& [key, since] : inflight) {
+    if (now - since >= long_request) {
+      ++*long_lived;
+    } else {
+      ++counted;
+      if (next_expiry) {
+        const base::TimeTicks expiry = since + long_request;
+        if (!*next_expiry || expiry < **next_expiry) {
+          *next_expiry = expiry;
+        }
+      }
+    }
+  }
+  return counted;
+}
+
+base::DictValue BuildActTimeoutSettle(int64_t waited_ms,
+                                      int inflight,
+                                      int long_lived,
+                                      int requests_seen,
+                                      bool allow_file_pages) {
+  base::DictValue out;
+  out.Set("settled", false);
+  out.Set("timedOut", true);
+  out.Set("waitingOn", "network");
+  out.Set("waitedMs", static_cast<double>(waited_ms));
+  out.Set("navigations", base::DictValue().Set("pending", 0).Set("seen", 0));
+  out.Set("network", base::DictValue()
+                         .Set("inflight", inflight)
+                         .Set("longLived", long_lived)
+                         .Set("seen", requests_seen)
+                         .Set("tracked", true)
+                         .Set("eventsDropped", 0.0));
+  out.Set("idle", "pending");
+  out.Set("frame", "pending");
+  out.Set("loops", 0);
+  out.Set("idleMs", 0.0);
+  out.Set("frameMs", 0.0);
+  if (!allow_file_pages) {
+    out.Set("allowFilePages", false);
+  }
+  return out;
+}
+
 base::expected<base::DictValue, std::string> BuildFinalActOutcome(
     content::WebContents* contents,
     const ActArgs& args,
     const ActCursors& cursors,
+    bool ok,
     bool input_delivered,
     bool presented,
     std::optional<base::DictValue> action_details,
@@ -256,7 +308,7 @@ base::expected<base::DictValue, std::string> BuildFinalActOutcome(
                            ? std::optional<double>(
                                  cursors.console_cursor.generation)
                            : std::nullopt,
-                       args.console_limit);
+                       args.console_limit, args.allow_file_pages);
       console.has_value()) {
     console_delta = std::move(*console);
   }
@@ -276,13 +328,14 @@ base::expected<base::DictValue, std::string> BuildFinalActOutcome(
       ClippedUtf8(base::UTF16ToUTF8(contents->GetTitle()), 512);
   const uint64_t after_nav_seq = RefStore::MainNavSeqOf(contents);
   return AssembleActReply(
-      args.action, input_delivered, presented, cursors, after_url, after_title,
-      after_nav_seq, std::move(action_details), std::move(settle_summary),
-      std::move(js_dialog), std::move(console_delta), std::move(network_delta),
-      std::move(page_delta), args.allow_file_pages);
+      args.action, ok, input_delivered, presented, cursors, after_url,
+      after_title, after_nav_seq, std::move(action_details),
+      std::move(settle_summary), std::move(js_dialog), std::move(console_delta),
+      std::move(network_delta), std::move(page_delta), args.allow_file_pages);
 }
 
 base::DictValue AssembleActReply(ActAction action,
+                                 bool ok,
                                  bool input_delivered,
                                  bool presented,
                                  const ActCursors& cursors,
@@ -299,7 +352,7 @@ base::DictValue AssembleActReply(ActAction action,
   const bool navigated = after_main_nav_seq != cursors.before_main_nav_seq ||
                          after_url != cursors.before_url;
   base::DictValue out;
-  out.Set("ok", input_delivered);
+  out.Set("ok", ok);
   out.Set("action", ActActionName(action));
   out.Set("inputDelivered", input_delivered);
   out.Set("presented", presented);

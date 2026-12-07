@@ -144,7 +144,8 @@ std::optional<double> Coordinate(const base::Value* value) {
 }
 
 Outcome ReadConsole(const base::DictValue& params,
-                    content::WebContents* contents) {
+                    content::WebContents* contents,
+                    bool allow_file_pages) {
   if (std::optional<std::string> unknown =
           UnknownParam(params, {"after", "generation", "limit"})) {
     return base::unexpected(*unknown);
@@ -178,11 +179,12 @@ Outcome ReadConsole(const base::DictValue& params,
     limit = static_cast<size_t>(*number);
   }
   ++Counts().console_reads;
-  return ConsoleDelta(contents, after, generation, limit);
+  return ConsoleDelta(contents, after, generation, limit, allow_file_pages);
 }
 
 Outcome ReadNetwork(const base::DictValue& params,
-                    content::WebContents* contents) {
+                    content::WebContents* contents,
+                    bool allow_file_pages) {
   if (std::optional<std::string> unknown =
           UnknownParam(params, {"after", "generation", "limit"})) {
     return base::unexpected(*unknown);
@@ -216,7 +218,7 @@ Outcome ReadNetwork(const base::DictValue& params,
     limit = static_cast<size_t>(*number);
   }
   ++Counts().network_reads;
-  return NetworkDelta(contents, after, generation, limit);
+  return NetworkDelta(contents, after, generation, limit, allow_file_pages);
 }
 
 #if !BUILDFLAG(IS_WIN)
@@ -242,6 +244,7 @@ struct PageDeltaSlot {
 
 base::ScopedClosureRunner StartPageDeltaSignal(const base::DictValue& params,
                                                content::WebContents* contents,
+                                               bool allow_file_pages,
                                                PageSignalReply reply) {
   if (InFlightPageDeltas() >= kMaxConcurrentPageDeltas) {
     Answer(std::move(reply),
@@ -256,6 +259,7 @@ base::ScopedClosureRunner StartPageDeltaSignal(const base::DictValue& params,
   }
   TabOpArgs args;
   args.kind = TabOpKind::kPageDelta;
+  args.allow_file_pages = allow_file_pages;
   if (const base::Value* value = params.Find("sinceGen")) {
     std::optional<double> number = WholeNumber(value, kMaxSeq);
     if (!number) {
@@ -458,7 +462,8 @@ bool IsPageSignalMethod(std::string_view method) {
 base::ScopedClosureRunner RunPageSignal(std::string_view method,
                                         const base::DictValue& params,
                                         content::WebContents* contents,
-                                        PageSignalReply reply) {
+                                        PageSignalReply reply,
+                                        bool allow_file_pages) {
   if (!contents || contents->IsBeingDestroyed()) {
     Answer(std::move(reply),
            base::unexpected("ardia: that target isn't a tab"));
@@ -470,16 +475,17 @@ base::ScopedClosureRunner RunPageSignal(std::string_view method,
     return base::ScopedClosureRunner();
   }
   if (method == kConsoleDelta) {
-    Answer(std::move(reply), ReadConsole(params, contents));
+    Answer(std::move(reply), ReadConsole(params, contents, allow_file_pages));
     return base::ScopedClosureRunner();
   }
   if (method == kNetworkDelta) {
-    Answer(std::move(reply), ReadNetwork(params, contents));
+    Answer(std::move(reply), ReadNetwork(params, contents, allow_file_pages));
     return base::ScopedClosureRunner();
   }
 #if !BUILDFLAG(IS_WIN)
   if (method == kPageDelta) {
-    return StartPageDeltaSignal(params, contents, std::move(reply));
+    return StartPageDeltaSignal(params, contents, allow_file_pages,
+                                std::move(reply));
   }
 #endif
   if (method == kFocusedFrameOrigin) {

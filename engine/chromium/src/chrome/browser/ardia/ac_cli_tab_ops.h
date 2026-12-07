@@ -79,7 +79,8 @@ base::DictValue FinalizeTabSnapshot(content::WebContents* contents,
                                     const SnapshotRender& render,
                                     std::optional<uint64_t> since_gen,
                                     bool delta_only,
-                                    size_t max_delta_bytes);
+                                    size_t max_delta_bytes,
+                                    bool allow_file_pages = true);
 
 base::DictValue DescribeItem(const PageModel& model, RefStore* refs, int item);
 

@@ -136,20 +136,11 @@ class ScreenshotJob : public content::WebContentsObserver {
     }
     StartCapture();
   }
-
-  void AcquireSlotForQueue(std::shared_ptr<ScreenshotSlot> slot) {
-    slot_ = std::move(slot);
-  }
-
-  void GrantBudget(ScreenshotReservation granted) {
-    granted_ = std::move(granted);
-  }
-
+  void AcquireSlotForQueue(std::shared_ptr<ScreenshotSlot> slot) { slot_ = std::move(slot); }
+  void GrantBudget(ScreenshotReservation granted) { granted_ = std::move(granted); }
   void BudgetGranted() {
     queue_timer_.Stop();
-    if (done_) {
-      Copy();
-    }
+    if (done_) Copy();
   }
 
  private:
@@ -166,22 +157,19 @@ class ScreenshotJob : public content::WebContentsObserver {
     content::WebContents* contents = web_contents();
     content::RenderWidgetHostView* view =
         contents ? contents->GetRenderWidgetHostView() : nullptr;
-    if (!view) {
-      return Fail("the tab has no page view to capture");
-    }
-    if (std::optional<std::string> refused = Refusal()) {
-      return Fail(*refused);
-    }
+    if (!view) return Fail("the tab has no page view to capture");
+    if (auto refused = Refusal()) return Fail(*refused);
     policy_ = std::make_unique<CliPolicyWatch>(
         contents, base::BindRepeating(&ScreenshotJob::PolicyChanged,
                                       weak_factory_.GetWeakPtr()));
     if (!options_.owner.empty()) {
       op_id_ = RegisterCliOp(
-          options_.owner,
-          base::BindOnce(&ScreenshotJob::Fail, weak_factory_.GetWeakPtr(),
-                         std::string(kScreenshotCancelled)));
+          options_.owner, base::BindOnce(&ScreenshotJob::Fail,
+                                         weak_factory_.GetWeakPtr(),
+                                         std::string(kScreenshotCancelled)));
     }
-    if (ActiveScreenshots() >= kMaxActiveScreenshots) {
+    const bool queued = ActiveScreenshots() >= kMaxActiveScreenshots;
+    if (queued) {
       PruneDeadQueuedScreenshots();
       if (QueuedScreenshots().size() >= kMaxQueuedScreenshots) {
         return Fail(kScreenshotQueueFull);
@@ -191,8 +179,14 @@ class ScreenshotJob : public content::WebContentsObserver {
           FROM_HERE, kQueueDeadline,
           base::BindOnce(&ScreenshotJob::Fail, weak_factory_.GetWeakPtr(),
                          std::string(kScreenshotQueueTimedOut)));
-      return;
     }
+    if (options_.timeout && *options_.timeout > base::TimeDelta()) {
+      overall_timer_.Start(
+          FROM_HERE, *options_.timeout,
+          base::BindOnce(&ScreenshotJob::Fail, weak_factory_.GetWeakPtr(),
+                         std::string(kScreenshotTimedOut)));
+    }
+    if (queued) return;
     slot_ = std::make_shared<ScreenshotSlot>(runner_);
     StartCapture();
   }
@@ -201,28 +195,37 @@ class ScreenshotJob : public content::WebContentsObserver {
     content::WebContents* contents = web_contents();
     content::RenderWidgetHostView* view =
         contents ? contents->GetRenderWidgetHostView() : nullptr;
-    if (!view) {
-      return Fail("the tab has no page view to capture");
-    }
-    if (std::optional<std::string> refused = Refusal()) {
-      return Fail(*refused);
-    }
+    if (!view) return Fail("the tab has no page view to capture");
+    if (auto refused = Refusal()) return Fail(*refused);
     ScreenshotFrameTracker& tracker = ScreenshotFrameTracker::For(contents);
     hidden_ = !TabDrawsOnScreen(contents);
-    if (hidden_) {
-      ++CliCounts().screenshots_hidden;
-    }
+    if (hidden_) ++CliCounts().screenshots_hidden;
     capture_ = contents->IncrementCapturerCount(gfx::Size(), true, false, false);
     tracker.NoteGeometry(Geometry(view));
+    if (!options_.ref.empty() || options_.marks) {
+      geometry_cancel_ = RefreshScreenshotGeometry(
+          contents, options_,
+          base::BindOnce(&ScreenshotJob::GeometryReady,
+                         weak_factory_.GetWeakPtr()));
+      return;
+    }
     if (!options_.fresh_frame) {
       if (!hidden_ && tracker.CanReuseCommittedFrame(Geometry(view))) {
         instant_attempted_ = true;
         start_generation_ = tracker.generation();
-        Copy();
-        return;
+        return Copy();
       }
       ++CliCounts().screenshots_instant_fallbacks;
     }
+    RequestFrame();
+  }
+
+  void GeometryReady(
+      base::expected<RefreshedScreenshotGeometry, std::string> result) {
+    std::ignore = geometry_cancel_.Release();
+    if (!done_) return;
+    if (!result.has_value()) return Fail(result.error());
+    refreshed_geometry_ = std::move(*result);
     RequestFrame();
   }
 
@@ -268,12 +271,8 @@ class ScreenshotJob : public content::WebContentsObserver {
   }
 
   std::optional<std::string> Refusal() {
-    if (std::optional<std::string> refused = CliTabRefusal(web_contents())) {
-      return refused;
-    }
-    if (CliAnyFrameRefused(web_contents())) {
-      return "a frame in this tab can't be captured";
-    }
+    if (auto refused = CliTabRefusal(web_contents())) return refused;
+    if (CliAnyFrameRefused(web_contents())) return "a frame in this tab can't be captured";
     return std::nullopt;
   }
 
@@ -304,7 +303,8 @@ class ScreenshotJob : public content::WebContentsObserver {
     }
     std::string source_error;
     std::optional<gfx::Rect> resolved = ResolveScreenshotSourceRect(
-        contents, options_, view_size, zoom, &source_error);
+        contents, options_, view_size, zoom, &source_error,
+        refreshed_geometry_ ? &*refreshed_geometry_ : nullptr);
     if (!resolved) {
       return Fail(source_error);
     }
@@ -327,13 +327,23 @@ class ScreenshotJob : public content::WebContentsObserver {
     copied_geometry_ = ScreenshotGeometry{view_size,
                                           view->GetDeviceScaleFactor(), zoom};
     copied_nav_seq_ = RefStore::MainNavSeqOf(contents);
+    copied_tracker_gen_ = tracker.generation();
     som_marks_.clear();
     if (options_.marks) {
-      bool stale = false;
-      som_marks_ = CollectTabSomMarks(contents, source, view_size, zoom, output,
-                                      &stale);
-      if (stale) {
-        return Fail("mark geometry is stale; take a new snapshot");
+      if (refreshed_geometry_) {
+        if (!RefreshedGeometryMatches(contents, *refreshed_geometry_, view_size,
+                                      zoom)) {
+          return Fail("mark geometry is stale; take a new snapshot");
+        }
+        som_marks_ = ComputeSomMarks(refreshed_geometry_->som_items, source,
+                                     zoom, output, kMaxSomMarks);
+      } else {
+        bool stale = false;
+        som_marks_ = CollectTabSomMarks(contents, source, view_size, zoom,
+                                        output, &stale);
+        if (stale) {
+          return Fail("mark geometry is stale; take a new snapshot");
+        }
       }
     }
     const uint64_t attempt = ++copy_attempt_;
@@ -385,13 +395,8 @@ class ScreenshotJob : public content::WebContentsObserver {
   }
 
   void PolicyChanged() {
-    if (ScreenshotFrameTracker* tracker =
-            ScreenshotFrameTracker::Find(web_contents())) {
-      tracker->MarkDirty();
-    }
-    if (std::optional<std::string> refused = Refusal()) {
-      Fail(*refused);
-    }
+    if (auto* tracker = ScreenshotFrameTracker::Find(web_contents())) tracker->MarkDirty();
+    if (auto refused = Refusal()) Fail(*refused);
   }
 
   void Copied(uint64_t attempt,
@@ -433,9 +438,10 @@ class ScreenshotJob : public content::WebContentsObserver {
     width_ = bitmap->width();
     height_ = bitmap->height();
     if ((options_.marks || !options_.ref.empty()) &&
-        RefStore::MainNavSeqOf(web_contents()) != copied_nav_seq_) {
+        (RefStore::MainNavSeqOf(web_contents()) != copied_nav_seq_ ||
+         (tracker && tracker->generation() != copied_tracker_gen_))) {
       reservation.reset();
-      return Fail("the page navigated during capture");
+      return Fail("the page changed during capture");
     }
     capture_.RunAndReset();
     base::ThreadPool::PostTaskAndReplyWithResult(
@@ -460,42 +466,35 @@ class ScreenshotJob : public content::WebContentsObserver {
   }
 
   void Encoded(base::expected<EncodedScreenshot, std::string> result) {
-    if (!result.has_value()) {
-      return Fail(result.error());
-    }
-    if (std::optional<std::string> refused = Refusal()) {
-      return Fail(*refused);
-    }
+    if (!result.has_value()) return Fail(result.error());
+    if (auto refused = Refusal()) return Fail(*refused);
     Finish(BuildScreenshotReply(*result, options_, som_marks_, width_, height_,
                                 hidden_, frame_committed_));
   }
 
   void Fail(const std::string& why) {
-    if (!done_) {
-      return;
-    }
+    if (!done_) return;
     ++CliCounts().screenshots_failed;
     Finish(base::unexpected(why));
   }
 
   void Finish(base::expected<base::DictValue, std::string> outcome) {
-    if (!done_) {
-      return;
-    }
+    if (!done_) return;
     ScreenshotDone done = std::move(done_);
     waiting_frame_ = false;
     copy_pending_ = false;
     frame_timer_.Stop();
     copy_timer_.Stop();
     queue_timer_.Stop();
+    overall_timer_.Stop();
+    geometry_cancel_.RunAndReset();
     weak_factory_.InvalidateWeakPtrs();
     Observe(nullptr);
     capture_.RunAndReset();
     slot_.reset();
     granted_.reset();
     PumpBudgetWaiters();
-    runner_->PostTask(FROM_HERE,
-                      base::BindOnce(std::move(done), std::move(outcome)));
+    runner_->PostTask(FROM_HERE, base::BindOnce(std::move(done), std::move(outcome)));
     runner_->DeleteSoon(FROM_HERE, this);
   }
 
@@ -506,6 +505,7 @@ class ScreenshotJob : public content::WebContentsObserver {
   base::OneShotTimer frame_timer_;
   base::OneShotTimer queue_timer_;
   base::OneShotTimer copy_timer_;
+  base::OneShotTimer overall_timer_;
   bool waiting_frame_ = false;
   bool copy_pending_ = false;
   uint64_t copy_attempt_ = 0;
@@ -522,7 +522,10 @@ class ScreenshotJob : public content::WebContentsObserver {
   ScreenshotGeometry copied_geometry_;
   gfx::Rect copied_source_;
   std::vector<SomMark> som_marks_;
+  std::optional<RefreshedScreenshotGeometry> refreshed_geometry_;
+  base::ScopedClosureRunner geometry_cancel_;
   uint64_t copied_nav_seq_ = 0;
+  uint64_t copied_tracker_gen_ = 0;
   int op_id_ = 0;
   std::unique_ptr<CliPolicyWatch> policy_;
   int width_ = 0;
@@ -576,7 +579,8 @@ size_t ScreenshotSlotsInUseForTesting() {
 
 bool ScreenshotFailureIsFinal(std::string_view error) {
   return error == kScreenshotTooBig || error == kScreenshotQueueFull ||
-         error == kScreenshotQueueTimedOut || error == kScreenshotCancelled;
+         error == kScreenshotQueueTimedOut || error == kScreenshotTimedOut ||
+         error == kScreenshotCancelled;
 }
 
 void CaptureTabScreenshot(content::WebContents* contents,

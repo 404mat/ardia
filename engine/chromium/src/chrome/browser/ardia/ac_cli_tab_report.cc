@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 
+#include "base/json/json_writer.h"
 #include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
 #include "chrome/browser/ardia/ac_cli_page_delta.h"
@@ -333,7 +334,8 @@ base::DictValue FinalizeTabSnapshot(content::WebContents* contents,
                                     const SnapshotRender& render,
                                     std::optional<uint64_t> since_gen,
                                     bool delta_only,
-                                    size_t max_delta_bytes) {
+                                    size_t max_delta_bytes,
+                                    bool allow_file_pages) {
   PageDeltaCache::CreateForWebContents(contents);
   PageDeltaCache* cache = PageDeltaCache::FromWebContents(contents);
   const std::string url = SafePageUrl(contents->GetLastCommittedURL());
@@ -344,8 +346,25 @@ base::DictValue FinalizeTabSnapshot(content::WebContents* contents,
 
   if (delta_only || since_gen.has_value()) {
     base::DictValue delta = cache->BuildDelta(since_gen, record, max_delta_bytes);
-    const bool full_required = delta.FindBool("fullRequired").value_or(false);
+    bool full_required = delta.FindBool("fullRequired").value_or(false);
     const bool unchanged = delta.FindBool("unchanged").value_or(false);
+    if (!full_required) {
+      const uint64_t final_gen =
+          unchanged ? since_gen.value_or(cache->latest_gen())
+                    : cache->next_gen();
+      delta.Set("snapshotGen", static_cast<double>(final_gen));
+      if (!delta_only) {
+        delta.Set("delta", true);
+      }
+      if (!allow_file_pages) {
+        delta.Set("allowFilePages", false);
+      }
+      std::optional<std::string> final_json = base::WriteJson(delta);
+      if (!final_json || final_json->size() > max_delta_bytes) {
+        delta = FullRequiredPageDelta(record, since_gen, "oversized");
+        full_required = true;
+      }
+    }
     if (full_required) {
       ++CliCounts().page_deltas_full_fallback;
     } else if (unchanged) {
@@ -354,23 +373,23 @@ base::DictValue FinalizeTabSnapshot(content::WebContents* contents,
     if (delta_only) {
       if (full_required) {
         delta.Set("snapshotGen", static_cast<double>(cache->latest_gen()));
+        if (!allow_file_pages) {
+          delta.Set("allowFilePages", false);
+        }
         return delta;
       }
       if (unchanged) {
-        const uint64_t kept = since_gen.value_or(cache->latest_gen());
-        delta.Set("snapshotGen", static_cast<double>(kept));
-        return delta;
+        cache->UpdateLatestObserved(std::move(record));
+      } else {
+        const uint64_t snapshot_gen = cache->Record(std::move(record));
+        delta.Set("snapshotGen", static_cast<double>(snapshot_gen));
       }
-      const uint64_t snapshot_gen = cache->Record(std::move(record));
-      delta.Set("snapshotGen", static_cast<double>(snapshot_gen));
       return delta;
     }
     if (!full_required) {
       ++CliCounts().page_deltas;
-      delta.Set("delta", true);
       if (unchanged) {
-        delta.Set("snapshotGen",
-                  static_cast<double>(since_gen.value_or(cache->latest_gen())));
+        cache->UpdateLatestObserved(std::move(record));
       } else {
         const uint64_t snapshot_gen = cache->Record(std::move(record));
         delta.Set("snapshotGen", static_cast<double>(snapshot_gen));
