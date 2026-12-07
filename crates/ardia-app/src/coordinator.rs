@@ -238,6 +238,21 @@ pub struct TabSwitchTicket {
     pub released: bool,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LeaveState {
+    Asking,
+    Confirmed,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SyncRefreshState {
+    #[default]
+    Idle,
+    Running {
+        queued: bool,
+    },
+}
+
 #[derive(Default)]
 pub struct Bridge {
     pub linux_page_holds: crate::linux_page_keys::PageHolds,
@@ -328,8 +343,7 @@ pub struct Bridge {
     pub devtools_open: HashSet<TabId>,
     pub closing_windows: HashMap<EngineWindowId, crate::counted::Token>,
     pub closing_tabs: HashSet<EngineTabId>,
-    pub leave_confirmed: HashSet<EngineTabId>,
-    pub asking_to_leave: HashSet<EngineTabId>,
+    pub leave_states: HashMap<EngineTabId, LeaveState>,
     pub closing_rows: HashSet<TabId>,
     pub strays: HashMap<WindowId, EngineTabId>,
     pub gpui: HashMap<WindowId, AnyWindowHandle>,
@@ -343,9 +357,7 @@ pub struct Bridge {
     pub(crate) extension_install_notices: crate::extensions::ExtensionInstallNotices,
     pub(crate) crx_installs: Arc<AtomicUsize>,
     pub action_states: HashMap<TabId, ardia_engine::ExtensionActionStates>,
-    pub action_refresh_at: Option<std::time::Instant>,
-    pub action_refresh_pending: bool,
-    pub action_refresh_gen: u64,
+    pub(crate) action_refresh: crate::extensions::ActionRefresh,
     pub toolbar_snapshots: HashMap<WindowId, (Option<TabId>, ExtensionList)>,
     pub snapshots_pending: HashSet<WindowId>,
     pub popups: HashMap<WindowId, crate::extensions::PopupEntry>,
@@ -369,8 +381,7 @@ pub struct Bridge {
     pub import_cancel: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
     pub import_browsers: Option<Vec<ardia_ui::host_data::ImportBrowser>>,
     pub sync_status: SyncStatus,
-    pub sync_refreshing: bool,
-    pub sync_refresh_queued: bool,
+    pub sync_refresh: SyncRefreshState,
     pub sync_folder_probe: crate::sync_status::FolderProbe,
     pub cast_screens: HashSet<i32>,
     pub imported_folders: Option<crate::bookmark_merge::ImportedFolders>,
@@ -1970,13 +1981,17 @@ impl AppCoordinator {
                         .by_left(tab)
                         .map(|engine_tab| (tab.clone(), *engine_tab))
                 })
-                .filter(|(_, engine_tab)| !bridge.leave_confirmed.contains(engine_tab))
+                .filter(|(_, engine_tab)| {
+                    bridge.leave_states.get(engine_tab) != Some(&LeaveState::Confirmed)
+                })
                 .collect()
         };
         let still_asking = {
             let bridge = self.bridge.lock();
             live.iter()
-                .find(|(_, engine_tab)| bridge.asking_to_leave.contains(engine_tab))
+                .find(|(_, engine_tab)| {
+                    bridge.leave_states.get(engine_tab) == Some(&LeaveState::Asking)
+                })
                 .map(|(tab, _)| tab.clone())
         };
         if let Some(tab) = still_asking {
@@ -2006,9 +2021,11 @@ impl AppCoordinator {
         };
         {
             let mut bridge = self.bridge.lock();
-            bridge
-                .asking_to_leave
-                .extend(asking.iter().map(|(_, engine_tab)| *engine_tab));
+            bridge.leave_states.extend(
+                asking
+                    .iter()
+                    .map(|(_, engine_tab)| (*engine_tab, LeaveState::Asking)),
+            );
             bridge.closing_rows.extend(all.iter().cloned());
         }
         let me = self.weak();
@@ -2041,10 +2058,12 @@ impl AppCoordinator {
                 };
                 {
                     let mut bridge = coordinator.bridge.lock();
-                    bridge.asking_to_leave.remove(&engine_tab);
                     if leave {
-                        bridge.leave_confirmed.insert(engine_tab);
+                        bridge
+                            .leave_states
+                            .insert(engine_tab, LeaveState::Confirmed);
                     } else {
+                        bridge.leave_states.remove(&engine_tab);
                         bridge.closing_rows.remove(&tab);
                     }
                 }
@@ -2073,8 +2092,7 @@ impl AppCoordinator {
             } else {
                 let mut bridge = coordinator.bridge.lock();
                 for (_, engine_tab) in asking.chain(leaving.drain(..)) {
-                    bridge.asking_to_leave.remove(&engine_tab);
-                    bridge.leave_confirmed.remove(&engine_tab);
+                    bridge.leave_states.remove(&engine_tab);
                 }
             }
             coordinator.finish_closing(action, all, &staying, fronts);

@@ -630,7 +630,7 @@ pub fn rows_in_motion(window: &str) -> Vec<TabId> {
         let mut rows = vec![dragging.clone()];
         rows.extend(s.room.rows().cloned());
         rows.extend(s.preview.as_ref().map(|p| p.tab.clone()));
-        rows.extend(s.group.as_ref().map(group_row_key));
+        rows.extend(s.subject.group_id().map(group_row_key));
         rows
     });
     SETTLES.with(|cell| {
@@ -644,7 +644,7 @@ pub fn rows_in_motion(window: &str) -> Vec<TabId> {
 }
 
 pub fn busy(window: &str) -> bool {
-    with_drag(window, |s| s.dragging.is_some() && s.lifted)
+    with_drag(window, |s| s.dragging.is_some() && s.lift.is_lifted())
         || SETTLES.with(|s| s.borrow().contains_key(window))
 }
 
@@ -710,7 +710,7 @@ pub struct GroupRoom {
 pub fn group_room(window: &str, group: &ardia_state::GroupId) -> Option<GroupRoom> {
     let live = with_drag(window, |s| {
         s.dragging.as_ref()?;
-        if !s.lifted || s.group.as_ref() != Some(group) {
+        if !s.lift.is_lifted() || s.subject.group_id() != Some(group) {
             return None;
         }
         let now = crate::sidebar::motion_clock::now();
@@ -748,7 +748,7 @@ pub fn row_room(window: &str, tab: &TabId) -> Option<RowRoom> {
     let live = with_drag(window, |s| {
         s.dragging.as_ref()?;
         let now = crate::sidebar::motion_clock::now();
-        let mine = s.lifted && s.dragging.as_ref() == Some(tab);
+        let mine = s.lift.is_lifted() && s.dragging.as_ref() == Some(tab);
         let source = mine && s.room.has(&RoomKey::Source);
         Some(RowRoom {
             above: s.room.value(&RoomKey::Above(tab.clone()), now),
