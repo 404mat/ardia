@@ -702,8 +702,10 @@ def windows_libtest_jobs(standard, packages):
             for chunk in libtest_chunks(race, LIBTEST_RACE_CHUNK_TESTS)
         ]
         jobs += [LibtestJob(pkg, target, exe, manifest_dir, chunk) for chunk in libtest_chunks(rest, LIBTEST_CHUNK_TESTS)]
-    if runnable and not expected:
-        raise ValueError(f"windows: zero tests listed across {runnable} test binaries")
+    if not expected:
+        raise ValueError(
+            f"windows: zero tests listed across {runnable} test binaries of {', '.join(sorted(allowed))}"
+        )
     return jobs, expected, ignored
 
 

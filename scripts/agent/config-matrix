@@ -139,7 +139,7 @@ if [[ $full == 0 ]]; then
   grep -o "MATRIX	.*" "$out/log.txt" > "$out/findings.tsv" || true
   echo "reports: $out/report-*.json"
   tests_ran "$out/log.txt" "the fast subset" || exit 1
-  grep -qE "^test tests::config_matrix::the_fast_matrix_matches_its_baseline_for_[a-z_]+ \.\.\. " "$out/log.txt" \
+  grep -qE "MATRIX fast [A-Za-z]+ [a-z]+: [0-9]+ cases" "$out/log.txt" \
     || { echo "no fast matrix part ran (see $out/log.txt)" >&2; exit 1; }
   [[ $status == 0 ]] || { echo "the fast matrix failed with exit $status (see $out/log.txt)" >&2; exit 1; }
   exit 0

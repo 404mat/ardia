@@ -1249,10 +1249,12 @@ impl Known {
         self.config.iter().all(|c| label.split(' ').any(|p| p == c))
     }
 
+    fn names(&self, probe: &str) -> bool {
+        self.probe == "*" || probe.starts_with(&self.probe)
+    }
+
     fn matches(&self, f: &Finding) -> bool {
-        (self.probe == "*" || f.probe.starts_with(&self.probe))
-            && self.check == f.check
-            && self.matches_config(&f.config)
+        self.names(&f.probe) && self.check == f.check && self.matches_config(&f.config)
     }
 
     fn could_come_from(&self, probe: Probe) -> bool {
@@ -1856,7 +1858,7 @@ fn differences(
                 k.matches_config(&c.label())
                     && probes
                         .iter()
-                        .any(|p| p.applies(c) && p.name().starts_with(&k.probe) && keep(*p, c))
+                        .any(|p| swept(full, *p, c) && k.names(&p.name()) && keep(*p, c))
             });
             if !REPORTED_ONLY.contains(&k.check.as_str())
                 && !found.iter().any(|f| k.matches(f))
@@ -2044,7 +2046,9 @@ fn known_homes(k: &Known, configs: &[Config], probes: &[Probe]) -> BTreeSet<usiz
             configs.iter().any(|c| {
                 k.matches_config(&c.label())
                     && probes.iter().any(|p| {
-                        p.applies(c) && k.could_come_from(*p) && in_part(FAST_PARTS[*i], *p, c)
+                        swept(false, *p, c)
+                            && k.could_come_from(*p)
+                            && in_part(FAST_PARTS[*i], *p, c)
                     })
             })
         })
@@ -2425,4 +2429,48 @@ fn spanning_custom_entries_sharing_a_label_are_each_decided_on_their_own() {
     });
     assert_eq!(lines.len(), 1, "{lines:?}");
     assert!(lines[0].contains("[fold] frame budget"), "{lines:?}");
+}
+
+#[test]
+fn a_stale_wildcard_entry_still_fails_its_owning_part() {
+    let custom = known_from(
+        r#"[{"finding": "every probe rebuilds rows", "probe": "*", "check": "rows rebuilt", "config": ["layout=sidebar"]}]"#,
+    );
+    let (configs, probes) = (configs(), probes(false));
+    let homes = known_homes(&custom[0], &configs, &probes);
+    assert!(homes.len() > 1, "{homes:?}");
+    let owner = FAST_PARTS[*homes.first().expect("a home")];
+    let lines = fast_part_differences(owner, &[], &custom, |_, _| Vec::new());
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    assert!(lines[0].starts_with("every probe rebuilds rows no longer shows"));
+    let seen = Finding::new(
+        "sidebar material, revealed if hidden".to_owned(),
+        "rows rebuilt",
+        "layout=sidebar sidebar=hidden".to_owned(),
+        "40 rows".to_owned(),
+    );
+    let lines = fast_part_differences(owner, &[], &custom, |_, _| vec![seen.clone()]);
+    assert!(lines.is_empty(), "{lines:?}");
+}
+
+#[test]
+fn an_entry_the_fast_sweep_never_exercises_is_not_stale_there() {
+    let custom = known_from(
+        r#"[{"finding": "new tab at 200 tabs", "probe": "key ", "check": "frame time", "config": ["tabs=200"]},
+            {"finding": "keys at 200 tabs", "probe": "key ", "check": "rows rebuilt", "config": ["tabs=200"]}]"#,
+    );
+    let (configs, probes) = (configs(), probes(false));
+    assert!(
+        configs.iter().any(|c| c.tabs == 200),
+        "the covering array has a 200-tab row"
+    );
+    for k in &custom {
+        assert!(known_homes(k, &configs, &probes).is_empty());
+    }
+    for part in FAST_PARTS {
+        let lines = fast_part_differences(*part, &[], &custom, |_, _| {
+            panic!("an entry with no fast case has no owner to look elsewhere")
+        });
+        assert!(lines.is_empty(), "{part:?}: {lines:?}");
+    }
 }

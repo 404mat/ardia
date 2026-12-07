@@ -71,3 +71,16 @@ test("a fast run where no fast part ran fails", () => {
   assert.notEqual(run.status, 0);
   assert.match(run.stderr, /no fast matrix part ran/);
 });
+
+test("an ignored fast part beside a passing helper test fails", () => {
+  const ignored = [
+    "running 2 tests",
+    `test ${PART} ... ignored`,
+    "test tests::config_matrix::the_axes_are_the_settings_both_apps_declare ... ok",
+    "",
+    "test result: ok. 1 passed; 0 failed; 1 ignored; 0 measured; 3101 filtered out; finished in 0.02s",
+  ].join("\n");
+  const run = runFast("ignored", ignored, 0);
+  assert.notEqual(run.status, 0);
+  assert.match(run.stderr, /no fast matrix part ran/);
+});

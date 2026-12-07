@@ -527,7 +527,11 @@ class RunnerTest(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "zero tests listed across 2 test binaries"):
                 gpui.windows_libtest_jobs(standard, ["ardia-app", "ardia-ui"])
         with patch.object(gpui, "list_libtests", return_value=[]):
-            self.assertEqual(gpui.windows_libtest_jobs(standard, ["ardia-shell"]), ([], set(), set()))
+            with self.assertRaisesRegex(ValueError, "zero tests listed across 0 test binaries of ardia-shell"):
+                gpui.windows_libtest_jobs(standard, ["ardia-shell"])
+        with patch.object(gpui, "list_libtests", side_effect=AssertionError("nothing to list")):
+            with self.assertRaisesRegex(ValueError, "zero tests listed across 0 test binaries of ardia-app"):
+                gpui.windows_libtest_jobs([], ["ardia-app"])
 
     def test_a_test_list_that_disagrees_with_its_libtest_summary_fails(self):
         if gpui.os.name == "nt":
