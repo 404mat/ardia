@@ -1115,6 +1115,8 @@ fn open_stream(ctx: &Arc<PluginCtx>, open: &Arc<Open>, args: &[Value]) -> Result
         (Some(path), _) => unix_stream(
             path,
             ctx.storage_dir.parent().and_then(std::path::Path::parent),
+            Instant::now() + CONNECT_TIMEOUT,
+            &|| !ctx.alive(),
         )?,
         (None, Some(host)) => {
             let port = options
@@ -1272,15 +1274,156 @@ fn unix_peer_refusal(
 }
 
 #[cfg(unix)]
-fn unix_stream(path: &str, data_dir: Option<&std::path::Path>) -> Result<StreamParts, String> {
+fn connect_unix_nonblocking(
+    path: &std::path::Path,
+    deadline: Instant,
+    canceled: &dyn Fn() -> bool,
+) -> Result<std::os::unix::net::UnixStream, String> {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    use std::os::unix::ffi::OsStrExt as _;
+    if canceled() {
+        return Err(STOPPED.into());
+    }
+    let bytes = path.as_os_str().as_bytes();
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    if bytes.is_empty() || bytes.len() >= addr.sun_path.len() {
+        return Err("socket path is too long".into());
+    }
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    for (dst, &byte) in addr.sun_path.iter_mut().zip(bytes.iter()) {
+        *dst = byte as libc::c_char;
+    }
+    let addr_len =
+        (std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1) as libc::socklen_t;
+    #[cfg(target_os = "macos")]
+    {
+        addr.sun_len = addr_len as u8;
+    }
+    let raw_fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_STREAM, 0) };
+    if raw_fd < 0 {
+        return Err(format!(
+            "couldn't open socket ({})",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let fd = unsafe { OwnedFd::from_raw_fd(raw_fd) };
+    if unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC) } < 0 {
+        return Err(format!(
+            "couldn't configure socket ({})",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFL) };
+    if flags < 0
+        || unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0
+    {
+        return Err(format!(
+            "couldn't configure socket ({})",
+            std::io::Error::last_os_error()
+        ));
+    }
+    loop {
+        if canceled() {
+            return Err(STOPPED.into());
+        }
+        let connected = unsafe {
+            libc::connect(
+                fd.as_raw_fd(),
+                (&raw const addr).cast::<libc::sockaddr>(),
+                addr_len,
+            )
+        };
+        if connected == 0 {
+            break;
+        }
+        let error = std::io::Error::last_os_error();
+        match error.raw_os_error() {
+            Some(libc::EINTR) => continue,
+            Some(libc::EAGAIN) => {
+                let left = time_left(deadline)?;
+                std::thread::park_timeout(left.min(SOCKET_POLL));
+            }
+            Some(libc::EINPROGRESS) => {
+                loop {
+                    if canceled() {
+                        return Err(STOPPED.into());
+                    }
+                    let left = time_left(deadline)?;
+                    let mut pfd = [libc::pollfd {
+                        fd: fd.as_raw_fd(),
+                        events: libc::POLLOUT,
+                        revents: 0,
+                    }];
+                    let ms =
+                        left.min(SOCKET_POLL).as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
+                    let ready = unsafe { libc::poll(pfd.as_mut_ptr(), 1, ms) };
+                    if ready < 0 {
+                        let poll_err = std::io::Error::last_os_error();
+                        if poll_err.raw_os_error() == Some(libc::EINTR) {
+                            continue;
+                        }
+                        return Err(format!("couldn't connect ({poll_err})"));
+                    }
+                    if ready > 0 {
+                        let mut so_error: libc::c_int = 0;
+                        let mut len = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+                        let ok = unsafe {
+                            libc::getsockopt(
+                                fd.as_raw_fd(),
+                                libc::SOL_SOCKET,
+                                libc::SO_ERROR,
+                                (&raw mut so_error).cast(),
+                                &raw mut len,
+                            )
+                        };
+                        if ok != 0 {
+                            return Err(format!(
+                                "couldn't connect ({})",
+                                std::io::Error::last_os_error()
+                            ));
+                        }
+                        if so_error != 0 {
+                            return Err(format!(
+                                "couldn't connect ({})",
+                                std::io::Error::from_raw_os_error(so_error)
+                            ));
+                        }
+                        break;
+                    }
+                }
+                break;
+            }
+            _ => {
+                return Err(format!("couldn't connect to {} ({error})", path.display()));
+            }
+        }
+    }
+    let stream = std::os::unix::net::UnixStream::from(fd);
+    stream
+        .set_nonblocking(false)
+        .map_err(|error| error.to_string())?;
+    if canceled() {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
+        return Err(STOPPED.into());
+    }
+    Ok(stream)
+}
+
+#[cfg(unix)]
+fn unix_stream(
+    path: &str,
+    data_dir: Option<&std::path::Path>,
+    deadline: Instant,
+    canceled: &dyn Fn() -> bool,
+) -> Result<StreamParts, String> {
     let real = validated_unix_socket_path(path, data_dir)?;
-    let stream = std::os::unix::net::UnixStream::connect(&real)
-        .map_err(|error| format!("couldn't connect to {path} ({error})"))?;
+    let stream = connect_unix_nonblocking(&real, deadline, canceled)?;
     if let Some(refusal) = unix_peer_refusal(&stream, data_dir) {
         let _ = stream.shutdown(std::net::Shutdown::Both);
         return Err(refusal);
     }
     stream.set_read_timeout(Some(SOCKET_POLL)).ok();
+    stream.set_write_timeout(Some(WRITE_TIMEOUT)).ok();
     let writer = stream.try_clone().map_err(|error| error.to_string())?;
     let control = stream.try_clone().map_err(|error| error.to_string())?;
     Ok((
@@ -1293,7 +1436,12 @@ fn unix_stream(path: &str, data_dir: Option<&std::path::Path>) -> Result<StreamP
 }
 
 #[cfg(not(unix))]
-fn unix_stream(_path: &str, _data_dir: Option<&std::path::Path>) -> Result<StreamParts, String> {
+fn unix_stream(
+    _path: &str,
+    _data_dir: Option<&std::path::Path>,
+    _deadline: Instant,
+    _canceled: &dyn Fn() -> bool,
+) -> Result<StreamParts, String> {
     Err("Unix sockets aren't available on this platform; connect with { host, port }".into())
 }
 
@@ -2227,7 +2375,26 @@ mod tests {
             unix_socket_refusal(helper.to_str().unwrap(), Some(&data_dir)),
             None
         );
-        assert!(unix_stream(helper.to_str().unwrap(), Some(&data_dir)).is_err());
+        assert_eq!(
+            unix_stream(
+                helper.to_str().unwrap(),
+                Some(&data_dir),
+                Instant::now() + CONNECT_TIMEOUT,
+                &|| true,
+            )
+            .err()
+            .as_deref(),
+            Some(STOPPED)
+        );
+        assert!(
+            unix_stream(
+                helper.to_str().unwrap(),
+                Some(&data_dir),
+                Instant::now() + CONNECT_TIMEOUT,
+                &|| false,
+            )
+            .is_err()
+        );
 
         let control = dir.path().join(crate::control_protocol::SOCKET_NAME);
         let _control_listener = std::os::unix::net::UnixListener::bind(&control).unwrap();
