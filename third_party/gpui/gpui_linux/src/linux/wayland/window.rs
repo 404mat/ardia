@@ -958,6 +958,18 @@ impl WaylandWindow {
             frame_ping,
             native_views,
         });
+        this.0.native_views.set_page_committed(Box::new({
+            let frame_loop = Rc::downgrade(&this.0.frame_loop);
+            let frame_ping = this.0.frame_ping.clone();
+            move || {
+                if let Some(frame_loop) = frame_loop.upgrade()
+                    && frame_loop.get() == FrameLoop::RetryScheduled
+                {
+                    frame_loop.set(FrameLoop::Scheduled);
+                    frame_ping.ping();
+                }
+            }
+        }));
         if let Some(shell) = shell {
             super::remember_shell(shell);
         }

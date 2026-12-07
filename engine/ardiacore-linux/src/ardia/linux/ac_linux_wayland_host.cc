@@ -36,9 +36,7 @@ bool ArdiaWaylandHostedAttach(gfx::AcceleratedWidget widget,
 void ArdiaWaylandHostedDetach(gfx::AcceleratedWidget widget);
 void ArdiaWaylandHostedDismissPopups(gfx::AcceleratedWidget widget);
 void ArdiaWaylandHostedExpectCommit(gfx::AcceleratedWidget widget,
-                                    uint64_t seq,
-                                    int width_px,
-                                    int height_px);
+                                    uint64_t seq);
 void ArdiaWaylandHostedSetClip(gfx::AcceleratedWidget widget,
                                int x_dip,
                                int y_dip,
@@ -224,8 +222,7 @@ bool PlaceWaylandPage(BrowserWindowInterface* browser,
   ui::ArdiaWaylandHostedSetClip(widget, clip_in_frame.x(), clip_in_frame.y(),
                                 clip_in_frame.width(), clip_in_frame.height());
   if (seq != 0) {
-    ui::ArdiaWaylandHostedExpectCommit(widget, seq, pixels.width(),
-                                       pixels.height());
+    ui::ArdiaWaylandHostedExpectCommit(widget, seq);
   }
   return true;
 #else

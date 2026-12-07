@@ -20,8 +20,9 @@ by a press takes the keyboard only after the app has been told and has let go of
 app keeps attached dismisses its popups. A clip from the host crops the page's surface with its viewport and shifts input back
 into page coordinates. The engine drives this through ui::ArdiaWaylandHosted* and hears back through
 g_ardia_wayland_hosted_page_focused and g_ardia_wayland_hosted_page_gone, and g_ardia_wayland_hosted_page_committed
-once the page applies a buffer at the size the host last placed it (ui::ArdiaWaylandHostedExpectCommit), posted after
-Chromium has committed it, so the app can present its matching frame in the same compositor commit.
+synchronously just before the page commits a buffer at the size Chromium normalized for the host's last placement
+(ui::ArdiaWaylandHostedExpectCommit), so the app can synchronize the page then and present its matching frame in the
+same compositor commit; a page already at that size is reported on a posted task.
 --- a/third_party/wayland/BUILD.gn
 +++ b/third_party/wayland/BUILD.gn
 @@ -9,6 +9,10 @@
@@ -437,7 +438,7 @@ diff --git a/ui/ozone/platform/wayland/host/wayland_hosted_window.cc b/ui/ozone/
 new file mode 100644
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
-@@ -0,0 +1,583 @@
+@@ -0,0 +1,584 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -749,7 +750,8 @@ new file mode 100644
 +  }
 +}
 +
-+void WaylandHostedWindow::ExpectCommit(uint64_t seq, const gfx::Size& size_px) {
++void WaylandHostedWindow::ExpectCommit(uint64_t seq) {
++  const gfx::Size size_px = GetLatestRequestedState().size_px;
 +  if (!applied_size_px_.IsEmpty() && applied_clip_dip_ == clip_dip_ &&
 +      std::abs(applied_size_px_.width() - size_px.width()) <= 1 &&
 +      std::abs(applied_size_px_.height() - size_px.height()) <= 1) {
@@ -790,7 +792,9 @@ new file mode 100644
 +            1) {
 +      const uint64_t seq = expected_commit_seq_;
 +      expected_commit_seq_ = 0;
-+      NoteCommitted(seq);
++      if (g_ardia_wayland_hosted_page_committed && root_surface()) {
++        g_ardia_wayland_hosted_page_committed(root_surface()->surface(), seq);
++      }
 +    }
 +  }
 +  const gfx::Size size_dip = latched_state().bounds_dip.size();
@@ -925,11 +929,9 @@ new file mode 100644
 +}
 +
 +void ArdiaWaylandHostedExpectCommit(gfx::AcceleratedWidget widget,
-+                                    uint64_t seq,
-+                                    int width_px,
-+                                    int height_px) {
++                                    uint64_t seq) {
 +  if (WaylandHostedWindow* hosted = WaylandHostedWindow::FromWidget(widget)) {
-+    hosted->ExpectCommit(seq, gfx::Size(width_px, height_px));
++    hosted->ExpectCommit(seq);
 +  }
 +}
 +
@@ -1023,7 +1025,7 @@ new file mode 100644
 +}
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.h
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,140 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -1084,7 +1086,7 @@ new file mode 100644
 +  void ClipRootSurface(const gfx::Size& buffer_size_px,
 +                       gfx::RectF& crop,
 +                       gfx::SizeF& viewport_px);
-+  void ExpectCommit(uint64_t seq, const gfx::Size& size_px);
++  void ExpectCommit(uint64_t seq);
 +
 +  wl_surface* host_surface() const { return host_surface_; }
 +  xdg_surface* host_xdg_surface() const { return host_xdg_surface_; }
@@ -1138,9 +1140,7 @@ new file mode 100644
 +void* ArdiaWaylandHostedSurface(gfx::AcceleratedWidget widget);
 +void* ArdiaWaylandHostedHostSurface(gfx::AcceleratedWidget widget);
 +void ArdiaWaylandHostedExpectCommit(gfx::AcceleratedWidget widget,
-+                                    uint64_t seq,
-+                                    int width_px,
-+                                    int height_px);
++                                    uint64_t seq);
 +void ArdiaWaylandHostedSetClip(gfx::AcceleratedWidget widget,
 +                               int x_dip,
 +                               int y_dip,
