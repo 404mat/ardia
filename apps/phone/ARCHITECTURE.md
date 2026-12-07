@@ -7110,13 +7110,18 @@ save a new password or update a changed one, and the saved login syncs to the Ma
   file protection, is excluded from backup, and is replaced by writing a temporary file, syncing it and renaming it.
   Stranded temporary files are removed during activation and revoke. Reads use `O_NOFOLLOW`, require a regular file
   within the byte bound and verify the index's digest, activation, connection and AES-GCM seal.
-- **Keychain.** The default app Keychain holds only this vault's `state` and `key` accounts under the dedicated service
-  `com.ardia.browser.ios.in-app-logins`. Both are nonsynchronizing and
-  `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly`. The key also requires `SecAccessControl(.userPresence)`.
-  State binds the activation, connection, serial, canonical content digest, index-file digest and `indexKey`.
-  The index is sealed under `indexKey`; its password values remain sealed under the sync core's `password_key`,
-  derived natively by `PasswordKey.derive`. Neither is a plaintext password cache. Revoke attempts the exact state
-  and key deletions, never a group-wide deletion that could remove unrelated account or sync credentials.
+- **Keychain.** The default app Keychain holds only this vault's `state`, `key-tag` and `key` accounts under the
+  dedicated service `com.ardia.browser.ios.in-app-logins`. All three are nonsynchronizing and
+  `kSecAttrAccessibleWhenPasscodeSetThisDeviceOnly`. The `key` item also requires `SecAccessControl(.userPresence)` and
+  still carries the `(activation, connection)` `KeyTag` in its `kSecAttrGeneric` attribute for authenticated fills.
+  `key-tag` mirrors that non-secret `KeyTag` without `.userPresence` so `KeychainLoginStore.keyTag()` and
+  `LoginsPublisher.binding()` never read encrypted attributes from the `.userPresence` item and never trigger Face ID
+  outside an explicit fill; `keyTag()` checks `key` existence only with `kSecReturnPersistentRef` and a non-interactive
+  `LAContext` (`interactionNotAllowed = true`). State binds the activation, connection, serial, canonical content
+  digest, index-file digest and `indexKey`. The index is sealed under `indexKey`; its password values remain sealed
+  under the sync core's `password_key`, derived natively by `PasswordKey.derive`. Neither is a plaintext password cache.
+  Revoke attempts the exact `state`, `key-tag` and `key` deletions, never a group-wide deletion that could remove
+  unrelated account or sync credentials.
 - **Production cutover.** The retired extension design had no supported signed release. This app-private service and
   directory are a fresh production store, not a claim that old shared-group test data was deleted. Reset scratch
   installs from that design before verification. The credential-provider target, entitlement, shared login Keychain
