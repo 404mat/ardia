@@ -433,9 +433,9 @@ def main():
         command_parser.add_argument("--cpu", choices=("arm64", "x64"))
     args = parser.parse_args()
     if getattr(args, "dir", None):
-        args.dir = os.path.abspath(args.dir)
+        args.dir = os.path.realpath(args.dir)
     if getattr(args, "keep", None):
-        args.keep = os.path.abspath(args.keep)
+        args.keep = os.path.realpath(args.keep)
     global BASE, TARGET_OS, TARGET_CPU, SRC
     try:
         target = configuration(args.platform, args.cpu)
