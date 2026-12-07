@@ -21,26 +21,24 @@ export function ExpoPasswordsPage() {
   return (
     <Form modifiers={modifierList(navigationTitle(COPY.title), navigationBarTitleDisplayMode("inline"), tint(PlatformColor("systemBlue")), settingsChrome(), neverBounces(), contentMargins({ edges: "top", length: settingsLayout.expoListTop }))}>
       {state?.supported ? (
-        <Section footer={<Text>{state.providerEnabled ? COPY.footerOn : COPY.footerOff}</Text>}>
+        <Section key="fill" footer={<Text>{state.providerEnabled ? COPY.footerOn : COPY.footerOff}</Text>}>
           <Toggle isOn={state.providerEnabled} onIsOnChange={(on) => void setPasswordsFill(on)} modifiers={modifierList(settingsSwitchStyle())}>
             <ExpoRowText title={COPY.autofill} description={passwordsReadyLine(state)} />
           </Toggle>
-        </Section>
-      ) : null}
-      {state?.supported && state.providerEnabled && state.count > 0 ? (
-        <Section>
-          <Button onPress={() => void openSavedPasswords()} modifiers={[tint("primary")]}>
-            <HStack>
-              <Text>{COPY.savedPasswords}</Text>
-              <Spacer />
-              <Text modifiers={[foregroundStyle({ type: "hierarchical", style: "secondary" })]}>{state.count.toLocaleString("en-US")}</Text>
-              <Image systemName="chevron.right" modifiers={[font({ textStyle: "footnote", weight: "semibold" }), foregroundStyle({ type: "hierarchical", style: "tertiary" })]} />
-            </HStack>
-          </Button>
+          {state.providerEnabled && state.count > 0 ? (
+            <Button onPress={() => void openSavedPasswords()} modifiers={[tint("primary")]}>
+              <HStack>
+                <Text>{COPY.savedPasswords}</Text>
+                <Spacer />
+                <Text modifiers={[foregroundStyle({ type: "hierarchical", style: "secondary" })]}>{state.count.toLocaleString("en-US")}</Text>
+                <Image systemName="chevron.right" modifiers={[font({ textStyle: "footnote", weight: "semibold" }), foregroundStyle({ type: "hierarchical", style: "tertiary" })]} />
+              </HStack>
+            </Button>
+          ) : null}
         </Section>
       ) : null}
       {state?.supported && state.providerEnabled ? (
-        <Section footer={<Text>{[COPY.offerToSaveFooter, neverSavedLine(state.neverSaved)].filter(Boolean).join(" ")}</Text>}>
+        <Section key="save" footer={<Text>{[COPY.offerToSaveFooter, neverSavedLine(state.neverSaved)].filter(Boolean).join(" ")}</Text>}>
           <Toggle isOn={state.offersToSave === true} onIsOnChange={(on) => void setPasswordsOfferToSave(on)} modifiers={modifierList(settingsSwitchStyle())}>
             <ExpoRowText title={COPY.offerToSave} />
           </Toggle>
