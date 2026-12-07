@@ -182,7 +182,7 @@ if mode == "crash" and limit > 0:
     sys.exit(1)
 zips = []
 for name in os.listdir(folder):
-    found = re.fullmatch(r"Ardia-(.+)\\.zip", name)
+    found = re.fullmatch(r"Ardia-(.+?)(?:-x86_64)?\\.zip", name)
     if found:
         build = int(re.search(r"build=(\\d+)", open(os.path.join(folder, name), encoding="latin-1").read()).group(1))
         zips.append((build, found.group(1), name))
@@ -301,7 +301,7 @@ except Exception:
 print(value)
 `;
 
-function harness({ version, build, base, fixtures = {}, appKey = publicKey, newZip, newKind, binaryDelta = false }) {
+function harness({ version, build, base, fixtures = {}, appKey = publicKey, newZip, newKind, binaryDelta = false, arch = "" }) {
   const dir = scratch("sh");
   const bin = join(dir, "bin");
   const sparkle = join(dir, "sparkle");
@@ -322,7 +322,7 @@ function harness({ version, build, base, fixtures = {}, appKey = publicKey, newZ
   write(join(bin, "ed25519"), stubEd25519);
   write(join(bin, "curl"), stubCurl);
   for (const [name, text] of Object.entries(fixtures)) writeFileSync(join(served, name), text);
-  writeFileSync(join(dist, `Ardia-${version}.zip`), newZip ?? `build=${build}\n${"x".repeat(200)}`);
+  writeFileSync(join(dist, `Ardia-${version}${arch ? `-${arch}` : ""}.zip`), newZip ?? `build=${build}\n${"x".repeat(200)}`);
   mkdirSync(join(dist, "export/Ardia.app/Contents"), { recursive: true });
   writeFileSync(
     join(dist, "export/Ardia.app/Contents/Info.plist"),
@@ -352,6 +352,7 @@ function harness({ version, build, base, fixtures = {}, appKey = publicKey, newZ
           GITHUB_ACTIONS: "",
           GITHUB_STEP_SUMMARY: summary,
           APPCAST_DELTAS: "",
+          ARDIA_ARCH: arch,
           ...env,
         },
       });
@@ -679,4 +680,36 @@ test("appcast.sh: APPCAST_CROSS_APP_DELTAS=skip holds when generate_appcast buil
   assert.match(out, /no delta: build 22 is the react-native app and this release the gpui app/);
   assert.match(readFileSync(join(h.log, "generate_appcast.args"), "utf8"), /--maximum-deltas\n1\n/);
   assert.deepEqual(zipsIn(h.dist), ["Ardia-0.3.1-nightly.3.zip", "Ardia25-24.delta", "appcast.xml"]);
+});
+
+test("appcast.sh: an Intel nightly writes appcast-x86_64.xml and names its deltas for x86_64, so they never collide with Apple Silicon's", () => {
+  const intel = lengthsMatch([
+    { version: "0.3.1-nightly.2", build: 24, channel: "nightly", url: `${releases}/v0.3.1-nightly.2/Ardia-0.3.1-nightly.2-x86_64.zip` },
+    { version: "0.3.1-nightly.1", build: 23, channel: "nightly", url: `${releases}/v0.3.1-nightly.1/Ardia-0.3.1-nightly.1-x86_64.zip` },
+  ]);
+  const h = harness({ version: "0.3.1-nightly.3", build: 25, base: feed(intel), fixtures: servedZips(intel), arch: "x86_64" });
+  const { status, out } = h.run();
+  assert.equal(status, 0, out);
+  assert.deepEqual(zipsIn(h.dist), ["Ardia-0.3.1-nightly.3-x86_64.zip", "Ardia25-23-x86_64.delta", "Ardia25-24-x86_64.delta", "appcast-x86_64.xml"]);
+  const xml = readFileSync(join(h.dist, "appcast-x86_64.xml"), "utf8");
+  assert.match(xml, new RegExp(`url="${releases}/v0\\.3\\.1-nightly\\.3/Ardia-0\\.3\\.1-nightly\\.3-x86_64\\.zip"`));
+  assert.match(xml, new RegExp(`url="${releases}/v0\\.3\\.1-nightly\\.3/Ardia25-24-x86_64\\.delta" sparkle:deltaFrom="24"`));
+  assert.doesNotMatch(xml, /Ardia25-24\.delta/);
+  assert.equal(xml.match(/<item>/g).length, 3);
+  const deltas = py("deltas", join(h.dist, "appcast-x86_64.xml"), "0.3.1-nightly.3").out.trim().split("\n");
+  for (const line of deltas) {
+    const [, url, length] = line.split(" ");
+    assert.equal(String(readFileSync(join(h.dist, url.split("/").pop())).length), length, line);
+  }
+});
+
+test("appcast.sh: the first Intel nightly starts appcast-x86_64.xml from nothing", () => {
+  const h = harness({ version: "0.3.1-nightly.3", build: 25, base: "", arch: "x86_64" });
+  const { status, out } = h.run();
+  assert.equal(status, 0, out);
+  assert.deepEqual(zipsIn(h.dist), ["Ardia-0.3.1-nightly.3-x86_64.zip", "appcast-x86_64.xml"]);
+  const xml = readFileSync(join(h.dist, "appcast-x86_64.xml"), "utf8");
+  assert.equal(xml.match(/<item>/g).length, 1);
+  assert.match(xml, /Ardia-0\.3\.1-nightly\.3-x86_64\.zip/);
+  assert.match(readFileSync(h.summary, "utf8"), /Sparkle deltas: none \(no earlier nightly release to build them from\)/);
 });

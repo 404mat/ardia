@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-usage="usage: SPARKLE_BIN=<dir> SPARKLE_KEY_FILE=<file> [APPCAST_DELTAS=<count, default 3>] [APPCAST_DELTA_JOBS=<deltas built at once>] [APPCAST_CROSS_APP_DELTAS=build|skip] scripts/release/appcast.sh <dist> <version> <headline> <notes body file> <published appcast or empty file> [<phased rollout seconds>]"
+usage="usage: SPARKLE_BIN=<dir> SPARKLE_KEY_FILE=<file> [ARDIA_ARCH=arm64|x86_64] [APPCAST_DELTAS=<count, default 3>] [APPCAST_DELTA_JOBS=<deltas built at once>] [APPCAST_CROSS_APP_DELTAS=build|skip] scripts/release/appcast.sh <dist> <version> <headline> <notes body file> <published appcast or empty file> [<phased rollout seconds>]"
 dist="${1:?$usage}"
 version="${2:?$usage}"
 headline="${3:?$usage}"
@@ -28,7 +28,10 @@ is_signature() { [[ "$1" =~ ^[A-Za-z0-9+/]{86}==$ ]]; }
 
 echo "==> Appcast"
 channel="$(channel_of "$version")"
-zip="$dist/Ardia-$version.zip"
+arch="$(mac_arch)" || exit 1
+arch_suffix="$(mac_arch_suffix "$arch")"
+feed_out="$dist/$(mac_feed_name "$arch")"
+zip="$dist/$(mac_asset_stem "$version" "$arch").zip"
 zip_name="$(basename "$zip")"
 download_prefix="$REPO_URL/releases/download/v$version/"
 updates="$dist/updates"
@@ -41,7 +44,7 @@ fresh_updates() {
   rm -rf "$updates" "$updates.home"
   mkdir -p "$updates" "$updates.home"
   cp "$zip" "$updates/"
-  { printf '**%s**\n\n' "$headline"; cat "$body"; } > "$updates/Ardia-$version.md"
+  { printf '**%s**\n\n' "$headline"; cat "$body"; } > "$updates/${zip_name%.zip}.md"
 }
 
 trusted_key() {
@@ -278,13 +281,30 @@ else
 fi
 [ -z "$(appcast deltas "$updates/built.xml" "$version")" ] || [ "${#delta_files[@]}" -gt 0 ] \
   || die "the appcast built from the new zip alone lists deltas"
-for file in ${delta_files[@]+"${delta_files[@]}"}; do mv "$file" "$dist/"; done
+arch_named_delta() {
+  local file="$1" name renamed
+  name="${file##*/}"
+  renamed="${name%.delta}$arch_suffix.delta"
+  python3 -I -c '
+import sys
+path, old, new = sys.argv[1:]
+xml = open(path).read()
+quoted = "\"" + old + "\""
+if xml.count(quoted) != 1:
+    sys.exit(f"error: {path} names {old} {xml.count(quoted)} times, not once")
+open(path, "w").write(xml.replace(quoted, "\"" + new + "\""))
+' "$updates/built.xml" "$download_prefix$name" "$download_prefix$renamed" || die "couldn't give $name its $arch name in the appcast"
+  mv "$file" "$dist/$renamed"
+}
+for file in ${delta_files[@]+"${delta_files[@]}"}; do
+  if [ -n "$arch_suffix" ]; then arch_named_delta "$file"; else mv "$file" "$dist/"; fi
+done
 if [ -s "$base_feed" ]; then
-  appcast merge "$base_feed" "$updates/built.xml" "$version" "$dist/appcast.xml"
+  appcast merge "$base_feed" "$updates/built.xml" "$version" "$feed_out"
 else
-  mv "$updates/built.xml" "$dist/appcast.xml"
+  mv "$updates/built.xml" "$feed_out"
 fi
-appcast item "$dist/appcast.xml" "$version" >/dev/null || die "appcast.xml has no single item for $version"
+appcast item "$feed_out" "$version" >/dev/null || die "${feed_out##*/} has no single item for $version"
 
 skipped_note=""
 [ "${#skipped_bases[@]}" = 0 ] || skipped_note="; none from build(s) ${skipped_bases[*]}, the other Mac app (APPCAST_CROSS_APP_DELTAS=skip)"

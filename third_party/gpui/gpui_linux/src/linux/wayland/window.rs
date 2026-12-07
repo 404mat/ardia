@@ -108,6 +108,7 @@ pub struct WaylandWindowState {
     /// Child surfaces mapped to whether they block this window's input (dialogs
     /// block, popups don't). Children are closed before this window closes.
     children: FxHashMap<ObjectId, bool>,
+    role: crate::linux::toplevel_role::ToplevelRole,
     pub surface: wl_surface::WlSurface,
     app_id: Option<String>,
     appearance: WindowAppearance,
@@ -270,25 +271,28 @@ impl WaylandSurfaceState {
         let toplevel = xdg_surface.get_toplevel(&globals.qh, surface.id());
         let xdg_parent = parent.as_ref().and_then(|w| w.toplevel());
 
-        if params.kind == WindowKind::Floating || params.kind == WindowKind::Dialog {
+        let role = crate::linux::toplevel_role::ToplevelRole::of(&params.kind);
+        if role.parented {
             toplevel.set_parent(xdg_parent.as_ref());
         }
 
-        let dialog = if params.kind == WindowKind::Dialog {
-            let dialog = globals.dialog.as_ref().map(|dialog| {
+        let dialog = if role.dialog {
+            globals.dialog.as_ref().map(|dialog| {
                 let xdg_dialog = dialog.get_xdg_dialog(&toplevel, &globals.qh, ());
-                xdg_dialog.set_modal();
+                if role.modal {
+                    xdg_dialog.set_modal();
+                }
                 xdg_dialog
-            });
-
-            if let Some(parent) = parent.as_ref() {
-                parent.add_child(surface.id(), true);
-            }
-
-            dialog
+            })
         } else {
             None
         };
+
+        if role.modal
+            && let Some(parent) = parent.as_ref()
+        {
+            parent.add_child(surface.id(), true);
+        }
 
         if let Some(size) = params.window_min_size {
             toplevel.set_min_size(f32::from(size.width) as i32, f32::from(size.height) as i32);
@@ -624,6 +628,7 @@ impl WaylandWindowState {
             surface_state,
             parent,
             children: FxHashMap::default(),
+            role: crate::linux::toplevel_role::ToplevelRole::of(&options.kind),
             surface,
             app_id: options.app_id,
             kde_blur: None,
@@ -970,6 +975,38 @@ impl WaylandWindow {
 }
 
 impl WaylandWindowStatePtr {
+    pub(crate) fn is_floating(&self) -> bool {
+        self.state.borrow().role.parented
+    }
+
+    fn follow_floating_parent(&self) {
+        let (role, client) = {
+            let state = self.state.borrow();
+            (state.role, state.client.clone())
+        };
+        if !role.parented || role.modal {
+            return;
+        }
+        let Some(parent) = client.floating_parent_for(self) else {
+            return;
+        };
+        let Some(parent_toplevel) = parent.toplevel() else {
+            return;
+        };
+        let mut state = self.state.borrow_mut();
+        if state
+            .parent
+            .as_ref()
+            .is_some_and(|current| current.ptr_eq(&parent))
+        {
+            return;
+        }
+        if let Some(toplevel) = state.surface_state.toplevel() {
+            toplevel.set_parent(Some(&parent_toplevel));
+        }
+        state.parent = Some(parent);
+    }
+
     pub fn handle(&self) -> AnyWindowHandle {
         self.state.borrow().handle
     }
@@ -2032,6 +2069,7 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn activate(&self) {
+        self.0.follow_floating_parent();
         let state = self.borrow();
         if let (Some(activation), Some(app_id)) = (&state.globals.activation, state.app_id.clone())
         {

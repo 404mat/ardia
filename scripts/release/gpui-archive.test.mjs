@@ -87,11 +87,13 @@ test("release archives strip Ardia and ArdiaPluginHost after capturing dSYM and 
     releaseDir,
     "ardia",
     `static int helper_symbol_for_strip_test(int x) { return x * 3 + 7; }\nint main(void) { return helper_symbol_for_strip_test(0) - 7; }\n`,
+    ["-arch", "arm64"],
   );
   const hostBin = compileMachO(
     releaseDir,
     "ardia-plugin-host",
     `static int host_helper_symbol_for_strip_test(int x) { return x + 1; }\nint main(void) { return host_helper_symbol_for_strip_test(-1); }\n`,
+    ["-arch", "arm64"],
   );
   runTool("dsymutil", [ardiaBin, "-o", join(releaseDir, "ardia.dSYM")]);
   const unstrippedArdiaSize = statSync(ardiaBin).size;
@@ -178,6 +180,8 @@ codesign --force --sign - "$app/MacOS/ardia"
         GPUI_TREE: tree,
         SPARKLE_TARBALL: sparkleTar,
         PATH: `${fakeBin}:${process.env.PATH}`,
+        ARDIA_ARCH: "arm64",
+        ARDIA_HOST_ARCH: "arm64",
       },
     },
   );
@@ -223,4 +227,111 @@ codesign --force --sign - "$app/MacOS/ardia"
 
   assert.equal(statSync(ardiaBin).size, unstrippedArdiaSize, "target/release/ardia remains unstripped for GPUI_SKIP_BUILD re-runs");
   assert.equal(statSync(hostBin).size, unstrippedHostSize, "target/release/ardia-plugin-host remains unstripped for GPUI_SKIP_BUILD re-runs");
+});
+
+function sparkleStub(work) {
+  const sparkleRoot = join(work, "sparkle-src");
+  const sparkleVer = join(sparkleRoot, "Sparkle.framework/Versions/B");
+  mkdirSync(join(sparkleVer, "Resources"), { recursive: true });
+  const machO = compileMachO(sparkleVer, "Sparkle", `int sparkle_stub(void) { return 0; }\n`, ["-dynamiclib", "-arch", "arm64", "-arch", "x86_64"]);
+  writeFileSync(
+    join(sparkleVer, "Resources/Info.plist"),
+    `<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.sparkle-project.Sparkle</string><key>CFBundleExecutable</key><string>Sparkle</string><key>CFBundlePackageType</key><string>FMWK</string><key>CFBundleVersion</key><string>2061</string></dict></plist>`,
+  );
+  runTool("ln", ["-s", "B", join(sparkleRoot, "Sparkle.framework/Versions/Current")]);
+  runTool("ln", ["-s", "Versions/Current/Sparkle", join(sparkleRoot, "Sparkle.framework/Sparkle")]);
+  runTool("ln", ["-s", "Versions/Current/Resources", join(sparkleRoot, "Sparkle.framework/Resources")]);
+  runTool("codesign", ["--force", "--sign", "-", machO]);
+  runTool("codesign", ["--force", "--sign", "-", join(sparkleRoot, "Sparkle.framework")]);
+  const tarball = join(work, "Sparkle-stub.tar.xz");
+  runTool("tar", ["-cJf", tarball, "-C", sparkleRoot, "Sparkle.framework"]);
+  const fakeBin = join(work, "bin");
+  mkdirSync(fakeBin, { recursive: true });
+  const sha = readFileSync(archive, "utf8").match(/^sparkle_sha=([0-9a-f]{64})$/m)[1];
+  writeFileSync(join(fakeBin, "shasum"), `#!/usr/bin/env bash\necho "${sha}  $3"\n`);
+  chmodSync(join(fakeBin, "shasum"), 0o755);
+  return { tarball, fakeBin };
+}
+
+const archBundler = `#!/usr/bin/env bash
+set -euo pipefail
+out="" triple=""
+printf "%s\\n" "$@" > "$(dirname "$0")/../built-with"
+while [[ $# -gt 0 ]]; do
+  case "$1" in
+    --out) out="$2"; shift 2 ;;
+    --arch) [ "$2" = x86_64 ] && triple=x86_64-apple-darwin/; shift 2 ;;
+    *) shift ;;
+  esac
+done
+built="$CARGO_TARGET_DIR/\${triple}release"
+app="$out/Ardia.app/Contents"
+fw="$app/Frameworks/Chromium Framework.framework"
+mkdir -p "$app/MacOS" "$app/Helpers" "$app/Resources/Extensions/ublock" "$app/Resources/ContentRules" "$app/Resources/HSTS" "$fw/Versions/A/Resources"
+cp "$built/ardia" "$app/MacOS/ardia"
+cp "$built/ardia-plugin-host" "$app/Helpers/ardia-plugin-host"
+cp "$built/ardia-plugin-host" "$fw/Versions/A/Chromium Framework"
+printf '{}' > "$app/Resources/Extensions/ublock/manifest.json"
+printf '{}' > "$app/Resources/ContentRules/rulesets.json"
+printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>org.chromium.Chromium.framework</string><key>CFBundleExecutable</key><string>Chromium Framework</string><key>CFBundlePackageType</key><string>FMWK</string></dict></plist>' > "$fw/Versions/A/Resources/Info.plist"
+ln -s A "$fw/Versions/Current"
+ln -s "Versions/Current/Chromium Framework" "$fw/Chromium Framework"
+ln -s Versions/Current/Resources "$fw/Resources"
+printf '<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.ardia.browser</string><key>CFBundleExecutable</key><string>ardia</string><key>CFBundlePackageType</key><string>APPL</string></dict></plist>' > "$app/Info.plist"
+codesign --force --sign - "$fw" "$app/Helpers/ardia-plugin-host" "$app/MacOS/ardia"
+`;
+
+function archiveFor(t, { arch, binaryArch }) {
+  const work = realpathSync(mkdtempSync(join(tmpdir(), "gpui-archive-arch-")));
+  t.after(() => rmSync(work, { recursive: true, force: true }));
+  const tree = fakePort();
+  t.after(() => rmSync(tree, { recursive: true, force: true }));
+  writeFileSync(join(tree, "scripts/build-gpui-macos.sh"), archBundler);
+  chmodSync(join(tree, "scripts/build-gpui-macos.sh"), 0o755);
+  const target = join(work, "target");
+  const built = join(target, arch === "x86_64" ? "x86_64-apple-darwin/release" : "release");
+  mkdirSync(built, { recursive: true });
+  compileMachO(built, "ardia", "int main(void) { return 0; }\n", ["-arch", binaryArch]);
+  compileMachO(built, "ardia-plugin-host", "int main(void) { return 0; }\n", ["-arch", binaryArch]);
+  const { tarball, fakeBin } = sparkleStub(work);
+  const dist = join(work, "dist");
+  mkdirSync(dist);
+  const result = spawnSync("bash", [archive, dist, "/nonexistent/Chromium Framework.framework", target, "0.2.52-nightly.1", "150", "nightly", "14.0"], {
+    cwd: root,
+    encoding: "utf8",
+    env: { ...process.env, GPUI_TREE: tree, SPARKLE_TARBALL: tarball, PATH: `${fakeBin}:${process.env.PATH}`, ARDIA_ARCH: arch, ARDIA_HOST_ARCH: "arm64" },
+  });
+  return { result, dist, args: readFileSync(join(tree, "built-with"), "utf8").trim().split("\n") };
+}
+
+const canBuildIntel = () => spawnSync("bash", ["-c", "printf 'int main(void){return 0;}' | cc -arch x86_64 -x c -o /dev/null -"]).status === 0;
+
+test("an Intel archive builds with --arch x86_64, reads appcast-x86_64.xml and has x86_64 binaries", onMac, (t) => {
+  if (!canBuildIntel()) return t.skip("this Mac's compiler can't build x86_64");
+  const { result, dist, args } = archiveFor(t, { arch: "x86_64", binaryArch: "x86_64" });
+  assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+  assert.equal(args[args.indexOf("--arch") + 1], "x86_64");
+  const app = join(dist, "Ardia.xcarchive/Products/Applications/Ardia.app");
+  const feed = runTool("plutil", ["-extract", "SUFeedURL", "raw", join(app, "Contents/Info.plist")]).trim();
+  assert.equal(feed, "https://ardia.dev/appcast-x86_64.xml");
+  for (const binary of ["Contents/MacOS/Ardia", "Contents/Helpers/ArdiaPluginHost"]) {
+    assert.equal(runTool("lipo", ["-archs", join(app, binary)]).trim(), "x86_64", binary);
+  }
+  assert.match(readFileSync(join(dist, "provenance.txt"), "utf8"), /^arch x86_64$/m);
+  assert.match(result.stdout, /archived .* nightly, x86_64\)/);
+});
+
+test("an Apple Silicon archive keeps appcast.xml and the bundler's arguments", onMac, (t) => {
+  const { result, dist, args } = archiveFor(t, { arch: "arm64", binaryArch: "arm64" });
+  assert.equal(result.status, 0, `${result.stderr}\n${result.stdout}`);
+  assert.equal(args.includes("--arch"), false, args.join(" "));
+  const app = join(dist, "Ardia.xcarchive/Products/Applications/Ardia.app");
+  assert.equal(runTool("plutil", ["-extract", "SUFeedURL", "raw", join(app, "Contents/Info.plist")]).trim(), "https://ardia.dev/appcast.xml");
+  assert.doesNotMatch(readFileSync(join(dist, "provenance.txt"), "utf8"), /^arch /m);
+});
+
+test("an Intel archive refuses binaries without an x86_64 slice", onMac, (t) => {
+  const { result } = archiveFor(t, { arch: "x86_64", binaryArch: "arm64" });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Contents\/MacOS\/ardia is arm64, with no x86_64 slice for the x86_64 app/);
 });

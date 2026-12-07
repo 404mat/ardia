@@ -210,6 +210,8 @@ pub struct X11ClientState {
     pub(crate) windows: HashMap<xproto::Window, WindowRef>,
     pub(crate) mouse_focused_window: Option<xproto::Window>,
     pub(crate) keyboard_focused_window: Option<xproto::Window>,
+    last_active_window: Option<xproto::Window>,
+    floating_windows: HashSet<xproto::Window>,
     pub(crate) xkb: xkbc::State,
     keyboard_layout: LinuxKeyboardLayout,
     pub(crate) ximc: Option<X11rbClient<Rc<XCBConnection>>>,
@@ -245,6 +247,22 @@ pub struct X11ClientState {
 #[derive(Clone)]
 pub struct X11ClientStatePtr(pub Weak<RefCell<X11ClientState>>);
 
+impl X11ClientState {
+    fn note_active(&mut self, window: xproto::Window) {
+        if !self.floating_windows.contains(&window) {
+            self.last_active_window = Some(window);
+        }
+    }
+
+    fn floating_parent(&self) -> Option<xproto::Window> {
+        crate::linux::toplevel_role::floating_parent(
+            self.keyboard_focused_window,
+            self.last_active_window,
+            |window| self.floating_windows.contains(window),
+        )
+    }
+}
+
 impl X11ClientStatePtr {
     pub fn get_client(&self) -> Option<X11Client> {
         self.0.upgrade().map(X11Client)
@@ -269,6 +287,10 @@ impl X11ClientStatePtr {
         if state.keyboard_focused_window == Some(x_window) {
             state.keyboard_focused_window = None;
         }
+        if state.last_active_window == Some(x_window) {
+            state.last_active_window = None;
+        }
+        state.floating_windows.remove(&x_window);
         if state.cursor_hidden_window == Some(x_window) {
             state.cursor_hidden_window = None;
         }
@@ -541,6 +563,8 @@ impl X11Connection {
                 windows: HashMap::default(),
                 mouse_focused_window: None,
                 keyboard_focused_window: None,
+                last_active_window: None,
+                floating_windows: HashSet::default(),
                 xkb: xkb_state,
                 keyboard_layout,
                 ximc,
@@ -907,6 +931,15 @@ impl X11Client {
         })
     }
 
+    pub(crate) fn floating_parent_for(&self, floating: xproto::Window) -> Option<X11WindowStatePtr> {
+        let state = self.0.borrow();
+        state
+            .floating_parent()
+            .filter(|parent| *parent != floating)
+            .and_then(|parent| state.windows.get(&parent))
+            .map(|window_reference| window_reference.window.clone())
+    }
+
     pub(crate) fn get_window(&self, win: xproto::Window) -> Option<X11WindowStatePtr> {
         let state = self.0.borrow();
         state
@@ -1118,12 +1151,14 @@ impl X11Client {
                 let Some(window) = self.get_window(event.event) else {
                     if let Some((window, id)) = self.native_view_owner(event.event) {
                         window.native_views.notify_focused(id);
+                        self.0.borrow_mut().note_active(window.x_window);
                     }
                     return Some(());
                 };
                 window.set_active(true);
                 let mut state = self.0.borrow_mut();
                 state.keyboard_focused_window = Some(event.event);
+                state.note_active(event.event);
                 if let Some(handler) = state.xim_handler.as_mut() {
                     handler.window = event.event;
                 }
@@ -1846,14 +1881,21 @@ impl X11Client {
         params: WindowParams,
     ) -> anyhow::Result<Box<dyn PlatformWindow>> {
         let mut state = self.0.borrow_mut();
-        let parent_window = state
-            .keyboard_focused_window
-            .and_then(|focused_window| state.windows.get(&focused_window))
+        let parent_window = crate::linux::toplevel_role::opening_parent(
+            crate::linux::toplevel_role::ToplevelRole::of(&params.kind),
+            state.keyboard_focused_window,
+            state.last_active_window,
+            |window| state.floating_windows.contains(window),
+        )
+        .and_then(|parent| state.windows.get(&parent))
             .map(|w| w.window.clone());
         let x_window = state
             .xcb_connection
             .generate_id()
             .context("X11: Failed to generate window ID")?;
+        if crate::linux::toplevel_role::ToplevelRole::of(&params.kind).parented {
+            state.floating_windows.insert(x_window);
+        }
 
         let xcb_connection = state.xcb_connection.clone();
         let client_side_decorations_supported = state.client_side_decorations_supported;
