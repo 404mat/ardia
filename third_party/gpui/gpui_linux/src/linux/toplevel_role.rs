@@ -60,6 +60,9 @@ mod tests {
             ToplevelRole::of(&WindowKind::Normal),
             ToplevelRole::default()
         );
-        assert_eq!(ToplevelRole::of(&WindowKind::PopUp), ToplevelRole::default());
+        assert_eq!(
+            ToplevelRole::of(&WindowKind::PopUp),
+            ToplevelRole::default()
+        );
     }
 }
