@@ -510,3 +510,73 @@ fn a_rollback_whose_restore_fails_retries_until_the_last_copy_is_back() {
     assert_eq!(read(&target.join("bg.js")), "2");
     manager.shutdown();
 }
+
+#[test]
+fn switching_from_crx_to_unpacked_waits_for_same_profile_crx_install() {
+    let staged = Staged::new();
+    let engine = FakeEngine::with_profiles(&["A"]);
+    let journal = Mutex::new(Journal::load(staged.data.path()));
+    let crx_path = staged.target.with_extension("crx");
+    let crx_slot = path_text(&crx_path);
+    let crx_id = fake_id("crx");
+    journal
+        .lock()
+        .begin(Pending {
+            plugin: "p".into(),
+            name: "companion".into(),
+            profile: "A".into(),
+            expected_id: Some(crx_id.clone()),
+            path: crx_slot.clone(),
+            crx: true,
+            discard: false,
+            since_ms: now_ms(),
+            digest: "crx-digest".into(),
+            landed: false,
+        })
+        .unwrap();
+    journal.lock().fly("A", &crx_slot);
+
+    let synced = extensions::sync(
+        engine.as_ref(),
+        &journal,
+        staged.data.path(),
+        "p",
+        &staged.wanted(),
+        &BTreeSet::new(),
+    );
+    assert_eq!(calls(&engine, "A", extensions::INSTALL), 0);
+    assert!(synced.waiting.contains(&crx_slot), "{synced:?}");
+    let pending = journal.lock().pending_of("p");
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].crx);
+    assert_eq!(pending[0].path, crx_slot);
+    assert_eq!(pending[0].expected_id.as_deref(), Some(crx_id.as_str()));
+}
+
+#[test]
+fn timed_out_reload_without_prev_resumes_sync_and_records_digest() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let (manager, env) = start(data.path(), config.path(), json!({}));
+    let pillars = manager.pillars(PLUGIN).expect("pillars run");
+    let source = data.path().join("Plugins").join(PLUGIN).join("ext/bg.js");
+    let target = staging::staged_dir(data.path(), PLUGIN, "companion").unwrap();
+    std::fs::remove_dir_all(&target).unwrap();
+    time_out_a_reload(&manager, &env, || {
+        std::fs::write(&source, "2").unwrap();
+        pillars.schedule_sync();
+    });
+    assert!(!prev_of(&target).exists());
+    let expected = staging::digest(&target);
+    assert_eq!(env.release(), 1);
+    settle_until(
+        &manager,
+        "recreated folder digest commits after late reload",
+        || {
+            Journal::load(data.path())
+                .find(PLUGIN, "companion", "Default")
+                .is_some_and(|owned| owned.digest == expected)
+        },
+    );
+    manager.shutdown();
+}

@@ -452,6 +452,9 @@ impl<'a> Round<'a> {
             .collect();
         for entry in entries {
             if !entry.discard && self.journal.lock().flying(profile, &entry.path) {
+                self.held.insert((profile.to_owned(), entry.name.clone()));
+                self.unsettled(profile, &entry.name, STILL_INSTALLING);
+                self.out.waiting.insert(entry.path.clone());
                 continue;
             }
             if !entry.discard && self.journal.lock().flying_anywhere(&entry.path) {
