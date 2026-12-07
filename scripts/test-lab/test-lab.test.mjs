@@ -1,0 +1,144 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+import { checkAppPath, checkDataDir, frontPid, MAX_DATA_DIR_BYTES, P_TRANSLATED, parseArgs, processArch, sliceArchs } from "./macos-check.mjs";
+
+const here = dirname(fileURLToPath(import.meta.url));
+const scratch = mkdtempSync(join(tmpdir(), "test-lab-test-"));
+test.after(() => rmSync(scratch, { recursive: true, force: true }));
+
+const run = (script, args, env = {}, input = undefined) =>
+  spawnSync(join(here, script), args, { encoding: "utf8", input, env: { ...process.env, ARDIA_LAB_HOST: "", ...env } });
+
+function stubSsh() {
+  const bin = join(scratch, `bin-${Math.random().toString(36).slice(2)}`);
+  mkdirSync(bin);
+  const log = join(bin, "calls.log");
+  writeFileSync(
+    join(bin, "ssh"),
+    `#!/bin/bash
+args=("$@")
+command="\${args[\${#args[@]}-1]}"
+printf '%s\\n' "$command" >>"${log}"
+case "$command" in
+  *"-cf - ."*) tar -cf - -T /dev/null ;;
+  *) cat >/dev/null ;;
+esac
+exit 0
+`,
+  );
+  chmodSync(join(bin, "ssh"), 0o755);
+  return { bin, calls: () => readFileSync(log, "utf8").trim().split("\n") };
+}
+
+test("macos-check refuses installed apps, long or shared data dirs, and bad architectures", () => {
+  assert.throws(() => checkAppPath("/Applications/Ardia.app"), /never an installed app/);
+  assert.throws(() => checkAppPath("/Applications/Ardia.app/Contents/MacOS/Ardia"), /never an installed app/);
+  assert.throws(() => checkAppPath("/tmp/Ardia"), /\.app bundle/);
+  assert.doesNotThrow(() => checkAppPath("/Users/someone/test-lab/runs/x/Ardia.app"));
+  assert.throws(() => checkDataDir("/tmp/ardia-data", "/Users/someone"), /must sit under/);
+  assert.throws(() => checkDataDir(`/Users/someone/${"d".repeat(MAX_DATA_DIR_BYTES)}`, "/Users/someone"), /needs it under/);
+  assert.doesNotThrow(() => checkDataDir("/Users/someone/.ardia-lab/abc", "/Users/someone"));
+  const data = join(homedir(), ".ardia-lab", "t");
+  assert.throws(() => parseArgs(["--app", "/tmp/A.app", "--data", data]), /required/);
+  assert.throws(() => parseArgs(["--app", "/tmp/A.app", "--data", data, "--out", "/tmp/o", "--arch", "ppc"]), /arm64 or x86_64/);
+  assert.throws(() => parseArgs(["--app", "/Applications/Ardia.app", "--data", data, "--out", "/tmp/o"]), /never an installed app/);
+  assert.equal(parseArgs(["--app", "/tmp/A.app", "--data", data, "--out", "/tmp/o", "--arch", "x86_64", "--as-signed"]).asSigned, true);
+});
+
+test("macos-check reads Rosetta translation, the front pid and lipo slices", () => {
+  assert.equal(processArch((P_TRANSLATED | 0x4004).toString(16), "arm64"), "x86_64");
+  assert.equal(processArch("4004", "arm64"), "arm64");
+  assert.equal(processArch("", "arm64"), null);
+  assert.equal(frontPid('"Finder" ASN:0x0-0x1: \n    pid = 812 type="Foreground"'), 812);
+  assert.equal(frontPid("[ NULL ]"), null);
+  assert.deepEqual(sliceArchs("x86_64 arm64\n"), ["x86_64", "arm64"]);
+});
+
+test("run-linux.sh validates its sources, modes and release tags before touching a host", () => {
+  assert.equal(run("run-linux.sh", []).status, 2);
+  assert.match(run("run-linux.sh", ["--release", "v1.0.0", "--package", "/tmp/x.tar.xz"]).stderr, /one of --release and --package/);
+  assert.match(run("run-linux.sh", ["--release", "v1.0.0", "--modes", "x11,mir"]).stderr, /comma list of x11 and wayland/);
+  assert.match(run("run-linux.sh", ["--release", "nightly"]).stderr, /release tag looks like/);
+  assert.match(run("run-linux.sh", ["--package", join(scratch, "missing.tar.xz")]).stderr, /no package/);
+  writeFileSync(join(scratch, "build.zip"), "");
+  assert.match(run("run-linux.sh", ["--package", join(scratch, "build.zip")]).stderr, /\.tar\.xz, \.deb, \.AppImage or \.rpm/);
+});
+
+test("run-linux.sh syncs the smoke scripts to the lab host and forwards the release run there", () => {
+  const ssh = stubSsh();
+  const out = join(scratch, "linux-out");
+  const res = run("run-linux.sh", ["--host", "lab-mac", "--release", "v0.2.51-nightly.3", "--out", out, "--require-ubo"], { PATH: `${ssh.bin}:${process.env.PATH}` });
+  assert.equal(res.status, 0, res.stderr);
+  const calls = ssh.calls();
+  assert.ok(calls.some((c) => /^mkdir -p 'test-lab\/runs\/linux-[^']+\/repo'/.test(c)), calls.join("\n"));
+  assert.ok(calls.some((c) => /tar -C 'test-lab\/runs\/linux-[^']+\/repo' -xf -/.test(c)));
+  const remote = calls.find((c) => c.includes("run-linux.sh"));
+  assert.match(remote, /--release v0\.2\.51-nightly\.3/);
+  assert.match(remote, /--expected-version 0\.2\.51-nightly\.3/);
+  assert.match(remote, /--modes x11\\?,wayland/);
+  assert.match(remote, /--require-ubo/);
+  assert.doesNotMatch(remote, /--host/);
+});
+
+test("run-macos.sh takes exactly one source and a known architecture", () => {
+  assert.equal(run("run-macos.sh", []).status, 2);
+  assert.equal(run("run-macos.sh", ["--release", "v1.0.0", "--dmg", "/tmp/a.dmg"]).status, 2);
+  assert.match(run("run-macos.sh", ["--release", "v1.0.0", "--arch", "ppc"]).stderr, /arm64 or x86_64/);
+  assert.match(run("run-macos.sh", ["--app", join(scratch, "Nope.app")]).stderr, /no app bundle/);
+});
+
+test("run-macos.sh forwards an x86_64 release run to the lab host", () => {
+  const ssh = stubSsh();
+  const res = run("run-macos.sh", ["--host", "lab-mac", "--release", "v0.2.51", "--arch", "x86_64", "--out", join(scratch, "mac-out")], { PATH: `${ssh.bin}:${process.env.PATH}` });
+  assert.equal(res.status, 0, res.stderr);
+  const remote = ssh.calls().find((c) => c.includes("run-macos.sh"));
+  assert.match(remote, /--arch x86_64/);
+  assert.match(remote, /--release v0\.2\.51/);
+  assert.match(remote, /--expected-version 0\.2\.51/);
+});
+
+test("win11-vm.sh renders a complete autounattend.xml with escaped values", () => {
+  const res = run("win11-vm.sh", ["render", "p&ss<word>", "1"], { ARDIA_LAB_WIN_USER: "lab" });
+  assert.equal(res.status, 0, res.stderr);
+  const xml = res.stdout;
+  assert.doesNotMatch(xml, /@[A-Z_]+@/);
+  assert.match(xml, /<Value>p&amp;ss&lt;word&gt;<\/Value>/);
+  assert.match(xml, /<Name>lab<\/Name>/);
+  assert.match(xml, /BypassTPMCheck \/t REG_DWORD \/d 1/);
+  assert.match(xml, /<HideEULAPage>true<\/HideEULAPage>/);
+  assert.equal((xml.match(/NetKVM\\w11\\ARM64/g) ?? []).length, 8);
+  assert.match(xml, /lab-firstlogon\.ps1/);
+  assert.equal((xml.match(/<settings /g) ?? []).length, 3);
+});
+
+test("win11-vm.sh create refuses a missing or non-ARM64 ISO", () => {
+  assert.match(run("win11-vm.sh", ["create", join(scratch, "none.iso")]).stderr, /download Windows 11 ARM64/);
+  writeFileSync(join(scratch, "Win11_x64.iso"), "");
+  assert.match(run("win11-vm.sh", ["create", join(scratch, "Win11_x64.iso")]).stderr, /doesn't look like an ARM64 ISO/);
+});
+
+test("the guest smoke runner and status script print usage", () => {
+  assert.equal(run("linux-guest-smoke.sh", ["--package", "/nope"]).status, 2);
+  assert.match(run("status.sh", ["--help"]).stdout, /one JSON line per lab Mac/);
+  assert.match(run("linux-vm.sh", ["--help"]).stdout, /ssh-config/);
+  assert.match(run("linux-guest-provision.sh", ["--help"]).stdout, /Rosetta/);
+});
+
+test("lab host aliases come from the caller, never from the repo", () => {
+  const pick = (value, env = {}) => spawnSync("bash", ["-c", `. "${join(here, "lib.sh")}"; lab_host "$1"`, "_", value], { encoding: "utf8", env: { ...process.env, ARDIA_LAB_HOST: "", ...env } }).stdout.trim();
+  assert.equal(pick(""), "local");
+  assert.equal(pick("", { ARDIA_LAB_HOST: "lab-a" }), "lab-a");
+  assert.equal(pick("lab-b", { ARDIA_LAB_HOST: "lab-a" }), "lab-b");
+  assert.equal(pick("localhost"), "local");
+  const files = [...readdirSync(here).map((f) => join(here, f)), ...readdirSync(join(here, "win11")).map((f) => join(here, "win11", f)), join(here, "../../.agents/guides/test-lab.md")];
+  for (const file of files) {
+    if (file.endsWith(".test.mjs") || !statSync(file).isFile()) continue;
+    const text = readFileSync(file, "utf8");
+    assert.doesNotMatch(text, /\b100\.\d+\.\d+\.\d+\b|\b192\.168\.1\.\d+\b|\.ts\.net\b|(?<![\w-])mini2?(?![\w-])|\/Users\/(?!someone)\w+/i, `${file} names a personal host or home`);
+  }
+});

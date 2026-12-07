@@ -50,6 +50,7 @@ Load the relevant guide or skill on demand before starting work in that area:
 | GPUI checks, rendering/color/shadows, AX tree, test traps, lldb | `.agents/guides/gpui.md` |
 | Chromium engine builds, locks, CI, publishing, siso rescue | `.agents/guides/engine.md` |
 | Hidden instances, `cua-driver`, filming, frame analysis, glass parity, launch vars (optional local verification) | `.agents/guides/verification.md` |
+| Multi-OS test lab on Apple Silicon Macs (macOS arm64/x86_64, Tart Linux X11/Wayland, Windows 11 ARM64 VM) | `.agents/guides/test-lab.md` |
 | Worktrees, opt-in push guard, stacked PRs, PR media, landing, second-opinion reviews | `.agents/guides/git-and-prs.md` |
 | Nightly/stable releases, perf gate, site deploys, symbolication | `.agents/guides/releasing.md` |
 | Phone (iOS + Android) rules & known gaps | `apps/phone/AGENTS.md` |

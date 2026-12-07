@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+set -euo pipefail
+. "$(dirname "$0")/lib.sh"
+
+usage="usage: linux-vm.sh <command> [args]   (runs on the Mac that hosts the Tart VM)
+  up                 clone ARDIA_LAB_LINUX_IMAGE (default ghcr.io/cirruslabs/ubuntu:latest) into the VM if missing, boot it
+                     headless with the Rosetta share, wait for ssh, and install the key ARDIA_LAB_VM_KEY
+  provision          run linux-guest-provision.sh in the guest (X11 + Wayland + amd64 GPUI runtime + Node)
+  ssh-config         add a 'Host <alias>' block (default alias linux-vm, ARDIA_LAB_VM_ALIAS) to ~/.ssh/config that
+                     reaches the VM through 'tart ip', so 'ssh linux-vm' works without passwords
+  ssh [cmd...]       run a command in the guest
+  put SRC DST        copy a file into the guest
+  get SRC DST        copy a file out of the guest
+  ip                 print the guest's address
+  status             print one JSON line: vm, exists, state, ip, ssh
+  stop               stop the VM
+  VM name: ARDIA_LAB_LINUX_VM (default ardia-linux-test)."
+
+image="${ARDIA_LAB_LINUX_IMAGE:-ghcr.io/cirruslabs/ubuntu:latest}"
+alias_name="${ARDIA_LAB_VM_ALIAS:-linux-vm}"
+vm_log="$lab_root/logs/$linux_vm.run.log"
+ssh_opts=(-i "$linux_vm_key" -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=10 -o BatchMode=yes -o ServerAliveInterval=30)
+pass_opts=(-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o LogLevel=ERROR -o ConnectTimeout=5 -o PreferredAuthentications=password -o PubkeyAuthentication=no)
+
+need_tart() { command -v tart >/dev/null || die "tart isn't installed (https://github.com/cirruslabs/tart/releases)"; }
+exists() { tart list --quiet 2>/dev/null | grep -qx "$linux_vm"; }
+state() { tart list --format json 2>/dev/null | python3 -I -c 'import json,sys; n=sys.argv[1]; print(next((v["State"] for v in json.load(sys.stdin) if v["Name"]==n), "missing"))' "$linux_vm"; }
+guest_ip() { tart ip "$linux_vm" --wait "${1:-120}"; }
+key_works() { ssh "${ssh_opts[@]}" "$linux_vm_user@$1" true 2>/dev/null; }
+gssh() { local addr; addr="$(guest_ip)"; ssh "${ssh_opts[@]}" "$linux_vm_user@$addr" "$@"; }
+
+install_key() {
+  local addr="$1" attempt
+  [ -f "$linux_vm_key" ] || ssh-keygen -q -t ed25519 -N "" -C ardia-test-lab-vm -f "$linux_vm_key"
+  key_works "$addr" && return 0
+  command -v sshpass >/dev/null || die "the guest has no key yet and sshpass isn't installed (brew install hudochenkov/sshpass/sshpass)"
+  for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    SSHPASS="${ARDIA_LAB_VM_PASSWORD:-admin}" sshpass -e ssh-copy-id -f -i "$linux_vm_key.pub" "${pass_opts[@]}" "$linux_vm_user@$addr" >/dev/null 2>&1 && key_works "$addr" && return 0
+    note "waiting for the guest's sshd (attempt $attempt)"
+    sleep 3
+  done
+  die "couldn't install $linux_vm_key.pub in $linux_vm"
+}
+
+cmd="${1:-}"
+[ -n "$cmd" ] || { echo "$usage" >&2; exit 2; }
+shift
+case "$cmd" in
+  -h | --help) echo "$usage" ;;
+  up)
+    need_tart
+    mkdir -p "$lab_root/logs"
+    if ! exists; then
+      note "cloning $image into $linux_vm"
+      tart clone "$image" "$linux_vm"
+      tart set "$linux_vm" --cpu "${ARDIA_LAB_VM_CPUS:-4}" --memory "${ARDIA_LAB_VM_MEMORY_MB:-6144}" --disk-size "${ARDIA_LAB_VM_DISK_GB:-40}" --display 1600x1000
+    fi
+    if [ "$(state)" != running ]; then
+      note "booting $linux_vm headless with Rosetta"
+      nohup tart run "$linux_vm" --no-graphics --rosetta=rosetta >"$vm_log" 2>&1 &
+    fi
+    addr="$(guest_ip 180)" || die "$linux_vm got no address in 180 s (log: $vm_log)"
+    install_key "$addr"
+    ssh "${ssh_opts[@]}" "$linux_vm_user@$addr" 'uname -srm'
+    ;;
+  provision)
+    addr="$(guest_ip)"
+    scp -q "${ssh_opts[@]}" "$test_lab_dir/linux-guest-provision.sh" "$linux_vm_user@$addr:/tmp/linux-guest-provision.sh"
+    ssh "${ssh_opts[@]}" "$linux_vm_user@$addr" bash /tmp/linux-guest-provision.sh "$@"
+    ;;
+  ssh-config)
+    config="$HOME/.ssh/config"
+    mkdir -p "$HOME/.ssh"
+    touch "$config"
+    begin="# >>> ardia-test-lab $alias_name"
+    end="# <<< ardia-test-lab $alias_name"
+    tart_bin="$(command -v tart)"
+    block="$(printf '%s\nHost %s\n  User %s\n  IdentityFile %s\n  IdentitiesOnly yes\n  StrictHostKeyChecking no\n  UserKnownHostsFile /dev/null\n  LogLevel ERROR\n  ProxyCommand /bin/sh -c '"'"'exec nc "$(%s ip %s --wait 60)" 22'"'"'\n%s' \
+      "$begin" "$alias_name" "$linux_vm_user" "$linux_vm_key" "$tart_bin" "$linux_vm" "$end")"
+    python3 -I - "$config" "$begin" "$end" "$block" <<'PY'
+import sys
+path, begin, end, block = sys.argv[1:5]
+text = open(path).read()
+if begin in text and end in text:
+    head, rest = text.split(begin, 1)
+    text = head + block + rest.split(end, 1)[1]
+else:
+    text = (text.rstrip("\n") + "\n\n" if text.strip() else "") + block + "\n"
+open(path, "w").write(text)
+PY
+    echo "ssh $alias_name -> $linux_vm"
+    ;;
+  ssh) gssh "$@" ;;
+  put) addr="$(guest_ip)"; scp -q "${ssh_opts[@]}" "${1:?put SRC DST}" "$linux_vm_user@$addr:${2:?put SRC DST}" ;;
+  get) addr="$(guest_ip)"; scp -q "${ssh_opts[@]}" "$linux_vm_user@$addr:${1:?get SRC DST}" "${2:?get SRC DST}" ;;
+  ip) guest_ip ;;
+  status)
+    if ! command -v tart >/dev/null; then
+      printf '{"vm":"%s","tart":false,"exists":false,"state":"missing","ip":null,"ssh":false}\n' "$linux_vm"
+      exit 0
+    fi
+    st="$(state)"
+    addr=""
+    reach=false
+    if [ "$st" = running ]; then
+      addr="$(guest_ip 5 2>/dev/null || true)"
+      [ -n "$addr" ] && key_works "$addr" && reach=true
+    fi
+    printf '{"vm":"%s","tart":true,"exists":%s,"state":"%s","ip":%s,"ssh":%s}\n' "$linux_vm" "$([ "$st" = missing ] && echo false || echo true)" "$st" "$([ -n "$addr" ] && echo "\"$addr\"" || echo null)" "$reach"
+    ;;
+  stop) need_tart; [ "$(state)" != running ] || tart stop "$linux_vm" ;;
+  *) echo "$usage" >&2; exit 2 ;;
+esac
