@@ -1213,6 +1213,45 @@ fn a_plugin_starting_while_the_theme_changes_and_comes_back_hears_the_last_revis
     );
 }
 
+#[test]
+fn concurrent_theme_changes_take_one_revision_each_and_keep_the_palette_in_step() {
+    let world = World::new();
+    let changes = Arc::new(AtomicUsize::new(0));
+    let writers: Vec<_> = (0..8)
+        .map(|writer| {
+            let manager = Arc::clone(&world.manager);
+            let changes = Arc::clone(&changes);
+            std::thread::spawn(move || {
+                for round in 0..250 {
+                    let hue = ((writer * 250 + round) % 7) as f32 / 7.0;
+                    if manager.set_theme(accent(hue), round % 2 == 0) {
+                        changes.fetch_add(1, Ordering::Relaxed);
+                    }
+                }
+            })
+        })
+        .collect();
+    for writer in writers {
+        writer.join().unwrap();
+    }
+    let (theme, palette, revision) = world.manager.theme_snapshot();
+    assert_eq!(
+        theme.revision,
+        changes.load(Ordering::Relaxed) as u64,
+        "two theme changes shared a revision"
+    );
+    assert_eq!(
+        revision, theme.revision,
+        "the pushed palette and the theme carry different revisions"
+    );
+    let palette = palette.expect("a palette was pushed");
+    assert_eq!(
+        super::manager::theme_info(&palette, theme.dark, theme.revision),
+        theme,
+        "the pushed palette and the theme drifted apart"
+    );
+}
+
 #[gpui::test]
 fn replacing_a_dock_panel_keeps_one_view_mounted(cx: &mut TestAppContext) {
     let runtime = ardia_shell::ShellRuntime::spawn(ardia_shell::RuntimeConfig::memory(

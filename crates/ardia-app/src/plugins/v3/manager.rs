@@ -123,6 +123,16 @@ impl Manager {
     }
 
     #[cfg(test)]
+    pub fn theme_snapshot(&self) -> (ThemeInfo, Option<ThemePalette>, u64) {
+        let pushed = self.palette.read();
+        (
+            self.theme.read().clone(),
+            pushed.palette.clone(),
+            pushed.revision,
+        )
+    }
+
+    #[cfg(test)]
     pub fn runtime_palette(&self, id: &str) -> Option<Arc<ardia_shell::ThemePalette>> {
         self.plugins
             .lock()
