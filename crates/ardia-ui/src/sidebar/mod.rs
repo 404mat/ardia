@@ -1928,15 +1928,14 @@ pub(crate) fn swipe_handler(
                 outcome.target
             }
             None => {
-                if dx.abs() <= dy.abs() {
-                    return;
-                }
-                with_pager(window_id.as_str(), |pager| pager.wheel(dx, lines, now)).and_then(
-                    |step| {
-                        let next = index as i64 + i64::from(step);
-                        usize::try_from(next).ok().filter(|n| *n < order.len())
-                    },
-                )
+                let step_target = |step: i32| {
+                    let next = index as i64 + i64::from(step);
+                    usize::try_from(next).ok().filter(|n| *n < order.len())
+                };
+                with_pager(window_id.as_str(), |pager| {
+                    pager.wheel(dx, dy, lines, now, |step| step_target(step).is_some())
+                })
+                .and_then(step_target)
             }
         };
         let Some(target) = target.filter(|target| *target != index) else {
