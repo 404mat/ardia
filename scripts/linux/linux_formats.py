@@ -9,6 +9,7 @@ import pathlib
 import re
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -197,6 +198,7 @@ FLATPAK_SCREENSHOTS = (
 FLATPAK_SCREENSHOT_FOLDER = 'scripts/linux/flathub/screenshots'
 FLATPAK_RELEASES = 5
 FLATPAK_RELEASE_ITEMS = 5
+FLATPAK_BUILDER_PROGRESS = re.compile(r'^(Cache hit for |Building module |Committing stage |Exporting )')
 RELEASE_NOTES = HERE.parent.parent / 'apps/site/src/content/release-notes'
 RELEASES_API = 'https://api.github.com/repos/ardia-browser/ardia/releases/latest'
 RELEASE_CHECKER = {
@@ -805,14 +807,24 @@ def build_flatpak_from_source(source, destination, version, work=None, screensho
     with tempfile.TemporaryDirectory(prefix='ardia-flatpak-', dir=work) as scratch:
         folder = pathlib.Path(scratch)
         state_env = os.environ.get('ARDIA_FLATPAK_STATE_DIR')
-        state_dir = pathlib.Path(state_env) if state_env else folder / 'state'
+        state_dir = pathlib.Path(state_env).absolute() if state_env else folder / 'state'
         state_dir.mkdir(parents=True, exist_ok=True)
-        manifest = write_flatpak_manifest(folder / 'manifest', version, source, screenshots_ref)
+        manifest_folder = state_dir / 'manifest'
+        shutil.rmtree(manifest_folder, ignore_errors=True)
+        manifest = write_flatpak_manifest(manifest_folder, version, source, screenshots_ref)
         subprocess.run(['flatpak', 'remote-add', '--user', '--if-not-exists', 'flathub', FLATHUB], check=True)
-        subprocess.run([*bus, 'flatpak-builder', '--user', '--install-deps-from=flathub', '--disable-rofiles-fuse', '--force-clean', '--default-branch=stable',
-                        f'--state-dir={state_dir}', f'--repo={folder}/repo', str(folder / 'build'), str(manifest)], check=True, stdout=subprocess.DEVNULL)
+        started = time.monotonic()
+        built = subprocess.run([*bus, 'flatpak-builder', '--user', '--install-deps-from=flathub', '--disable-rofiles-fuse', '--force-clean', '--default-branch=stable',
+                                '--rebuild-on-sdk-change', f'--state-dir={state_dir}', f'--repo={folder}/repo', str(folder / 'build'), str(manifest)],
+                               check=True, stdout=subprocess.PIPE, text=True)
+        for line in (built.stdout or '').splitlines():
+            if FLATPAK_BUILDER_PROGRESS.match(line):
+                print(f'flatpak-builder: {line}', file=sys.stderr)
+        print(f'flatpak-builder: done in {time.monotonic() - started:.1f}s', file=sys.stderr)
+        started = time.monotonic()
         subprocess.run(['flatpak', 'build-bundle', f'--runtime-repo={FLATHUB}', str(folder / 'repo'), str(destination), FLATPAK_ID, 'stable'],
                        check=True, stdout=subprocess.DEVNULL)
+        print(f'flatpak build-bundle: done in {time.monotonic() - started:.1f}s', file=sys.stderr)
     return destination
 
 

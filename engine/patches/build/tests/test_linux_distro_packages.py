@@ -580,6 +580,40 @@ class FlatpakTests(unittest.TestCase):
             self.assertIn('never a branch', stderr.getvalue())
             fake_run.assert_not_called()
 
+    def test_a_shared_state_dir_keeps_the_manifest_path_so_the_build_cache_hits_across_runs(self):
+        with tempfile.TemporaryDirectory() as scratch:
+            root = pathlib.Path(scratch)
+            state = root / 'state'
+            payload = root / 'payload'
+            payload.mkdir()
+            builds = []
+
+            def fake_run(command, **_kwargs):
+                if 'flatpak-builder' in command:
+                    manifest = pathlib.Path(command[-1])
+                    builds.append((command, manifest, json.loads(manifest.read_text())))
+                    return subprocess.CompletedProcess(command, 0, stdout='Cache hit for zypak, skipping build\nBuilding module ardia in /x\n')
+                return subprocess.CompletedProcess(command, 0)
+
+            stderr = io.StringIO()
+            with contextlib.redirect_stderr(stderr), \
+                 mock.patch.dict(os.environ, {'ARDIA_FLATPAK_STATE_DIR': str(state), 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/dev/null'}), \
+                 mock.patch.object(formats.shutil, 'which', side_effect=lambda tool: f'/usr/bin/{tool}'), \
+                 mock.patch.object(formats.subprocess, 'run', side_effect=fake_run):
+                for run_index in range(2):
+                    work = root / f'run-{run_index}'
+                    work.mkdir()
+                    formats.build_flatpak_from_dir(payload, root / f'{run_index}.flatpak', '0.2.49', work=work)
+
+            (first_command, first_manifest, first_json), (_, second_manifest, second_json) = builds
+            self.assertEqual(first_manifest, second_manifest)
+            self.assertEqual(first_manifest.parent, state / 'manifest')
+            self.assertEqual(first_json['modules'][0], second_json['modules'][0])
+            self.assertIn(f'--state-dir={state}', first_command)
+            self.assertIn('--rebuild-on-sdk-change', first_command)
+            self.assertIn('flatpak-builder: Cache hit for zypak, skipping build', stderr.getvalue())
+            self.assertIn('flatpak-builder: Building module ardia in /x', stderr.getvalue())
+
     @unittest.skipUnless(shutil.which('appstreamcli'), 'appstreamcli')
     def test_appstreamcli_accepts_the_metainfo(self):
         with tempfile.TemporaryDirectory() as scratch:
