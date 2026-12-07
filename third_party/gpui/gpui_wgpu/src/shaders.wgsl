@@ -486,7 +486,7 @@ fn background_color(prepared: PreparedBackground, background: Background, bounds
         }
         case 2u: {
             // pattern slash
-            let pattern_height_encoded = background.gradient_angle_or_pattern_height;
+            let pattern_height_encoded = abs(background.gradient_angle_or_pattern_height);
             let pattern_width = (pattern_height_encoded / 65535.0) / 255.0;
             let pattern_interval = (pattern_height_encoded % 65535.0) / 255.0;
             let pattern_height = pattern_width + pattern_interval;
@@ -496,7 +496,11 @@ fn background_color(prepared: PreparedBackground, background: Background, bounds
             let stripe_direction = vec2<f32>(cos(stripe_angle), sin(stripe_angle));
             let pattern_period = pattern_height * sin(stripe_angle);
             let threshold = pattern_period * (pattern_width / pattern_height) / 2.0;
-            let pattern = dot(position - bounds.origin, stripe_direction) % pattern_period;
+            var relative = position - bounds.origin;
+            if (background.gradient_angle_or_pattern_height < 0.0) {
+                relative.y = bounds.size.y - relative.y;
+            }
+            let pattern = dot(relative, stripe_direction) % pattern_period;
             let distance = min(pattern, pattern_period - pattern) - threshold;
             color.a *= saturate(0.5 - distance);
         }

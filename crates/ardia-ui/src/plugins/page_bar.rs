@@ -1,7 +1,7 @@
 use ardia_state::tabs::Tab;
 use gpui::{
-    AnyElement, ElementId, IntoElement, MouseButton, ParentElement, SharedString, Styled, div,
-    prelude::*,
+    AnyElement, ElementId, IntoElement, MouseButton, ParentElement, SharedString, Styled, canvas,
+    div, prelude::*,
 };
 
 use super::model::{HostAction, PageBarButton, PageBarMatch};
@@ -118,28 +118,37 @@ pub fn stripes(light_ink: bool, radius: f32, continuous: bool) -> AnyElement {
     } else {
         gpui::black().opacity(DARK_INK_OPACITY)
     };
-    let overhang = 2.0 * radius * gpui::BorderStyle::CONTINUOUS_EXTENT;
-    div()
-        .absolute()
-        .inset_0()
-        .overflow_hidden()
-        .child(
-            div()
-                .absolute()
-                .top_0()
-                .left_0()
-                .right_0()
-                .bottom(px(-overhang))
-                .rounded_b(px(radius))
-                .when(continuous, |this| this.continuous_corners())
-                .bg(gpui::pattern_slash(
+    canvas(
+        |_, _, _| {},
+        move |mut bounds, _, window, _| {
+            let radius = px(radius);
+            bounds.size.height += radius * 2.0 * gpui::BorderStyle::CONTINUOUS_EXTENT;
+            let scale = window.scale_factor();
+            window.paint_quad(gpui::quad(
+                bounds,
+                gpui::Corners {
+                    top_left: radius,
+                    top_right: radius,
+                    ..Default::default()
+                },
+                gpui::pattern_backslash(
                     color,
-                    STRIPE_BAND,
-                    STRIPE_PERIOD - STRIPE_BAND,
-                ))
-                .scale_xy(1.0, -1.0),
-        )
-        .into_any_element()
+                    f32::from(px(STRIPE_BAND)) * scale,
+                    f32::from(px(STRIPE_PERIOD - STRIPE_BAND)) * scale,
+                ),
+                0.0,
+                gpui::transparent_black(),
+                if continuous {
+                    gpui::BorderStyle::Continuous
+                } else {
+                    gpui::BorderStyle::Solid
+                },
+            ));
+        },
+    )
+    .absolute()
+    .inset_0()
+    .into_any_element()
 }
 
 pub fn press_field(action: HostAction) -> &'static str {
