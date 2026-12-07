@@ -185,20 +185,6 @@ pub fn request_quit() {
     }
 }
 
-fn start_held_update(
-    coordinator: &AppCoordinator,
-    session_ending: impl FnOnce() -> bool,
-    channel: ardia_ui::host::UpdateChannel,
-) -> Option<bool> {
-    if session_ending() {
-        if coordinator.disarm_held_update("Windows is ending the session") {
-            log::info!("[updater] the held update waits for the next quit");
-        }
-        return None;
-    }
-    crate::windows_updates::run_held_installer(coordinator, channel).map(|started| started.is_ok())
-}
-
 pub fn stop() -> bool {
     use std::panic::{AssertUnwindSafe, catch_unwind};
     let Some(hosted) = HOSTED.with_borrow_mut(Option::take) else {
@@ -213,10 +199,14 @@ pub fn stop() -> bool {
     let deadline = std::time::Instant::now() + QUIT_DRAIN.total;
     let channel = crate::updater::current_channel();
     if catch_unwind(AssertUnwindSafe(|| {
-        start_held_update(
+        let install = crate::windows_updates::install_at_quit(
             &coordinator,
             crate::windows_updates::session_ending,
             channel,
+        );
+        crate::windows_updates::reopen_after_refused_install(
+            install,
+            crate::windows_updates::session_ending,
         );
         crate::updater::flush_settings(
             crate::windows_updates::PREFS_FLUSH_AT_QUIT
@@ -274,6 +264,7 @@ pub fn stop() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::windows_updates::{QuitInstall, install_at_quit, reopens_after};
 
     fn held_update_app() -> Arc<AppCoordinator> {
         let store = Arc::new(ardia_state::BrowserStore::in_memory(
@@ -331,24 +322,52 @@ mod tests {
         let app = held_update_app();
         let folder = tempfile::tempdir().unwrap();
         assert_eq!(
-            start_held_update(&app, || false, NIGHTLY),
-            None,
+            install_at_quit(&app, || false, NIGHTLY),
+            QuitInstall::NothingHeld,
             "nothing held, nothing starts"
         );
         let attempt = app.commit_quit_for_test();
         app.bridge.lock().windows_installer =
             Some((attempt, held_installer(folder.path(), 7401, NIGHTLY)));
         assert_eq!(
-            start_held_update(&app, || false, NIGHTLY),
-            Some(false),
+            install_at_quit(&app, || false, NIGHTLY),
+            QuitInstall::Refused,
             "the held installer is taken and started (this stand-in isn't a program, so it fails to)"
         );
         assert!(app.bridge.lock().windows_installer.is_none());
         assert_eq!(
-            start_held_update(&app, || false, NIGHTLY),
-            None,
+            install_at_quit(&app, || false, NIGHTLY),
+            QuitInstall::NothingHeld,
             "it starts once"
         );
+    }
+
+    #[test]
+    fn a_refused_installer_keeps_its_verified_download_and_reopens_ardia_unless_the_session_ends() {
+        let app = held_update_app();
+        let folder = tempfile::tempdir().unwrap();
+        let attempt = app.commit_quit_for_test();
+        let held = held_installer(folder.path(), 7414, NIGHTLY);
+        let ready = held.ready().clone();
+        app.bridge.lock().windows_installer = Some((attempt, held));
+        let install = install_at_quit(&app, || false, NIGHTLY);
+        assert_eq!(install, QuitInstall::Refused);
+        assert!(
+            crate::windows_updates::matches_offer(&ready.path, &ready.offer),
+            "the verified installer stays for the next Update to reuse"
+        );
+        assert!(reopens_after(install, || false));
+        assert!(
+            !reopens_after(install, || true),
+            "nothing reopens while Windows ends the session"
+        );
+        for quiet in [
+            QuitInstall::NothingHeld,
+            QuitInstall::Started,
+            QuitInstall::SessionEnding,
+        ] {
+            assert!(!reopens_after(quiet, || false), "{quiet:?} reopens nothing");
+        }
     }
 
     #[test]
@@ -358,7 +377,10 @@ mod tests {
         let attempt = app.commit_quit_for_test();
         app.bridge.lock().windows_installer =
             Some((attempt, held_installer(folder.path(), 7402, NIGHTLY)));
-        assert_eq!(start_held_update(&app, || true, NIGHTLY), None);
+        assert_eq!(
+            install_at_quit(&app, || true, NIGHTLY),
+            QuitInstall::SessionEnding
+        );
         assert!(app.bridge.lock().windows_installer.is_none());
     }
 
@@ -374,7 +396,10 @@ mod tests {
             app.bridge.lock().windows_installer.is_none(),
             "a refused or cancelled Update quit disarms its installer"
         );
-        assert_eq!(start_held_update(&app, || false, NIGHTLY), None);
+        assert_eq!(
+            install_at_quit(&app, || false, NIGHTLY),
+            QuitInstall::NothingHeld
+        );
     }
 
     #[test]
@@ -405,8 +430,8 @@ mod tests {
         app.bridge.lock().windows_installer =
             Some((stale + 1000, held_installer(folder.path(), 7406, NIGHTLY)));
         assert_eq!(
-            start_held_update(&app, || false, NIGHTLY),
-            None,
+            install_at_quit(&app, || false, NIGHTLY),
+            QuitInstall::NothingHeld,
             "a held update never starts for a quit it didn't ask for"
         );
     }
@@ -420,7 +445,10 @@ mod tests {
             Some((attempt, held_installer(folder.path(), 7413, NIGHTLY)));
         app.continue_quit(attempt);
         assert!(app.bridge.lock().windows_installer.is_some());
-        assert_eq!(start_held_update(&app, || false, NIGHTLY), Some(false));
+        assert_eq!(
+            install_at_quit(&app, || false, NIGHTLY),
+            QuitInstall::Refused
+        );
     }
 
     #[test]
@@ -450,7 +478,10 @@ mod tests {
             !app.is_shutting_down(),
             "Ardia leaves shutdown so the next quit works"
         );
-        assert_eq!(start_held_update(&app, || false, NIGHTLY), None);
+        assert_eq!(
+            install_at_quit(&app, || false, NIGHTLY),
+            QuitInstall::NothingHeld
+        );
     }
 
     #[test]
@@ -513,8 +544,8 @@ mod tests {
         app.bridge.lock().windows_installer =
             Some((attempt, held_installer(folder.path(), 7408, NIGHTLY)));
         assert_eq!(
-            start_held_update(&app, || false, STABLE),
-            None,
+            install_at_quit(&app, || false, STABLE),
+            QuitInstall::NothingHeld,
             "the active channel is checked again before it starts"
         );
     }

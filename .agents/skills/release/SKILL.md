@@ -590,13 +590,18 @@ lock (`publish-lock.sh`) so no publish moves the feeds meanwhile:
 gh run download <run id> -R ardia-browser/ardia -p 'windows-release-*' -D /tmp/win-artifacts
 mkdir -p /tmp/win && cp /tmp/win-artifacts/windows-release-*/* /tmp/win/
 node scripts/windows/sign-update.mjs --release-dir /tmp/win --version <version> --key <pem> --verify-bin packages/core-rs/target/release/ardia-update-verify
-tag="$(gh release view -R ardia-browser/ardia --json tagName -q .tagName)"
-gh release download "$tag" -R ardia-browser/ardia -p windows-update-nightly.feed -O - | python3 -I -c 'import json, sys; data = sys.stdin.buffer.read(); print(json.loads(data[23 + 64:])["build"])'
+scripts/release/restore-windows-feeds.sh <version> /tmp/win/windows-update.feed
 ```
 
-Upload `/tmp/win/windows-update.feed` as `windows-update-nightly.feed` only over a lower live build (or none), as
-`publish.sh` would, and for a stable as `windows-update-stable.feed` too (`gh release upload "$tag" --clobber`), then
-download each back and compare the bytes.
+`restore-windows-feeds.sh` first holds the feed to `windows-feed-check.mjs` (signed by the pinned key, or
+`--public-key`, with a manifest installed apps of that channel accept), then compares each destination on the latest
+stable release by itself: the feed goes over
+`windows-update-nightly.feed`, and for a stable over `windows-update-stable.feed` too, each only when that live build
+is older, so a stable restores an older stable feed while a newer live nightly feed stays. A feed the release
+doesn't list counts as build 0 (the first Windows release), and a listed feed that won't download or open stops it
+before anything uploads. Each destination uploads by itself, and it then downloads each one back and fails, printing
+the command that puts it back, when the live bytes differ (an upload that errors but left the right bytes live is only
+noted).
 
 ## 6. Deploy the site
 
