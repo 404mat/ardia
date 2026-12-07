@@ -822,14 +822,19 @@ fn open_stream(ctx: &Arc<PluginCtx>, open: &Arc<Open>, args: &[Value]) -> Result
         options.get("path").and_then(Value::as_str),
         options.get("host").and_then(Value::as_str),
     ) {
-        (Some(path), _) => unix_stream(path)?,
+        (Some(path), _) => unix_stream(
+            path,
+            ctx.storage_dir.parent().and_then(std::path::Path::parent),
+        )?,
         (None, Some(host)) => {
             let port = options
                 .get("port")
                 .and_then(Value::as_u64)
                 .filter(|port| (1..=65535).contains(port))
                 .ok_or("port must be 1 to 65535")? as u16;
-            let stream = dial(host, port, Instant::now() + CONNECT_TIMEOUT)?;
+            let stream = dial(host, port, Instant::now() + CONNECT_TIMEOUT, &|| {
+                !ctx.alive()
+            })?;
             stream.set_read_timeout(Some(SOCKET_POLL)).ok();
             let writer = stream.try_clone().map_err(|error| error.to_string())?;
             let control = stream.try_clone().map_err(|error| error.to_string())?;
@@ -898,8 +903,50 @@ fn open_stream(ctx: &Arc<PluginCtx>, open: &Arc<Open>, args: &[Value]) -> Result
     Ok(json!({ "id": id }))
 }
 
+fn resolved_socket_path(path: &std::path::Path) -> std::path::PathBuf {
+    if let Ok(real) = std::fs::canonicalize(path) {
+        return real;
+    }
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name())
+        && let Ok(real_parent) = std::fs::canonicalize(parent)
+    {
+        return real_parent.join(name);
+    }
+    path.to_path_buf()
+}
+
+fn reserved_socket_name(path: &std::path::Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case(crate::control_protocol::SOCKET_NAME)
+                || name.eq_ignore_ascii_case("SingletonSocket")
+        })
+}
+
+pub fn unix_socket_refusal(path: &str, data_dir: Option<&std::path::Path>) -> Option<String> {
+    if path.is_empty() || path.contains('\0') {
+        return Some("socket path isn't valid".into());
+    }
+    let raw = std::path::Path::new(path);
+    let real = resolved_socket_path(raw);
+    if reserved_socket_name(raw) || reserved_socket_name(&real) {
+        return Some("plugins can't connect to Ardia's own browser sockets".into());
+    }
+    if let Some(data_dir) = data_dir {
+        let data_real = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
+        if real.starts_with(&data_real) || raw.starts_with(data_dir) {
+            return Some("plugins can't connect to sockets inside Ardia's data folder".into());
+        }
+    }
+    None
+}
+
 #[cfg(unix)]
-fn unix_stream(path: &str) -> Result<StreamParts, String> {
+fn unix_stream(path: &str, data_dir: Option<&std::path::Path>) -> Result<StreamParts, String> {
+    if let Some(refusal) = unix_socket_refusal(path, data_dir) {
+        return Err(refusal);
+    }
     let stream = std::os::unix::net::UnixStream::connect(path)
         .map_err(|error| format!("couldn't connect to {path} ({error})"))?;
     stream.set_read_timeout(Some(SOCKET_POLL)).ok();
@@ -915,7 +962,7 @@ fn unix_stream(path: &str) -> Result<StreamParts, String> {
 }
 
 #[cfg(not(unix))]
-fn unix_stream(_path: &str) -> Result<StreamParts, String> {
+fn unix_stream(_path: &str, _data_dir: Option<&std::path::Path>) -> Result<StreamParts, String> {
     Err("Unix sockets aren't available on this platform; connect with { host, port }".into())
 }
 
@@ -1432,6 +1479,35 @@ mod tests {
         assert!(
             took < Duration::from_secs(3),
             "the handshake ran for {took:?}, past its shared deadline"
+        );
+    }
+
+    #[test]
+    fn unix_socket_refusal_blocks_ardia_control_and_data_dir_sockets() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let control = data_dir.join(crate::control_protocol::SOCKET_NAME);
+        std::fs::write(&control, b"").unwrap();
+        assert!(unix_socket_refusal(control.to_str().unwrap(), Some(&data_dir)).is_some());
+        let inside = data_dir.join("other.sock");
+        std::fs::write(&inside, b"").unwrap();
+        assert!(unix_socket_refusal(inside.to_str().unwrap(), Some(&data_dir)).is_some());
+        let elsewhere = dir.path().join(crate::control_protocol::SOCKET_NAME);
+        assert!(unix_socket_refusal(elsewhere.to_str().unwrap(), Some(&data_dir)).is_some());
+        let singleton = dir.path().join("SingletonSocket");
+        assert!(unix_socket_refusal(singleton.to_str().unwrap(), Some(&data_dir)).is_some());
+        assert!(unix_socket_refusal("\0abstract", Some(&data_dir)).is_some());
+        #[cfg(unix)]
+        {
+            let alias = dir.path().join("alias.sock");
+            std::os::unix::fs::symlink(&control, &alias).unwrap();
+            assert!(unix_socket_refusal(alias.to_str().unwrap(), Some(&data_dir)).is_some());
+        }
+        let external = dir.path().join("plugin-helper.sock");
+        assert_eq!(
+            unix_socket_refusal(external.to_str().unwrap(), Some(&data_dir)),
+            None
         );
     }
 }
