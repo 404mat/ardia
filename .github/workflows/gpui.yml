@@ -378,7 +378,6 @@ jobs:
         with:
           cache_prefix: gpui-windows-v3
           lock_hash: ${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
-          nextest: "true"
           use_lld: "true"
       - name: Windows plugin host
         if: contains(fromJSON(needs.plan.outputs.crates), 'ardia-app') || needs.plan.outputs.plugin_host == 'true'

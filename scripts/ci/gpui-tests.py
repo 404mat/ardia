@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 try:
     import tomllib
 except ImportError:
@@ -68,8 +69,12 @@ WINDOWS_HARNESSES = (
 MACOS_HEADLESS_HARNESSES = frozenset({("ardia-ui", "scale"), ("ardia-ui", "shots")})
 MACOS_OWN_LANE_HARNESSES = frozenset({("ardia-app", "webkit_native"), ("ardia-app", "webkit_tab_stores")})
 MACOS_SCALE_PARTS = ("owner", "auto-hiding-sidebar", "tabs-on-top")
-RACE_LAB_FILTER = "package(=ardia-app) & kind(lib) & test(/^race_lab::/)"
+WINDOWS_RACE_LAB_PREFIX = "race_lab::"
 WINDOWS_RACE_LAB_THREADS = 2
+LIBTEST_CHUNK_TESTS = 24
+LIBTEST_RACE_CHUNK_TESTS = 4
+LIBTEST_CHUNK_CHARS = 12000
+LIBTEST_OUTCOME = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)\b", re.MULTILINE)
 MACOS_ATTACHED_HARNESSES = frozenset({("gpui_platform", "attached_macos")})
 
 
@@ -516,30 +521,23 @@ def list_nextest(flags, allowed_packages=None, custom_harnesses=(), filter_expr=
     return data, expected, ignored, identities, sorted(allowed_binaries)
 
 
-def nextest_config(junit, *, serial_bundle_script=False, race_lab_threads=None):
+def nextest_config(junit, *, serial_bundle_script=False):
     parts = [f"[profile.ci.junit]\npath = {json.dumps(str(junit))}\n"]
-    groups = []
     if serial_bundle_script:
-        groups.append(("serial-bundle-script", 1, "test(bundle_script::)"))
-    if race_lab_threads is not None:
-        groups.append(("race-lab", race_lab_threads, RACE_LAB_FILTER))
-    for name, threads, _ in groups:
-        parts.append(f"[test-groups.{name}]\nmax-threads = {threads}\n")
-    for name, _, filter_expr in groups:
         parts.append(
+            "[test-groups.serial-bundle-script]\n"
+            "max-threads = 1\n\n"
             "[[profile.ci.overrides]]\n"
-            f"filter = {json.dumps(filter_expr)}\n"
-            f"test-group = {json.dumps(name)}\n"
+            'filter = "test(bundle_script::)"\n'
+            'test-group = "serial-bundle-script"\n'
         )
     return "\n".join(parts)
 
 
-def run_nextest(flags, identities, scratch, expr=None, *, serial_bundle_script=False, race_lab_threads=None):
+def run_nextest(flags, identities, scratch, expr=None, *, serial_bundle_script=False):
     junit = scratch / "junit.xml"
     config = scratch / "nextest.toml"
-    config.write_text(nextest_config(
-        junit, serial_bundle_script=serial_bundle_script, race_lab_threads=race_lab_threads,
-    ))
+    config.write_text(nextest_config(junit, serial_bundle_script=serial_bundle_script))
     command = [
         "cargo", "nextest", "run", *cargo_profile_flags(), *flags,
         "--config-file", str(config),
@@ -613,7 +611,7 @@ def harness_job(executables, pair, **options):
     return lambda: run_harness_binary(exe, manifest_dir, capture_output=True, **options)
 
 
-def run_portable(platform, packages, harnesses, *, race_lab_threads=None):
+def run_portable(platform, packages, harnesses):
     pkg_flags = package_flags(packages, harnesses)
     flags = ["--locked", *pkg_flags, "--lib", "--bins", "--tests"]
     executables, _ = build_all_tests(pkg_flags, harnesses)
@@ -622,12 +620,135 @@ def run_portable(platform, packages, harnesses, *, race_lab_threads=None):
         flags, allowed_packages=set(packages), custom_harnesses=harnesses, filter_expr=base_filter,
     )
     with tempfile.TemporaryDirectory(prefix=f"gpui-{platform}-") as tmp:
-        passed = run_nextest(
-            flags, identities, Path(tmp), expr=base_filter, race_lab_threads=race_lab_threads,
-        ) if expected else set()
+        passed = run_nextest(flags, identities, Path(tmp), expr=base_filter) if expected else set()
     if passed != expected:
         raise ValueError(f"{platform}: missing {sorted(expected - passed)}, unexpected {sorted(passed - expected)}")
     return pkg_flags, executables, expected, ignored, passed
+
+
+class LibtestJob:
+    def __init__(self, package, target, exe, manifest_dir, names, race=False):
+        self.package = package
+        self.target = target
+        self.exe = exe
+        self.manifest_dir = manifest_dir
+        self.names = names
+        self.race = race
+
+    def identity(self, name):
+        return f"{self.package}/{self.target}/{name}"
+
+
+def libtest_env(manifest_dir):
+    env = os.environ.copy()
+    env["CARGO_MANIFEST_DIR"] = str(manifest_dir)
+    return env
+
+
+def list_libtests(exe, manifest_dir, *, ignored=False):
+    command = [str(exe), "--list", "--format", "terse", *(["--ignored"] if ignored else [])]
+    result = subprocess.run(
+        command, cwd=manifest_dir, env=libtest_env(manifest_dir), text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=600,
+    )
+    if result.returncode != 0:
+        raise ValueError(f"listing {exe.name} failed (exit {result.returncode}):\n{result.stdout}")
+    return [line[:-len(": test")] for line in result.stdout.splitlines() if line.endswith(": test")]
+
+
+def libtest_chunks(names, size, max_chars=LIBTEST_CHUNK_CHARS):
+    if not names:
+        return []
+    count = max(1, -(-len(names) // size))
+    while True:
+        chunks = [names[start::count] for start in range(count)]
+        if all(sum(len(name) + 3 for name in chunk) <= max_chars for chunk in chunks) or count >= len(names):
+            return [chunk for chunk in chunks if chunk]
+        count += 1
+
+
+def windows_libtest_jobs(standard, packages):
+    allowed = set(packages)
+    custom = {(pkg, target) for pkg in packages for target in manifest_custom_harnesses(pkg)}
+    jobs, expected, ignored = [], set(), set()
+    for pkg, target, kinds, exe, manifest_dir in standard:
+        if pkg not in allowed or ("test" in kinds and (pkg, target) in custom):
+            continue
+        skipped = set(list_libtests(exe, manifest_dir, ignored=True))
+        names = [name for name in list_libtests(exe, manifest_dir) if name not in skipped]
+        ignored |= {f"{pkg}/{target}/{name}" for name in skipped}
+        expected |= {f"{pkg}/{target}/{name}" for name in names}
+        race = [name for name in names if pkg == "ardia-app" and "lib" in kinds and name.startswith(WINDOWS_RACE_LAB_PREFIX)]
+        racing = set(race)
+        rest = [name for name in names if name not in racing]
+        jobs += [
+            LibtestJob(pkg, target, exe, manifest_dir, chunk, race=True)
+            for chunk in libtest_chunks(race, LIBTEST_RACE_CHUNK_TESTS)
+        ]
+        jobs += [LibtestJob(pkg, target, exe, manifest_dir, chunk) for chunk in libtest_chunks(rest, LIBTEST_CHUNK_TESTS)]
+    return jobs, expected, ignored
+
+
+def run_libtest_job(job):
+    command = [str(job.exe), "--exact", "--test-threads=1", *job.names]
+    result = subprocess.run(
+        command, cwd=job.manifest_dir, env=libtest_env(job.manifest_dir), text=True,
+        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=2400,
+    )
+    outcomes = dict(LIBTEST_OUTCOME.findall(result.stdout))
+    passed = {name for name, outcome in outcomes.items() if outcome == "ok"}
+    if result.returncode != 0 or passed != set(job.names):
+        missing = sorted(set(job.names) - passed)
+        raise ValueError(
+            f"{job.package}/{job.target}: exit {result.returncode}, did not pass {missing}:\n{result.stdout}"
+        )
+    return {job.identity(name) for name in passed}
+
+
+def run_libtest_jobs(jobs, *, workers, race_limit, run_job=None):
+    run_job = run_job or run_libtest_job
+    pending = sorted(jobs, key=lambda job: not job.race)
+    ready = threading.Condition()
+    running_races = [0]
+    passed, failures = set(), []
+
+    def take():
+        with ready:
+            while pending:
+                for index, job in enumerate(pending):
+                    if not job.race or running_races[0] < race_limit:
+                        del pending[index]
+                        running_races[0] += job.race
+                        return job
+                ready.wait()
+            return None
+
+    def work():
+        while True:
+            job = take()
+            if job is None:
+                return
+            try:
+                names = run_job(job)
+            except (OSError, ValueError, subprocess.SubprocessError) as error:
+                with ready:
+                    failures.append(str(error))
+            else:
+                with ready:
+                    passed.update(names)
+            finally:
+                with ready:
+                    running_races[0] -= job.race
+                    ready.notify_all()
+
+    threads = [threading.Thread(target=work) for _ in range(max(1, workers))]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    if failures:
+        raise ValueError("\n".join(failures))
+    return passed
 
 
 def finish_portable(platform, output, harnesses, expected, ignored, passed, doctests, ignored_doctests):
@@ -654,9 +775,14 @@ def run_linux(packages, output, *, run_harnesses=False):
 
 def run_windows(packages, output, *, run_harnesses=False):
     harnesses = list(WINDOWS_HARNESSES) if run_harnesses else []
-    pkg_flags, executables, expected, ignored, passed = run_portable(
-        "windows", packages, harnesses, race_lab_threads=WINDOWS_RACE_LAB_THREADS,
-    )
+    pkg_flags = package_flags(packages, harnesses)
+    executables, standard = build_all_tests(pkg_flags, harnesses)
+    jobs, expected, ignored = windows_libtest_jobs(standard, packages)
+    workers = os.cpu_count() or 4
+    print(f"==> windows: {len(expected)} tests in {len(jobs)} libtest chunks on {workers} workers", flush=True)
+    passed = run_libtest_jobs(jobs, workers=workers, race_limit=WINDOWS_RACE_LAB_THREADS)
+    if passed != expected:
+        raise ValueError(f"windows: missing {sorted(expected - passed)}, unexpected {sorted(passed - expected)}")
     lanes = [[harness_job(executables, pair) for pair in harnesses]]
     doctests, ignored_doctests = run_lanes(lanes, beside=lambda: run_doctests(pkg_flags))
     finish_portable("windows", output, harnesses, expected, ignored, passed, doctests, ignored_doctests)

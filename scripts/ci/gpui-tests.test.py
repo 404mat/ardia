@@ -342,20 +342,159 @@ class RunnerTest(unittest.TestCase):
     def executables(self, pairs):
         return {pair: (Path(pair[1]), self.scratch) for pair in pairs}
 
-    def test_nextest_config_holds_race_lab_to_its_own_thread_limit(self):
-        if gpui.tomllib is None:
-            self.skipTest("needs tomllib")
-        both = gpui.tomllib.loads(gpui.nextest_config(
-            Path("/tmp/junit.xml"), serial_bundle_script=True, race_lab_threads=2,
-        ))
-        self.assertEqual(both["test-groups"]["race-lab"]["max-threads"], 2)
-        self.assertEqual(both["test-groups"]["serial-bundle-script"]["max-threads"], 1)
-        overrides = {o["test-group"]: o["filter"] for o in both["profile"]["ci"]["overrides"]}
-        self.assertEqual(overrides["race-lab"], "package(=ardia-app) & kind(lib) & test(/^race_lab::/)")
-        self.assertEqual(overrides["serial-bundle-script"], "test(bundle_script::)")
-        self.assertEqual(both["profile"]["ci"]["junit"]["path"], "/tmp/junit.xml")
-        plain = gpui.tomllib.loads(gpui.nextest_config(Path("/tmp/junit.xml")))
-        self.assertNotIn("test-groups", plain)
+    def test_libtest_chunks_spread_neighbouring_cases_and_keep_every_name_once(self):
+        names = [f"tests::sweep::case_{i:03}" for i in range(100)]
+        chunks = gpui.libtest_chunks(names, 24)
+        self.assertEqual(len(chunks), 5)
+        self.assertEqual(sorted(n for chunk in chunks for n in chunk), sorted(names))
+        self.assertTrue(all(names[i] not in chunk or names[i + 1] not in chunk
+                            for chunk in chunks for i in range(len(names) - 1)))
+        tight = gpui.libtest_chunks(names, 100, max_chars=300)
+        self.assertTrue(all(sum(len(n) + 3 for n in chunk) <= 300 for chunk in tight))
+        self.assertEqual(sorted(n for chunk in tight for n in chunk), sorted(names))
+        self.assertEqual(gpui.libtest_chunks([], 24), [])
+
+    def test_windows_jobs_split_race_lab_skip_harnesses_and_count_ignored(self):
+        app, ui = Path("ardia_app.exe"), Path("ardia_ui.exe")
+        harness = Path("refusal_dialog_attached.exe")
+        other = Path("gpui_platform.exe")
+        standard = [
+            ("ardia-app", "ardia_app", ("lib",), app, self.scratch),
+            ("ardia-app", "refusal_dialog_attached", ("test",), harness, self.scratch),
+            ("ardia-ui", "ardia_ui", ("lib",), ui, self.scratch),
+            ("gpui_platform", "gpui_platform", ("lib",), other, self.scratch),
+        ]
+        listings = {
+            (app, False): ["race_lab::a", "race_lab::b", "store::c", "store::ignored"],
+            (app, True): ["store::ignored"],
+            (ui, False): ["tests::race_lab::not_the_lab"],
+            (ui, True): [],
+        }
+
+        def listing(exe, manifest_dir, *, ignored=False):
+            self.assertNotIn(exe, (harness, other))
+            return listings[exe, ignored]
+
+        with patch.object(gpui, "list_libtests", side_effect=listing):
+            jobs, expected, ignored = gpui.windows_libtest_jobs(standard, ["ardia-app", "ardia-ui"])
+        self.assertEqual(expected, {
+            "ardia-app/ardia_app/race_lab::a", "ardia-app/ardia_app/race_lab::b",
+            "ardia-app/ardia_app/store::c", "ardia-ui/ardia_ui/tests::race_lab::not_the_lab",
+        })
+        self.assertEqual(ignored, {"ardia-app/ardia_app/store::ignored"})
+        races = sorted(n for job in jobs if job.race for n in job.names)
+        self.assertEqual(races, ["race_lab::a", "race_lab::b"])
+        self.assertTrue(all(job.exe == app for job in jobs if job.race))
+
+    def test_libtest_jobs_hold_race_lab_to_two_and_keep_every_worker_busy(self):
+        jobs = [gpui.LibtestJob("ardia-app", "ardia_app", Path("a.exe"), self.scratch, [f"race_lab::{i}"], race=True)
+                for i in range(6)]
+        jobs += [gpui.LibtestJob("ardia-ui", "ardia_ui", Path("u.exe"), self.scratch, [f"t{i}"]) for i in range(8)]
+        racing = [0]
+        most = [0]
+        order = []
+        gate = threading.Lock()
+        two_racing = threading.Event()
+
+        def run(job):
+            with gate:
+                order.append(job.race)
+                racing[0] += job.race
+                most[0] = max(most[0], racing[0])
+                if racing[0] == 2:
+                    two_racing.set()
+            if job.race:
+                two_racing.wait(5)
+            with gate:
+                racing[0] -= job.race
+            return {job.identity(name) for name in job.names}
+
+        passed = gpui.run_libtest_jobs(jobs, workers=4, race_limit=2, run_job=run)
+        self.assertEqual(most[0], 2)
+        self.assertEqual(len(passed), 14)
+        order.clear()
+        two_racing.set()
+        gpui.run_libtest_jobs(list(reversed(jobs)), workers=1, race_limit=2, run_job=run)
+        self.assertEqual(order, [True] * 6 + [False] * 8)
+
+    def test_libtest_jobs_run_everything_before_reporting_every_failure(self):
+        jobs = [gpui.LibtestJob("p", "t", Path("x.exe"), self.scratch, [name]) for name in ("a", "b", "c")]
+        ran = []
+
+        def run(job):
+            ran.append(job.names[0])
+            if job.names[0] != "b":
+                raise ValueError(f"{job.names[0]} failed")
+            return {job.identity("b")}
+
+        with self.assertRaises(ValueError) as caught:
+            gpui.run_libtest_jobs(jobs, workers=1, race_limit=2, run_job=run)
+        self.assertEqual(sorted(ran), ["a", "b", "c"])
+        self.assertIn("a failed", str(caught.exception))
+        self.assertIn("c failed", str(caught.exception))
+
+    def test_a_libtest_chunk_must_report_every_name_it_was_given(self):
+        job = gpui.LibtestJob("ardia-ui", "ardia_ui", Path("u.exe"), self.scratch, ["a::one", "a::two"])
+        both = "running 2 tests\ntest a::one ... ok\ntest a::two ... ok\n\ntest result: ok. 2 passed\n"
+        one = "running 1 test\ntest a::one ... ok\n\ntest result: ok. 1 passed\n"
+
+        def finished(stdout, code=0):
+            return gpui.subprocess.CompletedProcess([], code, stdout=stdout)
+
+        with patch.object(gpui.subprocess, "run", return_value=finished(both)) as run:
+            self.assertEqual(gpui.run_libtest_job(job), {"ardia-ui/ardia_ui/a::one", "ardia-ui/ardia_ui/a::two"})
+        self.assertEqual(run.call_args.args[0][1:4], ["--exact", "--test-threads=1", "a::one"])
+        with patch.object(gpui.subprocess, "run", return_value=finished(one)):
+            with self.assertRaisesRegex(ValueError, "a::two"):
+                gpui.run_libtest_job(job)
+        with patch.object(gpui.subprocess, "run", return_value=finished(both, 101)):
+            with self.assertRaisesRegex(ValueError, "exit 101"):
+                gpui.run_libtest_job(job)
+
+    def test_windows_runs_chunked_libtests_then_its_harnesses_one_at_a_time_beside_doctests(self):
+        doc_started = threading.Event()
+
+        def doctests(pkg_flags):
+            doc_started.set()
+            self.note(("doctests",))
+            return 7, 1
+
+        jobs = [gpui.LibtestJob("ardia-app", "ardia_app", Path("a.exe"), self.scratch, ["a"])]
+        expected = {"ardia-app/ardia_app/a"}
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+            stack.enter_context(patch.object(
+                gpui, "build_all_tests", return_value=(self.executables(gpui.WINDOWS_HARNESSES), []),
+            ))
+            stack.enter_context(patch.object(
+                gpui, "windows_libtest_jobs", return_value=(jobs, expected, {"ardia-app/ardia_app/b"}),
+            ))
+            stack.enter_context(patch.object(
+                gpui, "run_libtest_jobs",
+                side_effect=lambda jobs, **k: (self.note(("libtests", k["race_limit"])), expected)[1],
+            ))
+            stack.enter_context(patch.object(gpui, "run_doctests", side_effect=doctests))
+            stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=self.harness(doc_started)))
+            gpui.run_windows(["ardia-app"], self.scratch / "windows.json", run_harnesses=True)
+        self.assertEqual(self.events[0], ("libtests", 2))
+        self.assertEqual(self.most_active, 1)
+        starts = [e[1] for e in self.events if e[0] == "start"]
+        self.assertEqual(starts, [target for _, target in gpui.WINDOWS_HARNESSES])
+        result = json.loads((self.scratch / "windows.json").read_text())
+        self.assertEqual(result["passed"], ["ardia-app/ardia_app/a"])
+        self.assertEqual(result["ignored"], ["ardia-app/ardia_app/b"])
+        self.assertEqual(result["doctests"], 7)
+        self.assertEqual(len(result["harnesses"]), len(gpui.WINDOWS_HARNESSES))
+
+    def test_windows_fails_when_a_listed_test_never_passes(self):
+        jobs = [gpui.LibtestJob("ardia-app", "ardia_app", Path("a.exe"), self.scratch, ["a"])]
+        with contextlib.ExitStack() as stack, contextlib.redirect_stdout(io.StringIO()):
+            stack.enter_context(patch.object(gpui, "build_all_tests", return_value=({}, [])))
+            stack.enter_context(patch.object(
+                gpui, "windows_libtest_jobs", return_value=(jobs, {"ardia-app/ardia_app/a"}, set()),
+            ))
+            stack.enter_context(patch.object(gpui, "run_libtest_jobs", return_value=set()))
+            with self.assertRaisesRegex(ValueError, "windows: missing"):
+                gpui.run_windows(["ardia-app"], self.scratch / "windows.json")
 
     def portable_mocks(self, harnesses, doctests):
         listed = ({}, {"ardia-app/ardia_app/a"}, {"ardia-app/ardia_app/b"}, {}, [])
@@ -367,53 +506,18 @@ class RunnerTest(unittest.TestCase):
             patch.object(gpui, "run_doctests", side_effect=doctests),
         ]
 
-    def test_windows_runs_libtests_in_nextest_and_its_harnesses_one_at_a_time_beside_doctests(self):
-        doc_started = threading.Event()
-
-        def doctests(pkg_flags):
-            doc_started.set()
-            self.note(("doctests",))
-            return 7, 1
-
-        stack, mocks = self.portable_mocks(gpui.WINDOWS_HARNESSES, doctests)
-        with stack, contextlib.redirect_stdout(io.StringIO()):
-            for mock in mocks:
-                stack.enter_context(mock)
-            stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=self.harness(doc_started)))
-            gpui.run_windows(["ardia-app"], self.scratch / "windows.json", run_harnesses=True)
-        nextest = [e for e in self.events if e[0] == "nextest"]
-        self.assertEqual(len(nextest), 1)
-        self.assertEqual(nextest[0][1]["race_lab_threads"], 2)
-        self.assertEqual(self.most_active, 1)
-        starts = [e[1] for e in self.events if e[0] == "start"]
-        self.assertEqual(starts, [target for _, target in gpui.WINDOWS_HARNESSES])
-        self.assertLess(self.events.index(nextest[0]), self.events.index(("doctests",)))
-        result = json.loads((self.scratch / "windows.json").read_text())
-        self.assertEqual(result["passed"], ["ardia-app/ardia_app/a"])
-        self.assertEqual(result["ignored"], ["ardia-app/ardia_app/b"])
-        self.assertEqual(result["doctests"], 7)
-        self.assertEqual(len(result["harnesses"]), len(gpui.WINDOWS_HARNESSES))
-
-    def test_windows_fails_when_nextest_misses_a_listed_test(self):
-        stack, mocks = self.portable_mocks([], lambda pkg_flags: (0, 0))
-        with stack, contextlib.redirect_stdout(io.StringIO()):
-            for mock in mocks:
-                stack.enter_context(mock)
-            stack.enter_context(patch.object(gpui, "run_nextest", return_value=set()))
-            with self.assertRaisesRegex(ValueError, "windows: missing"):
-                gpui.run_windows(["ardia-app"], self.scratch / "windows.json")
-
-    def test_linux_keeps_race_lab_unlimited_and_each_harness_on_its_own_display(self):
+    def test_linux_runs_nextest_and_each_harness_on_its_own_display(self):
         stack, mocks = self.portable_mocks(gpui.LINUX_HARNESSES, lambda pkg_flags: (0, 0))
         with stack, contextlib.redirect_stdout(io.StringIO()):
             for mock in mocks:
                 stack.enter_context(mock)
             stack.enter_context(patch.object(gpui, "run_harness_binary", side_effect=self.harness()))
             gpui.run_linux(["ardia-app"], self.scratch / "linux.json", run_harnesses=True)
-        nextest = [e for e in self.events if e[0] == "nextest"]
-        self.assertIsNone(nextest[0][1]["race_lab_threads"])
+        self.assertEqual(len([e for e in self.events if e[0] == "nextest"]), 1)
         displays = sorted(e[2] for e in self.events if e[0] == "start")
         self.assertEqual(displays, [99, 100, 101])
+        result = json.loads((self.scratch / "linux.json").read_text())
+        self.assertEqual(result["passed"], ["ardia-app/ardia_app/a"])
 
     def test_a_failed_lane_still_waits_for_the_others_and_reports_every_failure(self):
         def broken():
