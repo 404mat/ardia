@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
@@ -570,10 +570,13 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
 trait Duplex: Read + Write + Send {}
 impl<T: Read + Write + Send> Duplex for T {}
 
+const BLOCKED_READ: u8 = 1;
+const BLOCKED_WRITE: u8 = 2;
+
 struct GuardedTcp {
     tcp: TcpStream,
     shared: Control,
-    write_blocked: Arc<AtomicBool>,
+    blocked: Arc<AtomicU8>,
 }
 
 impl GuardedTcp {
@@ -599,7 +602,13 @@ impl GuardedTcp {
 impl Read for GuardedTcp {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         self.check()?;
-        self.tcp.read(buf)
+        let outcome = self.tcp.read(buf);
+        if let Err(ref error) = outcome
+            && error.kind() == std::io::ErrorKind::WouldBlock
+        {
+            self.blocked.fetch_or(BLOCKED_READ, Ordering::AcqRel);
+        }
+        outcome
     }
 }
 
@@ -610,7 +619,7 @@ impl Write for GuardedTcp {
         if let Err(ref error) = outcome
             && error.kind() == std::io::ErrorKind::WouldBlock
         {
-            self.write_blocked.store(true, Ordering::Release);
+            self.blocked.fetch_or(BLOCKED_WRITE, Ordering::AcqRel);
         }
         outcome
     }
@@ -621,7 +630,7 @@ impl Write for GuardedTcp {
         if let Err(ref error) = outcome
             && error.kind() == std::io::ErrorKind::WouldBlock
         {
-            self.write_blocked.store(true, Ordering::Release);
+            self.blocked.fetch_or(BLOCKED_WRITE, Ordering::AcqRel);
         }
         outcome
     }
@@ -632,8 +641,10 @@ struct Deadlined {
     #[cfg(unix)]
     control: TcpStream,
     shared: Control,
-    write_blocked: Arc<AtomicBool>,
+    blocked: Arc<AtomicU8>,
     deadline: Option<Instant>,
+    #[cfg(test)]
+    handshake_waits: Arc<AtomicUsize>,
 }
 
 impl Deadlined {
@@ -654,8 +665,14 @@ impl Deadlined {
 
     #[cfg(unix)]
     fn wait_io(&self, timeout: Duration, want_write: bool) {
+        self.wait_io_events(timeout, true, want_write);
+    }
+
+    #[cfg(unix)]
+    fn wait_io_events(&self, timeout: Duration, want_read: bool, want_write: bool) {
         use std::os::fd::AsRawFd as _;
-        let events = libc::POLLIN | if want_write { libc::POLLOUT } else { 0 };
+        let events = (if want_read { libc::POLLIN } else { 0 })
+            | (if want_write { libc::POLLOUT } else { 0 });
         let mut fds = [libc::pollfd {
             fd: self.control.as_raw_fd(),
             events,
@@ -667,16 +684,27 @@ impl Deadlined {
         }
     }
 
-    fn wait_handshake(&self, left: Duration, want_write: bool) {
+    fn wait_handshake(&self, left: Duration, want_read: bool, want_write: bool) {
+        #[cfg(test)]
+        self.handshake_waits.fetch_add(1, Ordering::Relaxed);
         #[cfg(unix)]
         {
-            self.wait_io(left.min(SOCKET_POLL), want_write);
+            self.wait_io_events(left.min(SOCKET_POLL), want_read, want_write);
         }
         #[cfg(not(unix))]
         {
-            let _ = want_write;
+            let _ = (want_read, want_write);
             std::thread::park_timeout(left.min(Duration::from_millis(10)));
         }
+    }
+
+    fn wait_blocked(&self, left: Duration, mask: u8, default_read: bool, default_write: bool) {
+        let (want_read, want_write) = if mask != 0 {
+            ((mask & BLOCKED_READ) != 0, (mask & BLOCKED_WRITE) != 0)
+        } else {
+            (default_read, default_write)
+        };
+        self.wait_handshake(left, want_read, want_write);
     }
 }
 
@@ -687,7 +715,7 @@ impl Read for Deadlined {
         };
         loop {
             let left = self.check_handshake(deadline)?;
-            self.write_blocked.store(false, Ordering::Release);
+            self.blocked.store(0, Ordering::Release);
             match self.inner.read(buf) {
                 Err(error)
                     if matches!(
@@ -697,8 +725,8 @@ impl Read for Deadlined {
                             | std::io::ErrorKind::Interrupted
                     ) =>
                 {
-                    let want_write = self.write_blocked.swap(false, Ordering::AcqRel);
-                    self.wait_handshake(left, want_write);
+                    let mask = self.blocked.swap(0, Ordering::AcqRel);
+                    self.wait_blocked(left, mask, true, false);
                 }
                 other => return other,
             }
@@ -719,6 +747,7 @@ impl Write for Deadlined {
         };
         loop {
             let left = self.check_handshake(deadline)?;
+            self.blocked.store(0, Ordering::Release);
             match self.inner.write(buf) {
                 Err(error)
                     if matches!(
@@ -728,8 +757,8 @@ impl Write for Deadlined {
                             | std::io::ErrorKind::Interrupted
                     ) =>
                 {
-                    self.write_blocked.store(false, Ordering::Release);
-                    self.wait_handshake(left, true);
+                    let mask = self.blocked.swap(0, Ordering::AcqRel);
+                    self.wait_blocked(left, mask, false, true);
                 }
                 other => return other,
             }
@@ -748,6 +777,7 @@ impl Write for Deadlined {
         };
         loop {
             let left = self.check_handshake(deadline)?;
+            self.blocked.store(0, Ordering::Release);
             match self.inner.flush() {
                 Err(error)
                     if matches!(
@@ -757,8 +787,8 @@ impl Write for Deadlined {
                             | std::io::ErrorKind::Interrupted
                     ) =>
                 {
-                    self.write_blocked.store(false, Ordering::Release);
-                    self.wait_handshake(left, true);
+                    let mask = self.blocked.swap(0, Ordering::AcqRel);
+                    self.wait_blocked(left, mask, false, true);
                 }
                 other => return other,
             }
@@ -799,11 +829,11 @@ fn connect_socket(
         let _ = tcp.shutdown(Shutdown::Both);
         return Err(WS_CLOSED.into());
     }
-    let write_blocked = Arc::new(AtomicBool::new(false));
+    let blocked = Arc::new(AtomicU8::new(0));
     let guarded = GuardedTcp {
         tcp,
         shared: Arc::clone(shared),
-        write_blocked: Arc::clone(&write_blocked),
+        blocked: Arc::clone(&blocked),
     };
     let inner: Box<dyn Duplex> = if url.scheme() == "wss" {
         let name = rustls::pki_types::ServerName::try_from(host)
@@ -819,8 +849,10 @@ fn connect_socket(
         #[cfg(unix)]
         control,
         shared: Arc::clone(shared),
-        write_blocked,
+        blocked,
         deadline: Some(deadline),
+        #[cfg(test)]
+        handshake_waits: Arc::new(AtomicUsize::new(0)),
     };
     let mut request = url
         .as_str()
@@ -2680,5 +2712,123 @@ mod tests {
         );
         drop(freed);
         drop(fillers);
+    }
+
+    #[test]
+    fn a_stalled_tls_handshake_waits_for_read_readiness_without_spinning() {
+        struct ReadBlockedFlush {
+            blocked: Arc<AtomicU8>,
+        }
+
+        impl Read for ReadBlockedFlush {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                self.blocked.fetch_or(BLOCKED_READ, Ordering::AcqRel);
+                Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+            }
+        }
+
+        impl Write for ReadBlockedFlush {
+            fn write(&mut self, _buf: &[u8]) -> std::io::Result<usize> {
+                self.blocked.fetch_or(BLOCKED_READ, Ordering::AcqRel);
+                Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+            }
+
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.blocked.fetch_or(BLOCKED_READ, Ordering::AcqRel);
+                Err(std::io::Error::from(std::io::ErrorKind::WouldBlock))
+            }
+        }
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (accepted, held) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok((stream, _)) = listener.accept() {
+                let _ = accepted.send(stream);
+            }
+        });
+        let tcp = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        tcp.set_nonblocking(true).unwrap();
+        let _server_side = held
+            .recv_timeout(Duration::from_secs(5))
+            .expect("the silent TLS server accepted");
+        #[cfg(unix)]
+        let control = tcp.try_clone().unwrap();
+        let shared: Control = Arc::default();
+        let blocked = Arc::new(AtomicU8::new(0));
+        let waits = Arc::new(AtomicUsize::new(0));
+        let guarded = GuardedTcp {
+            tcp,
+            shared: Arc::clone(&shared),
+            blocked: Arc::clone(&blocked),
+        };
+        let name = rustls::pki_types::ServerName::try_from("localhost").unwrap();
+        let connection = rustls::ClientConnection::new(tls_config().unwrap(), name).unwrap();
+        let mut deadlined = Deadlined {
+            inner: Box::new(rustls::StreamOwned::new(connection, guarded)),
+            #[cfg(unix)]
+            control,
+            shared: Arc::clone(&shared),
+            blocked: Arc::clone(&blocked),
+            deadline: Some(Instant::now() + Duration::from_millis(220)),
+            handshake_waits: Arc::clone(&waits),
+        };
+        let write_err = deadlined.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap_err();
+        assert_eq!(write_err.kind(), std::io::ErrorKind::TimedOut);
+        let write_waits = waits.load(Ordering::Relaxed);
+        assert!(write_waits >= 1, "expected handshake write to wait");
+        #[cfg(unix)]
+        assert!(
+            write_waits <= 15,
+            "stalled TLS write spun {write_waits} times instead of waiting for POLLIN"
+        );
+        #[cfg(not(unix))]
+        assert!(
+            write_waits <= 60,
+            "stalled TLS write spun {write_waits} times"
+        );
+
+        let flush_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let flush_port = flush_listener.local_addr().unwrap().port();
+        let (flush_tx, flush_rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok((stream, _)) = flush_listener.accept() {
+                let _ = flush_tx.send(stream);
+            }
+        });
+        let flush_tcp = TcpStream::connect(("127.0.0.1", flush_port)).unwrap();
+        flush_tcp.set_nonblocking(true).unwrap();
+        #[cfg(not(unix))]
+        let _flush_tcp_guard = flush_tcp;
+        let _flush_server = flush_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("flush peer accepted");
+        let flush_blocked = Arc::new(AtomicU8::new(0));
+        let flush_waits = Arc::new(AtomicUsize::new(0));
+        let mut flush_deadlined = Deadlined {
+            inner: Box::new(ReadBlockedFlush {
+                blocked: Arc::clone(&flush_blocked),
+            }),
+            #[cfg(unix)]
+            control: flush_tcp,
+            shared: Arc::default(),
+            blocked: flush_blocked,
+            deadline: Some(Instant::now() + Duration::from_millis(220)),
+            handshake_waits: Arc::clone(&flush_waits),
+        };
+        let flush_err = flush_deadlined.flush().unwrap_err();
+        assert_eq!(flush_err.kind(), std::io::ErrorKind::TimedOut);
+        let flush_count = flush_waits.load(Ordering::Relaxed);
+        assert!(flush_count >= 1, "expected handshake flush to wait");
+        #[cfg(unix)]
+        assert!(
+            flush_count <= 15,
+            "stalled TLS flush spun {flush_count} times instead of waiting for POLLIN"
+        );
+        #[cfg(not(unix))]
+        assert!(
+            flush_count <= 60,
+            "stalled TLS flush spun {flush_count} times"
+        );
     }
 }
