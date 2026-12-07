@@ -26,7 +26,9 @@ Verifies a packaged Linux GPUI Ardia build end to end under Xvfb, or natively on
        (wayland-page.png beside smoke-gpui.md), swaymsg clicks its field through the seat's cursor and the
        page counts exactly one click, wtype types into it through a virtual keyboard and the page sees the
        text exactly once, a right-click on the sidebar opens its context menu over the page and Escape shows
-       the page through that area again (wayland-menu.png, wayland-menu-closed.png), and the browser process maps
+       the page through that area again (wayland-menu.png, wayland-menu-closed.png), with New Tab set to the
+       command bar Ctrl+T over the page shows the bar over it and Escape shows the whole page again
+       (wayland-command-bar.png, wayland-command-bar-closed.png), and the browser process maps
        only the packaged lib/ardia/libwayland-client.so.0
      - quit (quitting=true, clean exit code 0)
   4. Checks scratch-data/logs/launch.log for app start failures.
@@ -915,6 +917,21 @@ export function menuBoxOverPage(page, scale) {
   return { cursor, box: { x: page.x + unit(8), y: cursor.y + unit(16), width: unit(60), height: unit(100) } };
 }
 
+export function coveredPagePixels({ width, pixels }, page, colours = [PAGE_COLOR, FIELD_COLOR], tolerance = 8) {
+  let covered = 0;
+  for (let y = page.y; y < page.y + page.height; y += 1) {
+    for (let x = page.x; x < page.x + page.width; x += 1) {
+      const at = (y * width + x) * 3;
+      const shown = colours.some(([r, g, b]) => Math.abs(pixels[at] - r) <= tolerance && Math.abs(pixels[at + 1] - g) <= tolerance && Math.abs(pixels[at + 2] - b) <= tolerance);
+      if (!shown) covered += 1;
+    }
+  }
+  return covered;
+}
+
+export const COMMAND_BAR_MIN_POINTS = 20_000;
+export const ESCAPE_KEYS = ["-s", "1000", "-k", "Escape"];
+
 export function libwaylandPaths(maps) {
   const paths = new Set();
   for (const line of maps.split("\n")) {
@@ -991,7 +1008,7 @@ export async function verifyWaylandChromeInput({ sway, listTabs, exited, results
   results.push(`PASS  chrome input: with no web page open, wtype typed Ctrl+T into Ardia and it opened a tab (${before} -> ${count})`);
 }
 
-export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, exited, results, tools = {} }) {
+export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, exited, results, setSettings = async () => {}, tools = {} }) {
   const env = clientEnv(sway);
   const swaymsg = (...args) => runTool(tools.swaymsg ?? "swaymsg", ["-s", sway.ipc, ...args], env, "swaymsg");
   const ready = await waitUntil(() => server.events("ready")[0], 20_000, "the smoke page to report its layout", exited);
@@ -1066,7 +1083,7 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     }
     if (covered < 0.9) throw new Error(`menu: a right-click on the sidebar at (${cursor.x},${cursor.y}) opened no menu over the page: only ${(covered * 100).toFixed(1)}% of the ${box.width}x${box.height} box at (${box.x},${box.y}) isn't the page (wayland-menu.png)`);
     results.push(`PASS  menu: the sidebar's context menu draws over the page, covering ${(covered * 100).toFixed(1)}% of the ${box.width}x${box.height} box at (${box.x},${box.y}) (wayland-menu.png)`);
-    await runTool(tools.wtype ?? "wtype", ["-k", "Escape"], env, "wtype");
+    await runTool(tools.wtype ?? "wtype", ESCAPE_KEYS, env, "wtype");
     let shown = 0;
     const closeDeadline = Date.now() + 5_000;
     while (Date.now() < closeDeadline) {
@@ -1078,6 +1095,31 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     results.push(`PASS  menu: Escape closed it and the page shows through the whole box again (wayland-menu-closed.png)`);
     const clicksAfterMenu = server.events("click").length;
     if (clicksAfterMenu !== 1) throw new Error(`menu: opening and closing the sidebar menu reached the page: it now counts ${clicksAfterMenu} clicks`);
+
+    await setSettings({ newTabOpens: "commandBar" });
+    const inputsBeforeBar = server.events("input").length;
+    await runTool(tools.wtype ?? "wtype", NEW_TAB_KEYS, env, "wtype");
+    const barMinimum = Math.round(COMMAND_BAR_MIN_POINTS * viewport.scale * viewport.scale);
+    let barPixels = 0;
+    const barDeadline = Date.now() + 5_000;
+    while (Date.now() < barDeadline) {
+      barPixels = coveredPagePixels(await capture("wayland-command-bar.png"), page);
+      if (barPixels >= barMinimum) break;
+      await waitTick(200);
+    }
+    if (barPixels < barMinimum) throw new Error(`command bar: Ctrl+T over the page with New Tab set to the command bar left only ${barPixels} of the page's pixels covered, under the ${barMinimum} the bar draws (wayland-command-bar.png)`);
+    results.push(`PASS  command bar: Ctrl+T over the page opened the command bar over it, covering ${barPixels} of the page's pixels (wayland-command-bar.png)`);
+    await runTool(tools.wtype ?? "wtype", ESCAPE_KEYS, env, "wtype");
+    let leftCovered = barPixels;
+    const barCloseDeadline = Date.now() + 5_000;
+    while (Date.now() < barCloseDeadline) {
+      leftCovered = coveredPagePixels(await capture("wayland-command-bar-closed.png"), page);
+      if (leftCovered <= page.width * page.height * 0.02) break;
+      await waitTick(200);
+    }
+    if (leftCovered > page.width * page.height * 0.02) throw new Error(`command bar: after Escape ${leftCovered} of the page's pixels are still covered (wayland-command-bar-closed.png)`);
+    results.push(`PASS  command bar: Escape closed it and the page shows whole again (wayland-command-bar-closed.png)`);
+    if (server.events("input").length !== inputsBeforeBar) throw new Error(`command bar: Ctrl+T and Escape reached the page's field`);
   } finally {
     pointer.close();
   }
@@ -1624,7 +1666,12 @@ export async function runSmoke(options) {
 
     if (sway) {
       const tools = { swaymsg: options.swaymsg, grim: options.grim, wtype: options.wtype, procRoot: options.procRoot, frameTimeoutMs: options.frameTimeoutMs };
-      await verifyWaylandPage({ sway, server, outRoot, runtime: layout.runtime, pids: () => (family ? family.pids() : []), exited: () => exitInfo, results, tools });
+      const setSettings = async (values) => {
+        const set = await client.request(reqId, "settings.set", { values });
+        reqId += 1;
+        return set;
+      };
+      await verifyWaylandPage({ sway, server, outRoot, runtime: layout.runtime, pids: () => (family ? family.pids() : []), exited: () => exitInfo, results, setSettings, tools });
     } else {
       const display = options.xvfb
         ? xDisplayOf(markedEnvirons(env[RUN_MARKER]), process.env)

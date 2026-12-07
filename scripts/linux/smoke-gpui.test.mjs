@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { inflateSync } from "node:zlib";
-import { FIELD_BOX, NEW_TAB_KEYS, PAGE_COLOR, FIELD_COLOR, SMOKE_PAGE, TYPED_TEXT, VIRTUAL_POINTER_MANAGER, backtraceCommand, captureBacktrace, checkLayout, checkWaylandMappings, crashedBeforeSocket, displayLaunch, encodePng, findPage, holdVirtualPointer, menuBoxOverPage, pageShare, libwaylandPaths, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parsePpm, parseProcStat, quitOnceReady, resolveAppLayout, RPM_REPOSITORY_FILES, runSmoke, sampleScreenWithX11, startSway, statusReady, swayConfig, swayEnv, tabLoaded, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
+import { FIELD_BOX, NEW_TAB_KEYS, PAGE_COLOR, FIELD_COLOR, SMOKE_PAGE, TYPED_TEXT, VIRTUAL_POINTER_MANAGER, backtraceCommand, captureBacktrace, checkLayout, checkWaylandMappings, crashedBeforeSocket, displayLaunch, encodePng, findPage, holdVirtualPointer, menuBoxOverPage, pageShare, ESCAPE_KEYS, libwaylandPaths, PAINT_MIN_PIXELS, paintVerdict, parseArgs, parsePpm, parseProcStat, quitOnceReady, resolveAppLayout, RPM_REPOSITORY_FILES, runSmoke, sampleScreenWithX11, startSway, statusReady, swayConfig, swayEnv, tabLoaded, waitForPaint, watchProcessFamily, xDisplayOf, COMPOSITED_START, launchCommand } from "./smoke-gpui.mjs";
 
 const paintedScreen = () => ({ width: 1280, height: 1024, matched: PAINT_MIN_PIXELS + 1 });
 const blankScreen = () => ({ width: 1280, height: 1024, matched: 0 });
@@ -891,11 +891,16 @@ if (args.includes("button3")) {
 }
 
 function fakeWtype(dir, { times = 1, lateClick = false, deafChrome = false } = {}) {
-  return script(join(dir, "wtype"), `import { appendFileSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+  return script(join(dir, "wtype"), `import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(join(dir, "wtype.log"))}, JSON.stringify({ args, wayland: process.env.WAYLAND_DISPLAY, runtime: process.env.XDG_RUNTIME_DIR }) + "\\n");
 if (args.includes("Escape")) {
   rmSync(${JSON.stringify(join(dir, "menu-open"))}, { force: true });
+  rmSync(${JSON.stringify(join(dir, "bar-open"))}, { force: true });
+  process.exit(0);
+}
+if (args.includes("-M") && existsSync(${JSON.stringify(join(dir, "settings.json"))})) {
+  writeFileSync(${JSON.stringify(join(dir, "bar-open"))}, "open");
   process.exit(0);
 }
 if (args.includes("-M")) {
@@ -911,7 +916,7 @@ if (${lateClick}) setTimeout(() => fetch(origin + "/event?type=click&count=2&seq
 `);
 }
 
-function fakeGrim(dir, { blank = false, menuUnderPage = false, menuStays = false } = {}) {
+function fakeGrim(dir, { blank = false, menuUnderPage = false, menuStays = false, barUnderPage = false } = {}) {
   return script(join(dir, "grim"), `import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 const args = process.argv.slice(2);
 appendFileSync(${JSON.stringify(join(dir, "grim.log"))}, JSON.stringify(args) + "\\n");
@@ -931,6 +936,7 @@ if (existsSync(menu) || (${menuStays} && existsSync(menu + ".seen"))) {
   const width = ${menuUnderPage} ? ${PAGE_RECT.x} - x : 220;
   fill({ x, y, width, height: 300 }, [250, 250, 250]);
 }
+if (!${barUnderPage} && existsSync(${JSON.stringify(join(dir, "bar-open"))})) fill({ x: ${PAGE_RECT.x + 150}, y: ${PAGE_RECT.y + 180}, width: 600, height: 110 }, [252, 252, 252]);
 writeFileSync(args.at(-1), Buffer.concat([Buffer.from("P6\\n" + width + " " + height + "\\n255\\n"), pixels]));
 `);
 }
@@ -957,6 +963,13 @@ const tabs = [];`,
       '} else if (req.method === "list_tabs") {',
       `} else if (req.method === "list_tabs") {
         if (existsSync(${JSON.stringify(join(dir, "chrome-keys"))}) && !tabs.some((tab) => tab.id === "chrome-tab")) tabs.push({ id: "chrome-tab", url: "", title: "New Tab", loading: false });`,
+    )
+    .replace(
+      '} else if (req.method === "quit") {',
+      `} else if (req.method === "settings.set") {
+        writeFileSync(${JSON.stringify(join(dir, "settings.json"))}, JSON.stringify(req.params.values));
+        socket.write(JSON.stringify({ id: req.id, result: { changed: Object.keys(req.params.values), values: req.params.values } }) + "\\n");
+      } else if (req.method === "quit") {`,
     )
     .replace(
       "tab.loading = false;",
@@ -1240,8 +1253,11 @@ test("the Wayland smoke runs Ardia on sway with no X display, sees its page draw
     ["seat", "-", "cursor", "set", ...menuAt], ["seat", "-", "cursor", "press", "button3"], ["seat", "-", "cursor", "release", "button3"],
   ]);
   assert.ok(swaymsg.every((call) => call.args[0] === "-s" && call.args[1] === call.swaysock && call.wayland === "wayland-1"));
-  const [chromeKeys, wtype, escape] = readFileSync(join(dir, "wtype.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
-  assert.deepEqual(escape.args, ["-k", "Escape"]);
+  const [chromeKeys, wtype, escape, barKeys, barEscape] = readFileSync(join(dir, "wtype.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(escape.args, ESCAPE_KEYS);
+  assert.deepEqual(barKeys.args, NEW_TAB_KEYS);
+  assert.deepEqual(barEscape.args, ESCAPE_KEYS);
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, "settings.json"), "utf8")), { newTabOpens: "commandBar" });
   assert.deepEqual(chromeKeys.args, NEW_TAB_KEYS);
   assert.equal(chromeKeys.wayland, "wayland-1");
   assert.deepEqual(wtype.args, ["-s", "1000", "-d", "30", TYPED_TEXT]);
@@ -1256,6 +1272,8 @@ test("the Wayland smoke runs Ardia on sway with no X display, sees its page draw
   assert.match(summary, new RegExp(`PASS  keyboard: wtype typed '${TYPED_TEXT}' through a virtual keyboard and the focused field holds it exactly once \\(${TYPED_TEXT.length} input events\\)`));
   assert.match(summary, /PASS  menu: the sidebar's context menu draws over the page, covering 100\.0% of the 60x100 box at \(248,276\) \(wayland-menu\.png\)/);
   assert.match(summary, /PASS  menu: Escape closed it and the page shows through the whole box again \(wayland-menu-closed\.png\)/);
+  assert.match(summary, /PASS  command bar: Ctrl\+T over the page opened the command bar over it, covering 66000 of the page's pixels \(wayland-command-bar\.png\)/);
+  assert.match(summary, /PASS  command bar: Escape closed it and the page shows whole again \(wayland-command-bar-closed\.png\)/);
   assert.ok(existsSync(join(out, "wayland-menu.png")) && existsSync(join(out, "wayland-menu-closed.png")));
   assert.match(summary, /PASS  \/proc maps: the browser process \d+ maps only the packaged libwayland-client\.so\.0/);
   assert.match(summary, /PASS  pages ran natively on Wayland \(wayland-1\)/);
@@ -1288,6 +1306,11 @@ test("a page that never draws fails the Wayland smoke and keeps the blank frame"
 test("a menu drawn under the page fails the Wayland smoke and keeps its frame", async (t) => {
   const { out } = await failingWaylandSmoke(t, (dir) => ({ grim: fakeGrim(dir, { menuUnderPage: true }) }), /menu: a right-click on the sidebar at \(216,260\) opened no menu over the page: only 0\.0% of the 60x100 box at \(248,276\) isn't the page/);
   assert.ok(existsSync(join(out, "wayland-menu.png")));
+});
+
+test("a command bar drawn under the page fails the Wayland smoke and keeps its frame", async (t) => {
+  const { out } = await failingWaylandSmoke(t, (dir) => ({ grim: fakeGrim(dir, { barUnderPage: true }) }), /command bar: Ctrl\+T over the page with New Tab set to the command bar left only 0 of the page's pixels covered, under the 20000 the bar draws/);
+  assert.ok(existsSync(join(out, "wayland-command-bar.png")));
 });
 
 test("a menu that still covers the page after Escape fails the Wayland smoke", async (t) => {
