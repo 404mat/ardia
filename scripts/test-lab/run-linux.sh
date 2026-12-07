@@ -96,6 +96,7 @@ guest_package="$guest/package.$package_kind"
 quoted_guest="$(printf '%q' "$guest")"
 note "copying $(basename "$package") and the smoke scripts into the guest"
 "$vm" ssh "mkdir -p /tmp/ardia-lab && mkdir -m 700 $quoted_guest && mkdir $quoted_guest/smoke $quoted_guest/out"
+trap '"$vm" ssh "rm -rf $quoted_guest" >/dev/null 2>&1 || true' EXIT
 "$vm" put "$package" "$guest_package"
 tar -C "$repo_root/scripts/linux" -cf - . | "$vm" ssh "tar -C $quoted_guest/smoke -xf -"
 "$vm" put "$test_lab_dir/linux-guest-smoke.sh" "$guest/linux-guest-smoke.sh"
@@ -105,7 +106,6 @@ guest_args=(--package "$guest_package" --smoke "$guest/smoke" --out "$guest/out"
 status=0
 "$vm" ssh "bash $(printf '%q ' "$guest/linux-guest-smoke.sh" "${guest_args[@]}")" >&2 || status=$?
 "$vm" ssh "tar -C $quoted_guest/out -cf - ." | tar -C "$out" -xf -
-"$vm" ssh "rm -rf $quoted_guest" || true
 {
   echo "host=$(hostname -s) vm=$linux_vm package=$(basename "$package") expected=${expected:-any} run=$run_id"
   "$vm" ssh 'uname -srm; . /etc/os-release; echo "$PRETTY_NAME"; node --version' 2>/dev/null

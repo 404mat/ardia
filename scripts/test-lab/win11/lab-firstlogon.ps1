@@ -5,10 +5,14 @@ $failed = 'C:\ardia-lab-failed'
 Start-Transcript -Path 'C:\ardia-lab-firstlogon.log' -Append
 Remove-Item -Force -ErrorAction SilentlyContinue $ready, $failed
 try {
-  Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope LocalMachine -Force
-  powercfg /change monitor-timeout-ac 0
-  powercfg /change standby-timeout-ac 0
+  try { Set-ExecutionPolicy -ExecutionPolicy RemoteSigned -Scope LocalMachine -Force } catch { Write-Output "Set-ExecutionPolicy: $_" }
+  if ((Get-ExecutionPolicy -Scope LocalMachine) -ne 'RemoteSigned') { throw 'the LocalMachine execution policy is not RemoteSigned' }
+  foreach ($change in @(@('/change', 'monitor-timeout-ac', '0'), @('/change', 'standby-timeout-ac', '0'))) {
+    powercfg @change
+    if ($LASTEXITCODE -ne 0) { throw "powercfg $($change -join ' ') exited $LASTEXITCODE" }
+  }
   reg add 'HKCU\Control Panel\Desktop' /v ScreenSaveActive /t REG_SZ /d 0 /f | Out-Null
+  if ($LASTEXITCODE -ne 0) { throw "reg add ScreenSaveActive exited $LASTEXITCODE" }
   Get-PSDrive -PSProvider FileSystem | ForEach-Object {
     $inf = Join-Path $_.Root 'NetKVM\w11\ARM64'
     if (Test-Path $inf) { pnputil /add-driver (Join-Path $inf '*.inf') /install | Out-Null }

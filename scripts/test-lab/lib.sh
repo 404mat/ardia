@@ -24,8 +24,8 @@ lab_host() {
 }
 
 safe_id() {
-  [[ "$1" =~ ^[A-Za-z0-9._-]+$ ]] && [ "$1" != . ] && [ "$1" != .. ] || die "${2:-an id} may hold only letters, digits, '.', '_' and '-', got '$1'"
-  echo "$1"
+  [[ "$1" =~ ^[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || die "${2:-an id} starts with a letter or digit and holds only letters, digits, '.', '_' and '-', got '$1'"
+  printf '%s\n' "$1"
 }
 
 lab_ssh() {

@@ -194,7 +194,7 @@ test("a hostile package name never reaches a remote shell as code", () => {
   assert.ok(!existsSync(join(ssh.home, "test-lab/runs", runs[0], "package.tar.xz")), "cleanup removed the staged package");
   for (const where of [ssh.home, ssh.bin, here]) assert.ok(!existsSync(join(where, "PWNED")) && !existsSync(join(where, "PWNED2")));
   assert.ok(existsSync(join(ssh.home, "test-lab/runs", runs[0], "repo")));
-  assert.match(run("run-linux.sh", ["--release", "v1.0.0", "--run-id", "a;b"]).stderr, /may hold only letters/);
+  assert.match(run("run-linux.sh", ["--release", "v1.0.0", "--run-id", "a;b"]).stderr, /holds only letters, digits/);
 });
 
 test("run-macos.sh takes exactly one source and a known architecture", () => {
@@ -263,6 +263,9 @@ test("lab host aliases come from the caller, never from the repo", () => {
   assert.equal(pick("", { ARDIA_LAB_HOST: "lab-a" }), "lab-a");
   assert.equal(pick("lab-b", { ARDIA_LAB_HOST: "lab-a" }), "lab-b");
   assert.equal(pick("localhost"), "local");
+  const id = (value) => spawnSync("bash", ["-c", `. "${join(here, "lib.sh")}"; safe_id "$1" test-id`, "_", value], { encoding: "utf8" });
+  assert.equal(id("linux-20261207T000000Z-1").stdout, "linux-20261207T000000Z-1\n");
+  for (const bad of ["-nnnnnnnnnnnn", "-e", "..", ".hidden", "a/b", "a b", ""]) assert.notEqual(id(bad).status, 0, bad);
   const files = [...readdirSync(here).map((f) => join(here, f)), ...readdirSync(join(here, "win11")).map((f) => join(here, "win11", f)), join(here, "../../.agents/guides/test-lab.md")];
   for (const file of files) {
     if (file.endsWith(".test.mjs") || !statSync(file).isFile()) continue;

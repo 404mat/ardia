@@ -196,7 +196,7 @@ export async function runCheck(options) {
     const openArgs = ["-g", "-n", "--arch", options.arch, ...Object.entries(env).flatMap(([k, v]) => ["--env", `${k}=${v}`]), "--stdout", log, "--stderr", log, launched];
     focusWatch = setInterval(() => {
       const front = frontmostPid();
-      if (front && appPids(launchedExecutable).includes(front)) focusTheft.push(front);
+      if (front && !before.has(front) && appPids(launchedExecutable).includes(front)) focusTheft.push(front);
     }, 250);
     await new Promise((done, fail) => execFile("open", openArgs, { timeout: 30_000 }, (error) => (error ? fail(error) : done())));
     pass(`open -g -n --arch ${options.arch} with ARDIA_BACKGROUND=1 ARDIA_TEST_INPUT=1 ARDIA_DATA_DIR=${options.data}`);

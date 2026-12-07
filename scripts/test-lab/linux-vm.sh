@@ -56,6 +56,7 @@ install_key() {
   key_works "$addr" && return 0
   command -v sshpass >/dev/null || die "the guest has no key yet and sshpass isn't installed (brew install hudochenkov/sshpass/sshpass)"
   for attempt in 1 2 3 4 5 6 7 8 9 10; do
+    key_works "$addr" && return 0
     SSHPASS="${ARDIA_LAB_VM_PASSWORD:-admin}" sshpass -e ssh-copy-id -f -i "$linux_vm_key.pub" "${pass_opts[@]}" "$linux_vm_user@$addr" >/dev/null 2>&1 && key_works "$addr" && return 0
     note "waiting for the guest's sshd (attempt $attempt)"
     sleep 3
