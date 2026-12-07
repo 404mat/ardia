@@ -1118,11 +1118,7 @@ pub fn retarget(window: &str, win: &mut Window, cx: &mut App) -> bool {
         let collapse = (s.kind == Some(DragKind::Row) && s.source.is_some())
             || s.kind == Some(DragKind::Group);
         let mut armed: Option<(TabId, SplitHalf)> = None;
-        if away || into {
-            s.rest = None;
-            s.spot = None;
-            s.gap = None;
-        } else if split_over_tiles {
+        if away || into || split_over_tiles {
             s.rest = None;
             s.spot = None;
             s.gap = None;
