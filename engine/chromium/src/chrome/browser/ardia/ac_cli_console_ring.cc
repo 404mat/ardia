@@ -68,6 +68,26 @@ std::string Truncated(std::u16string_view text, size_t bytes) {
   return out;
 }
 
+GURL ClipConsolePolicyUrl(const GURL& url) {
+  if (!url.is_valid()) {
+    return GURL();
+  }
+  std::string out;
+  if (url.SchemeIsHTTPOrHTTPS() || url.SchemeIsWSOrWSS() ||
+      url.SchemeIsFile()) {
+    GURL::Replacements strip;
+    strip.ClearUsername();
+    strip.ClearPassword();
+    strip.ClearQuery();
+    strip.ClearRef();
+    base::TruncateUTF8ToByteSize(url.ReplaceComponents(strip).spec(),
+                                 kMaxSource, &out);
+    return GURL(out);
+  }
+  base::TruncateUTF8ToByteSize(url.spec(), kMaxSource, &out);
+  return GURL(out);
+}
+
 uint64_t& LastGeneration() {
   static uint64_t generation = 0;
   return generation;
@@ -169,7 +189,6 @@ struct ConsoleEntry {
   int line = 0;
   double time = 0;
   GURL frame_url;
-  GURL page_url;
 };
 
 class ConsoleRing : public content::WebContentsObserver,
@@ -196,16 +215,16 @@ class ConsoleRing : public content::WebContentsObserver,
     entry.main_frame =
         source_frame && !source_frame->GetParentOrOuterDocument();
     entry.withheld = !source_frame || !FrameInspectable(source_frame);
-    if (source_frame) {
-      entry.frame_url = source_frame->GetLastCommittedURL();
-    }
-    entry.page_url = web_contents()->GetLastCommittedURL();
+    const GURL& page_url = web_contents()->GetLastCommittedURL();
     entry.source = Truncated(source_id, kMaxSource);
     const GURL source_url(entry.source);
     entry.plugin_restricted =
         ConsoleFramePluginRestricted(source_frame) ||
-        ConsolePluginRefusedUrl(entry.page_url) ||
+        ConsolePluginRefusedUrl(page_url) ||
         (source_url.is_valid() && ConsolePluginRefusedUrl(source_url));
+    if (source_frame) {
+      entry.frame_url = ClipConsolePolicyUrl(source_frame->GetLastCommittedURL());
+    }
     entry.line = std::max(0, static_cast<int>(line_no));
     entry.time = base::Time::Now().InMillisecondsFSinceUnixEpoch();
     entries_.push_back(std::move(entry));
@@ -251,8 +270,6 @@ class ConsoleRing : public content::WebContentsObserver,
           (entry.plugin_restricted ||
            (entry.frame_url.is_valid() &&
             ConsolePluginRefusedUrl(entry.frame_url)) ||
-           (entry.page_url.is_valid() &&
-            ConsolePluginRefusedUrl(entry.page_url)) ||
            (source_url.is_valid() && ConsolePluginRefusedUrl(source_url)));
       const bool now_withheld =
           entry.withheld || plugin_blocked ||

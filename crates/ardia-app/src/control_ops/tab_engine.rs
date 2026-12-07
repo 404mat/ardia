@@ -4,6 +4,7 @@ use ardia_state::TabId;
 use serde_json::{Map, Value, json};
 
 use super::redact::{redact_text, redact_url};
+use super::source_maps::safe_whole;
 use super::table::{Done, Run, SocketMethod};
 use super::targets::{Serving, tab_of};
 use crate::coordinator::AppCoordinator;
@@ -495,11 +496,8 @@ fn screenshot(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             "x": clip["x"], "y": clip["y"], "width": clip["width"], "height": clip["height"],
         });
     }
-    if let Some(edge) = params.get("maxEdge").and_then(Value::as_f64)
-        && edge.is_finite()
-        && edge.fract() == 0.0
-    {
-        params["maxEdge"] = json!(edge as i64);
+    if let Some(edge) = safe_whole(params.get("maxEdge")) {
+        params["maxEdge"] = json!(edge);
     }
     forward(
         c,
@@ -563,16 +561,7 @@ pub fn checked_act_params(params: &Value) -> Result<(), ControlError> {
                 return Err(bad("key must be a valid key name or character."));
             }
             let code = params.get("code").and_then(Value::as_str).unwrap_or("");
-            let modifiers = params
-                .get("modifiers")
-                .and_then(|v| {
-                    v.as_u64().or_else(|| {
-                        v.as_f64().and_then(|f| {
-                            (f.is_finite() && f.fract() == 0.0 && f >= 0.0).then_some(f as u64)
-                        })
-                    })
-                })
-                .unwrap_or(0);
+            let modifiers = safe_whole(params.get("modifiers")).unwrap_or(0);
             if key.eq_ignore_ascii_case("ContextMenu")
                 || code.eq_ignore_ascii_case("ContextMenu")
                 || ((modifiers & 8) != 0
@@ -636,12 +625,8 @@ fn act_as(c: &AppCoordinator, connection: u64, mut params: Value, done: Done, re
         "consoleLimit",
         "networkLimit",
     ] {
-        if let Some(n) = params.get(key).and_then(Value::as_f64)
-            && n.is_finite()
-            && n.fract() == 0.0
-            && (0.0..=9_007_199_254_740_991.0).contains(&n)
-        {
-            params[key] = json!(n as i64);
+        if let Some(n) = safe_whole(params.get(key)) {
+            params[key] = json!(n);
         }
     }
     forward_with_transform(c, connection, params, done, ACT, reader, redact_act_reply);

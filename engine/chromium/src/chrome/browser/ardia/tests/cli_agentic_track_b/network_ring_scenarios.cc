@@ -305,6 +305,53 @@ void TestNetworkRingCaptureWithholdingEvictionAndOtr() {
   CHECK(cli_net.has_value());
   CHECK(cli_net->FindList("entries")->size() == 3);
 
+  content::RenderFrameHost huge_rfh;
+  huge_rfh.token = "HUGE-URL";
+  huge_rfh.url = GURL("https://blocked-later.example/frame/" +
+                      std::string(200000, 'c') + "?secret=" +
+                      std::string(20000, 's'));
+  content::WebContents huge_wc;
+  huge_wc.main_frame = &huge_rfh;
+  huge_wc.committed_url =
+      GURL("https://public.example/page/" + std::string(200000, 'p'));
+  ardia::WatchNetworkOf(&huge_wc);
+  ardia::WatchConsoleOf(&huge_wc);
+  auto huge_load = MakeLoad("https://huge.example/p/" +
+                                std::string(200000, 'a') + "?q=" +
+                                std::string(50000, 'b'),
+                            "GET", 500, net::OK, 20);
+  huge_wc.NotifyResourceLoadComplete(&huge_rfh, req, huge_load.final_url,
+                                     huge_load);
+  huge_wc.NotifyConsoleMessage(&huge_rfh, blink::mojom::ConsoleMessageLevel::kError,
+                               u"Huge url warning", 1,
+                               u"https://huge.example/app.js");
+  auto huge_net = ardia::NetworkDelta(&huge_wc, 0, std::nullopt, 10);
+  CHECK(huge_net.has_value());
+  const auto* huge_list = huge_net->FindList("entries");
+  CHECK(huge_list && huge_list->size() == 1);
+  const std::string* huge_out_url = (*huge_list)[0].GetDict().FindString("url");
+  CHECK(huge_out_url && huge_out_url->size() <= 512 &&
+        huge_out_url->find('?') == std::string::npos);
+  size_t seen_policy_url_max = 0;
+  int policy_checks = 0;
+  StubUrlInspectionFilter() = [&](const GURL& u) {
+    ++policy_checks;
+    seen_policy_url_max = std::max(seen_policy_url_max, u.spec().size());
+    return u.spec().find("blocked-later.example") == std::string::npos;
+  };
+  huge_rfh.url = GURL("https://public.example/clean");
+  auto huge_net_blocked = ardia::NetworkDelta(&huge_wc, 0, std::nullopt, 10);
+  CHECK(huge_net_blocked.has_value());
+  CHECK(huge_net_blocked->FindList("entries")->empty());
+  CHECK(huge_net_blocked->FindInt("withheld").value_or(0) == 1);
+  auto huge_con_blocked = ardia::ConsoleDelta(&huge_wc, 0, std::nullopt, 10);
+  CHECK(huge_con_blocked.has_value());
+  CHECK(huge_con_blocked->FindList("entries")->empty());
+  CHECK(huge_con_blocked->FindInt("withheld").value_or(0) == 1);
+  CHECK(policy_checks >= 2);
+  CHECK(seen_policy_url_max <= 512);
+  StubUrlInspectionFilter() = nullptr;
+
   content::RenderFrameHost blank_main;
   blank_main.token = "BLANK-MAIN";
   blank_main.url = GURL("https://public.example/host");

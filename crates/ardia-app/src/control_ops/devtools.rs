@@ -5,6 +5,7 @@ use crate::control_scope::PerScope;
 use futures::StreamExt as _;
 use serde_json::{Map, Value, json};
 
+use super::source_maps::safe_whole;
 use super::tab_engine::{engine_failure, engine_tab};
 use super::table::{Done, Run, SocketMethod};
 use super::targets::{STOPPED, Serving, tab_of};
@@ -249,21 +250,7 @@ struct Command {
 }
 
 fn normalized_timeout_ms(value: &Value) -> Value {
-    if let Some(n) = value.as_i64() {
-        return json!(n);
-    }
-    if let Some(n) = value.as_u64() {
-        return json!(n);
-    }
-    if let Some(f) = value.as_f64()
-        && f.is_finite()
-        && f.fract() == 0.0
-        && f >= 0.0
-        && f <= i64::MAX as f64
-    {
-        return json!(f as i64);
-    }
-    value.clone()
+    safe_whole(Some(value)).map_or_else(|| value.clone(), |n| json!(n))
 }
 
 fn send_args(connection: u64, session: i64, command: &Command, timeout: Option<&Value>) -> Value {

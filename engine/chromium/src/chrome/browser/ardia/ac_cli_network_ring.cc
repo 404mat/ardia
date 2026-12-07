@@ -71,6 +71,22 @@ std::string ClipBytes(const std::string& text, size_t max_bytes) {
   return out;
 }
 
+std::string StripAndClipUrl(const GURL& url) {
+  GURL::Replacements strip;
+  strip.ClearUsername();
+  strip.ClearPassword();
+  strip.ClearQuery();
+  strip.ClearRef();
+  return ClipBytes(url.ReplaceComponents(strip).spec(), kMaxUrlBytes);
+}
+
+GURL ClipPolicyUrl(const GURL& url) {
+  if (!url.is_valid()) return GURL();
+  if (url.SchemeIsHTTPOrHTTPS() || url.SchemeIsWSOrWSS() || url.SchemeIsFile())
+    return GURL(StripAndClipUrl(url));
+  return GURL(ClipBytes(url.spec(), kMaxUrlBytes));
+}
+
 uint64_t& LastGeneration() {
   static uint64_t generation = 0;
   return generation;
@@ -217,8 +233,6 @@ struct NetworkEntry {
   bool withheld = false;
   bool plugin_restricted = false;
   GURL frame_url;
-  GURL page_url;
-  GURL raw_url;
 };
 
 class NetworkRing : public content::WebContentsObserver,
@@ -256,17 +270,17 @@ class NetworkRing : public content::WebContentsObserver,
     entry.slow = duration_ms >= kSlowNetworkRequestMs;
     entry.withheld = !render_frame_host || !FrameInspectable(render_frame_host);
     if (!entry.withheld) {
-      entry.frame_url = render_frame_host->GetLastCommittedURL();
-      entry.page_url = web_contents()->GetLastCommittedURL();
+      const GURL& frame_url = render_frame_host->GetLastCommittedURL();
+      const GURL& page_url = web_contents()->GetLastCommittedURL();
       entry.method = ClipBytes(info.method.empty() ? std::string("GET")
                                                    : info.method,
                                kMaxMethodBytes);
       const GURL& chosen =
           info.final_url.is_valid() ? info.final_url : original_url;
-      entry.raw_url = chosen;
       entry.plugin_restricted =
           FramePluginRestricted(render_frame_host) ||
-          PluginRefusedUrl(entry.page_url) || PluginRefusedUrl(chosen);
+          PluginRefusedUrl(page_url) || PluginRefusedUrl(chosen);
+      entry.frame_url = ClipPolicyUrl(frame_url);
       entry.url = SanitizeNetworkUrl(chosen);
       entry.status = info.http_status_code;
       if (info.net_error != net::OK) {
@@ -276,12 +290,8 @@ class NetworkRing : public content::WebContentsObserver,
       entry.resource_type = ResourceTypeName(info.request_destination);
       entry.duration_ms = duration_ms;
     }
-    if (entry.failed) {
-      ++Counts().failed;
-    }
-    if (entry.slow) {
-      ++Counts().slow;
-    }
+    if (entry.failed) ++Counts().failed;
+    if (entry.slow) ++Counts().slow;
     entries_.push_back(std::move(entry));
     ++Counts().captured;
     if (entries_.size() > kNetworkRingSize) {
@@ -320,9 +330,7 @@ class NetworkRing : public content::WebContentsObserver,
       const bool plugin_blocked =
           !allow_file_pages &&
           (entry.plugin_restricted ||
-           (entry.frame_url.is_valid() && PluginRefusedUrl(entry.frame_url)) ||
-           (entry.page_url.is_valid() && PluginRefusedUrl(entry.page_url)) ||
-           (entry.raw_url.is_valid() && PluginRefusedUrl(entry.raw_url)));
+           (entry.frame_url.is_valid() && PluginRefusedUrl(entry.frame_url)));
       const bool now_withheld =
           entry.withheld || plugin_blocked ||
           (profile && entry.frame_url.is_valid() &&
@@ -450,12 +458,7 @@ std::string SanitizeNetworkUrl(const GURL& url) {
   }
   if (url.SchemeIsHTTPOrHTTPS() || url.SchemeIsWSOrWSS() ||
       url.SchemeIsFile()) {
-    GURL::Replacements strip;
-    strip.ClearUsername();
-    strip.ClearPassword();
-    strip.ClearQuery();
-    strip.ClearRef();
-    return ClipBytes(url.ReplaceComponents(strip).spec(), kMaxUrlBytes);
+    return StripAndClipUrl(url);
   }
   if (url.SchemeIsBlob() || url.SchemeIsFileSystem()) {
     const url::Origin origin = url::Origin::Create(url);
