@@ -210,6 +210,7 @@ pub struct X11ClientState {
     pub(crate) windows: HashMap<xproto::Window, WindowRef>,
     pub(crate) mouse_focused_window: Option<xproto::Window>,
     pub(crate) keyboard_focused_window: Option<xproto::Window>,
+    last_active_window: Option<xproto::Window>,
     pub(crate) xkb: xkbc::State,
     keyboard_layout: LinuxKeyboardLayout,
     pub(crate) ximc: Option<X11rbClient<Rc<XCBConnection>>>,
@@ -268,6 +269,9 @@ impl X11ClientStatePtr {
         }
         if state.keyboard_focused_window == Some(x_window) {
             state.keyboard_focused_window = None;
+        }
+        if state.last_active_window == Some(x_window) {
+            state.last_active_window = None;
         }
         if state.cursor_hidden_window == Some(x_window) {
             state.cursor_hidden_window = None;
@@ -541,6 +545,7 @@ impl X11Connection {
                 windows: HashMap::default(),
                 mouse_focused_window: None,
                 keyboard_focused_window: None,
+                last_active_window: None,
                 xkb: xkb_state,
                 keyboard_layout,
                 ximc,
@@ -1118,12 +1123,14 @@ impl X11Client {
                 let Some(window) = self.get_window(event.event) else {
                     if let Some((window, id)) = self.native_view_owner(event.event) {
                         window.native_views.notify_focused(id);
+                        self.0.borrow_mut().last_active_window = Some(window.x_window);
                     }
                     return Some(());
                 };
                 window.set_active(true);
                 let mut state = self.0.borrow_mut();
                 state.keyboard_focused_window = Some(event.event);
+                state.last_active_window = Some(event.event);
                 if let Some(handler) = state.xim_handler.as_mut() {
                     handler.window = event.event;
                 }
@@ -1848,6 +1855,7 @@ impl X11Client {
         let mut state = self.0.borrow_mut();
         let parent_window = state
             .keyboard_focused_window
+            .or(state.last_active_window)
             .and_then(|focused_window| state.windows.get(&focused_window))
             .map(|w| w.window.clone());
         let x_window = state

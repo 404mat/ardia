@@ -409,6 +409,7 @@ pub(crate) struct WaylandClientState {
     button_pressed: Option<MouseButton>,
     mouse_focused_window: Option<WaylandWindowStatePtr>,
     keyboard_focused_window: Option<WaylandWindowStatePtr>,
+    last_active_window: Option<WaylandWindowStatePtr>,
     loop_handle: LoopHandle<'static, ()>,
     cursor_style: Option<CursorStyle>,
     cursor_hidden_window: Option<WaylandWindowStatePtr>,
@@ -1350,6 +1351,11 @@ impl WaylandClientStatePtr {
         {
             state.cursor_hidden_window = Some(window);
         }
+        if let Some(window) = state.last_active_window.take()
+            && !window.ptr_eq(&closed_window)
+        {
+            state.last_active_window = Some(window);
+        }
         drop(state);
         crate::fast::popup_host::wayland::window_closed(&closed_window);
     }
@@ -1706,6 +1712,7 @@ impl WaylandConnection {
             button_pressed: None,
             mouse_focused_window: None,
             keyboard_focused_window: None,
+            last_active_window: None,
             loop_handle: handle.clone(),
             enter_token: None,
             cursor_style: None,
@@ -1962,7 +1969,13 @@ impl WaylandConnection {
                 });
                 (Some(parent), popup_grab.flatten())
             }
-            _ => (state.keyboard_focused_window.clone(), None),
+            _ => (
+                state
+                    .keyboard_focused_window
+                    .clone()
+                    .or_else(|| state.last_active_window.clone()),
+                None,
+            ),
         };
 
         let target_output = params.display_id.and_then(|display_id| {
@@ -2730,6 +2743,11 @@ impl Dispatch<wl_keyboard::WlKeyboard, ()> for WaylandClientStatePtr {
             wl_keyboard::Event::Enter { surface, .. } => {
                 state.keyboard_focused_window = get_window(&mut state, &surface.id());
                 state.enter_token = Some(());
+                if let Some(window) = state.keyboard_focused_window.clone()
+                    && window.toplevel().is_some()
+                {
+                    state.last_active_window = Some(window);
+                }
 
                 if let Some(window) = state.keyboard_focused_window.clone() {
                     drop(state);
