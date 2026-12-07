@@ -325,12 +325,7 @@ impl Pillars {
                 folder
             };
             let journaled = self.shared.journal.lock().ids_of(&self.id, &decl.name);
-            let busy = self
-                .shared
-                .journal
-                .lock()
-                .flying_anywhere(&target.to_string_lossy());
-            let staged = if busy {
+            let staged = if self.shared.busy(&self.id, &target) {
                 Ok(())
             } else {
                 staging::stage_prepared(&self.dir, &decl.path, &target, |next| {
@@ -355,7 +350,12 @@ impl Pillars {
             && let Some(target) = staging::staged_dir(data_dir, &self.id, SCRIPTS_NAME)
         {
             declared.insert(SCRIPTS_NAME.to_owned());
-            match staging::write_tree(&target, &set.synthesize(&self.id, &self.name, config)) {
+            let staged = if self.shared.busy(&self.id, &target) {
+                Ok(())
+            } else {
+                staging::write_tree(&target, &set.synthesize(&self.id, &self.name, config))
+            };
+            match staged {
                 Ok(()) => wanted.push(Wanted {
                     name: SCRIPTS_NAME.to_owned(),
                     digest: staging::digest(&target),

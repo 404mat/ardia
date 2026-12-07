@@ -156,9 +156,23 @@ pub fn worker_js(styles: &[LiveStyle]) -> String {
     )
 }
 
+pub const FRAME_SIGNAL: &str = "frame";
+pub const BRIDGE_SIGNAL: &str = "bridge";
+pub const BRIDGE_FLAG: &str = "__ardiaPluginBridgeFrame";
+
 pub fn frame_register_js() -> String {
     format!(
-        "(() => {{\n  const handlers = globalThis.webkit && globalThis.webkit.messageHandlers;\n  const port = handlers && handlers[{handler}];\n  if (port) port.postMessage(\"frame\").catch(() => {{}});\n}})();\n",
+        "(() => {{\n  const handlers = globalThis.webkit && globalThis.webkit.messageHandlers;\n  const port = handlers && handlers[{handler}];\n  if (port) port.postMessage({signal}).catch(() => {{}});\n}})();\n",
         handler = text(FRAME_HANDLER),
+        signal = text(FRAME_SIGNAL),
+    )
+}
+
+pub fn bridge_register_js() -> String {
+    format!(
+        "if (!globalThis[{flag}] && globalThis.top !== globalThis) {{\n  Object.defineProperty(globalThis, {flag}, {{ value: true }});\n  const handlers = globalThis.webkit && globalThis.webkit.messageHandlers;\n  const port = handlers && handlers[{handler}];\n  if (port) port.postMessage({signal}).catch(() => {{}});\n}}\n",
+        flag = text(BRIDGE_FLAG),
+        handler = text(FRAME_HANDLER),
+        signal = text(BRIDGE_SIGNAL),
     )
 }

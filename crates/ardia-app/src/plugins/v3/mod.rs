@@ -33,6 +33,8 @@ mod cleanup_tests;
 #[cfg(test)]
 mod confine_tests;
 #[cfg(test)]
+mod defer_tests;
+#[cfg(test)]
 mod hardening_tests;
 #[cfg(test)]
 mod late_tests;

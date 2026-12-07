@@ -77,6 +77,28 @@ class ExtensionsReloadTests(unittest.TestCase):
         finish = body("void Finish(")
         self.assertLess(finish.index("scripts_install_.RunAndReset()"), finish.index("reply_.Send"))
 
+    def test_shared_module_imports_are_checked_like_unpacked_installer_before_registration(self):
+        imports = body("std::string ImportProblem(")
+        self.assertIn("SharedModuleInfo::ImportsModules(extension)", imports)
+        self.assertIn("SharedModuleInfo::GetImports(extension)", imports)
+        self.assertIn("ExtensionRegistry::EVERYTHING", imports)
+        missing = imports.index("if (!imported_module)")
+        shared = imports.index("!SharedModuleInfo::IsSharedModule(imported_module)")
+        version = imports.index("imported_module->version().CompareTo(version_required) < 0")
+        self.assertLess(missing, shared)
+        self.assertLess(shared, version)
+        self.assertIn("version_required.IsValid()", imports)
+        self.assertIn("'import' extension is not installed.", imports)
+        self.assertIn("'import' is not a shared module.", imports)
+        self.assertIn("'import' version requested is newer than what is installed.", imports)
+        start = body("void Start(")
+        self.assertLess(start.index("ImportProblem(profile_.get(), parsed_.get())"), start.index("check_group_->Start("))
+        checked = body("void Checked(")
+        self.assertLess(
+            checked.index("ImportProblem(profile_.get(), parsed_.get())"),
+            checked.index("OnExtensionInstalled(parsed_.get()"),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

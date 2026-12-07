@@ -179,7 +179,8 @@ pub fn confirm(target: &Path) -> Result<(), String> {
     let removed = match std::fs::symlink_metadata(&prev) {
         Ok(meta) if meta.is_dir() => std::fs::remove_dir_all(&prev),
         Ok(_) => std::fs::remove_file(&prev),
-        Err(_) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
     };
     removed.map_err(|error| format!("{CONFIRM_FAILED} ({error})"))
 }

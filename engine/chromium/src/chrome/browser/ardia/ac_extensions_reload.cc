@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -16,6 +17,7 @@
 #include "base/strings/utf_string_conversions.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/values.h"
+#include "base/version.h"
 #include "chrome/browser/ardia/ac_scripts_policy.h"
 #include "chrome/browser/profiles/profile.h"
 #include "components/crx_file/id_util.h"
@@ -38,6 +40,7 @@
 #include "extensions/common/file_util.h"
 #include "extensions/common/manifest.h"
 #include "extensions/common/manifest_constants.h"
+#include "extensions/common/manifest_handlers/shared_module_info.h"
 #include "extensions/common/mojom/manifest.mojom-shared.h"
 
 extern bool (*g_ardia_unpacked_path_allowed)(const base::FilePath& requested,
@@ -149,6 +152,32 @@ ParsedReload ParseForReload(const base::FilePath& load_path,
   return parsed;
 }
 
+std::string ImportProblem(Profile* profile, const Extension* extension) {
+  using extensions::SharedModuleInfo;
+  if (!SharedModuleInfo::ImportsModules(extension)) {
+    return std::string();
+  }
+  ExtensionRegistry* registry = ExtensionRegistry::Get(profile);
+  const std::vector<SharedModuleInfo::ImportInfo>& imports =
+      SharedModuleInfo::GetImports(extension);
+  for (const SharedModuleInfo::ImportInfo& import : imports) {
+    const base::Version version_required(import.minimum_version);
+    const Extension* imported_module = registry->GetExtensionById(
+        import.extension_id, ExtensionRegistry::EVERYTHING);
+    if (!imported_module) {
+      return "'import' extension is not installed.";
+    }
+    if (!SharedModuleInfo::IsSharedModule(imported_module)) {
+      return "'import' is not a shared module.";
+    }
+    if (version_required.IsValid() &&
+        imported_module->version().CompareTo(version_required) < 0) {
+      return "'import' version requested is newer than what is installed.";
+    }
+  }
+  return std::string();
+}
+
 int ReloadFlags(Profile* profile, const std::string& id) {
   bool allow_file_access = extensions::Manifest::ShouldAlwaysAllowFileAccess(
       extensions::mojom::ManifestLocation::kUnpacked);
@@ -182,6 +211,13 @@ class ReloadInstall : public base::RefCounted<ReloadInstall> {
   ReloadInstall& operator=(const ReloadInstall&) = delete;
 
   void Start() {
+    if (!profile_) {
+      return Finish("The profile closed");
+    }
+    if (const std::string problem = ImportProblem(profile_.get(), parsed_.get());
+        !problem.empty()) {
+      return Finish(problem);
+    }
     policy_check_ =
         std::make_unique<extensions::PolicyCheck>(profile_.get(), parsed_);
     requirements_check_ =
@@ -215,6 +251,10 @@ class ReloadInstall : public base::RefCounted<ReloadInstall> {
     const std::string id = parsed_->id();
     if (registry->GetInstalledExtension(id) != previous_.get()) {
       return Finish("The extension changed while it was checked");
+    }
+    if (const std::string problem = ImportProblem(profile_.get(), parsed_.get());
+        !problem.empty()) {
+      return Finish(problem);
     }
     extensions::PermissionsUpdater permissions(profile_.get());
     permissions.InitializePermissions(parsed_.get());

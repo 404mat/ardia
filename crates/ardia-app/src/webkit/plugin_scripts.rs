@@ -295,7 +295,7 @@ fn live_frames(
     .collect()
 }
 
-fn note_frame(message: &WKScriptMessage, owner: &str) {
+fn note_frame(message: &WKScriptMessage, owner: &str, signal: &str) {
     let info = unsafe { message.frameInfo() };
     if unsafe { info.isMainFrame() } {
         return;
@@ -317,13 +317,15 @@ fn note_frame(message: &WKScriptMessage, owner: &str) {
         else {
             return;
         };
-        let bridged =
-            entry.inbound.is_some() && webkit_bridge::frame_matches(&entry.bridge_frames, &href);
+        let rules = entry.inbound.as_ref().map(|_| entry.bridge_frames.clone());
         let frame = Frame {
             web: Weak::from(&*web),
             info,
         };
-        registry.frames.note(owner, frame, bridged, alive);
+        let rules = rules.as_deref();
+        registry
+            .frames
+            .register(owner, frame, signal, rules, &href, alive);
     });
 }
 
@@ -501,14 +503,14 @@ fn received(
     let name = unsafe { message.world().name() }
         .map(|name| name.to_string())
         .unwrap_or_default();
+    let body = unsafe { message.body() };
+    let text = body.downcast_ref::<NSString>().map(|text| text.to_string());
     if unsafe { message.name() }.to_string() == FRAME_HANDLER {
         if let Some(owner) = webkit_bridge::owner_of_world(&name) {
-            note_frame(message, owner);
+            note_frame(message, owner, text.as_deref().unwrap_or_default());
         }
         return give(reply, Ok("null".into()));
     }
-    let body = unsafe { message.body() };
-    let text = body.downcast_ref::<NSString>().map(|text| text.to_string());
     let Some(owner) = webkit_bridge::owner_of_world(&name).map(str::to_owned) else {
         return give(reply, Err("this world has no plugin bridge".into()));
     };

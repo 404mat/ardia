@@ -485,9 +485,18 @@ impl ScriptSet {
                 style: true,
             });
         }
+        let register = style_shim::bridge_register_js();
         for script in &self.scripts {
+            let code = script.code.join("\n;\n");
+            let body = match bridge_plugin.is_some()
+                && script.world == World::Isolated
+                && script.rule.all_frames
+            {
+                true => format!("{register}{code}"),
+                false => code,
+            };
             out.push(WebKitScript {
-                source: guarded(&script.rule, &script.code.join("\n;\n")),
+                source: guarded(&script.rule, &body),
                 at_start: script.run_at == RunAt::DocumentStart,
                 main_world: script.world == World::Main,
                 all_frames: script.rule.all_frames,

@@ -555,7 +555,6 @@ impl Themes {
         };
         json!({
             "active": active,
-            "host": state.host,
             "base": themes.bases.first().map(|(id, overlay)| json!({ "id": id, "overrides": label(overlay) })),
             "bases": themes.bases.iter().map(|(id, overlay)| json!({ "id": id, "overrides": label(overlay) })).collect::<Vec<_>>(),
             "sites": themes.sites.iter().map(|(site, id, overlay)| json!({ "site": site, "id": id, "overrides": label(overlay) })).collect::<Vec<_>>(),

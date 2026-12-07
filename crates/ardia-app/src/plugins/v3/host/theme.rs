@@ -126,5 +126,5 @@ pub fn module(ctx: &Arc<PluginCtx>, pillars: Option<&Arc<Pillars>>) -> HostModul
             CHANGED,
             "{ dark: boolean; tokens: Record<string, string>; revision: number }",
         )
-        .event(OVERRIDES, "{ active: boolean; host: string | null; layered: boolean }")
+        .event(OVERRIDES, "{ active: boolean; layered: boolean }")
 }

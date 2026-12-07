@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use super::crx;
-use super::extensions_round::{Round, now_ms, under};
+use super::extensions_round::{Round, now_ms, same_path, under};
 use super::staging::{self, Journal, Owned, valid_extension_id};
 
 pub const LIST: &str = "ac_extensions_list";
@@ -134,6 +134,8 @@ pub fn sync(
 pub const ROLLED_BACK: &str =
     "another profile couldn't take the update, so this profile went back to the last copy";
 pub const ROLLBACK_WAITS: &str = "the engine reloads it once its earlier reload finishes";
+pub const ROLLBACK_SKIPPED: &str =
+    "the extension no longer loads from the plugin's folder, so Ardia leaves it alone";
 pub const STILL_RELOADING: &str = "the engine is still reloading it, so Ardia waits for that";
 pub const ATTEMPTS: &str = ".attempts";
 
@@ -202,6 +204,15 @@ pub fn reload_settled(
     path: &str,
 ) -> Option<String> {
     let id = journal.lock().reload_settled(profile, path)?;
+    let ours = journal.lock().owns(profile, &id)
+        && listed(host, profile).is_ok_and(|list| {
+            list.iter()
+                .any(|item| item.id == id && same_path(&item.path, Path::new(path)))
+        });
+    if !ours {
+        journal.lock().reload_end(profile, path);
+        return Some(ROLLBACK_SKIPPED.to_owned());
+    }
     let reply = host.reload(profile, &id, path);
     if !matches!(&reply, Err(problem) if timed_out(problem)) {
         journal.lock().reload_end(profile, path);

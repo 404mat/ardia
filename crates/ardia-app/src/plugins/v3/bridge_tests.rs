@@ -20,8 +20,10 @@ use super::bridge::{
 use super::env::{DevtoolsOp, Done, Guard, V3Env, Watcher};
 use super::manager::{Manager, ManagerConfig};
 use super::pillars_tests::{FakeEngine, fake_id};
+use super::scripts::{ScriptSet, parse_script};
+use super::style_shim::{BRIDGE_SIGNAL, FRAME_SIGNAL, bridge_register_js};
 use super::ui::{UiOp, UiSink};
-use super::webkit_bridge::WebKitPlan;
+use super::webkit_bridge::{FrameBook, WebKitPlan, message_targets};
 
 const WAIT: Duration = Duration::from_secs(30);
 const KITCHEN: &str = "kitchen-sink";
@@ -479,4 +481,64 @@ fn a_flood_of_silent_sockets_keeps_handshake_workers_bounded() {
     drop(held);
     assert!(bridge.close());
     assert_eq!(bridge.live_threads(), 0);
+}
+
+#[test]
+fn an_iframe_that_matches_only_after_a_same_document_navigation_joins_the_bridge() {
+    let widget = vec!["https://example.com/widget/*".to_owned()];
+    let mut set = ScriptSet::default();
+    let spec =
+        json!({ "matches": widget, "code": "late()", "allFrames": true, "runAt": "document_end" });
+    set.put_script(parse_script(&spec, Some(widget.as_slice()), "late".into()).unwrap())
+        .unwrap();
+    let scripts = set.webkit_tracking("plugin:p", Some("p"), true);
+    let late = scripts
+        .iter()
+        .find(|script| script.source.contains("late()"))
+        .unwrap();
+    assert!(!late.at_start);
+    let register = bridge_register_js();
+    let guard_end = late.source.find("{\n").unwrap();
+    let registers_at = late.source.find(&register).expect("the script registers");
+    assert!(registers_at > guard_end, "only once its URL guard passes");
+    assert!(registers_at < late.source.find("late()").unwrap());
+    assert!(
+        !set.webkit_tracking("plugin:p", None, true)
+            .iter()
+            .any(|script| script.source.contains(&register)),
+        "no bridge, no registration"
+    );
+
+    let rules = set.bridge_frame_rules();
+    let alive = |_: &&str| true;
+    let mut book: FrameBook<&str> = FrameBook::default();
+    let start = "https://example.com/start";
+    book.register("plugin:p", "spa", FRAME_SIGNAL, Some(&rules), start, alive);
+    book.register("plugin:p", "ad", FRAME_SIGNAL, Some(&rules), start, alive);
+    assert!(
+        book.bridged("plugin:p", alive).is_empty(),
+        "no frame matched at document start"
+    );
+    let pushed = "https://example.com/widget/7";
+    book.register(
+        "plugin:p",
+        "spa",
+        BRIDGE_SIGNAL,
+        Some(&rules),
+        pushed,
+        alive,
+    );
+    let ads = "https://ads.example.net/slot";
+    book.register("plugin:p", "ad", BRIDGE_SIGNAL, Some(&rules), ads, alive);
+    book.register("plugin:p", "off", BRIDGE_SIGNAL, None, pushed, alive);
+    let bridged = book.bridged("plugin:p", alive);
+    assert_eq!(bridged, vec!["spa"]);
+    assert_eq!(book.live("plugin:p", alive), vec!["spa", "ad"]);
+    let views = [("tab", true), ("private", false)];
+    let frames: Vec<(&str, &str)> = bridged.iter().map(|frame| ("tab", *frame)).collect();
+    assert_eq!(
+        message_targets(&views, &frames),
+        vec![("tab", None), ("tab", Some("spa"))],
+        "the late iframe receives broadcasts and unmatched frames do not"
+    );
 }

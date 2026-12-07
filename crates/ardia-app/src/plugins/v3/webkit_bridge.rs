@@ -297,6 +297,26 @@ impl<T> Default for FrameBook<T> {
 }
 
 impl<T: Clone> FrameBook<T> {
+    pub fn register(
+        &mut self,
+        owner: &str,
+        frame: T,
+        signal: &str,
+        bridge_rules: Option<&[Rule]>,
+        href: &str,
+        alive: impl Fn(&T) -> bool,
+    ) {
+        if signal == super::style_shim::FRAME_SIGNAL {
+            return self.note(owner, frame, false, alive);
+        }
+        let bridged = signal == super::style_shim::BRIDGE_SIGNAL
+            && bridge_rules.is_some_and(|rules| frame_matches(rules, href));
+        if bridged {
+            let frames = self.owners.entry(owner.to_owned()).or_default();
+            add_capped(&mut frames.bridged, frame, &alive);
+        }
+    }
+
     pub fn note(&mut self, owner: &str, frame: T, bridged: bool, alive: impl Fn(&T) -> bool) {
         let frames = self.owners.entry(owner.to_owned()).or_default();
         if bridged {

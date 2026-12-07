@@ -121,6 +121,46 @@ fn the_kitchen_sink_github_rule_applies_only_in_dark_mode() {
 }
 
 #[test]
+fn theme_descriptions_and_override_events_never_carry_the_visited_host() {
+    let seen: Arc<parking_lot::Mutex<Vec<Value>>> = Arc::default();
+    let themes = Themes::new(Arc::new(|_| {}));
+    let sink = Arc::clone(&seen);
+    themes.listen(
+        "kitchen-sink",
+        Some(Arc::new(move |payload: &Value| {
+            sink.lock().push(payload.clone())
+        })),
+    );
+    themes.replace("kitchen-sink", None, kitchen_themes());
+    themes.set_dark(true);
+    let visited = ["private.bank.example", "intranet.corp.example"];
+    for host in visited {
+        assert!(themes.set_host(Some("github.com".into())));
+        assert!(themes.set_host(Some(host.into())));
+    }
+    let mut payloads = seen.lock().clone();
+    assert!(
+        payloads.len() >= 4,
+        "the overrides event fired: {payloads:?}"
+    );
+    payloads.push(themes.describe("kitchen-sink"));
+    themes.set_host(Some("github.com".into()));
+    let active = themes.describe("kitchen-sink");
+    assert_eq!(
+        active["active"], true,
+        "active still says a site theme applies"
+    );
+    payloads.push(active);
+    for payload in &payloads {
+        assert!(payload.get("host").is_none(), "{payload}");
+        let text = payload.to_string();
+        for host in visited {
+            assert!(!text.contains(host), "{host} leaked into {text}");
+        }
+    }
+}
+
+#[test]
 fn every_contributed_base_theme_layers_in_order() {
     let spec = |id: &str, tokens: Value| json!({ "id": id, "name": id, "tokens": tokens });
     let text = json!({

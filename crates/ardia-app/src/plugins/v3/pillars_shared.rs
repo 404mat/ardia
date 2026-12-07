@@ -41,6 +41,7 @@ pub struct Shared {
     live: Mutex<BTreeSet<String>>,
     kept: Mutex<BTreeSet<String>>,
     active: Mutex<BTreeMap<String, Weak<Pillars>>>,
+    deferred: Mutex<BTreeMap<String, String>>,
     watch: Mutex<Option<Guard>>,
     profiles_seen: Mutex<Option<String>>,
     cleanups: AtomicU64,
@@ -78,6 +79,7 @@ impl Shared {
             live: Mutex::default(),
             kept: Mutex::default(),
             active: Mutex::default(),
+            deferred: Mutex::default(),
             watch: Mutex::new(None),
             profiles_seen: Mutex::new(None),
             cleanups: AtomicU64::new(0),
@@ -127,9 +129,37 @@ impl Shared {
             if let Some(problem) = extensions::reload_settled(&host, &me.journal, &who, &slot) {
                 log::warn!(target: "ardia_app::plugins::v3", "{who}: {problem}");
             }
+            me.resume_deferred(&slot);
         }));
         if !pushed {
             self.journal.lock().reload_end(profile, path);
+        }
+    }
+
+    pub fn busy(&self, plugin: &str, target: &Path) -> bool {
+        let path = target.to_string_lossy().into_owned();
+        let busy = self.journal.lock().flying_anywhere(&path);
+        if busy {
+            self.deferred.lock().insert(path, plugin.to_owned());
+        }
+        busy
+    }
+
+    pub fn resume_deferred(&self, path: &str) {
+        if self.journal.lock().flying_anywhere(path) {
+            return;
+        }
+        let Some(plugin) = self.deferred.lock().remove(path) else {
+            return;
+        };
+        let running = self
+            .active
+            .lock()
+            .get(&plugin)
+            .and_then(Weak::upgrade)
+            .filter(|pillars| !pillars.is_retired());
+        if let Some(pillars) = running {
+            pillars.schedule_sync();
         }
     }
 
@@ -157,6 +187,7 @@ impl Shared {
         if let Err(problem) = extensions::settle_late(&self.journal, profile, path, id.as_deref()) {
             log::warn!(target: "ardia_app::plugins::v3", "a late extension install: {problem}");
         }
+        self.resume_deferred(path);
         let Some(plugin) = plugin else {
             return;
         };
