@@ -229,9 +229,13 @@
     {
       "id": "chromium-page-message:theme",
       "source": "page",
-      "guard": "Main frame only; colour string parsed as a colour for the toolbar tint",
+      "guard": "Main frame only; colour string parsed as a colour for the toolbar tint. On Windows the theme sampler runs in the ardia-links isolated world and reports over the ardiaPeekSend binding: PageLinks::Heard drops a payload over 64 KiB before parsing, takes only the primary main frame's report, keeps only an #RRGGBB colour with a meta, header or background source, ignores a malformed report, clears the sample only on an explicit null colour and source, and TabState keeps the sample only for the document that sent it",
       "checks": [
-        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc"
+        "engine/ardiacore-linux/src/ardia/linux/ac_linux_page_messages.cc",
+        "scripts/windows/engine/src/ardia/win/page_links.cc",
+        "scripts/windows/engine/src/ardia/win/page_theme.h",
+        "scripts/windows/engine/tests/page_theme_test.cc",
+        "scripts/windows/engine/tests/page_theme_script.test.mjs"
       ]
     },
     {
