@@ -374,6 +374,7 @@ impl Manager {
             id: id.to_owned(),
             dir: dir.clone(),
             storage_dir,
+            config_dir: self.config.config_dir.clone(),
             manifest: manifest.clone(),
             effective,
             isolated: self.config.isolated,

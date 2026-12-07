@@ -2,12 +2,21 @@ use std::path::{Component, Path, PathBuf};
 
 const MAX_SYMLINK_DEPTH: usize = 40;
 
-fn resolve_real_inner(path: &Path, depth: usize) -> Result<PathBuf, String> {
+pub struct ProtectedRoots<'a> {
+    pub storage_dir: &'a Path,
+    pub plugin_dir: &'a Path,
+    pub config_dir: &'a Path,
+}
+
+fn resolve_real_inner(path: &Path, depth: usize, follow_final: bool) -> Result<PathBuf, String> {
     if depth > MAX_SYMLINK_DEPTH {
         return Err("too many symbolic links in path".into());
     }
+    let components: Vec<Component<'_>> = path.components().collect();
+    let last_index = components.len().saturating_sub(1);
     let mut current = PathBuf::new();
-    for component in path.components() {
+    for (index, component) in components.into_iter().enumerate() {
+        let is_final = index == last_index;
         match component {
             Component::CurDir => {}
             Component::ParentDir => {
@@ -20,6 +29,9 @@ fn resolve_real_inner(path: &Path, depth: usize) -> Result<PathBuf, String> {
             }
             other => {
                 current.push(other);
+                if is_final && !follow_final {
+                    continue;
+                }
                 if let Ok(real) = std::fs::canonicalize(&current) {
                     current = real;
                 } else if let Ok(target) = std::fs::read_link(&current) {
@@ -28,7 +40,7 @@ fn resolve_real_inner(path: &Path, depth: usize) -> Result<PathBuf, String> {
                     } else {
                         current.parent().unwrap_or(Path::new("")).join(target)
                     };
-                    current = resolve_real_inner(&linked, depth + 1)?;
+                    current = resolve_real_inner(&linked, depth + 1, true)?;
                 }
             }
         }
@@ -37,45 +49,58 @@ fn resolve_real_inner(path: &Path, depth: usize) -> Result<PathBuf, String> {
 }
 
 pub fn resolve_real(path: &Path) -> Result<PathBuf, String> {
-    resolve_real_inner(path, 0)
+    resolve_real_inner(path, 0, true)
 }
 
-pub fn path_refusal(
-    candidate: &Path,
-    storage_dir: &Path,
-    plugin_dir: &Path,
-) -> Result<PathBuf, String> {
-    let real = resolve_real(candidate)?;
-    let storage_real = resolve_real(storage_dir)?;
-    let plugin_real = resolve_real(plugin_dir)?;
+pub fn resolve_entry(path: &Path) -> Result<PathBuf, String> {
+    resolve_real_inner(path, 0, false)
+}
+
+fn check_resolved(
+    real: &Path,
+    roots: &ProtectedRoots<'_>,
+    for_mutation: bool,
+) -> Result<(), String> {
+    let storage_real = resolve_real(roots.storage_dir)?;
+    let plugin_real = resolve_real(roots.plugin_dir)?;
+    let config_real = resolve_real(roots.config_dir)?;
     if real.starts_with(&plugin_real) {
         return Err("plugins can't access plugin installation folders".into());
     }
-    if let Some(data_dir) = storage_dir.parent().and_then(Path::parent) {
+    if real.starts_with(&config_real) && !real.starts_with(&storage_real) {
+        return Err("plugins can't access Ardia's config folder".into());
+    }
+    if for_mutation && plugin_real.starts_with(real) {
+        return Err("plugins can't modify folders containing plugin installations".into());
+    }
+    if for_mutation && config_real.starts_with(real) {
+        return Err("plugins can't modify folders containing Ardia's config".into());
+    }
+    if let Some(data_dir) = roots.storage_dir.parent().and_then(Path::parent) {
         let data_real = resolve_real(data_dir)?;
         if real.starts_with(&data_real) && !real.starts_with(&storage_real) {
             return Err("plugins can't access Ardia's internal data folder".into());
         }
-    }
-    Ok(real)
-}
-
-pub fn mutation_refusal(
-    candidate: &Path,
-    storage_dir: &Path,
-    plugin_dir: &Path,
-) -> Result<PathBuf, String> {
-    let real = path_refusal(candidate, storage_dir, plugin_dir)?;
-    let plugin_real = resolve_real(plugin_dir)?;
-    if plugin_real.starts_with(&real) {
-        return Err("plugins can't modify folders containing plugin installations".into());
-    }
-    if let Some(data_dir) = storage_dir.parent().and_then(Path::parent) {
-        let data_real = resolve_real(data_dir)?;
-        if data_real.starts_with(&real) {
+        if for_mutation && data_real.starts_with(real) {
             return Err("plugins can't modify folders containing Ardia's internal data".into());
         }
     }
+    Ok(())
+}
+
+pub fn path_refusal(candidate: &Path, roots: &ProtectedRoots<'_>) -> Result<PathBuf, String> {
+    let real = resolve_real(candidate)?;
+    check_resolved(&real, roots, false)?;
+    Ok(real)
+}
+
+pub fn entry_refusal(
+    candidate: &Path,
+    roots: &ProtectedRoots<'_>,
+    for_mutation: bool,
+) -> Result<PathBuf, String> {
+    let real = resolve_entry(candidate)?;
+    check_resolved(&real, roots, for_mutation)?;
     Ok(real)
 }
 
@@ -85,27 +110,45 @@ struct ValidatedParent {
     name: std::ffi::CString,
 }
 
+#[cfg(target_os = "macos")]
+fn fd_canonical_path(fd: std::os::fd::RawFd) -> Result<PathBuf, String> {
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt as _;
+    let mut buf = vec![0u8; libc::PATH_MAX as usize];
+    if unsafe { libc::fcntl(fd, libc::F_GETPATH, buf.as_mut_ptr()) } < 0 {
+        return Err(format!(
+            "couldn't verify folder path ({})",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let len = buf.iter().position(|&b| b == 0).unwrap_or(buf.len());
+    Ok(PathBuf::from(OsStr::from_bytes(&buf[..len])))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn fd_canonical_path(fd: std::os::fd::RawFd) -> Result<PathBuf, String> {
+    std::fs::read_link(format!("/proc/self/fd/{fd}"))
+        .map_err(|error| format!("couldn't verify folder path ({error})"))
+}
+
 #[cfg(unix)]
 fn open_validated_parent(
-    real: &Path,
-    storage_dir: &Path,
-    plugin_dir: &Path,
+    resolved: &Path,
+    roots: &ProtectedRoots<'_>,
+    for_mutation: bool,
 ) -> Result<ValidatedParent, String> {
-    use std::os::fd::{FromRawFd as _, OwnedFd};
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
     use std::os::unix::ffi::OsStrExt as _;
-    use std::os::unix::fs::MetadataExt as _;
 
-    let parent = real
+    let parent = resolved
         .parent()
-        .ok_or_else(|| format!("{} has no parent folder", real.display()))?;
-    let file_name = real
+        .ok_or_else(|| format!("{} has no parent folder", resolved.display()))?;
+    let file_name = resolved
         .file_name()
-        .ok_or_else(|| format!("{} has no file name", real.display()))?;
-    let expected =
-        std::fs::metadata(parent).map_err(|error| format!("{}: {error}", parent.display()))?;
+        .ok_or_else(|| format!("{} has no file name", resolved.display()))?;
     let parent_c = std::ffi::CString::new(parent.as_os_str().as_bytes())
         .map_err(|_| "path holds a null byte".to_owned())?;
-    let name_c = std::ffi::CString::new(file_name.as_os_str().as_bytes())
+    let name_c = std::ffi::CString::new(file_name.as_bytes())
         .map_err(|_| "path holds a null byte".to_owned())?;
     let raw_dir = unsafe {
         libc::open(
@@ -121,24 +164,15 @@ fn open_validated_parent(
         ));
     }
     let dir = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(raw_dir) });
-    let actual = dir
-        .metadata()
-        .map_err(|error| format!("{}: {error}", parent.display()))?;
-    if actual.dev() != expected.dev() || actual.ino() != expected.ino() {
-        return Err(format!("{} changed while opening", parent.display()));
-    }
-    let _ = path_refusal(&parent.join(file_name), storage_dir, plugin_dir)?;
+    let handle_parent = fd_canonical_path(dir.as_raw_fd())?;
+    check_resolved(&handle_parent.join(file_name), roots, for_mutation)?;
     Ok(ValidatedParent { dir, name: name_c })
 }
 
 #[cfg(unix)]
-pub fn open_read(
-    real: &Path,
-    storage_dir: &Path,
-    plugin_dir: &Path,
-) -> Result<std::fs::File, String> {
+pub fn open_read(real: &Path, roots: &ProtectedRoots<'_>) -> Result<std::fs::File, String> {
     use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
-    let parent = open_validated_parent(real, storage_dir, plugin_dir)?;
+    let parent = open_validated_parent(real, roots, false)?;
     let raw = unsafe {
         libc::openat(
             parent.dir.as_raw_fd(),
@@ -157,13 +191,9 @@ pub fn open_read(
 }
 
 #[cfg(not(unix))]
-pub fn open_read(
-    real: &Path,
-    storage_dir: &Path,
-    plugin_dir: &Path,
-) -> Result<std::fs::File, String> {
+pub fn open_read(real: &Path, roots: &ProtectedRoots<'_>) -> Result<std::fs::File, String> {
     use crate::fs_modes::OpenFlags as _;
-    let real = path_refusal(real, storage_dir, plugin_dir)?;
+    let real = path_refusal(real, roots)?;
     let meta =
         std::fs::symlink_metadata(&real).map_err(|error| format!("{}: {error}", real.display()))?;
     if meta.file_type().is_symlink() {
@@ -179,12 +209,11 @@ pub fn open_read(
 #[cfg(unix)]
 pub fn open_write(
     real: &Path,
-    storage_dir: &Path,
-    plugin_dir: &Path,
+    roots: &ProtectedRoots<'_>,
     append: bool,
 ) -> Result<std::fs::File, String> {
     use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
-    let parent = open_validated_parent(real, storage_dir, plugin_dir)?;
+    let parent = open_validated_parent(real, roots, false)?;
     let mode_flag = if append {
         libc::O_APPEND
     } else {
@@ -211,11 +240,10 @@ pub fn open_write(
 #[cfg(not(unix))]
 pub fn open_write(
     real: &Path,
-    storage_dir: &Path,
-    plugin_dir: &Path,
+    roots: &ProtectedRoots<'_>,
     append: bool,
 ) -> Result<std::fs::File, String> {
-    let real = path_refusal(real, storage_dir, plugin_dir)?;
+    let real = path_refusal(real, roots)?;
     if let Ok(meta) = std::fs::symlink_metadata(&real)
         && meta.file_type().is_symlink()
     {
@@ -231,17 +259,12 @@ pub fn open_write(
 }
 
 #[cfg(unix)]
-pub fn rename_validated(
-    from: &Path,
-    to: &Path,
-    storage_dir: &Path,
-    plugin_dir: &Path,
-) -> Result<(), String> {
+pub fn rename_validated(from: &Path, to: &Path, roots: &ProtectedRoots<'_>) -> Result<(), String> {
     use std::os::fd::AsRawFd as _;
-    let from = mutation_refusal(from, storage_dir, plugin_dir)?;
-    let to = mutation_refusal(to, storage_dir, plugin_dir)?;
-    let from_parent = open_validated_parent(&from, storage_dir, plugin_dir)?;
-    let to_parent = open_validated_parent(&to, storage_dir, plugin_dir)?;
+    let from = entry_refusal(from, roots, true)?;
+    let to = entry_refusal(to, roots, true)?;
+    let from_parent = open_validated_parent(&from, roots, true)?;
+    let to_parent = open_validated_parent(&to, roots, true)?;
     let rc = unsafe {
         libc::renameat(
             from_parent.dir.as_raw_fd(),
@@ -261,39 +284,157 @@ pub fn rename_validated(
 }
 
 #[cfg(not(unix))]
-pub fn rename_validated(
-    from: &Path,
-    to: &Path,
-    storage_dir: &Path,
-    plugin_dir: &Path,
-) -> Result<(), String> {
-    let from = mutation_refusal(from, storage_dir, plugin_dir)?;
-    let to = mutation_refusal(to, storage_dir, plugin_dir)?;
+pub fn rename_validated(from: &Path, to: &Path, roots: &ProtectedRoots<'_>) -> Result<(), String> {
+    let from = entry_refusal(from, roots, true)?;
+    let to = entry_refusal(to, roots, true)?;
     std::fs::rename(&from, &to).map_err(|error| format!("{}: {error}", from.display()))
+}
+
+#[cfg(unix)]
+fn remove_dir_contents_at(
+    dir_fd: std::os::fd::RawFd,
+    roots: &ProtectedRoots<'_>,
+) -> Result<(), String> {
+    use std::ffi::{CStr, CString};
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+
+    let dup_fd = unsafe { libc::fcntl(dir_fd, libc::F_DUPFD_CLOEXEC, 0) };
+    if dup_fd < 0 {
+        return Err(format!(
+            "couldn't read folder ({})",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let dirp = unsafe { libc::fdopendir(dup_fd) };
+    if dirp.is_null() {
+        unsafe {
+            libc::close(dup_fd);
+        }
+        return Err(format!(
+            "couldn't read folder ({})",
+            std::io::Error::last_os_error()
+        ));
+    }
+    let mut entries = Vec::new();
+    loop {
+        let entry = unsafe { libc::readdir(dirp) };
+        if entry.is_null() {
+            break;
+        }
+        let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+        if name.to_bytes() == b"." || name.to_bytes() == b".." {
+            continue;
+        }
+        entries.push(CString::from(name));
+    }
+    unsafe {
+        libc::closedir(dirp);
+    }
+
+    for name in entries {
+        let mut st: libc::stat = unsafe { std::mem::zeroed() };
+        if unsafe {
+            libc::fstatat(
+                dir_fd,
+                name.as_ptr(),
+                &raw mut st,
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } < 0
+        {
+            let err = std::io::Error::last_os_error();
+            if err.kind() == std::io::ErrorKind::NotFound {
+                continue;
+            }
+            return Err(format!("couldn't inspect entry ({err})"));
+        }
+        if (st.st_mode & libc::S_IFMT) == libc::S_IFDIR {
+            let sub_raw = unsafe {
+                libc::openat(
+                    dir_fd,
+                    name.as_ptr(),
+                    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
+            if sub_raw < 0 {
+                return Err(format!(
+                    "couldn't open subfolder ({})",
+                    std::io::Error::last_os_error()
+                ));
+            }
+            let sub = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(sub_raw) });
+            let sub_path = fd_canonical_path(sub.as_raw_fd())?;
+            check_resolved(&sub_path, roots, true)?;
+            remove_dir_contents_at(sub.as_raw_fd(), roots)?;
+            drop(sub);
+            if unsafe { libc::unlinkat(dir_fd, name.as_ptr(), libc::AT_REMOVEDIR) } < 0 {
+                return Err(format!(
+                    "couldn't remove subfolder ({})",
+                    std::io::Error::last_os_error()
+                ));
+            }
+        } else if unsafe { libc::unlinkat(dir_fd, name.as_ptr(), 0) } < 0 {
+            return Err(format!(
+                "couldn't remove file ({})",
+                std::io::Error::last_os_error()
+            ));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(unix)]
 pub fn remove_validated(
     target: &Path,
     recursive: bool,
-    storage_dir: &Path,
-    plugin_dir: &Path,
+    roots: &ProtectedRoots<'_>,
 ) -> Result<(), String> {
-    use std::os::fd::AsRawFd as _;
-    let real = mutation_refusal(target, storage_dir, plugin_dir)?;
-    let meta =
-        std::fs::symlink_metadata(&real).map_err(|error| format!("{}: {error}", real.display()))?;
-    if meta.is_dir() && recursive {
-        return std::fs::remove_dir_all(&real)
-            .map_err(|error| format!("{}: {error}", real.display()));
-    }
-    let parent = open_validated_parent(&real, storage_dir, plugin_dir)?;
-    let flags = if meta.is_dir() { libc::AT_REMOVEDIR } else { 0 };
-    let rc = unsafe { libc::unlinkat(parent.dir.as_raw_fd(), parent.name.as_ptr(), flags) };
-    if rc < 0 {
+    use std::os::fd::{AsRawFd as _, FromRawFd as _, OwnedFd};
+    let entry = entry_refusal(target, roots, true)?;
+    let parent = open_validated_parent(&entry, roots, true)?;
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe {
+        libc::fstatat(
+            parent.dir.as_raw_fd(),
+            parent.name.as_ptr(),
+            &raw mut st,
+            libc::AT_SYMLINK_NOFOLLOW,
+        )
+    } < 0
+    {
         return Err(format!(
             "{}: {}",
-            real.display(),
+            entry.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    let is_dir = (st.st_mode & libc::S_IFMT) == libc::S_IFDIR;
+    if is_dir && recursive {
+        let dir_raw = unsafe {
+            libc::openat(
+                parent.dir.as_raw_fd(),
+                parent.name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            )
+        };
+        if dir_raw < 0 {
+            return Err(format!(
+                "{}: {}",
+                entry.display(),
+                std::io::Error::last_os_error()
+            ));
+        }
+        let dir = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(dir_raw) });
+        let dir_path = fd_canonical_path(dir.as_raw_fd())?;
+        check_resolved(&dir_path, roots, true)?;
+        remove_dir_contents_at(dir.as_raw_fd(), roots)?;
+        drop(dir);
+    }
+    let flags = if is_dir { libc::AT_REMOVEDIR } else { 0 };
+    if unsafe { libc::unlinkat(parent.dir.as_raw_fd(), parent.name.as_ptr(), flags) } < 0 {
+        return Err(format!(
+            "{}: {}",
+            entry.display(),
             std::io::Error::last_os_error()
         ));
     }
@@ -304,18 +445,17 @@ pub fn remove_validated(
 pub fn remove_validated(
     target: &Path,
     recursive: bool,
-    storage_dir: &Path,
-    plugin_dir: &Path,
+    roots: &ProtectedRoots<'_>,
 ) -> Result<(), String> {
-    let real = mutation_refusal(target, storage_dir, plugin_dir)?;
-    let meta =
-        std::fs::symlink_metadata(&real).map_err(|error| format!("{}: {error}", real.display()))?;
+    let entry = entry_refusal(target, roots, true)?;
+    let meta = std::fs::symlink_metadata(&entry)
+        .map_err(|error| format!("{}: {error}", entry.display()))?;
     let removed = match (meta.is_dir(), recursive) {
-        (true, true) => std::fs::remove_dir_all(&real),
-        (true, false) => std::fs::remove_dir(&real),
-        (false, _) => std::fs::remove_file(&real),
+        (true, true) => std::fs::remove_dir_all(&entry),
+        (true, false) => std::fs::remove_dir(&entry),
+        (false, _) => std::fs::remove_file(&entry),
     };
-    removed.map_err(|error| format!("{}: {error}", real.display()))
+    removed.map_err(|error| format!("{}: {error}", entry.display()))
 }
 
 #[cfg(test)]
@@ -323,9 +463,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn guard_blocks_data_dir_symlinks_with_parent_traversal_and_ancestor_mutations() {
+    fn guard_blocks_data_config_symlinks_ancestors_and_preserves_symlink_targets_on_remove() {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("data");
+        let config_dir = dir.path().join("config");
+        let config_victim = config_dir.join("plugins").join("victim");
         let grants_dir = data_dir.join("PluginsV3");
         let other_plugin = data_dir.join("Plugins").join("victim");
         let own_plugin = data_dir.join("Plugins").join("mine");
@@ -334,6 +476,7 @@ mod tests {
         let outside = dir.path().join("workspace");
         for path in [
             &grants_dir,
+            &config_victim,
             &other_plugin,
             &own_plugin,
             &own_storage,
@@ -342,36 +485,26 @@ mod tests {
         ] {
             std::fs::create_dir_all(path).unwrap();
         }
+        let roots = ProtectedRoots {
+            storage_dir: &own_storage,
+            plugin_dir: &own_plugin,
+            config_dir: &config_dir,
+        };
         let grants_file = grants_dir.join("grants.json");
         std::fs::write(&grants_file, "{}").unwrap();
-        assert!(path_refusal(&grants_file, &own_storage, &own_plugin).is_err());
+        assert!(path_refusal(&grants_file, &roots).is_err());
+        assert!(path_refusal(&grants_dir.join("grants.json.tmp"), &roots).is_err());
+        assert!(path_refusal(&other_plugin.join("main.ts"), &roots).is_err());
+        assert!(path_refusal(&own_plugin.join("main.ts"), &roots).is_err());
+        assert!(path_refusal(&config_victim.join("main.ts"), &roots).is_err());
+        assert!(path_refusal(&other_storage.join("kv.json"), &roots).is_err());
+        assert!(path_refusal(&own_storage.join("../../PluginsV3/grants.json"), &roots).is_err());
         assert!(
-            path_refusal(
-                &grants_dir.join("grants.json.tmp"),
-                &own_storage,
-                &own_plugin
-            )
-            .is_err()
+            entry_refusal(dir.path(), &roots, true).is_err(),
+            "ancestor of protected roots cannot be removed or renamed"
         );
-        assert!(path_refusal(&other_plugin.join("main.ts"), &own_storage, &own_plugin).is_err());
-        assert!(path_refusal(&own_plugin.join("main.ts"), &own_storage, &own_plugin).is_err());
-        assert!(path_refusal(&other_storage.join("kv.json"), &own_storage, &own_plugin).is_err());
-        assert!(
-            path_refusal(
-                &own_storage.join("../../PluginsV3/grants.json"),
-                &own_storage,
-                &own_plugin
-            )
-            .is_err()
-        );
-        assert!(
-            mutation_refusal(dir.path(), &own_storage, &own_plugin).is_err(),
-            "ancestor of data_dir cannot be removed or renamed"
-        );
-        assert!(
-            mutation_refusal(&data_dir, &own_storage, &own_plugin).is_err(),
-            "data_dir itself cannot be removed or renamed"
-        );
+        assert!(entry_refusal(&data_dir, &roots, true).is_err());
+        assert!(entry_refusal(&config_dir, &roots, true).is_err());
         #[cfg(unix)]
         {
             let link_to_grants_dir = outside.join("hop");
@@ -379,8 +512,7 @@ mod tests {
             assert!(
                 path_refusal(
                     &link_to_grants_dir.join("../Plugins/victim/main.ts"),
-                    &own_storage,
-                    &own_plugin
+                    &roots
                 )
                 .is_err(),
                 "symlink followed by .. must resolve in filesystem order"
@@ -388,20 +520,28 @@ mod tests {
             let dangling = outside.join("dangling");
             std::os::unix::fs::symlink(grants_dir.join("grants.json.tmp"), &dangling).unwrap();
             assert!(
-                path_refusal(&dangling, &own_storage, &own_plugin).is_err(),
+                path_refusal(&dangling, &roots).is_err(),
                 "dangling symlink to protected file is refused"
             );
             let inner_link = own_storage.join("escape");
             std::os::unix::fs::symlink(&grants_dir, &inner_link).unwrap();
+            assert!(path_refusal(&inner_link.join("grants.json"), &roots).is_err());
+
+            let kept_dir = outside.join("kept");
+            std::fs::create_dir_all(&kept_dir).unwrap();
+            std::fs::write(kept_dir.join("safe.txt"), "ok").unwrap();
+            let link_to_kept = outside.join("kept-link");
+            std::os::unix::fs::symlink(&kept_dir, &link_to_kept).unwrap();
+            remove_validated(&link_to_kept, true, &roots).unwrap();
+            assert!(std::fs::symlink_metadata(&link_to_kept).is_err());
             assert!(
-                path_refusal(&inner_link.join("grants.json"), &own_storage, &own_plugin).is_err()
+                kept_dir.join("safe.txt").exists(),
+                "removing a symlink must not delete its target directory"
             );
         }
-        assert!(path_refusal(&own_storage.join("notes.txt"), &own_storage, &own_plugin).is_ok());
-        assert!(
-            mutation_refusal(&own_storage.join("notes.txt"), &own_storage, &own_plugin).is_ok()
-        );
-        assert!(path_refusal(&outside.join("readme.md"), &own_storage, &own_plugin).is_ok());
-        assert!(mutation_refusal(&outside, &own_storage, &own_plugin).is_ok());
+        assert!(path_refusal(&own_storage.join("notes.txt"), &roots).is_ok());
+        assert!(entry_refusal(&own_storage.join("notes.txt"), &roots, true).is_ok());
+        assert!(path_refusal(&outside.join("readme.md"), &roots).is_ok());
+        assert!(entry_refusal(&outside, &roots, true).is_ok());
     }
 }

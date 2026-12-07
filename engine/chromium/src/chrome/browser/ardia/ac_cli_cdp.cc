@@ -285,9 +285,9 @@ bool CdpSession::MayAttachToRenderFrameHost(
   if (CliFrameRefused(render_frame_host)) {
     return false;
   }
-  const GURL& url = render_frame_host->GetLastCommittedURL();
   return access_.allow_file_pages ||
-         (!url.SchemeIsFile() && !CliPluginRefusedUrl(url));
+         (!render_frame_host->GetLastCommittedURL().SchemeIsFile() &&
+          !CliPluginRefusedUrl(render_frame_host->GetLastCommittedURL()));
 }
 
 bool CdpSession::IsTrusted() {

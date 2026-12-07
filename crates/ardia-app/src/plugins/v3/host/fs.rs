@@ -19,22 +19,39 @@ pub const MAX_WATCHES: usize = 32;
 pub const WATCH_EVERY: Duration = Duration::from_millis(400);
 pub const MAX_WATCHED_ENTRIES: usize = 4096;
 
-pub fn resolve(ctx: &PluginCtx, raw: &str) -> Result<PathBuf, String> {
+fn roots(ctx: &PluginCtx) -> fs_guard::ProtectedRoots<'_> {
+    fs_guard::ProtectedRoots {
+        storage_dir: &ctx.storage_dir,
+        plugin_dir: &ctx.dir,
+        config_dir: &ctx.config_dir,
+    }
+}
+
+fn expand_path(ctx: &PluginCtx, raw: &str) -> Result<PathBuf, String> {
     if raw.is_empty() || raw.len() > 4096 || raw.contains('\0') {
         return Err("a path must be 1 to 4096 bytes".into());
     }
-    let path = if raw == "~" || raw.starts_with("~/") {
+    if raw == "~" || raw.starts_with("~/") {
         let home = crate::plugins::folders::home_dir().ok_or("there's no home folder")?;
-        home.join(raw.trim_start_matches('~').trim_start_matches('/'))
+        Ok(home.join(raw.trim_start_matches('~').trim_start_matches('/')))
     } else {
         let given = PathBuf::from(raw);
         if given.is_absolute() {
-            given
+            Ok(given)
         } else {
-            ctx.storage_dir.join(given)
+            Ok(ctx.storage_dir.join(given))
         }
-    };
-    fs_guard::path_refusal(&path, &ctx.storage_dir, &ctx.dir)
+    }
+}
+
+pub fn resolve(ctx: &PluginCtx, raw: &str) -> Result<PathBuf, String> {
+    let path = expand_path(ctx, raw)?;
+    fs_guard::path_refusal(&path, &roots(ctx))
+}
+
+fn resolve_entry(ctx: &PluginCtx, raw: &str, for_mutation: bool) -> Result<PathBuf, String> {
+    let path = expand_path(ctx, raw)?;
+    fs_guard::entry_refusal(&path, &roots(ctx), for_mutation)
 }
 
 fn io_error(path: &Path, error: std::io::Error) -> String {
@@ -114,25 +131,23 @@ fn read_capped(path: &Path, encoding: &str, cap: u64) -> Result<Value, String> {
     read_file(file, path, encoding, cap)
 }
 
-fn write_file(
-    mut file: std::fs::File,
-    path: &Path,
-    data: &str,
-    encoding: &str,
-) -> Result<(), String> {
-    use std::io::Write as _;
-    let bytes = match encoding {
+fn decode_write_bytes(data: &str, encoding: &str) -> Result<Vec<u8>, String> {
+    match encoding {
         "base64" => base64::engine::general_purpose::STANDARD
             .decode(data)
-            .map_err(|_| "data isn't base64".to_owned())?,
-        _ => data.as_bytes().to_vec(),
-    };
-    file.write_all(&bytes)
-        .map_err(|error| io_error(path, error))
+            .map_err(|_| "data isn't base64".to_owned()),
+        _ => Ok(data.as_bytes().to_vec()),
+    }
+}
+
+fn write_bytes(mut file: std::fs::File, path: &Path, bytes: &[u8]) -> Result<(), String> {
+    use std::io::Write as _;
+    file.write_all(bytes).map_err(|error| io_error(path, error))
 }
 
 #[cfg(test)]
 pub fn write(path: &Path, data: &str, encoding: &str, append: bool) -> Result<(), String> {
+    let bytes = decode_write_bytes(data, encoding)?;
     let file = std::fs::OpenOptions::new()
         .create(true)
         .write(true)
@@ -140,7 +155,7 @@ pub fn write(path: &Path, data: &str, encoding: &str, append: bool) -> Result<()
         .truncate(!append)
         .open(path)
         .map_err(|error| io_error(path, error))?;
-    write_file(file, path, data, encoding)
+    write_bytes(file, path, &bytes)
 }
 
 pub fn list(path: &Path) -> Result<Value, String> {
@@ -256,6 +271,18 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 });
             }
         };
+    let entry_call =
+        |ctx: &Arc<PluginCtx>,
+         for_mutation: bool,
+         run: fn(&PluginCtx, PathBuf, &[Value]) -> Result<Value, String>| {
+            let ctx = Arc::clone(ctx);
+            move |args: Vec<Value>, responder: ardia_shell::Responder| {
+                ctx.io(responder, move |ctx| {
+                    let path = resolve_entry(ctx, &text_arg(&args, 0, "path")?, for_mutation)?;
+                    run(ctx, path, &args)
+                });
+            }
+        };
     let watch_ctx = Arc::clone(ctx);
     let watch_set = Arc::clone(&watches);
     let unwatch_set = Arc::clone(&watches);
@@ -265,7 +292,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             "readText",
             Signature::new().param("path", "string").returns("string"),
             path_call(ctx, |ctx, path, _| {
-                let file = fs_guard::open_read(&path, &ctx.storage_dir, &ctx.dir)?;
+                let file = fs_guard::open_read(&path, &roots(ctx))?;
                 read_file(file, &path, "utf8", MAX_READ_BYTES)
             }),
         )
@@ -273,7 +300,7 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             "readBase64",
             Signature::new().param("path", "string").returns("string"),
             path_call(ctx, |ctx, path, _| {
-                let file = fs_guard::open_read(&path, &ctx.storage_dir, &ctx.dir)?;
+                let file = fs_guard::open_read(&path, &roots(ctx))?;
                 read_file(file, &path, "base64", MAX_READ_BYTES)
             }),
         )
@@ -290,8 +317,9 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
                 let text = text_arg(args, 1, "text")?;
-                let file = fs_guard::open_write(&path, &ctx.storage_dir, &ctx.dir, append)?;
-                write_file(file, &path, &text, "utf8").map(|()| Value::Null)
+                let bytes = decode_write_bytes(&text, "utf8")?;
+                let file = fs_guard::open_write(&path, &roots(ctx), append)?;
+                write_bytes(file, &path, &bytes).map(|()| Value::Null)
             }),
         )
         .async_fn(
@@ -302,8 +330,9 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .returns("void"),
             path_call(ctx, |ctx, path, args| {
                 let data = text_arg(args, 1, "data")?;
-                let file = fs_guard::open_write(&path, &ctx.storage_dir, &ctx.dir, false)?;
-                write_file(file, &path, &data, "base64").map(|()| Value::Null)
+                let bytes = decode_write_bytes(&data, "base64")?;
+                let file = fs_guard::open_write(&path, &roots(ctx), false)?;
+                write_bytes(file, &path, &bytes).map(|()| Value::Null)
             }),
         )
         .async_fn(
@@ -311,12 +340,12 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
             Signature::new().param("path", "string").returns(
                 "{ kind: string; size: number; modified: number | null; created: number | null; readonly: boolean }",
             ),
-            path_call(ctx, |_, path, _| stat(&path)),
+            entry_call(ctx, false, |_, path, _| stat(&path)),
         )
         .async_fn(
             "exists",
             Signature::new().param("path", "string").returns("boolean"),
-            path_call(ctx, |_, path, _| {
+            entry_call(ctx, false, |_, path, _| {
                 Ok(Value::Bool(std::fs::symlink_metadata(path).is_ok()))
             }),
         )
@@ -353,13 +382,12 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .param("path", "string")
                 .param("options", "{ recursive?: boolean }")
                 .returns("void"),
-            path_call(ctx, |ctx, path, args| {
+            entry_call(ctx, true, |ctx, path, args| {
                 let recursive = options_arg(args, 1)
                     .get("recursive")
                     .and_then(Value::as_bool)
                     .unwrap_or(false);
-                fs_guard::remove_validated(&path, recursive, &ctx.storage_dir, &ctx.dir)
-                    .map(|()| Value::Null)
+                fs_guard::remove_validated(&path, recursive, &roots(ctx)).map(|()| Value::Null)
             }),
         )
         .async_fn(
@@ -368,10 +396,9 @@ pub fn module(ctx: &Arc<PluginCtx>) -> HostModule {
                 .param("from", "string")
                 .param("to", "string")
                 .returns("void"),
-            path_call(ctx, |ctx, from, args| {
-                let to = resolve(ctx, &text_arg(args, 1, "to")?)?;
-                fs_guard::rename_validated(&from, &to, &ctx.storage_dir, &ctx.dir)
-                    .map(|()| Value::Null)
+            entry_call(ctx, true, |ctx, from, args| {
+                let to = resolve_entry(ctx, &text_arg(args, 1, "to")?, true)?;
+                fs_guard::rename_validated(&from, &to, &roots(ctx)).map(|()| Value::Null)
             }),
         )
         .async_fn(
@@ -419,6 +446,17 @@ mod tests {
         assert_eq!(
             std::fs::read(dir.path().join("b.bin")).unwrap(),
             vec![0, 1, 2]
+        );
+        assert!(write(&dir.path().join("b.bin"), "not base64!!!", "base64", false).is_err());
+        assert_eq!(
+            std::fs::read(dir.path().join("b.bin")).unwrap(),
+            vec![0, 1, 2],
+            "invalid base64 must not truncate an existing file"
+        );
+        assert!(write(&dir.path().join("c.bin"), "not base64!!!", "base64", false).is_err());
+        assert!(
+            !dir.path().join("c.bin").exists(),
+            "invalid base64 must not create a new file"
         );
         let listed = list(dir.path()).unwrap();
         assert_eq!(listed[0]["name"], "a.txt");
