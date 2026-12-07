@@ -27,6 +27,7 @@
 #include "base/base_paths.h"
 #include "base/base_paths_win.h"
 #include "base/base_switches.h"
+#include "base/callback_list.h"
 #include "base/command_line.h"
 #include "base/files/file_path.h"
 #include "base/files/file_util.h"
@@ -40,6 +41,7 @@
 #include "base/process/process.h"
 #include "base/task/sequenced_task_runner.h"
 #include "base/time/time.h"
+#include "base/timer/timer.h"
 #include "base/values.h"
 #include "chrome/browser/devtools/chrome_devtools_manager_delegate.h"
 #include "chrome/chrome_elf/chrome_elf_main.h"
@@ -47,6 +49,7 @@
 #include "chrome/browser/chrome_browser_main.h"
 #include "chrome/browser/chrome_browser_main_extra_parts.h"
 #include "chrome/browser/lifetime/application_lifetime_desktop.h"
+#include "chrome/browser/lifetime/browser_shutdown.h"
 #include "chrome/browser/ui/browser_window/public/browser_window_interface.h"
 #include "chrome/common/chrome_switches.h"
 #include "components/keep_alive_registry/keep_alive_types.h"
@@ -828,9 +831,70 @@ const char* TestGateDecision() {
   return TheGate().refusal.c_str();
 }
 
+namespace {
+
+constexpr base::TimeDelta kQuitCheckEvery = base::Milliseconds(250);
+
+base::CallbackListSubscription& ClosingAllBrowsersWatch() {
+  static base::NoDestructor<base::CallbackListSubscription> watch;
+  return *watch;
+}
+
+base::RepeatingTimer& QuitStillGoingWatch() {
+  static base::NoDestructor<base::RepeatingTimer> timer;
+  return *timer;
+}
+
+bool& QuitPending() {
+  static bool pending = false;
+  return pending;
+}
+
+void QuitWasCancelled() {
+  if (!QuitPending()) {
+    return;
+  }
+  QuitPending() = false;
+  QuitStillGoingWatch().Stop();
+  if (!KeepAlive()) {
+    KeepAlive() = std::make_unique<ScopedKeepAlive>(
+        KeepAliveOrigin::APP_CONTROLLER, KeepAliveRestartOption::DISABLED);
+  }
+  base::DictValue cancelled;
+  cancelled.Set("event", "quitCancelled");
+  Emit("bridge", std::move(cancelled));
+}
+
+void OnClosingAllBrowsersChanged(bool closing) {
+  if (!closing) {
+    QuitWasCancelled();
+  }
+}
+
+void CheckQuitStillGoing() {
+  if (!browser_shutdown::IsTryingToQuit()) {
+    QuitWasCancelled();
+  }
+}
+
+void WatchQuitCancelled() {
+  static bool subscribed = false;
+  if (!subscribed) {
+    subscribed = true;
+    ClosingAllBrowsersWatch() = chrome::AddClosingAllBrowsersCallback(
+        base::BindRepeating(&OnClosingAllBrowsersChanged));
+  }
+  QuitPending() = true;
+  QuitStillGoingWatch().Start(FROM_HERE, kQuitCheckEvery,
+                              base::BindRepeating(&CheckQuitStillGoing));
+}
+
+}
+
 void QuitApp() {
   MarkExiting();
   MarkStartSettled();
+  WatchQuitCancelled();
   KeepAlive().reset();
   ChromeDevToolsManagerDelegate::AllowBrowserToClose();
   chrome::CloseAllBrowsersAndQuit();

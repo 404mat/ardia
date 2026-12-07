@@ -566,10 +566,36 @@ run `scripts/linux/release.sh <version>` and the `gh release upload` line it pri
 `scripts/linux/arch/publish-aur.sh <version> --package <tarball>`. `--engine nearest` or
 `--allow-dirty` make test builds, never releases (`scripts/linux/linux-ci.md` › Linux releases).
 
-### 5e. Windows installers
+### 5e. Windows installers and update feed
 
-None until Windows runs on the GPUI app (#5416): the Release workflow has no Windows job, and installed Windows apps
-stay on the last `windows-alpha` build. Say so in the report.
+Dispatched with `windows=true`, the Release workflow's `windows` job builds both installers and `windows-sign` writes
+and signs `windows-update.json` (version, build from `Ardia.build.json`, and per CPU the installer's release URL,
+SHA-256 and size) with the `LINUX_UPDATE_ED_PRIVATE_KEY` secret (the Windows and Linux feeds share one pinned key,
+`scripts/windows/windows-update.pem`), checks it against both installers with `ardia-update-verify`, and wraps both in
+one envelope, `windows-update.feed` ("ardia-windows-update 1" and a newline, the 64-byte signature, the manifest), so a
+feed and its signature can never drift apart. `publish.sh` puts it on the latest stable release, where installed GPUI
+Windows apps read it (`releases/latest/download/windows-update-<channel>.feed`, `crates/ardia-app/src/windows_updates.rs`):
+a stable attaches it as `windows-update-stable.feed` and `windows-update-nightly.feed` (keeping the live nightly feed
+instead when its build is newer), a nightly uploads it over `windows-update-nightly.feed` unless the live one's build
+is already at or past it. A stable without Windows files carries both live feeds over, so `latest` never loses them.
+A live feed that is listed but won't download or open stops the publish, and after publishing `publish.sh` downloads
+each feed it put up and fails when the live bytes differ. Report whether both feeds moved.
+
+When `windows-sign` failed, the release ships without the feed and installed apps keep offering the build before it.
+Sign it by hand from the run's `windows-release-*` artifacts (each downloads into its own folder), holding the publish
+lock (`publish-lock.sh`) so no publish moves the feeds meanwhile:
+
+```bash
+gh run download <run id> -R ardia-browser/ardia -p 'windows-release-*' -D /tmp/win-artifacts
+mkdir -p /tmp/win && cp /tmp/win-artifacts/windows-release-*/* /tmp/win/
+node scripts/windows/sign-update.mjs --release-dir /tmp/win --version <version> --key <pem> --verify-bin packages/core-rs/target/release/ardia-update-verify
+tag="$(gh release view -R ardia-browser/ardia --json tagName -q .tagName)"
+gh release download "$tag" -R ardia-browser/ardia -p windows-update-nightly.feed -O - | python3 -I -c 'import json, sys; data = sys.stdin.buffer.read(); print(json.loads(data[23 + 64:])["build"])'
+```
+
+Upload `/tmp/win/windows-update.feed` as `windows-update-nightly.feed` only over a lower live build (or none), as
+`publish.sh` would, and for a stable as `windows-update-stable.feed` too (`gh release upload "$tag" --clobber`), then
+download each back and compare the bytes.
 
 ## 6. Deploy the site
 
