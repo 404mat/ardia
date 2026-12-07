@@ -128,6 +128,10 @@ impl Open {
     }
 
     fn close_one(&self, id: u64) -> bool {
+        self.close_one_within(id, CLOSE_TIMEOUT)
+    }
+
+    fn close_one_within(&self, id: u64, timeout: Duration) -> bool {
         let mut live = self.live.lock();
         if let Some(Handle::Socket {
             outgoing,
@@ -139,7 +143,7 @@ impl Open {
             if control.closing.swap(true, Ordering::AcqRel) {
                 return false;
             }
-            *control.close_deadline.lock() = Some(Instant::now() + CLOSE_TIMEOUT);
+            *control.close_deadline.lock() = Some(Instant::now() + timeout);
             let _ = outgoing.send(Outgoing::Close);
             if !ready.load(Ordering::Acquire) {
                 cut(control);
@@ -566,6 +570,56 @@ fn tls_config() -> Result<Arc<rustls::ClientConfig>, String> {
 trait Duplex: Read + Write + Send {}
 impl<T: Read + Write + Send> Duplex for T {}
 
+struct GuardedTcp {
+    tcp: TcpStream,
+    shared: Control,
+}
+
+impl GuardedTcp {
+    fn check(&self) -> std::io::Result<()> {
+        if self.shared.canceled.load(Ordering::Acquire) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::ConnectionAborted,
+                WS_CLOSED,
+            ));
+        }
+        if let Some(deadline) = *self.shared.close_deadline.lock() {
+            let Some(left) = deadline
+                .checked_duration_since(Instant::now())
+                .filter(|left| !left.is_zero())
+            else {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionAborted,
+                    WS_CLOSED,
+                ));
+            };
+            let slice = left.min(SOCKET_POLL).max(Duration::from_millis(1));
+            let _ = self.tcp.set_read_timeout(Some(slice));
+            let _ = self.tcp.set_write_timeout(Some(slice));
+        }
+        Ok(())
+    }
+}
+
+impl Read for GuardedTcp {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.check()?;
+        self.tcp.read(buf)
+    }
+}
+
+impl Write for GuardedTcp {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.check()?;
+        self.tcp.write(buf)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.check()?;
+        self.tcp.flush()
+    }
+}
+
 struct Deadlined {
     inner: Box<dyn Duplex>,
     control: TcpStream,
@@ -680,14 +734,18 @@ fn connect_socket(
         let _ = tcp.shutdown(Shutdown::Both);
         return Err(WS_CLOSED.into());
     }
+    let guarded = GuardedTcp {
+        tcp,
+        shared: Arc::clone(shared),
+    };
     let inner: Box<dyn Duplex> = if url.scheme() == "wss" {
         let name = rustls::pki_types::ServerName::try_from(host)
             .map_err(|_| "the host name isn't valid for TLS".to_owned())?;
         let connection = rustls::ClientConnection::new(tls_config()?, name)
             .map_err(|error| format!("TLS failed ({error})"))?;
-        Box::new(rustls::StreamOwned::new(connection, tcp))
+        Box::new(rustls::StreamOwned::new(connection, guarded))
     } else {
-        Box::new(tcp)
+        Box::new(guarded)
     };
     let stream = Deadlined {
         inner,
@@ -747,6 +805,9 @@ fn send_outgoing<S: Read + Write>(
     if let Some(deadline) = close_deadline {
         if let Some((_, charge)) = outbox.pending.take() {
             queued.fetch_sub(charge, Ordering::AcqRel);
+        }
+        if Instant::now() >= deadline {
+            return Some(json!({ "id": id, "code": 1000 }));
         }
         let _ = socket.close(None);
         return match socket.flush() {
@@ -832,19 +893,19 @@ fn send_outgoing<S: Read + Write>(
     }
 }
 
-fn pump_socket(
-    ctx: &Arc<PluginCtx>,
+fn run_socket_pump(
     id: u64,
     mut socket: Socket,
     outgoing: &Receiver<Outgoing>,
     queued: &AtomicUsize,
     control: &Control,
-    still_open: &dyn Fn() -> bool,
+    alive: &dyn Fn() -> bool,
+    on_message: &dyn Fn(&Value),
 ) -> Value {
     use tungstenite::Message;
     let mut outbox = Outbox::default();
     loop {
-        if !ctx.alive() {
+        if !alive() {
             let _ = socket.close(None);
             return json!({ "id": id, "error": STOPPED });
         }
@@ -856,6 +917,9 @@ fn pump_socket(
                 .close_deadline
                 .lock()
                 .get_or_insert_with(|| Instant::now() + CLOSE_TIMEOUT);
+            if Instant::now() >= deadline {
+                return json!({ "id": id, "code": 1000 });
+            }
             let left = deadline.saturating_duration_since(Instant::now());
             socket.get_mut().bound_close(left);
             Some(deadline)
@@ -874,21 +938,11 @@ fn pump_socket(
         }
         match socket.read() {
             Ok(Message::Text(text)) => {
-                ctx.emit_waiting(
-                    MODULE,
-                    "message",
-                    &json!({ "id": id, "data": text.as_str(), "binary": false }),
-                    still_open,
-                );
+                on_message(&json!({ "id": id, "data": text.as_str(), "binary": false }));
             }
             Ok(Message::Binary(bytes)) => {
                 let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
-                ctx.emit_waiting(
-                    MODULE,
-                    "message",
-                    &json!({ "id": id, "data": data, "binary": true }),
-                    still_open,
-                );
+                on_message(&json!({ "id": id, "data": data, "binary": true }));
             }
             Ok(Message::Close(frame)) => {
                 return match frame {
@@ -905,9 +959,34 @@ fn pump_socket(
             Err(tungstenite::Error::ConnectionClosed | tungstenite::Error::AlreadyClosed) => {
                 return json!({ "id": id });
             }
+            Err(_) if control.closing.load(Ordering::Acquire) => {
+                return json!({ "id": id, "code": 1000 });
+            }
             Err(error) => return json!({ "id": id, "error": error.to_string() }),
         }
     }
+}
+
+fn pump_socket(
+    ctx: &Arc<PluginCtx>,
+    id: u64,
+    socket: Socket,
+    outgoing: &Receiver<Outgoing>,
+    queued: &AtomicUsize,
+    control: &Control,
+    still_open: &dyn Fn() -> bool,
+) -> Value {
+    run_socket_pump(
+        id,
+        socket,
+        outgoing,
+        queued,
+        control,
+        &|| ctx.alive(),
+        &|payload| {
+            ctx.emit_waiting(MODULE, "message", payload, still_open);
+        },
+    )
 }
 
 fn open_socket(ctx: &Arc<PluginCtx>, open: &Arc<Open>, args: &[Value], responder: Responder) {
@@ -1663,6 +1742,87 @@ mod tests {
         assert_eq!(closed, Some(json!({ "id": id, "code": 1000 })));
         open.remove(id);
         assert!(!open.holds(id));
+
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let stop = Arc::new(AtomicBool::new(false));
+        let trickling = Arc::clone(&stop);
+        let server = std::thread::spawn(move || {
+            let Ok((stream, _)) = listener.accept() else {
+                return;
+            };
+            let Ok(ws) = tungstenite::accept(stream) else {
+                return;
+            };
+            let mut raw = ws.into_inner();
+            let header = [0x81u8, 126u8, 0x10u8, 0x00u8];
+            if raw.write_all(&header).is_err() {
+                return;
+            }
+            while !trickling.load(Ordering::Acquire) {
+                if raw.write_all(b"a").is_err() {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(15));
+            }
+        });
+        let live = Arc::new(Open::default());
+        let (tx, rx) = channel();
+        let live_queued = Arc::new(AtomicUsize::new(0));
+        let live_control: Control = Arc::default();
+        let ready = Arc::new(AtomicBool::new(false));
+        let live_id = live
+            .add(Handle::Socket {
+                outgoing: tx,
+                queued: Arc::clone(&live_queued),
+                control: Arc::clone(&live_control),
+                ready: Arc::clone(&ready),
+            })
+            .unwrap();
+        let url = url::Url::parse(&format!("ws://127.0.0.1:{port}/")).unwrap();
+        let live_socket = connect_socket(
+            &url,
+            &[],
+            &live_control,
+            &live.dials,
+            &|| live.holds(live_id),
+            Instant::now() + HANDSHAKE_TIMEOUT,
+        )
+        .unwrap();
+        ready.store(true, Ordering::Release);
+        let worker = {
+            let kept = Arc::clone(&live);
+            let control = Arc::clone(&live_control);
+            let queued = Arc::clone(&live_queued);
+            std::thread::spawn(move || {
+                let outcome = run_socket_pump(
+                    live_id,
+                    live_socket,
+                    &rx,
+                    &queued,
+                    &control,
+                    &|| true,
+                    &|_| {},
+                );
+                kept.remove(live_id);
+                cut(&control);
+                outcome
+            })
+        };
+        std::thread::sleep(Duration::from_millis(60));
+        let closing_at = Instant::now();
+        assert!(live.close_one_within(live_id, Duration::from_millis(150)));
+        assert!(!live.close_one_within(live_id, Duration::from_millis(150)));
+        let outcome = worker.join().unwrap();
+        let elapsed = closing_at.elapsed();
+        stop.store(true, Ordering::Release);
+        let _ = server.join();
+        assert_eq!(outcome, json!({ "id": live_id, "code": 1000 }));
+        assert!(!live.holds(live_id), "worker released its own slot");
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "trickling peer kept close worker alive for {elapsed:?}"
+        );
     }
 
     #[test]
