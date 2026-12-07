@@ -30,7 +30,7 @@ Engine files live in `engine/ardiacore/src/ardia/core` (macOS calls through `cra
 | Tab activation | `ardiacore_window.mm` `-activateTab:`, `ac_window_host_tabs.mm` `ActiveTabChanged` | same |
 | Focus guard (hidden instances) | `ac_window_host.mm` (`WindowHost` activation) | `crates/ardia-app/src/cli.rs`, `boot.rs` |
 | Fullscreen | `ac_browser_window_exclusive_access.mm` (`ExclusiveAccessContext`), `ac_window_host_tabs.mm` `FullscreenChanged` | `components/window/ContentCard.tsx`, `state/tabs/pageState.ts` |
-| Picture in Picture | `ac_picture_in_picture.mm`; Dia controls in `engine/chromium/.../ardia/pip/`; auto-PiP hook in `engine/ardiacore/apply.sh` | `state/media/pip.ts` |
+| Picture in Picture | `ac_picture_in_picture.mm`; background instances hide in-process PiP windows with `ac_invisible_window.mm`, whose `alphaValue` KVO pin unregisters on `NSWindowWillCloseNotification`; Dia controls in `engine/chromium/.../ardia/pip/`; auto-PiP hook in `engine/ardiacore/apply.sh` | `state/media/pip.ts` |
 | Passwords and autofill | `ac_password_prompt.mm`, `ac_browser_window.h` (`ACAutofillBubbleHandler`), `ac_autofill_trigger.mm` | `components/site/Prompts.tsx`, `site/Autofill.tsx` |
 | Screen and tab sharing | `ardiacore_tab_media.mm` (`TabSharingDelegateFor`), `ac_desktop_capture.mm` | `components/media/ShareBar.tsx`, `SharePicker.tsx` |
 | Restore and discard | `engine/chromium/.../ac_tab_restore.cc`, `ac_tab_restore_history.cc` | `state/tabs/tabLifecycle.ts`, `state/windows/windows.ts` |
