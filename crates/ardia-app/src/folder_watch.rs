@@ -1447,6 +1447,22 @@ mod tests {
                 }
             }
         });
+        struct WriterGuard {
+            stop: Arc<std::sync::atomic::AtomicBool>,
+            thread: Option<std::thread::JoinHandle<()>>,
+        }
+        impl Drop for WriterGuard {
+            fn drop(&mut self) {
+                self.stop.store(true, std::sync::atomic::Ordering::Release);
+                if let Some(thread) = self.thread.take() {
+                    let _ = thread.join();
+                }
+            }
+        }
+        let mut writer = WriterGuard {
+            stop: writer_stop,
+            thread: Some(writer),
+        };
         let mut torn_down = Vec::new();
         for round in 0..64u32 {
             let (watcher, rx, _) = channel_watcher(&folder);
@@ -1489,8 +1505,10 @@ mod tests {
                 "round {round}'s stream outlived its watcher"
             );
         }
-        writer_stop.store(true, std::sync::atomic::Ordering::Release);
-        writer.join().unwrap();
+        writer
+            .stop
+            .store(true, std::sync::atomic::Ordering::Release);
+        writer.thread.take().unwrap().join().unwrap();
     }
 
     #[cfg(not(target_os = "macos"))]
