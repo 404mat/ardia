@@ -97,6 +97,14 @@ fn copy_dir(from: &Path, to: &Path, budget: &mut Budget, depth: usize) -> Result
     Ok(())
 }
 
+pub fn copy_tree(from: &Path, to: &Path) -> Result<(), String> {
+    let mut budget = Budget {
+        bytes: MAX_STAGE_BYTES,
+        files: MAX_STAGE_FILES,
+    };
+    copy_dir(from, to, &mut budget, 0)
+}
+
 fn copy_file(from: &Path, to: &Path, size: u64, budget: &mut Budget) -> Result<(), String> {
     if size > budget.bytes {
         return Err(format!(

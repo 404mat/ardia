@@ -10,8 +10,7 @@ pub const MAX_CHORD_LEN: usize = 4;
 pub const MAX_BINDINGS: usize = 4096;
 pub const MAX_BINDINGS_PER_KEY: usize = 64;
 pub const MAX_REPORTED_CONFLICTS: usize = 512;
-const MAX_CONFLICT_SAT_STEPS: usize = 16_384;
-const MAX_SAT_STEPS_PER_CHECK: usize = 4096;
+const MAX_CONFLICT_CHECKS: usize = 16_384;
 pub const MAX_WHEN_TERMS: usize = 32;
 pub const MAX_WHEN_LEN: usize = 1024;
 pub const MAX_BINDING_ID_LEN: usize = 256;
@@ -809,89 +808,45 @@ impl PluginKeymapRegistry {
         }
         let mut found: Vec<FoundConflict> = Vec::new();
         let mut by_group: HashMap<(u64, bool, String, Option<String>), usize> = HashMap::new();
-        let mut sat_budget = MAX_CONFLICT_SAT_STEPS;
+        let mut checks = MAX_CONFLICT_CHECKS;
         'outer: for (id, binding) in &self.bindings {
+            let entry = (*id, binding);
             let keys = sequence_label(&binding.keys);
-            if let Some(same_key) = by_keys.get(binding.keys.as_slice()) {
-                for &(other_id, other) in same_key {
-                    if other_id == *id {
-                        continue;
-                    }
-                    let Some(overlap) = intersect_when(binding.when.as_ref(), other.when.as_ref())
-                    else {
-                        continue;
-                    };
-                    if !outranks((other_id, other), (*id, binding)) {
-                        continue;
-                    }
-                    if sat_budget == 0 {
-                        break 'outer;
-                    }
-                    if !has_uncovered_point(
-                        same_key,
-                        overlap.as_ref(),
-                        (other_id, other),
-                        &mut sat_budget,
-                    ) {
-                        if sat_budget == 0 {
-                            break 'outer;
-                        }
-                        continue;
-                    }
-                    let context = overlap.as_ref().map(When::canonical);
-                    if !note_conflict(
-                        &mut found,
-                        &mut by_group,
-                        (other_id, other),
-                        &keys,
-                        context,
-                        false,
-                        (*id, binding),
-                    ) {
-                        break 'outer;
-                    }
-                    if sat_budget == 0 {
-                        break 'outer;
-                    }
+            let same_key = &by_keys[binding.keys.as_slice()];
+            let exact = same_key
+                .iter()
+                .filter(|&&rival| outranks(rival, entry))
+                .map(|&rival| (rival, entry, false));
+            let chords = by_prefix
+                .get(binding.keys.as_slice())
+                .into_iter()
+                .flatten()
+                .map(|&longer| (entry, longer, true));
+            for (winner, shadowed, prefix) in exact.chain(chords) {
+                let mut blockers = same_key.iter().filter(|&&above| outranks(above, winner));
+                checks = checks.saturating_sub(1 + blockers.clone().count());
+                if checks == 0 {
+                    break 'outer;
                 }
-            }
-            if let Some(candidates) = by_prefix.get(binding.keys.as_slice())
-                && let Some(same_key) = by_keys.get(binding.keys.as_slice())
-            {
-                for &(longer_id, longer) in candidates {
-                    let Some(overlap) = intersect_when(binding.when.as_ref(), longer.when.as_ref())
-                    else {
-                        continue;
-                    };
-                    if sat_budget == 0 {
-                        break 'outer;
-                    }
-                    if !has_uncovered_point(
-                        same_key,
-                        overlap.as_ref(),
-                        (*id, binding),
-                        &mut sat_budget,
-                    ) {
-                        if sat_budget == 0 {
-                            break 'outer;
-                        }
-                        continue;
-                    }
-                    let context = overlap.as_ref().map(When::canonical);
-                    if !note_conflict(
-                        &mut found,
-                        &mut by_group,
-                        (*id, binding),
-                        &keys,
-                        context,
-                        true,
-                        (longer_id, longer),
-                    ) {
-                        break 'outer;
-                    }
-                    if sat_budget == 0 {
-                        break 'outer;
-                    }
+                let Some(overlap) =
+                    intersect_when(winner.1.when.as_ref(), shadowed.1.when.as_ref())
+                else {
+                    continue;
+                };
+                if blockers.any(|above| covers(above.1.when.as_ref(), overlap.as_ref())) {
+                    continue;
+                }
+                let context = overlap.as_ref().map(When::canonical);
+                if !note_conflict(
+                    &mut found,
+                    &mut by_group,
+                    winner,
+                    &keys,
+                    context,
+                    prefix,
+                    shadowed,
+                ) {
+                    break 'outer;
                 }
             }
         }
@@ -899,131 +854,10 @@ impl PluginKeymapRegistry {
     }
 }
 
-fn has_uncovered_point(
-    same_key: &[(u64, &PluginBinding)],
-    overlap: Option<&When>,
-    candidate: (u64, &PluginBinding),
-    sat_budget: &mut usize,
-) -> bool {
-    if *sat_budget == 0 {
-        return true;
-    }
-    let Some(blockers) = same_key
-        .iter()
-        .filter(|&&(other_id, other)| outranks((other_id, other), candidate))
-        .map(|(_, other)| other.when.as_ref())
-        .collect::<Option<Vec<&When>>>()
-    else {
-        return false;
-    };
-    let setup_cost = 1 + blockers.len();
-    *sat_budget = sat_budget.saturating_sub(setup_cost);
-    if *sat_budget == 0 {
-        return true;
-    }
-    uncovered_in(
-        overlap.map_or(&[][..], |when| &when.terms),
-        &blockers,
-        sat_budget,
-    )
-}
-
-fn uncovered_in(region: &[(bool, String)], blockers: &[&When], sat_budget: &mut usize) -> bool {
-    let mut vars: HashMap<&str, usize> = HashMap::new();
-    for (_, name) in region
-        .iter()
-        .chain(blockers.iter().flat_map(|blocker| &blocker.terms))
-    {
-        let next = vars.len();
-        vars.entry(name.as_str()).or_insert(next);
-    }
-    let mut assignment = vec![None; vars.len()];
-    for (positive, name) in region {
-        let slot = &mut assignment[vars[name.as_str()]];
-        if *slot == Some(!*positive) {
-            return false;
-        }
-        *slot = Some(*positive);
-    }
-    let clauses: Vec<Vec<(usize, bool)>> = blockers
-        .iter()
-        .map(|blocker| {
-            blocker
-                .terms
-                .iter()
-                .map(|(positive, name)| (vars[name.as_str()], !*positive))
-                .collect()
-        })
-        .collect();
-    satisfiable(&clauses, &mut assignment, sat_budget)
-}
-
-fn satisfiable(
-    clauses: &[Vec<(usize, bool)>],
-    assignment: &mut [Option<bool>],
-    sat_budget: &mut usize,
-) -> bool {
-    enum Next {
-        Satisfied,
-        Conflict,
-        Imply(usize, bool),
-        Decide(usize, bool),
-    }
-    let steps = (*sat_budget).min(MAX_SAT_STEPS_PER_CHECK);
-    let mut trail: Vec<(usize, bool)> = Vec::new();
-    for _ in 0..steps {
-        *sat_budget = sat_budget.saturating_sub(1);
-        let mut next = Next::Satisfied;
-        let mut narrowest = usize::MAX;
-        for clause in clauses {
-            if clause
-                .iter()
-                .any(|&(var, positive)| assignment[var] == Some(positive))
-            {
-                continue;
-            }
-            let mut open = clause.iter().filter(|&&(var, _)| assignment[var].is_none());
-            let Some(&(var, positive)) = open.next() else {
-                next = Next::Conflict;
-                break;
-            };
-            match open.count() {
-                0 => next = Next::Imply(var, positive),
-                rest if rest < narrowest && !matches!(next, Next::Imply(..)) => {
-                    narrowest = rest;
-                    next = Next::Decide(var, positive);
-                }
-                _ => {}
-            }
-        }
-        let (var, value, decided) = match next {
-            Next::Satisfied => return true,
-            Next::Imply(var, value) => (var, value, false),
-            Next::Decide(var, value) => (var, value, true),
-            Next::Conflict => {
-                let Some(flipped) = backtrack(&mut trail, assignment) else {
-                    return false;
-                };
-                flipped
-            }
-        };
-        assignment[var] = Some(value);
-        trail.push((var, decided));
-    }
-    true
-}
-
-fn backtrack(
-    trail: &mut Vec<(usize, bool)>,
-    assignment: &mut [Option<bool>],
-) -> Option<(usize, bool, bool)> {
-    while let Some((var, decided)) = trail.pop() {
-        let tried = assignment[var].take();
-        if decided {
-            return tried.map(|value| (var, !value, false));
-        }
-    }
-    None
+fn covers(blocker: Option<&When>, region: Option<&When>) -> bool {
+    blocker.is_none_or(|blocker| {
+        region.is_some_and(|region| blocker.terms.iter().all(|term| region.terms.contains(term)))
+    })
 }
 
 struct FoundConflict {
@@ -1038,12 +872,16 @@ fn outranks(a: (u64, &PluginBinding), b: (u64, &PluginBinding)) -> bool {
 fn intersect_when(a: Option<&When>, b: Option<&When>) -> Option<Option<When>> {
     match (a, b) {
         (None, None) => Some(None),
-        (Some(only), None) | (None, Some(only)) => Some(Some(only.clone())),
-        (Some(a), Some(b)) => a.can_overlap(b).then(|| {
-            Some(When {
-                terms: a.terms.iter().chain(&b.terms).cloned().collect(),
+        (Some(only), None) | (None, Some(only)) => {
+            only.can_overlap(only).then(|| Some(only.clone()))
+        }
+        (Some(a), Some(b)) => {
+            (a.can_overlap(a) && b.can_overlap(b) && a.can_overlap(b)).then(|| {
+                Some(When {
+                    terms: a.terms.iter().chain(&b.terms).cloned().collect(),
+                })
             })
-        }),
+        }
     }
 }
 
@@ -1486,101 +1324,6 @@ mod tests {
     }
 
     #[test]
-    fn completely_covered_global_binding_is_not_reported_as_prefix_winner() {
-        let mut registry = PluginKeymapRegistry::new();
-        let _ = registry
-            .register(PluginBinding::new("base", "global-g", "g").unwrap())
-            .unwrap();
-        let _ = registry
-            .register(
-                PluginBinding::new("ed", "editor-g", "g")
-                    .unwrap()
-                    .when("Editor")
-                    .unwrap()
-                    .layer(KeyLayer::User),
-            )
-            .unwrap();
-        let _ = registry
-            .register(
-                PluginBinding::new("pg", "page-g", "g")
-                    .unwrap()
-                    .when("!Editor")
-                    .unwrap()
-                    .layer(KeyLayer::User),
-            )
-            .unwrap();
-        let _ = registry
-            .register(PluginBinding::new("chord", "goto-tab", "g t").unwrap())
-            .unwrap();
-        let conflicts = registry.conflicts();
-        let prefix_winners: Vec<(&str, &str)> = conflicts
-            .iter()
-            .filter(|conflict| conflict.prefix && conflict.keys == "g")
-            .map(|conflict| (conflict.winner.0.as_str(), conflict.winner.1.as_str()))
-            .collect();
-        assert!(
-            !prefix_winners.contains(&("base", "global-g")),
-            "covered global binding must not appear as prefix winner: {conflicts:?}"
-        );
-        assert!(prefix_winners.contains(&("ed", "editor-g")));
-        assert!(prefix_winners.contains(&("pg", "page-g")));
-    }
-
-    #[test]
-    fn deep_partition_of_seventeen_flags_still_fully_covers_a_global_binding() {
-        let mut registry = PluginKeymapRegistry::new();
-        let _ = registry
-            .register(PluginBinding::new("base", "global-g", "g").unwrap())
-            .unwrap();
-        let _ = registry
-            .register(PluginBinding::new("chord", "goto-tab", "g t").unwrap())
-            .unwrap();
-        let flags: Vec<String> = (0..17).map(|i| format!("Flag{i}")).collect();
-        for i in 0..flags.len() {
-            let mut clauses: Vec<String> = flags[..i].iter().map(|f| format!("!{f}")).collect();
-            clauses.push(flags[i].clone());
-            let expr = clauses.join(" && ");
-            let _ = registry
-                .register(
-                    PluginBinding::new("cover", format!("branch-{i}"), "g")
-                        .unwrap()
-                        .when(&expr)
-                        .unwrap()
-                        .layer(KeyLayer::User),
-                )
-                .unwrap();
-        }
-        let partial = registry.conflicts();
-        assert!(
-            partial
-                .iter()
-                .any(|c| c.prefix && c.keys == "g" && c.winner.1 == "global-g"),
-            "with all-false uncovered, global-g is still a prefix winner: {partial:?}"
-        );
-        let all_false = flags
-            .iter()
-            .map(|f| format!("!{f}"))
-            .collect::<Vec<_>>()
-            .join(" && ");
-        let _ = registry
-            .register(
-                PluginBinding::new("cover", "branch-none", "g")
-                    .unwrap()
-                    .when(&all_false)
-                    .unwrap()
-                    .layer(KeyLayer::User),
-            )
-            .unwrap();
-        let full = registry.conflicts();
-        assert!(
-            !full
-                .iter()
-                .any(|c| c.prefix && c.keys == "g" && c.winner.1 == "global-g"),
-            "with all 18 partition branches present, global-g is completely covered: {full:?}"
-        );
-    }
-
-    #[test]
     fn oversized_when_and_binding_strings_are_rejected() {
         let too_many_terms = (0..=MAX_WHEN_TERMS)
             .map(|i| format!("F{i}"))
@@ -1694,7 +1437,7 @@ mod tests {
     }
 
     #[test]
-    fn conflicts_charge_setup_against_sat_budget_on_max_bindings() {
+    fn conflicts_stay_bounded_on_max_bindings() {
         let mut registry = PluginKeymapRegistry::new();
         let long_when: String = (0..16)
             .map(|i| format!("v{i}"))

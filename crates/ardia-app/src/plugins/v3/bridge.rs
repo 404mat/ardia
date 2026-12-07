@@ -1,12 +1,12 @@
 use std::collections::BTreeMap;
 use std::io::ErrorKind;
-use std::net::{Ipv4Addr, Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::net::{Ipv4Addr, Shutdown, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
-use parking_lot::Mutex;
+use parking_lot::{Condvar, Mutex};
 use serde_json::{Value, json};
 use tungstenite::Message;
 use tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -21,6 +21,7 @@ pub const MAX_TOPIC_BYTES: usize = 128;
 pub const AUTH_WINDOW: Duration = Duration::from_secs(3);
 pub const READ_WAIT: Duration = Duration::from_millis(40);
 pub const ACCEPT_WAIT: Duration = Duration::from_millis(100);
+pub const EVICT_WAIT: Duration = Duration::from_millis(400);
 pub const CLOSE_BUDGET: Duration = Duration::from_secs(2);
 
 #[derive(Clone, Debug, PartialEq)]
@@ -70,18 +71,10 @@ pub type Events = Arc<dyn Fn(BridgeEvent) + Send + Sync>;
 #[path = "bridge_handshake.rs"]
 mod handshake_io;
 
-pub use handshake_io::{
-    Patient, extension_origin, fresh_token, handshake, handshake_refusal, same_secret,
-};
+pub use handshake_io::{extension_origin, fresh_token, handshake, handshake_refusal, same_secret};
 
 #[path = "bridge_local.rs"]
 mod local;
-
-#[cfg(test)]
-#[path = "bridge_permit_tests.rs"]
-mod permit_tests;
-
-use local::{Gate, GateSlot, Live, LiveGuard};
 
 pub type LocalSink = Arc<dyn Fn(Value) + Send + Sync>;
 
@@ -114,12 +107,52 @@ struct Shared {
     port: u16,
     closed: AtomicBool,
     next: AtomicU64,
+    handshakes: Mutex<usize>,
+    handshake_freed: Condvar,
     clients: Mutex<BTreeMap<u64, Client>>,
     waiting: Mutex<BTreeMap<u64, (Instant, TcpStream)>>,
-    gate: Gate,
     events: Events,
-    live: Arc<Live>,
-    accepter: Mutex<Option<std::thread::Thread>>,
+}
+
+struct HandshakeSlot(Arc<Shared>);
+
+impl HandshakeSlot {
+    fn acquire(shared: &Arc<Shared>) -> Option<Self> {
+        let mut count = shared.handshakes.lock();
+        if *count < MAX_WAITING {
+            *count += 1;
+            return Some(Self(Arc::clone(shared)));
+        }
+        drop(count);
+        {
+            let mut waiting = shared.waiting.lock();
+            evict_oldest(&mut waiting);
+        }
+        let deadline = Instant::now() + EVICT_WAIT;
+        let mut count = shared.handshakes.lock();
+        while *count >= MAX_WAITING {
+            if shared.closed.load(Ordering::Acquire) {
+                return None;
+            }
+            if shared
+                .handshake_freed
+                .wait_until(&mut count, deadline)
+                .timed_out()
+            {
+                return None;
+            }
+        }
+        *count += 1;
+        Some(Self(Arc::clone(shared)))
+    }
+}
+
+impl Drop for HandshakeSlot {
+    fn drop(&mut self) {
+        let mut count = self.0.handshakes.lock();
+        *count = count.saturating_sub(1);
+        self.0.handshake_freed.notify_one();
+    }
 }
 
 pub struct Bridge {
@@ -140,22 +173,17 @@ impl Bridge {
             port,
             closed: AtomicBool::new(false),
             next: AtomicU64::new(1),
+            handshakes: Mutex::new(0),
+            handshake_freed: Condvar::new(),
             clients: Mutex::new(BTreeMap::new()),
             waiting: Mutex::new(BTreeMap::new()),
-            gate: Gate::default(),
             events,
-            live: Arc::default(),
-            accepter: Mutex::new(None),
         });
         let accepting = Arc::clone(&shared);
-        let guard = LiveGuard::take(&shared.live);
         crate::counted::thread_under(
             &format!("ardia-plugin-bridge-{plugin_id}"),
             crate::counted::token(),
-            move || {
-                let _guard = guard;
-                accept_all(&listener, &accepting);
-            },
+            move || accept_all(&listener, &accepting),
         )
         .map_err(|error| error.to_string())?;
         Ok(Arc::new(Bridge { shared }))
@@ -171,14 +199,6 @@ impl Bridge {
 
     pub fn is_closed(&self) -> bool {
         self.shared.closed.load(Ordering::Acquire)
-    }
-
-    pub fn live_threads(&self) -> usize {
-        *self.shared.live.count.lock()
-    }
-
-    pub fn handshakes_peak(&self) -> usize {
-        self.shared.gate.peak()
     }
 
     pub fn clients(&self) -> Vec<Value> {
@@ -279,28 +299,17 @@ impl Bridge {
         for (_, stream) in waiting.values() {
             let _ = stream.shutdown(Shutdown::Both);
         }
-        self.shared.gate.wake();
-        if let Some(accepter) = self.shared.accepter.lock().as_ref() {
-            accepter.unpark();
-        }
-        let wake = SocketAddr::from((Ipv4Addr::LOCALHOST, self.shared.port));
-        let _ = TcpStream::connect_timeout(&wake, Duration::from_millis(200));
+        self.shared.handshake_freed.notify_all();
         self.wait_idle()
     }
 
     fn wait_idle(&self) -> bool {
         let deadline = Instant::now() + CLOSE_BUDGET;
-        let mut count = self.shared.live.count.lock();
-        while *count > 0 {
-            if self
-                .shared
-                .live
-                .idle
-                .wait_until(&mut count, deadline)
-                .timed_out()
-            {
+        while workers(&self.shared) > 0 {
+            if Instant::now() >= deadline {
                 return false;
             }
+            std::thread::sleep(Duration::from_millis(5));
         }
         true
     }
@@ -319,6 +328,10 @@ fn check_topic(topic: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn workers(shared: &Arc<Shared>) -> usize {
+    Arc::strong_count(shared) - 1
+}
+
 fn expire(shared: &Shared) {
     let now = Instant::now();
     shared.waiting.lock().retain(|_, (deadline, stream)| {
@@ -330,56 +343,52 @@ fn expire(shared: &Shared) {
     });
 }
 
-fn evict_oldest(shared: &Shared) {
-    if let Some((_, (_, oldest))) = shared.waiting.lock().pop_first() {
+fn evict_oldest(waiting: &mut BTreeMap<u64, (Instant, TcpStream)>) {
+    if let Some((_, (_, oldest))) = waiting.pop_first() {
         let _ = oldest.shutdown(Shutdown::Both);
         ardia_telemetry::counts::count("plugins_v3_bridge_crowded");
     }
 }
 
 fn accept_all(listener: &TcpListener, shared: &Arc<Shared>) {
-    *shared.accepter.lock() = Some(std::thread::current());
     let _ = listener.set_nonblocking(true);
     while !shared.closed.load(Ordering::Acquire) {
         expire(shared);
-        let Ok((stream, _)) = listener.accept() else {
-            std::thread::park_timeout(ACCEPT_WAIT);
+        let Ok((stream, peer)) = listener.accept() else {
+            std::thread::sleep(ACCEPT_WAIT);
             continue;
         };
         if shared.closed.load(Ordering::Acquire) {
             break;
         }
-        let _ = stream.set_nonblocking(false);
-        let local = stream.peer_addr().is_ok_and(|peer| peer.ip().is_loopback());
-        if !local {
-            let _ = stream.shutdown(Shutdown::Both);
+        if !peer.ip().is_loopback() {
+            refuse(&stream, "only loopback may connect");
             continue;
         }
+        let Some(slot) = HandshakeSlot::acquire(shared) else {
+            refuse(
+                &stream,
+                "the bridge already has its most pending handshakes",
+            );
+            continue;
+        };
         let Ok(control) = stream.try_clone() else {
             continue;
         };
-        let closed = || shared.closed.load(Ordering::Acquire);
-        let Some(slot) =
-            shared
-                .gate
-                .admit(MAX_WAITING, AUTH_WINDOW, || evict_oldest(shared), closed)
-        else {
-            let _ = stream.shutdown(Shutdown::Both);
-            continue;
-        };
         let id = shared.next.fetch_add(1, Ordering::AcqRel);
-        shared
-            .waiting
-            .lock()
-            .insert(id, (Instant::now() + AUTH_WINDOW, control));
+        {
+            let mut waiting = shared.waiting.lock();
+            if waiting.len() >= MAX_WAITING {
+                evict_oldest(&mut waiting);
+            }
+            waiting.insert(id, (Instant::now() + AUTH_WINDOW, control));
+        }
         let serving = Arc::clone(shared);
-        let guard = LiveGuard::take(&shared.live);
         let started = crate::counted::thread_under(
             &format!("ardia-plugin-bridge-client-{}", shared.plugin_id),
             crate::counted::token(),
             move || {
-                let _guard = guard;
-                serve(stream, id, slot, &serving);
+                serve(stream, id, &serving, slot);
                 serving.waiting.lock().remove(&id);
                 let was = serving.clients.lock().remove(&id);
                 if was.is_some_and(|client| client.authed) {
@@ -393,30 +402,17 @@ fn accept_all(listener: &TcpListener, shared: &Arc<Shared>) {
     }
 }
 
-enum Entry {
-    Registered,
-    Gone(GateSlot),
-    Crowded(GateSlot),
-}
-
-fn register(shared: &Shared, id: u64, client: Client, slot: GateSlot) -> Entry {
+fn register(shared: &Shared, id: u64, client: Client) -> Result<(), &'static str> {
     let mut clients = shared.clients.lock();
     if shared.waiting.lock().remove(&id).is_none() || shared.closed.load(Ordering::Acquire) {
-        return Entry::Gone(slot);
+        return Err("the socket was shut while it authenticated");
     }
     if clients.len() >= MAX_CLIENTS {
-        return Entry::Crowded(slot);
+        ardia_telemetry::counts::count("plugins_v3_bridge_crowded");
+        return Err("the bridge already has its most clients");
     }
     clients.insert(id, client);
-    drop(clients);
-    drop(slot);
-    Entry::Registered
-}
-
-fn turn_away(close: impl FnOnce(), control: &TcpStream, why: &str, slot: GateSlot) {
-    close();
-    refuse(control, why);
-    drop(slot);
+    Ok(())
 }
 
 fn refuse(stream: &TcpStream, why: &str) {
@@ -426,12 +422,11 @@ fn refuse(stream: &TcpStream, why: &str) {
 }
 
 #[allow(clippy::result_large_err)]
-fn serve(stream: TcpStream, id: u64, slot: GateSlot, shared: &Arc<Shared>) {
+fn serve(stream: TcpStream, id: u64, shared: &Arc<Shared>, slot: HandshakeSlot) {
     let control = match stream.try_clone() {
         Ok(control) => control,
         Err(_) => return,
     };
-    let _ = stream.set_read_timeout(Some(READ_WAIT));
     let _ = stream.set_write_timeout(Some(AUTH_WINDOW));
     let deadline = Instant::now() + AUTH_WINDOW;
     let open = || Instant::now() < deadline && !shared.closed.load(Ordering::Acquire);
@@ -460,6 +455,7 @@ fn serve(stream: TcpStream, id: u64, slot: GateSlot, shared: &Arc<Shared>) {
     let Some(mut socket) = handshake(stream, watched, open) else {
         return refuse(&control, "the handshake failed");
     };
+    let _ = socket.get_ref().set_read_timeout(Some(READ_WAIT));
     let authed = loop {
         if !open() {
             break false;
@@ -486,11 +482,8 @@ fn serve(stream: TcpStream, id: u64, slot: GateSlot, shared: &Arc<Shared>) {
         }
     };
     if !authed {
-        let close = || {
-            let _ = socket.close(None);
-        };
-        let why = "the first frame didn't carry the bridge secret";
-        return turn_away(close, &control, why, slot);
+        let _ = socket.close(None);
+        return refuse(&control, "the first frame didn't carry the bridge secret");
     }
     let (outgoing, waiting) = std::sync::mpsc::channel::<String>();
     let queued = Arc::new(AtomicUsize::new(0));
@@ -506,24 +499,12 @@ fn serve(stream: TcpStream, id: u64, slot: GateSlot, shared: &Arc<Shared>) {
         },
         authed: true,
     };
-    match register(shared, id, client, slot) {
-        Entry::Registered => {}
-        Entry::Gone(slot) => {
-            drop(socket);
-            drop(slot);
-            return;
-        }
-        Entry::Crowded(slot) => {
-            ardia_telemetry::counts::count("plugins_v3_bridge_crowded");
-            let close = || {
-                let _ = socket.close(None);
-            };
-            let why = "the bridge already has its most clients";
-            return turn_away(close, &control, why, slot);
-        }
+    if let Err(why) = register(shared, id, client) {
+        let _ = socket.close(None);
+        return refuse(&control, why);
     }
-    let _ = control.set_read_timeout(Some(READ_WAIT));
-    let _ = control.set_write_timeout(Some(AUTH_WINDOW));
+    drop(slot);
+    let _ = socket.get_ref().set_write_timeout(Some(AUTH_WINDOW));
     if socket
         .send(Message::text(
             json!({ "type": "ready", "client": id }).to_string(),

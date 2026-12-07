@@ -1,10 +1,10 @@
-use std::io::{ErrorKind, Read, Write};
+use std::net::TcpStream;
 
 use sha2::{Digest, Sha256};
 use tungstenite::handshake::server::Request;
 
 use super::super::staging::valid_extension_id;
-use super::{MAX_MESSAGE_BYTES, MAX_QUEUE_BYTES};
+use super::{MAX_MESSAGE_BYTES, MAX_QUEUE_BYTES, READ_WAIT};
 
 pub fn fresh_token() -> String {
     let mut hasher = Sha256::new();
@@ -56,46 +56,27 @@ pub fn socket_config() -> tungstenite::protocol::WebSocketConfig {
         .max_write_buffer_size(MAX_QUEUE_BYTES)
 }
 
-pub struct Patient<S>(pub S);
-
-impl<S: Read> Read for Patient<S> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        self.0.read(buf).map_err(|error| match error.kind() {
-            ErrorKind::TimedOut => std::io::Error::from(ErrorKind::WouldBlock),
-            _ => error,
-        })
-    }
-}
-
-impl<S: Write> Write for Patient<S> {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.write(buf)
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        self.0.flush()
-    }
-}
-
 #[allow(clippy::result_large_err)]
-pub fn handshake<S, C>(
-    stream: S,
+pub fn handshake<C>(
+    stream: TcpStream,
     callback: C,
     open: impl Fn() -> bool,
-) -> Option<tungstenite::WebSocket<Patient<S>>>
+) -> Option<tungstenite::WebSocket<TcpStream>>
 where
-    S: Read + Write,
     C: tungstenite::handshake::server::Callback,
 {
-    let mut attempt =
-        tungstenite::accept_hdr_with_config(Patient(stream), callback, Some(socket_config()));
-    loop {
+    stream.set_nonblocking(true).ok()?;
+    let mut attempt = tungstenite::accept_hdr_with_config(stream, callback, Some(socket_config()));
+    let socket = loop {
         match attempt {
-            Ok(socket) => return Some(socket),
+            Ok(socket) => break socket,
             Err(tungstenite::HandshakeError::Interrupted(mid)) if open() => {
+                std::thread::sleep(READ_WAIT);
                 attempt = mid.handshake();
             }
             Err(_) => return None,
         }
-    }
+    };
+    socket.get_ref().set_nonblocking(false).ok()?;
+    Some(socket)
 }

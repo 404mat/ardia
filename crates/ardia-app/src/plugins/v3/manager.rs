@@ -24,8 +24,6 @@ pub const SHUTDOWN_BUDGET: Duration = Duration::from_secs(4);
 pub const CLOSING: &str = "Ardia is closing";
 pub const STALE_REVIEW: &str =
     "It changed while you were reviewing it. Review the updated card first, then turn it on.";
-pub const MAX_INSTALL_BYTES: u64 = 64 * 1024 * 1024;
-pub const MAX_INSTALL_FILES: usize = 4096;
 
 #[path = "manager_ops.rs"]
 mod ops;

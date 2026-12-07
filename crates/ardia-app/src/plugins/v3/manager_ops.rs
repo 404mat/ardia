@@ -16,8 +16,7 @@ use super::super::manifest::{MANIFEST_FILE, valid_id};
 use super::super::pillars::Pillars;
 use super::super::ui::{DockMount, ShortcutBind, SlotMount, UiOp, ViewMount};
 use super::{
-    MAX_INSTALL_BYTES, MAX_INSTALL_FILES, Manager, PushedPalette, Running, SHUTDOWN_BUDGET,
-    STALE_REVIEW, STOP_TIMEOUT, WorkGuard,
+    Manager, PushedPalette, Running, SHUTDOWN_BUDGET, STALE_REVIEW, STOP_TIMEOUT, WorkGuard,
 };
 
 impl Manager {
@@ -121,8 +120,7 @@ impl Manager {
         self.stop_locked(&manifest.id, false);
         let staged = target.with_extension("installing");
         let _ = std::fs::remove_dir_all(&staged);
-        let mut budget = (MAX_INSTALL_BYTES, MAX_INSTALL_FILES);
-        copy_tree(source, &staged, &mut budget).inspect_err(|_| {
+        super::super::staging::copy_tree(source, &staged).inspect_err(|_| {
             let _ = std::fs::remove_dir_all(&staged);
         })?;
         let _ = std::fs::remove_dir_all(&target);
@@ -492,34 +490,4 @@ fn keep_off_switch(card: &mut AccessDisclosure) {
     card.toggles
         .retain(|state| state.toggle != AccessToggle::Enabled);
     card.toggles.insert(0, on);
-}
-
-fn copy_tree(from: &Path, to: &Path, budget: &mut (u64, usize)) -> Result<(), String> {
-    std::fs::create_dir_all(to).map_err(|error| error.to_string())?;
-    for entry in std::fs::read_dir(from).map_err(|error| error.to_string())? {
-        let entry = entry.map_err(|error| error.to_string())?;
-        let kind = entry.file_type().map_err(|error| error.to_string())?;
-        let name = entry.file_name();
-        if name.to_string_lossy().starts_with('.') {
-            continue;
-        }
-        if budget.1 == 0 {
-            return Err(format!("a plugin holds at most {MAX_INSTALL_FILES} files"));
-        }
-        budget.1 -= 1;
-        if kind.is_dir() {
-            copy_tree(&entry.path(), &to.join(&name), budget)?;
-        } else if kind.is_file() {
-            let size = entry.metadata().map_err(|error| error.to_string())?.len();
-            if size > budget.0 {
-                return Err(format!(
-                    "a plugin holds at most {} MB",
-                    MAX_INSTALL_BYTES / 1024 / 1024
-                ));
-            }
-            budget.0 -= size;
-            std::fs::copy(entry.path(), to.join(&name)).map_err(|error| error.to_string())?;
-        }
-    }
-    Ok(())
 }
