@@ -978,15 +978,22 @@ export async function verifyWaylandChromeInput({ sway, listTabs, exited, results
   results.push(`PASS  chrome input: with no web page open, wtype typed Ctrl+T into Ardia and it opened a tab (${before} -> ${count})`);
 }
 
+const positive = (value) => Number.isFinite(value) && value > 0;
+
 export function latestViewport(reports) {
-  const ready = reports.at(-1);
-  return { width: Number(ready.width), height: Number(ready.height), scale: Number(ready.scale) || 1 };
+  for (let index = reports.length - 1; index >= 0; index -= 1) {
+    const width = Number(reports[index].width);
+    const height = Number(reports[index].height);
+    const scale = Number(reports[index].scale);
+    if (positive(width) && positive(height)) return { width, height, scale: positive(scale) ? scale : 1 };
+  }
+  return null;
 }
 
 export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, exited, results, tools = {} }) {
   const env = clientEnv(sway);
   const swaymsg = (...args) => runTool(tools.swaymsg ?? "swaymsg", ["-s", sway.ipc, ...args], env, "swaymsg");
-  await waitUntil(() => server.events("ready")[0], 20_000, "the smoke page to report its layout", exited);
+  await waitUntil(() => latestViewport(server.events("ready")), 20_000, "the smoke page to report a valid layout", exited);
   const capture = join(sway.runtimeDir, "frame.ppm");
   let image = null;
   let frame = { ok: false, why: "grim took no frame" };

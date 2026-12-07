@@ -1163,6 +1163,16 @@ test("the frame check measures against the page's latest reported viewport", () 
   assert.deepEqual(latestViewport([{ width: "800", height: "600", scale: "" }]), { width: 800, height: 600, scale: 1 });
 });
 
+test("the frame check ignores reports with missing, non-numeric or non-positive sizes and keeps the last valid viewport", () => {
+  assert.equal(latestViewport([]), null);
+  const broken = [{}, { width: "abc", height: "600", scale: "1" }, { width: "0", height: "600", scale: "1" }, { width: "800", height: "-1", scale: "1" }, { width: "Infinity", height: "600", scale: "1" }, { width: "800", height: "", scale: "1" }];
+  assert.equal(latestViewport(broken), null);
+  const valid = { width: "1081", height: "964", scale: "2" };
+  assert.deepEqual(latestViewport([valid, ...broken]), { width: 1081, height: 964, scale: 2 });
+  assert.deepEqual(latestViewport([...broken, valid]), { width: 1081, height: 964, scale: 2 });
+  for (const scale of [undefined, "", "abc", "0", "-2", "Infinity"]) assert.deepEqual(latestViewport([{ width: "800", height: "600", scale }]), { width: 800, height: 600, scale: 1 }, String(scale));
+});
+
 test("grim's PPM is read and the saved PNG holds the same pixels", () => {
   const pixels = Buffer.from([255, 0, 255, 0, 0, 0, 1, 2, 3, 255, 255, 0]);
   const image = parsePpm(Buffer.concat([Buffer.from("P6\n# grim\n2 2\n255\n"), pixels]));
