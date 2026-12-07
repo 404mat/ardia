@@ -131,9 +131,6 @@ pub trait BrowserEngine {
     fn app_owns_windows(&self) -> bool {
         false
     }
-    fn reports_quit_cancelled(&self) -> bool {
-        false
-    }
     fn attach_app_window(
         &self,
         native: NativeWindowHandle,

@@ -3194,35 +3194,6 @@ impl AppCoordinator {
         Some(held)
     }
 
-    pub(crate) fn start_held_update_unless_engine_reports_cancel(&self, attempt: u64) -> bool {
-        let held_for_this_quit = self
-            .bridge
-            .lock()
-            .windows_installer
-            .as_ref()
-            .is_some_and(|(held_for, _)| *held_for == attempt);
-        if !held_for_this_quit
-            || self
-                .engine()
-                .is_some_and(|engine| engine.reports_quit_cancelled())
-        {
-            return false;
-        }
-        let held = self
-            .bridge
-            .lock()
-            .windows_installer
-            .take_if(|(held_for, _)| *held_for == attempt);
-        let Some((_, held)) = held else {
-            return false;
-        };
-        log::info!(
-            "[updater] this engine doesn't report a cancelled quit, so the installer starts now and gives up by itself if Ardia stays open"
-        );
-        crate::windows_updates::start_held(held).ok();
-        true
-    }
-
     #[cfg(any(windows, test))]
     pub(crate) fn show_update_notice(&self, message: String) -> bool {
         let state = self.store().snapshot();
@@ -3495,7 +3466,6 @@ impl AppCoordinator {
         };
         if !attempt.from_system {
             self.mark_quit_handed(attempt.id);
-            self.start_held_update_unless_engine_reports_cancel(attempt.id);
             let ended = self.system_quit.lock().committed_by_app();
             if ended.app != Some(attempt.id) {
                 self.engine_quit_ended(ended.app);

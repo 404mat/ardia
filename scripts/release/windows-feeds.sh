@@ -1,10 +1,27 @@
+windows_feeds_here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+windows_update_key="${windows_update_key:-$windows_feeds_here/../windows/windows-update.pem}"
+
 windows_feed_field() {
-  python3 -I -c 'import json, sys; data = open(sys.argv[1], "rb").read(); magic = b"ardia-windows-update 1\n"; assert data.startswith(magic) and len(data) > len(magic) + 64; print(json.loads(data[len(magic) + 64:])[sys.argv[2]])' "$1" "$2" 2>/dev/null
+  local facts
+  facts="$(node "$windows_feeds_here/windows-feed-check.mjs" "$1" --key "$windows_update_key" ${3:+--channel "$3"})" || return 1
+  case "$2" in
+    version) echo "${facts% *}" ;;
+    build) echo "${facts##* }" ;;
+    *) return 1 ;;
+  esac
+}
+
+windows_feed_channel() {
+  case "$1" in
+    windows-update-stable.feed) echo stable ;;
+    *) echo nightly ;;
+  esac
 }
 
 windows_live_build() {
   [ -f "$live_windows/$1" ] || { echo 0; return; }
-  windows_feed_field "$live_windows/$1" build || die "$stable_tag's $1 isn't a signed Windows update envelope"
+  windows_feed_field "$live_windows/$1" build "$(windows_feed_channel "$1")" \
+    || die "$stable_tag's $1 isn't a Windows update envelope the release key signed with a manifest installed apps accept"
 }
 
 windows_check_later() {

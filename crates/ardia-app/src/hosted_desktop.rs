@@ -276,10 +276,6 @@ mod tests {
     use super::*;
 
     fn held_update_app() -> Arc<AppCoordinator> {
-        held_update_app_with(true)
-    }
-
-    fn held_update_app_with(reports_quit_cancelled: bool) -> Arc<AppCoordinator> {
         let store = Arc::new(ardia_state::BrowserStore::in_memory(
             ardia_state::BrowserState::from_session(
                 ardia_state::persistence::session::SessionData::fresh(
@@ -289,10 +285,8 @@ mod tests {
             ),
             ardia_state::ids::IdGen::with_launch("held-update"),
         ));
-        let engine: Arc<dyn ardia_engine::BrowserEngine> = Arc::new(
-            ardia_engine::MockBrowserEngine::started()
-                .reporting_quit_cancellations(reports_quit_cancelled),
-        );
+        let engine: Arc<dyn ardia_engine::BrowserEngine> =
+            Arc::new(ardia_engine::MockBrowserEngine::started());
         let app = AppCoordinator::new(store, engine, crate::CoordinatorConfig::default());
         app.set_waker(|| {});
         app.start();
@@ -418,23 +412,8 @@ mod tests {
     }
 
     #[test]
-    fn an_engine_that_cant_report_a_cancelled_quit_gets_the_installer_at_hand_off() {
-        let app = held_update_app_with(false);
-        let folder = tempfile::tempdir().unwrap();
-        let attempt = app.claim_quit_attempt(false).unwrap();
-        app.bridge.lock().windows_installer =
-            Some((attempt, held_installer(folder.path(), 7412, NIGHTLY)));
-        app.continue_quit(attempt);
-        assert!(
-            app.bridge.lock().windows_installer.is_none(),
-            "it starts as the quit goes to Chromium, so a quit Chromium cancels unseen leaves nothing armed"
-        );
-        assert_eq!(start_held_update(&app, || false, NIGHTLY), None);
-    }
-
-    #[test]
-    fn an_engine_that_reports_a_cancelled_quit_keeps_the_installer_until_shutdown() {
-        let app = held_update_app_with(true);
+    fn a_held_installer_waits_past_the_hand_off_to_chromium_until_shutdown() {
+        let app = held_update_app();
         let folder = tempfile::tempdir().unwrap();
         let attempt = app.claim_quit_attempt(false).unwrap();
         app.bridge.lock().windows_installer =
@@ -442,6 +421,36 @@ mod tests {
         app.continue_quit(attempt);
         assert!(app.bridge.lock().windows_installer.is_some());
         assert_eq!(start_held_update(&app, || false, NIGHTLY), Some(false));
+    }
+
+    #[test]
+    fn a_quit_the_engine_fails_to_take_leaves_ardia_running_with_nothing_armed() {
+        let app = held_update_app();
+        let folder = tempfile::tempdir().unwrap();
+        let attempt = app.claim_quit_attempt(false).unwrap();
+        app.bridge.lock().windows_installer =
+            Some((attempt, held_installer(folder.path(), 7414, NIGHTLY)));
+        app.continue_quit(attempt);
+        assert!(app.is_shutting_down());
+        assert!(app.bridge.lock().windows_installer.is_some());
+        app.engine()
+            .unwrap()
+            .events()
+            .publish(ardia_engine::EngineEvent::QuitCancelled);
+        for _ in 0..12 {
+            if app.pump().rounds == 0 && app.poll_parked() == 0 {
+                break;
+            }
+        }
+        assert!(
+            app.bridge.lock().windows_installer.is_none(),
+            "the installer is dropped without starting while Ardia stays open"
+        );
+        assert!(
+            !app.is_shutting_down(),
+            "Ardia leaves shutdown so the next quit works"
+        );
+        assert_eq!(start_held_update(&app, || false, NIGHTLY), None);
     }
 
     #[test]

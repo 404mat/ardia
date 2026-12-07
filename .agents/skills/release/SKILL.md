@@ -578,8 +578,9 @@ Windows apps read it (`releases/latest/download/windows-update-<channel>.feed`, 
 a stable attaches it as `windows-update-stable.feed` and `windows-update-nightly.feed` (keeping the live nightly feed
 instead when its build is newer), a nightly uploads it over `windows-update-nightly.feed` unless the live one's build
 is already at or past it. A stable without Windows files carries both live feeds over, so `latest` never loses them.
-A live feed that is listed but won't download or open stops the publish, and after publishing `publish.sh` downloads
-each feed it put up and fails when the live bytes differ. Report whether both feeds moved.
+A live feed that is listed but won't download, or that `scripts/release/windows-feed-check.mjs` refuses (not signed by
+the pinned key, a manifest installed apps would refuse, or a nightly on the stable feed), stops the publish, and after
+publishing `publish.sh` downloads each feed it put up and fails when the live bytes differ. Report whether both feeds moved.
 
 When `windows-sign` failed, the release ships without the feed and installed apps keep offering the build before it.
 Sign it by hand from the run's `windows-release-*` artifacts (each downloads into its own folder), holding the publish

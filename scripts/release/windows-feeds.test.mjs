@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { generateKeyPairSync, sign } from "node:crypto";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -8,9 +9,21 @@ import { fileURLToPath } from "node:url";
 
 const LIBRARY = fileURLToPath(new URL("./windows-feeds.sh", import.meta.url));
 const MAGIC = Buffer.from("ardia-windows-update 1\n");
+const PUBLISHED = "https://github.com/ardia-browser/ardia/releases/download/";
+const RELEASE_KEY = generateKeyPairSync("ed25519");
+const OTHER_KEY = generateKeyPairSync("ed25519");
 
-function envelope(build, version = "0.2.52") {
-  return Buffer.concat([MAGIC, Buffer.alloc(64, 7), Buffer.from(JSON.stringify({ version, build }))]);
+function manifest(build, version, extra = {}) {
+  const installers = {};
+  for (const cpu of ["x64", "arm64"]) {
+    installers[cpu] = { url: `${PUBLISHED}v${version}/Ardia-${version}-windows-${cpu}-setup.exe`, sha256: "c".repeat(64), bytes: 180000000 };
+  }
+  return Buffer.from(`${JSON.stringify({ version, build, ...installers, ...extra })}\n`);
+}
+
+function envelope(build, version = "0.2.52", { key = RELEASE_KEY, extra = {} } = {}) {
+  const signed = manifest(build, version, extra);
+  return Buffer.concat([MAGIC, sign(null, signed, key.privateKey), signed]);
 }
 
 function world(t) {
@@ -24,6 +37,8 @@ function world(t) {
     log: join(root, "gh calls.log"),
   };
   for (const dir of [dirs.temp, join(dirs.dist, "windows"), join(dirs.releases, "v0.2.51"), dirs.bin]) mkdirSync(dir, { recursive: true });
+  dirs.key = join(root, "release key.pem");
+  writeFileSync(dirs.key, RELEASE_KEY.publicKey.export({ type: "spki", format: "pem" }));
   writeFileSync(
     join(dirs.bin, "gh"),
     `#!/usr/bin/env bash
@@ -48,7 +63,7 @@ esac
   return dirs;
 }
 
-function run(dirs, { channel, build, corruptReadback = false }) {
+function run(dirs, { channel, build, corruptReadback = false, pinnedKey = false }) {
   const work = join(dirs.temp, "ac-publish.XXXX work");
   mkdirSync(work, { recursive: true });
   const windows = join(dirs.dist, "windows");
@@ -83,6 +98,7 @@ printf 'live\\t%s\\n' "$windows_feeds_live"
       version: "0.2.52",
       channel,
       windows_feed_build: String(build),
+      ...(pinnedKey ? {} : { windows_update_key: dirs.key }),
     },
   });
 }
@@ -154,6 +170,56 @@ test("a listed live feed that isn't a signed envelope stops a publish whatever i
   writeFileSync(join(dirs.releases, "v0.2.51", "windows-update-nightly.feed"), envelope(7400, "0.2.52-nightly.1"));
   assert.throws(
     () => run(dirs, { channel: "nightly", build: 7500 }),
-    (error) => /v0\.2\.51's windows-update-stable\.feed isn't a signed Windows update envelope/.test(String(error.stderr)),
+    (error) => /v0\.2\.51's windows-update-stable\.feed isn't a Windows update envelope the release key signed/.test(String(error.stderr)),
   );
+});
+
+function refusesLiveFeed(dirs, name, why, options = { channel: "stable", build: 7500 }) {
+  assert.throws(
+    () => run(dirs, options),
+    (error) => {
+      const stderr = String(error.stderr);
+      return new RegExp(`v0\\.2\\.51's ${name.replaceAll(".", "\\.")} isn't a Windows update envelope the release key signed`).test(stderr) && why.test(stderr);
+    },
+  );
+  assert.throws(() => readFileSync(join(dirs.releases, "v0.2.52", name)), /ENOENT/, "nothing was published");
+}
+
+test("a live feed another key signed stops a publish instead of being carried over or compared by its build", (t) => {
+  const dirs = world(t);
+  writeFileSync(join(dirs.releases, "v0.2.51", "windows-update-nightly.feed"), envelope(9999, "0.2.52-nightly.9", { key: OTHER_KEY }));
+  refusesLiveFeed(dirs, "windows-update-nightly.feed", /signature doesn't verify against the release key/);
+});
+
+test("a live feed whose signed bytes changed after signing stops a publish", (t) => {
+  const dirs = world(t);
+  const tampered = Buffer.from(envelope(7000, "0.2.51").toString("latin1").replace('"build":7000', '"build":9000'), "latin1");
+  writeFileSync(join(dirs.releases, "v0.2.51", "windows-update-stable.feed"), tampered);
+  refusesLiveFeed(dirs, "windows-update-stable.feed", /signature doesn't verify/, { channel: "nightly", build: 7500 });
+});
+
+test("a signed live feed whose manifest installed apps would refuse stops a publish", (t) => {
+  const dirs = world(t);
+  writeFileSync(join(dirs.releases, "v0.2.51", "windows-update-nightly.feed"), envelope(7600, "0.2.52-nightly.1", { extra: { x64: { url: "https://example.com/Ardia.exe", sha256: "c".repeat(64), bytes: 1 } } }));
+  refusesLiveFeed(dirs, "windows-update-nightly.feed", /x64 installer URL https:\/\/example\.com\/Ardia\.exe isn't an \.exe under/);
+});
+
+test("a live stable feed that carries a nightly stops a publish", (t) => {
+  const dirs = world(t);
+  writeFileSync(join(dirs.releases, "v0.2.51", "windows-update-stable.feed"), envelope(7000, "0.2.51-nightly.3"));
+  refusesLiveFeed(dirs, "windows-update-stable.feed", /stable apps refuse the nightly 0\.2\.51-nightly\.3/);
+});
+
+for (const version of ["1", "0.2.1000000000"]) {
+  test(`a signed live feed whose version installed apps can't compare (${version}) stops a publish`, (t) => {
+    const dirs = world(t);
+    writeFileSync(join(dirs.releases, "v0.2.51", "windows-update-nightly.feed"), envelope(9000, version));
+    refusesLiveFeed(dirs, "windows-update-nightly.feed", new RegExp(`installed apps can't read ${version.replaceAll(".", "\\.")} as an Ardia version`));
+  });
+}
+
+test("the live feeds are checked against the pinned release key by default", (t) => {
+  const dirs = world(t);
+  writeFileSync(join(dirs.releases, "v0.2.51", "windows-update-stable.feed"), envelope(7000, "0.2.51"));
+  refusesLiveFeed(dirs, "windows-update-stable.feed", /signature doesn't verify against the release key/, { channel: "stable", build: 7500, pinnedKey: true });
 });

@@ -44,11 +44,10 @@ hashes it again through that handle and asks Ardia to quit; the handles stay hel
 move the folder, until that quit is committed on the channel the file was verified for, when Ardia starts it as
 `/VERYSILENT /SUPPRESSMSGBOXES /NORESTART
 /relaunch=1`, before the profile writers drain. A quit that ends without quitting (the engine's `quitCancelled` too, which `main.cc` sends when a page
-or download keeps Chromium from closing), any other quit or a channel switch drops it. An engine whose `host.info` doesn't say `reportsQuitCancelled`
-(every Windows engine before the one that sends `quitCancelled`) gets the installer as the app hands the quit to
-Chromium instead, so nothing stays armed: if Chromium then keeps a window open, Ardia stays running and the installer
-gives up after its 30 s wait. An installer Windows refuses to start leaves a note in the update settings, and the next
-launch says so in a toast. It never starts while
+or download keeps Chromium from closing), any other quit or a channel switch drops it. Every packaged build ships the
+engine `prebuilt.json` pins, which sends `quitCancelled`, so the installer never starts before Chromium has agreed to
+quit. An installer Windows refuses to start leaves a note in the update settings, and the next launch says so in a
+toast. It never starts while
 Windows is ending the session (`SM_SHUTTINGDOWN`). `Ardia.iss` waits up to 30 s for Ardia to exit, stops without changing
 anything when it is still running, and otherwise installs and starts it again. The automatic toggle, the channel and
 the check times live in `<data dir>\update-settings.json`, written in order by a writer thread through a uniquely named

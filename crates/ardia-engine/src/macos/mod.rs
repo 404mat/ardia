@@ -863,10 +863,6 @@ impl BrowserEngine for MacEngine {
         EngineBackend::Mac
     }
 
-    fn reports_quit_cancelled(&self) -> bool {
-        true
-    }
-
     fn events(&self) -> &EventBus {
         &self.shared.bus
     }
