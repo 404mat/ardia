@@ -174,14 +174,14 @@ void PinStartupProfile(const std::string& app_directory) {
   PrefService* local_state = g_browser_process ? g_browser_process->local_state() : nullptr;
   if (!local_state) return;
   linux_profiles::StartupProfiles current;
-  current.last_used = local_state->GetFilePath(prefs::kProfileLastUsed).AsUTF8Unsafe();
+  current.last_used = local_state->GetString(prefs::kProfileLastUsed);
   for (const base::Value& entry : local_state->GetList(prefs::kProfilesLastActive)) {
     if (entry.is_string()) current.last_active.push_back(entry.GetString());
   }
   current.picker_on_startup = local_state->GetBoolean(prefs::kBrowserShowProfilePickerOnStartup);
   const auto pinned = linux_profiles::PinnedStartupProfiles(current, app_directory);
   if (pinned.last_used != current.last_used) {
-    local_state->SetFilePath(prefs::kProfileLastUsed, base::FilePath::FromUTF8Unsafe(pinned.last_used));
+    local_state->SetString(prefs::kProfileLastUsed, pinned.last_used);
   }
   if (pinned.last_active != current.last_active) {
     base::ListValue active;
@@ -198,7 +198,7 @@ void PinStartupProfileFor(Profile* app) {
   PrefService* local_state = g_browser_process ? g_browser_process->local_state() : nullptr;
   if (!local_state) return;
   static base::NoDestructor<PrefChangeRegistrar> registrar;
-  const std::string app_directory = app->GetBaseName().AsUTF8Unsafe();
+  const std::string app_directory = app->GetBaseName().value();
   registrar->RemoveAll();
   if (!registrar->prefs()) registrar->Init(local_state);
   for (const char* pref : {prefs::kProfileLastUsed, prefs::kProfilesLastActive,
