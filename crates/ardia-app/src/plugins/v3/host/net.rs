@@ -1350,6 +1350,16 @@ fn connect_unix_nonblocking(
     deadline: Instant,
     canceled: &dyn Fn() -> bool,
 ) -> Result<std::os::unix::net::UnixStream, String> {
+    connect_unix_nonblocking_with_wait(path, deadline, canceled, &mut std::thread::park_timeout)
+}
+
+#[cfg(unix)]
+fn connect_unix_nonblocking_with_wait(
+    path: &std::path::Path,
+    deadline: Instant,
+    canceled: &dyn Fn() -> bool,
+    on_wait: &mut dyn FnMut(Duration),
+) -> Result<std::os::unix::net::UnixStream, String> {
     use std::os::fd::AsRawFd as _;
     if canceled() {
         return Err(STOPPED.into());
@@ -1377,7 +1387,7 @@ fn connect_unix_nonblocking(
             Some(libc::EINTR) => continue,
             Some(libc::EAGAIN) => {
                 let left = time_left(deadline)?;
-                std::thread::park_timeout(left.min(SOCKET_POLL));
+                on_wait(left.min(SOCKET_POLL));
             }
             Some(libc::EINPROGRESS) => {
                 loop {
@@ -2547,6 +2557,64 @@ mod tests {
             cancel_waited < Duration::from_secs(1),
             "backlog cancellation took too long: {cancel_waited:?}"
         );
+
+        let mut freed = Vec::new();
+        let expiry_deadline = Instant::now() + Duration::from_millis(40);
+        let freed_on_expiry =
+            connect_unix_nonblocking_with_wait(&sock, expiry_deadline, &|| false, &mut |delay| {
+                std::thread::sleep(delay + Duration::from_millis(20));
+                if freed.is_empty() {
+                    let accepted = unsafe {
+                        libc::accept(
+                            listener.as_raw_fd(),
+                            std::ptr::null_mut(),
+                            std::ptr::null_mut(),
+                        )
+                    };
+                    assert!(accepted >= 0, "expected a queued filler to accept");
+                    freed.push(unsafe {
+                        <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(accepted)
+                    });
+                }
+            });
+        assert_eq!(
+            freed_on_expiry.err().as_deref(),
+            Some("connecting timed out")
+        );
+        assert_eq!(
+            freed.len(),
+            1,
+            "wait hook should have freed one backlog slot"
+        );
+
+        let mut accepted_total = freed.len();
+        loop {
+            let next = unsafe {
+                libc::accept(
+                    listener.as_raw_fd(),
+                    std::ptr::null_mut(),
+                    std::ptr::null_mut(),
+                )
+            };
+            if next >= 0 {
+                accepted_total += 1;
+                freed.push(unsafe {
+                    <std::os::fd::OwnedFd as std::os::fd::FromRawFd>::from_raw_fd(next)
+                });
+                continue;
+            }
+            assert_eq!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::EAGAIN)
+            );
+            break;
+        }
+        assert_eq!(
+            accepted_total,
+            fillers.len(),
+            "connect must not initiate another attempt after the deadline expires"
+        );
+        drop(freed);
         drop(fillers);
     }
 }
