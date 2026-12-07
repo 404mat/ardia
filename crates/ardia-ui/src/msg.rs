@@ -343,44 +343,90 @@ impl Msg {
                 prompt,
                 action,
             } => host.resolve_autofill_prompt(tab, prompt, action),
-            Msg::Extension { tab, extension } => host.execute_extension_action(tab, extension),
+            Msg::Extension { tab, extension } => {
+                host.extension_command(crate::host::ExtensionCommand::ExecuteAction {
+                    tab,
+                    extension_id: extension,
+                });
+            }
             Msg::PinExtension { extension, pinned } => match window {
-                Some(window) => host.set_extension_pinned(window.clone(), extension, pinned),
+                Some(window) => {
+                    host.extension_command(crate::host::ExtensionCommand::SetPinned {
+                        window: window.clone(),
+                        extension_id: extension,
+                        pinned,
+                    });
+                }
                 None => return Some(Msg::PinExtension { extension, pinned }),
             },
             Msg::ResolveInstall { request, accepted } => {
-                host.resolve_extension_install(request, accepted)
+                host.extension_command(crate::host::ExtensionCommand::ResolveInstall {
+                    request_id: request,
+                    accepted,
+                });
             }
             Msg::DropFiles(paths) => match window {
                 Some(window) => {
                     for path in crate::host_data::crx_paths(&paths) {
-                        host.install_crx(window.clone(), path);
+                        host.extension_command(crate::host::ExtensionCommand::InstallCrx {
+                            window: window.clone(),
+                            path,
+                        });
                     }
                 }
                 None => return Some(Msg::DropFiles(paths)),
             },
             Msg::PinDialog(open) => match window {
-                Some(window) => host.set_pin_dialog(window.clone(), open),
+                Some(window) => {
+                    host.extension_command(crate::host::ExtensionCommand::SetPinDialog {
+                        window: window.clone(),
+                        open,
+                    });
+                }
                 None => return Some(Msg::PinDialog(open)),
             },
             Msg::MoveExtension { extension, to } => match window {
-                Some(window) => host.move_extension(window.clone(), extension, to),
+                Some(window) => {
+                    host.extension_command(crate::host::ExtensionCommand::Move {
+                        window: window.clone(),
+                        extension_id: extension,
+                        to,
+                    });
+                }
                 None => return Some(Msg::MoveExtension { extension, to }),
             },
             Msg::ToggleSidePanel(extension) => match window {
-                Some(window) => host.toggle_side_panel(window.clone(), extension),
+                Some(window) => {
+                    host.extension_command(crate::host::ExtensionCommand::ToggleSidePanel {
+                        window: window.clone(),
+                        extension_id: extension,
+                    });
+                }
                 None => return Some(Msg::ToggleSidePanel(extension)),
             },
             Msg::CloseSidePanel => match window {
-                Some(window) => host.close_side_panel(window.clone()),
+                Some(window) => {
+                    host.extension_command(crate::host::ExtensionCommand::CloseSidePanel(
+                        window.clone(),
+                    ));
+                }
                 None => return Some(Msg::CloseSidePanel),
             },
             Msg::RemoveExtension(extension) => match window {
-                Some(window) => host.remove_extension(window.clone(), extension),
+                Some(window) => {
+                    host.extension_command(crate::host::ExtensionCommand::Remove {
+                        window: window.clone(),
+                        extension_id: extension,
+                    });
+                }
                 None => return Some(Msg::RemoveExtension(extension)),
             },
             Msg::CloseExtensionPopup => match window {
-                Some(window) => host.close_extension_popup(window.clone()),
+                Some(window) => {
+                    host.extension_command(crate::host::ExtensionCommand::ClosePopup(
+                        window.clone(),
+                    ));
+                }
                 None => return Some(Msg::CloseExtensionPopup),
             },
             Msg::Utility(kind) => host.open_utility_window(kind),

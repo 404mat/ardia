@@ -285,7 +285,10 @@ fn a_shared_tab_shows_the_share_bar_until_dismissed(cx: &mut TestAppContext) {
     assert!(browser.bounds(cx, "share-bar").is_some());
     browser
         .host
-        .dismiss_share_bar(capturer.clone(), tab.clone());
+        .screen_share_command(crate::host::ScreenShareCommand::DismissBar {
+            capturer: capturer.clone(),
+            tab: tab.clone(),
+        });
     browser.redraw(cx);
     std::thread::sleep(std::time::Duration::from_millis(200));
     browser.redraw(cx);

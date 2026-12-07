@@ -374,7 +374,7 @@ impl SettingsWindowView {
             cx,
             Self::on_host_data,
         );
-        host.refresh_sync_status();
+        host.sync_command(crate::host::SyncCommand::Refresh);
         let sync_status = host.sync_status();
         let mut view = SettingsWindowView {
             emit: Emit::new(cx.weak_entity(), Self::handle),
@@ -503,7 +503,7 @@ impl SettingsWindowView {
         let place_changed = destination.pane != self.pane || destination.detail != self.sub.detail;
         if place_changed || profile_changed {
             if destination.pane == Pane::General && self.pane != Pane::General {
-                self.host.refresh_sync_status();
+                self.host.sync_command(crate::host::SyncCommand::Refresh);
             }
             self.save_new_tab_edit();
             self.history.visit(
@@ -629,7 +629,7 @@ impl SettingsWindowView {
 
     pub fn go_to(&mut self, pane: Pane, cx: &mut Context<Self>) {
         if pane == Pane::General && self.pane != Pane::General {
-            self.host.refresh_sync_status();
+            self.host.sync_command(crate::host::SyncCommand::Refresh);
         }
         if pane != self.pane || self.sub.detail.is_some() {
             self.save_new_tab_edit();
@@ -673,7 +673,7 @@ impl SettingsWindowView {
         }) = target
         {
             if pane == Pane::General {
-                self.host.refresh_sync_status();
+                self.host.sync_command(crate::host::SyncCommand::Refresh);
             }
             self.pane = pane;
             if let Some(profile) = profile.filter(|id| self.state.profile(id.as_str()).is_some()) {
@@ -1774,11 +1774,17 @@ impl SettingsWindowView {
             }
             other if other.starts_with("settings:syncType:") => {
                 if let Some((kind, on)) = other["settings:syncType:".len()..].rsplit_once(':') {
-                    self.host.set_sync_type(kind.to_owned(), on == "true");
+                    self.host.sync_command(crate::host::SyncCommand::SetType {
+                        data_type: kind.to_owned(),
+                        on: on == "true",
+                    });
                 }
             }
             other if other.starts_with("settings:syncAllTabs:") => {
-                self.host.set_open_tabs_synced(other.ends_with(":true"));
+                self.host
+                    .sync_command(crate::host::SyncCommand::SetOpenTabs(
+                        other.ends_with(":true"),
+                    ));
             }
             "std:closeWindow:" | "closeWindow" | "closeTab" => {
                 if !self.query.trim().is_empty() {
