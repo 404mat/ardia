@@ -755,7 +755,7 @@ impl Shell {
         {
             return;
         }
-        crate::plugins::v3::window_opened();
+        self.coordinator.theme_stale();
         if let Some(host) = host
             && !self.coordinator.host_alive(&window, host)
         {

@@ -494,6 +494,7 @@ pub struct AppCoordinator {
     pub(crate) icon_disk: Option<crate::favicons::DiskCache>,
     pub(crate) plugins: Mutex<Option<Arc<crate::plugins::PluginService>>>,
     pub(crate) plugins_v3: Mutex<Option<Arc<crate::plugins::v3::Manager>>>,
+    theme_bell: Arc<crate::plugins::v3::ThemeBell>,
     pub(crate) plugin_ui: Arc<crate::plugins::v3::ui::ChannelSink>,
     pub(crate) user_scripts: Mutex<Option<Arc<crate::user_scripts::UserScripts>>>,
     #[cfg(any(unix, windows))]
@@ -623,6 +624,7 @@ impl AppCoordinator {
             signal: HostSignal::new(),
             plugins: Mutex::new(None),
             plugins_v3: Mutex::new(None),
+            theme_bell: Arc::default(),
             plugin_ui: Arc::default(),
             user_scripts: Mutex::new(None),
             #[cfg(any(unix, windows))]
@@ -772,10 +774,7 @@ impl AppCoordinator {
         if let Some(plugins) = plugins {
             plugins.stop_all();
         }
-        let programmable = self.plugins_v3.lock().take();
-        if let Some(programmable) = programmable {
-            programmable.shutdown();
-        }
+        self.retire_plugins_v3();
         self.plugin_ui.disconnect();
         self.stop_control_socket();
     }
@@ -1067,6 +1066,22 @@ impl AppCoordinator {
 
     pub fn plugins_v3(&self) -> Option<Arc<crate::plugins::v3::Manager>> {
         self.plugins_v3.lock().clone()
+    }
+
+    pub(crate) fn retire_plugins_v3(&self) {
+        let programmable = self.plugins_v3.lock().take();
+        if let Some(programmable) = programmable {
+            programmable.shutdown();
+        }
+        self.theme_stale();
+    }
+
+    pub(crate) fn theme_bell(&self) -> &Arc<crate::plugins::v3::ThemeBell> {
+        &self.theme_bell
+    }
+
+    pub(crate) fn theme_stale(&self) {
+        self.theme_bell.ring();
     }
 
     pub fn start_plugins_async(self: &Arc<Self>, data_dir: &std::path::Path, scratch: bool) {
@@ -5654,7 +5669,7 @@ impl UiHost for AppCoordinator {
 
     fn note_system_dark(&self, dark: bool) {
         self.note_reader_system_dark(dark);
-        crate::plugins::v3::theme_stale();
+        self.theme_stale();
     }
 
     fn onboarding_record(&self) -> Option<ardia_ui::OnboardingRecord> {

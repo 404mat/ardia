@@ -116,6 +116,15 @@ impl Manager {
         self.pending_work.load(Ordering::Acquire) == 0
     }
 
+    #[cfg(test)]
+    pub fn runtime_palette(&self, id: &str) -> Option<Arc<ardia_shell::ThemePalette>> {
+        self.plugins
+            .lock()
+            .get(id)
+            .and_then(|entry| entry.running.as_ref())
+            .map(|running| running.runtime.palette())
+    }
+
     pub fn roots(&self) -> [(PathBuf, Source); 2] {
         discovery::roots(&self.config.data_dir, &self.config.config_dir)
     }
@@ -348,7 +357,8 @@ impl Manager {
             .widgets(Arc::new(widgets))
             .carry(crate::counted::stamp, crate::counted::deliver_stamped);
         config.thread_name = format!("ardia-plugin-{id}");
-        if let Some(palette) = self.palette.read().clone() {
+        let started_palette = self.palette.read().clone();
+        if let Some(palette) = started_palette.clone() {
             config = config.palette(palette);
         }
         for module in &modules {
@@ -382,6 +392,7 @@ impl Manager {
             return Err(problem);
         }
         self.mount_contributions(&ctx, &runtime);
+        let current_palette = self.palette.read();
         let mut plugins = self.plugins.lock();
         let refused = if self.closing() {
             Some(CLOSING.to_owned())
@@ -392,6 +403,7 @@ impl Manager {
         };
         if let Some(problem) = refused {
             drop(plugins);
+            drop(current_palette);
             ctx.teardown.close();
             self.ui.send(UiOp::Release { owner: ctx.owner() });
             ctx.detach();
@@ -402,6 +414,7 @@ impl Manager {
             });
             return Err(problem);
         }
+        let joined = (Arc::clone(&ctx), runtime.clone());
         if let Some(entry) = plugins.get_mut(id) {
             entry.problems.clear();
             entry.running = Some(Running {
@@ -413,7 +426,16 @@ impl Manager {
             });
         }
         drop(plugins);
-        super::theme_stale();
+        if *current_palette != started_palette
+            && let Some(palette) = current_palette.clone()
+        {
+            let (ctx, runtime) = joined;
+            runtime.set_palette(palette);
+            let info = self.theme.read().to_json();
+            ctx.emit(host::theme::MODULE, host::theme::CHANGED, &info);
+        }
+        drop(current_palette);
+        self.env.theme_stale();
         if let Some(pillars) = &pillars {
             pillars.start();
         }

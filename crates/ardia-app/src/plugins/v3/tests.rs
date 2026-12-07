@@ -1142,6 +1142,47 @@ fn closing_waits_for_no_plugin_that_is_still_starting() {
     *world.env.stall.lock() = None;
 }
 
+#[test]
+fn a_plugin_starting_during_a_theme_change_joins_with_the_newer_palette() {
+    let world = World::new();
+    world.plugin(
+        "late",
+        manifest("late", json!({ "tabs": true })),
+        &[(
+            "main.ts",
+            r#"import { active } from "ardia/tabs"; active();"#,
+        )],
+    );
+    assert_eq!(
+        world.manager.set_grant("late", AccessToggle::Enabled, true),
+        Ok(true)
+    );
+    let older = ardia_shell::ThemePalette::default().with("accent", gpui::hsla(0.1, 0.5, 0.5, 1.0));
+    let newer = ardia_shell::ThemePalette::default().with("accent", gpui::hsla(0.7, 0.5, 0.5, 1.0));
+    assert!(world.manager.set_theme(older, false));
+
+    *world.env.stall.lock() = Some("ardia-plugin-late".to_owned());
+    let manager = Arc::clone(&world.manager);
+    let starting = std::thread::spawn(move || manager.enable("late"));
+    let deadline = Instant::now() + WAIT;
+    while !world.env.stalled.load(Ordering::Acquire) {
+        assert!(
+            Instant::now() < deadline,
+            "main never reached the slow call"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    assert!(world.manager.set_theme(newer.clone(), true));
+    *world.env.stall.lock() = None;
+    starting.join().unwrap().expect("the plugin starts");
+
+    assert_eq!(
+        world.manager.runtime_palette("late").as_deref(),
+        Some(&newer),
+        "a runtime that joined mid theme change kept the palette it started with"
+    );
+}
+
 #[gpui::test]
 fn replacing_a_dock_panel_keeps_one_view_mounted(cx: &mut TestAppContext) {
     let runtime = ardia_shell::ShellRuntime::spawn(ardia_shell::RuntimeConfig::memory(
