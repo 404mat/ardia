@@ -70,6 +70,9 @@ fi
 export CARGO_ZIGBUILD_ZIG_COMMAND="$zig_bin"
 export CARGO_ZIGBUILD_ZIG_COMMAND_ARGS=""
 export CARGO_ZIGBUILD_ZIG_PATH="$zig_bin"
+if [ "$what" = plugin-host ]; then
+  export CARGO_ZIGBUILD_CACHE_DIR="$cache/plugin-host-wrappers"
+fi
 rustup target add "$target" >/dev/null 2>&1 || true
 target_dir=${target_dir:-${CARGO_TARGET_DIR:-$root/target}}
 [[ "$target_dir" == /* ]] || target_dir="$root/$target_dir"
