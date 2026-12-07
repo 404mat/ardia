@@ -84,7 +84,7 @@ export class Controller {
     this.broker = new AutofillBroker({
       unlocked: () => this.unlockedNow(),
       activeUrl: () => deps.activeUrl(),
-      logins: () => this.vault?.list() ?? [],
+      logins: () => (this.unlockedNow() ? (this.vault?.list() ?? []) : []),
       totp: (item) => this.totpFor(item),
       markUsed: (id) => this.markUsed(id),
       epoch: () => this.epoch,
@@ -121,6 +121,7 @@ export class Controller {
   }
 
   view(): View {
+    this.unlockedNow();
     return {
       phase: this.phase,
       server: this.settings.server,
@@ -168,6 +169,7 @@ export class Controller {
   }
 
   unlockedNow(): boolean {
+    if (this.clip && this.deps.now() - this.clip.at >= CLIPBOARD_CLEAR_MS) void this.clearClipboard();
     if (this.vault?.unlocked && this.idle()) this.lock();
     return this.vault?.unlocked ?? false;
   }
@@ -205,47 +207,59 @@ export class Controller {
     return done === true;
   }
 
-  private async open(signed: Signed, create: boolean): Promise<void> {
-    const epoch = ++this.epoch;
-    const token = this.api.token;
+  private async retire(): Promise<void> {
+    this.vault?.lock();
+    this.broker.clear();
+    void this.clearClipboard(true);
+    while (this.syncing) await this.syncing.catch(() => {});
+  }
+
+  private async open(signed: Signed, create: boolean, started: number): Promise<void> {
     let vault: Vault | null = null;
+    let epoch = started;
     try {
-      this.still(epoch);
-      if (!token || token !== signed.session.token) throw new LockedError("another sign-in replaced this one before it finished");
-      this.sessionExpired = false;
-      this.settings.email = signed.session.email;
-      await this.deps.storage.set(SETTINGS_KEY, this.settings);
+      this.still(started);
+      epoch = ++this.epoch;
+      await this.retire();
       this.still(epoch);
       vault = await Vault.load(this.deps.backend, this.deps.storage, signed.session.server, signed.session.userId, this.deps.now);
       this.still(epoch);
       await this.establish(vault, signed, create, epoch);
       this.still(epoch);
+      this.settings.email = signed.session.email;
+      await this.deps.storage.set(SETTINGS_KEY, this.settings);
+      this.still(epoch);
+      await this.auth.adopt(signed.session);
+      this.still(epoch);
     } catch (error) {
       wipe(signed.keys.authKey, signed.keys.wrapKey);
       vault?.lock();
       if (this.api.token === signed.session.token) await this.auth.signOut();
+      else await this.auth.discard(signed.session.token);
       if (error instanceof ApiError && error.status === 403) throw new Error(VERIFY_EMAIL);
       throw error;
     }
+    this.sessionExpired = false;
     this.vault = vault;
     await this.syncQuietly();
   }
 
   private async establish(vault: Vault, signed: Signed, create: boolean, epoch: number): Promise<void> {
+    const api = this.api.as(signed.session.token);
     const spare = { authKey: signed.keys.authKey.slice(), wrapKey: signed.keys.wrapKey.slice() };
     const bound = <T>(value: T): T => {
       this.still(epoch);
-      if (this.api.token !== signed.session.token || vault.state.userId !== signed.session.userId) throw new LockedError("another sign-in replaced this one before it finished");
+      if (vault.state.userId !== signed.session.userId) throw new LockedError("another sign-in replaced this one before it finished");
       return value;
     };
     try {
-      const record = create ? null : bound(await this.api.getKey());
+      const record = create ? null : bound(await api.getKey());
       if (record) return await vault.adoptKey(record, signed.keys, signed.kdf);
       try {
-        await vault.create(signed.keys, signed.kdf, async (wrappedKey) => bound(await this.api.putKey(0, bound(wrappedKey))));
+        await vault.create(signed.keys, signed.kdf, async (wrappedKey) => bound(await api.putKey(0, bound(wrappedKey))));
       } catch (error) {
         if (!(error instanceof ConflictError)) throw error;
-        const taken = bound(await this.api.getKey());
+        const taken = bound(await api.getKey());
         if (!taken) throw error;
         await vault.adoptKey(taken, spare, signed.kdf);
       }
@@ -255,11 +269,21 @@ export class Controller {
   }
 
   signUp(email: string, password: string): Promise<void | null> {
-    return this.run("Creating your vault", () => this.transition(async () => this.open(await this.auth.signUp(email, password), true)));
+    return this.run("Creating your vault", () =>
+      this.transition(async () => {
+        const epoch = this.epoch;
+        await this.open(await this.auth.signUp(email, password, () => this.still(epoch)), true, epoch);
+      }),
+    );
   }
 
   signIn(email: string, password: string): Promise<void | null> {
-    return this.run("Signing in", () => this.transition(async () => this.open(await this.auth.signIn(email, password), false)));
+    return this.run("Signing in", () =>
+      this.transition(async () => {
+        const epoch = this.epoch;
+        await this.open(await this.auth.signIn(email, password, { still: () => this.still(epoch) }), false, epoch);
+      }),
+    );
   }
 
   resendVerification(email: string): Promise<void | null> {
@@ -291,16 +315,22 @@ export class Controller {
         const vault = this.vault;
         if (!vault) throw new Error("sign in first");
         const epoch = this.epoch;
-        const signed = await this.auth.signIn(this.settings.email, password, vault.state.userId);
-        if (epoch !== this.epoch || vault !== this.vault) {
+        const current = () => {
+          this.still(epoch);
+          if (vault !== this.vault) throw new LockedError();
+        };
+        const signed = await this.auth.signIn(this.settings.email, password, { expectedUserId: vault.state.userId, still: current });
+        try {
+          if (vault.unlocked) wipe(signed.keys.authKey, signed.keys.wrapKey);
+          else await vault.unlockWith(signed.keys);
+          current();
+          await this.auth.adopt(signed.session);
+          current();
+        } catch (error) {
           wipe(signed.keys.authKey, signed.keys.wrapKey);
-          throw new LockedError();
-        }
-        if (vault.unlocked) wipe(signed.keys.authKey, signed.keys.wrapKey);
-        else await vault.unlockWith(signed.keys);
-        if (epoch !== this.epoch || vault !== this.vault) {
-          vault.lock();
-          throw new LockedError();
+          if (epoch !== this.epoch || vault !== this.vault) vault.lock();
+          await this.auth.discard(signed.session.token);
+          throw error;
         }
         this.sessionExpired = false;
         await this.syncQuietly();
@@ -351,19 +381,36 @@ export class Controller {
     return running;
   }
 
+  private bind(vault: Vault): { api: VaultApi; live(): boolean } {
+    const snapshot = Object.freeze({ server: this.api.server, token: this.api.token, userId: vault.state.userId, epoch: this.epoch });
+    const live = () =>
+      snapshot.epoch === this.epoch && vault === this.vault && snapshot.server === this.api.server && snapshot.token === this.api.token && snapshot.userId === vault.state.userId;
+    const guard = () => {
+      if (!live()) throw new LockedError("Cloud Vault locked or switched accounts before the sync finished");
+    };
+    const http: Http = async (url, init) => {
+      guard();
+      const response = await this.deps.http(url, init);
+      guard();
+      return response;
+    };
+    return { api: new VaultApi(snapshot.server, http, snapshot.token), live };
+  }
+
   private async syncOnce(): Promise<void> {
     const vault = this.vault;
     if (!vault?.unlocked) return;
+    const session = this.bind(vault);
     try {
-      const report = await syncNow(vault, this.api);
-      if (vault !== this.vault) return;
+      const report = await syncNow(vault, session.api);
+      if (!session.live()) return;
       this.lastSyncAt = this.deps.now();
       this.sessionExpired = false;
       const remoteWins = report.resolutions.filter((resolution) => resolution.kept === "remote").length;
       if (remoteWins > 0) this.notice = `${remoteWins} newer edit${remoteWins === 1 ? "" : "s"} from another device replaced changes made here`;
       if (report.rejected > 0) this.notice = `${report.rejected} item${report.rejected === 1 ? "" : "s"} from the server failed their integrity check; this device kept its own copy`;
     } catch (error) {
-      this.report(error);
+      if (session.live()) this.report(error);
     }
   }
 
@@ -372,11 +419,11 @@ export class Controller {
   }
 
   list(query: string): Summary[] {
-    return this.vault?.unlocked ? search(this.vault.list(), query) : [];
+    return this.unlockedNow() && this.vault ? search(this.vault.list(), query) : [];
   }
 
   item(id: string): VaultItem | null {
-    return this.vault?.items.get(id) ?? null;
+    return this.unlockedNow() ? (this.vault?.items.get(id) ?? null) : null;
   }
 
   save(kind: Kind, data: unknown, id?: string): Promise<VaultItem | null> {
@@ -397,11 +444,8 @@ export class Controller {
   }
 
   async markUsed(id: string): Promise<void> {
-    const item = this.item(id);
-    if (!this.vault || !item || item.kind !== "login") return;
-    const login = item.data as Login;
-    if (login.lastUsedAt && this.deps.now() - login.lastUsedAt < 24 * 60 * 60 * 1000) return;
-    await this.vault.save("login", { ...login, lastUsedAt: this.deps.now() }, id, false);
+    if (!this.vault) return;
+    await this.vault.touchLastUsed(id, this.deps.now());
   }
 
   async totpFor(item: VaultItem): Promise<string | null> {
@@ -451,7 +495,7 @@ export class Controller {
   }
 
   bestFor(url: string | null): VaultItem | null {
-    if (!url || !this.vault?.unlocked) return null;
+    if (!url || !this.unlockedNow()) return null;
     return this.broker.matches(url)[0]?.item ?? null;
   }
 

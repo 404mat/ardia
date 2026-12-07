@@ -5,7 +5,7 @@ import type { Login } from "../src/items.ts";
 import { syncNow } from "../src/sync.ts";
 import { LockedError, STATE_KEY } from "../src/vault.ts";
 import type { LocalState } from "../src/vault.ts";
-import { PASSWORD, device, gatedBackend, login } from "./devices.ts";
+import { PASSWORD, device, gatedBackend, login, reshape } from "./devices.ts";
 import { FakeServer } from "./fakeServer.ts";
 import { clock } from "./helpers.ts";
 
@@ -19,7 +19,7 @@ async function clashed(email: string) {
   time.advance(1000);
   await a.vault.save("login", login("Shape", "mine"), item.id);
   const user = server.user(email);
-  user.items.set(item.id, { ...user.items.get(item.id)!, kind: "note" });
+  await reshape(a.vault, user, item.id, time.now() - 500);
   return { server, gate, time, a, item, user };
 }
 

@@ -1,4 +1,5 @@
-import { ApiError, VaultApi } from "./api.ts";
+import { ApiError } from "./api.ts";
+import type { VaultApi } from "./api.ts";
 import type { SessionInfo } from "./api.ts";
 import type { CryptoBackend } from "./backend.ts";
 import { authSecret, deriveAccountKeys, newKdf, validKdf } from "./crypto.ts";
@@ -17,6 +18,8 @@ export type SecretStore = {
 export type StoredSession = { server: string; token: string; userId: string; email: string };
 
 export type Signed = { session: StoredSession; keys: AccountKeys; kdf: KdfParams };
+
+export type Guard = () => void;
 
 export function normalizeEmail(email: string): string {
   const trimmed = email.trim().toLowerCase();
@@ -46,42 +49,61 @@ export class AuthClient {
     this.secrets = secrets;
   }
 
-  private async remember(token: string, userId: string, email: string): Promise<StoredSession> {
-    const session = { server: this.api.server, token, userId, email };
-    await this.secrets.set(SESSION_SECRET, JSON.stringify(session));
-    return session;
+  private sessionOf(token: string, userId: string, email: string): StoredSession {
+    return { server: this.api.server, token, userId, email };
   }
 
-  async signUp(rawEmail: string, password: string): Promise<Signed> {
+  async adopt(session: StoredSession): Promise<void> {
+    await this.secrets.set(SESSION_SECRET, JSON.stringify(session));
+    this.api.token = session.token;
+  }
+
+  async discard(token: string): Promise<void> {
+    if (token === this.api.token) return;
+    await this.api
+      .as(token)
+      .signOut()
+      .catch(() => {});
+  }
+
+  async signUp(rawEmail: string, password: string, still: Guard = () => {}): Promise<Signed> {
     const email = normalizeEmail(rawEmail);
     if (password.length < MIN_MASTER_PASSWORD) throw new Error(`use a master password of at least ${MIN_MASTER_PASSWORD} characters`);
     const kdf = await newKdf(this.backend);
+    still();
     const keys = await deriveAccountKeys(this.backend, password, kdf);
+    let token: string | null = null;
     try {
+      still();
       const signed = await this.api.signUp(email, authSecret(keys.authKey), kdf);
-      return { session: await this.remember(signed.token, signed.userId, signed.email || email), keys, kdf };
+      token = signed.token;
+      still();
+      return { session: this.sessionOf(signed.token, signed.userId, signed.email || email), keys, kdf };
     } catch (error) {
       wipe(keys.authKey, keys.wrapKey);
+      if (token) await this.discard(token);
       throw error;
     }
   }
 
-  async signIn(rawEmail: string, password: string, expectedUserId?: string): Promise<Signed> {
+  async signIn(rawEmail: string, password: string, options: { expectedUserId?: string; still?: Guard } = {}): Promise<Signed> {
+    const still = options.still ?? (() => {});
     const email = normalizeEmail(rawEmail);
     const kdf = validKdf(await this.api.prelogin(email));
+    still();
     if (!kdf) throw new Error("the server sent key settings Cloud Vault won't use");
     const keys = await deriveAccountKeys(this.backend, password, kdf);
+    let token: string | null = null;
     try {
-      const previous = this.api.token;
+      still();
       const signed = await this.api.signIn(email, authSecret(keys.authKey));
-      if (expectedUserId !== undefined && signed.userId !== expectedUserId) {
-        await this.api.signOut().catch(() => {});
-        this.api.token = previous;
-        throw new Error("that master password opens a different account; sign out first");
-      }
-      return { session: await this.remember(signed.token, signed.userId, signed.email || email), keys, kdf };
+      token = signed.token;
+      still();
+      if (options.expectedUserId !== undefined && signed.userId !== options.expectedUserId) throw new Error("that master password opens a different account; sign out first");
+      return { session: this.sessionOf(signed.token, signed.userId, signed.email || email), keys, kdf };
     } catch (error) {
       wipe(keys.authKey, keys.wrapKey);
+      if (token) await this.discard(token);
       if (error instanceof ApiError && error.status === 401) throw new Error("the email or master password is wrong");
       throw error;
     }

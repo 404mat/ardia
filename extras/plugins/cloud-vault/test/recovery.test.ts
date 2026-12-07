@@ -5,7 +5,7 @@ import { fromBase64, toBase64Url } from "../src/bytes.ts";
 import type { Login, Note } from "../src/items.ts";
 import { MAX_BATCH_BYTES, apply, batches, syncNow } from "../src/sync.ts";
 import type { Resolution } from "../src/sync.ts";
-import { device, login } from "./devices.ts";
+import { device, login, reshape } from "./devices.ts";
 import { FakeServer, SERVER_MAX_BATCH, SERVER_MAX_BODY } from "./fakeServer.ts";
 import { clock } from "./helpers.ts";
 
@@ -155,7 +155,7 @@ test("an item whose kind changed on the server is kept as a copy instead of fail
   time.advance(1000);
   await a.vault.save("login", login("Shape", "mine"), item.id);
   const user = server.user("kind@example.com");
-  user.items.set(item.id, { ...user.items.get(item.id)!, kind: "note" });
+  await reshape(a.vault, user, item.id, time.now() - 500);
   const report = await syncNow(a.vault, a.api);
   const copy = report.resolutions.find((resolution) => resolution.kept === "copy");
   assert.ok(copy && copy.id !== item.id);

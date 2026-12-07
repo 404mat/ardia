@@ -92,11 +92,11 @@ export function matchTier(savedUrl: string, pageUrl: string, mode: MatchMode = "
   if (saved.scheme === "https" && page.scheme !== "https") return null;
   if (!portsAgree(saved, page)) return null;
   if (saved.host === page.host) return saved.scheme === page.scheme ? "exact" : "host";
-  if (!isIpAddress(saved.host) && withoutWww(saved.host) === withoutWww(page.host)) return "host";
-  if (mode !== "site") return null;
   const savedSite = registrableDomain(saved.host);
   const pageSite = registrableDomain(page.host);
-  return savedSite !== null && savedSite === pageSite ? "site" : null;
+  const sameSite = savedSite !== null && savedSite === pageSite;
+  if (sameSite && withoutWww(saved.host) === withoutWww(page.host)) return "host";
+  return mode === "site" && sameSite ? "site" : null;
 }
 
 export type Matchable = { id: string; urls: string[]; match?: MatchMode; lastUsedAt?: number };

@@ -28,7 +28,7 @@ function reply(status: number, body: unknown, headers: Record<string, string> = 
 export class FakeServer {
   users = new Map<string, User>();
   sessions = new Map<string, string>();
-  seen: { method: string; path: string; body: string }[] = [];
+  seen: { method: string; path: string; body: string; token: string }[] = [];
   offline = false;
   nextId = 1;
   batches: number[] = [];
@@ -61,9 +61,9 @@ export class FakeServer {
     const url = new URL(request.url);
     const body = request.method === "GET" ? "" : await request.text();
     if (body.length > SERVER_MAX_BODY) return reply(413, { error: "the request is too large" });
-    this.seen.push({ method: request.method, path: url.pathname + url.search, body });
-    const input = body ? JSON.parse(body) : {};
     const token = (request.headers.get("authorization") ?? "").replace(/^Bearer /, "");
+    this.seen.push({ method: request.method, path: url.pathname + url.search, body, token });
+    const input = body ? JSON.parse(body) : {};
     const user = this.expired.has(token) ? undefined : this.users.get(this.sessions.get(token) ?? "");
     const path = url.pathname;
     if (path === "/api/auth/sign-up/email") {

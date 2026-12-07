@@ -1,6 +1,7 @@
 import { VaultApi } from "../src/api.ts";
 import { AuthClient } from "../src/auth.ts";
 import type { CryptoBackend } from "../src/backend.ts";
+import { normalizePayload } from "../src/items.ts";
 import { Vault } from "../src/vault.ts";
 import { FakeServer } from "./fakeServer.ts";
 import { backend, clock, fromFetch, memorySecrets, memoryStorage } from "./helpers.ts";
@@ -14,6 +15,7 @@ export async function device(server: FakeServer, email: string, create: boolean,
   const storage = memoryStorage();
   const auth = new AuthClient(api, crypto, secrets);
   const signed = create ? await auth.signUp(email, PASSWORD) : await auth.signIn(email, PASSWORD);
+  await auth.adopt(signed.session);
   const vault = await Vault.load(crypto, storage, signed.session.server, signed.session.userId, time.now);
   if (create) {
     await vault.create(signed.keys, signed.kdf, (wrappedKey) => api.putKey(0, wrappedKey));
@@ -21,6 +23,13 @@ export async function device(server: FakeServer, email: string, create: boolean,
     await vault.adoptKey((await api.getKey())!, signed.keys, signed.kdf);
   }
   return { api, vault, storage, secrets, auth, time };
+}
+
+export async function reshape(vault: Vault, user: ReturnType<FakeServer["user"]>, id: string, updatedAt: number): Promise<void> {
+  const current = user.items.get(id)!;
+  const payload = normalizePayload("note", { title: "Reshaped", body: "now a note", updatedAt }, updatedAt);
+  const sealed = await vault.seal(id, "note", payload, current.version, updatedAt);
+  user.items.set(id, { ...current, kind: "note", version: sealed.version, data: sealed.data });
 }
 
 export const login = (title: string, password: string) => ({ title, username: "octo", password, urls: ["https://github.com"] });

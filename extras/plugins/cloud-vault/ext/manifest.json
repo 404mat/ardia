@@ -4,6 +4,7 @@
   "version": "1.0.0",
   "description": "Runs Cloud Vault's WebCrypto and fills or saves logins on the page you're looking at, for the Cloud Vault plugin over Ardia's private plugin bridge.",
   "minimum_chrome_version": "116",
+  "permissions": ["alarms"],
   "background": { "service_worker": "background.js", "type": "module" },
   "host_permissions": ["https://*/*", "http://localhost:*/*", "http://127.0.0.1:*/*"],
   "content_scripts": [

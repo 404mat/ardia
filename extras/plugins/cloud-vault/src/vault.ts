@@ -4,12 +4,18 @@ import { toBase64Url, wipe } from "./bytes.ts";
 import { VaultCryptoError, deriveAccountKeys, isTombstone, newVaultKey, openItem, sealItem, sealTombstone, unwrapVaultKey, wrapVaultKey } from "./crypto.ts";
 import type { AccountKeys } from "./crypto.ts";
 import { isKind, normalizePayload, validId } from "./items.ts";
-import type { Kind, Payload, VaultItem } from "./items.ts";
+import type { Kind, Login, Payload, VaultItem } from "./items.ts";
+import { MAX_VERSION } from "./pages.ts";
 
 export const STATE_KEY = "vault";
 export const HOST_STORAGE_BYTES = 4 * 1024 * 1024;
 export const STORAGE_HEADROOM_BYTES = 64 * 1024;
 export const VAULT_STORAGE_BUDGET = HOST_STORAGE_BYTES - STORAGE_HEADROOM_BYTES;
+export const DELETE_HEADROOM_BYTES = 128 * 1024;
+export const VAULT_WRITE_BUDGET = VAULT_STORAGE_BUDGET - DELETE_HEADROOM_BYTES;
+export const LAST_USED_EVERY_MS = 24 * 60 * 60 * 1000;
+
+export type WritePurpose = "write" | "delete";
 
 export type Pending = { id: string; kind: Kind; baseVersion: number; version: number; data: string; deleted: boolean; updatedAt: number };
 
@@ -115,9 +121,10 @@ export class Vault {
     return next;
   }
 
-  async commit(next: LocalState): Promise<void> {
+  async commit(next: LocalState, purpose: WritePurpose = "write"): Promise<void> {
     const { copy, size } = copyOf(next);
-    if (size > VAULT_STORAGE_BUDGET) {
+    const limit = purpose === "delete" ? VAULT_STORAGE_BUDGET : VAULT_WRITE_BUDGET;
+    if (size > VAULT_STORAGE_BUDGET || (size > limit && size > JSON.stringify(this.state).length)) {
       throw new StorageError(`Cloud Vault couldn't save that change: this Mac's copy of the vault would pass the ${HOST_STORAGE_BYTES / 1024 / 1024} MiB plugin storage limit. Delete some items and try again.`);
     }
     try {
@@ -129,11 +136,11 @@ export class Vault {
     this.state = copy;
   }
 
-  transact<T>(work: (txn: Txn) => Promise<T>): Promise<T> {
+  transact<T>(work: (txn: Txn) => Promise<T>, purpose: WritePurpose = "write"): Promise<T> {
     return this.exclusive(async () => {
       const txn: Txn = { state: copyOf(this.state).copy, after: [] };
       const result = await work(txn);
-      await this.commit(txn.state);
+      await this.commit(txn.state, purpose);
       for (const effect of txn.after) effect();
       return result;
     });
@@ -304,6 +311,7 @@ export class Vault {
   }
 
   async seal(id: string, kind: Kind, payload: Payload | null, baseVersion: number, updatedAt: number): Promise<Pending> {
+    if (!Number.isSafeInteger(baseVersion) || baseVersion < 0 || baseVersion >= MAX_VERSION) throw new Error("this item has had more edits than the vault server allows; save it as a new item");
     const version = baseVersion + 1;
     const key = this.key();
     const generation = this.lockGeneration;
@@ -335,13 +343,35 @@ export class Vault {
       const pending = txn.state.pending[id];
       const kind = pending?.kind ?? (isKind(current?.kind) ? current.kind : undefined);
       if (!kind) return;
+      if (pending?.deleted) {
+        txn.after.push(() => this.items.delete(id));
+        return;
+      }
       if (current?.deleted) {
         delete txn.state.pending[id];
       } else {
         const base = pending?.baseVersion ?? current?.version ?? 0;
         txn.state.pending[id] = await this.seal(id, kind, null, base, this.now());
+        if (current) txn.state.envelopes[id] = { ...current, deleted: true, data: "" };
       }
       txn.after.push(() => this.items.delete(id));
+    }, "delete");
+  }
+
+  touchLastUsed(id: string, at: number): Promise<boolean> {
+    return this.transact(async (txn) => {
+      const pending = txn.state.pending[id];
+      const current = txn.state.envelopes[id];
+      const source = pending ?? current;
+      if (!this.unlocked || !source || source.deleted || source.kind !== "login") return false;
+      const opened = pending ? await this.openPending(pending) : current ? await this.open(current.id, current.kind, current.version, current.data) : null;
+      const login = opened as Login | null;
+      if (!login || (login.lastUsedAt && at - login.lastUsedAt < LAST_USED_EVERY_MS)) return false;
+      const payload = normalizePayload("login", { ...login, lastUsedAt: at }, this.now());
+      const next = await this.seal(id, "login", payload, pending?.baseVersion ?? current?.version ?? 0, payload.updatedAt);
+      txn.state.pending[id] = next;
+      txn.after.push(() => this.showPending(next, payload));
+      return true;
     });
   }
 
@@ -353,6 +383,7 @@ export class Vault {
 export function checkRollback(state: LocalState, envelope: Envelope): "new" | "same" {
   const known = state.envelopes[envelope.id];
   if (!known || envelope.version > known.version) return "new";
+  if (envelope.version === known.version && known.deleted && known.data === "") return "same";
   if (envelope.version === known.version && envelope.data === known.data && envelope.deleted === known.deleted) return "same";
   throw new RollbackError(envelope.id);
 }

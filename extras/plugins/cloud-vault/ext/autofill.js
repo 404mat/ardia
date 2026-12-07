@@ -6,16 +6,18 @@
   const DOCUMENT_TOKEN = crypto.randomUUID().replace(/-/g, "");
   const ORIGIN = location.origin;
   const USER_TYPES = new Set(["text", "email", "tel", ""]);
+  const FIELD_TAGS = new Set(["INPUT", "TEXTAREA", "SELECT"]);
   let host = null;
   let root = null;
   let anchor = null;
   let captured = false;
-  let offerTarget = null;
+  let generation = 0;
+  let offers = 0;
+  let offer = null;
 
   const ask = (message) => chrome.runtime.sendMessage({ ...message, document: DOCUMENT_TOKEN }).catch(() => ({ ok: false }));
 
-  const samePage = (answer, target) =>
-    answer.document === DOCUMENT_TOKEN && location.origin === ORIGIN && document.visibilityState === "visible" && document.hasFocus() && (!target || target.isConnected);
+  const samePage = (answer) => answer.document === DOCUMENT_TOKEN && location.origin === ORIGIN && document.visibilityState === "visible" && document.hasFocus();
 
   const visible = (input) => {
     const box = input.getBoundingClientRect();
@@ -39,6 +41,25 @@
 
   const codeField = () => [...document.querySelectorAll('input[autocomplete="one-time-code"]')].find(visible) || null;
 
+  const planFor = (field) => {
+    const password = field && field.type === "password" ? field : passwordsIn((field && field.form) || document)[0] || null;
+    const username = password ? usernameFor(password) : null;
+    const form = field ? field.form || null : password ? password.form || null : null;
+    return { generation, field, form, username, password, code: codeField() };
+  };
+
+  const fieldLike = (element) => !!element && (FIELD_TAGS.has(element.tagName) || element.isContentEditable === true);
+
+  const intact = (plan) => {
+    if (plan.generation !== generation) return false;
+    const fields = [plan.field, plan.username, plan.password].filter(Boolean);
+    if (fields.length === 0) return false;
+    if (!fields.every((input) => input.isConnected && visible(input) && (input.form || null) === plan.form)) return false;
+    const active = document.activeElement;
+    if (!fieldLike(active) || fields.includes(active)) return true;
+    return plan.form !== null && active.form === plan.form;
+  };
+
   const setValue = (input, value) => {
     if (!input || typeof value !== "string") return;
     input.focus();
@@ -47,20 +68,20 @@
     input.dispatchEvent(new Event("change", { bubbles: true }));
   };
 
-  const fill = (answer, target) => {
-    if (!answer || answer.ok !== true || !samePage(answer, target)) return;
-    const password = target && target.type === "password" ? target : passwordsIn(document)[0];
-    if (password) {
-      setValue(usernameFor(password), answer.username);
-      setValue(password, answer.password);
-    } else if (target) {
-      setValue(target, answer.username);
+  const fill = (answer, plan) => {
+    if (!answer || answer.ok !== true || !samePage(answer) || !intact(plan)) return;
+    if (plan.password) {
+      setValue(plan.username, answer.username);
+      setValue(plan.password, answer.password);
+    } else {
+      setValue(plan.field, answer.username);
     }
-    if (answer.totp) setValue(codeField(), answer.totp);
+    if (answer.totp && plan.code && plan.code.isConnected && visible(plan.code)) setValue(plan.code, answer.totp);
     hide();
   };
 
   const hide = () => {
+    generation++;
     if (host) host.remove();
     host = null;
     root = null;
@@ -100,7 +121,12 @@
           return;
         }
         for (const candidate of answer.candidates.slice(0, 8)) {
-          panel.append(button(candidate.username || candidate.title, async () => fill(await ask({ type: "fill", itemId: candidate.id }), anchor)));
+          panel.append(
+            button(candidate.username || candidate.title, async () => {
+              const plan = planFor(input);
+              fill(await ask({ type: "fill", itemId: candidate.id }), plan);
+            }),
+          );
         }
       }),
     );
@@ -155,14 +181,16 @@
   chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id || !message) return;
     if (message.type === "identify") {
-      offerTarget = document.activeElement instanceof HTMLInputElement ? document.activeElement : null;
-      sendResponse({ document: DOCUMENT_TOKEN, origin: location.origin });
+      const field = document.activeElement instanceof HTMLInputElement ? document.activeElement : null;
+      offer = { request: ++offers, field, plan: planFor(field) };
+      sendResponse({ document: DOCUMENT_TOKEN, origin: location.origin, request: offer.request });
       return;
     }
     if (message.type !== "fill" || message.expectOrigin !== location.origin) return;
-    const target = offerTarget;
-    offerTarget = null;
-    if (target && document.activeElement !== target) return;
-    fill({ ok: true, document: message.document, username: message.username, password: message.password, totp: message.totp }, target);
+    const pending = offer;
+    if (!pending || message.request !== pending.request) return;
+    offer = null;
+    if (pending.field && document.activeElement !== pending.field) return;
+    fill({ ok: true, document: message.document, username: message.username, password: message.password, totp: message.totp }, pending.plan);
   });
 })();

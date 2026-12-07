@@ -32,6 +32,18 @@ test("origin mode fills the exact site, its www twin and an http-to-https upgrad
   assert.equal(matchTier("https://10.0.0.1", "https://10.0.0.1"), "exact");
 });
 
+test("the www twin only matches inside one registrable domain, never across a public suffix", () => {
+  assert.equal(matchTier("https://www.example.com", "https://example.com"), "host");
+  assert.equal(matchTier("https://example.com", "https://www.example.com/login"), "host");
+  assert.equal(matchTier("https://www.me.github.io", "https://me.github.io"), "host");
+  for (const suffix of ["github.io", "co.uk", "duckdns.org"]) {
+    for (const mode of ["origin", "site"] as const) {
+      assert.equal(matchTier(`https://www.${suffix}`, `https://${suffix}`, mode), null, `www.${suffix} ${mode}`);
+      assert.equal(matchTier(`https://${suffix}`, `https://www.${suffix}`, mode), null, `${suffix} ${mode}`);
+    }
+  }
+});
+
 test("site mode reaches subdomains of the same registrable domain and never across public suffixes", () => {
   assert.equal(matchTier("https://accounts.example.com", "https://login.example.com", "site"), "site");
   assert.equal(matchTier("https://example.co.uk", "https://shop.example.co.uk", "site"), "site");

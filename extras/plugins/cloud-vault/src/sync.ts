@@ -2,19 +2,26 @@ import { ConflictError } from "./api.ts";
 import type { Change, Envelope, VaultApi } from "./api.ts";
 import { validId } from "./items.ts";
 import type { Payload } from "./items.ts";
-import { MAX_PAGE_ITEMS, SyncProtocolError, checkedPage, wellFormed } from "./pages.ts";
-import { LockedError, checkRollback } from "./vault.ts";
+import { MAX_PAGE_ITEMS, SyncProtocolError, checkedPage, rebaseable, wellFormed } from "./pages.ts";
+import { LockedError, StorageError, checkRollback } from "./vault.ts";
 import type { LocalState, Pending, Txn, Vault } from "./vault.ts";
 
 export const MAX_PUSH_ATTEMPTS = 3;
 export const PULL_PAGE = 200;
 export const MAX_PULL_PAGES = 100;
+export const MAX_SYNC_PAGES = MAX_PULL_PAGES;
 export const MAX_BATCH_CHANGES = 100;
 export const MAX_BATCH_BYTES = 1_536 * 1024;
 
 export type Resolution = { id: string; kept: "local" | "remote" | "copy" };
 
 export type SyncReport = { pulled: number; pushed: number; resolutions: Resolution[]; rejected: number };
+
+export type PageBudget = { remaining: number };
+
+export function pageBudget(): PageBudget {
+  return { remaining: MAX_SYNC_PAGES };
+}
 
 type Checked = { ok: true; payload: Payload | null } | { ok: false };
 
@@ -44,8 +51,13 @@ async function fork(vault: Vault, txn: Txn, pending: Pending): Promise<Resolutio
 
 async function rebase(vault: Vault, txn: Txn, pending: Pending, remote: Envelope): Promise<Resolution> {
   if (!remote.deleted && remote.kind !== pending.kind) return fork(vault, txn, pending);
+  if (!rebaseable(remote.version)) return pending.deleted ? { id: pending.id, kept: "local" } : fork(vault, txn, pending);
+  return reseal(vault, txn, pending, remote.version);
+}
+
+async function reseal(vault: Vault, txn: Txn, pending: Pending, version: number): Promise<Resolution> {
   const mine = await localPayload(vault, pending);
-  const next = await vault.seal(pending.id, pending.kind, mine, remote.version, pending.updatedAt);
+  const next = await vault.seal(pending.id, pending.kind, mine, version, pending.updatedAt);
   txn.state.pending[pending.id] = next;
   txn.after.push(() => vault.showPending(next, mine));
   return { id: pending.id, kept: "local" };
@@ -63,16 +75,21 @@ export async function resolve(vault: Vault, txn: Txn, pending: Pending, remote: 
   return { id: pending.id, kept: "remote" };
 }
 
-async function reject(vault: Vault, txn: Txn, envelope: Partial<Envelope>, resolutions: Resolution[]): Promise<void> {
-  const id = envelope.id;
-  if (!validId(id)) return;
+function flag(vault: Vault, txn: Txn, id: string): void {
   const pending = txn.state.pending[id];
-  if (pending && wellFormed(envelope) && envelope.version > pending.baseVersion) resolutions.push(await rebase(vault, txn, pending, envelope));
   txn.after.push(() => {
     vault.rejected.add(id);
     vault.rejections++;
     if (!pending && !vault.items.has(id)) vault.damaged.add(id);
   });
+}
+
+async function reject(vault: Vault, txn: Txn, envelope: Partial<Envelope>, resolutions: Resolution[]): Promise<void> {
+  const id = envelope.id;
+  if (!validId(id)) return;
+  const pending = txn.state.pending[id];
+  if (pending && wellFormed(envelope) && rebaseable(envelope.version) && envelope.version > pending.baseVersion) resolutions.push(await reseal(vault, txn, pending, envelope.version));
+  flag(vault, txn, id);
 }
 
 function behind(pending: Pending | undefined, envelope: Envelope): boolean {
@@ -111,9 +128,10 @@ export async function apply(vault: Vault, txn: Txn, envelopes: unknown[], resolu
   return changed;
 }
 
-export async function pull(vault: Vault, api: VaultApi, resolutions: Resolution[] = []): Promise<number> {
+export async function pull(vault: Vault, api: VaultApi, resolutions: Resolution[] = [], budget: PageBudget = pageBudget()): Promise<number> {
   let pulled = 0;
-  for (let round = 0; round < MAX_PULL_PAGES; round++) {
+  while (budget.remaining > 0) {
+    budget.remaining--;
     const since = vault.state.cursor;
     const page = checkedPage(await api.pull(since, PULL_PAGE), since, PULL_PAGE);
     pulled += await vault.transact(async (txn) => {
@@ -126,8 +144,10 @@ export async function pull(vault: Vault, api: VaultApi, resolutions: Resolution[
   throw new SyncProtocolError(`the server kept sending more than ${MAX_PULL_PAGES} pages of updates; sync stopped and will try again later`);
 }
 
-export function changesOf(state: LocalState): Change[] {
-  return Object.values(state.pending).map((pending) => ({
+export function changesOf(state: LocalState, deletesOnly = false): Change[] {
+  return Object.values(state.pending)
+    .filter((pending) => !deletesOnly || pending.deleted)
+    .map((pending) => ({
     id: pending.id,
     kind: pending.kind,
     expectedVersion: pending.baseVersion,
@@ -171,10 +191,16 @@ async function settle(vault: Vault, txn: Txn, error: ConflictError, sent: Set<st
     else resolutions.push(await fork(vault, txn, pending));
     await showTrusted(vault, txn, id);
   }
-  const conflicts = error.conflicts.filter((remote) => wellFormed(remote) && sent.has(remote.id));
-  for (const remote of conflicts) {
+  const conflicts: Envelope[] = [];
+  for (const remote of error.conflicts) {
+    if (!wellFormed(remote) || !sent.has(remote.id)) continue;
+    if (!(await check(vault, remote)).ok) {
+      flag(vault, txn, remote.id);
+      continue;
+    }
     const pending = txn.state.pending[remote.id];
     if (pending && !remote.deleted && remote.kind !== pending.kind) resolutions.push(await fork(vault, txn, pending));
+    conflicts.push(remote);
   }
   await apply(vault, txn, conflicts, resolutions);
   for (const stale of error.stale) {
@@ -188,13 +214,13 @@ function landed(state: LocalState, change: Change): boolean {
   return !pending || pending.data !== change.data || pending.baseVersion !== change.expectedVersion;
 }
 
-export async function push(vault: Vault, api: VaultApi, resolutions: Resolution[] = []): Promise<number> {
+export async function push(vault: Vault, api: VaultApi, resolutions: Resolution[] = [], budget: PageBudget = pageBudget(), deletesOnly = false): Promise<number> {
   if (!vault.unlocked) return 0;
   let pushed = 0;
   let failures = 0;
-  const rounds = (batches(changesOf(vault.state)).length + 1) * MAX_PUSH_ATTEMPTS;
+  const rounds = (batches(changesOf(vault.state, deletesOnly)).length + 1) * MAX_PUSH_ATTEMPTS;
   for (let round = 0; ; round++) {
-    const [batch] = batches(changesOf(vault.state));
+    const [batch] = batches(changesOf(vault.state, deletesOnly));
     if (!batch) return pushed;
     const sent = new Set(batch.map((change) => change.id));
     const since = vault.state.cursor;
@@ -207,7 +233,7 @@ export async function push(vault: Vault, api: VaultApi, resolutions: Resolution[
         await apply(vault, txn, page.items, resolutions);
         txn.state.cursor = Math.max(txn.state.cursor, page.cursor);
       });
-      if (page.hasMore) await pull(vault, api, resolutions);
+      if (page.hasMore) await pull(vault, api, resolutions, budget);
       const count = batch.filter((change) => landed(vault.state, change)).length;
       pushed += count;
       failures = count ? 0 : failures + 1;
@@ -215,7 +241,7 @@ export async function push(vault: Vault, api: VaultApi, resolutions: Resolution[
       if (!(error instanceof ConflictError)) throw error;
       failures++;
       await vault.transact((txn) => settle(vault, txn, error, sent, resolutions));
-      if (error.truncated) await pull(vault, api, resolutions);
+      if (error.truncated) await pull(vault, api, resolutions, budget);
     }
     if (failures >= MAX_PUSH_ATTEMPTS || round >= rounds) throw new Error("the vault kept changing on another device; try syncing again");
   }
@@ -224,7 +250,14 @@ export async function push(vault: Vault, api: VaultApi, resolutions: Resolution[
 export async function syncNow(vault: Vault, api: VaultApi): Promise<SyncReport> {
   const resolutions: Resolution[] = [];
   const before = vault.rejections;
-  const pulled = await pull(vault, api, resolutions);
-  const pushed = await push(vault, api, resolutions);
+  const budget = pageBudget();
+  let pulled: number;
+  try {
+    pulled = await pull(vault, api, resolutions, budget);
+  } catch (error) {
+    if (error instanceof StorageError) await push(vault, api, resolutions, budget, true).catch(() => {});
+    throw error;
+  }
+  const pushed = await push(vault, api, resolutions, budget);
   return { pulled, pushed, resolutions, rejected: vault.rejections - before };
 }

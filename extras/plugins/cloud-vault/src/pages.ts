@@ -2,6 +2,7 @@ import type { Envelope } from "./api.ts";
 import { isKind, validId } from "./items.ts";
 
 export const MAX_PAGE_ITEMS = 500;
+export const MAX_VERSION = 2_147_483_647;
 
 export class SyncProtocolError extends Error {
   constructor(message: string) {
@@ -12,11 +13,19 @@ export class SyncProtocolError extends Error {
 
 export type CheckedPage = { items: Envelope[]; cursor: number; hasMore: boolean };
 
+export function validVersion(version: unknown): version is number {
+  return Number.isSafeInteger(version) && (version as number) >= 1 && (version as number) <= MAX_VERSION;
+}
+
+export function rebaseable(version: number): boolean {
+  return validVersion(version) && version < MAX_VERSION;
+}
+
 export function wellFormed(value: unknown): value is Envelope {
   if (!value || typeof value !== "object") return false;
   const envelope = value as Record<string, unknown>;
   if (!validId(envelope.id) || !isKind(envelope.kind) || typeof envelope.deleted !== "boolean" || typeof envelope.data !== "string") return false;
-  return Number.isSafeInteger(envelope.version) && (envelope.version as number) >= 1 && Number.isSafeInteger(envelope.revision) && (envelope.revision as number) >= 1;
+  return validVersion(envelope.version) && Number.isSafeInteger(envelope.revision) && (envelope.revision as number) >= 1;
 }
 
 function revisionOf(value: unknown): number | null {

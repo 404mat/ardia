@@ -83,11 +83,16 @@ function messageOf(status: number, body: unknown): string {
 export class VaultApi {
   server: string;
   http: Http;
-  token: string | null = null;
+  token: string | null;
 
-  constructor(server: string, http: Http) {
+  constructor(server: string, http: Http, token: string | null = null) {
     this.server = checkedServer(server);
     this.http = http;
+    this.token = token;
+  }
+
+  as(token: string | null, http: Http = this.http): VaultApi {
+    return new VaultApi(this.server, http, token);
   }
 
   async request(method: string, path: string, body?: unknown): Promise<{ body: unknown; headers: Record<string, string> }> {
@@ -112,7 +117,6 @@ export class VaultApi {
     const body = (answer.body ?? {}) as { token?: string; user?: { id?: string; email?: string } };
     const token = answer.headers["set-auth-token"] || body.token;
     if (!token || !body.user?.id) throw new ApiError(500, "the server didn't return a session", body);
-    this.token = token;
     return { token, userId: body.user.id, email: body.user.email ?? "" };
   }
 

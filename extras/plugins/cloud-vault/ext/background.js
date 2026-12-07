@@ -4,6 +4,7 @@ import { relay } from "./relay.js";
 const bridge = globalThis.ardiaPluginBridge;
 const run = createEngine(globalThis.crypto);
 const TICK_MS = 15_000;
+const TICK_ALARM = "cloud-vault.tick";
 const RETRY_MS = 1_000;
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -58,16 +59,26 @@ bridge.on("autofill.offer", async (payload) => {
   if (!itemId || !tab) return;
   const expectOrigin = new URL(tab.url).origin;
   const page = await chrome.tabs.sendMessage(tab.id, { type: "identify" }, { frameId: 0 }).catch(() => null);
-  if (!page || typeof page.document !== "string" || page.origin !== expectOrigin) return;
+  if (!page || typeof page.document !== "string" || page.origin !== expectOrigin || !Number.isSafeInteger(page.request)) return;
   const sender = { url: tab.url, frameId: 0, tabActive: await focused(tab), document: page.document };
   const answer = await bridge.request("autofill.fill", { sender, itemId }).catch(() => null);
   if (!answer || answer.ok !== true || answer.document !== page.document) return;
   const still = await activeTab();
   if (!still || still.id !== tab.id || new URL(still.url).origin !== expectOrigin || !(await focused(still))) return;
   chrome.tabs
-    .sendMessage(tab.id, { type: "fill", document: page.document, expectOrigin, username: answer.username, password: answer.password, totp: answer.totp }, { frameId: 0 })
+    .sendMessage(tab.id, { type: "fill", document: page.document, request: page.request, expectOrigin, username: answer.username, password: answer.password, totp: answer.totp }, { frameId: 0 })
     .catch(() => {});
 });
 
-setInterval(() => bridge.send("tick", {}), TICK_MS);
+const tick = () => {
+  try {
+    bridge.send("tick", {});
+  } catch {}
+};
+
+setInterval(tick, TICK_MS);
+chrome.alarms.create(TICK_ALARM, { periodInMinutes: 1 });
+chrome.alarms.onAlarm.addListener((alarm) => {
+  if (alarm.name === TICK_ALARM) tick();
+});
 cryptoLoop();

@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import { fromBase64, toBase64Url } from "../src/bytes.ts";
 import type { Login } from "../src/items.ts";
 import { syncNow } from "../src/sync.ts";
-import { device, holdReply, login } from "./devices.ts";
+import { PASSWORD, device, holdReply, login } from "./devices.ts";
 import { FakeServer } from "./fakeServer.ts";
 import { backend, clock } from "./helpers.ts";
 
@@ -84,14 +84,19 @@ test("409 entries for ids outside the submitted batch are ignored", async () => 
   assert.equal([...a.vault.items.values()].filter((entry) => entry.kind === "login" && (entry.data as Login).title === "Other").length, 1);
 });
 
-test("a delete the server reports missing never erases this device's trusted copy", async () => {
+test("a delete the server reports missing stays deleted, keeps its version and is never counted as damaged", async () => {
   const { a, item, user } = await synced("missing@example.com");
   await a.vault.remove(item.id);
   user.items.delete(item.id);
   await syncNow(a.vault, a.api);
   assert.deepEqual(a.vault.state.pending, {});
   assert.equal(a.vault.state.envelopes[item.id].version, 1);
-  assert.equal((a.vault.items.get(item.id)?.data as Login).password, "trusted");
+  assert.equal(a.vault.state.envelopes[item.id].deleted, true);
+  assert.equal(a.vault.items.has(item.id), false);
+  a.vault.lock();
+  await a.vault.unlock(PASSWORD);
+  assert.equal(a.vault.items.has(item.id), false);
+  assert.equal(a.vault.damaged.size, 0);
 });
 
 test("deleting a login while its first upload is in flight deletes it on the server instead of resurrecting it", async () => {
