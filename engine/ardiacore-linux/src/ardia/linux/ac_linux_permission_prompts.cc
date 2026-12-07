@@ -9,6 +9,7 @@
 
 #include "ardia/linux/ac_linux_page_prompt_policy.h"
 #include "ardia/linux/ac_linux_page_prompts_internal.h"
+#include "chrome/browser/ardia/ac_cli_tab_interceptors.h"
 #include "base/functional/bind.h"
 #include "base/memory/ptr_util.h"
 #include "base/memory/raw_ptr.h"
@@ -284,9 +285,25 @@ class LinuxPermissionPrompt : public permissions::PermissionPrompt {
   base::WeakPtrFactory<LinuxPermissionPrompt> weak_factory_{this};
 };
 
+std::unique_ptr<permissions::PermissionPrompt> CreateAgentOnlyPrompt(
+    content::WebContents* contents,
+    permissions::PermissionPrompt::Delegate* delegate,
+    bool* default_handling) {
+  if (auto agent_prompt = ardia::MaybeCreateAgentPermissionPrompt(contents, delegate)) {
+    *default_handling = false;
+    return agent_prompt;
+  }
+  *default_handling = true;
+  return nullptr;
+}
+
 std::unique_ptr<permissions::PermissionPrompt> CreatePrompt(content::WebContents* contents,
                                                             permissions::PermissionPrompt::Delegate* delegate,
                                                             bool* default_handling) {
+  if (auto agent_prompt = ardia::MaybeCreateAgentPermissionPrompt(contents, delegate)) {
+    *default_handling = false;
+    return agent_prompt;
+  }
   const LinuxPromptTab tab = contents ? TabFor(contents) : LinuxPromptTab();
   if (!tab.window) {
     *default_handling = true;
@@ -420,6 +437,18 @@ void InstallPermissionPrompts() {
     return tab.window ? tab.shown : -1;
   };
 }
+
+}
+
+namespace ardiacore {
+
+void InstallLinuxAgentPermissionPrompts() {
+  g_ardia_create_permission_prompt = &linux_page_prompts::CreateAgentOnlyPrompt;
+}
+
+}
+
+namespace ardiacore::linux_page_prompts {
 
 void RedeliverPermissions(content::WebContents* contents) {
   if (!contents) return;

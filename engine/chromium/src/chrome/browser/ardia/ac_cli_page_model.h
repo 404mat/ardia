@@ -69,6 +69,8 @@ struct PageModel {
   bool frames_truncated = false;
   bool documents_changed = false;
   bool items_truncated = false;
+  std::string main_frame_id;
+  uint64_t main_nav_seq = 0;
 
   bool IsAncestor(int ancestor, int item) const;
   int Find(int frame, int dom) const;

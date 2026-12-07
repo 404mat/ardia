@@ -20,6 +20,7 @@ chromium-global-trace-id-64bit.patch
 chromium-drag-start-event-id.patch
 chromium-devtools-control-token.patch
 chromium-drag-always-ends.patch
+chromium-widget-presentation-callback.patch
 chromium-capture-wake-lock-awake-only.patch
 chromium-fullscreen-ignores-own-capture.patch
 chromium-device-emulation-size-reset.patch
@@ -107,6 +108,9 @@ chromium-linux-thin-scroll-bars.patch
 chromium-linux-unhandled-key.patch
 chromium-linux-window-minimum-size.patch
 chromium-linux-geolocation.patch
+chromium-blink-page-snapshot.patch
+chromium-agent-tab-interceptors.patch
+chromium-lean-mode-loader-hook.patch
 chromium-win-rtl-unittest-domsub.patch
 chromium-win-mac-host-sdk-any-toolchain.patch
 chromium-win-app-message-pump.patch

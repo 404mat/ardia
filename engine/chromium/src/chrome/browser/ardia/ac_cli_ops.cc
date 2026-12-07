@@ -1,5 +1,6 @@
 // Copyright 2026 Ardia. Apache-2.0.
 
+#include "build/build_config.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
 
 #include <limits>

@@ -266,6 +266,7 @@ class WebContents {
   }
 
   RenderFrameHost* GetPrimaryMainFrame() { return main_frame; }
+  static WebContents* FromRenderFrameHost(RenderFrameHost*) { return nullptr; }
   RenderFrameHost* GetFocusedFrame() { return focused_frame ? focused_frame : main_frame; }
   RenderWidgetHostView* GetRenderWidgetHostView() { return &view; }
   BrowserContext* GetBrowserContext() { return browser_context; }

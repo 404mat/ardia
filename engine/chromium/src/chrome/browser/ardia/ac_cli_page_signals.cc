@@ -31,8 +31,11 @@
 #include "chrome/browser/devtools/devtools_availability_checker.h"
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/document_user_data.h"
+#include "content/public/browser/page.h"
 #include "content/public/browser/render_frame_host.h"
 #include "content/public/browser/web_contents.h"
+#include "content/public/browser/web_contents_observer.h"
+#include "content/public/browser/web_contents_user_data.h"
 #include "services/network/public/cpp/is_potentially_trustworthy.h"
 #include "url/gurl.h"
 #include "url/origin.h"
@@ -49,10 +52,8 @@ constexpr std::string_view kPageDelta = "Ardia.pageDelta";
 #endif
 constexpr std::string_view kFocusedFrameOrigin = "Ardia.focusedFrameOrigin";
 constexpr std::string_view kHitTest = "Ardia.hitTest";
-#if BUILDFLAG(IS_MAC)
 constexpr std::string_view kPageScriptId = "Ardia.pageScriptId";
 constexpr std::string_view kSetLeanMode = "Ardia.setLeanMode";
-#endif
 constexpr double kMaxSeq = 9007199254740991.0;
 constexpr size_t kMaxOriginParam = 2048;
 
@@ -75,11 +76,47 @@ int Clamped(uint64_t count) {
              : static_cast<int>(count);
 }
 
+uint64_t NextDocumentNavSeq() {
+  static uint64_t next = 0;
+  return ++next;
+}
+
+class TabNavSeqTracker
+    : public content::WebContentsUserData<TabNavSeqTracker>,
+      public content::WebContentsObserver {
+ public:
+  ~TabNavSeqTracker() override = default;
+
+  static TabNavSeqTracker* GetOrCreate(content::WebContents* contents) {
+    CreateForWebContents(contents);
+    return FromWebContents(contents);
+  }
+
+  uint64_t seq() const { return seq_; }
+
+  void PrimaryPageChanged(content::Page& page) override {
+    seq_ = NextDocumentNavSeq();
+  }
+
+ private:
+  friend class content::WebContentsUserData<TabNavSeqTracker>;
+  explicit TabNavSeqTracker(content::WebContents* contents)
+      : content::WebContentsUserData<TabNavSeqTracker>(*contents),
+        content::WebContentsObserver(contents),
+        seq_(NextDocumentNavSeq()) {}
+
+  uint64_t seq_;
+  WEB_CONTENTS_USER_DATA_KEY_DECL();
+};
+
+WEB_CONTENTS_USER_DATA_KEY_IMPL(TabNavSeqTracker);
+
 class DocumentIdentity : public content::DocumentUserData<DocumentIdentity> {
  public:
   ~DocumentIdentity() override = default;
 
   const base::UnguessableToken& token() const { return token_; }
+  uint64_t nav_seq() const { return nav_seq_; }
   std::optional<int32_t> page_script_id() const { return page_script_id_; }
   void set_page_script_id(int32_t script_id) { page_script_id_ = script_id; }
   void clear_page_script_id() { page_script_id_.reset(); }
@@ -87,10 +124,12 @@ class DocumentIdentity : public content::DocumentUserData<DocumentIdentity> {
  private:
   explicit DocumentIdentity(content::RenderFrameHost* frame)
       : content::DocumentUserData<DocumentIdentity>(frame),
-        token_(base::UnguessableToken::Create()) {}
+        token_(base::UnguessableToken::Create()),
+        nav_seq_(NextDocumentNavSeq()) {}
   friend class content::DocumentUserData<DocumentIdentity>;
 
   const base::UnguessableToken token_;
+  const uint64_t nav_seq_;
   std::optional<int32_t> page_script_id_;
   DOCUMENT_USER_DATA_KEY_DECL();
 };
@@ -405,7 +444,6 @@ Outcome ReadFocusedFrameOrigin(const base::DictValue& params,
   return out;
 }
 
-#if BUILDFLAG(IS_MAC)
 Outcome ReadPageScriptId(const base::DictValue& params,
                          content::WebContents* contents) {
   if (std::optional<std::string> unknown =
@@ -428,7 +466,6 @@ Outcome ReadPageScriptId(const base::DictValue& params,
   return PageScriptIdReply(doc->token().ToString(), doc->page_script_id(),
                            expected);
 }
-#endif
 
 }
 
@@ -447,14 +484,33 @@ void SetDocumentPageScriptId(content::RenderFrameHost* frame,
       script_id);
 }
 
+std::optional<int32_t> GetDocumentPageScriptId(content::RenderFrameHost* frame) {
+  if (!frame) {
+    return std::nullopt;
+  }
+  DocumentIdentity* doc = DocumentIdentity::GetForCurrentDocument(frame);
+  return doc ? doc->page_script_id() : std::nullopt;
+}
+
+uint64_t GetDocumentNavSeq(content::RenderFrameHost* frame) {
+  if (!frame) {
+    return 0;
+  }
+  if (frame->IsInPrimaryMainFrame()) {
+    if (content::WebContents* contents =
+            content::WebContents::FromRenderFrameHost(frame)) {
+      return TabNavSeqTracker::GetOrCreate(contents)->seq();
+    }
+  }
+  return DocumentIdentity::GetOrCreateForCurrentDocument(frame)->nav_seq();
+}
+
 bool IsPageSignalMethod(std::string_view method) {
   return method == kConsoleDelta || method == kNetworkDelta ||
-         method == kFocusedFrameOrigin || method == kHitTest
+         method == kFocusedFrameOrigin || method == kHitTest ||
+         method == kPageScriptId || method == kSetLeanMode
 #if !BUILDFLAG(IS_WIN)
          || method == kPageDelta
-#endif
-#if BUILDFLAG(IS_MAC)
-         || method == kPageScriptId || method == kSetLeanMode
 #endif
       ;
 }
@@ -492,12 +548,10 @@ base::ScopedClosureRunner RunPageSignal(std::string_view method,
     Answer(std::move(reply), ReadFocusedFrameOrigin(params, contents));
     return base::ScopedClosureRunner();
   }
-#if BUILDFLAG(IS_MAC)
   if (method == kPageScriptId) {
     Answer(std::move(reply), ReadPageScriptId(params, contents));
     return base::ScopedClosureRunner();
   }
-#endif
   if (method != kHitTest) {
     Answer(std::move(reply), base::unexpected("ardia: unknown Ardia method"));
     return base::ScopedClosureRunner();

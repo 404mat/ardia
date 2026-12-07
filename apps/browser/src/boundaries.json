@@ -909,6 +909,8 @@
         "engine/chromium/src/chrome/browser/ardia/ac_cli_page_reader.h#failed_permanently",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_cdp.h#CdpReplyOverCap",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_page_reader.cc#FailOversized",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_mojo_snapshot.cc#IngestMojoPageData",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_mojo_hit_probe.cc#BuildHitProbeDictFromMojo",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.h#kMaxPageDeltaBytes",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.h#kMaxPageDeltaHistory",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.cc#PageDeltaHistory::BuildDelta",
@@ -919,6 +921,25 @@
         "engine/chromium/src/chrome/browser/ardia/ac_cli_act_args.cc#ValidActNavigateUrl",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_act_reply.cc#AssembleActReply",
         "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn checked_act_params"
+      ],
+      "detected": false
+    },
+    {
+      "id": "socket-family:agent-tab-interceptors",
+      "source": "socket",
+      "guard": "Agent-owned tabs auto-attach default interceptors via IsCliOwnedTab while ordinary non-private inspectable tabs stay unintercepted until explicitly opted in by tabs.setInterceptors (gated by tab_of in the app and CliTabRefusal in the engine); tabs.getInterceptors reads without attaching hosts on non-owned tabs and tabs.answerDialog only answers queued dialogs on tabs with an active host. Trust boundary for fileChooser.files: an authenticated control-socket caller can upload regular non-symlink files readable by the user, origin-pinned to the armed page (ArmedFileChooserBinding disarms on cross-origin navigation and re-checks before FileSelected), refusing kSave/kUploadFolder and enterprise FILE_ATTACHED scans. Download redirection uses Chromium's native DetermineDownloadTarget hook via AgentDownloadManagerDelegate with net::GenerateFileName and DownloadPathReservationTracker::GetReservedPath(..., UNIQUIFY, containment_directory), keeping Chromium's native quarantine/MotW/history and never touching ~/Downloads. Validation enforces dialog timeoutMs within [100, 120000], caps retained dialog text at 2048 bytes and pending dialogs at 16, validates absolute non-traversing non-symlink files and directories, restricts permissions.allow to non-sensitive temporary-grantable kinds (NON_SENSITIVE_PERMISSIONS, IsNonSensitivePermissionKind) using AcceptThisTime or embargo-free Ignore, caps dialog/download logs at 64 entries, and cancels pending dialogs on timeout, navigation, policy change or teardown",
+      "checks": [
+        "crates/ardia-app/src/control_ops/interceptors.rs#validate_interceptor_args",
+        "crates/ardia-app/src/control_ops/interceptors.rs#NON_SENSITIVE_PERMISSIONS",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_policy.h#IsNonSensitivePermissionKind",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_policy.h#ArmedFileChooserBinding",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_policy.h#ResolveAgentDownloadTarget",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_fs.h#ResolveValidatedInterceptorRegularFile",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_fs.h#HasDisallowedSymlinkInPath",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_fs.h#ValidateInterceptorRegularFile",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_fs.h#ValidateInterceptorDirectory",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_calls.cc#AgentDownloadManagerDelegate",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_tab_interceptors_calls.cc#ValidTabForInterceptor"
       ],
       "detected": false
     },
@@ -1915,7 +1936,7 @@
         "crates/ardia-app/tests/integration/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked",
         "crates/ardia-app/src/launch_open.rs#a_launch_batch_counts_only_the_links_it_opens_and_rejects_bad_lists"
       ],
-      "count": 31
+      "count": 34
     },
     {
       "id": "rust-socket-area:test",

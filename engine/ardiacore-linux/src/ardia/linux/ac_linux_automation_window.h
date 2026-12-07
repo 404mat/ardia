@@ -46,6 +46,9 @@ inline constexpr EngineCliRoute kEngineCliRoutes[] = {
     {"engine.cliClick", "ac_cli_click", true},
     {"engine.cliAct", "ac_cli_act", true},
     {"engine.cliScreenshot", "ac_cli_screenshot", true},
+    {"engine.cliSetInterceptors", "ac_cli_set_interceptors", true},
+    {"engine.cliGetInterceptors", "ac_cli_get_interceptors", true},
+    {"engine.cliAnswerDialog", "ac_cli_answer_dialog", true},
 };
 
 inline const EngineCliRoute* EngineCliRouteFor(std::string_view name) {
