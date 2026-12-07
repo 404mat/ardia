@@ -576,10 +576,7 @@ fn popover_is(c: &Chrome, popover: &Popover) -> bool {
 fn page_button(bar: &Bar, tab: &Tab) -> AnyElement {
     let c = bar.c;
     if c.state.settings.show_bookmarks {
-        let bookmarked = c
-            .state
-            .bookmarks_of(&tab.profile_id)
-            .is_some_and(|tree| tree.find_url(&tab.url).is_some());
+        let bookmarked = crate::bookmarks_bar::tab_is_bookmarked(c.state, tab);
         bar.field(
             "url-bookmark",
             if bookmarked {
@@ -587,16 +584,16 @@ fn page_button(bar: &Bar, tab: &Tab) -> AnyElement {
             } else {
                 Icon::Bookmark
             },
-            if bookmarked {
-                SharedString::new_static("Remove Bookmark")
-            } else {
-                crate::content::find_bar::with_shortcut(
-                    "Bookmark This Page",
-                    crate::keybindings::hint(c.state, "bookmarkPage"),
-                )
-            },
+            crate::content::find_bar::with_shortcut(
+                if bookmarked {
+                    "Edit Bookmark"
+                } else {
+                    "Bookmark This Page"
+                },
+                crate::keybindings::hint(c.state, "bookmarkPage"),
+            ),
             false,
-            vec![crate::bookmarks_bar::toggle_message(c, tab)],
+            vec![Msg::command("bookmarkPage")],
         )
     } else {
         bar.field(

@@ -314,6 +314,56 @@ fn bookmark_page_shows_the_added_dialog(cx: &mut TestAppContext) {
     assert!(bar_titles(&browser).is_empty());
 }
 
+#[gpui::test]
+fn the_toolbar_star_opens_the_bookmark_dialog_to_add_and_to_edit(cx: &mut TestAppContext) {
+    let browser = Browser::open(cx);
+    for (key, value) in [("addressBar", "toolbar"), ("addressBarButtons", "always")] {
+        browser.act(
+            cx,
+            Action::UpdateSettings {
+                patch: SettingsPatch::new().set(key, value),
+                from_sync: false,
+            },
+        );
+    }
+    browser.new_tab(cx, SOLO);
+    browser.redraw(cx);
+    let star_label = |title: &str| {
+        crate::content::find_bar::with_shortcut(
+            title,
+            crate::keybindings::hint(&browser.state(), "bookmarkPage"),
+        )
+        .to_string()
+    };
+    assert!(browser.bounds(cx, "url-bookmark").is_some());
+    assert!(spoken_buttons(&browser, cx).contains(&star_label("Bookmark This Page")));
+
+    browser.click(cx, "url-bookmark");
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "bookmark-dialog").is_some(),
+        "the star opens the Bookmark Added dialog"
+    );
+    let added = bar_node(&browser, SOLO);
+    browser.click(cx, "bookmark-dialog-button:Done");
+    browser.redraw(cx);
+    assert!(browser.bounds(cx, "bookmark-dialog").is_none());
+    assert!(spoken_buttons(&browser, cx).contains(&star_label("Edit Bookmark")));
+
+    browser.click(cx, "url-bookmark");
+    browser.redraw(cx);
+    assert!(
+        browser.bounds(cx, "bookmark-dialog").is_some(),
+        "the star on a bookmarked page opens the Edit Bookmark dialog"
+    );
+    assert_eq!(
+        bar_node(&browser, SOLO).id(),
+        added.id(),
+        "clicking the star again keeps the bookmark"
+    );
+    assert_eq!(bar_titles(&browser).len(), 1);
+}
+
 fn point_at(browser: &Browser, cx: &mut TestAppContext, selector: &'static str) {
     let at = browser
         .bounds(cx, selector)
