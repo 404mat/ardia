@@ -476,11 +476,16 @@ def normalized_declarations(raw, origin):
     return data
 
 
-def chromium_names(text, origin, tags, takes=()):
+def chromium_names(text, origin, tags, takes=(), strict=False):
     names = []
     for number, raw in enumerate((text or '').split('\n'), 1):
         fields = raw.split('#', 1)[0].split()
-        if not fields or fields[0] not in ('chromium', 'layer'):
+        if not fields:
+            continue
+        if fields[0] not in ('chromium', 'layer'):
+            if strict:
+                raise Problem(f'{origin}:{number}: expected a `chromium` or `layer` line; a platform set in '
+                              f'{SERIES} selects what Windows applies: {raw.strip()}')
             continue
         if len(fields) not in (2, 3):
             raise Problem(f'{origin}:{number}: expected `{fields[0]} <name> [all|<platform>[,<platform>…]]`, platforms '
@@ -557,11 +562,13 @@ class WinPlan:
         if stray:
             raise Problem(f'{origin}: excluded must name paths inside a declared tree, not {", ".join(stray)}')
         series_win = text_of(tree, data['series_win'])
-        skips = skip_names(series_win)
-        takes = take_names(series_win)
-        shared = [name for name in chromium_names(text_of(tree, data['series']), f'{rev}:{data["series"]}', data['series_tags'], takes)
+        legacy = 'mac' in data['series_tags']
+        skips = skip_names(series_win) if legacy else set()
+        takes = take_names(series_win) if legacy else set()
+        shared = [name for name in chromium_names(text_of(tree, data['series']), f'{rev}:{data["series"]}', data['series_tags'], takes,
+                                                  strict=not legacy)
                   if name not in skips]
-        own = chromium_names(series_win, f'{rev}:{data["series_win"]}', data['series_tags'])
+        own = chromium_names(series_win, f'{rev}:{data["series_win"]}', data['series_tags'], strict=not legacy)
         self.patches = [f'{posixpath.dirname(data["series"])}/{name}' for name in shared] + [f'{data["win_patches"]}/{name}' for name in own]
         resources = []
         for listing in data['resource_lists']:

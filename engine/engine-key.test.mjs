@@ -1249,6 +1249,21 @@ describe('engine-key', { concurrency: true }, () => {
   )
 
   test(
+    'a series-win of today refuses skip and take lines as series_win.py does, and keys nothing for Windows',
+    withFixture(async (fx) => {
+      for (const line of ['skip chromium-shared.patch', 'take chromium-linux-only.patch']) {
+        fx.write(`${win}/series-win`, `${line}\nchromium chromium-win-own.patch\n`)
+        await fx.commitOnly(`a series-win with ${line}`)
+        const refused = await fx.run(['--platform', 'win'])
+        assert.notEqual(refused.status, 0, line)
+        assert.match(refused.stderr, /series-win:1: expected a `chromium` or `layer` line/, line)
+        const mac = await fx.run(['--platform', 'macos'])
+        assert.equal(mac.status, 0, mac.stderr)
+      }
+    }),
+  )
+
+  test(
     'series multi-platform selectors, retagging, dirty --paths and invalid selectors',
     withFixture(async (fx) => {
       const base = await fx.git('rev-parse', 'HEAD')
