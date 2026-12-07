@@ -316,6 +316,7 @@ pub fn page_bar(c: &Chrome, tab: &Tab, bar: &PageBarMatch, width: f32) -> AnyEle
         .top_0()
         .w(px(width))
         .h(px(HEIGHT))
+        .rounded_t(px(c.layout.frame.radius))
         .overflow_hidden()
         .when_some(ink.fill, |this, fill| this.bg(fill))
         .on_mouse_down(MouseButton::Left, |event, window, _| {
