@@ -366,8 +366,7 @@ impl V3Env for CoordinatorV3Env {
                 .profile_order
                 .iter()
                 .filter(|id| !id.is_incognito() && state.profiles.contains_key(*id))
-                .filter(|id| c.engine_profile(id).is_some())
-                .map(|id| crate::reconcile::canonical_profile_folder(&state, id))
+                .filter_map(|id| c.service_profile_dir(id))
                 .collect();
             folders.sort();
             folders.dedup();
