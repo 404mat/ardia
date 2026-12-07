@@ -304,6 +304,48 @@ void TestNetworkRingCaptureWithholdingEvictionAndOtr() {
   auto cli_net = ardia::NetworkDelta(&hist_wc, 0, std::nullopt, 20, true);
   CHECK(cli_net.has_value());
   CHECK(cli_net->FindList("entries")->size() == 3);
+
+  content::RenderFrameHost blank_main;
+  blank_main.token = "BLANK-MAIN";
+  blank_main.url = GURL("https://public.example/host");
+  content::WebContents blank_wc;
+  blank_wc.main_frame = &blank_main;
+  blank_wc.committed_url = GURL("https://public.example/host");
+  ardia::WatchNetworkOf(&blank_wc);
+  ardia::WatchConsoleOf(&blank_wc);
+  {
+    content::RenderFrameHost blank_child;
+    blank_child.token = "BLANK-CHILD";
+    blank_child.primary_main = false;
+    blank_child.parent = &blank_main;
+    blank_child.url = GURL("about:blank");
+    blank_child.origin = url::Origin::Create(GURL("file:///Users/alice/secret.html"));
+    auto sub_load = MakeLoad("https://cdn.example/from-blank", "GET", 500, net::OK, 15);
+    blank_wc.NotifyResourceLoadComplete(&blank_child, req, sub_load.final_url, sub_load);
+    blank_wc.NotifyConsoleMessage(&blank_child, blink::mojom::ConsoleMessageLevel::kError,
+                                  u"Inherited file origin error", 2,
+                                  u"https://cdn.example/app.js");
+
+    content::RenderFrameHost ext_child;
+    ext_child.token = "EXT-CHILD";
+    ext_child.primary_main = false;
+    ext_child.parent = &blank_main;
+    ext_child.url = GURL("about:blank");
+    ext_child.origin = url::Origin::Create(GURL("chrome-extension://abcdef/bg.html"));
+    auto ext_load = MakeLoad("https://cdn.example/from-ext", "GET", 503, net::OK, 15);
+    blank_wc.NotifyResourceLoadComplete(&ext_child, req, ext_load.final_url, ext_load);
+    blank_wc.NotifyConsoleMessage(&ext_child, blink::mojom::ConsoleMessageLevel::kError,
+                                  u"Inherited ext origin error", 3,
+                                  u"https://cdn.example/ext.js");
+  }
+  auto blank_net = ardia::NetworkDelta(&blank_wc, 0, std::nullopt, 20, false);
+  CHECK(blank_net.has_value());
+  CHECK(blank_net->FindList("entries")->empty());
+  CHECK(blank_net->FindInt("withheld").value_or(0) == 2);
+  auto blank_con = ardia::ConsoleDelta(&blank_wc, 0, std::nullopt, 20, false);
+  CHECK(blank_con.has_value());
+  CHECK(blank_con->FindList("entries")->empty());
+  CHECK(blank_con->FindInt("withheld").value_or(0) == 2);
 }
 
 void TestPageSignalsDispatch() {

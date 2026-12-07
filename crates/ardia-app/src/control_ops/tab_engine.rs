@@ -562,6 +562,26 @@ pub fn checked_act_params(params: &Value) -> Result<(), ControlError> {
             {
                 return Err(bad("key must be a valid key name or character."));
             }
+            let code = params.get("code").and_then(Value::as_str).unwrap_or("");
+            let modifiers = params
+                .get("modifiers")
+                .and_then(|v| {
+                    v.as_u64().or_else(|| {
+                        v.as_f64().and_then(|f| {
+                            (f.is_finite() && f.fract() == 0.0 && f >= 0.0).then_some(f as u64)
+                        })
+                    })
+                })
+                .unwrap_or(0);
+            if key.eq_ignore_ascii_case("ContextMenu")
+                || code.eq_ignore_ascii_case("ContextMenu")
+                || ((modifiers & 8) != 0
+                    && (key.eq_ignore_ascii_case("F10") || code.eq_ignore_ascii_case("F10")))
+            {
+                return Err(bad(
+                    "The context menu key opens Ardia's own menu, so tabs.act doesn't send it.",
+                ));
+            }
         }
         "navigate" => {
             let raw = params
@@ -2060,6 +2080,29 @@ mod tests {
         assert_eq!(
             redacted_act["networkDelta"]["entries"][0]["url"],
             "https://api.example/pay"
+        );
+        assert!(
+            checked_act_params(&json!({
+                "action": "press",
+                "key": "ContextMenu"
+            }))
+            .is_err()
+        );
+        assert!(
+            checked_act_params(&json!({
+                "action": "press",
+                "key": "F10",
+                "modifiers": 8.0
+            }))
+            .is_err()
+        );
+        assert!(
+            checked_act_params(&json!({
+                "action": "press",
+                "key": "F10",
+                "modifiers": 0
+            }))
+            .is_ok()
         );
     }
 }

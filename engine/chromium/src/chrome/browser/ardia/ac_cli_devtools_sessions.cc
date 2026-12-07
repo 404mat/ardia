@@ -3,6 +3,7 @@
 #include "chrome/browser/ardia/ac_cli_devtools_sessions.h"
 
 #include <array>
+#include <cmath>
 #include <map>
 #include <memory>
 #include <string>
@@ -571,11 +572,16 @@ AC_ARGS_CALL(ac_cli_devtools_send) {
     return out.Error("bad sessionId");
   }
   std::optional<base::TimeDelta> timeout = ardia::kCdpStepDeadline;
-  if (std::optional<int> ms = call.args().FindInt("timeoutMs")) {
-    if (*ms < 1 || *ms > ardia::kMaxTimeoutMs) {
+  if (const base::Value* raw_ms = call.args().Find("timeoutMs")) {
+    if (!(raw_ms->is_int() || raw_ms->is_double())) {
       return out.Error("timeoutMs must be 1 to 120000");
     }
-    timeout = base::Milliseconds(*ms);
+    const double number = raw_ms->GetDouble();
+    if (!std::isfinite(number) || std::trunc(number) != number || number < 1 ||
+        number > ardia::kMaxTimeoutMs) {
+      return out.Error("timeoutMs must be 1 to 120000");
+    }
+    timeout = base::Milliseconds(static_cast<int>(number));
   }
   session->Send(method, params ? params->GetDict().Clone() : base::DictValue(),
                 child, timeout, std::move(out));
@@ -584,9 +590,7 @@ AC_ARGS_CALL(ac_cli_devtools_send) {
 AC_ARGS_CALL(ac_cli_devtools_close) {
   ardia::Reply out = call.TakeReply();
   const std::string owner = call.String("owner");
-  if (!ardia::ValidCliOwner(owner)) {
-    return out.Error("bad owner");
-  }
+  if (!ardia::ValidCliOwner(owner)) return out.Error("bad owner");
   std::string error;
   if (!ardia::SessionFor(call.args(), owner, &error)) {
     return out.Send(base::DictValue().Set("closed", false));

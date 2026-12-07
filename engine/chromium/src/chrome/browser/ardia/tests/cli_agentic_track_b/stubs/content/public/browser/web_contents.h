@@ -47,6 +47,7 @@ class RenderFrameHost {
   enum class FrameIterationAction { kContinue, kSkipChildren, kStop };
   std::string token;
   GURL url;
+  std::optional<url::Origin> origin;
   RenderFrameHost* parent = nullptr;
   bool live = true;
   bool cross_process = false;
@@ -63,7 +64,9 @@ class RenderFrameHost {
     return base::UnguessableToken(token);
   }
   const GURL& GetLastCommittedURL() const { return url; }
-  url::Origin GetLastCommittedOrigin() const { return url::Origin::Create(url); }
+  url::Origin GetLastCommittedOrigin() const {
+    return origin ? *origin : url::Origin::Create(url);
+  }
   bool IsRenderFrameLive() const { return live; }
   bool IsInPrimaryMainFrame() const { return primary_main; }
   void* GetWebUI() const { return web_ui; }

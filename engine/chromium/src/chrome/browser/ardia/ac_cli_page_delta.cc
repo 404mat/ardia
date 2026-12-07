@@ -47,10 +47,7 @@ bool OrderMatchesForAppendDelta(const PageSnapshotRecord& prev,
       saw_added = true;
       continue;
     }
-    if (saw_added) {
-      return false;
-    }
-    if (have_surviving && found->second <= last_prev) {
+    if (saw_added || (have_surviving && found->second <= last_prev)) {
       return false;
     }
     last_prev = found->second;
@@ -195,59 +192,60 @@ base::DictValue FullRequiredPageDelta(const PageSnapshotRecord& current,
   return FullRequiredDelta(current, since_gen, reason);
 }
 
+void FitFullRequiredToBudget(base::DictValue* delta, size_t max_bytes) {
+  auto fits = [&]() {
+    auto json = base::WriteJson(*delta);
+    return json && json->size() <= max_bytes;
+  };
+  if (fits()) return;
+  delta->Set("title", std::string());
+  if (fits()) return;
+  if (base::DictValue* modal = delta->FindDict("modal")) {
+    modal->Set("name", std::string());
+    if (fits()) return;
+  }
+  if (std::string* url = delta->FindString("url"); url && !url->empty()) {
+    size_t len = url->size();
+    while (len > 0 && !fits()) {
+      len /= 2;
+      delta->Set("url", ClippedUtf8(*url, len));
+      url = delta->FindString("url");
+    }
+    if (fits()) return;
+  }
+  delta->Set("title", std::string());
+  delta->Set("url", std::string());
+  delta->Set("frameId", std::string());
+}
+
 base::DictValue SerializeSnapshotItem(const PageSnapshotItem& item) {
   base::DictValue row;
   row.Set("ref", item.ref);
   row.Set("role", item.role);
-  if (!item.name.empty()) {
-    row.Set("name", item.name);
-  }
-  if (!item.value.empty() && item.value != item.name) {
-    row.Set("value", item.value);
-  }
-  if (item.redacted) {
-    row.Set("redacted", true);
-  }
+  if (!item.name.empty()) row.Set("name", item.name);
+  if (!item.value.empty() && item.value != item.name) row.Set("value", item.value);
+  if (item.redacted) row.Set("redacted", true);
   row.Set("box", BoxValue(item.box));
   row.Set("bounds", BoundsValue(item.box));
   row.Set("depth", item.depth);
   if (item.frame > 0) {
     row.Set("frame", item.frame);
-    if (!item.frame_token.empty()) {
-      row.Set("frameToken", item.frame_token);
-    }
+    if (!item.frame_token.empty()) row.Set("frameToken", item.frame_token);
   }
-  if (item.disabled) {
-    row.Set("disabled", true);
-  }
+  if (item.disabled) row.Set("disabled", true);
   if (item.checked >= 0) {
-    if (item.checked == 2) {
-      row.Set("checked", "mixed");
-    } else {
-      row.Set("checked", item.checked == 1);
-    }
+    if (item.checked == 2) row.Set("checked", "mixed");
+    else row.Set("checked", item.checked == 1);
   }
-  if (item.expanded >= 0) {
-    row.Set("expanded", item.expanded == 1);
-  }
-  if (item.focused) {
-    row.Set("focused", true);
-  }
-  if (item.offscreen) {
-    row.Set("offscreen", true);
-  }
+  if (item.expanded >= 0) row.Set("expanded", item.expanded == 1);
+  if (item.focused) row.Set("focused", true);
+  if (item.offscreen) row.Set("offscreen", true);
   if (item.interactive) {
     row.Set("fp", item.fp);
-    if (item.dom > 0) {
-      row.Set("node", item.dom);
-    }
+    if (item.dom > 0) row.Set("node", item.dom);
   }
-  if (!item.occluded_by.empty()) {
-    row.Set("occludedBy", item.occluded_by);
-  }
-  if (item.blocker) {
-    row.Set("blocker", true);
-  }
+  if (!item.occluded_by.empty()) row.Set("occludedBy", item.occluded_by);
+  if (item.blocker) row.Set("blocker", true);
   return row;
 }
 
@@ -399,10 +397,14 @@ const PageSnapshotRecord* PageDeltaHistory::Find(uint64_t snapshot_gen) const {
 }
 
 const PageSnapshotRecord* PageDeltaHistory::Latest() const {
+  return history_.empty() ? nullptr : &history_.back();
+}
+
+const PageSnapshotRecord* PageDeltaHistory::LatestGeometry() const {
   if (latest_observed_) {
     return &*latest_observed_;
   }
-  return history_.empty() ? nullptr : &history_.back();
+  return Latest();
 }
 
 base::DictValue PageDeltaHistory::BuildDelta(
@@ -502,7 +504,9 @@ base::DictValue PageDeltaHistory::BuildDelta(
   out.Set("changed", std::move(changed));
   std::optional<std::string> serialized = base::WriteJson(out);
   if (!serialized || serialized->size() > max_bytes) {
-    return FullRequiredDelta(current, since_gen, "oversized");
+    base::DictValue fallback = FullRequiredDelta(current, since_gen, "oversized");
+    FitFullRequiredToBudget(&fallback, max_bytes);
+    return fallback;
   }
   return out;
 }
@@ -551,7 +555,7 @@ std::vector<PageSnapshotItem> PageDeltaCache::LatestVisibleInteractiveOf(
     return out;
   }
   const PageDeltaCache* cache = PageDeltaCache::FromWebContents(contents);
-  const PageSnapshotRecord* latest = cache ? cache->latest() : nullptr;
+  const PageSnapshotRecord* latest = cache ? cache->latest_geometry() : nullptr;
   if (!latest) {
     return out;
   }

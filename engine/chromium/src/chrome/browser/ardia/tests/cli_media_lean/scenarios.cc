@@ -177,6 +177,9 @@ WEB_CONTENTS_USER_DATA_KEY_IMPL(RefStore);
 PageDeltaHistory::PageDeltaHistory() = default;
 PageDeltaHistory::~PageDeltaHistory() = default;
 const PageSnapshotRecord* PageDeltaHistory::Latest() const { return nullptr; }
+const PageSnapshotRecord* PageDeltaHistory::LatestGeometry() const {
+  return nullptr;
+}
 PageDeltaCache::PageDeltaCache(content::WebContents* contents)
     : content::WebContentsUserData<PageDeltaCache>(*contents),
       content::WebContentsObserver(contents) {}
@@ -1593,6 +1596,25 @@ void TestPluginDevtoolsOpenChecksLiveUrls() {
     call.reply_.on_err = [&](std::string e) { failed = std::move(e); };
     ac_cli_devtools_send(call);
     base::OneShotTimer::AdvanceAndRun(base::Milliseconds(60));
+    base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+    CHECK(!sent.has_value());
+    CHECK(failed.has_value());
+    CHECK(*failed == "timed out");
+    base::OneShotTimer::ClearAll();
+  }
+  {
+    std::optional<base::DictValue> sent;
+    std::optional<std::string> failed;
+    ardia::ArgsCall call;
+    call.args_.Set("owner", std::string("shot-owner"))
+        .Set("session", *shot_session)
+        .Set("method", std::string("Page.captureScreenshot"))
+        .Set("timeoutMs", 1.0)
+        .Set("params", base::DictValue().Set("marks", true));
+    call.reply_.on_ok = [&](base::DictValue v) { sent = std::move(v); };
+    call.reply_.on_err = [&](std::string e) { failed = std::move(e); };
+    ac_cli_devtools_send(call);
+    base::OneShotTimer::AdvanceAndRun(base::Milliseconds(2));
     base::SequencedTaskRunner::GetCurrentDefault()->Drain();
     CHECK(!sent.has_value());
     CHECK(failed.has_value());

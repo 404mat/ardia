@@ -150,6 +150,7 @@ base::DictValue FinalizeTabSnapshot(content::WebContents*,
                                     std::optional<uint64_t>,
                                     bool,
                                     size_t,
+                                    bool,
                                     bool) {
   return RenderSnapshot(model, refs, occluded_by, render);
 }
@@ -3628,6 +3629,7 @@ void TestSettleTrackingFailsClosed() {
     finish();
   }
   {
+    base::RepeatingCallback<void(const std::string&, base::TimeTicks)> start_ext;
     base::RepeatingCallback<void(const std::string&)> finish_ext;
     ardia::SettleArgs seeded_args;
     seeded_args.timeout = base::Milliseconds(2000);
@@ -3637,6 +3639,7 @@ void TestSettleTrackingFailsClosed() {
     seeded_args.idle = false;
     seeded_args.frame = false;
     seeded_args.initial_inflight["seeded-1"] = base::TimeTicks::Now();
+    seeded_args.start_inflight_out = &start_ext;
     seeded_args.finish_inflight_out = &finish_ext;
     std::optional<base::DictValue> seeded_out;
     auto cancel = ardia::StartSettleOpCallback(
@@ -3646,21 +3649,109 @@ void TestSettleTrackingFailsClosed() {
           CHECK(res.has_value());
           *out = std::move(*res);
         }, &seeded_out));
-    CHECK(finish_ext);
+    CHECK(start_ext && finish_ext);
+    start_ext.Run("gap-1", base::TimeTicks::Now());
     for (auto& step : cdp_state.sent) std::move(step.done).Run(base::DictValue());
     cdp_state.sent.clear();
+    start_ext.Run("post-arm-ignored", base::TimeTicks::Now());
+    finish_ext.Run("seeded-1");
     base::OneShotTimer::AdvanceAndRun(base::Milliseconds(500));
     CHECK(!seeded_out.has_value());
-    finish_ext.Run("seeded-1");
+    finish_ext.Run("gap-1");
     base::OneShotTimer::AdvanceAndRun(base::Milliseconds(250));
     CHECK(seeded_out.has_value());
     CHECK(seeded_out->FindBool("settled").value_or(false));
-    CHECK(seeded_out->FindDict("network")->FindInt("seen").value_or(-1) == 1);
+    CHECK(seeded_out->FindDict("network")->FindInt("seen").value_or(-1) == 2);
     std::ignore = cancel.Release();
     finish();
   }
   ardia::StubTab() = nullptr;
   ardia::g_cdp = nullptr;
+}
+
+void TestGeometryOnlyRefRefreshBypassesModalAndMaxRefs() {
+  ardia::FakeCdpState cdp_state;
+  ardia::g_cdp = &cdp_state;
+  content::RenderFrameHost main_rfh;
+  main_rfh.token = "F1";
+  ardia::g_rfh_by_token_main = &main_rfh;
+  ardia::g_rfh_by_token_child = nullptr;
+  content::WebContents wc;
+  wc.main_frame = &main_rfh;
+
+  const int saved_resolve = ardia::g_resolve_item;
+  ardia::g_resolve_item = 3;
+
+  ardia::TabOpArgs args;
+  args.kind = ardia::TabOpKind::kSnapshot;
+  args.geometry_only = true;
+  args.ref = "e3";
+  args.max_refs = 1;
+  args.occlusion = false;
+
+  std::optional<base::DictValue> out;
+  auto cancel = ardia::StartTabOpCallback(
+      &wc, std::move(args),
+      base::BindOnce([](std::optional<base::DictValue>* dst,
+                        base::expected<base::DictValue, std::string> res) {
+        CHECK(res.has_value());
+        *dst = std::move(*res);
+      }, &out));
+
+  CHECK(cdp_state.sent.size() == 1 && cdp_state.sent[0].method == "Target.setAutoAttach");
+  auto attach = std::move(cdp_state.sent[0]);
+  cdp_state.sent.clear();
+  std::move(attach.done).Run(base::DictValue());
+
+  auto burst = std::move(cdp_state.sent);
+  cdp_state.sent.clear();
+  for (auto& s : burst) {
+    if (s.method == "Page.getLayoutMetrics") {
+      std::move(s.done).Run(base::DictValue().Set(
+          "cssVisualViewport",
+          base::DictValue().Set("clientWidth", 1000.0).Set("clientHeight", 700.0).Set("pageX", 0.0).Set("pageY", 0.0)));
+    } else if (s.method == "DOMSnapshot.captureSnapshot") {
+      base::ListValue strings;
+      strings.Append("F1").Append("https://example.com/").Append("#document").Append("DIALOG").Append("BUTTON");
+      base::DictValue nodes;
+      nodes.Set("backendNodeId", base::ListValue().Append(1).Append(11).Append(12).Append(13));
+      nodes.Set("nodeName", base::ListValue().Append(2).Append(3).Append(4).Append(4));
+      nodes.Set("attributes", base::ListValue().Append(base::ListValue()).Append(base::ListValue()).Append(base::ListValue()).Append(base::ListValue()));
+      base::DictValue layout;
+      layout.Set("nodeIndex", base::ListValue().Append(0).Append(1).Append(2).Append(3));
+      layout.Set("bounds", base::ListValue()
+                               .Append(base::ListValue().Append(0).Append(0).Append(1000).Append(700))
+                               .Append(base::ListValue().Append(200).Append(100).Append(400).Append(300))
+                               .Append(base::ListValue().Append(240).Append(140).Append(80).Append(30))
+                               .Append(base::ListValue().Append(25).Append(50).Append(90).Append(35)));
+      base::DictValue doc;
+      doc.Set("frameId", 0).Set("documentURL", 1).Set("scrollOffsetX", 0.0).Set("scrollOffsetY", 0.0).Set("nodes", std::move(nodes)).Set("layout", std::move(layout));
+      std::move(s.done).Run(base::DictValue().Set("strings", std::move(strings)).Set("documents", base::ListValue().Append(std::move(doc))));
+    } else if (s.method == "Accessibility.getFullAXTree") {
+      base::ListValue rprops;
+      rprops.Append(MakeAxProp("url", base::Value("https://example.com/")));
+      base::ListValue dprops;
+      dprops.Append(MakeAxProp("modal", base::Value(true)));
+      base::ListValue nodes;
+      nodes.Append(MakeAxNode(1, -1, 1, "RootWebArea", "Root", std::move(rprops), base::ListValue().Append("2").Append("4")));
+      nodes.Append(MakeAxNode(2, 1, 11, "dialog", "Modal", std::move(dprops), base::ListValue().Append("3")));
+      nodes.Append(MakeAxNode(3, 2, 12, "button", "ModalBtn", base::ListValue(), base::ListValue()));
+      nodes.Append(MakeAxNode(4, 1, 13, "button", "BgBtn", base::ListValue(), base::ListValue()));
+      std::move(s.done).Run(base::DictValue().Set("nodes", std::move(nodes)));
+    }
+  }
+  CHECK(out.has_value());
+  CHECK(!out->FindBool("refOffscreen").value_or(true));
+  const base::DictValue* box = out->FindDict("refBox");
+  CHECK(box != nullptr);
+  CHECK(box->FindDouble("x").value_or(-1.0) == 25.0);
+  CHECK(box->FindDouble("y").value_or(-1.0) == 50.0);
+  CHECK(box->FindDouble("width").value_or(-1.0) == 90.0);
+  CHECK(box->FindDouble("height").value_or(-1.0) == 35.0);
+  std::ignore = cancel.Release();
+  ardia::g_resolve_item = saved_resolve;
+  ardia::g_cdp = nullptr;
+  base::SequencedTaskRunner::GetCurrentDefault()->Drain();
 }
 
 }
@@ -3690,6 +3781,7 @@ int main() {
   TestHitProbeFailsClosedWithoutScroll();
   TestSnapshotRetakesWhenAModelFrameChanges();
   TestSettleTrackingFailsClosed();
+  TestGeometryOnlyRefRefreshBypassesModalAndMaxRefs();
   std::printf("cli fastpaths scenarios passed\n");
   return 0;
 }

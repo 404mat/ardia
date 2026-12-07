@@ -30,6 +30,7 @@
 #include "content/public/browser/web_contents_user_data.h"
 #include "third_party/blink/public/mojom/devtools/console_message.mojom-shared.h"
 #include "url/gurl.h"
+#include "url/origin.h"
 
 namespace ardia {
 namespace {
@@ -73,8 +74,17 @@ uint64_t& LastGeneration() {
 }
 
 bool FrameInspectable(content::RenderFrameHost* frame) {
-  Profile* profile = Profile::FromBrowserContext(frame->GetBrowserContext());
-  return !profile || IsInspectionAllowed(profile, frame);
+  if (!frame) {
+    return false;
+  }
+  for (content::RenderFrameHost* cur = frame; cur;
+       cur = cur->GetParentOrOuterDocument()) {
+    Profile* profile = Profile::FromBrowserContext(cur->GetBrowserContext());
+    if (profile && !IsInspectionAllowed(profile, cur)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 bool ConsolePluginRefusedUrl(const GURL& url) {
@@ -104,6 +114,26 @@ bool ConsolePluginRefusedUrl(const GURL& url) {
   return true;
 }
 
+bool ConsoleOriginPluginRestricted(const url::Origin& origin) {
+  const url::SchemeHostPort& tuple = origin.GetTupleOrPrecursorTupleIfOpaque();
+  if (tuple.IsValid() && ConsolePluginRefusedUrl(tuple.GetURL())) {
+    return true;
+  }
+  const GURL url = origin.GetURL();
+  return url.is_valid() && ConsolePluginRefusedUrl(url);
+}
+
+bool ConsoleFramePluginRestricted(content::RenderFrameHost* frame) {
+  for (content::RenderFrameHost* cur = frame; cur;
+       cur = cur->GetParentOrOuterDocument()) {
+    if (ConsolePluginRefusedUrl(cur->GetLastCommittedURL()) ||
+        ConsoleOriginPluginRestricted(cur->GetLastCommittedOrigin())) {
+      return true;
+    }
+  }
+  return false;
+}
+
 bool ConsoleTabPluginRefused(content::WebContents* contents) {
   if (!contents || contents->IsBeingDestroyed()) {
     return true;
@@ -116,7 +146,8 @@ bool ConsoleTabPluginRefused(content::WebContents* contents) {
   if (content::RenderFrameHost* main = contents->GetPrimaryMainFrame()) {
     main->ForEachRenderFrameHostWithAction(
         [&](content::RenderFrameHost* frame) {
-          if (ConsolePluginRefusedUrl(frame->GetLastCommittedURL())) {
+          if (ConsolePluginRefusedUrl(frame->GetLastCommittedURL()) ||
+              ConsoleOriginPluginRestricted(frame->GetLastCommittedOrigin())) {
             refused = true;
             return content::RenderFrameHost::FrameIterationAction::kStop;
           }
@@ -132,6 +163,7 @@ struct ConsoleEntry {
   bool exception = false;
   bool main_frame = false;
   bool withheld = false;
+  bool plugin_restricted = false;
   std::string text;
   std::string source;
   int line = 0;
@@ -169,6 +201,11 @@ class ConsoleRing : public content::WebContentsObserver,
     }
     entry.page_url = web_contents()->GetLastCommittedURL();
     entry.source = Truncated(source_id, kMaxSource);
+    const GURL source_url(entry.source);
+    entry.plugin_restricted =
+        ConsoleFramePluginRestricted(source_frame) ||
+        ConsolePluginRefusedUrl(entry.page_url) ||
+        (source_url.is_valid() && ConsolePluginRefusedUrl(source_url));
     entry.line = std::max(0, static_cast<int>(line_no));
     entry.time = base::Time::Now().InMillisecondsFSinceUnixEpoch();
     entries_.push_back(std::move(entry));
@@ -211,7 +248,8 @@ class ConsoleRing : public content::WebContentsObserver,
       const GURL source_url(entry.source);
       const bool plugin_blocked =
           !allow_file_pages &&
-          ((entry.frame_url.is_valid() &&
+          (entry.plugin_restricted ||
+           (entry.frame_url.is_valid() &&
             ConsolePluginRefusedUrl(entry.frame_url)) ||
            (entry.page_url.is_valid() &&
             ConsolePluginRefusedUrl(entry.page_url)) ||

@@ -317,6 +317,7 @@ void TabOp::FinishSnapshot() {
     return Fail("a frame in this tab can't be read");
   }
   RefStore::CreateForWebContents(web_contents());
+  RefStore* refs = RefStore::FromWebContents(web_contents());
   SnapshotRender render;
   render.scope = ScopeRoot();
   render.max_refs = args_.max_refs;
@@ -325,11 +326,26 @@ void TabOp::FinishSnapshot() {
   render.occlusion = args_.occlusion;
   render.occlusion_unavailable = occlusion_unavailable_;
   render.checks = checks_.size();
-  Finish(FinalizeTabSnapshot(
-      web_contents(), *model_, RefStore::FromWebContents(web_contents()),
-      occluded_by_, render, args_.since_gen,
+  base::DictValue out = FinalizeTabSnapshot(
+      web_contents(), *model_, refs, occluded_by_, render, args_.since_gen,
       args_.kind == TabOpKind::kPageDelta, args_.max_delta_bytes,
-      args_.allow_file_pages));
+      args_.allow_file_pages, args_.geometry_only);
+  if (args_.geometry_only && !args_.ref.empty()) {
+    RefStore::Resolved resolved = refs->Resolve(args_.ref, *model_);
+    if (resolved.item < 0 ||
+        static_cast<size_t>(resolved.item) >= model_->items.size()) {
+      return Fail(resolved.error.empty() ? "stale ref" : resolved.error);
+    }
+    const AxItem& item = model_->items[resolved.item];
+    const gfx::RectF& rect = item.visible.IsEmpty() ? item.box : item.visible;
+    out.Set("refOffscreen", item.offscreen || rect.IsEmpty());
+    out.Set("refBox", base::DictValue()
+                          .Set("x", rect.x())
+                          .Set("y", rect.y())
+                          .Set("width", rect.width())
+                          .Set("height", rect.height()));
+  }
+  Finish(std::move(out));
 }
 
 void TabOp::Fail(const std::string& why) {

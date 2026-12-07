@@ -34,6 +34,8 @@ struct SettleArgs {
   bool frame = true;
   bool allow_file_pages = true;
   std::map<std::string, base::TimeTicks> initial_inflight;
+  base::RepeatingCallback<void(const std::string&, base::TimeTicks)>*
+      start_inflight_out = nullptr;
   base::RepeatingCallback<void(const std::string&)>* finish_inflight_out =
       nullptr;
 };

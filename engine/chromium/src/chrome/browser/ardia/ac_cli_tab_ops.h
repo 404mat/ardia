@@ -47,6 +47,8 @@ struct TabOpArgs {
   int click_count = 1;
   int modifiers = 0;
   bool allow_file_pages = true;
+  bool geometry_only = false;
+  base::RepeatingClosure on_input_dispatched;
 };
 
 void StartTabOp(content::WebContents* contents, TabOpArgs args, Reply out);
@@ -80,7 +82,8 @@ base::DictValue FinalizeTabSnapshot(content::WebContents* contents,
                                     std::optional<uint64_t> since_gen,
                                     bool delta_only,
                                     size_t max_delta_bytes,
-                                    bool allow_file_pages = true);
+                                    bool allow_file_pages = true,
+                                    bool geometry_only = false);
 
 base::DictValue DescribeItem(const PageModel& model, RefStore* refs, int item);
 

@@ -60,9 +60,7 @@ class ActOp : public content::WebContentsObserver {
 
   ~ActOp() override {
     ReleaseTabLock();
-    if (op_id_) {
-      FinishCliOp(op_id_);
-    }
+    if (op_id_) FinishCliOp(op_id_);
   }
 
  private:
@@ -119,54 +117,63 @@ class ActOp : public content::WebContentsObserver {
 
   void OnCdpEvent(const std::string& method,
                   base::DictValue params,
-                  const std::string&,
+                  const std::string& session,
                   size_t,
                   bool) {
-    if (finished_) {
+    if (finished_) return;
+    if (method == "Target.attachedToTarget") {
+      const std::string* child = params.FindString("sessionId");
+      const base::DictValue* info = params.FindDict("targetInfo");
+      const std::string* type = info ? info->FindString("type") : nullptr;
+      if (args_.settle && child && !child->empty() && type &&
+          *type == "iframe" && child_sessions_.size() < 32 &&
+          child_sessions_.insert(*child).second) {
+        if (!dispatched_) arming_pending_ += 2;
+        cdp_->Send("Network.enable", base::DictValue(),
+                   base::BindOnce(&ActOp::OnArmStep, weak_factory_.GetWeakPtr()), *child);
+        cdp_->Send("Target.setAutoAttach", ActAutoAttachParams(),
+                   base::BindOnce(&ActOp::OnArmStep, weak_factory_.GetWeakPtr()), *child);
+      }
+      return;
+    }
+    if (method == "Target.detachedFromTarget") {
+      if (HandleActTargetDetach(params, &child_sessions_, &in_flight_requests_,
+                                finish_settle_request_) && waiting_action_net_) {
+        CheckActionNet();
+      }
       return;
     }
     if (method == "Network.requestWillBeSent") {
-      const std::string* type = params.FindString("type");
-      if (type && (*type == "EventSource" || *type == "WebSocket")) {
-        return;
-      }
-      if (const std::string* id = params.FindString("requestId");
-          id && !id->empty() && !in_flight_requests_.contains(*id) &&
-          in_flight_requests_.size() < 256) {
-        in_flight_requests_.emplace(*id, base::TimeTicks::Now());
-        ++action_requests_seen_;
-      }
+      TrackActRequestStart(params, session, child_sessions_,
+                           &in_flight_requests_, &action_requests_seen_,
+                           start_settle_request_);
       return;
     }
-    if (method == "Network.loadingFinished" ||
-        method == "Network.loadingFailed") {
+    if (method == "Network.loadingFinished" || method == "Network.loadingFailed") {
       if (const std::string* id = params.FindString("requestId")) {
-        in_flight_requests_.erase(*id);
-        if (finish_settle_request_) {
-          finish_settle_request_.Run(*id);
-        }
-        if (waiting_action_net_) {
-          CheckActionNet();
-        }
+        const std::string key = ActRequestKey(session, *id);
+        in_flight_requests_.erase(key);
+        if (finish_settle_request_) finish_settle_request_.Run(key);
+        if (waiting_action_net_) CheckActionNet();
       }
       return;
     }
-    if (method != "Page.javascriptDialogOpening" || js_dialog_.has_value()) {
-      return;
-    }
+    if (method != "Page.javascriptDialogOpening" || js_dialog_.has_value()) return;
     js_dialog_ = ParseActDialog(web_contents(), params);
     if (acting_ && dispatch_sent_) {
       input_delivered_ = true;
-      action_ok_ = true;
+      if (final_step_dispatched_) {
+        action_ok_ = true;
+      } else {
+        action_ok_ = false;
+        action_details_ = base::DictValue().Set("reason", "interrupted by dialog");
+      }
     } else if (!input_delivered_) {
       ++CliCounts().acts_not_delivered;
     }
-    acting_ = false;
-    dispatch_sent_ = false;
-    settling_ = false;
-    waiting_action_net_ = false;
-    waiting_presentation_ = false;
-    observing_ = false;
+    acting_ = dispatch_sent_ = final_step_dispatched_ = false;
+    settling_ = waiting_action_net_ = waiting_presentation_ = observing_ = false;
+    start_settle_request_.Reset();
     finish_settle_request_.Reset();
     queued_keys_.clear();
     action_net_timer_.Stop();
@@ -179,19 +186,24 @@ class ActOp : public content::WebContentsObserver {
   void OnPageEnabled(CdpResult) {
     if (finished_ || js_dialog_.has_value()) return;
     if (args_.settle) {
+      arming_pending_ = 2;
       cdp_->Send("Network.enable", base::DictValue(),
-                 base::BindOnce(&ActOp::OnNetworkArmed, weak_factory_.GetWeakPtr()));
+                 base::BindOnce(&ActOp::OnArmStep, weak_factory_.GetWeakPtr()));
+      cdp_->Send("Target.setAutoAttach", ActAutoAttachParams(),
+                 base::BindOnce(&ActOp::OnArmStep, weak_factory_.GetWeakPtr()));
       return;
     }
     DispatchAction();
   }
 
-  void OnNetworkArmed(CdpResult) {
-    if (!finished_ && !js_dialog_.has_value()) DispatchAction();
+  void OnArmStep(CdpResult) {
+    if (finished_ || js_dialog_.has_value() || dispatched_) return;
+    if (--arming_pending_ <= 0) DispatchAction();
   }
 
   void DispatchAction() {
-    if (finished_) return;
+    if (finished_ || dispatched_) return;
+    dispatched_ = true;
     acting_ = true;
     switch (args_.action) {
       case ActAction::kClick:
@@ -209,21 +221,22 @@ class ActOp : public content::WebContentsObserver {
   }
 
   void InstallChild(uint64_t epoch, base::ScopedClosureRunner runner) {
-    if (!finished_ && child_epoch_ == epoch) {
-      cancel_child_ = std::move(runner);
-    } else {
-      std::ignore = runner.Release();
-    }
+    if (!finished_ && child_epoch_ == epoch) cancel_child_ = std::move(runner);
+    else std::ignore = runner.Release();
   }
-
+  void OnClickInputDispatched(bool final_action) {
+    if (finished_ || !acting_) return;
+    dispatch_sent_ = true;
+    if (final_action) final_step_dispatched_ = true;
+  }
   void RunClick(bool final_action) {
     const uint64_t epoch = ++child_epoch_;
-    InstallChild(
-        epoch,
-        StartTabOpCallback(
-            web_contents(), BuildActClickArgs(args_, final_action),
-            base::BindOnce(&ActOp::OnClickDone, weak_factory_.GetWeakPtr(),
-                           final_action)));
+    InstallChild(epoch, StartTabOpCallback(
+        web_contents(),
+        BuildActClickArgs(args_, final_action,
+            base::BindRepeating(&ActOp::OnClickInputDispatched,
+                                weak_factory_.GetWeakPtr(), final_action)),
+        base::BindOnce(&ActOp::OnClickDone, weak_factory_.GetWeakPtr(), final_action)));
   }
 
   void OnClickDone(bool final_action,
@@ -264,49 +277,40 @@ class ActOp : public content::WebContentsObserver {
   }
 
   void RunTypeClear() {
-    if (auto refused = FocusedFrameRefusal(web_contents(), args_.allow_file_pages)) {
+    if (auto refused = FocusedFrameRefusal(web_contents(), args_.allow_file_pages))
       return Fail(*refused);
-    }
     if (!args_.clear) return RunInsertText();
     queued_keys_ = BuildActClearKeys();
-    PumpQueuedKeys(base::BindOnce(&ActOp::OnClearDone, weak_factory_.GetWeakPtr()));
+    PumpQueuedKeys(base::BindOnce(&ActOp::OnClearDone, weak_factory_.GetWeakPtr()), false);
   }
-
   void OnClearDone() {
     if (!finished_ && acting_) {
       clear_sent_ = true;
       RunInsertText();
     }
   }
-
-  void PumpQueuedKeys(base::OnceClosure then) {
+  void PumpQueuedKeys(base::OnceClosure then, bool final_step) {
     if (finished_ || !acting_) return;
-    if (auto refused = FocusedFrameRefusal(web_contents(), args_.allow_file_pages)) {
+    if (auto refused = FocusedFrameRefusal(web_contents(), args_.allow_file_pages))
       return Fail(*refused);
-    }
-    if (queued_keys_.empty()) {
-      std::move(then).Run();
-      return;
-    }
+    if (queued_keys_.empty()) return std::move(then).Run();
     base::DictValue next = std::move(queued_keys_.front());
     queued_keys_.pop_front();
     dispatch_sent_ = true;
+    if (final_step) final_step_dispatched_ = true;
     cdp_->Send("Input.dispatchKeyEvent", std::move(next),
                base::BindOnce(&ActOp::OnQueuedKeyDone,
-                              weak_factory_.GetWeakPtr(), std::move(then)));
+                              weak_factory_.GetWeakPtr(), std::move(then), final_step));
   }
-
-  void OnQueuedKeyDone(base::OnceClosure then, CdpResult result) {
+  void OnQueuedKeyDone(base::OnceClosure then, bool final_step, CdpResult result) {
     if (finished_ || !acting_) return;
     if (!result.has_value()) return ActionFailed(result.error());
     input_delivered_ = true;
-    PumpQueuedKeys(std::move(then));
+    PumpQueuedKeys(std::move(then), final_step);
   }
-
   void RunInsertText() {
-    if (auto refused = FocusedFrameRefusal(web_contents(), args_.allow_file_pages)) {
+    if (auto refused = FocusedFrameRefusal(web_contents(), args_.allow_file_pages))
       return Fail(*refused);
-    }
     if (args_.text.empty()) {
       if (args_.submit) return RunPressKey("Enter", "Enter", 0, true);
       acting_ = false;
@@ -315,10 +319,10 @@ class ActOp : public content::WebContentsObserver {
       return StartSettle();
     }
     dispatch_sent_ = true;
+    if (!args_.submit) final_step_dispatched_ = true;
     cdp_->Send("Input.insertText", base::DictValue().Set("text", args_.text),
                base::BindOnce(&ActOp::OnTextInserted, weak_factory_.GetWeakPtr()));
   }
-
   void OnTextInserted(CdpResult result) {
     if (finished_ || !acting_) return;
     if (!result.has_value()) return ActionFailed(result.error());
@@ -329,19 +333,16 @@ class ActOp : public content::WebContentsObserver {
     action_ok_ = true;
     StartSettle();
   }
-
   void RunPressKey(const std::string& key,
                    const std::string& code,
                    int modifiers,
                    bool final_step) {
-    if (auto refused = FocusedFrameRefusal(web_contents(), args_.allow_file_pages)) {
+    if (auto refused = FocusedFrameRefusal(web_contents(), args_.allow_file_pages))
       return Fail(*refused);
-    }
     queued_keys_ = BuildActPressKeys(key, code, modifiers);
     PumpQueuedKeys(base::BindOnce(&ActOp::OnKeySequenceDone,
-                                  weak_factory_.GetWeakPtr(), final_step));
+                                  weak_factory_.GetWeakPtr(), final_step), final_step);
   }
-
   void OnKeySequenceDone(bool final_step) {
     if (!finished_ && acting_ && final_step) {
       acting_ = false;
@@ -350,9 +351,9 @@ class ActOp : public content::WebContentsObserver {
       StartSettle();
     }
   }
-
   void RunNavigate() {
     dispatch_sent_ = true;
+    final_step_dispatched_ = true;
     cdp_->Send("Page.navigate", base::DictValue().Set("url", args_.url),
                base::BindOnce(&ActOp::OnNavigated, weak_factory_.GetWeakPtr()));
   }
@@ -361,22 +362,15 @@ class ActOp : public content::WebContentsObserver {
     if (finished_ || !acting_) return;
     if (!result.has_value()) return ActionFailed(result.error());
     if (const std::string* err = result->FindString("errorText");
-        err && !err->empty()) {
-      return ActionFailed(*err);
-    }
+        err && !err->empty()) return ActionFailed(*err);
     acting_ = false;
     input_delivered_ = true;
     action_ok_ = true;
     StartSettle();
   }
-
   void ActionFailed(const std::string& reason) {
-    acting_ = false;
-    dispatch_sent_ = false;
-    action_ok_ = false;
-    base::DictValue details;
-    details.Set("reason", ClippedUtf8(reason, 200));
-    action_details_ = std::move(details);
+    acting_ = dispatch_sent_ = final_step_dispatched_ = action_ok_ = false;
+    action_details_ = base::DictValue().Set("reason", ClippedUtf8(reason, 200));
     input_delivered_ = input_delivered_ || text_inserted_ || clear_sent_;
     if (!input_delivered_) ++CliCounts().acts_not_delivered;
     StartObserve();
@@ -437,10 +431,12 @@ class ActOp : public content::WebContentsObserver {
       return StartPresentation();
     }
     settling_ = true;
+    start_settle_request_.Reset();
     finish_settle_request_.Reset();
     SettleArgs child_args = args_.settle_args;
     child_args.timeout = remaining;
     child_args.initial_inflight = in_flight_requests_;
+    child_args.start_inflight_out = &start_settle_request_;
     child_args.finish_inflight_out = &finish_settle_request_;
     const uint64_t epoch = ++child_epoch_;
     InstallChild(
@@ -453,6 +449,7 @@ class ActOp : public content::WebContentsObserver {
   void OnSettled(base::expected<base::DictValue, std::string> outcome) {
     ++child_epoch_;
     std::ignore = cancel_child_.Release();
+    start_settle_request_.Reset();
     finish_settle_request_.Reset();
     if (finished_ || !settling_) return;
     settling_ = false;
@@ -496,11 +493,9 @@ class ActOp : public content::WebContentsObserver {
     if (!args_.observe_page || js_dialog_.has_value()) return Complete(std::nullopt);
     observing_ = true;
     const uint64_t epoch = ++child_epoch_;
-    InstallChild(
-        epoch,
-        StartTabOpCallback(
-            contents, BuildActPageDeltaArgs(args_, cursors_),
-            base::BindOnce(&ActOp::OnPageDelta, weak_factory_.GetWeakPtr())));
+    InstallChild(epoch, StartTabOpCallback(
+        contents, BuildActPageDeltaArgs(args_, cursors_),
+        base::BindOnce(&ActOp::OnPageDelta, weak_factory_.GetWeakPtr())));
   }
 
   void OnPageDelta(base::expected<base::DictValue, std::string> outcome) {
@@ -508,15 +503,14 @@ class ActOp : public content::WebContentsObserver {
     std::ignore = cancel_child_.Release();
     if (!finished_ && observing_) {
       observing_ = false;
-      Complete(outcome.has_value() ? std::optional<base::DictValue>(std::move(*outcome))
-                                   : std::nullopt);
+      Complete(outcome.has_value() ? std::optional<base::DictValue>(std::move(*outcome)) : std::nullopt);
     }
   }
 
   void Complete(std::optional<base::DictValue> page_delta) {
     auto result = BuildFinalActOutcome(
-        web_contents(), args_, cursors_, action_ok_, input_delivered_,
-        presented_, std::move(action_details_), std::move(settle_summary_),
+        web_contents(), args_, cursors_, action_ok_, input_delivered_, presented_,
+        std::move(action_details_), std::move(settle_summary_),
         std::move(js_dialog_), std::move(page_delta));
     if (!result.has_value()) return Fail(result.error());
     Finish(std::move(*result));
@@ -530,11 +524,8 @@ class ActOp : public content::WebContentsObserver {
   void Finish(base::expected<base::DictValue, std::string> outcome) {
     if (finished_) return;
     finished_ = true;
-    acting_ = false;
-    settling_ = false;
-    waiting_action_net_ = false;
-    waiting_presentation_ = false;
-    observing_ = false;
+    acting_ = settling_ = waiting_action_net_ = waiting_presentation_ = observing_ = false;
+    start_settle_request_.Reset();
     finish_settle_request_.Reset();
     deadline_.Stop();
     action_net_timer_.Stop();
@@ -557,9 +548,13 @@ class ActOp : public content::WebContentsObserver {
   int op_id_ = 0;
   uint64_t child_epoch_ = 0;
   bool finished_ = false;
+  bool dispatched_ = false;
   bool acting_ = false;
   bool dispatch_sent_ = false;
+  bool final_step_dispatched_ = false;
   bool action_ok_ = false;
+  int arming_pending_ = 0;
+  std::set<std::string> child_sessions_;
   bool clear_sent_ = false;
   bool text_inserted_ = false;
   bool input_delivered_ = false;
@@ -572,6 +567,7 @@ class ActOp : public content::WebContentsObserver {
   base::TimeTicks settle_started_;
   base::TimeTicks settle_deadline_;
   std::map<std::string, base::TimeTicks> in_flight_requests_;
+  base::RepeatingCallback<void(const std::string&, base::TimeTicks)> start_settle_request_;
   base::RepeatingCallback<void(const std::string&)> finish_settle_request_;
   std::optional<ActDialog> js_dialog_;
   std::optional<base::DictValue> action_details_;

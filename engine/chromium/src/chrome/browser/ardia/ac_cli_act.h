@@ -8,6 +8,7 @@
 #include <deque>
 #include <map>
 #include <optional>
+#include <set>
 #include <string>
 #include <string_view>
 
@@ -109,7 +110,28 @@ ActCursors CaptureActCursors(content::WebContents* contents,
 ActDialog ParseActDialog(content::WebContents* contents,
                          const base::DictValue& params);
 
-TabOpArgs BuildActClickArgs(const ActArgs& args, bool final_action);
+TabOpArgs BuildActClickArgs(const ActArgs& args,
+                            bool final_action,
+                            base::RepeatingClosure on_input_dispatched = {});
+
+base::DictValue ActAutoAttachParams();
+
+std::string ActRequestKey(const std::string& session, const std::string& id);
+
+bool TrackActRequestStart(
+    const base::DictValue& params,
+    const std::string& session,
+    const std::set<std::string>& child_sessions,
+    std::map<std::string, base::TimeTicks>* in_flight,
+    int* seen,
+    const base::RepeatingCallback<void(const std::string&, base::TimeTicks)>&
+        start_cb);
+
+bool HandleActTargetDetach(
+    const base::DictValue& params,
+    std::set<std::string>* child_sessions,
+    std::map<std::string, base::TimeTicks>* in_flight,
+    const base::RepeatingCallback<void(const std::string&)>& finish_cb);
 
 TabOpArgs BuildActPageDeltaArgs(const ActArgs& args, const ActCursors& cursors);
 

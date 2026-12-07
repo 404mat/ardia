@@ -113,13 +113,46 @@ bool PluginRefusedUrl(const GURL& url) {
   return true;
 }
 
+bool OriginPluginRestricted(const url::Origin& origin) {
+  const url::SchemeHostPort& tuple = origin.GetTupleOrPrecursorTupleIfOpaque();
+  if (tuple.IsValid() && PluginRefusedUrl(tuple.GetURL())) {
+    return true;
+  }
+  const GURL url = origin.GetURL();
+  return url.is_valid() && PluginRefusedUrl(url);
+}
+
 bool FrameInspectable(content::RenderFrameHost* frame) {
-  if (!frame || frame->GetBrowserContext()->IsOffTheRecord() ||
-      frame->GetWebUI() || RefusedUrl(frame->GetLastCommittedURL())) {
+  if (!frame || frame->GetBrowserContext()->IsOffTheRecord()) {
     return false;
   }
-  Profile* profile = Profile::FromBrowserContext(frame->GetBrowserContext());
-  return !profile || IsInspectionAllowed(profile, frame);
+  for (content::RenderFrameHost* cur = frame; cur;
+       cur = cur->GetParentOrOuterDocument()) {
+    if (cur->GetWebUI() || RefusedUrl(cur->GetLastCommittedURL())) {
+      return false;
+    }
+    const url::SchemeHostPort& tuple =
+        cur->GetLastCommittedOrigin().GetTupleOrPrecursorTupleIfOpaque();
+    if (tuple.IsValid() && RefusedUrl(tuple.GetURL())) {
+      return false;
+    }
+    Profile* profile = Profile::FromBrowserContext(cur->GetBrowserContext());
+    if (profile && !IsInspectionAllowed(profile, cur)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool FramePluginRestricted(content::RenderFrameHost* frame) {
+  for (content::RenderFrameHost* cur = frame; cur;
+       cur = cur->GetParentOrOuterDocument()) {
+    if (cur->GetWebUI() || PluginRefusedUrl(cur->GetLastCommittedURL()) ||
+        OriginPluginRestricted(cur->GetLastCommittedOrigin())) {
+      return true;
+    }
+  }
+  return false;
 }
 
 std::optional<std::string> NetworkTabRefusal(content::WebContents* contents,
@@ -182,6 +215,7 @@ struct NetworkEntry {
   bool failed = false;
   bool slow = false;
   bool withheld = false;
+  bool plugin_restricted = false;
   GURL frame_url;
   GURL page_url;
   GURL raw_url;
@@ -230,6 +264,9 @@ class NetworkRing : public content::WebContentsObserver,
       const GURL& chosen =
           info.final_url.is_valid() ? info.final_url : original_url;
       entry.raw_url = chosen;
+      entry.plugin_restricted =
+          FramePluginRestricted(render_frame_host) ||
+          PluginRefusedUrl(entry.page_url) || PluginRefusedUrl(chosen);
       entry.url = SanitizeNetworkUrl(chosen);
       entry.status = info.http_status_code;
       if (info.net_error != net::OK) {
@@ -282,7 +319,8 @@ class NetworkRing : public content::WebContentsObserver,
       next = entry.seq;
       const bool plugin_blocked =
           !allow_file_pages &&
-          ((entry.frame_url.is_valid() && PluginRefusedUrl(entry.frame_url)) ||
+          (entry.plugin_restricted ||
+           (entry.frame_url.is_valid() && PluginRefusedUrl(entry.frame_url)) ||
            (entry.page_url.is_valid() && PluginRefusedUrl(entry.page_url)) ||
            (entry.raw_url.is_valid() && PluginRefusedUrl(entry.raw_url)));
       const bool now_withheld =

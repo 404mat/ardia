@@ -850,6 +850,156 @@ void TestReviewRegressionsFocusedPolicyOverlapDialogAndNoOpType() {
   c_to.Release();
   base::OneShotTimer::ClearAll();
   base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+
+  {
+    std::string ctx_err;
+    CHECK(!ardia::ActArgsFromDict(
+               base::DictValue().Set("action", "press").Set("key", "ContextMenu"),
+               &ctx_err)
+               .has_value());
+    CHECK(!ctx_err.empty());
+    ctx_err.clear();
+    CHECK(!ardia::ActArgsFromDict(
+               base::DictValue()
+                   .Set("action", "press")
+                   .Set("key", "F10")
+                   .Set("modifiers", 8),
+               &ctx_err)
+               .has_value());
+    CHECK(!ctx_err.empty());
+  }
+
+  env.on_tab_op = [&](ardia::TabOpArgs args, ardia::TabOpDone) {
+    if (args.kind == ardia::TabOpKind::kClick && args.on_input_dispatched) {
+      args.on_input_dispatched.Run();
+    }
+  };
+  std::optional<base::DictValue> click_post_dlg_out;
+  ardia::ActArgs click_post_dlg;
+  click_post_dlg.action = ardia::ActAction::kClick;
+  click_post_dlg.ref = "e1";
+  click_post_dlg.settle = false;
+  auto c_cpd = ardia::StartActOpCallback(
+      &wc, std::move(click_post_dlg),
+      base::BindOnce([](std::optional<base::DictValue>* out,
+                        base::expected<base::DictValue, std::string> res) {
+        CHECK(res.has_value());
+        *out = std::move(*res);
+      }, &click_post_dlg_out));
+  DrainCdpOk(env);
+  env.cdp.event_sink.Run("Page.javascriptDialogOpening",
+                         base::DictValue().Set("type", "alert").Set("message", "Clicked"),
+                         "", 0, false);
+  CHECK(click_post_dlg_out.has_value());
+  CHECK(click_post_dlg_out->FindBool("inputDelivered").value_or(false));
+  CHECK(click_post_dlg_out->FindBool("ok").value_or(false));
+  c_cpd.Release();
+  base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+
+  env.on_tab_op = nullptr;
+  std::optional<base::DictValue> clear_dlg_out;
+  ardia::ActArgs clear_dlg;
+  clear_dlg.action = ardia::ActAction::kType;
+  clear_dlg.text = "desired";
+  clear_dlg.clear = true;
+  clear_dlg.settle = false;
+  clear_dlg.observe_page = false;
+  auto c_clrdlg = ardia::StartActOpCallback(
+      &wc, std::move(clear_dlg),
+      base::BindOnce([](std::optional<base::DictValue>* out,
+                        base::expected<base::DictValue, std::string> res) {
+        CHECK(res.has_value());
+        *out = std::move(*res);
+      }, &clear_dlg_out));
+  while (!env.cdp.sent.empty() && env.cdp.sent.front().method != "Input.dispatchKeyEvent") {
+    auto call = std::move(env.cdp.sent.front());
+    env.cdp.sent.erase(env.cdp.sent.begin());
+    std::move(call.done).Run(base::DictValue());
+  }
+  CHECK(!env.cdp.sent.empty() && env.cdp.sent.front().method == "Input.dispatchKeyEvent");
+  env.cdp.event_sink.Run("Page.javascriptDialogOpening",
+                         base::DictValue().Set("type", "alert").Set("message", "DuringClear"),
+                         "", 0, false);
+  CHECK(clear_dlg_out.has_value());
+  CHECK(clear_dlg_out->FindBool("inputDelivered").value_or(false));
+  CHECK(!clear_dlg_out->FindBool("ok").value_or(true));
+  CHECK(clear_dlg_out->FindDict("jsDialog") != nullptr);
+  c_clrdlg.Release();
+  env.cdp.sent.clear();
+  base::SequencedTaskRunner::GetCurrentDefault()->Drain();
+
+  int oopif_settle_calls = 0;
+  std::string oopif_ext_started;
+  std::string oopif_ext_finished;
+  env.on_settle_op = [&](ardia::SettleArgs sargs, ardia::SettleDone sdone) {
+    ++oopif_settle_calls;
+    CHECK(sargs.initial_inflight.contains("oopif:child-1:r9"));
+    CHECK(sargs.start_inflight_out != nullptr);
+    CHECK(sargs.finish_inflight_out != nullptr);
+    *sargs.start_inflight_out =
+        base::RepeatingCallback<void(const std::string&, base::TimeTicks)>(
+            [&](const std::string& id, base::TimeTicks) { oopif_ext_started = id; });
+    *sargs.finish_inflight_out =
+        base::RepeatingCallback<void(const std::string&)>(
+            [&](const std::string& id) { oopif_ext_finished = id; });
+    env.cdp.event_sink.Run(
+        "Network.requestWillBeSent",
+        base::DictValue().Set("requestId", "r10").Set("type", "Fetch"),
+        "child-1", 0, false);
+    env.cdp.event_sink.Run("Network.loadingFinished",
+                           base::DictValue().Set("requestId", "r9"), "child-1",
+                           0, false);
+    std::move(sdone).Run(base::DictValue().Set("settled", true));
+  };
+  ardia::ActArgs oopif_act;
+  oopif_act.action = ardia::ActAction::kPress;
+  oopif_act.key = "a";
+  oopif_act.settle = true;
+  oopif_act.settle_args.max_inflight = 1;
+  oopif_act.observe_page = false;
+  std::optional<base::DictValue> oopif_out;
+  auto c_oopif = ardia::StartActOpCallback(
+      &wc, std::move(oopif_act),
+      base::BindOnce([](std::optional<base::DictValue>* out,
+                        base::expected<base::DictValue, std::string> res) {
+        CHECK(res.has_value());
+        *out = std::move(*res);
+      }, &oopif_out));
+  bool attached_emitted = false;
+  while (!env.cdp.sent.empty()) {
+    auto call = std::move(env.cdp.sent.front());
+    env.cdp.sent.erase(env.cdp.sent.begin());
+    if (call.method == "Target.setAutoAttach" && !attached_emitted) {
+      attached_emitted = true;
+      env.cdp.event_sink.Run(
+          "Target.attachedToTarget",
+          base::DictValue()
+              .Set("sessionId", "child-1")
+              .Set("targetInfo", base::DictValue().Set("type", "iframe")),
+          "", 0, false);
+      std::move(call.done).Run(base::DictValue());
+    } else if (call.method == "Input.dispatchKeyEvent") {
+      env.cdp.event_sink.Run(
+          "Network.requestWillBeSent",
+          base::DictValue().Set("requestId", "r9").Set("type", "Fetch"),
+          "child-1", 0, false);
+      std::move(call.done).Run(base::DictValue());
+    } else {
+      std::move(call.done).Run(base::DictValue());
+    }
+  }
+  if (!main_rfh.widget.redraw_callbacks.empty()) {
+    auto cb = std::move(main_rfh.widget.redraw_callbacks.back());
+    main_rfh.widget.redraw_callbacks.pop_back();
+    std::move(cb).Run(true);
+  }
+  CHECK(oopif_settle_calls == 1);
+  CHECK(oopif_ext_started == "oopif:child-1:r10");
+  CHECK(oopif_ext_finished == "oopif:child-1:r9");
+  CHECK(oopif_out.has_value());
+  CHECK(oopif_out->FindBool("ok").value_or(false));
+  c_oopif.Release();
+  base::SequencedTaskRunner::GetCurrentDefault()->Drain();
   ardia::ActiveFakeActCdp() = nullptr;
   ardia::g_env = nullptr;
 }

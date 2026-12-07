@@ -268,6 +268,10 @@ void TabOp::Press(const std::string& type) {
   if (type == "mousePressed") {
     pressing_ = true;
     ++presses_;
+    if (args_.on_input_dispatched) {
+      base::RepeatingClosure notify = std::move(args_.on_input_dispatched);
+      notify.Run();
+    }
   }
   base::DictValue params;
   params.Set("type", type);

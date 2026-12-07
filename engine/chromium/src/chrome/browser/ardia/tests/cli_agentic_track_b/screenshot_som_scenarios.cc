@@ -366,10 +366,12 @@ void TestLiveGeometryRefreshAndClassicScrollbars() {
 
   gfx::RectF live_box(10, 150, 80, 30);
   bool live_present = true;
+  int refresh_calls = 0;
   ardia::g_refresh_geometry =
       [&](content::WebContents* contents,
           const ardia::ScreenshotOptions& opts)
       -> base::expected<ardia::RefreshedScreenshotGeometry, std::string> {
+    ++refresh_calls;
     if (!opts.ref.empty() && !live_present) {
       return base::unexpected("unknown or stale ref; take a new snapshot");
     }
@@ -401,6 +403,7 @@ void TestLiveGeometryRefreshAndClassicScrollbars() {
               *out = std::move(res);
             },
             &outcome));
+    CHECK(refresh_calls == 0);
     while (!main_rfh.visual_callbacks.empty()) {
       auto cb = std::move(main_rfh.visual_callbacks.back());
       main_rfh.visual_callbacks.pop_back();
@@ -411,27 +414,33 @@ void TestLiveGeometryRefreshAndClassicScrollbars() {
   };
 
   wc.view.copy_requests.clear();
+  refresh_calls = 0;
   ardia::ScreenshotOptions ref_opts;
   ref_opts.ref = "e1";
   ref_opts.format = ardia::ScreenshotFormat::kPng;
   auto ref_res = run_capture(std::move(ref_opts));
+  CHECK(refresh_calls == 1);
   CHECK(ref_res.has_value());
   CHECK(!wc.view.copy_requests.empty());
   CHECK(wc.view.copy_requests.back().first.y() == 150);
 
+  refresh_calls = 0;
   ardia::ScreenshotOptions marks_opts;
   marks_opts.marks = true;
   marks_opts.format = ardia::ScreenshotFormat::kPng;
   auto marks_res = run_capture(std::move(marks_opts));
+  CHECK(refresh_calls == 1);
   CHECK(marks_res.has_value());
   const auto* live_boxes = marks_res->FindList("boxes");
   CHECK(live_boxes && live_boxes->size() == 1);
   CHECK((*live_boxes)[0].GetDict().FindDouble("y").value_or(0.0) == 150.0);
 
+  refresh_calls = 0;
   live_present = false;
   ardia::ScreenshotOptions gone_opts;
   gone_opts.ref = "e1";
   auto gone_res = run_capture(std::move(gone_opts));
+  CHECK(refresh_calls == 1);
   CHECK(!gone_res.has_value());
   ardia::g_refresh_geometry = nullptr;
 }

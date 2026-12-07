@@ -93,6 +93,8 @@ base::DictValue FullRequiredPageDelta(const PageSnapshotRecord& current,
                                       std::optional<uint64_t> since_gen,
                                       const char* reason);
 
+void FitFullRequiredToBudget(base::DictValue* delta, size_t max_bytes);
+
 PageSnapshotRecord CaptureSnapshotRecord(
     const PageModel& model,
     RefStore* refs,
@@ -117,6 +119,7 @@ class PageDeltaHistory {
   size_t size() const { return history_.size(); }
   const PageSnapshotRecord* Find(uint64_t snapshot_gen) const;
   const PageSnapshotRecord* Latest() const;
+  const PageSnapshotRecord* LatestGeometry() const;
 
   base::DictValue BuildDelta(std::optional<uint64_t> since_gen,
                              const PageSnapshotRecord& current,
@@ -144,6 +147,9 @@ class PageDeltaCache : public content::WebContentsUserData<PageDeltaCache>,
   uint64_t latest_gen() const { return history_.latest_gen(); }
   uint64_t next_gen() const { return history_.next_gen(); }
   const PageSnapshotRecord* latest() const { return history_.Latest(); }
+  const PageSnapshotRecord* latest_geometry() const {
+    return history_.LatestGeometry();
+  }
 
   static uint64_t LatestGenOf(content::WebContents* contents);
   static std::vector<PageSnapshotItem> LatestVisibleInteractiveOf(

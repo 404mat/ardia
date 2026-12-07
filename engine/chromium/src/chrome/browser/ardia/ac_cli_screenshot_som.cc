@@ -176,7 +176,7 @@ bool SnapshotGeometryFresh(content::WebContents* contents,
                            const gfx::Size& view_size,
                            double zoom) {
   const PageDeltaCache* cache = PageDeltaCache::FromWebContents(contents);
-  const PageSnapshotRecord* latest = cache ? cache->latest() : nullptr;
+  const PageSnapshotRecord* latest = cache ? cache->latest_geometry() : nullptr;
   if (!latest) {
     return true;
   }

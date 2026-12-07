@@ -158,11 +158,13 @@ base::ScopedClosureRunner RefreshScreenshotGeometry(
   TabOpArgs args;
   args.kind = TabOpKind::kSnapshot;
   args.owner = options.owner;
-  args.interactive_only = options.ref.empty();
+  args.ref = options.ref;
+  args.interactive_only = true;
   args.occlusion = false;
-  args.max_refs = options.ref.empty() ? 500 : 2000;
-  args.max_text = options.ref.empty() ? 64 * 1024 : 512 * 1024;
+  args.max_refs = 500;
+  args.max_text = 64 * 1024;
   args.allow_file_pages = options.allow_file_pages;
+  args.geometry_only = true;
   base::WeakPtr<content::WebContents> weak_contents = contents->GetWeakPtr();
   return StartTabOpCallback(
       contents, std::move(args),
@@ -179,27 +181,34 @@ base::ScopedClosureRunner RefreshScreenshotGeometry(
             const PageDeltaCache* cache =
                 PageDeltaCache::FromWebContents(contents.get());
             const PageSnapshotRecord* latest =
-                cache ? cache->latest() : nullptr;
+                cache ? cache->latest_geometry() : nullptr;
             RefreshedScreenshotGeometry geo;
             geo.main_nav_seq = RefStore::MainNavSeqOf(contents.get());
             if (latest) {
               geo.viewport = latest->viewport;
             }
             if (!ref.empty()) {
-              const std::string key = NormalizeRef(ref);
-              auto found =
-                  latest ? latest->by_ref.find(key)
-                         : std::map<std::string, size_t>::const_iterator();
-              if (!latest || found == latest->by_ref.end()) {
-                return std::move(done).Run(base::unexpected(
-                    "unknown or stale ref; take a new snapshot"));
-              }
-              const PageSnapshotItem& item = latest->items[found->second];
-              if (item.offscreen || item.box.IsEmpty()) {
+              if (outcome->FindBool("refOffscreen").value_or(true)) {
                 return std::move(done).Run(base::unexpected(
                     "ref is currently offscreen; scroll it into view"));
               }
-              geo.ref_box = item.visible.IsEmpty() ? item.box : item.visible;
+              const base::DictValue* rb = outcome->FindDict("refBox");
+              if (!rb) {
+                return std::move(done).Run(base::unexpected(
+                    "unknown or stale ref; take a new snapshot"));
+              }
+              const double rx = rb->FindDouble("x").value_or(0.0);
+              const double ry = rb->FindDouble("y").value_or(0.0);
+              const double rw = rb->FindDouble("width").value_or(0.0);
+              const double rh = rb->FindDouble("height").value_or(0.0);
+              if (rw <= 0.0 || rh <= 0.0) {
+                return std::move(done).Run(base::unexpected(
+                    "ref is currently offscreen; scroll it into view"));
+              }
+              geo.ref_box = gfx::RectF(static_cast<float>(rx),
+                                       static_cast<float>(ry),
+                                       static_cast<float>(rw),
+                                       static_cast<float>(rh));
             }
             if (want_marks) {
               geo.som_items =

@@ -483,6 +483,41 @@ void TestPageDeltaCacheAndFinalizeTabSnapshot() {
   CHECK(static_cast<uint64_t>(back_to_g1.FindDouble("snapshotGen").value_or(0)) == g1);
   auto latest_back = ardia::PageDeltaCache::LatestVisibleInteractiveOf(&wc);
   CHECK(latest_back.size() == 1 && latest_back[0].box.x() == 10.0f);
+
+  const uint64_t g2 =
+      static_cast<uint64_t>(g2_res.FindDouble("snapshotGen").value_or(0));
+  base::DictValue implicit_after_unchanged = ardia::FinalizeTabSnapshot(
+      &wc, m_g1, refs_store, occluded, render, std::nullopt, true, 65536);
+  CHECK(!implicit_after_unchanged.FindBool("fullRequired").value_or(true));
+  CHECK(static_cast<uint64_t>(
+            implicit_after_unchanged.FindDouble("sinceGen").value_or(0)) == g2);
+  const uint64_t g3 = static_cast<uint64_t>(
+      implicit_after_unchanged.FindDouble("snapshotGen").value_or(0));
+  CHECK(g3 > g2);
+
+  ardia::SnapshotRender geom_render;
+  geom_render.interactive_only = false;
+  geom_render.occlusion = false;
+  geom_render.max_refs = 2000;
+  for (int i = 0; i < 10; ++i) {
+    base::DictValue geom = ardia::FinalizeTabSnapshot(
+        &wc, m_g1, refs_store, occluded, geom_render, std::nullopt, false,
+        65536, true, true);
+    CHECK(geom.empty());
+  }
+  CHECK(ardia::PageDeltaCache::LatestGenOf(&wc) == g3);
+  base::DictValue after_10_shots = ardia::FinalizeTabSnapshot(
+      &wc, m_g1, refs_store, occluded, render, g3, true, 65536);
+  CHECK(after_10_shots.FindBool("unchanged").value_or(false));
+  CHECK(!after_10_shots.FindBool("fullRequired").value_or(true));
+
+  wc.committed_url = GURL("https://site.example/" + std::string(3000, 'a'));
+  wc.title = std::u16string(500, u'\x01');
+  base::DictValue bounded_fallback = ardia::FinalizeTabSnapshot(
+      &wc, m_g1, refs_store, occluded, render, 999999, true, 4096, false);
+  CHECK(bounded_fallback.FindBool("fullRequired").value_or(false));
+  auto fallback_json = base::WriteJson(bounded_fallback);
+  CHECK(fallback_json.has_value() && fallback_json->size() <= 4096);
 }
 
 }

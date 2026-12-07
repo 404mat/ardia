@@ -176,7 +176,9 @@ ActDialog ParseActDialog(content::WebContents* contents,
   return dialog;
 }
 
-TabOpArgs BuildActClickArgs(const ActArgs& args, bool final_action) {
+TabOpArgs BuildActClickArgs(const ActArgs& args,
+                            bool final_action,
+                            base::RepeatingClosure on_input_dispatched) {
   TabOpArgs click;
   click.kind = TabOpKind::kClick;
   click.owner = args.owner;
@@ -187,7 +189,76 @@ TabOpArgs BuildActClickArgs(const ActArgs& args, bool final_action) {
   click.click_count = final_action ? args.click_count : 1;
   click.modifiers = final_action ? args.modifiers : 0;
   click.allow_file_pages = args.allow_file_pages;
+  click.on_input_dispatched = std::move(on_input_dispatched);
   return click;
+}
+
+base::DictValue ActAutoAttachParams() {
+  return base::DictValue()
+      .Set("autoAttach", true)
+      .Set("waitForDebuggerOnStart", false)
+      .Set("flatten", true)
+      .Set("filter",
+           base::ListValue().Append(
+               base::DictValue().Set("type", "iframe").Set("exclude", false)));
+}
+
+std::string ActRequestKey(const std::string& session, const std::string& id) {
+  return session.empty() ? id : ("oopif:" + session + ":" + id);
+}
+
+bool TrackActRequestStart(
+    const base::DictValue& params,
+    const std::string& session,
+    const std::set<std::string>& child_sessions,
+    std::map<std::string, base::TimeTicks>* in_flight,
+    int* seen,
+    const base::RepeatingCallback<void(const std::string&, base::TimeTicks)>&
+        start_cb) {
+  const std::string* type = params.FindString("type");
+  if (type && (*type == "EventSource" || *type == "WebSocket")) {
+    return false;
+  }
+  if (!session.empty() && !child_sessions.contains(session)) {
+    return false;
+  }
+  const std::string* id = params.FindString("requestId");
+  if (!id || id->empty()) {
+    return false;
+  }
+  const std::string key = ActRequestKey(session, *id);
+  if (in_flight->contains(key) || in_flight->size() >= 256) {
+    return false;
+  }
+  const base::TimeTicks now = base::TimeTicks::Now();
+  in_flight->emplace(key, now);
+  ++*seen;
+  if (start_cb) {
+    start_cb.Run(key, now);
+  }
+  return true;
+}
+
+bool HandleActTargetDetach(
+    const base::DictValue& params,
+    std::set<std::string>* child_sessions,
+    std::map<std::string, base::TimeTicks>* in_flight,
+    const base::RepeatingCallback<void(const std::string&)>& finish_cb) {
+  const std::string* child = params.FindString("sessionId");
+  if (!child || child_sessions->erase(*child) == 0) {
+    return false;
+  }
+  const std::string prefix = "oopif:" + *child + ":";
+  for (auto it = in_flight->begin(); it != in_flight->end();) {
+    if (it->first.starts_with(prefix)) {
+      std::string key = it->first;
+      it = in_flight->erase(it);
+      if (finish_cb) finish_cb.Run(key);
+    } else {
+      ++it;
+    }
+  }
+  return true;
 }
 
 TabOpArgs BuildActPageDeltaArgs(const ActArgs& args,

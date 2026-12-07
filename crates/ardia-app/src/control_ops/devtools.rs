@@ -248,6 +248,24 @@ struct Command {
     session_id: Option<String>,
 }
 
+fn normalized_timeout_ms(value: &Value) -> Value {
+    if let Some(n) = value.as_i64() {
+        return json!(n);
+    }
+    if let Some(n) = value.as_u64() {
+        return json!(n);
+    }
+    if let Some(f) = value.as_f64()
+        && f.is_finite()
+        && f.fract() == 0.0
+        && f >= 0.0
+        && f <= i64::MAX as f64
+    {
+        return json!(f as i64);
+    }
+    value.clone()
+}
+
 fn send_args(connection: u64, session: i64, command: &Command, timeout: Option<&Value>) -> Value {
     let mut args = Map::new();
     args.insert("session".into(), json!(session));
@@ -260,7 +278,7 @@ fn send_args(connection: u64, session: i64, command: &Command, timeout: Option<&
         args.insert("sessionId".into(), json!(child));
     }
     if let Some(timeout) = timeout {
-        args.insert("timeoutMs".into(), timeout.clone());
+        args.insert("timeoutMs".into(), normalized_timeout_ms(timeout));
     }
     Value::Object(args)
 }
@@ -961,6 +979,14 @@ mod tests {
                 .map(|e| e.code),
             Some("bad_request")
         );
+        let cmd = Command {
+            method: "Page.captureScreenshot".into(),
+            params: None,
+            session_id: None,
+        };
+        let args = send_args(7, 42, &cmd, Some(&json!(1.0)));
+        assert_eq!(args["timeoutMs"], json!(1));
+        assert!(args["timeoutMs"].is_i64());
     }
 
     #[test]

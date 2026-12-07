@@ -335,7 +335,8 @@ base::DictValue FinalizeTabSnapshot(content::WebContents* contents,
                                     std::optional<uint64_t> since_gen,
                                     bool delta_only,
                                     size_t max_delta_bytes,
-                                    bool allow_file_pages) {
+                                    bool allow_file_pages,
+                                    bool geometry_only) {
   PageDeltaCache::CreateForWebContents(contents);
   PageDeltaCache* cache = PageDeltaCache::FromWebContents(contents);
   const std::string url = SafePageUrl(contents->GetLastCommittedURL());
@@ -343,6 +344,11 @@ base::DictValue FinalizeTabSnapshot(content::WebContents* contents,
       ClippedUtf8(base::UTF16ToUTF8(contents->GetTitle()), 512);
   PageSnapshotRecord record =
       CaptureSnapshotRecord(model, refs, occluded_by, render, url, title);
+
+  if (geometry_only) {
+    cache->UpdateLatestObserved(std::move(record));
+    return base::DictValue();
+  }
 
   if (delta_only || since_gen.has_value()) {
     base::DictValue delta = cache->BuildDelta(since_gen, record, max_delta_bytes);
@@ -376,6 +382,7 @@ base::DictValue FinalizeTabSnapshot(content::WebContents* contents,
         if (!allow_file_pages) {
           delta.Set("allowFilePages", false);
         }
+        FitFullRequiredToBudget(&delta, max_delta_bytes);
         return delta;
       }
       if (unchanged) {

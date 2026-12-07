@@ -129,10 +129,12 @@ class SettleOp : public content::WebContentsObserver {
     cdp_->SetEventSink(
         base::BindRepeating(&SettleOp::Event, weak_factory_.GetWeakPtr()));
     requests_seen_ += static_cast<int>(requests_.Seed(args_.initial_inflight));
-    if (args_.finish_inflight_out) {
+    if (args_.start_inflight_out)
+      *args_.start_inflight_out = base::BindRepeating(
+          &SettleOp::StartExternalRequest, weak_factory_.GetWeakPtr());
+    if (args_.finish_inflight_out)
       *args_.finish_inflight_out = base::BindRepeating(
           &SettleOp::FinishExternalRequest, weak_factory_.GetWeakPtr());
-    }
     requests_.SetupStarted(std::string());
     cdp_->Send("Target.setAutoAttach", SettleAutoAttachParams(),
                base::BindOnce(&SettleOp::TrackingStep,
@@ -156,35 +158,33 @@ class SettleOp : public content::WebContentsObserver {
     ++world_epoch_;
     idle_context_.reset();
     idle_frame_token_.clear();
-    warming_world_ = false;
-    waiting_warm_world_ = false;
+    warming_world_ = waiting_warm_world_ = false;
   }
 
   void WarmedWorld(uint64_t epoch, std::string frame_token, CdpResult result) {
-    if (finished_ || epoch != world_epoch_) {
-      return;
-    }
+    if (finished_ || epoch != world_epoch_) return;
     warming_world_ = false;
     std::optional<int> context =
-        result.has_value() ? result->FindInt("executionContextId")
-                           : std::nullopt;
+        result.has_value() ? result->FindInt("executionContextId") : std::nullopt;
     if (context) {
       idle_context_ = *context;
       idle_frame_token_ = std::move(frame_token);
     }
-    if (!waiting_warm_world_) {
-      return;
-    }
+    if (!waiting_warm_world_) return;
     waiting_warm_world_ = false;
-    if (phase_ != Phase::kIdle || warm_attempt_ != attempt_) {
-      return;
-    }
-    if (!context) {
-      return RequestFreshWorld(attempt_, idle_began_);
-    }
+    if (phase_ != Phase::kIdle || warm_attempt_ != attempt_) return;
+    if (!context) return RequestFreshWorld(attempt_, idle_began_);
     EvalIdle(attempt_, idle_began_, *context, true);
   }
 
+  void StartExternalRequest(const std::string& req, base::TimeTicks since) {
+    if (finished_ || (network_ready_ && !requests_.SetupPending())) return;
+    if (requests_.Add(std::string(), req, since)) {
+      ++requests_seen_;
+      ResetToQuiet();
+      ScheduleQuiet();
+    }
+  }
   void FinishExternalRequest(const std::string& request) {
     if (!finished_ && requests_.Finish(std::string(), request)) ScheduleQuiet();
   }
@@ -195,15 +195,11 @@ class SettleOp : public content::WebContentsObserver {
   }
 
   void TrackingStep(std::string session, CdpResult result) {
-    network_incomplete_ |=
-        !requests_.SetupAnswered(session, result.has_value());
+    network_incomplete_ |= !requests_.SetupAnswered(session, result.has_value());
     ScheduleQuiet();
   }
-
   void NetworkOn(CdpResult result) {
-    if (!result.has_value()) {
-      network_incomplete_ = true;
-    }
+    if (!result.has_value()) network_incomplete_ = true;
     network_ready_ = true;
     ScheduleQuiet();
   }

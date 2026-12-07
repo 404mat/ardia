@@ -135,6 +135,18 @@ bool ValidKeyName(std::string_view key) {
   return true;
 }
 
+bool IsContextMenuKey(std::string_view key,
+                      std::string_view code,
+                      int modifiers) {
+  if (base::EqualsCaseInsensitiveASCII(key, "ContextMenu") ||
+      base::EqualsCaseInsensitiveASCII(code, "ContextMenu")) {
+    return true;
+  }
+  return (modifiers & 8) != 0 &&
+         (base::EqualsCaseInsensitiveASCII(key, "F10") ||
+          base::EqualsCaseInsensitiveASCII(code, "F10"));
+}
+
 int WindowsVirtualKeyCode(std::string_view key) {
   if (key == "Enter") return 13;
   if (key == "Tab") return 9;
@@ -319,6 +331,12 @@ std::optional<ActArgs> ActArgsFromDict(const base::DictValue& args,
       return std::nullopt;
     }
     if (mods) out.modifiers = *mods;
+    if (IsContextMenuKey(out.key, out.code, out.modifiers)) {
+      *error =
+          "the context menu key opens Ardia's own menu, so tabs.act doesn't "
+          "send it";
+      return std::nullopt;
+    }
   } else if (*action_name == "navigate") {
     out.action = ActAction::kNavigate;
     const std::string* url = args.FindString("url");
