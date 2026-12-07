@@ -1795,6 +1795,18 @@ pub fn install(hub: Arc<LiveHub>) -> &'static Arc<LiveHub> {
     HUB.get_or_init(|| hub)
 }
 
+fn start_installed(
+    slot: &OnceLock<Arc<LiveHub>>,
+    created: Arc<LiveHub>,
+    start: impl FnOnce(&Arc<LiveHub>),
+) -> &Arc<LiveHub> {
+    let hub = slot.get_or_init(|| Arc::clone(&created));
+    if Arc::ptr_eq(hub, &created) {
+        start(hub);
+    }
+    hub
+}
+
 #[cfg(test)]
 mod tests;
 
@@ -1829,13 +1841,10 @@ impl crate::coordinator::AppCoordinator {
                     .emit(ardia_ui::host_data::HostTopics::PEOPLE);
             }
         }));
-        let hub = install(Arc::clone(&created));
-        if !Arc::ptr_eq(hub, &created) {
-            return hub;
-        }
-        hub.start();
-        self.start_calendar(Arc::clone(hub));
-        self.start_report();
-        hub
+        start_installed(&HUB, created, |hub| {
+            hub.start();
+            self.start_calendar(Arc::clone(hub));
+            self.start_report();
+        })
     }
 }

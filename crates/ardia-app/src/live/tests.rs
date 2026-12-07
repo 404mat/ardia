@@ -923,3 +923,64 @@ fn github_session_signed_out_reports_signed_out_error() {
     let retry_at = hub.next_auto_at.lock().get(&folder).copied().unwrap_or(0);
     assert_ne!(retry_at, i64::MAX);
 }
+
+#[test]
+fn plugin_startup_and_queued_refresh_counts_keep_their_request_scope() {
+    use std::sync::Barrier;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let dir = tempfile::tempdir().expect("dir");
+    for _ in 0..32 {
+        let slot = OnceLock::new();
+        let ready = Barrier::new(4);
+        let starts = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            let mut workers = Vec::new();
+            for _ in 0..4 {
+                let created = hub_with(dir.path(), github_stub(), None);
+                let (slot, ready, starts) = (&slot, &ready, &starts);
+                workers.push(scope.spawn(move || {
+                    ready.wait();
+                    Arc::clone(start_installed(slot, created, |_| {
+                        starts.fetch_add(1, Ordering::SeqCst);
+                    }))
+                }));
+            }
+            for worker in workers {
+                let installed = worker.join().expect("startup completed");
+                assert!(Arc::ptr_eq(&installed, slot.get().expect("installed hub")));
+            }
+        });
+        assert_eq!(starts.load(Ordering::SeqCst), 1);
+    }
+
+    let lab = crate::race_lab::Lab::new(crate::race_lab::LabOptions {
+        telemetry: true,
+        ..crate::race_lab::LabOptions::default()
+    });
+    lab.sharing(false);
+    let hub = hub_with(dir.path(), github_stub(), None);
+    hub.register_plugin(
+        "proof:deploys".into(),
+        Arc::new(plugins::PluginProvider {
+            declaration: serde_json::from_value(json!({"id":"deploys", "title":"Deploys"}))
+                .unwrap(),
+            refresh: Box::new(|_| Err("Fixture refresh failed".into())),
+        }),
+    );
+    let folder = hub
+        .create_plugin_folder("default", "proof:deploys")
+        .unwrap();
+    let queued = crate::counted::Counted::new(folder.clone());
+    lab.sharing(true);
+    let counts = || {
+        let fields = ardia_telemetry::counts::take(ardia_telemetry::consent_now().as_ref());
+        ["live_plugin_refreshes", "live_plugin_refresh_errors"]
+            .map(|field| fields.get(field).and_then(Value::as_u64).unwrap_or(0))
+    };
+    let _ = counts();
+    queued.run(|folder| hub.refresh_folder(&folder, false));
+    assert_eq!(counts(), [0, 0]);
+    hub.refresh_folder(&folder, false);
+    assert_eq!(counts(), [1, 1]);
+}
