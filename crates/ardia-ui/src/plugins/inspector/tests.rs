@@ -101,7 +101,7 @@ fn open(
         )
     });
     let (view, visual) = cx.add_window_view(|_, cx| PluginInspectorView::new(cx));
-    let mut visual = visual.clone();
+    let visual = visual.clone();
     visual.run_until_parked();
     (fake, view, visual, handle)
 }
@@ -195,14 +195,14 @@ fn safe_mode_from_the_inspector_latches_chrome_and_the_banner_offers_a_way_out(
 ) {
     let (fake, view, mut visual, handle) = open(cx);
     click(&mut visual, "inspector-enter-safe-mode");
-    assert!(cx.read(|cx| chrome_slots::is_latched(cx)));
+    assert!(cx.read(chrome_slots::is_latched));
     assert!(!cx.read(|_| chrome_slots::contributed(SlotId::ContentOverlay)));
     *fake.paused.borrow_mut() = true;
     view.update(&mut visual, |view, cx| view.refresh(cx));
     visual.run_until_parked();
     bounds(&mut visual, "inspector-safe-mode-banner");
     click(&mut visual, "inspector-exit-safe-mode");
-    assert!(!cx.read(|cx| chrome_slots::is_latched(cx)));
+    assert!(!cx.read(chrome_slots::is_latched));
     assert!(cx.read(|_| chrome_slots::contributed(SlotId::ContentOverlay)));
     assert_eq!(
         *fake.actions.borrow(),

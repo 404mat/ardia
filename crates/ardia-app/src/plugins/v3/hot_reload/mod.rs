@@ -230,7 +230,7 @@ impl HotReloader {
         let me = Arc::clone(self);
         let armed =
             crate::counted::schedule_under("ardia-plugins-v3-hot-reload", wait, move || {
-                me.settle(Instant::now())
+                me.settle(Instant::now());
             });
         if !armed {
             self.state.lock().armed = false;

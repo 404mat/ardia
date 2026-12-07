@@ -268,7 +268,7 @@ fn docked_devtools_split_their_own_tiled_viewport_side_and_bottom_and_close_clea
     opened
         .host
         .set_native_views(second.clone(), Some(handle_of(PAGE_B)), None);
-    opened.host.set_devtools_layout(second.clone(), None);
+    opened.host.set_devtools_layout(second, None);
     opened.settle(cx);
     assert!(opened.bounds(cx, &devtools_selector).is_none());
     assert!(opened.bounds(cx, &page_selector).is_none());

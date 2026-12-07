@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use ardia_state::windows::WindowKind;
 use ardia_state::{Action, BrowserStore, TabId};
+use ardia_ui::UiHost;
 use ardia_ui::chrome_slots::{self, Composition, SlotId};
 use ardia_ui::keybindings::plugins::{chord_starts_with_modifier, parse_sequence, reserved};
 use ardia_ui::plugins::disclosure::AccessToggle;

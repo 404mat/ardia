@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use super::model::{
-    AppReport, ConsoleKind, InspectorAction, InspectorSnapshot, PluginSection, ProcessRow, SlotRow,
+    ConsoleKind, InspectorAction, InspectorSnapshot, PluginSection, ProcessRow, SlotRow,
     format_bytes, format_ms, snapshot, source,
 };
 
@@ -145,7 +145,7 @@ impl PluginInspectorView {
 fn collect(cx: &App) -> InspectorSnapshot {
     let report = source(cx)
         .map(|source| source.report(cx))
-        .unwrap_or_else(AppReport::default);
+        .unwrap_or_default();
     snapshot(report, cx)
 }
 

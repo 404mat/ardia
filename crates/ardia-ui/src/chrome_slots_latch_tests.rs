@@ -132,7 +132,8 @@ fn plugin_shortcuts_never_fire_while_safe_mode_is_latched(cx: &mut TestAppContex
         );
         let binding = PluginBinding::new("plugin:p", "p.go", "cmd-alt-g").unwrap();
         let stroke = binding.keys[0].clone();
-        cx.default_global::<PluginKeymapRegistry>()
+        let _keys = cx
+            .default_global::<PluginKeymapRegistry>()
             .register(binding)
             .unwrap();
         let handle = register(
