@@ -156,6 +156,7 @@
 #include "base/unguessable_token.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_cli_console_ring.h"
+#include "chrome/browser/ardia/ac_cli_network_ring.h"
 #include "chrome/browser/ardia/ac_cli_owned_tabs.h"
 #include "chrome/browser/ardia/ac_cli_visible_tabs.h"
 #include "chrome/browser/ardia/public/ac_engine.h"
@@ -9051,6 +9052,7 @@ void StartLinuxHost() {
   });
   ardia::SetLinuxOpenUrlsSink(std::move(open_urls));
   ardia::desktop::Platform().InstallReauth();
+  ardia::InstallCliNetworkRing();
   if (ardiacore::StartLinuxAppHost()) return;
   ardia::InstallCliVisibleTabs();
   ardia::InstallCliConsoleRing();

@@ -30,7 +30,8 @@ bool IsPageSignalMethod(std::string_view method);
 base::ScopedClosureRunner RunPageSignal(std::string_view method,
                                         const base::DictValue& params,
                                         content::WebContents* contents,
-                                        PageSignalReply reply);
+                                        PageSignalReply reply,
+                                        bool allow_file_pages = true);
 
 base::DictValue PageSignalTotals();
 

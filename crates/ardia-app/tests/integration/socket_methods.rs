@@ -3120,3 +3120,191 @@ fn a_declined_quit_leaves_the_off_screen_window_and_its_tabs_alone() {
     });
     assert!(!window_closed, "the off-screen window stays");
 }
+
+#[test]
+fn track_b_socket_methods_forward_delta_network_som_and_act_cleanly() {
+    let r = running();
+    let window = r.main_window();
+    let tab = r.open(&window, "https://agent.example/start");
+    r.engine
+        .set_service_handler("ac_cli_cancel", |_, _| Ok(json!({})));
+    r.engine.set_service_handler("ac_cli_snapshot", |_, args| {
+        Ok(json!({
+            "snapshotGen": 2,
+            "frameId": "MAIN-1",
+            "mainNavSeq": 1,
+            "unchanged": true,
+            "fullRequired": false,
+            "seenSinceGen": args.get("sinceGen").cloned().unwrap_or(Value::Null),
+            "seenMaxDeltaBytes": args.get("maxDeltaBytes").cloned().unwrap_or(Value::Null),
+        }))
+    });
+    r.engine
+        .set_service_handler("ac_cli_page_delta", |_, args| {
+            Ok(json!({
+                "snapshotGen": 3,
+                "baseGen": args.get("sinceGen").cloned().unwrap_or(Value::Null),
+                "frameId": "MAIN-1",
+                "mainNavSeq": 1,
+                "unchanged": false,
+                "fullRequired": false,
+                "added": [],
+                "changed": [],
+                "removed": [],
+            }))
+        });
+    r.engine
+        .set_service_handler("ac_cli_network_delta", |_, args| {
+            Ok(json!({
+                "entries": [{ "seq": 1, "url": "https://u:p@api.example/x?token=abc", "status": 500, "failed": true, "slow": false }],
+                "generation": 1,
+                "reset": false,
+                "next": 1,
+                "last": 1,
+                "dropped": 0,
+                "withheld": 0,
+                "failed": 1,
+                "slow": 0,
+                "more": false,
+                "seenAfter": args.get("after").cloned().unwrap_or(Value::Null),
+                "seenLimit": args.get("limit").cloned().unwrap_or(Value::Null),
+            }))
+        });
+    r.engine
+        .set_service_handler("ac_cli_screenshot", |_, args| {
+            Ok(json!({
+                "unchanged": args.get("ifHashMatches").is_some(),
+                "bitmapHash": "0123456789abcdef0123456789abcdef",
+                "hash": "0123456789abcdef0123456789abcdef",
+                "boxes": [{ "ref": "e1", "x": 10, "y": 20, "width": 80, "height": 30 }],
+                "width": 640,
+                "height": 360,
+                "hidden": false,
+                "freshFrame": true,
+                "seenRef": args.get("ref").cloned().unwrap_or(Value::Null),
+                "seenMarks": args.get("marks").cloned().unwrap_or(Value::Null),
+            }))
+        });
+    r.engine
+        .set_service_handler("ac_cli_act", |_, args| {
+            Ok(json!({
+                "ok": true,
+                "action": args.get("action").cloned().unwrap_or(Value::Null),
+                "inputDelivered": true,
+                "presented": true,
+                "url": "https://agent.example/next",
+                "title": "Next",
+                "navigated": true,
+                "navigatedUrl": "https://agent.example/next",
+                "consoleDelta": { "entries": [{ "seq": 1, "text": "token=secret123", "source": "https://u:p@agent.example/app.js?k=1" }] },
+                "networkDelta": { "entries": [{ "seq": 2, "url": "https://u:p@api.example/fail?secret=1" }] },
+                "pageDelta": { "snapshotGen": 4, "frameId": "MAIN-1", "mainNavSeq": 2, "unchanged": false, "fullRequired": false },
+                "seenRef": args.get("ref").cloned().unwrap_or(Value::Null),
+            }))
+        });
+
+    let tab_id = tab.to_string();
+    let replies = r.talk(move |c| {
+        vec![
+            c.call(
+                "tabs.snapshot",
+                json!({ "tab": tab_id, "sinceGen": 1, "maxDeltaBytes": 32768 }),
+            ),
+            c.call(
+                "tabs.pageDelta",
+                json!({ "tab": tab_id, "sinceGen": 2, "interactiveOnly": true }),
+            ),
+            c.call(
+                "tabs.networkDelta",
+                json!({ "tab": tab_id, "after": 0, "limit": 25 }),
+            ),
+            c.call(
+                "tabs.screenshot",
+                json!({
+                    "tab": tab_id,
+                    "ref": "@e1",
+                    "marks": true,
+                    "ifHashMatches": "0123456789abcdef0123456789abcdef"
+                }),
+            ),
+            c.call(
+                "tabs.screenshot",
+                json!({
+                    "tab": tab_id,
+                    "ref": "@e1",
+                    "clip": { "x": 0, "y": 0, "width": 50, "height": 50 }
+                }),
+            ),
+            c.call(
+                "tabs.act",
+                json!({ "tab": tab_id, "action": "click", "ref": "@e1", "settle": true }),
+            ),
+            c.call(
+                "tabs.act",
+                json!({ "tab": tab_id, "action": "navigate", "url": "" }),
+            ),
+        ]
+    });
+
+    assert_eq!(replies[0]["result"]["seenSinceGen"], 1, "{}", replies[0]);
+    assert_eq!(replies[0]["result"]["seenMaxDeltaBytes"], 32768);
+    assert_eq!(replies[0]["result"]["frameId"], "MAIN-1");
+    assert_eq!(replies[0]["result"]["mainNavSeq"], 1);
+    assert_eq!(replies[1]["result"]["baseGen"], 2, "{}", replies[1]);
+    assert_eq!(replies[1]["result"]["snapshotGen"], 3);
+    assert_eq!(replies[2]["result"]["seenAfter"], 0, "{}", replies[2]);
+    assert_eq!(replies[2]["result"]["seenLimit"], 25);
+    assert_eq!(replies[2]["result"]["failed"], 1);
+    assert_eq!(
+        replies[2]["result"]["entries"][0]["url"],
+        "https://api.example/x"
+    );
+    assert_eq!(replies[3]["result"]["unchanged"], true, "{}", replies[3]);
+    assert_eq!(replies[3]["result"]["seenRef"], "@e1");
+    assert_eq!(replies[3]["result"]["seenMarks"], true);
+    assert_eq!(replies[3]["result"]["boxes"][0]["ref"], "e1");
+    assert_eq!(error(&replies[4]).0, "bad_request", "{}", replies[4]);
+    assert_eq!(replies[5]["result"]["ok"], true, "{}", replies[5]);
+    assert_eq!(replies[5]["result"]["inputDelivered"], true);
+    assert_eq!(replies[5]["result"]["presented"], true);
+    assert_eq!(replies[5]["result"]["navigated"], true);
+    assert_eq!(replies[5]["result"]["seenRef"], "@e1");
+    assert_eq!(
+        replies[5]["result"]["consoleDelta"]["entries"][0]["text"],
+        "token=[redacted]"
+    );
+    assert_eq!(
+        replies[5]["result"]["consoleDelta"]["entries"][0]["source"],
+        "https://agent.example/app.js"
+    );
+    assert_eq!(
+        replies[5]["result"]["networkDelta"]["entries"][0]["url"],
+        "https://api.example/fail"
+    );
+    assert_eq!(error(&replies[6]).0, "bad_request", "{}", replies[6]);
+
+    let file_tab = r.open(&window, "file:///tmp/secret.html");
+    for method in ["tabs.pageDelta", "tabs.networkDelta", "tabs.act"] {
+        let params = if method == "tabs.act" {
+            json!({ "tab": file_tab.as_str(), "action": "press", "key": "Enter" })
+        } else {
+            json!({ "tab": file_tab.as_str() })
+        };
+        let got = Arc::new(std::sync::Mutex::new(None));
+        let slot = Arc::clone(&got);
+        ardia_app::control_ops::tab_engine::read_page_for_plugin(
+            &r.app,
+            method,
+            params,
+            Box::new(move |res| *slot.lock().unwrap() = Some(res)),
+        );
+        pump(&r.app);
+        let err = got
+            .lock()
+            .unwrap()
+            .take()
+            .expect("plugin refusal")
+            .unwrap_err();
+        assert_eq!(err.code, "refused", "{method}");
+    }
+}

@@ -605,7 +605,7 @@
         "engine/ardiacore/src/ardia/core/ac_page_channel.mm#ArdiaIsCurrentDocument",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_page_script_id.h#PageScriptIdReply",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_console_ring.cc#ContentsInspectable",
-        "engine/chromium/src/chrome/browser/ardia/ac_cli_console_ring.cc#FrameInspectable",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.cc#CliFrameRefused",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_console_ring.cc#Truncated",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_hit_probe.cc#kMaxProbesInFlight",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_hit_probe_helpers.cc#FrameInspectable"
@@ -908,7 +908,66 @@
         "engine/chromium/src/chrome/browser/ardia/ac_cli_hit_tester.h#kHitUnavailable",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_page_reader.h#failed_permanently",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_cdp.h#CdpReplyOverCap",
-        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_reader.cc#FailOversized"
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_reader.cc#FailOversized",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.h#kMaxPageDeltaBytes",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.h#kMaxPageDeltaHistory",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.cc#PageDeltaHistory::BuildDelta",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.h#kNetworkRingSize",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#SanitizeNetworkUrl",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#NetworkDelta",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_args.cc#ActArgsFromDict",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_args.cc#ValidActNavigateUrl",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_reply.cc#AssembleActReply",
+        "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn checked_act_params"
+      ],
+      "detected": false
+    },
+    {
+      "id": "engine-cli-page-data:page-delta",
+      "source": "page",
+      "guard": "Incremental page diffs (Ardia.pageDelta, ac_cli_page_delta and tabs.snapshot with sinceGen) keep at most kMaxPageDeltaHistory (8) snapshots per tab in PageDeltaCache, cap concurrent Ardia.pageDelta reads at kMaxConcurrentPageDeltas (4), invalidate history on cross-document navigation, PrimaryPageChanged, RenderFrameHostChanged and DevTools policy changes (CliPolicyWatch), strip userinfo from reported URLs (SafePageUrl), clip titles to 512 bytes, avoid advancing the baseline when delta-only calls return fullRequired, and enforce the serialized JSON byte budget kMaxPageDeltaBytes (256 KiB) plus kMaxPageDeltaEntries (600) or >80% churn before returning fullRequired: true",
+      "checks": [
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.h#kMaxPageDeltaHistory",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.h#kMaxPageDeltaBytes",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.h#kMaxPageDeltaEntries",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.cc#SafePageUrl",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_delta.cc#PageDeltaHistory::BuildDelta",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_signals.cc#StartPageDeltaSignal",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_signals.cc#kMaxConcurrentPageDeltas"
+      ],
+      "detected": false
+    },
+    {
+      "id": "engine-cli-page-data:network-ring",
+      "source": "page",
+      "guard": "The per-tab network-error ring (Ardia.networkDelta and ac_cli_network_ring) observes WebContentsObserver::ResourceLoadComplete with zero CDP overhead, skips off-the-record tabs, holds at most kNetworkRingSize (200) failed (net_error != net::OK or HTTP >= 400) or slow (>= 2000 ms) loads, strips username, password, query and fragment via GURL::Replacements (SanitizeNetworkUrl; blob/filesystem keep only scheme + origin, other schemes only scheme:) and redacts URLs in Rust (redact_network_delta), never logs headers or cookies, enforces CliRemoteDebuggingAllowed, privileged-page refusal, DevTools policy and per-entry plugin file/privileged URL isolation (checking frame_url, page_url and chosen URL) on read (CliReadRefusal, CliFrameRefused, IsInspectionAllowed, CliFramePluginRestricted, CliPluginRefusedUrl)",
+      "checks": [
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.h#kNetworkRingSize",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.h#kSlowNetworkRequestMs",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#SanitizeNetworkUrl",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#ShouldRecordNetworkLoad",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.h#CliReadRefusal",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_ops.cc#CliFrameRefused",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_network_ring.cc#NetworkDelta",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_page_signals.cc#ReadNetwork",
+        "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn redact_network_delta"
+      ],
+      "detected": false
+    },
+    {
+      "id": "socket-family:engine-act",
+      "source": "socket",
+      "guard": "tabs.act (ac_cli_act) validates action, target ref/point, key/code, text (<= 4096 bytes, no NUL) and navigate URL (http/https without userinfo, about:blank, or file only when allowFilePages) in both checked_act_params and ActArgsFromDict, enforces CliReadRefusal, CliPolicyWatch, FocusedFrameRefusal before keyboard/text input, plugin file isolation (plugin_reads_page), and single-act-per-tab serialization, captures before-action console/network/page cursors before dispatching trusted input, handles Page.javascriptDialogOpening across all phases with DialogFrameRefused withholding, redacts secrets in consoleDelta and networkDelta (redact_act_reply), and enforces the serialized kMaxActReplyBytes (900 KiB) budget with cursor-preserving trimming",
+      "checks": [
+        "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn checked_act_params",
+        "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn redact_act_reply",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act.h#kMaxActTextBytes",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act.h#kMaxActReplyBytes",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_args.cc#ValidActNavigateUrl",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_args.cc#ActArgsFromDict",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_reply.cc#FocusedFrameRefusal",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_reply.cc#DialogFrameRefused",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_act_reply.cc#AssembleActReply"
       ],
       "detected": false
     },
@@ -944,7 +1003,13 @@
         "engine/chromium/src/chrome/browser/ardia/tests/cli_media_lean/screenshot_budget_scenarios.cc#TestConcurrentMaxSizeScreenshotsShareOneBudget",
         "engine/chromium/src/chrome/browser/ardia/tests/cli_media_lean/screenshot_budget_scenarios.cc#TestDroppedCopyCallbackCannotStrandASlot",
         "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_args.cc#ClipFrom",
-        "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_args.cc#ScreenshotOptionsFromCdp"
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_args.cc#ScreenshotOptionsFromCdp",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_som.h#kMaxSomMarks",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_som.cc#ValidScreenshotRef",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_som.cc#ValidScreenshotHash",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_som.cc#ResolveScreenshotSourceRect",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_som.cc#ApplySomOverlay",
+        "engine/chromium/src/chrome/browser/ardia/ac_cli_screenshot_som.cc#ComputeBitmapHash"
       ],
       "detected": false
     },
@@ -1845,11 +1910,12 @@
         "crates/ardia-app/src/ipc.rs#fn alias_url",
         "crates/ardia-app/tests/integration/coordinator.rs#the_socket_aliases_take_only_what_tabs_navigate_takes",
         "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn checked_input",
+        "crates/ardia-app/src/control_ops/tab_engine.rs#pub fn checked_act_params",
         "crates/ardia-app/src/control_ops/redact.rs#pub fn redact_text",
         "crates/ardia-app/tests/integration/socket_methods.rs#hostile_params_never_reach_a_handler_unchecked",
         "crates/ardia-app/src/launch_open.rs#a_launch_batch_counts_only_the_links_it_opens_and_rejects_bad_lists"
       ],
-      "count": 28
+      "count": 31
     },
     {
       "id": "rust-socket-area:test",
