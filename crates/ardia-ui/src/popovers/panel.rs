@@ -15,7 +15,11 @@ pub const PILL_HEIGHT: f32 = 28.0;
 pub const VALUE_HEIGHT: f32 = 22.0;
 pub const VALUE_PAD: f32 = space::S;
 
-pub fn surface(id: impl Into<ElementId>, width: f32, p: &Palette) -> gpui::Stateful<gpui::Div> {
+pub fn surface(
+    id: impl Into<ElementId>,
+    width: f32,
+    p: &Palette,
+) -> crate::primitives::controls::PagePanel {
     glass_panel(id, p.glass, panel::RADIUS, p)
         .w(px(width))
         .flex()

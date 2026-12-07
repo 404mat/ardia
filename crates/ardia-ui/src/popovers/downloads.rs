@@ -76,8 +76,8 @@ pub fn click_closed_panel(window: &WindowId) -> bool {
 fn closes_on_press_away(
     c: &Chrome,
     enabled: bool,
-    panel: gpui::Stateful<gpui::Div>,
-) -> gpui::Stateful<gpui::Div> {
+    panel: crate::primitives::controls::PagePanel,
+) -> crate::primitives::controls::PagePanel {
     if !enabled {
         return panel;
     }

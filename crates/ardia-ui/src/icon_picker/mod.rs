@@ -729,7 +729,6 @@ impl Render for IconPickerView {
             .flex_col()
             .gap(px(tokens::GAP))
             .occlude()
-            .child(crate::content::web_slot::page_hole(radius::sheet()))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(
                 div()

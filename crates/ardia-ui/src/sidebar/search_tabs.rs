@@ -998,7 +998,6 @@ pub fn panel(c: &Chrome) -> Option<AnyElement> {
                     .left(px(EDGE.max((width - WIDTH) / 2.0)))
                     .w(px(WIDTH.min(width - 2.0 * EDGE)))
                     .pb(px(SECTION_PAD))
-                    .child(crate::content::web_slot::page_hole(PANEL_RADIUS))
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .child(
                         div()

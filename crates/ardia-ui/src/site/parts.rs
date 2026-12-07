@@ -297,7 +297,7 @@ pub fn prompt_popover(
     width: f32,
     body: AnyElement,
     close: Option<Click>,
-) -> gpui::Stateful<gpui::Div> {
+) -> crate::primitives::controls::PagePanel {
     let p = c.p;
     glass_panel(id, p.glass, panel::RADIUS, p)
         .w(px(width))

@@ -398,7 +398,6 @@ pub fn find_bar(
     .flex_col()
     .overflow_hidden()
     .text_color(p.text)
-    .child(crate::content::web_slot::page_hole(FIND_RADIUS))
     .child(search)
     .when_some(replace.filter(|_| find.replace), |this, row| {
         this.child(div().w_full().h(px(1.)).bg(p.divider))

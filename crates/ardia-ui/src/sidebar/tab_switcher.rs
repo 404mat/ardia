@@ -1544,7 +1544,6 @@ pub fn overlay(c: &Chrome) -> Option<AnyElement> {
             .w(px(size.width))
             .h(px(size.height))
             .when(!c.p.glass, |this| this.bg(rgba(colors.fill)))
-            .child(crate::content::web_slot::page_hole(PANEL_RADIUS))
             .occlude()
             .on_mouse_down_out({
                 let key = key.clone();

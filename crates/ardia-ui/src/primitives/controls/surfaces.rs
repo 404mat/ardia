@@ -271,21 +271,17 @@ pub fn surface(glass: bool, radius: f32, p: &Palette) -> gpui::Div {
     }
 }
 
-pub fn glass_panel(
-    id: impl Into<ElementId>,
-    glass: bool,
-    radius: f32,
-    p: &Palette,
-) -> gpui::Stateful<gpui::Div> {
+pub type PagePanel = crate::content::web_slot::PageHoleShell<gpui::Stateful<gpui::Div>>;
+
+pub fn glass_panel(id: impl Into<ElementId>, glass: bool, radius: f32, p: &Palette) -> PagePanel {
     let shell = div()
         .id(id)
         .relative()
         .occlude()
         .rounded(px(radius))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
-        .child(crate::content::web_slot::page_hole(radius));
-    if glass {
+        .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation());
+    let shell = if glass {
         shell
             .shadow(crate::primitives::glass::glass_shadow(
                 crate::primitives::glass::GlassShadowSize::Panel,
@@ -307,15 +303,11 @@ pub fn glass_panel(
             .border_color(p.popover_border)
             .shadow(panel_shadows(p))
             .children(popover_material(radius, p))
-    }
+    };
+    crate::content::web_slot::page_hole_shell(shell, radius)
 }
 
-pub fn popover(
-    id: impl Into<ElementId>,
-    glass: bool,
-    width: f32,
-    p: &Palette,
-) -> gpui::Stateful<gpui::Div> {
+pub fn popover(id: impl Into<ElementId>, glass: bool, width: f32, p: &Palette) -> PagePanel {
     glass_panel(id, glass, panel::RADIUS, p)
         .w(px(width))
         .flex()

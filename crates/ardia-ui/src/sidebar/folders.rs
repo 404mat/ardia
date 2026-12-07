@@ -8,8 +8,8 @@ use ardia_state::tabs::Tab;
 use ardia_state::{Action, TabId, WindowId};
 use ardia_theme::layout::sidebar;
 use gpui::{
-    AnyElement, App, Div, FontWeight, IntoElement, MouseButton, MouseDownEvent, ParentElement,
-    Pixels, Point, RenderOnce, SharedString, Styled, Window, div, prelude::*,
+    AnyElement, App, FontWeight, IntoElement, MouseButton, MouseDownEvent, ParentElement, Pixels,
+    Point, RenderOnce, SharedString, Styled, Window, div, prelude::*,
 };
 
 use crate::msg::Msg;
@@ -399,7 +399,7 @@ fn panel_body(
     folder: &TileFolder,
     members: &[Arc<Tab>],
     width: f32,
-) -> gpui::Stateful<Div> {
+) -> crate::primitives::controls::PagePanel {
     let p = *c.p;
     let menu_emit = c.emit.clone();
     let menu_folder = folder.id.clone();
@@ -469,7 +469,7 @@ pub fn panel_top(index: usize, count: usize, inner: f32, balanced: bool, grid_to
 pub struct FolderPanelSlot {
     window: WindowId,
     active: Option<TabId>,
-    panels: Vec<(String, f32, gpui::Stateful<Div>)>,
+    panels: Vec<(String, f32, crate::primitives::controls::PagePanel)>,
     insets: (f32, f32),
     away: Vec<String>,
     left: f32,

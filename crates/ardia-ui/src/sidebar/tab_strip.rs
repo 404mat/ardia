@@ -4391,8 +4391,7 @@ pub fn strip_peek(c: &Chrome, window_width: f32, controls: Vec<AnyElement>) -> A
         )
         .when(slide > 0.0, |this| {
             this.child(
-                div()
-                    .id("strip-peek")
+                crate::content::web_slot::page_hole_shell(div().id("strip-peek"), 12.)
                     .debug_selector(|| "strip-peek".into())
                     .absolute()
                     .left(px(PEEK_LEFT))
@@ -4406,7 +4405,6 @@ pub fn strip_peek(c: &Chrome, window_width: f32, controls: Vec<AnyElement>) -> A
                     .bg(hsla(c.look.theme.window_tint[0]))
                     .shadow(crate::primitives::controls::panel_shadows(&p))
                     .occlude()
-                    .child(crate::content::web_slot::page_hole(12.))
                     .overflow_hidden()
                     .on_mouse_move(move |event, w, cx| {
                         if event.pressed_button.is_some() || cx.has_active_drag() {
