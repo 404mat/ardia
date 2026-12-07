@@ -1248,41 +1248,63 @@ test("a page replacing addEventListener and removeEventListener can't break a pe
   assert.equal(peekedLinkClick(env, link).defaultPrevented, true);
 });
 
+const EYE_PAGE = `
+  class HTMLInputElement extends HTMLElement {
+    constructor() {
+      super({ localName: "input" });
+      this.type = "text";
+      this.value = "";
+    }
+    getBoundingClientRect() {
+      return { width: 240, height: 32, left: 0, right: 240, top: 0, bottom: 32 };
+    }
+    focus() {}
+    setSelectionRange() {}
+  }
+  globalThis.HTMLInputElement = HTMLInputElement;
+  const eye = { host: null, button: null };
+  document.documentElement.appendChild = () => {};
+  document.createElement = (tag) => {
+    const handlers = {};
+    const button = { style: {}, innerHTML: "", handlers, addEventListener(type, fn) { handlers[type] = fn; } };
+    const host = { localName: tag, style: {}, isConnected: true, contains: () => false, attachShadow: () => ({ innerHTML: "", querySelector: () => button }) };
+    eye.host = host;
+    eye.button = button;
+    return host;
+  };
+  eye;
+`;
+
+const typeIntoFocused = (env, input, value) => {
+  input.value = value;
+  env.document.dispatchEvent(new env.sandbox.Event("input", { target: input }));
+};
+
 test("a focused text field that turns into a password field still gets the reveal eye once typed into", () => {
   const env = loadPageScript();
-  const shown = vm.runInContext(
-    `
-      class HTMLInputElement extends HTMLElement {
-        constructor() {
-          super({ localName: "input" });
-          this.type = "text";
-          this.value = "";
-        }
-        getBoundingClientRect() {
-          return { width: 240, height: 32, left: 0, right: 240, top: 0, bottom: 32 };
-        }
-      }
-      globalThis.HTMLInputElement = HTMLInputElement;
-      const shown = { host: null };
-      document.documentElement.appendChild = () => {};
-      document.createElement = (tag) => {
-        const button = { style: {}, innerHTML: "", addEventListener() {} };
-        const host = { localName: tag, style: {}, isConnected: true, contains: () => false, attachShadow: () => ({ innerHTML: "", querySelector: () => button }) };
-        shown.host = host;
-        return host;
-      };
-      shown;
-    `,
-    env.context,
-  );
+  const eye = vm.runInContext(EYE_PAGE, env.context);
   const input = vm.runInContext("new HTMLInputElement()", env.context);
   env.document.activeElement = input;
   env.document.dispatchEvent(new env.sandbox.Event("focusin", { target: input }));
   input.type = "password";
-  input.value = "hunter2";
-  env.document.dispatchEvent(new env.sandbox.Event("input", { target: input }));
-  assert.ok(shown.host, "the eye was created");
-  assert.equal(shown.host.style.display, "block");
+  typeIntoFocused(env, input, "hunter2");
+  assert.ok(eye.host, "the eye was created");
+  assert.equal(eye.host.style.display, "block");
+});
+
+test("a page replacing addEventListener can't keep a revealed password from being hidden again on submit", () => {
+  const env = loadPageScript();
+  const eye = vm.runInContext(EYE_PAGE, env.context);
+  vm.runInContext("Document.prototype.addEventListener = function () {}; Document.prototype.removeEventListener = function () {};", env.context);
+  const input = vm.runInContext("new HTMLInputElement()", env.context);
+  input.type = "password";
+  env.document.activeElement = input;
+  env.document.dispatchEvent(new env.sandbox.Event("focusin", { target: input }));
+  typeIntoFocused(env, input, "hunter2");
+  eye.button.handlers.click({ preventDefault() {}, stopPropagation() {} });
+  assert.equal(input.type, "text", "the eye revealed the password");
+  env.document.dispatchEvent(new env.sandbox.Event("submit", { target: env.document }));
+  assert.equal(input.type, "password", "submitting hides it again");
 });
 
 test("a link clicked through a borrowed HTMLElement.prototype.click still reports the tab it opens", () => {

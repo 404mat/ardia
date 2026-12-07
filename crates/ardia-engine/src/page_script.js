@@ -1148,6 +1148,7 @@
   handlers.fieldProvider = fieldProviders.configure;
   handlers.fieldFocusQuery = (message) => fieldProviders.focusQuery(message && message.query);
   handlers.fieldProviderHint = fieldProviders.hint;
+  const { addEventListener: listen, removeEventListener: unlisten } = EventTarget.prototype;
   const typedByUser = new WeakSet();
   let revealedField = null;
   let eyeField = null;
@@ -1261,14 +1262,14 @@
   const setEyeListeners = (on) => {
     if (on === eyeListening) return;
     eyeListening = on;
-    const method = on ? "addEventListener" : "removeEventListener";
-    document[method]("focusout", onEyeFocusOut, true);
-    document[method]("submit", conceal, true);
-    document[method]("keydown", onEyeKeyDown, true);
-    document[method]("click", onEyeClick, true);
-    window[method]("scroll", onEyeScroll, { passive: true, capture: true });
-    window[method]("resize", onEyeResize);
-    window[method]("pagehide", conceal);
+    const method = on ? listen : unlisten;
+    apply(method, document, ["focusout", onEyeFocusOut, true]);
+    apply(method, document, ["submit", conceal, true]);
+    apply(method, document, ["keydown", onEyeKeyDown, true]);
+    apply(method, document, ["click", onEyeClick, true]);
+    apply(method, window, ["scroll", onEyeScroll, { passive: true, capture: true }]);
+    apply(method, window, ["resize", onEyeResize]);
+    apply(method, window, ["pagehide", conceal]);
   };
   document.addEventListener("input", onEyeInput, true);
   document.addEventListener(
@@ -1468,7 +1469,6 @@
   }
   const PO = window.PerformanceObserver;
   const disconnect = PO && PO.prototype.disconnect;
-  const { addEventListener: listen, removeEventListener: unlisten } = EventTarget.prototype;
   const raf = window.requestAnimationFrame;
   const dateNow = Date.now;
   const timeOrigin = performance.timeOrigin;

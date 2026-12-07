@@ -54,9 +54,18 @@ function findChromium() {
 const chromium = findChromium();
 const NO_CHROMIUM = !chromium && "no Chromium to run uBlock Origin's content script in (set ARDIA_TEST_CHROMIUM)";
 
+let built;
+
 async function patchedContentScript(t) {
+  built ??= buildContentScript();
+  const source = await built;
+  if (!source) t.skip(`couldn't download uBlock Origin ${UBO_VERSION}`);
+  return source;
+}
+
+async function buildContentScript() {
   const zip = await pinnedZip();
-  if (!zip) return t.skip(`couldn't download uBlock Origin ${UBO_VERSION}`);
+  if (!zip) return null;
   const vendor = mkdtempSync(join(tmpdir(), "ubo-dom-watcher-"));
   try {
     mkdirSync(join(vendor, "ubo"), { recursive: true });
@@ -83,7 +92,15 @@ async function runInChromium(body, name) {
     writeFileSync(
       page,
       `<!doctype html><meta charset="utf-8"><body><pre id="out"></pre><script>
-self.vAPI = { setTimeout: (fn, ms) => setTimeout(fn, ms), shutdown: { add() {}, remove() {} } };
+self.vAPI = {
+  setTimeout: (fn, ms) => setTimeout(fn, ms),
+  shutdown: {
+    jobs: [],
+    add(job) { this.jobs.push(job); },
+    remove(job) { const at = this.jobs.indexOf(job); if (at !== -1) this.jobs.splice(at, 1); },
+    exec() { for (const job of this.jobs.splice(0)) job(); },
+  },
+};
 const finish = (value) => {
   document.getElementById("out").textContent = btoa(JSON.stringify(value));
   ${end.script}
@@ -170,4 +187,67 @@ setTimeout(() => finish({ alive: !!vAPI.domSurveyor, queriedAfterFresh: queries.
   );
   assert.equal(result.alive, true, "the surveyor is still running after the bursts");
   assert.ok(result.queriedAfterFresh >= 1, "a class that shows up after the bursts is still looked up");
+});
+
+test("a frame shut down before the DOM watcher's delayed start never starts watching", { skip: NO_CHROMIUM, timeout: 180_000 }, async (t) => {
+  const source = await patchedContentScript(t);
+  if (!source) return;
+  const result = await runInChromium(
+    `${block(source, "domWatcher")}
+let notified = 0;
+vAPI.domWatcher.addListener({ onDOMCreated() {}, onDOMChanged() { notified += 1; } });
+vAPI.domWatcher.start();
+vAPI.shutdown.exec();
+setTimeout(() => document.body.appendChild(document.createElement("iframe")), 600);
+setTimeout(() => finish({ notified, jobsLeft: vAPI.shutdown.jobs.length }), 2000);`,
+    "dom-watcher-shutdown",
+  );
+  assert.deepEqual(result, { notified: 0, jobsLeft: 0 });
+});
+
+test("text-only edits never trigger a whole-document rescan in the DOM watcher or the surveyor", { skip: NO_CHROMIUM, timeout: 180_000 }, async (t) => {
+  const source = await patchedContentScript(t);
+  if (!source) return;
+  const result = await runInChromium(
+    `const host = document.createElement("div");
+for (let i = 0; i < 64; i++) {
+  const el = document.createElement("p");
+  el.className = "row";
+  el.textContent = "row " + i;
+  host.appendChild(el);
+}
+document.body.appendChild(host);
+let wholeDocumentSurveys = 0;
+const querySelectorAll = Document.prototype.querySelectorAll;
+Document.prototype.querySelectorAll = function (selector) {
+  if (this === document && selector === "[id],[class]") wholeDocumentSurveys += 1;
+  return querySelectorAll.call(this, selector);
+};
+vAPI.domFilterer = { exceptions: [], addCSS() {}, exceptCSSRules() {} };
+vAPI.messaging = { send: () => Promise.resolve(null) };
+${block(source, "domWatcher")}
+${block(source, "domSurveyor")}
+let wholeDocumentNotices = 0;
+vAPI.domWatcher.addListener({
+  onDOMCreated() {},
+  onDOMChanged(added) {
+    if (added.includes(document.documentElement)) wholeDocumentNotices += 1;
+  },
+});
+vAPI.domWatcher.start();
+vAPI.domSurveyor.start({ hostname: "example.com" });
+let surveysBefore = 0;
+let noticesBefore = 0;
+setTimeout(() => {
+  surveysBefore = wholeDocumentSurveys;
+  noticesBefore = wholeDocumentNotices;
+}, 800);
+for (let b = 0; b < 6; b++)
+  setTimeout(() => {
+    for (let k = 0; k < 8; k++) host.children[b * 8 + k].textContent = "edited " + b + "." + k;
+  }, 1000 + b * 400);
+setTimeout(() => finish({ surveys: wholeDocumentSurveys - surveysBefore, notices: wholeDocumentNotices - noticesBefore }), 1000 + 6 * 400 + 1000);`,
+    "text-only",
+  );
+  assert.deepEqual(result, { surveys: 0, notices: 0 });
 });
