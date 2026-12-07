@@ -3,6 +3,7 @@ use std::{
     cell::{Cell, RefCell},
     collections::HashMap,
     ffi::c_void,
+    os::fd::AsFd as _,
     ptr::NonNull,
     rc::{Rc, Weak},
 };
@@ -13,7 +14,7 @@ use wayland_backend::client::ObjectId;
 use wayland_client::{
     Connection, Proxy, QueueHandle,
     protocol::{
-        wl_buffer, wl_callback, wl_compositor, wl_subcompositor, wl_subsurface, wl_surface,
+        wl_buffer, wl_callback, wl_compositor, wl_shm, wl_subcompositor, wl_subsurface, wl_surface,
     },
 };
 use wayland_protocols::wp::{
@@ -157,7 +158,52 @@ fn placement_of(
 pub(crate) struct BackdropGlobals {
     pub(crate) compositor: wl_compositor::WlCompositor,
     pub(crate) viewporter: wp_viewporter::WpViewporter,
-    pub(crate) single_pixel_buffer: WpSinglePixelBufferManagerV1,
+    pub(crate) single_pixel_buffer: Option<WpSinglePixelBufferManagerV1>,
+    pub(crate) shm: wl_shm::WlShm,
+}
+
+impl BackdropGlobals {
+    fn pixel(
+        &self,
+        rgb: [u32; 3],
+        qh: &QueueHandle<WaylandClientStatePtr>,
+    ) -> Option<wl_buffer::WlBuffer> {
+        let [red, green, blue] = rgb;
+        if let Some(single_pixel_buffer) = &self.single_pixel_buffer {
+            return Some(single_pixel_buffer.create_u32_rgba_buffer(
+                red,
+                green,
+                blue,
+                u32::MAX,
+                qh,
+                (),
+            ));
+        }
+        let pixel = shm_pixel(rgb);
+        let fd = shm_file(&pixel).log_err()?;
+        let pool = self.shm.create_pool(fd.as_fd(), pixel.len() as i32, qh, ());
+        let buffer = pool.create_buffer(0, 1, 1, 4, wl_shm::Format::Xrgb8888, qh, ());
+        pool.destroy();
+        Some(buffer)
+    }
+}
+
+fn shm_pixel([red, green, blue]: [u32; 3]) -> [u8; 4] {
+    let byte = |channel: u32| (channel >> 24) as u8;
+    [byte(blue), byte(green), byte(red), u8::MAX]
+}
+
+fn shm_file(contents: &[u8]) -> anyhow::Result<std::os::fd::OwnedFd> {
+    use std::os::fd::FromRawFd as _;
+    let name = c"gpui-native-view-backdrop";
+    let raw = unsafe { libc::memfd_create(name.as_ptr(), libc::MFD_CLOEXEC) };
+    if raw < 0 {
+        anyhow::bail!("memfd_create failed: {}", std::io::Error::last_os_error());
+    }
+    let fd = unsafe { std::os::fd::OwnedFd::from_raw_fd(raw) };
+    let mut file = std::fs::File::from(fd);
+    std::io::Write::write_all(&mut file, contents)?;
+    Ok(file.into())
 }
 
 struct Backdrop {
@@ -588,15 +634,9 @@ impl WaylandNativeViews {
             return created;
         };
         if repaint {
-            let [red, green, blue] = rgb;
-            let buffer = globals.single_pixel_buffer.create_u32_rgba_buffer(
-                red,
-                green,
-                blue,
-                u32::MAX,
-                &self.qh,
-                (),
-            );
+            let Some(buffer) = globals.pixel(rgb, &self.qh) else {
+                return created;
+            };
             backdrop.surface.attach(Some(&buffer), 0, 0);
             if let Some((previous, _)) = backdrop.buffer.replace((buffer, rgb)) {
                 previous.destroy();
@@ -686,6 +726,24 @@ impl WaylandNativeViews {
         if let Some(host) = &self.host {
             host.set_native_keyboard(self.window_handle(), None);
         }
+    }
+
+    pub(crate) fn parent_surface(&self) -> ObjectId {
+        self.parent.id()
+    }
+
+    pub(crate) fn window_position(
+        &self,
+        id: NativeViewId,
+        local: gpui::Point<gpui::Pixels>,
+    ) -> Option<gpui::Point<gpui::Pixels>> {
+        let views = self.views.try_borrow().ok()?;
+        let placement = views.iter().find(|view| view.id == id)?.placement?;
+        let origin = placement.visible.origin;
+        Some(gpui::point(
+            gpui::px(origin.x as f32) + local.x,
+            gpui::px(origin.y as f32) + local.y,
+        ))
     }
 
     pub(crate) fn notify_focused(&self, id: NativeViewId) {
@@ -856,6 +914,26 @@ mod tests {
     }
 
     #[test]
+    fn without_single_pixel_buffers_the_backdrop_is_one_opaque_shm_pixel_in_the_same_colour() {
+        assert_eq!(
+            shm_pixel(backdrop_rgb(gpui::Hsla::from(gpui::Rgba {
+                r: 1.,
+                g: 0.5,
+                b: 0.,
+                a: 1.
+            }))),
+            [0, 128, 255, 255]
+        );
+        assert_eq!(shm_pixel(backdrop_rgb(gpui::transparent_black())), [255; 4]);
+        let fd = shm_file(&[1, 2, 3, 4]).expect("a memfd");
+        let mut read = Vec::new();
+        let mut file = std::fs::File::from(fd);
+        std::io::Seek::seek(&mut file, std::io::SeekFrom::Start(0)).unwrap();
+        std::io::Read::read_to_end(&mut file, &mut read).unwrap();
+        assert_eq!(read, [1, 2, 3, 4]);
+    }
+
+    #[test]
     fn the_backdrop_spans_every_shown_page_in_its_background_or_white() {
         assert_eq!(backdrop_area(std::iter::empty()), None);
         assert_eq!(
@@ -891,7 +969,7 @@ mod hole_tests {
     use gpui::{
         AppContext as _, Corners, InteractiveElement as _, IntoElement, NativeView,
         ParentElement as _, PlatformHeadlessRenderer as _, Render, Styled as _, TestAppContext,
-        Window, div, px, rgb,
+        Window, div, prelude::FluentBuilder as _, px, rgb,
     };
     use gpui_wgpu::{NativeViewHoles, WgpuHeadlessRenderer};
     use std::ptr::NonNull;
@@ -903,6 +981,7 @@ mod hole_tests {
     struct PageUnderMenu {
         page: Option<NativeView>,
         rounds_hole: bool,
+        scroll_through_catcher: bool,
     }
 
     impl Render for PageUnderMenu {
@@ -933,9 +1012,19 @@ mod hole_tests {
                         .bg(rgb(0x00ff00))
                         .child(page.clone()),
                 )
+                .when(self.scroll_through_catcher, |this| {
+                    this.child(
+                        div()
+                            .id("catcher")
+                            .absolute()
+                            .inset_0()
+                            .block_mouse_except_scroll(),
+                    )
+                })
                 .child(
                     div()
                         .id("menu")
+                        .on_mouse_down(gpui::MouseButton::Left, |_, _, _| {})
                         .absolute()
                         .left(px(4.))
                         .top(px(40.))
@@ -952,6 +1041,7 @@ mod hole_tests {
                 cx.new(|_| PageUnderMenu {
                     page: None,
                     rounds_hole,
+                    scroll_through_catcher: false,
                 })
             })
             .unwrap()
@@ -1069,6 +1159,64 @@ mod hole_tests {
             .filter(|&x| image.get_pixel(x, 30).0[3] == 0)
             .collect();
         assert_eq!(erased_columns, (6..66).collect::<Vec<_>>());
+    }
+
+    #[gpui::test]
+    fn input_reaches_the_page_only_where_it_shows_through_its_rounded_frame(
+        cx: &mut TestAppContext,
+    ) {
+        for (rounds_hole, scroll_through_catcher) in [(false, false), (true, false), (false, true)]
+        {
+            let window = cx.update(|cx| {
+                cx.open_window(Default::default(), |_, cx| {
+                    cx.new(|_| PageUnderMenu {
+                        page: None,
+                        rounds_hole,
+                        scroll_through_catcher,
+                    })
+                })
+                .unwrap()
+            });
+            window
+                .update(cx, |_, window, cx| {
+                    window.draw(cx).clear(cx);
+                    window.draw(cx).clear(cx);
+                    let case = format!(
+                        "rounds_hole {rounds_hole}, scroll-through catcher {scroll_through_catcher}"
+                    );
+                    let takes = |x: f32, y: f32| {
+                        window.native_view_input_region_takes(gpui::point(px(x), px(y)))
+                    };
+                    assert!(takes(60., 60.), "{case}: the page takes input where it shows");
+                    let steps = window.native_view_input_steps_for_test();
+                    let caught = |x: f32, y: f32| {
+                        crate::linux::wayland::window::catches_page_click(
+                            Some(&steps),
+                            gpui::point(px(x), px(y)),
+                        )
+                    };
+                    assert_eq!(
+                        caught(60., 60.),
+                        scroll_through_catcher,
+                        "{case}: a click on the page under an outside-click catcher also reaches the catcher"
+                    );
+                    assert!(!caught(8., 8.), "{case}: only clicks over the page are passed on");
+                    assert!(!takes(30., 48.), "{case}: the menu over the page keeps its input");
+                    assert!(!takes(8., 8.), "{case}: the window outside the frame keeps its input");
+                    for (x, y) in [
+                        (FRAME + 1., FRAME + 1.),
+                        (SIDE - FRAME - 1.5, FRAME + 1.),
+                        (FRAME + 1., SIDE - FRAME - 1.5),
+                        (SIDE - FRAME - 1.5, SIDE - FRAME - 1.5),
+                    ] {
+                        assert!(
+                            !takes(x, y),
+                            "{case}: the frame's rounded corner at ({x}, {y}) keeps its input"
+                        );
+                    }
+                })
+                .unwrap();
+        }
     }
 
     #[gpui::test]

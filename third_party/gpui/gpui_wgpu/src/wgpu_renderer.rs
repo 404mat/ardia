@@ -1122,6 +1122,13 @@ impl WgpuRenderer {
     }
 
     pub fn draw(&mut self, scene: &Scene) -> bool {
+        let Some(frame) = self.acquire_frame() else {
+            return false;
+        };
+        self.present_acquired(frame, scene)
+    }
+
+    pub fn acquire_frame(&mut self) -> Option<AcquiredFrame> {
         #[cfg(target_family = "wasm")]
         if self.device_lost() {
             if matches!(self.state, RendererState::Ready { .. }) {
@@ -1130,7 +1137,7 @@ impl WgpuRenderer {
                 );
                 self.unconfigure_surface();
             }
-            return false;
+            return None;
         }
 
         // Bail out early if the surface has been unconfigured (e.g. during
@@ -1138,7 +1145,7 @@ impl WgpuRenderer {
         // a texture from an unconfigured surface can block indefinitely on
         // some drivers (Adreno).
         let RendererState::Ready { surface, core } = &mut self.state else {
-            return false;
+            return None;
         };
 
         if let Some(error) = self.last_surface_error.take().or_else(|| {
@@ -1159,7 +1166,7 @@ impl WgpuRenderer {
                 crate::fast::layers::TileCache::clear(&mut core.fast_frame.layers);
                 self.needs_redraw = true;
                 self.failed_frame_count = 0;
-                return false;
+                return None;
             }
         } else {
             self.failed_frame_count = 0;
@@ -1171,23 +1178,30 @@ impl WgpuRenderer {
                 // Textures must be destroyed before the surface can be reconfigured.
                 drop(frame);
                 surface.configure(&core.resources.device, &self.surface_config);
-                return false;
+                return None;
             }
             wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
                 surface.configure(&core.resources.device, &self.surface_config);
-                return false;
+                return None;
             }
             wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return false;
+                return None;
             }
             wgpu::CurrentSurfaceTexture::Validation => {
                 self.last_surface_error = Some("Surface texture validation error".to_string());
-                return false;
+                return None;
             }
         };
+        Some(AcquiredFrame(frame))
+    }
 
+    pub fn present_acquired(&mut self, frame: AcquiredFrame, scene: &Scene) -> bool {
         // The acquired texture is the authority on frame dimensions; the surface
         // configuration is only a request.
+        let RendererState::Ready { core, .. } = &mut self.state else {
+            return false;
+        };
+        let AcquiredFrame(frame) = frame;
         let size = Size {
             width: DevicePixels(frame.texture.width() as i32),
             height: DevicePixels(frame.texture.height() as i32),
@@ -2577,6 +2591,8 @@ const NATIVE_VIEW_ERASE: wgpu::BlendState = wgpu::BlendState {
         operation: wgpu::BlendOperation::Add,
     },
 };
+
+pub struct AcquiredFrame(wgpu::SurfaceTexture);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct NativeViewHoles {

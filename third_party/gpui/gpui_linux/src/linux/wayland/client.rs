@@ -431,6 +431,7 @@ pub(crate) struct WaylandClientState {
     keyboard_moved_in_batch: bool,
     host: Option<HostDisplay>,
     pointer_native_view: Option<(Rc<super::WaylandNativeViews>, gpui::NativeViewId)>,
+    pointer_native_location: Option<Point<Pixels>>,
 }
 
 type HostQueue = Rc<RefCell<wayland_client::EventQueue<WaylandClientStatePtr>>>;
@@ -1729,6 +1730,7 @@ impl WaylandConnection {
             keyboard_moved_in_batch: false,
             host: None,
             pointer_native_view: None,
+            pointer_native_location: None,
         }));
 
         // From here on, `Drop` removes whatever was registered if a later step fails.
@@ -3108,6 +3110,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 state.button_pressed = None;
 
                 state.pointer_native_view = super::native_view_of_surface(&surface.id());
+                state.pointer_native_location = state
+                    .pointer_native_view
+                    .is_some()
+                    .then(|| point(px(surface_x as f32), px(surface_y as f32)));
                 if let Some(window) =
                     crate::fast::composition::wayland::get_pointer_window(&mut state, &surface.id())
                 {
@@ -3142,6 +3148,7 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
             }
             wl_pointer::Event::Leave { .. } => {
                 state.pointer_native_view = None;
+                state.pointer_native_location = None;
                 if let Some(focused_window) = state.mouse_focused_window.clone() {
                     let input = PlatformInput::MouseExited(MouseExitEvent {
                         position: state.mouse_location.unwrap(),
@@ -3164,6 +3171,10 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                 ..
             } => {
                 if state.mouse_focused_window.is_none() {
+                    if state.pointer_native_view.is_some() {
+                        state.pointer_native_location =
+                            Some(point(px(surface_x as f32), px(surface_y as f32)));
+                    }
                     return;
                 }
                 state.mouse_location = Some(crate::fast::composition::wayland::pointer_position(
@@ -3240,8 +3251,33 @@ impl Dispatch<wl_pointer::WlPointer, ()> for WaylandClientStatePtr {
                     if button_state == wl_pointer::ButtonState::Pressed
                         && let Some((views, id)) = state.pointer_native_view.clone()
                     {
+                        let caught = state
+                            .pointer_native_location
+                            .and_then(|local| views.window_position(id, local))
+                            .and_then(|position| {
+                                let window = get_window(&mut state, &views.parent_surface())?;
+                                window
+                                    .catches_page_click(position)
+                                    .then_some((window, position))
+                            });
+                        let modifiers = state.modifiers;
                         drop(state);
                         views.notify_focused(id);
+                        if let Some((window, position)) = caught {
+                            window.handle_input(PlatformInput::MouseDown(MouseDownEvent {
+                                button,
+                                position,
+                                modifiers,
+                                click_count: 1,
+                                first_mouse: false,
+                            }));
+                            window.handle_input(PlatformInput::MouseUp(MouseUpEvent {
+                                button,
+                                position,
+                                modifiers,
+                                click_count: 1,
+                            }));
+                        }
                     }
                     return;
                 }

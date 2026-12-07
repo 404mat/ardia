@@ -148,6 +148,7 @@ pub struct WaylandWindowState {
     client_corner_radii: Corners<Pixels>,
     hosts_native_views: bool,
     native_view_input: Option<Vec<NativeViewInputStep>>,
+    staged_native_view_input: Option<Option<Vec<NativeViewInputStep>>>,
     accesskit_adapter: Option<accesskit_unix::Adapter>,
 }
 
@@ -659,6 +660,7 @@ impl WaylandWindowState {
             client_corner_radii: Corners::default(),
             hosts_native_views: false,
             native_view_input: None,
+            staged_native_view_input: None,
             accesskit_adapter: None,
         })
     }
@@ -909,14 +911,12 @@ impl WaylandWindow {
             globals
                 .viewporter
                 .clone()
-                .zip(globals.single_pixel_buffer.clone())
-                .map(
-                    |(viewporter, single_pixel_buffer)| super::native_views::BackdropGlobals {
-                        compositor: globals.compositor.clone(),
-                        viewporter,
-                        single_pixel_buffer,
-                    },
-                ),
+                .map(|viewporter| super::native_views::BackdropGlobals {
+                    compositor: globals.compositor.clone(),
+                    viewporter,
+                    single_pixel_buffer: globals.single_pixel_buffer.clone(),
+                    shm: globals.shm.clone(),
+                }),
         );
         native_views.set_keyboard_released(Box::new({
             let client = client.clone();
@@ -1743,6 +1743,10 @@ impl WaylandWindowStatePtr {
         }
     }
 
+    pub(crate) fn catches_page_click(&self, position: Point<Pixels>) -> bool {
+        catches_page_click(self.state.borrow().native_view_input.as_deref(), position)
+    }
+
     pub fn handle_input(&self, input: PlatformInput) {
         if self.is_blocked() {
             return;
@@ -2270,14 +2274,24 @@ impl PlatformWindow for WaylandWindow {
             state.pending_frame_callback = Some(callback);
         }
         let scale = state.scale;
+        let surface = &state.surface;
+        let globals = &state.globals;
+        let staged_input = &mut state.staged_native_view_input;
+        let applied_input = &mut state.native_view_input;
         let drew = present_frame(
-            || native_views.place(scene),
-            |shown| {
+            &mut *renderer,
+            |renderer| renderer.acquire_frame(),
+            |renderer| {
+                if let Some(steps) = staged_input.take() {
+                    apply_input_region(surface, globals, steps.as_deref());
+                    *applied_input = steps;
+                }
+                let shown = native_views.place(scene);
                 renderer.set_native_view_holes(
                     hosts_native_views.then(|| gpui_wgpu::NativeViewHoles { scale, shown }),
                 );
-                renderer.draw(scene)
             },
+            |renderer, frame| renderer.present_acquired(frame, scene),
             || native_views.after_commit(),
         );
         if drew {
@@ -2425,40 +2439,26 @@ impl PlatformWindow for WaylandWindow {
     }
 
     fn routes_native_view_input(&self) -> bool {
-        self.0.native_views.has_views() || self.borrow().native_view_input.is_some()
+        let state = self.borrow();
+        self.0.native_views.has_views()
+            || state.native_view_input.is_some()
+            || state
+                .staged_native_view_input
+                .as_ref()
+                .is_some_and(Option::is_some)
     }
 
     fn set_native_view_input(&self, steps: &[NativeViewInputStep]) {
         let mut state = self.borrow_mut();
         let steps = (!steps.is_empty()).then(|| steps.to_vec());
-        if state.native_view_input == steps {
+        let current = state
+            .staged_native_view_input
+            .as_ref()
+            .unwrap_or(&state.native_view_input);
+        if *current == steps {
             return;
         }
-        match &steps {
-            None => state.surface.set_input_region(None),
-            Some(steps) => {
-                let region = state
-                    .globals
-                    .compositor
-                    .create_region(&state.globals.qh, ());
-                region.add(0, 0, WHOLE_SURFACE, WHOLE_SURFACE);
-                for step in steps {
-                    match *step {
-                        NativeViewInputStep::ToView(bounds) => {
-                            let [x, y, width, height] = rounded_rect(bounds);
-                            region.subtract(x, y, width, height);
-                        }
-                        NativeViewInputStep::ToWindow(bounds) => {
-                            let [x, y, width, height] = covering_rect(bounds);
-                            region.add(x, y, width, height);
-                        }
-                    }
-                }
-                state.surface.set_input_region(Some(&region));
-                region.destroy();
-            }
-        }
-        state.native_view_input = steps;
+        state.staged_native_view_input = Some(steps);
     }
 
     fn window_decorations(&self) -> Decorations {
@@ -2679,31 +2679,65 @@ mod input_region_tests {
 #[cfg(test)]
 mod present_frame_tests {
     use super::present_frame;
-    use std::cell::{Cell, RefCell};
+
+    #[derive(Default)]
+    struct Surface {
+        staged_position: Option<i32>,
+        position: i32,
+        hole: i32,
+        acquires: bool,
+        shown: Vec<(i32, i32)>,
+        reported: usize,
+    }
+
+    impl Surface {
+        fn commit(&mut self, hole: Option<i32>) {
+            if let Some(position) = self.staged_position.take() {
+                self.position = position;
+            }
+            if let Some(hole) = hole {
+                self.hole = hole;
+            }
+            self.shown.push((self.position, self.hole));
+        }
+
+        fn frame(&mut self, position: i32, acquires: bool) {
+            self.acquires = acquires;
+            let drew = present_frame(
+                &mut *self,
+                |surface| surface.acquires.then_some(position),
+                |surface| surface.staged_position = Some(position),
+                |surface, hole| {
+                    surface.commit(Some(hole));
+                    true
+                },
+                || {},
+            );
+            if drew {
+                self.reported += 1;
+            } else {
+                self.commit(None);
+            }
+        }
+    }
 
     #[test]
-    fn a_failed_acquisition_between_two_page_positions_presents_each_position_with_its_own_hole() {
-        let pending_position = Cell::new(0);
-        let on_screen = RefCell::new(Vec::new());
-        let reported = Cell::new(0);
-        for (position, acquires) in [(10, true), (20, false), (20, true)] {
-            let drew = present_frame(
-                || {
-                    pending_position.set(position);
-                    position
-                },
-                |hole| {
-                    if acquires {
-                        on_screen.borrow_mut().push((pending_position.get(), hole));
-                    }
-                    acquires
-                },
-                || reported.set(reported.get() + 1),
-            );
-            assert_eq!(drew, acquires);
-        }
-        assert_eq!(*on_screen.borrow(), [(10, 10), (20, 20)]);
-        assert_eq!(reported.get(), 2);
+    fn a_failed_acquisition_stages_nothing_the_retry_commit_could_show_over_a_stale_hole() {
+        let mut surface = Surface::default();
+        surface.frame(10, true);
+        surface.frame(20, false);
+        surface.frame(20, false);
+        surface.frame(20, true);
+        assert_eq!(surface.shown, [(10, 10), (10, 10), (10, 10), (20, 20)]);
+        assert!(
+            surface
+                .shown
+                .iter()
+                .all(|(position, hole)| position == hole),
+            "every commit shows the page where its hole is: {:?}",
+            surface.shown
+        );
+        assert_eq!(surface.reported, 2);
     }
 }
 
@@ -2784,16 +2818,60 @@ mod rounded_rect_tests {
     }
 }
 
-fn present_frame<Placed>(
-    place: impl FnOnce() -> Placed,
-    draw: impl FnOnce(Placed) -> bool,
+fn present_frame<Renderer, Frame>(
+    renderer: Renderer,
+    acquire: impl FnOnce(&mut Renderer) -> Option<Frame>,
+    stage: impl FnOnce(&mut Renderer),
+    present: impl FnOnce(&mut Renderer, Frame) -> bool,
     committed: impl FnOnce(),
 ) -> bool {
-    let drew = draw(place());
+    let mut renderer = renderer;
+    let Some(frame) = acquire(&mut renderer) else {
+        return false;
+    };
+    stage(&mut renderer);
+    let drew = present(&mut renderer, frame);
     if drew {
         committed();
     }
     drew
+}
+
+pub(crate) fn catches_page_click(
+    steps: Option<&[NativeViewInputStep]>,
+    position: Point<Pixels>,
+) -> bool {
+    steps.unwrap_or_default().iter().any(|step| {
+        matches!(step, NativeViewInputStep::ScrollThrough(bounds) if bounds.contains(&position))
+    })
+}
+
+fn apply_input_region(
+    surface: &wl_surface::WlSurface,
+    globals: &Globals,
+    steps: Option<&[NativeViewInputStep]>,
+) {
+    let Some(steps) = steps else {
+        surface.set_input_region(None);
+        return;
+    };
+    let region = globals.compositor.create_region(&globals.qh, ());
+    region.add(0, 0, WHOLE_SURFACE, WHOLE_SURFACE);
+    for step in steps {
+        match *step {
+            NativeViewInputStep::ToView(bounds) => {
+                let [x, y, width, height] = rounded_rect(bounds);
+                region.subtract(x, y, width, height);
+            }
+            NativeViewInputStep::ToWindow(bounds) => {
+                let [x, y, width, height] = covering_rect(bounds);
+                region.add(x, y, width, height);
+            }
+            NativeViewInputStep::ScrollThrough(_) => {}
+        }
+    }
+    surface.set_input_region(Some(&region));
+    region.destroy();
 }
 
 const WHOLE_SURFACE: i32 = 1 << 24;

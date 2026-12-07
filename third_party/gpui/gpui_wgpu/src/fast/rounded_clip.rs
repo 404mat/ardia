@@ -355,6 +355,33 @@ fn fast_clip_color(color: vec4<f32>, position: vec2<f32>, premultiplied: bool) -
     let coverage = fast_clip_coverage(position);
     return vec4<f32>(color.rgb * select(1.0, coverage, premultiplied), color.a * coverage);
 }
+
+struct NativeViewVarying {
+    @builtin(position) position: vec4<f32>,
+    @location(0) @interpolate(flat) quad_id: u32,
+}
+
+@vertex
+fn vs_native_view(@builtin(vertex_index) vertex_id: u32, @builtin(instance_index) instance_id: u32) -> NativeViewVarying {
+    let quad = load_quad(instance_id);
+    let unit_vertex = vec2<f32>(f32(vertex_id & 1u), 0.5 * f32(vertex_id & 2u));
+    let clipped = clip_to_mask(unit_vertex, quad.bounds, quad.content_mask);
+    var out = NativeViewVarying();
+    out.position = to_device_position_impl(clipped.position);
+    out.position.z = 0.0;
+    out.quad_id = instance_id;
+    return out;
+}
+
+@fragment
+fn fs_native_view(input: NativeViewVarying) -> @location(0) vec4<f32> {
+    let quad = load_quad(input.quad_id);
+    var erased = quad.background.solid.a * fast_clip_coverage(input.position.xy);
+    if (has_rounded_corners(quad.corner_radii)) {
+        erased *= saturate(0.5 - quad_sdf(input.position.xy, quad.bounds, quad.corner_radii));
+    }
+    return vec4<f32>(0.0, 0.0, 0.0, erased);
+}
 "#,
     );
     if source.contains("fn fs_subpixel_sprite(") {

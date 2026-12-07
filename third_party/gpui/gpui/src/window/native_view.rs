@@ -24,6 +24,7 @@ pub struct NativeViewId(u64);
 pub enum NativeViewInputStep {
     ToView(Bounds<Pixels>),
     ToWindow(Bounds<Pixels>),
+    ScrollThrough(Bounds<Pixels>),
 }
 
 impl NativeViewId {
@@ -490,6 +491,18 @@ impl Window {
         None
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn native_view_input_steps_for_test(&self) -> Vec<NativeViewInputStep> {
+        self.native_view_input_steps()
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    #[allow(missing_docs)]
+    pub fn native_view_input_region_takes(&self, position: Point<Pixels>) -> bool {
+        !window_takes_input(&self.native_view_input_steps(), position)
+    }
+
     pub(super) fn native_view_input_steps(&self) -> Vec<NativeViewInputStep> {
         let scale_factor = self.scale_factor();
         let views: Vec<NativeViewInputArea> = self
@@ -532,18 +545,59 @@ impl Window {
                     holder: state.and_then(|state| state.holder_hitbox.get()),
                     bounds: visible,
                     shape,
+                    clips: crate::fast::rounded_clip::rounded_clips_around(
+                        &self.rendered_frame.scene,
+                        native_view.hitbox_id,
+                    )
+                    .into_iter()
+                    .map(|clip| AncestorClip { clip, scale_factor })
+                    .collect(),
                 }
             })
             .collect();
-        native_view_input_steps(
+        let pages: Vec<(usize, Bounds<Pixels>)> = self
+            .rendered_frame
+            .hitboxes
+            .iter()
+            .enumerate()
+            .filter_map(|(index, hitbox)| {
+                let view = views.iter().find(|view| view.hitbox_id == hitbox.id)?;
+                Some((index, view.bounds))
+            })
+            .collect();
+        let scroll_through: Vec<NativeViewInputStep> = self
+            .rendered_frame
+            .hitboxes
+            .iter()
+            .enumerate()
+            .filter(|(_, hitbox)| hitbox.behavior == crate::HitboxBehavior::BlockMouseExceptScroll)
+            .flat_map(|(index, hitbox)| {
+                let bounds = hitbox.bounds.intersect(&hitbox.content_mask.bounds);
+                pages
+                    .iter()
+                    .filter(move |(page, _)| *page < index)
+                    .map(move |(_, page)| bounds.intersect(page))
+                    .filter(|covered| !covered.is_empty())
+                    .map(NativeViewInputStep::ScrollThrough)
+            })
+            .collect();
+        let mut steps = native_view_input_steps(
             views,
-            self.rendered_frame.hitboxes.iter().map(|hitbox| {
-                (
-                    hitbox.id,
-                    hitbox.bounds.intersect(&hitbox.content_mask.bounds),
-                )
-            }),
-        )
+            self.rendered_frame
+                .hitboxes
+                .iter()
+                .filter(|hitbox| hitbox.behavior != crate::HitboxBehavior::BlockMouseExceptScroll)
+                .map(|hitbox| {
+                    (
+                        hitbox.id,
+                        hitbox.bounds.intersect(&hitbox.content_mask.bounds),
+                    )
+                }),
+        );
+        if !steps.is_empty() {
+            steps.extend(scroll_through);
+        }
+        steps
     }
 
     /// Dispatches a key press that the focused native view has not seen yet, if
@@ -676,6 +730,59 @@ struct NativeViewInputArea {
     holder: Option<HitboxId>,
     bounds: Bounds<Pixels>,
     shape: Option<(Bounds<Pixels>, Corners<Pixels>)>,
+    clips: Vec<AncestorClip>,
+}
+
+struct AncestorClip {
+    clip: crate::fast::rounded_clip::Shape,
+    scale_factor: f32,
+}
+
+impl AncestorClip {
+    fn contains(&self, position: Point<Pixels>) -> bool {
+        self.clip.contains(position.scale(self.scale_factor))
+    }
+
+    fn reach(&self) -> f32 {
+        let radii = self.clip.radii;
+        [
+            radii.top_left,
+            radii.top_right,
+            radii.bottom_right,
+            radii.bottom_left,
+        ]
+        .into_iter()
+        .map(|radius| radius.width.0.max(radius.height.0))
+        .fold(0., f32::max)
+            / self.scale_factor
+    }
+}
+
+impl NativeViewInputArea {
+    fn contains(&self, position: Point<Pixels>) -> bool {
+        self.shape
+            .is_none_or(|(shape, radii)| rounded_bounds_contain(shape, radii, position))
+            && self.clips.iter().all(|clip| clip.contains(position))
+    }
+
+    fn corner_reach(&self) -> Corners<f32> {
+        let clip_reach = self
+            .clips
+            .iter()
+            .map(AncestorClip::reach)
+            .fold(0., f32::max);
+        let own = self.shape.map(|(shape, radii)| {
+            let limit = shape.size.width.0.min(shape.size.height.0) / 2.;
+            radii.map(|radius| radius.0.max(0.).min(limit))
+        });
+        let own = own.unwrap_or_default();
+        Corners {
+            top_left: own.top_left.max(clip_reach),
+            top_right: own.top_right.max(clip_reach),
+            bottom_right: own.bottom_right.max(clip_reach),
+            bottom_left: own.bottom_left.max(clip_reach),
+        }
+    }
 }
 
 fn native_view_input_steps(
@@ -701,10 +808,7 @@ fn native_view_input_steps(
                 .filter(|(_, source)| Some(**source) != view.holder)
                 .map(|(step, _)| *step)
                 .collect();
-            let corners = view
-                .shape
-                .map(|(shape, radii)| corners_outside(area, shape, radii, &below))
-                .unwrap_or_default();
+            let corners = corners_outside(area, view, &below);
             steps.push(NativeViewInputStep::ToView(area));
             sources.push(id);
             given_to_window.clear();
@@ -761,24 +865,22 @@ fn window_takes_input(steps: &[NativeViewInputStep], position: Point<Pixels>) ->
 
 fn corners_outside(
     area: Bounds<Pixels>,
-    shape: Bounds<Pixels>,
-    radii: Corners<Pixels>,
+    view: &NativeViewInputArea,
     below: &[NativeViewInputStep],
 ) -> Vec<Bounds<Pixels>> {
-    let limit = shape.size.width.0.min(shape.size.height.0) / 2.;
     let left = area.origin.x.0 as i32;
     let top = area.origin.y.0 as i32;
     let right = left + area.size.width.0 as i32;
     let bottom = top + area.size.height.0 as i32;
     let center = |x: i32, y: i32| crate::point(px(x as f32 + 0.5), px(y as f32 + 0.5));
     let mut rects: Vec<Bounds<Pixels>> = Vec::new();
+    let reach = view.corner_reach();
     for (radius, from_left, from_top) in [
-        (radii.top_left, true, true),
-        (radii.top_right, false, true),
-        (radii.bottom_right, false, false),
-        (radii.bottom_left, true, false),
+        (reach.top_left, true, true),
+        (reach.top_right, false, true),
+        (reach.bottom_right, false, false),
+        (reach.bottom_left, true, false),
     ] {
-        let radius = radius.0.max(0.).min(limit);
         if radius <= 0. {
             continue;
         }
@@ -796,7 +898,7 @@ fn corners_outside(
             };
             let mut outside: Vec<i32> = columns
                 .into_iter()
-                .take_while(|&x| !rounded_bounds_contain(shape, radii, center(x, y)))
+                .take_while(|&x| !view.contains(center(x, y)))
                 .filter(|&x| window_takes_input(below, center(x, y)))
                 .collect();
             outside.sort_unstable();
@@ -922,6 +1024,7 @@ mod tests {
             holder: None,
             bounds,
             shape: None,
+            clips: Vec::new(),
         }
     }
 
@@ -936,6 +1039,7 @@ mod tests {
             holder,
             bounds,
             shape: Some((bounds, Corners::all(px(radius)))),
+            clips: Vec::new(),
         }
     }
 
