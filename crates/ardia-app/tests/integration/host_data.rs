@@ -541,7 +541,7 @@ fn incognito_popup_reorder_and_side_panel_extensions() {
 }
 
 #[test]
-fn a_toolbar_click_opens_the_popup_page_as_a_tab_when_the_engine_cannot_host_extension_views() {
+fn a_toolbar_click_whose_popup_the_engine_cannot_host_leaves_the_clicked_page_active() {
     let h = Harness::new(CoordinatorConfig::default(), |engine| {
         extensions_engine(engine);
         engine.set_extension_popup("alpha", Some("chrome-extension://alpha/popup.html"));
@@ -559,22 +559,21 @@ fn a_toolbar_click_opens_the_popup_page_as_a_tab_when_the_engine_cannot_host_ext
         .len();
     h.app.execute_extension_action(tab.clone(), "alpha".into());
     h.app.pump();
-    assert!(
-        h.app.extension_popup(&window).is_none(),
-        "no popover waits on a page the engine never made"
-    );
+    assert!(h.app.extension_popup(&window).is_none());
     let state = h.app.store().snapshot();
-    let shown = state.window(window.as_str()).expect("window");
     assert_eq!(
         state.view_tabs(window.as_str(), None).len(),
-        tabs_before + 1,
-        "the click opens the extension's popup page instead of doing nothing"
+        tabs_before,
+        "the popup page never opens as a tab, where it would read itself as the active tab"
     );
-    let opened = state
-        .tab(shown.active_tab().expect("an active tab").as_str())
-        .expect("the opened tab");
-    assert_eq!(opened.url, "chrome-extension://alpha/popup.html");
-    assert_ne!(opened.id, tab);
+    assert_eq!(
+        state
+            .window(window.as_str())
+            .and_then(|w| w.active_tab())
+            .cloned(),
+        Some(tab),
+        "the clicked page stays the tab the extension's action targets"
+    );
 }
 
 #[test]

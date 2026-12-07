@@ -1441,10 +1441,6 @@ impl AppCoordinator {
         ) {
             Ok(Some(opened)) => opened,
             Ok(None) => return,
-            Err(ardia_engine::EngineError::Unsupported(_)) => {
-                self.open_popup_as_tab(window, tab, &url);
-                return;
-            }
             Err(problem) => {
                 log::warn!("the popup of {extension_id} didn't open: {problem}");
                 return;
@@ -1482,32 +1478,6 @@ impl AppCoordinator {
             side.borrow_mut().views.insert(opened, view);
         }
         self.signal.emit(HostTopics::EXTENSIONS);
-    }
-
-    fn open_popup_as_tab(&self, window: &WindowId, page: &TabId, url: &str) {
-        let Some(profile) = self
-            .store
-            .snapshot()
-            .window(window.as_str())
-            .map(|w| w.profile_id.clone())
-        else {
-            return;
-        };
-        let opened = self
-            .dispatch_quietly(ardia_state::Action::NewTab {
-                window: window.clone(),
-                tab: ardia_state::actions::NewTab {
-                    url: Some(url.to_owned()),
-                    profile: Some(profile),
-                    opener: Some(page.clone()),
-                    after: Some(page.clone()),
-                    ..ardia_state::actions::NewTab::default()
-                },
-            })
-            .and_then(|outcome| outcome.tab);
-        if opened.is_some() {
-            ardia_telemetry::counts::count("extension_popups_opened_as_tabs");
-        }
     }
 
     pub(crate) fn popup_view(&self, window: &WindowId) -> Option<ExtensionPopupView> {

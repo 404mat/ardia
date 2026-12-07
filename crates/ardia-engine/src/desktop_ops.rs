@@ -1137,6 +1137,40 @@ mod tests {
     }
 
     #[test]
+    fn a_windows_engine_older_than_the_extension_tab_calls_answers_unsupported() {
+        let s = setup(false);
+        answer(&s.host, "tab.call ", json!({ "error": "unknown method" }));
+        let id = "cjpalhdlnbpafiamejdnhcphjbkeiagm";
+        assert!(matches!(
+            s.engine.execute_extension_action(s.tab, id),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert!(matches!(
+            s.engine.extension_action_states(s.tab, &[id.to_owned()]),
+            Err(EngineError::Unsupported(_))
+        ));
+        assert!(matches!(
+            s.engine.side_panel_url(s.tab, id),
+            Err(EngineError::Unsupported(_))
+        ));
+        let methods: Vec<_> = s
+            .host
+            .calls
+            .lock()
+            .iter()
+            .map(|(verb, args, _)| (verb.clone(), args["method"].clone()))
+            .collect();
+        assert_eq!(
+            methods,
+            [
+                ("tab.call".to_owned(), json!("executeExtensionAction")),
+                ("tab.call".to_owned(), json!("actionStates")),
+                ("tab.call".to_owned(), json!("sidePanelUrl")),
+            ]
+        );
+    }
+
+    #[test]
     fn a_cold_profile_answers_the_component_load_once_it_has_loaded() {
         let s = setup(false);
         answer(
