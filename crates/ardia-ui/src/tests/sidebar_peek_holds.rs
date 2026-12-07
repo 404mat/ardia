@@ -690,6 +690,10 @@ fn native_frames(browser: &Browser, cx: &mut TestAppContext) -> Vec<NativeFrame>
     .expect("the window is open")
 }
 
+fn engine_slots(browser: &Browser) -> PageSlotFrames {
+    browser.host.measured_page_slots()
+}
+
 #[derive(Clone, Copy, Debug)]
 struct Drawn {
     page: gpui::Bounds<gpui::ScaledPixels>,
@@ -745,7 +749,7 @@ fn hover_edge(browser: &Browser, cx: &mut TestAppContext, over: bool) {
 }
 
 fn floating_page(cx: &mut TestAppContext, side: &str) -> (Browser, Drawn) {
-    let browser = Browser::open(cx);
+    let browser = Browser::open_with(cx, |host| host.enable_page_slots());
     browser.host.set_native_views(
         browser.active(),
         Some(ardia_engine::NativeViewHandle(
@@ -766,6 +770,11 @@ fn peeking_the_floating_sidebar_never_moves_or_crops_the_page(cx: &mut TestAppCo
     for side in ["left", "right"] {
         let (browser, whole) = floating_page(cx, side);
         let whole_frames = native_frames(&browser, cx);
+        let whole_slots = engine_slots(&browser);
+        assert!(
+            !whole_slots.is_empty(),
+            "{side}: the engine is told the page's slot"
+        );
         hover_edge(&browser, cx, true);
         let mut slid = Vec::new();
         let mut first_shown = None;
@@ -775,6 +784,11 @@ fn peeking_the_floating_sidebar_never_moves_or_crops_the_page(cx: &mut TestAppCo
                 native_frames(&browser, cx),
                 whole_frames,
                 "{side}: frame {frame_index} of the slide in leaves the page's placement alone"
+            );
+            assert_eq!(
+                engine_slots(&browser),
+                whole_slots,
+                "{side}: frame {frame_index} of the slide in never resizes, moves or crops the page's slot"
             );
             assert_eq!(frame.page, whole.page, "{side}: the page is never cropped");
             if let Some(sidebar) = frame.sidebar {
@@ -799,6 +813,11 @@ fn peeking_the_floating_sidebar_never_moves_or_crops_the_page(cx: &mut TestAppCo
                 native_frames(&browser, cx),
                 whole_frames,
                 "{side}: frame {frame_index} of the slide out leaves the page's placement alone"
+            );
+            assert_eq!(
+                engine_slots(&browser),
+                whole_slots,
+                "{side}: frame {frame_index} of the slide out never resizes, moves or crops the page's slot"
             );
             assert_eq!(frame.page, whole.page, "{side}: the page is never cropped");
             gone |= frame.sidebar.is_none();
