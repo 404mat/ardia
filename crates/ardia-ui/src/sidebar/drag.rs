@@ -3303,12 +3303,18 @@ impl GridTarget {
         let fit = fitted_grid(total, self.inner, self.balanced, self.scale);
         let width = fit.width;
         let floor = f32::from(px(self.floor));
-        with_drag(&self.window, |s| {
+        let bounds = with_drag(&self.window, |s| {
+            let mut bounds = bounds;
+            let current = scroll.map(|_| s.scroll_shift_now());
+            if let Some((captured, current)) = scroll.zip(current) {
+                bounds.origin.y += gpui::px(current - captured);
+            }
             s.tiles = Some(bounds);
             s.tiles_floor = floor;
-            s.tiles_scroll = scroll;
+            s.tiles_scroll = current;
             s.pin_zone = false;
             s.tile_target = Some(width);
+            bounds
         });
         point_moved(&self.window, pointer, win, cx);
         if !with_drag(&self.window, |s| {
