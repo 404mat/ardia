@@ -3156,8 +3156,16 @@ impl BrowserWindowView {
         let shown_by_stock = self.stock_attached.contains(&tab) && shown.is_some();
         if self.mounted_viewports.contains(&tab) && !shown_by_stock {
             let active = self.active_tab().map(|active| active.id.clone());
-            self.focused_viewport = Some((tab, active));
+            let clicked = crate::window::viewport_focus::clicked_viewport(
+                &tab,
+                active.as_ref(),
+                crate::chrome_slots::replaced(crate::chrome_slots::SlotId::WindowRoot),
+            );
+            self.focused_viewport = Some(clicked.focused);
             ardia_telemetry::counts::count("tab_viewports_focused");
+            if let Some(tab) = clicked.activate {
+                self.dispatch(Action::ActivateTab { tab }, window, cx);
+            }
             return;
         }
         self.focused_viewport = None;

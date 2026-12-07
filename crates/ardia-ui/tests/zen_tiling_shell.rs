@@ -164,6 +164,7 @@ fn tabs_module(first: &TabId, second: &TabId, activated: Arc<Mutex<Vec<String>>>
             |_: Vec<Value>, responder: Responder| responder.resolve(Value::Null),
         )
         .event("opened", "unknown")
+        .event("updated", "unknown")
         .event("closed", "unknown")
         .event("activeChanged", "unknown")
 }

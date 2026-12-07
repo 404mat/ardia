@@ -432,6 +432,21 @@ impl Journal {
         self.commit(next, self.pending.clone())
     }
 
+    pub fn clear_named_digests(
+        &mut self,
+        plugin: &str,
+        names: &BTreeSet<String>,
+    ) -> Result<(), String> {
+        let mut next = self.owned.clone();
+        for owned in next
+            .iter_mut()
+            .filter(|owned| owned.plugin == plugin && names.contains(&owned.name))
+        {
+            owned.digest.clear();
+        }
+        self.commit(next, self.pending.clone())
+    }
+
     pub fn forget(&mut self, keep: impl Fn(&Owned) -> bool) -> Result<usize, String> {
         let next: Vec<Owned> = self.owned.iter().filter(|o| keep(o)).cloned().collect();
         let gone = self.owned.len() - next.len();

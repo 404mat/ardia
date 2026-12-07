@@ -30,6 +30,7 @@ pub struct FakeEngine {
     pub profiles: Mutex<Vec<String>>,
     pub installed: Mutex<BTreeMap<String, Vec<(String, String)>>>,
     pub calls: Mutex<Vec<(String, String)>>,
+    pub reloaded: Mutex<Vec<String>>,
 }
 
 impl FakeEngine {
@@ -83,6 +84,7 @@ impl FakeEngine {
                 Ok(json!({ "id": id }))
             }
             extensions::RELOAD => {
+                self.reloaded.lock().push(text("id"));
                 let (_, at) = list
                     .iter()
                     .find(|(id, _)| *id == text("id"))

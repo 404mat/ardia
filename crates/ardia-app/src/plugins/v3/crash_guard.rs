@@ -62,11 +62,20 @@ pub fn verdict(unclean: &[Launch], now_ms: u64) -> Verdict {
 }
 
 pub fn note_launch(path: &Path, now_ms: u64, plugins: bool) -> Verdict {
+    note_launch_deciding(path, now_ms, |_| plugins)
+}
+
+pub fn note_launch_deciding(
+    path: &Path,
+    now_ms: u64,
+    permits_plugins: impl FnOnce(Verdict) -> bool,
+) -> Verdict {
     let mut marker = read(path);
     let verdict = verdict(&marker.launches, now_ms);
     if verdict != Verdict::Normal {
         marker.launches.clear();
     }
+    let plugins = permits_plugins(verdict);
     marker.launches.push(Launch {
         started_ms: now_ms,
         plugins,

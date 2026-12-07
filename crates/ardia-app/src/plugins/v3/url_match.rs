@@ -247,6 +247,30 @@ mod tests {
     }
 
     #[test]
+    fn the_rust_matcher_reads_urls_like_the_page_guard() {
+        let include = vec![
+            "https://*.example.com/*".to_owned(),
+            "*://docs.test:8080/a/*/b".to_owned(),
+        ];
+        let exclude = vec!["https://*.example.com/private/*".to_owned()];
+        let hit = |href: &str| matches_url(&include, &exclude, href);
+        assert!(hit("https://www.example.com/page?x=1#top"));
+        assert!(hit("https://example.com/"));
+        assert!(!hit("https://www.example.com/private/notes"), "excluded");
+        assert!(!hit("http://www.example.com/"), "the scheme must match");
+        assert!(!hit("https://badexample.com/"));
+        assert!(hit("http://docs.test:8080/a/x/y/b"));
+        assert!(!hit("http://docs.test/a/x/b"), "the port must match");
+        assert!(!hit("ftp://docs.test:8080/a/x/b"));
+        assert!(!hit("not a url"));
+        assert!(matches_url(
+            &["https://example.com:443/*".to_owned()],
+            &[],
+            "https://example.com/"
+        ));
+    }
+
+    #[test]
     fn the_page_guard_never_builds_a_backtracking_regex() {
         let js = test_js(
             &["https://*.example.com:8443/*".to_owned()],

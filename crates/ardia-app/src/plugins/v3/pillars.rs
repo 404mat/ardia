@@ -29,6 +29,9 @@ pub const CHANGED: &str = "changed";
 pub const OVERRIDES: &str = "overrides";
 pub const PROFILE_RETRY: Duration = Duration::from_secs(2);
 pub const PROFILE_RETRIES: u32 = 30;
+pub const RETIRED: &str = "the plugin stopped before its extensions synced";
+
+pub type SyncDone = Box<dyn FnOnce(Result<(), String>) + Send>;
 
 pub use super::pillars_shared::{Shared, latest_generation, next_generation, profiles_key};
 
@@ -56,6 +59,8 @@ pub struct Pillars {
     problems: Mutex<Vec<String>>,
     queued: AtomicBool,
     force: AtomicBool,
+    forced: Mutex<BTreeSet<String>>,
+    waiting: Mutex<Vec<SyncDone>>,
     retired: AtomicBool,
     waits: AtomicU32,
     generation: u64,
@@ -103,6 +108,8 @@ impl Pillars {
             problems: Mutex::new(Vec::new()),
             queued: AtomicBool::new(false),
             force: AtomicBool::new(false),
+            forced: Mutex::new(BTreeSet::new()),
+            waiting: Mutex::new(Vec::new()),
             retired: AtomicBool::new(false),
             waits: AtomicU32::new(0),
             generation: next_generation(),
@@ -292,25 +299,30 @@ impl Pillars {
         self.schedule_sync();
     }
 
+    pub fn reload_extensions(self: &Arc<Self>, names: BTreeSet<String>, done: SyncDone) {
+        if self.is_retired() {
+            return done(Err(RETIRED.into()));
+        }
+        self.forced.lock().extend(names);
+        self.waiting.lock().push(done);
+        self.schedule_sync();
+    }
+
     pub fn reread_page_assets(self: &Arc<Self>) -> Result<(), String> {
         let fresh = ScriptSet::from_contributions(&self.dir, &self.manifest.contributions)
             .map_err(|problems| problems.join("; "))?;
         {
             let mut scripts = self.scripts.lock();
-            let mut next = fresh;
-            next.scripts.extend(
-                scripts
-                    .scripts
-                    .iter()
-                    .filter(|script| script.runtime)
-                    .cloned(),
-            );
-            next.styles
-                .extend(scripts.styles.iter().filter(|style| style.runtime).cloned());
-            *scripts = next;
+            *scripts = merged_with_runtime(fresh, &scripts)?;
         }
         self.scripts_changed();
         Ok(())
+    }
+
+    fn finish_waiting(&self, waiting: Vec<SyncDone>, outcome: &Result<(), String>) {
+        for done in waiting {
+            done(outcome.clone());
+        }
     }
 
     pub fn schedule_sync(self: &Arc<Self>) {
@@ -391,13 +403,16 @@ impl Pillars {
 
     pub fn sync_now(self: &Arc<Self>) {
         if self.is_retired() {
-            return;
+            let waiting = std::mem::take(&mut *self.waiting.lock());
+            return self.finish_waiting(waiting, &Err(RETIRED.into()));
         }
         let nothing = self.manifest.contributions.extensions.is_empty()
             && self.scripts.lock().is_empty()
             && !self.shared.journal.lock().holds(&self.id);
         if nothing {
-            return;
+            self.forced.lock().clear();
+            let waiting = std::mem::take(&mut *self.waiting.lock());
+            return self.finish_waiting(waiting, &Ok(()));
         }
         if self.shared.env.extension_profiles().is_empty() {
             if self.waits.fetch_add(1, Ordering::AcqRel) < PROFILE_RETRIES {
@@ -409,6 +424,8 @@ impl Pillars {
             return;
         }
         self.waits.store(0, Ordering::Release);
+        let waiting = std::mem::take(&mut *self.waiting.lock());
+        let forced = std::mem::take(&mut *self.forced.lock());
         let mut problems = Vec::new();
         let config = self.bridge_config();
         let host = self.shared.host();
@@ -416,9 +433,18 @@ impl Pillars {
             .map(|root| extensions::foreign_ids(&host, &self.shared.journal, &root))
             .unwrap_or_default();
         let (wanted, declared) = self.stage_all(config.as_ref(), &foreign, &mut problems);
-        if self.force.swap(false, Ordering::AcqRel)
-            && let Err(problem) = self.shared.journal.lock().clear_digests(&self.id)
-        {
+        let everything = self.force.swap(false, Ordering::AcqRel);
+        let cleared = if everything {
+            self.shared.journal.lock().clear_digests(&self.id)
+        } else if forced.is_empty() {
+            Ok(())
+        } else {
+            self.shared
+                .journal
+                .lock()
+                .clear_named_digests(&self.id, &forced)
+        };
+        if let Err(problem) = cleared {
             problems.push(problem);
         }
         let synced = extensions::sync(
@@ -441,8 +467,14 @@ impl Pillars {
         for problem in &problems {
             log::warn!(target: "ardia_app::plugins::v3", "{}: {problem}", self.id);
         }
+        let outcome = if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("; "))
+        };
         *self.problems.lock() = problems;
         emit(&self.ctx, EXTENSIONS_MODULE, CHANGED, &self.status());
+        self.finish_waiting(waiting, &outcome);
     }
 
     pub fn owned(&self) -> Vec<Owned> {
@@ -484,4 +516,15 @@ impl Pillars {
         }
         self.stop_live();
     }
+}
+
+pub fn merged_with_runtime(fresh: ScriptSet, current: &ScriptSet) -> Result<ScriptSet, String> {
+    let mut next = fresh;
+    for script in current.scripts.iter().filter(|script| script.runtime) {
+        next.put_script(script.clone())?;
+    }
+    for style in current.styles.iter().filter(|style| style.runtime) {
+        next.put_style(style.clone())?;
+    }
+    Ok(next)
 }

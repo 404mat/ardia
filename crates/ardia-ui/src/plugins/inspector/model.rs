@@ -59,6 +59,7 @@ pub struct PluginReport {
     pub name: String,
     pub version: String,
     pub running: bool,
+    pub runtime: u64,
     pub problems: Vec<String>,
     pub processes: Vec<ProcessRow>,
     pub extensions: Vec<ExtensionRow>,
@@ -207,7 +208,11 @@ pub fn snapshot(report: AppReport, cx: &App) -> InspectorSnapshot {
 pub enum InspectorAction {
     Reload(String),
     Disable(String),
-    Kill { plugin: String, process: u64 },
+    Kill {
+        plugin: String,
+        runtime: u64,
+        process: u64,
+    },
     EnterSafeMode,
     ExitSafeMode,
 }

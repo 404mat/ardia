@@ -75,7 +75,10 @@ pub enum UiOp {
     Release {
         owner: String,
     },
-    SafeMode(bool),
+    SafeMode {
+        on: bool,
+        seq: u64,
+    },
 }
 
 pub trait UiSink: Send + Sync {
@@ -347,11 +350,8 @@ impl UiState {
             UiOp::Release { owner } => {
                 self.release(&owner, cx);
             }
-            UiOp::SafeMode(true) => {
-                chrome_slots::enter_safe_mode(cx);
-            }
-            UiOp::SafeMode(false) => {
-                chrome_slots::exit_safe_mode(cx);
+            UiOp::SafeMode { on, seq } => {
+                chrome_slots::acknowledge_safe_mode(on, seq, cx);
             }
         }
     }

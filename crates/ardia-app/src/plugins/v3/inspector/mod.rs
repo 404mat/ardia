@@ -40,9 +40,10 @@ impl ManagerSource {
     }
 }
 
-pub fn kill(manager: &Manager, plugin: &str, process: u64) -> bool {
+pub fn kill(manager: &Manager, plugin: &str, runtime: u64, process: u64) -> bool {
     manager
         .running(plugin)
+        .filter(|ctx| ctx.runtime_token == runtime)
         .is_some_and(|ctx| ctx.processes.kill(process))
 }
 
@@ -53,8 +54,12 @@ pub fn run(manager: &Arc<Manager>, action: InspectorAction) -> Result<(), String
             manager.set_grant(&id, AccessToggle::Enabled, false)?;
             manager.reconcile(&id)
         }
-        InspectorAction::Kill { plugin, process } => {
-            if kill(manager, &plugin, process) {
+        InspectorAction::Kill {
+            plugin,
+            runtime,
+            process,
+        } => {
+            if kill(manager, &plugin, runtime, process) {
                 Ok(())
             } else {
                 Err(format!("{plugin} has no running process {process}"))
@@ -81,8 +86,12 @@ impl InspectorSource for ManagerSource {
             return;
         };
         match &action {
-            InspectorAction::Kill { plugin, process } => {
-                if !kill(&manager, plugin, *process) {
+            InspectorAction::Kill {
+                plugin,
+                runtime,
+                process,
+            } => {
+                if !kill(&manager, plugin, *runtime, *process) {
                     log::info!(target: "ardia_app::plugins::v3", "{plugin} had no process {process} to kill");
                 }
                 return;

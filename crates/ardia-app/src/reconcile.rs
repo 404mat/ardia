@@ -4169,20 +4169,13 @@ mod tests {
         }
         let safe_mode_key = press(0x52, "R", ctrl | Modifiers::OPTION | Modifiers::SHIFT);
         assert!(
-            !h.app
-                .take_linux_page_shortcut(engine_window, &safe_mode_key),
-            "stock window leaves safe mode shortcut to the page"
+            !h.app.bridge.lock().chrome_recoverable.contains(&h.window),
+            "no plugin chrome is showing"
         );
-        assert!(h.app.take_effects().is_empty());
-        h.app
-            .bridge
-            .lock()
-            .chrome_recoverable
-            .insert(h.window.clone());
         assert!(
             h.app
                 .take_linux_page_shortcut(engine_window, &safe_mode_key),
-            "recoverable window claims safe mode shortcut from the page"
+            "a focused page always hands the Safe Mode chord to Ardia"
         );
         let safe_effects = h.app.take_effects();
         assert!(matches!(

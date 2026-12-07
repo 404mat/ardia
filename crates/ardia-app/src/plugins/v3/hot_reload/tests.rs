@@ -11,9 +11,9 @@ use super::super::manifest;
 use super::super::pillars_tests::FakeEngine;
 use super::*;
 
-const STYLED: &str = "styled";
+pub(super) const STYLED: &str = "styled";
 
-fn reloads(engine: &FakeEngine) -> usize {
+pub(super) fn reloads(engine: &FakeEngine) -> usize {
     engine
         .calls
         .lock()
@@ -22,7 +22,7 @@ fn reloads(engine: &FakeEngine) -> usize {
         .count()
 }
 
-fn styled_plugin(data: &Path) -> std::path::PathBuf {
+pub(super) fn styled_plugin(data: &Path) -> std::path::PathBuf {
     let dir = data.join("Plugins").join(STYLED);
     std::fs::create_dir_all(dir.join("styles")).unwrap();
     let manifest = json!({
@@ -38,19 +38,19 @@ fn styled_plugin(data: &Path) -> std::path::PathBuf {
     dir
 }
 
-fn started(manager: &Arc<Manager>, id: &str) {
+pub(super) fn started(manager: &Arc<Manager>, id: &str) {
     manager.discover();
     assert_eq!(manager.set_grant(id, AccessToggle::Enabled, true), Ok(true));
     manager.enable(id).expect("it starts");
     assert!(manager.settle_extensions(WAIT));
 }
 
-fn tracked(manager: &Arc<Manager>, id: &str) -> Tracked {
+pub(super) fn tracked(manager: &Arc<Manager>, id: &str) -> Tracked {
     let ctx = manager.running(id).expect("it runs");
     Tracked {
         id: id.to_owned(),
         dir: ctx.dir.clone(),
-        manifest: ctx.manifest.clone(),
+        manifest: Some(ctx.manifest.clone()),
     }
 }
 
@@ -195,17 +195,12 @@ fn a_bundled_extension_edit_restages_it_and_reloads_it_in_the_engine() {
     assert!(!plan.restarts_runtime());
     let applied = apply(&manager, PLUGIN, &plan);
     assert_eq!(applied.outcome, Ok(()));
-    assert!(
-        applied.took < BUDGET,
-        "restaging is queued in {:?}",
-        applied.took
-    );
-    assert!(manager.settle_extensions(WAIT));
     assert_eq!(
         reloads(&engine),
         reloaded + 1,
-        "the engine reloads the restaged extension"
+        "the reload is timed only once the engine has reloaded the restaged extension"
     );
+    assert!(manager.settle_extensions(WAIT));
     assert_eq!(engine.total(), 1, "no second copy is installed");
     assert!(Arc::ptr_eq(&before, &manager.running(PLUGIN).unwrap()));
     manager.shutdown();

@@ -49,7 +49,10 @@ fn safe_mode_latches_all_slots_so_late_registrations_stay_hidden_until_exit(
         let observed = Rc::new(RefCell::new(Vec::new()));
         let seen = Rc::clone(&observed);
         observe_safe_mode(
-            Rc::new(move |on, _: &mut App| seen.borrow_mut().push(on)),
+            Rc::new(move |on, _: &mut App| {
+                seen.borrow_mut().push(on);
+                None
+            }),
             cx,
         );
         assert!(enter_safe_mode(cx));

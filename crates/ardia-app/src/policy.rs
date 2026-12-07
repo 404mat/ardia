@@ -24,7 +24,17 @@ pub fn page_full_screen_chords() -> Vec<KeyChord> {
         KeyChord::new("q", Modifiers::COMMAND),
         KeyChord::new("f", Modifiers::COMMAND | Modifiers::CONTROL),
         KeyChord::new("f", Modifiers::FUNCTION),
+        mac_safe_mode_chord(),
     ]
+}
+
+pub fn safe_mode_page_keys(keys: &[String], little_ardia: bool) -> bool {
+    let chord = ardia_ui::keybindings::safe_mode_keys_on(ardia_state::shortcuts::Platform::Linux);
+    !little_ardia && keys.iter().any(|key| key.eq_ignore_ascii_case(chord))
+}
+
+pub fn page_key_reaches_ardia(page_full_screen: bool, safe_mode_keys: bool) -> bool {
+    safe_mode_keys || !page_full_screen
 }
 
 impl std::fmt::Debug for AppPolicy {
@@ -324,7 +334,7 @@ impl AppCoordinator {
         keys: Vec<String>,
         reach: ardia_ui::keybindings::PageKeyReach,
     ) -> bool {
-        if self.focused_page_full_screen() || keys.is_empty() {
+        if keys.is_empty() {
             return false;
         }
         let Some(window) = self
@@ -338,11 +348,18 @@ impl AppCoordinator {
         let Some(kind) = state.window(window.as_str()).map(|shown| shown.kind) else {
             return false;
         };
+        let little_ardia = kind == WindowKind::LittleArdia;
+        if !page_key_reaches_ardia(
+            self.focused_page_full_screen(),
+            safe_mode_page_keys(&keys, little_ardia),
+        ) {
+            return false;
+        }
         let Some(command) = ardia_ui::keybindings::page_command_for_keys_on(
             ardia_state::shortcuts::Platform::Linux,
             &state,
             &keys,
-            kind == WindowKind::LittleArdia,
+            little_ardia,
             reach,
         )
         .filter(|command| {
@@ -354,11 +371,6 @@ impl AppCoordinator {
         let Some(mut bridge) = self.bridge.try_lock() else {
             return false;
         };
-        if command == ardia_ui::keybindings::SAFE_MODE_COMMAND
-            && !bridge.chrome_recoverable.contains(&window)
-        {
-            return false;
-        }
         let hold = bridge.linux_page_holds.take(event.modifiers);
         drop(bridge);
         ardia_telemetry::counts::count(match reach {
@@ -712,6 +724,42 @@ mod reserved_tests {
                 "{what} isn't reserved: {reserved:?}"
             );
         }
+    }
+}
+
+#[cfg(test)]
+mod safe_mode_key_tests {
+    use super::*;
+
+    fn keys(list: &[&str]) -> Vec<String> {
+        list.iter().map(|key| (*key).to_owned()).collect()
+    }
+
+    #[test]
+    fn the_safe_mode_chord_reaches_ardia_over_a_full_screen_page_with_no_plugin_chrome() {
+        let chord = keys(&["ctrl-alt-shift-r"]);
+        assert!(safe_mode_page_keys(&chord, false));
+        assert!(safe_mode_page_keys(&keys(&["CTRL-ALT-SHIFT-R"]), false));
+        assert!(page_key_reaches_ardia(
+            true,
+            safe_mode_page_keys(&chord, false)
+        ));
+        assert!(page_key_reaches_ardia(
+            false,
+            safe_mode_page_keys(&chord, false)
+        ));
+        let other = keys(&["ctrl-t"]);
+        assert!(!safe_mode_page_keys(&other, false));
+        assert!(
+            !page_key_reaches_ardia(true, safe_mode_page_keys(&other, false)),
+            "every other shortcut still belongs to a full screen page"
+        );
+        assert!(page_key_reaches_ardia(false, false));
+        assert!(
+            !safe_mode_page_keys(&chord, true),
+            "Little Ardia has no plugin chrome to recover"
+        );
+        assert!(page_full_screen_chords().contains(&mac_safe_mode_chord()));
     }
 }
 

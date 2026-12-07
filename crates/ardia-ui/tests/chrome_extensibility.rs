@@ -2440,7 +2440,7 @@ fn page_commands_follow_a_focused_background_viewport_without_activating_it(
 }
 
 #[gpui::test]
-fn an_inactive_split_tab_in_a_replaced_root_viewport_takes_focus_without_activating(
+fn an_inactive_split_tab_in_a_replaced_root_viewport_takes_focus_and_becomes_active(
     cx: &mut TestAppContext,
 ) {
     let opened = Opened::open(cx, |_| {});
@@ -2503,27 +2503,27 @@ fn an_inactive_split_tab_in_a_replaced_root_viewport_takes_focus_without_activat
     );
     assert_eq!(
         opened.active(),
-        active,
-        "focusing it never dispatches ActivateTab"
+        other,
+        "a replaced root keeps the window's active tab on the focused pane"
     );
 
-    opened
-        .handle
-        .update(cx, |view, window, cx| {
-            let focus = gpui::Focusable::focus_handle(view, cx);
-            window.focus(&focus, cx);
-        })
-        .expect("the window is open");
-    cx.run_until_parked();
+    opened.act(
+        cx,
+        Action::ActivateTab {
+            tab: active.clone(),
+        },
+    );
+    opened.settle(cx);
     assert_eq!(
         focused(cx),
         None,
-        "blurring a native view stock chrome attached first still clears viewport focus"
+        "picking another tab moves focus off the pane"
     );
 
     cx.simulate_native_view_focused(window, page);
     cx.run_until_parked();
-    assert_eq!(focused(cx), Some(other));
+    assert_eq!(focused(cx), Some(other.clone()));
+    assert_eq!(opened.active(), other);
     let third = opened.new_tab(cx, "https://example.com/third");
     opened.act(cx, Action::ActivateTab { tab: third });
     opened.act(

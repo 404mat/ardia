@@ -20,7 +20,7 @@ pub mod worker;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use ardia_shell::{Emitted, HostEmitter, HostModule, Responder, ShellRuntime};
@@ -93,8 +93,11 @@ impl ThemeInfo {
     }
 }
 
+static RUNTIMES: AtomicU64 = AtomicU64::new(0);
+
 pub struct PluginCtx {
     pub id: String,
+    pub runtime_token: u64,
     pub dir: PathBuf,
     pub storage_dir: PathBuf,
     pub config_dir: PathBuf,
@@ -131,6 +134,7 @@ impl PluginCtx {
     pub fn new(parts: CtxParts) -> Arc<PluginCtx> {
         Arc::new(PluginCtx {
             id: parts.id,
+            runtime_token: RUNTIMES.fetch_add(1, Ordering::AcqRel) + 1,
             dir: parts.dir,
             storage_dir: parts.storage_dir,
             config_dir: parts.config_dir,

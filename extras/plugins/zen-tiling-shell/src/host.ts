@@ -1,5 +1,5 @@
 import { command } from "ardia/chrome";
-import { activate, active, activeChanged, closed, list, open, opened } from "ardia/tabs";
+import { activate, active, activeChanged, closed, list, open, opened, updated } from "ardia/tabs";
 import type { Events, Host } from "./tiling";
 
 export const host: Host = {
@@ -9,4 +9,4 @@ export const host: Host = {
   activate: (tabId: string) => activate(tabId),
 };
 
-export const events: Events = { command, opened, closed, activeChanged };
+export const events: Events = { command, opened, updated, closed, activeChanged };

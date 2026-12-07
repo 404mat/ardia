@@ -4,7 +4,7 @@ export const NEW_TAB_URL = "ardia://newtab";
 
 export type Tiling = { panes: string[]; focus: number };
 export type Action = "split" | "close" | "focusNext" | "focusPrevious";
-export type TabLike = { id: string; windowId: string };
+export type TabLike = { id: string; windowId: string; active?: boolean };
 export type Host = {
   tabs: () => TabLike[];
   active: () => TabLike | null;
@@ -15,6 +15,7 @@ export type EventLike<T> = { on: (listener: (payload: T) => void) => unknown };
 export type Events = {
   command: EventLike<{ command: string }>;
   opened: EventLike<TabLike>;
+  updated: EventLike<TabLike>;
   closed: EventLike<{ id: string }>;
   activeChanged: EventLike<TabLike | null>;
 };
@@ -143,6 +144,7 @@ export class Store {
   state: Tiling = empty();
   opening = false;
   listeners = new Set<(next: Tiling) => void>();
+  view: ((next: Tiling) => void) | null = null;
   readonly windowId: string;
 
   constructor(windowId: string) {
@@ -156,10 +158,22 @@ export class Store {
     };
   }
 
+  bindView(listener: (next: Tiling) => void): () => void {
+    this.view = listener;
+    return () => {
+      if (this.view === listener) this.view = null;
+    };
+  }
+
+  listenerCount(): number {
+    return this.listeners.size + (this.view ? 1 : 0);
+  }
+
   set(next: Tiling): void {
     if (same(next, this.state)) return;
     this.state = next;
     for (const listener of [...this.listeners]) listener(next);
+    if (this.view) this.view(next);
   }
 
   update(change: (tiling: Tiling) => Tiling): void {
@@ -185,10 +199,20 @@ export function windowTabs(host: Host, windowId: string): string[] {
     .map((tab) => tab.id);
 }
 
-export function sync(store: Store, host: Host): void {
+export function activeIn(host: Host, windowId: string): string | null {
+  const tabs = host.tabs().filter((tab) => tab.windowId === windowId);
+  const marked = tabs.find((tab) => tab.active === true);
+  if (marked) return marked.id;
   const here = host.active();
-  const active = here && here.windowId === store.windowId ? here.id : null;
-  store.update((tiling) => adopt(tiling, windowTabs(host, store.windowId), active));
+  return here && here.windowId === windowId ? here.id : null;
+}
+
+export function sync(store: Store, host: Host): void {
+  store.update((tiling) => adopt(tiling, windowTabs(host, store.windowId), activeIn(host, store.windowId)));
+}
+
+export function syncAll(shell: Shell, host: Host): void {
+  for (const store of shell.stores.values()) sync(store, host);
 }
 
 export function commit(store: Store, host: Host, change: (tiling: Tiling) => Tiling): void {
@@ -252,6 +276,10 @@ export function wire(shell: Shell, host: Host, events: Events): boolean {
     if (action && here) run(storeFor(shell, host, here.windowId), host, action).catch(() => {});
   });
   events.opened.on((tab) => syncWindow(shell, host, tab.windowId));
+  events.updated.on(() => {
+    syncAll(shell, host);
+    prune(shell, host);
+  });
   events.closed.on((event) => {
     for (const store of shell.stores.values()) {
       store.update((tiling) => forget(tiling, event.id));

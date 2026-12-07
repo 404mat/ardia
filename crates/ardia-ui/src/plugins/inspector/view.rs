@@ -158,6 +158,7 @@ fn line(text: impl Into<SharedString>, color: Hsla) -> AnyElement {
 
 fn process_row(
     plugin: &str,
+    runtime: u64,
     row: &ProcessRow,
     p: &Palette,
     cx: &mut Context<PluginInspectorView>,
@@ -189,7 +190,7 @@ fn process_row(
                 .gap(px(8.0))
                 .child(div().flex_1().min_w_0().child(line(summary, p.text)))
                 .child(button(
-                    format!("inspector-kill:{plugin}:{process}"),
+                    format!("inspector-kill:{plugin}:{runtime}:{process}"),
                     "Kill",
                     p.destructive,
                     p,
@@ -198,6 +199,7 @@ fn process_row(
                         view.act(
                             InspectorAction::Kill {
                                 plugin: kill_plugin.clone(),
+                                runtime,
                                 process,
                             },
                             cx,
@@ -325,7 +327,7 @@ fn plugin_card(
         p,
     ));
     for row in &report.processes {
-        body.push(process_row(&report.id, row, p, cx));
+        body.push(process_row(&report.id, report.runtime, row, p, cx));
     }
     body.push(heading(
         format!("Slots & docks ({})", section.slots.len()),

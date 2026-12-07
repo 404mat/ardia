@@ -32,6 +32,7 @@ impl InspectorSource for Fake {
                 name: "Alpha".into(),
                 version: "1.0.0".into(),
                 running: true,
+                runtime: 7,
                 processes: vec![ProcessRow {
                     id: 4,
                     pid: 4242,
@@ -128,7 +129,7 @@ fn the_inspector_lists_processes_slots_console_and_timings_per_plugin(cx: &mut T
         assert_eq!(section.slots[0].contribution, id);
         assert_eq!(section.slots[0].place.as_ref(), "content.overlay");
     });
-    bounds(&mut visual, "inspector-kill:a:4");
+    bounds(&mut visual, "inspector-kill:a:7:4");
     bounds(&mut visual, &format!("inspector-slot:{id}"));
     bounds(&mut visual, "inspector-reload:a");
     cx.update(|cx| assert!(handle.dispose(cx)));
@@ -173,7 +174,7 @@ fn hovering_a_slot_row_highlights_its_live_chrome_and_leaving_clears_it(cx: &mut
 fn reload_kill_and_disable_reach_the_plugin_manager(cx: &mut TestAppContext) {
     let (fake, _view, mut visual, handle) = open(cx);
     click(&mut visual, "inspector-reload:a");
-    click(&mut visual, "inspector-kill:a:4");
+    click(&mut visual, "inspector-kill:a:7:4");
     click(&mut visual, "inspector-disable:a");
     assert_eq!(
         *fake.actions.borrow(),
@@ -181,6 +182,7 @@ fn reload_kill_and_disable_reach_the_plugin_manager(cx: &mut TestAppContext) {
             InspectorAction::Reload("a".into()),
             InspectorAction::Kill {
                 plugin: "a".into(),
+                runtime: 7,
                 process: 4,
             },
             InspectorAction::Disable("a".into()),

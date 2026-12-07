@@ -272,6 +272,50 @@ pub fn note_window_activation(window: gpui::WindowId, active: bool, cx: &mut App
     }
 }
 
+pub fn cancel_pending(cx: &mut App) -> bool {
+    let Some(registry) = cx.try_global::<PluginKeymapRegistry>() else {
+        return false;
+    };
+    if registry.pending_since.is_none() {
+        return false;
+    }
+    cx.global_mut::<PluginKeymapRegistry>().cancel();
+    true
+}
+
+pub fn fire_pending(
+    origin: Option<gpui::WindowId>,
+    due: Instant,
+    active: Option<gpui::WindowId>,
+    cx: &mut App,
+) -> bool {
+    if !cx.has_global::<PluginKeymapRegistry>() {
+        return false;
+    }
+    if crate::chrome_slots::is_latched(cx) {
+        cx.global_mut::<PluginKeymapRegistry>().cancel();
+        return false;
+    }
+    let registry = cx.global_mut::<PluginKeymapRegistry>();
+    if !timer_may_fire(registry.pending_window(), origin, active) {
+        if registry.pending_window() == origin {
+            registry.cancel();
+        }
+        return false;
+    }
+    let Some(KeyOutcome::Run { owner, command }) = registry.tick(due) else {
+        return false;
+    };
+    ardia_telemetry::counts::count("plugin_shortcuts_fired");
+    let sink = cx
+        .try_global::<PluginCommandSink>()
+        .and_then(|sink| sink.0.clone());
+    if let Some(sink) = sink.as_ref() {
+        sink(&owner, &command, cx);
+    }
+    true
+}
+
 pub type OwnerFilter = std::rc::Rc<dyn Fn(&str) -> bool>;
 
 pub fn private_window_owners() -> OwnerFilter {
@@ -328,27 +372,8 @@ pub fn dispatch_live_in(
         cx.spawn(async move |cx| {
             cx.background_executor().timer(timeout).await;
             cx.update(|cx| {
-                if !cx.has_global::<PluginKeymapRegistry>() {
-                    return;
-                }
                 let active = cx.active_window().map(|handle| handle.window_id());
-                let registry = cx.global_mut::<PluginKeymapRegistry>();
-                if !timer_may_fire(registry.pending_window(), origin, active) {
-                    if registry.pending_window() == origin {
-                        registry.cancel();
-                    }
-                    return;
-                }
-                let outcome = registry.tick(now + timeout);
-                if let Some(KeyOutcome::Run { owner, command }) = outcome {
-                    ardia_telemetry::counts::count("plugin_shortcuts_fired");
-                    let sink = cx
-                        .try_global::<PluginCommandSink>()
-                        .and_then(|sink| sink.0.clone());
-                    if let Some(sink) = sink.as_ref() {
-                        sink(&owner, &command, cx);
-                    }
-                }
+                fire_pending(origin, now + timeout, active, cx);
             });
         })
         .detach();

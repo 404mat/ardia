@@ -57,6 +57,10 @@ impl Requests {
         self.latest.fetch_add(1, Ordering::AcqRel) + 1
     }
 
+    pub fn latest(&self) -> u64 {
+        self.latest.load(Ordering::Acquire)
+    }
+
     pub fn run_if_latest<R>(&self, stamp: u64, run: impl FnOnce() -> R) -> Option<R> {
         let _turn = self.turn.lock();
         (self.latest.load(Ordering::Acquire) == stamp).then(run)
@@ -93,9 +97,27 @@ pub fn decide_at_launch(
     now_ms: u64,
 ) -> Option<SafeModeReason> {
     let shift_held = !background && shift_held_now();
-    let verdict = crash_guard::note_launch(&crash_guard::path(data_dir), now_ms, plugins_active);
     let flag = flag || env_asks(std::env::var(SAFE_MODE_ENV).ok().as_deref());
-    launch_reason(LaunchAsk { flag, shift_held }, verdict)
+    decide_with(
+        data_dir,
+        LaunchAsk { flag, shift_held },
+        plugins_active,
+        now_ms,
+    )
+}
+
+pub fn decide_with(
+    data_dir: &Path,
+    ask: LaunchAsk,
+    plugins_active: bool,
+    now_ms: u64,
+) -> Option<SafeModeReason> {
+    let mut reason = None;
+    crash_guard::note_launch_deciding(&crash_guard::path(data_dir), now_ms, |verdict| {
+        reason = launch_reason(ask, verdict);
+        plugins_active && reason.is_none()
+    });
+    reason
 }
 
 #[cfg(target_os = "macos")]
@@ -176,6 +198,57 @@ mod tests {
             decide_at_launch(dir.path(), true, true, false, start + 6_000),
             Some(SafeModeReason::Flag)
         );
+    }
+
+    #[test]
+    fn quick_exits_from_a_forced_safe_mode_never_count_as_plugin_crashes() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = 1_800_000_000_000;
+        let forced = LaunchAsk {
+            flag: true,
+            shift_held: false,
+        };
+        let shifted = LaunchAsk {
+            flag: false,
+            shift_held: true,
+        };
+        let normal = LaunchAsk {
+            flag: false,
+            shift_held: false,
+        };
+        assert_eq!(
+            decide_with(dir.path(), forced, true, start),
+            Some(SafeModeReason::Flag)
+        );
+        assert_eq!(
+            decide_with(dir.path(), shifted, true, start + 2_000),
+            Some(SafeModeReason::ShiftAtLaunch)
+        );
+        assert_eq!(
+            decide_with(dir.path(), forced, true, start + 4_000),
+            Some(SafeModeReason::Flag)
+        );
+        let marker = crash_guard::read(&crash_guard::path(dir.path()));
+        assert!(marker.launches.iter().all(|launch| !launch.plugins));
+        assert_eq!(decide_with(dir.path(), normal, true, start + 6_000), None);
+    }
+
+    #[test]
+    fn a_crash_guard_boot_is_not_counted_against_the_next_launch() {
+        let dir = tempfile::tempdir().unwrap();
+        let start = 1_800_000_000_000;
+        let normal = LaunchAsk {
+            flag: false,
+            shift_held: false,
+        };
+        assert_eq!(decide_with(dir.path(), normal, true, start), None);
+        assert_eq!(decide_with(dir.path(), normal, true, start + 2_000), None);
+        assert_eq!(
+            decide_with(dir.path(), normal, true, start + 4_000),
+            Some(SafeModeReason::CrashGuard)
+        );
+        assert_eq!(decide_with(dir.path(), normal, true, start + 6_000), None);
+        assert_eq!(decide_with(dir.path(), normal, true, start + 8_000), None);
     }
 
     #[test]

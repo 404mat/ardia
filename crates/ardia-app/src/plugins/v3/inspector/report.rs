@@ -5,6 +5,8 @@ use ardia_ui::plugins::inspector::{AppReport, ExtensionRow, PluginReport, ViewTi
 
 use super::super::manager::{Inspected, Manager};
 use super::super::pillars::Pillars;
+use super::super::scripts::Rule;
+use super::super::url_match;
 use super::proc_stats::CpuMeter;
 
 pub fn console_rows(diagnostics: &Diagnostics) -> Vec<ConsoleLine> {
@@ -32,17 +34,37 @@ pub fn view_rows(diagnostics: &Diagnostics) -> Vec<ViewTimingRow> {
         .collect()
 }
 
-fn page_assets(pillars: &Pillars) -> (Vec<String>, Vec<String>) {
+pub const MATCHED: &str = "runs on the active tab";
+pub const UNMATCHED: &str = "declared, not on the active tab";
+pub const NO_TAB: &str = "declared, no active tab";
+
+pub fn match_status(rule: &Rule, active_url: Option<&str>) -> &'static str {
+    match active_url {
+        None => NO_TAB,
+        Some(url) if url_match::matches_url(&rule.matches, &rule.exclude_matches, url) => MATCHED,
+        Some(_) => UNMATCHED,
+    }
+}
+
+pub fn asset_row(kind: &str, id: &str, rule: &Rule, active_url: Option<&str>) -> String {
+    format!(
+        "{kind} {id}  {}  {}",
+        rule.matches.join(", "),
+        match_status(rule, active_url)
+    )
+}
+
+fn page_assets(pillars: &Pillars, active_url: Option<&str>) -> (Vec<String>, Vec<String>) {
     let set = pillars.scripts.lock();
     let scripts = set
         .scripts
         .iter()
-        .map(|script| format!("script {}  {}", script.id, script.rule.matches.join(", ")))
+        .map(|script| asset_row("script", &script.id, &script.rule, active_url))
         .collect();
     let styles = set
         .styles
         .iter()
-        .map(|style| format!("style {}  {}", style.id, style.rule.matches.join(", ")))
+        .map(|style| asset_row("style", &style.id, &style.rule, active_url))
         .collect();
     (scripts, styles)
 }
@@ -73,6 +95,7 @@ pub fn plugin_report(
         ..PluginReport::default()
     };
     if let Some(ctx) = ctx {
+        report.runtime = ctx.runtime_token;
         report.processes = ctx.processes.sampled_rows(meter, now);
         if let Some(runtime) = ctx.runtime() {
             report.console = console_rows(runtime.diagnostics());
@@ -89,7 +112,8 @@ pub fn plugin_report(
                 profile: owned.profile,
             })
             .collect();
-        let (scripts, styles) = page_assets(&pillars);
+        let active_url = manager.active_tab_url();
+        let (scripts, styles) = page_assets(&pillars, active_url.as_deref());
         report.scripts = scripts;
         report.styles = styles;
         report.bridge_clients = pillars.bridge().map_or(0, |bridge| bridge.clients().len());

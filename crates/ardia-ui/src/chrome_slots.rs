@@ -681,43 +681,47 @@ pub fn recover(cx: &mut App) -> bool {
     if !busy {
         return false;
     }
-    edit(cx, SlotTable::latch);
+    latch(cx);
     ardia_telemetry::counts::count("chrome_slots_recovered");
     tell_safe_mode(true, cx);
     true
 }
 
-pub type SafeModeObserver = Rc<dyn Fn(bool, &mut App)>;
+pub type SafeModeObserver = Rc<dyn Fn(bool, &mut App) -> Option<u64>>;
 
 #[derive(Default)]
-struct SafeModeHook(Option<SafeModeObserver>);
+struct SafeModeHook {
+    observer: Option<SafeModeObserver>,
+    latest: u64,
+}
 
 impl Global for SafeModeHook {}
 
 pub fn observe_safe_mode(observer: SafeModeObserver, cx: &mut App) {
-    cx.set_global(SafeModeHook(Some(observer)));
+    cx.default_global::<SafeModeHook>().observer = Some(observer);
+}
+
+pub fn latest_safe_mode_request(cx: &App) -> u64 {
+    cx.try_global::<SafeModeHook>()
+        .map_or(0, |hook| hook.latest)
 }
 
 fn tell_safe_mode(on: bool, cx: &mut App) {
-    if let Some(observer) = cx
+    let observer = cx
         .try_global::<SafeModeHook>()
-        .and_then(|hook| hook.0.clone())
-    {
-        observer(on, cx);
+        .and_then(|hook| hook.observer.clone());
+    if let Some(seq) = observer.and_then(|observer| observer(on, cx)) {
+        let hook = cx.default_global::<SafeModeHook>();
+        hook.latest = hook.latest.max(seq);
     }
 }
 
-pub fn enter_safe_mode(cx: &mut App) -> bool {
-    if is_latched(cx) {
-        return false;
-    }
+fn latch(cx: &mut App) {
     edit(cx, SlotTable::latch);
-    ardia_telemetry::counts::count("chrome_slots_safe_mode_latched");
-    tell_safe_mode(true, cx);
-    true
+    crate::keybindings::plugins::cancel_pending(cx);
 }
 
-pub fn exit_safe_mode(cx: &mut App) -> bool {
+fn unlatch(cx: &mut App) -> bool {
     let muted = cx.try_global::<Registry>().is_some_and(|registry| {
         registry.table.latched || registry.table.muted.iter().any(|muted| *muted)
     });
@@ -731,7 +735,40 @@ pub fn exit_safe_mode(cx: &mut App) -> bool {
             *revision += 1;
         }
     });
+    true
+}
+
+pub fn enter_safe_mode(cx: &mut App) -> bool {
+    if is_latched(cx) {
+        return false;
+    }
+    latch(cx);
+    ardia_telemetry::counts::count("chrome_slots_safe_mode_latched");
+    tell_safe_mode(true, cx);
+    true
+}
+
+pub fn exit_safe_mode(cx: &mut App) -> bool {
+    if !unlatch(cx) {
+        return false;
+    }
     tell_safe_mode(false, cx);
+    true
+}
+
+pub fn acknowledge_safe_mode(on: bool, seq: u64, cx: &mut App) -> bool {
+    if seq < latest_safe_mode_request(cx) {
+        ardia_telemetry::counts::count("chrome_slots_safe_mode_stale_acks");
+        return false;
+    }
+    cx.default_global::<SafeModeHook>().latest = seq;
+    if !on {
+        return unlatch(cx);
+    }
+    if is_latched(cx) {
+        return false;
+    }
+    latch(cx);
     true
 }
 
@@ -984,6 +1021,16 @@ pub fn shown_dock_panels_in(
     docks: &ardia_state::docks::Docks,
     private: bool,
 ) -> Vec<(DockEdge, DockPanel)> {
+    shown_dock_handles_in(docks, private)
+        .into_iter()
+        .map(|(edge, _, panel)| (edge, panel))
+        .collect()
+}
+
+pub fn shown_dock_handles_in(
+    docks: &ardia_state::docks::Docks,
+    private: bool,
+) -> Vec<(DockEdge, u64, DockPanel)> {
     with_table(|table| {
         DockEdge::ALL
             .into_iter()
@@ -997,7 +1044,7 @@ pub fn shown_dock_panels_in(
             .filter(|(_, entry)| !docks.is_removed(&entry.panel.id))
             .map(|(home, entry)| (docks.edge_of(&entry.panel.id).unwrap_or(home), entry))
             .filter(|(edge, _)| !table.muted[SlotId::dock(*edge).index()])
-            .map(|(edge, entry)| (edge, entry.panel.clone()))
+            .map(|(edge, entry)| (edge, entry.id, entry.panel.clone()))
             .collect()
     })
     .unwrap_or_default()
@@ -1005,7 +1052,7 @@ pub fn shown_dock_panels_in(
 
 pub const HIGHLIGHT_OUTLINE: u32 = 0x3a86ff;
 
-fn outlined(id: u64, fills: bool, element: AnyElement) -> AnyElement {
+pub(crate) fn outlined(id: u64, fills: bool, element: AnyElement) -> AnyElement {
     let selector = format!("slot-highlight:{id}");
     let frame = div().relative();
     let frame = if fills { frame.size_full() } else { frame };
@@ -1513,9 +1560,21 @@ mod window_views;
 
 pub use window_views::{MAX_WINDOW_VIEWS, MakeWindowView, window_view_contribution};
 
+pub fn forget_window_views(window: &str) -> usize {
+    window_views::forget_window(window)
+}
+
+pub fn kept_window_views(window: &str) -> Vec<(&'static str, usize)> {
+    window_views::kept_for(window)
+}
+
 #[cfg(test)]
 #[path = "chrome_slots_latch_tests.rs"]
 mod latch_tests;
+
+#[cfg(test)]
+#[path = "chrome_slots_safe_mode_tests.rs"]
+mod safe_mode_tests;
 
 #[cfg(test)]
 mod tests {

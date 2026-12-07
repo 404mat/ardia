@@ -136,12 +136,15 @@ impl Manager {
         let started = Instant::now();
         self.discover();
         telemetry::took(Timing::Discovery, started.elapsed());
+        let paused = self.refuses_in_safe_mode();
         let keep: BTreeSet<String> = self
             .ids()
             .into_iter()
             .filter(|id| {
-                self.effective(id)
-                    .is_some_and(|effective| effective.enabled)
+                !paused
+                    && self
+                        .effective(id)
+                        .is_some_and(|effective| effective.enabled)
             })
             .collect();
         self.pillar_shared.reconcile_orphans(keep);
@@ -170,7 +173,7 @@ impl Manager {
     }
 
     fn discover_locked(&self) {
-        let found = discovery::discover(&self.roots());
+        let found = self.discovered();
         let listed: BTreeSet<String> = found.iter().map(|found| found.id.clone()).collect();
         let mut fresh = Vec::new();
         let mut stale = Vec::new();
@@ -286,6 +289,14 @@ impl Manager {
     }
 
     fn enable_locked(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        let started = self.start_locked(id);
+        if started.is_err() && !self.closing() {
+            self.refresh_hot();
+        }
+        started
+    }
+
+    fn start_locked(self: &Arc<Self>, id: &str) -> Result<(), String> {
         if self.closing() {
             return Err(CLOSING.into());
         }

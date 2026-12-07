@@ -70,6 +70,7 @@ function fakeEvents() {
   return {
     command: event<{ command: string }>(),
     opened: event<TabLike>(),
+    updated: event<TabLike>(),
     closed: event<{ id: string }>(),
     activeChanged: event<TabLike | null>(),
   };
@@ -229,4 +230,48 @@ test("pressing Split twice while a new tab is still opening opens only one tab",
   assert.deepEqual(opened, ["ardia://newtab"]);
   assert.deepEqual(store.state.panes, ["a", "new-1", "b"]);
   assert.equal(store.opening, false);
+});
+
+test("a tiled tab moved to another window leaves no blank pane behind", async () => {
+  const { host, tabs } = fakeHost(["a", "b", "c"]);
+  const shell = new Shell();
+  const fired = fakeEvents();
+  wire(shell, host, fired);
+  await settle();
+  const first = storeFor(shell, host, "w1");
+  const second = storeFor(shell, host, "w2");
+  await settle();
+  assert.deepEqual(first.state.panes, ["a", "b"]);
+  const moved = tabs.find((tab) => tab.id === "b");
+  assert.ok(moved);
+  moved.windowId = "w2";
+  fired.updated.fire({ id: "b", windowId: "w2" });
+  assert.ok(!first.state.panes.includes("b"), "window A drops the moved tab at once");
+  assert.ok(first.state.panes.length >= 1);
+  assert.ok(first.state.panes.every((id) => tabs.find((tab) => tab.id === id)?.windowId === "w1"));
+  assert.ok(second.state.panes.every((id) => tabs.find((tab) => tab.id === id)?.windowId === "w2"));
+});
+
+test("each window seeds from its own active tab, not the focused window's", () => {
+  const { host, tabs } = fakeHost(["a", "b"], "a");
+  tabs.push({ id: "x", windowId: "w2" }, { id: "y", windowId: "w2", active: true });
+  const shell = new Shell();
+  const second = storeFor(shell, host, "w2");
+  assert.equal(host.active()?.windowId, "w1", "w1 is the focused window");
+  assert.equal(second.state.panes[0], "y");
+  assert.equal(second.state.focus, 0);
+});
+
+test("remounting a window's view replaces its listener instead of adding one", () => {
+  const store = new Store("w1");
+  const seen: number[] = [];
+  for (let mount = 0; mount < 5; mount++) store.bindView(() => seen.push(mount));
+  assert.equal(store.listenerCount(), 1);
+  store.set({ panes: ["a"], focus: 0 });
+  assert.deepEqual(seen, [4], "only the live view hears the change");
+  const unbind = store.bindView(() => seen.push(9));
+  unbind();
+  assert.equal(store.listenerCount(), 0);
+  store.set({ panes: ["b"], focus: 0 });
+  assert.deepEqual(seen, [4]);
 });

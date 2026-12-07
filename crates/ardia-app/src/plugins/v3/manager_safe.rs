@@ -35,6 +35,11 @@ impl Manager {
     }
 
     pub fn enter_safe_mode(self: &Arc<Self>, reason: SafeModeReason) -> bool {
+        let seq = self.safe_mode_requests.latest();
+        self.enter_safe_mode_as(reason, seq)
+    }
+
+    fn enter_safe_mode_as(self: &Arc<Self>, reason: SafeModeReason, seq: u64) -> bool {
         let _serial = self.lifecycle.lock();
         {
             let mut on = self.safe_mode.lock();
@@ -43,12 +48,13 @@ impl Manager {
             }
             *on = Some(reason);
         }
-        self.ui.send(UiOp::SafeMode(true));
+        self.ui.send(UiOp::SafeMode { on: true, seq });
         let paused = self
             .ids()
             .iter()
-            .filter(|id| self.stop_locked(id, false))
+            .filter(|id| self.disable_locked(id))
             .count();
+        self.refresh_hot();
         ardia_telemetry::counts::count(counted(reason));
         ardia_telemetry::counts::add("plugins_v3_safe_mode_paused", paused as u64);
         log::warn!(target: "ardia_app::plugins::v3", "Safe Mode is on ({}): paused {paused} plugin(s)", reason.as_str());
@@ -58,11 +64,16 @@ impl Manager {
     }
 
     pub fn exit_safe_mode(self: &Arc<Self>) -> Result<usize, String> {
+        let seq = self.safe_mode_requests.latest();
+        self.exit_safe_mode_as(seq)
+    }
+
+    fn exit_safe_mode_as(self: &Arc<Self>, seq: u64) -> Result<usize, String> {
         let _serial = self.lifecycle.lock();
         if self.safe_mode.lock().take().is_none() {
             return Ok(0);
         }
-        self.ui.send(UiOp::SafeMode(false));
+        self.ui.send(UiOp::SafeMode { on: false, seq });
         let mut started = 0;
         let mut problems = Vec::new();
         for id in self.ids() {
@@ -77,6 +88,7 @@ impl Manager {
                 Err(problem) => problems.push(format!("{id}: {problem}")),
             }
         }
+        self.refresh_hot();
         ardia_telemetry::counts::count("plugins_v3_safe_mode_exited");
         self.env.changed();
         if problems.is_empty() {
@@ -94,10 +106,10 @@ impl Manager {
         self.safe_mode_requests
             .run_if_latest(stamp, || match wish {
                 Some(reason) => {
-                    self.enter_safe_mode(reason);
+                    self.enter_safe_mode_as(reason, stamp);
                 }
                 None => {
-                    if let Err(problem) = self.exit_safe_mode() {
+                    if let Err(problem) = self.exit_safe_mode_as(stamp) {
                         log::warn!(target: "ardia_app::plugins::v3", "plugins didn't all resume: {problem}");
                     }
                 }
@@ -105,7 +117,7 @@ impl Manager {
             .is_some()
     }
 
-    pub fn request_safe_mode(self: &Arc<Self>, wish: Option<SafeModeReason>) -> bool {
+    pub fn request_safe_mode(self: &Arc<Self>, wish: Option<SafeModeReason>) -> u64 {
         let stamp = self.safe_mode_stamp();
         let manager = Arc::clone(self);
         let spawned = crate::counted::thread_under(
@@ -118,7 +130,7 @@ impl Manager {
         if spawned.is_err() {
             log::warn!(target: "ardia_app::plugins::v3", "couldn't change Safe Mode");
         }
-        spawned.is_ok()
+        stamp
     }
 
     pub fn reload_timed(self: &Arc<Self>, id: &str) -> Result<Duration, String> {
@@ -165,21 +177,29 @@ impl Manager {
                 Some(running) => Some(Tracked {
                     id: id.clone(),
                     dir: running.dir.clone(),
-                    manifest: running.ctx.manifest.clone(),
+                    manifest: Some(running.ctx.manifest.clone()),
                 }),
                 None => {
-                    let manifest = entry.found.manifest.as_ref().ok()?;
-                    let enabled = book.get(id).is_some_and(|grants| {
-                        super::super::grants::effective(manifest, grants).enabled
-                    });
+                    let grants = book.get(id)?;
+                    let enabled = match &entry.found.manifest {
+                        Ok(manifest) => super::super::grants::effective(manifest, grants).enabled,
+                        Err(_) => grants.enabled,
+                    };
                     enabled.then(|| Tracked {
                         id: id.clone(),
                         dir: entry.found.dir.clone(),
-                        manifest: manifest.clone(),
+                        manifest: entry.found.manifest.as_ref().ok().cloned(),
                     })
                 }
             })
             .collect()
+    }
+
+    #[cfg(test)]
+    pub fn install_hot(&self, hot: Arc<super::super::hot_reload::HotReloader>) {
+        if let Some(previous) = self.hot.lock().replace(hot) {
+            previous.stop();
+        }
     }
 
     pub(super) fn stop_hot_reload(&self) {

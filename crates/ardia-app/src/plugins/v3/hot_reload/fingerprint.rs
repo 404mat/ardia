@@ -1,10 +1,12 @@
 use std::collections::BTreeMap;
+use std::io::Read;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
 pub const MAX_ENTRIES: usize = 4096;
 pub const MAX_DEPTH: usize = 16;
 pub const HASHED_BYTES: u64 = 256 * 1024;
+pub const READ_BUDGET: u64 = 8 * 1024 * 1024;
 pub const SKIPPED: &[&str] = &[".git", "node_modules", ".DS_Store", "target"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -19,6 +21,8 @@ pub struct Fingerprint {
     files: BTreeMap<String, Stamp>,
     seen: usize,
     capped: bool,
+    read: u64,
+    budget: u64,
 }
 
 fn fnv(bytes: &[u8]) -> u64 {
@@ -27,14 +31,33 @@ fn fnv(bytes: &[u8]) -> u64 {
     })
 }
 
-fn stamp(path: &Path, meta: &std::fs::Metadata) -> Stamp {
+fn digest_within(path: &Path, out: &mut Fingerprint) -> u64 {
+    let remaining = out.budget.saturating_sub(out.read);
+    let limit = remaining.min(HASHED_BYTES + 1);
+    if limit == 0 {
+        return 0;
+    }
+    let Ok(file) = std::fs::File::open(path) else {
+        return 0;
+    };
+    let mut bytes = Vec::new();
+    let read = file.take(limit).read_to_end(&mut bytes).unwrap_or(0) as u64;
+    out.read += read;
+    if read > HASHED_BYTES || (read == limit && limit <= HASHED_BYTES) {
+        0
+    } else {
+        fnv(&bytes)
+    }
+}
+
+fn stamp(path: &Path, meta: &std::fs::Metadata, out: &mut Fingerprint) -> Stamp {
     let modified_ns = meta
         .modified()
         .ok()
         .and_then(|at| at.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |since| since.as_nanos());
     let digest = if meta.len() <= HASHED_BYTES {
-        std::fs::read(path).map_or(0, |bytes| fnv(&bytes))
+        digest_within(path, out)
     } else {
         0
     };
@@ -88,16 +111,28 @@ fn walk(dir: &Path, prefix: &str, depth: usize, out: &mut Fingerprint) {
         if meta.is_dir() {
             walk(&path, &relative, depth + 1, out);
         } else if meta.is_file() {
-            out.files.insert(relative, stamp(&path, &meta));
+            let stamped = stamp(&path, &meta, out);
+            out.files.insert(relative, stamped);
         }
     }
 }
 
 impl Fingerprint {
     pub fn scan(dir: &Path) -> Fingerprint {
-        let mut out = Fingerprint::default();
+        Fingerprint::scan_within(dir, READ_BUDGET)
+    }
+
+    pub fn scan_within(dir: &Path, budget: u64) -> Fingerprint {
+        let mut out = Fingerprint {
+            budget,
+            ..Fingerprint::default()
+        };
         walk(dir, "", 0, &mut out);
         out
+    }
+
+    pub fn read_bytes(&self) -> u64 {
+        self.read
     }
 
     pub fn len(&self) -> usize {
@@ -206,6 +241,26 @@ mod tests {
         assert!(prints.capped());
         assert!(prints.seen <= MAX_ENTRIES, "{}", prints.seen);
         assert!(prints.len() <= 1);
+    }
+
+    #[test]
+    fn hashing_reads_stop_at_the_aggregate_budget_whatever_the_files_claim() {
+        let dir = tempfile::tempdir().unwrap();
+        for at in 0..10 {
+            write(dir.path(), &format!("src/f{at}.ts"), &"x".repeat(1000));
+        }
+        let prints = Fingerprint::scan_within(dir.path(), 2_500);
+        assert_eq!(prints.len(), 10, "every file is still stamped");
+        assert!(prints.read_bytes() <= 2_500, "{}", prints.read_bytes());
+        let hashed = prints
+            .files
+            .values()
+            .filter(|stamp| stamp.digest != 0)
+            .count();
+        assert_eq!(hashed, 2, "only whole files inside the budget are hashed");
+        let full = Fingerprint::scan(dir.path());
+        assert_eq!(full.read_bytes(), 10_000);
+        assert!(full.files.values().all(|stamp| stamp.digest != 0));
     }
 
     #[test]

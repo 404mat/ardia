@@ -51,6 +51,29 @@ fn listed(root: &Path) -> Vec<String> {
     names
 }
 
+pub fn unparsable(dir: &Path) -> Option<Vec<String>> {
+    let text = read_manifest_text(dir)?;
+    serde_json::from_str::<serde_json::Value>(&text)
+        .err()
+        .map(|error| vec![format!("{MANIFEST_FILE}: {error}")])
+}
+
+pub fn keep_broken(found: &mut Vec<Found>, known: Vec<(String, PathBuf, Source)>) {
+    for (id, dir, source) in known {
+        if found.iter().any(|listed| listed.id == id) {
+            continue;
+        }
+        if let Some(problems) = unparsable(&dir) {
+            found.push(Found {
+                id,
+                dir,
+                source,
+                manifest: Err(problems),
+            });
+        }
+    }
+}
+
 pub fn load(dir: &Path, name: &str) -> Option<Result<ManifestV3, Vec<String>>> {
     let text = read_manifest_text(dir)?;
     if !declares_v3(&text) {

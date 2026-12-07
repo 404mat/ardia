@@ -46,6 +46,8 @@ mod inflight_tests;
 #[cfg(test)]
 mod late_tests;
 #[cfg(test)]
+mod page_assets_tests;
+#[cfg(test)]
 mod pillars_tests;
 #[cfg(test)]
 mod reply_tests;
@@ -55,6 +57,8 @@ mod review_live_tests;
 mod review_tests;
 #[cfg(test)]
 mod rollback_tests;
+#[cfg(test)]
+mod safe_mode_tests;
 #[cfg(test)]
 mod settle_tests;
 #[cfg(test)]
@@ -169,9 +173,12 @@ pub fn install_ui(cx: &mut gpui::App, coordinator: &Arc<AppCoordinator>) {
     let latching = Arc::downgrade(coordinator);
     ardia_ui::chrome_slots::observe_safe_mode(
         std::rc::Rc::new(move |on: bool, _: &mut gpui::App| {
-            if let Some(manager) = latching.upgrade().and_then(|c| c.plugins_v3()) {
-                manager.request_safe_mode(on.then_some(safe_mode::SafeModeReason::Chord));
-            }
+            latching
+                .upgrade()
+                .and_then(|c| c.plugins_v3())
+                .map(|manager| {
+                    manager.request_safe_mode(on.then_some(safe_mode::SafeModeReason::Chord))
+                })
         }),
         cx,
     );

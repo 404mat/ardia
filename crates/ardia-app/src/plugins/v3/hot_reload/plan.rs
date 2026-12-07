@@ -103,6 +103,21 @@ pub fn plan(manifest: &ManifestV3, changed: &[String]) -> Plan {
     plan
 }
 
+pub fn unparsed(changed: &[String]) -> Plan {
+    let mut plan = Plan::default();
+    for relative in changed {
+        let relative = tidy(relative);
+        let hidden = relative
+            .split('/')
+            .any(|part| part.is_empty() || part.starts_with('.'));
+        if !hidden {
+            plan.manifest = true;
+            plan.files.push(relative.to_owned());
+        }
+    }
+    plan
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -156,6 +171,18 @@ mod tests {
         assert_eq!(plan.files, vec!["styles/page.css", "ext/content.js"]);
         assert!(super::plan(&manifest, &["notes.txt".to_owned()]).is_empty());
         assert!(super::plan(&manifest, &["src/panel.tsx".to_owned()]).restarts_runtime());
+    }
+
+    #[test]
+    fn a_plugin_whose_manifest_does_not_parse_restarts_on_any_visible_save() {
+        let plan = unparsed(&[
+            "plugin.json".to_owned(),
+            "src/.main.ts.swp".to_owned(),
+            "styles/page.css".to_owned(),
+        ]);
+        assert!(plan.restarts_runtime());
+        assert_eq!(plan.files, vec!["plugin.json", "styles/page.css"]);
+        assert!(unparsed(&[".git/HEAD".to_owned()]).is_empty());
     }
 
     #[test]

@@ -16,10 +16,10 @@ export default function ZenShell(props: Props, cx: ViewContext<Props>) {
   const windowId = props.windowId ?? host.active()?.windowId ?? "";
   const store = storeFor(shell, host, windowId);
   const [tiling, setTiling] = cx.useState<Tiling>(() => store.state);
-  const listening = cx.useRef<boolean>(false);
-  if (!listening.current) {
-    listening.current = true;
-    store.subscribe(setTiling);
+  const bound = cx.useRef<string | null>(null);
+  if (bound.current !== store.windowId) {
+    bound.current = store.windowId;
+    store.bindView(setTiling);
   }
 
   const pane = (index: number) => {

@@ -79,6 +79,7 @@ fn the_report_shows_processes_extensions_console_and_reload_time_for_a_live_plug
             &manager,
             InspectorAction::Kill {
                 plugin: PLUGIN.into(),
+                runtime: ctx.runtime_token,
                 process: 1,
             }
         ),
@@ -90,6 +91,7 @@ fn the_report_shows_processes_extensions_console_and_reload_time_for_a_live_plug
             &manager,
             InspectorAction::Kill {
                 plugin: PLUGIN.into(),
+                runtime: ctx.runtime_token,
                 process: 2,
             }
         )
@@ -109,6 +111,87 @@ fn the_report_shows_processes_extensions_console_and_reload_time_for_a_live_plug
     let after = report::report(&manager, &mut meter, Instant::now());
     assert!(after.plugins[0].last_reload_ms.is_some());
     manager.shutdown();
+}
+
+#[test]
+fn a_kill_from_a_stale_row_never_reaches_the_reloaded_runtime() {
+    let data = tempfile::tempdir().unwrap();
+    let config = tempfile::tempdir().unwrap();
+    let (_engine, manager) = running(data.path(), config.path());
+    let quiet = |hits: &Arc<AtomicUsize>| {
+        let hits = Arc::clone(hits);
+        Arc::new(move || {
+            hits.fetch_add(1, Ordering::SeqCst);
+        })
+    };
+    let old_hits = Arc::new(AtomicUsize::new(0));
+    let old = manager.running(PLUGIN).unwrap();
+    old.processes
+        .started(1, std::process::id(), vec!["old".into()], quiet(&old_hits));
+    let stale = report::report(&manager, &mut CpuMeter::default(), Instant::now());
+    let stale_runtime = stale.plugins[0].runtime;
+    assert_eq!(stale_runtime, old.runtime_token);
+    let stale_process = stale.plugins[0].processes[0].id;
+
+    assert_eq!(manager.reload(PLUGIN), Ok(()));
+    let fresh = manager.running(PLUGIN).unwrap();
+    assert_ne!(fresh.runtime_token, stale_runtime);
+    let new_hits = Arc::new(AtomicUsize::new(0));
+    fresh
+        .processes
+        .started(1, std::process::id(), vec!["new".into()], quiet(&new_hits));
+    let stale_kill = InspectorAction::Kill {
+        plugin: PLUGIN.into(),
+        runtime: stale_runtime,
+        process: stale_process,
+    };
+    assert!(run(&manager, stale_kill).is_err());
+    assert_eq!(
+        new_hits.load(Ordering::SeqCst),
+        0,
+        "the replacement's process with the same id survives"
+    );
+    assert_eq!(
+        run(
+            &manager,
+            InspectorAction::Kill {
+                plugin: PLUGIN.into(),
+                runtime: fresh.runtime_token,
+                process: 1,
+            }
+        ),
+        Ok(())
+    );
+    assert_eq!(new_hits.load(Ordering::SeqCst), 1);
+    manager.shutdown();
+}
+
+#[test]
+fn script_rows_say_whether_they_run_on_the_active_tab() {
+    use super::super::scripts::Rule;
+    let rule = Rule {
+        matches: vec!["https://*.example.com/*".into()],
+        exclude_matches: vec!["https://*.example.com/admin/*".into()],
+        all_frames: false,
+    };
+    assert_eq!(
+        report::match_status(&rule, Some("https://www.example.com/a")),
+        report::MATCHED
+    );
+    assert_eq!(
+        report::match_status(&rule, Some("https://www.example.com/admin/x")),
+        report::UNMATCHED,
+        "an exclusion wins"
+    );
+    assert_eq!(
+        report::match_status(&rule, Some("https://other.test/")),
+        report::UNMATCHED
+    );
+    assert_eq!(report::match_status(&rule, None), report::NO_TAB);
+    assert_eq!(
+        report::asset_row("style", "page", &rule, Some("https://example.com/")),
+        format!("style page  https://*.example.com/*  {}", report::MATCHED)
+    );
 }
 
 #[test]
@@ -201,8 +284,8 @@ fn a_stale_safe_mode_enter_never_overrides_a_newer_exit() {
     assert!(manager.is_running(PLUGIN));
 
     for _ in 0..3 {
-        assert!(manager.request_safe_mode(Some(SafeModeReason::Chord)));
-        assert!(manager.request_safe_mode(None));
+        assert!(manager.request_safe_mode(Some(SafeModeReason::Chord)) > 0);
+        assert!(manager.request_safe_mode(None) > 0);
     }
     let settled = manager.safe_mode_stamp();
     assert!(manager.answer_safe_mode(settled, None));

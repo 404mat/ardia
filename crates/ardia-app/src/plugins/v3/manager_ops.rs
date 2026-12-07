@@ -401,6 +401,23 @@ impl Manager {
             .and_then(|running| running.pillars.clone())
     }
 
+    pub(super) fn discovered(&self) -> Vec<super::super::discovery::Found> {
+        let mut found = super::super::discovery::discover(&self.roots());
+        let known = self
+            .plugins
+            .lock()
+            .iter()
+            .map(|(id, entry)| (id.clone(), entry.found.dir.clone(), entry.found.source))
+            .collect();
+        super::super::discovery::keep_broken(&mut found, known);
+        found
+    }
+
+    pub fn active_tab_url(&self) -> Option<String> {
+        let state = self.env.state()?;
+        super::super::host::browser::active_tab(&state, false).map(|tab| tab.url)
+    }
+
     pub fn settle_extensions(&self, within: Duration) -> bool {
         self.pillar_shared.lane.settle(within)
     }
