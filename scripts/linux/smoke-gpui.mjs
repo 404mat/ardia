@@ -1001,7 +1001,7 @@ export async function verifyWaylandChromeInput({ sway, listTabs, exited, results
   const before = (await listTabs()).length;
   await runTool(tools.wtype ?? "wtype", NEW_TAB_KEYS, env, "wtype", 30_000);
   let count = before;
-  const deadline = Date.now() + 15_000;
+  const deadline = Date.now() + (tools.stageTimeoutMs ?? 15_000);
   while (Date.now() < deadline) {
     if (exited()) throw new Error(`Ardia exited (code=${exited().code}) while waiting for Ctrl+T to open a tab`);
     count = (await listTabs()).length;
@@ -1060,7 +1060,7 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     await swaymsg("seat", "-", "cursor", "press", "button1");
     await waitTick(50);
     await swaymsg("seat", "-", "cursor", "release", "button1");
-    await waitUntil(() => server.events("click").length > 0, 10_000, "the page to count a click", exited);
+    await waitUntil(() => server.events("click").length > 0, tools.stageTimeoutMs ?? 10_000, "the page to count a click", exited);
     await waitTick(500);
     const clicks = server.events("click").length;
     if (clicks !== 1) throw new Error(`pointer: one swaymsg click at (${x},${y}) reached the page ${clicks} times`);
@@ -1068,7 +1068,7 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
 
     await runTool(tools.wtype ?? "wtype", ["-s", "1000", "-d", "30", TYPED_TEXT], env, "wtype", 60_000);
     const typed = () => server.events("input").at(-1)?.value;
-    await waitUntil(() => typed() === TYPED_TEXT || (typed() ?? "").length > TYPED_TEXT.length, 15_000, `the page to see '${TYPED_TEXT}' typed`, exited).catch((error) => {
+    await waitUntil(() => typed() === TYPED_TEXT || (typed() ?? "").length > TYPED_TEXT.length, tools.stageTimeoutMs ?? 15_000, `the page to see '${TYPED_TEXT}' typed`, exited).catch((error) => {
       throw new Error(`keyboard: ${error.message} (it holds '${typed() ?? ""}')`);
     });
     await waitTick(500);
@@ -1096,7 +1096,7 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     await waitTick(50);
     await swaymsg("seat", "-", "cursor", "release", "button3");
     let covered = 0;
-    const menuDeadline = Date.now() + 5_000;
+    const menuDeadline = Date.now() + (tools.stageTimeoutMs ?? 5_000);
     while (Date.now() < menuDeadline) {
       covered = 1 - pageShare(await capture("wayland-menu.png"), box);
       if (covered >= 0.9) break;
@@ -1106,7 +1106,7 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     results.push(`PASS  menu: the sidebar's context menu draws over the page, covering ${(covered * 100).toFixed(1)}% of the ${box.width}x${box.height} box at (${box.x},${box.y}) (wayland-menu.png)`);
     await runTool(tools.wtype ?? "wtype", ESCAPE_KEYS, env, "wtype");
     let shown = 0;
-    const closeDeadline = Date.now() + 5_000;
+    const closeDeadline = Date.now() + (tools.stageTimeoutMs ?? 5_000);
     while (Date.now() < closeDeadline) {
       shown = pageShare(await capture("wayland-menu-closed.png"), box);
       if (shown >= 0.98) break;
@@ -1122,7 +1122,7 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     await runTool(tools.wtype ?? "wtype", NEW_TAB_KEYS, env, "wtype");
     const barMinimum = Math.round(COMMAND_BAR_MIN_POINTS * viewport.scale * viewport.scale);
     let barPixels = 0;
-    const barDeadline = Date.now() + 5_000;
+    const barDeadline = Date.now() + (tools.stageTimeoutMs ?? 5_000);
     while (Date.now() < barDeadline) {
       barPixels = coveredPagePixels(await capture("wayland-command-bar.png"), page);
       if (barPixels >= barMinimum) break;
@@ -1132,7 +1132,7 @@ export async function verifyWaylandPage({ sway, server, outRoot, runtime, pids, 
     results.push(`PASS  command bar: Ctrl+T over the page opened the command bar over it, covering ${barPixels} of the page's pixels (wayland-command-bar.png)`);
     await runTool(tools.wtype ?? "wtype", ESCAPE_KEYS, env, "wtype");
     let leftCovered = barPixels;
-    const barCloseDeadline = Date.now() + 5_000;
+    const barCloseDeadline = Date.now() + (tools.stageTimeoutMs ?? 5_000);
     while (Date.now() < barCloseDeadline) {
       leftCovered = coveredPagePixels(await capture("wayland-command-bar-closed.png"), page);
       if (leftCovered <= page.width * page.height * 0.02) break;
@@ -1739,7 +1739,7 @@ export async function runSmoke(options) {
         const listed = await client.request(chromeId, "list_tabs", {});
         return Array.isArray(listed) ? listed : [];
       };
-      await verifyWaylandChromeInput({ sway, listTabs, exited: () => exitInfo, results, allowGap: options.allowChromeInputGap, tools: { wtype: options.wtype } });
+      await verifyWaylandChromeInput({ sway, listTabs, exited: () => exitInfo, results, allowGap: options.allowChromeInputGap, tools: { wtype: options.wtype, stageTimeoutMs: options.stageTimeoutMs } });
     }
 
     const opened = await client.request(3, "new_tab", { url: server.url });
@@ -1767,7 +1767,7 @@ export async function runSmoke(options) {
     results.push(`PASS  new_tab + list_tabs -> loaded ${loadedTab.id} (${loadedTab.url}, title='${loadedTab.title}', hits=${server.hits()}, total tabs=${tabs.length})`);
 
     if (sway) {
-      const tools = { swaymsg: options.swaymsg, grim: options.grim, wtype: options.wtype, procRoot: options.procRoot, frameTimeoutMs: options.frameTimeoutMs };
+      const tools = { swaymsg: options.swaymsg, grim: options.grim, wtype: options.wtype, procRoot: options.procRoot, frameTimeoutMs: options.frameTimeoutMs, stageTimeoutMs: options.stageTimeoutMs };
       const setSettings = async (values) => {
         const set = await client.request(reqId, "settings.set", { values });
         reqId += 1;
