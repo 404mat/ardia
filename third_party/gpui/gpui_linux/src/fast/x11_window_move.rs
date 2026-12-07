@@ -163,6 +163,10 @@ pub(crate) fn released(window: &X11WindowStatePtr, event: &xinput::ButtonRelease
     }
 }
 
+pub(crate) fn unmapped(window: &X11WindowStatePtr) {
+    ended(window);
+}
+
 fn ended(window: &X11WindowStatePtr) {
     window.state.borrow_mut().fast_window_move = WindowMove::default();
 }

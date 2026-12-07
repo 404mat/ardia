@@ -404,6 +404,7 @@ mod linux_host {
             );
             a_window_move_no_window_manager_takes_follows_the_pointer(&host, &platform, &engine);
             an_extra_press_neither_ends_the_move_nor_keeps_the_pointer(&host, &platform, &engine);
+            unmapping_the_window_ends_the_move(&host, &platform, &engine);
             hyprlands_window_manager_gets_the_client_move(&host, &platform, &engine);
             any_other_window_manager_gets_only_the_move_request(&host, &platform, &engine);
         }
@@ -1487,6 +1488,45 @@ mod linux_host {
             device_bounds(window.as_ref()),
             [210, 190, 400, 300],
             "the move ends with the button that started it"
+        );
+        drop(window);
+        host.pump_for(Duration::from_millis(20));
+    }
+
+    fn unmapping_the_window_ends_the_move(
+        host: &PollLoop,
+        platform: &Rc<dyn Platform>,
+        engine: &RustConnection,
+    ) {
+        let (window, xid, presses) = window_that_moves_on_press(host, platform, engine, 10);
+        press_at(host, engine, &presses, (150, 120));
+        move_to(
+            host,
+            engine,
+            window.as_ref(),
+            (200, 160),
+            [150, 140, 400, 300],
+            "the move to start",
+        );
+        engine.unmap_window(xid).unwrap();
+        engine.sync().unwrap();
+        host.pump_until(|| !is_viewable(engine, xid), "the window to unmap");
+        engine.map_window(xid).unwrap();
+        engine.sync().unwrap();
+        host.pump_until(|| is_viewable(engine, xid), "the window to map again");
+        host.pump_for(Duration::from_millis(20));
+        fake_pointer(engine, xproto::MOTION_NOTIFY_EVENT, 0, Some((300, 300)));
+        host.pump_for(Duration::from_millis(60));
+        assert_eq!(
+            device_bounds(window.as_ref()),
+            [150, 140, 400, 300],
+            "unmapping the window ends its move, even with the button still held"
+        );
+        fake_pointer(engine, xproto::BUTTON_RELEASE_EVENT, 1, None);
+        host.pump_for(Duration::from_millis(20));
+        assert!(
+            pointer_is_free(engine),
+            "nothing keeps the pointer after the move ended"
         );
         drop(window);
         host.pump_for(Duration::from_millis(20));
