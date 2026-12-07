@@ -53,6 +53,34 @@ std::string SettleRequests::ExternalKey(const std::string& session,
   return "target:" + target->second + ":" + request;
 }
 
+std::string SettleRequests::CanonicalKey(const std::string& session,
+                                         const std::string& request) const {
+  if (session.empty()) {
+    return request;
+  }
+  const std::string ext = ExternalKey(session, request);
+  if (!ext.empty()) {
+    return ext;
+  }
+  return "session:" + session + ":" + request;
+}
+
+void SettleRequests::MarkCompleted(const std::string& key) {
+  if (key.empty() || !completed_.insert(key).second) {
+    return;
+  }
+  completed_order_.push_back(key);
+  if (completed_order_.size() > kMaxSettleCompleted) {
+    completed_.erase(completed_order_.front());
+    completed_order_.pop_front();
+  }
+}
+
+bool SettleRequests::WasCompleted(const std::string& session,
+                                  const std::string& request) const {
+  return completed_.contains(CanonicalKey(session, request));
+}
+
 size_t SettleRequests::Detach(const std::string& session) {
   if (session.empty()) {
     return 0;
@@ -76,6 +104,7 @@ size_t SettleRequests::Detach(const std::string& session) {
       if (root != by_session_.end()) {
         for (auto it = root->second.begin(); it != root->second.end();) {
           if (it->first.starts_with(prefix)) {
+            MarkCompleted(it->first);
             it = root->second.erase(it);
             --size_;
             ++purged;
@@ -87,13 +116,18 @@ size_t SettleRequests::Detach(const std::string& session) {
           by_session_.erase(root);
         }
       }
-      targets_.erase(target);
     }
     auto requests = by_session_.find(current);
     if (requests != by_session_.end()) {
+      for (const auto& [req, _] : requests->second) {
+        MarkCompleted(CanonicalKey(current, req));
+      }
       purged += requests->second.size();
       size_ -= requests->second.size();
       by_session_.erase(requests);
+    }
+    if (target != targets_.end()) {
+      targets_.erase(target);
     }
   }
   return purged;
@@ -105,7 +139,7 @@ bool SettleRequests::Add(const std::string& session,
   if (!session.empty() && !parents_.contains(session)) {
     return false;
   }
-  if (Contains(session, request)) {
+  if (Contains(session, request) || WasCompleted(session, request)) {
     return false;
   }
   if (size_ >= kMaxSettleRequests) {
@@ -185,6 +219,7 @@ bool SettleRequests::Finish(const std::string& session,
     if (requests->second.empty()) {
       by_session_.erase(requests);
     }
+    MarkCompleted(CanonicalKey(session, request));
     return true;
   }
   if (!session.empty()) {
@@ -196,6 +231,7 @@ bool SettleRequests::Finish(const std::string& session,
         if (root->second.empty()) {
           by_session_.erase(root);
         }
+        MarkCompleted(ext);
         return true;
       }
     }
@@ -212,6 +248,7 @@ bool SettleRequests::Finish(const std::string& session,
           if (child_reqs->second.empty()) {
             by_session_.erase(child_reqs);
           }
+          MarkCompleted(request);
           return true;
         }
       }

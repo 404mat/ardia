@@ -250,29 +250,28 @@ class SettleOp : public content::WebContentsObserver {
         }
         return;
       }
-      if (!requests_.Contains(session, *request)) {
+      if (!requests_.Contains(session, *request) &&
+          !requests_.WasCompleted(session, *request)) {
         ++requests_seen_;
         requests_.Add(session, *request, base::TimeTicks::Now());
         if (!dropped && phase_ == Phase::kQuiet && !quiet_since_ &&
             quiet_timer_.IsRunning()) {
           return;
         }
-        if (ResetToQuiet()) {
-          retried = true;
-        }
+        if (ResetToQuiet()) retried = true;
         ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
         return;
       }
-      if (dropped) {
-        ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
-      }
+      if (dropped) ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
     } else if (method == "Network.loadingFinished" ||
                method == "Network.loadingFailed") {
       if (!requests_.Finish(session, *request)) {
-        if (ResetToQuiet()) {
-          retried = true;
+        if (!requests_.WasCompleted(session, *request)) {
+          if (ResetToQuiet()) retried = true;
+          ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
+        } else if (dropped) {
+          ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
         }
-        ScheduleQuiet(retried ? kRetryBackoff : base::TimeDelta());
       } else {
         const bool still_busy =
             !dropped && phase_ == Phase::kQuiet && !quiet_since_ &&

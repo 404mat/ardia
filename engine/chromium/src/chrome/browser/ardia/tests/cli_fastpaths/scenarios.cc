@@ -3759,6 +3759,86 @@ void TestSettleTrackingFailsClosed() {
     std::ignore = cancel.Release();
     finish();
   }
+  {
+    base::RepeatingCallback<void(const std::string&, base::TimeTicks)> start_ext;
+    base::RepeatingCallback<void(const std::string&)> finish_ext;
+    ardia::SettleArgs dup_fin_args;
+    dup_fin_args.timeout = base::Milliseconds(260);
+    dup_fin_args.quiet = base::Milliseconds(200);
+    dup_fin_args.long_request = base::Milliseconds(5000);
+    dup_fin_args.max_inflight = 0;
+    dup_fin_args.idle = false;
+    dup_fin_args.frame = false;
+    dup_fin_args.initial_inflight["target:T_DUPFIN:r1"] = base::TimeTicks::Now();
+    dup_fin_args.start_inflight_out = &start_ext;
+    dup_fin_args.finish_inflight_out = &finish_ext;
+    std::optional<base::DictValue> dup_fin_out;
+    auto cancel = ardia::StartSettleOpCallback(
+        &wc, std::move(dup_fin_args),
+        base::BindOnce([](std::optional<base::DictValue>* out,
+                          base::expected<base::DictValue, std::string> res) {
+          CHECK(res.has_value());
+          *out = std::move(*res);
+        }, &dup_fin_out));
+    cdp_state.event_sink.Run("Target.attachedToTarget",
+                             IframeAttached("S_DUPFIN", "T_DUPFIN"), "", 10, false);
+    auto steps = std::move(cdp_state.sent);
+    cdp_state.sent.clear();
+    for (auto& step : steps) std::move(step.done).Run(base::DictValue());
+    finish_ext.Run("target:T_DUPFIN:r1");
+    base::OneShotTimer::AdvanceAndRun(base::Milliseconds(100));
+    CHECK(!dup_fin_out.has_value());
+    cdp_state.event_sink.Run("Network.loadingFinished",
+                             base::DictValue().Set("requestId", "r1"), "S_DUPFIN", 10, false);
+    base::OneShotTimer::AdvanceAndRun(base::Milliseconds(100));
+    CHECK(dup_fin_out.has_value());
+    CHECK(dup_fin_out->FindBool("settled").value_or(false));
+    CHECK(dup_fin_out->FindDouble("waitedMs").value_or(-1.0) == 200.0);
+    std::ignore = cancel.Release();
+    finish();
+  }
+  {
+    base::RepeatingCallback<void(const std::string&, base::TimeTicks)> start_ext;
+    base::RepeatingCallback<void(const std::string&)> finish_ext;
+    ardia::SettleArgs late_start_args;
+    late_start_args.timeout = base::Milliseconds(2000);
+    late_start_args.quiet = base::Milliseconds(200);
+    late_start_args.long_request = base::Milliseconds(5000);
+    late_start_args.max_inflight = 0;
+    late_start_args.idle = false;
+    late_start_args.frame = false;
+    late_start_args.start_inflight_out = &start_ext;
+    late_start_args.finish_inflight_out = &finish_ext;
+    std::optional<base::DictValue> late_out;
+    auto cancel = ardia::StartSettleOpCallback(
+        &wc, std::move(late_start_args),
+        base::BindOnce([](std::optional<base::DictValue>* out,
+                          base::expected<base::DictValue, std::string> res) {
+          CHECK(res.has_value());
+          *out = std::move(*res);
+        }, &late_out));
+    start_ext.Run("target:T_LATE_DUP:r2", base::TimeTicks::Now());
+    finish_ext.Run("target:T_LATE_DUP:r2");
+    cdp_state.event_sink.Run("Target.attachedToTarget",
+                             IframeAttached("S_LATE_DUP", "T_LATE_DUP"), "", 10, false);
+    cdp_state.event_sink.Run("Network.requestWillBeSent",
+                             base::DictValue().Set("requestId", "r3"), "S_LATE_DUP", 10, false);
+    cdp_state.event_sink.Run("Network.loadingFinished",
+                             base::DictValue().Set("requestId", "r3"), "S_LATE_DUP", 10, false);
+    start_ext.Run("target:T_LATE_DUP:r3", base::TimeTicks::Now());
+    auto steps = std::move(cdp_state.sent);
+    cdp_state.sent.clear();
+    for (auto& step : steps) std::move(step.done).Run(base::DictValue());
+    cdp_state.event_sink.Run("Network.requestWillBeSent",
+                             base::DictValue().Set("requestId", "r2"), "S_LATE_DUP", 10, false);
+    base::OneShotTimer::AdvanceAndRun(base::Milliseconds(200));
+    CHECK(late_out.has_value());
+    CHECK(late_out->FindBool("settled").value_or(false));
+    CHECK(late_out->FindDict("network")->FindInt("inflight").value_or(-1) == 0);
+    CHECK(late_out->FindDict("network")->FindInt("seen").value_or(-1) == 2);
+    std::ignore = cancel.Release();
+    finish();
+  }
   ardia::StubTab() = nullptr;
   ardia::g_cdp = nullptr;
 }
