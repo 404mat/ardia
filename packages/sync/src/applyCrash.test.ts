@@ -772,3 +772,27 @@ test("collapsing two live duplicate recovery batches keeps the newer recovery de
   assert.deepEqual(view(a), {});
   assert.deepEqual(view(b), {});
 });
+
+test("extending a repeated key's recovery deadline never extends an unrelated key in the same older batch", async () => {
+  const { a, b } = await pairWith({ "b:t1": "T1", "b:t2": "T2" });
+  await remoteChange(a, b, () => {
+    a.memory.set("b:t1", "T1 renamed");
+    a.memory.set("b:t2", "T2 renamed");
+  });
+  b.killed();
+  b.tick(UNSEEN_KEPT_MS);
+  const s1: ApplyBatch["k"][string] = [JSON.stringify("T1"), JSON.stringify("T1 renamed")];
+  const s2: ApplyBatch["k"][string] = [JSON.stringify("T2"), JSON.stringify("T2 renamed")];
+  const olderAt = b.folder.now - UNSEEN_KEPT_MS + 10_000;
+  const newerAt = b.folder.now - 10_000;
+  b.state.applying = [
+    { id: 1, p: "b:", l: "b-old", at: olderAt, r: 1, k: { "b:t1": s1, "b:t2": s2 } },
+    { id: 2, p: "b:", l: "b-old", at: newerAt, r: 1, k: { "b:t1": s1 } },
+  ];
+  b.mode = { ignores: (key) => key === "b:t1" || key === "b:t2" };
+  await b.sync();
+  b.tick(20_000);
+  await b.sync();
+  const keptKeys = (b.state.applying ?? []).filter((entry) => entry.l === "b-old").flatMap((entry) => Object.keys(entry.k));
+  assert.deepEqual(keptKeys, ["b:t1"]);
+});

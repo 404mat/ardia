@@ -47,7 +47,7 @@ function heldSteps(state: ScopeState, prefix: string, options: ScopeOptions) {
   return held;
 }
 
-function noteBatch(state: ScopeState, prefix: string, keys: Iterable<string>, now: number, options: ScopeOptions): { batch: ApplyBatch | null; held: { batch: ApplyBatch; complete: boolean }[] } {
+function noteBatch(state: ScopeState, prefix: string, keys: Iterable<string>, now: number, options: ScopeOptions): { batch: ApplyBatch | null; held: HeldBatch[] } {
   const view = visible(state, prefix);
   const held = heldSteps(state, prefix, options);
   const covered = new Map<ApplyBatch, number>();
@@ -144,17 +144,36 @@ export function finishWriteAhead(ahead: WriteAhead | null, applied: boolean, key
 function dropRepeatedSteps(state: ScopeState, launch: string) {
   const earlier = (state.applying ?? []).filter((b) => b.l !== launch).sort((a, z) => a.id - z.id);
   const latest = new Map<string, { batch: ApplyBatch; step: Step }>();
+  const split = new Map<ApplyBatch, Map<number, ApplyBatch>>();
+  const added: ApplyBatch[] = [];
   for (const batch of earlier) {
     for (const [key, step] of Object.entries(batch.k)) {
       const id = `${batch.p}\n${key}`;
       const prior = latest.get(id);
       const alike = prior && !!prior.batch.ok === !!batch.ok && !!prior.batch.r === !!batch.r;
       if (alike && prior.step[0] === step[0] && prior.step[1] === step[1]) {
-        if (batch.r && batch.at > prior.batch.at) prior.batch.at = batch.at;
+        if (batch.r && batch.at > prior.batch.at) {
+          const existing = split.get(prior.batch)?.get(batch.at);
+          if (!existing && Object.keys(prior.batch.k).length === 1) prior.batch.at = batch.at;
+          else {
+            let byAt = split.get(prior.batch);
+            if (!byAt) split.set(prior.batch, (byAt = new Map()));
+            let moved = existing;
+            if (!moved) {
+              moved = { ...prior.batch, at: batch.at, k: {} };
+              byAt.set(batch.at, moved);
+              added.push(moved);
+            }
+            putOwn(moved.k, key, prior.step);
+            delete prior.batch.k[key];
+            latest.set(id, { batch: moved, step: prior.step });
+          }
+        }
         delete batch.k[key];
       } else latest.set(id, { batch, step });
     }
   }
+  if (added.length) state.applying?.push(...added);
   state.applying = state.applying?.filter((b) => b.l === launch || Object.keys(b.k).length);
 }
 
