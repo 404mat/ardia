@@ -95,6 +95,49 @@ void TestPathValidationAncestorSymlinksAndRelocation() {
   assert(!missing_dst.ok);
   assert(std::filesystem::exists(moved.final_path));
 
+#if !defined(_WIN32)
+  int dir_fd = ardia::OpenValidatedDirectoryFd(dl_dir.string(), false, &error);
+  assert(dir_fd >= 0);
+  ::close(dir_fd);
+  assert(ardia::OpenValidatedDirectoryFd(link_dir.string(), false, &error) < 0);
+  std::string canonical_regular;
+  assert(ardia::ResolveValidatedInterceptorRegularFile(
+      moved.final_path, &canonical_regular, &error));
+  assert(!canonical_regular.empty());
+  assert(!ardia::ResolveValidatedInterceptorRegularFile(
+      (link_dir / "secret.txt").string(), &canonical_regular, &error));
+#endif
+#if defined(__APPLE__)
+  const std::filesystem::path q_src = dir / "quarantined.txt";
+  {
+    std::ofstream out(q_src);
+    out << "quarantine-payload";
+  }
+  const char q_val[] = "0081;65a00000;Ardia;1234";
+  assert(::setxattr(q_src.c_str(), "com.apple.quarantine", q_val,
+                    sizeof(q_val) - 1, 0, 0) == 0);
+  const std::filesystem::path q_copy_dst = dl_dir / "xattr-direct.txt";
+  int q_sfd = ::open(q_src.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
+  int q_dfd = ::open(q_copy_dst.c_str(), O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+  assert(q_sfd >= 0 && q_dfd >= 0);
+  assert(ardia::PreservePosixXattrs(q_sfd, q_dfd, &error));
+  char q_got[64] = {};
+  const ssize_t q_len =
+      ::fgetxattr(q_dfd, "com.apple.quarantine", q_got, sizeof(q_got) - 1, 0, 0);
+  assert(q_len == static_cast<ssize_t>(sizeof(q_val) - 1));
+  assert(std::string_view(q_got, static_cast<size_t>(q_len)) == q_val);
+  ::close(q_sfd);
+  ::close(q_dfd);
+  auto q_moved =
+      ardia::RelocateDownloadFileNoOverwrite(q_src.string(), dl_dir.string(), "quarantined.txt");
+  assert(q_moved.ok);
+  char q_moved_got[64] = {};
+  const ssize_t q_moved_len = ::getxattr(
+      q_moved.final_path.c_str(), "com.apple.quarantine", q_moved_got,
+      sizeof(q_moved_got) - 1, 0, 0);
+  assert(q_moved_len == static_cast<ssize_t>(sizeof(q_val) - 1));
+#endif
+
   assert(ardia::SanitizeDownloadFilename("../../evil/report.pdf") == "report.pdf");
   assert(ardia::SanitizeDownloadFilename("...hidden") == "hidden");
   assert(ardia::SanitizeDownloadFilename("///") == "download");
@@ -107,9 +150,14 @@ void TestPathValidationAncestorSymlinksAndRelocation() {
 }
 
 void TestInterceptorPolicyParsingAndSafePermissions() {
-  assert(ardia::IsNonSensitivePermissionKind("notifications"));
   assert(ardia::IsNonSensitivePermissionKind("sensors"));
-  assert(ardia::IsNonSensitivePermissionKind("pointerLock"));
+  assert(ardia::IsNonSensitivePermissionKind("keyboardLock"));
+  assert(!ardia::IsNonSensitivePermissionKind("notifications"));
+  assert(!ardia::IsNonSensitivePermissionKind("multipleDownloads"));
+  assert(!ardia::IsNonSensitivePermissionKind("idleDetection"));
+  assert(!ardia::IsNonSensitivePermissionKind("windowManagement"));
+  assert(!ardia::IsNonSensitivePermissionKind("diskQuota"));
+  assert(!ardia::IsNonSensitivePermissionKind("pointerLock"));
   assert(!ardia::IsNonSensitivePermissionKind("clipboard"));
   assert(!ardia::IsNonSensitivePermissionKind("midi"));
   assert(!ardia::IsNonSensitivePermissionKind("storageAccess"));
@@ -150,10 +198,13 @@ void TestInterceptorPolicyParsingAndSafePermissions() {
                base::DictValue()
                    .Set("mode", "allowlist")
                    .Set("allow",
-                        base::ListValue().Append("notifications").Append("sensors")));
+                        base::ListValue().Append("sensors").Append("keyboardLock")));
   assert(ardia::ParseInterceptorPolicyPatch(allow_ok, &policy, false, &error));
 
-  for (const char* forbidden : {"camera", "clipboard", "midi", "storageAccess"}) {
+  for (const char* forbidden : {"camera", "clipboard", "midi", "storageAccess",
+                                "notifications", "multipleDownloads",
+                                "idleDetection", "windowManagement",
+                                "diskQuota", "pointerLock"}) {
     base::DictValue bad_perm;
     bad_perm.Set("permissions",
                  base::DictValue()

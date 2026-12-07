@@ -113,9 +113,9 @@ inline TabInterceptorPolicy OwnedTabDefaultInterceptorPolicy() {
 }
 
 inline bool IsNonSensitivePermissionKind(std::string_view kind) {
-  static constexpr std::array<std::string_view, 8> kAllowed = {
-      "notifications", "multipleDownloads", "idleDetection",
-      "windowManagement", "sensors", "diskQuota", "pointerLock", "keyboardLock",
+  static constexpr std::array<std::string_view, 2> kAllowed = {
+      "sensors",
+      "keyboardLock",
   };
   return std::find(kAllowed.begin(), kAllowed.end(), kind) != kAllowed.end();
 }

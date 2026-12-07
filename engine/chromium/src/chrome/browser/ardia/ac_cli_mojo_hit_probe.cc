@@ -39,7 +39,10 @@ std::string ClipHitField(const std::string& s, size_t max_bytes) {
 bool ValidateAndConvertHitProbe(
     const blink::mojom::ArdiaHitProbeResult& result,
     MojoHitProbeData* out) {
-  if (result.ancestors.size() > kMaxHitAncestors) {
+  if (result.ancestors.size() > kMaxHitAncestors ||
+      result.hit_frame_id.size() > kMaxHitTokenBytes ||
+      result.owned_frame_id.size() > kMaxHitTokenBytes ||
+      result.hit_backend_node_id < 0) {
     return false;
   }
   out->ok = result.ok;
@@ -157,7 +160,9 @@ class MojoHitProbeRunner : public content::WebContentsObserver {
       return TriggerFallback();
     }
     MojoHitProbeData data;
-    if (!ValidateAndConvertHitProbe(*result, &data)) {
+    const bool valid = ValidateAndConvertHitProbe(*result, &data);
+    result.reset();
+    if (!valid) {
       return TriggerFallback();
     }
     if (!data.ok) {

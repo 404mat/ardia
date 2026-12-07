@@ -7,16 +7,7 @@ use super::targets::{Serving, tab_of};
 use crate::coordinator::AppCoordinator;
 use crate::ipc::ControlError;
 
-pub const NON_SENSITIVE_PERMISSIONS: &[&str] = &[
-    "notifications",
-    "multipleDownloads",
-    "idleDetection",
-    "windowManagement",
-    "sensors",
-    "diskQuota",
-    "pointerLock",
-    "keyboardLock",
-];
+pub const NON_SENSITIVE_PERMISSIONS: &[&str] = &["sensors", "keyboardLock"];
 
 const MAX_PATH_BYTES: usize = 4096;
 const MAX_FILES: usize = 32;
@@ -322,7 +313,18 @@ mod tests {
 
     #[test]
     fn interceptor_validation_rejects_sensitive_permissions() {
-        for forbidden in ["camera", "clipboard", "midi", "storageAccess"] {
+        for forbidden in [
+            "camera",
+            "clipboard",
+            "midi",
+            "storageAccess",
+            "notifications",
+            "multipleDownloads",
+            "idleDetection",
+            "windowManagement",
+            "diskQuota",
+            "pointerLock",
+        ] {
             let bad = json!({
                 "tab": "t1",
                 "permissions": { "mode": "allowlist", "allow": [forbidden] }
@@ -335,7 +337,7 @@ mod tests {
 
         let good = json!({
             "tab": "t1",
-            "permissions": { "mode": "allowlist", "allow": ["notifications", "sensors"] },
+            "permissions": { "mode": "allowlist", "allow": ["sensors", "keyboardLock"] },
             "dialogs": { "mode": "queue", "timeoutMs": 5000 },
             "fileChooser": { "mode": "files", "files": ["/tmp/a.txt"], "once": true },
             "downloads": { "mode": "redirect", "directory": "/tmp/agent-dl" }

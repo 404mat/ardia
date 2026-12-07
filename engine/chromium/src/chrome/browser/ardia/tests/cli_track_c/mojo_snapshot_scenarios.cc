@@ -593,7 +593,149 @@ void TestMojoHitProbeDirectRemoteFrameAndDeadlineFallback() {
   cancel_overlay.RunAndReset();
   DrainTasks();
   base::OneShotTimer::ClearAll();
+
+  main_rwh.hit_probe_handler =
+      [](double, double, int32_t, bool, int32_t,
+         content::RenderWidgetHost::ArdiaHitProbeCallback cb) {
+        auto res = std::make_unique<ArdiaHitProbeResult>();
+        res->ok = true;
+        res->hit_backend_node_id = 10;
+        res->hit_frame_id = std::string(300, 'X');
+        std::move(cb).Run(std::move(res));
+      };
+  int bad_token_cdp_calls = 0;
+  host.on_message = [&](content::DevToolsAgentHostClient*, std::string_view) {
+    ++bad_token_cdp_calls;
+  };
+  auto cancel_bad_token = ardia::StartHitProbe(
+      &wc, 10.0, 20.0, std::nullopt,
+      base::BindOnce([](base::expected<base::DictValue, std::string>) {}));
+  DrainTasks();
+  assert(bad_token_cdp_calls == 1);
+  cancel_bad_token.RunAndReset();
+  DrainTasks();
+  base::OneShotTimer::ClearAll();
   content::DevToolsAgentHost::g_instance = nullptr;
+}
+
+void TestMojoLargeChildListAndAggregateOopifBudget() {
+  content::WebContents wc;
+  content::RenderFrameHost main_rfh;
+  main_rfh.token = "F_MAIN";
+  main_rfh.url = GURL("https://list.test/");
+  wc.main_frame = &main_rfh;
+
+  content::RenderWidgetHost main_rwh;
+  main_rfh.widget_host = &main_rwh;
+  main_rwh.snapshot_handler =
+      [](int32_t, uint32_t, uint32_t, uint32_t,
+         const std::vector<std::string>&,
+         content::RenderWidgetHost::ArdiaPageSnapshotCallback cb) {
+        auto snap = std::make_unique<ArdiaPageSnapshot>();
+        snap->viewport = gfx::SizeF(1280, 720);
+        snap->viewport_ok = true;
+        auto f = std::make_unique<ArdiaFrameSnapshot>();
+        f->frame_token = "F_MAIN";
+        f->document_url = "https://list.test/";
+        f->classified = true;
+        f->dom_nodes.push_back(MakeDom(10, gfx::RectF(0, 0, 1280, 720), false, false));
+        std::vector<int32_t> many_children;
+        many_children.reserve(4097);
+        for (int32_t i = 0; i < 4097; ++i) {
+          many_children.push_back(100 + i);
+        }
+        f->ax_nodes.push_back(
+            MakeAx(1, 0, 10, "RootWebArea", "LargeList", "", "https://list.test/",
+                   many_children));
+        snap->frames.push_back(std::move(f));
+        std::move(cb).Run(std::move(snap));
+      };
+  std::map<std::string, std::string> children;
+  ardia::PageReader list_reader(&wc, nullptr, &children, 1.0);
+  std::optional<base::expected<ardia::PageModel, std::string>> list_res;
+  list_reader.Read(base::BindOnce([&](base::expected<ardia::PageModel, std::string> r) {
+    list_res = std::move(r);
+  }));
+  DrainTasks();
+  assert(list_res.has_value() && list_res->has_value());
+  assert(!list_reader.failed_permanently());
+
+  content::RenderFrameHost child1;
+  child1.token = "F_C1";
+  child1.url = GURL("https://c1.test/");
+  child1.parent = &main_rfh;
+  child1.cross_process = true;
+  content::RenderWidgetHost rwh1;
+  child1.widget_host = &rwh1;
+
+  content::RenderFrameHost child2;
+  child2.token = "F_C2";
+  child2.url = GURL("https://c2.test/");
+  child2.parent = &main_rfh;
+  child2.cross_process = true;
+  content::RenderWidgetHost rwh2;
+  child2.widget_host = &rwh2;
+
+  main_rfh.children = {&child1, &child2};
+  children["F_C1"] = "S1";
+  children["F_C2"] = "S2";
+
+  content::RenderWidgetHost::ArdiaPageSnapshotCallback main_cb;
+  main_rwh.snapshot_handler =
+      [&](int32_t, uint32_t, uint32_t, uint32_t,
+          const std::vector<std::string>&,
+          content::RenderWidgetHost::ArdiaPageSnapshotCallback cb) {
+        main_cb = std::move(cb);
+      };
+  auto make_big_child = [](const std::string& token, const std::string& url,
+                           int dom_count) {
+    auto snap = std::make_unique<ArdiaPageSnapshot>();
+    auto f = std::make_unique<ArdiaFrameSnapshot>();
+    f->frame_token = token;
+    f->document_url = url;
+    f->classified = true;
+    f->dom_nodes.reserve(static_cast<size_t>(dom_count));
+    for (int i = 1; i <= dom_count; ++i) {
+      f->dom_nodes.push_back(MakeDom(i, gfx::RectF(0, 0, 10, 10), false, false));
+    }
+    f->ax_nodes.push_back(MakeAx(1, 0, 1, "RootWebArea", token, "", url, {}));
+    snap->frames.push_back(std::move(f));
+    return snap;
+  };
+  rwh1.snapshot_handler =
+      [&](int32_t, uint32_t, uint32_t, uint32_t,
+          const std::vector<std::string>&,
+          content::RenderWidgetHost::ArdiaPageSnapshotCallback cb) {
+        std::move(cb).Run(make_big_child("F_C1", "https://c1.test/", 6000));
+      };
+  rwh2.snapshot_handler =
+      [&](int32_t, uint32_t, uint32_t, uint32_t,
+          const std::vector<std::string>&,
+          content::RenderWidgetHost::ArdiaPageSnapshotCallback cb) {
+        std::move(cb).Run(make_big_child("F_C2", "https://c2.test/", 6000));
+      };
+
+  ardia::PageReader agg_reader(&wc, nullptr, &children, 1.0);
+  std::optional<base::expected<ardia::PageModel, std::string>> agg_res;
+  agg_reader.Read(base::BindOnce([&](base::expected<ardia::PageModel, std::string> r) {
+    agg_res = std::move(r);
+  }));
+  assert(static_cast<bool>(main_cb));
+  auto main_snap = std::make_unique<ArdiaPageSnapshot>();
+  main_snap->viewport = gfx::SizeF(1280, 720);
+  main_snap->viewport_ok = true;
+  auto mf = std::make_unique<ArdiaFrameSnapshot>();
+  mf->frame_token = "F_MAIN";
+  mf->document_url = "https://list.test/";
+  mf->classified = true;
+  mf->dom_nodes.push_back(MakeDom(10, gfx::RectF(0, 0, 1280, 720), false, false));
+  mf->ax_nodes.push_back(MakeAx(1, 0, 10, "RootWebArea", "Main", "", "https://list.test/", {}));
+  main_snap->frames.push_back(std::move(mf));
+  std::move(main_cb).Run(std::move(main_snap));
+  DrainTasks();
+  assert(agg_res.has_value() && agg_res->has_value());
+  assert((*agg_res)->frames_truncated);
+  base::OneShotTimer::ClearAll();
 }
 
 }
@@ -602,6 +744,7 @@ int main() {
   TestMojoDirectSnapshotProvenanceSessionsAndHealing();
   TestMojoOversizeDeadlineAndFallback();
   TestMojoHitProbeDirectRemoteFrameAndDeadlineFallback();
+  TestMojoLargeChildListAndAggregateOopifBudget();
   std::cout << "track c mojo snapshot scenarios passed\n";
   return 0;
 }

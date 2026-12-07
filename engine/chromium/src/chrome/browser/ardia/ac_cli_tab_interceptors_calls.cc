@@ -30,20 +30,8 @@ namespace {
 const char* PermissionKindName(permissions::RequestType type) {
   using permissions::RequestType;
   switch (type) {
-    case RequestType::kNotifications:
-      return "notifications";
-    case RequestType::kMultipleDownloads:
-      return "multipleDownloads";
-    case RequestType::kIdleDetection:
-      return "idleDetection";
-    case RequestType::kWindowManagement:
-      return "windowManagement";
     case RequestType::kSensors:
       return "sensors";
-    case RequestType::kDiskQuota:
-      return "diskQuota";
-    case RequestType::kPointerLock:
-      return "pointerLock";
     case RequestType::kKeyboardLock:
       return "keyboardLock";
     default:
@@ -106,9 +94,16 @@ class AgentPermissionPrompt : public permissions::PermissionPrompt {
     const PromptOptions options(std::monostate{});
     if (allow_ && RequestsSupportTemporaryGrants(delegate_)) {
       delegate_->AcceptThisTime(options);
-    } else {
-      delegate_->Dismiss(options);
+      return;
     }
+    base::WeakPtr<Delegate> weak_delegate = delegate_->GetWeakPtr();
+    for (const auto& request : delegate_->Requests()) {
+      request->Cancelled();
+      if (!weak_delegate || weak_delegate->GetCurrentPrompt() != this) {
+        return;
+      }
+    }
+    weak_delegate->FinalizeCurrentRequests();
   }
 
   raw_ptr<Delegate> delegate_;
@@ -144,15 +139,6 @@ std::unique_ptr<permissions::PermissionPrompt> MaybeCreateAgentPermissionPrompt(
   if (!main || CliFrameRefused(main)) {
     return nullptr;
   }
-  if (delegate) {
-    for (const auto& request : delegate->Requests()) {
-      content::RenderFrameHost* rfh =
-          content::RenderFrameHost::FromID(request->get_requesting_frame_id());
-      if (rfh && CliFrameRefused(rfh)) {
-        return std::make_unique<AgentPermissionPrompt>(delegate, false);
-      }
-    }
-  }
   std::vector<std::string_view> kinds;
   if (delegate) {
     kinds.reserve(delegate->Requests().size());
@@ -164,6 +150,16 @@ std::unique_ptr<permissions::PermissionPrompt> MaybeCreateAgentPermissionPrompt(
   std::optional<bool> allow = EvaluateAgentPermissionDecision(contents, kinds);
   if (!allow.has_value()) {
     return nullptr;
+  }
+  if (*allow && delegate) {
+    for (const auto& request : delegate->Requests()) {
+      content::RenderFrameHost* rfh =
+          content::RenderFrameHost::FromID(request->get_requesting_frame_id());
+      if (rfh && CliFrameRefused(rfh)) {
+        allow = false;
+        break;
+      }
+    }
   }
   return std::make_unique<AgentPermissionPrompt>(delegate, *allow);
 }

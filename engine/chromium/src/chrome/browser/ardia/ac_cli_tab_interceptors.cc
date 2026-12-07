@@ -192,11 +192,12 @@ class TabInterceptorHost
     }
     std::vector<blink::mojom::FileChooserFileInfoPtr> chosen;
     for (const std::string& raw : policy_.file_chooser.files) {
-      if (!ValidateInterceptorRegularFile(raw, nullptr)) {
+      std::string canonical;
+      if (!ResolveValidatedInterceptorRegularFile(raw, &canonical, nullptr)) {
         chosen.clear();
         break;
       }
-      base::FilePath path = base::FilePath::FromUTF8Unsafe(raw);
+      base::FilePath path = base::FilePath::FromUTF8Unsafe(canonical);
       chosen.push_back(blink::mojom::FileChooserFileInfo::NewNativeFile(
           blink::mojom::NativeFileInfo::New(path, std::u16string(),
                                             std::vector<std::u16string>())));

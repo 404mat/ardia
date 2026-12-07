@@ -82,6 +82,18 @@ class CliTrackCTests(unittest.TestCase):
         self.assertIn('"Ardia.setLeanMode"', signals)
         self.assertIn('"Ardia.pageScriptId"', signals)
         self.assertIn('"Ardia.setLeanMode"', policy)
+        linux_host = (
+            ROOT.parents[4] / "ardiacore-linux" / "src" / "ardia" / "linux" / "ac_linux_host.cc"
+        ).read_text()
+        gpui_return = linux_host.index("if (ardiacore::StartLinuxAppHost()) return;")
+        for hook in (
+            "ardia::InstallCliTabInterceptors();",
+            "ardiacore::InstallLinuxAgentPermissionPrompts();",
+            "g_ardia_will_create_subresource_url_loader_factory =",
+            "g_ardia_linux_page_host_binder = &ardiacore::RegisterLinuxPageHostBinder;",
+        ):
+            self.assertIn(hook, linux_host)
+            self.assertLess(linux_host.index(hook), gpui_return)
 
 
 if __name__ == "__main__":
