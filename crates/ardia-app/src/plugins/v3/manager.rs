@@ -54,12 +54,18 @@ struct Entry {
     announced: bool,
 }
 
+#[derive(Clone, Default)]
+struct PushedPalette {
+    palette: Option<ThemePalette>,
+    revision: u64,
+}
+
 pub struct Manager {
     config: ManagerConfig,
     env: Arc<dyn V3Env>,
     ui: Arc<dyn UiSink>,
     theme: Arc<RwLock<ThemeInfo>>,
-    palette: RwLock<Option<ThemePalette>>,
+    palette: RwLock<PushedPalette>,
     book: Mutex<GrantBook>,
     plugins: Mutex<BTreeMap<String, Entry>>,
     lifecycle: Mutex<()>,
@@ -99,7 +105,7 @@ impl Manager {
             env,
             ui,
             theme: Arc::new(RwLock::new(theme_info(&ThemePalette::default(), true, 0))),
-            palette: RwLock::new(None),
+            palette: RwLock::new(PushedPalette::default()),
             book: Mutex::new(book),
             plugins: Mutex::new(BTreeMap::new()),
             lifecycle: Mutex::new(()),
@@ -358,7 +364,7 @@ impl Manager {
             .carry(crate::counted::stamp, crate::counted::deliver_stamped);
         config.thread_name = format!("ardia-plugin-{id}");
         let started_palette = self.palette.read().clone();
-        if let Some(palette) = started_palette.clone() {
+        if let Some(palette) = started_palette.palette.clone() {
             config = config.palette(palette);
         }
         for module in &modules {
@@ -426,8 +432,8 @@ impl Manager {
             });
         }
         drop(plugins);
-        if *current_palette != started_palette
-            && let Some(palette) = current_palette.clone()
+        if current_palette.revision != started_palette.revision
+            && let Some(palette) = current_palette.palette.clone()
         {
             let (ctx, runtime) = joined;
             runtime.set_palette(palette);

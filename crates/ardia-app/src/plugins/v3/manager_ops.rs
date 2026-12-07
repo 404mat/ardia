@@ -16,8 +16,8 @@ use super::super::manifest::{MANIFEST_FILE, valid_id};
 use super::super::pillars::Pillars;
 use super::super::ui::{DockMount, ShortcutBind, SlotMount, UiOp, ViewMount};
 use super::{
-    MAX_INSTALL_BYTES, MAX_INSTALL_FILES, Manager, Running, SHUTDOWN_BUDGET, STALE_REVIEW,
-    STOP_TIMEOUT, WorkGuard,
+    MAX_INSTALL_BYTES, MAX_INSTALL_FILES, Manager, PushedPalette, Running, SHUTDOWN_BUDGET,
+    STALE_REVIEW, STOP_TIMEOUT, WorkGuard,
 };
 
 impl Manager {
@@ -210,7 +210,10 @@ impl Manager {
             }
             *theme = info.clone();
         }
-        *self.palette.write() = Some(palette.clone());
+        *self.palette.write() = PushedPalette {
+            palette: Some(palette.clone()),
+            revision: info.revision,
+        };
         let running: Vec<(Arc<PluginCtx>, ShellRuntime)> = self
             .plugins
             .lock()
