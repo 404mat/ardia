@@ -1006,6 +1006,7 @@ class LinuxAppHost : public BrowserCollectionObserver,
     keep_alive_.reset();
     g_ardia_linux_defer_quit = nullptr;
     g_ardia_linux_before_shutdown = nullptr;
+    ChromeDevToolsManagerDelegate::AllowBrowserToClose();
   }
 
   void WatchPageShortcuts(bool watch) {
