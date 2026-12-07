@@ -76,7 +76,13 @@ For each fix:
      `Ardia-Nightly.dmg` behind https://ardia.dev/nightly; it checks all of them), then refreshes the Windows update
      feed (step 5e), and the Homebrew tap's `ardia@nightly` cask when the `HOMEBREW_TAP_TOKEN` secret is set
      (otherwise run `update-tap.sh <version>` yourself, step 5c). Locally the same is `git tag v<version> && git push
-     origin main v<version>` and `publish.sh <version>` after `release.sh`.
+     origin main v<version>` and `.claude/skills/release/scripts/publish.sh <version>` after `release.sh`.
+   - Intel Mac: the same run builds the `x86_64` app in `intel-build`/`intel-sign` when a `mac-x64` engine is published
+     for the commit, and `intel-publish` adds `Ardia-<version>-x86_64.*`, `appcast-x86_64.xml` and
+     `Ardia-Nightly-x86_64.dmg` (https://ardia.dev/nightly-intel) to the release (the run summary says when it's
+     skipped). Locally: `ARDIA_ARCH=x86_64 scripts/release.sh <version>`, then
+     `ARDIA_ARCH=x86_64 .claude/skills/release/scripts/publish.sh <version>` after the Apple Silicon publish
+     (`.agents/guides/releasing-reference.md` › Intel Macs).
    - Site: pushing the notes redeploys it (`.github/workflows/deploy.yml`), so the after-update tab finds the nightly's
      entry; check the deploy run finished (no claims or screenshots). The Mac nightly link and the Windows installers
      (`windows-alpha`) never change. The Linux download is versioned: once the release is published, run
@@ -576,7 +582,10 @@ older version until this step. After a stable publish, point both at it:
 ```
 
 It reads the published DMG's size from GitHub, writes `apps/site/src/data/release.json` (`VERSION` and `DMG_SIZE`
-in `release.ts` come from it, and `linux`, the Linux download, when the release has its tarball) and rewrites the README's links, labels and sizes. Commit both. If a release changes a
+in `release.ts` come from it, `linux`, the Linux download, when the release has its tarball, and `intel`, the Intel Mac
+download, when it has `Ardia-<version>-x86_64.dmg`) and rewrites the README's links, labels and sizes. Commit both. The
+Intel DMG lands only when the Release workflow's `intel-publish` job finishes, after `publish`: run this once that job
+is done, or run it again then, or the Intel download stays on the previous version. If a release changes a
 claim on the landing page (below), change the README's matching line too.
 
 **Bring the landing page's claims up to date.** The home page makes specific promises; a release can make
