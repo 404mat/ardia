@@ -484,7 +484,10 @@ so writing them moves no key.
   its signature changed, which `apply`'s forward and reverse checks can't take (#7514;
   `scripts/engine/tests/test_warm_tree_sync.py` covers both platforms, on fixtures and on the pinned series bases).
 - `capture-base`: records every file the series touches as it is before the series (the base). Step 4 runs it
-  just before it applies the series, so a fresh or rebased checkout records its own. When the checkout moves to
+  just before it applies the series, so a fresh or rebased checkout records its own. A file only a layer writes that
+  Chromium's git doesn't track (a generated layer output such as the Linux layer's `ardia/core/page_script.js`) has no
+  original: it is never captured, and one an earlier warm run captured is dropped from the base, so `sync_tree.py`
+  removes it once the series stops making it instead of putting it back. When the checkout moves to
   another Chromium version, `01-sync.sh` sets the old one aside as `<base>.<old version>`
   (`retire-series-base.sh`). It lives in `~/chromium-build/series-base` (`AC_SERIES_BASE`).
 - `check`: copies the base to a scratch directory, applies the whole series there strictly (`git apply`: exact

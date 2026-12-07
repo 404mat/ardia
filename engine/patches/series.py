@@ -284,14 +284,37 @@ def cmd_apply(args):
     run([os.path.join(HERE, "build", "game-resource.sh"), "--apply"], HERE, env=dict(os.environ, CHROMIUM_SRC=SRC), check=True)
 
 
+def tracked_in(src, paths):
+    top = subprocess.run(["git", "-C", src, "rev-parse", "--show-toplevel"], capture_output=True, text=True)
+    if top.returncode or os.path.realpath(top.stdout.strip()) != os.path.realpath(src):
+        return None
+    listed = subprocess.run(["git", "-C", src, "ls-files", "-z", "--", *sorted(paths)], capture_output=True)
+    if listed.returncode:
+        return None
+    return {entry.decode("utf-8", "surrogateescape") for entry in listed.stdout.split(b"\0") if entry}
+
+
+def layer_outputs(steps):
+    patched = {path for s in steps if s.kind == "chromium" for path, is_dir in s.paths() if not is_dir}
+    layered = {path for s in steps if s.kind == "layer" for path, is_dir in s.paths() if not is_dir}
+    only = layered - patched
+    tracked = tracked_in(SRC, only) if only else set()
+    return set() if tracked is None else only - tracked
+
+
 def cmd_capture_base(args):
     steps = read_series()
     created = set().union(*(s.created() for s in steps))
+    generated = layer_outputs(steps)
     os.makedirs(BASE, exist_ok=True)
     pathlib.Path(BASE, '.ardia-series-target').write_text(json.dumps({'platform': TARGET_OS, 'cpu': TARGET_CPU}, sort_keys=True) + '\n')
+    for path in sorted(generated):
+        if os.path.lexists(os.path.join(BASE, path)):
+            os.unlink(os.path.join(BASE, path))
+            print(f"dropped {path} from the base: a layer makes it, so it has no Chromium original")
     count = 0
     for path, is_dir in touched(steps):
-        if is_dir or path in created:
+        if is_dir or path in created or path in generated:
             continue
         if os.path.exists(os.path.join(BASE, path)) and not args.force:
             continue
