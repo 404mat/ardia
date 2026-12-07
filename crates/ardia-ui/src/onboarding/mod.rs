@@ -170,7 +170,7 @@ impl OnboardingWindowView {
             Self::on_host_change,
         );
         if !cfg!(target_os = "macos") {
-            host.refresh_import_browsers();
+            host.import_command(crate::host::ImportCommand::RefreshBrowsers);
         }
         let target = state.main_window_for(None).cloned();
         let record = host.onboarding_record();
@@ -668,7 +668,8 @@ impl OnboardingWindowView {
     pub(crate) fn skip_intro(&mut self, cx: &mut Context<Self>) {
         if self.flow.step == Step::Intro && self.intro_skipped.is_none() {
             self.intro_skipped = Some(crate::sidebar::motion_clock::now());
-            self.host.stop_intro_music(0.35);
+            self.host
+                .intro_music(crate::host::IntroMusicCommand::Stop { fade: 0.35 });
             cx.notify();
         }
     }
@@ -1067,13 +1068,17 @@ impl OnboardingWindowView {
         if !self.intro_music_started {
             self.intro_music_started = true;
             self.intro_muted = self.host.intro_music_muted();
-            self.host.play_intro_music(self.intro_muted);
+            self.host.intro_music(crate::host::IntroMusicCommand::Play {
+                muted: self.intro_muted,
+            });
         }
         let muted = self.intro_muted;
         let mute = self.listen(cx, move |this, _, cx| {
             this.intro_muted = !muted;
-            this.host.set_intro_music_muted(!muted);
-            this.host.save_intro_music_muted(!muted);
+            this.host
+                .intro_music(crate::host::IntroMusicCommand::SetMuted(!muted));
+            this.host
+                .intro_music(crate::host::IntroMusicCommand::SaveMuted(!muted));
             cx.notify();
         });
         let mute_label = if muted {

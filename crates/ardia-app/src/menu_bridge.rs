@@ -925,7 +925,7 @@ impl AppCoordinator {
             "taskManager" => self.chrome_command(run_window, IDC_TASK_MANAGER),
             "caretBrowsing" => self.chrome_command(run_window, IDC_CARET_BROWSING_TOGGLE),
             "cast" => {
-                self.show_cast(need_tab()?);
+                self.cast_command(ardia_ui::host::CastCommand::Show(need_tab()?));
                 ran
             }
             "share" => {

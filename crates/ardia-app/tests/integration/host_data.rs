@@ -796,7 +796,8 @@ fn cast_devices_routes_and_casting_lifecycle() {
     let tab = h.active();
     let engine_tab = h.app.engine_tab(&tab).expect("live page");
     let (hits, _sub) = h.counter(HostTopics::CAST);
-    h.app.show_cast(tab.clone());
+    h.app
+        .cast_command(ardia_ui::host::CastCommand::Show(tab.clone()));
     let dialog = |state: &str, route: &str| CastDialog {
         id: 7,
         open: true,
@@ -847,26 +848,41 @@ fn cast_devices_routes_and_casting_lifecycle() {
             .filter(|call| matches!(call, MockCall::Global(GlobalCommand::StartCasting { .. })))
             .count()
     };
-    h.app.start_casting(tab.clone(), "tv".into());
+    h.app.cast_command(ardia_ui::host::CastCommand::Start {
+        tab: tab.clone(),
+        device: "tv".into(),
+    });
     assert!(h.has_global(GlobalCommand::StartCasting {
         dialog_id: 7,
         sink_id: "tv".into(),
         mode: 2,
     }));
-    h.app.start_casting(tab.clone(), "speaker".into());
+    h.app.cast_command(ardia_ui::host::CastCommand::Start {
+        tab: tab.clone(),
+        device: "speaker".into(),
+    });
     assert_eq!(starts(), 1);
     assert!(!h.app.cast_panel(&tab).unwrap().screen);
-    h.app.start_casting(tab.clone(), "mirror".into());
+    h.app.cast_command(ardia_ui::host::CastCommand::Start {
+        tab: tab.clone(),
+        device: "mirror".into(),
+    });
     assert_eq!(starts(), 1);
     let switched = h.app.cast_panel(&tab).unwrap();
     assert!(switched.screen && switched.title() == "Cast screen");
-    h.app.start_casting(tab.clone(), "mirror".into());
+    h.app.cast_command(ardia_ui::host::CastCommand::Start {
+        tab: tab.clone(),
+        device: "mirror".into(),
+    });
     assert!(h.has_global(GlobalCommand::StartCasting {
         dialog_id: 7,
         sink_id: "mirror".into(),
         mode: 4,
     }));
-    h.app.set_cast_source(tab.clone(), false);
+    h.app.cast_command(ardia_ui::host::CastCommand::Source {
+        tab: tab.clone(),
+        screen: false,
+    });
 
     h.engine.emit(EngineEvent::CastDialog {
         tab: Some(engine_tab),
@@ -874,7 +890,10 @@ fn cast_devices_routes_and_casting_lifecycle() {
     });
     h.app.pump();
     assert!(h.app.cast_panel(&tab).unwrap().devices[0].casting());
-    h.app.stop_casting(tab.clone(), "tv".into());
+    h.app.cast_command(ardia_ui::host::CastCommand::Stop {
+        tab: tab.clone(),
+        device: "tv".into(),
+    });
     assert!(h.has_global(GlobalCommand::StopCasting {
         dialog_id: 7,
         route_id: "route-1".into(),
@@ -903,7 +922,8 @@ fn cast_devices_routes_and_casting_lifecycle() {
         ardia_ui::host_data::cast_routes_tooltip(&routes),
         "YouTube on Living Room"
     );
-    h.app.stop_cast_route("route-1".into());
+    h.app
+        .cast_command(ardia_ui::host::CastCommand::StopRoute("route-1".into()));
     assert!(h.has_global(GlobalCommand::TerminateCastRoute {
         route_id: "route-1".into(),
     }));
@@ -1030,8 +1050,10 @@ fn imports_stream_dedup_cancel_and_detect_browsers() {
         .collect();
     let path = write_bookmarks_html(dir.path(), &links);
     let profile = ProfileId::default_profile();
-    h.app
-        .start_import(format!("html:{}", path.display()), profile.clone());
+    h.app.import_command(ardia_ui::host::ImportCommand::Start {
+        source: format!("html:{}", path.display()),
+        profile: profile.clone(),
+    });
     assert_eq!(
         h.app
             .import_progress()
@@ -1051,8 +1073,10 @@ fn imports_stream_dedup_cancel_and_detect_browsers() {
     );
     assert!(hits.load(Ordering::SeqCst) >= 3);
 
-    h.app
-        .start_import("chrome:passwords,cookies".into(), profile.clone());
+    h.app.import_command(ardia_ui::host::ImportCommand::Start {
+        source: "chrome:passwords,cookies".into(),
+        profile: profile.clone(),
+    });
     let skipped = h.app.import_progress().unwrap();
     assert!(skipped.finished && skipped.error.is_none());
     for stage in ["passwords", "cookies"] {
@@ -1062,7 +1086,10 @@ fn imports_stream_dedup_cancel_and_detect_browsers() {
         ));
     }
 
-    h.app.start_import("netscape:bookmarks".into(), profile);
+    h.app.import_command(ardia_ui::host::ImportCommand::Start {
+        source: "netscape:bookmarks".into(),
+        profile,
+    });
     h.pump_until(|app| app.import_progress().is_some_and(|p| p.finished));
     let failed = h.app.import_progress().unwrap();
     assert!(failed.error.is_some());
@@ -1077,8 +1104,10 @@ fn imports_stream_dedup_cancel_and_detect_browsers() {
         "<DT><H3>Work</H3>\n<DL><p>\n<DT><A HREF=\"https://work.example/\">Work site</A>\n</DL><p>\n<DT><A HREF=\"https://home.example/\">Home</A>\n<DT><A HREF=\"javascript:alert(1)\">Script</A>\n",
     );
     let profile = ProfileId::default_profile();
-    h.app
-        .start_import(format!("html:{}", tree_html.display()), profile.clone());
+    h.app.import_command(ardia_ui::host::ImportCommand::Start {
+        source: format!("html:{}", tree_html.display()),
+        profile: profile.clone(),
+    });
     h.pump_until(|app| app.import_progress().is_some_and(|p| p.finished));
     let state = h.app.store().snapshot();
     let tree = state.bookmarks_of(&profile).expect("bookmark tree");
@@ -1087,8 +1116,10 @@ fn imports_stream_dedup_cancel_and_detect_browsers() {
     assert!(urls.iter().any(|u| u == "https://home.example/"));
     assert!(!urls.iter().any(|u| u.starts_with("javascript:")));
     let count = tree.rows().count();
-    h.app
-        .start_import(format!("html:{}", tree_html.display()), profile.clone());
+    h.app.import_command(ardia_ui::host::ImportCommand::Start {
+        source: format!("html:{}", tree_html.display()),
+        profile: profile.clone(),
+    });
     h.pump_until(|app| app.import_progress().is_some_and(|p| p.finished));
     assert_eq!(
         h.app
@@ -1115,16 +1146,17 @@ fn imports_stream_dedup_cancel_and_detect_browsers() {
         .map(|n| format!("<DT><A HREF=\"https://cancel{n}.example/\">C {n}</A>\n"))
         .collect();
     let cancel_path = write_bookmarks_html(dir.path(), &cancel_links);
-    h.app.run_import(ImportPlan {
-        source_id: "html".into(),
-        source_name: "bookmarks.html".into(),
-        profiles: Vec::new(),
-        kinds: vec!["bookmarks".into()],
-        target: Some(ProfileId::default_profile()),
-        file: Some(cancel_path.display().to_string()),
-        ..Default::default()
-    });
-    h.app.cancel_import();
+    h.app
+        .import_command(ardia_ui::host::ImportCommand::Run(Box::new(ImportPlan {
+            source_id: "html".into(),
+            source_name: "bookmarks.html".into(),
+            profiles: Vec::new(),
+            kinds: vec!["bookmarks".into()],
+            target: Some(ProfileId::default_profile()),
+            file: Some(cancel_path.display().to_string()),
+            ..Default::default()
+        })));
+    h.app.import_command(ardia_ui::host::ImportCommand::Cancel);
     let cancelled = h.app.import_progress().unwrap();
     assert!(cancelled.finished && cancelled.error.as_deref() == Some("Cancelled"));
     for _ in 0..40 {

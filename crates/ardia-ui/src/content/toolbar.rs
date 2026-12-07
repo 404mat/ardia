@@ -1391,7 +1391,10 @@ fn trailing_row(
                                 ),
                                 c.p,
                             )
-                            .on_click(c.emit.click(Msg::Cast(tab.id.clone()))),
+                            .on_click(
+                                c.emit
+                                    .click(Msg::Cast(crate::host::CastCommand::Show(tab.id.clone()))),
+                            ),
                     ),
             )
         })

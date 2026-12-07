@@ -117,20 +117,17 @@ fn the_engine_footer_and_mode_follow_the_old_row(cx: &mut TestAppContext) {
         "Opens every page in Chromium (no FairPlay video)."
     );
     send(cx, handle, "settings:sub:engines:mode:webkit");
-    assert!(
-        host.calls()
-            .contains(&HostCall::SetEngineMode(EngineMode::Webkit))
-    );
+    assert!(host.calls().contains(&HostCall::PageEngine(
+        crate::host::PageEngineCommand::SetMode(EngineMode::Webkit)
+    )));
     host.set_webkit(true, true, false);
     assert_eq!(footer(cx), "Switching…");
     host.take_calls();
     send(cx, handle, "settings:sub:engines:mode:automatic");
-    assert!(
-        !host
-            .calls()
-            .iter()
-            .any(|call| matches!(call, HostCall::SetEngineMode(_)))
-    );
+    assert!(!host.calls().iter().any(|call| matches!(
+        call,
+        HostCall::PageEngine(crate::host::PageEngineCommand::SetMode(_))
+    )));
 }
 
 #[gpui::test]
@@ -288,12 +285,9 @@ fn the_tab_menu_and_command_toggle_the_page_engine(cx: &mut TestAppContext) {
         })
         .expect("open");
     cx.run_until_parked();
-    assert!(
-        browser
-            .host
-            .calls()
-            .contains(&HostCall::TogglePageEngine(tab.clone()))
-    );
+    assert!(browser.host.calls().contains(&HostCall::PageEngine(
+        crate::host::PageEngineCommand::Toggle(tab.clone())
+    )));
 }
 
 fn typed_search_hits(

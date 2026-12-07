@@ -4034,26 +4034,6 @@ pub fn action_name(action: &Action) -> String {
     shown[..end].to_owned()
 }
 
-fn password_action(action: &str) -> Option<PasswordPromptAction> {
-    Some(match action {
-        "save" => PasswordPromptAction::Save,
-        "update" => PasswordPromptAction::Update,
-        "never" => PasswordPromptAction::Never,
-        "nope" | "notNow" => PasswordPromptAction::Nope,
-        "dismiss" => PasswordPromptAction::Dismiss,
-        _ => return None,
-    })
-}
-
-fn autofill_action(action: &str) -> Option<AutofillPromptAction> {
-    Some(match action {
-        "accept" => AutofillPromptAction::Accept,
-        "decline" => AutofillPromptAction::Decline,
-        "dismiss" => AutofillPromptAction::Dismiss,
-        _ => return None,
-    })
-}
-
 fn press_clock_seconds() -> f64 {
     #[cfg(target_os = "macos")]
     {
@@ -4202,20 +4182,16 @@ impl AppCoordinator {
         &self,
         tab: TabId,
         generation: Option<u64>,
-        action: String,
+        action: PasswordPromptAction,
         username: Option<String>,
         password: Option<String>,
     ) {
-        if self.webkit_resolve_password(&tab, &action, username.as_deref(), password.as_deref()) {
+        if self.webkit_resolve_password(&tab, action, username.as_deref(), password.as_deref()) {
             if self.bridge.lock().prompts.clear_password(&tab) {
                 self.publish_prompts(&tab);
             }
             return;
         }
-        let Some(action) = password_action(&action) else {
-            log::warn!("{action} isn't a password prompt answer");
-            return;
-        };
         let Some(shown) = self.bridge.lock().prompts.shown_password(&tab) else {
             log::info!("{tab} shows no password prompt to answer");
             return;
@@ -4613,12 +4589,6 @@ impl UiHost for AppCoordinator {
         });
     }
 
-    fn show_cast(&self, tab: TabId) {
-        self.with_engine_tab(&tab, "cast", |engine, id| {
-            engine.show_cast_dialog(id).map(|_| ())
-        });
-    }
-
     fn copy_screenshot(&self, tab: TabId) {
         if let Err(why) = self.capture_visible_page_in(&tab) {
             log::warn!("copy screenshot refused: {why}");
@@ -4637,30 +4607,28 @@ impl UiHost for AppCoordinator {
         self.share_url(&tab, &url);
     }
 
-    fn open_page_in(&self, tab_id: TabId, engine: ardia_state::model::PageEngine) {
-        self.open_page_in_engine(&tab_id, engine, Some(Some(engine)), true);
-    }
-
-    fn toggle_page_engine(&self, tab_id: TabId) {
-        self.toggle_engine_of(&tab_id);
+    fn page_engine_command(&self, command: ardia_ui::host::PageEngineCommand) {
+        use ardia_ui::host::PageEngineCommand;
+        match command {
+            PageEngineCommand::OpenIn { tab, engine } => {
+                self.open_page_in_engine(&tab, engine, Some(Some(engine)), true);
+            }
+            PageEngineCommand::Toggle(tab) => self.toggle_engine_of(&tab),
+            PageEngineCommand::Reset(tab) => {
+                let state = self.store.snapshot();
+                let url = state
+                    .tab(tab.as_str())
+                    .map(|tab| ardia_state::engines::current_url(tab).to_owned())
+                    .unwrap_or_default();
+                let engine = ardia_state::engines::recommended_engine_for(&state.settings, &url);
+                self.open_page_in_engine(&tab, engine, Some(None), true);
+            }
+            PageEngineCommand::SetMode(mode) => self.change_engine_mode(mode),
+        }
     }
 
     fn retiring_page(&self, tab_id: TabId) -> Option<ardia_ui::host::RetiringPage> {
         self.retiring_page_of(&tab_id)
-    }
-
-    fn reset_page_engine(&self, tab_id: TabId) {
-        let state = self.store.snapshot();
-        let url = state
-            .tab(tab_id.as_str())
-            .map(|tab| ardia_state::engines::current_url(tab).to_owned())
-            .unwrap_or_default();
-        let engine = ardia_state::engines::recommended_engine_for(&state.settings, &url);
-        self.open_page_in_engine(&tab_id, engine, Some(None), true);
-    }
-
-    fn set_engine_mode(&self, mode: ardia_state::settings::EngineMode) {
-        self.change_engine_mode(mode);
     }
 
     fn engine_mode_switching(&self) -> bool {
@@ -4871,7 +4839,7 @@ impl UiHost for AppCoordinator {
     fn resolve_password_prompt(
         &self,
         tab: TabId,
-        action: String,
+        action: PasswordPromptAction,
         username: Option<String>,
         password: Option<String>,
     ) {
@@ -4882,21 +4850,17 @@ impl UiHost for AppCoordinator {
         &self,
         tab: TabId,
         generation: u64,
-        action: String,
+        action: PasswordPromptAction,
         username: Option<String>,
         password: Option<String>,
     ) {
         self.answer_password_prompt(tab, Some(generation), action, username, password);
     }
 
-    fn resolve_autofill_prompt(&self, tab: TabId, prompt_id: i64, action: String) {
-        if self.webkit_resolve_autofill(&tab, prompt_id, &action) {
+    fn resolve_autofill_prompt(&self, tab: TabId, prompt_id: i64, action: AutofillPromptAction) {
+        if self.webkit_resolve_autofill(&tab, prompt_id, action) {
             return;
         }
-        let Some(action) = autofill_action(&action) else {
-            log::warn!("{action} isn't an autofill answer");
-            return;
-        };
         if self.engine_tab_refuses(&tab, "answer autofill", |engine, id| {
             engine.resolve_autofill_prompt(id, prompt_id, action)
         }) {
@@ -4923,10 +4887,6 @@ impl UiHost for AppCoordinator {
 
     fn open_utility_window(&self, kind: UtilityWindowKind) {
         self.effect(ShellEffect::OpenUtility(kind));
-    }
-
-    fn start_import(&self, source: String, profile_id: ProfileId) {
-        crate::import::start(self, source, profile_id);
     }
 
     fn request_window_close(&self, window_id: WindowId) {
@@ -5730,16 +5690,22 @@ impl UiHost for AppCoordinator {
         }
     }
 
-    fn play_intro_music(&self, muted: bool) {
-        crate::intro_music::play(muted, self.config.background);
-    }
-
-    fn set_intro_music_muted(&self, muted: bool) {
-        crate::intro_music::set_muted(muted);
-    }
-
-    fn stop_intro_music(&self, fade: f64) {
-        crate::intro_music::stop(fade);
+    fn intro_music(&self, command: ardia_ui::host::IntroMusicCommand) {
+        use ardia_ui::host::IntroMusicCommand;
+        match command {
+            IntroMusicCommand::Play { muted } => {
+                crate::intro_music::play(muted, self.config.background);
+            }
+            IntroMusicCommand::SetMuted(muted) => crate::intro_music::set_muted(muted),
+            IntroMusicCommand::Stop { fade } => crate::intro_music::stop(fade),
+            IntroMusicCommand::SaveMuted(muted) => {
+                if let Some(dir) = self.config.data_dir.clone() {
+                    std::thread::spawn(move || {
+                        crate::onboarding_doc::save_intro_music_muted(&dir, muted)
+                    });
+                }
+            }
+        }
     }
 
     fn intro_music_muted(&self) -> bool {
@@ -5747,12 +5713,6 @@ impl UiHost for AppCoordinator {
             .data_dir
             .as_deref()
             .is_some_and(crate::onboarding_doc::intro_music_muted)
-    }
-
-    fn save_intro_music_muted(&self, muted: bool) {
-        if let Some(dir) = self.config.data_dir.clone() {
-            std::thread::spawn(move || crate::onboarding_doc::save_intro_music_muted(&dir, muted));
-        }
     }
 
     fn install_id(&self) -> String {
@@ -6011,28 +5971,19 @@ impl UiHost for AppCoordinator {
         }))
     }
 
-    fn set_automatic_updates(&self, on: bool) {
+    fn update_command(&self, command: ardia_ui::host::UpdateCommand) {
+        use ardia_ui::host::UpdateCommand;
         let (scratch, background) = (self.config.scratch, self.config.background);
-        crate::updater::with(scratch, background, |updater| updater.set_automatic(on));
-    }
-
-    fn set_update_channel(&self, channel: ardia_ui::host::UpdateChannel) {
-        let (scratch, background) = (self.config.scratch, self.config.background);
-        crate::updater::with(scratch, background, |updater| updater.set_channel(channel));
-    }
-
-    fn check_for_updates(&self) {
-        let (scratch, background) = (self.config.scratch, self.config.background);
-        crate::updater::with(scratch, background, |updater| updater.check_now());
+        crate::updater::with(scratch, background, |updater| match command {
+            UpdateCommand::SetAutomatic(on) => updater.set_automatic(on),
+            UpdateCommand::SetChannel(channel) => updater.set_channel(channel),
+            UpdateCommand::Check => updater.check_now(),
+            UpdateCommand::Install => updater.install_now(),
+        });
     }
 
     fn pending_update(&self) -> Option<ardia_ui::host::PendingUpdate> {
         crate::updater::pending_update()
-    }
-
-    fn install_update(&self) {
-        let (scratch, background) = (self.config.scratch, self.config.background);
-        crate::updater::with(scratch, background, |updater| updater.install_now());
     }
 
     fn plugin_detail(&self, name: &str) -> Option<ardia_ui::host::PluginDetail> {
@@ -6150,16 +6101,30 @@ impl UiHost for AppCoordinator {
         self.cast_panel_for(tab_id)
     }
 
-    fn start_casting(&self, tab_id: TabId, device_id: String) {
-        self.cast_to(&tab_id, &device_id);
-    }
-
-    fn stop_casting(&self, tab_id: TabId, device_id: String) {
-        self.stop_cast(&tab_id, &device_id);
-    }
-
-    fn set_cast_source(&self, tab_id: TabId, screen: bool) {
-        self.choose_cast_source(&tab_id, screen);
+    fn cast_command(&self, command: ardia_ui::host::CastCommand) {
+        use ardia_ui::host::CastCommand;
+        match command {
+            CastCommand::Show(tab) => {
+                self.with_engine_tab(&tab, "cast", |engine, id| {
+                    engine.show_cast_dialog(id).map(|_| ())
+                });
+            }
+            CastCommand::Start { tab, device } => self.cast_to(&tab, &device),
+            CastCommand::Stop { tab, device } => self.stop_cast(&tab, &device),
+            CastCommand::Source { tab, screen } => self.choose_cast_source(&tab, screen),
+            CastCommand::StopRoute(route_id) => {
+                let Some(engine) = self.engine() else {
+                    return;
+                };
+                if let Err(problem) =
+                    engine.global(ardia_engine::GlobalCommand::TerminateCastRoute {
+                        route_id: route_id.clone(),
+                    })
+                {
+                    log::warn!("casting to {route_id} didn't stop: {problem}");
+                }
+            }
+        }
     }
 
     fn cast_routes(&self, _window_id: &WindowId) -> Vec<ardia_ui::host_data::CastRouteInfo> {
@@ -6173,17 +6138,6 @@ impl UiHost for AppCoordinator {
                 description: route.description.clone(),
             })
             .collect()
-    }
-
-    fn stop_cast_route(&self, route_id: String) {
-        let Some(engine) = self.engine() else {
-            return;
-        };
-        if let Err(problem) = engine.global(ardia_engine::GlobalCommand::TerminateCastRoute {
-            route_id: route_id.clone(),
-        }) {
-            log::warn!("casting to {route_id} didn't stop: {problem}");
-        }
     }
 
     fn move_extension(&self, window_id: WindowId, extension_id: String, to: usize) {
@@ -6256,20 +6210,22 @@ impl UiHost for AppCoordinator {
         self.bridge.lock().import_browsers.clone()
     }
 
-    fn refresh_import_browsers(&self) {
-        crate::import::refresh_browsers(self);
-    }
-
-    fn run_import(&self, plan: ardia_ui::host_data::ImportPlan) {
-        crate::import::run_plan(self, plan);
-    }
-
-    fn cancel_import(&self) {
-        self.abort_import();
-    }
-
-    fn forget_import_keys(&self) {
-        self.forget_unlocked_keys();
+    fn import_command(&self, command: ardia_ui::host::ImportCommand) {
+        use ardia_ui::host::ImportCommand;
+        match command {
+            ImportCommand::Start { source, profile } => crate::import::start(self, source, profile),
+            ImportCommand::RefreshBrowsers => crate::import::refresh_browsers(self),
+            ImportCommand::Run(plan) => crate::import::run_plan(self, *plan),
+            ImportCommand::Cancel => self.abort_import(),
+            ImportCommand::ForgetKeys => self.forget_unlocked_keys(),
+            ImportCommand::OpenFullDiskAccess => {
+                crate::import_readers::open_full_disk_access_settings();
+            }
+            ImportCommand::OpenExtensionStorePages { profile, urls } => {
+                self.open_store_pages(&profile, &urls);
+            }
+            ImportCommand::NoteStorePagesOpened => self.mark_store_pages_opened(),
+        }
     }
 
     fn unlock_import(
@@ -6298,18 +6254,6 @@ impl UiHost for AppCoordinator {
             && std::env::var_os("HOME").is_some_and(|home| {
                 crate::import_readers::safari_has_access(std::path::Path::new(&home))
             })
-    }
-
-    fn open_full_disk_access_settings(&self) {
-        crate::import_readers::open_full_disk_access_settings();
-    }
-
-    fn open_extension_store_pages(&self, profile_id: ProfileId, urls: Vec<String>) {
-        self.open_store_pages(&profile_id, &urls);
-    }
-
-    fn note_store_pages_opened(&self) {
-        self.mark_store_pages_opened();
     }
 
     fn note_theme_preset(&self, event: ardia_ui::ThemePresetEvent) {
@@ -6687,12 +6631,6 @@ mod tests {
                 tab: TabId::new("t")
             }),
             "ActivateTab"
-        );
-        assert_eq!(password_action("notNow"), Some(PasswordPromptAction::Nope));
-        assert_eq!(password_action("bogus"), None);
-        assert_eq!(
-            autofill_action("accept"),
-            Some(AutofillPromptAction::Accept)
         );
         let tabs = |ids: &[&str]| ids.iter().map(|id| TabId::new(*id)).collect::<Vec<_>>();
         assert!(same_tabs(&tabs(&["a", "b"]), &tabs(&["b", "a"])));

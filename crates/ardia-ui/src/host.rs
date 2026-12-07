@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use ardia_engine::{DownloadCommand, NativeViewHandle, PermissionResult};
+use ardia_engine::{
+    AutofillPromptAction, DownloadCommand, NativeViewHandle, PasswordPromptAction, PermissionResult,
+};
 use ardia_state::new_tab_extensions::NewTabChoice;
 use ardia_state::{Action, BrowserStore, ProfileId, TabId, WindowId};
 use ardia_theme::IconTheme;
@@ -49,6 +51,60 @@ pub struct OpenWindowTarget {
     pub background: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CastCommand {
+    Show(TabId),
+    Start { tab: TabId, device: String },
+    Stop { tab: TabId, device: String },
+    Source { tab: TabId, screen: bool },
+    StopRoute(String),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum IntroMusicCommand {
+    Play { muted: bool },
+    SetMuted(bool),
+    Stop { fade: f64 },
+    SaveMuted(bool),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum UpdateCommand {
+    SetAutomatic(bool),
+    SetChannel(UpdateChannel),
+    Check,
+    Install,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PageEngineCommand {
+    OpenIn {
+        tab: TabId,
+        engine: ardia_state::model::PageEngine,
+    },
+    Toggle(TabId),
+    Reset(TabId),
+    SetMode(ardia_state::settings::EngineMode),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ImportCommand {
+    Start {
+        source: String,
+        profile: ProfileId,
+    },
+    RefreshBrowsers,
+    Run(Box<crate::host_data::ImportPlan>),
+    Cancel,
+    ForgetKeys,
+    OpenFullDiskAccess,
+    OpenExtensionStorePages {
+        profile: ProfileId,
+        urls: Vec<String>,
+    },
+    NoteStorePagesOpened,
+}
+
 pub trait UiHost: Send + Sync + 'static {
     fn store(&self) -> &Arc<BrowserStore>;
     fn dispatch(&self, action: Action);
@@ -72,7 +128,6 @@ pub trait UiHost: Send + Sync + 'static {
     fn stop_finding(&self, tab_id: TabId);
     fn toggle_devtools(&self, tab_id: TabId);
     fn enter_pip(&self, tab_id: TabId);
-    fn show_cast(&self, tab_id: TabId);
     fn share_tab(&self, tab_id: TabId);
     fn copy_screenshot(&self, tab_id: TabId);
     fn tab_native_views(&self, tab_id: TabId) -> Option<HostTabView>;
@@ -111,7 +166,7 @@ pub trait UiHost: Send + Sync + 'static {
     fn resolve_password_prompt(
         &self,
         tab_id: TabId,
-        action: String,
+        action: PasswordPromptAction,
         username: Option<String>,
         password: Option<String>,
     );
@@ -119,17 +174,16 @@ pub trait UiHost: Send + Sync + 'static {
         &self,
         tab_id: TabId,
         _generation: u64,
-        action: String,
+        action: PasswordPromptAction,
         username: Option<String>,
         password: Option<String>,
     ) {
         self.resolve_password_prompt(tab_id, action, username, password);
     }
-    fn resolve_autofill_prompt(&self, tab_id: TabId, prompt_id: i64, action: String);
+    fn resolve_autofill_prompt(&self, tab_id: TabId, prompt_id: i64, action: AutofillPromptAction);
     fn execute_extension_action(&self, tab_id: TabId, extension_id: String);
     fn open_little_ardia_in_main(&self, window_id: WindowId);
     fn open_utility_window(&self, kind: UtilityWindowKind);
-    fn start_import(&self, source: String, profile_id: ProfileId);
     fn request_window_close(&self, window_id: WindowId);
     fn register_gpui_window(&self, window_id: WindowId, handle: AnyWindowHandle);
     fn unregister_gpui_window(&self, window_id: WindowId);
@@ -187,11 +241,7 @@ pub trait UiHost: Send + Sync + 'static {
         None
     }
 
-    fn start_casting(&self, _tab_id: TabId, _device_id: String) {}
-
-    fn stop_casting(&self, _tab_id: TabId, _device_id: String) {}
-
-    fn set_cast_source(&self, _tab_id: TabId, _screen: bool) {}
+    fn cast_command(&self, _command: CastCommand) {}
 
     fn casting(&self, window_id: &WindowId) -> bool {
         !self.cast_routes(window_id).is_empty()
@@ -200,8 +250,6 @@ pub trait UiHost: Send + Sync + 'static {
     fn cast_routes(&self, _window_id: &WindowId) -> Vec<crate::host_data::CastRouteInfo> {
         Vec::new()
     }
-
-    fn stop_cast_route(&self, _route_id: String) {}
 
     fn move_extension(&self, _window_id: WindowId, _extension_id: String, _to: usize) {}
 
@@ -327,13 +375,7 @@ pub trait UiHost: Send + Sync + 'static {
         Some(Vec::new())
     }
 
-    fn refresh_import_browsers(&self) {}
-
-    fn run_import(&self, _plan: crate::host_data::ImportPlan) {}
-
-    fn cancel_import(&self) {}
-
-    fn forget_import_keys(&self) {}
+    fn import_command(&self, _command: ImportCommand) {}
 
     fn safari_access(&self) -> bool {
         false
@@ -364,12 +406,6 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = tab_id;
         None
     }
-
-    fn open_full_disk_access_settings(&self) {}
-
-    fn open_extension_store_pages(&self, _profile_id: ProfileId, _urls: Vec<String>) {}
-
-    fn note_store_pages_opened(&self) {}
 
     fn note_theme_preset(&self, event: ThemePresetEvent) {
         let _ = event;
@@ -965,24 +1001,12 @@ pub trait UiHost: Send + Sync + 'static {
         let _ = window;
     }
 
-    fn play_intro_music(&self, muted: bool) {
-        let _ = muted;
-    }
-
-    fn set_intro_music_muted(&self, muted: bool) {
-        let _ = muted;
-    }
-
-    fn stop_intro_music(&self, fade: f64) {
-        let _ = fade;
+    fn intro_music(&self, command: IntroMusicCommand) {
+        let _ = command;
     }
 
     fn intro_music_muted(&self) -> bool {
         false
-    }
-
-    fn save_intro_music_muted(&self, muted: bool) {
-        let _ = muted;
     }
 
     fn official_plugins(&self) -> Option<Vec<OfficialPlugin>> {
@@ -993,21 +1017,13 @@ pub trait UiHost: Send + Sync + 'static {
         None
     }
 
-    fn set_automatic_updates(&self, on: bool) {
-        let _ = on;
+    fn update_command(&self, command: UpdateCommand) {
+        let _ = command;
     }
-
-    fn set_update_channel(&self, channel: UpdateChannel) {
-        let _ = channel;
-    }
-
-    fn check_for_updates(&self) {}
 
     fn pending_update(&self) -> Option<PendingUpdate> {
         None
     }
-
-    fn install_update(&self) {}
 
     fn plugin_detail(&self, name: &str) -> Option<PluginDetail> {
         let _ = name;
@@ -1116,25 +1132,13 @@ pub trait UiHost: Send + Sync + 'static {
         None
     }
 
-    fn open_page_in(&self, tab_id: TabId, engine: ardia_state::model::PageEngine) {
-        let _ = (tab_id, engine);
-    }
-
-    fn toggle_page_engine(&self, tab_id: TabId) {
-        let _ = tab_id;
-    }
-
-    fn reset_page_engine(&self, tab_id: TabId) {
-        let _ = tab_id;
+    fn page_engine_command(&self, command: PageEngineCommand) {
+        let _ = command;
     }
 
     fn retiring_page(&self, tab_id: TabId) -> Option<RetiringPage> {
         let _ = tab_id;
         None
-    }
-
-    fn set_engine_mode(&self, mode: ardia_state::settings::EngineMode) {
-        let _ = mode;
     }
 
     fn engine_mode_switching(&self) -> bool {
