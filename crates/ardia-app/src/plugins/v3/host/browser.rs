@@ -261,6 +261,9 @@ fn watch_tabs(ctx: &Arc<PluginCtx>) {
 
 pub fn disallowed_url(url: &str) -> bool {
     let trimmed = url.trim_start();
+    if is_app_page(trimmed) {
+        return true;
+    }
     let Some((scheme, _)) = trimmed.split_once(':') else {
         return false;
     };
@@ -279,6 +282,9 @@ pub fn disallowed_url(url: &str) -> bool {
         "file"
             | "view-source"
             | "chrome"
+            | "chrome-untrusted"
+            | "chrome-search"
+            | "chrome-native"
             | "chrome-extension"
             | "devtools"
             | "javascript"
@@ -303,13 +309,31 @@ fn is_app_page(url: &str) -> bool {
     }) && !ardia_state::tabs::is_new_tab_address(url)
 }
 
-pub fn plugin_may_open(url: &str) -> bool {
-    let input = url.trim();
-    if disallowed_url(input) || looks_like_local_path(input) || is_app_page(input) {
-        return false;
+pub fn plugin_openable_url(url: &str) -> Result<String, String> {
+    if url.is_empty() || url.len() > MAX_URL_BYTES || url.chars().any(char::is_control) {
+        return Err(format!("url must be 1 to {MAX_URL_BYTES} bytes"));
     }
-    ardia_state::omnibox::url::fixup_url(input)
-        .is_none_or(|resolved| !disallowed_url(&resolved) && !is_app_page(&resolved))
+    let input = url.trim();
+    if input.is_empty() || looks_like_local_path(input) {
+        return Err("plugins can't open local or privileged URLs".into());
+    }
+    let Some(resolved) = ardia_state::omnibox::url::fixup_url(input) else {
+        return Err("plugins can only open http, https, about:blank or new-tab URLs".into());
+    };
+    if resolved.eq_ignore_ascii_case("about:blank") {
+        return Ok("about:blank".into());
+    }
+    if ardia_state::tabs::is_new_tab_address(&resolved) {
+        return Ok(resolved);
+    }
+    match crate::control_decide::url_parts(&resolved) {
+        Some(parts) if parts.scheme == "http" || parts.scheme == "https" => Ok(resolved),
+        _ => Err("plugins can't open local or privileged URLs".into()),
+    }
+}
+
+pub fn plugin_may_open(url: &str) -> bool {
+    plugin_openable_url(url).is_ok()
 }
 
 fn is_file_url(url: &str) -> bool {
@@ -334,13 +358,7 @@ fn target_tab_is_local_file(state: &BrowserState, params: &Value, private_window
 
 fn checked_url(args: &[Value]) -> Result<String, String> {
     let url = text_arg(args, 0, "url")?;
-    if url.is_empty() || url.len() > MAX_URL_BYTES || url.chars().any(char::is_control) {
-        return Err(format!("url must be 1 to {MAX_URL_BYTES} bytes"));
-    }
-    if !plugin_may_open(&url) {
-        return Err("plugins can't open local or privileged URLs".into());
-    }
-    Ok(url)
+    plugin_openable_url(&url)
 }
 
 fn visible_tab(ctx: &PluginCtx, raw: &str) -> Result<TabId, String> {
@@ -577,9 +595,12 @@ mod tests {
             "file:///etc/passwd",
             "  FILE:///Users/me/.ssh/id_ed25519",
             "chrome://settings",
+            "chrome-untrusted://media-app",
+            "chrome-search://local-ntp",
             "devtools://devtools/bundled/inspector.html",
             "view-source:file:///etc/passwd",
             "javascript:alert(1)",
+            "data:text/html,hi",
         ] {
             assert!(disallowed_url(blocked), "{blocked} must be refused");
             assert!(checked_url(&[json!(blocked)]).is_err(), "{blocked}");
@@ -594,25 +615,34 @@ mod tests {
             "\\\\server\\share\\secret.txt",
             "about:settings",
             "ardia://settings",
+            "ardia://history",
             "view-source:ardia://settings",
+            "custom-app://do/thing",
+            "mailto:me@example.com",
+            "search words",
         ] {
             assert!(
                 !plugin_may_open(fixed_up),
-                "{fixed_up} resolves to a local or privileged page"
+                "{fixed_up} resolves to a local, privileged or non-web destination"
             );
             assert!(checked_url(&[json!(fixed_up)]).is_err(), "{fixed_up}");
         }
-        for allowed in [
-            "https://example.com/path",
-            "http://localhost:3000",
-            "about:blank",
-            "example.com",
-            "example.com/path?q=1",
-            "search words",
+        for (allowed, expected) in [
+            ("https://example.com/path", "https://example.com/path"),
+            ("http://localhost:3000", "http://localhost:3000"),
+            ("about:blank", "about:blank"),
+            ("ABOUT:BLANK", "about:blank"),
+            ("ardia://newtab", "ardia://newtab"),
+            ("example.com", "https://example.com"),
+            ("example.com/path?q=1", "https://example.com/path?q=1"),
         ] {
             assert!(plugin_may_open(allowed), "{allowed} should be allowed");
             assert!(!disallowed_url(allowed), "{allowed} should be allowed");
-            assert!(checked_url(&[json!(allowed)]).is_ok(), "{allowed}");
+            assert_eq!(
+                checked_url(&[json!(allowed)]).as_deref(),
+                Ok(expected),
+                "{allowed}"
+            );
         }
     }
 }

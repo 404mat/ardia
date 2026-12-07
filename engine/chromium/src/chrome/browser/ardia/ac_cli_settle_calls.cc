@@ -256,6 +256,9 @@ base::DictValue BuildSettleDict(const SettleSummary& summary) {
   }
   out.Set("idleMs", static_cast<double>(summary.idle_ms));
   out.Set("frameMs", static_cast<double>(summary.frame_ms));
+  if (!summary.allow_file_pages) {
+    out.Set("allowFilePages", false);
+  }
   return out;
 }
 

@@ -17,6 +17,7 @@ use super::{PluginCtx, STOPPED, number_arg, options_arg, text_arg};
 pub const MODULE: &str = "ardia/net";
 pub const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
 pub const MAX_OPEN: usize = 64;
+pub const MAX_PENDING_DIALS: usize = MAX_OPEN * 2;
 pub const MAX_HEADERS: usize = 128;
 pub const DEFAULT_TIMEOUT: Duration = Duration::from_secs(60);
 pub const MAX_TIMEOUT: Duration = Duration::from_secs(600);
@@ -84,6 +85,7 @@ enum Handle {
 struct Open {
     next: AtomicU64,
     live: Mutex<HashMap<u64, Handle>>,
+    dials: Arc<AtomicUsize>,
 }
 
 impl Open {
@@ -195,18 +197,38 @@ fn wait_for<T>(
     }
 }
 
+struct DialSlot(Arc<AtomicUsize>);
+
+impl Drop for DialSlot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+fn claim_dial_slot(in_flight: &Arc<AtomicUsize>) -> Result<DialSlot, String> {
+    in_flight
+        .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            (current < MAX_PENDING_DIALS).then_some(current + 1)
+        })
+        .map_err(|_| "too many network connections are still starting".to_owned())?;
+    Ok(DialSlot(Arc::clone(in_flight)))
+}
+
 fn resolve(
     host: &str,
     port: u16,
     deadline: Instant,
+    in_flight: &Arc<AtomicUsize>,
     canceled: &dyn Fn() -> bool,
 ) -> Result<Vec<SocketAddr>, String> {
     if canceled() {
         return Err(WS_CLOSED.into());
     }
+    let slot = claim_dial_slot(in_flight)?;
     let (found, answer) = std::sync::mpsc::sync_channel(1);
     let name = host.to_owned();
     crate::counted::thread_under("ardia-plugin-resolve", crate::counted::token(), move || {
+        let _slot = slot;
         let addresses = (name.as_str(), port)
             .to_socket_addrs()
             .map(Iterator::collect::<Vec<SocketAddr>>);
@@ -224,11 +246,14 @@ fn resolve(
 fn connect_one(
     address: SocketAddr,
     deadline: Instant,
+    in_flight: &Arc<AtomicUsize>,
     canceled: &dyn Fn() -> bool,
 ) -> Result<std::io::Result<TcpStream>, String> {
     let budget = time_left(deadline)?;
+    let slot = claim_dial_slot(in_flight)?;
     let (connected, answer) = std::sync::mpsc::sync_channel(1);
     crate::counted::thread_under("ardia-plugin-dial", crate::counted::token(), move || {
+        let _slot = slot;
         let _ = connected.send(TcpStream::connect_timeout(&address, budget));
     })
     .map_err(|error| format!("couldn't connect ({error})"))?;
@@ -243,15 +268,16 @@ fn dial(
     host: &str,
     port: u16,
     deadline: Instant,
+    in_flight: &Arc<AtomicUsize>,
     canceled: &dyn Fn() -> bool,
 ) -> Result<TcpStream, String> {
-    let addresses = resolve(host, port, deadline, canceled)?;
+    let addresses = resolve(host, port, deadline, in_flight, canceled)?;
     let mut last = None;
     for address in addresses {
         if canceled() {
             return Err(WS_CLOSED.into());
         }
-        match connect_one(address, deadline, canceled)? {
+        match connect_one(address, deadline, in_flight, canceled)? {
             Ok(stream) => {
                 if canceled() {
                     let _ = stream.shutdown(Shutdown::Both);
@@ -589,6 +615,7 @@ fn connect_socket(
     url: &url::Url,
     headers: &[(String, String)],
     shared: &Control,
+    in_flight: &Arc<AtomicUsize>,
     still_open: &dyn Fn() -> bool,
     deadline: Instant,
 ) -> Result<Socket, String> {
@@ -596,7 +623,7 @@ fn connect_socket(
     let host = url.host_str().ok_or("the URL has no host")?.to_owned();
     let port = url.port_or_known_default().unwrap_or(443);
     let canceled = || !still_open() || shared.canceled.load(Ordering::Acquire);
-    let tcp = dial(&host, port, deadline, &canceled)?;
+    let tcp = dial(&host, port, deadline, in_flight, &canceled)?;
     tcp.set_nodelay(true).ok();
     let control = tcp.try_clone().map_err(|error| error.to_string())?;
     *shared.stream.lock() = Some(tcp.try_clone().map_err(|error| error.to_string())?);
@@ -659,6 +686,7 @@ fn send_outgoing<S: Read + Write>(
     outgoing: &Receiver<Outgoing>,
     queued: &AtomicUsize,
     pending: &mut Pending,
+    needs_flush: &mut bool,
 ) -> Option<Value> {
     use tungstenite::Message;
     let mut flushed_for_it = false;
@@ -674,21 +702,39 @@ fn send_outgoing<S: Read + Write>(
                     Ok(Outgoing::Close) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                         let _ = socket.close(None);
                         let _ = socket.flush();
+                        *needs_flush = false;
                         return Some(json!({ "id": id, "code": 1000 }));
                     }
-                    Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+                    Err(std::sync::mpsc::TryRecvError::Empty) => {
+                        if *needs_flush {
+                            match socket.flush() {
+                                Ok(()) => *needs_flush = false,
+                                Err(error) if transient(&error) => {}
+                                Err(error) => {
+                                    let _ = socket.close(None);
+                                    return Some(json!({ "id": id, "error": error.to_string() }));
+                                }
+                            }
+                        }
+                        return None;
+                    }
                 }
             }
         };
         match socket.send(message) {
             Ok(()) => {
                 flushed_for_it = false;
+                *needs_flush = false;
                 queued.fetch_sub(charge, Ordering::AcqRel);
             }
             Err(tungstenite::Error::WriteBufferFull(message)) => {
                 *pending = Some((*message, charge));
+                *needs_flush = true;
                 match socket.flush() {
-                    Ok(()) if !flushed_for_it => flushed_for_it = true,
+                    Ok(()) if !flushed_for_it => {
+                        *needs_flush = false;
+                        flushed_for_it = true;
+                    }
                     Ok(()) => {
                         let _ = socket.close(None);
                         return Some(
@@ -704,6 +750,7 @@ fn send_outgoing<S: Read + Write>(
             }
             Err(error) if transient(&error) => {
                 flushed_for_it = false;
+                *needs_flush = true;
                 queued.fetch_sub(charge, Ordering::AcqRel);
             }
             Err(error) => {
@@ -724,12 +771,20 @@ fn pump_socket(
 ) -> Value {
     use tungstenite::Message;
     let mut pending: Pending = None;
+    let mut needs_flush = false;
     loop {
         if !ctx.alive() {
             let _ = socket.close(None);
             return json!({ "id": id, "error": STOPPED });
         }
-        if let Some(closed) = send_outgoing(&mut socket, id, outgoing, queued, &mut pending) {
+        if let Some(closed) = send_outgoing(
+            &mut socket,
+            id,
+            outgoing,
+            queued,
+            &mut pending,
+            &mut needs_flush,
+        ) {
             return closed;
         }
         match socket.read() {
@@ -797,13 +852,14 @@ fn open_socket(ctx: &Arc<PluginCtx>, open: &Arc<Open>, args: &[Value], responder
     let started = ctx.spawn_thread("websocket", move |ctx| {
         let still_open = || ctx.alive() && kept.holds(id);
         let deadline = Instant::now() + HANDSHAKE_TIMEOUT;
-        let socket = match connect_socket(&url, &headers, &control, &still_open, deadline) {
-            Ok(socket) => socket,
-            Err(problem) => {
-                kept.remove(id);
-                return responder.reject(problem);
-            }
-        };
+        let socket =
+            match connect_socket(&url, &headers, &control, &kept.dials, &still_open, deadline) {
+                Ok(socket) => socket,
+                Err(problem) => {
+                    kept.remove(id);
+                    return responder.reject(problem);
+                }
+            };
         ready.store(true, Ordering::Release);
         responder.resolve(json!({ "id": id }));
         let closed = pump_socket(&ctx, id, socket, &rx, &queued, &still_open);
@@ -832,9 +888,13 @@ fn open_stream(ctx: &Arc<PluginCtx>, open: &Arc<Open>, args: &[Value]) -> Result
                 .and_then(Value::as_u64)
                 .filter(|port| (1..=65535).contains(port))
                 .ok_or("port must be 1 to 65535")? as u16;
-            let stream = dial(host, port, Instant::now() + CONNECT_TIMEOUT, &|| {
-                !ctx.alive()
-            })?;
+            let stream = dial(
+                host,
+                port,
+                Instant::now() + CONNECT_TIMEOUT,
+                &open.dials,
+                &|| !ctx.alive(),
+            )?;
             stream.set_read_timeout(Some(SOCKET_POLL)).ok();
             let writer = stream.try_clone().map_err(|error| error.to_string())?;
             let control = stream.try_clone().map_err(|error| error.to_string())?;
@@ -924,19 +984,54 @@ fn reserved_socket_name(path: &std::path::Path) -> bool {
         })
 }
 
-pub fn unix_socket_refusal(path: &str, data_dir: Option<&std::path::Path>) -> Option<String> {
+fn validated_unix_socket_path(
+    path: &str,
+    data_dir: Option<&std::path::Path>,
+) -> Result<std::path::PathBuf, String> {
     if path.is_empty() || path.contains('\0') {
-        return Some("socket path isn't valid".into());
+        return Err("socket path isn't valid".into());
     }
     let raw = std::path::Path::new(path);
     let real = resolved_socket_path(raw);
     if reserved_socket_name(raw) || reserved_socket_name(&real) {
-        return Some("plugins can't connect to Ardia's own browser sockets".into());
+        return Err("plugins can't connect to Ardia's own browser sockets".into());
     }
     if let Some(data_dir) = data_dir {
         let data_real = std::fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_path_buf());
         if real.starts_with(&data_real) || raw.starts_with(data_dir) {
-            return Some("plugins can't connect to sockets inside Ardia's data folder".into());
+            return Err("plugins can't connect to sockets inside Ardia's data folder".into());
+        }
+    }
+    Ok(real)
+}
+
+pub fn unix_socket_refusal(path: &str, data_dir: Option<&std::path::Path>) -> Option<String> {
+    validated_unix_socket_path(path, data_dir).err()
+}
+
+#[cfg(unix)]
+fn unix_peer_refusal(
+    stream: &std::os::unix::net::UnixStream,
+    data_dir: Option<&std::path::Path>,
+) -> Option<String> {
+    if let Ok(addr) = stream.peer_addr()
+        && let Some(peer_path) = addr.as_pathname()
+    {
+        let Some(text) = peer_path.to_str() else {
+            return Some("socket path isn't valid".into());
+        };
+        if let Some(refusal) = unix_socket_refusal(text, data_dir) {
+            return Some(refusal);
+        }
+    }
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::os::fd::AsRawFd as _;
+        let Some(token) = crate::control_peer::peer_token(stream.as_raw_fd()) else {
+            return Some("couldn't identify the socket peer".into());
+        };
+        if token.pid() == std::process::id() as i32 {
+            return Some("plugins can't connect to Ardia's own browser sockets".into());
         }
     }
     None
@@ -944,11 +1039,13 @@ pub fn unix_socket_refusal(path: &str, data_dir: Option<&std::path::Path>) -> Op
 
 #[cfg(unix)]
 fn unix_stream(path: &str, data_dir: Option<&std::path::Path>) -> Result<StreamParts, String> {
-    if let Some(refusal) = unix_socket_refusal(path, data_dir) {
+    let real = validated_unix_socket_path(path, data_dir)?;
+    let stream = std::os::unix::net::UnixStream::connect(&real)
+        .map_err(|error| format!("couldn't connect to {path} ({error})"))?;
+    if let Some(refusal) = unix_peer_refusal(&stream, data_dir) {
+        let _ = stream.shutdown(std::net::Shutdown::Both);
         return Err(refusal);
     }
-    let stream = std::os::unix::net::UnixStream::connect(path)
-        .map_err(|error| format!("couldn't connect to {path} ({error})"))?;
     stream.set_read_timeout(Some(SOCKET_POLL)).ok();
     let writer = stream.try_clone().map_err(|error| error.to_string())?;
     let control = stream.try_clone().map_err(|error| error.to_string())?;
@@ -1203,7 +1300,14 @@ mod tests {
             std::thread::spawn(move || {
                 let started = std::time::Instant::now();
                 let deadline = std::time::Instant::now() + HANDSHAKE_TIMEOUT;
-                let outcome = connect_socket(&url, &[], &control, &|| open.holds(id), deadline);
+                let outcome = connect_socket(
+                    &url,
+                    &[],
+                    &control,
+                    &open.dials,
+                    &|| open.holds(id),
+                    deadline,
+                );
                 (outcome.err(), started.elapsed())
             })
         };
@@ -1235,7 +1339,8 @@ mod tests {
         let url = url::Url::parse(&format!("ws://127.0.0.1:{port}/")).unwrap();
         let started = std::time::Instant::now();
         let deadline = std::time::Instant::now() + HANDSHAKE_TIMEOUT;
-        let outcome = connect_socket(&url, &[], &control, &|| false, deadline);
+        let dials = Arc::new(AtomicUsize::new(0));
+        let outcome = connect_socket(&url, &[], &control, &dials, &|| false, deadline);
         assert_eq!(outcome.err().as_deref(), Some("the WebSocket was closed"));
         assert!(started.elapsed() < Duration::from_secs(5));
         drop(listener);
@@ -1357,8 +1462,16 @@ mod tests {
             queued.fetch_add(charge, Ordering::AcqRel);
         }
         let mut pending: Pending = None;
+        let mut needs_flush = false;
         assert_eq!(
-            send_outgoing(&mut socket, 7, &incoming, &queued, &mut pending),
+            send_outgoing(
+                &mut socket,
+                7,
+                &incoming,
+                &queued,
+                &mut pending,
+                &mut needs_flush,
+            ),
             None,
             "a full write buffer waits instead of closing"
         );
@@ -1370,27 +1483,88 @@ mod tests {
         gate.open.store(true, Ordering::Release);
         for _ in 0..4 {
             assert_eq!(
-                send_outgoing(&mut socket, 7, &incoming, &queued, &mut pending),
+                send_outgoing(
+                    &mut socket,
+                    7,
+                    &incoming,
+                    &queued,
+                    &mut pending,
+                    &mut needs_flush,
+                ),
                 None
             );
         }
         assert!(pending.is_none());
+        assert!(!needs_flush);
         assert_eq!(queued.load(Ordering::Acquire), 0);
-        socket.flush().unwrap();
         assert!(gate.written.load(Ordering::Acquire) >= 3 * MAX_WS_SEND_MESSAGE_BYTES);
         drop(outgoing);
         assert_eq!(
-            send_outgoing(&mut socket, 7, &incoming, &queued, &mut pending),
+            send_outgoing(
+                &mut socket,
+                7,
+                &incoming,
+                &queued,
+                &mut pending,
+                &mut needs_flush,
+            ),
             Some(json!({ "id": 7, "code": 1000 }))
         );
+    }
+
+    #[test]
+    fn a_transient_write_flushes_without_another_message() {
+        let gate = Gate::default();
+        let mut socket = tungstenite::WebSocket::from_raw_socket(
+            gate.clone(),
+            tungstenite::protocol::Role::Client,
+            Some(socket_config()),
+        );
+        let (outgoing, incoming) = channel();
+        let queued = AtomicUsize::new(0);
+        let msg = Outgoing::Text("hello".into());
+        queued.fetch_add(msg.charge(), Ordering::AcqRel);
+        outgoing.send(msg).unwrap();
+        let mut pending: Pending = None;
+        let mut needs_flush = false;
+        assert_eq!(
+            send_outgoing(
+                &mut socket,
+                9,
+                &incoming,
+                &queued,
+                &mut pending,
+                &mut needs_flush,
+            ),
+            None
+        );
+        assert!(pending.is_none());
+        assert!(needs_flush);
+        assert_eq!(queued.load(Ordering::Acquire), 0);
+        assert_eq!(gate.written.load(Ordering::Acquire), 0);
+        gate.open.store(true, Ordering::Release);
+        assert_eq!(
+            send_outgoing(
+                &mut socket,
+                9,
+                &incoming,
+                &queued,
+                &mut pending,
+                &mut needs_flush,
+            ),
+            None
+        );
+        assert!(!needs_flush);
+        assert!(gate.written.load(Ordering::Acquire) >= 5);
     }
 
     #[test]
     fn a_canceled_websocket_stops_resolving_and_dialing_at_once() {
         let started = std::time::Instant::now();
         let deadline = started + HANDSHAKE_TIMEOUT;
+        let dials = Arc::new(AtomicUsize::new(0));
         assert_eq!(
-            resolve("example.invalid", 80, deadline, &|| true)
+            resolve("example.invalid", 80, deadline, &dials, &|| true)
                 .err()
                 .as_deref(),
             Some(WS_CLOSED)
@@ -1398,9 +1572,14 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         assert_eq!(
-            dial("127.0.0.1", port, deadline, &|| true).err().as_deref(),
+            dial("127.0.0.1", port, deadline, &dials, &|| true)
+                .err()
+                .as_deref(),
             Some(WS_CLOSED)
         );
+        let saturated = Arc::new(AtomicUsize::new(MAX_PENDING_DIALS));
+        assert!(resolve("127.0.0.1", port, deadline, &saturated, &|| false).is_err());
+        assert!(dial("127.0.0.1", port, deadline, &saturated, &|| false).is_err());
         let flip = Arc::new(AtomicBool::new(false));
         let flipper = Arc::clone(&flip);
         std::thread::spawn(move || {
@@ -1409,7 +1588,13 @@ mod tests {
         });
         let canceled = || flip.load(Ordering::Acquire);
         let dialing = std::time::Instant::now();
-        let blackholed = dial("10.255.255.1", 9, dialing + CONNECT_TIMEOUT, &canceled);
+        let blackholed = dial(
+            "10.255.255.1",
+            9,
+            dialing + CONNECT_TIMEOUT,
+            &dials,
+            &canceled,
+        );
         assert!(blackholed.is_err());
         assert!(
             dialing.elapsed() < Duration::from_secs(2),
@@ -1472,7 +1657,8 @@ mod tests {
         let url = url::Url::parse(&format!("ws://127.0.0.1:{port}/")).unwrap();
         let started = std::time::Instant::now();
         let deadline = started + Duration::from_millis(700);
-        let outcome = connect_socket(&url, &[], &control, &|| true, deadline);
+        let dials = Arc::new(AtomicUsize::new(0));
+        let outcome = connect_socket(&url, &[], &control, &dials, &|| true, deadline);
         let took = started.elapsed();
         stop.store(true, Ordering::Release);
         assert!(outcome.is_err(), "the handshake never completes");
@@ -1509,5 +1695,27 @@ mod tests {
             unix_socket_refusal(external.to_str().unwrap(), Some(&data_dir)),
             None
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_stream_rejects_same_process_and_swapped_peer_sockets() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("data");
+        std::fs::create_dir_all(&data_dir).unwrap();
+        let helper = dir.path().join("helper.sock");
+        let _listener = std::os::unix::net::UnixListener::bind(&helper).unwrap();
+        assert_eq!(
+            unix_socket_refusal(helper.to_str().unwrap(), Some(&data_dir)),
+            None
+        );
+        assert!(unix_stream(helper.to_str().unwrap(), Some(&data_dir)).is_err());
+
+        let control = dir.path().join(crate::control_protocol::SOCKET_NAME);
+        let _control_listener = std::os::unix::net::UnixListener::bind(&control).unwrap();
+        let alias = dir.path().join("alias.sock");
+        std::os::unix::fs::symlink(&control, &alias).unwrap();
+        let connected = std::os::unix::net::UnixStream::connect(&alias).unwrap();
+        assert!(unix_peer_refusal(&connected, Some(&data_dir)).is_some());
     }
 }

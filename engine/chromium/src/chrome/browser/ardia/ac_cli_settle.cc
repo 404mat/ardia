@@ -528,6 +528,7 @@ class SettleOp : public content::WebContentsObserver {
     }
     summary.idle_ms = idle_ms_;
     summary.frame_ms = frame_ms_;
+    summary.allow_file_pages = args_.allow_file_pages;
     Finish(BuildSettleDict(summary));
   }
 
@@ -549,8 +550,7 @@ class SettleOp : public content::WebContentsObserver {
       out_.Error(outcome.error());
     }
     weak_factory_.InvalidateWeakPtrs();
-    base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE,
-                                                               this);
+    base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE, this);
   }
 
   SettleArgs args_;

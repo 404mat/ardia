@@ -138,7 +138,8 @@ void TabOp::GotModel(base::expected<PageModel, std::string> model) {
     }
     return Fail(model.error());
   }
-  if (std::optional<std::string> refused = CliTabRefusal(web_contents())) {
+  if (std::optional<std::string> refused =
+          CliReadRefusal(web_contents(), args_.allow_file_pages)) {
     return Fail(*refused);
   }
   model_ = std::move(model.value());
@@ -333,6 +334,9 @@ void TabOp::Finish(Outcome outcome) {
   }
   Observe(nullptr);
   if (outcome.has_value()) {
+    if (!args_.allow_file_pages) {
+      outcome.value().Set("allowFilePages", false);
+    }
     out_.Send(std::move(outcome.value()));
   } else {
     out_.Error(outcome.error());

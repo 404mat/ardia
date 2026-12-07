@@ -45,7 +45,7 @@ pub fn extensions_for(command: &str, pathext: &str) -> Vec<String> {
         .extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| {
-            launchable
+            LAUNCHABLE
                 .iter()
                 .any(|known| known[1..].eq_ignore_ascii_case(ext))
         });
@@ -443,6 +443,8 @@ mod tests {
         );
         assert_eq!(extensions_for("tool.cmd", DEFAULT_PATHEXT), vec![""]);
         assert_eq!(extensions_for("Node.EXE", DEFAULT_PATHEXT), vec![""]);
+        assert_eq!(extensions_for("tool.exe", ".CMD"), vec![""]);
+        assert_eq!(extensions_for("tool.bat", ".EXE"), vec![""]);
         assert_eq!(
             extensions_for("tool", DEFAULT_PATHEXT),
             vec![".com", ".exe", ".bat", ".cmd"]
