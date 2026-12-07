@@ -58,6 +58,15 @@ struct EngineCliCounts {
   uint64_t probes_missed = 0;
   uint64_t quick_rechecks = 0;
   uint64_t quick_recheck_fallbacks = 0;
+  uint64_t page_deltas = 0;
+  uint64_t page_deltas_unchanged = 0;
+  uint64_t page_deltas_full_fallback = 0;
+  uint64_t screenshots_som = 0;
+  uint64_t screenshots_unchanged = 0;
+  uint64_t screenshots_ref_crop = 0;
+  uint64_t acts = 0;
+  uint64_t acts_failed = 0;
+  uint64_t acts_not_delivered = 0;
 };
 
 EngineCliCounts& CliCounts();

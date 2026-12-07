@@ -26,6 +26,13 @@ void WatchConsoleOf(content::WebContents* contents);
 
 bool ContentsInspectable(content::WebContents* contents);
 
+struct ConsoleRingCursor {
+  uint64_t seq = 0;
+  double generation = 0;
+};
+
+ConsoleRingCursor CurrentConsoleCursor(content::WebContents* contents);
+
 base::expected<base::DictValue, std::string> ConsoleDelta(
     content::WebContents* contents,
     uint64_t after,

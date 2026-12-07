@@ -321,11 +321,31 @@ class CliSession : public content::WebContentsObserver {
       return out.Error(shot.error());
     }
     if (shot.has_value()) {
+      const bool unchanged = shot->FindBool("unchanged").value_or(false);
       std::string* data = shot->FindString("data");
-      if (data) {
+      if (data || unchanged) {
+        base::DictValue result;
+        if (data) {
+          result.Set("data", std::move(*data));
+        }
+        if (unchanged) {
+          result.Set("unchanged", true);
+          if (std::optional<int> width = shot->FindInt("width")) {
+            result.Set("width", *width);
+          }
+          if (std::optional<int> height = shot->FindInt("height")) {
+            result.Set("height", *height);
+          }
+        }
+        if (std::string* hash = shot->FindString("bitmapHash")) {
+          result.Set("bitmapHash", *hash);
+          result.Set("hash", *hash);
+        }
+        if (base::ListValue* boxes = shot->FindList("boxes")) {
+          result.Set("boxes", std::move(*boxes));
+        }
         out.Send(base::DictValue()
-                     .Set("result", base::DictValue().Set("data",
-                                                          std::move(*data)))
+                     .Set("result", std::move(result))
                      .Set("offscreen", true));
         return;
       }

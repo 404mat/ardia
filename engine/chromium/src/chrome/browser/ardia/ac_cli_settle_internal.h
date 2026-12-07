@@ -10,6 +10,7 @@
 #include <string>
 
 #include "base/functional/callback.h"
+#include "base/functional/callback_helpers.h"
 #include "base/time/time.h"
 #include "base/types/expected.h"
 #include "base/values.h"
@@ -114,8 +115,14 @@ const char* SettleWaitingOn(bool settled,
                             bool network_busy,
                             bool idle_phase,
                             bool frame_phase);
+using SettleDone =
+    base::OnceCallback<void(base::expected<base::DictValue, std::string>)>;
+
 std::string SettleFrameToken(content::WebContents* contents);
 void StartSettleOp(content::WebContents* contents, SettleArgs args, Reply out);
+base::ScopedClosureRunner StartSettleOpCallback(content::WebContents* contents,
+                                                SettleArgs args,
+                                                SettleDone done);
 
 }
 

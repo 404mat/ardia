@@ -262,6 +262,21 @@ base::DictValue BuildSettleDict(const SettleSummary& summary) {
   return out;
 }
 
+void StartSettleOp(content::WebContents* contents, SettleArgs args, Reply out) {
+  std::ignore = StartSettleOpCallback(
+      contents, std::move(args),
+      base::BindOnce(
+          [](Reply out, base::expected<base::DictValue, std::string> outcome) {
+            if (outcome.has_value()) {
+              out.Send(std::move(outcome.value()));
+            } else {
+              out.Error(outcome.error());
+            }
+          },
+          std::move(out)))
+                    .Release();
+}
+
 }
 
 AC_ARGS_CALL(ac_cli_wait_settled) {

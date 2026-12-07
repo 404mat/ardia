@@ -6,7 +6,9 @@
 #include <utility>
 #include <vector>
 
+#include "base/strings/utf_string_conversions.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
+#include "chrome/browser/ardia/ac_cli_page_delta.h"
 #include "chrome/browser/ardia/ac_cli_page_model.h"
 #include "chrome/browser/ardia/ac_cli_tab_ops.h"
 #include "content/public/browser/render_frame_host.h"
@@ -192,9 +194,14 @@ base::DictValue RenderSnapshot(const PageModel& model,
       row.Set("redacted", true);
     }
     row.Set("box", BoxValue(item.box));
+    row.Set("bounds", BoundsValue(item.box));
     row.Set("depth", item.depth - base_depth);
     if (item.frame > 0) {
       row.Set("frame", item.frame);
+      if (static_cast<size_t>(item.frame) < model.frames.size() &&
+          !model.frames[item.frame].token.empty()) {
+        row.Set("frameToken", model.frames[item.frame].token);
+      }
     }
     if (item.disabled) {
       row.Set("disabled", true);
@@ -234,6 +241,10 @@ base::DictValue RenderSnapshot(const PageModel& model,
   CliCounts().snapshot_refs += listed.size();
   base::DictValue out;
   out.Set("generation", refs->generation());
+  out.Set("mainNavSeq", static_cast<double>(refs->main_nav_seq()));
+  if (!model.frames.empty() && !model.frames[0].token.empty()) {
+    out.Set("frameId", model.frames[0].token);
+  }
   out.Set("viewport", base::ListValue()
                           .Append(std::round(model.viewport.width()))
                           .Append(std::round(model.viewport.height())));
@@ -263,6 +274,59 @@ base::DictValue RenderSnapshot(const PageModel& model,
     out.Set("occlusion", static_cast<int>(render.checks));
   }
   return out;
+}
+
+base::DictValue FinalizeTabSnapshot(content::WebContents* contents,
+                                    const PageModel& model,
+                                    RefStore* refs,
+                                    const std::map<int, int>& occluded_by,
+                                    const SnapshotRender& render,
+                                    std::optional<uint64_t> since_gen,
+                                    bool delta_only,
+                                    size_t max_delta_bytes) {
+  PageDeltaCache::CreateForWebContents(contents);
+  PageDeltaCache* cache = PageDeltaCache::FromWebContents(contents);
+  const std::string url = SafePageUrl(contents->GetLastCommittedURL());
+  const std::string title =
+      ClippedUtf8(base::UTF16ToUTF8(contents->GetTitle()), 512);
+  PageSnapshotRecord record =
+      CaptureSnapshotRecord(model, refs, occluded_by, render, url, title);
+
+  if (delta_only || since_gen.has_value()) {
+    base::DictValue delta = cache->BuildDelta(since_gen, record, max_delta_bytes);
+    const uint64_t snapshot_gen = cache->Record(std::move(record));
+    delta.Set("snapshotGen", static_cast<double>(snapshot_gen));
+    const bool full_required = delta.FindBool("fullRequired").value_or(false);
+    if (full_required) {
+      ++CliCounts().page_deltas_full_fallback;
+    } else if (delta.FindBool("unchanged").value_or(false)) {
+      ++CliCounts().page_deltas_unchanged;
+    }
+    if (delta_only) {
+      return delta;
+    }
+    if (!full_required) {
+      ++CliCounts().page_deltas;
+      delta.Set("delta", true);
+      return delta;
+    }
+    base::DictValue full = RenderSnapshot(model, refs, occluded_by, render);
+    full.Set("snapshotGen", static_cast<double>(snapshot_gen));
+    full.Set("url", url);
+    full.Set("title", title);
+    full.Set("fullRequired", true);
+    if (const std::string* reason = delta.FindString("reason")) {
+      full.Set("fullReason", *reason);
+    }
+    return full;
+  }
+
+  const uint64_t snapshot_gen = cache->Record(std::move(record));
+  base::DictValue full = RenderSnapshot(model, refs, occluded_by, render);
+  full.Set("snapshotGen", static_cast<double>(snapshot_gen));
+  full.Set("url", url);
+  full.Set("title", title);
+  return full;
 }
 
 }

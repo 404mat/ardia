@@ -20,7 +20,33 @@
 namespace ardia {
 
 void TabOp::Start(content::WebContents* contents, TabOpArgs args, Reply out) {
-  (new TabOp(contents, std::move(args), std::move(out)))->Begin();
+  std::ignore = StartCallback(
+      contents, std::move(args),
+      base::BindOnce(
+          [](Reply out, Outcome outcome) {
+            if (outcome.has_value()) {
+              out.Send(std::move(outcome.value()));
+            } else {
+              out.Error(outcome.error());
+            }
+          },
+          std::move(out)))
+                    .Release();
+}
+
+base::ScopedClosureRunner TabOp::StartCallback(content::WebContents* contents,
+                                               TabOpArgs args,
+                                               TabOpDone done) {
+  TabOp* op = new TabOp(contents, std::move(args), std::move(done));
+  base::WeakPtr<TabOp> weak = op->weak_factory_.GetWeakPtr();
+  op->Begin();
+  return base::ScopedClosureRunner(base::BindOnce(
+      [](base::WeakPtr<TabOp> op) {
+        if (op) {
+          op->Fail("cancelled");
+        }
+      },
+      weak));
 }
 
 void TabOp::WebContentsDestroyed() {
@@ -52,10 +78,10 @@ TabOp::~TabOp() {
   }
 }
 
-TabOp::TabOp(content::WebContents* contents, TabOpArgs args, Reply out)
+TabOp::TabOp(content::WebContents* contents, TabOpArgs args, TabOpDone done)
     : content::WebContentsObserver(contents),
       args_(std::move(args)),
-      out_(std::move(out)) {}
+      done_(std::move(done)) {}
 
 void TabOp::Begin() {
   content::WebContents* contents = web_contents();
@@ -65,6 +91,9 @@ void TabOp::Begin() {
   switch (args_.kind) {
     case TabOpKind::kSnapshot:
       ++CliCounts().snapshots;
+      break;
+    case TabOpKind::kPageDelta:
+      ++CliCounts().page_deltas;
       break;
     case TabOpKind::kHitTest:
       ++CliCounts().hit_tests;
@@ -205,6 +234,7 @@ void TabOp::AutoAttached(CdpResult result) {
 void TabOp::Proceed() {
   switch (args_.kind) {
     case TabOpKind::kSnapshot:
+    case TabOpKind::kPageDelta:
       return StartOcclusion();
     case TabOpKind::kHitTest:
     case TabOpKind::kClick:
@@ -295,12 +325,15 @@ void TabOp::FinishSnapshot() {
   render.occlusion = args_.occlusion;
   render.occlusion_unavailable = occlusion_unavailable_;
   render.checks = checks_.size();
-  Finish(RenderSnapshot(*model_, RefStore::FromWebContents(web_contents()),
-                        occluded_by_, render));
+  Finish(FinalizeTabSnapshot(
+      web_contents(), *model_, RefStore::FromWebContents(web_contents()),
+      occluded_by_, render, args_.since_gen,
+      args_.kind == TabOpKind::kPageDelta, args_.max_delta_bytes));
 }
 
 void TabOp::Fail(const std::string& why) {
-  if (args_.kind == TabOpKind::kSnapshot) {
+  if (args_.kind == TabOpKind::kSnapshot ||
+      args_.kind == TabOpKind::kPageDelta) {
     ++CliCounts().snapshots_failed;
   }
   Finish(base::unexpected(why));
@@ -333,19 +366,23 @@ void TabOp::Finish(Outcome outcome) {
     probe_.reset();
   }
   Observe(nullptr);
-  if (outcome.has_value()) {
-    if (!args_.allow_file_pages) {
-      outcome.value().Set("allowFilePages", false);
-    }
-    out_.Send(std::move(outcome.value()));
-  } else {
-    out_.Error(outcome.error());
+  if (outcome.has_value() && !args_.allow_file_pages) {
+    outcome.value().Set("allowFilePages", false);
+  }
+  if (done_) {
+    std::move(done_).Run(std::move(outcome));
   }
   base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE, this);
 }
 
 void StartTabOp(content::WebContents* contents, TabOpArgs args, Reply out) {
   TabOp::Start(contents, std::move(args), std::move(out));
+}
+
+base::ScopedClosureRunner StartTabOpCallback(content::WebContents* contents,
+                                             TabOpArgs args,
+                                             TabOpDone done) {
+  return TabOp::StartCallback(contents, std::move(args), std::move(done));
 }
 
 }

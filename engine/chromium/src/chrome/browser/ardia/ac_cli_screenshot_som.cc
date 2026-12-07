@@ -1,0 +1,489 @@
+// Copyright 2026 Ardia. Apache-2.0.
+
+#include "chrome/browser/ardia/ac_cli_screenshot_som.h"
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+#include "base/strings/strcat.h"
+#include "base/strings/stringprintf.h"
+#include "chrome/browser/ardia/ac_cli_ops.h"
+#include "chrome/browser/ardia/ac_cli_page_model.h"
+#include "content/public/browser/web_contents.h"
+#include "third_party/skia/include/core/SkCanvas.h"
+#include "third_party/skia/include/core/SkColor.h"
+#include "third_party/skia/include/core/SkPaint.h"
+#include "third_party/skia/include/core/SkRect.h"
+#include "ui/gfx/geometry/rect_conversions.h"
+
+namespace ardia {
+namespace {
+
+constexpr std::array<SkColor, 6> kMarkPalette = {{
+    SkColorSetARGB(255, 229, 57, 53),
+    SkColorSetARGB(255, 30, 136, 229),
+    SkColorSetARGB(255, 46, 125, 50),
+    SkColorSetARGB(255, 239, 108, 0),
+    SkColorSetARGB(255, 142, 36, 170),
+    SkColorSetARGB(255, 0, 131, 143),
+}};
+
+constexpr std::array<std::array<uint8_t, 7>, 10> kDigitGlyphs = {{
+    {0x0E, 0x11, 0x13, 0x15, 0x19, 0x11, 0x0E},
+    {0x04, 0x0C, 0x04, 0x04, 0x04, 0x04, 0x0E},
+    {0x0E, 0x11, 0x01, 0x02, 0x04, 0x08, 0x1F},
+    {0x1F, 0x02, 0x04, 0x02, 0x01, 0x11, 0x0E},
+    {0x02, 0x06, 0x0A, 0x12, 0x1F, 0x02, 0x02},
+    {0x1F, 0x10, 0x1E, 0x01, 0x01, 0x11, 0x0E},
+    {0x06, 0x08, 0x10, 0x1E, 0x11, 0x11, 0x0E},
+    {0x1F, 0x01, 0x02, 0x04, 0x08, 0x08, 0x08},
+    {0x0E, 0x11, 0x11, 0x0E, 0x11, 0x11, 0x0E},
+    {0x0E, 0x11, 0x11, 0x0F, 0x01, 0x02, 0x0C},
+}};
+
+double RoundTenth(double value) {
+  return std::round(value * 10.0) / 10.0;
+}
+
+std::string LabelFromRef(std::string_view ref) {
+  if (!ref.empty() && ref[0] == '@') {
+    ref.remove_prefix(1);
+  }
+  if (!ref.empty() && ref[0] == 'e') {
+    ref.remove_prefix(1);
+  }
+  std::string digits;
+  for (char c : ref) {
+    if (c >= '0' && c <= '9') {
+      digits.push_back(c);
+    }
+  }
+  return digits.empty() ? std::string("0") : digits;
+}
+
+void DrawDigit(SkCanvas* canvas,
+               int digit,
+               float x,
+               float y,
+               float pixel,
+               const SkPaint& paint) {
+  if (digit < 0 || digit > 9) {
+    return;
+  }
+  const auto& rows = kDigitGlyphs[static_cast<size_t>(digit)];
+  for (int r = 0; r < 7; ++r) {
+    const uint8_t bits = rows[static_cast<size_t>(r)];
+    for (int c = 0; c < 5; ++c) {
+      if ((bits & (1u << (4 - c))) != 0) {
+        canvas->drawRect(
+            SkRect::MakeXYWH(x + c * pixel, y + r * pixel, pixel, pixel),
+            paint);
+      }
+    }
+  }
+}
+
+uint64_t Mix64(uint64_t x) {
+  x ^= x >> 30;
+  x *= 0xbf58476d1ce4e5b9ULL;
+  x ^= x >> 27;
+  x *= 0x94d049bb133111ebULL;
+  x ^= x >> 31;
+  return x;
+}
+
+void HashBytes(const uint8_t* data,
+               size_t len,
+               uint64_t* lane_a,
+               uint64_t* lane_b) {
+  uint64_t a = *lane_a;
+  uint64_t b = *lane_b;
+  size_t i = 0;
+  while (i + 8 <= len) {
+    uint64_t word = 0;
+    for (size_t k = 0; k < 8; ++k) {
+      word |= static_cast<uint64_t>(data[i + k]) << (k * 8);
+    }
+    a ^= word;
+    a *= 0x100000001b3ULL;
+    b = (b ^ Mix64(word + i)) * 0x9e3779b97f4a7c15ULL;
+    i += 8;
+  }
+  while (i < len) {
+    a ^= static_cast<uint64_t>(data[i]);
+    a *= 0x100000001b3ULL;
+    b ^= static_cast<uint64_t>(data[i]) + 0x9e3779b97f4a7c15ULL + (b << 6) +
+         (b >> 2);
+    ++i;
+  }
+  *lane_a = a;
+  *lane_b = b;
+}
+
+}
+
+bool ValidScreenshotRef(std::string_view ref) {
+  if (!ref.empty() && ref[0] == '@') {
+    ref.remove_prefix(1);
+  }
+  if (ref.size() < 2 || ref.size() > 10 || ref[0] != 'e' || ref[1] == '0') {
+    return false;
+  }
+  for (size_t i = 1; i < ref.size(); ++i) {
+    if (ref[i] < '0' || ref[i] > '9') {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool ValidScreenshotHash(std::string_view hash) {
+  if (hash.empty() || hash.size() > kMaxScreenshotHashHex) {
+    return false;
+  }
+  for (char c : hash) {
+    const bool hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f') ||
+                     (c >= 'A' && c <= 'F');
+    if (!hex) {
+      return false;
+    }
+  }
+  return true;
+}
+
+std::optional<gfx::RectF> ResolveScreenshotRefClip(
+    content::WebContents* contents,
+    std::string_view ref,
+    std::string* error) {
+  if (!contents || contents->IsBeingDestroyed()) {
+    *error = "the tab is gone";
+    return std::nullopt;
+  }
+  if (!ValidScreenshotRef(ref)) {
+    *error = "ref must look like e12 or @e12";
+    return std::nullopt;
+  }
+  const RefStore* store = RefStore::FromWebContents(contents);
+  if (!store) {
+    *error = base::StrCat({"unknown ref ", ClippedUtf8(std::string(ref), 32),
+                           "; take a new snapshot"});
+    return std::nullopt;
+  }
+  std::optional<gfx::RectF> box = store->LookupBox(ref);
+  if (!box || box->IsEmpty()) {
+    *error = base::StrCat({"unknown ref ", ClippedUtf8(std::string(ref), 32),
+                           "; take a new snapshot"});
+    return std::nullopt;
+  }
+  return box;
+}
+
+std::vector<SomMark> ComputeSomMarks(const std::vector<PageSnapshotItem>& items,
+                                     const gfx::Rect& source_dips,
+                                     double zoom,
+                                     const gfx::Size& output_pixels,
+                                     size_t max_marks) {
+  std::vector<SomMark> out;
+  if (source_dips.IsEmpty() || output_pixels.IsEmpty() || !(zoom > 0.0) ||
+      max_marks == 0) {
+    return out;
+  }
+  const double sx =
+      static_cast<double>(output_pixels.width()) / source_dips.width();
+  const double sy =
+      static_cast<double>(output_pixels.height()) / source_dips.height();
+  const gfx::RectF crop(static_cast<float>(source_dips.x()),
+                        static_cast<float>(source_dips.y()),
+                        static_cast<float>(source_dips.width()),
+                        static_cast<float>(source_dips.height()));
+  out.reserve(std::min(items.size(), max_marks));
+  for (const PageSnapshotItem& item : items) {
+    if (out.size() >= max_marks) {
+      break;
+    }
+    if (!item.interactive || item.offscreen || item.box.IsEmpty() ||
+        item.ref.empty()) {
+      continue;
+    }
+    gfx::RectF dip = item.box;
+    dip.Scale(static_cast<float>(zoom));
+    dip.Intersect(crop);
+    if (dip.width() < 1.0f || dip.height() < 1.0f) {
+      continue;
+    }
+    const float rel_x = dip.x() - crop.x();
+    const float rel_y = dip.y() - crop.y();
+    const float out_x =
+        std::clamp(static_cast<float>(rel_x * sx), 0.0f,
+                   static_cast<float>(output_pixels.width()));
+    const float out_y =
+        std::clamp(static_cast<float>(rel_y * sy), 0.0f,
+                   static_cast<float>(output_pixels.height()));
+    const float out_w =
+        std::clamp(static_cast<float>(dip.width() * sx), 0.0f,
+                   static_cast<float>(output_pixels.width()) - out_x);
+    const float out_h =
+        std::clamp(static_cast<float>(dip.height() * sy), 0.0f,
+                   static_cast<float>(output_pixels.height()) - out_y);
+    if (out_w < 2.0f || out_h < 2.0f) {
+      continue;
+    }
+    SomMark mark;
+    mark.ref = item.ref;
+    mark.label = LabelFromRef(item.ref);
+    mark.box = gfx::RectF(out_x, out_y, out_w, out_h);
+    out.push_back(std::move(mark));
+  }
+  return out;
+}
+
+std::vector<SomMark> CollectTabSomMarks(content::WebContents* contents,
+                                        const gfx::Rect& source_dips,
+                                        double zoom,
+                                        const gfx::Size& output_pixels) {
+  return ComputeSomMarks(PageDeltaCache::LatestVisibleInteractiveOf(contents),
+                         source_dips, zoom, output_pixels, kMaxSomMarks);
+}
+
+SkBitmap ApplySomOverlay(const SkBitmap& source,
+                         const std::vector<SomMark>& marks) {
+  if (source.drawsNothing() || marks.empty()) {
+    return source;
+  }
+  SkBitmap copy;
+  if (!copy.tryAllocPixels(source.info())) {
+    return source;
+  }
+  if (!source.readPixels(copy.info(), copy.getPixels(), copy.rowBytes(), 0,
+                         0)) {
+    return source;
+  }
+  SkCanvas canvas(copy);
+  const float img_w = static_cast<float>(copy.width());
+  const float img_h = static_cast<float>(copy.height());
+  const float pixel = img_w >= 640.0f ? 2.0f : 1.0f;
+  const float glyph_w = 5.0f * pixel;
+  const float glyph_h = 7.0f * pixel;
+  const float gap = pixel;
+  const float pad_x = 3.0f * pixel;
+  const float pad_y = 2.0f * pixel;
+
+  SkPaint halo_paint;
+  halo_paint.setStyle(SkPaint::kStroke_Style);
+  halo_paint.setStrokeWidth(4.0f);
+  halo_paint.setColor(SkColorSetARGB(220, 255, 255, 255));
+  halo_paint.setAntiAlias(false);
+
+  SkPaint border_paint;
+  border_paint.setStyle(SkPaint::kStroke_Style);
+  border_paint.setStrokeWidth(2.0f);
+  border_paint.setAntiAlias(false);
+
+  SkPaint pill_fill;
+  pill_fill.setStyle(SkPaint::kFill_Style);
+  pill_fill.setAntiAlias(false);
+
+  SkPaint pill_border;
+  pill_border.setStyle(SkPaint::kStroke_Style);
+  pill_border.setStrokeWidth(1.0f);
+  pill_border.setColor(SK_ColorWHITE);
+  pill_border.setAntiAlias(false);
+
+  SkPaint glyph_paint;
+  glyph_paint.setStyle(SkPaint::kFill_Style);
+  glyph_paint.setColor(SK_ColorWHITE);
+  glyph_paint.setAntiAlias(false);
+
+  for (size_t i = 0; i < marks.size(); ++i) {
+    const SomMark& mark = marks[i];
+    const SkColor color = kMarkPalette[i % kMarkPalette.size()];
+    const SkRect box = SkRect::MakeXYWH(mark.box.x(), mark.box.y(),
+                                        mark.box.width(), mark.box.height());
+    canvas.drawRect(box, halo_paint);
+    border_paint.setColor(color);
+    canvas.drawRect(box, border_paint);
+
+    const size_t digits = std::min<size_t>(mark.label.size(), 6);
+    const float label_w =
+        digits * glyph_w + (digits > 1 ? (digits - 1) * gap : 0.0f);
+    const float pill_w = label_w + 2.0f * pad_x;
+    const float pill_h = glyph_h + 2.0f * pad_y;
+    const float pill_x =
+        std::clamp(mark.box.x(), 0.0f, std::max(0.0f, img_w - pill_w));
+    const float preferred_y =
+        mark.box.y() >= pill_h ? mark.box.y() - pill_h : mark.box.y();
+    const float pill_y =
+        std::clamp(preferred_y, 0.0f, std::max(0.0f, img_h - pill_h));
+
+    const SkRect pill = SkRect::MakeXYWH(pill_x, pill_y, pill_w, pill_h);
+    pill_fill.setColor(color);
+    canvas.drawRect(pill, pill_fill);
+    canvas.drawRect(pill, pill_border);
+
+    float cursor_x = pill_x + pad_x;
+    const float cursor_y = pill_y + pad_y;
+    for (size_t d = 0; d < digits; ++d) {
+      DrawDigit(&canvas, mark.label[d] - '0', cursor_x, cursor_y, pixel,
+                glyph_paint);
+      cursor_x += glyph_w + gap;
+    }
+  }
+  return copy;
+}
+
+std::string ComputeBitmapHash(const SkBitmap& bitmap) {
+  if (bitmap.drawsNothing()) {
+    return std::string();
+  }
+  uint64_t lane_a = 0xcbf29ce484222325ULL;
+  uint64_t lane_b = 0x517cc1b727220a95ULL;
+  const uint32_t dims[3] = {static_cast<uint32_t>(bitmap.width()),
+                            static_cast<uint32_t>(bitmap.height()),
+                            static_cast<uint32_t>(bitmap.bytesPerPixel())};
+  HashBytes(reinterpret_cast<const uint8_t*>(dims), sizeof(dims), &lane_a,
+            &lane_b);
+  const uint8_t* base = static_cast<const uint8_t*>(bitmap.getPixels());
+  const size_t row_len =
+      static_cast<size_t>(bitmap.width()) * bitmap.bytesPerPixel();
+  const size_t stride = bitmap.rowBytes();
+  if (base && row_len > 0 && stride >= row_len) {
+    for (int y = 0; y < bitmap.height(); ++y) {
+      HashBytes(base + static_cast<size_t>(y) * stride, row_len, &lane_a,
+                &lane_b);
+    }
+  }
+  lane_a = Mix64(lane_a ^ static_cast<uint64_t>(bitmap.width()));
+  lane_b = Mix64(lane_b ^ static_cast<uint64_t>(bitmap.height()));
+  return base::StringPrintf("%016llx%016llx",
+                            static_cast<unsigned long long>(lane_a),
+                            static_cast<unsigned long long>(lane_b));
+}
+
+base::ListValue SerializeSomBoxes(const std::vector<SomMark>& marks) {
+  base::ListValue out;
+  for (const SomMark& mark : marks) {
+    out.Append(base::DictValue()
+                   .Set("ref", mark.ref)
+                   .Set("x", RoundTenth(mark.box.x()))
+                   .Set("y", RoundTenth(mark.box.y()))
+                   .Set("width", RoundTenth(mark.box.width()))
+                   .Set("height", RoundTenth(mark.box.height())));
+  }
+  return out;
+}
+
+base::expected<EncodedScreenshot, std::string> ProcessScreenshotBitmap(
+    const SkBitmap& bitmap,
+    ScreenshotFormat format,
+    int quality,
+    size_t max_encoded,
+    bool draw_marks,
+    const std::vector<SomMark>& marks,
+    const std::string& if_hash_matches) {
+  const SkBitmap processed =
+      draw_marks ? ApplySomOverlay(bitmap, marks) : bitmap;
+  const std::string hash = ComputeBitmapHash(processed);
+  if (!if_hash_matches.empty() && !hash.empty() && hash == if_hash_matches) {
+    EncodedScreenshot out;
+    out.unchanged = true;
+    out.bitmap_hash = hash;
+    return out;
+  }
+  base::expected<std::string, std::string> encoded =
+      EncodeScreenshot(processed, format, quality, max_encoded);
+  if (!encoded.has_value()) {
+    return base::unexpected(std::move(encoded.error()));
+  }
+  EncodedScreenshot out;
+  out.unchanged = false;
+  out.data = std::move(*encoded);
+  out.bitmap_hash = hash;
+  return out;
+}
+
+std::string CopyErrorText(int error_code) {
+  switch (error_code) {
+    case 0:
+      return "not-implemented";
+    case 1:
+      return "frame-gone";
+    case 2:
+      return "timeout";
+    case 3:
+      return "embedding-changed";
+    case 4:
+      return "empty-bitmap";
+    default:
+      return "unknown";
+  }
+}
+
+base::DictValue BuildScreenshotReply(const EncodedScreenshot& result,
+                                     const ScreenshotOptions& options,
+                                     const std::vector<SomMark>& marks,
+                                     int width,
+                                     int height,
+                                     bool hidden,
+                                     bool fresh_frame) {
+  base::DictValue out;
+  if (!result.bitmap_hash.empty()) {
+    out.Set("bitmapHash", result.bitmap_hash);
+    out.Set("hash", result.bitmap_hash);
+  }
+  out.Set("width", width);
+  out.Set("height", height);
+  out.Set("hidden", hidden);
+  out.Set("freshFrame", fresh_frame);
+  if (options.marks) {
+    ++CliCounts().screenshots_som;
+    out.Set("boxes", SerializeSomBoxes(marks));
+  }
+  if (result.unchanged) {
+    ++CliCounts().screenshots_unchanged;
+    out.Set("unchanged", true);
+  } else {
+    out.Set("data", result.data);
+    out.Set("format", ScreenshotFormatName(options.format));
+  }
+  return out;
+}
+
+std::optional<gfx::Rect> ResolveScreenshotSourceRect(
+    content::WebContents* contents,
+    const ScreenshotOptions& options,
+    const gfx::Size& view_size,
+    double zoom,
+    std::string* error) {
+  gfx::Rect source(view_size);
+  std::optional<gfx::RectF> clip = options.clip;
+  bool clip_in_dips = options.clip_in_dips;
+  if (!clip && !options.ref.empty()) {
+    clip = ResolveScreenshotRefClip(contents, options.ref, error);
+    if (!clip) {
+      return std::nullopt;
+    }
+    clip_in_dips = false;
+    ++CliCounts().screenshots_ref_crop;
+  }
+  if (clip) {
+    gfx::RectF dip = *clip;
+    if (!clip_in_dips) {
+      dip.Scale(static_cast<float>(zoom));
+    }
+    source = gfx::ToEnclosingRect(dip);
+    source.Intersect(gfx::Rect(view_size));
+    if (source.IsEmpty()) {
+      *error = "the clip is outside the visible page";
+      return std::nullopt;
+    }
+  }
+  return source;
+}
+
+}

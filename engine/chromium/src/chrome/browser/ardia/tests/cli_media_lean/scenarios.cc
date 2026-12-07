@@ -25,6 +25,8 @@
 #include "chrome/browser/ardia/ac_cli_cdp.h"
 #include "chrome/browser/ardia/ac_cli_devtools_sessions.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
+#include "chrome/browser/ardia/ac_cli_page_delta.h"
+#include "chrome/browser/ardia/ac_cli_page_model.h"
 #include "chrome/browser/ardia/ac_cli_screenshot.h"
 #include "chrome/browser/ardia/ac_cli_visible_tabs.h"
 #include "content/public/browser/render_frame_host.h"
@@ -127,6 +129,25 @@ void CliPolicyWatch::Settled() {
 
 base::ScopedClosureRunner KeepTabVisible(content::WebContents*) {
   return base::ScopedClosureRunner();
+}
+
+std::string ClippedUtf8(const std::string& text, size_t max_bytes) {
+  return text.size() <= max_bytes ? text : text.substr(0, max_bytes);
+}
+
+RefStore::RefStore(content::WebContents* contents)
+    : content::WebContentsUserData<RefStore>(*contents),
+      content::WebContentsObserver(contents) {}
+RefStore::~RefStore() = default;
+void RefStore::DidFinishNavigation(content::NavigationHandle*) {}
+std::optional<gfx::RectF> RefStore::LookupBox(std::string_view) const {
+  return std::nullopt;
+}
+WEB_CONTENTS_USER_DATA_KEY_IMPL(RefStore);
+
+std::vector<PageSnapshotItem> PageDeltaCache::LatestVisibleInteractiveOf(
+    content::WebContents*) {
+  return {};
 }
 
 static void TriggerAllPolicyWatches() {

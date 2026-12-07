@@ -123,6 +123,9 @@ class ConsoleRing : public content::WebContentsObserver,
     }
   }
 
+  uint64_t last_seq() const { return last_seq_; }
+  uint64_t generation() const { return generation_; }
+
   base::DictValue Delta(uint64_t after,
                         std::optional<double> generation,
                         size_t limit) const {
@@ -271,6 +274,19 @@ void WatchConsoleOf(content::WebContents* contents) {
 bool ContentsInspectable(content::WebContents* contents) {
   return contents && !contents->IsBeingDestroyed() &&
          FrameInspectable(contents->GetPrimaryMainFrame());
+}
+
+ConsoleRingCursor CurrentConsoleCursor(content::WebContents* contents) {
+  ConsoleRingCursor cursor;
+  if (!ContentsInspectable(contents)) {
+    return cursor;
+  }
+  WatchConsoleOf(contents);
+  if (const ConsoleRing* ring = ConsoleRing::FromWebContents(contents)) {
+    cursor.seq = ring->last_seq();
+    cursor.generation = static_cast<double>(ring->generation());
+  }
+  return cursor;
 }
 
 base::expected<base::DictValue, std::string> ConsoleDelta(

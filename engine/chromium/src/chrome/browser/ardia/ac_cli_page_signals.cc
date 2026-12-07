@@ -21,7 +21,12 @@
 #include "build/build_config.h"
 #include "chrome/browser/ardia/ac_cli_console_ring.h"
 #include "chrome/browser/ardia/ac_cli_hit_probe.h"
+#include "chrome/browser/ardia/ac_cli_network_ring.h"
 #include "chrome/browser/ardia/ac_cli_page_script_id.h"
+#if !BUILDFLAG(IS_WIN)
+#include "chrome/browser/ardia/ac_cli_page_delta.h"
+#include "chrome/browser/ardia/ac_cli_tab_ops.h"
+#endif
 #include "chrome/browser/devtools/devtools_availability_checker.h"
 #include "chrome/browser/profiles/profile.h"
 #include "content/public/browser/document_user_data.h"
@@ -37,6 +42,10 @@ namespace {
 using Outcome = base::expected<base::DictValue, std::string>;
 
 constexpr std::string_view kConsoleDelta = "Ardia.consoleDelta";
+constexpr std::string_view kNetworkDelta = "Ardia.networkDelta";
+#if !BUILDFLAG(IS_WIN)
+constexpr std::string_view kPageDelta = "Ardia.pageDelta";
+#endif
 constexpr std::string_view kFocusedFrameOrigin = "Ardia.focusedFrameOrigin";
 constexpr std::string_view kHitTest = "Ardia.hitTest";
 #if BUILDFLAG(IS_MAC)
@@ -48,6 +57,8 @@ constexpr size_t kMaxOriginParam = 2048;
 
 struct SignalCounts {
   uint64_t console_reads = 0;
+  uint64_t network_reads = 0;
+  uint64_t page_delta_reads = 0;
   uint64_t focused_origins = 0;
   uint64_t origin_mismatches = 0;
 };
@@ -169,6 +180,123 @@ Outcome ReadConsole(const base::DictValue& params,
   return ConsoleDelta(contents, after, generation, limit);
 }
 
+Outcome ReadNetwork(const base::DictValue& params,
+                    content::WebContents* contents) {
+  if (std::optional<std::string> unknown =
+          UnknownParam(params, {"after", "generation", "limit"})) {
+    return base::unexpected(*unknown);
+  }
+  uint64_t after = 0;
+  if (const base::Value* value = params.Find("after")) {
+    std::optional<double> number = WholeNumber(value, kMaxSeq);
+    if (!number) {
+      return base::unexpected(
+          "ardia: after must be a whole number from a previous next");
+    }
+    after = static_cast<uint64_t>(*number);
+  }
+  std::optional<double> generation;
+  if (const base::Value* value = params.Find("generation")) {
+    generation = WholeNumber(value, kMaxSeq);
+    if (!generation) {
+      return base::unexpected(
+          "ardia: generation must be the generation of a previous reply");
+    }
+  }
+  size_t limit = kNetworkDeltaMax;
+  if (const base::Value* value = params.Find("limit")) {
+    std::optional<double> number =
+        WholeNumber(value, static_cast<double>(kNetworkDeltaMax));
+    if (!number || *number < 1) {
+      return base::unexpected(
+          base::StrCat({"ardia: limit must be a whole number from 1 to ",
+                        base::NumberToString(kNetworkDeltaMax)}));
+    }
+    limit = static_cast<size_t>(*number);
+  }
+  ++Counts().network_reads;
+  return NetworkDelta(contents, after, generation, limit);
+}
+
+#if !BUILDFLAG(IS_WIN)
+base::ScopedClosureRunner StartPageDeltaSignal(const base::DictValue& params,
+                                               content::WebContents* contents,
+                                               PageSignalReply reply) {
+  if (std::optional<std::string> unknown = UnknownParam(
+          params, {"sinceGen", "maxRefs", "maxTextBytes", "interactiveOnly",
+                   "wholePage", "occlusion", "maxDeltaBytes"})) {
+    Answer(std::move(reply), base::unexpected(*unknown));
+    return base::ScopedClosureRunner();
+  }
+  TabOpArgs args;
+  args.kind = TabOpKind::kPageDelta;
+  if (const base::Value* value = params.Find("sinceGen")) {
+    std::optional<double> number = WholeNumber(value, kMaxSeq);
+    if (!number) {
+      Answer(std::move(reply),
+             base::unexpected(
+                 "ardia: sinceGen must be a non-negative whole number"));
+      return base::ScopedClosureRunner();
+    }
+    args.since_gen = static_cast<uint64_t>(*number);
+  }
+  if (const base::Value* value = params.Find("maxRefs")) {
+    std::optional<double> number = WholeNumber(value, 2000.0);
+    if (!number || *number < 1) {
+      Answer(std::move(reply),
+             base::unexpected("ardia: maxRefs must be 1 to 2000"));
+      return base::ScopedClosureRunner();
+    }
+    args.max_refs = static_cast<size_t>(*number);
+  }
+  if (const base::Value* value = params.Find("maxTextBytes")) {
+    std::optional<double> number = WholeNumber(value, 524288.0);
+    if (!number || *number < 1024) {
+      Answer(std::move(reply),
+             base::unexpected("ardia: maxTextBytes must be 1024 to 524288"));
+      return base::ScopedClosureRunner();
+    }
+    args.max_text = static_cast<size_t>(*number);
+  }
+  if (const base::Value* value = params.Find("maxDeltaBytes")) {
+    std::optional<double> number =
+        WholeNumber(value, static_cast<double>(kMaxPageDeltaBytes));
+    if (!number || *number < 4096) {
+      Answer(std::move(reply),
+             base::unexpected("ardia: maxDeltaBytes must be 4096 to 262144"));
+      return base::ScopedClosureRunner();
+    }
+    args.max_delta_bytes = static_cast<size_t>(*number);
+  }
+  if (const base::Value* value = params.Find("interactiveOnly")) {
+    if (!value->is_bool()) {
+      Answer(std::move(reply),
+             base::unexpected("ardia: interactiveOnly must be true or false"));
+      return base::ScopedClosureRunner();
+    }
+    args.interactive_only = value->GetBool();
+  }
+  if (const base::Value* value = params.Find("wholePage")) {
+    if (!value->is_bool()) {
+      Answer(std::move(reply),
+             base::unexpected("ardia: wholePage must be true or false"));
+      return base::ScopedClosureRunner();
+    }
+    args.whole_page = value->GetBool();
+  }
+  if (const base::Value* value = params.Find("occlusion")) {
+    if (!value->is_bool()) {
+      Answer(std::move(reply),
+             base::unexpected("ardia: occlusion must be true or false"));
+      return base::ScopedClosureRunner();
+    }
+    args.occlusion = value->GetBool();
+  }
+  ++Counts().page_delta_reads;
+  return StartTabOpCallback(contents, std::move(args), std::move(reply));
+}
+#endif
+
 Outcome ReadFocusedFrameOrigin(const base::DictValue& params,
                                content::WebContents* contents) {
   if (std::optional<std::string> unknown =
@@ -273,8 +401,11 @@ void SetDocumentPageScriptId(content::RenderFrameHost* frame,
 }
 
 bool IsPageSignalMethod(std::string_view method) {
-  return method == kConsoleDelta || method == kFocusedFrameOrigin ||
-         method == kHitTest
+  return method == kConsoleDelta || method == kNetworkDelta ||
+         method == kFocusedFrameOrigin || method == kHitTest
+#if !BUILDFLAG(IS_WIN)
+         || method == kPageDelta
+#endif
 #if BUILDFLAG(IS_MAC)
          || method == kPageScriptId || method == kSetLeanMode
 #endif
@@ -299,6 +430,15 @@ base::ScopedClosureRunner RunPageSignal(std::string_view method,
     Answer(std::move(reply), ReadConsole(params, contents));
     return base::ScopedClosureRunner();
   }
+  if (method == kNetworkDelta) {
+    Answer(std::move(reply), ReadNetwork(params, contents));
+    return base::ScopedClosureRunner();
+  }
+#if !BUILDFLAG(IS_WIN)
+  if (method == kPageDelta) {
+    return StartPageDeltaSignal(params, contents, std::move(reply));
+  }
+#endif
   if (method == kFocusedFrameOrigin) {
     Answer(std::move(reply), ReadFocusedFrameOrigin(params, contents));
     return base::ScopedClosureRunner();
@@ -343,6 +483,8 @@ base::DictValue PageSignalTotals() {
   const SignalCounts& counts = Counts();
   base::DictValue totals = HitProbeTotals();
   totals.Set("consoleReads", Clamped(counts.console_reads));
+  totals.Set("networkReads", Clamped(counts.network_reads));
+  totals.Set("pageDeltaReads", Clamped(counts.page_delta_reads));
   totals.Set("focusedOrigins", Clamped(counts.focused_origins));
   totals.Set("originMismatches", Clamped(counts.origin_mismatches));
   return totals;

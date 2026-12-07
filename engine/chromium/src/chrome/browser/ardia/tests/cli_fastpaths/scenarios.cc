@@ -141,6 +141,16 @@ base::DictValue RenderSnapshot(const PageModel&, RefStore*, const std::map<int, 
   out.Set("unavailable", render.occlusion_unavailable);
   return out;
 }
+base::DictValue FinalizeTabSnapshot(content::WebContents*,
+                                    const PageModel& model,
+                                    RefStore* refs,
+                                    const std::map<int, int>& occluded_by,
+                                    const SnapshotRender& render,
+                                    std::optional<uint64_t>,
+                                    bool,
+                                    size_t) {
+  return RenderSnapshot(model, refs, occluded_by, render);
+}
 base::DictValue DescribeItem(const PageModel&, RefStore*, int) { return base::DictValue(); }
 std::vector<int> OcclusionCandidates(const PageModel&, int, size_t limit) {
   std::vector<int> res = g_occlusion_candidates;

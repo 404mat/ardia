@@ -339,7 +339,8 @@
     "How many links another launch of Ardia left for this one to open because this one was still starting, opened once it was ready, summed up once an hour. Never the links",
     "On Linux, how many times Ardia quit because you closed its last window, and how many windows Ardia opened because you started it again while it was running, summed up once an hour",
     "How many times a space's browser-engine profile had to be reloaded after its cached profile handle went stale, summed up once an hour. Never which space",
-    "How many times on macOS Ardia sent a scroll-end event to a page in response to a scroll interruption (such as a mouse wheel, click, replacement scroll, a new touch right after a scroll, window or app deactivation, or tab change), how many of those were sent for a new touch right after a scroll, and how many times it couldn't build or send that event, summed up once an hour. Never which page"
+    "How many times on macOS Ardia sent a scroll-end event to a page in response to a scroll interruption (such as a mouse wheel, click, replacement scroll, a new touch right after a scroll, window or app deactivation, or tab change), how many of those were sent for a new touch right after a scroll, and how many times it couldn't build or send that event, summed up once an hour. Never which page",
+    "For the ardia command's engine page tools: how many incremental page diffs ran (and how many were unchanged or fell back to a full snapshot), how many failed or slow network loads were recorded, overwritten and read in per-tab network rings, how many screenshots used ref cropping, Set-of-Marks overlays or skipped encoding when the image hash matched, and how many atomic tab actions ran, failed or did not deliver input, summed up once an hour. Counts only, never web addresses, page text, titles, typed input or screenshots"
    ]
   },
   {

@@ -1,11 +1,13 @@
 // Copyright 2026 Ardia. Apache-2.0.
 
 #include <cmath>
+#include <cstdint>
 #include <optional>
 #include <string>
 #include <utility>
 
 #include "chrome/browser/ardia/ac_cli_ops.h"
+#include "chrome/browser/ardia/ac_cli_page_delta.h"
 #include "chrome/browser/ardia/ac_cli_tab_ops.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "content/public/browser/web_contents.h"
@@ -56,6 +58,51 @@ bool ReadTarget(const ArgsCall& call, TabOpArgs* args, std::string* error) {
   return true;
 }
 
+bool ReadSnapshotOptions(const ArgsCall& call,
+                         TabOpArgs* args,
+                         std::string* error) {
+  if (std::optional<int> limit = call.args().FindInt("maxRefs")) {
+    if (*limit < 1 || *limit > 2000) {
+      *error = "maxRefs must be 1 to 2000";
+      return false;
+    }
+    args->max_refs = static_cast<size_t>(*limit);
+  }
+  if (std::optional<int> limit = call.args().FindInt("maxTextBytes")) {
+    if (*limit < 1024 || *limit > 512 * 1024) {
+      *error = "maxTextBytes must be 1024 to 524288";
+      return false;
+    }
+    args->max_text = static_cast<size_t>(*limit);
+  }
+  if (const base::Value* since = call.args().Find("sinceGen")) {
+    constexpr double kMaxGen = 9007199254740991.0;
+    if (!(since->is_int() || since->is_double())) {
+      *error = "sinceGen must be a non-negative whole number";
+      return false;
+    }
+    const double number = since->GetDouble();
+    if (!std::isfinite(number) || number < 0 || number > kMaxGen ||
+        number != std::floor(number)) {
+      *error = "sinceGen must be a non-negative whole number";
+      return false;
+    }
+    args->since_gen = static_cast<uint64_t>(number);
+  }
+  if (std::optional<int> max_delta = call.args().FindInt("maxDeltaBytes")) {
+    if (*max_delta < 4096 ||
+        *max_delta > static_cast<int>(kMaxPageDeltaBytes)) {
+      *error = "maxDeltaBytes must be 4096 to 262144";
+      return false;
+    }
+    args->max_delta_bytes = static_cast<size_t>(*max_delta);
+  }
+  args->interactive_only = call.Bool("interactiveOnly");
+  args->whole_page = call.Bool("wholePage");
+  args->occlusion = call.Bool("occlusion", true);
+  return true;
+}
+
 }
 }
 
@@ -67,25 +114,27 @@ AC_ARGS_CALL(ac_cli_snapshot) {
   }
   ardia::TabOpArgs args;
   std::string error;
-  if (!ardia::ReadOwner(call, &args, &error)) {
+  if (!ardia::ReadOwner(call, &args, &error) ||
+      !ardia::ReadSnapshotOptions(call, &args, &error)) {
     return out.Error(error);
   }
   args.kind = ardia::TabOpKind::kSnapshot;
-  if (std::optional<int> limit = call.args().FindInt("maxRefs")) {
-    if (*limit < 1 || *limit > 2000) {
-      return out.Error("maxRefs must be 1 to 2000");
-    }
-    args.max_refs = static_cast<size_t>(*limit);
+  ardia::StartTabOp(contents, std::move(args), std::move(out));
+}
+
+AC_ARGS_CALL(ac_cli_page_delta) {
+  ardia::Reply out = call.TakeReply();
+  content::WebContents* contents = ardia::TabFrom(call.args());
+  if (!contents) {
+    return out.Error("no such tab");
   }
-  if (std::optional<int> limit = call.args().FindInt("maxTextBytes")) {
-    if (*limit < 1024 || *limit > 512 * 1024) {
-      return out.Error("maxTextBytes must be 1024 to 524288");
-    }
-    args.max_text = static_cast<size_t>(*limit);
+  ardia::TabOpArgs args;
+  std::string error;
+  if (!ardia::ReadOwner(call, &args, &error) ||
+      !ardia::ReadSnapshotOptions(call, &args, &error)) {
+    return out.Error(error);
   }
-  args.interactive_only = call.Bool("interactiveOnly");
-  args.whole_page = call.Bool("wholePage");
-  args.occlusion = call.Bool("occlusion", true);
+  args.kind = ardia::TabOpKind::kPageDelta;
   ardia::StartTabOp(contents, std::move(args), std::move(out));
 }
 

@@ -45,10 +45,13 @@ struct ScreenshotOptions {
   ScreenshotFormat format = ScreenshotFormat::kJpeg;
   int quality = 80;
   std::optional<gfx::RectF> clip;
+  std::string ref;
   bool clip_in_dips = false;
   double scale = 1.0;
   int max_edge = 0;
   bool fresh_frame = true;
+  bool marks = false;
+  std::string if_hash_matches;
   std::string owner;
   size_t max_encoded_bytes = 64 * 1024 * 1024;
 };

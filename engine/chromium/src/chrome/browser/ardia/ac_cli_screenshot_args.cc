@@ -10,8 +10,10 @@
 #include <utility>
 
 #include "base/functional/bind.h"
+#include "base/strings/string_util.h"
 #include "base/values.h"
 #include "chrome/browser/ardia/ac_cli_ops.h"
+#include "chrome/browser/ardia/ac_cli_screenshot_som.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "content/public/browser/visibility.h"
 #include "content/public/browser/web_contents.h"
@@ -133,6 +135,25 @@ std::optional<ScreenshotOptions> ScreenshotOptionsFromCdp(
     }
     options.scale = scale.value_or(1.0);
   }
+  if (const std::string* ref = params.FindString("ref")) {
+    if (options.clip || !ValidScreenshotRef(*ref)) {
+      return std::nullopt;
+    }
+    options.ref = ref->starts_with('@') ? ref->substr(1) : *ref;
+    options.clip_in_dips = false;
+  }
+  if (const base::Value* marks = params.Find("marks")) {
+    if (!marks->is_bool()) {
+      return std::nullopt;
+    }
+    options.marks = marks->GetBool();
+  }
+  if (const std::string* hash = params.FindString("ifHashMatches")) {
+    if (!ValidScreenshotHash(*hash)) {
+      return std::nullopt;
+    }
+    options.if_hash_matches = base::ToLowerASCII(*hash);
+  }
   return options;
 }
 
@@ -163,6 +184,32 @@ std::optional<ScreenshotOptions> ScreenshotOptionsFromArgs(
       *error = "clip must be {x, y, width, height} in CSS pixels";
       return std::nullopt;
     }
+  }
+  if (const base::Value* ref = args.Find("ref")) {
+    if (!ref->is_string() || !ValidScreenshotRef(ref->GetString())) {
+      *error = "ref must look like e12 or @e12";
+      return std::nullopt;
+    }
+    if (options.clip) {
+      *error = "give clip or ref, not both";
+      return std::nullopt;
+    }
+    const std::string& raw_ref = ref->GetString();
+    options.ref = raw_ref.starts_with('@') ? raw_ref.substr(1) : raw_ref;
+  }
+  if (const base::Value* marks = args.Find("marks")) {
+    if (!marks->is_bool()) {
+      *error = "marks must be true or false";
+      return std::nullopt;
+    }
+    options.marks = marks->GetBool();
+  }
+  if (const base::Value* hash = args.Find("ifHashMatches")) {
+    if (!hash->is_string() || !ValidScreenshotHash(hash->GetString())) {
+      *error = "ifHashMatches must be a hex hash";
+      return std::nullopt;
+    }
+    options.if_hash_matches = base::ToLowerASCII(hash->GetString());
   }
   const std::optional<double> scale = args.FindDouble("scale");
   if (scale && (!std::isfinite(*scale) || *scale < 0.1 || *scale > 4)) {

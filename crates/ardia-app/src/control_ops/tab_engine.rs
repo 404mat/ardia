@@ -235,7 +235,29 @@ const SNAPSHOT: Forward = Forward {
         "interactiveOnly",
         "wholePage",
         "occlusion",
+        "sinceGen",
+        "maxDeltaBytes",
     ],
+};
+
+const PAGE_DELTA: Forward = Forward {
+    method: "tabs.pageDelta",
+    engine_call: "ac_cli_page_delta",
+    keys: &[
+        "sinceGen",
+        "maxRefs",
+        "maxTextBytes",
+        "interactiveOnly",
+        "wholePage",
+        "occlusion",
+        "maxDeltaBytes",
+    ],
+};
+
+const NETWORK_DELTA: Forward = Forward {
+    method: "tabs.networkDelta",
+    engine_call: "ac_cli_network_delta",
+    keys: &["after", "generation", "limit"],
 };
 
 const WAIT_SETTLED: Forward = Forward {
@@ -253,6 +275,21 @@ const WAIT_SETTLED: Forward = Forward {
 
 fn snapshot(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     forward_as(c, connection, params, done, SNAPSHOT, PageReader::Anyone);
+}
+
+fn page_delta(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
+    forward_as(c, connection, params, done, PAGE_DELTA, PageReader::Anyone);
+}
+
+fn network_delta(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
+    forward_as(
+        c,
+        connection,
+        params,
+        done,
+        NETWORK_DELTA,
+        PageReader::Anyone,
+    );
 }
 
 fn wait_settled(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
@@ -327,6 +364,12 @@ fn click(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
 
 fn screenshot(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
     let mut params = params;
+    if params.get("clip").is_some() && params.get("ref").is_some() {
+        return done(Err(ControlError::new(
+            "bad_request",
+            "Give clip or ref, not both.",
+        )));
+    }
     if let Some(clip) = params.get("clip").cloned() {
         params["clip"] = json!({
             "x": clip["x"], "y": clip["y"], "width": clip["width"], "height": clip["height"],
@@ -349,9 +392,125 @@ fn screenshot(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
             "format",
             "quality",
             "clip",
+            "ref",
             "scale",
             "maxEdge",
             "freshFrame",
+            "marks",
+            "ifHashMatches",
+        ],
+    );
+}
+
+pub fn checked_act_params(params: &Value) -> Result<(), ControlError> {
+    let action = params
+        .get("action")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    let has_ref = params.get("ref").is_some();
+    let has_x = params.get("x").is_some();
+    let has_y = params.get("y").is_some();
+    if has_x != has_y {
+        return Err(bad("Give both x and y."));
+    }
+    if has_ref && has_x {
+        return Err(bad("Give a ref, or a point as x and y, not both."));
+    }
+    match action {
+        "click" => {
+            if !has_ref && !has_x {
+                return Err(bad("click needs a ref or a point as x and y."));
+            }
+        }
+        "type" => {
+            let text = params
+                .get("text")
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad("type needs text."))?;
+            if text.len() > MAX_TEXT_LENGTH || text.contains('\0') {
+                return Err(bad("text must be at most 4096 bytes and hold no NUL."));
+            }
+        }
+        "press" => {
+            let key = params
+                .get("key")
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad("press needs key."))?;
+            if key.is_empty()
+                || key.len() > MAX_KEY_LENGTH
+                || key.bytes().any(|b| b < 0x20 || b == 0x7f)
+            {
+                return Err(bad("key must be a valid key name or character."));
+            }
+        }
+        "navigate" => {
+            let raw = params
+                .get("url")
+                .and_then(Value::as_str)
+                .ok_or_else(|| bad("navigate needs url."))?;
+            if raw.is_empty() || raw.len() > 8192 {
+                return Err(bad("url must be a valid http, https or about:blank URL."));
+            }
+            let lower = raw.to_ascii_lowercase();
+            let ok_scheme = lower.starts_with("http://")
+                || lower.starts_with("https://")
+                || lower == "about:blank"
+                || lower.starts_with("file://");
+            if !ok_scheme {
+                return Err(bad("url scheme isn't allowed for tabs.act navigate."));
+            }
+        }
+        _ => return Err(bad("action must be click, type, press or navigate.")),
+    }
+    Ok(())
+}
+
+fn act(c: &AppCoordinator, connection: u64, params: Value, done: Done) {
+    let state = c.store().snapshot();
+    if let Err(problem) = tab_of(&state, params.get("tab")) {
+        return done(Err(problem));
+    }
+    if let Err(problem) = checked_act_params(&params) {
+        return done(Err(problem));
+    }
+    forward(
+        c,
+        connection,
+        params,
+        done,
+        "tabs.act",
+        "ac_cli_act",
+        &[
+            "action",
+            "ref",
+            "x",
+            "y",
+            "force",
+            "button",
+            "clickCount",
+            "modifiers",
+            "text",
+            "clear",
+            "submit",
+            "key",
+            "code",
+            "url",
+            "settle",
+            "timeoutMs",
+            "quietMs",
+            "longRequestMs",
+            "maxInflight",
+            "idle",
+            "frame",
+            "observePage",
+            "sinceGen",
+            "maxRefs",
+            "maxTextBytes",
+            "interactiveOnly",
+            "wholePage",
+            "occlusion",
+            "consoleLimit",
+            "networkLimit",
         ],
     );
 }
@@ -1059,7 +1218,183 @@ fn snapshot_params() -> Value {
         "occlusion".into(),
         flag("Hit-test elements in view to find covered ones (default true)"),
     );
+    p.insert(
+        "sinceGen".into(),
+        int(
+            "Return an incremental diff since this snapshotGen when available, falling back to a full snapshot when stale or oversized",
+            0,
+            9_007_199_254_740_991,
+        ),
+    );
+    p.insert(
+        "maxDeltaBytes".into(),
+        int(
+            "Fall back to a full snapshot if the incremental diff would exceed this many bytes (default 262144)",
+            4096,
+            262144,
+        ),
+    );
     object(p, &["tab"])
+}
+
+fn page_delta_params() -> Value {
+    snapshot_params()
+}
+
+fn network_delta_params() -> Value {
+    let mut p = Map::new();
+    p.insert("tab".into(), tab_param());
+    p.insert(
+        "after".into(),
+        int(
+            "The next of the previous reply; 0 or absent reads the whole ring",
+            0,
+            9_007_199_254_740_991,
+        ),
+    );
+    p.insert(
+        "generation".into(),
+        int(
+            "The generation of the previous reply",
+            0,
+            9_007_199_254_740_991,
+        ),
+    );
+    p.insert("limit".into(), int("At most this many entries", 1, 200));
+    object(p, &["tab"])
+}
+
+fn act_params() -> Value {
+    let mut p = Map::new();
+    p.insert("tab".into(), tab_param());
+    p.insert(
+        "action".into(),
+        json!({ "type": "string", "enum": ["click", "type", "press", "navigate"], "description": "Action to perform atomically before settling and observing" }),
+    );
+    p.insert(
+        "ref".into(),
+        json!({ "type": "string", "pattern": "^@?e[0-9]{1,9}$", "description": "A ref from tabs.snapshot (e12 or @e12)" }),
+    );
+    p.insert("x".into(), coord());
+    p.insert("y".into(), coord());
+    p.insert(
+        "force".into(),
+        flag("Click even when something covers the element"),
+    );
+    p.insert(
+        "button".into(),
+        json!({ "type": "string", "enum": ["left", "right", "middle"], "description": "Which button for click (default left)" }),
+    );
+    p.insert("clickCount".into(), int("1, 2 or 3 for click", 1, 3));
+    p.insert(
+        "modifiers".into(),
+        int(
+            "Alt 1, Ctrl 2, Meta/Command 4, Shift 8, added together",
+            0,
+            15,
+        ),
+    );
+    p.insert(
+        "text".into(),
+        json!({ "type": "string", "description": "Text to insert for type (at most 4096 bytes)" }),
+    );
+    p.insert(
+        "clear".into(),
+        flag("Select all and clear before typing (type only)"),
+    );
+    p.insert(
+        "submit".into(),
+        flag("Press Enter after typing (type only)"),
+    );
+    p.insert(
+        "key".into(),
+        json!({ "type": "string", "description": "Key name or character for press (Enter, Tab, Escape, a...)" }),
+    );
+    p.insert(
+        "code".into(),
+        json!({ "type": "string", "description": "Optional DOM key code for press (Enter, KeyA...)" }),
+    );
+    p.insert(
+        "url".into(),
+        json!({ "type": "string", "description": "Destination URL for navigate" }),
+    );
+    p.insert(
+        "settle".into(),
+        flag("Wait for settle quiescence after the action (default true)"),
+    );
+    p.insert(
+        "timeoutMs".into(),
+        int("Settle timeout in ms (default 5000)", 100, 60000),
+    );
+    p.insert(
+        "quietMs".into(),
+        int("Network quiet window in ms (default 250)", 0, 5000),
+    );
+    p.insert(
+        "longRequestMs".into(),
+        int(
+            "Requests longer than this don't hold settle (default 10000)",
+            500,
+            60000,
+        ),
+    );
+    p.insert(
+        "maxInflight".into(),
+        int(
+            "Requests that may still run during settle (default 0)",
+            0,
+            16,
+        ),
+    );
+    p.insert(
+        "idle".into(),
+        flag("Wait for main-thread idle during settle (default true)"),
+    );
+    p.insert(
+        "frame".into(),
+        flag("Wait for next frame commit during settle (default true)"),
+    );
+    p.insert(
+        "observePage".into(),
+        flag("Compute pageDelta after settling (default true)"),
+    );
+    p.insert(
+        "sinceGen".into(),
+        int(
+            "Baseline snapshotGen for pageDelta",
+            0,
+            9_007_199_254_740_991,
+        ),
+    );
+    p.insert(
+        "maxRefs".into(),
+        int("Max refs to read for pageDelta (default 400)", 1, 2000),
+    );
+    p.insert(
+        "maxTextBytes".into(),
+        int("Max text bytes for pageDelta (default 65536)", 1024, 524288),
+    );
+    p.insert(
+        "interactiveOnly".into(),
+        flag("Only diff interactive elements in pageDelta"),
+    );
+    p.insert(
+        "wholePage".into(),
+        flag("Diff whole page even when a modal dialog is open"),
+    );
+    p.insert(
+        "occlusion".into(),
+        flag("Run occlusion checks during pageDelta (default false)"),
+    );
+    p.insert(
+        "consoleLimit".into(),
+        int("Max consoleDelta entries to return (default 50)", 1, 200),
+    );
+    p.insert(
+        "networkLimit".into(),
+        int("Max networkDelta entries to return (default 50)", 1, 200),
+    );
+    object(p, &["tab", "action"])
 }
 
 fn wait_params() -> Value {
@@ -1172,6 +1507,18 @@ fn screenshot_params() -> Value {
     p.insert(
         "freshFrame".into(),
         json!({ "type": "boolean", "description": "Ask the page for a fresh compositor frame before copying a visible tab; false reuses the active surface only when a frame has already committed for the current frame tree (default true)" }),
+    );
+    p.insert(
+        "ref".into(),
+        json!({ "type": "string", "pattern": "^@?e[0-9]{1,9}$", "description": "Crop directly on the GPU to this ref's box from tabs.snapshot (mutually exclusive with clip)" }),
+    );
+    p.insert(
+        "marks".into(),
+        json!({ "type": "boolean", "description": "Draw numbered Set-of-Marks boxes onto the copied bitmap with Skia without touching the page DOM, and return their output-scaled boxes" }),
+    );
+    p.insert(
+        "ifHashMatches".into(),
+        json!({ "type": "string", "pattern": "^[0-9a-fA-F]{1,64}$", "description": "Skip encoding and return unchanged: true when the post-scale/post-overlay bitmapHash matches this hash" }),
     );
     object(p, &["tab"])
 }
@@ -1292,8 +1639,35 @@ pub const METHODS: &[SocketMethod] = &[
         mutates: false,
         description: "The tab's page as a compact list of elements read from Chromium's accessibility tree across every frame (cross-site iframes and closed shadow roots included), each with a ref, role, accessible name, box in CSS pixels from the viewport's top left and a fingerprint of its role and name. When a modal dialog is open, only the topmost one is listed (scope: modal) unless wholePage. Interactive elements in view are hit-tested: one covered by something else says occludedBy with the covering element's ref. Refs stay the same for the same element; one whose element was replaced is found again by role and name when it's used",
         params: snapshot_params,
-        result: "{tab, generation, viewport, scope, modal?, focused?, refs, truncated, counts, occlusion}",
+        result: "{tab, generation, snapshotGen, frameId?, mainNavSeq, viewport, scope, modal?, focused?, refs?, added?, removed?, changed?, unchanged?, fullRequired?, truncated?, counts?, occlusion?}",
         run: Run::Later(snapshot),
+        wait: ENGINE_WAIT,
+    },
+    SocketMethod {
+        name: "tabs.pageDelta",
+        mutates: false,
+        description: "Incremental accessibility-tree diff since an earlier snapshotGen on the exact same ref space, returning added, removed and changed elements or fullRequired: true when stale, navigated or oversized",
+        params: page_delta_params,
+        result: "{tab, snapshotGen, sinceGen?, frameId, mainNavSeq, generation, unchanged, fullRequired, reason?, url, title, modal?, focused?, scope, viewport, added, removed, changed}",
+        run: Run::Later(page_delta),
+        wait: ENGINE_WAIT,
+    },
+    SocketMethod {
+        name: "tabs.networkDelta",
+        mutates: false,
+        description: "Failed (net error or HTTP 4xx/5xx) and slow (>= 2000 ms) network loads recorded in the tab's built-in ring buffer since a watermark, with URLs stripped of userinfo, query and fragment",
+        params: network_delta_params,
+        result: "{tab, entries, generation, reset, next, last, dropped, withheld, failed, slow, more}",
+        run: Run::Later(network_delta),
+        wait: ENGINE_WAIT,
+    },
+    SocketMethod {
+        name: "tabs.act",
+        mutates: true,
+        description: "Atomically run one action (click, type, press or navigate), wait for settle quiescence and presentation, and return consoleDelta, networkDelta, jsDialog and pageDelta captured from before-action watermarks in one round trip",
+        params: act_params,
+        result: "{tab, ok, action, inputDelivered, presented, url, title, navigated, navigatedUrl, jsDialog, details?, settle?, consoleDelta, networkDelta, pageDelta}",
+        run: Run::Later(act),
         wait: ENGINE_WAIT,
     },
     SocketMethod {
@@ -1328,7 +1702,7 @@ pub const METHODS: &[SocketMethod] = &[
         mutates: false,
         description: "A screenshot of the tab's page copied from its compositor surface, which works when the tab isn't on screen, its window is minimized or covered or on another Space, or the screen is locked. By default it asks the page for a fresh frame first; pass freshFrame false to reuse the active surface on a visible tab whose frame tree has already committed, and maxEdge to downscale on the GPU. JPEG (quality 80) unless format is png or webp",
         params: screenshot_params,
-        result: "{tab, data, format, width, height, hidden, freshFrame}",
+        result: "{tab, data?, format?, unchanged?, bitmapHash?, hash?, boxes?, width, height, hidden, freshFrame}",
         run: Run::Later(screenshot),
         wait: ENGINE_WAIT,
     },
@@ -1453,5 +1827,61 @@ mod tests {
         assert_eq!(confirmed, json!({ "tab": "t1", "generation": 1 }));
         let cli = shape_page_answer(&tab, PageReader::Anyone, json!({ "generation": 1 })).unwrap();
         assert_eq!(cli, json!({ "tab": "t1", "generation": 1 }));
+    }
+
+    #[test]
+    fn act_params_check_actions_targets_text_key_and_url() {
+        assert!(checked_act_params(&json!({ "action": "click", "ref": "@e1" })).is_ok());
+        assert!(checked_act_params(&json!({ "action": "click", "x": 12, "y": 34 })).is_ok());
+        assert!(checked_act_params(&json!({ "action": "type", "text": "hello", "ref": "e2", "clear": true, "submit": true })).is_ok());
+        assert!(checked_act_params(&json!({ "action": "press", "key": "Enter" })).is_ok());
+        assert!(
+            checked_act_params(&json!({ "action": "navigate", "url": "https://example.com/" }))
+                .is_ok()
+        );
+        assert!(checked_act_params(&json!({ "action": "navigate", "url": "about:blank" })).is_ok());
+
+        assert_eq!(
+            checked_act_params(&json!({ "action": "click" }))
+                .unwrap_err()
+                .code,
+            "bad_request"
+        );
+        assert_eq!(
+            checked_act_params(&json!({ "action": "click", "ref": "e1", "x": 1, "y": 2 }))
+                .unwrap_err()
+                .code,
+            "bad_request"
+        );
+        assert_eq!(
+            checked_act_params(&json!({ "action": "click", "x": 1 }))
+                .unwrap_err()
+                .code,
+            "bad_request"
+        );
+        assert_eq!(
+            checked_act_params(&json!({ "action": "type", "text": "a\0b" }))
+                .unwrap_err()
+                .code,
+            "bad_request"
+        );
+        assert_eq!(
+            checked_act_params(&json!({ "action": "press", "key": "" }))
+                .unwrap_err()
+                .code,
+            "bad_request"
+        );
+        assert_eq!(
+            checked_act_params(&json!({ "action": "navigate", "url": "javascript:alert(1)" }))
+                .unwrap_err()
+                .code,
+            "bad_request"
+        );
+        assert_eq!(
+            checked_act_params(&json!({ "action": "scroll" }))
+                .unwrap_err()
+                .code,
+            "bad_request"
+        );
     }
 }

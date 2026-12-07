@@ -35,10 +35,14 @@ constexpr base::TimeDelta kLoadingPoll = base::Milliseconds(150);
 
 class SettleOp : public content::WebContentsObserver {
  public:
-  static void Start(content::WebContents* contents,
-                    SettleArgs args,
-                    Reply out) {
-    (new SettleOp(contents, std::move(args), std::move(out)))->Begin();
+  static base::ScopedClosureRunner Start(content::WebContents* contents,
+                                         SettleArgs args,
+                                         SettleDone done) {
+    SettleOp* op = new SettleOp(contents, std::move(args), std::move(done));
+    base::WeakPtr<SettleOp> weak = op->weak_factory_.GetWeakPtr();
+    op->Begin();
+    return base::ScopedClosureRunner(
+        base::BindOnce(&SettleOp::Fail, weak, std::string("cancelled")));
   }
 
   void DidStartNavigation(content::NavigationHandle* navigation) override {
@@ -92,10 +96,10 @@ class SettleOp : public content::WebContentsObserver {
  private:
   enum class Phase { kQuiet, kIdle, kFrame };
 
-  SettleOp(content::WebContents* contents, SettleArgs args, Reply out)
+  SettleOp(content::WebContents* contents, SettleArgs args, SettleDone done)
       : content::WebContentsObserver(contents),
         args_(std::move(args)),
-        out_(std::move(out)) {}
+        done_(std::move(done)) {}
 
   void Begin() {
     ++CliCounts().settles;
@@ -535,26 +539,20 @@ class SettleOp : public content::WebContentsObserver {
   void Fail(const std::string& why) { Finish(base::unexpected(why)); }
 
   void Finish(base::expected<base::DictValue, std::string> outcome) {
-    if (finished_) {
-      return;
-    }
+    if (finished_) return;
     finished_ = true;
     deadline_.Stop();
     quiet_timer_.Stop();
     frame_timer_.Stop();
     drawing_.RunAndReset();
     Observe(nullptr);
-    if (outcome.has_value()) {
-      out_.Send(std::move(outcome.value()));
-    } else {
-      out_.Error(outcome.error());
-    }
+    if (done_) std::move(done_).Run(std::move(outcome));
     weak_factory_.InvalidateWeakPtrs();
     base::SequencedTaskRunner::GetCurrentDefault()->DeleteSoon(FROM_HERE, this);
   }
 
   SettleArgs args_;
-  Reply out_;
+  SettleDone done_;
   int op_id_ = 0;
   bool finished_ = false;
   Phase phase_ = Phase::kQuiet;
@@ -593,8 +591,10 @@ class SettleOp : public content::WebContentsObserver {
 
 }
 
-void StartSettleOp(content::WebContents* contents, SettleArgs args, Reply out) {
-  SettleOp::Start(contents, std::move(args), std::move(out));
+base::ScopedClosureRunner StartSettleOpCallback(content::WebContents* contents,
+                                                SettleArgs args,
+                                                SettleDone done) {
+  return SettleOp::Start(contents, std::move(args), std::move(done));
 }
 
 }

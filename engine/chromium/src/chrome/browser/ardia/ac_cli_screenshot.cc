@@ -21,6 +21,7 @@
 #include "chrome/browser/ardia/ac_cli_ops.h"
 #include "chrome/browser/ardia/ac_cli_screenshot_budget.h"
 #include "chrome/browser/ardia/ac_cli_screenshot_frames.h"
+#include "chrome/browser/ardia/ac_cli_screenshot_som.h"
 #include "chrome/browser/ardia/ac_engine.h"
 #include "components/viz/common/frame_sinks/copy_output_result.h"
 #include "content/public/browser/host_zoom_map.h"
@@ -91,33 +92,18 @@ class ScreenshotSlot {
   scoped_refptr<base::SequencedTaskRunner> runner_;
 };
 
-const char* CopyErrorName(content::CopyFromSurfaceError error) {
-  switch (error) {
-    case content::CopyFromSurfaceError::kNotImplemented:
-      return "not-implemented";
-    case content::CopyFromSurfaceError::kFrameGone:
-      return "frame-gone";
-    case content::CopyFromSurfaceError::kTimeout:
-      return "timeout";
-    case content::CopyFromSurfaceError::kEmbeddingTokenChanged:
-      return "embedding-changed";
-    case content::CopyFromSurfaceError::kVizSentEmptyBitmap:
-      return "empty-bitmap";
-    case content::CopyFromSurfaceError::kUnknownVizError:
-    case content::CopyFromSurfaceError::kUnknown:
-      return "unknown";
-  }
-  return "unknown";
-}
-
-base::expected<std::string, std::string> Encode(
+base::expected<EncodedScreenshot, std::string> Encode(
     [[maybe_unused]] std::shared_ptr<ScreenshotSlot> slot,
     [[maybe_unused]] ScreenshotReservation reservation,
     SkBitmap bitmap,
     ScreenshotFormat format,
     int quality,
-    size_t max_encoded) {
-  return EncodeScreenshot(bitmap, format, quality, max_encoded);
+    size_t max_encoded,
+    bool draw_marks,
+    std::vector<SomMark> marks,
+    std::string if_hash_matches) {
+  return ProcessScreenshotBitmap(bitmap, format, quality, max_encoded,
+                                 draw_marks, marks, if_hash_matches);
 }
 
 void PruneDeadQueuedScreenshots() {
@@ -316,18 +302,13 @@ class ScreenshotJob : public content::WebContentsObserver {
       granted_.reset();
       return RequestFrame();
     }
-    gfx::Rect source(view_size);
-    if (options_.clip) {
-      gfx::RectF dip = *options_.clip;
-      if (!options_.clip_in_dips) {
-        dip.Scale(static_cast<float>(zoom));
-      }
-      source = gfx::ToEnclosingRect(dip);
-      source.Intersect(gfx::Rect(view_size));
-      if (source.IsEmpty()) {
-        return Fail("the clip is outside the visible page");
-      }
+    std::string source_error;
+    std::optional<gfx::Rect> resolved = ResolveScreenshotSourceRect(
+        contents, options_, view_size, zoom, &source_error);
+    if (!resolved) {
+      return Fail(source_error);
     }
+    const gfx::Rect source = *resolved;
     const float scale = static_cast<float>(view->GetDeviceScaleFactor() *
                                            std::clamp(options_.scale, 0.1, 4.0));
     const gfx::Size natural =
@@ -342,6 +323,7 @@ class ScreenshotJob : public content::WebContentsObserver {
     if (!reservation) {
       return;
     }
+    copied_source_ = source;
     copied_geometry_ = ScreenshotGeometry{view_size,
                                           view->GetDeviceScaleFactor(), zoom};
     const uint64_t attempt = ++copy_attempt_;
@@ -363,7 +345,7 @@ class ScreenshotJob : public content::WebContentsObserver {
               if (result.has_value()) {
                 bitmap = result->bitmap;
               } else {
-                error = CopyErrorName(result.error());
+                error = CopyErrorText(static_cast<int>(result.error()));
               }
               runner->PostTask(
                   FROM_HERE,
@@ -440,15 +422,21 @@ class ScreenshotJob : public content::WebContentsObserver {
     }
     width_ = bitmap->width();
     height_ = bitmap->height();
+    som_marks_.clear();
+    if (options_.marks) {
+      som_marks_ = CollectTabSomMarks(web_contents(), copied_source_,
+                                      copied_geometry_.zoom,
+                                      gfx::Size(width_, height_));
+    }
     capture_.RunAndReset();
     base::ThreadPool::PostTaskAndReplyWithResult(
         FROM_HERE,
         {base::TaskPriority::USER_VISIBLE,
          base::TaskShutdownBehavior::SKIP_ON_SHUTDOWN},
         base::BindOnce(&Encode, slot_, std::move(reservation),
-                       std::move(*bitmap),
-                       options_.format, options_.quality,
-                       options_.max_encoded_bytes),
+                       std::move(*bitmap), options_.format, options_.quality,
+                       options_.max_encoded_bytes, options_.marks, som_marks_,
+                       options_.if_hash_matches),
         base::BindOnce(&ScreenshotJob::Encoded, weak_factory_.GetWeakPtr()));
   }
 
@@ -462,21 +450,15 @@ class ScreenshotJob : public content::WebContentsObserver {
         fresh_generation_, copied_geometry_);
   }
 
-  void Encoded(base::expected<std::string, std::string> data) {
-    if (!data.has_value()) {
-      return Fail(data.error());
+  void Encoded(base::expected<EncodedScreenshot, std::string> result) {
+    if (!result.has_value()) {
+      return Fail(result.error());
     }
     if (std::optional<std::string> refused = Refusal()) {
       return Fail(*refused);
     }
-    base::DictValue out;
-    out.Set("data", std::move(*data));
-    out.Set("format", ScreenshotFormatName(options_.format));
-    out.Set("width", width_);
-    out.Set("height", height_);
-    out.Set("hidden", hidden_);
-    out.Set("freshFrame", frame_committed_);
-    Finish(std::move(out));
+    Finish(BuildScreenshotReply(*result, options_, som_marks_, width_, height_,
+                                hidden_, frame_committed_));
   }
 
   void Fail(const std::string& why) {
@@ -529,6 +511,8 @@ class ScreenshotJob : public content::WebContentsObserver {
   std::shared_ptr<ScreenshotSlot> slot_;
   ScreenshotReservation granted_;
   ScreenshotGeometry copied_geometry_;
+  gfx::Rect copied_source_;
+  std::vector<SomMark> som_marks_;
   int op_id_ = 0;
   std::unique_ptr<CliPolicyWatch> policy_;
   int width_ = 0;

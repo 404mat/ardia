@@ -88,6 +88,15 @@ base::DictValue EngineCliTotals() {
       .Set("probesMissed", Clamped(c.probes_missed))
       .Set("quickRechecks", Clamped(c.quick_rechecks))
       .Set("quickRecheckFallbacks", Clamped(c.quick_recheck_fallbacks))
+      .Set("pageDeltas", Clamped(c.page_deltas))
+      .Set("pageDeltasUnchanged", Clamped(c.page_deltas_unchanged))
+      .Set("pageDeltasFullFallback", Clamped(c.page_deltas_full_fallback))
+      .Set("screenshotsSom", Clamped(c.screenshots_som))
+      .Set("screenshotsUnchanged", Clamped(c.screenshots_unchanged))
+      .Set("screenshotsRefCrop", Clamped(c.screenshots_ref_crop))
+      .Set("acts", Clamped(c.acts))
+      .Set("actsFailed", Clamped(c.acts_failed))
+      .Set("actsNotDelivered", Clamped(c.acts_not_delivered))
       .Set("liveSessions", static_cast<int>(LiveCliDevToolsSessions()));
 }
 
