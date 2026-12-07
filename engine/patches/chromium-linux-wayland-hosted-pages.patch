@@ -438,7 +438,7 @@ diff --git a/ui/ozone/platform/wayland/host/wayland_hosted_window.cc b/ui/ozone/
 new file mode 100644
 --- /dev/null
 +++ b/ui/ozone/platform/wayland/host/wayland_hosted_window.cc
-@@ -0,0 +1,584 @@
+@@ -0,0 +1,579 @@
 +// Copyright 2026 The Chromium Authors
 +// Use of this source code is governed by a BSD-style license that can be
 +// found in the LICENSE file.
@@ -447,7 +447,6 @@ new file mode 100644
 +
 +#include <wayland-client-core.h>
 +
-+#include <cstdlib>
 +#include <optional>
 +#include <utility>
 +#include <vector>
@@ -753,8 +752,7 @@ new file mode 100644
 +void WaylandHostedWindow::ExpectCommit(uint64_t seq) {
 +  const gfx::Size size_px = GetLatestRequestedState().size_px;
 +  if (!applied_size_px_.IsEmpty() && applied_clip_dip_ == clip_dip_ &&
-+      std::abs(applied_size_px_.width() - size_px.width()) <= 1 &&
-+      std::abs(applied_size_px_.height() - size_px.height()) <= 1) {
++      applied_size_px_ == size_px) {
 +    expected_commit_seq_ = 0;
 +    NoteCommitted(seq);
 +    return;
@@ -786,10 +784,7 @@ new file mode 100644
 +    applied_size_px_ = buffer_size_px;
 +    applied_clip_dip_ = clip_dip_;
 +    if (expected_commit_seq_ != 0 &&
-+        std::abs(buffer_size_px.width() - expected_commit_size_px_.width()) <=
-+            1 &&
-+        std::abs(buffer_size_px.height() - expected_commit_size_px_.height()) <=
-+            1) {
++        buffer_size_px == expected_commit_size_px_) {
 +      const uint64_t seq = expected_commit_seq_;
 +      expected_commit_seq_ = 0;
 +      if (g_ardia_wayland_hosted_page_committed && root_surface()) {
@@ -823,10 +818,10 @@ new file mode 100644
 +
 +uint32_t WaylandHostedWindow::DispatchEvent(const PlatformEvent& native_event) {
 +  Event* event = static_cast<Event*>(native_event);
-+  if (event && event->IsLocatedEvent() && !clip_dip_.IsEmpty() &&
-+      !clip_dip_.origin().IsOrigin()) {
++  if (event && event->IsLocatedEvent() && !applied_clip_dip_.IsEmpty() &&
++      !applied_clip_dip_.origin().IsOrigin()) {
 +    LocatedEvent* located = event->AsLocatedEvent();
-+    const gfx::Vector2dF shift(clip_dip_.x(), clip_dip_.y());
++    const gfx::Vector2dF shift(applied_clip_dip_.x(), applied_clip_dip_.y());
 +    located->set_location_f(located->location_f() + shift);
 +    located->set_root_location_f(located->root_location_f() + shift);
 +  }
@@ -851,11 +846,11 @@ new file mode 100644
 +}
 +
 +gfx::PointF WaylandHostedWindow::PointInPage(const gfx::PointF& point) const {
-+  if (clip_dip_.IsEmpty()) {
++  if (applied_clip_dip_.IsEmpty()) {
 +    return point;
 +  }
 +  return point + gfx::ScaleVector2d(
-+                     gfx::Vector2dF(clip_dip_.x(), clip_dip_.y()),
++                     gfx::Vector2dF(applied_clip_dip_.x(), applied_clip_dip_.y()),
 +                     applied_state().ui_scale);
 +}
 +

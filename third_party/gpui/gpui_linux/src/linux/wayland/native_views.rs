@@ -293,6 +293,7 @@ pub(crate) struct ResizeWait {
     unresponsive: bool,
     synced: bool,
     live_until: Option<std::time::Instant>,
+    live_target: Option<PageShape>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -345,7 +346,10 @@ impl ResizeWait {
         }
         if self.live_until.is_some_and(|until| now < until) {
             self.held = None;
-            self.live_until = Some(now + RESIZE_WAIT_CAP);
+            if self.live_target != Some(target) {
+                self.live_target = Some(target);
+                self.live_until = Some(now + RESIZE_WAIT_CAP);
+            }
             return ResizeStep::Present;
         }
         if self.unresponsive {
@@ -366,6 +370,7 @@ impl ResizeWait {
             }
             Some(_) => {
                 self.held = None;
+                self.live_target = Some(target);
                 self.live_until = Some(now + RESIZE_WAIT_CAP);
                 ResizeStep::Present
             }
@@ -1324,6 +1329,53 @@ mod tests {
             hung.step(Some(small), wide, 3, at(160)),
             ResizeStep::Place(3),
             "a page that commits again is waited for again"
+        );
+    }
+
+    #[test]
+    fn a_resize_that_moves_on_never_holds_past_the_cap_from_when_its_hold_began() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let shown = whole(800, 600);
+        let mut drag = ResizeWait::default();
+        assert_eq!(
+            drag.step(Some(shown), whole(810, 600), 1, at(0)),
+            ResizeStep::Place(1)
+        );
+        for ms in (16..400).step_by(16) {
+            let width = 810 + ms as i32;
+            let step = drag.step(Some(shown), whole(width, 600), 2, at(ms));
+            assert!(
+                !matches!(step, ResizeStep::Wait(until) if until > at(100)),
+                "{ms} ms: a moving target never waits past the first hold's cap: {step:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_page_waiting_on_another_page_leaves_live_mode_once_its_size_settles() {
+        let start = std::time::Instant::now();
+        let at = |ms: u64| start + std::time::Duration::from_millis(ms);
+        let mut wait = ResizeWait::default();
+        assert_eq!(
+            wait.step(Some(whole(800, 600)), whole(810, 600), 1, at(0)),
+            ResizeStep::Place(1)
+        );
+        assert_eq!(
+            wait.step(Some(whole(800, 600)), whole(820, 600), 2, at(16)),
+            ResizeStep::Present
+        );
+        for ms in [33, 50, 66, 83, 100] {
+            assert_eq!(
+                wait.step(Some(whole(800, 600)), whole(820, 600), 2, at(ms)),
+                ResizeStep::Present,
+                "{ms} ms: retries while another page holds the window"
+            );
+        }
+        assert_eq!(
+            wait.step(Some(whole(820, 600)), whole(1000, 600), 3, at(117)),
+            ResizeStep::Place(3),
+            "retries of an unchanged size never extend live mode, so the next change is held"
         );
     }
 
