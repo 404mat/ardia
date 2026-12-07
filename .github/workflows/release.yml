@@ -782,7 +782,7 @@ jobs:
         continue-on-error: true
         run: |
           arch -x86_64 /usr/bin/true 2>/dev/null || softwareupdate --install-rosetta --agree-to-license
-          arch -x86_64 /usr/bin/true || echo "::notice::no Rosetta 2 on this runner: the launch check verifies the x86_64 slice instead of launching"
+          arch -x86_64 /usr/bin/true || echo "::notice::this runner has no Rosetta 2, so the launch check verifies the x86_64 slice instead of launching"
       - name: Launch check
         run: |
           set -o pipefail
