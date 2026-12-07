@@ -471,6 +471,127 @@ mod appkit {
         Ok(())
     }
 
+    mod finder_stand_in {
+        use std::cell::{Cell, RefCell};
+
+        use objc2::rc::Retained;
+        use objc2::runtime::{AnyObject, Imp, Sel};
+        use objc2::{msg_send, sel};
+        use objc2_foundation::NSString;
+
+        thread_local! {
+            static INSIDE_THE_CALL: Cell<bool> = const { Cell::new(false) };
+            static REVEALED: RefCell<Vec<Reveal>> = const { RefCell::new(Vec::new()) };
+        }
+
+        #[derive(Debug, PartialEq)]
+        pub struct Reveal {
+            pub on_the_callers_stack: bool,
+            pub paths: Vec<String>,
+        }
+
+        unsafe extern "C-unwind" fn record(_: *mut AnyObject, _: Sel, urls: *mut AnyObject) {
+            let mut paths = Vec::new();
+            if !urls.is_null() {
+                let count: usize = unsafe { msg_send![urls, count] };
+                for index in 0..count {
+                    let url: *mut AnyObject = unsafe { msg_send![urls, objectAtIndex: index] };
+                    let path: Option<Retained<NSString>> = unsafe { msg_send![url, path] };
+                    paths.push(path.map(|path| path.to_string()).unwrap_or_default());
+                }
+            }
+            let on_the_callers_stack = INSIDE_THE_CALL.get();
+            REVEALED.with(|revealed| {
+                revealed.borrow_mut().push(Reveal {
+                    on_the_callers_stack,
+                    paths,
+                })
+            });
+        }
+
+        pub fn install_for_the_process() -> Result<(), String> {
+            let workspace: *mut AnyObject =
+                unsafe { msg_send![objc2::class!(NSWorkspace), sharedWorkspace] };
+            let workspace = unsafe { workspace.as_ref() }.ok_or("no shared NSWorkspace")?;
+            let selector = sel!(activateFileViewerSelectingURLs:);
+            let method = workspace
+                .class()
+                .instance_method(selector)
+                .ok_or("NSWorkspace can't reveal files")?;
+            let stand_in = unsafe {
+                std::mem::transmute::<
+                    unsafe extern "C-unwind" fn(*mut AnyObject, Sel, *mut AnyObject),
+                    Imp,
+                >(record)
+            };
+            unsafe { method.set_implementation(stand_in) };
+            let answered = workspace
+                .class()
+                .instance_method(selector)
+                .map(|method| method.implementation());
+            if answered.is_some_and(|answered| std::ptr::fn_addr_eq(answered, stand_in)) {
+                Ok(())
+            } else {
+                Err("Finder couldn't be stood in for, so nothing was revealed".into())
+            }
+        }
+
+        pub fn calling<R>(call: impl FnOnce() -> R) -> R {
+            INSIDE_THE_CALL.set(true);
+            let answer = call();
+            INSIDE_THE_CALL.set(false);
+            answer
+        }
+
+        pub fn take() -> Vec<Reveal> {
+            REVEALED.with(|revealed| std::mem::take(&mut *revealed.borrow_mut()))
+        }
+    }
+
+    fn a_reveal_reaches_finder_only_after_the_callers_stack_unwinds(
+        _: MainThreadMarker,
+    ) -> Result<(), String> {
+        const MOST_PUMPS: usize = 100;
+        finder_stand_in::install_for_the_process()?;
+        ensure(
+            !platform::background_guard_installed(),
+            "the reveal check runs before any background guard",
+        )?;
+        let target = PathBuf::from("/private/tmp/ardia-reveal-check");
+        let background = std::env::var_os("ARDIA_BACKGROUND");
+        unsafe { std::env::remove_var("ARDIA_BACKGROUND") };
+        let answer =
+            finder_stand_in::calling(|| platform::reveal_in_finder(std::slice::from_ref(&target)));
+        let during = finder_stand_in::take();
+        let mut after = Vec::new();
+        for _ in 0..MOST_PUMPS {
+            if !after.is_empty() {
+                break;
+            }
+            unhides::pump(0.01);
+            after = finder_stand_in::take();
+        }
+        if let Some(background) = background {
+            unsafe { std::env::set_var("ARDIA_BACKGROUND", background) };
+        }
+        ensure(
+            answer == Ok(true),
+            format!("the reveal was accepted ({answer:?})"),
+        )?;
+        ensure(
+            during.is_empty(),
+            format!("Finder was asked while the caller was still on the stack: {during:?}"),
+        )?;
+        ensure(
+            after
+                == [finder_stand_in::Reveal {
+                    on_the_callers_stack: false,
+                    paths: vec![target.display().to_string()],
+                }],
+            format!("Finder was asked once, after the caller returned: {after:?}"),
+        )
+    }
+
     mod pane_tabs {
         use objc2::runtime::{AnyClass, AnyObject, Bool, ClassBuilder, NSObject, Sel};
         use objc2::{ClassType, msg_send, sel};
@@ -1262,7 +1383,11 @@ mod appkit {
             eprintln!("appkit checks need the main thread");
             return 1;
         };
-        let checks: [(&str, Check); 18] = [
+        let checks: [(&str, Check); 19] = [
+            (
+                "a reveal reaches Finder only after the caller's stack unwinds",
+                a_reveal_reaches_finder_only_after_the_callers_stack_unwinds,
+            ),
             (
                 "a hosted quit asks the host with no app delegate and after one is set",
                 a_hosted_quit_asks_the_host_with_no_app_delegate_and_after_one_is_set,
