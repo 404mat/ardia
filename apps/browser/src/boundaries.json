@@ -2039,15 +2039,18 @@
     {
       "id": "rust-socket-area:search",
       "source": "socket",
-      "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url",
+      "guard": "parse_request caps and parses each line, control_admits refuses a program control isn't on for or that isn't approved, and control_ops::table checks each method's params against the old app's own schema (schema::schema_problem over old_catalog.json) before it runs, refusing wrong types, out-of-range numbers and unknown fields; ids resolve only to tabs, windows and profiles the ardia command may use (kit::tab_of, window_of, profile_arg) and URLs pass openable_url. search.sites, search.addSite, search.updateSite and search.removeSite read or write customSiteSearches only through site_search_patch_for, whose validate_site_search refuses a template that isn't http(s) with a fixed site address before %s, a bang or built-in shortcut, a duplicate shortcut, a field over its length cap and a list past MAX_CUSTOM_SITE_SEARCHES; custom_site_searches_from applies the same caps, dedupe and template check to every loaded, synced or settings.set list",
       "checks": [
         "crates/ardia-app/src/control_protocol.rs#pub fn parse_request",
         "crates/ardia-app/src/ipc.rs#pub(crate) fn control_admits",
         "crates/ardia-app/src/control_ops/table.rs#pub fn checked",
         "crates/ardia-app/src/control_ops/schema.rs#hostile_inputs_never_panic_the_schema_check",
-        "crates/ardia-app/src/control_ops.rs#pub fn openable_url"
+        "crates/ardia-app/src/control_ops.rs#pub fn openable_url",
+        "crates/ardia-state/src/omnibox/site_search.rs#pub fn validate_site_search",
+        "crates/ardia-state/src/omnibox/site_search.rs#pub fn custom_site_searches_from",
+        "crates/ardia-state/src/omnibox/engines.rs#pub fn search_template_error"
       ],
-      "count": 5
+      "count": 9
     },
     {
       "id": "rust-socket-area:settings",

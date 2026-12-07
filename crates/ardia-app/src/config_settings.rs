@@ -163,6 +163,7 @@ pub const EXCLUDED: &[&str] = &[
     "customSearchUrl",
     "newTabUrl",
     "customSearchEngines",
+    "customSiteSearches",
     "extensionSearchEngines",
     "allowJavaScriptFromAppleEvents",
     "cliControl",
