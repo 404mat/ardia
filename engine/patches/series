@@ -1,4 +1,4 @@
-# The order Ardia's changes go into the Chromium tree (docs/engine-build.md › "The patch series").
+# The order Ardia's changes go into the Chromium tree (spec/engine/build.md › "The patch series").
 #
 #   chromium <patch>  a patch to chromium/src, after Helium's series and substitutions (step 4)
 #   layer <dir>       our own files, copied in by <dir>/apply.sh (engine/<layer>/src mirrors chromium/src)

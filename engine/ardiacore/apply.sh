@@ -32,7 +32,7 @@ def hook(markers, edit, include=None):
     present = [m for m in markers if m in s]
     if present and len(present) < len(markers):
         sys.exit(f"apply.sh: {name} is partly in {path} (has {present[0].strip()!r}): "
-                 "restore the file from the series base (docs/engine-build.md)")
+                 "restore the file from the series base (spec/engine/build.md)")
     result = s if present else edit(s)
     if include:
         result = with_include(result, include)
@@ -883,9 +883,6 @@ hook(["  if (g_ardia_reserved_accelerator && g_ardia_reserved_accelerator(accele
 PY
 
 hook "$src/chrome/browser/extensions/extension_commands_global_registry.cc" "global extension commands' reserved keys" <<'PY'
-stale = "g_ardia_host_takes_global_accelerator"
-if stale in s:
-    sys.exit(f"apply.sh: {name}: {path} still has a3258b69's OnKeyPressed hook: restore the file from the series base (docs/engine-build.md)")
 decl = ("// Ardia: ArdiaCore. True when the accelerator is bound to one of the host's reserved commands.\n"
         "bool (*g_ardia_reserved_global_accelerator)(const ui::Accelerator& accelerator) = nullptr;\n"
         "// Ardia: ArdiaCore. Called when shortcut handling resumes.\n"
